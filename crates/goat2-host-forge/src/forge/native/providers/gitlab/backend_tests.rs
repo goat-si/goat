@@ -58,6 +58,30 @@ fn context(operation: ForgeOperation) -> ExecutionContext {
     }
 }
 
+/// A checkout whose only remote is `remote` (the helper's binding needs one; see `checkout.rs`).
+fn checkout(remote: &str) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    for args in [
+        vec!["init", "--quiet"],
+        vec!["remote", "add", "origin", remote],
+    ] {
+        let status = std::process::Command::new("git")
+            .args(&args)
+            .current_dir(dir.path())
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+    dir
+}
+
+fn request_in(dir: &std::path::Path, host: &str) -> PullRequestRef {
+    PullRequestRef {
+        cwd: dir.to_path_buf(),
+        ..request(host)
+    }
+}
+
 fn refused<T>(
     dispatched: Result<
         futures_util::future::BoxFuture<'static, Result<T, crate::forge::ForgeBackendError>>,
@@ -207,11 +231,12 @@ async fn admission_refuses_like_the_helper_path_before_any_request() {
 
 #[tokio::test]
 async fn a_plain_http_origin_is_refused_in_production() {
-    let backend = GitLabBackend::new(Default::default(), false);
+    let backend = GitLabBackend::new(Default::default(), false, None);
+    let repo = checkout("https://gitlab.example.test/team/repo.git");
     let snap = snapshot("http://gitlab.example.test");
     let value = SecretValue::new(TOKEN);
     let result = answer(backend.dispatch_operation(
-        &request("gitlab.example.test"),
+        &request_in(repo.path(), "gitlab.example.test"),
         &context(ForgeOperation::PullRequestSummary),
         snap.identity(),
         Some(&value),
@@ -332,6 +357,7 @@ impl CredentialSource for Fixed {
 async fn a_summary_read_through_forge_service_matches_the_helper() {
     let fixture = Fixture::load("summary-open");
     let server = super::testkit::Server::start_fixture(&fixture).await;
+    let repo = checkout(&format!("{}/team/repo.git", server.origin));
     let router = RouterForgeBackend::with_backends(
         None,
         Ok(NativeSelection::of([NativeProvider::Gitlab])),
@@ -342,7 +368,7 @@ async fn a_summary_read_through_forge_service_matches_the_helper() {
     );
     let read = ForgeService::with_credentials(Arc::new(router))
         .read_fresh_scoped(
-            request(&server.host),
+            request_in(repo.path(), &server.host),
             context(ForgeOperation::PullRequestSummary),
             Arc::new(Fixed(snapshot(&server.origin))),
         )
@@ -356,6 +382,91 @@ async fn a_summary_read_through_forge_service_matches_the_helper() {
     assert_eq!(
         summary.url,
         format!("{}/team/repo/-/merge_requests/7", server.origin)
+    );
+    assert!(server.problems().is_empty(), "{:?}", server.problems());
+}
+
+/// The fence is checked before every request, not only the first: a credential invalidated while
+/// an operation runs stops its next request (here the PUT after the draft action's GET).
+#[tokio::test]
+async fn invalidation_between_requests_stops_the_next_one() {
+    let fixture = Fixture::load("action-draft");
+    let server = super::testkit::Server::start_fixture(&fixture).await;
+    let repo = checkout(&format!("{}/team/repo.git", server.origin));
+    let backend = GitLabBackend::for_tests(Glab::from_path());
+    let snap = snapshot(&server.origin);
+    let value = SecretValue::new(TOKEN);
+    let live = fence(&snap);
+    let flag = live.invalidated.clone();
+    server.on_served(move |served| {
+        if served == 1 {
+            flag.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    });
+    let result = answer(backend.dispatch_pr_write(
+        &request_in(repo.path(), &server.host),
+        "pr.run_action",
+        &json!({"action": "draft"}),
+        snap.identity(),
+        Some(&value),
+        live,
+    ))
+    .await;
+    // A mutation method's failure after it started is an unknown outcome to the host.
+    assert_eq!(result.unwrap_err(), ForgeError::Transport);
+    assert_eq!(server.served(), 1, "the PUT must not leave");
+}
+
+/// The helper's checkout binding: a folder whose remotes name another project refuses before any
+/// request; the credential context folder reads by URL and refuses writes.
+#[tokio::test]
+async fn the_checkout_binding_refuses_before_any_request() {
+    let fixture = Fixture::load("comment-write");
+    let server = super::testkit::Server::start_fixture(&fixture).await;
+    let snap = snapshot(&server.origin);
+    let value = SecretValue::new(TOKEN);
+    let write = |backend: &GitLabBackend, dir: &std::path::Path| {
+        backend.dispatch_pr_write(
+            &request_in(dir, &server.host),
+            "pr.comment",
+            &json!({"body": "Looks good"}),
+            snap.identity(),
+            Some(&value),
+            fence(&snap),
+        )
+    };
+    let other = checkout(&format!("{}/team/other.git", server.origin));
+    let backend = GitLabBackend::for_tests(Glab::from_path());
+    assert_eq!(
+        answer(write(&backend, other.path())).await.unwrap_err(),
+        ForgeError::Transport
+    );
+    let data_dir = tempfile::tempdir().unwrap();
+    let folder_free =
+        GitLabBackend::for_tests_in(Glab::from_path(), Some(data_dir.path().to_path_buf()));
+    assert_eq!(
+        answer(write(&folder_free, data_dir.path()))
+            .await
+            .unwrap_err(),
+        ForgeError::Unavailable
+    );
+    assert_eq!(server.served(), 0);
+
+    let summary = Fixture::load("summary-open");
+    let server = super::testkit::Server::start_fixture(&summary).await;
+    let snap = snapshot(&server.origin);
+    let read = answer(folder_free.dispatch_operation(
+        &request_in(data_dir.path(), &server.host),
+        &context(ForgeOperation::PullRequestSummary),
+        snap.identity(),
+        Some(&value),
+        fence(&snap),
+    ))
+    .await;
+    assert!(
+        matches!(read, Ok(ForgeRead::Summary(_))),
+        "{:?}",
+        read.err()
     );
     assert!(server.problems().is_empty(), "{:?}", server.problems());
 }

@@ -157,6 +157,8 @@ struct State {
     exchanges: Vec<(Exchange, bool)>,
     problems: Vec<String>,
     served: usize,
+    /// Runs with the served count after each matched request, before its answer is sent.
+    on_served: Option<Box<dyn Fn(usize) + Send>>,
 }
 
 /// A loopback HTTP/1.1 server answering recorded exchanges in any order, one per connection.
@@ -244,6 +246,11 @@ impl Server {
     pub(crate) fn served(&self) -> usize {
         self.state.lock().expect("replay state").served
     }
+
+    /// Run `hook` with the served count after each matched request, before it is answered.
+    pub(crate) fn on_served(&self, hook: impl Fn(usize) + Send + 'static) {
+        self.state.lock().expect("replay state").on_served = Some(Box::new(hook));
+    }
 }
 
 impl Drop for Server {
@@ -314,6 +321,9 @@ async fn serve(mut stream: TcpStream, state: Arc<Mutex<State>>) {
             Some(index) => {
                 state.exchanges[index].1 = true;
                 state.served += 1;
+                if let Some(hook) = &state.on_served {
+                    hook(state.served);
+                }
                 Some(state.exchanges[index].0.clone())
             }
             None => {
@@ -475,6 +485,7 @@ pub(crate) async fn run_with(name: &str, glab: Glab) -> Result<(), String> {
                 &request.cwd,
                 &identity,
                 Some(SecretValue::new(TOKEN)),
+                None,
             )
             .await?;
             crate::forge::protocol::validate_providers(list.clone())?;

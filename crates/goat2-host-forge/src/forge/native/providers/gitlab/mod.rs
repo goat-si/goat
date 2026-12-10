@@ -35,6 +35,7 @@ use crate::forge::{
 use crate::secrets::SecretValue;
 
 mod api;
+mod checkout;
 mod mapping;
 mod model;
 mod reads;
@@ -81,7 +82,11 @@ const OPERATION_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_CLIENTS: usize = 32;
 
 pub(super) fn build(context: &NativeContext) -> Option<Arc<dyn NativeForgeBackend>> {
-    Some(Arc::new(GitLabBackend::new(context.http.clone(), false)))
+    Some(Arc::new(GitLabBackend::new(
+        context.http.clone(),
+        false,
+        context.credential_context.clone(),
+    )))
 }
 
 /// What every call of one backend shares.
@@ -91,6 +96,8 @@ pub(crate) struct Shared {
     allow_http: bool,
     clients: Mutex<HashMap<String, ForgeHttpClient>>,
     pub(crate) glab: cli_auth::Glab,
+    /// The host's credential context folder: a call from it is folder-free (reads only).
+    credential_context: Option<PathBuf>,
 }
 
 impl Shared {
@@ -146,21 +153,34 @@ pub(crate) struct GitLabBackend {
 }
 
 impl GitLabBackend {
-    pub(crate) fn new(mut config: ForgeHttpConfig, allow_http: bool) -> Self {
+    pub(crate) fn new(
+        mut config: ForgeHttpConfig,
+        allow_http: bool,
+        credential_context: Option<PathBuf>,
+    ) -> Self {
         // Reads are capped like the helper's glab children; a bigger page is re-read in parts.
         config.max_body_bytes = config.max_body_bytes.min(api::RAW_LIMIT);
+        // glab never retried a read, and each attempt must pass the fence: no transport retries.
+        config.read_retries = 0;
         Self {
             shared: Arc::new(Shared {
                 config,
                 allow_http,
                 clients: Mutex::new(HashMap::new()),
                 glab: cli_auth::Glab::from_path(),
+                credential_context,
             }),
         }
     }
 
     #[cfg(test)]
     pub(crate) fn for_tests(glab: cli_auth::Glab) -> Self {
+        Self::for_tests_in(glab, None)
+    }
+
+    /// A test backend whose credential context folder is `context`.
+    #[cfg(test)]
+    pub(crate) fn for_tests_in(glab: cli_auth::Glab, context: Option<PathBuf>) -> Self {
         let mut backend = Self::new(
             ForgeHttpConfig {
                 read_retries: 0,
@@ -168,6 +188,7 @@ impl GitLabBackend {
                 ..ForgeHttpConfig::default()
             },
             true,
+            context,
         );
         if let Some(shared) = Arc::get_mut(&mut backend.shared) {
             shared.glab = glab;
@@ -380,24 +401,29 @@ fn boxed(error: ForgeError) -> ForgeBackendError {
 }
 
 impl GitLabBackend {
-    /// Admit the call synchronously, then run it. The fence is checked right before every request
-    /// (`GitLabApi::with_fence`), so a credential invalidated after admission sends nothing more.
+    /// Admit the call synchronously, then run it: the fence first (as the helper's frame write),
+    /// then the checkout binding (`checkout.rs`), then the call. The fence is checked again right
+    /// before every request (`GitLabApi::with_fence`), so an invalidated credential sends nothing more.
     fn start<T: Send + 'static>(
         &self,
         request: &PullRequestRef,
         identity: &CredentialIdentity,
         value: Option<&SecretValue>,
         fence: DispatchFence,
+        write: bool,
         run: impl FnOnce(Call) -> BoxFuture<'static, Result<T, ForgeError>> + Send + 'static,
     ) -> Dispatched<T> {
         check_value(identity, value).map_err(boxed)?;
         let key = admit(request, identity).map_err(boxed)?;
         let cwd = request.cwd.to_string_lossy().into_owned();
+        let folder = request.cwd.clone();
         let shared = Arc::clone(&self.shared);
         let identity = identity.clone();
         let value = value.cloned();
         Ok(async move {
             let result = async {
+                fence.run(|| ())?;
+                checkout::admit(&folder, shared.credential_context.as_deref(), &key, write).await?;
                 let token = shared.token(&identity, value).await?;
                 let client = shared.client(identity.origin())?;
                 let call = Call {
@@ -422,7 +448,7 @@ impl GitLabBackend {
         fence: DispatchFence,
     ) -> Dispatched<ForgeRead> {
         let request_ref = request.clone();
-        self.start(request, identity, value, fence, move |call| {
+        self.start(request, identity, value, fence, false, move |call| {
             async move {
                 let value = read_value(&call, &op).await?;
                 to_forge_read(&op, value, &request_ref)
@@ -483,9 +509,10 @@ impl ScopedForgeBackend for GitLabBackend {
                 let value = value.cloned();
                 Ok(async move {
                     fence.run(|| ()).map_err(boxed)?;
-                    let list = status::provider_status(&shared, &cwd, &identity, value)
-                        .await
-                        .map_err(boxed)?;
+                    let list =
+                        status::provider_status(&shared, &cwd, &identity, value, Some(&fence))
+                            .await
+                            .map_err(boxed)?;
                     crate::forge::protocol::validate_providers(list)
                         .map(ForgeRead::Providers)
                         .map_err(boxed)
@@ -566,7 +593,7 @@ impl ScopedForgeBackend for GitLabBackend {
         check_value(identity, value).map_err(boxed)?;
         let input = write_input::admit(method, input).map_err(boxed)?;
         let method = method.to_owned();
-        self.start(request, identity, value, fence, move |call| {
+        self.start(request, identity, value, fence, true, move |call| {
             async move { write_value(&call, &method, &input).await }.boxed()
         })
     }

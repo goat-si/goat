@@ -1,7 +1,7 @@
 //! Native `forge.providers` GitLab status; see gitlab.ts `status`.
 use super::{GitLabApi, GlError, Shared, cli_auth};
 use crate::{
-    forge::{ForgeError, credentials::CredentialIdentity},
+    forge::{DispatchFence, ForgeError, credentials::CredentialIdentity},
     secrets::SecretValue,
 };
 use serde_json::{Value, json};
@@ -14,6 +14,7 @@ pub(crate) async fn provider_status(
     _cwd: &Path,
     identity: &CredentialIdentity,
     value: Option<SecretValue>,
+    fence: Option<&DispatchFence>,
 ) -> Result<Value, ForgeError> {
     let mut checked_token = value.clone();
     let binary = shared.glab.resolve().await;
@@ -47,7 +48,10 @@ pub(crate) async fn provider_status(
         )
     {
         checked_token = Some(token.clone());
-        let api = GitLabApi::new(client, token.clone(), identity.clone());
+        let mut api = GitLabApi::new(client, token.clone(), identity.clone());
+        if let Some(fence) = fence {
+            api = api.with_fence(fence.clone());
+        }
         match api.get_json("user").await {
             Ok(user) => {
                 if let Some(account) = user.get("username").and_then(Value::as_str)
