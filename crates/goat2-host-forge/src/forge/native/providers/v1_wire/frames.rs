@@ -293,7 +293,7 @@ pub(in super::super) fn list_scope_hash(params: &Value) -> Result<String, ForgeE
 }
 
 /// JavaScript's `String.prototype.trim` (Unicode white space and line terminators).
-pub(super) fn js_trim(text: &str) -> &str {
+pub(in super::super) fn js_trim(text: &str) -> &str {
     text.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
 }
 

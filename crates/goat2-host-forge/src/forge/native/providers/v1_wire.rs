@@ -27,7 +27,7 @@ use serde_json::Value;
 pub(super) use backend::WireBackend;
 #[allow(unused_imports)]
 pub(super) use frames::{
-    MAX_FRAME_LENGTH, exclude_seen_at_boundary, list_cursor_at, list_scope_hash,
+    MAX_FRAME_LENGTH, exclude_seen_at_boundary, js_trim, list_cursor_at, list_scope_hash,
 };
 #[allow(unused_imports)]
 pub(super) use mapping::{
