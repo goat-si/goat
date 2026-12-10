@@ -287,8 +287,12 @@ async fn rewake_lost_wait_results(host: &Host, parent: &ThreadId, completed: boo
                 .or_default() += 1;
         }
     }
+    // Whether a parent run was open at this line: only then can a wait have taken a result.
+    let mut run_open = !completed;
     for line in after {
         match &line.event {
+            LogEvent::RunStarted(_) => run_open = true,
+            LogEvent::RunFinished(_) => run_open = false,
             LogEvent::InputAccepted(input) => {
                 if let Some(count) = pending_wakes.get_mut(&input.client_request_id) {
                     *count -= 1;
@@ -312,12 +316,19 @@ async fn rewake_lost_wait_results(host: &Host, parent: &ThreadId, completed: boo
                 if pending_wakes.contains_key(&key) {
                     continue;
                 }
-                let title = host
-                    .inner
-                    .store
-                    .card(&reported.child_thread_id)
-                    .map(|c| c.title)
-                    .unwrap_or_default();
+                let child = host.inner.store.card(&reported.child_thread_id);
+                // A quiet result recorded outside a run never had a wake; one inside a run may
+                // have gone to a wait that died with the process, so it is rewoken.
+                if !run_open
+                    && !goat2_contracts::child_result_wakes_parent(
+                        &reported.child_thread_id,
+                        child.as_ref().and_then(|c| c.parent.as_ref()),
+                        &reported.status,
+                    )
+                {
+                    continue;
+                }
+                let title = child.map(|c| c.title).unwrap_or_default();
                 let outcome = ChildOutcome {
                     child_thread_id: reported.child_thread_id.clone(),
                     child_run_id: reported.child_run_id.clone(),

@@ -8,7 +8,7 @@ use super::*;
 
 impl SlackChannelManager {
     /// Issues a one-time DM link code (`link <CODE>`) for `(connection_id, goat_account_id)`
-    /// with the fail-closed default runtime mode ceiling (`approval-required`).
+    /// with the default runtime mode ceiling (`full-access`).
     pub fn issue_link_code(
         &self,
         connection_id: &str,
@@ -68,7 +68,8 @@ impl SlackChannelManager {
     /// Creates or updates a Slack connection's configuration and write-only credentials.
     ///
     /// New connections default to [`SlackAuthMode::Linked`] and
-    /// `unlinked_runtime_mode_ceiling = RuntimeMode::ApprovalRequired`.
+    /// `unlinked_runtime_mode_ceiling = RuntimeMode::ApprovalRequired` (see
+    /// [goat2_contracts::default_unlinked_runtime_mode_ceiling]).
     /// When a [`SlackTokenVerifier`] is installed and credentials are updated or `enabled` is
     /// true, tokens are verified before being persisted.
     pub fn configure_connection(

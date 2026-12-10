@@ -2680,6 +2680,7 @@ async fn a_keyed_retry_finishes_a_half_made_child() {
                 parent: Some(goat2_contracts::ParentRef {
                     thread_id: bot.clone(),
                     by_item_id: "mcp:old:thread.start:half-key".into(),
+                    wake_policy: Default::default(),
                 }),
                 engine: parent_card.engine.clone(),
                 follow_up_mode: goat2_contracts::FollowUpMode::Steer,

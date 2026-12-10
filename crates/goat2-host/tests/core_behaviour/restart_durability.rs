@@ -734,3 +734,229 @@ async fn continued_round_without_accepted_input_does_not_reuse_its_previous_repo
     })
     .await;
 }
+
+/// A child linked to `parent` as a channel conversation (`wake_policy`), made from a worker's
+/// own `thread.created` so every other field is a real one. The template worker stays a plain
+/// child of `parent`: its own restart report is the control that wakes the parent.
+async fn conversation_child(
+    t: &T,
+    parent: &ThreadId,
+    id: &str,
+    wake_policy: goat2_contracts::ParentWakePolicy,
+) -> (ThreadId, ThreadId) {
+    let template = worker_without_run(t, parent, &format!("{id}-template")).await;
+    let Some(LogEvent::ThreadCreated(mut created)) = events(t, &template).into_iter().next() else {
+        panic!("worker log starts with thread.created");
+    };
+    created
+        .parent
+        .as_mut()
+        .expect("worker has a parent")
+        .wake_policy = wake_policy;
+    let child = ThreadId::new(id);
+    t.host.store().create(&child, *created).unwrap();
+    t.host
+        .store()
+        .append(parent, vec![child_started(parent, &child, "conversation")])
+        .unwrap();
+    (child, template)
+}
+
+fn child_wakes(t: &T, parent: &ThreadId, child: &ThreadId) -> usize {
+    events(t, parent)
+        .iter()
+        .filter(|event| matches!(event,
+            LogEvent::InputAccepted(input) if input.client_request_id.starts_with(&format!("child:{child}:"))))
+        .count()
+}
+
+fn reported(t: &T, parent: &ThreadId, child: &ThreadId, status: &ChildResultStatus) -> bool {
+    events(t, parent).iter().any(|event| {
+        matches!(event,
+        LogEvent::ChildReported(r) if r.child_thread_id == *child && r.status == *status)
+    })
+}
+
+#[tokio::test]
+async fn a_conversation_cut_by_restart_is_recorded_on_the_bot_without_a_wake() {
+    let keep = tempfile::tempdir().unwrap();
+    let (bot, quiet, legacy, template) = first_generation(keep.path().to_path_buf(), |t| {
+        Box::pin(async move {
+            let bot = main_bot(&t);
+            let (quiet, template) = conversation_child(
+                &t,
+                &bot,
+                "thr_conversation_quiet",
+                goat2_contracts::ParentWakePolicy::EscalationOnly,
+            )
+            .await;
+            // A Slack conversation from before links carried a policy.
+            let (legacy, _) = conversation_child(
+                &t,
+                &bot,
+                "thr_slack_legacy0001",
+                goat2_contracts::ParentWakePolicy::Always,
+            )
+            .await;
+            for child in [&quiet, &legacy] {
+                t.host
+                    .store()
+                    .append(
+                        child,
+                        vec![accepted_input("in-1"), run_started("run-1", "in-1")],
+                    )
+                    .unwrap();
+            }
+            t.host.shutdown().await;
+            (bot, quiet, legacy, template)
+        })
+    });
+    let t = open_at(keep.path(), None, FakeEngine::new(manual()), 2).await;
+    // The plain worker's report still wakes the bot: settlement ran.
+    eventually("plain worker wakes the bot", || {
+        child_wakes(&t, &bot, &template) == 1
+    })
+    .await;
+    for child in [&quiet, &legacy] {
+        eventually("conversation result recorded", || {
+            reported(&t, &bot, child, &ChildResultStatus::InterruptedByRestart)
+        })
+        .await;
+        assert_eq!(child_wakes(&t, &bot, child), 0, "{child} woke the bot");
+    }
+    // The plain worker's wake ran a bot turn; it ends before the next restart.
+    eventually("bot turn for the worker", || running(&t, &bot)).await;
+    t.fake.finish_turn(&bot, "noted");
+    eventually("bot idle", || !running(&t, &bot)).await;
+    t.host.shutdown().await;
+    drop(t);
+    // A later start does not wake it for the recorded result either. Host::start returns after
+    // settlement wrote every rewake, so the count is final here.
+    let t = open_at(keep.path(), None, FakeEngine::new(manual()), 3).await;
+    assert_eq!(child_wakes(&t, &bot, &quiet), 0);
+    assert_eq!(child_wakes(&t, &bot, &legacy), 0);
+}
+
+#[tokio::test]
+async fn a_failed_conversation_still_wakes_the_bot_after_restart() {
+    let keep = tempfile::tempdir().unwrap();
+    let (bot, quiet) = first_generation(keep.path().to_path_buf(), |t| {
+        Box::pin(async move {
+            let bot = main_bot(&t);
+            let (quiet, _) = conversation_child(
+                &t,
+                &bot,
+                "thr_conversation_failed",
+                goat2_contracts::ParentWakePolicy::EscalationOnly,
+            )
+            .await;
+            // The run reported a failure, then the host went down before it ended.
+            let report = serde_json::from_value(serde_json::json!({
+                "type": "thread.changed",
+                "report": {"runId": "run-1", "outcome": "failed", "summary": "Slack token expired"}
+            }))
+            .unwrap();
+            t.host
+                .store()
+                .append(
+                    &quiet,
+                    vec![accepted_input("in-1"), run_started("run-1", "in-1"), report],
+                )
+                .unwrap();
+            t.host.shutdown().await;
+            (bot, quiet)
+        })
+    });
+    let t = open_at(keep.path(), None, FakeEngine::new(manual()), 2).await;
+    eventually("failure escalates to the bot", || {
+        child_wakes(&t, &bot, &quiet) == 1 && reported(&t, &bot, &quiet, &ChildResultStatus::Failed)
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_completed_bot_is_not_rewoken_for_a_recorded_conversation_result() {
+    let keep = tempfile::tempdir().unwrap();
+    let (bot, quiet, template) = first_generation(keep.path().to_path_buf(), |t| {
+        Box::pin(async move {
+            let bot = main_bot(&t);
+            let (quiet, template) = conversation_child(
+                &t,
+                &bot,
+                "thr_conversation_done",
+                goat2_contracts::ParentWakePolicy::EscalationOnly,
+            )
+            .await;
+            t.host
+                .store()
+                .append(
+                    &bot,
+                    vec![
+                        run_started("bot-done", ""),
+                        run_finished("bot-done", RunOutcome::Completed),
+                    ],
+                )
+                .unwrap();
+            let report = |child: &ThreadId, run: &str| {
+                LogEvent::ChildReported(goat2_contracts::ChildReported {
+                    child_thread_id: child.clone(),
+                    child_run_id: Some(run.into()),
+                    status: ChildResultStatus::Completed,
+                    summary: "answered in Slack".into(),
+                    child_cursor: child_cursor(&t, child),
+                })
+            };
+            // Torn after the bot's last run: the plain worker's result is rewoken, the
+            // conversation's routine end is not.
+            let events = vec![report(&quiet, "quiet-run"), report(&template, "plain-run")];
+            t.host.store().append(&bot, events).unwrap();
+            t.host.shutdown().await;
+            (bot, quiet, template)
+        })
+    });
+    let t = open_at(keep.path(), None, FakeEngine::new(manual()), 2).await;
+    eventually("plain result rewoken", || {
+        events(&t, &bot).iter().any(|event| matches!(event,
+            LogEvent::InputAccepted(input) if input.client_request_id == format!("child:{template}:plain-run")))
+    })
+    .await;
+    assert_eq!(child_wakes(&t, &bot, &quiet), 0);
+}
+
+#[tokio::test]
+async fn a_conversation_result_taken_by_a_wait_that_died_is_rewoken() {
+    let keep = tempfile::tempdir().unwrap();
+    let (bot, quiet) = first_generation(keep.path().to_path_buf(), |t| {
+        Box::pin(async move {
+            let bot = main_bot(&t);
+            let (quiet, _) = conversation_child(
+                &t,
+                &bot,
+                "thr_conversation_waited",
+                goat2_contracts::ParentWakePolicy::EscalationOnly,
+            )
+            .await;
+            // The bot's run waited on the conversation and took its result in the wait (no
+            // wake input), then the host died before the run ended.
+            let result = LogEvent::ChildReported(goat2_contracts::ChildReported {
+                child_thread_id: quiet.clone(),
+                child_run_id: Some("waited-run".into()),
+                status: ChildResultStatus::Completed,
+                summary: "answered in Slack".into(),
+                child_cursor: child_cursor(&t, &quiet),
+            });
+            t.host
+                .store()
+                .append(&bot, vec![run_started("bot-waiting", ""), result])
+                .unwrap();
+            t.host.shutdown().await;
+            (bot, quiet)
+        })
+    });
+    let t = open_at(keep.path(), None, FakeEngine::new(manual()), 2).await;
+    assert!(
+        events(&t, &bot).iter().any(|event| matches!(event,
+            LogEvent::InputAccepted(input) if input.client_request_id == format!("child:{quiet}:waited-run"))),
+        "a result a dead wait took is never lost"
+    );
+}

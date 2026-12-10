@@ -139,6 +139,9 @@ pub struct SlackLeaseState {
 }
 
 /// Default ceiling for unlinked workspace users when [`SlackAuthMode::Workspace`] is enabled.
+/// Stays `approval-required`: the capability fence keeps an unlinked sender out of personal data,
+/// but not out of the engine's shell and files, so full access for anyone in the workspace is
+/// the person's explicit choice per connection, never a default.
 pub fn default_unlinked_runtime_mode_ceiling() -> RuntimeMode {
     RuntimeMode::ApprovalRequired
 }

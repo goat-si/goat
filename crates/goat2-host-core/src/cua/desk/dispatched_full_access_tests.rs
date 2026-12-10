@@ -727,6 +727,7 @@ async fn dispatched_full_access_rejects_slack_scheduled_untrusted_sender_and_rem
             parent: Some(ParentRef {
                 thread_id: main_bot.session_thread_id.clone(),
                 by_item_id: ItemId::new("slack-deadbeef"),
+                wake_policy: Default::default(),
             }),
             launched_by: None,
             bot_work_kind: None,
@@ -746,6 +747,7 @@ async fn dispatched_full_access_rejects_slack_scheduled_untrusted_sender_and_rem
             parent: Some(ParentRef {
                 thread_id: slack_tid.clone(),
                 by_item_id: ItemId::new("mcp:r1:thread.start:1"),
+                wake_policy: Default::default(),
             }),
             launched_by: None,
             bot_work_kind: None,

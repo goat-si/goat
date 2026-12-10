@@ -585,6 +585,7 @@ async fn other_targets_and_ended_runs_change_nothing() {
                 parent: Some(ParentRef {
                     thread_id: thread.clone(),
                     by_item_id: ItemId::from("item"),
+                    wake_policy: Default::default(),
                 }),
                 launched_by: None,
                 side_chat_of: None,

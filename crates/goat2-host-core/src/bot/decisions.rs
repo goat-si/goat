@@ -1314,6 +1314,7 @@ mod tests {
         worker_a.parent = Some(ParentRef {
             thread_id: parent_a.id.clone(),
             by_item_id: goat2_contracts::ItemId::new("call-1"),
+            wake_policy: Default::default(),
         });
         worker_a.needs_you = Some(NeedsYou {
             kind: RequestKind::Approval,

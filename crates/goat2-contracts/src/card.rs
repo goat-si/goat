@@ -4,7 +4,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::ids::{BotId, Epoch, ItemId, ProjectId, ProviderInstanceId, RunId, ThreadId};
+use crate::ids::{BotId, Epoch, ProjectId, ProviderInstanceId, RunId, ThreadId};
 use crate::limits::{
     CARD_EXCERPT_MAX_CHARS, CARD_TITLE_MAX_CHARS, LATEST_RUN_REASON_MAX_CHARS,
     NEEDS_YOU_SUMMARY_MAX_CHARS,
@@ -129,16 +129,10 @@ crate::open_enum! {
     }
 }
 
-/// Parent link, written on the child (`parent: {threadId, byItemId}`).
-/// For forks, `forkedFrom` records lineage for merge-back; `parent` controls child admission,
-/// the child budget and a bot parent's worker brief.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct ParentRef {
-    pub thread_id: ThreadId,
-    /// The parent's tool-call item that started this child.
-    pub by_item_id: ItemId,
-}
+pub use crate::parent::{
+    ParentRef, ParentWakePolicy, SLACK_CONVERSATION_THREAD_PREFIX, child_result_wakes_parent,
+    effective_parent_wake_policy,
+};
 
 /// The provider behind an engine, as v1 `ProviderDriverKind` values (goat
 /// `apps/web/src/components/settings/providerDriverMeta.ts`). It names the provider, not the

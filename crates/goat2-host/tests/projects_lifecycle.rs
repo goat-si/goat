@@ -857,6 +857,7 @@ async fn run_on_settle_fires_on_auto_settle_and_respects_v1_guards() {
                 Some(ParentRef {
                     thread_id: t_sub_parent.clone(),
                     by_item_id: goat2_contracts::ItemId::new("item-1"),
+                    wake_policy: Default::default(),
                 }),
                 ThreadKind::Worker,
             ),

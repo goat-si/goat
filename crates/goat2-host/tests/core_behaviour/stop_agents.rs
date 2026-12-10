@@ -452,6 +452,7 @@ fn create_child_with_parent(
                 parent: Some(goat2_contracts::ParentRef {
                     thread_id: parent.clone(),
                     by_item_id: format!("item-{id}").into(),
+                    wake_policy: Default::default(),
                 }),
                 launched_by: None,
                 side_chat_of: None,

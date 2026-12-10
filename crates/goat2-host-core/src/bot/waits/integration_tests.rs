@@ -368,6 +368,7 @@ async fn worker_is_limited_to_one_wait() {
             parent: Some(ParentRef {
                 thread_id: bot_caller.thread_id.clone(),
                 by_item_id: item.clone(),
+                wake_policy: Default::default(),
             }),
             launched_by: None,
             bot_work_kind: None,

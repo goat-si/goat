@@ -1529,6 +1529,7 @@ fn make_child(
             parent: Some(ParentRef {
                 thread_id: parent_id.clone(),
                 by_item_id: ItemId::new("item_child"),
+                wake_policy: Default::default(),
             }),
             launched_by: None,
             engine: EngineConfig {
@@ -3054,6 +3055,7 @@ async fn plan_worker_can_only_send_to_direct_parent() {
             parent: Some(ParentRef {
                 thread_id: parent.clone(),
                 by_item_id: ItemId::new("plan-item"),
+                wake_policy: Default::default(),
             }),
             launched_by: None,
             engine: EngineConfig {

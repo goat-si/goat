@@ -369,9 +369,9 @@ async fn conversation_thread(
     }
     let hash = short_hash(&[connection_id, &key]);
     let thread_id = ThreadId::new(if accepted.linked {
-        format!("thr_slack_{hash}")
+        format!("{SLACK_CONVERSATION_THREAD_PREFIX}{hash}")
     } else {
-        format!("thr_slack_unlinked_{hash}")
+        format!("{SLACK_CONVERSATION_THREAD_PREFIX}unlinked_{hash}")
     });
     let first = event
         .text
@@ -387,10 +387,11 @@ async fn conversation_thread(
             bot_work_kind: None,
             title: goat2_contracts::text::clamp_chars(&format!("Slack: {}", first.trim()), 80),
             bot_id: Some(bot.bot_id.clone()),
-            parent: Some(ParentRef {
-                thread_id: bot.session_thread_id.clone(),
-                by_item_id: ItemId::new(format!("slack-{hash}")),
-            }),
+            // The conversation answers in Slack: its routine ends never wake the bot's session.
+            parent: Some(ParentRef::escalation_only(
+                bot.session_thread_id.clone(),
+                ItemId::new(format!("slack-{hash}")),
+            )),
             launched_by: None,
             side_chat_of: None,
             engine: engine_config(

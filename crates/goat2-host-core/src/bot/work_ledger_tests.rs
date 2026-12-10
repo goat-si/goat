@@ -660,6 +660,7 @@ fn worker(host: &Host, title: &str) -> (BotId, ThreadId, ThreadCard) {
             parent: Some(ParentRef {
                 thread_id: main.session_thread_id.clone(),
                 by_item_id: ItemId::new(format!("item-{title}")),
+                wake_policy: Default::default(),
             }),
             launched_by: None,
             bot_work_kind: None,
@@ -2724,6 +2725,7 @@ async fn a_keyed_replay_of_a_child_without_its_task_takes_a_lane_first() {
             parent: Some(ParentRef {
                 thread_id: bot_thread.clone(),
                 by_item_id: ItemId::new("item-replay"),
+                wake_policy: Default::default(),
             }),
             launched_by: None,
             bot_work_kind: None,

@@ -113,6 +113,7 @@ async fn sota7a_r2_revocation_stops_bot_and_child_sessions() {
             parent: Some(goat2_contracts::ParentRef {
                 thread_id: parent.clone(),
                 by_item_id: ItemId::new("child-item"),
+                wake_policy: Default::default(),
             }),
             launched_by: None,
             engine: card.engine,

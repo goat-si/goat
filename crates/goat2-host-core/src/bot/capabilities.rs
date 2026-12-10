@@ -469,6 +469,7 @@ mod tests {
                 parent: Some(ParentRef {
                     thread_id: parent,
                     by_item_id: goat2_contracts::ItemId::new("it-1"),
+                    wake_policy: Default::default(),
                 }),
                 launched_by: None,
                 bot_work_kind: None,

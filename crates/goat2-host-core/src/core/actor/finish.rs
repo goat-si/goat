@@ -822,13 +822,14 @@ impl Actor {
         outcome: ChildOutcome,
         _delivered_in_wait: bool,
     ) {
-        let child_title = self
-            .host
-            .inner
-            .store
-            .card(&outcome.child_thread_id)
-            .map(|c| c.title)
-            .unwrap_or_default();
+        let child = self.host.inner.store.card(&outcome.child_thread_id);
+        // A channel conversation (a Slack thread) wakes the model only for an escalation.
+        let wakes = goat2_contracts::child_result_wakes_parent(
+            &outcome.child_thread_id,
+            child.as_ref().and_then(|c| c.parent.as_ref()),
+            &outcome.status,
+        );
+        let child_title = child.map(|c| c.title).unwrap_or_default();
         let reported = ChildReported {
             child_thread_id: outcome.child_thread_id.clone(),
             child_run_id: outcome.child_run_id.clone(),
@@ -871,6 +872,10 @@ impl Actor {
                 let _ = self.append(vec![LogEvent::ChildReported(reported)]);
                 return;
             }
+        }
+        if !wakes {
+            let _ = self.append(vec![LogEvent::ChildReported(reported)]);
+            return;
         }
         let _ = self
             .accept_with_ceiling(

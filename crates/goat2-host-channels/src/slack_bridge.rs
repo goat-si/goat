@@ -299,7 +299,9 @@ pub fn inbound_event(
         message_ts: required(&dedup, "messageTs")?,
         reply_broadcast: false,
         text: text(envelope, "text").unwrap_or_default(),
-        requested_runtime_mode: None,
+        // Slack asks for full access; the sender's link (or the connection's unlinked ceiling)
+        // caps it in SlackAuthGuard::authorize.
+        requested_runtime_mode: Some(goat2_contracts::RuntimeMode::FullAccess),
     })
 }
 

@@ -24,6 +24,7 @@ fn caller_thread(host: &Host, dir: &Path, name: &str, parent: Option<&ThreadId>)
             parent: parent.map(|p| ParentRef {
                 thread_id: p.clone(),
                 by_item_id: ItemId::new("item_task"),
+                wake_policy: Default::default(),
             }),
             launched_by: None,
             bot_work_kind: None,

@@ -563,6 +563,7 @@ mod tests {
             Some(ParentRef {
                 thread_id: parent.clone(),
                 by_item_id: ItemId::new("parent-item"),
+                wake_policy: Default::default(),
             }),
             None,
         );
@@ -621,6 +622,7 @@ mod tests {
                 parent: Some(ParentRef {
                     thread_id: parent.clone(),
                     by_item_id: ItemId::new("parent-item"),
+                    wake_policy: Default::default(),
                 }),
                 launched_by: None,
                 side_chat_of: None,
@@ -669,6 +671,7 @@ mod tests {
                 parent: Some(ParentRef {
                     thread_id: parent.clone(),
                     by_item_id: ItemId::new("parent-item"),
+                    wake_policy: Default::default(),
                 }),
                 launched_by: None,
                 side_chat_of: None,
@@ -917,6 +920,7 @@ mod tests {
         with_both.parent = Some(ParentRef {
             thread_id: direct_parent.clone(),
             by_item_id: ItemId::new("item-1"),
+            wake_policy: Default::default(),
         });
         assert_eq!(parent_thread_id(&host, &with_both), Some(direct_parent));
 

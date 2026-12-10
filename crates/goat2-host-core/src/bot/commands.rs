@@ -1401,6 +1401,7 @@ mod tests {
                 parent: Some(goat2_contracts::ParentRef {
                     thread_id: thread_id.clone(),
                     by_item_id: goat2_contracts::ItemId::new("item-worker-1"),
+                    wake_policy: Default::default(),
                 }),
                 launched_by: None,
                 side_chat_of: None,
@@ -1839,6 +1840,7 @@ mod tests {
                 parent: Some(goat2_contracts::ParentRef {
                     thread_id: main_thread.clone(),
                     by_item_id: goat2_contracts::ItemId::new("item-launch-1"),
+                    wake_policy: Default::default(),
                 }),
                 launched_by: None,
                 side_chat_of: None,

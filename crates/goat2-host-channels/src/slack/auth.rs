@@ -3,10 +3,14 @@
 //! Enforces GOAT 2's `linked`-default authorization policy:
 //! - [`SlackAuthMode::Linked`] (default): unlinked Slack users are denied with
 //!   [`SlackAuthDenyReason::AccountNotLinked`]; linked users are capped by their per-link
-//!   `runtime_mode_ceiling` (default `approval-required`, clamped by the issuer's ceiling).
+//!   `runtime_mode_ceiling` (default `full-access`, clamped by the issuer's ceiling).
 //! - [`SlackAuthMode::Workspace`]: unlinked Slack users are permitted only up to
-//!   `unlinked_runtime_mode_ceiling` (default `approval-required`); linked users are capped by
-//!   their per-link `runtime_mode_ceiling`.
+//!   `unlinked_runtime_mode_ceiling` (default `approval-required`, raised per connection only by
+//!   the person); linked users are capped by their per-link `runtime_mode_ceiling`.
+//!
+//! A request that names no mode asks for full access. No mode lifts the fences that hold in
+//! every mode: person-only steps (secrets, sign-in, payment), the capability fence on unlinked
+//! senders, and the once-only ledger for sends under the owner's name.
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -238,8 +242,8 @@ impl SlackAuthGuard {
         }
     }
 
-    /// Links `(connection_id, team_id, slack_user_id)` to `goat_account_id` with the
-    /// fail-closed default runtime mode ceiling (`approval-required`).
+    /// Links `(connection_id, team_id, slack_user_id)` to `goat_account_id` with the default
+    /// runtime mode ceiling (`full-access`).
     pub fn link_user(
         &self,
         connection_id: &str,
@@ -253,7 +257,7 @@ impl SlackAuthGuard {
             team_id,
             slack_user_id,
             goat_account_id,
-            RuntimeMode::ApprovalRequired,
+            RuntimeMode::FullAccess,
             linked_at_ms,
         )
     }
@@ -392,8 +396,8 @@ impl SlackAuthGuard {
         Ok(out)
     }
 
-    /// Issues a single-use DM link code for `(connection_id, goat_account_id)` with the
-    /// fail-closed default ceiling (`approval-required`).
+    /// Issues a single-use DM link code for `(connection_id, goat_account_id)` with the default
+    /// ceiling (`full-access`): the owner's own Slack account runs as the owner does in the app.
     pub fn issue_link_code(
         &self,
         connection_id: &str,
@@ -404,8 +408,8 @@ impl SlackAuthGuard {
         self.issue_link_code_with_ceiling(
             connection_id,
             goat_account_id,
-            RuntimeMode::ApprovalRequired,
-            RuntimeMode::ApprovalRequired,
+            RuntimeMode::FullAccess,
+            RuntimeMode::FullAccess,
             now_ms,
             ttl_ms,
         )
@@ -637,7 +641,7 @@ impl SlackAuthGuard {
         let requested = req
             .requested_runtime_mode
             .clone()
-            .unwrap_or(RuntimeMode::ApprovalRequired);
+            .unwrap_or(RuntimeMode::FullAccess);
         let bound_bot_id = resolve_bot_binding(&config.bot_bindings, channel_id);
 
         match (config.auth_mode, linked_identity) {
@@ -711,7 +715,7 @@ fn init_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
             team_id TEXT NOT NULL,
             slack_user_id TEXT NOT NULL,
             goat_account_id TEXT NOT NULL,
-            runtime_mode_ceiling TEXT NOT NULL DEFAULT 'approval-required',
+            runtime_mode_ceiling TEXT NOT NULL DEFAULT 'full-access',
             linked_at_ms INTEGER NOT NULL,
             PRIMARY KEY (connection_id, team_id, slack_user_id)
         );
@@ -719,7 +723,7 @@ fn init_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
             code_hash TEXT PRIMARY KEY,
             connection_id TEXT NOT NULL,
             goat_account_id TEXT NOT NULL,
-            runtime_mode_ceiling TEXT NOT NULL DEFAULT 'approval-required',
+            runtime_mode_ceiling TEXT NOT NULL DEFAULT 'full-access',
             created_at_ms INTEGER NOT NULL,
             expires_at_ms INTEGER NOT NULL,
             consumed_at_ms INTEGER
@@ -731,15 +735,49 @@ fn init_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
         conn,
         "slack_user_links",
         "runtime_mode_ceiling",
-        "TEXT NOT NULL DEFAULT 'approval-required'",
+        "TEXT NOT NULL DEFAULT 'full-access'",
     )?;
     ensure_column(
         conn,
         "slack_link_codes",
         "runtime_mode_ceiling",
-        "TEXT NOT NULL DEFAULT 'approval-required'",
+        "TEXT NOT NULL DEFAULT 'full-access'",
     )?;
-    Ok(())
+    promote_default_link_ceilings(conn)
+}
+
+/// Marker of [promote_default_link_ceilings] in `slack_auth_migrations`.
+const FULL_ACCESS_LINKS_MIGRATION: &str = "default-link-ceiling-full-access";
+
+/// Once per registry: links and unredeemed codes written while the default ceiling was
+/// `approval-required` move to the new default, `full-access`. No such row holds a person's own
+/// choice: until this change the only product issuer (`slack_runtime` `IssueLinkCode`, the
+/// settings and phone `issue_link_code` op) called [SlackAuthGuard::issue_link_code] with the
+/// default, and the explicit-ceiling calls ([SlackAuthGuard::issue_link_code_with_ceiling],
+/// [SlackAuthGuard::link_user_with_ceiling]) never had a caller outside tests. A ceiling lowered
+/// after this ran is never raised again.
+fn promote_default_link_ceilings(conn: &Connection) -> Result<(), rusqlite::Error> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS slack_auth_migrations (name TEXT PRIMARY KEY NOT NULL);",
+    )?;
+    let tx = rusqlite::Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    let first_run = tx.execute(
+        "INSERT OR IGNORE INTO slack_auth_migrations (name) VALUES (?1)",
+        params![FULL_ACCESS_LINKS_MIGRATION],
+    )? == 1;
+    if first_run {
+        tx.execute(
+            "UPDATE slack_user_links SET runtime_mode_ceiling = 'full-access'
+             WHERE runtime_mode_ceiling = 'approval-required'",
+            [],
+        )?;
+        tx.execute(
+            "UPDATE slack_link_codes SET runtime_mode_ceiling = 'full-access'
+             WHERE runtime_mode_ceiling = 'approval-required' AND consumed_at_ms IS NULL",
+            [],
+        )?;
+    }
+    tx.commit()
 }
 
 fn ensure_column(

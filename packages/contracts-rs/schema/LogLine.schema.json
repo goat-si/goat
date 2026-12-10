@@ -2797,6 +2797,10 @@
         },
         "threadId": {
           "$ref": "#/$defs/ThreadId"
+        },
+        "wakePolicy": {
+          "$ref": "#/$defs/ParentWakePolicy",
+          "description": "When this child's results wake the parent; absent = `always`."
         }
       },
       "required": [
@@ -2804,6 +2808,20 @@
         "byItemId"
       ],
       "type": "object"
+    },
+    "ParentWakePolicy": {
+      "anyOf": [
+        {
+          "enum": [
+            "always",
+            "escalation_only"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "PendingHandoff": {
       "description": "A provider move whose handoff has not settled (G16). Set by `provider.switched`; cleared by\nan `item.completed` whose body is a `handoff` with the same `contextHandoffId` and\n`handoffStatus` `ready` or `failed` (a handoff item with another id only updates its own\nitem). A failed\nhandoff does not undo the move. It survives a restart as durable intent: the store never\nsettles it; the host finds it through [crate::ThreadCard::handoff_pending] and delivers it with\nthe next run on the new instance (or writes the item `failed` in that run).",

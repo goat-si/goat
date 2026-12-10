@@ -43,6 +43,7 @@ fn child_completion_is_targeted_but_not_periodic() {
     card.parent = Some(goat2_contracts::ParentRef {
         thread_id: ThreadId::new("parent"),
         by_item_id: goat2_contracts::ItemId::new("item"),
+        wake_policy: Default::default(),
     });
     assert!(!is_periodic_card(&card));
     let mut before = SeenCard::of(&card);
@@ -200,6 +201,7 @@ fn periodic_sweeps_skip_workers_and_subagent_children() {
     card.parent = Some(goat2_contracts::ParentRef {
         thread_id: ThreadId::new("parent"),
         by_item_id: goat2_contracts::ItemId::new("item"),
+        wake_policy: Default::default(),
     });
     assert!(!is_periodic_card(&card));
 }

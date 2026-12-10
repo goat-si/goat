@@ -23,6 +23,7 @@ use crate::core::{Host, HostOptions};
 use crate::stall::StallRecorder;
 
 mod agent;
+mod quiet_parent;
 
 const APP_TOKEN: &str = concat!("xap", "p-1-A0TEST-1234567890-abcdefabcdef0123456789");
 const BOT_TOKEN: &str = concat!("xox", "b-1234567890-1234567890123-SecretBotTokenValue");
@@ -629,6 +630,7 @@ async fn sota7a_r2_unlinked_slack_preserves_instructions_without_personal_contex
             parent: Some(goat2_contracts::ParentRef {
                 thread_id: thread.clone(),
                 by_item_id: goat2_contracts::ItemId::new("restricted-worker"),
+                wake_policy: Default::default(),
             }),
             launched_by: None,
             engine: parent_card.engine,

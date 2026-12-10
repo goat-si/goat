@@ -24,6 +24,7 @@ fn child_of(w: &World, id: &str, parent: &ThreadId) -> ThreadId {
         parent: Some(ParentRef {
             thread_id: parent.clone(),
             by_item_id: ItemId::from("spawn"),
+            wake_policy: Default::default(),
         }),
         ..created(id.as_str(), Some("p"))
     };

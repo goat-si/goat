@@ -1879,6 +1879,7 @@ async fn merge_test(case: &str) {
     let parent = (case == "fence-late-start").then(|| goat2_contracts::ParentRef {
         thread_id: caller_id.clone(),
         by_item_id: "item".into(),
+        wake_policy: Default::default(),
     });
     let mut target_created = created(None);
     target_created.parent = parent.clone();

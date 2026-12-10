@@ -1488,6 +1488,7 @@ async fn the_main_bots_channel_conversations_are_gated_like_its_session_thread()
                 parent: Some(ParentRef {
                     thread_id: main.session_thread_id.clone(),
                     by_item_id: ItemId::new(format!("slack-{id}")),
+                    wake_policy: Default::default(),
                 }),
                 launched_by: None,
                 bot_work_kind: None,

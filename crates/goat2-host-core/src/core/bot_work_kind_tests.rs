@@ -759,6 +759,7 @@ async fn a_bots_channel_conversation_launches_bot_work_and_a_mismatched_one_does
                 parent: Some(ParentRef {
                     thread_id: bot.thread_id.clone(),
                     by_item_id: ItemId::new(format!("slack-{id}")),
+                    wake_policy: Default::default(),
                 }),
                 launched_by: None,
                 bot_work_kind: None,
