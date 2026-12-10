@@ -546,20 +546,15 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
   let handOffSwapGeneration: string | null = null;
   let leftoverSweep: Promise<UpdateLeftoverSweep> | null = null;
 
-  // Serialized, generation-bound owner for background pre-staged update handles (A-Gate P1 #3).
+  // Serialized, generation-bound owner for background pre-staged update handles (A-Gate P1 #3 & C-Gate P1 #7).
   let prepareGen = 0;
   let preparedHandle: PreparedUpdateHandle | null = null;
-  let prepareInFlight: Promise<unknown> | null = null;
+  let prepareChain: Promise<void> = Promise.resolve();
   const startupTargetPath = platform === "darwin" ? (macAppBundlePath ?? options.execPath) : options.execPath;
   const startupDevIno = capturePathDevInoSync(startupTargetPath);
   const updateLogPath = join(updatesDir, "install-helper.log");
 
-  async function invalidatePrepared(): Promise<void> {
-    prepareGen += 1;
-    const inflight = prepareInFlight;
-    if (inflight !== null) {
-      await inflight.catch(() => undefined);
-    }
+  async function disposeCurrentPrepared(): Promise<void> {
     const current = preparedHandle;
     preparedHandle = null;
     if (current !== null) {
@@ -568,14 +563,29 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
     }
   }
 
-  async function prepareBackgroundUpdate(
+  function enqueuePrepare<T>(fn: () => Promise<T>): Promise<T> {
+    const next = prepareChain.then(fn, fn);
+    prepareChain = next.then(() => undefined, () => undefined);
+    return next;
+  }
+
+  function invalidatePrepared(): Promise<void> {
+    prepareGen += 1;
+    return enqueuePrepare(() => disposeCurrentPrepared());
+  }
+
+  function prepareBackgroundUpdate(
     downloadedFile: string,
     version: string,
     onPhase?: (phase: StagingSubPhase) => void,
   ): Promise<{ readonly preStaged: boolean }> {
-    await invalidatePrepared();
+    prepareGen += 1;
     const myGen = prepareGen;
-    const run = (async () => {
+    return enqueuePrepare(async () => {
+      await disposeCurrentPrepared();
+      if (myGen !== prepareGen) {
+        return { preStaged: false };
+      }
       if (!releaseKeyResolution.ok) {
         throw releasePublicKeyError(releaseKeyResolution);
       }
@@ -590,6 +600,9 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
         return { preStaged: false };
       }
       await validateVerifiedArtifactForInstall(downloadedFile, cacheDir, platform);
+      if (myGen !== prepareGen) {
+        return { preStaged: false };
+      }
       const { prepareInPlaceUpdate, createNodeInPlaceUpdateDeps, disposePreparedUpdate } = await import("./applyVerifiedUpdate.ts");
       const prepared = await prepareInPlaceUpdate(
         {
@@ -619,13 +632,7 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
       }
       preparedHandle = prepared.handle;
       return { preStaged: prepared.handle.preStaged };
-    })();
-    prepareInFlight = run;
-    try {
-      return await run;
-    } finally {
-      if (prepareInFlight === run) prepareInFlight = null;
-    }
+    });
   }
 
   const adapter = createElectronUpdaterAdapter({

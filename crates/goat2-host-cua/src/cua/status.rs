@@ -20,7 +20,7 @@ use goat2_contracts::{
 use serde_json::json;
 
 use super::driver::HelperApp;
-use super::permissions::grant_steps_for_os;
+use super::permissions::{ExeIdentity, exe_identity_matches, grant_steps_for_os, read_path_dev_ino};
 use super::{CuaDriver, DriverLaunch, HostTcc, Permission, PermissionStatus, manifest};
 
 /// The whole check (driver start, `check_permissions`, stop) gives up after this and answers
@@ -200,12 +200,13 @@ fn probed_input_monitoring(probe: &Probe, host: &HostTcc) -> Option<bool> {
 #[derive(Debug, Clone)]
 struct CachedHostTcc {
     tcc: HostTcc,
-    exe_path: Option<std::path::PathBuf>,
+    exe_identity: Option<ExeIdentity>,
 }
 
 /// Non-sticky cache for [HostTcc]: caches only verified positive `HostTcc::Responsible { bundle_id: Some(_), .. }`
-/// (or `HostTcc::NotApplicable`) and cheaply re-checks `symlink_metadata` on the cached executable path so a
-/// bundle unlinked after boot is detected immediately instead of remaining stale.
+/// (or `HostTcc::NotApplicable`) and cheaply re-checks `symlink_metadata` `(dev, ino)` on the cached executable
+/// path so BOTH bundle unlinking (`ENOENT`) and atomic in-place bundle replacement (`renameatx_np` at the same
+/// pathname with a new inode) invalidate the cache immediately instead of staying stale.
 /// `HostTcc::UnlinkedBundle` and `HostTcc::Unknown` are NEVER permanently cached.
 #[derive(Default)]
 pub(crate) struct HostTccCache {
@@ -219,24 +220,24 @@ impl HostTccCache {
         }
     }
 
-    pub(crate) async fn get_or_probe<F, P>(&self, probe: F, path_exists: P) -> HostTcc
+    pub(crate) async fn get_or_probe<F, P>(&self, probe: F, read_dev_ino: P) -> HostTcc
     where
-        F: FnOnce() -> (HostTcc, Option<std::path::PathBuf>) + Send + 'static,
-        P: Fn(&std::path::Path) -> bool,
+        F: FnOnce() -> (HostTcc, Option<ExeIdentity>) + Send + 'static,
+        P: Fn(&std::path::Path) -> Option<(u64, u64)>,
     {
         let cached = { self.slot.read().await.clone() };
         if let Some(cached) = cached {
-            let still_valid = match &cached.exe_path {
-                Some(path) => path_exists(path),
+            let still_valid = match &cached.exe_identity {
+                Some(id) => exe_identity_matches(id, read_dev_ino(&id.path)),
                 None => true,
             };
             if still_valid {
                 return cached.tcc;
             }
-            // Executable vanished on disk after boot: invalidate cache and re-probe.
+            // Executable vanished or was atomically swapped (new dev/ino) after boot: invalidate and re-probe.
             *self.slot.write().await = None;
         }
-        let (tcc, exe_path) = tokio::task::spawn_blocking(probe)
+        let (tcc, exe_identity) = tokio::task::spawn_blocking(probe)
             .await
             .unwrap_or((HostTcc::Unknown, None));
         let should_cache = matches!(
@@ -250,7 +251,7 @@ impl HostTccCache {
         if should_cache {
             *self.slot.write().await = Some(CachedHostTcc {
                 tcc: tcc.clone(),
-                exe_path,
+                exe_identity,
             });
         }
         tcc
@@ -261,10 +262,8 @@ impl HostTccCache {
 /// async workers; negative/unlinked results are never pinned permanently).
 async fn host_tcc() -> HostTcc {
     static HOST: HostTccCache = HostTccCache::new();
-    HOST.get_or_probe(HostTcc::current_with_path, |path| {
-        std::fs::symlink_metadata(path).is_ok()
-    })
-    .await
+    HOST.get_or_probe(HostTcc::current_with_path, read_path_dev_ino)
+        .await
 }
 
 /// True only when host-side macOS Automation TCC probing is valid: macOS direct mode without a
@@ -1611,7 +1610,7 @@ mod tests {
     #[tokio::test]
     async fn host_tcc_cache_never_pins_unlinked_bundle_and_rechecks_positive_path() {
         use std::sync::Arc;
-        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use std::sync::atomic::{AtomicUsize, Ordering};
 
         let cache = HostTccCache::new();
         let probes = Arc::new(AtomicUsize::new(0));
@@ -1630,7 +1629,7 @@ mod tests {
                         None,
                     )
                 },
-                |_| true,
+                |_| Some((1, 100)),
             )
             .await;
         assert_eq!(
@@ -1652,16 +1651,19 @@ mod tests {
                             bundle_id: Some("si.goat.goat2".into()),
                             team_id: Some("U9ATA49N28".into()),
                         },
-                        Some(std::path::PathBuf::from("/Applications/GOAT 2.app/Contents/MacOS/GOAT 2")),
+                        Some(ExeIdentity {
+                            path: std::path::PathBuf::from("/Applications/GOAT 2.app/Contents/MacOS/GOAT 2"),
+                            dev_ino: Some((1, 100)),
+                        }),
                     )
                 },
-                |_| true,
+                |_| Some((1, 100)),
             )
             .await;
         assert_eq!(probes.load(Ordering::SeqCst), 2);
         assert!(matches!(second, HostTcc::Responsible { bundle_id: Some(_), .. }));
 
-        // 2. While path still exists on disk, positive Responsible answer is reused without re-probing.
+        // 2. While path still matches (dev, ino) on disk, positive Responsible answer is reused without re-probing.
         let p3 = Arc::clone(&probes);
         let third = cache
             .get_or_probe(
@@ -1669,16 +1671,15 @@ mod tests {
                     p3.fetch_add(1, Ordering::SeqCst);
                     (HostTcc::Unknown, None)
                 },
-                |_| true,
+                |_| Some((1, 100)),
             )
             .await;
         assert_eq!(probes.load(Ordering::SeqCst), 2);
         assert_eq!(third, second);
 
-        // 3. Once the executable vanishes on disk (post-boot update swap), cache invalidates and re-probes.
-        let path_alive = AtomicBool::new(false);
+        // 3. Atomic bundle swap (same pathname, NEW inode (1, 200)) invalidates cache and re-probes!
         let p4 = Arc::clone(&probes);
-        let fourth = cache
+        let swapped = cache
             .get_or_probe(
                 move || {
                     p4.fetch_add(1, Ordering::SeqCst);
@@ -1690,10 +1691,36 @@ mod tests {
                         None,
                     )
                 },
-                |_| path_alive.load(Ordering::SeqCst),
+                |_| Some((1, 200)),
             )
             .await;
         assert_eq!(probes.load(Ordering::SeqCst), 3);
+        assert_eq!(
+            swapped,
+            HostTcc::UnlinkedBundle {
+                pid: 77,
+                last_errno: 2
+            }
+        );
+
+        // 4. Unlinked executable (None / ENOENT) also re-probes cleanly.
+        let p5 = Arc::clone(&probes);
+        let fourth = cache
+            .get_or_probe(
+                move || {
+                    p5.fetch_add(1, Ordering::SeqCst);
+                    (
+                        HostTcc::UnlinkedBundle {
+                            pid: 77,
+                            last_errno: 2,
+                        },
+                        None,
+                    )
+                },
+                |_| None,
+            )
+            .await;
+        assert_eq!(probes.load(Ordering::SeqCst), 4);
         assert_eq!(
             fourth,
             HostTcc::UnlinkedBundle {

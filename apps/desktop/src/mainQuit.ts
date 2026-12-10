@@ -165,8 +165,7 @@ export function createMainQuit(ctx: MainQuitContext): {
         const pid = ctx.supervisor.state.mode === "owned" ? ctx.supervisor.state.pid : null;
         await Promise.allSettled([
           ctx.supervisor.stop(),
-          ...(ctx.isInstalled() ? [ctx.shell().stop()] : []),
-          ...(ctx.isInstalled() && ctx.updater().isQuittingForUpdate() && pid !== null ? [ctx.updater().stopOwnedEngineGroups?.(ctx.dataDir, pid)] : []),
+          ...(ctx.isInstalled() ? [ctx.shell().stop(), ...(pid !== null && ctx.updater().isQuittingForUpdate() ? [ctx.updater().stopOwnedEngineGroups?.(ctx.dataDir, pid)] : [])] : []),
         ]);
         hostStopped = true;
         ctx.log("quit: host stopped or disconnected");

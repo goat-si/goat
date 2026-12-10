@@ -349,24 +349,38 @@ try {
   $info.WorkingDirectory = $neutralDir
   $installer = [System.Diagnostics.Process]::Start($info)
   if (-not $installer.WaitForExit($InstallerTimeoutSeconds * 1000)) {
-    # W7 + transactional recovery proof: kill stalled installer tree, confirm exit, restore intact backup if needed.
+    # W7 + transactional recovery proof (C-Gate P1 #4): kill stalled installer tree, confirm actual exit,
+    # and fail closed unless the installer exited cleanly AND an intact backup with our marker was restored.
     Write-Log "the installer stalled after $InstallerTimeoutSeconds s; terminating process tree pid $($installer.Id)"
-    try { & taskkill.exe /PID $installer.Id /T /F 2>$null | Out-Null } catch { }
-    try { [void]$installer.WaitForExit(10000) } catch { }
+    $killExit = -1
+    try {
+      & taskkill.exe /PID $installer.Id /T /F 2>$null | Out-Null
+      $killExit = $LASTEXITCODE
+    } catch { }
+    $installerExited = $false
+    try { $installerExited = $installer.WaitForExit(10000) } catch { }
+    if (-not $installerExited) {
+      try { $installerExited = $installer.HasExited } catch { }
+    }
+    if (-not $installerExited) {
+      Write-Log "stalled installer pid $($installer.Id) did not exit after taskkill (exit $killExit); refusing to relaunch"
+      Write-Result -HelperExitCode 4 -Reason 'installer-timeout' -Detail 'installer process could not be stopped; reinstall manually'
+      Release-Lock
+      exit 4
+    }
     $mainExePath = [IO.Path]::Combine($installDir, $ExeName)
     $oldDir = $installDir.TrimEnd('\') + '.update-old'
     $oldExePath = [IO.Path]::Combine($oldDir, $ExeName)
+    $oldMarkerPath = [IO.Path]::Combine($oldDir, '.goat2-update-backup')
     $restored = $false
-    if (-not (Test-Path -LiteralPath $installDir) -and (Test-Path -LiteralPath $oldExePath -PathType Leaf)) {
+    if (-not (Test-Path -LiteralPath $installDir) -and (Test-Path -LiteralPath $oldExePath -PathType Leaf) -and (Test-Path -LiteralPath $oldMarkerPath -PathType Leaf)) {
       try {
         [IO.Directory]::Move($oldDir, $installDir)
         $restored = (Test-Path -LiteralPath $mainExePath -PathType Leaf)
-        if ($restored) { Write-Log "restored $oldDir to $installDir after installer timeout" }
+        if ($restored) { Write-Log "restored verified backup $oldDir to $installDir after installer timeout" }
       } catch {
         Write-Log ('could not restore backup after installer timeout: ' + $_.Exception.Message)
       }
-    } elseif (Test-Path -LiteralPath $mainExePath -PathType Leaf) {
-      $restored = $true
     }
     if ($restored) {
       Write-Result -HelperExitCode 4 -Reason 'installer-timeout'

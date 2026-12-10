@@ -807,7 +807,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
           flexDirection: hostedSnap.active ? "column" : undefined,
         }}
       >
-        {!scene && !isHostedLive && !workspaceBlocked ? (
+        {!isHostedLive && !workspaceBlocked ? (
           <V1Boundary style={{ display: "contents" }}>
             <UpdateRecoveryBanner />
           </V1Boundary>

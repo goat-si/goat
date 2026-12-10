@@ -6,7 +6,7 @@ export const SWAP_LOCK_FILENAME = "swap.lock";
 export const SWAP_LOCK_WAIT_TIMEOUT_MS = 15_000;
 export const SWAP_LOCK_POLL_MS = 150;
 export const SWAP_LOCK_NO_HELPER_GRACE_MS = 10_000;
-export const SWAP_LOCK_TTL_MS = 60_000;
+export const SWAP_LOCK_TTL_MS = 1_020_000;
 
 export interface SwapLockRecord {
   readonly generation: string;
@@ -161,17 +161,25 @@ export function guardBootDuringActiveSwapSync(
   const init = readLockSync(lockPath);
   if (init !== "missing") {
     if (init === null) {
-      try { unlinkSync(lockPath); cleanedStaleSwapLock = true; } catch { /* ignore */ }
+      // Never unlink a potentially in-flight unreadable lock unless it aged past the grace window.
+      let mtimeMs = now();
+      try { mtimeMs = lstatSync(lockPath).mtimeMs; } catch { /* absent */ }
+      if (now() - mtimeMs > SWAP_LOCK_NO_HELPER_GRACE_MS) {
+        try { unlinkSync(lockPath); cleanedStaleSwapLock = true; } catch { /* ignore */ }
+      } else {
+        return { action: "exit", reason: "swap-lock-unreadable-fail-closed" };
+      }
     } else if (isStaleLock(init, now(), alive)) {
       cleanedStaleSwapLock = rmLockIfGen(lockPath, init.generation);
-    } else if (init.targetVersion !== currentVersion) {
+    } else if (init.relaunchedAtMs === undefined) {
+      // Active swap lock (even if versions match): wait without acquiring SingletonLock until swap completes.
       const deadline = now() + SWAP_LOCK_WAIT_TIMEOUT_MS;
       while (now() < deadline) {
         sleep(SWAP_LOCK_POLL_MS);
         const cur = readLockSync(lockPath);
         if (cur === "missing") return { action: "exit", reason: "swap-completed-during-wait" };
-        if (cur === null || isStaleLock(cur, now(), alive)) {
-          if (cur !== null) rmLockIfGen(lockPath, cur.generation);
+        if (cur !== null && isStaleLock(cur, now(), alive)) {
+          rmLockIfGen(lockPath, cur.generation);
           if (platform === "darwin" && init.targetPath.endsWith(".app")) {
             if (deps.spawnRelaunch) deps.spawnRelaunch(init.targetPath);
             else try { spawn("open", ["-n", init.targetPath], { detached: true, stdio: "ignore", windowsHide: true }).unref(); } catch { /* best effort */ }

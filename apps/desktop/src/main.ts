@@ -906,11 +906,11 @@ const boot = () => {
     if (subsystemsInstalled && liveAppWindows().length === 0) createWindow();
   });
 };
-const ud = app.getPath("userData");
-if (existsSync(join(ud, "updates", "swap.lock")) || existsSync(join(ud, "SingletonLock"))) {
+const ud = app.getPath("userData"), sl = join(ud, "updates/swap.lock"), go = (x: boolean) => (x ? app.exit(0) : boot());
+if (existsSync(sl) || existsSync(join(ud, "SingletonLock"))) {
   void import("./updates/swapBootGuardBoot.ts")
-    .then((m) => (m.guardBootDuringActiveSwapSync(ud, process.execPath, app.getVersion(), { log }).action === "exit" ? app.exit(0) : boot()))
-    .catch(boot);
+    .then((m) => go(m.guardBootDuringActiveSwapSync(ud, process.execPath, app.getVersion(), { log }).action === "exit"))
+    .catch(() => go(existsSync(sl)));
 } else boot();
 
 app.on("window-all-closed", () => {

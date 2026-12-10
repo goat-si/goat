@@ -13,7 +13,7 @@ import {
   type PreparedUpdateHandle,
 } from "./prepareInPlaceUpdate.ts";
 import { acquireSwapLock, releaseSwapLock, SWAP_LOCK_TTL_MS, updateSwapLockHelper } from "./swapBootGuard.ts";
-import { helperEnvironment, SWAP_HELPER_SCRIPT } from "./swapHelperScript.ts";
+import { helperEnvironment, SWAP_HELPER_MAX_WAIT_S, SWAP_HELPER_SCRIPT } from "./swapHelperScript.ts";
 import { HELPER_PID_FILENAME } from "./updateLeftovers.ts";
 import { startWindowsUpdateInstall } from "./windowsUpdateInstaller.ts";
 
@@ -133,6 +133,9 @@ export async function handoffPreparedUpdate(
     }
 
     const nowMs = Date.now();
+    const waitSeconds = Math.max(0, Math.floor(request.waitSeconds ?? 0));
+    const effectiveWaitS = waitSeconds > 0 ? waitSeconds : SWAP_HELPER_MAX_WAIT_S;
+    const lockTtlMs = Math.max(SWAP_LOCK_TTL_MS, (effectiveWaitS + 120) * 1000);
     swapGeneration = randomUUID();
     const swapLockPath = await acquireSwapLock(request.updatesDir, {
       generation: swapGeneration,
@@ -141,11 +144,10 @@ export async function handoffPreparedUpdate(
       targetPath: handle.targetPath,
       targetVersion: handle.version,
       createdAtMs: nowMs,
-      deadlineMs: nowMs + SWAP_LOCK_TTL_MS,
+      deadlineMs: nowMs + lockTtlMs,
     });
 
     const logPath = join(request.updatesDir, SWAP_HELPER_LOG_FILENAME);
-    const waitSeconds = Math.max(0, Math.floor(request.waitSeconds ?? 0));
     const cancelPath = join(handle.stagingDir, "cancel");
     const shArgs = [
       "-c",
@@ -172,6 +174,7 @@ export async function handoffPreparedUpdate(
       request.userDataDir ?? dirname(request.updatesDir),
       request.platform === "linux" && typeof request.env["APPDIR"] === "string" ? request.env["APPDIR"] : "",
       `${handle.stagedDevIno.dev}:${handle.stagedDevIno.ino}`,
+      `${handle.targetDevIno.dev}:${handle.targetDevIno.ino}`,
     ];
 
     const useSystemd = await shouldUseSystemdRun(request.platform, request.env, deps);

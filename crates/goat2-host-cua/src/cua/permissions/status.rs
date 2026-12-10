@@ -14,6 +14,38 @@ use super::signature::{
     evaluate_goat_identity, is_dev_goat_bundle_id,
 };
 
+/// On-disk executable identity `(path, dev, ino)` used to detect both unlinking (`ENOENT`)
+/// and atomic in-place bundle replacement (`renameatx_np`, same path with a new inode).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExeIdentity {
+    pub path: std::path::PathBuf,
+    pub dev_ino: Option<(u64, u64)>,
+}
+
+/// Reads `(dev, ino)` via `symlink_metadata` on Unix (or existence marker on non-Unix).
+pub fn read_path_dev_ino(path: &std::path::Path) -> Option<(u64, u64)> {
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Some((meta.dev(), meta.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = meta;
+        Some((0, 0))
+    }
+}
+
+/// Pure check that an on-disk [ExeIdentity] still matches its recorded `(dev, ino)`.
+pub fn exe_identity_matches(expected: &ExeIdentity, current_dev_ino: Option<(u64, u64)>) -> bool {
+    match (expected.dev_ino, current_dev_ino) {
+        (Some(exp), Some(cur)) => exp == cur,
+        (None, Some(_)) => true,
+        (_, None) => false,
+    }
+}
+
 /// Result of resolving the on-disk executable path for a running PID (`proc_pidpath`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ExecutableLookup {
@@ -95,17 +127,64 @@ impl HostTcc {
         }
     }
 
-    /// Reads this process's own answer along with its responsible executable path (for cache re-verification).
-    pub fn current_with_path() -> (Self, Option<std::path::PathBuf>) {
+    /// Reads this process's own answer along with its responsible executable identity (path + dev/ino
+    /// for cache re-verification against both unlinking and atomic in-place bundle replacement).
+    pub fn current_with_path() -> (Self, Option<ExeIdentity>) {
         #[cfg(target_os = "macos")]
         {
+            static BOOT_RESPONSIBLE_EXE: std::sync::OnceLock<(u32, ExeIdentity)> =
+                std::sync::OnceLock::new();
             // SAFETY: both calls only read kernel state for a pid; getpid cannot fail and a
             // failed lookup returns <= 0, which is handled.
             let responsible = unsafe { responsibility_get_pid_responsible_for_pid(libc::getpid()) };
             match u32::try_from(responsible) {
                 Ok(pid) if pid > 1 => {
                     let lookup = lookup_executable_of(pid);
-                    Self::from_responsible_lookup(pid, lookup, signature_of_main_executable)
+                    if let ExecutableLookup::Path(ref exe) = lookup {
+                        let current_dev_ino = read_path_dev_ino(exe);
+                        if current_dev_ino.is_none() {
+                            return (
+                                HostTcc::UnlinkedBundle {
+                                    pid,
+                                    last_errno: libc::ENOENT,
+                                },
+                                None,
+                            );
+                        }
+                        let (boot_pid, boot_id) = BOOT_RESPONSIBLE_EXE.get_or_init(|| {
+                            (
+                                pid,
+                                ExeIdentity {
+                                    path: exe.clone(),
+                                    dev_ino: current_dev_ino,
+                                },
+                            )
+                        });
+                        if *boot_pid == pid
+                            && (boot_id.path != *exe
+                                || !exe_identity_matches(boot_id, current_dev_ino))
+                        {
+                            return (
+                                HostTcc::UnlinkedBundle {
+                                    pid,
+                                    last_errno: libc::ENOENT,
+                                },
+                                None,
+                            );
+                        }
+                        let (tcc, path) =
+                            Self::from_responsible_lookup(pid, lookup, signature_of_main_executable);
+                        return (
+                            tcc,
+                            path.map(|p| ExeIdentity {
+                                path: p,
+                                dev_ino: current_dev_ino,
+                            }),
+                        );
+                    }
+                    let (tcc, _) =
+                        Self::from_responsible_lookup(pid, lookup, signature_of_main_executable);
+                    (tcc, None)
                 }
                 _ => (HostTcc::Unknown, None),
             }
