@@ -1040,12 +1040,12 @@ async fn speech_ws_concurrent_two_session_gpu_crash_retries_both_on_cpu() {
     let (port, server) = spawn_speech_server(service.clone()).await;
 
     let (mut ws_a, _) = tokio_tungstenite::connect_async(format!(
-        "ws://127.0.0.1:{port}/ws/speech/conc-a?token=tok-conc"
+        "ws://127.0.0.1:{port}/ws/speech/conc-a?token=tok-conc&remoteAudio=true"
     ))
     .await
     .expect("ws a");
     let (mut ws_b, _) = tokio_tungstenite::connect_async(format!(
-        "ws://127.0.0.1:{port}/ws/speech/conc-b?token=tok-conc"
+        "ws://127.0.0.1:{port}/ws/speech/conc-b?token=tok-conc&remoteAudio=true"
     ))
     .await
     .expect("ws b");
@@ -2655,9 +2655,10 @@ for line in sys.stdin:
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
-    assert_eq!(requests.len(), 4);
-    assert_eq!(requests[3]["kind"], "transcribe");
-    assert_eq!(requests[3]["sampleRateHz"], 24_000);
+    // Turn 2 reuses the warm resident worker from turn 1 without a second `load` request.
+    assert_eq!(requests.len(), 3);
+    assert_eq!(requests[2]["kind"], "transcribe");
+    assert_eq!(requests[2]["sampleRateHz"], 24_000);
 }
 
 struct PausedModelSource {

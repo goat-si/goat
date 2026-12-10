@@ -50,6 +50,10 @@ fn a_prompt_whose_answer_fails_before_the_verdict_is_unknown_unless_never_writte
         Some(PromptNotSent::Refused)
     ));
     assert!(matches!(
+        failed_before_verdict(Ok(Sent::Withdrawn)),
+        Some(PromptNotSent::Stopped)
+    ));
+    assert!(matches!(
         failed_before_verdict(Err(TryRecvError::Closed)),
         Some(PromptNotSent::NotWritten)
     ));

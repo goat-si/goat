@@ -148,8 +148,8 @@ export function V1UsageScreen({
   const timeZone = useSyncExternalStore(NO_TIME_ZONE_EVENTS, resolveBrowserTimeZone, resolveBrowserTimeZone);
 
   const handleTabChange = (nextTab: UsageTab) => {
-    // Remaining judges reading age at the moment it is shown (v1 UsagePage.tsx:248-249 setLimitsNow on "limits").
-    if (nextTab === "remaining" && fixedNow === undefined) setRefreshTickNow(Date.now());
+    // Refresh clock on tab switch so both Remaining freshness and Tokens & cost day boundaries stay current.
+    if (fixedNow === undefined) setRefreshTickNow(Date.now());
     if (usageScope) usageScope.onTabChange(nextTab);
     else setLocalTab(nextTab);
     persistUsagePreferences(nextTab, tokensMetric, hiddenProviders);
@@ -263,12 +263,20 @@ export function V1UsageScreen({
         hiddenProviders: effectiveHiddenProviders,
       })
     : null;
+  const parsedLedgerGeneratedAt =
+    usageLedger?.generatedAt !== undefined ? Date.parse(usageLedger.generatedAt) : Number.NaN;
+  const chartNow =
+    fixedNow !== undefined
+      ? fixedNow
+      : Number.isFinite(parsedLedgerGeneratedAt)
+        ? parsedLedgerGeneratedAt
+        : now;
   const chartSeries = ledgerBucket
     ? buildLedgerDailyChartSeries(
         ledgerBucket,
         effectiveHiddenProviders,
         range,
-        now,
+        chartNow,
         fixedNow !== undefined ? "UTC" : timeZone,
       )
     : null;

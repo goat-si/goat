@@ -200,6 +200,9 @@ impl CuaAppEngine {
                 .or_else(|| rows.iter().find(matches_name))
                 .and_then(extract)
         });
+        if let Some(error) = crate::cua::desktop::webapp_shim::refusal(app_bundle.as_deref()) {
+            return Err(app_error(&error));
+        }
         if let Some(app) = &app_bundle {
             self.approved(inner, ctx, app).await?;
         }
@@ -271,7 +274,9 @@ impl CuaAppEngine {
                     "Pass windowId from screen.discover().",
                 ));
             }
-            let pid = *live_pids.iter().next().expect("single live pid");
+            let Some(&pid) = live_pids.iter().next() else {
+                return Err(app_error(&fail("target_missing", "")));
+            };
             let app_row = matching_rows.first().copied();
             let row_bundle = app_row
                 .and_then(|r| {
@@ -286,6 +291,9 @@ impl CuaAppEngine {
                 })
                 .map(str::to_owned)
                 .or(bundle_id.clone());
+            if let Some(error) = crate::cua::desktop::webapp_shim::refusal(row_bundle.as_deref()) {
+                return Err(app_error(&error));
+            }
             let app_id = row_bundle
                 .clone()
                 .or(name.clone())
@@ -349,8 +357,11 @@ impl CuaAppEngine {
                 image: None,
             });
         }
-        let only_pid = (listed.as_ref().is_some_and(Value::is_array) && pids.len() == 1)
-            .then(|| *pids.iter().next().expect("one"));
+        let only_pid = if listed.as_ref().is_some_and(Value::is_array) && pids.len() == 1 {
+            pids.iter().next().copied()
+        } else {
+            None
+        };
         let filter = match (only_pid, &bundle_id) {
             (Some(pid), _) => Some(json!({"pid": pid})),
             (None, Some(b)) if !listed.as_ref().is_some_and(Value::is_array) => {
@@ -488,6 +499,9 @@ impl CuaAppEngine {
             })
             .map(str::to_owned)
             .or(bundle_id.clone());
+        if let Some(error) = crate::cua::desktop::webapp_shim::refusal(row_bundle.as_deref()) {
+            return Err(app_error(&error));
+        }
         let app_id = row_bundle
             .clone()
             .or(name.clone())

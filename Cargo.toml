@@ -25,6 +25,7 @@ goat2-engine-claude = { path = "crates/goat2-engine-claude" }
 goat2-engine-codex = { path = "crates/goat2-engine-codex" }
 goat2-engine-cursor = { path = "crates/goat2-engine-cursor" }
 goat2-engine-sdk = { path = "crates/goat2-engine-sdk" }
+goat2-engine-opencode = { path = "crates/goat2-engine-opencode" }
 goat2-fleet = { path = "crates/goat2-fleet" }
 goat2-host = { path = "crates/goat2-host" }
 goat2-memory = { path = "crates/goat2-memory" }
@@ -46,6 +47,7 @@ goat2-host-checkpoint = { path = "crates/goat2-host-checkpoint" }
 goat2-host-skills = { path = "crates/goat2-host-skills" }
 goat2-host-channels = { path = "crates/goat2-host-channels" }
 goat2-host-speech = { path = "crates/goat2-host-speech" }
+goat2-host-media-gen = { path = "crates/goat2-host-media-gen" }
 goat2-host-diagnostics = { path = "crates/goat2-host-diagnostics" }
 goat2-host-screen = { path = "crates/goat2-host-screen" }
 goat2-host-assets = { path = "crates/goat2-host-assets" }

@@ -998,23 +998,58 @@ async fn shutdown_after_the_helper_exited_joins_the_bridge_loops_it_ended() {
     assert_released(&h, &rt);
 }
 
+/// Host::shutdown stops background waits, engines, checkpoints and bots before the Slack runtime.
+/// A restart falling due in that window (here: at once) never starts a bridge, so a quitting host
+/// takes no new lease.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn shutdown_during_the_restart_delay_never_starts_the_bridge_again() {
+    /// A background wait whose drop blocks until released: Host::shutdown, which aborts and
+    /// joins background waits right after it fences bridge starts, stays there until then.
+    struct HoldShutdown(
+        Option<tokio::sync::oneshot::Sender<()>>,
+        std::sync::mpsc::Receiver<()>,
+    );
+    impl Drop for HoldShutdown {
+        fn drop(&mut self) {
+            if let Some(held) = self.0.take() {
+                let _ = held.send(());
+            }
+            // Returns once released, or at once if the test ended (its sender dropped).
+            let _ = self.1.recv();
+        }
+    }
     let h = harness().await;
     handle_command(&h.host, configure(true)).await.unwrap();
     let rt = runtime(&h.host).unwrap();
-    rt.set_restart_delay(Duration::from_millis(1_500));
+    rt.set_restart_delay(Duration::ZERO);
     let first = rt.running_lease(DEFAULT_CONNECTION_ID).unwrap();
+    let (held_tx, held) = tokio::sync::oneshot::channel();
+    let (release, release_rx) = std::sync::mpsc::channel();
+    let hold = HoldShutdown(Some(held_tx), release_rx);
+    h.host.spawn_background_wait(async move {
+        let _hold = hold;
+        std::future::pending::<()>().await;
+    });
+    let host = h.host.clone();
+    let shutdown = tokio::spawn(async move { host.shutdown().await });
+    tokio::time::timeout(Duration::from_secs(30), held)
+        .await
+        .expect("host shutdown reaches its background waits")
+        .unwrap();
+    // Shutdown is held: the lease is lost, the bridge goes down and its restart is due at once.
+    // The fence leaves that restart pending, so seeing it pending proves the loss was handled.
     h.emit(lease_lost_event(first));
-    // The old bridge is down and the restart is waiting.
     wait_for(|| {
-        rt.running_lease(DEFAULT_CONNECTION_ID)
-            .is_none()
+        rt.restarting
+            .lock()
+            .unwrap()
+            .contains(DEFAULT_CONNECTION_ID)
             .then_some(())
     })
     .await;
-    h.host.shutdown().await;
-    tokio::time::sleep(Duration::from_millis(2_500)).await;
+    assert!(rt.running_lease(DEFAULT_CONNECTION_ID).is_none());
+    release.send(()).unwrap();
+    shutdown.await.unwrap();
     assert_eq!(h.calls("slack/start").len(), 1, "no start after shutdown");
     assert!(rt.running_lease(DEFAULT_CONNECTION_ID).is_none());
 }

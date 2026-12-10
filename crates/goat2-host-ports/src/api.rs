@@ -43,9 +43,28 @@ pub struct ArtifactUpdate {
 pub type DismissReceiver =
     tokio::sync::broadcast::Receiver<goat2_host_kit::notification_dismiss::NotificationDismissal>;
 
+/// Thread workspace and runtime mode context resolved by the host for media generation.
+#[derive(Debug, Clone)]
+pub struct MediaCallerContext {
+    pub workspace_root: Option<std::path::PathBuf>,
+    pub runtime_mode: goat2_contracts::RuntimeMode,
+    pub is_plan_mode: bool,
+}
+
 /// What the WebSocket module needs from the host.
 #[async_trait]
 pub trait WsHost: Send + Sync + 'static {
+    /// Live shared asset service for persisting generated media blobs and minting URLs.
+    fn asset_service(&self) -> Option<Arc<goat2_host_assets::assets::AssetService>> {
+        None
+    }
+    /// Workspace root and runtime mode for `thread_id`, used by media-gen save-path checks.
+    async fn thread_media_context(
+        &self,
+        _thread_id: &goat2_contracts::ThreadId,
+    ) -> Option<MediaCallerContext> {
+        None
+    }
     /// Host-owned root for local storage measurement.
     fn storage_measure_dir(&self) -> Option<std::path::PathBuf> {
         None
@@ -982,6 +1001,14 @@ pub trait McpHost: Send + Sync + 'static {
     /// Where keyed call outcomes are kept across restarts (`<dataDir>/mcp-keys/mcp-keys.sqlite`); None
     /// keeps them in memory for this start only.
     fn data_dir(&self) -> Option<std::path::PathBuf> {
+        None
+    }
+    /// Live shared asset service for persisting generated media blobs under the host's index lock.
+    fn asset_service(&self) -> Option<Arc<goat2_host_assets::assets::AssetService>> {
+        None
+    }
+    /// Resolved workspace root and runtime mode for the calling thread.
+    async fn media_caller_context(&self, _caller: &Caller) -> Option<MediaCallerContext> {
         None
     }
     /// The host's own keyed-record store, shared with its commands; None opens one from

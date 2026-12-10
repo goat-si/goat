@@ -1,0 +1,86 @@
+{
+  "name": "bitbucket pr-reviewer-candidates",
+  "provider": "bitbucket",
+  "rpc": {
+    "method": "pr.reviewer_candidates",
+    "params": {
+      "cwd": "/",
+      "host": "{{host}}",
+      "repository": "acme/web",
+      "number": 7,
+      "credential": {
+        "provider": "bitbucket",
+        "origin": "{{origin}}",
+        "account": "person@example.test",
+        "sourceFingerprint": "fixture",
+        "value": "{{token}}",
+        "secretKind": "accessToken"
+      }
+    },
+    "result": {
+      "candidates": [
+        {
+          "login": "bo",
+          "name": null,
+          "avatarUrl": null,
+          "id": "{b}",
+          "kind": "user",
+          "isRequested": true
+        },
+        {
+          "login": "Cy",
+          "name": "Cy",
+          "avatarUrl": "https://avatars.example/cy.png",
+          "id": "{c}",
+          "kind": "user",
+          "isRequested": false
+        }
+      ],
+      "truncated": true
+    }
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "/2.0/repositories/acme/web/pullrequests/7",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "*/*"
+        },
+        "body": ""
+      },
+      "response": {
+        "status": 200,
+        "headers": [
+          [
+            "content-type",
+            "application/json"
+          ]
+        ],
+        "body": "{\"id\":7,\"title\":\"Change 7\",\"description\":\"Body\",\"state\":\"OPEN\",\"created_on\":\"2026-01-01T00:00:00.123456+00:00\",\"updated_on\":\"2026-01-02T00:00:00+00:00\",\"author\":{\"nickname\":\"ann\",\"display_name\":\"Ann\",\"uuid\":\"{a}\",\"links\":{\"avatar\":{\"href\":\"https://avatars.example/ann.png\"}}},\"source\":{\"branch\":{\"name\":\"feature\"},\"commit\":{\"hash\":\"abcdef0\"},\"repository\":{\"full_name\":\"acme/web\"}},\"destination\":{\"branch\":{\"name\":\"main\"}},\"reviewers\":[{\"display_name\":\"Bo\",\"nickname\":\"bo\",\"uuid\":\"{b}\"}],\"participants\":[{\"user\":{\"nickname\":\"bo\",\"display_name\":\"Bo\"},\"role\":\"REVIEWER\",\"approved\":true,\"state\":\"approved\",\"participated_on\":\"2026-01-03T00:00:00+00:00\"}],\"links\":{\"html\":{\"href\":\"{{origin}}/acme/web/pull-requests/7\"}}}"
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/2.0/workspaces/acme/members?pagelen=50",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "*/*"
+        },
+        "body": ""
+      },
+      "response": {
+        "status": 200,
+        "headers": [
+          [
+            "content-type",
+            "application/json"
+          ]
+        ],
+        "body": "{\"values\":[{\"user\":{\"nickname\":\"ann\",\"display_name\":\"Ann\",\"uuid\":\"{a}\"}},{\"user\":{\"nickname\":\"bo\",\"uuid\":\"{b}\"}},{\"user\":{\"display_name\":\"Cy\",\"uuid\":\"{c}\",\"links\":{\"avatar\":{\"href\":\"https://avatars.example/cy.png\"}}}},{\"user\":{\"nickname\":\"nobody\"}}],\"next\":\"{{origin}}/2.0/workspaces/acme/members?page=2\"}"
+      }
+    }
+  ]
+}

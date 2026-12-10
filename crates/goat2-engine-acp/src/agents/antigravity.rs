@@ -263,6 +263,9 @@ pub struct Antigravity {
     /// Explicitly configured binary path (`GOAT2_ANTIGRAVITY_BIN`): never silently fall back to
     /// `PATH` or `~/.local/bin/agy` if this explicit path is missing.
     pub custom_binary: bool,
+    /// True for added (non-default) Antigravity instances, which always use isolated profile
+    /// credentials instead of sharing the system `agy` CLI login.
+    pub extra_instance: bool,
 }
 
 impl std::fmt::Debug for Antigravity {
@@ -292,6 +295,12 @@ impl Antigravity {
         self.launch
             .as_ref()
             .is_some_and(|l| l.installation.harness_path.is_none())
+    }
+
+    fn effective_auth(&self) -> AntigravityAuthConfig {
+        let mut auth = self.auth.clone();
+        auth.credential_storage = auth.effective_storage(!self.extra_instance, self.is_cli());
+        auth
     }
 
     fn runtime_version(&self) -> Option<&str> {
@@ -429,10 +438,20 @@ impl AcpFlavor for Antigravity {
             .clone()
             .unwrap_or_else(|| std::env::vars().collect());
         let profile = launch.profile.clone().with_linux_ca_bundle(&base_env);
+        let effective_auth = self.effective_auth();
+        if effective_auth.auth_method.uses_browser() {
+            antigravity_auth::clear_stale_override_auth_state(&profile.acp_directory);
+            if effective_auth.credential_storage
+                == antigravity_auth::AntigravityCredentialStorage::SystemCli
+                && let Some(home) = profile.user_home.as_deref()
+            {
+                antigravity_auth::sync_system_login_file_into_profile(&profile.acp_directory, home);
+            }
+        }
         let environment = antigravity_auth::antigravity_environment(
             &profile,
             &base_env,
-            &self.auth,
+            &effective_auth,
             launch.runtime_temp_directory.as_deref(),
         );
         let mut executable = launch.installation.executable_path.clone();
@@ -501,14 +520,17 @@ impl AcpFlavor for Antigravity {
             goat1_homes: launch.profile.goat1_homes.clone(),
             ..AntigravityProfile::new(home, launch.profile.browser_command.clone())
         };
+        let mut isolated_auth = self.auth.clone();
+        isolated_auth.credential_storage =
+            antigravity_auth::AntigravityCredentialStorage::IsolatedProfile;
         profile
-            .prepare(&self.auth)
+            .prepare(&isolated_auth)
             .map_err(|message| EngineError::Unavailable(message.to_owned()))?;
         // Best effort as in v1 (antigravityAuthSupport.ts:299-307); this crate has no log, and
         // the instance's default profile reports its failures through the host.
         let _not_linked = profile.link_user_files();
         Ok(Some(std::sync::Arc::new(Antigravity {
-            auth: self.auth.clone(),
+            auth: isolated_auth,
             launch: Some(AntigravityLaunch {
                 profile,
                 runtime_temp_directory: None,
@@ -520,19 +542,21 @@ impl AcpFlavor for Antigravity {
             accounts: self.accounts.clone(),
             auth_resolver: self.auth_resolver.clone(),
             custom_binary: self.custom_binary,
+            extra_instance: true,
         })))
     }
     fn with_target(
         &self,
         target: &goat2_engine_api::ProviderTarget,
     ) -> Result<Option<std::sync::Arc<dyn AcpFlavor>>, EngineError> {
+        let is_extra = target.home.is_some() || target.instance_id.as_str() != "antigravity";
         let resolved_auth = self
             .auth_resolver
             .as_ref()
             .and_then(|resolve| resolve(target.instance_id.as_str()));
-        let auth = resolved_auth.clone().unwrap_or_else(|| self.auth.clone());
+        let mut auth = resolved_auth.clone().unwrap_or_else(|| self.auth.clone());
         let Some(launch) = &self.launch else {
-            if resolved_auth.is_none() || auth == self.auth {
+            if resolved_auth.is_none() || (auth == self.auth && is_extra == self.extra_instance) {
                 return Ok(None);
             }
             return Ok(Some(std::sync::Arc::new(Antigravity {
@@ -544,8 +568,11 @@ impl AcpFlavor for Antigravity {
                 accounts: self.accounts.clone(),
                 auth_resolver: self.auth_resolver.clone(),
                 custom_binary: self.custom_binary,
+                extra_instance: is_extra,
             })));
         };
+        let is_cli = launch.installation.harness_path.is_none();
+        auth.credential_storage = auth.effective_storage(!is_extra, is_cli);
         let (profile, runtime_temp_directory) = match target.home.as_deref() {
             Some(home) => (
                 AntigravityProfile {
@@ -560,13 +587,22 @@ impl AcpFlavor for Antigravity {
                 launch.runtime_temp_directory.clone(),
             ),
         };
-        if target.home.is_none() && resolved_auth.is_none() {
+        if target.home.is_none()
+            && resolved_auth.is_none()
+            && is_extra == self.extra_instance
+            && auth == self.auth
+        {
             return Ok(None);
         }
         profile
             .prepare(&auth)
             .map_err(|message| EngineError::Unavailable(message.to_owned()))?;
         let _not_linked = profile.link_user_files();
+        if auth.credential_storage == antigravity_auth::AntigravityCredentialStorage::SystemCli
+            && let Some(home) = profile.user_home.as_deref()
+        {
+            antigravity_auth::sync_system_login_file_into_profile(&profile.acp_directory, home);
+        }
         if target.home.is_some()
             && let Some(Ok(crate::agents::antigravity_goat1_sign_in::Adoption::Adopted)) =
                 profile.adopt_goat1_sign_in(target.instance_id.as_str())
@@ -591,6 +627,7 @@ impl AcpFlavor for Antigravity {
             accounts: self.accounts.clone(),
             auth_resolver: self.auth_resolver.clone(),
             custom_binary: self.custom_binary,
+            extra_instance: is_extra,
         })))
     }
     fn session_started(&self, setup: &SessionSetup, resumed: bool, agent_version: Option<&str>) {
@@ -686,17 +723,57 @@ impl AcpFlavor for Antigravity {
         Some(self.accounts.clone())
     }
     fn antigravity_auth_config(&self) -> Option<AntigravityAuthConfig> {
-        Some(self.auth.clone())
+        Some(self.effective_auth())
+    }
+    fn antigravity_credential_storage(&self) -> antigravity_auth::AntigravityCredentialStorage {
+        self.effective_auth().credential_storage
+    }
+    fn antigravity_user_home(&self) -> Option<PathBuf> {
+        self.launch
+            .as_ref()
+            .and_then(|l| l.profile.user_home.clone())
+    }
+    fn session_program_status_check(
+        &self,
+        _spec: &SessionSpec,
+    ) -> Option<std::sync::Arc<dyn Fn() -> goat2_engine_api::ProgramStatus + Send + Sync>> {
+        let profile = self.profile_key();
+        if profile.as_os_str().is_empty() {
+            return None;
+        }
+        let accounts = self.accounts.clone();
+        let started_generation = accounts.account_generation(&profile);
+        Some(std::sync::Arc::new(move || {
+            if accounts.account_generation(&profile) != started_generation {
+                goat2_engine_api::ProgramStatus::Stale
+            } else {
+                goat2_engine_api::ProgramStatus::Current
+            }
+        }))
     }
     fn account_profile(&self) -> PathBuf {
         self.profile_key()
     }
     /// agy offloads a tool's image to its brain folder and leaves the path in the result
-    /// (antigravity_media).
+    /// (antigravity_media). For verified `image-generator` subagent calls, also inspect the
+    /// host-observed child session folder recorded under `.system_generated/subagents/`.
     fn tool_result_images(&self, session_id: &str, tool: &ToolState) -> Vec<Value> {
-        super::antigravity_media::tool_result_images(
-            &self.profile_key(),
-            session_id,
+        let profile = self.profile_key();
+        let child_session =
+            super::antigravity_media::image_generator_subagent_role(tool).and_then(|role| {
+                super::antigravity_transcript::find_child_session_by_role(
+                    &profile, session_id, &role,
+                )
+            });
+        let mut sessions = vec![session_id];
+        if let Some(child) = child_session.as_deref()
+            && !child.eq_ignore_ascii_case(session_id)
+        {
+            sessions.push(child);
+        }
+        super::antigravity_media::tool_result_images_for_sessions(
+            &profile,
+            &sessions,
             &[tool.raw_output.as_ref(), tool.content.as_ref()],
         )
     }

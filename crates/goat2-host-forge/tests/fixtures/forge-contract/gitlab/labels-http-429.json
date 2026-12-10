@@ -1,0 +1,36 @@
+{
+  "name": "labels-http-429",
+  "provider": "gitlab",
+  "rpc": {
+    "method": "pr.label_candidates",
+    "params": {
+      "host": "{{host}}",
+      "repository": "team/repo",
+      "number": 7
+    },
+    "error": "rate_limited"
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7?include_diverged_commits_count=true"
+      },
+      "response": {
+        "status": 429,
+        "json": {}
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/labels?per_page=100&include_ancestor_groups=true"
+      },
+      "response": {
+        "status": 200,
+        "json": []
+      },
+      "optional": true
+    }
+  ]
+}

@@ -1,0 +1,151 @@
+{
+  "name": "azure-devops pr-diff-one-file",
+  "provider": "azure-devops",
+  "rpc": {
+    "method": "pr.diff",
+    "params": {
+      "cwd": "/",
+      "host": "{{host}}",
+      "repository": "coll/proj/_git/repo",
+      "number": 7,
+      "credential": {
+        "provider": "azure-devops",
+        "origin": "{{origin}}",
+        "account": "person@example.test",
+        "sourceFingerprint": "fixture",
+        "value": "{{token}}"
+      }
+    },
+    "result": {
+      "patch": "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\n",
+      "truncated": false,
+      "nextCursor": null
+    }
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "/coll/proj/_apis/git/repositories/repo/pullRequests/7?api-version=7.1",
+        "headers": {
+          "accept": "application/json"
+        },
+        "body": ""
+      },
+      "response": {
+        "status": 200,
+        "headers": [
+          [
+            "content-type",
+            "application/json"
+          ]
+        ],
+        "body": "{\"pullRequestId\":7,\"title\":\"Change 7\",\"description\":\"Body\",\"status\":\"active\",\"isDraft\":false,\"mergeStatus\":\"succeeded\",\"createdBy\":{\"displayName\":\"Bob\",\"uniqueName\":\"bob@example.test\"},\"reviewers\":[],\"sourceRefName\":\"refs/heads/feature\",\"targetRefName\":\"refs/heads/main\",\"creationDate\":\"2026-01-01T00:00:00Z\",\"lastMergeSourceCommit\":{\"commitId\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"url\":\"{{origin}}/coll/proj/_apis/git/repositories/repo/pullRequests/7\",\"repository\":{\"id\":\"r-id\",\"name\":\"repo\",\"project\":{\"id\":\"99999999-8888-4777-8666-555555555555\",\"name\":\"proj\"}},\"_links\":{\"web\":{\"href\":\"{{origin}}/coll/proj/_git/repo/pullrequest/7\"}}}"
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/coll/proj/_apis/git/repositories/repo/pullRequests/7/iterations?api-version=7.1",
+        "headers": {
+          "accept": "application/json"
+        },
+        "body": ""
+      },
+      "response": {
+        "status": 200,
+        "headers": [
+          [
+            "content-type",
+            "application/json"
+          ]
+        ],
+        "body": "{\"value\":[{\"id\":1,\"sourceRefCommit\":{\"commitId\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"commonRefCommit\":{\"commitId\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}]}"
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/coll/proj/_apis/git/repositories/repo/pullRequests/7/iterations/1/changes?%24top=2000&%24skip=0&api-version=7.1",
+        "headers": {
+          "accept": "application/json"
+        },
+        "body": ""
+      },
+      "response": {
+        "status": 200,
+        "headers": [
+          [
+            "content-type",
+            "application/json"
+          ]
+        ],
+        "body": "{\"changeEntries\":[{\"changeType\":\"edit\",\"item\":{\"path\":\"/a.txt\",\"objectId\":\"cccccccccccccccccccccccccccccccccccccccc\",\"originalObjectId\":\"dddddddddddddddddddddddddddddddddddddddd\",\"gitObjectType\":\"blob\"}}]}"
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/coll/proj/_apis/git/repositories/repo/blobs?api-version=7.1",
+        "headers": {
+          "accept": "application/zip",
+          "content-type": "application/json"
+        },
+        "json": [
+          "dddddddddddddddddddddddddddddddddddddddd",
+          "cccccccccccccccccccccccccccccccccccccccc"
+        ]
+      },
+      "response": {
+        "status": 404,
+        "headers": [
+          [
+            "content-type",
+            "application/json"
+          ]
+        ],
+        "body": "{\"value\":[]}"
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/coll/proj/_apis/git/repositories/repo/items?path=%2Fa.txt&versionDescriptor.versionType=commit&versionDescriptor.version=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb&includeContent=true&includeContentMetadata=true&%24format=json&api-version=7.1",
+        "headers": {
+          "accept": "application/json"
+        },
+        "body": ""
+      },
+      "response": {
+        "status": 200,
+        "headers": [
+          [
+            "content-type",
+            "application/json"
+          ]
+        ],
+        "body": "{\"content\":\"old\\n\",\"contentMetadata\":{\"isBinary\":false}}"
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/coll/proj/_apis/git/repositories/repo/items?path=%2Fa.txt&versionDescriptor.versionType=commit&versionDescriptor.version=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&includeContent=true&includeContentMetadata=true&%24format=json&api-version=7.1",
+        "headers": {
+          "accept": "application/json"
+        },
+        "body": ""
+      },
+      "response": {
+        "status": 200,
+        "headers": [
+          [
+            "content-type",
+            "application/json"
+          ]
+        ],
+        "body": "{\"content\":\"new\\n\",\"contentMetadata\":{\"isBinary\":false}}"
+      }
+    }
+  ]
+}

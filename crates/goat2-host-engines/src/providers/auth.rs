@@ -114,6 +114,176 @@ impl Providers {
         Ok(removed)
     }
 
+    /// Whether `instance_id` is currently inside an auth-transition admission barrier or awaiting
+    /// completion of a pending session recycle after a stop timeout.
+    pub fn is_auth_transition_active(&self, instance_id: &str) -> bool {
+        let state = self.state.lock().expect("providers");
+        state.auth_barriers.get(instance_id).copied().unwrap_or(0) > 0
+            || state.pending_session_recycle.contains(instance_id)
+    }
+
+    /// Acquire an admission barrier and stop all active and idle sessions bound to `instance_id`.
+    /// Fails closed (releasing the barrier) if any session fails to stop before the deadline.
+    pub async fn acquire_auth_barrier(
+        &self,
+        host: &dyn ProvidersHost,
+        instance_id: &str,
+    ) -> Result<(), ProviderRefusal> {
+        {
+            let mut state = self.state.lock().expect("providers");
+            *state
+                .auth_barriers
+                .entry(instance_id.to_owned())
+                .or_insert(0) += 1;
+        }
+        let report = host
+            .auth_transition_sessions(instance_id, crate::AuthStopMode::Hold)
+            .await;
+        if report.timed_out > 0 {
+            self.release_auth_barrier(host, instance_id).await;
+            return Err(ProviderRefusal::Internal(
+                "Timed out stopping active sessions for this provider before changing credentials. Try again."
+                    .into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Release one auth-transition barrier on `instance_id` and wake queued work once no barriers
+    /// or pending session recycles remain.
+    pub async fn release_auth_barrier(&self, host: &dyn ProvidersHost, instance_id: &str) {
+        let release_now = {
+            let mut state = self.state.lock().expect("providers");
+            let count_zero = match state.auth_barriers.get_mut(instance_id) {
+                Some(count) if *count > 1 => {
+                    *count -= 1;
+                    false
+                }
+                Some(_) => {
+                    state.auth_barriers.remove(instance_id);
+                    true
+                }
+                None => false,
+            };
+            count_zero && !state.pending_session_recycle.contains(instance_id)
+        };
+        if release_now {
+            let _ = host
+                .auth_transition_sessions(instance_id, crate::AuthStopMode::Release)
+                .await;
+        }
+    }
+
+    /// Apply a provider instance update, wrapping Antigravity auth/storage changes in an
+    /// auth-transition barrier so active sessions are stopped before config mutates.
+    pub async fn set_instance_with_auth_barrier(
+        &self,
+        host: &dyn ProvidersHost,
+        instance: ProviderInstance,
+        config: &goat2_contracts::ProviderConfigPatch,
+        environment: &[goat2_contracts::ProviderEnvironmentPatch],
+    ) -> Result<(), ProviderRefusal> {
+        let id = instance.instance_id.clone();
+        let needs_barrier =
+            crate::providers::settings::is_antigravity_auth_patch(&instance.driver, config);
+        if needs_barrier {
+            self.acquire_auth_barrier(host, &id).await?;
+        }
+        let result = self.set_instance(host, instance, config, environment);
+        if needs_barrier {
+            self.release_auth_barrier(host, &id).await;
+        }
+        result
+    }
+
+    /// Hold admission, stop all active/idle sessions on `instance_id`, then release the barrier
+    /// and wake eligible queued work. If any actor times out, retains `pending_session_recycle`
+    /// (keeping admission blocked) and performs one bounded retry before leaving the pending flag
+    /// for the next probe to retry.
+    pub(super) async fn recycle_with_auth_barrier(
+        &self,
+        host: &dyn ProvidersHost,
+        instance_id: &str,
+    ) {
+        self.state
+            .lock()
+            .expect("providers")
+            .pending_session_recycle
+            .insert(instance_id.to_owned());
+        for attempt in 0..2 {
+            match self.acquire_auth_barrier(host, instance_id).await {
+                Ok(()) => {
+                    self.state
+                        .lock()
+                        .expect("providers")
+                        .pending_session_recycle
+                        .remove(instance_id);
+                    self.release_auth_barrier(host, instance_id).await;
+                    return;
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        instance = instance_id,
+                        attempt = attempt + 1,
+                        ?err,
+                        "recycling sessions after external account change failed to stop all sessions before deadline; keeping admission blocked until retry succeeds"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Returns `Ok(true)` if this caller newly acquired the barrier for `(instance_id, flow_id)`,
+    /// or `Ok(false)` if an earlier response on the same flow already owns the barrier.
+    async fn acquire_flow_auth_barrier(
+        &self,
+        host: &dyn ProvidersHost,
+        instance_id: &str,
+        flow_id: &str,
+    ) -> Result<bool, ProviderRefusal> {
+        let _gate = self.auth_barrier_gate.lock().await;
+        let key = (instance_id.to_owned(), flow_id.to_owned());
+        if self
+            .state
+            .lock()
+            .expect("providers")
+            .auth_flow_barriers
+            .contains(&key)
+        {
+            return Ok(false);
+        }
+        self.acquire_auth_barrier(host, instance_id).await?;
+        self.state
+            .lock()
+            .expect("providers")
+            .auth_flow_barriers
+            .insert(key);
+        Ok(true)
+    }
+
+    async fn release_flow_auth_barrier(
+        &self,
+        host: &dyn ProvidersHost,
+        instance_id: &str,
+        flow_id: Option<&str>,
+    ) -> bool {
+        let Some(flow_id) = flow_id else {
+            return false;
+        };
+        let _gate = self.auth_barrier_gate.lock().await;
+        let key = (instance_id.to_owned(), flow_id.to_owned());
+        let held = self
+            .state
+            .lock()
+            .expect("providers")
+            .auth_flow_barriers
+            .remove(&key);
+        if held {
+            self.release_auth_barrier(host, instance_id).await;
+        }
+        held
+    }
+
     /// `provider_auth_start`: a running flow of the instance is returned as is (v1).
     pub async fn auth_start(
         &self,
@@ -149,12 +319,17 @@ impl Providers {
         );
         self.record_auth(host, instance_id, state.clone())?;
         if state.phase == ProviderAuthPhase::Succeeded {
+            if recycles_sessions_on_auth_change(&instance.driver) {
+                self.recycle_with_auth_barrier(host, instance_id).await;
+            }
+            invalidate_probes(&mut self.state.lock().expect("providers"), instance_id);
             self.reprobe_after_sign_in(host, instance_id);
         }
         let watching = host.clone_host();
         let id = instance_id.to_owned();
+        let driver = instance.driver.clone();
         let flow = state.flow_id.clone();
-        let task = tokio::spawn(async move { watch_auth(watching, id, flow, rx).await });
+        let task = tokio::spawn(async move { watch_auth(watching, id, driver, flow, rx).await });
         host.track(&task);
         Ok(state)
     }
@@ -169,10 +344,13 @@ impl Providers {
         let target = self
             .target_of(&instance)
             .map_err(ProviderRefusal::Internal)?;
-        let state = clean_auth(
-            instance_id,
-            bounded(factory.auth_cancel(&target, flow_id)).await?,
-        );
+        let result = bounded(factory.auth_cancel(&target, flow_id)).await;
+        if recycles_sessions_on_auth_change(&instance.driver) {
+            let _ = self
+                .release_flow_auth_barrier(host, instance_id, Some(flow_id))
+                .await;
+        }
+        let state = clean_auth(instance_id, result?);
         // Cancelling an older flow never hides the one that runs now.
         self.record_auth_if(host, instance_id, state.clone(), |current| {
             current.is_none_or(|c| c.flow_id.as_deref() == Some(flow_id))
@@ -214,13 +392,38 @@ impl Providers {
         let target = self
             .target_of(&instance)
             .map_err(ProviderRefusal::Internal)?;
-        let state = clean_auth(
-            instance_id,
-            bounded(factory.auth_respond(&target, flow_id, interaction_id, response)).await?,
-        );
+        // Hold admission and stop active/idle Antigravity sessions before exchanging the new OAuth
+        // code so no live `agy acp` process can keep hitting the previous account's quota, race a
+        // token refresh over the new credentials, or admit a turn mid-exchange.
+        let recycles = recycles_sessions_on_auth_change(&instance.driver);
+        let acquired_here = if recycles {
+            self.acquire_flow_auth_barrier(host, instance_id, flow_id)
+                .await?
+        } else {
+            false
+        };
+        let state =
+            match bounded(factory.auth_respond(&target, flow_id, interaction_id, response)).await {
+                Ok(state) => clean_auth(instance_id, state),
+                Err(err) => {
+                    // Only release if THIS call acquired the barrier (never tear down an in-flight
+                    // exchange's barrier because a concurrent duplicate response was rejected).
+                    if acquired_here {
+                        let _ = self
+                            .release_flow_auth_barrier(host, instance_id, Some(flow_id))
+                            .await;
+                    }
+                    return Err(err);
+                }
+            };
         // An answer for another flow is refused, never stored: storing it would orphan the
         // running flow (its watcher keeps only updates for its own flow id).
         if state.flow_id.as_deref() != Some(flow_id) {
+            if acquired_here {
+                let _ = self
+                    .release_flow_auth_barrier(host, instance_id, Some(flow_id))
+                    .await;
+            }
             return Err(ProviderRefusal::Internal(
                 "the driver answered for another sign-in flow".into(),
             ));
@@ -229,9 +432,17 @@ impl Providers {
         let stored = self.record_auth_if(host, instance_id, state.clone(), |current| {
             current.is_some_and(|c| c.flow_id.as_deref() == Some(flow_id) && auth_running(&c.phase))
         })?;
+        // Release the barrier immediately if the flow ended here or was already terminal; while it
+        // remains `Verifying`, `watch_auth` (or `auth_cancel`) releases it on terminal completion.
+        if recycles && (auth_terminal(&state.phase) || (!stored && acquired_here)) {
+            let _ = self
+                .release_flow_auth_barrier(host, instance_id, Some(flow_id))
+                .await;
+        }
         // Signed in at once (e.g. a key checked on submit): the provider row is checked again,
         // as watch_auth does for a success that arrives later.
         if stored && state.phase == ProviderAuthPhase::Succeeded {
+            invalidate_probes(&mut self.state.lock().expect("providers"), instance_id);
             self.reprobe_after_sign_in(host, instance_id);
         }
         Ok(state)
@@ -488,9 +699,11 @@ impl Providers {
 pub(super) async fn watch_auth(
     host: Arc<dyn ProvidersHost>,
     instance_id: String,
+    driver: String,
     flow_id: Option<String>,
     mut rx: mpsc::UnboundedReceiver<ProviderAuthState>,
 ) {
+    let recycles = recycles_sessions_on_auth_change(&driver);
     while let Some(state) = rx.recv().await {
         let providers = host.providers();
         if state.instance_id.as_str() != instance_id {
@@ -498,21 +711,47 @@ pub(super) async fn watch_auth(
             continue;
         }
         let terminal = auth_terminal(&state.phase);
-        // Stored only while this is still the instance's current flow (one lock). Once the flow
-        // has a terminal state (e.g. the Cancelled that auth_cancel recorded), a running phase
-        // the driver queued before it never brings the flow back.
-        let running = auth_running(&state.phase);
+        let succeeded = state.phase == ProviderAuthPhase::Succeeded;
+        // Stored only while this is still the instance's current non-terminal flow (one lock).
+        // Once the flow has a terminal state (e.g. Cancelled from auth_cancel or Succeeded from
+        // auth_respond), neither a running phase nor a duplicate terminal phase is stored again.
         let stored = providers
             .record_auth_if(&*host, &instance_id, state, |c| {
-                c.is_some_and(|a| a.flow_id == flow_id && !(running && auth_terminal(&a.phase)))
+                c.is_some_and(|a| a.flow_id == flow_id && !auth_terminal(&a.phase))
             })
             .unwrap_or(false);
         // Every end of a flow checks the instance again: a success to show the sign-in, any
         // other end because the flow may have stopped a probe that waited for consent, whose
         // row would otherwise stay on "Checking" (final review of c36434a8a6, finding 3).
+        if stored && succeeded {
+            if recycles {
+                let held = providers
+                    .release_flow_auth_barrier(&*host, &instance_id, flow_id.as_deref())
+                    .await;
+                if !held {
+                    providers
+                        .recycle_with_auth_barrier(&*host, &instance_id)
+                        .await;
+                }
+            }
+            invalidate_probes(
+                &mut providers.state.lock().expect("providers"),
+                &instance_id,
+            );
+        } else if stored && terminal && recycles {
+            let _ = providers
+                .release_flow_auth_barrier(&*host, &instance_id, flow_id.as_deref())
+                .await;
+        }
         if stored && terminal {
             let _ = providers.refresh(&*host, Some(&instance_id)).await;
         }
+    }
+    if recycles {
+        let _ = host
+            .providers()
+            .release_flow_auth_barrier(&*host, &instance_id, flow_id.as_deref())
+            .await;
     }
 }
 
@@ -548,6 +787,12 @@ pub(super) async fn watch_install(
             let _ = providers.refresh(&*host, None).await;
         }
     }
+}
+
+/// Whether a provider's long-lived engine sessions hold in-memory credentials that must be
+/// stopped and recycled across account switches and auth config changes.
+fn recycles_sessions_on_auth_change(driver: &str) -> bool {
+    driver == crate::engine::acp::ANTIGRAVITY
 }
 
 pub(super) fn auth_running(phase: &ProviderAuthPhase) -> bool {
@@ -652,4 +897,379 @@ pub(super) fn clean_auth(instance_id: &str, mut state: ProviderAuthState) -> Pro
         state.interaction = None;
     }
     state
+}
+
+#[cfg(test)]
+mod barrier_tests {
+    use super::*;
+    use crate::engine::fake::{FakeEngine, FakeScript};
+    use goat2_contracts::{ProviderAuthMethod, ProviderAuthResponse, ProviderInstanceId};
+    use goat2_host_store::{LaneAStore, ThreadStore};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct StalledTransitionHost {
+        providers: Arc<Providers>,
+        store: Arc<dyn ThreadStore>,
+        hold_entered: Arc<tokio::sync::Notify>,
+        release_hold: Arc<tokio::sync::Notify>,
+        hold_calls: Arc<AtomicUsize>,
+    }
+
+    #[async_trait::async_trait]
+    impl ProvidersHost for StalledTransitionHost {
+        fn track(&self, _task: &tokio::task::JoinHandle<()>) {}
+        fn publish_refreshed(&self, _id: &goat2_contracts::ThreadId) -> bool {
+            false
+        }
+        fn signin_links(&self) -> Vec<crate::SigninLink> {
+            Vec::new()
+        }
+        fn store(&self) -> &Arc<dyn ThreadStore> {
+            &self.store
+        }
+        fn providers(&self) -> &Providers {
+            &self.providers
+        }
+        fn sandbox_gate_reason(&self) -> Option<String> {
+            None
+        }
+        fn plan_mode_enabled(&self) -> bool {
+            false
+        }
+        async fn host_skills(
+            &self,
+            _driver: &str,
+            _cwd: Option<&str>,
+        ) -> Vec<goat2_contracts::ServerProviderSkill> {
+            Vec::new()
+        }
+        async fn auth_transition_sessions(
+            &self,
+            _instance_id: &str,
+            mode: crate::AuthStopMode,
+        ) -> crate::AuthSessionStopReport {
+            if mode == crate::AuthStopMode::Hold {
+                self.hold_calls.fetch_add(1, Ordering::SeqCst);
+                self.hold_entered.notify_one();
+                self.release_hold.notified().await;
+            }
+            crate::AuthSessionStopReport::default()
+        }
+        fn clone_host(&self) -> Arc<dyn ProvidersHost> {
+            Arc::new(Self {
+                providers: Arc::clone(&self.providers),
+                store: Arc::clone(&self.store),
+                hold_entered: Arc::clone(&self.hold_entered),
+                release_hold: Arc::clone(&self.release_hold),
+                hold_calls: Arc::clone(&self.hold_calls),
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn concurrent_auth_responses_wait_for_in_progress_barrier_acquisition() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = FakeEngine::new(FakeScript::default());
+        let method: ProviderAuthMethod = serde_json::from_value(serde_json::json!({
+            "id": "oauth-personal", "name": "Log in with Google", "description": null, "type": "agent"
+        }))
+        .unwrap();
+        let waiting = ProviderAuthState {
+            instance_id: ProviderInstanceId::new("antigravity"),
+            phase: ProviderAuthPhase::Waiting,
+            flow_id: Some("flow-1".into()),
+            authorization_url: None,
+            expires_at: None,
+            message: None,
+            methods: Some(vec![method.clone()]),
+            interaction: None,
+            credential_owner: None,
+        };
+        fake.set_provider_setup(Some((vec![method.clone()], waiting)), None);
+        let mut factories: BTreeMap<String, Arc<dyn EngineFactory>> = BTreeMap::new();
+        factories.insert(
+            crate::engine::acp::ANTIGRAVITY.to_owned(),
+            Arc::new(fake.clone()),
+        );
+        let providers = Arc::new(Providers::open(dir.path(), factories));
+        let (store, _) = LaneAStore::open(dir.path()).unwrap();
+        let hold_entered = Arc::new(tokio::sync::Notify::new());
+        let release_hold = Arc::new(tokio::sync::Notify::new());
+        let hold_calls = Arc::new(AtomicUsize::new(0));
+        let host = Arc::new(StalledTransitionHost {
+            providers: Arc::clone(&providers),
+            store: Arc::new(store),
+            hold_entered: Arc::clone(&hold_entered),
+            release_hold: Arc::clone(&release_hold),
+            hold_calls: Arc::clone(&hold_calls),
+        });
+
+        providers
+            .auth_start(&*host, "antigravity", Some("oauth-personal".into()))
+            .await
+            .unwrap();
+
+        let resp = || ProviderAuthResponse::Credentials {
+            values: [("code".to_owned(), "oauth-code-1".to_owned())].into(),
+        };
+        let h1 = Arc::clone(&host);
+        let p1 = Arc::clone(&providers);
+        let t1 = tokio::spawn(async move {
+            p1.auth_respond(&*h1, "antigravity", "flow-1", "int-1", resp())
+                .await
+        });
+        // Wait until first response is stalled inside `auth_transition_sessions(Hold)`.
+        hold_entered.notified().await;
+
+        let h2 = Arc::clone(&host);
+        let p2 = Arc::clone(&providers);
+        let t2 = tokio::spawn(async move {
+            p2.auth_respond(&*h2, "antigravity", "flow-1", "int-1", resp())
+                .await
+        });
+        // Second response must NOT bypass the in-progress barrier acquisition to call the driver.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(fake.auth_responses().len(), 0);
+        assert_eq!(hold_calls.load(Ordering::SeqCst), 1);
+
+        // Once the stalled stop finishes, both responses complete without duplicating Hold.
+        release_hold.notify_one();
+        t1.await.unwrap().unwrap();
+        t2.await.unwrap().unwrap();
+        assert_eq!(hold_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(fake.auth_responses().len(), 2);
+
+        // Cleanup barrier on flow cancel.
+        providers
+            .auth_cancel(&*host, "antigravity", "flow-1")
+            .await
+            .unwrap();
+        assert!(!providers.is_auth_transition_active("antigravity"));
+    }
+
+    #[tokio::test]
+    async fn duplicate_rejected_auth_response_does_not_release_verifying_barrier() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = FakeEngine::new(FakeScript::default());
+        let method: ProviderAuthMethod = serde_json::from_value(serde_json::json!({
+            "id": "oauth-personal", "name": "Log in with Google", "description": null, "type": "agent"
+        }))
+        .unwrap();
+        let waiting = ProviderAuthState {
+            instance_id: ProviderInstanceId::new("antigravity"),
+            phase: ProviderAuthPhase::Waiting,
+            flow_id: Some("flow-1".into()),
+            authorization_url: None,
+            expires_at: None,
+            message: None,
+            methods: Some(vec![method.clone()]),
+            interaction: None,
+            credential_owner: None,
+        };
+        fake.set_provider_setup(Some((vec![method.clone()], waiting)), None);
+        let mut factories: BTreeMap<String, Arc<dyn EngineFactory>> = BTreeMap::new();
+        factories.insert(
+            crate::engine::acp::ANTIGRAVITY.to_owned(),
+            Arc::new(fake.clone()),
+        );
+        let providers = Arc::new(Providers::open(dir.path(), factories));
+        let (store, _) = LaneAStore::open(dir.path()).unwrap();
+        let host = Arc::new(StalledTransitionHost {
+            providers: Arc::clone(&providers),
+            store: Arc::new(store),
+            hold_entered: Arc::new(tokio::sync::Notify::new()),
+            release_hold: Arc::new(tokio::sync::Notify::new()),
+            hold_calls: Arc::new(AtomicUsize::new(0)),
+        });
+        // Pre-notify release_hold so the first Hold does not stall.
+        host.release_hold.notify_one();
+        providers
+            .auth_start(&*host, "antigravity", Some("oauth-personal".into()))
+            .await
+            .unwrap();
+
+        let resp = || ProviderAuthResponse::Credentials {
+            values: [("code".to_owned(), "oauth-code-1".to_owned())].into(),
+        };
+        // First response succeeds and enters Verifying, owning the flow barrier.
+        let verifying = providers
+            .auth_respond(&*host, "antigravity", "flow-1", "int-1", resp())
+            .await
+            .unwrap();
+        assert_eq!(verifying.phase, ProviderAuthPhase::Verifying);
+        assert!(providers.is_auth_transition_active("antigravity"));
+
+        // Duplicate response gets rejected by the driver while verification is still in flight;
+        // the barrier MUST stay active.
+        fake.set_provider_setup(None, None);
+        let dup_err = providers
+            .auth_respond(&*host, "antigravity", "flow-1", "int-1", resp())
+            .await;
+        assert!(dup_err.is_err());
+        assert!(providers.is_auth_transition_active("antigravity"));
+
+        // Restore provider setup for cancel cleanup, then cancel releases the barrier cleanly.
+        fake.set_provider_setup(
+            Some((
+                vec![method],
+                ProviderAuthState {
+                    instance_id: ProviderInstanceId::new("antigravity"),
+                    phase: ProviderAuthPhase::Cancelled,
+                    flow_id: Some("flow-1".into()),
+                    authorization_url: None,
+                    expires_at: None,
+                    message: None,
+                    methods: None,
+                    interaction: None,
+                    credential_owner: None,
+                },
+            )),
+            None,
+        );
+        providers
+            .auth_cancel(&*host, "antigravity", "flow-1")
+            .await
+            .unwrap();
+        assert!(!providers.is_auth_transition_active("antigravity"));
+    }
+
+    #[tokio::test]
+    async fn timed_out_external_recycle_holds_admission_and_retries_on_identical_probe() {
+        struct TimeoutOnceHost {
+            providers: Arc<Providers>,
+            store: Arc<dyn ThreadStore>,
+            fail_holds: Arc<AtomicUsize>,
+            release_calls: Arc<AtomicUsize>,
+        }
+        #[async_trait::async_trait]
+        impl ProvidersHost for TimeoutOnceHost {
+            fn track(&self, _task: &tokio::task::JoinHandle<()>) {}
+            fn publish_refreshed(&self, _id: &goat2_contracts::ThreadId) -> bool {
+                false
+            }
+            fn signin_links(&self) -> Vec<crate::SigninLink> {
+                Vec::new()
+            }
+            fn store(&self) -> &Arc<dyn ThreadStore> {
+                &self.store
+            }
+            fn providers(&self) -> &Providers {
+                &self.providers
+            }
+            fn sandbox_gate_reason(&self) -> Option<String> {
+                None
+            }
+            fn plan_mode_enabled(&self) -> bool {
+                false
+            }
+            async fn host_skills(
+                &self,
+                _driver: &str,
+                _cwd: Option<&str>,
+            ) -> Vec<goat2_contracts::ServerProviderSkill> {
+                Vec::new()
+            }
+            async fn auth_transition_sessions(
+                &self,
+                _instance_id: &str,
+                mode: crate::AuthStopMode,
+            ) -> crate::AuthSessionStopReport {
+                match mode {
+                    crate::AuthStopMode::Hold => {
+                        if self.fail_holds.load(Ordering::SeqCst) > 0 {
+                            self.fail_holds.fetch_sub(1, Ordering::SeqCst);
+                            crate::AuthSessionStopReport {
+                                stopped: 0,
+                                timed_out: 1,
+                            }
+                        } else {
+                            crate::AuthSessionStopReport {
+                                stopped: 1,
+                                timed_out: 0,
+                            }
+                        }
+                    }
+                    crate::AuthStopMode::Release => {
+                        self.release_calls.fetch_add(1, Ordering::SeqCst);
+                        crate::AuthSessionStopReport::default()
+                    }
+                    crate::AuthStopMode::Recycle => crate::AuthSessionStopReport::default(),
+                }
+            }
+            fn clone_host(&self) -> Arc<dyn ProvidersHost> {
+                Arc::new(Self {
+                    providers: Arc::clone(&self.providers),
+                    store: Arc::clone(&self.store),
+                    fail_holds: Arc::clone(&self.fail_holds),
+                    release_calls: Arc::clone(&self.release_calls),
+                })
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let fake = FakeEngine::new(FakeScript::default());
+        let mut factories: BTreeMap<String, Arc<dyn EngineFactory>> = BTreeMap::new();
+        factories.insert(
+            crate::engine::acp::ANTIGRAVITY.to_owned(),
+            Arc::new(fake.clone()),
+        );
+        let providers = Arc::new(Providers::open(dir.path(), factories));
+        let (store, _) = LaneAStore::open(dir.path()).unwrap();
+        let fail_holds = Arc::new(AtomicUsize::new(2));
+        let release_calls = Arc::new(AtomicUsize::new(0));
+        let host = Arc::new(TimeoutOnceHost {
+            providers: Arc::clone(&providers),
+            store: Arc::new(store),
+            fail_holds: Arc::clone(&fail_holds),
+            release_calls: Arc::clone(&release_calls),
+        });
+
+        let make_probe = |email: &str| ProviderProbeResult {
+            status: ServerProviderState::Ready,
+            checked_at: "2026-12-11T00:00:00Z".into(),
+            installed: true,
+            cli: Some(goat2_contracts::ServerProviderCli::Present),
+            version: Some("1.5.28".into()),
+            installed_version: None,
+            binary_path: None,
+            auth: ServerProviderAuth {
+                status: ServerProviderAuthStatus::Authenticated,
+                email: Some(email.into()),
+                ..unknown_auth()
+            },
+            message: None,
+            models: Vec::new(),
+            slash_commands: None,
+            skills: None,
+            catalog_freshness: None,
+            catalog_fetched_at: None,
+        };
+        fake.set_probe(Ok(make_probe("a@example.com")));
+        providers
+            .refresh(&*host, Some("antigravity"))
+            .await
+            .unwrap();
+        assert!(!providers.is_auth_transition_active("antigravity"));
+
+        // External account switch where both initial attempts time out: pending flag keeps
+        // admission blocked and no Release is sent yet.
+        fake.set_probe(Ok(make_probe("b@example.com")));
+        providers
+            .refresh(&*host, Some("antigravity"))
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(providers.is_auth_transition_active("antigravity"));
+        assert_eq!(release_calls.load(Ordering::SeqCst), 0);
+
+        // Next probe sees the SAME account ("b@example.com"), yet retries because
+        // `pending_session_recycle` is still set; now stop succeeds and admission releases!
+        providers
+            .refresh(&*host, Some("antigravity"))
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!providers.is_auth_transition_active("antigravity"));
+        assert_eq!(release_calls.load(Ordering::SeqCst), 1);
+    }
 }

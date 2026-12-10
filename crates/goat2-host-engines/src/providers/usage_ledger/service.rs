@@ -34,7 +34,8 @@ use super::pricing_catalog::{
 };
 use super::types::{
     DailyUsageRow, ModelUsageRow, ProviderUsageRow, SessionUsageRow, UsageAggregate,
-    UsageBucketReport, UsageLedgerConfig, UsageLedgerSnapshot, UsageProvider, UsageWindow,
+    UsageBucketReport, UsageEvent, UsageLedgerConfig, UsageLedgerSnapshot, UsageProvider,
+    UsageWindow,
 };
 
 /// Default periodic refresh interval while at least one WS subscriber is active.
@@ -69,7 +70,11 @@ struct Inner {
     /// The last cursor save failed: the resident ledger holds state the cursor file lacks.
     cursor_unsaved: AtomicBool,
     tx: watch::Sender<WireSnapshot>,
+    /// Serializes `has_scanned`/`persisted_hydrated` checks and `tx.send_replace` so cold
+    /// persisted hydration can never race past and overwrite a fresh scan's published snapshot.
+    publish_lock: Mutex<()>,
     has_scanned: AtomicBool,
+    persisted_hydrated: AtomicBool,
     last_scan_at: Mutex<Option<Instant>>,
     in_flight: Mutex<ScanSlot>,
     /// Number of scans that have finished; bumped once per started scan after it publishes.
@@ -233,7 +238,9 @@ impl UsageLedgerService {
                 ledger_used_at: Mutex::new(Instant::now()),
                 cursor_unsaved: AtomicBool::new(false),
                 tx,
+                publish_lock: Mutex::new(()),
                 has_scanned: AtomicBool::new(false),
+                persisted_hydrated: AtomicBool::new(false),
                 last_scan_at: Mutex::new(None),
                 in_flight: Mutex::new(ScanSlot::default()),
                 scan_done_tx,
@@ -393,17 +400,190 @@ impl UsageLedgerService {
         self.inner.wake.notify_one();
     }
 
-    /// Return the multi-window usage snapshot. With `refresh` it returns the result of a scan that
-    /// started after the call, so it includes every session written before it (coalesced with other
-    /// fresh callers). Before the first scan it joins any in-flight scan; otherwise it returns the
-    /// cached snapshot immediately.
+    /// True when a persisted snapshot was hydrated from SQLite on cold startup before the first
+    /// filesystem scan finished.
+    pub fn has_persisted_snapshot(&self) -> bool {
+        self.inner.persisted_hydrated.load(Ordering::Acquire)
+    }
+
+    /// Reads the persisted wire snapshot from SQLite `meta` (< 1ms, no cursor/file scan) and
+    /// publishes it to `tx` if the service has not scanned yet. Returns `Some(wire)` when hydrated.
+    async fn hydrate_persisted_if_cold(&self) -> Option<WireSnapshot> {
+        if self.has_scanned() {
+            return Some(self.snapshot());
+        }
+        if self.inner.persisted_hydrated.load(Ordering::Acquire) {
+            return Some(self.snapshot());
+        }
+        self.inner.config.cursor_path.as_ref()?;
+        let inner = self.inner.clone();
+        let cached = tokio::task::spawn_blocking(move || {
+            UsageLedger::read_cached_wire_snapshot_fast(&inner.config)
+        })
+        .await
+        .ok()
+        .flatten()?;
+        // Serialize check + publish against `run_single_flight_scan` and `record_direct_event`
+        // so two concurrent hydrations or a direct update can never overwrite newer data with a
+        // stale persisted cache.
+        let _pub_guard = self
+            .inner
+            .publish_lock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if !self.has_scanned() && !self.inner.persisted_hydrated.load(Ordering::Acquire) {
+            let changed = {
+                let prev = self.inner.tx.borrow();
+                !snapshots_data_equal(&prev, &cached)
+            };
+            if changed {
+                self.inner.tx.send_replace(cached.clone());
+            }
+            self.inner.persisted_hydrated.store(true, Ordering::Release);
+            Some(cached)
+        } else {
+            Some(self.snapshot())
+        }
+    }
+
+    /// Return the multi-window usage snapshot.
+    /// - With `refresh: true`, awaits a full-sweep scan that started after this call.
+    /// - With `refresh: false`, serves the in-memory snapshot immediately if already scanned, or
+    ///   hydrates the persisted SQLite snapshot in < 1ms and kicks off a background incremental
+    ///   tail (stale-while-revalidate 0ms first paint); only awaits an initial disk scan when no
+    ///   persisted snapshot exists yet.
     pub async fn query(&self, refresh: bool) -> WireSnapshot {
         if refresh {
             self.run_single_flight_scan(true).await
-        } else if !self.has_scanned() {
-            self.run_single_flight_scan(false).await
-        } else {
+        } else if self.has_scanned() {
             self.snapshot()
+        } else if let Some(cached) = self.hydrate_persisted_if_cold().await {
+            self.trigger_refresh();
+            cached
+        } else {
+            self.run_single_flight_scan(false).await
+        }
+    }
+
+    /// Record a completed run's token usage for providers without local session logs (e.g. custom
+    /// ACP or `fx` engines), persisting it to SQLite so host restarts never lose it.
+    pub fn record_run_token_usage(
+        &self,
+        driver: &str,
+        thread_id: &str,
+        run_id: &str,
+        model: &str,
+        usage: &goat2_contracts::ThreadTokenUsageSnapshot,
+    ) {
+        let has_local_log_scanner = matches!(
+            driver,
+            "codex"
+                | "claude"
+                | "claudeAgent"
+                | "gemini"
+                | "antigravity"
+                | "opencode"
+                | "cursor"
+                | "grok"
+                | "pi"
+                | "omo"
+                | "muse"
+                | "replay"
+                | "mock"
+                | "fake"
+        );
+        if has_local_log_scanner {
+            return;
+        }
+        let raw_in = usage.last_input_tokens.or(usage.input_tokens).unwrap_or(0);
+        let cache_read = usage
+            .last_cached_input_tokens
+            .or(usage.cached_input_tokens)
+            .unwrap_or(0);
+        let raw_out = usage
+            .last_output_tokens
+            .or(usage.output_tokens)
+            .unwrap_or(0);
+        let reasoning = usage
+            .last_reasoning_output_tokens
+            .or(usage.reasoning_output_tokens)
+            .unwrap_or(0);
+        let input_tokens = raw_in.saturating_sub(cache_read);
+        let reasoning_tokens = raw_out.min(reasoning);
+        let output_tokens = raw_out.saturating_sub(reasoning_tokens);
+        let fallback_input = if input_tokens == 0
+            && cache_read == 0
+            && output_tokens == 0
+            && reasoning_tokens == 0
+        {
+            usage.last_used_tokens.unwrap_or(0)
+        } else {
+            input_tokens
+        };
+        let reported_cost_usd = usage.cost.as_ref().and_then(|c| {
+            c.currency
+                .eq_ignore_ascii_case("USD")
+                .then(|| c.amount.as_f64())
+                .flatten()
+                .filter(|v| v.is_finite() && *v >= 0.0)
+        });
+        let tokens = super::types::TokenCounts {
+            input_tokens: fallback_input,
+            cache_read_tokens: cache_read,
+            cache_write_tokens: 0,
+            cache_write_5m_tokens: None,
+            cache_write_1h_tokens: None,
+            output_tokens,
+            reasoning_tokens,
+        };
+        if tokens.is_zero() && reported_cost_usd.is_none() {
+            return;
+        }
+        let model = model.trim();
+        let model = if model.is_empty() {
+            "unknown".to_owned()
+        } else {
+            model.to_owned()
+        };
+        self.record_direct_event(UsageEvent {
+            provider: UsageProvider::Other,
+            model,
+            session_id: thread_id.to_owned(),
+            dedup_key: Some(format!("host-run:{thread_id}:{run_id}")),
+            timestamp: Some(Utc::now()),
+            tokens,
+            reported_cost_usd,
+        });
+    }
+
+    /// Record a direct engine-emitted usage event (for providers without local session logs),
+    /// persisting it to SQLite and refreshing the resident wire snapshot in the background.
+    pub fn record_direct_event(&self, event: UsageEvent) {
+        if event.tokens.is_zero() && event.reported_cost_usd.is_none() {
+            return;
+        }
+        let inner = self.inner.clone();
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn_blocking(move || {
+                let mut guard = inner.ledger.lock().unwrap_or_else(|e| e.into_inner());
+                let ledger = guard.get_or_insert_with(|| UsageLedger::open(inner.config.clone()));
+                ledger.record_event(event);
+                inner.touch_ledger();
+                if inner.has_scanned.load(Ordering::Acquire)
+                    || inner.persisted_hydrated.load(Ordering::Acquire)
+                {
+                    let wire = to_wire_snapshot(&ledger.snapshot_local());
+                    ledger.save_cached_wire_snapshot(&wire);
+                    let _pub_guard = inner.publish_lock.lock().unwrap_or_else(|e| e.into_inner());
+                    inner.persisted_hydrated.store(true, Ordering::Release);
+                    inner.tx.send_replace(wire);
+                }
+            });
+        } else {
+            let mut guard = inner.ledger.lock().unwrap_or_else(|e| e.into_inner());
+            let ledger = guard.get_or_insert_with(|| UsageLedger::open(inner.config.clone()));
+            ledger.record_event(event);
+            inner.touch_ledger();
         }
     }
 
@@ -437,6 +617,12 @@ impl UsageLedgerService {
         ledger.set_pricing_overrides(overrides)?;
         if self.has_scanned() {
             let wire = to_wire_snapshot(&ledger.snapshot_local());
+            ledger.save_cached_wire_snapshot(&wire);
+            let _pub_guard = self
+                .inner
+                .publish_lock
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             self.inner.tx.send_replace(wire);
         }
         Ok(())
@@ -493,6 +679,12 @@ impl UsageLedgerService {
         let count = ledger.install_pricing_entries(url, parsed)?;
         if self.has_scanned() {
             let wire = to_wire_snapshot(&ledger.snapshot_local());
+            ledger.save_cached_wire_snapshot(&wire);
+            let _pub_guard = self
+                .inner
+                .publish_lock
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             self.inner.tx.send_replace(wire);
         }
         Ok(count)
@@ -605,8 +797,14 @@ impl UsageLedgerService {
     }
 
     async fn background_loop(self) {
+        // Pre-hydrate any persisted SQLite wire snapshot (< 1ms, no filesystem scan) so the first
+        // subscriber or peer `/mesh/usage` request paints immediately at 0ms.
+        let _ = self.hydrate_persisted_if_cold().await;
         loop {
             if self.inner.tx.receiver_count() > 0 {
+                if !self.has_scanned() {
+                    let _ = self.hydrate_persisted_if_cold().await;
+                }
                 let explicit = self.inner.explicit_wake.swap(false, Ordering::AcqRel);
                 if explicit || !self.has_scanned() {
                     let _ = self.run_single_flight_scan(explicit).await;
@@ -731,7 +929,12 @@ impl UsageLedgerService {
         let scanned = tokio::task::spawn_blocking(move || {
             let mut guard = inner.ledger.lock().unwrap_or_else(|e| e.into_inner());
             let ledger = guard.get_or_insert_with(|| UsageLedger::open(inner.config.clone()));
-            if let Err(err) = ledger.scan() {
+            let scan_result = if fresh {
+                ledger.scan()
+            } else {
+                ledger.scan_incremental()
+            };
+            if let Err(err) = scan_result {
                 // Cleared only by a successful save: a later unchanged scan does not save again.
                 inner.cursor_unsaved.store(true, Ordering::Release);
                 tracing::debug!(error = %err, "usage ledger cursor save skipped");
@@ -748,20 +951,26 @@ impl UsageLedgerService {
             }
             let snap = ledger.snapshot_local();
             let wire = to_wire_snapshot(&snap);
-            inner.has_scanned.store(true, Ordering::Release);
+            ledger.save_cached_wire_snapshot(&wire);
             *inner.last_scan_at.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
             // Release single-flight slot BEFORE publishing to `tx` so a subscriber that wakes on
             // `tx` and immediately calls `query(true)` starts a fresh scan instead of coalescing
             // onto this already-completed pass; keep `ledger` locked across `tx.send_replace` so
             // concurrent `set_pricing_overrides`/`refresh_pricing_with` updates are never
-            // overwritten by an older snapshot.
+            // overwritten by an older snapshot, and hold `publish_lock` so cold hydration cannot
+            // race past and overwrite this fresh snapshot.
             busy_guard.complete();
-            let changed = {
-                let prev = inner.tx.borrow();
-                !snapshots_data_equal(&prev, &wire)
-            };
-            if changed {
-                inner.tx.send_replace(wire.clone());
+            {
+                let _pub_guard = inner.publish_lock.lock().unwrap_or_else(|e| e.into_inner());
+                inner.has_scanned.store(true, Ordering::Release);
+                inner.persisted_hydrated.store(true, Ordering::Release);
+                let changed = {
+                    let prev = inner.tx.borrow();
+                    !snapshots_data_equal(&prev, &wire)
+                };
+                if changed {
+                    inner.tx.send_replace(wire.clone());
+                }
             }
             inner.scan_done_tx.send_modify(|g| *g = g.wrapping_add(1));
             wire

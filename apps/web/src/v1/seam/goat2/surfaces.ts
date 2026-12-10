@@ -401,6 +401,8 @@ import { DeviceSystemCoordinator as DeviceSystemCoordinatorComp } from "./device
 export const DeviceSystemCoordinator: typeof Api.DeviceSystemCoordinator = DeviceSystemCoordinatorComp;
 import { ComputerUseEmergencyStopCoordinator as ComputerUseEmergencyStopCoordinatorComp } from "./preview-sessions/ComputerUseEmergencyStopCoordinator.tsx";
 export const ComputerUseEmergencyStopCoordinator: typeof Api.ComputerUseEmergencyStopCoordinator = ComputerUseEmergencyStopCoordinatorComp;
+import { RemoteViewerIndicator as RemoteViewerIndicatorComp } from "./preview-sessions/RemoteViewerIndicator.tsx";
+export const RemoteViewerIndicator: typeof Api.RemoteViewerIndicator = RemoteViewerIndicatorComp;
 
 import { SoftDeletedThreadsShelf as SoftDeletedThreadsShelfComp } from "./sidebar/SoftDeletedThreadsShelf.tsx";
 import {

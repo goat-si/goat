@@ -4,8 +4,8 @@ use std::io;
 use std::time::Duration;
 
 use goat2_contracts::{
-    ProviderProbeResult, ServerProviderAuth, ServerProviderAuthStatus, ServerProviderModel,
-    ServerProviderState,
+    ProviderAuthSource, ProviderProbeResult, ServerProviderAuth, ServerProviderAuthStatus,
+    ServerProviderModel, ServerProviderState,
 };
 use goat2_engine_api::ProviderTarget;
 use goat2_engine_sdk::process::{ChildProcess, Launch};
@@ -148,6 +148,11 @@ pub(crate) async fn run(launch: &Launch, timeout: Duration) -> io::Result<(bool,
 fn auth(status: ServerProviderAuthStatus) -> ServerProviderAuth {
     ServerProviderAuth {
         status,
+        login_state: None,
+        source: None,
+        plan_tier: None,
+        plan_required: None,
+        expired: None,
         auth_type: None,
         label: None,
         email: None,
@@ -191,6 +196,8 @@ impl Outcome {
             status: self.status,
             auth: self.auth,
             models: self.models,
+            catalog_freshness: None,
+            catalog_fetched_at: None,
             slash_commands: None,
             skills: None,
             checked_at,
@@ -277,6 +284,11 @@ async fn probe_outcome(target: &ProviderTarget) -> Outcome {
     }
     if status == ServerProviderAuthStatus::Authenticated {
         account.auth_type = Some(if api_key { "api-key" } else { "browser" }.into());
+        account.source = Some(if api_key {
+            ProviderAuthSource::ByokApiKey
+        } else {
+            ProviderAuthSource::SubscriptionOauth
+        });
         account.label = Some(
             if api_key {
                 "Cursor API key"

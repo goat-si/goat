@@ -90,3 +90,32 @@ it("refreshes on resume, connection changes and intervals without recommitting t
     vi.useRealTimers();
   }
 });
+
+it("does not retain an interval in the background or while disabled", async () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  vi.useFakeTimers();
+  fixture.active = false;
+  function Coordinator(props: { enabled: boolean }) {
+    useSubscriptionUsage(props.enabled);
+    return null;
+  }
+  const root = createRoot(document.createElement("div"));
+  try {
+    await act(async () => root.render(<Coordinator enabled />));
+    expect(vi.getTimerCount()).toBe(0);
+    fixture.active = true;
+    await act(async () => { for (const listener of fixture.listeners) listener(); });
+    expect(vi.getTimerCount()).toBe(1);
+    await act(async () => root.render(<Coordinator enabled={false} />));
+    expect(vi.getTimerCount()).toBe(0);
+    await act(async () => root.render(<Coordinator enabled />));
+    expect(vi.getTimerCount()).toBe(1);
+    fixture.active = false;
+    await act(async () => { for (const listener of fixture.listeners) listener(); });
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    await act(async () => root.unmount());
+    appAtomRegistry.reset();
+    vi.useRealTimers();
+  }
+});

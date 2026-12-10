@@ -568,7 +568,7 @@ async fn deferred_bot_switch_interaction_mode_survives_provider_disable() {
     codex.set_supports_plan_mode(true);
     codex.set_probe(Ok(probe("gpt-6.1-terra")));
     let cursor = FakeEngine::new(FakeScript::default());
-    cursor.set_supports_plan_mode(true);
+    cursor.set_supports_plan_mode(false);
     cursor.set_probe(Ok(probe("cursor-model")));
     let factories: BTreeMap<String, Arc<dyn EngineFactory>> = [
         (

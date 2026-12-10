@@ -159,18 +159,15 @@ pub(super) async fn model_action_http(
                     service.save_settings(settings).map_err(|_| "storage_error")
                 }
             }
-            "remove" => {
-                let sessions = service
-                    .active_sessions
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner());
-                let downloads = service
-                    .download_state
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner());
-                if !sessions.is_empty() || downloads.cancel.is_some() {
-                    Err("speech_busy")
-                } else {
+            "remove" => match service.try_begin_model_removal() {
+                Err(code) => Err(code),
+                Ok(_removal_guard) => {
+                    // Drain any idle or retiring resident workers while the removal gate blocks
+                    // new session admissions, downloads, and warm-pool check-ins so model files
+                    // cannot be held open (critical on Windows).
+                    if let Some(backend) = service.current_backend() {
+                        backend.shutdown_idle_workers().await;
+                    }
                     let entry = model.download_entry();
                     let paths = service.models().final_path(&entry).and_then(|final_path| {
                         service
@@ -189,7 +186,7 @@ pub(super) async fn model_action_http(
                         Ok(())
                     })
                 }
-            }
+            },
             _ => return json_error(StatusCode::NOT_FOUND, "not_found", "Unknown action"),
         };
         match result {

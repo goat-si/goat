@@ -28,7 +28,10 @@ import { appAtomRegistry } from "./state/atom-registry";
 import { installKeptSummaryPersistence } from "./features/goat-bot/keptPerComputerStore";
 import { mobileKeptSummaryPersistence } from "./features/goat-bot/keptSummaryPersistence";
 import { followKeptPerComputerCatalog } from "./features/goat-bot/useKeptPerComputer";
-import { subscribeComposerDraftModelReconciliation } from "./state/use-composer-drafts";
+import {
+  installComposerDraftBackgroundFlush,
+  subscribeComposerDraftModelReconciliation,
+} from "./state/use-composer-drafts";
 import { environmentThreadShells, threadEnvironment } from "./state/threads";
 import { environmentShell, installHotShellPersistence } from "./state/shell";
 import { markInteractive } from "./lib/startupMetrics";
@@ -131,6 +134,7 @@ const appServiceDisposers = [
   installCloudAccountService(),
   followKeptPerComputerCatalog(appAtomRegistry),
   installHotShellPersistence(appAtomRegistry),
+  installComposerDraftBackgroundFlush(AppState),
 ];
 disposeOnFoundationReplace(typeof module === "undefined" ? undefined : module.hot, () => {
   for (const dispose of appServiceDisposers) dispose();

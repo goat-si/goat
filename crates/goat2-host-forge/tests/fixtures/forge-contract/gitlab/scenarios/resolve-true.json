@@ -1,0 +1,30 @@
+{
+  "name": "resolve-true",
+  "rpc": {
+    "method": "pr.set_thread_resolution",
+    "params": {
+      "host": "gitlab.example.test",
+      "repository": "team/repo",
+      "number": 7,
+      "threadId": "thread_42",
+      "resolved": true
+    }
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "PUT",
+        "path": "projects/team%2Frepo/merge_requests/7/discussions/thread_42",
+        "json": {
+          "resolved": true
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "id": 19
+        }
+      }
+    }
+  ]
+}

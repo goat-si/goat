@@ -7,7 +7,7 @@ import {
   composerPullRequestsFromLinks,
   filterComposerPullRequestMatches,
   withLinkedComposerPullRequestsFirst,
-} from "@goat/shared/composerPullRequestMatches";
+} from "@goat2/client/composer-pull-request-matches";
 import { resolveFilesystemReadAccess } from "@goat/client-runtime/state/filesystem";
 import { environmentSession } from "./session";
 import { useEnvironmentPresentation } from "./presentation";

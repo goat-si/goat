@@ -1047,6 +1047,12 @@ const __target = (binding, note, owner, extraProps = {}) => {
   const legacyKeyboard = (method, arg, dispatch = call) => {
     if (arg === null || typeof arg !== 'object' || Array.isArray(arg))
       throw new ScreenError('invalid_argument', 'Keyboard options must be an object; nothing was sent.', true);
+    if (method === 'press_key' && arg.destructive !== undefined && typeof arg.destructive !== 'boolean')
+      throw new ScreenError('invalid_argument', 'destructive must be a boolean; nothing was sent.', true);
+    if (tab && method === 'press_key' && 'destructive' in arg) {
+      const { destructive: _destructive, ...rest } = arg;
+      arg = rest;
+    }
     if (['selector', 'ref', 'elementRef', 'point', 'x', 'y', 'targetRef', 'mode', 'name', 'role', 'id'].some((key) => key in arg))
       return legacyInput(method, arg, dispatch);
     const required = method === 'press_key' ? 'key' : 'text';
@@ -1344,14 +1350,14 @@ const __target = (binding, note, owner, extraProps = {}) => {
       // An object naming no element is the options, so a misspelt key is refused rather than aimed at.
       const targetIsSendOpts =
         target !== null && typeof target === 'object' && !Array.isArray(target) && !__winPt(target) &&
-        Object.keys(target).length > 0 && Object.keys(target).every((key) => ['send', 'verify', 'holdMs', 'delivery_mode', 'deliveryMode', 'throwOnRefusal'].includes(key));
+        Object.keys(target).length > 0 && Object.keys(target).every((key) => ['send', 'destructive', 'verify', 'holdMs', 'delivery_mode', 'deliveryMode', 'throwOnRefusal'].includes(key));
       const actualTarget = targetIsSendOpts ? undefined : target;
-      const actualOpts = __only('press options', targetIsSendOpts ? target : options, ['send', 'verify', 'holdMs', 'delivery_mode', 'deliveryMode', 'throwOnRefusal']);
+      const actualOpts = __only('press options', targetIsSendOpts ? target : options, ['send', 'destructive', 'verify', 'holdMs', 'delivery_mode', 'deliveryMode', 'throwOnRefusal']);
       const deliveryMode = actualOpts.delivery_mode ?? actualOpts.deliveryMode;
       if (actualOpts.delivery_mode !== undefined && actualOpts.deliveryMode !== undefined && actualOpts.delivery_mode !== actualOpts.deliveryMode)
         throw new ScreenError('invalid_argument', 'Pass either delivery_mode or deliveryMode, not conflicting values; nothing was sent.', true);
-      if (['send', 'verify', 'throwOnRefusal'].some((field) => actualOpts[field] !== undefined && typeof actualOpts[field] !== 'boolean'))
-        throw new ScreenError('invalid_argument', 'send and verify must be booleans; nothing was sent.', true);
+      if (['send', 'destructive', 'verify', 'throwOnRefusal'].some((field) => actualOpts[field] !== undefined && typeof actualOpts[field] !== 'boolean'))
+        throw new ScreenError('invalid_argument', 'send, destructive, verify and throwOnRefusal must be booleans; nothing was sent.', true);
       if (actualOpts.holdMs !== undefined && (!Number.isInteger(actualOpts.holdMs) || actualOpts.holdMs < 0 || actualOpts.holdMs > 30000))
         throw new ScreenError('invalid_argument', 'holdMs must be an integer from 0 to 30000; nothing was sent.', true);
       if (tab && actualOpts.holdMs !== undefined)
@@ -1370,6 +1376,8 @@ const __target = (binding, note, owner, extraProps = {}) => {
         ...parsedKey,
         ...(!tab && actualTarget !== undefined ? aim(actualTarget) : {}),
         ...(!tab && actualOpts && actualOpts.send === true ? { send: true } : {}),
+        // Like send, destructive applies only to apps and only when the person asked.
+        ...(!tab && actualOpts.destructive === true ? { destructive: true } : {}),
         ...(!tab && actualOpts && actualOpts.verify === true ? { verify: true } : {}),
         ...(!tab && actualOpts.holdMs !== undefined ? { holdMs: actualOpts.holdMs } : {}),
         ...(!tab && deliveryMode === 'foreground' ? { delivery_mode: 'foreground' } : {}),
@@ -1792,7 +1800,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
     });
     loc.press = wrapMethod(async (key, options = {}) => {
       __keys(key, true);
-      __only('press options', options, ['send', 'verify', 'holdMs', 'delivery_mode', 'deliveryMode', 'throwOnRefusal']);
+      __only('press options', options, ['send', 'destructive', 'verify', 'holdMs', 'delivery_mode', 'deliveryMode', 'throwOnRefusal']);
       const target = await resolveTarget();
       return common.press(key, target, options);
     });

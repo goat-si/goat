@@ -199,9 +199,8 @@ fn read(state: &Map<String, Value>, whole: bool) -> Read {
             parent = index(e, "parent_index");
         }
         let complete = chain.is_some_and(|c| c.1);
-        let mut ancestors = if complete {
+        let mut ancestors = if let Some(chain) = chain.filter(|c| c.1) {
             chain
-                .unwrap()
                 .0
                 .iter()
                 .rev()

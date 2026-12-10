@@ -61,10 +61,22 @@ describe("desktop boot bundle", async () => {
     assert.ok(!boot.files.includes(chunk.fileName));
   });
 
+  it("emits pure ASCII across every main chunk so V8 keeps source strings in 1-byte Latin-1", () => {
+    for (const item of output.output) {
+      if (item.type !== "chunk") continue;
+      const nonAscii = item.code.match(/[^\x00-\x7f]/gu);
+      assert.equal(
+        nonAscii,
+        null,
+        item.fileName + " contains " + (nonAscii?.length ?? 0) + " non-ASCII character(s): " + [...new Set(nonAscii ?? [])].slice(0, 8).join(" "),
+      );
+    }
+  });
+
   it("imports @goat2/secret-redaction as a package and never inlines it", () => {
     // dist/node_modules/@goat2/secret-redaction is the copy the app ships (scripts/emit-secret-redaction.ts).
     const chunks = output.output.filter((item) => item.type === "chunk");
-    assert.ok(chunks.some((chunk) => chunk.code.includes('from "@goat2/secret-redaction"')), "no chunk imports @goat2/secret-redaction");
+    assert.ok(chunks.some((chunk) => /\bfrom\s*["']@goat2\/secret-redaction["']/u.test(chunk.code)), "no chunk imports @goat2/secret-redaction");
     for (const chunk of chunks) {
       assert.ok(!chunk.moduleIds.some((id) => id.includes("packages/secret-redaction")), chunk.fileName + " inlines @goat2/secret-redaction");
     }
@@ -76,6 +88,17 @@ describe("desktop preload bundles", async () => {
 
   it("builds the three preloads at the paths main.ts and the permission guide load", () => {
     assert.deepEqual(preloads.map(([file]) => file), ["preload.cjs", "mac-permission-preload.cjs", "preview/guestPreload.cjs"]);
+  });
+
+  it("emits pure ASCII across every preload bundle", () => {
+    for (const [file, code] of preloads) {
+      const nonAscii = code.match(/[^\x00-\x7f]/gu);
+      assert.equal(
+        nonAscii,
+        null,
+        file + " contains " + (nonAscii?.length ?? 0) + " non-ASCII character(s): " + [...new Set(nonAscii ?? [])].slice(0, 8).join(" "),
+      );
+    }
   });
 
   it("parses each preload as Electron runs a sandboxed preload: the body of a function with these parameters", () => {

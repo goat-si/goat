@@ -77,10 +77,7 @@ pub(crate) fn launch_args(spec: &LaunchSpec, profile_dir: &Path) -> Vec<std::ffi
         "--hide-scrollbars".into(),
         "--disable-dev-shm-usage".into(),
         "--disable-gpu".into(),
-        // Headless window.open makes no target: a popup paused for the guard blocks its opener's
-        // renderer in chrome-headless-shell, and closing it never completes. The guard still
-        // closes any popup a browser without this switch makes.
-        "--block-new-web-contents".into(),
+        // Popups are allowed: each attaches paused and is adopted as a guarded tab (popup.rs).
         format!("--proxy-server={}", spec.proxy_url).into(),
         "--proxy-bypass-list=<-loopback>".into(),
         "--force-webrtc-ip-handling-policy=disable_non_proxied_udp".into(),

@@ -401,21 +401,18 @@ async fn start_inner(
         opts.app_engine = Some(engine);
         opts.cua_desk = Some(cua_desk.clone());
     }
-    // S2-16: headless server browser fallback (`apps/browser-helper`) when no Electron desktop
-    // screen relay is attached. Real hosts auto-discover bundled or checkout helpers; fake-engine
-    // test hosts only opt in when `GOAT2_BROWSER_HELPER_ENTRY` is explicitly set. Real hosts with no browser
-    // download the pinned chrome-headless-shell once on the first openTab; fake-engine hosts never do.
-    // GOAT2_HEADLESS_CDP_DIRECT=1 serves the same fallback from Rust over CDP (goat2_host_screen::direct_cdp)
-    // instead of the Node helper; the Node helper stays the default until the direct backend reaches parity.
-    let direct_cdp = goat2_host_screen::direct_cdp::direct_enabled(
+    // S2-16: headless server browser fallback when no Electron desktop screen relay is attached.
+    // Real hosts serve it from Rust over CDP (goat2_host_screen::direct_cdp); GOAT2_HEADLESS_CDP_DIRECT=0
+    // brings back the Node helper (`apps/browser-helper`, bundled or checkout) while it is retired.
+    // Fake-engine test hosts keep the Node helper path, only with an explicit `GOAT2_BROWSER_HELPER_ENTRY`,
+    // unless GOAT2_HEADLESS_CDP_DIRECT=1. Real hosts with no browser download the pinned
+    // chrome-headless-shell once on the first openTab; fake-engine hosts never do.
+    let browser_helper_cfg = crate::screen::browser_helper::BrowserHelperConfig::for_headless_host(
+        real_engine,
+        &data_dir,
         std::env::var_os(goat2_host_screen::direct_cdp::ENV_HEADLESS_CDP_DIRECT).as_deref(),
     );
-    let browser_helper_cfg = if direct_cdp {
-        crate::screen::browser_helper::BrowserHelperConfig::for_direct_cdp(&data_dir)
-    } else {
-        crate::screen::browser_helper::BrowserHelperConfig::for_host(real_engine, &data_dir)
-    };
-    if let Some(browser_cfg) = browser_helper_cfg {
+    if let Some((browser_cfg, direct_cdp)) = browser_helper_cfg {
         let install = real_engine.then(|| browser_install::helper_installer(data_dir.clone()));
         let helper = if direct_cdp {
             crate::screen::browser_helper::BrowserHelperClient::new_direct(browser_cfg)

@@ -3,6 +3,11 @@ import { useState } from "react";
 import { act, useEffect, useImperativeHandle, type ReactNode, type Ref } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vite-plus/test";
+import { clearPoolBrainStatus, setPoolBrainStatus } from "@goat2/client/pool-brain";
+vi.mock("./pool/mobilePoolCommand", () => ({ useSetMobilePoolPrimary: () => vi.fn() }));
+vi.mock("../../components/ui/ListChoiceRow", () => ({ ListChoiceRow: () => null }));
+vi.mock("../../components/ui/ListRow", () => ({ ListRow: (props: { label: string }) => <button>{props.label}</button> }));
+vi.mock("../../components/ui/ListRowLayout", () => ({ ListRowLayout: (props: { label: string; description?: string }) => <span>{props.label} {props.description}</span> }));
 // Home lists the phone's saved and fleet computers; these tests do not look at them.
 vi.mock("./useMobileBotComputers", () => ({ useMobileBotComputers: () => [] }));
 vi.mock("../../lib/appState", async (original) => ({
@@ -438,6 +443,19 @@ async function press(label: string) {
   await act(async () => target?.click());
 }
 const home = () => container.querySelector('[data-testid="goat-bot-home-scroll"]');
+
+it("shows the Pool primary card on the main bot Home but not a member Home", async () => {
+  const owner = {};
+  setPoolBrainStatus("env", owner, { machine: "studio", primary: "studio", answering: "studio" });
+  try {
+    // The card is a lazy chunk: load it before Home renders so Suspense shows it at once.
+    await act(async () => { await import("./pool/PoolPrimaryCard"); });
+    await open();
+    expect(home()?.textContent).toContain("Answering for the main bot now");
+    await act(async () => root?.render(<WorkWithChip visible seen={state.seen} onOpenTask={state.openTask} onOpenThread={state.openThread} member={{ botId: BotId.make("member"), environmentId: EnvironmentId.make("env"), threadId: ThreadId.make("member-thread"), name: "Member", defaultModelSelection: null }} />));
+    expect(home()?.textContent).not.toContain("Answering for the main bot now");
+  } finally { await act(async () => clearPoolBrainStatus("env", owner)); }
+});
 
 it("loads expanded work from the shared child read and opens a child-only thread", async () => {
   state.rows = [task("t1", "Task one")];

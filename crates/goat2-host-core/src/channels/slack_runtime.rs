@@ -74,8 +74,11 @@ pub struct SlackRuntime {
     slot: Arc<TransportSlot>,
     bridges: Mutex<HashMap<String, Bridge>>,
     flush: Arc<Notify>,
-    /// Set first thing at host shutdown: no restart, bridge start or new task after it.
+    /// Set when [shutdown] takes the runtime: no restart, bridge start or new task after it.
     closing: std::sync::atomic::AtomicBool,
+    /// Set first thing at host shutdown ([fence_bridge_starts]): no bridge start or restart after
+    /// it, while running bridges keep posting until [shutdown] stops them.
+    bridges_fenced: std::sync::atomic::AtomicBool,
     /// Connections with a restart scheduled (at most one each).
     restarting: Mutex<std::collections::HashSet<String>>,
     restart_delay_ms: std::sync::atomic::AtomicU64,
@@ -166,6 +169,13 @@ impl SlackRuntime {
 
     fn closing(&self) -> bool {
         self.closing.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn refuses_bridges(&self) -> bool {
+        self.closing()
+            || self
+                .bridges_fenced
+                .load(std::sync::atomic::Ordering::SeqCst)
     }
 
     pub(super) fn reading_store(&self, store: Arc<dyn crate::store::ThreadStore>) -> StoreRead {
@@ -279,6 +289,15 @@ pub(crate) fn install(host: &Host, factory: Option<TransportFactory>) -> Option<
     Some(rt)
 }
 
+/// Hook (first thing at host shutdown): engines, checkpoints and bots stop before [shutdown], and
+/// a restart falling due meanwhile must not start a bridge (a new lease) on a host going away.
+pub(crate) fn fence_bridge_starts(host: &Host) {
+    if let Some(rt) = runtime(host) {
+        rt.bridges_fenced
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 /// Hook (host shutdown): stop every bridge (leases released), end the helper, and return only
 /// once no Slack task holds the host any more.
 pub(crate) async fn shutdown(host: &Host) {
@@ -390,6 +409,7 @@ fn open(host: &Host, factory: Option<TransportFactory>) -> Result<Arc<SlackRunti
         outbound: tokio::sync::Mutex::new(()),
         tasks: Mutex::default(),
         closing: std::sync::atomic::AtomicBool::new(false),
+        bridges_fenced: std::sync::atomic::AtomicBool::new(false),
         restarting: Mutex::default(),
         restart_delay_ms: std::sync::atomic::AtomicU64::new(RESTART_AFTER_EXIT.as_millis() as u64),
         bridge_ops: tokio::sync::Mutex::new(()),

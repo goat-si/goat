@@ -1,0 +1,12 @@
+{
+  "name": "refused-base-candidates",
+  "rpc": {
+    "method": "pr.base_candidates",
+    "params": {
+      "host": "gitlab.example.test",
+      "repository": "team/repo",
+      "number": 7
+    }
+  },
+  "exchanges": []
+}

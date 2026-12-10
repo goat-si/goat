@@ -1,0 +1,12 @@
+//! Shared OpenCode helper behavior.
+pub(crate) mod catalog;
+pub(crate) mod failures;
+pub(crate) mod items;
+pub(crate) mod runtime_mode;
+pub(crate) mod screen_approval;
+#[cfg(test)]
+#[path = "common_tests.rs"]
+mod tests;
+pub(crate) mod text_generation;
+pub(crate) mod tool_images;
+pub(crate) mod usage_limits;

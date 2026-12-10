@@ -64,7 +64,8 @@ mod waits;
 mod workspace;
 mod workspace_files;
 use self::child_start::*;
-use self::screen_run::*;
+#[cfg(test)]
+use self::screen_run::image_size;
 use self::summaries::*;
 use self::workspace::*;
 
@@ -247,6 +248,12 @@ impl McpHost for McpSurface {
     }
     fn artifacts_enabled(&self) -> bool {
         self.artifact_store().is_some()
+    }
+    fn asset_service(&self) -> Option<std::sync::Arc<crate::assets::AssetService>> {
+        Some(self.files_state().assets().clone())
+    }
+    async fn media_caller_context(&self, c: &Caller) -> Option<crate::api::MediaCallerContext> {
+        <Host as crate::api::WsHost>::thread_media_context(self, &c.thread_id).await
     }
     fn slack_tool_gate(&self) -> goat2_contracts::SlackToolGate {
         let rt = crate::channels::slack_runtime::runtime(self);

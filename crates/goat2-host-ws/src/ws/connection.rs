@@ -41,7 +41,9 @@ pub(super) async fn connection(
         app.host.clone(),
         tx.clone(),
         conn_id,
-        phone.is_none(),
+        phone
+            .is_some()
+            .then_some(goat2_contracts::LiveViewRemoteViewer::Phone),
     ));
     let preview_sub_counts: PreviewSubCounts = Arc::new(std::sync::Mutex::new(HashMap::new()));
     // A paired phone is a remote viewer: this host's remote live access governs its live views
@@ -141,6 +143,26 @@ pub(super) async fn connection(
                 while keybindings_rx.changed().await.is_ok() {
                     let rules = keybindings_rx.borrow_and_update().clone();
                     send(&tx, HostFrame::keybindings_updated(rules));
+                }
+            });
+            AbortOnDrop(handle)
+        })
+    } else {
+        None
+    };
+    // Push `live_view_remote_changed` to this machine's own UI whenever a phone or another machine
+    // takes or loses control of a browser tab here, or the person pauses, resumes or cuts it (the
+    // "Remote viewer active" indicator). Never to phones. The current value is marked seen first: a
+    // client reads it with `live_view_remote_guard` action `status`, connect sends nothing.
+    let _live_view_remote_task = if phone.is_none() {
+        app.host.browser_preview_frames().map(|hub| {
+            let mut remote_rx = hub.subscribe_remote();
+            remote_rx.borrow_and_update();
+            let tx = tx.clone();
+            let handle = tokio::spawn(async move {
+                while remote_rx.changed().await.is_ok() {
+                    let state = remote_rx.borrow_and_update().clone();
+                    send(&tx, HostFrame::LiveViewRemoteChanged { state });
                 }
             });
             AbortOnDrop(handle)

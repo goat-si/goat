@@ -23,6 +23,7 @@ use cua_driver_contract::{
     SetAgentCursorThemeInput, StartSessionInput, ToolInput,
 };
 use goat2_contracts::{CursorNameLabel, HostSettings};
+use serde::Serialize;
 use serde_json::Value;
 
 use super::driver::{CuaDriver, EnvelopeReply, is_driver_connection_lost};
@@ -393,6 +394,38 @@ impl DriverCursorPort for CuaDriver {
     }
 }
 
+/// Calls a cursor tool with its typed contract input.
+async fn call_typed<T: ToolInput>(
+    port: &dyn DriverCursorPort,
+    input: T,
+    deadline: tokio::time::Instant,
+) -> EnvelopeReply {
+    call_serialized(port, T::TOOL_NAME, &input, deadline).await
+}
+
+/// Calls `tool` with `input` as its arguments. An input that does not serialize is never sent:
+/// the reply is a local error envelope, so the caller counts that step as not settled.
+async fn call_serialized(
+    port: &dyn DriverCursorPort,
+    tool: &str,
+    input: &impl Serialize,
+    deadline: tokio::time::Instant,
+) -> EnvelopeReply {
+    match serde_json::to_value(input) {
+        Ok(args) => port.call_cursor_tool(tool, args, deadline).await,
+        Err(err) => EnvelopeReply {
+            envelope: serde_json::json!({
+                "status": "error",
+                "error": {
+                    "code": "invalid_arguments",
+                    "message": format!("{tool} input did not serialize: {err}"),
+                },
+            }),
+            images: Vec::new(),
+        },
+    }
+}
+
 /// True when a driver envelope settled cleanly with `isError != true`.
 pub fn is_settled_ok(envelope: &Value) -> bool {
     envelope.get("status").and_then(Value::as_str) == Some("settled")
@@ -540,11 +573,7 @@ pub async fn start_driver_cursor_session_for(
     session: &str,
     deadline: tokio::time::Instant,
 ) -> CursorStartOutcome {
-    let args = serde_json::to_value(start_session_input_for(config, session))
-        .expect("StartSessionInput serializes to JSON");
-    let reply = port
-        .call_cursor_tool(StartSessionInput::TOOL_NAME, args, deadline)
-        .await;
+    let reply = call_typed(port, start_session_input_for(config, session), deadline).await;
     let transport_lost = is_driver_connection_lost(&reply.envelope);
     CursorStartOutcome {
         ok: is_settled_ok(&reply.envelope),
@@ -569,11 +598,7 @@ pub async fn sync_driver_cursor_for(
     session: &str,
     deadline: tokio::time::Instant,
 ) -> CursorSyncOutcome {
-    let theme_args = serde_json::to_value(cursor_theme_input_for(config, session))
-        .expect("SetAgentCursorThemeInput serializes to JSON");
-    let theme = port
-        .call_cursor_tool(SetAgentCursorThemeInput::TOOL_NAME, theme_args, deadline)
-        .await;
+    let theme = call_typed(port, cursor_theme_input_for(config, session), deadline).await;
     if is_driver_connection_lost(&theme.envelope) {
         return CursorSyncOutcome {
             theme_ok: false,
@@ -608,11 +633,7 @@ pub async fn sync_driver_cursor_for(
         };
     }
 
-    let motion_args = serde_json::to_value(cursor_motion_input_for(config, session))
-        .expect("SetAgentCursorMotionInput serializes to JSON");
-    let motion = port
-        .call_cursor_tool(SetAgentCursorMotionInput::TOOL_NAME, motion_args, deadline)
-        .await;
+    let motion = call_typed(port, cursor_motion_input_for(config, session), deadline).await;
     if is_driver_connection_lost(&motion.envelope) {
         return CursorSyncOutcome {
             theme_ok: is_settled_ok(&theme.envelope),
@@ -647,11 +668,7 @@ pub async fn sync_driver_cursor_for(
         };
     }
 
-    let badge_args = serde_json::to_value(cursor_badge_input_for(config, session))
-        .expect("SetAgentCursorBadgeInput serializes to JSON");
-    let badge = port
-        .call_cursor_tool(SetAgentCursorBadgeInput::TOOL_NAME, badge_args, deadline)
-        .await;
+    let badge = call_typed(port, cursor_badge_input_for(config, session), deadline).await;
     if is_driver_connection_lost(&badge.envelope) {
         return CursorSyncOutcome {
             theme_ok: is_settled_ok(&theme.envelope),
@@ -686,18 +703,12 @@ pub async fn sync_driver_cursor_for(
         };
     }
 
-    let enabled_args = serde_json::to_value(cursor_enabled_input_for(
-        config.effective_enabled(),
-        session,
-    ))
-    .expect("SetAgentCursorEnabledInput serializes to JSON");
-    let enabled = port
-        .call_cursor_tool(
-            SetAgentCursorEnabledInput::TOOL_NAME,
-            enabled_args,
-            deadline,
-        )
-        .await;
+    let enabled = call_typed(
+        port,
+        cursor_enabled_input_for(config.effective_enabled(), session),
+        deadline,
+    )
+    .await;
     let transport_lost = is_driver_connection_lost(&enabled.envelope);
     let session_dead = is_session_dead_envelope(&enabled.envelope);
     CursorSyncOutcome {
@@ -726,11 +737,7 @@ pub async fn confirm_cursor_hidden_for(
     session: &str,
     deadline: tokio::time::Instant,
 ) -> Result<CursorHideConfirmation, CursorCaptureError> {
-    let args = serde_json::to_value(cursor_enabled_input_for(false, session))
-        .expect("SetAgentCursorEnabledInput serializes to JSON");
-    let reply = port
-        .call_cursor_tool(SetAgentCursorEnabledInput::TOOL_NAME, args, deadline)
-        .await;
+    let reply = call_typed(port, cursor_enabled_input_for(false, session), deadline).await;
     match classify_cursor_hide(&reply.envelope) {
         state @ (CursorHideConfirmation::Hidden | CursorHideConfirmation::OverlayUnavailable) => {
             Ok(state)
@@ -794,15 +801,12 @@ pub async fn restore_driver_cursor_for(
     session: &str,
 ) -> CursorRestoreOutcome {
     let restore_deadline = tokio::time::Instant::now() + CURSOR_RESTORE_TIMEOUT;
-    let args = serde_json::to_value(cursor_enabled_input_for(true, session))
-        .expect("SetAgentCursorEnabledInput serializes to JSON");
-    let restored = port
-        .call_cursor_tool(
-            SetAgentCursorEnabledInput::TOOL_NAME,
-            args,
-            restore_deadline,
-        )
-        .await;
+    let restored = call_typed(
+        port,
+        cursor_enabled_input_for(true, session),
+        restore_deadline,
+    )
+    .await;
     let transport_lost = is_driver_connection_lost(&restored.envelope);
     let session_dead = is_session_dead_envelope(&restored.envelope);
     let restore_ok = is_settled_ok(&restored.envelope);

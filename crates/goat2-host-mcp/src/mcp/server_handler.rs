@@ -225,13 +225,7 @@ impl ServerHandler for CircuitGuardedService {
                             e["description"].as_str().unwrap_or("").to_owned(),
                             e["inputSchema"].as_object().cloned().unwrap_or_default(),
                         );
-                        tool.meta = Some(rmcp::model::MetaObject(
-                            std::iter::once((
-                                "anthropic/alwaysLoad".to_owned(),
-                                serde_json::Value::Bool(true),
-                            ))
-                            .collect(),
-                        ));
+                        tool.meta = Some(always_load_meta());
                         tool
                     }),
             );
@@ -248,13 +242,7 @@ impl ServerHandler for CircuitGuardedService {
                             e["description"].as_str().unwrap_or("").to_owned(),
                             e["inputSchema"].as_object().cloned().unwrap_or_default(),
                         );
-                        tool.meta = Some(rmcp::model::MetaObject(
-                            std::iter::once((
-                                "anthropic/alwaysLoad".to_owned(),
-                                serde_json::Value::Bool(true),
-                            ))
-                            .collect(),
-                        ));
+                        tool.meta = Some(always_load_meta());
                         tool
                     }),
             );

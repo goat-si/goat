@@ -1,0 +1,33 @@
+{
+  "name": "update-fields",
+  "provider": "gitlab",
+  "rpc": {
+    "method": "pr.update",
+    "params": {
+      "host": "{{host}}",
+      "repository": "team/repo",
+      "number": 7,
+      "title": "Changed",
+      "body": "",
+      "maintainerCanModify": false
+    },
+    "result": {}
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "PUT",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7",
+        "json": {
+          "title": "Changed",
+          "description": "",
+          "allow_collaboration": false
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {}
+      }
+    }
+  ]
+}
