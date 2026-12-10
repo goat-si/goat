@@ -199,8 +199,10 @@ fn passwords_are_random_and_redaction_covers_the_basic_token() {
 
 #[tokio::test]
 async fn external_servers_are_never_closed_or_exited() {
-    let external = ExternalHandle::new("https://example.test", "pw");
+    let external = ExternalHandle::new("https://example.test", "hunter2-secret");
     assert!(external.is_external());
+    let debug = format!("{external:?}");
+    assert!(!debug.contains("hunter2"), "{debug}");
     external.close().await;
     assert!(
         tokio::time::timeout(Duration::from_millis(50), external.exited())

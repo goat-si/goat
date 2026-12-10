@@ -1,10 +1,10 @@
 //! Turn item builders: apps/engine-helper/src/items.ts.
 use serde_json::{Map, Value, json};
 
-/// apps/engine-helper/src/items.ts:19: output is omitted whole if its JSON exceeds the bound.
+/// apps/engine-helper/src/items.ts:15: output is omitted whole if its JSON exceeds the bound.
 pub(crate) const TOOL_OUTPUT_READ_MAX_BYTES: usize = 64 * 1024 * 1024;
 
-/// apps/engine-helper/src/items.ts:55: fields shared by emitted items.
+/// apps/engine-helper/src/items.ts:44: fields shared by emitted items.
 pub(crate) struct ItemBase<'a> {
     pub id: &'a str,
     pub turn_id: &'a str,
@@ -19,7 +19,7 @@ pub(crate) struct ItemBase<'a> {
     pub now: &'a str,
 }
 
-/// apps/engine-helper/src/items.ts:75: compose the helper's JSON TurnItem.
+/// apps/engine-helper/src/items.ts:67: compose the helper's JSON TurnItem.
 pub(crate) fn item(base: &ItemBase<'_>, kind: &str, body: Map<String, Value>) -> Value {
     let mut value = json!({"id":base.id,"providerTurnId":base.turn_id,
         "nativeItemRef":{"driver":base.driver,"nativeId":base.native_id,"strength":base.strength.unwrap_or(if base.native_id.is_some() {"strong"} else {"none"})},
@@ -30,7 +30,7 @@ pub(crate) fn item(base: &ItemBase<'_>, kind: &str, body: Map<String, Value>) ->
     }
     value
 }
-/// apps/engine-helper/src/items.ts:100: completed assistant message.
+/// apps/engine-helper/src/items.ts:88: completed assistant message.
 pub(crate) fn assistant_message(
     base: &ItemBase<'_>,
     text: &str,
@@ -49,7 +49,7 @@ pub(crate) fn assistant_message(
         ]),
     )
 }
-/// apps/engine-helper/src/items.ts:108: completed reasoning.
+/// apps/engine-helper/src/items.ts:96: completed reasoning.
 pub(crate) fn reasoning(base: &ItemBase<'_>, text: &str) -> Value {
     item(
         base,
@@ -60,7 +60,7 @@ pub(crate) fn reasoning(base: &ItemBase<'_>, text: &str) -> Value {
         ]),
     )
 }
-/// apps/engine-helper/src/items.ts:124: an error item with a safe message.
+/// apps/engine-helper/src/items.ts:111: an error item with a safe message.
 pub(crate) fn error_item(base: &ItemBase<'_>, message: &str, failure_class: &str) -> Value {
     item(
         base,
@@ -71,7 +71,7 @@ pub(crate) fn error_item(base: &ItemBase<'_>, message: &str, failure_class: &str
         )]),
     )
 }
-/// apps/engine-helper/src/items.ts:24,31: keep the entire JSON-encoded output or omit it.
+/// apps/engine-helper/src/items.ts:22,29: keep the entire JSON-encoded output or omit it.
 pub(crate) fn tool_value_fields(value: Option<Value>, max_bytes: usize) -> Map<String, Value> {
     let mut result = Map::new();
     if let Some(value) = value {
@@ -83,7 +83,7 @@ pub(crate) fn tool_value_fields(value: Option<Value>, max_bytes: usize) -> Map<S
     }
     result
 }
-/// apps/engine-helper/src/items.ts:24: empty text has no output field.
+/// apps/engine-helper/src/items.ts:22: empty text has no output field.
 pub(crate) fn tool_output_fields(text: Option<&str>, max_bytes: usize) -> Map<String, Value> {
     tool_value_fields(
         text.filter(|text| !text.is_empty()).map(|text| json!(text)),
