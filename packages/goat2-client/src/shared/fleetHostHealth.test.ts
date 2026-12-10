@@ -1,9 +1,9 @@
-import type { HostStorageHealth } from "@goat/contracts";
-import { describe, expect, it } from "@effect/vitest";
+import { describe, expect, it } from "vitest";
 
 import {
   formatHealthDuration,
   formatStorageBytes,
+  type HostStorageHealth,
   plainHostFailure,
   presentConnectionWait,
   presentHostResponsiveness,

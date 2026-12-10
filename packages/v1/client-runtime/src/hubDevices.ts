@@ -12,6 +12,10 @@ import {
 
 import type { HubDevice, HubSnapshot } from "./state/hubFleet.ts";
 
+// The leaf labels and save-error sentences moved to @goat2/client (Cut 3C); the list and the Child
+// setup presentation stay here because they read @goat/contracts values and hubFleet's devices.
+export * from "@goat2/client/hub-devices";
+
 /**
  * Settings → Hub's one device list: the machines the hub reaches (hub nodes) and the machines
  * linked to its OpenCodex (hub devices), joined by name, with the Home's progress making a cloud
@@ -76,13 +80,6 @@ const CHILD_STEP_LABEL: Record<ChildReadyStep, string> = {
   inference_verified: "Verify a request through Home",
 };
 
-export const CHILD_STEP_OUTCOME_LABEL: Record<ChildSetupStepOutcome, string> = {
-  pending: "Waiting",
-  running: "In progress",
-  succeeded: "Done",
-  failed: "Failed",
-};
-
 /** A button label for the actions a client sends, and guidance text for the rest. */
 const CHILD_NEXT_STEP_LABEL = {
   none: null,
@@ -92,11 +89,6 @@ const CHILD_NEXT_STEP_LABEL = {
   review_settings: "Review this Child's provider settings, then refresh status.",
   update_goat: "Update GOAT on Home and this Child, then refresh status.",
 } as const satisfies Record<ChildReadyNextAction, string | null>;
-
-export const CHILD_SETUP_QUOTA_NOTE =
-  "Setup ends with one small request through Home, using its shared quota.";
-export const CHILD_SETUP_PERMISSION_NOTE =
-  "Managing this device needs permission on the selected Home.";
 
 export interface ChildSetupText {
   readonly reasons: Readonly<Record<ChildSetupReason, string>>;
@@ -246,12 +238,6 @@ export interface HubDeviceRow {
   readonly missingClis: ReadonlyArray<string> | null;
 }
 
-/** "Codex CLI missing" or "Codex and Claude CLIs missing", for clients that show English. */
-export function missingCliLabel(names: ReadonlyArray<string>): string {
-  if (names.length === 1) return names[0] + " CLI missing";
-  return names.slice(0, -1).join(", ") + " and " + names.at(-1) + " CLIs missing";
-}
-
 /** The CLIs a machine's own provider probes found missing; null when none or stale. */
 function missingCliNames(entry: HostStatusEntry, current: boolean): ReadonlyArray<string> | null {
   if (!current || entry.reachability !== "ok" || entry.lastKnown === true) return null;
@@ -372,32 +358,6 @@ export function hubDeviceList(input: {
       };
   }
   return rows;
-}
-
-/**
- * Checks a saved cloud auto-join switch against what the hub answered. An older hub has no switch:
- * its answer decodes as on, which is true there, since it always joins its cloud machines.
- */
-export function cloudAutoJoinSaveError(requested: boolean, saved: boolean): string | null {
-  return requested === saved
-    ? null
-    : "This hub runs an older GOAT that always joins its cloud machines. Update GOAT there to turn this off.";
-}
-
-export function connectHubProxySaveError(
-  requested: boolean,
-  saved: boolean | undefined,
-): string | null {
-  return requested === (saved ?? false)
-    ? null
-    : "Update GOAT on the hub to allow GOAT Connect devices to reach hub devices.";
-}
-
-/** The hub answered the switch off: an older hub drops it from the patch, and a hub turned off keeps it off. */
-export function disposableSwitchSaveError(requested: boolean, saved: boolean): string | null {
-  return requested && !saved
-    ? "The hub kept this switch off: the hub was turned off, or its GOAT predates disposable machines. If the hub is on, update GOAT there."
-    : null;
 }
 
 /**
