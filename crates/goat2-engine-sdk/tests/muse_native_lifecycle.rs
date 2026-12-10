@@ -223,3 +223,59 @@ async fn malformed_wire_and_host_exit_fail_active_turn() {
         handle.session.shutdown().await;
     }
 }
+
+#[tokio::test]
+async fn fresh_turn_withdraws_a_held_wake_and_passes_reasoning_effort() {
+    use goat2_contracts::{ProviderOptionSelection, ProviderOptionSelectionValue};
+    let fixture = Fixture::new(json!({"after":{"turn/start":[[
+        {"method":"turn/completed","params":{"sessionId":"$sessionId","turnId":"$turnId","terminal":"completed"}},
+        {"method":"turn/started","params":{"sessionId":"$sessionId","turnId":"wake"}}
+    ],[]]}}));
+    let mut handle = MuseFactory::new()
+        .start(fixture.spec(RuntimeMode::FullAccess))
+        .await
+        .unwrap();
+    assert!(matches!(
+        handle
+            .session
+            .start_turn(input("first"), &settings(RuntimeMode::FullAccess))
+            .await,
+        TurnStartResult::Accepted { .. }
+    ));
+    let key = loop {
+        match tokio::time::timeout(Duration::from_secs(10), handle.events.recv())
+            .await
+            .unwrap()
+            .unwrap()
+        {
+            EngineEvent::ContinuationRequested { key, .. } => break key,
+            EngineEvent::Exited { reason } => panic!("unexpected exit: {reason}"),
+            _ => {}
+        }
+    };
+    let mut next = settings(RuntimeMode::FullAccess);
+    next.model_selection.options = Some(vec![ProviderOptionSelection {
+        id: "reasoningEffort".into(),
+        value: ProviderOptionSelectionValue::Text("high".into()),
+    }]);
+    assert!(matches!(
+        handle.session.start_turn(input("second"), &next).await,
+        TurnStartResult::Accepted { .. }
+    ));
+    assert_eq!(
+        fixture.frames("turn/start")[1]["params"]["reasoningEffort"],
+        "high"
+    );
+    loop {
+        match tokio::time::timeout(Duration::from_secs(10), handle.events.recv())
+            .await
+            .unwrap()
+            .unwrap()
+        {
+            EngineEvent::ContinuationWithdrawn { key: withdrawn } if withdrawn == key => break,
+            EngineEvent::Exited { reason } => panic!("unexpected exit: {reason}"),
+            _ => {}
+        }
+    }
+    handle.session.shutdown().await;
+}
