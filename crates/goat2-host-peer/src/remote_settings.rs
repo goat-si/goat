@@ -41,6 +41,9 @@ const ALLOWED_SETTINGS_TYPES: &[&str] = &[
     // And a thread's always-allowed apps there (list, revoke): thread control on the target.
     "list_computer_use_apps",
     "revoke_computer_use_app",
+    // And Install driver there: the target installs its own pinned, SHA-256 verified driver
+    // (thread-control trust: it widens what agents can control there).
+    "computer_use_install_driver",
     // Settings > Devices on the target (MESH_CAP_UI_REMOTE_DEVICES): one step of its device service.
     "device_settings",
     // Fleet > Routing on the target (MESH_CAP_UI_REMOTE_FLEET_ROUTING): its Remote MCP Connect, with
@@ -167,6 +170,7 @@ pub fn settings_machine(frame: &ClientFrame) -> Option<&MachineRef> {
         | ClientFrame::ComputerUsePermissions { machine, .. }
         | ClientFrame::ListComputerUseApps { machine, .. }
         | ClientFrame::RevokeComputerUseApp { machine, .. }
+        | ClientFrame::ComputerUseInstallDriver { machine, .. }
         | ClientFrame::DeviceSettings { machine, .. }
         | ClientFrame::FleetRouting { machine, .. }
         | ClientFrame::SubscribeMemory { machine, .. }
@@ -235,6 +239,7 @@ pub fn clear_settings_machine(frame: &mut ClientFrame) -> bool {
         | ClientFrame::ComputerUsePermissions { machine, .. }
         | ClientFrame::ListComputerUseApps { machine, .. }
         | ClientFrame::RevokeComputerUseApp { machine, .. }
+        | ClientFrame::ComputerUseInstallDriver { machine, .. }
         | ClientFrame::DeviceSettings { machine, .. }
         | ClientFrame::FleetRouting { machine, .. }
         | ClientFrame::SubscribeMemory { machine, .. }
@@ -354,6 +359,7 @@ pub fn is_computer_use_frame(frame: &ClientFrame) -> bool {
         ClientFrame::ComputerUsePermissions { .. }
             | ClientFrame::ListComputerUseApps { .. }
             | ClientFrame::RevokeComputerUseApp { .. }
+            | ClientFrame::ComputerUseInstallDriver { .. }
     )
 }
 
@@ -398,6 +404,8 @@ pub fn is_bots_frame(frame: &ClientFrame) -> bool {
 pub fn needs_thread_control(frame: &ClientFrame) -> bool {
     match frame {
         ClientFrame::ListComputerUseApps { .. } | ClientFrame::RevokeComputerUseApp { .. } => true,
+        // Installing a driver there lets its agents control desktop apps: the same trust.
+        ClientFrame::ComputerUseInstallDriver { .. } => true,
         // A device's picture shows what is on its screen and its input drives it: the same trust
         // as starting a thread there, like a setup change.
         ClientFrame::DeviceSettings { request, .. } => {
@@ -466,6 +474,7 @@ pub fn is_mutating_settings_frame(frame: &ClientFrame) -> bool {
             | ClientFrame::RemoveMcpServer { .. }
             | ClientFrame::UpsertMcpServer { .. }
             | ClientFrame::RevokeComputerUseApp { .. }
+            | ClientFrame::ComputerUseInstallDriver { .. }
             | ClientFrame::MemoryWriteFile { .. }
             | ClientFrame::MemoryForget { .. }
             | ClientFrame::MemorySyncNow { .. }

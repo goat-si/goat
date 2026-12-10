@@ -542,6 +542,34 @@ macro_rules! client_frame_thread_lifecycle {
                 #[schemars(with = "ClosedMachineRef")]
                 machine: Option<crate::MachineRef>,
             },
+            /// Install the pinned, SHA-256 verified computer use driver on this host (Settings >
+            /// Computer use > Install driver), the same step as `goat2 computer-use install-driver` there.
+            /// Offered where `computerUsePermissions.driverState` is `not_installed`. Idempotent: an
+            /// installed, verified driver is verified again and kept. It never turns computer use on and
+            /// never grants an OS permission. Answer: `command_result` with `computerUseDriverInstall`;
+            /// refused with `not_available` where this host cannot install one. A keyed write for UI
+            /// clients only: never offered to agents, desktop-only for phones. With `machine` (only when
+            /// `host_status.remoteComputerUse`) it installs on that Pen-linked machine, with the same
+            /// trust as starting a thread there. Closed, with one fixed error that never echoes input.
+            #[serde(deserialize_with = "closed_computer_use_install_driver")]
+            #[schemars(extend("additionalProperties" = false))]
+            ComputerUseInstallDriver {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                /// Settings > Computer use for another Pen-linked machine.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "closed_optional_machine_ref"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
+            },
             /// Reserved read: identical repeats rerun, never replay. Other commands or arguments under
             /// the key yield idempotency_conflict. Answer: computerUseApps, or not_available.
             #[serde(deserialize_with = "closed_list_computer_use_apps")]

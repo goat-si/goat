@@ -53,6 +53,85 @@ crate::open_enum! {
     }
 }
 
+crate::open_enum! {
+    /// Whether this host has a computer use driver: `installed` (a driver or helper resolved),
+    /// `not_installed` (none yet, and this host can install the pinned, SHA-256 verified driver
+    /// itself with `computer_use_install_driver`), or `missing` (none, and installing one here
+    /// cannot help: an incomplete package, a macOS host outside the GOAT 2 app, an unsupported
+    /// platform).
+    pub enum ComputerUseDriverState => ComputerUseDriverStateKnown {
+    Installed => "installed",
+    NotInstalled => "not_installed",
+    Missing => "missing",
+    }
+}
+
+crate::open_enum! {
+    /// One readiness check's result, as Settings shows it: `ready`, `action_needed` (a step by
+    /// the person fixes it), `waiting` (the desktop asks on first use), `limited` (works with
+    /// less, such as foreground-only input) or `unavailable`.
+    pub enum ComputerUseProbeStatus => ComputerUseProbeStatusKnown {
+    Ready => "ready",
+    ActionNeeded => "action_needed",
+    Waiting => "waiting",
+    Limited => "limited",
+    Unavailable => "unavailable",
+    }
+}
+
+crate::open_enum! {
+    /// The Linux display server the host's desktop session runs (`headless`: none).
+    pub enum ComputerUseDisplayServer => ComputerUseDisplayServerKnown {
+    X11 => "x11",
+    Xwayland => "xwayland",
+    Wayland => "wayland",
+    Headless => "headless",
+    }
+}
+
+/// The Linux desktop session checks, probed from the host's own session (display variables,
+/// D-Bus, `XDG_RUNTIME_DIR`, the AT-SPI bus, the compositor and `/dev/uinput`) whether or not a
+/// driver is installed yet. `uinputWritable` is absent where it was not probed (pure Wayland).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ComputerUseLinuxSession {
+    pub display_server: ComputerUseDisplayServer,
+    pub session: ComputerUseProbeStatus,
+    pub atspi: ComputerUseProbeStatus,
+    pub capture: ComputerUseProbeStatus,
+    pub input: ComputerUseProbeStatus,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "bool")]
+    pub uinput_writable: Option<bool>,
+}
+
+crate::open_enum! {
+    /// Where `computer_use_install_driver` found or put the verified driver: `bundled` beside
+    /// goat2-host, `bundled_materialized` (copied out of an AppImage mount), `verified_cache`
+    /// (already installed and verified again) or `installed` (downloaded and installed now).
+    pub enum ComputerUseDriverSource => ComputerUseDriverSourceKnown {
+    Bundled => "bundled",
+    BundledMaterialized => "bundled_materialized",
+    VerifiedCache => "verified_cache",
+    Installed => "installed",
+    }
+}
+
+/// The answer to `computer_use_install_driver`: the pinned driver version now in place and where
+/// it came from. Installing never turns computer use on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ComputerUseDriverInstall {
+    #[schemars(length(min = 1, max = 128), regex(pattern = r"^\S+$"))]
+    pub driver_version: String,
+    pub source: ComputerUseDriverSource,
+}
+
 /// A system settings pane a person opens to grant a permission: its URL (1..=2048 characters, no
 /// whitespace, e.g. `x-apple.systempreferences:...?Privacy_Accessibility`) and display name
 /// (1..=128 characters, trimmed).
@@ -157,6 +236,16 @@ pub struct ComputerUsePermissions {
         regex(pattern = r"^[^\x00-\x1f\x7f-\x9f\u2028\u2029]+$")
     )]
     pub diagnostic_reason: Option<String>,
+    /// Whether a driver is installed, and whether this host can install the pinned one itself
+    /// (`computer_use_install_driver`). Absent on older hosts; null is invalid.
+    #[ts(optional)]
+    #[schemars(with = "ComputerUseDriverState")]
+    pub driver_state: Option<ComputerUseDriverState>,
+    /// Linux only: the desktop session checks, probed with or without a driver. Absent elsewhere
+    /// and on older hosts; null is invalid.
+    #[ts(optional)]
+    #[schemars(with = "ComputerUseLinuxSession")]
+    pub linux_session: Option<ComputerUseLinuxSession>,
 }
 
 fn present_nullable<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
@@ -275,6 +364,18 @@ struct Wire {
         deserialize_with = "crate::serde_util::present_nonnull"
     )]
     diagnostic_reason: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    driver_state: Option<ComputerUseDriverState>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    linux_session: Option<ComputerUseLinuxSession>,
 }
 
 impl Serialize for ComputerUsePermissions {
@@ -299,6 +400,8 @@ impl Serialize for ComputerUsePermissions {
             show_in_finder_path: self.show_in_finder_path.clone(),
             needs_restart: self.needs_restart,
             diagnostic_reason: self.diagnostic_reason.clone(),
+            driver_state: self.driver_state.clone(),
+            linux_session: self.linux_session.clone(),
         }
         .serialize(s)
     }
@@ -323,6 +426,8 @@ impl<'de> Deserialize<'de> for ComputerUsePermissions {
             show_in_finder_path: w.show_in_finder_path,
             needs_restart: w.needs_restart,
             diagnostic_reason: w.diagnostic_reason,
+            driver_state: w.driver_state,
+            linux_session: w.linux_session,
         };
         if v.valid() { Ok(v) } else { Err(bad()) }
     }
