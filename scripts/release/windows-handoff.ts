@@ -56,6 +56,35 @@ function validSigning(s: any) {
   need(['mode','policy','trust'].every(k => typeof s[k] === 'string' && /^[a-z0-9-]*$/.test(s[k])), 'invalid signing metadata');
 }
 function validateManifest(m: any) { object(m); need(m.schema === HANDOFF_SCHEMA, 'invalid schema'); checkKey(m.key); validSigning(m.signing); }
+interface HandoffFile {
+  name: string;
+  sha256: string;
+  size: number;
+}
+
+function compareFiles(label: string, actual: HandoffFile[], value: unknown): void {
+  need(Array.isArray(value), `invalid ${label}`);
+  const expected = new Map<string, HandoffFile>();
+  for (const entry of value) {
+    need(typeof entry === "object" && entry !== null && !Array.isArray(entry), `invalid ${label} entry`);
+    const file = entry as Record<string, unknown>;
+    need(typeof file.name === "string" && nameRe.test(file.name), `invalid ${label} name`);
+    need(typeof file.sha256 === "string" && /^[0-9a-f]{64}$/.test(file.sha256), `invalid ${label} sha256`);
+    need(typeof file.size === "number" && Number.isSafeInteger(file.size) && file.size >= 0, `invalid ${label} size`);
+    need(!expected.has(file.name), `duplicate ${label} name`);
+    expected.set(file.name, { name: file.name, sha256: file.sha256, size: file.size });
+  }
+  const found = new Map(actual.map((file) => [file.name, file]));
+  for (const [name, file] of expected) {
+    const observed = found.get(name);
+    need(observed, `missing ${label} file: ${name}`);
+    need(observed.sha256 === file.sha256, `mismatched ${label} sha256: ${name}`);
+    need(observed.size === file.size, `mismatched ${label} size: ${name}`);
+  }
+  for (const name of found.keys()) {
+    need(expected.has(name), `extra ${label} file: ${name}`);
+  }
+}
 function options(args: readonly string[]) { const result: Record<string,string[]> = {}; for (let i=0;i<args.length;i+=2) { const k=args[i], v=args[i+1]; need(k?.startsWith('--') && v && !v.startsWith('--'), 'invalid arguments'); (result[k] ??= []).push(v); } return result; }
 function one(args: Record<string,string[]>, key: string) { need(args[key]?.length === 1, `expected ${key}`); return args[key][0]; }
 async function output(io: Io, text: string) { need(/^(?:[a-z_]+=[A-Za-z0-9.\/-]+\n)+$/.test(text), 'invalid output'); if (io.env.GITHUB_OUTPUT) await appendFile(io.env.GITHUB_OUTPUT, text); }
@@ -87,7 +116,7 @@ export async function runCli(argv: readonly string[], io: Io): Promise<number> {
     const m=await json(one(a,'--handoff'),true); validateManifest(m); const b=bindings(e), key=one(a,'--key'); checkKey(key); const id=val(e,'WINDOWS_RUN_ID'); runId(id);
     for (const [k,v] of Object.entries({key,sha:b.sha,tag:b.tag,version:b.version,channel:b.channel,dryRun:b.dryRun,parentRunId:b.parentRunId,requestId:b.requestId,windowsRunId:id})) need(m[k]===v, `mismatched ${k}`);
     need(/^[1-9][0-9]{0,3}$/.test(m.windowsRunAttempt),'invalid attempt');
-    const files=await entries(one(a,'--assets-dir')), reports=await entries(one(a,'--reports-dir')); need(JSON.stringify(m.files)===JSON.stringify(files) && JSON.stringify(m.reports)===JSON.stringify(reports), 'file set or hash mismatch');
+    const files=await entries(one(a,'--assets-dir')), reports=await entries(one(a,'--reports-dir')); compareFiles('files', files, m.files); compareFiles('reports', reports, m.reports);
     const arch=key.slice(4); for (const name of [`GOAT-2-${b.channel}-${b.version}-${b.sha.slice(0,12)}-win-${arch}-setup.exe`,`goat2-host-windows-${arch}.zip`]) need(files.some(f=>f.name===name), 'missing required asset');
   } else if (cmd === 'count') {
     const paths=a['--handoff'] ?? []; need(paths.length===2,'expected two handoffs'); const manifests=await Promise.all(paths.map(p=>json(p,true))); manifests.forEach(validateManifest); need(new Set(manifests.map(m=>m.key)).size===2,'duplicate keys');
