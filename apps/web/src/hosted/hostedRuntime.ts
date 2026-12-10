@@ -388,18 +388,70 @@ export function configureHostedFakeScene(scene: HostedFakeScene | null): void {
   emitHosted(buildFakeHostedSnapshot(scene));
 }
 
+export function markHostedHostStatus(
+  nodeId: string,
+  online: boolean,
+  lastSeenLabel: string = online ? "Now" : "Offline",
+): HostedWorkspaceSnapshot {
+  if (hostedState.fakeScene !== null) return hostedState;
+  const hasHost = hostedState.hosts.some((h) => h.nodeId === nodeId);
+  if (!hasHost) return hostedState;
+  const nextHosts = hostedState.hosts.map((h) =>
+    h.nodeId === nodeId ? { ...h, online, lastSeenLabel } : h,
+  );
+  const anyOnline = nextHosts.some((h) => h.online);
+  let nextGate = hostedState.gate;
+  let nextPath = hostedState.path;
+  if (hostedState.gate !== "tier_gated" && hostedState.gate !== "session_revoked") {
+    if (!anyOnline) {
+      nextGate = "all_offline";
+      nextPath = "offline";
+    } else if (nodeId === hostedState.activeNodeId) {
+      nextGate = "ready";
+      nextPath = online ? "relay_e2ee" : "offline";
+    }
+  }
+  emitHosted({
+    ...hostedState,
+    hosts: nextHosts,
+    gate: nextGate,
+    path: nextPath,
+  });
+  return hostedState;
+}
+
+export function resetHostedHostsForRetry(): void {
+  if (hostedState.fakeScene !== null) return;
+  if (hostedState.gate === "tier_gated" || hostedState.gate === "session_revoked") return;
+  const nextHosts = hostedState.hosts.map((h) => ({ ...h, online: true, lastSeenLabel: "Now" }));
+  emitHosted({
+    ...hostedState,
+    hosts: nextHosts,
+    gate: nextHosts.length === 0 ? "all_offline" : "ready",
+    path: nextHosts.length === 0 ? "offline" : "reconnecting",
+  });
+}
+
 export function selectHostedNode(nodeId: string): void {
   const target = hostedState.hosts.find((h) => h.nodeId === nodeId);
   if (!target) return;
+  if (hostedState.fakeScene === null) {
+    // Live mode: always transition through "reconnecting" until the new host's Pen WebSocket opens.
+    emitHosted({
+      ...hostedState,
+      activeNodeId: nodeId,
+      path: "reconnecting",
+      gate: hostedState.gate === "tier_gated" || hostedState.gate === "session_revoked" ? hostedState.gate : "ready",
+    });
+    liveSelectNodeHandler?.(nodeId);
+    return;
+  }
   emitHosted({
     ...hostedState,
     activeNodeId: nodeId,
     path: target.online ? (hostedState.path === "offline" ? "relay_e2ee" : hostedState.path) : "offline",
     gate: target.online ? "ready" : hostedState.hosts.some((h) => h.online) ? "ready" : "all_offline",
   });
-  if (hostedState.fakeScene === null) {
-    liveSelectNodeHandler?.(nodeId);
-  }
 }
 
 export function retryHostedConnection(): void {
