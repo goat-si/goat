@@ -61,3 +61,4 @@ pnpm --filter @goat2/desktop dev    # unpackaged: target/debug/goat2-host + apps
 
 Packaged engine, forge and browser helpers use the standalone Node runtime shipped with the app.
 Thread shells, terminals, scripts and Antigravity do not inherit `ELECTRON_RUN_AS_NODE`.
+The macOS desktop app requires macOS 13.5 or later.

@@ -969,6 +969,7 @@ plist_set NSCalendarsUsageDescription "Commands you run in GOAT 2 may need acces
 plist_set NSCalendarsFullAccessUsageDescription "Commands you run in GOAT 2 may need to read and write your calendar events." "$INFO"
 plist_set NSCalendarsWriteOnlyAccessUsageDescription "Commands you run in GOAT 2 may need to add events to your calendars." "$INFO"
 plist_set NSMicrophoneUsageDescription "GOAT 2 uses this Mac's microphone for commands run by terminals and coding agents. After you allow access, those commands can record without asking again." "$INFO"
+plist_set LSMinimumSystemVersion "13.5" "$INFO"
 # Lifted from v1 scripts/mac-after-pack.ts:27-32: Electron's default Info.plist declares camera usage,
 # which GOAT never claims (verified by scripts/release/verify-release-artifacts.ts).
 plist "Delete :NSCameraUsageDescription" "$INFO" 2>/dev/null || true
@@ -1061,7 +1062,7 @@ cat > "$HOST_INFO" <<'PLIST'
 <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>LSBackgroundOnly</key><true/>
-<key>LSMinimumSystemVersion</key><string>13.0</string>
+<key>LSMinimumSystemVersion</key><string>13.5</string>
 </dict></plist>
 PLIST
 plist_set CFBundleExecutable "$APP_NAME Host" "$HOST_INFO"
