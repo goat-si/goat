@@ -7,6 +7,7 @@
 //! open PEM blocks from line to line so a private key's body lines are hidden too.
 
 use super::redact::redact_log_line;
+use std::sync::{Mutex, PoisonError};
 
 /// `preparationLog.ts:12`.
 pub const MAX_LINES: usize = 40;
@@ -90,6 +91,21 @@ impl PreparationLog {
         };
         Some(format!("…\n{rest}"))
     }
+}
+
+/// Appends `raw` to a log shared between writers. A writer that panicked while holding the lock may
+/// have torn the redaction state carried between lines, so after that the line is dropped: the log
+/// fails closed and never stores a line the redactor could not be trusted with.
+pub fn append_shared(log: &Mutex<PreparationLog>, raw: &str) {
+    if let Ok(mut log) = log.lock() {
+        log.append(raw);
+    }
+}
+
+/// Renders a log shared between writers. Every kept line was redacted whole before it was stored,
+/// so a lock poisoned by a panicking writer still renders what the log kept.
+pub fn render_shared(log: &Mutex<PreparationLog>) -> Option<String> {
+    log.lock().unwrap_or_else(PoisonError::into_inner).render()
 }
 
 /// v1 `PROGRESS` = `/^(.{1,80}?):\s+\d{1,3}%/`: the step of a redrawn progress line such as

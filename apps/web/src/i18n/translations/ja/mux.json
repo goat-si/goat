@@ -17,6 +17,7 @@
   "mux.pane.zoomed": "拡大中 ({index}/{total}) · {shortcut}",
   "mux.quickTerminal.failed": "ターミナルを開けませんでした。",
   "mux.quickTerminal.label": "新しいターミナル",
+  "mux.quickTerminal.newChat": "この新しいチャットで新しいターミナル",
   "mux.quickTerminal.unavailable": "先にチャットを開いてください。ターミナルはチャットのフォルダで動きます。",
   "mux.spaces.cap": "Space は最大 8 個までです。",
   "mux.spaces.capAction": "最も古い Space を解除して分割",

@@ -1,24 +1,11 @@
 // Turns a file path link (relative, ~/ or absolute, with an optional :line:column suffix) into the absolute path the
 // right panel, the git action controls and the Markdown file view open. Same rules and output as GOAT 1's
-// resolvePathLinkTarget in packages/v1/shared/src/fileLinks.ts, with the path checks it uses from
-// packages/v1/shared/src/path.ts, kept local so the seam does not reach into packages/v1. Exports resolvePathLinkTarget
-// and isWindowsAbsolutePath (also used by rightPanel/clipboardPath.ts).
+// resolvePathLinkTarget in packages/v1/shared/src/fileLinks.ts. The path checks come from @goat2/client (shared/path.ts),
+// the one rule every surface uses. Exports resolvePathLinkTarget and isWindowsAbsolutePath (also used by
+// rightPanel/clipboardPath.ts and workspaceRelativePath.ts).
+import { isAbsolutePath, isWindowsAbsolutePath } from "@goat2/client/path";
 
-function isWindowsDrivePath(value: string): boolean {
-  return /^[a-zA-Z]:([/\\]|$)/.test(value);
-}
-
-function isUncPath(value: string): boolean {
-  return value.startsWith("\\\\");
-}
-
-export function isWindowsAbsolutePath(value: string): boolean {
-  return isUncPath(value) || isWindowsDrivePath(value);
-}
-
-function isAbsolutePath(value: string): boolean {
-  return value.startsWith("/") || isWindowsAbsolutePath(value);
-}
+export { isWindowsAbsolutePath };
 
 const POSITION_SUFFIX_CAPTURE_PATTERN = /:(\d+)(?::(\d+)|-(\d+))?$/;
 

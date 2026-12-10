@@ -22,10 +22,11 @@ FAILS=0
 fail() { echo "FAIL: $*"; FAILS=$((FAILS + 1)); }
 ok() { echo "ok: $*"; }
 OUT=""; RC=0
+# run [VAR=value ...]: the preflight in a clean environment; HOME is the scratch home unless the args say otherwise.
 run() {
   set +e
-  OUT=$(cd "$REPO" && env -i PATH="/usr/bin:/bin:/usr/sbin:/sbin" HOME="$WORK/home" GOAT2_OPS_FRESH=1 \
-    GOAT2_MIN_FREE_GB=0 GOAT2_WARN_FREE_GB=0 bash "$REPO/scripts/disk-preflight.sh" 2>&1)
+  OUT=$(cd "$REPO" && env -i PATH="/usr/bin:/bin:/usr/sbin:/sbin" GOAT2_OPS_FRESH=1 \
+    GOAT2_MIN_FREE_GB=0 GOAT2_WARN_FREE_GB=0 "${@:-HOME=$WORK/home}" bash "$REPO/scripts/disk-preflight.sh" 2>&1)
   RC=$?
   set -e
 }
@@ -49,6 +50,20 @@ grep -Eq '[0-9.]+ (MB|GB)' <<<"$(grep dSYM <<<"$OUT")" && ok "bundles: size show
 grep -q 'cargo clean' <<<"$OUT" && ok "bundles: names the fix" || fail "bundles: no fix named"
 [ -d "$REPO/target/debug/deps/goat2_host-1a2b.dSYM" ] && [ -d "$REPO/target/debug/goat2-host.dSYM" ] \
   && ok "bundles: nothing deleted" || fail "bundles: the preflight deleted a bundle"
+
+echo "==> no HOME (Windows Git Bash sets only USERPROFILE): USERPROFILE is the home"
+mkdir -p "$WORK/profile"
+run USERPROFILE="$WORK/profile"
+[ "$RC" -eq 0 ] && ok "no HOME: exit 0" || { fail "no HOME: exit $RC"; sed 's/^/    /' <<<"$OUT"; }
+! grep -q 'unbound variable' <<<"$OUT" && ok "no HOME: no unbound variable" || fail "no HOME: unbound variable"
+[ -e "$WORK/profile/.cache/goat2/.metadata_never_index" ] && ok "no HOME: markers under USERPROFILE" \
+  || fail "no HOME: no marker under USERPROFILE"
+grep -q 'dev-machine-check: stub ok' <<<"$OUT" && ok "no HOME: dev-machine-check still runs" || fail "no HOME: check skipped"
+
+echo "==> neither HOME nor USERPROFILE: free-space check still runs, nothing written under /"
+run GOAT2_TEST_NO_HOME=1
+[ "$RC" -eq 0 ] && ok "no home at all: exit 0" || { fail "no home at all: exit $RC"; sed 's/^/    /' <<<"$OUT"; }
+grep -q '^disk-preflight: ok' <<<"$OUT" && ok "no home at all: free space reported" || fail "no home at all: no report"
 
 echo
 if [ "$FAILS" -gt 0 ]; then echo "test-disk-preflight: $FAILS failure(s)"; exit 1; fi

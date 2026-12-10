@@ -38,6 +38,10 @@ function Box(props: { readonly children?: ReactNode; readonly testID?: string })
 vi.mock("../workspace/ThreadsTerminalsView", () => ({ ThreadsTerminalsView: () => null }));
 vi.mock("../workspace/NewChatOrTerminalSheet", () => ({ NewChatOrTerminalSheet: () => null }));
 vi.mock("../workspace/ThreadsTabFilterChips", () => ({ ThreadsTabFilterChips: () => null }));
+// Other machines' live rows render as a probe so the test can see where Home puts them.
+vi.mock("../threads/ThreadListLiveHeads", () => ({
+  ThreadListLiveHeads: () => <div data-testid="live-heads-probe">Other machines</div>,
+}));
 vi.mock("react-native", () => {
   class MockAnimatedValue {
     value: number;
@@ -176,6 +180,7 @@ vi.mock("@legendapp/list/react-native", () => ({
   LegendList: <A,>(props: {
     data: readonly A[];
     ListHeaderComponent?: ReactNode;
+    ListFooterComponent?: ReactNode;
     ListEmptyComponent?: ReactNode;
     renderItem: (info: { item: A; index: number }) => ReactNode;
     keyExtractor: (item: A) => string;
@@ -187,6 +192,7 @@ vi.mock("@legendapp/list/react-native", () => ({
             <div key={props.keyExtractor(item)}>{props.renderItem({ item, index })}</div>
           ))
         : props.ListEmptyComponent}
+      <div data-testid="home-list-footer">{props.ListFooterComponent}</div>
     </section>
   ),
 }));
@@ -783,6 +789,16 @@ describe("Bots · N running on the phone Threads home", () => {
     const listHeader = container.querySelector('[data-testid="home-list-header"]')!;
     expect(listHeader.textContent).toContain("Bots · 1 running");
     expect(container.querySelector('button[aria-label="bot-coding, GOAT, running"]')).toBeNull();
+  });
+
+  // Owner report 2026-12-10 (phone Threads screenshot): "Other machines" sat above Priority. Priority stays first;
+  // other machines' live rows follow the list.
+  it("lists other machines' live rows after the threads, never in the header above Priority", () => {
+    renderHome([makeThread()]);
+    const header = container.querySelector('[data-testid="home-list-header"]')!;
+    const footer = container.querySelector('[data-testid="home-list-footer"]')!;
+    expect(header.querySelector('[data-testid="live-heads-probe"]')).toBeNull();
+    expect(footer.querySelector('[data-testid="live-heads-probe"]')).not.toBeNull();
   });
 
   it("shows the fold on an empty Threads home when the only running coding is a bot's child", () => {

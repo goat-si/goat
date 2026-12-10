@@ -8,7 +8,7 @@ const EXEC = `${APP}/Contents/MacOS/GOAT 2 (Dev)`;
 const ENTRY = `${RESOURCES}/forge-helper/dist/main.js`;
 
 describe("forge helper env (bundled launch contract)", () => {
-  it("a packaged app points the host at its own forge helper, run by its Electron binary as Node", () => {
+  it("a packaged app points the host at its own forge helper, run by the bundled Node", () => {
     const env: NodeJS.ProcessEnv = {
       GOAT2_FORGE_HELPER_ENTRY: "/elsewhere/main.ts",
       GOAT2_FORGE_HELPER_NODE: "node",
@@ -18,13 +18,13 @@ describe("forge helper env (bundled launch contract)", () => {
       packaged: true,
       resourcesPath: RESOURCES,
       execPath: EXEC,
-      exists: (p) => p === ENTRY,
+      exists: (p) => p === ENTRY || p === `${RESOURCES}/node/bin/node`,
     });
     assert.equal(entry, ENTRY);
     assert.equal(env.GOAT2_FORGE_HELPER_ENTRY, ENTRY);
-    assert.equal(env.GOAT2_FORGE_HELPER_NODE, EXEC);
-    assert.equal(env.GOAT2_FORGE_HELPER_RUN_AS_NODE, "1");
-    assert.equal(env.ELECTRON_RUN_AS_NODE, undefined, "only the helper child gets ELECTRON_RUN_AS_NODE, from the host");
+    assert.equal(env.GOAT2_FORGE_HELPER_NODE, `${RESOURCES}/node/bin/node`);
+    assert.equal(env.GOAT2_FORGE_HELPER_RUN_AS_NODE, undefined);
+    assert.equal(env.ELECTRON_RUN_AS_NODE, undefined, "the host does not need Electron Node mode");
   });
 
   it("a packaged app without the forge helper drops all inherited values instead of using them", () => {
