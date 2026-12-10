@@ -73,6 +73,7 @@ bundled `packages/v1/shared` sources.
 - `python3 scripts/v1-lift.py --check`: 1571 lifted, 228 bridges, 68 externals, 0 problems.
 - `node scripts/check-discipline.ts origin/goat2 HEAD`: 0 findings. `pnpm check:i18n`: 0 problems.
 - `apps/web` `pnpm run typecheck` (both tsconfigs): EXIT=0.
-- VITEST_RESULT
-- TYPECHECK_ALL_RESULT
+- apps/web `pnpm test` (unit + unit-compiled) on `111a1f7a00`: 977 files passed, 6942 tests passed, 1 skipped, EXIT=0. After the review fix (`2cd2f9906d`): the 16 test files that cover `useForkPaletteItems` and the asset URL hooks, in both projects: 136 passed. Full rerun on `ab1b34f465` (the reviewed code plus the fix): 977 files passed, 6942 tests passed, 1 skipped, EXIT=0.
+- `pnpm -r typecheck` (workspace concurrency 1) on `2cd2f9906d`: EXIT=0; `pnpm check:ratchets` on `2cd2f9906d`: EXIT=0, 37 / 35 / 0 / 0.
+- NOT RUN: browser and perf Vitest projects (`test:browser`, `test:perf`), Playwright e2e, a real-client pass (no display on cc-05).
 
