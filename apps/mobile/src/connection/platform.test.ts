@@ -302,7 +302,7 @@ describe("mobile connection platform wakeups and network transitions", () => {
   it("re-races direct against relay on a wake from foreground sleep when Tailscale changed meanwhile", async () => {
     vi.useFakeTimers();
     try {
-      vi.setSystemTime(new Date("2026-12-10T09:00:00.000Z"));
+      vi.setSystemTime(new Date("2026-12-10T10:00:00.000Z"));
       const received: Array<string> = [];
       const fiber = Effect.runFork(
         Effect.gen(function* () {
@@ -330,6 +330,70 @@ describe("mobile connection platform wakeups and network transitions", () => {
         expect(native.forgetRelayWinners).toHaveBeenCalledTimes(1);
         expect(received).toContain("application-active-long");
         expect(received).toContain("network-changed");
+      } finally {
+        await Effect.runPromise(Fiber.interrupt(fiber));
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("reads the network again on a return to the foreground when connectivity runs without a wakeups subscriber", async () => {
+    platformHooks.initialNetworkState = { isConnected: false, type: "NONE" };
+    const statuses: Array<string> = [];
+    const fiber = Effect.runFork(
+      Effect.gen(function* () {
+        const connectivity = yield* Connectivity.Connectivity;
+        yield* Stream.runForEach(connectivity.changes, (status) =>
+          Effect.sync(() => {
+            statuses.push(status);
+          }),
+        );
+      }).pipe(Effect.provide(layerConnectivity)),
+    );
+    try {
+      await vi.waitFor(() => expect(platformHooks.appStateListeners.size).toBe(1));
+      platformHooks.initialNetworkState = { isConnected: true, type: "WIFI" };
+      for (const listener of platformHooks.appStateListeners) listener("active");
+      await vi.waitFor(() => expect(statuses).toEqual(["online"]));
+    } finally {
+      await Effect.runPromise(Fiber.interrupt(fiber));
+    }
+  });
+
+  it("reads the path once per re-race and the network once on one wake, however many wakeups subscribers watch", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-12-10T11:00:00.000Z"));
+      platformHooks.initialNetworkState = { isConnected: false, type: "NONE" };
+      const statuses: Array<string> = [];
+      const fiber = Effect.runFork(
+        Effect.gen(function* () {
+          const connectivity = yield* Connectivity.Connectivity;
+          const wakeups = yield* Wakeups.ConnectionWakeups;
+          // Two independent subscribers, like the supervisors of two machines.
+          yield* Effect.forkChild(Stream.runDrain(wakeups.changes));
+          yield* Effect.forkChild(Stream.runDrain(wakeups.changes));
+          yield* Stream.runForEach(connectivity.changes, (status) =>
+            Effect.sync(() => {
+              statuses.push(status);
+            }),
+          );
+        }).pipe(Effect.provide(Layer.mergeAll(layerConnectivity, layerWakeups))),
+      );
+      try {
+        await vi.waitFor(() => expect(native.localTailnet).toHaveBeenCalledTimes(2));
+        await vi.advanceTimersByTimeAsync(5_000);
+        native.localTailnet.mockClear();
+        platformHooks.initialNetworkState = { isConnected: true, type: "WIFI" };
+
+        await wakeFromForegroundSleep();
+        // The second subscriber's wake-watch tick may land on the next interval.
+        await vi.advanceTimersByTimeAsync(2_000);
+
+        // One path read per re-race (two subscribers, two re-races), not one per re-race per subscriber.
+        expect(native.localTailnet).toHaveBeenCalledTimes(2);
+        expect(statuses).toEqual(["online"]);
       } finally {
         await Effect.runPromise(Fiber.interrupt(fiber));
       }

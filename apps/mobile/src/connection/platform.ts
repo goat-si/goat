@@ -109,17 +109,44 @@ function networkStatus(state: Network.NetworkState): "unknown" | "offline" | "on
 /**
  * Called each time the app comes back: a return to the foreground, and a wake from sleep while GOAT stayed in the
  * foreground (the wake-watch clock jump below sends no app-state event). The network can change while the phone sleeps
- * without an event reaching JavaScript, so the connectivity status and the direct re-race read the path again here.
+ * without an event reaching JavaScript, so the direct re-race reads the path again here.
  */
 const resumeListeners = new Set<() => void>();
+/** Called only on a wake from sleep in the foreground; connectivity reads the network again (its own app-state listener covers returns). */
+const sleepWakeListeners = new Set<() => void>();
 
-function notifyResumeListeners(): void {
+/**
+ * Every subscriber of the wakeups stream watches app state and the clock itself, so one return or one wake reaches
+ * these listeners once per subscriber. Notifications this close together are the same event: only the first runs.
+ * A foreground return arrives at once on every subscriber; a sleep wake within one wake-watch tick.
+ */
+export const RESUME_NOTIFY_COALESCE_MS = 1_000;
+export const SLEEP_WAKE_NOTIFY_COALESCE_MS = FOREGROUND_WAKE_WATCH_INTERVAL_MS + 1_000;
+let lastResumeNotifyAtMs: number | null = null;
+let lastSleepWakeNotifyAtMs: number | null = null;
+
+function sameEvent(lastAtMs: number | null, nowMs: number, windowMs: number): boolean {
+  return lastAtMs !== null && nowMs >= lastAtMs && nowMs - lastAtMs < windowMs;
+}
+
+function notifyResumeListeners(nowMs: number): void {
+  if (sameEvent(lastResumeNotifyAtMs, nowMs, RESUME_NOTIFY_COALESCE_MS)) return;
+  lastResumeNotifyAtMs = nowMs;
   for (const listener of [...resumeListeners]) listener();
 }
 
-function onResume(listener: () => void): { remove(): void } {
-  resumeListeners.add(listener);
-  return { remove: () => void resumeListeners.delete(listener) };
+function notifySleepWakeListeners(nowMs: number): void {
+  // Each subscriber's wake-watch sees the same wake within one tick of the others: the first one notifies for all.
+  if (sameEvent(lastSleepWakeNotifyAtMs, nowMs, SLEEP_WAKE_NOTIFY_COALESCE_MS)) return;
+  lastSleepWakeNotifyAtMs = nowMs;
+  for (const listener of [...sleepWakeListeners]) listener();
+  lastResumeNotifyAtMs = nowMs;
+  for (const listener of [...resumeListeners]) listener();
+}
+
+function listenOn(set: Set<() => void>, listener: () => void): { remove(): void } {
+  set.add(listener);
+  return { remove: () => void set.delete(listener) };
 }
 
 export const layerConnectivity = Connectivity.layer({
@@ -139,8 +166,7 @@ export const layerConnectivity = Connectivity.layer({
         const networkSubscription = Network.addNetworkStateListener((state) => {
           Queue.offerUnsafe(queue, networkStatus(state));
         });
-        // A missed "online" event while the phone slept would otherwise leave the supervisor parked offline.
-        const resumeSubscription = onResume(() => {
+        const refresh = () => {
           void Network.getNetworkStateAsync()
             .then((current) => {
               if (active) {
@@ -148,12 +174,19 @@ export const layerConnectivity = Connectivity.layer({
               }
             })
             .catch(() => undefined);
+        };
+        const appStateSubscription = AppState.addEventListener("change", (state) => {
+          if (state === "active") refresh();
         });
+        // A missed "online" event while the phone slept in the foreground would otherwise leave the supervisor parked
+        // offline: that wake sends no app-state event.
+        const sleepWakeSubscription = listenOn(sleepWakeListeners, refresh);
         return {
           close: () => {
             active = false;
             networkSubscription.remove();
-            resumeSubscription.remove();
+            appStateSubscription.remove();
+            sleepWakeSubscription.remove();
           },
         };
       }),
@@ -235,7 +268,7 @@ const networkPathChanges = Stream.callback<"network-changed">((queue) =>
               current: () => Network.getNetworkStateAsync().then((state) => ({ type: String(state.type), isConnected: state.isConnected })),
               listen: (listener) => Network.addNetworkStateListener((state) => listener({ type: String(state.type), isConnected: state.isConnected })),
             },
-            onForeground: onResume,
+            onForeground: (listener) => listenOn(resumeListeners, listener),
             onRun: networkChanged,
             timers: { setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>) },
             now: Date.now,
@@ -295,7 +328,7 @@ export const layerWakeups = Wakeups.layer({
                   resetPenSocketBackoffOnNetworkChange();
                   resetPenHttpAfterResume({ startedBeforeMs: previousTickMs });
                   syncActiveAccountRoomsNetworkState("foreground");
-                  notifyResumeListeners();
+                  notifySleepWakeListeners(nowMs);
                   Queue.offerUnsafe(queue, "application-active-long");
                 }
               }, FOREGROUND_WAKE_WATCH_INTERVAL_MS);
@@ -328,8 +361,8 @@ export const layerWakeups = Wakeups.layer({
                 return;
               }
               if (state === "active") {
-                notifyResumeListeners();
                 const nowMs = Date.now();
+                notifyResumeListeners(nowMs);
                 syncActiveAccountRoomsNetworkState("foreground");
                 const handoff = foregroundHandoff || isForegroundHandoffActive();
                 const wakeup = mobileApplicationActiveWakeup(backgroundedAtMs, nowMs, handoff);
