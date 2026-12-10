@@ -10,7 +10,7 @@ are below.
 | Metric | Base `3bcc0f7e95` | Head |
 |---|---|---|
 | Non-test seam files importing packages/v1 shared or client-runtime (`git grep -l` on `apps/web/src/v1/seam`) | 236 | 231 |
-| `manual-memo-hooks` | 60 / 69 | 45 / 69 |
+| `manual-memo-hooks` | 60 / 69 | 47 / 69 |
 | `use-render-phase-calls` | 45 / 49 | 40 / 49 |
 | `react-compiler-bailouts`, `react-compiler-unlisted-bailouts` | 0 / 0 each | 0 / 0 each |
 
@@ -40,7 +40,7 @@ case fold, the `..` depth guard and the dismissed-source filter each failed the 
 `projectPathKey.ts` survived because it is equivalent (the empty-result fallback and the drive rule give the same
 output for every root).
 
-## Memo hooks (60 -> 45)
+## Memo hooks (60 -> 47)
 
 Each removal was checked in the output of `oxc-transform-react` (the compiler apps/web ships): the value now lands
 in a cache block keyed on the old deps or finer ones.
@@ -52,12 +52,12 @@ in a cache block keyed on the old deps or finer ones.
   in handlers and inline closures, never as effect or memo inputs.
 - `goat2/timeline/V1ThreadTimeline.tsx`: `handleCiteAssistantText`, `runShellCommand`, `turnDiffSummaries`.
 - `goat2/sidebar/ThreadSidebarList.tsx`: `handleOpenThreadRef` (cached on `onOpenThread`, as the memoized rows need).
-- `components/device/DeviceStreamView.tsx`: `onResetReady`, `onInputCancel` (no inputs; cached once). Its
-  `adapted:` pin in `scripts/v1-lift.d/device.txt` is re-recorded.
 - Tried and reverted, because the plain `unit` Vitest project (no compiler) failed: `V1ThreadTimeline`
   `projectedItemsById`, `childProjected` and `steerSources` (a new identity each render broke the
   exactly-one-render streaming test, the follow and the outbox tests), and `MessagesTimeline` `timelineEntries` and
-  `filteredRows` (`rowsFilter.test.ts` allows only the recorded adaptations to that lifted file).
+  `filteredRows` (`rowsFilter.test.ts` allows only the recorded adaptations to that lifted file). `DeviceStreamView`
+  `onResetReady`/`onInputCancel` were cached by the compiler too, but the ratchet does not count lifted non-seam v1
+  files (`MessagesTimeline`, the device views), so that edit and its `adapted:` pin change were dropped.
 - Kept: the `useComposerTriggers` and setter callbacks (TipTap extension and effect inputs), ref callbacks
   (`DeviceStreamView` `attachMjpegImage`/`mountCanvas`/`hostRef`, the device viewports' `mountViewer`, the sidebar
   `attachList`), and everything wave 8 kept for its stated reasons.
@@ -95,7 +95,7 @@ change is expected).
 
 ## Open Gaps
 
-- Ceilings: after landing, lower `manual-memo-hooks` to 45 and `use-render-phase-calls` to 40 in
+- Ceilings: after landing, lower `manual-memo-hooks` to 47 and `use-render-phase-calls` to 40 in
   `scripts/ratchets.json` (coordinator).
 - `projectedItemsById`, `childProjected` and `steerSources` can go once the timeline tests run compiled (they need
   stable identities only without the compiler).

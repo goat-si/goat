@@ -131,12 +131,12 @@ export function DeviceStreamView(props: DeviceStreamViewProps) {
   const cancelPhoneInputRef = useRef<(() => void) | null>(null);
   const cancelPhoneInput = () => cancelPhoneInputRef.current?.();
   const resetViewRef = useRef<(() => void) | null>(null);
-  const onResetReady = (reset: (() => void) | null) => {
+  const onResetReady = useCallback((reset: (() => void) | null) => {
     resetViewRef.current = reset;
-  };
-  const onInputCancel = (cancel: (() => void) | null) => {
+  }, []);
+  const onInputCancel = useCallback((cancel: (() => void) | null) => {
     cancelPhoneInputRef.current = cancel;
-  };
+  }, []);
   const access = useDeviceHubAccess(props.environmentId, props.hostId);
   const documentVisible = useDocumentVisible();
   // A preview in a collapsed or covered panel stops streaming (0 fps) until it is on screen again.
