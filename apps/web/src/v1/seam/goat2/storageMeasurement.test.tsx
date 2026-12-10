@@ -50,7 +50,7 @@ class MeasuringHost implements Transport {
 let cleanup: (() => void) | null = null;
 
 async function flush(ticks = 6) {
-  for (let i = 0; i < ticks; i += 1) await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+  for (let i = 0; i < ticks; i += 1) await act(async () => { await Promise.resolve(); await Promise.resolve(); });
 }
 
 async function render(capable: boolean) {
