@@ -47,7 +47,7 @@ export function stickyActive(state: StickyModifiers): { readonly ctrl: boolean; 
   return { ctrl: state.ctrl !== "off", alt: state.alt !== "off" };
 }
 
-/** xterm's modifier parameter for CSI sequences: 1 + Shift(1) + Alt(2) + Ctrl(4). */
+/** The standard modifier parameter of CSI key sequences: 1 + Shift(1) + Alt(2) + Ctrl(4). */
 export function csiModifierParam(mods: { readonly ctrl: boolean; readonly alt: boolean; readonly shift?: boolean }): number {
   return 1 + (mods.shift ? 1 : 0) + (mods.alt ? 2 : 0) + (mods.ctrl ? 4 : 0);
 }

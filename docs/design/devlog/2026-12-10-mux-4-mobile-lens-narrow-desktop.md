@@ -22,7 +22,7 @@ apps/mobile/src, apps/web/src (no crates, bot or settings).
 
 ## Decisions
 - Pure logic in packages/goat2-client: terminalStickyModifier (off / one-shot / locked, 300ms double tap, Esc and ^C
-  reset, xterm CSI modifier 1 + Alt 2 + Ctrl 4, so Ctrl+Alt is 7; Ctrl+V pastes the device clipboard only on hosts
+  reset, the standard CSI modifier parameter 1 + Alt 2 + Ctrl 4, so Ctrl+Alt is 7; Ctrl+V pastes the device clipboard only on hosts
   that paste with Ctrl+V), terminalKeyBar (8 fixed keys, extras Alt / Paste / Clear / Attach output, 52pt iOS / 56dp
   Android, 44pt targets, 24pt edge guard, 120ms resize debounce), mobileTerminalLens (0 terminals: spawn, or a
   read-only notice without operate scope; 1: show, exited offers Restart; 2+: last active plus the picker; chat never

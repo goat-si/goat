@@ -41,7 +41,7 @@ describe("sticky Ctrl / Alt (3 states)", () => {
     expect(resetStickyModifiers(state)).toEqual(STICKY_MODIFIERS_OFF);
   });
 
-  it("CSI modifier parameters follow xterm: Alt 3, Ctrl 5, Ctrl+Alt 7", () => {
+  it("CSI modifier parameters follow the standard encoding: Alt 3, Ctrl 5, Ctrl+Alt 7", () => {
     expect(csiModifierParam({ ctrl: false, alt: false })).toBe(1);
     expect(csiModifierParam({ ctrl: false, alt: true })).toBe(3);
     expect(csiModifierParam({ ctrl: true, alt: false })).toBe(5);
