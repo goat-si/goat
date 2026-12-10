@@ -59,7 +59,7 @@ impl ProvisionOps for CountingMockOps {
 }
 
 #[test]
-fn pin_metadata_matches_public_releases_repo_and_pins_v0_1_0_alpha_12() {
+fn pin_metadata_matches_public_releases_repo_and_pins_v0_1_0_alpha_13() {
     // The published v0.1.0-alpha.13 binary prints exactly this line for `--version`; provisioning
     // compares against it, so a suffixed SIDECAR_VERSION would reject every real binary.
     assert_eq!(

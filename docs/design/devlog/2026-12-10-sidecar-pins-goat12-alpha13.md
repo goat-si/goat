@@ -17,7 +17,7 @@ Lane G2-4 (Wave 3) bumps both bundled sidecars together, on `origin/goat2` `c4a7
 
 - `cua-driver-contract` changed in two places between the two commits: `type_secret` joins `ACTION_RESULT_TOOLS`, and `move_window_to_current_space` is classified as an app action. No dependency of the crate changed.
 - `cua-driver list-tools` of the goat.12 darwin binary lists 68 tools; `tests/fixtures/cua/pinned-tool-names.json` listed 66. The fixture now matches the binary exactly.
-- Observed in goat-cu `cua-driver-core/src/tool.rs` (`invoke_authorized`): the driver checks the capability manifest before the host key, so a host-only `type_secret` call is refused unless the manifest allows it. GOAT's manifest did not, so host secret fill (`fillSecret` / `fillLogin`) would have been refused on goat.12.
+- Observed in goat-cu `cua-driver-core/src/server.rs` (`tools/call` -> `authorize_tool_call`): the MCP server checks the capability manifest before the tool runs, and only then does `tool.rs` check the host key, so a host-only `type_secret` call is refused unless the manifest allows it. GOAT's manifest did not, so host secret fill (`fillSecret` / `fillLogin`) would have been refused on goat.12.
 - Fix: `manifest::HOST_ONLY_TOOLS` (`type_secret`) is added to the production manifest and refused by the host on both agent call paths (`call_raw`, `call_envelope`); only `call_host_type_secret` sends it, with the per-start host key. The driver also refuses `type_secret` inside `run_steps`. `move_window_to_current_space` is excluded (GOAT never moves or resizes windows).
 - Tests: `host_only_type_secret_is_in_the_manifest_but_refused_on_agent_paths` (new) and the secret-fill fake driver now enforce the manifest the way goat.12 does. Both failed before the host change (manifest lacked `type_secret`; fill refused) and pass after it.
 
@@ -27,3 +27,7 @@ Lane G2-4 (Wave 3) bumps both bundled sidecars together, on `origin/goat2` `c4a7
 - agent-iphone alpha.13: all five archives and `classes.dex` pass `shasum -a 256 -c SHA256SUMS`; the `classes.dex` inside the darwin archive has the same hash; the darwin binary prints `agent-iphone 0.1.0`.
 - Every SHA-256 in both pin files and the fetch script is found in its release's `SHA256SUMS`.
 - NOT RUN: live goat.12 secret fill into a real app, and live alpha.13 device runs (covered by fake drivers that mirror the wire contract).
+
+## Review
+
+- Round 1 (Codex `gpt-6.1-terra` xhigh, on `6c4ddb9758b`): no P0/P1. It re-checked every SHA-256 against both `SHA256SUMS`, the tag peel, the contract diff and the agent paths (no bypass found). The P3s are fixed forward: two stale present-tense goat.9 comments, the alpha.12 test name, and this entry's source citation for manifest-before-key.

@@ -412,7 +412,7 @@ struct RawPermissionStatus {
     atspi_bus_address: Option<String>,
     #[serde(default)]
     toolkit_accessibility: Option<bool>,
-    // The pinned driver (0.73.1-goat.9) answers a boolean; older builds a string.
+    // Drivers since 0.73.1-goat.9 answer a boolean; older builds a string.
     #[serde(default, deserialize_with = "string_or_bool")]
     accessibility_enabled_env: Option<String>,
     #[serde(default, deserialize_with = "string_or_none")]
