@@ -111,6 +111,15 @@ const scenarios: Scenario[] = [
   { provider: "cursor-origin", name: "pr-checkout-info-unsupported", method: "pr.checkout_info", error: "checkout_unsupported", answers: [] },
   { provider: "cursor-origin", name: "pr-timeline-empty", method: "pr.timeline", answers: originActivity },
   { provider: "cursor-origin", name: "pr-update-comment-outside-pr", method: "pr.update_comment", extra: { commentId: "missing", kind: "issue-comment", body: "Changed" }, error: "write_precondition", answers: originActivity },
+  { provider: "cursor-origin", name: "pr-capabilities-success", method: "pr.capabilities", answers: originDetail },
+  { provider: "cursor-origin", name: "pr-routing-identity-unavailable", method: "pr.routing_identity", error: "unavailable", answers: [] },
+  { provider: "cursor-origin", name: "pr-run-action-merge", method: "pr.run_action", extra: { action: "merge", mergeMethod: "squash" }, answers: [{ json: originPull }, { json: {} }] },
+  ...(["close", "reopen", "ready", "draft"] as const).map((action): Scenario => ({ provider: "cursor-origin", name: `pr-run-action-${action}`, method: "pr.run_action", extra: { action }, answers: [{ json: {} }] })),
+  { provider: "cursor-origin", name: "pr-reviewer-candidates-unavailable", method: "pr.reviewer_candidates", error: "transport", answers: [] },
+  { provider: "cursor-origin", name: "pr-request-reviewers-unavailable", method: "pr.request_reviewers", extra: { reviewers: [{ id: "alice", kind: "user" }], requested: true }, error: "result_unknown", answers: [] },
+  { provider: "cursor-origin", name: "pr-label-candidates-unavailable", method: "pr.label_candidates", error: "unavailable", answers: [] },
+  { provider: "cursor-origin", name: "pr-set-labels-unavailable", method: "pr.set_labels", extra: { labels: ["bug"], applied: true }, error: "result_unknown", answers: [] },
+  { provider: "cursor-origin", name: "pr-set-reaction-unavailable", method: "pr.set_reaction", extra: { content: "heart", reacted: true }, error: "result_unknown", answers: [] },
 ];
 
 for (const scenario of scenarios) {
