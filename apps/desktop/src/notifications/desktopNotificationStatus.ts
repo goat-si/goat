@@ -1,8 +1,13 @@
 // N-3: what the OS says about GOAT's notifications, and the one-click way to its notification settings.
 // Electron's renderer Notification.permission comes from the session permission handler, never from the OS, so it is
-// not read here. Each platform reports only what it can read: Windows its toast switches in the registry, Linux its
-// notification server and GNOME's Do Not Disturb, macOS nothing (Electron does not expose UNUserNotificationCenter),
-// which is reported as "unknown". Loaded on demand (mainIpcHandlers.ts) so the boot chunk does not carry it.
+// not read here. Each platform reports only what it measured:
+// - Windows asks the OS itself: ToastNotificationManager.CreateToastNotifier(<AppUserModelID>).Setting, the value
+//   Windows uses to decide whether this app's toasts show (Enabled, DisabledForApplication, DisabledForUser,
+//   DisabledByGroupPolicy, DisabledByManifest).
+// - Linux reports only what rules banners out: no notification server on the session bus, or GNOME's Do Not Disturb.
+//   Nothing on Linux tells GOAT that its own banners are allowed, so it never reports "granted".
+// - macOS reports "unknown": Electron does not expose UNUserNotificationCenter's authorization status.
+// Loaded on demand (desktopNotificationIpc.ts) so the boot chunk does not carry it.
 import { execFile, spawn } from "node:child_process";
 
 export type DesktopNotificationState = "granted" | "denied" | "muted" | "unavailable" | "unknown";
@@ -12,57 +17,67 @@ export interface DesktopNotificationStatus {
   readonly reason: DesktopNotificationReason | null;
   readonly canOpenSettings: boolean;
 }
-/** The finished run (exit code and stdout), or null when the program did not start or timed out. */
-export type ProbeRun = (file: string, args: readonly string[]) => Promise<{ readonly code: number; readonly stdout: string } | null>;
-/** Starts a detached program; true once it started. */
+/** The finished run (exit code and output), or null when the program did not start or timed out. */
+export type ProbeRun = (file: string, args: readonly string[]) => Promise<{ readonly code: number; readonly stdout: string; readonly stderr: string } | null>;
+/** Starts a settings program; true when it started and did not fail right away. */
 export type Launch = (file: string, args: readonly string[]) => Promise<boolean>;
 
 export interface StatusDeps {
   readonly platform: NodeJS.Platform;
   /** Electron's Notification.isSupported(). */
   readonly supported: boolean;
-  /** The Windows AppUserModelID the process runs under (its per-app toast switch lives under it). */
+  /** The Windows AppUserModelID the process runs under. */
   readonly appUserModelId: string;
+  /** XDG_CURRENT_DESKTOP on Linux. */
+  readonly currentDesktop: string | undefined;
   readonly run: ProbeRun;
 }
 
 const AUMID = /^[A-Za-z0-9._-]{1,128}$/u;
-const WINDOWS_TOASTS = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\PushNotifications";
-const WINDOWS_APPS = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Notifications\\Settings";
+// The bus's own answer when nothing owns or can be started for the name; any other failure is not an answer.
+const NO_SERVER = /org\.freedesktop\.DBus\.Error\.(?:ServiceUnknown|NameHasNoOwner)/u;
+const WINDOWS_SETTING: Readonly<Record<string, DesktopNotificationStatus>> = {
+  Enabled: { state: "granted", reason: null, canOpenSettings: true },
+  DisabledForApplication: { state: "denied", reason: "app-off", canOpenSettings: true },
+  DisabledByManifest: { state: "denied", reason: "app-off", canOpenSettings: true },
+  DisabledForUser: { state: "denied", reason: "system-off", canOpenSettings: true },
+  DisabledByGroupPolicy: { state: "denied", reason: "system-off", canOpenSettings: true },
+};
 
-const status = (state: DesktopNotificationState, reason: DesktopNotificationReason | null, canOpenSettings = true): DesktopNotificationStatus =>
+const status = (state: DesktopNotificationState, reason: DesktopNotificationReason | null, canOpenSettings: boolean): DesktopNotificationStatus =>
   ({ state, reason, canOpenSettings });
 
-/** A DWORD switch: false when set to 0, true when set otherwise or absent (reg exits 1), null when reg could not run. */
-async function windowsSwitch(run: ProbeRun, key: string, value: "ToastEnabled" | "Enabled"): Promise<boolean | null> {
-  const result = await run("reg", ["query", key, "/v", value]);
-  if (result === null) return null;
-  if (result.code === 1) return true;
-  if (result.code !== 0) return null;
-  const match = new RegExp("\\b" + value + "\\s+REG_DWORD\\s+0x([0-9a-f]+)", "iu").exec(result.stdout);
-  return match?.[1] === undefined ? null : Number.parseInt(match[1], 16) !== 0;
+/** The PowerShell line that prints the toast setting for an AppUserModelID already checked against AUMID. */
+export function windowsToastSettingScript(appUserModelId: string): string {
+  return (
+    "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null; " +
+    "[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('" + appUserModelId + "').Setting.ToString()"
+  );
 }
+
+const desktopsOf = (currentDesktop: string | undefined) => (currentDesktop ?? "").toUpperCase().split(":").filter(Boolean);
 
 export async function probeDesktopNotificationStatus(d: StatusDeps): Promise<DesktopNotificationStatus> {
   if (d.platform !== "darwin" && d.platform !== "win32" && d.platform !== "linux") return status("unavailable", "unsupported", false);
-  if (!d.supported) return status("unavailable", "unsupported", d.platform !== "linux");
-  if (d.platform === "darwin") return status("unknown", "os-unreadable");
+  const canOpen = d.platform !== "linux" || linuxNotificationSettingsCommands(d.currentDesktop).length > 0;
+  if (!d.supported) return status("unavailable", "unsupported", canOpen);
+  if (d.platform === "darwin") return status("unknown", "os-unreadable", true);
   if (d.platform === "win32") {
-    const system = await windowsSwitch(d.run, WINDOWS_TOASTS, "ToastEnabled");
-    if (system === false) return status("denied", "system-off");
-    const app = AUMID.test(d.appUserModelId) ? await windowsSwitch(d.run, WINDOWS_APPS + "\\" + d.appUserModelId, "Enabled") : null;
-    if (app === false) return status("denied", "app-off");
-    return system === true && app === true ? status("granted", null) : status("unknown", "os-unreadable");
+    if (!AUMID.test(d.appUserModelId)) return status("unknown", "os-unreadable", true);
+    const result = await d.run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", windowsToastSettingScript(d.appUserModelId)]);
+    const answer = result?.code === 0 ? WINDOWS_SETTING[result.stdout.trim()] : undefined;
+    return answer ?? status("unknown", "os-unreadable", true);
   }
-  // Linux: a notification server must own org.freedesktop.Notifications on the session bus.
   const server = await d.run("gdbus", [
     "call", "--session", "--dest", "org.freedesktop.Notifications", "--object-path", "/org/freedesktop/Notifications",
     "--method", "org.freedesktop.Notifications.GetServerInformation",
   ]);
-  if (server !== null && server.code !== 0) return status("unavailable", "no-server");
-  const banners = await d.run("gsettings", ["get", "org.gnome.desktop.notifications", "show-banners"]);
-  if (banners?.code === 0 && banners.stdout.trim() === "false") return status("muted", "do-not-disturb");
-  return server === null ? status("unknown", "os-unreadable") : status("granted", null);
+  if (server !== null && server.code !== 0 && NO_SERVER.test(server.stderr + server.stdout)) return status("unavailable", "no-server", canOpen);
+  if (desktopsOf(d.currentDesktop).includes("GNOME")) {
+    const banners = await d.run("gsettings", ["get", "org.gnome.desktop.notifications", "show-banners"]);
+    if (banners?.code === 0 && banners.stdout.trim() === "false") return status("muted", "do-not-disturb", canOpen);
+  }
+  return status("unknown", "os-unreadable", canOpen);
 }
 
 export const NOTIFICATION_SETTINGS_URLS = Object.freeze({
@@ -71,21 +86,15 @@ export const NOTIFICATION_SETTINGS_URLS = Object.freeze({
 });
 
 type Command = readonly [string, ...string[]];
-const GNOME: Command = ["gnome-control-center", "notifications"];
-const KDE: readonly Command[] = [["systemsettings", "kcm_notifications"], ["systemsettings5", "kcm_notifications"]];
-const XFCE: Command = ["xfce4-notifyd-config"];
-const CINNAMON: Command = ["cinnamon-settings", "notifications"];
 
-/** Linux settings programs to try, the current desktop's first (XDG_CURRENT_DESKTOP is a colon list). */
+/** The current Linux desktop's notification settings programs (XDG_CURRENT_DESKTOP is a colon list); none when unknown. */
 export function linuxNotificationSettingsCommands(currentDesktop: string | undefined): readonly Command[] {
-  const desktops = (currentDesktop ?? "").toUpperCase().split(":");
-  const first: Command[] = [];
-  if (desktops.includes("KDE")) first.push(...KDE);
-  if (desktops.includes("XFCE")) first.push(XFCE);
-  if (desktops.includes("X-CINNAMON") || desktops.includes("CINNAMON")) first.push(CINNAMON);
-  if (desktops.some((name) => name === "GNOME" || name === "UNITY" || name === "BUDGIE")) first.push(GNOME);
-  const all = [...first, GNOME, ...KDE, XFCE, CINNAMON];
-  return all.filter((command, index) => all.indexOf(command) === index);
+  const desktops = desktopsOf(currentDesktop);
+  if (desktops.includes("KDE")) return [["systemsettings", "kcm_notifications"], ["systemsettings5", "kcm_notifications"]];
+  if (desktops.includes("XFCE")) return [["xfce4-notifyd-config"]];
+  if (desktops.includes("X-CINNAMON") || desktops.includes("CINNAMON")) return [["cinnamon-settings", "notifications"]];
+  if (desktops.some((name) => name === "GNOME" || name === "UNITY")) return [["gnome-control-center", "notifications"]];
+  return [];
 }
 
 export interface OpenDeps {
@@ -112,7 +121,9 @@ export async function openDesktopNotificationSettings(d: OpenDeps): Promise<bool
   return false;
 }
 
-const PROBE_TIMEOUT_MS = 3_000;
+const PROBE_TIMEOUT_MS = 5_000;
+/** A settings program that fails (missing module, no display) exits within this; one still running opened its window. */
+const LAUNCH_SETTLE_MS = 1_500;
 const HOST_ENV = /^(?:GOAT2_|GOAT_|T3CODE_|T3_ACP_MCP_)|^ELECTRON_RUN_AS_NODE$/u;
 
 /** The child's environment: this process's, without the host identity a child must never inherit. */
@@ -122,19 +133,30 @@ export function childEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 
 export const runProbe: ProbeRun = (file, args) =>
   new Promise((resolve) => {
-    execFile(file, args, { timeout: PROBE_TIMEOUT_MS, windowsHide: true, env: childEnv(process.env) }, (error, stdout) => {
-      if (error === null) return resolve({ code: 0, stdout: String(stdout) });
+    execFile(file, args, { timeout: PROBE_TIMEOUT_MS, windowsHide: true, env: childEnv(process.env) }, (error, stdout, stderr) => {
+      if (error === null) return resolve({ code: 0, stdout: String(stdout), stderr: String(stderr) });
       const code = (error as { code?: unknown }).code;
-      resolve(typeof code === "number" && error.killed !== true ? { code, stdout: String(stdout) } : null);
+      resolve(typeof code === "number" && error.killed !== true ? { code, stdout: String(stdout), stderr: String(stderr) } : null);
     });
   });
 
 export const launchDetached: Launch = (file, args) =>
   new Promise((resolve) => {
     const child = spawn(file, args, { detached: true, stdio: "ignore", windowsHide: true, env: childEnv(process.env) });
-    child.once("error", () => resolve(false));
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    child.once("error", () => {
+      clearTimeout(timer);
+      resolve(false);
+    });
+    child.once("exit", (code) => {
+      clearTimeout(timer);
+      resolve(code === 0);
+    });
     child.once("spawn", () => {
-      child.unref();
-      resolve(true);
+      timer = setTimeout(() => {
+        child.removeAllListeners("exit");
+        child.unref();
+        resolve(true);
+      }, LAUNCH_SETTLE_MS);
     });
   });

@@ -6,22 +6,22 @@ import {
   NOTIFICATION_SETTINGS_URLS,
   openDesktopNotificationSettings,
   probeDesktopNotificationStatus,
+  windowsToastSettingScript,
   type ProbeRun,
 } from "./desktopNotificationStatus.ts";
 
-type Reply = { readonly code: number; readonly stdout: string } | null;
+type Reply = { readonly code: number; readonly stdout: string; readonly stderr?: string } | null;
 const runner = (replies: Record<string, Reply>) => {
-  const calls: string[] = [];
+  const calls: Array<{ file: string; args: readonly string[] }> = [];
   const run: ProbeRun = async (file, args) => {
-    const key = file + " " + args.join(" ");
-    calls.push(key);
-    const hit = Object.entries(replies).find(([prefix]) => key.startsWith(prefix));
-    return hit === undefined ? null : hit[1];
+    calls.push({ file, args });
+    const hit = replies[file];
+    return hit === undefined || hit === null ? null : { stderr: "", ...hit };
   };
   return { run, calls };
 };
-const base = { supported: true, appUserModelId: "ai.goat.desktop.dev" };
-const dword = (name: string, value: string) => ({ code: 0, stdout: "\r\n    " + name + "    REG_DWORD    " + value + "\r\n" });
+const base = { supported: true, appUserModelId: "si.goat.goat2.dev", currentDesktop: undefined };
+const ok = (stdout: string) => ({ code: 0, stdout });
 
 it("never claims a macOS answer it cannot read", async () => {
   const { run, calls } = runner({});
@@ -30,40 +30,60 @@ it("never claims a macOS answer it cannot read", async () => {
   assert.deepEqual(calls, []);
 });
 
-it("reads the Windows system and per-app toast switches", async () => {
-  const on = runner({ "reg query HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\PushNotifications": dword("ToastEnabled", "0x1"), "reg query HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Notifications\\Settings\\ai.goat.desktop.dev": { code: 1, stdout: "" } });
-  assert.deepEqual(await probeDesktopNotificationStatus({ ...base, platform: "win32", run: on.run }), { state: "granted", reason: null, canOpenSettings: true });
-  assert.equal(on.calls.length, 2);
-
-  const systemOff = runner({ "reg query HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\PushNotifications": dword("ToastEnabled", "0x0") });
-  assert.deepEqual(await probeDesktopNotificationStatus({ ...base, platform: "win32", run: systemOff.run }), { state: "denied", reason: "system-off", canOpenSettings: true });
-  assert.equal(systemOff.calls.length, 1);
-
-  const appOff = runner({ "reg query HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\PushNotifications": { code: 1, stdout: "" }, "reg query HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Notifications": dword("Enabled", "0x0") });
-  assert.deepEqual(await probeDesktopNotificationStatus({ ...base, platform: "win32", run: appOff.run }), { state: "denied", reason: "app-off", canOpenSettings: true });
+it("asks Windows for this app's toast setting and maps every answer", async () => {
+  const cases = [
+    ["Enabled", { state: "granted", reason: null }],
+    ["DisabledForApplication", { state: "denied", reason: "app-off" }],
+    ["DisabledByManifest", { state: "denied", reason: "app-off" }],
+    ["DisabledForUser", { state: "denied", reason: "system-off" }],
+    ["DisabledByGroupPolicy", { state: "denied", reason: "system-off" }],
+  ] as const;
+  for (const [answer, expected] of cases) {
+    const { run, calls } = runner({ "powershell.exe": ok(answer + "\r\n") });
+    assert.deepEqual(await probeDesktopNotificationStatus({ ...base, platform: "win32", run }), { ...expected, canOpenSettings: true }, answer);
+    assert.deepEqual(calls, [{ file: "powershell.exe", args: ["-NoProfile", "-NonInteractive", "-Command", windowsToastSettingScript("si.goat.goat2.dev")] }]);
+  }
+  assert.match(windowsToastSettingScript("si.goat.goat2.dev"), /CreateToastNotifier\('si\.goat\.goat2\.dev'\)\.Setting/u);
 });
 
-it("reports Windows as unknown when reg cannot run or the AppUserModelID is not a plain id", async () => {
-  assert.deepEqual(await probeDesktopNotificationStatus({ ...base, platform: "win32", run: runner({}).run }), { state: "unknown", reason: "os-unreadable", canOpenSettings: true });
-  const odd = runner({ "reg query": { code: 1, stdout: "" } });
-  assert.deepEqual(await probeDesktopNotificationStatus({ ...base, appUserModelId: "a\\b /v x", platform: "win32", run: odd.run }), { state: "unknown", reason: "os-unreadable", canOpenSettings: true });
-  assert.equal(odd.calls.length, 1, "an id that is not plain never reaches reg");
-  const garbled = runner({ "reg query": { code: 0, stdout: "nothing useful" } });
-  assert.equal((await probeDesktopNotificationStatus({ ...base, platform: "win32", run: garbled.run })).state, "unknown");
+it("reports Windows as unknown for anything but a known answer", async () => {
+  const unknown = { state: "unknown", reason: "os-unreadable", canOpenSettings: true };
+  for (const reply of [null, { code: 1, stdout: "", stderr: "Element not found." }, ok(""), ok("Maybe")]) {
+    assert.deepEqual(await probeDesktopNotificationStatus({ ...base, platform: "win32", run: runner({ "powershell.exe": reply }).run }), unknown);
+  }
+  const odd = runner({ "powershell.exe": ok("Enabled") });
+  assert.deepEqual(await probeDesktopNotificationStatus({ ...base, appUserModelId: "x'); Remove-Item ('y", platform: "win32", run: odd.run }), unknown);
+  assert.deepEqual(odd.calls, [], "an id that is not plain never reaches PowerShell");
 });
 
-it("reads the Linux notification server and GNOME Do Not Disturb", async () => {
-  const server = { code: 0, stdout: "('gnome-shell', 'GNOME', '46', '1.2')" };
-  const granted = runner({ gdbus: server, gsettings: { code: 0, stdout: "true\n" } });
-  assert.deepEqual(await probeDesktopNotificationStatus({ ...base, platform: "linux", run: granted.run }), { state: "granted", reason: null, canOpenSettings: true });
-  const muted = runner({ gdbus: server, gsettings: { code: 0, stdout: "false\n" } });
-  assert.deepEqual(await probeDesktopNotificationStatus({ ...base, platform: "linux", run: muted.run }), { state: "muted", reason: "do-not-disturb", canOpenSettings: true });
-  const noServer = runner({ gdbus: { code: 1, stdout: "" } });
-  assert.deepEqual(await probeDesktopNotificationStatus({ ...base, platform: "linux", run: noServer.run }), { state: "unavailable", reason: "no-server", canOpenSettings: true });
-  const noTools = runner({ gsettings: { code: 1, stdout: "" } });
-  assert.deepEqual(await probeDesktopNotificationStatus({ ...base, platform: "linux", run: noTools.run }), { state: "unknown", reason: "os-unreadable", canOpenSettings: true });
-  assert.deepEqual(await probeDesktopNotificationStatus({ ...base, platform: "linux", supported: false, run: granted.run }), { state: "unavailable", reason: "unsupported", canOpenSettings: false });
-  assert.deepEqual(await probeDesktopNotificationStatus({ ...base, platform: "freebsd", run: granted.run }), { state: "unavailable", reason: "unsupported", canOpenSettings: false });
+it("on Linux reports only what rules banners out, never granted", async () => {
+  const server = ok("('gnome-shell', 'GNOME', '46', '1.2')");
+  const gnome = { ...base, platform: "linux" as const, currentDesktop: "ubuntu:GNOME" };
+  const unknown = { state: "unknown", reason: "os-unreadable", canOpenSettings: true };
+  assert.deepEqual(await probeDesktopNotificationStatus({ ...gnome, run: runner({ gdbus: server, gsettings: ok("true\n") }).run }), unknown);
+  assert.deepEqual(await probeDesktopNotificationStatus({ ...gnome, run: runner({ gdbus: server, gsettings: ok("false\n") }).run }), { state: "muted", reason: "do-not-disturb", canOpenSettings: true });
+  assert.deepEqual(await probeDesktopNotificationStatus({ ...gnome, run: runner({ gdbus: server, gsettings: { code: 1, stdout: "" } }).run }), unknown);
+  // GNOME's switch says nothing about KDE's Do Not Disturb, so KDE never reads it.
+  const kde = runner({ gdbus: server, gsettings: ok("false\n") });
+  assert.deepEqual(await probeDesktopNotificationStatus({ ...base, platform: "linux", currentDesktop: "KDE", run: kde.run }), unknown);
+  assert.deepEqual(kde.calls.map((c) => c.file), ["gdbus"]);
+});
+
+it("reports no server only on the bus's own answer", async () => {
+  const gnome = { ...base, platform: "linux" as const, currentDesktop: "GNOME" };
+  for (const stderr of ["Error: GDBus.Error:org.freedesktop.DBus.Error.ServiceUnknown: The name is not activatable", "GDBus.Error:org.freedesktop.DBus.Error.NameHasNoOwner: no owner"]) {
+    assert.deepEqual(await probeDesktopNotificationStatus({ ...gnome, run: runner({ gdbus: { code: 1, stdout: "", stderr } }).run }), { state: "unavailable", reason: "no-server", canOpenSettings: true });
+  }
+  for (const reply of [null, { code: 1, stdout: "", stderr: "Error connecting: Could not connect: Permission denied" }]) {
+    assert.equal((await probeDesktopNotificationStatus({ ...gnome, run: runner({ gdbus: reply }).run })).state, "unknown");
+  }
+});
+
+it("offers Linux settings only on a desktop it knows, and reports unsupported apart from the OS", async () => {
+  const run = runner({}).run;
+  assert.equal((await probeDesktopNotificationStatus({ ...base, platform: "linux", currentDesktop: "sway", run })).canOpenSettings, false);
+  assert.deepEqual(await probeDesktopNotificationStatus({ ...base, platform: "linux", currentDesktop: "KDE", supported: false, run }), { state: "unavailable", reason: "unsupported", canOpenSettings: true });
+  assert.deepEqual(await probeDesktopNotificationStatus({ ...base, platform: "freebsd", run }), { state: "unavailable", reason: "unsupported", canOpenSettings: false });
 });
 
 it("opens the macOS and Windows notification settings by URL", async () => {
@@ -78,19 +98,20 @@ it("opens the macOS and Windows notification settings by URL", async () => {
   assert.equal(NOTIFICATION_SETTINGS_URLS.win32, "ms-settings:notifications");
 });
 
-it("tries the Linux desktop's own settings first and reports when none starts", async () => {
-  assert.deepEqual(linuxNotificationSettingsCommands("KDE")[0], ["systemsettings", "kcm_notifications"]);
-  assert.deepEqual(linuxNotificationSettingsCommands("ubuntu:GNOME")[0], ["gnome-control-center", "notifications"]);
-  assert.deepEqual(linuxNotificationSettingsCommands("XFCE")[0], ["xfce4-notifyd-config"]);
-  assert.deepEqual(linuxNotificationSettingsCommands("X-Cinnamon")[0], ["cinnamon-settings", "notifications"]);
-  assert.equal(new Set(linuxNotificationSettingsCommands("KDE").map((c) => c.join(" "))).size, linuxNotificationSettingsCommands("KDE").length);
+it("launches only the current Linux desktop's settings and reports when none starts", async () => {
+  assert.deepEqual(linuxNotificationSettingsCommands("KDE"), [["systemsettings", "kcm_notifications"], ["systemsettings5", "kcm_notifications"]]);
+  assert.deepEqual(linuxNotificationSettingsCommands("ubuntu:GNOME"), [["gnome-control-center", "notifications"]]);
+  assert.deepEqual(linuxNotificationSettingsCommands("XFCE"), [["xfce4-notifyd-config"]]);
+  assert.deepEqual(linuxNotificationSettingsCommands("X-Cinnamon"), [["cinnamon-settings", "notifications"]]);
+  assert.deepEqual(linuxNotificationSettingsCommands("sway"), []);
+  assert.deepEqual(linuxNotificationSettingsCommands(undefined), []);
 
   const tried: string[] = [];
   const openExternal = async () => assert.fail("Linux opens no URL");
-  const second = await openDesktopNotificationSettings({ platform: "linux", currentDesktop: "KDE", openExternal, launch: async (file) => { tried.push(file); return file === "systemsettings5"; } });
-  assert.equal(second, true);
+  assert.equal(await openDesktopNotificationSettings({ platform: "linux", currentDesktop: "KDE", openExternal, launch: async (file) => { tried.push(file); return file === "systemsettings5"; } }), true);
   assert.deepEqual(tried, ["systemsettings", "systemsettings5"]);
-  assert.equal(await openDesktopNotificationSettings({ platform: "linux", currentDesktop: "", openExternal, launch: async () => false }), false);
+  assert.equal(await openDesktopNotificationSettings({ platform: "linux", currentDesktop: "sway", openExternal, launch: async () => assert.fail("no guess on an unknown desktop") }), false);
+  assert.equal(await openDesktopNotificationSettings({ platform: "linux", currentDesktop: "GNOME", openExternal, launch: async () => false }), false);
   assert.equal(await openDesktopNotificationSettings({ platform: "aix", currentDesktop: "", openExternal, launch: async () => true }), false);
 });
 

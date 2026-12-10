@@ -147,16 +147,23 @@ export function installDesktopNotificationIpc<W extends NotificationWindow>(ipc:
     for (const click of pending.splice(0)) event.sender.send(IPC_CHANNELS.NOTIFICATION_CLICK, click);
   });
   // N-3: Settings › Notifications reads what the OS allows and opens the OS notification settings.
+  const currentDesktop = () => d.currentDesktop ?? process.env.XDG_CURRENT_DESKTOP;
   ipc.handle(IPC_CHANNELS.NOTIFICATION_STATUS, (event: IpcEvent) =>
     d.trusted(event as never)
-      ? probeDesktopNotificationStatus({ platform: d.platform, supported: d.supported(), appUserModelId: d.appUserModelId, run: d.run ?? runProbe })
+      ? probeDesktopNotificationStatus({
+          platform: d.platform,
+          supported: d.supported(),
+          appUserModelId: d.appUserModelId,
+          currentDesktop: currentDesktop(),
+          run: d.run ?? runProbe,
+        })
       : null,
   );
   ipc.handle(IPC_CHANNELS.OPEN_NOTIFICATION_SETTINGS, (event: IpcEvent) =>
     d.trusted(event as never)
       ? openDesktopNotificationSettings({
           platform: d.platform,
-          currentDesktop: d.currentDesktop ?? process.env.XDG_CURRENT_DESKTOP,
+          currentDesktop: currentDesktop(),
           openExternal: d.openExternal,
           launch: d.launch ?? launchDetached,
         })

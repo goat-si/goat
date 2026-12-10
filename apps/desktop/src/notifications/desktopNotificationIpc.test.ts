@@ -147,7 +147,7 @@ describe("desktopNotificationIpc", () => {
       openExternal: async (url) => {
         opened.push(url);
       },
-      run: async (_file, args) => (args[1]?.endsWith("PushNotifications") ? { code: 0, stdout: "ToastEnabled    REG_DWORD    0x0" } : null),
+      run: async (file) => (file === "powershell.exe" ? { code: 0, stdout: "DisabledForUser\r\n", stderr: "" } : null),
     });
     const w = s.window(1);
     assert.equal(await s.call(IPC_CHANNELS.NOTIFICATION_STATUS, w.webContents), null);
