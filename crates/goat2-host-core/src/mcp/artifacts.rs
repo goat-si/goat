@@ -488,9 +488,6 @@ pub(crate) async fn ui_command(
     frame: crate::api::Command,
 ) -> crate::api::CommandReply {
     use crate::api::{Command, CommandError, CommandValue};
-    use goat2_contracts::{
-        ArtifactDetailValue, ArtifactListValue, ArtifactTextValue, ArtifactWriteValue,
-    };
     fn convert(result: SurfaceResult) -> CommandError {
         match result {
             SurfaceResult::Error { error } => CommandError {
@@ -560,29 +557,16 @@ pub(crate) async fn ui_command(
                 limit,
                 cursor,
             };
-            let page = blocking(move || store.list(&query).map_err(store_refusal))
-                .await
-                .map_err(convert)?;
+            let page = blocking(move || store.list(&query).map_err(store_refusal));
             CommandValue {
-                artifact_list: Some(ArtifactListValue {
-                    artifacts: page.artifacts,
-                    next_cursor: page.next_cursor,
-                }),
+                artifact_list: Some(page.await.map_err(convert)?.into()),
                 ..Default::default()
             }
         }
         Command::ArtifactGet { artifact_id, .. } => {
-            let (artifact, mut versions) = blocking(move || {
-                Ok((
-                    store.get(&artifact_id).map_err(store_refusal)?,
-                    store.versions(&artifact_id).map_err(store_refusal)?,
-                ))
-            })
-            .await
-            .map_err(convert)?;
-            versions.reverse();
+            let detail = blocking(move || store.detail(&artifact_id).map_err(store_refusal));
             CommandValue {
-                artifact_detail: Some(ArtifactDetailValue { artifact, versions }),
+                artifact_detail: Some(detail.await.map_err(convert)?),
                 ..Default::default()
             }
         }
@@ -592,15 +576,9 @@ pub(crate) async fn ui_command(
             ..
         } => {
             let content =
-                blocking(move || store.read(&artifact_id, version).map_err(store_refusal))
-                    .await
-                    .map_err(convert)?;
+                blocking(move || store.read(&artifact_id, version).map_err(store_refusal));
             CommandValue {
-                artifact_text: Some(ArtifactTextValue {
-                    artifact: content.artifact,
-                    version: content.version,
-                    text: content.text,
-                }),
+                artifact_text: Some(content.await.map_err(convert)?.into()),
                 ..Default::default()
             }
         }
@@ -632,11 +610,7 @@ pub(crate) async fn ui_command(
                 .await
                 .map_err(convert)?;
             CommandValue {
-                artifact_write: Some(ArtifactWriteValue {
-                    artifact: out.artifact,
-                    version: out.version,
-                    replayed: out.replayed,
-                }),
+                artifact_write: Some(out.into()),
                 ..Default::default()
             }
         }
@@ -646,23 +620,9 @@ pub(crate) async fn ui_command(
             pinned,
             ..
         } => {
-            let detail = committed(
-                host,
-                move || {
-                    if pinned {
-                        store.pin_version(&artifact_id, version)?;
-                    } else {
-                        store.unpin_version(&artifact_id, version)?;
-                    }
-                    let artifact = store.get(&artifact_id)?;
-                    let mut versions = store.versions(&artifact_id)?;
-                    versions.reverse();
-                    Ok(ArtifactDetailValue { artifact, versions })
-                },
-                |out| Some((out.artifact.clone(), false)),
-            )
-            .await
-            .map_err(convert)?;
+            let pin = move || store.set_pinned_detail(&artifact_id, version, pinned);
+            let detail = committed(host, pin, |out| Some((out.artifact.clone(), false)));
+            let detail = detail.await.map_err(convert)?;
             CommandValue {
                 artifact_detail: Some(detail),
                 ..Default::default()
@@ -685,11 +645,7 @@ pub(crate) async fn ui_command(
                 .await
                 .map_err(convert)?;
             CommandValue {
-                artifact_write: Some(ArtifactWriteValue {
-                    artifact: out.artifact,
-                    version: out.version,
-                    replayed: out.replayed,
-                }),
+                artifact_write: Some(out.into()),
                 ..Default::default()
             }
         }
