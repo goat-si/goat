@@ -150,7 +150,9 @@ pub(crate) async fn rpc_capabilities(cx: &Ctx, params: &Value) -> Result<Value, 
         )
         .await,
     )?;
-    let mut permissions = initial_viewer(&cx.with_ticket(baseline), &key).await?;
+    // v1 getViewerPermissions({includeUpdateBranch: true}) reads the detail under
+    // Interactive=true: every request of that read, follow-up pages included, may use the reserve.
+    let mut permissions = initial_viewer(&cx.interactive().with_ticket(baseline), &key).await?;
     let detail = core::change_request(cx, key.host, key.repository, key.number)
         .await
         .map_err(|e| fixed_failure(&e))?;
