@@ -202,6 +202,42 @@ pub async fn open_pen_service_direct(
     }
 }
 
+/// Opens `service` on `target` over the dialing node's primary relay only (op `service.dial.primary`), for a link
+/// that runs on `current_relay`: Ok(None) when that relay already is the primary (`no_better_path`, nothing
+/// dialed), when the node is older and does not know the op, or when the control socket is off; never a pipe and
+/// never another path.
+pub async fn open_pen_service_primary(
+    node: &PenNode,
+    target: &ServiceTarget,
+    service: &str,
+    current_relay: &str,
+) -> Result<Option<PenServiceStream>, PenOpenError> {
+    #[cfg(any(unix, windows))]
+    {
+        if uds_dial_off(|k| std::env::var(k).ok()) {
+            return Ok(None);
+        }
+        match uds::try_open_op(
+            node,
+            target,
+            service,
+            uds::Limits::default(),
+            uds::DialOp::Primary(current_relay),
+        )
+        .await
+        {
+            uds::Outcome::Open(s) => Ok(Some(PenServiceStream::Uds(s))),
+            uds::Outcome::Failed(e) => Err(e),
+            uds::Outcome::Fallback => Ok(None),
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (node, target, service, current_relay);
+        Ok(None)
+    }
+}
+
 #[cfg(any(unix, windows))]
 pub(crate) mod uds {
     use std::pin::Pin;
@@ -287,18 +323,21 @@ pub(crate) mod uds {
 
     /// Which service dial op to send.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub(crate) enum DialOp {
+    pub(crate) enum DialOp<'a> {
         /// `service.dial`: direct candidates and relays raced (v1.13).
         Any,
         /// `service.dial.direct`: direct candidates only (v1.20).
         Direct,
+        /// `service.dial.primary`: the node's primary relay only, for a session that runs on the given relay.
+        Primary(&'a str),
     }
 
-    impl DialOp {
+    impl DialOp<'_> {
         fn name(self) -> &'static str {
             match self {
                 DialOp::Any => "service.dial",
                 DialOp::Direct => "service.dial.direct",
+                DialOp::Primary(_) => "service.dial.primary",
             }
         }
     }
@@ -327,7 +366,7 @@ pub(crate) mod uds {
         target: &ServiceTarget,
         service: &str,
         limits: Limits,
-        op: DialOp,
+        op: DialOp<'_>,
     ) -> Outcome {
         let started = tokio::time::Instant::now();
         // The pipe's own checks answer a malformed target, and a folder of the other channel or none (CONTRACT "State
@@ -335,12 +374,15 @@ pub(crate) mod uds {
         if !target_ok(target, service) || node.check_channel().is_err() {
             return Outcome::Fallback;
         }
-        let line = serde_json::json!({
+        let mut line = serde_json::json!({
             "op": op.name(),
             "nodeId": target.node_id,
             "noisePub": target.noise_pub,
             "name": service,
         });
+        if let DialOp::Primary(relay) = op {
+            line["relay"] = relay.into();
+        }
         let mut line = line.to_string().into_bytes();
         line.push(b'\n');
         let connected = tokio::time::timeout(limits.connect, async {
@@ -410,7 +452,12 @@ pub(crate) mod uds {
         }
     }
 
-    fn decide(answer: Vec<u8>, target: &ServiceTarget, io: BufReader<Sock>, op: DialOp) -> Outcome {
+    fn decide(
+        answer: Vec<u8>,
+        target: &ServiceTarget,
+        io: BufReader<Sock>,
+        op: DialOp<'_>,
+    ) -> Outcome {
         let Ok(serde_json::Value::Object(a)) = serde_json::from_slice::<serde_json::Value>(&answer)
         else {
             return Outcome::Failed(PenOpenError::Answer);
@@ -426,6 +473,11 @@ pub(crate) mod uds {
                 let path = text("path").and_then(|p| parse_path_line(p.as_bytes()));
                 let (_, path) = tokio::sync::watch::channel(path);
                 Outcome::Open(UdsStream::new(io, path))
+            }
+            Some("failed")
+                if matches!(op, DialOp::Primary(_)) && text("code") == Some("no_better_path") =>
+            {
+                Outcome::Fallback
             }
             Some("failed") | Some("refused") => Outcome::Failed(PenOpenError::Dial(
                 text("error").unwrap_or_default().to_owned(),

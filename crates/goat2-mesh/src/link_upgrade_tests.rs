@@ -44,11 +44,14 @@ struct PathFake {
     commit: Arc<std::sync::atomic::AtomicBool>,
     commits: Arc<std::sync::atomic::AtomicUsize>,
     statuses: mpsc::UnboundedSender<MachineLinkStatus>,
+    primary_enabled: Arc<std::sync::atomic::AtomicBool>,
+    primary: mpsc::UnboundedSender<((Epoch, u64), String, DirectReply)>,
 }
 
 struct PathConn {
     rx: mpsc::UnboundedReceiver<SourceFrame>,
     relayed: bool,
+    primary_enabled: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl CardConn for PathConn {
@@ -57,6 +60,13 @@ impl CardConn for PathConn {
     }
     fn relayed(&self) -> bool {
         self.relayed
+    }
+    fn relay(&self) -> Option<String> {
+        (self.relayed
+            && self
+                .primary_enabled
+                .load(std::sync::atomic::Ordering::SeqCst))
+        .then(|| "https://fallback.example".to_owned())
     }
 }
 
@@ -71,17 +81,35 @@ impl CardSource for PathFake {
         Ok(PathConn {
             rx,
             relayed: self.relayed,
+            primary_enabled: self.primary_enabled.clone(),
         })
     }
     fn open_direct(&self, after: (Epoch, u64)) -> impl Future<Output = Option<PathConn>> + Send {
         let (reply, answer) = tokio::sync::oneshot::channel();
         let _ = self.direct.send((after, reply));
+        let primary_enabled = self.primary_enabled.clone();
         async move {
-            answer
-                .await
-                .ok()
-                .flatten()
-                .map(|rx| PathConn { rx, relayed: false })
+            answer.await.ok().flatten().map(|rx| PathConn {
+                rx,
+                relayed: false,
+                primary_enabled,
+            })
+        }
+    }
+    fn open_primary_relay(
+        &self,
+        after: (Epoch, u64),
+        relay: String,
+    ) -> impl Future<Output = Option<PathConn>> + Send {
+        let (reply, answer) = tokio::sync::oneshot::channel();
+        let _ = self.primary.send((after, relay, reply));
+        let primary_enabled = self.primary_enabled.clone();
+        async move {
+            answer.await.ok().flatten().map(|rx| PathConn {
+                rx,
+                relayed: true,
+                primary_enabled,
+            })
         }
     }
     fn commit_upgrade(&self, _candidate: &mut PathConn) -> bool {
@@ -96,6 +124,8 @@ struct PathLink {
     opened: Opened,
     direct: mpsc::UnboundedReceiver<((Epoch, u64), DirectReply)>,
     statuses: mpsc::UnboundedReceiver<MachineLinkStatus>,
+    primary: mpsc::UnboundedReceiver<((Epoch, u64), String, DirectReply)>,
+    primary_enabled: Arc<std::sync::atomic::AtomicBool>,
     commit: Arc<std::sync::atomic::AtomicBool>,
     commits: Arc<std::sync::atomic::AtomicUsize>,
     stats: Arc<Mutex<LinkStats>>,
@@ -109,6 +139,8 @@ fn path_link(relayed: bool) -> PathLink {
     let (opened, opened_rx) = mpsc::unbounded_channel();
     let (direct, direct_rx) = mpsc::unbounded_channel();
     let (statuses, statuses_rx) = mpsc::unbounded_channel();
+    let (primary, primary_rx) = mpsc::unbounded_channel();
+    let primary_enabled = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let commit = Arc::new(std::sync::atomic::AtomicBool::new(true));
     let commits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let stats = Arc::new(Mutex::new(LinkStats::default()));
@@ -121,6 +153,8 @@ fn path_link(relayed: bool) -> PathLink {
             commit: commit.clone(),
             commits: commits.clone(),
             statuses,
+            primary,
+            primary_enabled: primary_enabled.clone(),
         },
         DialGate::default(),
         DialRank::Relayed,
@@ -131,6 +165,8 @@ fn path_link(relayed: bool) -> PathLink {
         opened: opened_rx,
         direct: direct_rx,
         statuses: statuses_rx,
+        primary: primary_rx,
+        primary_enabled,
         commit,
         commits,
         stats,
@@ -191,6 +227,8 @@ impl PathLink {
 #[tokio::test(start_paused = true)]
 async fn a_relayed_link_moves_onto_a_direct_path_without_a_disconnect() {
     let mut l = path_link(true);
+    l.primary_enabled
+        .store(true, std::sync::atomic::Ordering::SeqCst);
     let relayed = l.connect_and_catch_up().await;
     let connected_at = tokio::time::Instant::now();
     let ((after, reply), at) = (l.attempt().await, tokio::time::Instant::now());
@@ -213,6 +251,10 @@ async fn a_relayed_link_moves_onto_a_direct_path_without_a_disconnect() {
     let (direct_tx, direct_rx) = mpsc::unbounded_channel();
     reply.send(Some(direct_rx)).unwrap();
     bounded(relayed.closed()).await;
+    assert!(
+        l.primary.try_recv().is_err(),
+        "a direct candidate takes precedence"
+    );
     assert_eq!(l.commits.load(std::sync::atomic::Ordering::SeqCst), 1);
     // The direct connection resends what came after the cursor: the repeat of y at 11 is dropped, y at 12 applies.
     direct_tx
@@ -425,5 +467,50 @@ async fn a_same_seq_refresh_across_the_handoff_ends_with_the_refreshed_content()
             .is_err(),
         "the candidate's buffered frames were one batch"
     );
+    l.task.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn primary_relay_upgrade_preserves_cursor_and_old_delivery() {
+    let mut l = path_link(true);
+    l.primary_enabled
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let old = l.connect_and_catch_up().await;
+    let (after, direct) = l.attempt().await;
+    direct.send(None).unwrap();
+    let (primary_after, relay, reply) = bounded(l.primary.recv()).await.unwrap();
+    assert_eq!(primary_after, after);
+    assert_eq!(relay, "https://fallback.example");
+    old.send(SourceFrame::Changed(Box::new(card("y", 11, T))))
+        .unwrap();
+    l.changed().await;
+    let before = l.applied();
+    let (tx, rx) = mpsc::unbounded_channel();
+    reply.send(Some(rx)).unwrap();
+    bounded(old.closed()).await;
+    tx.send(SourceFrame::Changed(Box::new(card("y", 11, T))))
+        .unwrap();
+    tx.send(SourceFrame::Changed(Box::new(card("y", 12, T))))
+        .unwrap();
+    l.changed().await;
+    assert_eq!(l.applied(), before + 1);
+    l.task.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn primary_relay_none_keeps_old_connection() {
+    let mut l = path_link(true);
+    l.primary_enabled
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let old = l.connect_and_catch_up().await;
+    let (_, direct) = l.attempt().await;
+    direct.send(None).unwrap();
+    let (_, _, reply) = bounded(l.primary.recv()).await.unwrap();
+    reply.send(None).unwrap();
+    old.send(SourceFrame::Changed(Box::new(card("y", 11, T))))
+        .unwrap();
+    l.changed().await;
+    assert!(!old.is_closed());
+    assert_eq!(l.commits.load(std::sync::atomic::Ordering::SeqCst), 0);
     l.task.abort();
 }
