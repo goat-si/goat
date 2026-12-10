@@ -14,20 +14,16 @@ pub const SLACK_CONVERSATION_THREAD_PREFIX: &str = "thr_slack_";
 
 crate::open_enum! {
     /// When a finished child wakes its parent's model. Absent on the wire = `always`.
+    #[derive(Default)]
     pub enum ParentWakePolicy {
     /// Every result wakes the parent (workers and subagents the parent started).
+    #[default]
     Always => "always",
     /// Only a result the parent has to act on wakes it: a failure, a blocked report or an
     /// outcome the host could not tell. A routine completion or a stop is recorded on the
     /// parent without a model turn (channel conversations such as a Slack thread, which
     /// already answered where the person asked).
     EscalationOnly => "escalation_only",
-    }
-}
-
-impl Default for ParentWakePolicy {
-    fn default() -> Self {
-        Self::Always
     }
 }
 
