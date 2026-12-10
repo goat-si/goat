@@ -89,15 +89,17 @@ function basename(path: string): string {
   return path.replace(/[\\/]+$/, "").split(/[\\/]/).pop() ?? path;
 }
 
-/** A terminal row's title (MUX-3 §3.4): sticky rename > program the host names > OSC title > shell + live folder. */
+/** A terminal row's title (MUX-3 §3.4): sticky rename > foreground program > OSC title > shell + live folder. The host
+ * names no foreground program yet, so that step is empty; its own title stands in for an OSC title not seen in this
+ * window (a reload) unless it only repeats the shell's name. */
 export function muxTerminalTitle(row: MuxTerminalRow): string {
   const runtime = terminalRuntimeOf(row.threadId, row.terminalId);
   const shell = row.shell === null ? null : basename(row.shell);
   const hostTitle = row.hostTitle.trim();
   return resolveTerminalTitle({
     manualTitle: runtime.manualTitle,
-    processName: hostTitle !== "" && hostTitle !== shell && hostTitle !== row.shell ? hostTitle : null,
-    oscTitle: runtime.oscTitle,
+    processName: null,
+    oscTitle: runtime.oscTitle ?? (hostTitle !== "" && hostTitle !== shell && hostTitle !== row.shell ? hostTitle : null),
     shellName: row.shell,
     liveCwd: runtime.cwd.liveCwd ?? (row.cwd || null),
   }) || row.label;

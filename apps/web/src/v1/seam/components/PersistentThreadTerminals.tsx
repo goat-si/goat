@@ -286,6 +286,9 @@ export function PersistentThreadTerminalPanel({
     });
   };
   const close = (terminalId: string) => {
+    // MUX-3: a Space pane never closes an exited terminal by itself (v1 closes on exit); its bar offers Restart and Close.
+    const status = terminalRuntime.get(threadId, terminalId).status;
+    if (surface.id.startsWith("terminal:mux:") && (status === "exited" || status === "error")) return;
     void registry?.close(terminalId, "panel", () => {
       useTerminalUiStateStore.getState().closeTerminal(threadRef, terminalId);
       useRightPanelStore.getState().closeTerminal(threadRef, surface.id, terminalId);

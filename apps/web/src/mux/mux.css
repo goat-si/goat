@@ -407,7 +407,7 @@
 /* MUX-3: a terminal pane's lifecycle chrome. 24px bars above the buffer (spawning, reconnecting, exited, fallback),
    the "New output" pill over its bottom edge, and the Needs-you dot. The buffer stays mounted under every bar. */
 .goat-mux-term { position: relative; display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; }
-.goat-mux-term-body { display: flex; flex: 1; min-width: 0; min-height: 0; }
+.goat-mux-term-body { position: relative; display: flex; flex: 1; min-width: 0; min-height: 0; overflow: clip; }
 .goat-mux-term-bar {
   display: flex;
   flex: 0 0 24px;
@@ -422,7 +422,8 @@
   line-height: 24px;
 }
 .goat-mux-term-bar > span:not(.goat-mux-spinner):not(.goat-mux-exit-badge) { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.goat-mux-term-bar .goat-mux-ghost { height: 20px; }
+.goat-mux-term-bar > * { line-height: 20px; }
+.goat-mux-term-bar .goat-mux-ghost { height: 20px; line-height: 20px; }
 .goat-mux-exit-badge {
   flex-shrink: 0;
   padding: 0 6px;

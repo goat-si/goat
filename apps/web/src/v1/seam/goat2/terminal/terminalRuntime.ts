@@ -184,7 +184,9 @@ export function createTerminalRuntimeStore(deps: TerminalRuntimeDeps) {
       }
       target.tail = (target.tail + data).slice(-TERMINAL_TAIL_CHARS);
       const now = deps.now();
-      let changed = set(target, { status: "running", everLive: true, exitCode: null, signal: null, ...(replay ? {} : { lastActivityAt: now }) });
+      // A replay is old output: the idle clock starts when this window first sees the terminal, not at each reattach.
+      const lastActivityAt = replay ? target.runtime.lastActivityAt ?? now : now;
+      let changed = set(target, { status: "running", everLive: true, exitCode: null, signal: null, lastActivityAt });
       for (const event of target.scanner.scan(data)) {
         switch (event.kind) {
           case "cwd": changed = set(target, { cwd: applyOsc7(target.runtime.cwd, event) }) || changed; break;

@@ -93,3 +93,104 @@ test("the quick terminal opens one PTY in a pane, the drawer never draws or adds
   if (SHOT_DIR) await page.screenshot({ path: SHOT_DIR + "/mux-terminal-row.png" });
 });
 
+
+// MUX-3: terminal lifecycle and chat x terminal workflows on the demo host. The fake host's terminals print what the
+// test hands them (OSC sequences included) and end with a chosen reason and exit code.
+type FakeTerminalsWindow = {
+  __goat2FakeHost: {
+    terminals: {
+      snapshot(): Array<{ terminalId: string; threadId: string; cwd: string; live: boolean }>;
+      print(terminalId: string, data: string): void;
+      end(terminalId: string, reason: string, exitCode?: number): void;
+      recover(terminalId: string, outcome: { type: "restart"; data: string }): void;
+    };
+  };
+};
+
+const terminalsOf = (page: Page) => page.evaluate(() => (window as unknown as FakeTerminalsWindow).__goat2FakeHost.terminals.snapshot());
+const printTo = (page: Page, terminalId: string, data: string) => page.evaluate(([id, text]) => (window as unknown as FakeTerminalsWindow).__goat2FakeHost.terminals.print(id as string, text as string), [terminalId, data]);
+const endTerminal = (page: Page, terminalId: string, reason: string, exitCode?: number) => page.evaluate(([id, why, code]) => (window as unknown as FakeTerminalsWindow).__goat2FakeHost.terminals.end(id as string, why as string, code as number | undefined), [terminalId, reason, exitCode] as const);
+
+test("Cmd+J opens [Chat | Terminal]; OSC title and cwd follow the shell; a split inherits the live folder; Cmd+J hands focus back", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/?fake=1NEM-1");
+  await expect(page.locator("[data-mux-stage]")).toBeVisible();
+  await expect(page.locator("[data-mux-pane-id]")).toHaveCount(0);
+
+  await page.locator("body").click({ position: { x: 720, y: 10 } });
+  await page.keyboard.press("Control+J");
+  const panes = page.locator("[data-mux-pane-id]");
+  await expect(panes).toHaveCount(2);
+  const terminalPane = page.locator("[data-mux-pane-kind=terminal]").first();
+  await expect(terminalPane.locator("canvas")).toHaveCount(1);
+  await expect(terminalPane.locator("[data-terminal-ux]")).toHaveAttribute("data-terminal-ux", "live");
+  const [first] = await terminalsOf(page);
+  expect(first).toBeDefined();
+
+  // A second Cmd+J from the terminal goes back to the chat without a new PTY; a third returns to the terminal.
+  await expect.poll(() => page.evaluate(() => document.activeElement?.closest("[data-mux-pane-kind]")?.getAttribute("data-mux-pane-kind") ?? null)).toBe("terminal");
+  await page.keyboard.press("Control+J");
+  await expect.poll(() => page.evaluate(() => document.activeElement?.closest("[data-mux-pane-kind]")?.getAttribute("data-mux-pane-kind") ?? null)).toBe("chat");
+  await page.keyboard.press("Control+J");
+  await expect.poll(() => page.evaluate(() => document.activeElement?.closest("[data-mux-pane-kind]")?.getAttribute("data-mux-pane-kind") ?? null)).toBe("terminal");
+  expect(await terminalsOf(page)).toHaveLength(1);
+
+  // The shell reports its folder (OSC 7) and the program sets a title (OSC 2); a nested ssh report is ignored.
+  await printTo(page, first!.terminalId, "\x1b]7;file://demo/home/me/proj\x07\x1b]2;vim notes.md\x07\x1b]7;file://prod-db/var/lib\x07");
+  await expect(terminalPane.locator(".goat-mux-pane-title")).toHaveText("vim notes.md");
+  await shot(page, "mux3-terminal-titled");
+
+  await terminalPane.locator("canvas").click();
+  await page.keyboard.press("Control+D");
+  await expect(panes).toHaveCount(3);
+  await expect.poll(async () => (await terminalsOf(page)).length).toBe(2);
+  const split = (await terminalsOf(page))[1];
+  expect(split?.cwd).toBe("/home/me/proj");
+});
+
+test("terminal states: reconnecting freezes input with Retry, exited_error attaches its last lines to chat, Needs-you raises a dot once", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/?fake=1NEM-1");
+  await expect(page.locator("[data-mux-stage]")).toBeVisible();
+  await page.locator("[data-sidebar-quick-terminal]").click();
+  const pane = page.locator("[data-mux-pane-kind=terminal]").first();
+  await expect(pane.locator("canvas")).toHaveCount(1);
+  const [terminal] = await terminalsOf(page);
+  const id = terminal!.terminalId;
+
+  // Reconnecting: the buffer stays, input is blocked, the bar offers Retry now.
+  await endTerminal(page, id, "core_disconnected");
+  await expect(pane.locator("[data-terminal-ux]")).toHaveAttribute("data-terminal-ux", "reconnecting");
+  await expect(pane.locator("[data-terminal-ux]")).toHaveAttribute("data-terminal-input-blocked", "true");
+  await expect(pane.locator("[data-terminal-retry]")).toBeVisible();
+  await expect(pane.locator("canvas")).toHaveCount(1);
+  await shot(page, "mux3-reconnecting");
+  await page.evaluate((tid) => (window as unknown as FakeTerminalsWindow).__goat2FakeHost.terminals.recover(tid, { type: "restart", data: "back\r\n$ " }), id);
+  await expect(pane.locator("[data-terminal-ux]")).toHaveAttribute("data-terminal-ux", "live");
+
+  // Needs-you: an OSC 9 notification while the chat pane has focus raises one toast and the dot; OSC 9;4 progress never does.
+  await page.locator("section[data-mux-pane-kind=chat] .goat-mux-pane-title").click();
+  await printTo(page, id, "\x1b]9;4;1;40\x07");
+  await page.waitForTimeout(300);
+  await expect(pane.locator("[data-terminal-needs-you]")).toHaveCount(0);
+  await printTo(page, id, "\x1b]9;Build finished\x07\x1b]9;Build finished\x07");
+  await expect(pane.locator("[data-terminal-needs-you]")).toHaveCount(1);
+  await expect(page.getByText("Build finished").first()).toBeVisible();
+  await shot(page, "mux3-needs-you");
+  // Focusing the terminal clears its dot; the toast goes on its own.
+  await pane.locator("canvas").click();
+  await expect(pane.locator("[data-terminal-needs-you]")).toHaveCount(0);
+  await expect(page.getByText("Build finished")).toHaveCount(0, { timeout: 15_000 });
+
+  // exited_error: never auto-closed, the exit badge, and the last lines go to the chat composer ANSI-free.
+  await printTo(page, id, "\x1b[31mnpm ERR! missing script: build\x1b[0m\r\n");
+  await endTerminal(page, id, "exited", 2);
+  await expect(pane.locator("[data-terminal-ux]")).toHaveAttribute("data-terminal-ux", "exited_error");
+  await expect(pane.locator("[data-terminal-exit-badge]")).toHaveText("2");
+  await shot(page, "mux3-exited-error");
+  await pane.locator("[data-terminal-attach-last]").click();
+  const composer = page.locator("section[data-mux-pane-kind=chat] [contenteditable=true], section[data-mux-pane-kind=chat] textarea").first();
+  await expect(composer).toContainText("npm ERR! missing script: build");
+  await expect(composer).not.toContainText("[31m");
+  await expect(page.locator("[data-mux-pane-kind=terminal]")).toHaveCount(1);
+});
