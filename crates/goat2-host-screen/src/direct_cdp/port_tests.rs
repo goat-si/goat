@@ -122,11 +122,17 @@ async fn egress_guard_blocks_metadata_private_and_public_to_loopback() {
     }
     // A non-loopback page (data:) must not reach a loopback service by subresource or fetch.
     let page = format!(
-        "data:text/html,<img src=\"{0}\"><script>fetch(\"{0}?fetch\").catch(()=>{{}})</script><p>data page</p>",
+        "data:text/html,<script>let n=0;const done=()=>{{if(++n===2)document.title='blocked'}};const i=new Image();i.onerror=done;i.onload=done;i.src=\"{0}\";fetch(\"{0}?fetch\").then(done,done)</script><p>data page</p>",
         target.url("/probe")
     );
     let tab = open(&port, &page).await;
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    // Both requests settled (failed) in the page before the server is checked.
+    let settled = eventually(|| async {
+        matches!(send(&port, json!({"op": "status", "tabRef": tab})).await,
+            ScreenTabOutcome::Ok { value: Some(v), .. } if v.as_value()["title"] == "blocked")
+    })
+    .await;
+    assert!(settled, "the data page never finished its requests");
     assert!(
         target.hits().is_empty(),
         "loopback reached: {:?}",
@@ -152,7 +158,7 @@ async fn incognito_tabs_do_not_share_cookies_and_popups_are_closed() {
             Vec::new()
         };
         let body = if path == "/popup" {
-            "<html><body><script>window.open('/child')</script>opener</body></html>"
+            "<html><body><script>window.open('/child');document.title='opened'</script>opener</body></html>"
         } else {
             "<html><body>page</body></html>"
         };
@@ -189,8 +195,28 @@ async fn incognito_tabs_do_not_share_cookies_and_popups_are_closed() {
         matches!(named, ScreenTabOutcome::Refused { .. }),
         "{named:?}"
     );
-    open(&port, &server.url("/popup")).await;
-    tokio::time::sleep(Duration::from_millis(700)).await;
+    let opener = open(&port, &server.url("/popup")).await;
+    let opened = eventually(|| async {
+        matches!(send(&port, json!({"op": "status", "tabRef": opener})).await,
+            ScreenTabOutcome::Ok { value: Some(v), .. } if v.as_value()["title"] == "opened")
+    })
+    .await;
+    assert!(opened);
+    // The popup target is closed by the guard (it never ran): no page with an opener remains.
+    let browser = port.inner.browser.lock().await.clone().unwrap();
+    let popup_gone =
+        eventually(|| async {
+            let targets = browser
+                .conn
+                .call(None, "Target.getTargets", json!({}), soon())
+                .await
+                .unwrap();
+            !targets["targetInfos"].as_array().unwrap().iter().any(|t| {
+                t["type"] == "page" && t["openerId"].as_str().is_some_and(|o| !o.is_empty())
+            })
+        })
+        .await;
+    assert!(popup_gone);
     let (_, tabs) = ok_parts(send(&port, json!({"op": "list_tabs"})).await);
     assert_eq!(tabs.unwrap()["tabs"].as_array().unwrap().len(), 4);
     assert!(
@@ -277,9 +303,12 @@ async fn shutdown_leaves_no_browser_processes() {
     let pgid = port.browser_pid().await.unwrap();
     assert!(group_members(pgid) >= 1);
     port.shutdown().await;
-    let until = std::time::Instant::now() + Duration::from_secs(10);
-    while group_members(pgid) > 0 && std::time::Instant::now() < until {
-        tokio::time::sleep(Duration::from_millis(50)).await;
+    let mut tick = tokio::time::interval(Duration::from_millis(50));
+    for _ in 0..200 {
+        if group_members(pgid) == 0 {
+            break;
+        }
+        tick.tick().await;
     }
     assert_eq!(group_members(pgid), 0);
     assert!(matches!(

@@ -523,7 +523,8 @@ impl Browser {
         Ok(tab_id)
     }
 
-    /// Closes a tab and disposes its context when nothing else uses it.
+    /// Closes a tab and disposes its context when nothing else uses it. False when the tab was not
+    /// open or the browser did not confirm closing its target (it may still be open).
     pub(crate) async fn close_tab(&self, tab_id: &str, deadline: Instant) -> bool {
         let Some(tab) = self
             .state
@@ -533,7 +534,7 @@ impl Browser {
         else {
             return false;
         };
-        let _ = self
+        let closed = self
             .conn
             .call(
                 None,
@@ -543,7 +544,7 @@ impl Browser {
             )
             .await;
         self.release_context(&tab.context, deadline).await;
-        true
+        closed.is_ok()
     }
 
     /// Closes every tab whose page `condition` selects (policy changes); returns how many.

@@ -125,9 +125,12 @@ async fn real_browser_launches_answers_and_leaves_no_orphans() {
                 drop(process);
             }
             // SIGKILL is immediate, but children are reaped by init asynchronously.
-            let until = std::time::Instant::now() + Duration::from_secs(10);
-            while group_members(pgid) > 0 && std::time::Instant::now() < until {
-                tokio::time::sleep(Duration::from_millis(50)).await;
+            let mut tick = tokio::time::interval(Duration::from_millis(50));
+            for _ in 0..200 {
+                if group_members(pgid) == 0 {
+                    break;
+                }
+                tick.tick().await;
             }
             assert_eq!(group_members(pgid), 0, "graceful={graceful}");
             if graceful {

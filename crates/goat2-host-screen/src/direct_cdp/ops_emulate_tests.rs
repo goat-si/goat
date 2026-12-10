@@ -92,12 +92,7 @@ async fn emulate_applies_and_resets_on_a_real_page() {
         ),
         "{applied:?}"
     );
-    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-    assert!(
-        page_text(&port, &tab)
-            .await
-            .contains("scheme:dark width:800")
-    );
+    assert!(read_until(&port, &tab, "scheme:dark width:800").await);
     assert_eq!(shot_size(&port, &tab).await, (800, 600));
     let reset = send(
         &port,
@@ -111,12 +106,7 @@ async fn emulate_applies_and_resets_on_a_real_page() {
         ),
         "{reset:?}"
     );
-    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-    assert!(
-        page_text(&port, &tab)
-            .await
-            .contains("scheme:light width:1440")
-    );
+    assert!(read_until(&port, &tab, "scheme:light width:1440").await);
     assert_eq!(shot_size(&port, &tab).await, (1440, 900));
     port.shutdown().await;
 }

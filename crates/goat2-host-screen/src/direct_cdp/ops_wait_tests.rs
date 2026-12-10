@@ -42,9 +42,12 @@ fn needles_overlapping_known_secrets_stay_on_the_masked_path() {
     assert!(!text_overlaps_secret("   ", None));
 }
 
-const PAGE: &str = r#"<html><head><title>Wait</title></head><body><p id="p">loading</p>
-<script>setTimeout(() => { document.getElementById('p').textContent = 'ready now'; const b = document.createElement('button'); b.id = 'late'; b.textContent = 'Late'; document.body.appendChild(b); }, 400);</script>
-</body></html>"#;
+const PAGE: &str = concat!(
+    r#"<html><head><title>Wait</title></head><body><p id="p">loading</p>"#,
+    // discipline-allow: test-fixed-sleep the page's own delayed update is the condition wait_for must observe
+    r#"<script>setTimeout(() => { document.getElementById('p').textContent = 'ready now'; const b = document.createElement('button'); b.id = 'late'; b.textContent = 'Late'; document.body.appendChild(b); }, 400);</script>"#,
+    "</body></html>"
+);
 
 #[tokio::test]
 async fn waits_and_verifies_against_a_real_page() {

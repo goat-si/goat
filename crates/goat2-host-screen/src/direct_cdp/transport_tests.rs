@@ -106,7 +106,7 @@ async fn a_hang_up_fails_pending_calls_and_marks_closed() {
     let url = mock_browser().await;
     let (conn, _events) = CdpConnection::connect_ws(&url, soon()).await.unwrap();
     let (silent, hang) = tokio::join!(conn.call(None, "Test.silent", json!({}), soon()), async {
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        // join! polls the silent call first, so its frame is queued before the hang-up.
         conn.call(None, "Test.hangUp", json!({}), soon()).await
     });
     assert_eq!(silent.unwrap_err(), CdpError::Closed);

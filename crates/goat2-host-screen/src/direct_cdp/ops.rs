@@ -90,16 +90,12 @@ pub(crate) async fn observe_value(
     };
     // Cookie values and masked field values are redacted out of everything observed (the helper's
     // dynamic redactor); unreadable ones leave the static rules only, as in observeTab.
-    let secrets = known_secrets(handle).await.unwrap_or_default();
+    let mut secrets = cookie_values(handle).await.unwrap_or_default();
+    secrets.extend(field_secrets(handle).await.unwrap_or_default());
     let (mut observation, truncated) = redact::finalize_observation(&raw, limits, &secrets);
     if let Value::Object(map) = &mut observation {
         map.insert("ref".into(), tab_ref);
         map.insert("surfaceGeneration".into(), json!(surface));
-        if let Some(dialog) = raw.get("dialog")
-            && dialog.is_object()
-        {
-            map.insert("dialog".into(), dialog.clone());
-        }
     }
     Ok((observation, truncated))
 }
@@ -166,9 +162,14 @@ async fn read_page(handle: &TabHandle, request: &Map<String, Value>) -> Value {
     }
 }
 
-/// Values the masking knows for the tab: its context's cookie values and the values of fields the
-/// redaction hides. None when they cannot be read (callers then fail closed).
-pub(crate) async fn known_secrets(handle: &TabHandle) -> Option<Vec<String>> {
+/// Every DOM-wide sensitive value (dynamicSecrets.ts DOM_COLLECT_SENSITIVE_VALUES_SCRIPT): password,
+/// one-time-code and card fields and secret-labelled inputs, wherever they are on the page (offscreen,
+/// hidden by layout, in open shadow roots), so redaction never depends on what is in view.
+const SENSITIVE_VALUES_FN: &str = include_str!("js/sensitive_values.js");
+
+/// The cookie values of the tab's browser context (read from the browser, so a dialog that blocks
+/// the page's scripts does not stop it).
+pub(crate) async fn cookie_values(handle: &TabHandle) -> Option<Vec<String>> {
     let context = handle.with_tab(|t| t.context.id.clone())?;
     let cookies = handle
         .browser
@@ -181,17 +182,36 @@ pub(crate) async fn known_secrets(handle: &TabHandle) -> Option<Vec<String>> {
         )
         .await
         .ok()?;
-    let mut values: Vec<String> = cookies["cookies"]
-        .as_array()?
-        .iter()
-        .filter_map(|c| c["value"].as_str().map(str::to_owned))
-        .collect();
-    let collected = collect(handle).await?;
-    for field in &collected.collection.fields {
-        if !collected.decision.show.contains(&field.index) {
-            values.push(field.value.clone());
-        }
+    Some(
+        cookies["cookies"]
+            .as_array()?
+            .iter()
+            .filter_map(|c| c["value"].as_str().map(str::to_owned))
+            .collect(),
+    )
+}
+
+/// The values of every sensitive field on the page; None while a dialog blocks page scripts or when
+/// the page cannot be read.
+pub(crate) async fn field_secrets(handle: &TabHandle) -> Option<Vec<String>> {
+    if handle.with_tab(|t| t.dialog.is_some()) != Some(false) {
+        return None;
     }
+    let values = handle.call_world(SENSITIVE_VALUES_FN, &[]).await.ok()?;
+    Some(
+        values
+            .as_array()?
+            .iter()
+            .filter_map(|v| v.as_str().map(str::to_owned))
+            .collect(),
+    )
+}
+
+/// Every value the masking knows for the tab (cookie values and sensitive field values); None when
+/// either part cannot be read, so callers that must not guess fail closed.
+pub(crate) async fn known_secrets(handle: &TabHandle) -> Option<Vec<String>> {
+    let mut values = cookie_values(handle).await?;
+    values.extend(field_secrets(handle).await?);
     Some(values)
 }
 
@@ -239,6 +259,44 @@ fn mask_rects(collected: &Collected) -> Vec<MaskRect> {
     rects
 }
 
+/// Starts counting DOM mutations in the isolated world (subtree, attributes, text).
+const WATCH_START_FN: &str = "(function () { var r = globalThis.__goat2_capture_watch__ || (globalThis.__goat2_capture_watch__ = {}); if (r.obs) r.obs.disconnect(); r.count = 0; r.obs = new MutationObserver(function (list) { r.count += list.length; }); r.obs.observe(document, {subtree: true, childList: true, attributes: true, characterData: true}); return true; })";
+/// Stops counting and answers the number of mutations seen (-1 when the watch is gone).
+const WATCH_STOP_FN: &str = "(function () { var r = globalThis.__goat2_capture_watch__; if (!r || !r.obs) return -1; var n = r.count + r.obs.takeRecords().length; r.obs.disconnect(); r.obs = null; return n; })";
+
+/// Collects, captures and collects again while page scripts are off; refuses unless nothing moved.
+async fn capture_frozen(handle: &TabHandle) -> Result<(Collected, Value), Value> {
+    let before = collect(handle)
+        .await
+        .ok_or_else(|| refused("redaction_refused"))?;
+    if handle.call_world(WATCH_START_FN, &[]).await != Ok(Value::Bool(true)) {
+        return Err(refused("redaction_refused"));
+    }
+    let shot = match handle
+        .cdp(
+            "Page.captureScreenshot",
+            json!({"format": "png", "captureBeyondViewport": false, "fromSurface": true}),
+        )
+        .await
+    {
+        Ok(shot) => shot,
+        Err(OpError::Expired) => return Err(refused("expired")),
+        Err(_) => return Err(refused("unavailable")),
+    };
+    let mutations = handle.call_world(WATCH_STOP_FN, &[]).await;
+    let after = collect(handle)
+        .await
+        .ok_or_else(|| refused("redaction_refused"))?;
+    // The page changed, moved or changed what must be hidden while it was captured: refuse.
+    if mutations != Ok(json!(0))
+        || !scripts::same_layout(&before.collection, &after.collection)
+        || before.decision != after.decision
+    {
+        return Err(refused("transient_frame_navigation"));
+    }
+    Ok((before, shot))
+}
+
 async fn screenshot(handle: &TabHandle, request: &Map<String, Value>) -> Value {
     if request.get("region").is_some_and(|r| !r.is_null()) {
         // Region capture needs region-relative masking; Phase 2B. Refused, nothing captured.
@@ -248,29 +306,35 @@ async fn screenshot(handle: &TabHandle, request: &Map<String, Value>) -> Value {
         None | Some("png") => {}
         Some(_) => return refused("unsupported_op"),
     }
-    let Some(before) = collect(handle).await else {
-        return refused("redaction_refused");
-    };
-    let shot = match handle
+    // The page's own scripts are off for the capture (timers, rAF and handlers cannot reveal or move
+    // anything between the collection and the pixels), and a DOM mutation during it refuses the shot
+    // (screenshotRedaction.ts freeze + mutation check). Scripts are always turned back on.
+    if handle
         .cdp(
-            "Page.captureScreenshot",
-            json!({"format": "png", "captureBeyondViewport": false, "fromSurface": true}),
+            "Emulation.setScriptExecutionDisabled",
+            json!({"value": true}),
         )
         .await
+        .is_err()
     {
-        Ok(shot) => shot,
-        Err(OpError::Expired) => return refused("expired"),
-        Err(_) => return refused("unavailable"),
-    };
-    let Some(after) = collect(handle).await else {
         return refused("redaction_refused");
-    };
-    // The page moved or changed what must be hidden while it was captured: refuse.
-    if !scripts::same_layout(&before.collection, &after.collection)
-        || before.decision != after.decision
-    {
-        return refused("transient_frame_navigation");
     }
+    let frozen = capture_frozen(handle).await;
+    let restore_by = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    let _ = handle
+        .browser
+        .conn
+        .call(
+            Some(&handle.session_id),
+            "Emulation.setScriptExecutionDisabled",
+            json!({"value": false}),
+            restore_by,
+        )
+        .await;
+    let (before, shot) = match frozen {
+        Ok(captured) => captured,
+        Err(refusal) => return refusal,
+    };
     let Some(png) = shot
         .get("data")
         .and_then(Value::as_str)

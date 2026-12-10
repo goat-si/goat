@@ -139,3 +139,32 @@ pub(crate) async fn open(port: &DirectCdpTabPort, url: &str) -> Value {
     let (tab_ref, _) = ok_parts(send(port, json!({"op": "open", "url": url})).await);
     tab_ref.unwrap()
 }
+
+/// Polls `check` every 50 ms until it holds or 10 s pass; returns whether it held.
+pub(crate) async fn eventually<F, Fut>(mut check: F) -> bool
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = bool>,
+{
+    let mut tick = tokio::time::interval(Duration::from_millis(50));
+    for _ in 0..200 {
+        tick.tick().await;
+        if check().await {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether the tab's read_page text comes to contain `needle` (bounded poll).
+pub(crate) async fn read_until(port: &DirectCdpTabPort, tab: &Value, needle: &str) -> bool {
+    eventually(|| async {
+        match send(port, json!({"op": "read_page", "tabRef": tab})).await {
+            ScreenTabOutcome::Ok { value: Some(v), .. } => {
+                v.as_value().to_string().contains(needle)
+            }
+            _ => false,
+        }
+    })
+    .await
+}

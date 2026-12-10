@@ -181,8 +181,7 @@ async fn input_ops_drive_a_real_page() {
         matches!(scrolled, ScreenTabOutcome::Ok { .. }),
         "{scrolled:?}"
     );
-    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-    assert!(page_text(&port, &tab).await.contains("scrolled:"));
+    assert!(read_until(&port, &tab, "scrolled:").await);
 
     // Refusals happen before any effect.
     assert_eq!(

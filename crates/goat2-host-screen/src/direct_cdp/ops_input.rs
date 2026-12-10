@@ -179,6 +179,32 @@ async fn resolve_point(
     }
 }
 
+/// Sends one input event. A JavaScript dialog the input opens blocks the page, and with it the
+/// event's answer, until the dialog is answered: a dialog opening counts as the input having landed,
+/// and once a dialog is open further events are not sent (pageAdapter.ts raceWithDialog).
+async fn dispatch(handle: &TabHandle, method: &str, params: Value) -> Result<(), OpError> {
+    let Some((open, changed)) = handle.with_tab(|t| (t.dialog.is_some(), t.changed.clone())) else {
+        return Err(OpError::Closed);
+    };
+    if open {
+        return Ok(());
+    }
+    let call = handle.cdp(method, params);
+    tokio::pin!(call);
+    loop {
+        let notified = changed.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        if handle.with_tab(|t| t.dialog.is_some()) == Some(true) {
+            return Ok(());
+        }
+        tokio::select! {
+            result = &mut call => return result.map(|_| ()),
+            () = &mut notified => {}
+        }
+    }
+}
+
 async fn mouse(
     handle: &TabHandle,
     kind: &str,
@@ -190,10 +216,7 @@ async fn mouse(
     if let (Value::Object(p), Value::Object(e)) = (&mut params, extra) {
         p.extend(e);
     }
-    handle
-        .cdp("Input.dispatchMouseEvent", params)
-        .await
-        .map(|_| ())
+    dispatch(handle, "Input.dispatchMouseEvent", params).await
 }
 
 async fn key_event(handle: &TabHandle, kind: &str, key: &str, mask: i64) -> Result<(), OpError> {
@@ -217,10 +240,7 @@ async fn key_event(handle: &TabHandle, kind: &str, key: &str, mask: i64) -> Resu
     } else if kind == "keyDown" {
         params["type"] = json!("rawKeyDown");
     }
-    handle
-        .cdp("Input.dispatchKeyEvent", params)
-        .await
-        .map(|_| ())
+    dispatch(handle, "Input.dispatchKeyEvent", params).await
 }
 
 async fn press_combo(handle: &TabHandle, key: &str, modifiers: &[String]) -> Result<(), OpError> {

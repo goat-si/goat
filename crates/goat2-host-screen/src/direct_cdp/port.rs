@@ -463,7 +463,10 @@ impl DirectCdpTabPort {
             if controller == Controller::Human {
                 return refused("user_in_control");
             }
-            browser.close_tab(tab_id, deadline).await;
+            if !browser.close_tab(tab_id, deadline).await {
+                // Forgotten here, but the browser did not confirm: it may still be open.
+                return outcome::lost_channel();
+            }
             return outcome::dispatched_ok(
                 request_id,
                 Some(
