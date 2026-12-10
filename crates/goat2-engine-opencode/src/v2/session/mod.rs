@@ -25,6 +25,9 @@ mod mcp;
 #[cfg(test)]
 #[path = "policy_tests.rs"]
 mod policy_tests;
+#[cfg(test)]
+#[path = "recovery_tests.rs"]
+mod recovery_tests;
 mod requests;
 mod route;
 #[cfg(test)]
