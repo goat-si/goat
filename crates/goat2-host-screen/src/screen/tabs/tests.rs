@@ -6382,7 +6382,6 @@ async fn blocked_browser_host_is_refused_before_the_port_and_read_live() {
     assert_eq!(port.sends(), 1, "the list is read at each call");
 }
 
-
 /// Browser-Lean-B: the prelude and host carry observe queries, CSS points, drag steps and paths,
 /// setViewport and clearStorage to the desktop as checked requests, and refuse bad input unsent.
 fn sent_ops(desktop: &FakeDesktop, op: &str) -> Vec<Value> {
@@ -6418,14 +6417,23 @@ async fn tab_observe_query_reaches_the_desktop_as_a_fresh_filtered_read() {
     .await;
     assert_eq!(res.frame["status"], "completed", "{}", res.frame);
     let refused = json!(["invalid_argument", true]);
-    assert_eq!(res.frame["value"], json!([refused, refused, refused, refused]));
+    assert_eq!(
+        res.frame["value"],
+        json!([refused, refused, refused, refused])
+    );
     let observes = sent_ops(&desktop, "observe");
     assert_eq!(observes.len(), 3, "{observes:?}");
     assert!(observes[0].get("query").is_none());
     assert_eq!(observes[1]["query"], json!({"text": "Sign in"}));
-    assert_eq!(observes[2]["query"], json!({"role": "button", "name": "Go"}));
+    assert_eq!(
+        observes[2]["query"],
+        json!({"role": "button", "name": "Go"})
+    );
     for read in &observes[1..] {
-        assert!(read.get("mode").is_none() && read.get("diff").is_none(), "a query read is fresh: {read}");
+        assert!(
+            read.get("mode").is_none() && read.get("diff").is_none(),
+            "a query read is fresh: {read}"
+        );
     }
 }
 
@@ -6462,11 +6470,20 @@ async fn tab_points_survive_an_observe_and_css_points_need_no_screenshot() {
         json!({"kind":"point","point":{"x":10,"y":20,"coordinateSpace":"css"}})
     );
     assert_eq!(clicks[1]["count"], 2);
-    assert_eq!(clicks[2]["target"]["point"]["coordinateSpace"], "screenshot", "the screenshot point is still valid after a read");
+    assert_eq!(
+        clicks[2]["target"]["point"]["coordinateSpace"], "screenshot",
+        "the screenshot point is still valid after a read"
+    );
     let drags = sent_ops(&desktop, "drag");
     assert_eq!(drags.len(), 2, "{drags:?}");
-    assert_eq!(drags[0]["from"], json!({"kind":"point","point":{"x":1,"y":2,"coordinateSpace":"css"}}));
-    assert_eq!(drags[0]["to"], json!({"kind":"point","point":{"x":30,"y":40,"coordinateSpace":"css"}}));
+    assert_eq!(
+        drags[0]["from"],
+        json!({"kind":"point","point":{"x":1,"y":2,"coordinateSpace":"css"}})
+    );
+    assert_eq!(
+        drags[0]["to"],
+        json!({"kind":"point","point":{"x":30,"y":40,"coordinateSpace":"css"}})
+    );
     assert_eq!(drags[0]["steps"], 8);
     assert_eq!(drags[1]["steps"], 3);
     assert_eq!(
@@ -6503,17 +6520,27 @@ async fn tab_set_viewport_and_clear_storage_send_checked_requests() {
     let refused = json!(["invalid_argument", true]);
     assert_eq!(
         res.frame["value"],
-        json!([refused, refused, refused, refused, "invalid_argument", "invalid_argument"])
+        json!([
+            refused,
+            refused,
+            refused,
+            refused,
+            "invalid_argument",
+            "invalid_argument"
+        ])
     );
     let emulates = sent_ops(&desktop, "emulate");
     assert_eq!(
         emulates[0]["emulation"],
         json!({"viewport":{"width":390,"height":844,"isMobile":true,"hasTouch":true}})
     );
-    assert_eq!(emulates.last().unwrap()["emulation"], json!({"reset": true}), "the cell end resets it");
+    assert_eq!(
+        emulates.last().unwrap()["emulation"],
+        json!({"reset": true}),
+        "the cell end resets it"
+    );
     let clears = sent_ops(&desktop, "clear_storage");
     assert_eq!(clears.len(), 2, "{clears:?}");
     assert!(clears[0].get("storages").is_none());
     assert_eq!(clears[1]["storages"], json!(["cookies", "session_storage"]));
 }
-
