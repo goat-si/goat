@@ -391,6 +391,8 @@ fn admission_takes_only_what_is_newer_than_every_fence_seen_here() {
         omitted_messages: 0,
         memory: None,
         memory_omitted: false,
+        memory_rev: None,
+        memory_base: None,
     };
     let empty = ReplicaFile::default();
     assert_eq!(admit(&empty, None, &replica(3, 1)), Ok(Admit::Apply));
@@ -546,6 +548,11 @@ async fn a_promoted_stand_in_replies_with_the_replicated_conversation_and_memory
         "the stand-in's brief carries the replicated conversation: {brief}"
     );
     assert!(brief.contains("Answer in Korean."), "{brief}");
+    // Review R2 P1: a chat tab of the stand-in has its own conversation.
+    let mut tab = standin.clone();
+    tab.session_thread_id = ThreadId::new("thr_standin_tab");
+    assert_eq!(replicated_tail(&b.host, &tab, &[]), None);
+    assert!(replicated_tail(&b.host, &standin, &[]).is_some());
     // The main bot's notes reach the stand-in's session as its frozen memory block (L1), which
     // is why the brief's own notes section leaves them out.
     let started = b
@@ -720,6 +727,7 @@ async fn with_the_pool_off_nothing_replicates() {
     let replica = build_replica(
         &a.host,
         &the_main_bot(&a.host),
+        None,
         None,
         "goat",
         "m-a",
@@ -930,18 +938,23 @@ async fn the_main_takes_back_what_its_stand_in_said_and_noted() {
 #[test]
 fn the_main_takes_a_stand_ins_notes_whole_only_when_its_own_did_not_change() {
     let theirs = "# notes\n- tea\n- coffee\n";
-    // Unchanged here since sent: the stand-in's whole, a withdrawn line included.
+    // Unchanged here since the stand-in got them: the stand-in's whole, a withdrawn line included.
     assert_eq!(
-        merged_notes("# notes\n- tea\n- old\n", Some("r1"), Some("r1"), theirs),
+        merged_notes("# notes\n- tea\n- old\n", "r1", Some("r1"), theirs),
         theirs
     );
     // Changed on both sides: every stand-in line added, nothing here dropped.
     assert_eq!(
-        merged_notes("# notes\n- tea\n- mine", Some("r2"), Some("r1"), theirs),
+        merged_notes("# notes\n- tea\n- mine", "r2", Some("r1"), theirs),
         "# notes\n- tea\n- mine\n- coffee\n"
     );
-    // Never sent and no notes here: the stand-in's.
-    assert_eq!(merged_notes("", None, None, theirs), theirs);
+    // No notes here then or now: the stand-in's.
+    assert_eq!(merged_notes("", "", Some(""), theirs), theirs);
+    // Unknown start: both sides' lines kept.
+    assert_eq!(
+        merged_notes("# notes\n- tea\n", "r1", None, theirs),
+        "# notes\n- tea\n- coffee\n"
+    );
 }
 
 /// Review R1 P1: a live secret value in the profile, the conversation or the notes never leaves
@@ -973,7 +986,16 @@ async fn a_replica_carries_no_live_secret_value() {
         None,
     )
     .unwrap();
-    let replica = build_replica(&a.host, &the_main_bot(&a.host), None, "goat", "m-a", 1, 1);
+    let replica = build_replica(
+        &a.host,
+        &the_main_bot(&a.host),
+        None,
+        None,
+        "goat",
+        "m-a",
+        1,
+        1,
+    );
     let wire = serde_json::to_string(&replica).unwrap();
     assert!(!wire.contains(secret), "{wire}");
     assert!(
@@ -1049,6 +1071,87 @@ async fn a_stand_in_left_active_never_answers_with_the_pool_off() {
     })
     .await;
     assert!(pool_brain::output_allowed(&b.host, &thread).await.is_err());
+    a.host.shutdown().await;
+    b.host.shutdown().await;
+}
+
+/// Review R2 P1: the main bot's notes that changed after the stand-in's copy (a push that never
+/// arrived) survive failback, and the main bot writes nothing until the stand-in's replica is
+/// taken in.
+#[tokio::test]
+async fn failback_keeps_main_notes_the_stand_in_never_got_and_waits_for_them() {
+    let shared = pool_record();
+    let a = main_with_history(&shared).await;
+    let b = desk("m-b", &shared).await;
+    sync_once(
+        &a.host,
+        &Wire {
+            from: "m-a",
+            to: vec![&b],
+        },
+    )
+    .await;
+    // m-a's notes change and the push carrying them never reaches m-b.
+    notes::append(
+        &notes::notes_path(a.dir.path(), "goat"),
+        "Jun likes green tea",
+        "2026-12-10",
+        None,
+        None,
+    )
+    .unwrap();
+    b.link.cut(true);
+    let lost = sync_once(
+        &a.host,
+        &Wire {
+            from: "m-a",
+            to: vec![&b],
+        },
+    )
+    .await;
+    assert!(lost.delivered.is_empty(), "{lost:?}");
+    b.link.cut(false);
+    let granted = b_takes_over(&a, &b, T0).await;
+    let to_a = Wire {
+        from: "m-b",
+        to: vec![&a],
+    };
+    assert!(sync_once(&b.host, &to_a).await.standing_in);
+    assert!(!notes_text(&b, STANDIN_BOT_ID).contains("green tea"));
+    notes::append(
+        &notes::notes_path(b.dir.path(), STANDIN_BOT_ID),
+        "Jun drinks coffee now",
+        "2026-12-10",
+        None,
+        None,
+    )
+    .unwrap();
+    a.link.cut(false);
+    assert_eq!(
+        sync_once(&b.host, &to_a).await.delivered,
+        vec!["m-a".to_owned()]
+    );
+    b.link.cut(true);
+    let lapsed = granted + BRAIN_TTL_MS + 1;
+    tick(&a.host, &a.link, "m-a", 1, lapsed).await;
+    tick(&a.host, &a.link, "m-a", 1, lapsed + BRAIN_TTL_MS + 1).await;
+    let main = the_main_bot(&a.host);
+    assert!(failback_pending(&a.host, &main));
+    let held_back = pool_brain::output_allowed(&a.host, &main.session_thread_id).await;
+    assert!(
+        matches!(&held_back, Err(pool_brain::BrainRefusal::Unconfirmed(why)) if why.contains("stand-in")),
+        "{held_back:?}"
+    );
+    absorb_now(&a.host).await;
+    assert!(!failback_pending(&a.host, &main));
+    let notes_now = notes_text(&a, "goat");
+    for line in [
+        "Jun likes tea",
+        "Jun likes green tea",
+        "Jun drinks coffee now",
+    ] {
+        assert!(notes_now.contains(line), "{line} in {notes_now}");
+    }
     a.host.shutdown().await;
     b.host.shutdown().await;
 }

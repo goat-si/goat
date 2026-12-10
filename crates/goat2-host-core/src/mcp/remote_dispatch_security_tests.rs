@@ -225,6 +225,8 @@ fn all_privileged_peer_rpc_requests(cwd: &str) -> Vec<(&'static str, PeerRpcRequ
                         omitted_messages: 0,
                         memory: None,
                         memory_omitted: false,
+                        memory_rev: None,
+                        memory_base: None,
                     }),
                 },
             ),

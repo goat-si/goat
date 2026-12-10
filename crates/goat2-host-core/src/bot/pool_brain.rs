@@ -695,9 +695,9 @@ pub(crate) async fn output_allowed(host: &Host, thread: &ThreadId) -> Result<(),
     if !host.inner.bot.state().pool_on.load(Ordering::Relaxed) {
         return ungated_unless_standin(host, thread);
     }
-    if main_bot_of(host, thread).is_none() {
+    let Some(bot) = main_bot_of(host, thread) else {
         return Ok(());
-    }
+    };
     let decided = async {
         let journal = read_journal(&host.options().data_dir)
             .map_err(|e| BrainRefusal::Unconfirmed(format!("pool/join.json unreadable: {e}")))?;
@@ -707,6 +707,12 @@ pub(crate) async fn output_allowed(host: &Host, thread: &ThreadId) -> Result<(),
         let machine = journal.machine.clone().ok_or_else(|| {
             BrainRefusal::Unconfirmed("this machine's id in the Pool is not known".into())
         })?;
+        // Back from a stand-in: nothing is written before its replica is taken in.
+        if super::pool_sync::failback_pending(host, &bot) {
+            return Err(BrainRefusal::Unconfirmed(
+                "this machine is still taking in what the Pool's stand-in said and noted while it was away".into(),
+            ));
+        }
         let cp = host.control_plane();
         let node =
             cp.is_active().then(|| cp.node()).flatten().ok_or_else(|| {
@@ -1014,6 +1020,8 @@ pub(crate) fn start(host: &Host) {
             if let Err(err) = keep_once(&h, &NodeBrain(node), &me, now_ms(), &Instant::now).await {
                 tracing::warn!(%err, "pool brain: not renewed this time");
             }
+            // Back from a stand-in, the main bot takes in its replica before anything else.
+            super::pool_sync::absorb_now(&h).await;
             // The stand-in follows the brain, and the holder sends its replica.
             super::pool_sync::kick(&h);
         }

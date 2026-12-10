@@ -61,12 +61,15 @@ onto `08b12cd5830` before review.
   slow desktop never delays the lease renewal. A snapshot is rebuilt only when its source changed
   (thread length, notes revision, profile, base replica, fence); each desktop gets it once.
 - Failback: the stand-in publishes too, so the main's machine keeps the stand-in's replica once it
-  is awake. When it takes the brain back it takes that replica in once (`pool_sync::absorb`,
-  marked `absorbed` in the replica file) before it sends anything: the main bot's notes become the
-  stand-in's whole when they did not change here since this machine last sent them
-  (`publishedMemory`), else the stand-in's new lines are added; the stand-in's conversation
-  continues in the main bot's brief and its next replicas; its next message starts a fresh
-  briefed session.
+  is awake. When it takes the brain back it takes that replica in once (`pool_sync::absorb`, run
+  by the keeper right after its tick and before anything is sent; marked `absorbed` in the
+  replica file). The main bot's notes become the stand-in's whole only when they are still the
+  ones the stand-in was seeded from (each replica carries `memoryRev`, the stand-in sends back the
+  one it started from as `memoryBase`), else the stand-in's new lines are added; the stand-in's
+  conversation continues in the main bot's brief and its next replicas; its next message starts
+  a fresh briefed session. Until the replica is taken in, the brain gate refuses every write of
+  the main bot (`pool_sync::failback_pending`).
+- Only a bot's primary chat continues a replicated conversation; its chat tabs keep their own.
 - With the Pool off the brain gate refuses every write of the stand-in, and host start retires a
   stand-in an earlier run left answering (`pool_sync::retire_when_off`).
 - A replica is kept only while the quorum's permit is still good at the write.
@@ -93,6 +96,16 @@ onto `08b12cd5830` before review.
   `a_replica_carries_no_live_secret_value`, `a_replica_without_notes_keeps_the_stand_ins_notes`,
   `a_stand_in_left_active_never_answers_with_the_pool_off`), 6 passed. GREEN with the fixes:
   `cargo test -p goat2-host-core --lib -- bot::pool bot::brief`: 84 passed.
+- Review round 2 (same reviewer, final round): BLOCK, three P1s (the notes baseline was recorded
+  at send time even when delivery failed, so a failback could replace newer main notes; the main
+  bot could answer between taking the brain back and taking the stand-in's replica in; stand-in
+  chat tabs got the replicated primary conversation). All fixed in the next commit. RED
+  (observed, each fix turned off): `cargo test -p goat2-host-core --lib bot::pool_sync`: 3 failed
+  (`failback_keeps_main_notes_the_stand_in_never_got_and_waits_for_them`,
+  `the_main_takes_a_stand_ins_notes_whole_only_when_its_own_did_not_change`,
+  `a_promoted_stand_in_replies_with_the_replicated_conversation_and_memory`), 8 passed. GREEN:
+  `cargo test -p goat2-host-core --lib -- bot::pool bot::brief`: 85 passed. Per the two-round limit
+  (AGENTS.md "Review rules") there was no third round; the fixes are covered by those tests.
 - NOT RUN: a live two-desktop session with `GOAT2_POOL=1` (owner decision; the switch stays off).
 
 ## Open Gaps
@@ -101,7 +114,8 @@ onto `08b12cd5830` before review.
    log; and only if the main's machine was awake to take the stand-in's replica before it took
    the brain back (a primary that wakes and takes the brain back while the stand-in is already
    unreachable answers without them). Notes withdrawn on only one side stay after a merge where
-   both sides changed.
+   both sides changed. An absorption that keeps failing (an unreadable notes file) holds the main
+   bot's writes back until it succeeds (logged).
 2. Shared (person-level) memory and chat tabs are not replicated; only the main bot's session
    thread, notes file and profile.
 3. A live engine session of the main bot on its own machine is not rotated by a replica.

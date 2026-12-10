@@ -104,10 +104,6 @@ pub struct ReplicaFile {
     /// bot took in when this machine took the brain back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub absorbed: Option<Mark>,
-    /// On the main bot's own machine: the revision of its notes file when this machine last sent a
-    /// replica of it (notes unchanged here since then are replaced whole by a stand-in's).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub published_memory: Option<String>,
 }
 
 pub fn replica_path(data_dir: &Path) -> PathBuf {
@@ -366,6 +362,17 @@ pub(crate) async fn receive_with(
         ));
     }
     write_file(&data_dir, &file).map_err(|e| ReplicaRefusal::Io(e.to_string()))?;
+    if journal.machine.as_deref() == Some(main.machine.as_str()) {
+        // The main bot's own machine kept a stand-in's replica: its main bot writes nothing until
+        // it took it in.
+        *host
+            .inner
+            .bot
+            .state()
+            .pool_absorb_pending
+            .lock()
+            .expect("pool absorb pending") = Some(true);
+    }
     tracing::debug!(%peer, fence = mark.fence, seq = mark.seq, "pool replica kept");
     Ok(ack(true, mark))
 }
@@ -471,16 +478,26 @@ fn merge_messages(
     (kept, omitted)
 }
 
-/// The bot's notes file as it is: None when it has none; Err(()) when it is too large to carry.
-fn read_memory(host: &Host, bot_id: &BotId) -> Result<Option<String>, ()> {
+/// The revision of a notes file's text (`""` for no file), as [`PoolReplica::memory_rev`] carries it.
+fn memory_rev_of(text: Option<&str>) -> String {
+    text.map(notes::revision_of).unwrap_or_default()
+}
+
+/// The bot's notes file as it is (redacted; None when it has none) and its revision before
+/// redaction; Err(()) when it is too large to carry or cannot be read.
+fn read_memory(host: &Host, bot_id: &BotId) -> Result<(Option<String>, String), ()> {
     let path = notes::resolved_notes_path(&host.options().data_dir, bot_id.as_str());
     match std::fs::read(&path) {
         Ok(bytes) if bytes.len() > POOL_REPLICA_MAX_MEMORY_BYTES => Err(()),
         Ok(bytes) => {
             let text = String::from_utf8_lossy(&bytes).into_owned();
-            Ok(Some(host.inner.secrets.approval_values().redact(&text)))
+            let rev = memory_rev_of(Some(&text));
+            Ok((
+                Some(host.inner.secrets.approval_values().redact(&text)),
+                rev,
+            ))
         }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok((None, memory_rev_of(None))),
         Err(err) => {
             tracing::warn!(bot = %bot_id, %err, "pool replica: the notes file cannot be read");
             Err(())
@@ -500,11 +517,14 @@ fn profile_of(host: &Host, bot: &BotProfile) -> PoolReplicaProfile {
 
 /// A snapshot of `source` (the bot this machine answers with) as the Pool's main bot
 /// `main_bot_id`, from `machine` under `fence`. A stand-in's conversation continues the replica
-/// it was seeded from (`base`). Reads the store and the notes file (blocking).
+/// it was seeded from (`base`), and its notes started from `memory_base`. Reads the store and the
+/// notes file (blocking).
+#[allow(clippy::too_many_arguments)] // reason: one snapshot's every input, all needed
 pub(crate) fn build_replica(
     host: &Host,
     source: &BotProfile,
     base: Option<&PoolReplica>,
+    memory_base: Option<String>,
     main_bot_id: &str,
     machine: &str,
     fence: u64,
@@ -529,9 +549,9 @@ pub(crate) fn build_replica(
         }
         None => (local, local_omitted),
     };
-    let (memory, memory_omitted) = match read_memory(host, &source.bot_id) {
-        Ok(memory) => (memory, false),
-        Err(()) => (None, true),
+    let (memory, memory_omitted, memory_rev) = match read_memory(host, &source.bot_id) {
+        Ok((memory, rev)) => (memory, false, Some(rev)),
+        Err(()) => (None, true, None),
     };
     PoolReplica {
         v: POOL_REPLICA_VERSION,
@@ -544,6 +564,8 @@ pub(crate) fn build_replica(
         omitted_messages: omitted,
         memory,
         memory_omitted,
+        memory_rev,
+        memory_base,
     }
 }
 
@@ -641,17 +663,18 @@ fn now_ms() -> u64 {
         .map_or(0, |d| d.as_millis() as u64)
 }
 
-/// The bot this machine answers with while it holds the brain, and the replica a stand-in
-/// continues.
+/// The bot this machine answers with while it holds the brain; for a stand-in, the replica it
+/// continues and the notes revision it was seeded from (None when unknown: not seeded from that
+/// replica, or its notes were not carried).
 fn answering_bot(
     host: &Host,
     journal: &JoinJournal,
     main: &MainRef,
     me: &str,
-) -> Option<(BotProfile, Option<PoolReplica>)> {
+) -> Option<(BotProfile, Option<PoolReplica>, Option<String>)> {
     if main.machine == me {
         let bot = host.bot(&BotId::new(main.bot_id.clone()))?;
-        return (bot.role == BotRole::Main).then_some((bot, None));
+        return (bot.role == BotRole::Main).then(|| (bot, absorbed_base(host, main, me), None));
     }
     if !journal.main_elsewhere() {
         return None;
@@ -659,11 +682,13 @@ fn answering_bot(
     let bot = host
         .bot(&BotId::new(STANDIN_BOT_ID))
         .filter(|b| b.role == BotRole::Main && b.archived_at.is_none())?;
-    let base = read_file(&host.options().data_dir)
-        .ok()
-        .and_then(|f| f.replica)
-        .filter(|r| r.bot_id == main.bot_id);
-    Some((bot, base))
+    let file = read_file(&host.options().data_dir).ok()?;
+    let base = file.replica.filter(|r| r.bot_id == main.bot_id);
+    let memory_base = base
+        .as_ref()
+        .filter(|r| file.seeded == Some(Mark::of(r)) && !r.memory_omitted)
+        .and_then(|r| r.memory_rev.clone());
+    Some((bot, base, memory_base))
 }
 
 /// On the main bot's own machine: the stand-in replica it took in, whose conversation its own
@@ -677,23 +702,11 @@ fn absorbed_base(host: &Host, main: &MainRef, me: &str) -> Option<PoolReplica> {
     .then_some(replica)
 }
 
-fn notes_revision(host: &Host, bot_id: &str) -> Option<String> {
-    let path = notes::canonical_notes_path(&host.options().data_dir, bot_id);
-    std::fs::read(path)
-        .ok()
-        .map(|b| notes::revision_of(&String::from_utf8_lossy(&b)))
-}
-
-/// The main bot's notes after a stand-in's: the stand-in's whole when the notes here did not
-/// change since this machine last sent them (`published`), else every stand-in line not here yet
-/// added to them (a line withdrawn on only one side stays).
-fn merged_notes(
-    current: &str,
-    current_rev: Option<&str>,
-    published: Option<&str>,
-    theirs: &str,
-) -> String {
-    if current_rev == published {
+/// The main bot's notes after a stand-in's: the stand-in's whole when the notes here are still
+/// the ones the stand-in started from (`base`, the revision of what it was seeded with), else
+/// every stand-in line not here yet added to them (a line withdrawn on only one side stays).
+fn merged_notes(current: &str, current_rev: &str, base: Option<&str>, theirs: &str) -> String {
+    if base == Some(current_rev) {
         return theirs.to_owned();
     }
     let have: HashSet<&str> = current.lines().map(str::trim).collect();
@@ -725,10 +738,12 @@ async fn absorb(host: &Host, main: &MainRef, me: &str) -> Result<(), String> {
         .clone()
         .filter(|r| r.bot_id == main.bot_id && r.machine != me)
     else {
+        set_absorb_pending(host, false);
         return Ok(());
     };
     let mark = Mark::of(&replica);
     if file.absorbed == Some(mark) {
+        set_absorb_pending(host, false);
         return Ok(());
     }
     let bot = host
@@ -742,11 +757,11 @@ async fn absorb(host: &Host, main: &MainRef, me: &str) -> Result<(), String> {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
             Err(e) => return Err(format!("the main bot's notes cannot be read: {e}")),
         };
-        let current_rev = path.exists().then(|| notes::revision_of(&current));
+        let current_rev = memory_rev_of(path.exists().then_some(current.as_str()));
         let next = merged_notes(
             &current,
-            current_rev.as_deref(),
-            file.published_memory.as_deref(),
+            &current_rev,
+            replica.memory_base.as_deref(),
             replica.memory.as_deref().unwrap_or(""),
         );
         if next != current {
@@ -757,8 +772,77 @@ async fn absorb(host: &Host, main: &MainRef, me: &str) -> Result<(), String> {
     super::brief::forget_record(host, &bot).map_err(|e| e.to_string())?;
     file.absorbed = Some(mark);
     write_file(&data_dir, &file).map_err(|e| e.to_string())?;
+    set_absorb_pending(host, false);
     tracing::info!(from = %replica.machine, fence = mark.fence, "pool: the main bot took in what its stand-in said and noted");
     Ok(())
+}
+
+fn set_absorb_pending(host: &Host, pending: bool) {
+    *host
+        .inner
+        .bot
+        .state()
+        .pool_absorb_pending
+        .lock()
+        .expect("pool absorb pending") = Some(pending);
+}
+
+/// Hook (the brain gate, `pool_brain::output_allowed`): on the main bot's own machine, a
+/// stand-in's replica this machine kept and has not taken in yet ([`absorb`]). The main bot
+/// (its session thread, chat tabs and channel conversations) writes nothing until it has, so it
+/// never answers without what the stand-in said and noted. Read from the replica file once, then
+/// kept up to date by [`receive_with`] and [`absorb`].
+pub(crate) fn failback_pending(host: &Host, bot: &BotProfile) -> bool {
+    if bot.role != BotRole::Main || is_standin(&bot.bot_id) {
+        return false;
+    }
+    let data_dir = host.options().data_dir.clone();
+    let Ok(journal) = read_journal(&data_dir) else {
+        return true;
+    };
+    let (Some(main), Some(me)) = (journal.main, journal.machine) else {
+        return false;
+    };
+    if main.machine != me || main.bot_id != bot.bot_id.as_str() {
+        return false;
+    }
+    let state = host.inner.bot.state();
+    let mut cached = state
+        .pool_absorb_pending
+        .lock()
+        .expect("pool absorb pending");
+    if let Some(pending) = *cached {
+        return pending;
+    }
+    let pending = match read_file(&data_dir) {
+        Ok(file) => file.replica.is_some_and(|r| {
+            r.bot_id == main.bot_id && r.machine != me && file.absorbed != Some(Mark::of(&r))
+        }),
+        // Unreadable: it may hold a stand-in's replica.
+        Err(_) => true,
+    };
+    *cached = Some(pending);
+    pending
+}
+
+/// Hook (the brain keeper, right after a tick): the main bot's own machine that holds the brain
+/// takes in a stand-in's replica at once, before anything else runs.
+pub(crate) async fn absorb_now(host: &Host) {
+    if !host.inner.bot.state().pool_on.load(Ordering::Relaxed) {
+        return;
+    }
+    let Ok(journal) = read_journal(&host.options().data_dir) else {
+        return;
+    };
+    let (Some(main), Some(me)) = (journal.main, journal.machine) else {
+        return;
+    };
+    if main.machine != me || pool_brain::held(host).is_none_or(|h| h.machine != me) {
+        return;
+    }
+    if let Err(err) = absorb(host, &main, &me).await {
+        tracing::warn!(%err, "pool: the stand-in's replica was not taken in; the main bot waits");
+    }
 }
 
 /// The snapshot to send now: rebuilt only when what it is built from changed.
@@ -766,6 +850,7 @@ fn snapshot(
     host: &Host,
     source: &BotProfile,
     base: Option<&PoolReplica>,
+    memory_base: Option<String>,
     main: &MainRef,
     held: &HeldBrain,
 ) -> PoolReplica {
@@ -776,13 +861,14 @@ fn snapshot(
     .map(|b| notes::revision_of(&String::from_utf8_lossy(&b)))
     .unwrap_or_default();
     let key = format!(
-        "{}|{}|{:?}|{}|{}|{:?}|{}",
+        "{}|{}|{:?}|{}|{}|{:?}|{:?}|{}",
         source.bot_id,
         source.session_thread_id,
         host.store().last_seq(&source.session_thread_id),
         memory_rev,
         serde_json::to_string(&profile_of(host, source)).unwrap_or_default(),
         base.map(Mark::of),
+        memory_base,
         held.fence,
     );
     let mut memo = host
@@ -802,6 +888,7 @@ fn snapshot(
         host,
         source,
         base,
+        memory_base,
         &main.bot_id,
         &held.machine,
         held.fence,
@@ -847,30 +934,15 @@ pub(crate) async fn sync_once(host: &Host, link: &impl ReplicaLink) -> SyncRepor
         tracing::warn!(%err, "pool replica: the stand-in's replica was not taken in");
         return report;
     }
-    let Some((source, mut base)) = answering_bot(host, &journal, &main, &me) else {
+    let Some((source, base, memory_base)) = answering_bot(host, &journal, &main, &me) else {
         return report;
     };
-    if main.machine == me {
-        base = absorbed_base(host, &main, &me);
-        // What this machine sends of the main bot's notes, for the next stand-in's merge.
-        let rev = notes_revision(host, &main.bot_id);
-        let _one = host.inner.bot.state().pool_sync.lock().await;
-        if let Ok(mut file) = read_file(&data_dir)
-            && file.published_memory != rev
-        {
-            file.published_memory = rev;
-            if let Err(err) = write_file(&data_dir, &file) {
-                tracing::warn!(%err, "pool replica: the replica file was not written");
-                return report;
-            }
-        }
-    }
     let replica = {
         let host = host.clone();
         let main = main.clone();
         let held = held.clone();
         match tokio::task::spawn_blocking(move || {
-            snapshot(&host, &source, base.as_ref(), &main, &held)
+            snapshot(&host, &source, base.as_ref(), memory_base, &main, &held)
         })
         .await
         {
@@ -1136,16 +1208,17 @@ pub(crate) fn replicated_tail(
         host.bot(&bot.bot_id)
             .is_some_and(|b| b.session_thread_id == bot.session_thread_id)
     };
+    // A chat tab has its own conversation: only the primary chat continues the replicated one.
+    if !primary_chat() {
+        return None;
+    }
     let replicated = if is_standin(&bot.bot_id) {
         read_file(&host.options().data_dir)
             .ok()
             .and_then(|f| f.replica)
             .map(|r| r.conversation)
             .unwrap_or_default()
-    } else if bot.role == BotRole::Main
-        && host.inner.bot.state().pool_on.load(Ordering::Relaxed)
-        && primary_chat()
-    {
+    } else if bot.role == BotRole::Main && host.inner.bot.state().pool_on.load(Ordering::Relaxed) {
         let journal = read_journal(&host.options().data_dir).ok()?;
         let (main, me) = (journal.main?, journal.machine?);
         if main.machine != me || main.bot_id != bot.bot_id.as_str() {

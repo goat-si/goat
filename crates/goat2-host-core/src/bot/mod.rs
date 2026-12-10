@@ -96,6 +96,9 @@ pub struct BotState {
     pub(crate) pool_sync_running: std::sync::atomic::AtomicBool,
     /// The snapshot this machine last built and which desktops have it ([pool_sync]).
     pub(crate) pool_publish: Mutex<pool_sync::PublishMemo>,
+    /// On the main bot's own machine: whether a stand-in's replica waits to be taken in (None =
+    /// not read yet) ([pool_sync::failback_pending]).
+    pub(crate) pool_absorb_pending: Mutex<Option<bool>>,
     /// What bots delegated ([work_ledger], [watchdog]).
     pub(crate) work: Mutex<work_ledger::Book>,
     /// The work rows last sent per bot ([watchdog::publish_rows]).
@@ -131,6 +134,7 @@ impl Default for BotState {
             pool_sync: tokio::sync::Mutex::new(()),
             pool_sync_running: std::sync::atomic::AtomicBool::new(false),
             pool_publish: Mutex::default(),
+            pool_absorb_pending: Mutex::default(),
             work: Mutex::default(),
             work_rows_sent: Mutex::default(),
         }

@@ -54,6 +54,15 @@ pub struct PoolReplica {
     /// could not read it): unknown, never a deletion, so a receiver keeps the notes it has.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub memory_omitted: bool,
+    /// The revision of the sender's notes file as it is (`""` when it has none); None when the
+    /// notes are omitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_rev: Option<String>,
+    /// From a stand-in: the `memoryRev` of the main bot's replica its notes were seeded from, so the
+    /// main bot's machine knows whether its own notes changed since the stand-in got them. None when
+    /// unknown (then both sides' lines are kept).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_base: Option<String>,
 }
 
 /// What the person set for the main bot.
@@ -197,6 +206,14 @@ impl PoolReplica {
         {
             return Err(PoolReplicaInvalid::MemoryTooLarge(memory.len()));
         }
+        for (rev, name) in [
+            (&self.memory_rev, "memoryRev"),
+            (&self.memory_base, "memoryBase"),
+        ] {
+            if let Some(rev) = rev {
+                bounded(rev, POOL_REPLICA_MAX_ID_BYTES, name)?;
+            }
+        }
         Ok(())
     }
 }
@@ -226,6 +243,8 @@ mod tests {
             omitted_messages: 0,
             memory: Some("- Jun likes tea\n".into()),
             memory_omitted: false,
+            memory_rev: Some("r1".into()),
+            memory_base: None,
         }
     }
 
