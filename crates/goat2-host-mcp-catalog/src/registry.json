@@ -86,28 +86,9 @@
         },
         "args": {
           "type": "object"
-        },
-        "name": {
-          "type": "string"
-        },
-        "arguments": {
-          "type": "object"
-        },
-        "tool": {
-          "type": "string"
-        },
-        "input": {
-          "type": "object"
-        },
-        "resource": {
-          "type": "string"
-        },
-        "verb": {
-          "type": "string"
         }
       },
-      "required": [],
-      "minProperties": 1,
+      "required": ["path"],
       "additionalProperties": false
     },
     "examples": [
