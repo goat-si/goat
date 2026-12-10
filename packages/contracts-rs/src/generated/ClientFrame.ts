@@ -176,7 +176,7 @@ machine?: MachineRef, } | { "type": "respond_worktree_cleanup_preview", reqId: s
 /**
  * The thread's machine (host status `remoteRemoveWorktree`); only valid with threadId.
  */
-machine?: MachineRef, force?: boolean, deleteBranch?: boolean, deleteUnsavedBranch?: boolean, } | { "type": "get_thread_workspace_status", reqId: string, clientRequestId: string, threadId: ThreadId,
+machine?: MachineRef, force?: boolean, deleteBranch?: boolean, deleteUnsavedBranch?: boolean, } | { "type": "clean_worktree_build_artifacts", reqId: string, clientRequestId: string, path: string, } | { "type": "get_thread_workspace_status", reqId: string, clientRequestId: string, threadId: ThreadId,
 /**
  * The thread's machine when it runs on another one (host status `remoteThreadWorkspace`).
  */

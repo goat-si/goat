@@ -241,3 +241,57 @@ fn remove_worktree_rejects_invalid_selectors_on_write() {
     }
     assert!(serde_json::to_value(&frame).is_err());
 }
+
+// P5-09: clean_worktree_build_artifacts is closed and needs a path; rows carry buildArtifacts only
+// when the host looked (older rows without it still parse), and the lists keep their caps.
+#[test]
+fn build_artifacts_frame_and_row_field() {
+    use goat2_contracts::{WorktreeBuildArtifacts, WorktreeBuildArtifactsCleanup};
+    let frame = json!({"type":"clean_worktree_build_artifacts","reqId":"r","clientRequestId":"k","path":"/repo/wt"});
+    let parsed = serde_json::from_value::<ClientFrame>(frame.clone()).unwrap();
+    assert_eq!(parsed.client_request_id(), Some("k"));
+    assert_eq!(serde_json::to_value(&parsed).unwrap(), frame);
+    for bad in [
+        json!({"type":"clean_worktree_build_artifacts","reqId":"r","clientRequestId":"k"}),
+        json!({"type":"clean_worktree_build_artifacts","reqId":"r","clientRequestId":"k","path":"/repo/wt","force":true}),
+        json!({"type":"clean_worktree_build_artifacts","reqId":"r","clientRequestId":"k","path":"x".repeat(4097)}),
+    ] {
+        assert!(serde_json::from_value::<ClientFrame>(bad).is_err());
+    }
+    let fixture = include_str!("fixtures/worktree_inventory/canonical.json");
+    let mut value: serde_json::Value = serde_json::from_str(fixture).unwrap();
+    let row = &mut value["worktrees"][0];
+    let old: goat2_contracts::WorktreeInventoryRow = serde_json::from_value(row.clone()).unwrap();
+    assert_eq!(old.build_artifacts, None);
+    assert!(
+        serde_json::to_value(&old)
+            .unwrap()
+            .get("buildArtifacts")
+            .is_none()
+    );
+    row["buildArtifacts"] =
+        json!({"folders":["target","node_modules"],"bytes":4096,"dsymCount":64});
+    let new: goat2_contracts::WorktreeInventoryRow = serde_json::from_value(row.clone()).unwrap();
+    assert_eq!(new.build_artifacts.as_ref().map(|a| a.dsym_count), Some(64));
+    assert_eq!(serde_json::to_value(&new).unwrap(), *row);
+    row["buildArtifacts"] = json!(null);
+    assert!(serde_json::from_value::<goat2_contracts::WorktreeInventoryRow>(row.clone()).is_err());
+    let many: Vec<String> = (0..41).map(|i| format!("f{i}")).collect();
+    assert!(
+        serde_json::from_value::<WorktreeBuildArtifacts>(
+            json!({"folders":many,"bytes":null,"dsymCount":0})
+        )
+        .is_err()
+    );
+    assert!(
+        serde_json::from_value::<WorktreeBuildArtifacts>(
+            json!({"folders":[""],"bytes":null,"dsymCount":0})
+        )
+        .is_err()
+    );
+    let done: WorktreeBuildArtifactsCleanup = serde_json::from_value(
+        json!({"removed":["target"],"bytesFreed":null,"notes":["build: git tracks files in it"]}),
+    )
+    .unwrap();
+    assert_eq!(done.removed.len(), 1);
+}

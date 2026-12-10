@@ -42,6 +42,9 @@ impl ClientFrame {
             | Self::RemoveWorktree {
                 client_request_id, ..
             }
+            | Self::CleanWorktreeBuildArtifacts {
+                client_request_id, ..
+            }
             | Self::RestoreThreadWorkspace {
                 client_request_id, ..
             }

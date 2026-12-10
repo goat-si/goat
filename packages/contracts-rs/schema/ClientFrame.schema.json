@@ -6537,6 +6537,39 @@
     },
     {
       "additionalProperties": false,
+      "description": "P5-09: removes a linked worktree's build output (the folders its inventory row lists in\n`buildArtifacts`; a build makes them again). Keyed: a same-key repeat replays the first\nanswer. Refusals: busy and in_use (conflict); main_checkout and project_folder\n(failed_precondition); not_a_worktree (not_found). Path is capped at 4096 UTF-16 units.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "path": {
+          "maxLength": 4096,
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "clean_worktree_build_artifacts",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "path"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
       "description": "A read: the same key asks again, without replay.",
       "properties": {
         "clientRequestId": {

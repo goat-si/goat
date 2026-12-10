@@ -1,5 +1,10 @@
 {
   "$defs": {
+    "ArtifactFolder": {
+      "maxLength": 1024,
+      "minLength": 1,
+      "type": "string"
+    },
     "CleanupPath": {
       "maxLength": 4096,
       "minLength": 0,
@@ -61,6 +66,43 @@
       "description": "A GOAT thread. Also the folder name under `~/.goat2/threads/`.",
       "type": "string"
     },
+    "WorktreeBuildArtifacts": {
+      "description": "P5-09: a worktree's build output, which a build makes again: its top-level `target/` and\n`node_modules/` and the project's `buildOutputs`, each only while git ignores it and tracks\nnothing inside it. A host that does not look for build output leaves the row's field out.",
+      "properties": {
+        "bytes": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SafeInteger"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Bytes they hold on disk (what removing them frees); null when not measured in time."
+        },
+        "dsymCount": {
+          "description": "`.dSYM` debug-info bundles under `target/` (a dev build with debug info on); counting\nstops at 10000.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "folders": {
+          "description": "Repository-relative folders found, at most 40.",
+          "items": {
+            "$ref": "#/$defs/ArtifactFolder"
+          },
+          "maxItems": 40,
+          "type": "array"
+        }
+      },
+      "required": [
+        "folders",
+        "bytes",
+        "dsymCount"
+      ],
+      "type": "object"
+    },
     "WorktreeInventoryCleanup": {
       "properties": {
         "planned": {
@@ -99,6 +141,10 @@
             "string",
             "null"
           ]
+        },
+        "buildArtifacts": {
+          "$ref": "#/$defs/WorktreeBuildArtifacts",
+          "description": "P5-09: build output in this worktree; absent from hosts that do not look for it, and from\nmain checkouts and missing folders."
         },
         "cleanup": {
           "anyOf": [

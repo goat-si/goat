@@ -285,6 +285,11 @@ closed_frame!(closed_list_worktrees, (String, String, Option<crate::ProjectText>
     #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
     #[serde(default, deserialize_with = "crate::worktree_inventory::path::optional")] repo: Option<crate::ProjectText>
 }, |r: Raw| (r.req_id, r.client_request_id, r.repo));
+closed_frame!(closed_clean_worktree_build_artifacts, (String, String, crate::ProjectText), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String,
+    #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+    #[serde(deserialize_with = "crate::worktree_inventory::path::deserialize")] path: crate::ProjectText
+}, |r: Raw| (r.req_id, r.client_request_id, r.path));
 closed_frame!(closed_list_scheduled_tasks, (String, String, Option<String>), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String,
     #[serde(deserialize_with = "client_frame_id")] client_request_id: String,

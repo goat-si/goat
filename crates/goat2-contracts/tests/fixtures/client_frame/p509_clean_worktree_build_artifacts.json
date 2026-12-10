@@ -1,0 +1,6 @@
+{
+  "type": "clean_worktree_build_artifacts",
+  "reqId": "r",
+  "clientRequestId": "k",
+  "path": "/repo/wt"
+}

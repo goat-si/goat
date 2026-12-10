@@ -141,6 +141,7 @@ import type { WorkspaceFile } from "./WorkspaceFile.ts";
 import type { WorkspaceFileWritten } from "./WorkspaceFileWritten.ts";
 import type { WorkspaceGitStatusList } from "./WorkspaceGitStatusList.ts";
 import type { WorkspaceListing } from "./WorkspaceListing.ts";
+import type { WorktreeBuildArtifactsCleanup } from "./WorktreeBuildArtifactsCleanup.ts";
 import type { WorktreeInventory } from "./WorktreeInventory.ts";
 import type { WorktreeMcpHandoffResult } from "./WorktreeMcpHandoffResult.ts";
 import type { WorktreeRemoval } from "./WorktreeRemoval.ts";
@@ -161,7 +162,11 @@ bots?: Array<BotProfile>,
 /**
  * `pool_primary_set`: the primary computer the Pool's record now names.
  */
-poolPrimary?: PoolPrimaryResult, threadLocation?: ThreadLocation, projectCloneStarted?: ProjectCloneStarted, projectCloneAction?: ProjectCloneActionResult, machineNewThreadOptions?: MachineNewThreadOptions, worktreeInventory?: WorktreeInventory, worktreeRemoval?: WorktreeRemoval, storageCleanupReport?: StorageCleanupReport,
+poolPrimary?: PoolPrimaryResult, threadLocation?: ThreadLocation, projectCloneStarted?: ProjectCloneStarted, projectCloneAction?: ProjectCloneActionResult, machineNewThreadOptions?: MachineNewThreadOptions, worktreeInventory?: WorktreeInventory, worktreeRemoval?: WorktreeRemoval,
+/**
+ * `clean_worktree_build_artifacts` (P5-09).
+ */
+worktreeBuildArtifactsCleanup?: WorktreeBuildArtifactsCleanup, storageCleanupReport?: StorageCleanupReport,
 /**
  * `run_storage_cleanup` / `respond_worktree_cleanup_preview`: the run this request started
  * or joined (lane WC). Absent when the request started nothing.

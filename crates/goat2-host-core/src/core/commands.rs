@@ -1311,6 +1311,7 @@ async fn locked_admission<'a>(
             | Command::StopAgents { .. }
             // git, a snapshot and a folder move (P5-W): never under the command lock.
             | Command::RemoveWorktree { .. }
+            | Command::CleanWorktreeBuildArtifacts { .. }
             | Command::RestoreThreadWorkspace { .. }
             | Command::HandoffWorktree { .. }
             | Command::ChangeThreadWorkspace { .. }
@@ -1736,6 +1737,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::GetThreadWorkspaceStatus { .. }
         | Command::ListWorktrees { .. }
         | Command::RemoveWorktree { .. }
+        | Command::CleanWorktreeBuildArtifacts { .. }
         | Command::RemovePhones { .. }
         | Command::RespondWorktreeCleanupPreview { .. }
         | Command::RestoreThreadWorkspace { .. }

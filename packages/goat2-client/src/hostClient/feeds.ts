@@ -95,6 +95,8 @@ export abstract class HostClientFeeds extends HostClientWorkspace {
     return this.trackedMutation({ type: "remove_worktree", ...target, ...opts });
   }
   restoreThreadWorkspace(threadId: string, mode: WorkspaceRestoreMode): Promise<CommandResult> { return this.command({ type: "restore_thread_workspace", threadId, mode }); }
+  /** P5-09: removes a linked worktree's build output (the row's buildArtifacts folders); identical pending requests share one. */
+  cleanWorktreeBuildArtifacts(path: string): Promise<CommandResult> { return this.trackedMutation({ type: "clean_worktree_build_artifacts", path }); }
 
   /** C5-37 storage cleanup report feed; the latest state is replayed to a new watcher. With `machine` (another
    * machine of this fleet), that machine's feed, sent only to a host advertising host_status.remoteStorage. */

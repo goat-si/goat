@@ -2,6 +2,7 @@
 import type { IsoDateTime } from "./IsoDateTime.ts";
 import type { ProjectId } from "./ProjectId.ts";
 import type { SafeInteger } from "./SafeInteger.ts";
+import type { WorktreeBuildArtifacts } from "./WorktreeBuildArtifacts.ts";
 import type { WorktreeInventoryCleanup } from "./WorktreeInventoryCleanup.ts";
 import type { WorktreeInventoryThread } from "./WorktreeInventoryThread.ts";
 
@@ -17,4 +18,9 @@ managed: boolean, threads: Array<WorktreeInventoryThread>, dirtyCount: SafeInteg
 /**
  * Bytes actually freed, excluding APFS clone sharing; null until measured.
  */
-sizeBytes: SafeInteger | null, lastUsedAt: IsoDateTime | null, cleanup: WorktreeInventoryCleanup | null, };
+sizeBytes: SafeInteger | null, lastUsedAt: IsoDateTime | null, cleanup: WorktreeInventoryCleanup | null,
+/**
+ * P5-09: build output in this worktree; absent from hosts that do not look for it, and from
+ * main checkouts and missing folders.
+ */
+buildArtifacts?: WorktreeBuildArtifacts, };

@@ -2101,6 +2101,13 @@ export const client_frame__opencodex_sync = {
   "type": "opencodex_sync"
 } satisfies ClientFrame;
 
+export const client_frame__p509_clean_worktree_build_artifacts = {
+  "clientRequestId": "k",
+  "path": "/repo/wt",
+  "reqId": "r",
+  "type": "clean_worktree_build_artifacts"
+} satisfies ClientFrame;
+
 export const client_frame__patch_mcp_server = {
   "clientRequestId": "c",
   "enabled": false,
@@ -18297,6 +18304,41 @@ export const worktree_inventory_cleanup__canonical = {
   "planned": false,
   "reason": "In use"
 } satisfies WorktreeInventoryCleanup;
+
+export const worktree_inventory_row__build_artifacts = {
+  "aheadCount": 2,
+  "branch": "topic",
+  "buildArtifacts": {
+    "bytes": 3221225472,
+    "dsymCount": 64,
+    "folders": [
+      "target",
+      "node_modules"
+    ]
+  },
+  "cleanup": {
+    "planned": false,
+    "reason": "In use"
+  },
+  "dirtyCount": 1,
+  "lastUsedAt": "2026-11-30T00:00:00Z",
+  "main": false,
+  "managed": true,
+  "missing": false,
+  "path": "/repo/wt",
+  "projectId": "p-1",
+  "repository": "/repo",
+  "sizeBytes": 1024,
+  "threads": [
+    {
+      "archived": false,
+      "busy": true,
+      "status": "running",
+      "threadId": "t-1",
+      "title": "Fix"
+    }
+  ]
+} satisfies WorktreeInventoryRow;
 
 export const worktree_inventory_row__canonical = {
   "aheadCount": 2,
