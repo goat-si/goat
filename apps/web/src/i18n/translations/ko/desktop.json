@@ -327,6 +327,8 @@
   "desktop.updateDownloadingGeneric": "{name}의 새 버전을 이미 다운로드하는 중이에요.",
   "desktop.updateDownloadingVersion": "{name} {version}을 이미 다운로드하는 중이에요.",
   "desktop.updateFeedNoOffer": "업데이트 피드가 업데이트의 제공 여부를 보고하지 않았어요.",
+  "desktop.updateFeedSerialInvalid": "업데이트 매니페스트의 시리얼 번호는 양의 정수여야 해요.",
+  "desktop.updateFeedSerialRollback": "업데이트 매니페스트의 시리얼 번호가 마지막으로 검증된 피드보다 오래돼 롤백을 거부했어요.",
   "desktop.updateInstallFailed": "업데이트 설치 실패",
   "desktop.updateInstallFailedMessage": "업데이트를 설치하지 못했어요.",
   "desktop.updateInstallLinuxFlatpak": "GOAT가 Flatpak으로 설치되어 있어 Flatpak이 업데이트를 관리해요. flatpak update를 실행해 업데이트해 주세요.",

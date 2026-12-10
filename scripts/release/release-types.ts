@@ -443,6 +443,8 @@ export interface UpdateFeedManifest {
   readonly platforms: Readonly<Record<string, UpdateFeedArtifact>>;
   /** The feed channel (`latest` or `nightly`): packaged Desktop builds refuse a feed of another channel. */
   readonly channel?: FeedChannel;
+  /** Strictly increasing positive integer per release so Desktop clients refuse replayed older signed feeds. */
+  readonly serial?: number;
   /** Past this time Desktop refuses the feed, so an old signed feed cannot be replayed forever (issue #4762). */
   readonly expiresAt?: string;
   /** Ed25519 over desktop-feed.ts canonicalDesktopFeedPayload of every other field; packaged Desktop builds require it. */

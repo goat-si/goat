@@ -5,47 +5,18 @@ import { lstat, mkdir, open, readFile, rm, stat, writeFile } from "node:fs/promi
 import { resolve } from "node:path";
 import { compareSemverVersions, parseSemver } from "./semver.ts";
 import { PARTIAL_DOWNLOAD_KEEP_MS, pruneUpdateCache, renameWithTransientRetry } from "./updateCache.ts";
+import { assertManifestSerialMonotonic, type AdmitFeedSerialParams } from "./feedSerial.ts";
 import {
-  DEFAULT_MAX_IN_MEMORY_ED25519_BYTES,
-  assertManifestArtifactVersionConsistency,
-  assertManifestChannelConsistency,
-  assertSignedFeedFields,
-  captureBundleSnapshot,
-  createCanonicalManifestPayload,
-  digestHexEqual,
-  hashFileOnDisk,
-  isArtifactFingerprintSwapped,
-  isBundleSnapshotSwapped,
-  isLoopbackHost,
-  keysRequireInMemoryEd25519,
-  parseContentRange,
-  parseSha512Hex,
-  parseSignatureBytes,
-  readBoundedJsonResponse,
-  resolveArtifactFileName,
-  resolveContainedPath,
-  validateFeedUrl,
-  validateSafeFileName,
-  verifyDetachedSignatureBytes,
-  verifyDetachedSignatureFile,
-  type ArtifactFingerprint,
-  type BundleSnapshot,
-  type ValidateFeedUrlOptions,
+  DEFAULT_MAX_IN_MEMORY_ED25519_BYTES, assertManifestArtifactVersionConsistency, assertManifestChannelConsistency,
+  assertSignedFeedFields, captureBundleSnapshot, createCanonicalManifestPayload, digestHexEqual, hashFileOnDisk,
+  isArtifactFingerprintSwapped, isBundleSnapshotSwapped, isLoopbackHost, keysRequireInMemoryEd25519,
+  normalizeUpdateChannelName, parseContentRange, parseSha512Hex, parseSignatureBytes, readBoundedJsonResponse,
+  resolveArtifactFileName, resolveContainedPath, validateFeedUrl, validateSafeFileName,
+  verifyDetachedSignatureBytes, verifyDetachedSignatureFile,
+  type ArtifactFingerprint, type BundleSnapshot, type ValidateFeedUrlOptions,
 } from "./updateIntegrity.ts";
-export {
-  MAX_UPDATE_MANIFEST_BYTES,
-  validateFeedUrl,
-  type ValidateFeedUrlOptions,
-} from "./updateIntegrity.ts";
-import type {
-  DownloadedUpdateInfo,
-  QuitAndInstallOutcome,
-  QuitAndInstallRequest,
-  UpdateInfo,
-  UpdaterEvent,
-  UpdaterListener,
-  UpdaterPort,
-} from "./UpdaterPort.ts";
+export { MAX_UPDATE_MANIFEST_BYTES, validateFeedUrl, type ValidateFeedUrlOptions } from "./updateIntegrity.ts";
+import type { DownloadedUpdateInfo, QuitAndInstallOutcome, QuitAndInstallRequest, UpdateInfo, UpdaterEvent, UpdaterListener, UpdaterPort } from "./UpdaterPort.ts";
 
 export interface NativeAutoUpdaterLike {
   quitAndInstall(): void | Promise<void>;
@@ -65,6 +36,7 @@ export interface UpdateFeedArtifact {
 export interface UpdateFeedManifest {
   readonly version: string;
   readonly channel?: string;
+  readonly serial?: number;
   readonly expiresAt?: string;
   readonly manifestSignature?: string;
   readonly manifestSignatureAlgorithm?: string;
@@ -124,6 +96,12 @@ export interface ElectronUpdaterAdapterOptions {
   ) => QuitAndInstallOutcome | Promise<QuitAndInstallOutcome>;
   /** Cached files an installer of an earlier app process may still read (kept by every cache prune). */
   readonly protectedCacheFiles?: () => Promise<readonly string[]>;
+  /** Optional persistent per-channel monotonic feed serial store (anti-rollback / anti-replay). */
+  readonly readFeedSerial?: (channel: string) => Promise<number | null>;
+  readonly writeFeedSerial?: (channel: string, serial: number) => Promise<void>;
+  /** Atomic under-lock compare-and-advance admission for cross-process rollback protection. */
+  readonly admitFeedSerial?: (params: AdmitFeedSerialParams) => Promise<number | null>;
+  readonly requireFeedSerial?: boolean;
 }
 
 interface PendingOffer {
@@ -315,6 +293,7 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
   private readonly maxDownloadBytes: number;
   private readonly maxEd25519Bytes: number;
   private readonly listeners = new Map<UpdaterEvent, Set<UpdaterListener>>();
+  private readonly lastSeenFeedSerial = new Map<string, number>();
 
   private pendingOffer: PendingOffer | null = null;
   private lastDownloaded: {
@@ -518,19 +497,28 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
       }
       this.verifyManifestEnvelopeIfRequired(manifestJson);
       assertSignedFeedFields(manifestJson, this.options.now?.(), this.options.requireSignedManifest === true);
-
-      const offer = parseOfferFromManifest(
-        manifestJson,
-        manifestUrl,
-        this.platform,
-        this.arch,
-        transitionPolicy,
-        this.channel,
-        this.allowPrerelease,
-      );
+      const offer = parseOfferFromManifest(manifestJson, manifestUrl, this.platform, this.arch, transitionPolicy, this.channel, this.allowPrerelease);
       const parsedOffer = parseSemver(offer.version);
-      if (parsedOffer === null) {
-        throw new UpdateDiagnostic("updateDiagnostic24");
+      if (parsedOffer === null) throw new UpdateDiagnostic("updateDiagnostic24");
+      // Atomically validate serial >= persisted floor and advance only when the offer is installable.
+      const channelKey = normalizeUpdateChannelName(this.channel);
+      const canAdvanceSerial = !(this.options.requireSignature === true && offer.signature === null) && offer.expectedSize <= this.maxDownloadBytes;
+      const requiredSerial = this.options.requireFeedSerial === true;
+      const memSerial = this.lastSeenFeedSerial.get(channelKey) ?? null;
+      assertManifestSerialMonotonic({ serial: manifestJson["serial"], lastSeenSerial: memSerial, required: requiredSerial });
+      let admittedSerial: number | null;
+      if (this.options.admitFeedSerial !== undefined) {
+        admittedSerial = await this.options.admitFeedSerial({ channel: channelKey, serial: manifestJson["serial"], required: requiredSerial, allowAdvance: canAdvanceSerial });
+      } else {
+        const storedSerial = (await this.options.readFeedSerial?.(channelKey)) ?? null;
+        const lastSeenSerial = storedSerial !== null && memSerial !== null ? Math.max(storedSerial, memSerial) : (storedSerial ?? memSerial);
+        admittedSerial = assertManifestSerialMonotonic({ serial: manifestJson["serial"], lastSeenSerial, required: requiredSerial });
+        if (canAdvanceSerial && admittedSerial !== null && (lastSeenSerial === null || admittedSerial > lastSeenSerial)) {
+          await this.options.writeFeedSerial?.(channelKey, admittedSerial);
+        }
+      }
+      if (canAdvanceSerial && admittedSerial !== null && (memSerial === null || admittedSerial > memSerial)) {
+        this.lastSeenFeedSerial.set(channelKey, admittedSerial);
       }
       if (!this.allowPrerelease && parsedOffer.prerelease.length > 0) {
         this.pendingOffer = null;

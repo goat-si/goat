@@ -6,11 +6,16 @@ import "./src/features/diagnostics/fatal-error-recorder-entry";
 import "./src/persistence/simulator-notifications-entry";
 import { registerRootComponent } from "expo";
 import * as Device from "expo-device";
+import * as SplashScreen from "expo-splash-screen";
+import type { ComponentType } from "react";
 import "react-native-gesture-handler";
 import { LogBox, Platform } from "react-native";
 import { featureFlags } from "react-native-screens";
 
-import App from "./src/App";
+import { createDeferredAppRoot } from "./src/deferredAppRoot";
+
+// Hold the native splash eagerly before Frame-0 registers, while heavy App modules defer past first frame.
+void SplashScreen.preventAutoHideAsync().catch(() => {});
 
 // Enables iOS FormSheet sizing for nested native stacks in non-fitToContents sheets.
 featureFlags.experiment.synchronousScreenUpdatesEnabled = true;
@@ -25,4 +30,10 @@ if (process.env.EXPO_PUBLIC_SHOWCASE === "1") {
   ]);
 }
 
-registerRootComponent(App);
+// Defer evaluating the full App module graph past Frame-0 root registration; literal require("./src/App")
+// keeps Metro bundling and the static Hermes runtime safety walker wired to the full graph.
+const DeferredRoot = createDeferredAppRoot({
+  loadApp: () => (require("./src/App") as { readonly default: ComponentType }).default,
+});
+
+registerRootComponent(DeferredRoot);

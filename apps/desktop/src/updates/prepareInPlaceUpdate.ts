@@ -3,6 +3,7 @@ import { constants } from "node:fs";
 import { access, chmod, copyFile, cp, lstat, mkdir, open, readdir, readlink, realpath, rename, rm, statfs, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve, sep, win32 } from "node:path";
 import { UpdateDiagnostic } from "./UpdateDiagnostic.ts";
+import { isMacAppTranslocatedPath } from "./updateInstallation.ts";
 import { claimStagingDir, parsePlist, PREPARED_CLAIM_FILENAME, STAGING_PREFIX, sweepStaleStaging, sweepSwapSiblings } from "./updateLeftovers.ts";
 import type { StagingSubPhase } from "./updateMachine.ts";
 import { verifyWindowsInstallerAuthenticode } from "./windowsAuthenticode.ts";
@@ -539,7 +540,7 @@ async function resolveMacTarget(bundlePath: string | null | undefined): Promise<
   if (typeof bundlePath !== "string" || !bundlePath.endsWith(".app")) {
     fail("GOAT is not running from an .app bundle, so it cannot replace itself");
   }
-  if (bundlePath.includes("/AppTranslocation/")) throw new UpdateDiagnostic("updateInstallTranslocated");
+  if (isMacAppTranslocatedPath(bundlePath)) throw new UpdateDiagnostic("updateInstallTranslocated");
   let info: Awaited<ReturnType<typeof lstat>>;
   try {
     info = await lstat(bundlePath);

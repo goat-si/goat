@@ -82,14 +82,19 @@ describe("detectUpdateEnvironment", () => {
       undefined,
     );
 
-    // Translocated bundle
+    // Translocated bundle (including case-insensitive APFS path and without probing FS writes)
+    let probeCalled = false;
     const translocated = detectDesktopUpdateInstallationNotice({
       platform: "darwin",
       isPackaged: true,
-      execPath: "/private/var/folders/xx/AppTranslocation/abc/d/GOAT 2.app/Contents/MacOS/GOAT 2",
-      probes: okProbes,
+      execPath: "/private/var/folders/xx/apptranslocation/abc/d/GOAT 2.app/Contents/MacOS/GOAT 2",
+      probes: {
+        accessSync: () => { probeCalled = true; },
+        probeDirectoryWritable: () => { probeCalled = true; },
+      },
     });
     assert.match(translocated ?? "", /where it was downloaded/i);
+    assert.equal(probeCalled, false, "AppTranslocation detection should short-circuit before running filesystem write probes");
 
     // Read-only volume via EROFS from accessSync
     const readOnly = detectDesktopUpdateInstallationNotice({

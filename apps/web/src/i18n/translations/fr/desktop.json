@@ -327,6 +327,8 @@
   "desktop.updateDownloadingGeneric": "Une nouvelle version de {name} est déjà en cours de téléchargement.",
   "desktop.updateDownloadingVersion": "{name} {version} est déjà en cours de téléchargement.",
   "desktop.updateFeedNoOffer": "Le flux de mise à jour n'a pas signalé une mise à jour disponible ou indisponible.",
+  "desktop.updateFeedSerialInvalid": "Le numéro de série du manifeste de mise à jour doit être un entier positif.",
+  "desktop.updateFeedSerialRollback": "Le numéro de série du manifeste de mise à jour est antérieur au dernier flux vérifié (retour arrière refusé).",
   "desktop.updateInstallFailed": "Échec de l’installation de la mise à jour",
   "desktop.updateInstallFailedMessage": "Impossible d’installer la mise à jour.",
   "desktop.updateInstallLinuxFlatpak": "GOAT est installé via Flatpak, qui gère ses mises à jour. Exécutez flatpak update pour mettre à jour GOAT.",

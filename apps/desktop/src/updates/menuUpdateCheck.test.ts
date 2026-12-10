@@ -92,3 +92,33 @@ test("a check refused because another update action runs says so", async () => {
   await checkForUpdatesFromMenu(h.deps);
   assert.equal(h.boxes[0]?.title, "Checking for updates");
 });
+
+test("a translocated macOS app surfaces its actionable installation notice on Check for Updates without downloading", async () => {
+  const notice =
+    "GOAT can't update itself while it runs from where it was downloaded. Move GOAT to Applications and reopen it. Servers this app connects to, including this Mac's SSH runtime, still update on their own.";
+  const avail = harness(
+    { status: "available", availableVersion: "1.3.0", installationNotice: notice },
+    { responses: [0] },
+  );
+  await checkForUpdatesFromMenu(avail.deps);
+  assert.deepEqual(avail.calls, ["check"]);
+  assert.equal(avail.boxes.length, 1);
+  assert.equal(avail.boxes[0]?.title, "Update available");
+  assert.match(avail.boxes[0]?.detail ?? "", /Move GOAT to Applications/i);
+  assert.deepEqual(avail.boxes[0]?.buttons, ["OK"]);
+
+  const upToDate = harness({ status: "up-to-date", installationNotice: notice });
+  await checkForUpdatesFromMenu(upToDate.deps);
+  assert.deepEqual(upToDate.calls, ["check"]);
+  assert.match(upToDate.boxes[0]?.detail ?? "", /Move GOAT to Applications/i);
+
+  // Non-English localized notice still resolves as download-blocked and never offers Download.
+  const koNotice = "GOAT가 다운로드한 위치에서 실행 중이라 자체 업데이트를 할 수 없어요.";
+  const koHarness = harness({ status: "available", availableVersion: "1.3.0", installationNotice: koNotice }, { responses: [0] });
+  await checkForUpdatesFromMenu({
+    ...koHarness.deps,
+    translate: ((id: string) => (id === "updateInstallTranslocated" ? koNotice : id)) as NonNullable<MenuUpdateCheckDeps["translate"]>,
+  });
+  assert.deepEqual(koHarness.calls, ["check"]);
+  assert.deepEqual(koHarness.boxes[0]?.buttons, ["ok"]);
+});

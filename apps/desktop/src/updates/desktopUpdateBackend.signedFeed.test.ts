@@ -65,10 +65,25 @@ describe("packaged builds require a signed feed (issue #4762)", () => {
     } finally {
       unsigned.dispose();
     }
-    const fields: Record<string, unknown> = {
+    const fieldsWithoutSerial: Record<string, unknown> = {
       ...fixture.manifest,
       channel: "latest",
       expiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
+    };
+    const signedWithoutSerial = {
+      ...fieldsWithoutSerial,
+      manifestSignature: sign(null, createCanonicalManifestPayload(fieldsWithoutSerial), privateKey).toString("base64"),
+      manifestSignatureAlgorithm: "ed25519",
+    };
+    const noSerial = make(signedWithoutSerial, "no-serial");
+    try {
+      await assert.rejects(() => noSerial.adapter.checkForUpdates(), /serial/i);
+    } finally {
+      noSerial.dispose();
+    }
+    const fields: Record<string, unknown> = {
+      ...fieldsWithoutSerial,
+      serial: Math.floor(Date.now() / 1000),
     };
     const signedFeed = {
       ...fields,

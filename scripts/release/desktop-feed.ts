@@ -19,6 +19,13 @@ export function desktopFeedExpiresAt(builtAt: string): string {
   return new Date(builtMs + DESKTOP_FEED_LIFETIME_DAYS * 24 * 60 * 60 * 1000).toISOString();
 }
 
+/** Monotonic positive integer feed serial derived from the release build timestamp (epoch seconds). */
+export function desktopFeedSerial(builtAt: string): number {
+  const builtMs = Date.parse(builtAt);
+  if (!Number.isFinite(builtMs) || builtMs < 1000) throw new Error(`Invalid builtAt for the feed serial: ${builtAt}`);
+  return Math.floor(builtMs / 1000);
+}
+
 function canonicalJson(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(canonicalJson);
   if (typeof value === "object" && value !== null) {

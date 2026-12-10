@@ -327,6 +327,8 @@
   "desktop.updateDownloadingGeneric": "Новая версия {name} уже загружается.",
   "desktop.updateDownloadingVersion": "Версия {name} {version} уже загружается.",
   "desktop.updateFeedNoOffer": "Лента обновлений не сообщила, доступно ли обновление.",
+  "desktop.updateFeedSerialInvalid": "Серийный номер манифеста обновления должен быть положительным целым числом.",
+  "desktop.updateFeedSerialRollback": "Серийный номер манифеста обновления старше последнего проверенного фида (откат отклонён).",
   "desktop.updateInstallFailed": "Не удалось установить обновление",
   "desktop.updateInstallFailedMessage": "Не удалось установить обновление.",
   "desktop.updateInstallLinuxFlatpak": "GOAT установлен через Flatpak, поэтому обновлениями управляет Flatpak. Выполните flatpak update для обновления GOAT.",

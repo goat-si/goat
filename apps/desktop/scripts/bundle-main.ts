@@ -31,8 +31,12 @@ const shared = {
   logLevel: "warn" as const,
 };
 const sharedOutput = {
-  // Readable output with names kept, so stack traces in desktop.log still name the function.
-  minify: false,
+  // Pure ASCII keeps every chunk in V8's 1-byte SeqOneByteString representation instead of promoting the whole chunk
+  // source to 2-byte UTF-16 on the first non-ASCII glyph. Minify with keepNames so desktop.log stack traces still name
+  // every function while keeping boot and lazy chunks compact.
+  minify: { compress: true, mangle: { keepNames: true } },
+  charset: "ascii" as const,
+  keepNames: true,
   comments: { legal: true, annotation: true, jsdoc: false },
 };
 

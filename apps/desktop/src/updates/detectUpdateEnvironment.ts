@@ -8,6 +8,7 @@ import {
 import {
   classifyDesktopUpdateInstallation,
   getDesktopUpdateInstallationMessage,
+  isMacAppTranslocatedPath,
 } from "./updateInstallation.ts";
 import {
   isWindowsDefaultInstallFolder,
@@ -110,6 +111,9 @@ export function detectDesktopUpdateInstallationReason(input: {
     input.appBundlePath !== undefined
       ? input.appBundlePath
       : resolveMacAppBundlePath(input.execPath ?? process.execPath);
+  if (isMacAppTranslocatedPath(bundlePath) || isMacAppTranslocatedPath(input.execPath ?? process.execPath)) {
+    return "translocated";
+  }
   if (bundlePath === null || bundlePath.trim().length === 0) return null;
 
   const probes = input.probes ?? {};

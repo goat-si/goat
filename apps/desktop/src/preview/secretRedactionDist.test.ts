@@ -19,7 +19,7 @@ it("ships the package's own ruleset in dist", { skip: built ? false : "apps/desk
   // The bundle imports the package (never inlines a copy of the workspace sources)...
   const chunks = readdirSync(`${desktop}dist`).filter((name) => name.endsWith(".js"));
   assert.ok(
-    chunks.some((name) => readFileSync(`${desktop}dist/${name}`, "utf8").includes('from "@goat2/secret-redaction"')),
+    chunks.some((name) => /\bfrom\s*["']@goat2\/secret-redaction["']/u.test(readFileSync(`${desktop}dist/${name}`, "utf8"))),
     "no dist chunk imports @goat2/secret-redaction",
   );
   // ...and every chunk sits in dist/, so it resolves the compiled copy, never the workspace sources.

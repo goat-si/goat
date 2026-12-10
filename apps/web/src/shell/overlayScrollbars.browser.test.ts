@@ -229,3 +229,82 @@ it("applies v1 6px webkit scrollbar styling (not classic platform bar) when a [d
   await userEvent.hover(away);
   expect(boundary.hasAttribute(SCROLL_HOVER_ATTRIBUTE)).toBe(false);
 });
+
+it("contains scrollbar-color inheritance so hover/scroll toggles do not restyle child subtrees or embedded iframes", async () => {
+  install();
+  const away = awayButton();
+
+  // 1. GOAT 2 scroller (outside [data-v1]): direct child & nested descendants stay transparent transparent,
+  //    and an embedded iframe stays auto at rest and during hover (never inherits ancestor scrollbar-color).
+  const hostScroller = scroller();
+  const hostChild = hostScroller.firstElementChild as HTMLElement;
+  const hostGrandchild = document.createElement("span");
+  hostGrandchild.textContent = "row";
+  hostChild.append(hostGrandchild);
+  const frame = document.createElement("iframe");
+  frame.style.height = "60px";
+  frame.style.width = "100px";
+  hostScroller.prepend(frame);
+
+  await userEvent.hover(away);
+  expect(color(hostScroller)).toBe(HIDDEN);
+  expect(color(hostChild)).toBe(HIDDEN);
+  expect(color(hostGrandchild)).toBe(HIDDEN);
+  expect(color(frame), "iframe must stay auto at rest instead of inheriting transparent scrollbar-color").toBe("auto");
+
+  await userEvent.hover(hostScroller);
+  expect(color(hostScroller)).toBe("auto");
+  expect(color(hostChild), "direct child of GOAT 2 scroller must keep rest scrollbar-color").toBe(HIDDEN);
+  expect(color(hostGrandchild), "grandchild of GOAT 2 scroller must keep rest scrollbar-color").toBe(HIDDEN);
+  expect(color(frame), "iframe must remain auto when ancestor scroller toggles hover").toBe("auto");
+
+  // 2. [data-v1] .scrollbar-on-hover: direct child & grandchild stay auto (preserving v1 6px ::-webkit-scrollbar)
+  //    across hover and focus toggles, while a nested .scrollbar-on-hover keeps its own hidden bar at rest.
+  const boundary = document.createElement("div");
+  boundary.setAttribute("data-v1", "");
+  document.body.append(boundary);
+  cleanup.push(() => boundary.remove());
+  const v1List = scroller({}, boundary);
+  v1List.classList.add("scrollbar-on-hover");
+  const v1Child = v1List.firstElementChild as HTMLElement;
+  const v1Grandchild = document.createElement("span");
+  v1Grandchild.textContent = "item";
+  v1Child.append(v1Grandchild);
+  const nestedHoverList = scroller({ height: "40px" }, v1List);
+  nestedHoverList.classList.add("scrollbar-on-hover");
+
+  await userEvent.hover(away);
+  expect(color(v1List)).toBe(HIDDEN);
+  expect(color(v1Child)).toBe("auto");
+  expect(color(v1Grandchild)).toBe("auto");
+  expect(color(nestedHoverList)).toBe(HIDDEN);
+
+  await userEvent.hover(v1Grandchild);
+  expect(color(v1List)).toBe("rgb(217, 217, 217) rgba(0, 0, 0, 0)");
+  expect(color(v1Child), "direct child of .scrollbar-on-hover must stay auto on hover").toBe("auto");
+  expect(color(v1Grandchild), "grandchild of .scrollbar-on-hover must stay auto on hover").toBe("auto");
+  expect(color(nestedHoverList), "nested .scrollbar-on-hover stays hidden when pointer is on sibling").toBe(HIDDEN);
+
+  // 3. [data-v1] .chat-markdown pre keeps <code> and nested token spans at auto across rest and hover.
+  const prose = document.createElement("div");
+  prose.className = "chat-markdown";
+  const pre = document.createElement("pre");
+  pre.style.height = "60px";
+  pre.style.width = "120px";
+  pre.style.overflowX = "auto";
+  const code = document.createElement("code");
+  const token = document.createElement("span");
+  token.textContent = "x".repeat(400);
+  code.append(token);
+  pre.append(code);
+  prose.append(pre);
+  boundary.append(prose);
+
+  await userEvent.hover(away);
+  expect(color(pre)).toBe(HIDDEN);
+  expect(color(code)).toBe("auto");
+  expect(color(token)).toBe("auto");
+  await userEvent.hover(pre);
+  expect(color(code)).toBe("auto");
+  expect(color(token)).toBe("auto");
+});
