@@ -376,13 +376,25 @@ for pair in {programs}; do\n\
 done\n\
 emit {OPENCODEX} desktop \"$HOME/.opencodex-desktop/bin/ocx\" ocx\n\
 lc_seen=\n\
-for lc in \"$HOME/.local/bin/ocx-child\" \"$HOME/.cache/opencodex/bin/ocx-child\" \"$(command -v ocx-child 2>/dev/null || true)\"; do\n\
+lc_skip=\n\
+case \"$(command -v ocx 2>/dev/null || true)\" in /*) lc_skip=1 ;; esac\n\
+[ -f \"$HOME/.opencodex-desktop/bin/ocx\" ] && lc_skip=1\n\
+for app in {apps}; do [ -d \"$app\" ] && lc_skip=1; done\n\
+[ -n \"$lc_skip\" ] || for lc in \"$HOME/.local/bin/ocx-child\" \"$HOME/.cache/opencodex/bin/ocx-child\" \"$(command -v ocx-child 2>/dev/null || true)\"; do\n\
   case \"$lc\" in /*) ;; *) continue ;; esac\n\
   [ -f \"$lc\" ] && [ -x \"$lc\" ] || continue\n\
   case \"$lc_seen\" in *\"|$lc|\"*) continue ;; esac\n\
   lc_seen=\"$lc_seen|$lc|\"\n\
   emit {OPENCODEX} child \"$lc\" ocx-child\n\
-  st=$(\"$lc\" status --json </dev/null 2>/dev/null | head -c 8192 | tr '\\t\\r\\n' '   ')\n\
+  lc_out=$(mktemp 2>/dev/null) || continue\n\
+  \"$lc\" status --json </dev/null >\"$lc_out\" 2>/dev/null &\n\
+  lc_pid=$!\n\
+  ( sleep 5; kill \"$lc_pid\" 2>/dev/null ) >/dev/null 2>&1 &\n\
+  lc_dog=$!\n\
+  wait \"$lc_pid\" 2>/dev/null\n\
+  kill \"$lc_dog\" 2>/dev/null\n\
+  st=$(head -c 8192 \"$lc_out\" | tr '\\t\\r\\n' '   ')\n\
+  rm -f \"$lc_out\"\n\
   printf 'CHILD\\t%s\\t%s\\n' \"$lc\" \"$st\"\n\
 done\n\
 for app in {apps}; do\n\

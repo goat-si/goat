@@ -692,7 +692,14 @@ async fn the_windows_probe_reads_a_planted_ocx_child() {
     exe(&child, &link_child_cli(&log, "client", false));
     // The fake agent is a shell script: its PATH holds the tools it runs.
     let tools = fixture_tools(&root);
-    let facts = probe_in(tools.as_os_str(), None, None, &[], &[child.clone()]).await;
+    let facts = probe_in(
+        tools.as_os_str(),
+        None,
+        None,
+        &[],
+        std::slice::from_ref(&child),
+    )
+    .await;
     let rows = crate::service::runtime_install::installs(&facts);
     let ocx = rows
         .iter()

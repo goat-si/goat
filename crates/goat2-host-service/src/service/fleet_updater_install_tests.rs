@@ -1243,7 +1243,7 @@ fn headless_desktop(m: &Machine, check: &str, check_code: i32) -> PathBuf {
 }
 
 /// [headless_desktop] whose `update --desktop --json` prints `apply` and leaves `--version`
-/// answering `after`.
+/// answering `after`; [desktop_check] changes what its check answers.
 #[cfg(unix)]
 fn headless_desktop_applying(
     m: &Machine,
@@ -1257,18 +1257,21 @@ fn headless_desktop_applying(
     std::fs::create_dir_all(cli.parent().unwrap()).unwrap();
     std::fs::write(&state, "opencodex 2.100.12\n").unwrap();
     std::fs::write(cli.with_extension("role"), "{}").unwrap();
+    desktop_check(m, check, check_code);
     exe(
         &cli,
         &format!(
             "#!/bin/sh\nif [ \"$1\" = --version ]; then cat '{state}'; exit 0; fi\n\
              if [ \"$1\" = link ] || [ \"$1\" = status ]; then cat '{role}'; exit 0; fi\n\
              echo \"desktop-cli $*\" >> '{log}'\n\
-             if [ \"$*\" = 'update --desktop --check --json' ]; then echo '{check}'; exit {check_code}; fi\n\
+             if [ \"$*\" = 'update --desktop --check --json' ]; then cat '{check}'; exit \"$(cat '{code}')\"; fi\n\
              if [ \"$*\" = 'update --desktop --json' ]; then echo '{after}' > '{state}'; \
              echo '{apply}'; exit 0; fi\n\
              exit 64\n",
             state = state.display(),
             role = cli.with_extension("role").display(),
+            check = cli.with_extension("check").display(),
+            code = cli.with_extension("code").display(),
             log = m.log.display(),
         ),
     );
@@ -1281,6 +1284,14 @@ fn headless_desktop_applying(
         ),
     );
     shim.parent().unwrap().to_path_buf()
+}
+
+/// What the fake Desktop of [headless_desktop_applying] answers to its check from now on.
+#[cfg(unix)]
+fn desktop_check(m: &Machine, check: &str, code: i32) {
+    let cli = m.root.join("OpenCodex/ocx-cli");
+    std::fs::write(cli.with_extension("check"), format!("{check}\n")).unwrap();
+    std::fs::write(cli.with_extension("code"), code.to_string()).unwrap();
 }
 
 /// An OpenCodex Desktop whose own ocx updates headlessly is offered with the release that updater
@@ -1356,6 +1367,39 @@ async fn a_windows_desktop_whose_old_runtime_still_serves_is_offered_its_replace
     assert_eq!(outcome.from_version.as_deref(), Some("2.100.11"));
     assert_eq!(outcome.to_version.as_deref(), Some("2.100.12"));
     assert_eq!(m.changes(), "desktop-cli update --desktop --json\n");
+}
+
+/// The same Windows offer at apply time: a check that no longer answers stops the apply (the
+/// installed version equals the offer, so reading it alone would call the old runtime current),
+/// and a check saying the runtime was replaced meanwhile makes it already current.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_windows_stale_runtime_offer_needs_its_check_again_at_apply() {
+    let m = Machine::new();
+    let bin = headless_desktop_applying(
+        &m,
+        r#"{"schema":"ocx.desktop.headless-update/1","outcome":"old-runtime-serving","exitCode":2,"platform":"windows","installedVersion":"2.100.12","targetVersion":"2.100.12","runtime":{"pid":7,"port":10100,"version":"2.100.11"},"message":"stale"}"#,
+        2,
+        r#"{"schema":"ocx.desktop.headless-update/1","outcome":"runtime-replaced","exitCode":0,"platform":"windows","installedVersion":"2.100.12","targetVersion":"2.100.12","message":"replaced"}"#,
+        "opencodex 2.100.12",
+    );
+    m.record(&[&bin]);
+    let live = backend(&m).await;
+    let rows = rows(&live).await;
+    let ocx = entry(&rows, OPENCODEX_RUNTIME);
+    assert!(ocx.selectable, "{ocx:?}");
+    desktop_check(&m, "not json", 3);
+    let err = live.apply_runtime_update(&local(), ocx).await.unwrap_err();
+    assert!(err.contains("did not confirm"), "{err}");
+    assert_eq!(m.changes(), "");
+    desktop_check(
+        &m,
+        r#"{"schema":"ocx.desktop.headless-update/1","outcome":"up-to-date","exitCode":0,"platform":"windows","installedVersion":"2.100.12","targetVersion":"2.100.12","runtime":{"pid":8,"port":10100,"version":"2.100.12"},"message":"up to date"}"#,
+        0,
+    );
+    let outcome = live.apply_runtime_update(&local(), ocx).await.unwrap();
+    assert_eq!(outcome.status, FleetApplyItemStatus::AlreadyCurrent);
+    assert_eq!(m.changes(), "");
 }
 
 /// cc-01/03/04/05 through the live backend: a machine whose only OpenCodex is the `ocx-child` an

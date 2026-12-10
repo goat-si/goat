@@ -1638,3 +1638,28 @@ fn an_ocx_child_without_a_readable_status_is_still_the_link_agent() {
     );
     assert!(ocx.refusal().unwrap().contains("ocx-child"));
 }
+
+/// An `ocx-child` whose `status` never answers holds the probe for its bound only, and is still the
+/// link agent, with nothing known about it. Whether the agent started before the bound fired does
+/// not matter: either way its status is unknown.
+#[cfg(unix)]
+#[test]
+fn a_hanging_ocx_child_status_does_not_hold_the_probe() {
+    let m = Machine::new();
+    exe(
+        &m.home.join(".cache/opencodex/bin/ocx-child"),
+        "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'opencodex 2.98.0'; exit 0; fi\nexec sleep 60\n",
+    );
+    m.record(&[], &[]);
+    let started = std::time::Instant::now();
+    let rows = installs(&m.probe());
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(30),
+        "the probe waited {:?}",
+        started.elapsed()
+    );
+    assert_eq!(
+        row(&rows, OPENCODEX).kind,
+        InstallKind::OpenCodexLinkChild(LinkChildStatus::default())
+    );
+}

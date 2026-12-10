@@ -364,6 +364,28 @@ impl FleetBackend for LiveFleetBackend {
         .ok()
         .flatten();
         promote_desktop(&mut install, desktop.as_ref());
+        // An OpenCodex Desktop offered for its own headless update must answer that check again: a
+        // stale-runtime offer (Windows exit 2) whose recheck failed would otherwise read the installed
+        // version, equal to the offer, as already current while the old runtime still serves.
+        let checked_headless = self
+            .checked_installs
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&(target.id.clone(), entry.runtime.clone()))
+            .is_some_and(|(_, identity)| {
+                identity.ends_with(&format!(
+                    "{:?}",
+                    runtime_install::InstallKind::OpenCodexDesktopHeadless
+                ))
+            });
+        if checked_headless
+            && install.kind != runtime_install::InstallKind::OpenCodexDesktopHeadless
+        {
+            return Err(format!(
+                "OpenCodex Desktop on {} did not confirm its headless update when checked again; check again",
+                where_label(target)
+            ));
+        }
         let current = extract_version_token(&install.version_text)
             .filter(|_| !install.version_text.is_empty());
         if let Some(now) = current.as_deref()
