@@ -404,6 +404,9 @@ pub fn required_peer_rpc_capability(body: &crate::rpc::PeerRpcBody) -> PeerCapab
         // An agent driving this machine's desktop apps (`screen.app({ host })`): the trust of a person's
         // live control from another machine, never a worker's; the owner also checks remoteLiveAccess.desktop.
         | PeerRpcBody::RemoteApp { .. } => PeerCapability::ControlThreads,
+        // Another desktop of the Pool replaces this machine's replica of the Pool's main bot: the
+        // trust of starting a thread here, never a worker's (the handler also checks the Pool fence).
+        PeerRpcBody::PoolReplicaPush { .. } => PeerCapability::ControlThreads,
         // An agent driving this machine's simulator or emulator (`screen.phone({ host })`, S6):
         // owner-trusted full peers only, never a worker, voter or phone; the handler also asks for
         // remote dispatch and this machine's remote live access.

@@ -636,18 +636,34 @@ pub(crate) fn set_permit(host: &Host, thread: &ThreadId, permit: Option<Option<B
 
 /// The Pool's main bot when it answers on `thread`: its session thread, or one of its channel
 /// conversations (a `kind: bot` thread whose parent is the main bot's session thread and whose
-/// `botId` is the main bot's, the rule `core::commands::is_bot_work_caller` reads). Any other
-/// thread, member bots' included, is not gated.
+/// `botId` is the main bot's, the rule `core::commands::is_bot_work_caller` reads). The Pool
+/// stand-in ([`super::pool_sync::STANDIN_BOT_ID`]) counts as the main bot whatever its role, so
+/// it is fenced while it starts or stops standing in too. Any other thread, member bots'
+/// included, is not gated.
 pub(crate) fn main_bot_of(host: &Host, thread: &ThreadId) -> Option<BotProfile> {
+    let answers_for_main =
+        |bot: &BotProfile| bot.role == BotRole::Main || super::pool_sync::is_standin(&bot.bot_id);
     if let Some(bot) = registry::bot_of_thread(host, thread) {
-        return (bot.role == BotRole::Main).then_some(bot);
+        return answers_for_main(&bot).then_some(bot);
     }
     let card = host.inner.store.card(thread)?;
     if card.kind != ThreadKind::Bot {
         return None;
     }
     let bot = registry::bot_of_thread(host, &card.parent.as_ref()?.thread_id)?;
-    (bot.role == BotRole::Main && card.bot_id.as_ref() == Some(&bot.bot_id)).then_some(bot)
+    (answers_for_main(&bot) && card.bot_id.as_ref() == Some(&bot.bot_id)).then_some(bot)
+}
+
+/// With the Pool off nothing is gated, except the Pool stand-in: it never answers outside a
+/// Pool (a stand-in left active when the switch was turned off is retired at start,
+/// `pool_sync::retire_when_off`, and refused until then).
+fn ungated_unless_standin(host: &Host, thread: &ThreadId) -> Result<(), BrainRefusal> {
+    match main_bot_of(host, thread) {
+        Some(bot) if super::pool_sync::is_standin(&bot.bot_id) => Err(BrainRefusal::Unconfirmed(
+            "the Pool is off on this machine, so its stand-in does not answer".into(),
+        )),
+        _ => Ok(()),
+    }
 }
 
 /// A permit an earlier gate of `thread` recorded that is still good now under the fence this
@@ -677,11 +693,11 @@ fn reusable_permit(host: &Host, thread: &ThreadId, machine: &str) -> Option<Brai
 /// docs); a gated write's permit is kept for [`output_still_valid`] and [`dispatch_fence`].
 pub(crate) async fn output_allowed(host: &Host, thread: &ThreadId) -> Result<(), BrainRefusal> {
     if !host.inner.bot.state().pool_on.load(Ordering::Relaxed) {
-        return Ok(());
+        return ungated_unless_standin(host, thread);
     }
-    if main_bot_of(host, thread).is_none() {
+    let Some(bot) = main_bot_of(host, thread) else {
         return Ok(());
-    }
+    };
     let decided = async {
         let journal = read_journal(&host.options().data_dir)
             .map_err(|e| BrainRefusal::Unconfirmed(format!("pool/join.json unreadable: {e}")))?;
@@ -691,6 +707,12 @@ pub(crate) async fn output_allowed(host: &Host, thread: &ThreadId) -> Result<(),
         let machine = journal.machine.clone().ok_or_else(|| {
             BrainRefusal::Unconfirmed("this machine's id in the Pool is not known".into())
         })?;
+        // Back from a stand-in: nothing is written before its replica is taken in.
+        if super::pool_sync::failback_pending(host, &bot) {
+            return Err(BrainRefusal::Unconfirmed(
+                "this machine is still taking in what the Pool's stand-in said and noted while it was away".into(),
+            ));
+        }
         let cp = host.control_plane();
         let node =
             cp.is_active().then(|| cp.node()).flatten().ok_or_else(|| {
@@ -717,7 +739,7 @@ pub(crate) async fn output_allowed(host: &Host, thread: &ThreadId) -> Result<(),
 /// the permit it got is still good now. Writes [`output_allowed`] did not gate pass.
 pub(crate) fn output_still_valid(host: &Host, thread: &ThreadId) -> Result<(), BrainRefusal> {
     if !host.inner.bot.state().pool_on.load(Ordering::Relaxed) {
-        return Ok(());
+        return ungated_unless_standin(host, thread);
     }
     if main_bot_of(host, thread).is_none() {
         return Ok(());
@@ -767,9 +789,10 @@ pub(crate) fn output_permit(
     host: &Host,
     thread: &ThreadId,
 ) -> Result<Option<BrainPermit>, BrainRefusal> {
-    if !host.inner.bot.state().pool_on.load(Ordering::Relaxed)
-        || main_bot_of(host, thread).is_none()
-    {
+    if !host.inner.bot.state().pool_on.load(Ordering::Relaxed) {
+        return ungated_unless_standin(host, thread).map(|()| None);
+    }
+    if main_bot_of(host, thread).is_none() {
         return Ok(None);
     }
     let permit = host
@@ -800,7 +823,7 @@ pub(crate) fn dispatch_fence(
     thread: &ThreadId,
 ) -> Result<Option<PeerBrainFence>, BrainRefusal> {
     if !host.inner.bot.state().pool_on.load(Ordering::Relaxed) {
-        return Ok(None);
+        return ungated_unless_standin(host, thread).map(|()| None);
     }
     let Some(bot) = main_bot_of(host, thread) else {
         return Ok(None);
@@ -972,6 +995,8 @@ pub(crate) fn start(host: &Host) {
             let Some(node) = cp.is_active().then(|| cp.node()).flatten() else {
                 set_held(&h, None);
                 super::pool_view::set_brain(&h, None);
+                // A stand-in stops answering at once.
+                super::pool_sync::kick(&h);
                 continue;
             };
             let journal = match read_journal(&h.options().data_dir) {
@@ -1001,6 +1026,10 @@ pub(crate) fn start(host: &Host) {
             }
             // host_status.poolBrain: who answers now, the primary computer, failover.
             super::pool_view::refresh_brain(&h, &node, &me.machine, true).await;
+            // Back from a stand-in, the main bot takes in its replica before anything else.
+            super::pool_sync::absorb_now(&h).await;
+            // The stand-in follows the brain, and the holder sends its replica.
+            super::pool_sync::kick(&h);
         }
     });
     host.track(&task);

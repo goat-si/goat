@@ -66,6 +66,7 @@ pub mod panel;
 pub mod peer;
 pub mod phone;
 pub mod pool_brain;
+pub mod pool_replica;
 pub mod pr_checkout;
 pub mod preview_frames;
 pub mod probe;

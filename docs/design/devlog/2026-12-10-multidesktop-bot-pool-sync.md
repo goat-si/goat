@@ -82,7 +82,7 @@ Baseline `origin/goat2` `31e6027c777` (2026-12-10).
 
 1. Stand-in replies: copy the main bot's conversation and memory so a stand-in can answer live
    while the main's machine sleeps (`docs/lanes/goat2_bot_redesign.md`, `GOAT2_POOL=1` item 2,
-   Step 4).
+   Step 4). Host side: Lane B2, `docs/design/devlog/2026-12-10-pool-standin-replication.md`.
 2. UI callers for `PoolPrimarySet` (`crates/goat2-control/src/state.rs:303`) and
    `failover_notice` (`crates/goat2-host-core/src/bot/pool_brain.rs:286`): none in `apps/web`.
    Lane B3 (`goat2_pool-ui-failover-tray`): `host_status.poolBrain` + `pool_primary_set`, see
