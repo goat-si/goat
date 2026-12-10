@@ -1,0 +1,101 @@
+{
+  "name": "pr-timeline-empty",
+  "provider": "forgejo",
+  "rpc": {
+    "method": "pr.timeline",
+    "params": {
+      "cwd": "/repo",
+      "host": "forgejo.example",
+      "repository": "acme/web",
+      "number": 7,
+      "credential": {
+        "provider": "forgejo",
+        "origin": "https://forgejo.example",
+        "account": "me",
+        "sourceFingerprint": "fixture"
+      }
+    },
+    "result": {
+      "comments": [],
+      "commentCount": 0,
+      "commentsTruncated": false,
+      "reviewThreads": [],
+      "commits": [],
+      "reactions": []
+    }
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/repos/acme/web/issues/7/comments",
+        "headers": {
+          "authorization": "token {{token}}"
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": [],
+        "json": []
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/repos/acme/web/pulls/7/reviews?limit=50&page=1",
+        "headers": {
+          "authorization": "token {{token}}"
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": [],
+        "json": []
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/repos/acme/web/pulls/7/commits?files=false&verification=false&limit=50&page=1",
+        "headers": {
+          "authorization": "token {{token}}"
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": [],
+        "json": []
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/repos/acme/web/issues/7/reactions?limit=50&page=1",
+        "headers": {
+          "authorization": "token {{token}}"
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": [],
+        "json": []
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/user",
+        "headers": {
+          "authorization": "token {{token}}"
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": [],
+        "json": {
+          "login": "me"
+        }
+      }
+    }
+  ]
+}

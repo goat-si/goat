@@ -266,9 +266,11 @@ mod tests {
             include_str!("fixture-pr-get-500.json"),
             include_str!("fixture-pr-get-malformed.json"),
             include_str!("fixture-pr-detail-success.json"),
+            include_str!("fixture-pr-timeline-empty.json"),
         ] {
             let fixture = ContractFixture::parse(recorded).unwrap();
             let detail = fixture.rpc.method == "pr.detail";
+            let timeline = fixture.rpc.method == "pr.timeline";
             run_contract(&fixture, "fixture-token", move |target| async move {
                 let config = ForgeHttpConfig {
                     read_retries: 0,
@@ -286,7 +288,9 @@ mod tests {
                     fence: None,
                     clock: Clock::fixed("2026-01-01T00:00:00.000Z"),
                 };
-                let result = if detail {
+                let result = if timeline {
+                    provider.activity(&call, 7).await
+                } else if detail {
                     provider.change_request(&call, 7).await
                 } else {
                     provider.summary(&call, 7).await
@@ -295,6 +299,9 @@ mod tests {
                     V1Error::Provider(failure) => provider.forge_error(failure, false),
                     V1Error::Forge(error) => error,
                 })?;
+                if timeline {
+                    return Ok(value);
+                }
                 driver::check_link(
                     &call.origin,
                     &call.repository,

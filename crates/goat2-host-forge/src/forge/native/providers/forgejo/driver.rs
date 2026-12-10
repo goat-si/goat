@@ -155,6 +155,79 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn admitted_status_probes_report_authentication_and_rate_limit() {
+        use crate::forge::{
+            credentials::{CredentialMetadata, CredentialSnapshot},
+            native::{
+                ForgeHttpConfig,
+                providers::v1_bridge::{ClientPool, Clock},
+                replay::{Exchange, ReplayServer},
+            },
+        };
+        for status in [200, 401, 429] {
+            let server = ReplayServer::start(
+                vec![
+                    Exchange::new("GET", "/api/v1/user", status)
+                        .expect_header("authorization", "token fixture-token")
+                        .json(if status == 200 {
+                            json!({"login":"alice"})
+                        } else {
+                            json!({})
+                        }),
+                ],
+                "fixture-token",
+            )
+            .await;
+            let credential = CredentialSnapshot::external(
+                CredentialMetadata {
+                    provider: "forgejo".into(),
+                    origin: "https://example.test".into(),
+                    account: Some("alice".into()),
+                    secret_kind: None,
+                },
+                SecretValue::new("fixture-token"),
+            )
+            .unwrap();
+            let call = Call {
+                cwd: "/".into(),
+                host: "example.test".into(),
+                repository: "status/probe".into(),
+                origin: "https://example.test".into(),
+                token: SecretValue::new("fixture-token"),
+                identity: Some(credential.identity().clone()),
+                fence: None,
+                clock: Clock::default(),
+            };
+            let provider = ForgejoProvider::new(
+                ClientPool::new(ForgeHttpConfig {
+                    read_retries: 0,
+                    ..ForgeHttpConfig::default()
+                })
+                .with_transport(server.origin()),
+            );
+            let result = provider.status_probe(Some(&call)).await;
+            if status == 429 {
+                assert_eq!(
+                    result.err(),
+                    Some(V1Error::Provider(Failure::new(FailureReason::RateLimited)))
+                );
+            } else {
+                let answer = result.unwrap();
+                assert_eq!(
+                    answer["auth"]["status"],
+                    if status == 200 {
+                        "authenticated"
+                    } else {
+                        "unauthenticated"
+                    }
+                );
+                assert_eq!(answer["auth"]["host"], "example.test");
+            }
+            server.finish().unwrap();
+        }
+    }
+
+    #[tokio::test]
     async fn status_without_a_credential_is_unauthenticated() {
         let provider = ForgejoProvider::new(super::super::super::v1_bridge::ClientPool::new(
             crate::forge::native::ForgeHttpConfig::default(),
