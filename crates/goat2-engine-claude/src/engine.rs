@@ -536,6 +536,11 @@ async fn start_session_parts(
     if !skill_env.is_empty() {
         launch.env.splice(0..0, skill_env);
     }
+    for path in spec.engine.additional_workspace_roots.iter().flatten() {
+        launch
+            .launch_args
+            .extend(["--add-dir".to_owned(), path.clone()]);
+    }
     // Expose readable host-resolved skill directories to Claude Code via `--add-dir`, and mark
     // EVERY added skill directory outside `cwd` as read-only so an agent cannot silently mutate
     // host-global or user-global skills in AutoAcceptEdits/Auto modes (consistent with

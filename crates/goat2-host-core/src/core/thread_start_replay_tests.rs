@@ -20,6 +20,7 @@ const KEY: &str = "replay-after-not-started";
 
 fn engine(dir: &tempfile::TempDir) -> EngineConfig {
     EngineConfig {
+        additional_workspace_roots: None,
         interaction_mode: None,
         provider_instance_id: "codex".into(),
         model_selection: ModelSelection {

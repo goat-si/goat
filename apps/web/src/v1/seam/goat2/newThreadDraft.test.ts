@@ -1,14 +1,21 @@
 // @vitest-environment jsdom
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ProjectId } from "@goat/contracts";
 import type { Project as WireProject } from "@goat2/contracts-rs";
+import { forgetFolderWorkspace, readFolderWorkspace, storeFolderWorkspace } from "./folderWorkspaces";
 import { GOAT2_ENVIRONMENT_ID } from "./environment";
 import {
   __resetNewThreadDraftForTests,
+  additionalNewThreadRoots,
+  addNewThreadFolders,
   chooseNewThreadEnvMode,
+  removeNewThreadFolder,
+  targetNewThreadMachine,
   GOAT2_SCRATCH_PROJECT_ID,
   LAST_USED_PROJECT_STORAGE_KEY,
   newThreadProject,
+  newThreadCwd,
+  selectFolderWorkspace,
   newThreadWorkspaceStrategy,
   readNewThreadDraft,
   resetNewThreadWorkspace,
@@ -140,5 +147,114 @@ describe("newThreadDraft defaults & last-used project persistence", () => {
     targetNewThread({ environmentId: GOAT2_ENVIRONMENT_ID, projectId: GOAT2_SCRATCH_PROJECT_ID });
     expect(newThreadProject().id).toBe(GOAT2_SCRATCH_PROJECT_ID);
     expect(localStorage.getItem(LAST_USED_PROJECT_STORAGE_KEY)).toBe(JSON.stringify("proj-older"));
+  });
+});
+
+it("keeps additional folders on one draft and machine without changing its project", () => {
+  setGoat2HostProjects([makeProject({ id: "main", title: "Main", workspaceRoot: "/main" })]);
+  addNewThreadFolders(["/main/", "/service", "relative", "/service/", "/docs"]);
+  expect(newThreadProject().id).toBe("main");
+  expect(additionalNewThreadRoots()).toEqual(["/service", "/docs"]);
+  addNewThreadFolders(["/service "]);
+  expect(additionalNewThreadRoots()).toContain("/service ");
+  removeNewThreadFolder("/service ");
+  removeNewThreadFolder("/service");
+  expect(additionalNewThreadRoots()).toEqual(["/docs"]);
+  targetNewThreadMachine({ nodeId: "peer", name: "Peer" });
+  addNewThreadFolders(["/local"]);
+  expect(additionalNewThreadRoots()).toEqual([]);
+  targetNewThreadMachine(null);
+  expect(additionalNewThreadRoots()).toEqual([]);
+  addNewThreadFolders(["/other"]);
+  resetNewThreadWorkspace();
+  expect(additionalNewThreadRoots()).toEqual([]);
+});
+
+
+it("allows explicitly including the original checkout alongside a new worktree", () => {
+  setGoat2HostProjects([makeProject({ id: "main", title: "Main", workspaceRoot: "/main" })]);
+  chooseNewThreadEnvMode("worktree");
+  addNewThreadFolders(["/main", "/other"]);
+  expect(additionalNewThreadRoots()).toEqual(["/main", "/other"]);
+  chooseNewThreadEnvMode("local");
+  expect(additionalNewThreadRoots()).toEqual(["/other"]);
+});
+
+
+it("restores selected working folders to the same project after a renderer restart", async () => {
+  const project = makeProject({ id: "frontend", title: "Frontend", workspaceRoot: "/frontend" });
+  setGoat2HostProjects([project]);
+  chooseNewThreadEnvMode("worktree");
+  addNewThreadFolders(["/backend", "/docs"]);
+  vi.resetModules();
+  const restarted = await import("./newThreadDraft");
+  restarted.setGoat2HostProjects([{ ...project, workspaceRoot: "/other" }]);
+  expect(restarted.additionalNewThreadRoots()).toEqual([]);
+  restarted.setGoat2HostProjects([project]);
+  expect(restarted.newThreadProject().id).toBe(project.id);
+  expect(restarted.readNewThreadDraft().workspace.envMode).toBe("worktree");
+  expect(restarted.additionalNewThreadRoots()).toEqual(["/backend", "/docs"]);
+  restarted.resetNewThreadWorkspace();
+  vi.resetModules();
+  const empty = await import("./newThreadDraft");
+  empty.setGoat2HostProjects([project]);
+  expect(empty.additionalNewThreadRoots()).toEqual([]);
+});
+
+describe("named folder workspaces", () => {
+  it("uses an unregistered primary as the cwd and remembers the group across new chats and a reload", async () => {
+    setGoat2HostProjects([makeProject({ id: "other", title: "Other", workspaceRoot: "/other" })]);
+    const group = storeFolderWorkspace("  Product  ", ["/work/ui", "/work/server", "/work/ui/", "/Docs ", "/Docs"]);
+    expect(group?.name).toBe("Product");
+    if (!group) throw new Error("workspace was not saved");
+    selectFolderWorkspace(group);
+    expect(newThreadProject().id).toBe(GOAT2_SCRATCH_PROJECT_ID);
+    expect(newThreadCwd()).toBe("/work/ui");
+    expect(additionalNewThreadRoots()).toEqual(["/work/server", "/Docs ", "/Docs"]);
+    resetNewThreadWorkspace();
+    expect(newThreadCwd()).toBe("/work/ui");
+    vi.resetModules();
+    const restarted = await import("./newThreadDraft");
+    restarted.setGoat2HostProjects([]);
+    expect(restarted.readNewThreadDraft().namedWorkspace?.id).toBe(group.id);
+    expect(restarted.newThreadCwd()).toBe("/work/ui");
+    expect(restarted.additionalNewThreadRoots()).toEqual(["/work/server", "/Docs ", "/Docs"]);
+  });
+
+  it("associates a matching primary project without applying its default new-worktree policy", () => {
+    const matching = makeProject({ id: "client", title: "Client", workspaceRoot: "/client/", defaultThreadEnvMode: "worktree" });
+    const group = storeFolderWorkspace("Together", ["/client", "/server"]);
+    if (!group) throw new Error("workspace was not saved");
+    selectFolderWorkspace(group);
+    setGoat2HostProjects([matching]);
+    expect(newThreadProject().id).toBe("client");
+    expect(newThreadWorkspaceStrategy()).toBeUndefined();
+    targetNewThreadMachine({ nodeId: "other-machine", name: "Other" });
+    expect(newThreadCwd()).toBeUndefined();
+    expect(additionalNewThreadRoots()).toEqual([]);
+    targetNewThreadMachine(null);
+    expect(readNewThreadDraft().namedWorkspace).toBeNull();
+    expect(readFolderWorkspace(group.id)).toEqual(group);
+    selectFolderWorkspace(group);
+    targetNewThread({ environmentId: GOAT2_ENVIRONMENT_ID, projectId: GOAT2_SCRATCH_PROJECT_ID });
+    expect(readNewThreadDraft().namedWorkspace).toBeNull();
+    expect(newThreadCwd()).toBeUndefined();
+  });
+
+  it("rejects stale edits and does not automatically restore changed or deleted grants", async () => {
+    const group = storeFolderWorkspace("Before", ["/primary", "/secondary"]);
+    if (!group) throw new Error("workspace was not saved");
+    selectFolderWorkspace(group);
+    const updated = storeFolderWorkspace("After", ["/another", "/primary"], group);
+    expect(updated?.id).toBe(group.id);
+    expect(storeFolderWorkspace("Stale", ["/lost"], group)).toBeNull();
+    expect(newThreadCwd()).toBe("/primary");
+    vi.resetModules();
+    const restarted = await import("./newThreadDraft");
+    restarted.setGoat2HostProjects([]);
+    expect(restarted.readNewThreadDraft().namedWorkspace).toBeNull();
+    expect(readFolderWorkspace(group.id)?.folders).toEqual(["/another", "/primary"]);
+    expect(forgetFolderWorkspace(group.id)).toBe(true);
+    expect(readFolderWorkspace(group.id)).toBeNull();
   });
 });

@@ -277,6 +277,7 @@ async fn setup_two_hosts_seeded(config: PenLinksConfig, seed_run: bool) -> TwoHo
                 request_hash: None,
                 follow_up_mode: FollowUpMode::Steer,
                 engine: EngineConfig {
+                    additional_workspace_roots: None,
                     interaction_mode: None,
                     provider_instance_id: "codex".into(),
                     model_selection: ModelSelection {
@@ -426,6 +427,7 @@ async fn remote_ui_start_holds_cards_and_restores_and_expires_hold() {
     let result = fixture
         .local
         .command(goat2_contracts::ClientFrame::StartThread {
+            additional_workspace_roots: None,
             attachments: None,
             machine: Some(MachineRef {
                 node_id: REMOTE_DEVICE_ID.into(),

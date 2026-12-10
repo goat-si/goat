@@ -58,7 +58,7 @@ export function AutoUpdateSwitches({ local }: { readonly local: FleetAutoUpdateS
   const follows = local?.followsHome;
   const live = host.status === "live";
   // On the desktop app the same switch also governs the app's own updater: off pauses its
-  // installs, on lets it restart into an update once work is idle (its "restart when idle").
+  // installs, on downloads in the background for the next quit.
   const desktop = useDesktopUpdates();
   const app = desktop.state !== null && desktop.state.enabled ? desktop.state : null;
   const runtimes = follows ? local?.runtimes ?? true : host.settings.automaticRuntimeUpdates ?? true;
@@ -66,13 +66,13 @@ export function AutoUpdateSwitches({ local }: { readonly local: FleetAutoUpdateS
   const servers = hostServers && (app === null || app.installPolicy !== "paused");
   const setServers = (checked: boolean) => {
     void host.save("automaticServerUpdates", { automaticServerUpdates: checked });
-    if (app !== null) void desktop.setInstallPolicy(checked ? "restart-when-idle" : "paused");
+    if (app !== null) void desktop.setInstallPolicy(checked ? "install-on-quit" : "paused");
   };
   const error = host.errors.automaticRuntimeUpdates ?? host.errors.automaticServerUpdates;
   return (
     <div
       data-fleet-auto-update-settings=""
-      className="flex flex-col gap-1.5 rounded-lg border border-border/75 bg-muted/25 px-3 py-2"
+      className="flex flex-col gap-1.5 border-t border-border/65 pt-3"
     >
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5">
         <span className="text-xs font-medium text-foreground">{t("fleetUpdates.auto.title")}</span>
@@ -102,9 +102,7 @@ export function AutoUpdateSwitches({ local }: { readonly local: FleetAutoUpdateS
           </label>
         </div>
       </div>
-      <p className="text-xs text-muted-foreground">
-        {follows ? t("fleetUpdates.auto.followsHome", { home: follows }) : t("fleetUpdates.auto.help")}
-      </p>
+      {follows ? <p className="text-xs text-muted-foreground">{t("fleetUpdates.auto.followsHome", { home: follows })}</p> : null}
       {error ? (
         <p role="alert" className="text-xs text-error-foreground">
           {error}

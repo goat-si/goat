@@ -32,6 +32,7 @@ async fn start_in(t: &T, key: &str, cwd: &std::path::Path) -> ThreadId {
     let value = t
         .host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             context_records: None,
             interaction_mode: None,
             attachments: None,

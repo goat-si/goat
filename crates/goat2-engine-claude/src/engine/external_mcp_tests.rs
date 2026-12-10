@@ -172,6 +172,7 @@ for line in sys.stdin:
         ..SessionSpec::new(
             ThreadId::from("thr-claude-mcp"),
             goat2_contracts::EngineConfig {
+                additional_workspace_roots: None,
                 interaction_mode: None,
                 provider_instance_id: goat2_contracts::ProviderInstanceId::from("claudeAgent"),
                 model_selection: goat2_contracts::ModelSelection {
@@ -304,6 +305,7 @@ for line in sys.stdin:
         ..SessionSpec::new(
             ThreadId::from("thr-claude-usage"),
             goat2_contracts::EngineConfig {
+                additional_workspace_roots: None,
                 interaction_mode: None,
                 provider_instance_id: ProviderInstanceId::new("claudeAgent"),
                 model_selection: goat2_contracts::ModelSelection {
@@ -425,6 +427,7 @@ for line in sys.stdin:
         ..SessionSpec::new(
             ThreadId::from("thr-claude-pre-probe"),
             goat2_contracts::EngineConfig {
+                additional_workspace_roots: None,
                 interaction_mode: None,
                 provider_instance_id: ProviderInstanceId::new("claudeAgent"),
                 model_selection: goat2_contracts::ModelSelection {
@@ -595,6 +598,7 @@ for line in sys.stdin:
         ..SessionSpec::new(
             ThreadId::from("thr-claude-bedrock-route"),
             goat2_contracts::EngineConfig {
+                additional_workspace_roots: None,
                 interaction_mode: None,
                 provider_instance_id: ProviderInstanceId::new("claudeAgent-bedrock"),
                 model_selection: goat2_contracts::ModelSelection {
@@ -874,6 +878,7 @@ for line in sys.stdin:
         ..SessionSpec::new(
             ThreadId::from("thr-claude-p2-1"),
             goat2_contracts::EngineConfig {
+                additional_workspace_roots: None,
                 interaction_mode: None,
                 provider_instance_id: ProviderInstanceId::new("claudeAgent"),
                 model_selection: goat2_contracts::ModelSelection {

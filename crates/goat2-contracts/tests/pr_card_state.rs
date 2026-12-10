@@ -325,6 +325,7 @@ fn watch_thread_pr_and_pr_refreshes_frames_are_closed_and_schema_valid() {
         remote_skills: false,
         remote_projects: false,
         remote_delete_archive: false,
+        multi_folder_threads: false,
         remote_side_chat_fork: false,
         remote_more_thread_commands: false,
         remote_thread_workspace: false,

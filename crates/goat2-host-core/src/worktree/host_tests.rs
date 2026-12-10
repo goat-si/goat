@@ -4866,6 +4866,7 @@ mod worktree_safety_tests {
         let bot_tid = ThreadId::new("thr-bot-mcp-no-approve");
         let bot_start = host
             .command(ClientFrame::StartThread {
+                additional_workspace_roots: None,
                 context_records: None,
                 interaction_mode: None,
                 attachments: None,

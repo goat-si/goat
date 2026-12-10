@@ -2511,6 +2511,29 @@ async fn the_subagent_limit_caps_or_removes_agent_at_launch() {
     assert!(default["env"]["CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS"].is_null());
 }
 
+#[tokio::test]
+async fn additional_workspace_roots_reach_the_claude_process() {
+    let run = Run::new("wire/ask_user_question.ndjson");
+    let mut spec = run.spec(MODEL, RuntimeMode::ApprovalRequired, None);
+    let folders = [run.dir.join("shared tools"), run.dir.join("docs")];
+    for folder in &folders {
+        std::fs::create_dir(folder).unwrap();
+    }
+    spec.engine.additional_workspace_roots =
+        Some(folders.iter().map(|p| p.display().to_string()).collect());
+    let handle = goat2_engine_api::EngineFactory::start(&run.factory(), spec)
+        .await
+        .unwrap();
+    handle.session.shutdown().await;
+    let args: Vec<String> = serde_json::from_value(run.starts()[0]["args"].clone()).unwrap();
+    for folder in folders {
+        assert!(
+            args.windows(2)
+                .any(|pair| pair[0] == "--add-dir" && pair[1] == folder.to_string_lossy())
+        );
+    }
+}
+
 /// v1 passes the thread's attachments folder after the cwd (ClaudeAdapterV2.ts:737-743), so
 /// Claude can read attached files outside the workspace.
 #[tokio::test]

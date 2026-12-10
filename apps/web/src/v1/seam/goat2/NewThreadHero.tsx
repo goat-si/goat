@@ -7,13 +7,14 @@
 import { scopeProjectRef } from "@goat/client-runtime/environment";
 import { useEffect } from "react";
 import type { Project as WireProject } from "@goat2/contracts-rs";
+import { DraftHeroProjectHeading } from "../../components/chat/DraftHeroProjectHeading";
 import { DraftHeroHeadline } from "../../components/chat/DraftHeroHeadline";
 import { GoatWordmark } from "../../components/GoatWordmark";
 import type { DraftId } from "../composerDraftStore";
 import { V1Boundary } from "../V1Boundary";
 import type { WorkspaceStrategy } from "@goat2/contracts-rs";
 import { InNewThreadHero } from "./inNewThreadHero";
-import { GOAT2_NEW_THREAD_DRAFT_ID, GOAT2_SCRATCH_PROJECT_ID, newThreadCwd, newThreadDefaultModel, newThreadProject, newThreadWorkspaceStrategy, setGoat2HostProjects, useNewThreadDraft } from "./newThreadDraft";
+import { GOAT2_NEW_THREAD_DRAFT_ID, GOAT2_SCRATCH_PROJECT_ID, additionalNewThreadRoots, newThreadCwd, newThreadDefaultModel, newThreadProject, newThreadWorkspaceStrategy, setGoat2HostProjects, useNewThreadDraft } from "./newThreadDraft";
 
 export function NewThreadHero() {
   const draft = useNewThreadDraft();
@@ -27,11 +28,15 @@ export function NewThreadHero() {
             data-new-thread-logo=""
             className="mb-3 size-7 text-foreground/90"
           />
-          <DraftHeroHeadline
+          {draft.namedWorkspace ? (
+            <DraftHeroProjectHeading projectName={draft.namedWorkspace.name}>
+              <span className="break-words font-medium">{draft.namedWorkspace.name}</span>
+            </DraftHeroProjectHeading>
+          ) : <DraftHeroHeadline
             draftId={GOAT2_NEW_THREAD_DRAFT_ID as DraftId}
             activeProjectRef={scopeProjectRef(project.environmentId, project.id)}
             activeProjectTitle={project.title}
-          />
+          />}
         </div>
       </InNewThreadHero>
     </V1Boundary>
@@ -51,5 +56,16 @@ export function useNewThreadTarget() {
   const project = newThreadProject(draft);
   const modelSelection = newThreadDefaultModel(draft);
   // start_thread projectId (C5-22, P5-W goat2 0f9c7ad; v1 thread.create projectId): a host project, never "No project".
-  return { machine: draft.machine, selectionMachineKey: (draft.machine?.nodeId ?? "") + ":" + draft.machineRevision, providers: draft.remoteProviders, cwd: newThreadCwd(draft), projectId: project.id === GOAT2_SCRATCH_PROJECT_ID ? undefined : project.id, projectTitle: project.title, modelSelection, modelKey: draft.machineRevision + "\n" + project.id + "\n" + JSON.stringify(modelSelection), workspaceStrategy: newThreadWorkspaceStrategy(draft) as WorkspaceStrategy | undefined };
+  return {
+    machine: draft.machine,
+    selectionMachineKey: (draft.machine?.nodeId ?? "") + ":" + draft.machineRevision,
+    providers: draft.remoteProviders,
+    cwd: newThreadCwd(draft),
+    additionalWorkspaceRoots: additionalNewThreadRoots(draft),
+    projectId: project.id === GOAT2_SCRATCH_PROJECT_ID ? undefined : project.id,
+    projectTitle: project.title,
+    modelSelection,
+    modelKey: draft.machineRevision + "\n" + project.id + "\n" + JSON.stringify(modelSelection),
+    workspaceStrategy: newThreadWorkspaceStrategy(draft) as WorkspaceStrategy | undefined,
+  };
 }

@@ -19,6 +19,7 @@ export interface MainQuitContext {
     clearQuittingForUpdate(): void;
     cancelHandOff(): Promise<void>;
     isQuittingForUpdate(): boolean;
+    preservedHost(): { readonly pid: number } | null;
     stopOwnedEngineGroups?(dataDir: string | undefined, ownedPid: number): Promise<void>;
     dispose(): void;
     installOnQuit(): Promise<boolean>;
@@ -42,6 +43,7 @@ export function createMainQuit(ctx: MainQuitContext): {
   let previewClosingForQuit = false;
   let hostStopped = false;
   let quitting = false;
+  let keepHostOnOrdinaryQuit = false;
   let quitFromSignal = false;
 
   async function confirmQuit(ask: boolean): Promise<"stop" | "keep" | "cancel"> {
@@ -115,7 +117,7 @@ export function createMainQuit(ctx: MainQuitContext): {
       clearTimeout(timer);
       if (outcome === "timeout") ctx.log(`browser or passkey close on quit took over ${PREVIEW_CLOSE_ON_QUIT_MS} ms; quitting anyway`);
       try {
-        await updater.installOnQuit();
+        if (!keepHostOnOrdinaryQuit) await updater.installOnQuit();
       } catch (error) {
         ctx.log(`update install on quit failed: ${String(error)}`);
       }
@@ -130,7 +132,7 @@ export function createMainQuit(ctx: MainQuitContext): {
       if (hostStopped) return;
       event.preventDefault();
       if (!ctx.isInstalled()) ctx.abandonSubsystems();
-      if (quitting || ctx.supervisor.state.phase === "stopping") return;
+      if (quitting || (ctx.supervisor.state.phase === "stopping" && !(ctx.isInstalled() && ctx.updater().isQuittingForUpdate()))) return;
       quitting = true;
       const ask = !quitFromSignal && !(ctx.isInstalled() && ctx.updater().isQuittingForUpdate());
       quitFromSignal = false;
@@ -159,6 +161,17 @@ export function createMainQuit(ctx: MainQuitContext): {
           quitFromSignal = false;
           return;
         }
+        const updating = ctx.isInstalled() && ctx.updater().isQuittingForUpdate();
+        const retained = updating ? ctx.updater().preservedHost() : null;
+        if (retained && (ctx.supervisor.state.mode !== "attached" || ctx.supervisor.state.pid !== retained.pid)) {
+          quitting = false;
+          await ctx.updater().cancelHandOff();
+          ctx.log("quit: the retained host changed before the update; keeping the UI open");
+          return;
+        }
+        // An ordinary quit may leave an external or newly detached host behind. Applying a
+        // pending bundle at will-quit would bypass the staged target's compatibility proof.
+        keepHostOnOrdinaryQuit = !updating && ctx.supervisor.state.mode === "attached";
         ctx.log(ctx.supervisor.state.mode === "attached" ? "quit: disconnecting from the host (it keeps running)" : "quit: stopping host group");
         if (ctx.isInstalled()) ctx.cua().dispose();
         ctx.powerGuard.releaseAll();

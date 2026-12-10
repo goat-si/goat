@@ -116,5 +116,5 @@ function WithProviders({ children }: { children: ReactNode }) {
 
 /** The face gallery's faces (board 2D0-1): v1's face engine in a given state. */
 function GalleryFace({ face, size, state }: { face: Parameters<RenderFace>[0]; size: number; state: Parameters<RenderFace>[2] }) {
-  return <V1BotFaceAt shape={face.shape} color={face.color} main={face.main} size={size} place="list" state={state} />;
+  return <V1BotFaceAt shape={face.shape} color={face.color} main={face.main} size={size} place={size === 160 ? "header" : "list"} state={state} />;
 }

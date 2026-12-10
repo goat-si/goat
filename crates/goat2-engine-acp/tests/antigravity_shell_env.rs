@@ -70,6 +70,7 @@ async fn shell_saw_switch() -> String {
         ..SessionSpec::new(
             "t".into(),
             EngineConfig {
+                additional_workspace_roots: None,
                 interaction_mode: None,
                 provider_instance_id: "agent".into(),
                 model_selection: ModelSelection {

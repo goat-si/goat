@@ -26,3 +26,8 @@ pub fn version() -> String {
         .cloned()
         .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_owned())
 }
+
+/// Shared with the desktop packager. Bump on incompatible wire, store, or on-disk helper changes.
+pub fn desktop_host_compatibility() -> &'static str {
+    include_str!("desktop-host-compatibility.txt").trim()
+}

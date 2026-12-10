@@ -71,6 +71,7 @@ fn build_spec(bearer: &str, ext_stdio: &str, ext_http_bare: &str, server_pw: &st
         ..SessionSpec::new(
             ThreadId::from("thr-helper-redact"),
             EngineConfig {
+                additional_workspace_roots: None,
                 interaction_mode: None,
                 provider_instance_id: ProviderInstanceId::from("opencode"),
                 model_selection: ModelSelection {

@@ -181,6 +181,7 @@ async fn start_with_strategy(
     let key = format!("start-{}", uuid::Uuid::new_v4().simple());
     let reply = host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             context_records: None,
             interaction_mode: None,
             req_id: key.clone(),
@@ -502,6 +503,7 @@ async fn status_covers_none_present_and_missing_worktrees() {
     let local_reply = t
         .host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             context_records: None,
             interaction_mode: None,
             req_id: "local".into(),

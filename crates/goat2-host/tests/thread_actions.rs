@@ -633,6 +633,7 @@ async fn eventually(what: &str, f: impl Fn() -> bool) {
 async fn start_thread(t: &T, key: &str, text: Option<&str>) -> ThreadId {
     t.host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             context_records: None,
             interaction_mode: None,
             attachments: None,
@@ -3077,6 +3078,7 @@ async fn deleting_a_thread_never_spawns_hc_when_no_core_is_running() {
 
     let id = host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             context_records: None,
             interaction_mode: None,
             attachments: None,
@@ -3477,6 +3479,7 @@ async fn peer_and_mcp_surfaces_refuse_soft_delete_recovery_commands() {
     // 2. MCP agent surface refuses any soft-delete recovery path via goat_call.
     let agent_thread = host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             context_records: None,
             interaction_mode: None,
             attachments: None,

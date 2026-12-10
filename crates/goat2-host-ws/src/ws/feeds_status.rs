@@ -307,6 +307,7 @@ pub(super) async fn host_status(
                         remote_mark_read: true,
                         remote_thread_commands: true,
                         remote_delete_archive: true,
+                        multi_folder_threads: true,
                         remote_side_chat_fork: true,
                         remote_more_thread_commands: true,
                         remote_thread_workspace: true,

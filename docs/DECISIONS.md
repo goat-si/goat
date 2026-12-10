@@ -214,6 +214,8 @@ Newest at the bottom.
   sidebar's "Search" field is GOAT 1's inline thread search (v1 SidebarThreadHeader "Search threads" + SidebarSearchResultRow),
   not a second palette button. The account icon sits pinned to the bottom of the rail on every screen (home/bots, threads,
   inbox, fleet, settings), never in the middle of the icon list.
+  The 2026-12-10 [workspace rail order decision](design/devlog/2026-12-10-workspace-rail-order.md) supersedes the fixed
+  account position. Account starts in its original dock and moves when the person reorders it.
 
 - Subagents open in the right panel; Full View promotes to the main view (Jun, owner 2026-12-01 13:16).
 

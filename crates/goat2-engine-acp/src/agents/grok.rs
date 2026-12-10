@@ -753,6 +753,7 @@ mod tests {
             ..SessionSpec::new(
                 "t".into(),
                 EngineConfig {
+                    additional_workspace_roots: None,
                     interaction_mode: None,
                     provider_instance_id: "grok".into(),
                     model_selection: ModelSelection {
@@ -847,6 +848,7 @@ mod tests {
             ..SessionSpec::new(
                 "thr-grok-slot".into(),
                 EngineConfig {
+                    additional_workspace_roots: None,
                     interaction_mode: None,
                     provider_instance_id: "grok".into(),
                     model_selection: ModelSelection {
@@ -926,6 +928,7 @@ mod tests {
             ..SessionSpec::new(
                 "thr-symlink".into(),
                 EngineConfig {
+                    additional_workspace_roots: None,
                     interaction_mode: None,
                     provider_instance_id: "grok".into(),
                     model_selection: ModelSelection {
@@ -995,6 +998,7 @@ mod tests {
             ..SessionSpec::new(
                 "thr-private".into(),
                 EngineConfig {
+                    additional_workspace_roots: None,
                     interaction_mode: None,
                     provider_instance_id: "grok-private".into(),
                     model_selection: ModelSelection {

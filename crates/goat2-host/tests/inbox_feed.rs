@@ -205,6 +205,7 @@ fn quiet_thread(title: &str) -> goat2_contracts::ThreadCreated {
         bot_id: None,
         parent: None,
         engine: goat2_contracts::EngineConfig {
+            additional_workspace_roots: None,
             interaction_mode: None,
             provider_instance_id: "codex".into(),
             model_selection: goat2_contracts::ModelSelection {
@@ -986,6 +987,7 @@ async fn inbox_cost_with_2000_cards_and_50_open_requests() {
             bot_id: None,
             parent: None,
             engine: EngineConfig {
+                additional_workspace_roots: None,
                 interaction_mode: None,
                 provider_instance_id: "codex".into(),
                 model_selection: goat2_contracts::ModelSelection {

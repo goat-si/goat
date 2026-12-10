@@ -38,6 +38,7 @@ pub(crate) struct Fixture {
 
 fn engine(dir: &tempfile::TempDir, kind_model: &str) -> EngineConfig {
     EngineConfig {
+        additional_workspace_roots: None,
         interaction_mode: None,
         provider_instance_id: "codex".into(),
         model_selection: ModelSelection {

@@ -58,6 +58,7 @@ function Get-RegisteredDir {
 }
 
 function Start-App([string]$Path) {
+  if ($Activation -eq 'none') { return }
   try {
     $info = New-Object System.Diagnostics.ProcessStartInfo
     $info.FileName = $Path
@@ -178,7 +179,14 @@ function Get-Blocker([string]$Dir) {
 # whose verified executable image path lies inside $Dir. Never kills unrelated system OpenConsole.exe.
 function Stop-OwnedInstallSidecars([string]$Dir) {
   $prefix = $Dir.TrimEnd('\') + '\'
-  $allowed = @('goat2-host', 'goat2-pen', 'cua-driver')
+  # A service-managed or newer GOAT host may use this same install folder. Its
+  # executable path proves where it came from, not that we own or may stop its runs.
+  foreach ($hostProcess in @(Get-Process -Name 'goat2-host' -ErrorAction SilentlyContinue)) {
+    try {
+      if ($hostProcess.MainModule.FileName.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) { return }
+    } catch { return }
+  }
+  $allowed = @('goat2-pen', 'cua-driver')
   foreach ($p in (Get-Process)) {
     $path = $null
     try { $path = $p.Path } catch { }
@@ -259,6 +267,19 @@ function Write-Result([int]$HelperExitCode, [string]$Reason, [string]$Dir = '', 
 
 try { [IO.File]::Delete($ResultPath) } catch { }
 
+# A busy host may refuse the atomic idle-stop after this helper signaled ready.
+# The unique ready name binds cancellation to just this install attempt.
+function Exit-IfCancelled {
+  $cancel = $ReadyPath + '.cancel'
+  if ([IO.File]::Exists($cancel)) {
+    Dispose-Watched
+    Release-Lock
+    [IO.File]::Delete($cancel)
+    Write-Log 'cancelled before install; keeping the running version'
+    exit 0
+  }
+}
+
 $installDir = ''
 try {
   $installDir = Get-InstallDir
@@ -270,7 +291,14 @@ try {
     if ($null -ne $w.Proc) {
       $remainingMs = [int][Math]::Max(0, ($deadline - [DateTime]::UtcNow).TotalMilliseconds)
       if ($remainingMs -gt 0) {
-        try { [void]$w.Proc.WaitForExit($remainingMs) } catch { }
+        try {
+          while (-not $w.Proc.WaitForExit([Math]::Min(250, $remainingMs))) {
+            Exit-IfCancelled
+            $remainingMs = [int][Math]::Max(0, ($deadline - [DateTime]::UtcNow).TotalMilliseconds)
+            if ($remainingMs -eq 0) { break }
+          }
+        } catch { }
+        Exit-IfCancelled
       }
     }
   }
@@ -278,6 +306,7 @@ try {
   $sidecarGraceDone = $false
   $blocker = Get-Blocker $installDir
   while ($null -ne $blocker -and [DateTime]::UtcNow -lt $deadline) {
+    Exit-IfCancelled
     if (-not $sidecarGraceDone -and -not (Test-Watched $appPid)) {
       Start-Sleep -Milliseconds 1500
       Stop-OwnedInstallSidecars $installDir
@@ -340,6 +369,7 @@ try {
   [void](Wait-FileShareProbe ([IO.Path]::Combine($installDir, $ExeName)))
   [void](Wait-FileShareProbe ([IO.Path]::Combine($installDir, 'resources\bin\goat2-host.exe')))
 
+  Exit-IfCancelled
   Write-Log 'running the installer silently'
   $info = New-Object System.Diagnostics.ProcessStartInfo
   $info.FileName = $SetupPath

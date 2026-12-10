@@ -71,6 +71,8 @@ pub struct InitializeResponse {
 #[serde(rename_all = "camelCase")]
 pub struct ThreadStartParams {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub runtime_workspace_roots: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
@@ -95,6 +97,8 @@ pub struct ThreadStartParams {
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadResumeParams {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub runtime_workspace_roots: Option<Vec<String>>,
     pub thread_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
@@ -378,6 +382,7 @@ pub fn goat_mcp_config(url: &str, token: &str) -> Map<String, Value> {
 /// `thread/resume` params, so recorded frames and driver frames are built the same way.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ThreadOptions {
+    pub runtime_workspace_roots: Option<Vec<String>>,
     pub model: Option<String>,
     pub cwd: String,
     pub approval_policy: Option<String>,
@@ -469,6 +474,7 @@ impl ThreadOptions {
         ThreadStartParams {
             model: self.model.clone(),
             cwd: Some(self.cwd.clone()),
+            runtime_workspace_roots: self.runtime_workspace_roots.clone(),
             approval_policy: self.approval_policy.clone().map(Value::String),
             sandbox: self.sandbox.clone(),
             config: self.config(),
@@ -483,6 +489,7 @@ impl ThreadOptions {
             thread_id: thread_id.into(),
             model: self.model.clone(),
             cwd: Some(self.cwd.clone()),
+            runtime_workspace_roots: self.runtime_workspace_roots.clone(),
             approval_policy: self.approval_policy.clone().map(Value::String),
             sandbox: self.sandbox.clone(),
             config: self.config(),

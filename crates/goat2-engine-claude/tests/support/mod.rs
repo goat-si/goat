@@ -98,6 +98,7 @@ impl Run {
             ..SessionSpec::new(
                 ThreadId::from("thread-1"),
                 EngineConfig {
+                    additional_workspace_roots: None,
                     interaction_mode: None,
                     provider_instance_id: ProviderInstanceId::from("claudeAgent"),
                     model_selection: selection(model),

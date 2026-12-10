@@ -31,6 +31,7 @@ export const RailHostPressureWarning = memo(function RailHostPressureWarning() {
             <button
               type="button"
               aria-label={title}
+              data-rail-hover-target=""
               data-host-pressure={strained.map((entry) => entry.nodeId).join(" ")}
               className="inline-flex size-[var(--chrome-control-size)] shrink-0 cursor-pointer items-center justify-center rounded-lg bg-sidebar-control-surface text-warning outline-hidden ring-ring transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-inset"
             />

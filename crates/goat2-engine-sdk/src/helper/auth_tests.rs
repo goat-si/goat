@@ -165,6 +165,7 @@ fn initialize_params_serializes_external_mcp_servers_and_skips_builtin_goat() {
         ..SessionSpec::new(
             ThreadId::from("thr-sdk-1"),
             EngineConfig {
+                additional_workspace_roots: None,
                 interaction_mode: None,
                 provider_instance_id: ProviderInstanceId::from("cursor"),
                 model_selection: ModelSelection {
@@ -281,6 +282,7 @@ fn opencode_external_server_fields_wire_into_initialize_probe_and_generate_text(
         ..SessionSpec::new(
             ThreadId::from("thr_oc"),
             EngineConfig {
+                additional_workspace_roots: None,
                 interaction_mode: None,
                 provider_instance_id: ProviderInstanceId::from("opencode"),
                 model_selection: ModelSelection {
@@ -354,6 +356,7 @@ fn initialize_params_includes_skills_and_safe_env_without_secrets() {
     let mut spec = SessionSpec::new(
         ThreadId::new("th-sdk-skills"),
         EngineConfig {
+            additional_workspace_roots: None,
             interaction_mode: None,
             provider_instance_id: ProviderInstanceId::new("cursor"),
             model_selection: ModelSelection {

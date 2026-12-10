@@ -130,13 +130,14 @@ if (modes.has("grandchild")) {
 }
 const startedAt = Date.now();
 let stopping = false;
+let releasedForUpdate = false;
 if (process.env.FAKE_HOST_EOF_STOPS === "1" && hostJson) {
   process.stdin.on("end", () => {
     let owner = "app";
     try {
       owner = currentRecord()?.owner ?? "app";
     } catch {}
-    if (owner === "service") return; // detached: the app going does not end it
+    if (owner === "service" || releasedForUpdate) return; // detached: the app going does not end it
     stopping = true;
     try {
       if (JSON.parse(readFileSync(hostJson, "utf8")).instance === instance) rmSync(hostJson);
@@ -160,6 +161,11 @@ const server = createServer((req, res) => {
         res.writeHead(200, { "content-type": "application/json" });
         res.end(JSON.stringify({ busyThreads: busyNow(), detached: record.owner === "service" }));
       }, Number(process.env.FAKE_HOST_LIFECYCLE_DELAY_MS ?? 0));
+    }
+    if (req.method === "POST" && req.url === "/lifecycle/release-for-update") {
+      if (record.instance !== req.headers["x-goat-host-instance"] || record.owner !== "app" || stopping) return void res.writeHead(409).end();
+      releasedForUpdate = true;
+      return void res.writeHead(200).end();
     }
     if (req.method === "POST" && req.url === "/lifecycle/detach") {
       if (stopping) {
@@ -245,7 +251,7 @@ const server = createServer((req, res) => {
         owner = "app";
       }
     }
-    const health = { ok: true, pid: process.pid, instance: answered, generation, owner, pgid: Number(process.env.FAKE_HOST_PGID ?? process.pid) };
+    const health = { ok: true, version: process.env.FAKE_HOST_VERSION ?? "0.0.0", desktopHostCompatibility: "test-epoch", pid: process.pid, instance: answered, generation, owner, pgid: Number(process.env.FAKE_HOST_PGID ?? process.pid) };
     if (appOwnerId !== "") {
       Object.assign(health, { ownerId: appOwnerId, startedAtMs: startedAt, dataDir: process.env.FAKE_HOST_HEALTH_DATA_DIR ?? dataDir });
     }

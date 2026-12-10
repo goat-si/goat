@@ -12,7 +12,7 @@ import { fleetUpdateProbe } from "../../../../host/fleetUpdateProbe.ts";
 import { requestFleetApply, requestFleetCheck } from "./fleetUpdateRequests.ts";
 import type { FleetUpdateCheckAnswer } from "../../../../host/fleetUpdateRpc.ts";
 import { useWebT } from "../../../../i18n/index.ts";
-import { RefreshCwIcon, XIcon } from "../../../components/solar";
+import { CodeIcon, RefreshCwIcon, XIcon } from "../../../components/solar";
 import { Button } from "../../../components/ui/button";
 import {
   Dialog,
@@ -100,17 +100,18 @@ export function UpdateEverythingDialog({
   const desktopAppNeedsUpdate =
     inDesktopApp && (appHasUpdate || ((appStatus === "error" || appStatus === "error_retryable") &&
       (desktop.state?.errorContext === "download" || desktop.state?.errorContext === "install" || desktop.state?.availableVersion !== null)));
-  const appReadyToRestart = inDesktopApp && (desktop.summary.actionKind === "install" || desktop.restartingPending);
+  const appReadyToRestart = inDesktopApp && (appStatus === "ready" || appStatus === "downloaded" || desktop.restartingPending);
 
   const [check, setCheck] = useState<FleetUpdateCheckResult | null>(() => initialCheck && withAppRow(initialCheck));
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() =>
     initialCheck ? mergeFleetUpdateCheckSelection(null, withAppRow(initialCheck), new Set(), {}) : new Set(),
   );
   const [rowProgress, setRowProgress] = useState<RowProgressMap>({});
-  const [activeTab, setActiveTab] = useState<FleetUpdateTab>(() =>
+  const [inventoryTab, setInventoryTab] = useState<FleetUpdateTab>(() =>
     initialTab ?? resolveDefaultActiveTab(initialCheck, {}),
   );
   const [userPickedTab, setUserPickedTab] = useState<boolean>(initialTab !== undefined);
+  const activeTab = !userPickedTab && appHasUpdate ? "app_and_servers" : inventoryTab;
   const [loadingCheck, setLoadingCheck] = useState<boolean>(false);
   const [checkError, setCheckError] = useState<string | null>(null);
   const [pollStopped, setPollStopped] = useState<boolean>(false);
@@ -222,7 +223,7 @@ export function UpdateEverythingDialog({
       mergeFleetUpdateCheckSelection(prevCheck, nextCheck, prevSelected, rowProgressRef.current),
     );
     if (!userPickedTabRef.current) {
-      setActiveTab(resolveDefaultActiveTab(nextCheck, rowProgressRef.current));
+      setInventoryTab(resolveDefaultActiveTab(nextCheck, rowProgressRef.current));
     }
     setPollStopped(client ? fleetUpdateProbe(client).getSnapshot().stopped : false);
     publishSnapshot(nextCheck, rowProgressRef.current);
@@ -265,7 +266,15 @@ export function UpdateEverythingDialog({
   const appAndServerItems = check?.appAndServers
     ?? (inDesktopApp ? withAppRow({ checkedAt: "", checkingMore: true, appAndServers: [], runtimes: [] }).appAndServers : []);
   const sortedAppAndServers = sortAppServerItemsForDisplay(appAndServerItems);
-  const shownAppAndServers = sortedAppAndServers.filter((item) => isAppServerRowShown(item, rowProgress[item.id]));
+  const developmentApp = inDesktopApp && desktop.state?.channel === "dev" && desktop.state.status === "disabled"
+    && !desktop.state.errorContext && !desktop.state.installationNotice && !desktop.actionError && !desktop.summary.failureNotice;
+  // Only the local development host's explicit missing-feed response is expected. Keep release
+  // builds, remote hosts, permission and network failures, and apply results visible.
+  const developmentServer = developmentApp && sortedAppAndServers.find((item) => item.kind === "server" &&
+    isThisMachineItem(item) && item.currentVersion === "0.0.0" && !item.targetVersion &&
+    item.status === "error" && item.error === "release base URL not configured" && !rowProgress[item.id]);
+  const shownAppAndServers = sortedAppAndServers.filter((item) => isAppServerRowShown(item, rowProgress[item.id]) &&
+    item !== developmentServer && !(developmentApp && isDesktopManagedAppItem(item) && isThisMachineItem(item)));
   const allAppServerIds = selectableAppServerIds(sortedAppAndServers, rowProgress, { hubNeedsUpdate: hubUpdatePending });
   const allAppServersState = selectAllState(allAppServerIds, selectedIds);
   const hasBlockedChildServers =
@@ -287,7 +296,7 @@ export function UpdateEverythingDialog({
 
   const handleSelectTab = (tab: FleetUpdateTab) => {
     setUserPickedTab(true);
-    setActiveTab(tab);
+    setInventoryTab(tab);
   };
 
   const handleTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
@@ -588,7 +597,7 @@ export function UpdateEverythingDialog({
     <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogPopup
         showCloseButton={false}
-        className="max-w-xl"
+        className="max-w-lg"
         data-fleet-update-dialog=""
         onKeyDown={(event) => {
           if (event.key === "Escape") {
@@ -597,11 +606,20 @@ export function UpdateEverythingDialog({
           }
         }}
       >
-        <DialogHeader className="gap-3 pb-3">
-          <div className="flex items-center justify-between gap-2">
-            <DialogTitle className="text-base font-semibold tracking-tight text-foreground">
+        <DialogHeader className="gap-3 px-5 pt-4 pb-2">
+          <div className="flex items-center gap-2">
+            <DialogTitle className="min-w-0 flex-1 text-base font-semibold tracking-tight text-foreground">
               {t("fleetUpdates.dialog.title")}
             </DialogTitle>
+            <Button type="button" size="xs" variant="ghost-muted" data-fleet-refresh="" disabled={isApplying || unsupported}
+              onClick={() => {
+                void runCheck({ force: true });
+                if (desktop.state?.enabled && !desktop.restartingPending &&
+                  ["idle", "up-to-date", "up_to_date"].includes(desktop.state.status)) void desktop.checkForUpdate();
+              }}>
+              <RefreshCwIcon className="size-3.5" aria-hidden />
+              {t("fleetUpdates.dialog.refresh")}
+            </Button>
             <Button
               type="button"
               size="icon-xs"
@@ -617,7 +635,7 @@ export function UpdateEverythingDialog({
           <div
             role="tablist"
             aria-label={t("fleetUpdates.dialog.tabsAriaLabel")}
-            className="grid grid-cols-2 gap-1 rounded-lg border border-border/80 bg-muted/45 p-0.5"
+            className="flex items-center gap-4 border-b border-border/75"
           >
             {TAB_ORDER.map((tab, index) => {
               const selected = activeTab === tab;
@@ -642,15 +660,15 @@ export function UpdateEverythingDialog({
                   onClick={() => handleSelectTab(tab)}
                   onKeyDown={(event) => handleTabKeyDown(event, index)}
                   className={cn(
-                    "inline-flex items-center justify-center gap-2 rounded-md px-3 py-1.5 text-xs font-medium transition-colors",
+                    "inline-flex items-center justify-center gap-1.5 border-b-2 px-0.5 py-2 text-xs font-medium transition-colors",
                     "focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring",
                     selected
-                      ? "bg-background text-foreground shadow-xs"
-                      : "text-muted-foreground hover:text-foreground",
+                      ? "border-foreground text-foreground"
+                      : "border-transparent text-muted-foreground hover:text-foreground",
                   )}
                 >
                   <span>{label}</span>
-                  <span
+                  {count > 0 && <span
                     data-fleet-tab-count={tab}
                     className={cn(
                       "inline-flex min-w-5 items-center justify-center rounded-full px-1.5 py-0.25 text-[11px] font-medium tabular-nums",
@@ -660,7 +678,7 @@ export function UpdateEverythingDialog({
                     )}
                   >
                     {count}
-                  </span>
+                  </span>}
                 </button>
               );
             })}
@@ -683,10 +701,7 @@ export function UpdateEverythingDialog({
           ) : null}
         </DialogHeader>
 
-        <DialogPanel className="gap-3 pt-1">
-          {check !== null && !unsupported ? (
-            <AutoUpdateSwitches local={check.autoUpdate?.find((entry) => entry.host === "local")?.state ?? null} />
-          ) : null}
+        <DialogPanel className="space-y-3 px-5 pb-4 pt-1">
           {activeTab === "runtimes" || check === null ? null : (
             <MachineCheckNotices check={check} disabled={loadingCheck} onRetry={(host) => void runCheck({ force: true, hosts: [host] })} />
           )}
@@ -722,7 +737,20 @@ export function UpdateEverythingDialog({
               data-fleet-panel="app_and_servers"
               className="flex flex-col gap-3"
             >
-              {shownAppAndServers.length === 0 ? (
+              {developmentApp && (
+                <section data-fleet-development-build="" className="flex items-start gap-3 rounded-lg bg-muted/35 px-3 py-3">
+                  <span className="grid size-8 shrink-0 place-items-center rounded-md border border-border/70 bg-background text-muted-foreground">
+                    <CodeIcon className="size-4" aria-hidden />
+                  </span>
+                  <div className="min-w-0">
+                    <h3 className="text-sm font-medium text-foreground">{t("fleetUpdates.desktopApp.development")}</h3>
+                    <p className="mt-0.5 break-keep text-xs leading-relaxed text-muted-foreground">
+                      {t(developmentServer ? "fleetUpdates.desktopApp.developmentLocal" : "fleetUpdates.desktopApp.developmentApp")}
+                    </p>
+                  </div>
+                </section>
+              )}
+              {shownAppAndServers.length === 0 ? developmentApp ? null : (
                 <div
                   data-fleet-empty="app_and_servers"
                   className="flex flex-col items-center gap-2 rounded-lg border border-border/70 bg-muted/20 px-4 py-6 text-center"
@@ -730,16 +758,6 @@ export function UpdateEverythingDialog({
                   <p className="text-xs text-muted-foreground">
                     {t("fleetUpdates.dialog.emptyAppAndServers")}
                   </p>
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="outline"
-                    disabled={loadingCheck}
-                    onClick={() => void runCheck({ force: true })}
-                  >
-                    <RefreshCwIcon className="size-3" aria-hidden />
-                    {t("fleetUpdates.dialog.refresh")}
-                  </Button>
                 </div>
               ) : (
                 <div className="flex flex-col gap-2">
@@ -762,6 +780,7 @@ export function UpdateEverythingDialog({
                         key={item.id}
                         item={item}
                         desktop={inDesktopApp && isThisMachineItem(item) ? desktop : null}
+                        installInFooter={footerRestarts && isThisMachineItem(item)}
                       />
                     ) : (
                       <AppServerRow
@@ -800,16 +819,6 @@ export function UpdateEverythingDialog({
                       ? t("fleetUpdates.dialog.emptyRuntimesUnverified")
                       : t("fleetUpdates.dialog.emptyRuntimes")}
                   </p>
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="outline"
-                    disabled={loadingCheck}
-                    onClick={() => void runCheck({ force: true })}
-                  >
-                    <RefreshCwIcon className="size-3" aria-hidden />
-                    {t("fleetUpdates.dialog.refresh")}
-                  </Button>
                 </div>
               ) : (
                 <div className="flex flex-col gap-2">
@@ -940,12 +949,12 @@ export function UpdateEverythingDialog({
               {t("fleetUpdates.dialog.orderEnforcedNote")}
             </p>
           ) : null}
+          {check !== null && !unsupported ? (
+            <AutoUpdateSwitches local={check.autoUpdate?.find((entry) => entry.host === "local")?.state ?? null} />
+          ) : null}
         </DialogPanel>
 
-        <DialogFooter className="flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <p className="text-xs leading-relaxed text-muted-foreground">
-            {t("fleetUpdates.dialog.footerNote")}
-          </p>
+        {(footerRestarts || selectedCount > 0 || isApplying) && <DialogFooter className="flex-row justify-end gap-2 px-5 py-3">
           <div className="flex shrink-0 items-center justify-end gap-2">
             <Button
               type="button"
@@ -977,7 +986,7 @@ export function UpdateEverythingDialog({
               )}
             </Button>
           </div>
-        </DialogFooter>
+        </DialogFooter>}
       </DialogPopup>
       <ForceUpdateConfirm
         request={forceRequest}

@@ -1012,7 +1012,11 @@ machine?: MachineRef, } | { "type": "merge_back", reqId: string, clientRequestId
 /**
  * Route to the thread owner when remoteMergeAndReceipts is advertised.
  */
-machine?: MachineRef, } | { "type": "start_thread", reqId: string, clientRequestId: string, kind: ThreadKindKnown, title?: string, botId?: BotId, parent?: ThreadId, sideChatOf?: ThreadId,
+machine?: MachineRef, } | { "type": "start_thread",
+/**
+ * Additional local folders for the same agent session; cwd stays primary.
+ */
+additionalWorkspaceRoots?: Array<string>, reqId: string, clientRequestId: string, kind: ThreadKindKnown, title?: string, botId?: BotId, parent?: ThreadId, sideChatOf?: ThreadId,
 /**
  * Destination machine; omitted for the local host. If offline, the UI keeps the send
  * queued. It never automatically resends; `clientRequestId` makes execution at most once.

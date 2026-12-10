@@ -63,7 +63,7 @@ export abstract class FakeHostStartCommands extends FakeHostFeeds {
           const support = providers.find((p) => p.instanceId === modelSelection.instanceId)?.planMode;
           if (!support?.supported) return this.fail("not_allowed", support?.reason ?? "the selected provider does not support Plan mode");
         }
-        card.engine = { ...card.engine, providerInstanceId: modelSelection.instanceId, modelSelection, runtimeMode: frame.runtimeMode ?? main?.engine.runtimeMode ?? card.engine.runtimeMode, interactionMode: mode };
+        card.engine = { ...card.engine, ...(frame.additionalWorkspaceRoots?.length ? { additionalWorkspaceRoots: frame.additionalWorkspaceRoots } : {}), providerInstanceId: modelSelection.instanceId, modelSelection, runtimeMode: frame.runtimeMode ?? main?.engine.runtimeMode ?? card.engine.runtimeMode, interactionMode: mode };
         card.interactionMode = mode;
         if (frame.workspaceStrategy !== undefined) {
           // Without a cwd the host prepares in the main thread's folder (side chat) or its default folder (commands.rs).

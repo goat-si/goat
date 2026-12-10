@@ -167,6 +167,7 @@ export interface DesktopUpdateState {
   readonly message: string | null;
   readonly errorContext: "check" | "download" | "install" | null;
   readonly canRetry: boolean;
+  readonly pendingRestartWorkCount?: number | null;
   readonly pendingRestartReason: "running-work" | "busy" | "unknown" | "paused" | null;
 }
 
@@ -366,6 +367,7 @@ export interface Goat2DesktopBridge {
   openInEditor?(input: DesktopOpenInEditorInput): Promise<void>;
   revealInFinder?(path: string): Promise<void>;
   pickFolder?(options?: { readonly initialPath?: string }): Promise<string | null>;
+  pickFolders?(options?: { readonly initialPath?: string }): Promise<string[]>;
   cloneRepository?(input: {
     readonly url: string;
     readonly destination: string;

@@ -12,6 +12,22 @@ All three macOS desktop channels are isolated by bundle ID, URL scheme, data dir
 | **Nightly** | `GOAT 2 (Nightly)` | `si.goat.goat2.nightly` | `goat2-nightly://app` | `~/.goat2` (Release Pen channel) | `3874` | `https://raw.githubusercontent.com/goat-si/goat2-releases/main/feeds/nightly.json` |
 | **Release (stable)** | `GOAT 2` | `si.goat.goat2` | `goat2://app` | `~/.goat2-release` (Release Pen channel) | `3875` | `https://raw.githubusercontent.com/goat-si/goat2-releases/main/feeds/latest.json` |
 
+## Skipping releases while retaining chat state
+
+A release candidate must read the existing channel profile directly. Users can skip intermediate installers. Keep the channel's Electron origin, user-data directory, composer storage keys and host data directory stable. Chat history is authoritative in `threads/<id>/goat.jsonl`; `card.json` and the search/list indexes are derived. A migration that requires a new disk format must ship a reader for the previous format and keep its test input unchanged.
+
+The Linux x64 packaging job runs the candidate host against tagged profiles before assembly. It selects the previous, third previous, tenth previous and oldest available release in each train among tagged ancestors, with the first supported Nightly floor at `goat2-v0.1.0-nightly.20261204.1`. It seeds the tagged frozen chat log and card, reads back the original thread ID, epoch, user messages, assistant reply and working directory through the real host WebSocket, and checks that the original log prefix survives. It also uses the tagged composer store's writer and today's reader to round-trip unsent text in a new chat and an existing chat. A missing tag history or failed assertion fails the packaging job. The gate requires a full checkout of release tags.
+
+Run the gate from the candidate checkout after installing workspace dependencies and building its host:
+
+```sh
+node apps/web/scripts/check-release-upgrade.mjs /absolute/path/to/candidate/goat2-host [candidate-release-tag]
+```
+
+Use the checked-in `crates/goat2-host-kit/src/desktop-host-compatibility.txt` epoch to decide whether a new desktop can keep a running host. Bump the epoch in the same change as an incompatible UI/host wire, store or helper change. Newly used features must be gated for hosts at the current epoch that have not shipped them. Package metadata and the host health response must report the matching epoch before a busy handoff. An unknown combination waits for idle. The target release still needs its own OS-specific signature, installation and relaunch checks.
+
+The renderer stores unsent text, large pastes and mention metadata locally. A new local draft restores its additional folders and checkout only to the original project ID and folder. The live update handoff waits for in-memory files/images, unfinished text composition, a queued-message edit, or failed draft storage. An older renderer can recover only state its own version wrote. Historical compatibility tests use committed format samples and the tagged producer, not an exhaustive replay of every user's profile or a signed installer run on each OS.
+
 ## Supported Platforms & Runner Routing
 
 Every nightly and stable release builds all 5 OS/architecture targets from the exact immutable `goat2` commit SHA:

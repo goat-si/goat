@@ -672,6 +672,7 @@ pub(super) async fn execute_remote_launch(
                 parent: None,
                 launched_by,
                 engine: EngineConfig {
+                    additional_workspace_roots: None,
                     interaction_mode,
                     provider_instance_id: selection.instance_id.clone(),
                     model_selection: selection.clone(),

@@ -31,6 +31,7 @@ async fn opencode_turn_projects_valid_items() {
     let spec = SessionSpec::new(
         ThreadId::from("opencode-test"),
         EngineConfig {
+            additional_workspace_roots: None,
             interaction_mode: None,
             provider_instance_id: ProviderInstanceId::from("opencode"),
             model_selection: model.clone(),
@@ -171,6 +172,7 @@ async fn compaction_item_crosses_helper_before_turn_completion() {
     let spec = SessionSpec::new(
         ThreadId::from("opencode-compaction"),
         EngineConfig {
+            additional_workspace_roots: None,
             interaction_mode: None,
             provider_instance_id: ProviderInstanceId::from("opencode"),
             model_selection: model.clone(),

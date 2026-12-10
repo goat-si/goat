@@ -61,6 +61,7 @@ export function useGoatBotFaceMotion(
   state: GoatBotFaceState | undefined,
   place: { readonly rank: number; readonly since: number | null } | undefined,
 ): {
+  readonly interactive: boolean;
   readonly watch: (element: HTMLElement | null) => (() => void) | undefined;
   readonly motion: FaceMotion | null;
 } {
@@ -98,6 +99,7 @@ export function useGoatBotFaceMotion(
   }, [eligible, label, rank, since]);
   const owner = useSyncExternalStore(faceMotionArbiter.subscribe, faceMotionArbiter.owner);
   return {
+    interactive: onScreen && pageVisible && !reducedMotion && state !== "sleeping",
     watch,
     motion: eligible && owner === label && state !== undefined ? goatBotFaceMotion(state) : null,
   };

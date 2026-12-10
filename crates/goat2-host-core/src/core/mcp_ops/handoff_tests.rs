@@ -44,6 +44,7 @@ fn test_host_with_app(
             parent: None,
             launched_by: None,
             engine: goat2_contracts::EngineConfig {
+                additional_workspace_roots: None,
                 interaction_mode: None,
                 provider_instance_id: "codex".into(),
                 model_selection: ModelSelection {
@@ -592,6 +593,7 @@ async fn screen_host_refuses_forged_previous_turn_and_other_thread_references() 
             parent: None,
             launched_by: None,
             engine: goat2_contracts::EngineConfig {
+                additional_workspace_roots: None,
                 interaction_mode: None,
                 provider_instance_id: "codex".into(),
                 model_selection: ModelSelection {
@@ -937,6 +939,7 @@ async fn screen_run_availability_reports_phone_readiness_when_phone_engine_confi
             parent: None,
             launched_by: None,
             engine: goat2_contracts::EngineConfig {
+                additional_workspace_roots: None,
                 provider_instance_id: "codex".into(),
                 model_selection: ModelSelection {
                     instance_id: "codex".into(),
@@ -1364,6 +1367,7 @@ async fn handoff_create_opens_secret_request_and_withdraw_closes_it_cleanly() {
             parent: None,
             launched_by: None,
             engine: goat2_contracts::EngineConfig {
+                additional_workspace_roots: None,
                 interaction_mode: None,
                 provider_instance_id: "codex".into(),
                 model_selection: ModelSelection {

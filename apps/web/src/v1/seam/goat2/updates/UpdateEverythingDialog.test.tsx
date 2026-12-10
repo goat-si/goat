@@ -315,7 +315,7 @@ describe("UpdateEverythingDialog", () => {
     expect(dialog.querySelector("[data-fleet-update-apply]")?.textContent).toBe("Update 1");
     // Deselect server:studio-mac before poll arrives
     act(() => { getRowCheckbox("server:studio-mac").click(); });
-    expect(dialog.querySelector("[data-fleet-update-apply]")?.textContent).toBe("Update 0");
+    expect(dialog.querySelector("[data-fleet-update-apply]")).toBeNull();
     await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
     expect(transport.framesOf("fleet_update_check")).toHaveLength(2);
     act(() => {
@@ -340,25 +340,23 @@ describe("UpdateEverythingDialog", () => {
     expect(getRowCheckbox("server:mini-2").getAttribute("aria-checked")).toBe("true");
     expect(dialog.querySelector("[data-fleet-update-apply]")?.textContent).toBe("Update 1");
   });
-  it("checks actionable rows by default per tab, decrements tab-scoped Update N, and disables Update 0", async () => {
+  it("checks actionable rows by default per tab, decrements tab-scoped Update N, and hides the action for an empty selection", async () => {
     await mountOpenDialog(makeCheck({ appAndServers: [makeApp(), makePrepare()], runtimes: [makeRuntime()] }));
     const dialog = getDialog();
-    const applyBtn = dialog.querySelector<HTMLButtonElement>("[data-fleet-update-apply]");
-    expect(applyBtn?.textContent).toBe("Update 1");
-    expect(applyBtn?.disabled).toBe(false);
+    const applyBtn = () => dialog.querySelector<HTMLButtonElement>("[data-fleet-update-apply]");
+    expect(applyBtn()?.textContent).toBe("Update 1");
+    expect(applyBtn()?.disabled).toBe(false);
     expect(getRowCheckbox("app:local").getAttribute("aria-checked")).toBe("true");
     act(() => { getRowCheckbox("app:local").click(); });
-    expect(applyBtn?.textContent).toBe("Update 0");
-    expect(applyBtn?.disabled).toBe(true);
+    expect(applyBtn()).toBeNull();
     act(() => { getTab("runtimes").click(); });
-    expect(applyBtn?.textContent).toBe("Update 1");
-    expect(applyBtn?.disabled).toBe(false);
+    expect(applyBtn()?.textContent).toBe("Update 1");
+    expect(applyBtn()?.disabled).toBe(false);
     expect(getRowCheckbox("runtime:cc-04:codex").getAttribute("aria-checked")).toBe("true");
     act(() => { getRowCheckbox("runtime:cc-04:codex").click(); });
-    expect(applyBtn?.textContent).toBe("Update 0");
-    expect(applyBtn?.disabled).toBe(true);
+    expect(applyBtn()).toBeNull();
   });
-  it("renders Runtimes tab display names, version deltas, Home-before-Children ordering, badges, and footer note", async () => {
+  it("renders Runtimes tab display names, version deltas, Home-before-Children ordering, badges, and contextual sync controls", async () => {
     await mountOpenDialog(makeFullSnapshot(), { initialTab: "runtimes" });
     const dialog = getDialog();
     const rows = Array.from(dialog.querySelectorAll<HTMLElement>("[data-fleet-row]"));
@@ -373,7 +371,7 @@ describe("UpdateEverythingDialog", () => {
     expect(header("cc-04")).toMatch(/cc-04 \(Cursor Cloud\).*Child/su);
     expect(rows[2]?.textContent).toMatch(/Codex.*0\.42\.0 \u2192 0\.43\.1/su);
 
-    expect(dialog.textContent).toContain(
+    expect(dialog.textContent).not.toContain(
       "Provider CLIs update in place. OpenCodex updates the Home before its Children.",
     );
   });
@@ -454,16 +452,16 @@ describe("UpdateEverythingDialog", () => {
   it("applies selected updates per tab in Hub-first and Home-before-Children order, shows progress and partial failures, and retries a single failed row", async () => {
     const { transport } = await mountOpenDialog(makeFullSnapshot({ appAndServers: [makeApp(), makeServer()] }));
     const dialog = getDialog();
-    const applyBtn = dialog.querySelector<HTMLButtonElement>("[data-fleet-update-apply]");
-    expect(applyBtn?.textContent).toBe("Update 1");
-    act(() => { applyBtn?.click(); });
+    const applyBtn = () => dialog.querySelector<HTMLButtonElement>("[data-fleet-update-apply]");
+    expect(applyBtn()?.textContent).toBe("Update 1");
+    act(() => { applyBtn()?.click(); });
     expect(transport.framesOf("fleet_update_apply").at(-1)).toMatchObject({ serverIds: ["app:local"], runtimeIds: [] });
     expect(dialog.querySelector('[data-fleet-row="app:local"] [data-row-status="updating"]')).not.toBeNull();
-    expect(applyBtn?.disabled).toBe(true);
+    expect(applyBtn()?.disabled).toBe(true);
     act(() => { transport.replyOk(transport.lastReqId("fleet_update_apply"), { openCodexOrderEnforced: false, results: [{ id: "app:local", ok: true, status: "succeeded", updatedVersion: "0.25.0" }] } satisfies FleetUpdateApplyResult); });
     await flushMicrotasks();
     expect(dialog.querySelector('[data-fleet-row="app:local"] [data-row-status="succeeded"]')?.textContent).toContain("Updated");
-    act(() => { applyBtn?.click(); });
+    act(() => { applyBtn()?.click(); });
     expect(transport.framesOf("fleet_update_apply").at(-1)).toMatchObject({ serverIds: ["server:studio-mac"], runtimeIds: [] });
     act(() => { transport.replyOk(transport.lastReqId("fleet_update_apply"), { openCodexOrderEnforced: false, results: [{ id: "server:studio-mac", ok: false, status: "failed", error: "SSH connection timed out" }] } satisfies FleetUpdateApplyResult); });
     await flushMicrotasks();
@@ -478,8 +476,8 @@ describe("UpdateEverythingDialog", () => {
     await flushMicrotasks();
     expect(dialog.querySelector('[data-fleet-row="server:studio-mac"] [data-row-status="succeeded"]')?.textContent).toContain("Updated");
     act(() => { getTab("runtimes").click(); });
-    expect(applyBtn?.textContent).toBe("Update 3");
-    act(() => { applyBtn?.click(); });
+    expect(applyBtn()?.textContent).toBe("Update 3");
+    act(() => { applyBtn()?.click(); });
     expect(transport.framesOf("fleet_update_apply").at(-1)).toMatchObject({ serverIds: [], runtimeIds: ["runtime:local:opencodex", "runtime:cc-04:opencodex", "runtime:cc-04:codex"] });
     act(() => {
       transport.replyOk(transport.lastReqId("fleet_update_apply"), {
@@ -660,10 +658,10 @@ describe("UpdateEverythingDialog", () => {
     const serverB = makeServer();
     const { transport } = await mountOpenDialog(makeCheck({ appAndServers: [serverA, serverB] }));
     const dialog = getDialog();
-    const applyBtn = dialog.querySelector<HTMLButtonElement>("[data-fleet-update-apply]");
+    const applyBtn = () => dialog.querySelector<HTMLButtonElement>("[data-fleet-update-apply]");
 
     // 1. Apply times out with unknown_outcome
-    act(() => { applyBtn?.click(); });
+    act(() => { applyBtn()?.click(); });
     act(() => {
       transport.replyError(transport.lastReqId("fleet_update_apply"), {
         code: "unknown_outcome", reason: "no_answer", message: "No answer from the host yet.", retryable: false,
@@ -692,7 +690,7 @@ describe("UpdateEverythingDialog", () => {
     expect(dialog.querySelector("[data-fleet-apply-unknown]")).toBeNull();
 
     // 2. Apply returns ok: true + status: "skipped" for one item
-    act(() => { applyBtn?.click(); });
+    act(() => { applyBtn()?.click(); });
     act(() => {
       transport.replyOk(transport.lastReqId("fleet_update_apply"), {
         openCodexOrderEnforced: false,
@@ -715,7 +713,7 @@ describe("UpdateEverythingDialog", () => {
       <UpdateEverythingDialog open={true} onOpenChange={vi.fn()} initialCheck={makeCheck()} />,
     );
     const dialog = getDialog();
-    act(() => { dialog.querySelector<HTMLButtonElement>('[data-fleet-empty="app_and_servers"] button')?.click(); });
+    act(() => { dialog.querySelector<HTMLButtonElement>('[data-fleet-refresh]')?.click(); });
     expect(transport.framesOf("fleet_update_check")).toHaveLength(1);
     act(() => { transport.replyOk(transport.lastReqId("fleet_update_check"), makeCheck({ appAndServers: [makeApp({ id: "app:stale" })] })); });
     await flushMicrotasks();
@@ -755,7 +753,7 @@ describe("UpdateEverythingDialog", () => {
     expect(koRuntimes).toContain("런타임");
     expect(koRuntimes).toContain("OpenCodex의 현재 모델을 이 기기와 각 하위 기기의 Codex에 불러와요.");
     expect(koRuntimes).toContain("OpenCodex 동기화");
-    expect(koRuntimes).toContain(
+    expect(koRuntimes).not.toContain(
       "프로바이더 CLI는 제자리에서 업데이트해요. OpenCodex는 홈을 먼저 업데이트한 뒤 하위 기기를 업데이트해요.",
     );
     expect(koRuntimes).toContain("취소");

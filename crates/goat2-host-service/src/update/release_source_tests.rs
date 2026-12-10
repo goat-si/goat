@@ -377,3 +377,21 @@ fn an_update_target_keeps_the_channel_and_never_goes_back() {
     assert!(check_update_target("goat2-v0.1.0", "0.0.0+dev", none).is_ok());
     assert!(check_update_target("1", "0.0.0", none).is_ok());
 }
+
+#[test]
+fn desktop_replacement_accepts_only_the_same_build_or_a_forward_release_in_its_train() {
+    let running = "goat2-v0.1.0-nightly.20261210.11";
+    assert!(can_replace_running_host(running, running));
+    assert!(can_replace_running_host(
+        running,
+        "goat2-v0.1.0-nightly.20261213.1"
+    ));
+    assert!(!can_replace_running_host(
+        running,
+        "goat2-v0.1.0-nightly.20261210.2"
+    ));
+    assert!(!can_replace_running_host(running, "goat2-v0.1.1"));
+    assert!(!can_replace_running_host(running, ""));
+    assert!(!can_replace_running_host("0.0.0+old", "0.0.0+new"));
+    assert!(can_replace_running_host("0.0.0+same", "0.0.0+same"));
+}

@@ -269,6 +269,7 @@ mod tests {
             ..SessionSpec::new(
                 ThreadId::from("thr-acp-1"),
                 EngineConfig {
+                    additional_workspace_roots: None,
                     interaction_mode: None,
                     provider_instance_id: ProviderInstanceId::from("grok"),
                     model_selection: ModelSelection {

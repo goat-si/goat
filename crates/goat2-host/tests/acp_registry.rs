@@ -376,6 +376,7 @@ async fn start_thread(host: &Host, instance: &str, text: &str) -> ThreadId {
     command(
         host,
         ClientFrame::StartThread {
+            additional_workspace_roots: None,
             context_records: None,
             interaction_mode: None,
             attachments: None,
@@ -1998,6 +1999,7 @@ fn probe_like_spec(cwd: &Path) -> goat2_engine_api::SessionSpec {
     goat2_engine_api::SessionSpec::new(
         "t1".into(),
         EngineConfig {
+            additional_workspace_roots: None,
             interaction_mode: None,
             provider_instance_id: "acp-antigravity-acp".into(),
             model_selection: ModelSelection {

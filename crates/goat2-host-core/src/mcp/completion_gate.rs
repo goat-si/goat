@@ -501,6 +501,7 @@ mod restart_tests {
                 parent: None,
                 launched_by: None,
                 engine: EngineConfig {
+                    additional_workspace_roots: None,
                     interaction_mode: None,
                     provider_instance_id: "codex".into(),
                     model_selection: ModelSelection {

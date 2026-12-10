@@ -188,6 +188,7 @@ mod tests {
             ..SessionSpec::new(
                 "t".into(),
                 EngineConfig {
+                    additional_workspace_roots: None,
                     interaction_mode: None,
                     provider_instance_id: instance,
                     model_selection: ModelSelection {

@@ -734,6 +734,7 @@ mod constructor_default_tests {
     #[test]
     fn session_spec_and_turn_settings_defaults() {
         let engine = EngineConfig {
+            additional_workspace_roots: None,
             interaction_mode: None,
             provider_instance_id: ProviderInstanceId::from("fake"),
             model_selection: model(),

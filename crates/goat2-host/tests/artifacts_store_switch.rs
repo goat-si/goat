@@ -36,6 +36,7 @@ async fn open_at(path: &Path, artifacts: Option<bool>, soft_delete: Option<bool>
 
 async fn start_thread(host: &Host, key: &str) -> ThreadId {
     host.command(ClientFrame::StartThread {
+        additional_workspace_roots: None,
         context_records: None,
         interaction_mode: None,
         attachments: None,

@@ -60,6 +60,7 @@ async fn screen_run_reports_the_engine_its_tab_used() {
             parent: None,
             launched_by: None,
             engine: EngineConfig {
+                additional_workspace_roots: None,
                 provider_instance_id: "codex".into(),
                 model_selection: ModelSelection {
                     instance_id: "codex".into(),

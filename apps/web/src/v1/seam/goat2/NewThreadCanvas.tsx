@@ -68,7 +68,7 @@ export function NewThreadCanvas({ children }: { readonly children: ReactNode }) 
           worktreePath={null}
           isServerThread={false}
           draftId={GOAT2_NEW_THREAD_DRAFT_ID as DraftId}
-          activeProjectName={project.title}
+          activeProjectName={draft.namedWorkspace?.name ?? project.title}
           activeProjectScripts={isProject ? project.scripts : undefined}
           preferredScriptId={null}
           keybindings={keybindings}
@@ -77,8 +77,8 @@ export function NewThreadCanvas({ children }: { readonly children: ReactNode }) 
           openInShortcutEnabled={isProject && availableEditors.length > 0}
           gitCwd={isProject ? project.workspaceRoot : null}
           isGitRepo={isProject}
-          offersWorkspaceModes={isProject}
-          envLocked={false}
+          offersWorkspaceModes={isProject && !draft.namedWorkspace}
+          envLocked={draft.namedWorkspace !== null}
           availableEnvironments={environments}
           environmentsWithoutProject={NO_MACHINES}
           onEnvModeChange={chooseNewThreadEnvMode}

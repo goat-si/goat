@@ -155,6 +155,7 @@ pub(super) async fn handle_ui_start(
         }
     };
     let command = goat2_contracts::ClientFrame::StartThread {
+        additional_workspace_roots: None,
         interaction_mode: request.interaction_mode,
         req_id: key.clone(),
         client_request_id: key.clone(),
@@ -400,6 +401,7 @@ pub(super) async fn ui_side_chat_start(
         format!("{:x}", sha2::Sha256::digest(args.to_string()))
     };
     let command = goat2_contracts::ClientFrame::StartThread {
+        additional_workspace_roots: None,
         interaction_mode: None,
         req_id: key.clone(),
         client_request_id: key.clone(),

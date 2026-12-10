@@ -44,3 +44,22 @@ describe("bot face engine (v1 goatBot)", () => {
   });
 });
 
+
+it("seats both eyes on each custom profile and projects a closed silhouette through a full turn", async () => {
+  const { roundedPortrait, portraitCamera, projectEye } = await import("./portraitProjection");
+  for (const id of Object.keys(SHAPES) as Array<keyof typeof SHAPES>) {
+    const mesh = roundedPortrait(SHAPES[id].body, .88);
+    for (const eye of SHAPES[id].eyes) {
+      const x = Number(eye.x) + 1.6 - mesh.cx, y = Number(eye.y) + 3.3 - mesh.cy;
+      const seat = mesh.eyeSeat(x,y);
+      expect(seat.centre[2]).toBeGreaterThan(0);
+      expect(projectEye(portraitCamera(0,0),seat)).toMatchObject({x,y,a:1,d:1});
+      expect(projectEye(portraitCamera(Math.PI,0),seat).opacity).toBe(0);
+    }
+    for(const angle of [0.55, Math.PI/2, Math.PI, 1.5*Math.PI]){
+      const outline = mesh.outline(portraitCamera(.4,-.2,{a:.35,phi:angle}),[0,0,0]);
+      expect(outline).toMatch(/^M.*Z$/);
+      expect(outline).not.toMatch(/NaN|Infinity/);
+    }
+  }
+});

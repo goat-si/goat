@@ -272,11 +272,5 @@ pub(crate) fn engine_config(
     runtime_mode: RuntimeMode,
     cwd: String,
 ) -> EngineConfig {
-    EngineConfig {
-        interaction_mode: None,
-        provider_instance_id: selection.instance_id.clone(),
-        model_selection: selection.clone(),
-        runtime_mode,
-        cwd,
-    }
+    EngineConfig::new(selection.clone(), runtime_mode, cwd)
 }

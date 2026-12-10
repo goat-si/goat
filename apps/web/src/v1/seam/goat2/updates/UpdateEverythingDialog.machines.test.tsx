@@ -179,7 +179,7 @@ describe("Runtimes tab grouped by machine", () => {
     act(() => { checkbox(all).click(); });
     expect(applyLabel()).toBe("Update 6");
     act(() => { checkbox(all).click(); });
-    expect(applyLabel()).toBe("Update 0");
+    expect(document.querySelector("[data-fleet-update-apply]")).toBeNull();
   });
 
   // Owner report 2026-12-05: two machines that were off on Pen showed as "goat2-pen-desktop-win"

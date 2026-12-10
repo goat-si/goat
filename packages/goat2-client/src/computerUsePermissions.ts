@@ -122,6 +122,7 @@ export type HostCapabilityField =
   | "vcsLiveStatus"
   | "remotePanels"
   | "remoteSettings"
+  | "multiFolderThreads"
   | "remoteThreadContext"
   | "sshConnect"
   | "machineIdentity"
@@ -160,6 +161,7 @@ const EMPTY_CAPABILITIES: Record<HostCapabilityField, boolean | null> = {
   vcsLiveStatus: null,
   remotePanels: null,
   remoteSettings: null,
+  multiFolderThreads: null,
   remoteThreadContext: null,
   sshConnect: null,
   machineIdentity: null,
@@ -284,6 +286,7 @@ export class HostCapabilityFeed {
       vcsLiveStatus: value === null ? null : value.vcsLiveStatus === true,
       remotePanels: remote === null ? null : remote.remotePanels,
       remoteSettings: remote === null ? (errored ? false : null) : remote.remoteSettings,
+      multiFolderThreads: value?.multiFolderThreads === true,
       remoteThreadContext: remote === null ? (errored ? false : null) : remote.remoteThreadContext,
       sshConnect: value === null ? null : value.sshConnect === true,
       machineIdentity: value === null ? null : value.machineIdentity === true,

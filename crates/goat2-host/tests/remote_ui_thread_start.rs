@@ -410,6 +410,7 @@ async fn remote_ui_legacy_plan_option_refuses_peer_without_ui_interaction_capabi
 
 fn start(target: &str, key: &str, text: &str) -> ClientFrame {
     ClientFrame::StartThread {
+        additional_workspace_roots: None,
         interaction_mode: None,
         attachments: None,
         context_records: None,
@@ -1289,6 +1290,7 @@ fn local_parent(key: &str) -> ClientFrame {
 
 fn side_chat(key: &str, parent: &goat2_contracts::ThreadId, title: &str) -> ClientFrame {
     ClientFrame::StartThread {
+        additional_workspace_roots: None,
         interaction_mode: None,
         attachments: None,
         context_records: None,

@@ -688,6 +688,7 @@ async fn dispatched_full_access_rejects_slack_scheduled_untrusted_sender_and_rem
     };
 
     let fa_engine = || EngineConfig {
+        additional_workspace_roots: None,
         provider_instance_id: goat2_contracts::ProviderInstanceId::new("codex"),
         model_selection: ModelSelection {
             instance_id: goat2_contracts::ProviderInstanceId::new("codex"),

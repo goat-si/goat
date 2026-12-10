@@ -67,6 +67,7 @@ async fn remote_mcp_full_keyed_writes_preserve_scope_and_respect_disable() {
     // Create a real thread so keyed writes (`thread.send`, `thread.organize`) run through Host::fence.
     let thread_id = host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             context_records: None,
             interaction_mode: None,
             attachments: None,

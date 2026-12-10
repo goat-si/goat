@@ -946,6 +946,8 @@ jobs:
         with:
           ref: ${{ needs.prepare.outputs.sha }}
           persist-credentials: false
+          # The Linux release must open profiles from actual ancestral release tags before publication.
+          fetch-depth: ${{ matrix.key == 'linux-x64' && '0' || '1' }}
           clean: true
 
       - name: Provision release updater public key
@@ -1061,6 +1063,10 @@ jobs:
               -p goat2-acp-mcp-bridge \
               -p goat2-screen-cell
           fi
+
+      - name: Verify skipped-release chat and draft upgrades
+        if: matrix.key == 'linux-x64'
+        run: node apps/web/scripts/check-release-upgrade.mjs "target/$RUST_TARGET/release/goat2-host" "$TAG"
 
       # Release channel, static; beside the Rust binaries so the packager puts it next to goat2-host
       # (scripts/release/build-pen.sh, release-types.ts GOAT2_PEN_BINARY).

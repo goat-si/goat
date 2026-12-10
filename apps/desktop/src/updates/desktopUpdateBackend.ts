@@ -1,10 +1,13 @@
+import { validateVerifiedArtifactForInstall } from "./updateIntegrity.ts";
+export { validateVerifiedArtifactForInstall };
+import type { QuitAndInstallRequest, UpdateHostIdentity } from "./UpdaterPort.ts";
 import { UpdateDiagnostic } from "./UpdateDiagnostic.ts";
 import { isPersonAway, type PresencePort } from "./updatePresence.ts";
 import { desktopText, type DesktopTextId } from "../i18n/desktopText.ts";
 import { createPublicKey } from "node:crypto";
 import { lstatSync, readFileSync } from "node:fs";
-import { lstat, realpath, writeFile } from "node:fs/promises";
-import { basename, dirname, join, resolve, sep } from "node:path";
+import { writeFile } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
 import {
   DesktopUpdates,
   type InstallChoice,
@@ -59,14 +62,6 @@ const PEM_PUBLIC_KEY_BLOCK_RE =
   /-----BEGIN PUBLIC KEY-----[\s\S]*?-----END PUBLIC KEY-----/gu;
 const HEX_64_RE = /^[0-9a-f]{64}$/iu;
 const BASE64_STANDARD_RE = /^[A-Za-z0-9+/]+={0,2}$/u;
-
-const ALLOWED_INSTALLER_EXTENSIONS_BY_PLATFORM: Readonly<
-  Record<string, readonly string[]>
-> = {
-  darwin: [".dmg", ".zip", ".pkg"],
-  win32: [".exe", ".msi", ".msix"],
-  linux: [".appimage", ".deb", ".rpm", ".tar.gz"],
-};
 
 export interface ResolveDesktopReleasePublicKeysInput {
   readonly isPackaged?: boolean;
@@ -134,6 +129,18 @@ export interface CreateDesktopUpdaterBackendOptions<
   readonly processId?: number;
   /** The goat2-host this app started and still owns, if any (the Windows update helper waits for it to exit). */
   readonly hostProcessId?: () => number | null;
+  /** Flush draft state and freeze trusted windows until handoff commits or is cancelled. */
+  readonly rendererRestart?: {
+    prepare(): Promise<boolean>;
+    cancel(): Promise<void>;
+  };
+  /** The current host identity is distinct from the owned PID an installer waits for. */
+  readonly hostHandoff?: {
+    currentPid(): number | null;
+    compatible(stagedPath: string, targetVersion: string, expectedPid: number): Promise<UpdateHostIdentity | null>;
+    release(identity: UpdateHostIdentity): Promise<boolean>;
+    stopIfIdle(targetVersion: string): Promise<boolean>;
+  };
   readonly autoDownload?: boolean;
   readonly checkTimeoutMs?: number;
   readonly idleInstallDelayMs?: number;
@@ -158,6 +165,7 @@ export interface DesktopUpdaterBackend {
   readonly releaseKeyResolution: ReleasePublicKeyResolution;
   configure(): void;
   isQuittingForUpdate(): boolean;
+  preservedHost(): UpdateHostIdentity | null;
   clearQuittingForUpdate(): void;
   /**
    * The app keeps running after a quit that would have installed a handed-off update (the person cancelled it, or
@@ -435,50 +443,6 @@ export function resolveDesktopBundlePath(
   return execPath;
 }
 
-function isAllowedInstallerFileName(filePath: string, platform: NodeJS.Platform): boolean {
-  const lowerName = basename(filePath).toLowerCase();
-  const allowed = ALLOWED_INSTALLER_EXTENSIONS_BY_PLATFORM[platform] ?? [];
-  return allowed.some((ext) => lowerName.endsWith(ext));
-}
-
-/** Whether file lies inside dir; Windows paths compare without regard to case (#4764). */
-function isInsideDir(file: string, dir: string, platform: NodeJS.Platform): boolean {
-  const prefix = dir.endsWith(sep) ? dir : `${dir}${sep}`;
-  return platform === "win32" ? file.toLowerCase().startsWith(prefix.toLowerCase()) : file.startsWith(prefix);
-}
-
-export async function validateVerifiedArtifactForInstall(
-  downloadedFile: string,
-  cacheDir: string,
-  platform: NodeJS.Platform,
-): Promise<void> {
-  const resolvedCacheDir = resolve(cacheDir);
-  const resolvedFile = resolve(downloadedFile);
-  if (!isInsideDir(resolvedFile, resolvedCacheDir, platform)) {
-    throw new UpdateDiagnostic("updateDiagnostic72");
-  }
-
-  let fileStat: Awaited<ReturnType<typeof lstat>>;
-  try {
-    fileStat = await lstat(resolvedFile);
-  } catch {
-    throw new UpdateDiagnostic("updateDiagnostic73");
-  }
-  if (fileStat.isSymbolicLink() || !fileStat.isFile() || fileStat.size <= 0) {
-    throw new UpdateDiagnostic("updateDiagnostic74");
-  }
-
-  const realCacheDir = await realpath(resolvedCacheDir);
-  const realFile = await realpath(resolvedFile);
-  if (!isInsideDir(realFile, realCacheDir, platform)) {
-    throw new UpdateDiagnostic("updateDiagnostic75");
-  }
-
-  if (!isAllowedInstallerFileName(resolvedFile, platform)) {
-    throw new UpdateDiagnostic("updateDiagnostic76", { v1: String(platform) });
-  }
-}
-
 export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = UpdaterIpcEvent>(
   options: CreateDesktopUpdaterBackendOptions<TEvent>,
 ): DesktopUpdaterBackend {
@@ -539,6 +503,7 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
     : (trimNonEmpty(options.packagedFeedBaseUrl ?? undefined) ?? null);
 
   let quittingForUpdate = false;
+  let preservedHost: UpdateHostIdentity | null = null;
   let installingOnQuit = false;
   let installRun: Promise<unknown> | null = null;
   let handedOff = false;
@@ -676,10 +641,18 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
     },
   });
 
+  async function compatibleHost(handle: PreparedUpdateHandle | null, version: string): Promise<UpdateHostIdentity | null> {
+    const host = options.hostHandoff;
+    const pid = host?.currentPid();
+    if (!host || !pid || !handle || handle.version !== version ||
+        !(handle.method === "mac-dmg" || handle.method === "mac-zip" || handle.method === "linux-tarball")) return null;
+    return host.compatible(handle.stagedPath, version, pid).catch(() => null);
+  }
+
   async function installVerified(
     downloadedFile: string,
     info: { readonly version: string },
-    request: { readonly automatic?: boolean },
+    request: QuitAndInstallRequest,
   ): Promise<"deferred" | undefined> {
     const automatic = request.automatic === true;
     const personAway = (): boolean =>
@@ -687,7 +660,8 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
       (isPersonAway(options.presence) &&
         updates.getState().installPolicy === "restart-when-idle" &&
         options.runningWork.count() === 0);
-    const deferred = (): "deferred" => {
+    const deferred = async (): Promise<"deferred"> => {
+      await options.rendererRestart?.cancel().catch(() => undefined);
       quittingForUpdate = false;
       options.log?.(`updates: the automatic install of ${info.version} waits: this computer is in use`);
       return "deferred";
@@ -700,6 +674,27 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
         handoffPreparedUpdate,
       } = await import("./applyVerifiedUpdate.ts");
       const inPlaceDeps = options.inPlaceUpdateDeps ?? createNodeInPlaceUpdateDeps();
+      const existingHandle = preparedHandle?.downloadedFile === downloadedFile && preparedHandle.version === info.version
+        ? preparedHandle : null;
+      const retain = request.preserveHost;
+      if (retain && !existingHandle) throw new UpdateDiagnostic("updateConfirmFailed");
+      const prepareWindows = async () => {
+        if (!installingOnQuit && options.rendererRestart &&
+            !await options.rendererRestart.prepare().catch(() => false)) throw new UpdateDiagnostic("updateDraftNotReady");
+      };
+      const beforeHandoff = async (): Promise<boolean> => {
+        if (!personAway()) return false;
+        await prepareWindows();
+        if (!retain) return true;
+        const proof = await compatibleHost(existingHandle, info.version);
+        if (proof?.instance !== retain.instance || proof.pid !== retain.pid ||
+            !await options.hostHandoff?.release(proof)) {
+          // The person requested a UI-only restart. Never fall back to stopping their runs.
+          throw new UpdateDiagnostic("updateHostReleaseFailed");
+        }
+        preservedHost = proof;
+        return true;
+      };
       const inPlaceReq = {
         platform,
         arch,
@@ -714,15 +709,12 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
         expectedVersion: info.version,
         ...(options.hostProcessId !== undefined ? { hostProcessId: options.hostProcessId() } : {}),
         env,
-        ...(automatic ? { relaunchInBackground: true, beforeHandoff: personAway } : {}),
+        ...(retain ? { hostProcessId: null } : {}),
+        ...(installingOnQuit ? { stayClosed: true } : {}),
+        ...(automatic ? { relaunchInBackground: true } : {}),
+        beforeHandoff,
       };
 
-      const existingHandle =
-        preparedHandle !== null &&
-        preparedHandle.downloadedFile === downloadedFile &&
-        preparedHandle.version === info.version
-          ? preparedHandle
-          : null;
       if (existingHandle !== null) {
         preparedHandle = null;
       }
@@ -738,12 +730,23 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
         handedOff = true;
         handOffCancelPath = applied.cancelPath ?? null;
         handOffSwapGeneration = applied.swapGeneration ?? null;
+        // Wait until the helper is armed. A failed stage must never stop a healthy host.
+        await prepareWindows(); // Includes any new app window opened while the helper started.
+        if (!installingOnQuit && !request.force && !retain && options.hostHandoff &&
+            !await options.hostHandoff.stopIfIdle(info.version).catch(() => false)) {
+          await cancelHandOff();
+          return deferred();
+        }
         if (applied.method === "windows-installer") await recordHandoff(downloadedFile, applied.helperPid ?? null);
         options.log?.(
           `updates: handed off verified desktop update ${info.version} (${applied.method}); the helper replaces ${applied.targetPath} after quit and relaunches it (log: ${applied.logPath})`,
         );
       } else {
         if (!personAway()) return deferred();
+        await prepareWindows();
+        // This fallback launches an external installer with no cancellation channel.
+        if (!installingOnQuit && !request.force && options.hostHandoff &&
+            !await options.hostHandoff.stopIfIdle(info.version)) return deferred();
         const openError = await options.openVerifiedArtifact(downloadedFile);
         if (typeof openError === "string" && openError.trim().length > 0) {
           throw new UpdateDiagnostic("updateDiagnostic77", { v1: String(openError.trim()) });
@@ -753,6 +756,9 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
         options.log?.(`updates: launched verified desktop update installer for ${info.version}`);
       }
     } catch (error) {
+      if (handedOff) await cancelHandOff();
+      await options.rendererRestart?.cancel().catch(() => undefined);
+      preservedHost = null;
       quittingForUpdate = false;
       throw error;
     }
@@ -814,12 +820,10 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
 
   async function cancelHandOff(): Promise<void> {
     quittingForUpdate = false;
+    preservedHost = null;
+    await options.rendererRestart?.cancel().catch(() => undefined);
     const cancelPath = handOffCancelPath;
     const swapGen = handOffSwapGeneration;
-    if (swapGen !== null) {
-      await releaseSwapLock(updatesDir, swapGen).catch(() => undefined);
-      handOffSwapGeneration = null;
-    }
     if (!handedOff || cancelPath === null) return;
     try {
       await writeFile(cancelPath, "", { flag: "w" });
@@ -829,8 +833,12 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
         return;
       }
     }
+    if (swapGen !== null) await releaseSwapLock(updatesDir, swapGen).catch(() => undefined);
+    handOffSwapGeneration = null;
     handedOff = false;
     handOffCancelPath = null;
+    await storage.removeInstallRecord().catch(() => undefined);
+    updates.noteCancelledHandoff();
     options.log?.("updates: the app keeps running; the waiting update helper was told to leave the installed app unchanged");
   }
 
@@ -861,12 +869,17 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
   const savedInstallPolicy = readSavedInstallPolicySync(updatesDir);
   const autoDownload =
     environment.autoDownloadBlocked === true ? false : options.autoDownload;
-  const updates = new DesktopUpdates({
+  const updates: DesktopUpdates = new DesktopUpdates({
     currentVersion: options.appVersion,
     channel: environment.channel,
     ...(savedInstallPolicy !== null ? { installPolicy: savedInstallPolicy } : {}),
     updater: updaterPort,
     runningWork: options.runningWork,
+    ...(options.hostHandoff ? { liveHostForUpdate: async (version: string, file: string) => {
+      // A failed handoff consumes its staging handle. Re-prepare the cached download for a live retry.
+      if (!preparedHandle && updates.getState().preStaged) await prepareBackgroundUpdate(file, version);
+      return compatibleHost(preparedHandle, version);
+    } } : {}),
     storage,
     runtimeInfo: environment.runtimeInfo,
     ...(environment.installationNotice !== undefined
@@ -952,6 +965,7 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
       const { endRecordedEngineGroups } = await import("../hostEngineGroups.ts");
       await endRecordedEngineGroups(dataDir, ownedPid, undefined, options.log ?? (() => undefined));
     },
+    preservedHost: () => preservedHost,
     clearQuittingForUpdate(): void {
       quittingForUpdate = false;
     },

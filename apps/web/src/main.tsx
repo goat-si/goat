@@ -1,3 +1,4 @@
+import { installUpdateDraftGuard } from "./desktop/updateDraftGuard.ts";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import "./app.css";
@@ -23,6 +24,9 @@ function rootElement(): HTMLElement {
   if (element === null) throw new Error("GOAT: index.html has no #root element to mount into.");
   return element;
 }
+
+const removeUpdateDraftGuard = installUpdateDraftGuard();
+if (import.meta.hot) import.meta.hot.dispose(removeUpdateDraftGuard);
 
 const rootEl = rootElement();
 const scene = new URLSearchParams(location.search).get("fake");

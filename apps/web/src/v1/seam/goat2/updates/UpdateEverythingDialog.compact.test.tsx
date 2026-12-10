@@ -214,7 +214,7 @@ describe("Update dialog in a long fleet", () => {
     expect(all?.getAttribute("aria-checked")).toBe("true");
 
     act(() => { all?.click(); });
-    expect(applyLabel()).toBe("Update 0");
+    expect(document.querySelector("[data-fleet-update-apply]")).toBeNull();
     expect(groupBox("goat2-cc-16").getAttribute("aria-checked")).toBe("false");
     act(() => { all?.click(); });
     expect(applyLabel()).toBe("Update 3");
@@ -274,7 +274,7 @@ describe("Update dialog in a long fleet", () => {
     });
 
     expect(document.querySelector("[data-fleet-machine]")).toBeNull();
-    expect(document.querySelector('[data-fleet-tab="runtimes"] [data-fleet-tab-count]')?.textContent).toBe("0");
+    expect(document.querySelector('[data-fleet-tab="runtimes"] [data-fleet-tab-count]')).toBeNull();
     expect(seenText()).not.toContain("All provider CLIs and OpenCodex runtimes are up to date.");
     expect(seenText()).toContain("No runtime updates found.");
     expect(seenText()).toContain("1 machine up to date");

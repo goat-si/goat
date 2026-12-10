@@ -57,6 +57,7 @@ fn spec(thread: &str) -> SessionSpec {
         ..SessionSpec::new(
             ThreadId::from(thread),
             EngineConfig {
+                additional_workspace_roots: None,
                 interaction_mode: None,
                 provider_instance_id: ProviderInstanceId::from("cursor"),
                 model_selection: model(),

@@ -198,6 +198,7 @@ async fn an_antigravity_session_uses_the_instance_home() {
         ..SessionSpec::new(
             "t".into(),
             EngineConfig {
+                additional_workspace_roots: None,
                 interaction_mode: None,
                 provider_instance_id: "second".into(),
                 model_selection: ModelSelection {
@@ -302,6 +303,7 @@ fn antigravity_session(cwd: &Path, home: Option<&Path>, env: &[(&str, &str)]) ->
         ..SessionSpec::new(
             "t".into(),
             EngineConfig {
+                additional_workspace_roots: None,
                 interaction_mode: None,
                 provider_instance_id: "antigravity".into(),
                 model_selection: ModelSelection {

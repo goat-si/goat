@@ -58,7 +58,7 @@ vi.mock("./useMobileGoatBotFace", () => ({
   useMobileGoatBotFaceMotion: () => null,
 }));
 
-import { GoatBotFace, GoatBotHeaderFace } from "./GoatBotFace";
+import { GoatBotFace, GoatBotFaceAvatar, GoatBotHeaderFace } from "./GoatBotFace";
 
 it("runs one native-driver loop while the face moves and stops it when the face stills or unmounts", async () => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -149,6 +149,23 @@ it("draws a bot's emoji avatar in the header in place of its face, keeping the s
     expect(title?.getAttribute("aria-label")).toBe("Ada, Reading");
   } finally {
     header.state = "idle";
+    await act(async () => root.unmount());
+  }
+});
+
+it("gives a moving member preset one native clock and releases it for an emoji", async () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  native.loops.length = 0;
+  const root = createRoot(document.createElement("div"));
+  const motion = goatBotFaceMotion("reading");
+  try {
+    await act(async () => root.render(<GoatBotFaceAvatar state="reading" motion={motion} size={40} emoji="bean" />));
+    expect(native.loops).toHaveLength(1);
+    expect(native.loops[0]?.start).toHaveBeenCalledOnce();
+    await act(async () => root.render(<GoatBotFaceAvatar state="reading" motion={motion} size={40} emoji="🐐" />));
+    expect(native.loops[0]?.stop).toHaveBeenCalledOnce();
+    expect(native.loops).toHaveLength(1);
+  } finally {
     await act(async () => root.unmount());
   }
 });

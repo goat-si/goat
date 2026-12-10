@@ -205,7 +205,14 @@ export function buildEarlyDesktopSubsystems(m: Subsystems, deps: DesktopSubsyste
     log,
   });
   const runningWorkAdapterRef = createHostRunningWorkAdapter({ source: supervisor });
+  const appUpdateTargets = () => liveAppWindows()
+    .filter((win) => isAppUrl(win.webContents.getURL()))
+    .map((win) => win.webContents);
   const updater = {
+    rendererRestart: {
+      prepare: async () => (await import("./updates/updateRendererDrafts.ts")).prepareRendererRestart(appUpdateTargets()),
+      cancel: async () => (await import("./updates/updateRendererDrafts.ts")).cancelRendererRestart(appUpdateTargets()),
+    },
     appVersion: app.getVersion(),
     isPackaged: app.isPackaged,
     isDevChannel: IS_DEV_CHANNEL,
@@ -224,10 +231,7 @@ export function buildEarlyDesktopSubsystems(m: Subsystems, deps: DesktopSubsyste
     presence: { awaySeconds: () => powerMonitor.getSystemIdleTime() },
     ipcMain,
     isTrustedInvoke: trustedInvoke,
-    getBroadcastTargets: () =>
-      liveAppWindows()
-        .filter((win) => isAppUrl(win.webContents.getURL()))
-        .map((win) => win.webContents),
+    getBroadcastTargets: appUpdateTargets,
     askInstall: async (): Promise<InstallChoice> => {
       const win = mainWindow();
       const options: Electron.MessageBoxOptions = {
@@ -261,6 +265,21 @@ export function buildEarlyDesktopSubsystems(m: Subsystems, deps: DesktopSubsyste
     quitApp: () => app.quit(),
     // Windows & Unix: wait for the host this app started (or owns inside the app bundle).
     hostProcessId: () => (supervisor.state.mode === "owned" ? supervisor.state.pid : null),
+    hostHandoff: {
+      currentPid: () => supervisor.state.phase === "ready" ? supervisor.state.pid : null,
+      compatible: async (stagedPath: string, targetVersion: string, expectedPid: number) => {
+        const dataDir = hostEnv.GOAT2_DATA_DIR;
+        if (!dataDir) return null;
+        const { compatibleHostForStagedApp } = await import("./updates/stagedHostCompatibility.ts");
+        return compatibleHostForStagedApp({ stagedPath, platform: process.platform, dataDir, expectedPid, targetVersion });
+      },
+      release: (identity: { pid: number; instance: string }) => supervisor.releaseForUpdate(identity),
+      stopIfIdle: async (version: string) => {
+        if (supervisor.state.mode === "owned") return supervisor.stopOwnedIfIdleForUpdate(version);
+        if (supervisor.state.mode === "attached") return (await supervisor.attachedWorkStatus())?.busyThreads === 0;
+        return supervisor.state.phase === "stopped";
+      },
+    },
     log,
   };
   const snapshot = {

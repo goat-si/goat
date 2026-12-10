@@ -108,6 +108,7 @@ async fn eventually(what: &str, f: impl Fn() -> bool) {
 
 async fn started_thread(host: &Host) -> ThreadId {
     host.command(ClientFrame::StartThread {
+        additional_workspace_roots: None,
         context_records: None,
         interaction_mode: None,
         attachments: None,
@@ -543,6 +544,7 @@ async fn h2_delivers_redacted_handoff_across_drivers_clears_pending_and_allows_n
     // Run 1 + Run 2 on codex (including both a live secret and a Bearer credential).
     let id = host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             interaction_mode: None,
             context_records: None,
             attachments: None,

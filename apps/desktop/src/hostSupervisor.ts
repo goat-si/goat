@@ -44,6 +44,9 @@ import {
   readHostRecordState,
   type HostRecord,
 } from "./hostAttach.ts";
+import { askHostToStop, readBusyThreads, stopForReplacement } from "./hostLifecycleClient.ts";
+import { canReplaceHost, hostReleaseChannel } from "./hostReleaseOrder.ts";
+import type { UpdateHostIdentity } from "./updates/stagedHostCompatibility.ts";
 import { processIdentity, proveReplaceable } from "./hostOwnership.ts";
 import { applyPasskeyBridgeEnv } from "./passkeys/passkeyBridgeEnv.ts";
 import { ALREADY_RUNNING_EXIT, parseAnnounce, type HostAnnounce, type HostState, type HostSupervisorOptions, type ReplaceOutcome } from "./hostSupervisorContract.ts";
@@ -80,6 +83,8 @@ export class HostSupervisor {
   #stopping = false;
   #stopPromise: Promise<void> | null = null;
   #generation = 0;
+  // A temporarily absent host.json during another install is not permission to start our older binary.
+  #observedRelease: string | null = null;
   /** Bumped by every look-up, stop and restart; a stale look-up acts on nothing. */
   #lookup = 0;
   #looking = false;
@@ -92,6 +97,7 @@ export class HostSupervisor {
   #blockedTries = 0;
   /** A detach request in flight; stop() waits for it. */
   #detaching: Promise<boolean> | null = null;
+  #releasingForUpdate = false;
   /** /health identity of the host process being started (dataDir only). */
   #healthIdentity: { readonly pid: unknown; readonly instance: unknown } | null = null;
   /**
@@ -162,8 +168,12 @@ export class HostSupervisor {
             this.#waitBlocked(`host pid ${probe.record.pid} answers but its host.json has no token`);
             return;
           }
+          if (expected && hostReleaseChannel(probe.record.version) !== null &&
+              (!this.#observedRelease || canReplaceHost(this.#observedRelease, probe.record.version))) {
+            this.#observedRelease = probe.record.version;
+          }
           this.#attach(probe.record, mismatch);
-          if (mismatch && this.#opts.autoReplaceOwnerId && !this.#stopping && this.#state.mode === "attached") {
+          if (mismatch && canReplaceHost(probe.record.version, expected) && this.#opts.autoReplaceOwnerId && !this.#stopping && this.#state.mode === "attached") {
             // Slice 2: replaced without asking once proven ours and idle; both ends are logged so a
             // restart seen in host.log can be traced to this app start (lane G P3 on 1f87891225).
             this.#log(`automatic replacement of host pid=${probe.record.pid} version=${probe.record.version} queued (replaced only when proven ours and idle)`);
@@ -366,22 +376,8 @@ export class HostSupervisor {
     const { mode, phase, token, announce } = this.#state;
     const child = this.#child;
     if (mode !== "owned" || phase !== "ready" || token === null || announce?.port == null || child === null) return null;
-    try {
-      const response = await fetch(`http://127.0.0.1:${announce.port}/lifecycle`, {
-        headers: { authorization: `Bearer ${token}` },
-        signal: AbortSignal.timeout(timeoutMs),
-      });
-      if (response.status !== 200) {
-        await response.body?.cancel();
-        return null;
-      }
-      const body = (await response.json()) as { busyThreads?: unknown };
-      // The count is about the host it was asked of: a restart meanwhile makes it unknown.
-      if (this.#child !== child || this.#state.mode !== "owned") return null;
-      return typeof body.busyThreads === "number" ? { busyThreads: body.busyThreads } : null;
-    } catch {
-      return null;
-    }
+    const work = await readBusyThreads(announce.port, token, timeoutMs);
+    return this.#child === child && this.#state.mode === "owned" ? work : null;
   }
 
   /**
@@ -391,28 +387,9 @@ export class HostSupervisor {
   async attachedWorkStatus(timeoutMs = 1_500): Promise<{ readonly busyThreads: number } | null> {
     const { mode, phase, token, announce, pid } = this.#state;
     if (mode !== "attached" || phase !== "ready" || token === null || announce?.port == null) return null;
-    try {
-      const response = await fetch(`http://127.0.0.1:${announce.port}/lifecycle`, {
-        headers: { authorization: `Bearer ${token}` },
-        signal: AbortSignal.timeout(timeoutMs),
-      });
-      if (response.status !== 200) {
-        await response.body?.cancel();
-        return null;
-      }
-      const body = (await response.json()) as { busyThreads?: unknown };
-      if (
-        this.#state.mode !== "attached" ||
-        this.#state.phase !== "ready" ||
-        this.#state.pid !== pid ||
-        this.#state.announce?.port !== announce.port
-      ) {
-        return null;
-      }
-      return typeof body.busyThreads === "number" ? { busyThreads: body.busyThreads } : null;
-    } catch {
-      return null;
-    }
+    const work = await readBusyThreads(announce.port, token, timeoutMs);
+    return this.#state.mode === "attached" && this.#state.phase === "ready" &&
+      this.#state.pid === pid && this.#state.announce?.port === announce.port ? work : null;
   }
 
   /**
@@ -421,7 +398,25 @@ export class HostSupervisor {
    * send it nothing. A later app start attaches to it. False when the host refused or did not answer.
    */
   async detachAndRelease(timeoutMs = 3_000): Promise<boolean> {
-    if (this.#detaching !== null) return this.#detaching;
+    return this.#releaseHost(timeoutMs, null);
+  }
+
+  /** Keep the app-owned host alive across a UI swap, without converting it into a service.
+   * A service or already attached host needs only its authenticated identity to stay the same. */
+  async releaseForUpdate(identity: UpdateHostIdentity): Promise<boolean> {
+    if (this.#state.pid !== identity.pid || this.#state.phase !== "ready" || !this.#opts.dataDir) return false;
+    this.cancelReplaceWhenIdle();
+    if (this.#stopping || this.#restartInProgress || this.#detaching) return false;
+    const record = readHostRecord(this.#opts.dataDir);
+    if (!record || record.pid !== identity.pid || record.instance !== identity.instance ||
+        record.token !== this.#state.token || record.port !== this.#state.announce?.port || !await answersAs(record)) return false;
+    if (this.#state.pid !== identity.pid || this.#stopping || this.#restartInProgress || this.#detaching) return false;
+    if (this.#state.mode === "attached") return true;
+    return this.#releaseHost(3_000, identity);
+  }
+
+  async #releaseHost(timeoutMs: number, forUpdate: UpdateHostIdentity | null): Promise<boolean> {
+    if (this.#detaching !== null) return !forUpdate && !this.#releasingForUpdate && this.#detaching;
     // A stop or restart owns the host's next step.
     if (this.#stopping || this.#restartInProgress !== null) return false;
     const { mode, token, announce } = this.#state;
@@ -429,11 +424,13 @@ export class HostSupervisor {
     const generation = this.#generation;
     if (mode !== "owned" || token === null || announce?.port == null || child === null) return false;
     const port = announce.port;
+    this.#releasingForUpdate = forUpdate !== null;
     this.#detaching = (async () => {
       try {
-        const response = await fetch(`http://127.0.0.1:${port}/lifecycle/detach`, {
+        const endpoint = forUpdate ? "release-for-update" : "detach";
+        const response = await fetch(`http://127.0.0.1:${port}/lifecycle/${endpoint}`, {
           method: "POST",
-          headers: { authorization: `Bearer ${token}` },
+          headers: { authorization: `Bearer ${token}`, ...(forUpdate ? { "x-goat-host-instance": forUpdate.instance } : {}) },
           signal: AbortSignal.timeout(timeoutMs),
         });
         await response.body?.cancel();
@@ -451,7 +448,7 @@ export class HostSupervisor {
       this.#generation += 1;
       this.#child = null;
       this.#log("host detached: it keeps running after the app quits");
-      this.#set({ mode: "attached", owner: "service" });
+      this.#set({ mode: "attached", owner: forUpdate ? "app" : "service" });
       const record = this.#opts.dataDir === undefined ? null : readHostRecord(this.#opts.dataDir);
       if (!this.#stopping) {
         // Its record now: watch it; without one, look it up afresh instead of trusting a state
@@ -462,35 +459,29 @@ export class HostSupervisor {
       return true;
     })().finally(() => {
       this.#detaching = null;
+      this.#releasingForUpdate = false;
     });
     return this.#detaching;
   }
 
-  /**
-   * Asks the host this app spawned to stop if it is still app-owned, at the port and with the
-   * token of the record it published; the host decides against a detach under one lock
-   * (lifecycle.rs). "stopping": accepted, it shuts itself down; "detached": refused, it is not ours
-   * to end; "unreachable": no answer (the caller lets the host decide through its stdin).
-   */
-  async #askHostToStop(record: HostRecord): Promise<"stopping" | "detached" | "unreachable"> {
-    if (record.token === null) return "unreachable";
-    let status: number | null = null;
-    try {
-      const response = await fetch(`http://127.0.0.1:${record.port}/lifecycle/stop-if-owned`, {
-        method: "POST",
-        headers: { authorization: `Bearer ${record.token}` },
-        signal: AbortSignal.timeout(1_500),
-      });
-      status = response.status;
-      await response.body?.cancel().catch(() => undefined);
-    } catch {
-      // No answer (or the reply was lost).
-    }
-    if (status === 200) return "stopping";
-    if (status === 409) return "detached";
-    return "unreachable";
+  /** Called only after the target is staged and the UI is committing its quit. The host
+   * closes run admission while testing idle, so a run starting after a UI count cannot be lost. */
+  async stopOwnedIfIdleForUpdate(targetVersion: string): Promise<boolean> {
+    const child = this.#child;
+    if (this.#state.mode !== "owned" || !child?.pid || !this.#opts.dataDir ||
+        this.#stopping || this.#restartInProgress || this.#detaching) return false;
+    const record = readHostRecord(this.#opts.dataDir);
+    const target = `goat2-v${targetVersion}`;
+    if (!record || record.pid !== child.pid || !record.token || record.token !== this.#state.token ||
+        !canReplaceHost(record.version, target)) return false;
+    const health = await healthOf(record);
+    if (health?.version !== record.version || child !== this.#child || this.#detaching ||
+        this.#stopping || this.#restartInProgress || this.#state.mode !== "owned") return false;
+    const { status } = await stopForReplacement(record, target);
+    if (status !== 200 || (this.#child !== null && child !== this.#child)) return false;
+    this.#stopping = true;
+    return true;
   }
-
 
 
   /**
@@ -516,7 +507,7 @@ export class HostSupervisor {
     if (record === null && read.kind !== "unreadable") return "signal";
     if (read.kind === "unreadable") this.#log(`host.json unreadable while ending host pid ${pid} (${read.error}); the host decides`);
     if (record !== null) {
-      const verdict = await this.#askHostToStop(record);
+      const verdict = await askHostToStop(record);
       if (verdict === "detached") return "detached";
       if (verdict === "stopping") {
         await Promise.race([exited, sleep(grace)]);
@@ -556,6 +547,11 @@ export class HostSupervisor {
       // The proof is about the host this app is attached to; if that changed meanwhile, nothing.
       const changed = proof.kind !== "refused" && proof.record.pid !== this.#state.pid;
       if (this.#stopping || this.#state.mode !== "attached" || changed) return;
+      const bundled = this.#opts.expectedVersion;
+      if (proof.kind !== "refused" && !canReplaceHost(proof.record.version, bundled)) {
+        outcome = { kind: "refused", reason: "the bundled host is older, on a different release channel, or has no comparable version." };
+        return;
+      }
       if (proof.kind !== "proven") {
         outcome = proof;
         return;
@@ -566,24 +562,7 @@ export class HostSupervisor {
         outcome = { kind: "refused", reason: "cancelled." };
         return;
       }
-      let status: number | null = null;
-      let busy = 0;
-      try {
-        const response = await fetch(`http://127.0.0.1:${record.port}/lifecycle/stop-if-idle`, {
-          method: "POST",
-          headers: { authorization: `Bearer ${record.token}` },
-          signal: AbortSignal.timeout(3_000),
-        });
-        status = response.status;
-        if (status === 409) {
-          const body = (await response.json().catch(() => ({}))) as { busyThreads?: unknown };
-          busy = typeof body.busyThreads === "number" ? body.busyThreads : 0;
-        } else {
-          await response.body?.cancel().catch(() => undefined);
-        }
-      } catch {
-        // No answer: nothing was accepted.
-      }
+      const { status, busy } = await stopForReplacement(record, bundled ?? "");
       if (status === 409 && busy > 0) {
         outcome = { kind: "busy", record, busyThreads: busy };
         return;
@@ -768,6 +747,10 @@ export class HostSupervisor {
   #reachedReady = false;
 
   #spawn(): void {
+    if (this.#observedRelease && !canReplaceHost(this.#observedRelease, this.#opts.expectedVersion)) {
+      this.#waitBlocked(`A newer or different-channel host (${this.#observedRelease}) served this workspace; waiting for it to return.`);
+      return;
+    }
     const generation = ++this.#generation;
     this.#clearReadyTimer();
     this.#timedOutGeneration = null;

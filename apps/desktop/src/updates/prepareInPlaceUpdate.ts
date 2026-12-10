@@ -56,6 +56,7 @@ export interface InPlaceUpdateRequest {
   readonly env: Readonly<Record<string, string | undefined>>;
   readonly waitSeconds?: number;
   readonly relaunchInBackground?: boolean;
+  readonly stayClosed?: boolean;
   readonly beforeHandoff?: () => boolean | Promise<boolean>;
   readonly onStagingPhase?: (phase: StagingSubPhase) => void;
 }

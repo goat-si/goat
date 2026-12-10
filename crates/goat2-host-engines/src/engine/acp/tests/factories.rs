@@ -32,6 +32,7 @@ async fn grok_factory_enables_in_app_api_key_auth() {
         ..SessionSpec::new(
             "t".into(),
             goat2_contracts::EngineConfig {
+                additional_workspace_roots: None,
                 interaction_mode: None,
                 provider_instance_id: id.into(),
                 model_selection: goat2_contracts::ModelSelection {
@@ -553,6 +554,7 @@ fn grok_factory_dual_slot_toggle_persists_both_slots_and_marks_idle_stale() {
         ..SessionSpec::new(
             "thr-grok-host".into(),
             goat2_contracts::EngineConfig {
+                additional_workspace_roots: None,
                 interaction_mode: None,
                 provider_instance_id: "grok".into(),
                 model_selection: goat2_contracts::ModelSelection {

@@ -10,10 +10,14 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { useSyncExternalStore } from "react";
 import type { MachineRef, Project as WireProject, ServerProviderEntry, WorkspaceStrategy } from "@goat2/contracts-rs";
+import { isAbsolutePath } from "@goat/shared/path";
+import { readFolderWorkspace, workspaceFolderKey, type FolderWorkspace } from "./folderWorkspaces";
+import { isHostedWeb } from "../../../hosted/hostedHttp";
 import { GOAT2_ENVIRONMENT_ID } from "./environment";
 import { resolveNewDraftStartFromOrigin } from "../../lib/chatThreadActions";
 import { useRightPanelStore } from "../../rightPanelStore";
 import { normalizeWireProject } from "./wireProject";
+import { readSavedWorkspace, saveWorkspace } from "./newThreadWorkspaceStorage";
 import { folderNameOf } from "./remoteProject";
 
 export const GOAT2_NEW_THREAD_DRAFT_ID = "goat2-new-thread";
@@ -144,6 +148,8 @@ export const GOAT2_SCRATCH_PROJECT: EnvironmentProject = {
 interface NewThreadDraftState {
   readonly machine: MachineRef | null;
   readonly machineRevision: number;
+  readonly additionalWorkspaceRoots: readonly string[];
+  readonly namedWorkspace: FolderWorkspace | null;
   /** The chosen project; null = not chosen yet (the newest project, else no project). */
   readonly projectId: ProjectId | null;
   /** v1's logical project key for the chosen project (draft session). */
@@ -223,9 +229,32 @@ function writePersistedLastUsedProjectId(projectId: ProjectId): void {
 let localProjects: ReadonlyArray<WireProject> = [];
 let localUnavailable: string | null = null;
 let localDraftTarget: { projectId: ProjectId | null; logicalProjectKey: string | null } | null = null;
-let state: NewThreadDraftState = { machine: null, machineRevision: 0, projectId: null, logicalProjectKey: null, hostProjects: [], remoteProviders: null, worktreeProjectIds: [], remoteAddProject: null, projectsUnavailable: null, workspace: LOCAL_WORKSPACE };
+let state: NewThreadDraftState = { machine: null, machineRevision: 0, namedWorkspace: null, additionalWorkspaceRoots: [], projectId: null, logicalProjectKey: null, hostProjects: [], remoteProviders: null, worktreeProjectIds: [], remoteAddProject: null, projectsUnavailable: null, workspace: LOCAL_WORKSPACE };
+let pendingLocalWorkspace = readSavedWorkspace();
+
+function persistLocalWorkspace() {
+  pendingLocalWorkspace = null;
+  if (state.machine || (!state.namedWorkspace && !workspaceExplicit && state.additionalWorkspaceRoots.length === 0)) {
+    saveWorkspace(null);
+    return;
+  }
+  const project = newThreadProject(state);
+  saveWorkspace({ ...(state.namedWorkspace ? { namedWorkspace: state.namedWorkspace } : {}),
+    projectId: project.id, projectRoot: project.workspaceRoot, workspace: state.workspace,
+    roots: state.additionalWorkspaceRoots, explicit: workspaceExplicit });
+}
+
 const listeners = new Set<() => void>();
-function set(next: NewThreadDraftState) { state = next; for (const l of listeners) l(); }
+function set(next: NewThreadDraftState) {
+  // A local grant and selected checkout expire when the person switches machines.
+  if (state.machineRevision !== next.machineRevision) {
+    pendingLocalWorkspace = null;
+    saveWorkspace(null);
+  }
+  // Paths belong to the machine that resolved them. A machine switch starts a new selection.
+  state = state.machineRevision === next.machineRevision ? next : { ...next, namedWorkspace: null, additionalWorkspaceRoots: [] };
+  for (const l of listeners) l();
+}
 const subscribe = (l: () => void) => { listeners.add(l); return () => { listeners.delete(l); }; };
 export const subscribeNewThreadDraft = subscribe;
 export const readNewThreadDraft = () => state;
@@ -239,9 +268,10 @@ export function __resetNewThreadDraftForTests(): void {
   listed = null;
   draftListed = null;
   sessionCache = null;
+  pendingLocalWorkspace = null;
   localProjects = []; localUnavailable = null; localDraftTarget = null;
   carriedProject = null;
-  set({ machine: null, machineRevision: 0, projectId: null, logicalProjectKey: null, hostProjects: [], remoteProviders: null, worktreeProjectIds: [], remoteAddProject: null, projectsUnavailable: null, workspace: LOCAL_WORKSPACE });
+  set({ machine: null, machineRevision: 0, namedWorkspace: null, additionalWorkspaceRoots: [], projectId: null, logicalProjectKey: null, hostProjects: [], remoteProviders: null, worktreeProjectIds: [], remoteAddProject: null, projectsUnavailable: null, workspace: LOCAL_WORKSPACE });
 }
 
 export function targetNewThreadMachine(machine: MachineRef | null) {
@@ -388,11 +418,36 @@ export function setGoat2HostProjects(projects: ReadonlyArray<WireProject>, unava
   const changed = projects !== localProjects || unavailable !== localUnavailable;
   localProjects = projects; localUnavailable = unavailable;
   if (state.machine) { if (changed) set({ ...state }); return; }
+  const saved = pendingLocalWorkspace;
+  if (saved?.namedWorkspace) {
+    pendingLocalWorkspace = null;
+    // Only restore an explicitly chosen, unchanged folder list. Another window may have
+    // deleted the workspace or granted it additional directories while this one was closed.
+    const record = readFolderWorkspace(saved.namedWorkspace.id);
+    if (!isHostedWeb() && record && JSON.stringify(record.folders) === JSON.stringify(saved.namedWorkspace.folders)) {
+      workspaceExplicit = true;
+      set({ ...state, hostProjects: projects, projectsUnavailable: unavailable, namedWorkspace: record,
+        projectId: null, additionalWorkspaceRoots: [], workspace: LOCAL_WORKSPACE });
+      return;
+    }
+    saveWorkspace(null);
+  } else if (saved && unavailable === null) {
+    const target = saved.projectId === GOAT2_SCRATCH_PROJECT_ID ? GOAT2_SCRATCH_PROJECT
+      : projects.find((project) => project.id === saved.projectId && !project.archivedAt && !project.deletedAt);
+    if (target && target.workspaceRoot === saved.projectRoot) {
+      pendingLocalWorkspace = null;
+      workspaceExplicit = saved.explicit;
+      set({ ...state, hostProjects: projects, projectsUnavailable: null, projectId: target.id as ProjectId,
+        additionalWorkspaceRoots: saved.roots, workspace: saved.workspace });
+      return;
+    }
+  }
   if (projects === state.hostProjects && unavailable === state.projectsUnavailable) return;
   const before = newThreadProject(state).id;
   set({ ...state, hostProjects: projects, projectsUnavailable: unavailable });
   // A loaded/changed project (or updated project defaultThreadEnvMode while untouched) seeds the draft workspace from
   // the project's defaultThreadEnvMode (ProjectsSettingsPage.tsx:467-489).
+  if (state.namedWorkspace) return;
   const after = newThreadProject(state);
   const desired = defaultWorkspaceForProject(after);
   if (after.id !== before) {
@@ -412,14 +467,15 @@ export function targetNewThread(projectRef: ScopedProjectRef, logicalProjectKey:
   carriedProject = null;
   const keep = keepMachine || (state.machine !== null && projectRef.environmentId === state.machine.nodeId);
   if (!state.machine || !keep) writePersistedLastUsedProjectId(projectRef.projectId);
-  const next = { ...state, ...(!keep && state.machine ? { machine: null, machineRevision: state.machineRevision + 1, hostProjects: localProjects, remoteProviders: null, worktreeProjectIds: [], remoteAddProject: null, projectsUnavailable: localUnavailable } : {}), projectId: projectRef.projectId, logicalProjectKey };
+  const next = { ...state, namedWorkspace: null, ...(!keep && state.machine ? { machine: null, machineRevision: state.machineRevision + 1, hostProjects: localProjects, remoteProviders: null, worktreeProjectIds: [], remoteAddProject: null, projectsUnavailable: localUnavailable } : {}), projectId: projectRef.projectId, logicalProjectKey };
   const after = newThreadProject(next);
-  if (after.id === before && next.machine?.nodeId === state.machine?.nodeId) {
+  if (!state.namedWorkspace && after.id === before && next.machine?.nodeId === state.machine?.nodeId) {
     set(next);
   } else {
     workspaceExplicit = false;
     set({ ...next, workspace: next.machine && !next.worktreeProjectIds.includes(after.id) ? LOCAL_WORKSPACE : defaultWorkspaceForProject(after) });
   }
+  persistLocalWorkspace();
 }
 export function setNewWorktreesStartFromOrigin(value: boolean | undefined): void {
   newWorktreesStartFromOrigin = value ?? true;
@@ -444,16 +500,28 @@ export function chooseNewThreadEnvMode(envMode: "local" | "worktree") {
 /** v1 drops the draft after a send: the next new thread starts from the project's default workspace mode again, and its
  * details card opens again (v1 keys the card's visibility by draft, rightPanelStore.ts:1147 removeThread). */
 export function resetNewThreadWorkspace() {
+  if (state.additionalWorkspaceRoots.length) set({ ...state, additionalWorkspaceRoots: [] });
   useRightPanelStore.getState().removeThread({ environmentId: GOAT2_ENVIRONMENT_ID, threadId: GOAT2_NEW_THREAD_DRAFT_ID as ThreadId });
+  if (state.namedWorkspace) {
+    const saved = readFolderWorkspace(state.namedWorkspace.id);
+    // Finishing this chat starts a fresh draft. Reuse only the scope the user had
+    // selected; another window could have removed the group or changed its roots.
+    if (!saved || JSON.stringify(saved.folders) !== JSON.stringify(state.namedWorkspace.folders)) selectFolderWorkspace(null);
+    else if (saved.name !== state.namedWorkspace.name) selectFolderWorkspace(saved);
+    return;
+  }
   const current = newThreadProject(state);
   if (!state.machine) writePersistedLastUsedProjectId(current.id);
   workspaceExplicit = false;
   const desired = defaultWorkspaceForProject(current);
   if (state.machine !== null) targetNewThreadMachine(null);
   else if (!sameWorkspace(state.workspace, desired)) set({ ...state, workspace: desired });
+  pendingLocalWorkspace = null;
+  saveWorkspace(null);
 }
 /** v1 setDraftThreadContext for the new thread's workspace (only the keys given change). */
 export function setNewThreadWorkspace(patch: Partial<NewThreadWorkspace>) {
+  if (state.namedWorkspace) return;
   workspaceExplicit = true;
   const workspace: { -readonly [K in keyof NewThreadWorkspace]: NewThreadWorkspace[K] } = { ...state.workspace };
   if (patch.envMode !== undefined) workspace.envMode = patch.envMode;
@@ -461,6 +529,7 @@ export function setNewThreadWorkspace(patch: Partial<NewThreadWorkspace>) {
   if (patch.worktreePath !== undefined) workspace.worktreePath = patch.worktreePath;
   if (patch.startFromOrigin !== undefined) workspace.startFromOrigin = patch.startFromOrigin;
   set({ ...state, workspace });
+  persistLocalWorkspace();
 }
 
 /** The project the new thread starts in: the session-chosen one, else the persisted last-used project
@@ -468,6 +537,10 @@ export function setNewThreadWorkspace(patch: Partial<NewThreadWorkspace>) {
  * updatedAt, else no project. */
 export function newThreadProject(s: NewThreadDraftState = state): EnvironmentProject {
   const projects = draftProjects(s);
+  if (s.namedWorkspace && !s.machine) {
+    const primary = s.namedWorkspace.folders[0];
+    return projects.find((project) => primary && workspaceFolderKey(project.workspaceRoot) === workspaceFolderKey(primary)) ?? GOAT2_SCRATCH_PROJECT;
+  }
   const chosen = s.projectId === null ? null : projects.find((p) => p.id === s.projectId);
   if (chosen) return chosen;
   const persisted = readPersistedLastUsedProjectId();
@@ -488,9 +561,55 @@ export function localNewThreadProject(): EnvironmentProject {
 }
 /** start_thread's cwd for the new thread: the project's folder, none without a project. */
 export function newThreadCwd(s: NewThreadDraftState = state): string | undefined {
+  if (s.namedWorkspace && !s.machine) return s.namedWorkspace.folders[0];
   const project = newThreadProject(s);
   return project.id === GOAT2_SCRATCH_PROJECT_ID ? undefined : project.workspaceRoot;
 }
+/** A new worktree gets a new cwd at start, so the original checkout can be an extra folder. */
+export function newThreadPrimaryFolder(draft: NewThreadDraftState = state): string | undefined {
+  return draft.workspace.worktreePath ?? (draft.workspace.envMode === "worktree" ? undefined : newThreadCwd(draft));
+}
+
+/** A workspace selects explicit local paths. A registered primary still contributes its project ID and model. */
+export function selectFolderWorkspace(namedWorkspace: FolderWorkspace | null) {
+  if (state.machine || isHostedWeb()) return;
+  carriedProject = null;
+  workspaceExplicit = namedWorkspace !== null;
+  const next = { ...state, namedWorkspace, additionalWorkspaceRoots: [] };
+  set({ ...next, workspace: namedWorkspace ? LOCAL_WORKSPACE : defaultWorkspaceForProject(newThreadProject(next)) });
+  persistLocalWorkspace();
+}
+
+/** A folder that becomes the primary working directory is already in the session. */
+export function additionalNewThreadRoots(draft: NewThreadDraftState = state): string[] {
+  if (draft.namedWorkspace && !draft.machine) return draft.namedWorkspace.folders.slice(1);
+  if (!draft.additionalWorkspaceRoots.length) return [];
+  const cwd = newThreadPrimaryFolder(draft);
+  const primary = cwd && workspaceFolderKey(cwd);
+  return draft.additionalWorkspaceRoots.filter((path) =>
+    !primary || workspaceFolderKey(path) !== primary);
+}
+
+export function addNewThreadFolders(paths: readonly string[]) {
+  if (state.machine) return;
+  const roots = additionalNewThreadRoots();
+  const primary = newThreadPrimaryFolder();
+  const seen = new Set([...roots, ...(primary ? [primary] : [])].map(workspaceFolderKey));
+  for (const path of paths) {
+    const key = workspaceFolderKey(path);
+    if (!isAbsolutePath(path) || seen.has(key)) continue;
+    seen.add(key);
+    roots.push(path);
+  }
+  set({ ...state, additionalWorkspaceRoots: roots });
+  persistLocalWorkspace();
+}
+
+export function removeNewThreadFolder(path: string) {
+  set({ ...state, additionalWorkspaceRoots: state.additionalWorkspaceRoots.filter((root) => root !== path) });
+  persistLocalWorkspace();
+}
+
 /** The draft session v1 reads (composerDraftStore getDraftSession). */
 // One object per draft state and project list: the draft store is a zustand store (P3-D), and a selector returning a
 // fresh object on every read would loop useSyncExternalStore.

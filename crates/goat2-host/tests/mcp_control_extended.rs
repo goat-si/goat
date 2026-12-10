@@ -254,6 +254,7 @@ impl TestEnv {
         let resp = self
             .host
             .command(ClientFrame::StartThread {
+                additional_workspace_roots: None,
                 context_records: None,
                 interaction_mode: None,
                 attachments: None,

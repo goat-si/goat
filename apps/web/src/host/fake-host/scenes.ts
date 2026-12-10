@@ -251,7 +251,7 @@ export abstract class FakeHostScenes extends FakeHostState {
       ...(this.fleetProviders !== null ? { remoteSettings: true } : {}),
       ...(this.artifacts !== null ? { artifacts: true, remoteArtifacts: true } : {}),
       ...(this.fleetUsageMachines !== null ? { fleetUsage: true } : {}),
-      remoteThreadContext: true } as HostFrame);
+      multiFolderThreads: true, remoteThreadContext: true } as HostFrame);
   }
   /** bindError: Pen's listener fails to open (a taken port) whenever the switch wants it on. holdListener: Pen has not
    * applied the switch yet (direct stays "off") until openLanListener(). directModes: a host after TS-1, which reports

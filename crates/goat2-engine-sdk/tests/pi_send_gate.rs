@@ -66,6 +66,7 @@ fn spec(id: &str, record: &Path, preamble: Option<&str>) -> SessionSpec {
         ..SessionSpec::new(
             ThreadId::from(id),
             EngineConfig {
+                additional_workspace_roots: None,
                 interaction_mode: None,
                 provider_instance_id: ProviderInstanceId::from("pi"),
                 model_selection: model(),

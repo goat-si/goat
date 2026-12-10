@@ -1055,6 +1055,7 @@ async fn ui_thread_control_forwards_send_input_with_context_records_and_model_ov
     // Create a real thread on the receiver host.
     let started = receiver
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             req_id: "r-start".into(),
             client_request_id: "cid-start".into(),
             kind: ThreadKind::User,

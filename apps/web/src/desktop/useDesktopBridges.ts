@@ -58,6 +58,14 @@ export async function pickDesktopFolder(options?: { readonly initialPath?: strin
   }
 }
 
+/** Older preload versions expose only the single-folder picker. */
+export async function pickDesktopFolders(options?: { readonly initialPath?: string }): Promise<string[]> {
+  const bridge = readGoat2DesktopBridge();
+  if (bridge?.pickFolders) return bridge.pickFolders(options);
+  const folder = await bridge?.pickFolder?.(options);
+  return folder ? [folder] : [];
+}
+
 export function getDesktopPathForFile(file: File): string | null {
   const bridge = readGoat2DesktopBridge();
   if (!bridge?.getPathForFile) return null;

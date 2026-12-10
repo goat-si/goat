@@ -1,0 +1,30 @@
+// Most drafts are written with each edit. RAM-only uploads, queued-message edits, and an IME
+// composition still belong to this renderer, so an update must wait until they are resolved.
+const blockers = new Set<string>();
+
+export function setUpdateDraftBlocker(source: string, active: boolean): void {
+  if (active) blockers.add(source);
+  else blockers.delete(source);
+}
+
+export function installUpdateDraftGuard(): () => void {
+  let composing = false;
+  const start = () => { composing = true; };
+  const end = () => { composing = false; };
+  const check = (event: Event) => {
+    const detail = (event as CustomEvent<{ ready: boolean }>).detail;
+    if (!detail) return;
+    detail.ready = true;
+    if (composing || blockers.size > 0 || document.querySelector("[data-volatile-composer-edit]")) {
+      event.preventDefault();
+    }
+  };
+  window.addEventListener("compositionstart", start, true);
+  window.addEventListener("compositionend", end, true);
+  window.addEventListener("goat2:before-update-restart", check);
+  return () => {
+    window.removeEventListener("compositionstart", start, true);
+    window.removeEventListener("compositionend", end, true);
+    window.removeEventListener("goat2:before-update-restart", check);
+  };
+}

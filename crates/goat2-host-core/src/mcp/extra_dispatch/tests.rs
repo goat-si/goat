@@ -2690,6 +2690,7 @@ async fn launched_by_lineage_authorizes_extra_dispatch_after_restart() {
     let (launcher_tid, caller) = start_thread(&host, &codex, "launcher-thread", &cwd).await;
 
     let make_engine = || EngineConfig {
+        additional_workspace_roots: None,
         interaction_mode: None,
         provider_instance_id: "codex".into(),
         model_selection: ModelSelection {

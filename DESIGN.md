@@ -231,7 +231,9 @@ Use the `--chrome-control-size`, `--chrome-icon-size`, and `--chrome-control-gap
 
 ### 4.2 Far-Left Rail (`44px`) & 9-Screen Parity Map
 
-The `44px` rail renders pure monochrome `1.75px` SVGs (plus the main bot `@goat2/bot-face` at top; additional bots appear on the rail only when explicitly added via the rail `...` button) with the Account / Settings trigger permanently pinned to the bottom (`z-index: 30`):
+The `44px` rail uses monochrome `1.75px` SVGs and the main bot’s `@goat2/bot-face`. The table lists the default order. People can drag any navigation icon, including Threads, More and bots pinned from More, onto another icon to move it to that position. With an icon focused, Alt+Shift+Up/Down moves it one position. The order persists on this client. More’s reset restores the default order and visibility while keeping pinned bots. Account / Settings starts in the footer. Dragging it into the navigation list saves its new position. Drag it back onto the outlined bottom slot to restore its dock. Alt+Shift+Down past the final icon also docks it. Host and update status stay pinned in the footer (`z-index: 30`).
+
+Hover and keyboard focus emphasize the glyph itself on every enabled rail button, including the active destination and footer controls. Light surfaces darken the glyph, dark surfaces brighten it. Bot portraits and host pressure keep their own colors, and the change applies only to the drawing so notification badges retain their contrast.
 
 | Position | Destination | Left Sidebar | Main Well (`L1-Well`) | Right Panel / Settings Link |
 |---|---|---|---|---|

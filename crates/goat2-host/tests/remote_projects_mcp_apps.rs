@@ -337,6 +337,7 @@ async fn a_remote_projects_feed_on_an_older_machine_is_refused_before_anything_i
 
 fn start_local() -> ClientFrame {
     ClientFrame::StartThread {
+        additional_workspace_roots: None,
         interaction_mode: None,
         attachments: None,
         context_records: None,

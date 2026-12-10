@@ -142,8 +142,7 @@ describe("Automatic updates in the Update dialog", () => {
   it("turns this machine's automatic runtime updates off with one switch", async () => {
     const transport = await openWith(check([updatedHere]));
 
-    expect(document.querySelector("[data-fleet-auto-update-settings]")?.textContent).toContain(
-      "Updates run only while no thread is working.");
+    expect(document.querySelector("[data-fleet-auto-update-settings]")?.textContent).toContain("Automatic updates on this machine");
     expect(runtimesSwitch().getAttribute("aria-checked")).toBe("true");
     expect(runtimesSwitch().hasAttribute("data-disabled")).toBe(false);
     act(() => { runtimesSwitch().click(); });

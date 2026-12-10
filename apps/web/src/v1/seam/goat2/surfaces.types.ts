@@ -218,7 +218,7 @@ export declare const V1ProjectCloneToastCoordinator: ComponentType;
 export declare function setHostProjectClones(clones: ReadonlyArray<import("@goat2/contracts-rs").ProjectCloneSnapshot>): void;
 export declare function projectCloneProgressSummary(clone: Pick<import("@goat2/contracts-rs").ProjectCloneSnapshot, "stage" | "percent" | "detail" | "stalled">): string;
 /** The new thread's v1 BranchToolbar under the composer (workspace mode, ref; owner new-thread brief part 1 slice 2). */
-export declare const NewThreadToolbar: ComponentType;
+export declare const NewThreadToolbar: ComponentType<{ readonly supportsAdditionalFolders?: boolean }>;
 /** The new thread's v1 chat canvas with the floating thread details card (workspace, Open in, scripts, Select ref). */
 export declare const NewThreadCanvas: ComponentType<{ readonly children: ReactNode }>;
 /** The header's thread panel control for the new thread's details card (v1 PanelLayoutControls, thread panel only). */
@@ -247,6 +247,7 @@ export declare function usePublishHostProjects(projects: ReadonlyArray<import("@
 export declare function useNewThreadTarget(): {
   readonly machine: import("@goat2/contracts-rs").MachineRef | null; readonly selectionMachineKey: string; readonly providers: import("@goat2/contracts-rs").ServerProviderEntry[] | null;
   readonly cwd: string | undefined;
+  readonly additionalWorkspaceRoots: ReadonlyArray<string>;
   /** start_thread's projectId (C5-22): the chosen host project; undefined for "No project". */
   readonly projectId: string | undefined;
   readonly projectTitle: string;

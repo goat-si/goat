@@ -114,6 +114,7 @@ async fn rapid_same_instance_switch_race_preserves_latest_model_selection() {
 
     let thread_id = host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             context_records: None,
             interaction_mode: None,
             attachments: None,
@@ -285,6 +286,7 @@ async fn goal_control_clears_pending_state_on_cancel_switch_and_allows_held_cold
         let title = title.to_owned();
         async move {
             host.command(ClientFrame::StartThread {
+                additional_workspace_roots: None,
                 context_records: None,
                 interaction_mode: None,
                 attachments: None,
@@ -791,6 +793,7 @@ async fn engine_start_injects_goat_scratch_into_launch_env() {
             client_request_id: None,
             request_hash: None,
             engine: goat2_contracts::EngineConfig {
+                additional_workspace_roots: None,
                 interaction_mode: None,
                 provider_instance_id: "codex".into(),
                 model_selection: goat2_contracts::ModelSelection {
@@ -1167,6 +1170,7 @@ async fn memory_turned_off_before_the_send_is_not_sent() {
         host.inner.secrets.memory().rebuild_index().await.unwrap();
         let created = host
             .command(ClientFrame::StartThread {
+                additional_workspace_roots: None,
                 context_records: None,
                 interaction_mode: None,
                 attachments: None,
@@ -1364,6 +1368,7 @@ kind: project
         host.inner.secrets.memory().rebuild_index().await.unwrap();
         let created = host
             .command(ClientFrame::StartThread {
+                additional_workspace_roots: None,
                 context_records: None,
                 interaction_mode: None,
                 attachments: None,
@@ -1515,6 +1520,7 @@ async fn a_resend_the_session_gate_refuses_restarts_the_session_without_memory()
     host.inner.secrets.memory().rebuild_index().await.unwrap();
     let created = host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             context_records: None,
             interaction_mode: None,
             attachments: None,
@@ -1684,6 +1690,7 @@ async fn memory_off_restarts_a_session_with_frozen_memory_before_its_next_turn()
     host.inner.secrets.memory().rebuild_index().await.unwrap();
     let created = host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             context_records: None,
             interaction_mode: None,
             attachments: None,
@@ -1902,6 +1909,7 @@ async fn a_ceiling_change_restarts_the_session_with_memory_built_afresh() {
     host.inner.secrets.memory().rebuild_index().await.unwrap();
     let created = host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             context_records: None,
             interaction_mode: None,
             attachments: None,
@@ -2033,6 +2041,7 @@ async fn memory_host(
     host.inner.secrets.memory().rebuild_index().await.unwrap();
     let created = host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             context_records: None,
             interaction_mode: None,
             attachments: None,
@@ -2366,6 +2375,7 @@ async fn memory_v2_frozen_l1_per_turn_recall_dedup_receipts_and_slash_skip() {
 
     let created = host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             context_records: None,
             interaction_mode: None,
             attachments: None,
@@ -2824,6 +2834,7 @@ async fn memory_v2_worker_of_isolated_bot_cannot_read_or_recall_shared_memory() 
     // Launch a Worker thread whose parent is the isolated bot's session thread.
     let worker_tid = host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             context_records: None,
             interaction_mode: None,
             attachments: None,
@@ -2925,6 +2936,7 @@ async fn memory_v2_resumed_session_preserves_frozen_l1_hash_and_dedup_across_res
 
     let tid = host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             context_records: None,
             interaction_mode: None,
             attachments: None,
@@ -3135,6 +3147,7 @@ async fn dynamic_capability_delta_injects_cua_and_screen_code_on_enable_and_pres
 
     let resp = host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             interaction_mode: None,
             attachments: None,
             context_records: None,
@@ -3461,6 +3474,7 @@ async fn start_claude_code_mode_thread(
 
     let _resp = host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             interaction_mode: None,
             attachments: None,
             context_records: None,
@@ -3757,6 +3771,7 @@ async fn resolve_owning_bot_walks_launched_by_ancestors_and_enforces_mcp_isolati
     // 1. Create a Worker under the isolated bot.
     let worker_tid = host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             context_records: None,
             attachments: None,
             machine: None,
@@ -3789,6 +3804,7 @@ async fn resolve_owning_bot_walks_launched_by_ancestors_and_enforces_mcp_isolati
     //    (multi-hop: launched User thread -> Worker -> isolated Bot).
     let launched_tid = host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             context_records: None,
             attachments: None,
             machine: None,
@@ -3934,6 +3950,7 @@ async fn resolve_owning_bot_walks_launched_by_ancestors_and_enforces_mcp_isolati
     // Worker whose card names a deleted bot_id MUST fail closed!
     let user_parent_tid = host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             context_records: None,
             attachments: None,
             machine: None,
@@ -3964,6 +3981,7 @@ async fn resolve_owning_bot_walks_launched_by_ancestors_and_enforces_mcp_isolati
 
     let user_worker_tid = host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             context_records: None,
             attachments: None,
             machine: None,
@@ -4027,6 +4045,7 @@ async fn resolve_owning_bot_walks_launched_by_ancestors_and_enforces_mcp_isolati
 
     let orphaned_bot_worker_tid = host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             context_records: None,
             attachments: None,
             machine: None,

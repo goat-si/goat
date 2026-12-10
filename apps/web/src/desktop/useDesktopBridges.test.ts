@@ -11,6 +11,7 @@ import {
   getDesktopPathForFile,
   hasActiveLocalRunningThread,
   pickDesktopFolder,
+  pickDesktopFolders,
   registerOpenFileInThreadHandler,
   resetDesktopBridgesForTest,
   resolveOpenFileTarget,
@@ -357,6 +358,19 @@ describe("useDesktopBridges", () => {
     expect(await startDesktopFileDrag("/Users/jun/repo/file.txt")).toBe(false);
     expect(await pickDesktopFolder()).toBeNull();
     expect(getDesktopPathForFile(file)).toBeNull();
+  });
+
+  it("keeps the whole native folder selection and falls back to older single-folder preloads", async () => {
+    const options = { initialPath: "/repo" };
+    const pickFolders = vi.fn().mockResolvedValueOnce(["/web", "/api"]).mockResolvedValueOnce([]);
+    const desktop = window as { goat2Desktop?: Goat2DesktopBridge };
+    desktop.goat2Desktop = { platform: "darwin", pickFolders };
+    expect(await pickDesktopFolders(options)).toEqual(["/web", "/api"]);
+    expect(pickFolders).toHaveBeenCalledWith(options);
+    expect(await pickDesktopFolders()).toEqual([]);
+    desktop.goat2Desktop = { platform: "darwin", pickFolder: async () => "/api" };
+    expect(await pickDesktopFolders()).toEqual(["/api"]);
+    delete window.goat2Desktop;
   });
 
   it("subscribes to onSnapShotEvent, hydrates getSnapShotState, and unsubscribes on unmount", async () => {

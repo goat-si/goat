@@ -185,3 +185,24 @@ export function buildDownloadStartPatch(): Partial<DesktopUpdateState> {
     canRetry: false,
   };
 }
+
+export interface RunningWorkPort {
+  count(): number;
+  /** Actual count for display; unknown host state is treated as busy for scheduling. */
+  reportedCount?(): number | null;
+  subscribe(listener: () => void): () => void;
+  refresh?(): Promise<number>;
+}
+
+export async function refreshRunningWorkCount(work: RunningWorkPort): Promise<number | null> {
+  if (typeof work.refresh === "function") {
+    try {
+      const refreshed = await work.refresh();
+      if (Number.isInteger(refreshed) && refreshed >= 0) return refreshed;
+      return null;
+    } catch {
+      return null;
+    }
+  }
+  return work.count();
+}

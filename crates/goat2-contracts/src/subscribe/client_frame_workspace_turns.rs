@@ -606,6 +606,10 @@ macro_rules! client_frame_workspace_turns {
             },
             /// Create a thread, optionally with its first input.
             StartThread {
+                /// Additional local folders for the same agent session; cwd stays primary.
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                additional_workspace_roots: Option<Vec<String>>,
                 #[serde(deserialize_with = "client_frame_id")]
                 #[schemars(length(min = 1, max = 256))]
                 req_id: String,

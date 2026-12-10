@@ -1141,6 +1141,16 @@
     "EngineConfig": {
       "description": "Engine settings for a thread, with v1 `OrchestrationV2AppThread` field names.",
       "properties": {
+        "additionalWorkspaceRoots": {
+          "description": "Additional user-selected working directories for this thread, on the engine host.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "cwd": {
           "type": "string"
         },

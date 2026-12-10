@@ -5,6 +5,8 @@ updated itself to .2 and then .3. This document checks each finding against the 
 `64bde42aef` (`goat2`), records what is real, and plans the fixes. The rules it applies are in
 [os-side-effects.md](./os-side-effects.md).
 
+The default observed in this probe was superseded by [the compatible desktop-update handoff](devlog/2026-12-10-live-desktop-update.md). A fresh profile now downloads updates for the next quit or an explicit UI restart.
+
 ## Findings and verdicts
 
 | # | Finding | Verdict | Evidence | Action |

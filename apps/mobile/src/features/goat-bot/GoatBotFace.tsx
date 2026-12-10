@@ -15,16 +15,8 @@ import {
   type GoatBotFaceInput,
   type GoatBotFaceState,
 } from "@goat/client-runtime/goatBot";
-import { useCallback, useEffect, useState } from "react";
-import {
-  Animated as NativeAnimated,
-  Easing,
-  Pressable,
-  StyleSheet,
-  Text,
-  View,
-  useAnimatedValue,
-} from "react-native";
+import { useCallback, useState } from "react";
+import { Pressable, StyleSheet, Text, View } from "react-native";
 import Animated, { FadeIn, ReduceMotion } from "react-native-reanimated";
 import Svg, { Path } from "react-native-svg";
 import { useResolveClassNames, withUniwind } from "uniwind";
@@ -33,24 +25,16 @@ import { SymbolView } from "../../components/ui/AppSymbol";
 import { NativeStackScreenOptions } from "../../native/StackHeader";
 import { goatBotPicture, goatBotPictureFontSize } from "./goatBotAvatarPicture";
 import { goatBotSleepingAccent } from "./goatBotSleepingAccent";
+import { MobileFaceLayers } from "./MobileFaceLayers";
 import { MobileBotFacePreset, mobileBotShape } from "./MobileBotFacePreset";
 import { useMobileGoatBotFace, useMobileGoatBotFaceMotion } from "./useMobileGoatBotFace";
 
 const ThemedPath = withUniwind(Path);
 const FACE_ENTERING = FadeIn.duration(150).reduceMotion(ReduceMotion.System);
 const INK = "accent-icon";
-/** The eyes are cut from the head in the screen's colour, as web's are in its background. */
-const EYES = "accent-screen";
-/** The head spans 20 grid units of its viewBox. */
-const FACE_UNITS = 20;
-const STILL_FRAMES = [
-  { at: 0, x: 0, scaleY: 1 },
-  { at: 1, x: 0, scaleY: 1 },
-] as const;
-
 /**
  * The bot's solid goat head with eyes that show what the bot is doing. The eyes are their own
- * view, so a moving face loops only that view's transform on React Native's native driver
+ * view, so the body and eyes share one clock on React Native's native driver
  * (Reanimated's per-frame commits starve React's here; see docs/internals/performance-regressions.md).
  */
 export function GoatBotFace(props: {
@@ -65,70 +49,41 @@ export function GoatBotFace(props: {
   if (!changed && props.state !== firstState) setChanged(true);
   const art = goatBotHeadArt(props.state);
   const motion = props.motion ?? null;
-  const progress = useAnimatedValue(0);
-  // oxlint-disable-next-line goat/react-effect-budget -- drives the eyes' native-driver loop while this face holds the motion
-  useEffect(() => {
-    progress.setValue(0);
-    if (motion === null) return;
-    const loop = NativeAnimated.loop(
-      NativeAnimated.timing(progress, {
-        toValue: 1,
-        duration: motion.cycleMs,
-        easing: Easing.linear,
-        useNativeDriver: true,
-      }),
-    );
-    loop.start();
-    return () => loop.stop();
-  }, [motion, progress]);
-  const frames = motion?.frames ?? STILL_FRAMES;
-  const inputRange = frames.map((frame) => frame.at);
-  const translateX = progress.interpolate({
-    inputRange,
-    outputRange: frames.map((frame) => (frame.x * props.size) / FACE_UNITS),
-  });
-  const scaleY = progress.interpolate({
-    inputRange,
-    outputRange: frames.map((frame) => frame.scaleY),
-  });
   return (
     <Animated.View key={props.state} entering={changed ? FACE_ENTERING : undefined}>
-      <View style={{ width: props.size, height: props.size }}>
-        <Svg
-          style={StyleSheet.absoluteFill}
-          width={props.size}
-          height={props.size}
-          viewBox={GOAT_BOT_HEAD_VIEWBOX}
-        >
-          <ThemedPath d={GOAT_BOT_HEAD_PATH} colorClassName={INK} fill="currentColor" />
-          {art.sleepMark ? (
-            <ThemedPath
-              d={GOAT_BOT_HEAD_SLEEP_MARK_PATH}
-              colorClassName={INK}
-              fill="none"
-              stroke="currentColor"
-              strokeWidth={GOAT_BOT_HEAD_SLEEP_MARK_STROKE_WIDTH}
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-          ) : null}
-        </Svg>
-        {/* A blink scales around the eye line. */}
-        <NativeAnimated.View
-          pointerEvents="none"
-          style={[
-            StyleSheet.absoluteFill,
-            { transformOrigin: GOAT_BOT_HEAD_EYES_ORIGIN, transform: [{ translateX }, { scaleY }] },
-          ]}
-        >
+      <MobileFaceLayers
+        size={props.size}
+        state={props.state}
+        motion={motion}
+        origin={GOAT_BOT_HEAD_EYES_ORIGIN}
+        body={
+          <Svg
+            style={StyleSheet.absoluteFill}
+            width={props.size}
+            height={props.size}
+            viewBox={GOAT_BOT_HEAD_VIEWBOX}
+          >
+            <ThemedPath d={GOAT_BOT_HEAD_PATH} colorClassName={INK} fill="currentColor" />
+            {art.sleepMark ? (
+              <ThemedPath
+                d={GOAT_BOT_HEAD_SLEEP_MARK_PATH}
+                colorClassName={INK}
+                fill="none"
+                stroke="currentColor"
+                strokeWidth={GOAT_BOT_HEAD_SLEEP_MARK_STROKE_WIDTH}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            ) : null}
+          </Svg>
+        }
+        eyes={
           <Svg width={props.size} height={props.size} viewBox={GOAT_BOT_HEAD_VIEWBOX}>
-            {art.eyes === "" ? null : (
-              <ThemedPath d={art.eyes} colorClassName={EYES} fill="currentColor" />
-            )}
+            {art.eyes === "" ? null : <ThemedPath d={art.eyes} colorClassName="accent-screen" fill="currentColor" />}
             {art.strokes === "" ? null : (
               <ThemedPath
+                colorClassName="accent-screen"
                 d={art.strokes}
-                colorClassName={EYES}
                 fill="none"
                 stroke="currentColor"
                 strokeWidth={GOAT_BOT_HEAD_STROKE_WIDTH}
@@ -137,8 +92,8 @@ export function GoatBotFace(props: {
               />
             )}
           </Svg>
-        </NativeAnimated.View>
-      </View>
+        }
+      />
     </Animated.View>
   );
 }
@@ -231,7 +186,13 @@ export function GoatBotFaceAvatar(props: {
         />
       ) : null}
       {shape !== null ? (
-        <MobileBotFacePreset shape={shape} color={props.accent?.background} size={props.size} />
+        <MobileBotFacePreset
+          shape={shape}
+          color={props.accent?.background}
+          size={props.size}
+          state={props.state}
+          motion={props.motion ?? null}
+        />
       ) : picture !== null ? (
         <Text
           allowFontScaling={false}
@@ -290,7 +251,13 @@ export function GoatBotProgressFace(props: {
       className="h-6 w-6 items-center justify-center"
     >
       {shape !== null ? (
-        <MobileBotFacePreset shape={shape} color={accent?.background} size={20} />
+        <MobileBotFacePreset
+          shape={shape}
+          color={accent?.background}
+          size={20}
+          state={props.state}
+          motion={motion}
+        />
       ) : emoji !== null ? (
         <View
           className="h-5 w-5 items-center justify-center rounded-full bg-grouped-card"
@@ -425,7 +392,7 @@ export function GoatBotHeaderFace(props: {
     face.state,
     FACE_MOTION_RANK.header,
     face.since,
-    emoji === null,
+    goatBotPicture(props.emoji) === null,
   );
   const { state } = face;
   const title = props.title;

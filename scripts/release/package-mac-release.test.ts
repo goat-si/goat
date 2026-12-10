@@ -683,6 +683,7 @@ describe("packagePlatformRelease", () => {
       assert.deepEqual(buildInfo, {
         commit: TEST_SHORT_SHA, sha: TEST_SHA, branch: "goat2", dirty: false, builtAt: (buildInfo as { builtAt?: unknown } | null)?.builtAt,
         inspect: false, channel: "nightly", hostVersion: TEST_BUILD_VERSION,
+        desktopHostCompatibility: "goat2-wire1-store1-helpers1",
       });
 
       // No build version, or one the bundled goat2-host was not built with: no desktop package.

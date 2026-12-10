@@ -402,6 +402,7 @@ struct Actor {
     options: CodexEngineOptions,
     spec_thread: ThreadId,
     cwd: String,
+    additional_workspace_roots: Vec<String>,
     /// GOAT's instructions as turn/start additionalContext (crate::context), sent with every turn.
     context: Option<Map<String, Value>>,
     process_generation: u64,

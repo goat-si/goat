@@ -80,6 +80,8 @@ export const DESKTOP_TEXT_EN = {
   updateBackgroundError: "Desktop updater background operation reported an error. {error}",
   updateRestoreFailed: "Could not restore pending update: {error}",
   updateRefreshFailed: "Could not refresh update: {error}",
+  updateDraftNotReady: "A window still has an unsaved draft or attachment, or could not confirm it was ready. Finish editing and retry the update.",
+  updateHostReleaseFailed: "The running host could not be retained. GOAT will stay open. Retry after your work is saved.",
   updateConfirmFailed: "Could not confirm the downloaded update. Retry the download.",
   permissionCameraMicrophone: "{origin} wants to use your camera and microphone",
   permissionMicrophone: "{origin} wants to use your microphone",

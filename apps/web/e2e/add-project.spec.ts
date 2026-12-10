@@ -50,7 +50,7 @@ test("a folder that already is a project opens its latest open thread", async ({
   await expect.poll(() => received(page, "open_project_folder")).toHaveLength(1);
   // v1: the project's latest open thread opens (api-server's newest is "Refactor billing webhooks").
   await expect(page.locator("[data-new-thread-hero]")).toHaveCount(0);
-  await expect(page.locator("[aria-current='page']").first()).toContainText("Refactor billing webhooks");
+  await expect(page.locator("[data-sidebar-row][aria-current='page']")).toContainText("Refactor billing webhooks");
   expect(await received(page, "start_thread")).toEqual([]);
 });
 
@@ -77,3 +77,65 @@ test("closing the palette sends nothing; the sidebar's Add project asks the same
   ]);
 });
 
+
+test("additional folders belong to one new chat and leave the project catalog alone", async ({ page }) => {
+  await open(page);
+  await page.evaluate(() => {
+    const results = [["/Users/demo/Developer/main", "/work/service", "/work/docs", "/work/docs"], []];
+    window.goat2Desktop = {
+      platform: "darwin",
+      revealWindow: async () => {},
+      setNotificationBadge: async () => {},
+      pickFolders: async () => results.shift() ?? [],
+    };
+  });
+  await choosePath(page, "/Users/demo/Developer/main");
+  await addProjectFromHero(page);
+  await page.getByRole("button", { name: "Additional folders" }).click();
+  const browse = page.getByRole("button", { name: "Browse…" });
+  await browse.click();
+  await expect(page.getByRole("checkbox", { name: "/work/service" })).toBeChecked();
+  await browse.click();
+  await expect(page.getByRole("checkbox", { name: "/work/docs" })).toBeChecked();
+  await page.getByRole("checkbox", { name: "/work/docs" }).click();
+  await expect(page.getByRole("checkbox", { name: "/work/docs" })).toHaveCount(0);
+  await page.getByRole("textbox", { name: "Folder path" }).fill("/work/design files");
+  await page.getByRole("button", { name: "Add", exact: true }).click();
+  await page.keyboard.press("Escape");
+  const message = page.getByLabel("Message", { exact: true });
+  await message.fill("Use these folders together");
+  await message.press("Enter");
+  await expect.poll(() => received(page, "start_thread")).toEqual([expect.objectContaining({
+    cwd: "/Users/demo/Developer/main",
+    additionalWorkspaceRoots: ["/work/service", "/work/design files"],
+  })]);
+  expect(await received(page, "open_project_folder")).toHaveLength(1);
+  await expect(page.locator("[data-new-thread-hero]")).toHaveCount(0);
+  const details = page.locator("[data-thread-details-panel]");
+  if (!(await details.isVisible())) {
+    await page.getByRole("button", { name: "Toggle thread details panel" }).click();
+  }
+  await expect(details.getByText("/work/service", { exact: true })).toBeVisible();
+  await expect(details.getByText("/work/design files", { exact: true })).toBeVisible();
+  await page.locator("[data-thread-sidebar-header]").getByRole("button", { name: "New chat" }).click();
+  await expect(page.getByRole("button", { name: "Additional folders" })).toHaveText("Additional folders");
+});
+
+test("a renderer restart restores the unsent message and working folders together", async ({ page }) => {
+  await open(page);
+  const newChat = page.locator("[data-thread-sidebar-header]").getByRole("button", { name: "New chat" });
+  await newChat.click();
+  const folders = page.getByRole("button", { name: /^Additional folders/ });
+  await folders.click();
+  await page.getByRole("textbox", { name: "Folder path" }).fill("/work/backend");
+  await page.getByRole("button", { name: "Add", exact: true }).click();
+  await page.keyboard.press("Escape");
+  const message = page.getByRole("textbox", { name: "Message", exact: true });
+  await message.fill("Keep this unsent 초안");
+  await page.reload();
+  await newChat.click();
+  await expect(message).toHaveText("Keep this unsent 초안");
+  await folders.click();
+  await expect(page.getByRole("checkbox", { name: "/work/backend" })).toBeChecked();
+  expect(await received(page, "start_thread")).toHaveLength(0);
+});

@@ -123,6 +123,65 @@ pub async fn probe_folder(path: &Path) -> Result<(), FolderAccessError> {
     }
 }
 
+/// Resolve explicit workspace grants on the engine's machine. Canonicalizing before
+/// deduplication makes aliases of the primary directory or another selection harmless.
+/// The filesystem gate keeps an unresponsive mount off the runtime workers.
+pub async fn additional_workspace_roots(
+    primary: Option<&Path>,
+    paths: Vec<String>,
+) -> io::Result<Option<Vec<String>>> {
+    async fn resolve(directory: &Path) -> io::Result<std::path::PathBuf> {
+        let owned = directory.to_owned();
+        fs_gate::probe(directory, move || {
+            let canonical = std::fs::canonicalize(owned)?;
+            if !canonical.metadata()?.is_dir() {
+                return Err(io::Error::new(
+                    io::ErrorKind::NotADirectory,
+                    "not a directory",
+                ));
+            }
+            Ok(canonical)
+        })
+        .await
+        .map_err(|err| io::Error::new(io::ErrorKind::TimedOut, err))?
+    }
+    let mut seen = std::collections::HashSet::new();
+    if let Some(primary) = primary {
+        seen.insert(resolve(primary).await?);
+    }
+    let mut roots = Vec::new();
+    for path in paths {
+        let path = Path::new(&path);
+        if !path.is_absolute() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Workspace folder must be an absolute path",
+            ));
+        }
+        let canonical = resolve(path).await.map_err(|err| {
+            io::Error::new(
+                err.kind(),
+                format!("Cannot open workspace folder {}: {err}", path.display()),
+            )
+        })?;
+        if seen.insert(canonical.clone()) {
+            let plain = goat2_engine_api::verbatim::plain_path(&canonical);
+            roots.push(
+                plain
+                    .to_str()
+                    .ok_or_else(|| {
+                        io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "Workspace folder is not valid UTF-8",
+                        )
+                    })?
+                    .to_owned(),
+            );
+        }
+    }
+    Ok((!roots.is_empty()).then_some(roots))
+}
+
 fn read_folder(path: &Path) -> io::Result<()> {
     #[cfg(any(test, feature = "test-support"))]
     if let Some(error) = test_hooks::fault_for(path) {

@@ -106,7 +106,9 @@ function ProviderUpdatesTrigger({
     onOpenChange?.(nextOpen);
   };
 
-  const label =
+  const restartReady = variant === "sidebar" && desktop.state?.status === "ready" && desktop.state.preStaged === true &&
+    !desktop.state.pendingRestartReason && !desktop.state.errorContext;
+  const label = restartReady ? t("desktop.updates.installAction") :
     variant === "sidebar"
       ? totalCount ? t("fleetUpdates.trigger.availableCount", { count: totalCount }) : t("fleetUpdates.trigger.openModal")
       : variant === "machines"
@@ -161,7 +163,8 @@ function ProviderUpdatesTrigger({
             type="button"
             aria-label={label}
             className={cn("inline-flex items-center justify-center outline-hidden ring-ring transition-colors focus-visible:ring-2 focus-visible:ring-inset relative size-[var(--chrome-control-size)] shrink-0 rounded-lg cursor-pointer bg-sidebar-control-surface text-sidebar-foreground hover:bg-accent gap-1 text-xs font-medium tabular-nums", className)}
-            onClick={() => handleOpenChange(true)}
+            onClick={() => restartReady ? void desktop.installUpdate() : handleOpenChange(true)}
+            data-rail-hover-target=""
             data-fleet-update-trigger="sidebar"
           />}>
             <CircleArrowUpIcon className="size-4" aria-hidden />

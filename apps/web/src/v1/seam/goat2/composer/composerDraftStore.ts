@@ -1,3 +1,4 @@
+import { setUpdateDraftBlocker } from "../../../../desktop/updateDraftGuard.ts";
 import { pruneDraftChips, type ComposerDraftChips } from "./composerDraftChips.ts";
 // Per-thread and new-thread persistent composer draft store (localStorage-backed, bounded, quota-safe).
 // Adapted from GOAT v1 apps/web/src/composerDraftStore.ts & composerDraftPersistStorage.ts (@916b5ccc1b2, MIT).
@@ -193,7 +194,7 @@ function persistDrafts(byKey: Readonly<Record<string, ComposerDraftEntry>>): boo
           : {},
       };
       storage.setItem(COMPOSER_DRAFTS_STORAGE_KEY, JSON.stringify(fallback));
-      return true;
+      return false; // The fallback retained only part of the in-memory draft.
     } catch {
       return false;
     }
@@ -246,7 +247,7 @@ function updateKey(
       };
     }
     const pruned = pruneDrafts(nextByKey);
-    persistDrafts(pruned);
+    setUpdateDraftBlocker("composer-storage", !persistDrafts(pruned));
     return { byKey: pruned };
   });
 }

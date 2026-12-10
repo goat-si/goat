@@ -113,6 +113,7 @@ async fn code_mode_end_to_end_approval_ephemeral_script_purge_resume_and_cli() {
     let thread_id = running
         .host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             context_records: None,
             interaction_mode: None,
             attachments: None,
@@ -461,6 +462,7 @@ async fn start_code_mode_thread(
     let thread_id = running
         .host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             context_records: None,
             interaction_mode: None,
             attachments: None,
@@ -978,6 +980,7 @@ async fn p1_6_sandbox_probe_failure_gates_exposure_and_surfaces_note() {
     // 2. Start a `claudeAgent` thread and obtain its MCP token.
     let thread_id = host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             context_records: None,
             interaction_mode: None,
             attachments: None,
@@ -1216,6 +1219,7 @@ async fn s3_02_code_cell_appearance_theme_approval_never_unlocks_provider_drain_
     let thread_id = running
         .host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             interaction_mode: None,
             attachments: None,
             context_records: None,
@@ -1477,6 +1481,7 @@ return { a, p, m };
     let thread2_id = running
         .host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             interaction_mode: None,
             attachments: None,
             context_records: None,
@@ -1605,6 +1610,7 @@ async fn s3_02_code_cell_schedule_write_is_strictly_single_call_scoped_and_ignor
     let thread_id = running
         .host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             interaction_mode: None,
             attachments: None,
             context_records: None,
@@ -1863,6 +1869,7 @@ async fn s3_01_production_host_refuses_plan_and_runs_default() {
 
     let start =
         |mode: goat2_contracts::ProviderInteractionMode, key: &str| ClientFrame::StartThread {
+            additional_workspace_roots: None,
             interaction_mode: Some(mode),
             attachments: None,
             context_records: None,

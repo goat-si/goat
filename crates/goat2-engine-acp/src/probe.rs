@@ -463,6 +463,7 @@ pub(crate) fn probe_spec(
         provider_catalog_epoch: 0,
         thread_id: "provider-probe".into(),
         engine: EngineConfig {
+            additional_workspace_roots: None,
             interaction_mode: None,
             provider_instance_id: ProviderInstanceId::new("probe"),
             model_selection: ModelSelection {

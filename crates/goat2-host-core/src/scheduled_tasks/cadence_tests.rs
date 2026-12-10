@@ -105,6 +105,7 @@ async fn open_host(auto_finish: bool) -> (tempfile::TempDir, Host, FakeEngine) {
 
 async fn start_user_thread(host: &Host, key: &str) -> ThreadId {
     host.command(ClientFrame::StartThread {
+        additional_workspace_roots: None,
         context_records: None,
         interaction_mode: None,
         attachments: None,

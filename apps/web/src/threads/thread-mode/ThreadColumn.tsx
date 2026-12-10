@@ -19,10 +19,11 @@ import { ComposerPrimaryActionButton } from "../../composer/ComposerPrimaryActio
 import { pullRequestSearchContext } from "../../composer/pullRequestSearchContext.ts";
 import type { ChatAttachmentInput, ComposerContextRecord, MachineRef, WorktreeMcpHandoffResult } from "@goat2/contracts-rs";
 import { useProviderEntries, useProvidersRefused } from "../../providers/context.tsx";
-import type { ThreadCard } from "../../host/wire.ts";
+import type { CommandBody, ThreadCard } from "../../host/wire.ts";
 import { FENCED_TEXT, preparationFailed } from "../../host/store.ts";
 import { buildPendingTimelineMessages, hasActiveOutboxEntries } from "../../host/pendingTimeline.ts";
 import { NO_QUEUED, NO_STEERING, useSteerHandoff } from "../../host/steerHandoff.ts";
+import { useHostCapability } from "../../host/hostCapabilityHook.ts";
 import { remoteThreadContextUnsupportedError, useRemoteThreadContextSupported } from "../../host/remoteThreadContextCapability.ts";
 import { appendSnapShotContextToMessage } from "../../desktop/snapShot.ts";
 import { replaceNextPlace } from "../../ui-state/history.ts";
@@ -78,6 +79,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
   pendingThread?: { readonly id: string; readonly machine: MachineRef | null };
 }) {
   const openingThread = card === null ? pendingThread ?? null : null;
+  const isNewMainThread = !card && !openingThread && sideChatOf === undefined;
   // The draft's thread: the card's, or the opening thread's (the same raw id, so the draft carries over when it lands).
   const draftThreadId = card?.id ?? openingThread?.id ?? null;
   // Folders pasted or dropped go to the thread's machine; an opening thread's machine is the one its key names.
@@ -112,9 +114,6 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
   const parentCard = useHostSelector((s) => card?.parent ? s.state.cards[threadKey(card.parent.threadId, card.machine)] ?? null : null);
   const forkedFromCard = useHostSelector((s) => !card?.parent && card?.forkedFrom ? s.state.cards[threadKey(card.forkedFrom.threadId, card.machine)] ?? null : null);
   const bot = useHostSelector((s) => card?.botId ? s.state.bots[card.botId] ?? null : null);
-  // A side chat's draft outlives its tab (only the active tab is mounted): kept per side thread (sideChatDrafts.ts).
-  // Main & new-thread drafts persist in localStorage alongside large-paste chips, prompt history, and Prompt Stash (W5-S1).
-  const [sideDraft, setSideDraft] = sideChat.useSideChatDraft(sideChatOf && card ? card.id : null);
   const keepsSideDraft = sideChatOf !== undefined && card !== null;
   const inputRef = useRef<V1ComposerEditorHandle | null>(null);
   const [composerAreaNode, setComposerAreaNode] = useState<HTMLDivElement | null>(null);
@@ -136,10 +135,9 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
     }
     return out;
   })();
-  const sideDraftAdapter = keepsSideDraft ? { draft: sideDraft, setDraft: setSideDraft } : null;
   const composer = useV1ThreadComposerState({
     threadId: draftThreadId,
-    sideChatDraft: sideDraftAdapter,
+    ...(keepsSideDraft && card ? { draftKey: threadKey(card.id, card.machine) } : {}),
     timelinePrompts,
     editorRef: inputRef,
     suspended: editing !== null,
@@ -425,10 +423,28 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
     // The model must be one an enabled provider lists now (startableSelection); otherwise say why and keep the text.
     const startable = startableSelection(newSelection, providerEntries, newTarget.machine ? null : providersRefused);
     if (!startable.ok) { setError(startable.reason); return; }
+    const additionalWorkspaceRoots = isNewMainThread ? newTarget.additionalWorkspaceRoots : [];
+    if (additionalWorkspaceRoots.length && !supportsAdditionalFolders) {
+      setError(webT("newThread.folders.unsupported", undefined, locale));
+      return;
+    }
     if (!newTarget.machine) writePersistedLastUsedModel(startable.selection);
     const outgoingText = appendSnapShotContextToMessage(text, uploads.items);
     const title = (text || sentAttachments[0]?.name || "Attachment").slice(0, 80);
-    const body = { type: "start_thread" as const, kind: "user" as const, title, modelSelection: selectionToSend(startable.selection, providerEntries ?? []), runtimeMode: newRuntimeMode, ...(planModeEnabled ? { interactionMode: newInteractionMode } : {}), text: outgoingText, ...(sentAttachments.length > 0 ? { attachments: [...sentAttachments] } : {}), ...(snapshot.contextRecords.length > 0 ? { contextRecords: [...snapshot.contextRecords] } : {}), ...(newTarget.machine ? { machine: newTarget.machine } : {}), ...(newTarget.cwd ? { cwd: newTarget.cwd } : {}), ...(newTarget.projectId ? { projectId: newTarget.projectId } : {}), ...(newTarget.workspaceStrategy ? { workspaceStrategy: newTarget.workspaceStrategy } : {}) };
+    const body: CommandBody<"start_thread"> = {
+      type: "start_thread", kind: "user", title,
+      modelSelection: selectionToSend(startable.selection, providerEntries ?? []),
+      runtimeMode: newRuntimeMode,
+      ...(planModeEnabled ? { interactionMode: newInteractionMode } : {}),
+      text: outgoingText,
+      ...(sentAttachments.length > 0 ? { attachments: [...sentAttachments] } : {}),
+      ...(snapshot.contextRecords.length > 0 ? { contextRecords: [...snapshot.contextRecords] } : {}),
+      ...(newTarget.machine ? { machine: newTarget.machine } : {}),
+      ...(newTarget.cwd ? { cwd: newTarget.cwd } : {}),
+      ...(newTarget.projectId ? { projectId: newTarget.projectId } : {}),
+      ...(newTarget.workspaceStrategy ? { workspaceStrategy: newTarget.workspaceStrategy } : {}),
+      ...(additionalWorkspaceRoots.length ? { additionalWorkspaceRoots: [...additionalWorkspaceRoots] } : {}),
+    };
     setError(null);
     const r = await client.startThread(body);
     // Clear persisted __new_thread__ draft on success even if the user switched away while start_thread was in flight.
@@ -513,6 +529,8 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
   }, [sideChatOf, hidden, splitPane]);
   const activeProvider = providerEntries?.find((p) => p.instanceId === displayedSelection?.instanceId);
   const activeProviderDriver = activeProvider?.driver ?? null;
+  const hostSupportsAdditionalFolders = useHostCapability(isNewMainThread && !newTarget.machine ? client : null, "multiFolderThreads") === true;
+  const supportsAdditionalFolders = hostSupportsAdditionalFolders && (activeProviderDriver === "codex" || activeProviderDriver === "claudeAgent");
   const providerCwd = card ? effectiveThreadCwd(card) : (newTarget.machine ? null : (newTarget.cwd ?? null));
   // Workspace provider commands are listed by this host for a folder; a remote thread's folder is on its machine.
   const workspaceCommands = useV1ProviderCommands(activeProvider, card?.machine ? null : providerCwd);
@@ -662,7 +680,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
           {notice.text} · <button type="button" aria-label={webT("thread.dismiss", undefined, locale)} onClick={notice.dismiss} className="cursor-pointer rounded-xs hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" style={{ background: "transparent", border: "none", color: "inherit", font: "inherit", padding: 0, textDecoration: "underline" }}>{webT("thread.dismiss", undefined, locale)}</button>
         </div>}
         {dock.error && <div role="alert" style={{ boxSizing: "border-box", maxWidth: 672, margin: "0 auto 6px", paddingInline: "clamp(16px, 4.5cqi, 48px)", width: "100%", color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12 }}>{localizeHostError(dock.error, locale)}</div>}
-        {(error || editing) && <div role={error ? "alert" : undefined} style={{ boxSizing: "border-box", maxWidth: 672, margin: "0 auto 6px", paddingInline: "clamp(16px, 4.5cqi, 48px)", width: "100%", color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12 }}>
+        {(error || editing) && <div data-volatile-composer-edit={editing !== null ? "" : undefined} role={error ? "alert" : undefined} style={{ boxSizing: "border-box", maxWidth: 672, margin: "0 auto 6px", paddingInline: "clamp(16px, 4.5cqi, 48px)", width: "100%", color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12 }}>
           {error ? localizeHostError(error, locale) : <>{webT("thread.editingQueued", undefined, locale)} · <button type="button" aria-label={webT("thread.cancelEditing", undefined, locale)} onClick={() => { setEditing(null); setEditingBlocks(""); setEditingDraft(""); }} className="cursor-pointer rounded-xs hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" style={{ background: "transparent", border: "none", color: "inherit", font: "inherit", padding: 0, textDecoration: "underline" }}>{webT("thread.cancel", undefined, locale)}</button></>}
         </div>}
         <V1ThreadComposer
@@ -747,7 +765,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
           editorRef={canDropThreadContext ? inputRef : undefined} folderDropRemote={threadOnRemote}
           onDropThreadContext={canDropThreadContext ? handleDropThreadContext : null}
           attachments={editing === null && dock.active !== "question" ? uploads : null}
-          {...(!card && !openingThread && sideChatOf === undefined ? { contextStrip: <NewThreadToolbar /> } : {})}
+          {...(isNewMainThread ? { contextStrip: <NewThreadToolbar supportsAdditionalFolders={supportsAdditionalFolders} /> } : {})}
           send={dock.primary ?? sendButton} />
       </div>
       {!card && !openingThread && <div aria-hidden="true" style={{ flex: 1, minHeight: 0 }} />}

@@ -115,6 +115,7 @@ fn running_thread(host: &Host, id: &str, title: &str) {
                 request_hash: None,
                 follow_up_mode: FollowUpMode::Steer,
                 engine: EngineConfig {
+                    additional_workspace_roots: None,
                     interaction_mode: None,
                     provider_instance_id: "codex".into(),
                     model_selection: ModelSelection {

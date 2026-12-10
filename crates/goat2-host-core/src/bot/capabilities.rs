@@ -476,6 +476,7 @@ mod tests {
                 project_id: None,
                 title: "worker".into(),
                 engine: EngineConfig {
+                    additional_workspace_roots: None,
                     provider_instance_id: "codex".into(),
                     model_selection: ModelSelection {
                         instance_id: "codex".into(),

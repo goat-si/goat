@@ -18,6 +18,7 @@ fn card(id: &str, updated_at: &str) -> ThreadCard {
         launched_by: None,
         side_chat_of: None,
         engine: EngineConfig {
+            additional_workspace_roots: None,
             interaction_mode: None,
             provider_instance_id: ProviderInstanceId::from("codex"),
             model_selection: ModelSelection {

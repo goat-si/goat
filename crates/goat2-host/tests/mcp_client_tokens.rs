@@ -248,6 +248,7 @@ async fn create_thread(
     runtime_mode: Option<RuntimeMode>,
 ) -> ThreadId {
     host.command(ClientFrame::StartThread {
+        additional_workspace_roots: None,
         context_records: None,
         interaction_mode: None,
         attachments: None,
@@ -285,6 +286,7 @@ async fn start_thread_and_get_mcp_token(
 ) -> (ThreadId, String) {
     let thread_id = host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             context_records: None,
             interaction_mode: None,
             attachments: None,

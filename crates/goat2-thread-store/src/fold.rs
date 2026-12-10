@@ -968,6 +968,7 @@ mod tests {
             client_request_id: None,
             request_hash: None,
             engine: EngineConfig {
+                additional_workspace_roots: None,
                 provider_instance_id: ProviderInstanceId::new("pi-1"),
                 model_selection: ModelSelection {
                     instance_id: ProviderInstanceId::new("pi-1"),

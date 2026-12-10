@@ -30,6 +30,8 @@ import { BOT_PANEL_SHEET_SELECTOR, botPanelSheetQuery } from "../bot-home/botPan
 import { needsYouCount } from "../requests/needsYouCount.ts";
 import { useTitlebarControlsLeft, useTitlebarRightInset } from "../shell/titlebarGeometry.ts";
 import { RAIL_WIDTH, TopBar, TopBarTitle } from "../shell/TopBar.tsx";
+import { SortableWorkspaceRail } from "../shell/SortableWorkspaceRail.tsx";
+import { ACCOUNT_RAIL_ICON, RAIL_REORDER_KEYS, botRailIcon, MAIN_RAIL_ICON, MORE_RAIL_ICON, moveWorkspaceRailIcon, THREADS_RAIL_ICON, workspaceRailOrder } from "../ui-state/workspaceRailOrder.ts";
 import { RailThreadsButton } from "../shell/RailThreadsButton.tsx";
 import { RailDestinationTooltip } from "../shell/RailDestinationTooltip.tsx";
 import { ThreadMode } from "../threads/ThreadMode.tsx";
@@ -322,7 +324,11 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
   const resolvedRailDestinations = resolveGoat2RailDestinations(ui.railPrefs, { pullRequestsSupported: forgeEnabled, artifactsAvailable }).map((item) =>
     item.id === "scheduled" && !explicitlyHiddenScheduled ? { ...item, shown: true } : item,
   );
-  const railCustomized = isGoat2RailCustomized(ui.railPrefs, { pullRequestsSupported: forgeEnabled, artifactsAvailable });
+  const railOrder = workspaceRailOrder(ui.railBots, ui.railPrefs?.order);
+  const defaultOrder = workspaceRailOrder(ui.railBots);
+  const knownIcons = new Set(defaultOrder);
+  const orderCustomized = railOrder.filter((id) => knownIcons.has(id)).some((id, index) => id !== defaultOrder[index]);
+  const railCustomized = railOrder.includes(ACCOUNT_RAIL_ICON) || orderCustomized || explicitlyHiddenScheduled || isGoat2RailCustomized(ui.railPrefs, { pullRequestsSupported: forgeEnabled, artifactsAvailable });
 
   const railMoreDestinations: RailMoreDestinationEntry[] = resolvedRailDestinations.map((entry) => {
     const meta = railDestinationMeta[entry.id];
@@ -337,79 +343,62 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
     };
   });
 
-  const railExtra = ui.railBots.map((id) => rows.find((r) => r.botId === id)).filter((r): r is BotRowData => !!r && r.role !== "main").map((r) => (
-    <RailDestinationTooltip key={r.botId} label={r.name}>{(trigger) => <P.RailMainBot face={<Face bot={r} size={17} place="rail" />} badge={railCount(r) > 0 ? <P.RailBadge count={railCount(r)} /> : null}
-      button={railTrigger(btn(r.name, () => setUi({ mode: "bots", botId: r.botId, panelThreadId: null }), { "data-active": ui.mode === "bots" && ui.botId === r.botId }), trigger)} />}</RailDestinationTooltip>
-  ));
+  const railIcons = new Map<string, ReactNode>();
+  const pinnedBots = ui.railBots.map((id) => rows.find((r) => r.botId === id)).filter((r): r is BotRowData => !!r && r.role !== "main");
+  for (const r of main ? [main, ...pinnedBots] : pinnedBots) {
+    const count = r.role === "main" ? needsCount : railCount(r);
+    railIcons.set(r.role === "main" ? MAIN_RAIL_ICON : botRailIcon(r.botId),
+      <RailDestinationTooltip label={r.name}>{(trigger) => <P.RailMainBot face={<Face bot={r} size={17} place="rail" />} badge={count > 0 ? <P.RailBadge count={count} /> : null}
+        button={railTrigger(btn(r.name, () => setUi({ mode: "bots", botId: r.botId, panelThreadId: null }), { "data-active": ui.mode === "bots" && ui.botId === r.botId }), trigger)} />}</RailDestinationTooltip>);
+  }
+  railIcons.set(THREADS_RAIL_ICON, <RailDestinationTooltip label={webT("nav.threads")}>{(trigger) => <RailThreadsButton active={ui.mode === "threads"} button={{ ...trigger, "aria-keyshortcuts": RAIL_REORDER_KEYS, "aria-label": webT("nav.threads"), onClick: () => setUi({ mode: "threads" }) }} />}</RailDestinationTooltip>);
+  railIcons.set(MORE_RAIL_ICON, <div ref={railMoreRef} style={{ position: "relative" }}>
+    <RailDestinationTooltip label={webT("nav.moreCustomizeRail")}>{(trigger) => <P.RailMore button={railTrigger(btn(webT("nav.moreCustomizeRail"), () => setRailSearch((v) => !v), { "data-active": railSearch }), trigger)} />}</RailDestinationTooltip>
+    {railSearch && (
+      <RailMorePopover
+        bots={rows.map((r) => ({
+          botId: r.botId,
+          name: r.name,
+          line: r.line,
+          role: r.role,
+          face: <Face bot={r} size={28} />,
+        }))}
+        railBots={ui.railBots}
+        onPinBot={(id) => setUi((s) => addToRail(s, id))}
+        onUnpinBot={(id) => setUi((s) => removeFromRail(s, id))}
+        destinations={railMoreDestinations}
+        onToggleDestination={(id, shown) => setUi((s) => setRailItemShown(s, id, shown))}
+        onMoveDestination={(id, delta) => setUi((s) => moveRailItem(s, id, delta))}
+        onResetDestinations={() => setUi(() => resetRailPrefs())}
+        isCustomized={railCustomized}
+        anchorRef={railMoreRef}
+        onClose={() => setRailSearch(false)}
+      />
+    )}
+  </div>);
+  const railTopCount = railIcons.size;
+  for (const { id, shown } of resolvedRailDestinations) {
+    if (shown) railIcons.set(id, <div data-rail-dest={id}>
+      <RailDestinationTooltip label={railDestinationMeta[id].tooltip ?? railDestinationMeta[id].label}>{(trigger) => railDestinationMeta[id].renderRailItem(trigger)}</RailDestinationTooltip>
+    </div>);
+  }
+  railIcons.set(ACCOUNT_RAIL_ICON, <RailAccountMenu
+      active={ui.mode === "settings"}
+      build={build ? `${build.commit.slice(0, 7)}${build.dirty ? "+" : ""} · ${build.branch}` : demo ? "Demo" : null}
+      settingsPath={ui.settingsPath ?? SETTINGS_GENERAL_PATH}
+      onOpen={(path) => setUi((s) => ({ mode: "settings", settingsPath: path, settingsSearch: withPreservedScope(s.settingsSearch) }))}
+      onOpenMachines={() => setUi((s) => ({ mode: "settings", settingsPath: SETTINGS_MACHINES_PATH, settingsSearch: withPreservedScope(s.settingsSearch) }))}
+      onOpenHelp={() => openHelpDocs()}
+      onOpenReportProblem={() => openReportProblem()}
+    />);
   const rail = (
-    <P.Rail
-      main={main ? <RailDestinationTooltip label={main.name}>{(trigger) => <P.RailMainBot face={<Face bot={main} size={17} place="rail" />} badge={needsCount > 0 ? <P.RailBadge count={needsCount} /> : null}
-        button={railTrigger(btn(main.name, () => setUi({ mode: "bots", botId: main.botId, panelThreadId: null }), { "data-active": ui.mode === "bots" && ui.botId === main.botId }), trigger)} />}</RailDestinationTooltip> : null}
-      extra={railExtra}
-      home={<RailDestinationTooltip label={webT("nav.threads")}>{(trigger) => <RailThreadsButton active={ui.mode === "threads"} button={{ ...trigger, "aria-label": webT("nav.threads"), onClick: () => setUi({ mode: "threads" }) }} />}</RailDestinationTooltip>}
-      more={<div ref={railMoreRef} style={{ position: "relative" }}>
-        <RailDestinationTooltip label={webT("nav.moreCustomizeRail")}>{(trigger) => <P.RailMore button={railTrigger(btn(webT("nav.moreCustomizeRail"), () => setRailSearch((v) => !v), { "data-active": railSearch }), trigger)} />}</RailDestinationTooltip>
-        {railSearch && (
-          <RailMorePopover
-            bots={rows.map((r) => ({
-              botId: r.botId,
-              name: r.name,
-              line: r.line,
-              role: r.role,
-              face: <Face bot={r} size={28} />,
-            }))}
-            railBots={ui.railBots}
-            onPinBot={(id) => setUi((s) => addToRail(s, id))}
-            onUnpinBot={(id) => setUi((s) => removeFromRail(s, id))}
-            destinations={railMoreDestinations}
-            onToggleDestination={(id, shown) => setUi((s) => setRailItemShown(s, id, shown))}
-            onMoveDestination={(id, delta) => setUi((s) => moveRailItem(s, id, delta))}
-            onResetDestinations={() => setUi(() => resetRailPrefs())}
-            isCustomized={railCustomized}
-            anchorRef={railMoreRef}
-            onClose={() => setRailSearch(false)}
-          />
-        )}
-      </div>}
-      nav={
-        <div
-          data-rail-nav-scroll=""
-          style={{
-            alignItems: "center",
-            display: "flex",
-            flexDirection: "column",
-            flexGrow: 0,
-            flexShrink: 1,
-            gap: 4,
-            marginTop: -4,
-            minHeight: 0,
-            overflowY: "auto",
-            paddingTop: 4,
-            scrollbarWidth: "none",
-            width: "100%",
-          }}
-        >
-          {resolvedRailDestinations.filter((item) => item.shown).map((item) => (
-            <div key={item.id} data-rail-dest={item.id} style={{ display: "contents" }}>
-              <RailDestinationTooltip label={railDestinationMeta[item.id].tooltip ?? railDestinationMeta[item.id].label}>{(trigger) => railDestinationMeta[item.id].renderRailItem(trigger)}</RailDestinationTooltip>
-            </div>
-          ))}
-        </div>
-      }
+    <SortableWorkspaceRail icons={railIcons} order={railOrder} topCount={railTopCount}
+      onMove={(from, to) => setUi((state) => moveWorkspaceRailIcon(state, from, to))}
       bottom={
-        <div data-rail-footer="" style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 4, flexShrink: 0 }}>
-        <V1Boundary><RailHostPressureWarning /></V1Boundary>
-        <V1Boundary><ProviderUpdatesAction variant="sidebar" autoCheck /></V1Boundary>
-        <RailAccountMenu
-          active={ui.mode === "settings"}
-          build={build ? `${build.commit.slice(0, 7)}${build.dirty ? "+" : ""} · ${build.branch}` : demo ? "Demo" : null}
-          settingsPath={ui.settingsPath ?? SETTINGS_GENERAL_PATH}
-          onOpen={(path) => setUi((s) => ({ mode: "settings", settingsPath: path, settingsSearch: withPreservedScope(s.settingsSearch) }))}
-          onOpenMachines={() => setUi((s) => ({ mode: "settings", settingsPath: SETTINGS_MACHINES_PATH, settingsSearch: withPreservedScope(s.settingsSearch) }))}
-          onOpenHelp={() => openHelpDocs()}
-          onOpenReportProblem={() => openReportProblem()}
-        />
-        </div>
+        <>
+          <V1Boundary><RailHostPressureWarning /></V1Boundary>
+          <V1Boundary><ProviderUpdatesAction variant="sidebar" autoCheck /></V1Boundary>
+        </>
       }
     />
   );

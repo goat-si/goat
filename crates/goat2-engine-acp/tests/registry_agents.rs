@@ -54,6 +54,7 @@ fn spec_with(cwd: &Path, mode: RuntimeMode, model: &str) -> SessionSpec {
     SessionSpec::new(
         ThreadId::new("thread-1"),
         EngineConfig {
+            additional_workspace_roots: None,
             interaction_mode: None,
             provider_instance_id: ProviderInstanceId::new("registry"),
             model_selection: selection(model),

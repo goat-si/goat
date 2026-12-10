@@ -68,6 +68,7 @@ fn created(i: usize) -> ThreadCreated {
         parent: None,
         launched_by: None,
         engine: EngineConfig {
+            additional_workspace_roots: None,
             interaction_mode: None,
             provider_instance_id: ProviderInstanceId::new("codex"),
             model_selection: ModelSelection {

@@ -6,6 +6,7 @@ import { ArtifactsIcon } from "../artifacts/ArtifactIcons.tsx";
 import { type BotRowData } from "../host/store.ts";
 import { plannedProps } from "../planned/Planned.tsx";
 import { useUi } from "../ui-state/uiState.ts";
+import { RAIL_REORDER_KEYS } from "../ui-state/workspaceRailOrder.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { cardNeedsYouCount } from "../requests/needsYouCount.ts";
 import { mergeProps } from "@base-ui/react/merge-props";
@@ -19,7 +20,7 @@ export const btn = (label: string, onClick: () => void, extra: P.El = {}): P.El 
 });
 
 export function railTrigger(original: P.El, trigger: P.El): P.El {
-  return mergeProps<"div">(trigger, { role: "button", tabIndex: 0, ...original }) as P.El;
+  return mergeProps<"div">(trigger, { "aria-keyshortcuts": RAIL_REORDER_KEYS, role: "button", tabIndex: 0, ...original }) as P.El;
 }
 
 /** A rail bot's badge: the open items waiting on the person in its session thread (docs/structure/71 §5, per request). */

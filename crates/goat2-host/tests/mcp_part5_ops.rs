@@ -154,6 +154,7 @@ async fn start_thread_with_kind(
     };
     let resp = host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             context_records: None,
             interaction_mode: None,
             attachments: None,

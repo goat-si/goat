@@ -54,6 +54,7 @@ impl Fixture {
     async fn thread(&self, key: &str, runtime_mode: Option<RuntimeMode>) -> ThreadId {
         self.host
             .command(ClientFrame::StartThread {
+                additional_workspace_roots: None,
                 context_records: None,
                 interaction_mode: None,
                 attachments: None,

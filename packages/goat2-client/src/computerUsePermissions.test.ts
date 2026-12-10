@@ -105,6 +105,20 @@ describe("HostCapabilityFeed", () => {
     expect(sent.at(-1)).toEqual({ type: "unsubscribe", subId: "s1" });
   });
 
+  it("requires each connected host to advertise support for multi-folder threads", () => {
+    const feed = new HostCapabilityFeed(() => {}, () => "s1");
+    const seen: Array<boolean | null> = [];
+    const stop = feed.watch((v) => seen.push(v), "multiFolderThreads");
+    feed.onOpen();
+    feed.onFrame(status({}));
+    expect(seen.at(-1)).toBe(false);
+    feed.onFrame(status({ multiFolderThreads: true }));
+    expect(seen.at(-1)).toBe(true);
+    feed.onClosed();
+    expect(seen.at(-1)).not.toBe(true);
+    stop();
+  });
+
   it("reads through a shared status feed, replays the latest value to a late watcher and resets after a reconnect", () => {
     let push: ((s: HostStatus | null, event?: "status" | "error" | "reset") => void) | null = null;
     let stopped = 0;

@@ -25,6 +25,7 @@ fn spec(model: &ModelSelection, launch: Option<LaunchSpec>) -> SessionSpec {
         ..SessionSpec::new(
             ThreadId::from("opencode2-test"),
             EngineConfig {
+                additional_workspace_roots: None,
                 interaction_mode: None,
                 provider_instance_id: ProviderInstanceId::from("opencode"),
                 model_selection: model.clone(),

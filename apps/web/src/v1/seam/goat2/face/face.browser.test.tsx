@@ -1,4 +1,4 @@
-// The same activity puts the GOAT bot and a member bot in the same state with the same eye keyframes (owner FACE FINAL:
+// The same activity puts the GOAT bot and a member bot in the same state with the same animation engine (owner FACE FINAL:
 // one face engine; only the head path and colour differ).
 import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
@@ -17,7 +17,7 @@ const base = () => Object.values(demoWorld().threads)[0]!.card as unknown as Goa
 async function settledEyes(host: HTMLElement): Promise<HTMLElement> {
   const face = host.querySelector<HTMLElement>("[data-bot-face]")!;
   if (goatBotFaceMotion(face.dataset.botFace as GoatBotFaceState) !== null) {
-    await vi.waitFor(() => expect(host.querySelector<HTMLElement>("[data-face-eyes]")!.getAnimations().length).toBeGreaterThan(0), { timeout: 5000 });
+    await vi.waitFor(() => expect(host.querySelectorAll("svg.grokbot [data-face-eyes] > g[transform] path").length).toBeGreaterThan(0), { timeout: 5000 });
   }
   return host.querySelector<HTMLElement>("[data-face-eyes]")!;
 }
@@ -29,9 +29,8 @@ async function drawn(main: boolean, card: Goat2SidebarCard | null, waitingCount:
   flushSync(() => root.render(<V1BotFaceForCards face={{ shape: "cloud", color: "moss" }} main={main} size={40} place="header" card={card} workers={[]} waitingCount={waitingCount} reading={reading} />));
   const eyes = await settledEyes(host);
   const face = host.querySelector<HTMLElement>("[data-bot-face]")!;
-  const frames = eyes.getAnimations().map((a) => (a.effect as KeyframeEffect).getKeyframes().map((k) => ({ offset: k.offset, transform: k.transform })));
-  const timing = eyes.getAnimations().map((a) => a.effect?.getTiming().duration);
-  const out = { state: face.dataset.botFace, frames, timing, memberBody: host.innerHTML.includes("data-part=\"body\"") };
+  const engineState = host.querySelector("[data-face-engine]")?.getAttribute("data-face-engine");
+  const out = { state: face.dataset.botFace, engineState, eyes: eyes.children.length, memberBody: host.innerHTML.includes("data-part=\"body\"") };
   root.unmount();
   host.remove();
   return out;
@@ -53,9 +52,11 @@ it("moves the GOAT bot and a member bot alike for the same activity", async () =
     const member = await drawn(false, card, waiting, reading);
     expect(goat.state, expected).toBe(expected);
     expect(member.state, expected).toBe(expected);
-    expect(member.frames, expected).toEqual(goat.frames);
-    expect(member.timing, expected).toEqual(goat.timing);
-    if (expected === "working" || expected === "reading") expect(goat.frames[0]!.length, expected).toBeGreaterThan(1);
+    expect(member.engineState, expected).toEqual(goat.engineState);
+    if (expected === "working" || expected === "reading") {
+      expect(goat.engineState).toBe(expected === "reading" ? "listening" : "working");
+      expect(member.eyes).toBe(2);
+    }
     expect(goat.memberBody).toBe(false);
     expect(member.memberBody).toBe(true);
   }
@@ -71,14 +72,10 @@ it("keeps the moving face's eye animation running across re-renders with the sam
   for (const main of [true, false]) {
     draw(main);
     await settledEyes(host);
-    const eyes = () => host.querySelector<HTMLElement>("[data-face-eyes]")!;
-    const [first] = eyes().getAnimations();
-    expect(first, String(main)).toBeDefined();
+    const first = host.querySelector("svg.grokbot");
+    expect(first).not.toBeNull();
     for (let i = 0; i < 3; i++) draw(main);
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    expect(eyes().getAnimations(), String(main)).toHaveLength(1);
-    expect(eyes().getAnimations()[0], String(main)).toBe(first);
-    expect(first!.playState, String(main)).toBe("running");
+    expect(host.querySelector("svg.grokbot")).toBe(first);
   }
   root.unmount();
   host.remove();
@@ -94,7 +91,7 @@ it("keeps the page's one moving face on the same bot while running cards log new
     <span data-bot="a"><V1BotFaceForCards face={{ shape: "cloud", color: "moss" }} main={false} size={40} place="list" card={card("a", a)} workers={[]} waitingCount={0} /></span>
     <span data-bot="b"><V1BotFaceForCards face={{ shape: "bean", color: "clay" }} main={false} size={40} place="list" card={card("b", b)} workers={[]} waitingCount={0} /></span>
   </>));
-  const moving = () => ["a", "b"].filter((id) => host.querySelector<HTMLElement>(`[data-bot=${id}] [data-face-eyes]`)!.getAnimations().length > 0);
+  const moving = () => ["a", "b"].filter((id) => host.querySelector(`[data-bot=${id}] [data-face-engine="working"]`) !== null);
   // b's run started last, so b moves (v1 FaceMotionArbiter: the newest start wins).
   draw(t0, t0 + 1_000);
   // Both faces claim motion once their IntersectionObservers report them on screen (see settledEyes).
@@ -117,7 +114,7 @@ it("stops the moving face when Reduce motion is on in Settings", async () => {
   const running = { ...base(), status: "running", updatedAt: at } as Goat2SidebarCard;
   const moving = await drawn(true, running, 0, false);
   expect(moving.state).toBe("working");
-  expect(moving.frames.length).toBeGreaterThan(0);
+  expect(moving.engineState).toBe("working");
 
   setReducedMotion(true);
   try {
@@ -127,7 +124,7 @@ it("stops the moving face when Reduce motion is on in Settings", async () => {
     flushSync(() => root.render(<V1BotFaceForCards face={{ shape: "cloud", color: "moss" }} main size={40} place="header" card={running} workers={[]} waitingCount={0} reading={false} />));
     await new Promise((resolve) => setTimeout(resolve, 300));
     expect(host.querySelector<HTMLElement>("[data-bot-face]")!.dataset.botFace).toBe("working");
-    expect(host.querySelector<HTMLElement>("[data-face-eyes]")!.getAnimations()).toHaveLength(0);
+    expect(host.querySelector("svg.grokbot")).toBeNull();
     root.unmount();
     host.remove();
   } finally {
@@ -157,3 +154,34 @@ it("renders host-stored hex colors on member bot faces without falling back to z
   }
 });
 
+
+it("paints the horn overlap the same colour as the head on light and dark surfaces", async () => {
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  try {
+    flushSync(() => root.render(<BotFaceDrawing main shape="goat" color="zinc" size={96} place="header" state="idle" />));
+    await vi.waitFor(() => expect(host.querySelector('[data-goat-feature="horn"]')).not.toBeNull());
+    const face = host.querySelector<HTMLElement>("[data-bot-face]")!;
+    const horn = face.querySelector('[data-goat-feature="horn"]')!;
+    const head = face.querySelector("[data-face-eyes]")!.previousElementSibling!;
+    const canvas = document.createElement("canvas");
+    canvas.width = 2;
+    canvas.height = 1;
+    const ctx = canvas.getContext("2d")!;
+    for (const [ink, surface] of [["#eae9e6", "#1c1c1c"], ["#222221", "#ffffff"]] as const) {
+      face.style.setProperty("--foreground", ink);
+      face.style.setProperty("--background", surface);
+      ctx.clearRect(0, 0, 2, 1);
+      ctx.fillStyle = getComputedStyle(horn).fill;
+      ctx.fillRect(1, 0, 1, 1);
+      ctx.fillStyle = getComputedStyle(head).fill;
+      ctx.fillRect(0, 0, 2, 1);
+      const pixels = ctx.getImageData(0, 0, 2, 1).data;
+      expect(pixels[3]).toBe(255);
+      expect(pixels.slice(4)).toEqual(pixels.slice(0, 4));
+    }
+  } finally {
+    root.unmount();
+    host.remove();
+  }
+});

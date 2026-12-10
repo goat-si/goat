@@ -335,13 +335,11 @@ fn created() -> ThreadCreated {
         request_hash: None,
         parent: None,
         launched_by: None,
-        engine: EngineConfig {
-            interaction_mode: None,
-            provider_instance_id: "codex".into(),
-            model_selection: test_selection(),
-            runtime_mode: goat2_contracts::RuntimeMode::FullAccess,
-            cwd: "/tmp".into(),
-        },
+        engine: EngineConfig::new(
+            test_selection(),
+            goat2_contracts::RuntimeMode::FullAccess,
+            "/tmp".into(),
+        ),
         follow_up_mode: FollowUpMode::Steer,
         bot_work_kind: None,
     }

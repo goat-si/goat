@@ -53,6 +53,7 @@ async fn launch(stored: Option<&'static str>) -> (Value, Option<String>) {
         ..SessionSpec::new(
             "t".into(),
             EngineConfig {
+                additional_workspace_roots: None,
                 interaction_mode: None,
                 provider_instance_id: "grok".into(),
                 model_selection: ModelSelection {

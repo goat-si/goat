@@ -36,6 +36,7 @@ async fn interrupt_child_fences_finished_run_and_refuses_unrelated() {
     .unwrap();
     let parent = host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             context_records: None,
             interaction_mode: None,
             attachments: None,

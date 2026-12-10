@@ -47,6 +47,11 @@ export function formatMachineDisplayName(hostName: string, hostSubtitle?: string
   return `${name} (${subtitle})`;
 }
 
+/** Older hosts send this English placeholder as their machine name even to localized clients. */
+export function isLocalMachinePlaceholder(name: string, localLabel: string): boolean {
+  return name === "This machine" || name === localLabel;
+}
+
 export function formatVersionDelta(
   currentVersion?: string | null,
   targetVersion?: string | null,

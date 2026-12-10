@@ -61,6 +61,7 @@ fn start_frame(
     context_records: Option<Vec<ComposerContextRecord>>,
 ) -> ClientFrame {
     ClientFrame::StartThread {
+        additional_workspace_roots: None,
         attachments: None,
         interaction_mode: None,
         machine: None,

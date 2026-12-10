@@ -329,6 +329,7 @@ async fn start_with_mode(t: &T, key: &str, mode: goat2_contracts::RuntimeMode) -
     let value = t
         .host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             context_records: None,
             interaction_mode: None,
             attachments: None,

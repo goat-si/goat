@@ -111,6 +111,9 @@ impl EngineFactory for CodexEngineFactory {
         args.extend(crate::runtime::terminal_overrides(
             engine.runtime_mode.clone(),
         ));
+        for path in engine.additional_workspace_roots.iter().flatten() {
+            args.extend(["--add-dir".into(), path.into()]);
+        }
         args.extend(["resume".into(), session.id.clone().into()]);
         Ok(TerminalLaunch {
             program: launch.program,

@@ -91,6 +91,7 @@ impl TestEnv {
 async fn start_thread(host: &Host, req_id: &str, runtime_mode: Option<RuntimeMode>) -> ThreadId {
     let resp = host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             context_records: None,
             interaction_mode: None,
             attachments: None,
@@ -1835,6 +1836,7 @@ async fn ws_scheduled_task_frames_are_closed_bounded_and_validate_bound_thread()
     let bound_res = env
         .host
         .command(goat2_contracts::ClientFrame::StartThread {
+            additional_workspace_roots: None,
             context_records: None,
             interaction_mode: None,
             attachments: None,

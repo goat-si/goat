@@ -29,6 +29,7 @@ export class HostRunningWorkAdapter implements RunningWorkPort {
   private readonly requestTimeoutMs: number;
   private readonly listeners = new Set<() => void>();
   private currentCount = 0;
+  private lastReported: number | null = null;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private inFlightRefresh: Promise<number> | null = null;
   private disposed = false;
@@ -39,6 +40,8 @@ export class HostRunningWorkAdapter implements RunningWorkPort {
     this.fetchImpl = options.fetch ?? globalThis.fetch;
     this.requestTimeoutMs = Math.max(100, options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS);
   }
+
+  reportedCount(): number | null { return this.lastReported; }
 
   count(): number {
     return this.currentCount;
@@ -67,9 +70,10 @@ export class HostRunningWorkAdapter implements RunningWorkPort {
     return (mode === "owned" || mode === "attached") && phase === "ready";
   }
 
-  private setCount(next: number): void {
+  private setCount(next: number, reported: number | null = null): void {
     const normalized = Number.isInteger(next) && next >= 0 ? next : 0;
-    if (normalized === this.currentCount) return;
+    if (normalized === this.currentCount && this.lastReported === reported) return;
+    this.lastReported = reported;
     this.currentCount = normalized;
     for (const listener of [...this.listeners]) {
       listener();
@@ -139,7 +143,7 @@ export class HostRunningWorkAdapter implements RunningWorkPort {
           return this.currentCount;
         }
         if (status !== null && Number.isInteger(status.busyThreads) && status.busyThreads >= 0) {
-          this.setCount(status.busyThreads);
+          this.setCount(status.busyThreads, status.busyThreads);
         } else {
           // Fail closed: an unreadable/timed-out workStatus on a live host must never look idle.
           this.setCount(Math.max(1, this.currentCount));

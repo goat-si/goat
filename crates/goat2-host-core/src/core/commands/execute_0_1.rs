@@ -147,6 +147,7 @@ pub(super) async fn execute_0(
 pub(super) async fn execute_remote_start(host: &Host, frame: Command) -> Executed {
     let Command::StartThread {
         machine: Some(machine),
+        additional_workspace_roots,
         client_request_id,
         kind,
         title,
@@ -167,6 +168,16 @@ pub(super) async fn execute_remote_start(host: &Host, frame: Command) -> Execute
     else {
         return Err(command_error(Reason::InvalidRequest, "not a remote thread start").into());
     };
+    if additional_workspace_roots
+        .as_ref()
+        .is_some_and(|roots| !roots.is_empty())
+    {
+        return Err(command_error(
+            Reason::InvalidRequest,
+            "Additional workspace folders require a local chat",
+        )
+        .into());
+    }
     if kind != ThreadKind::User
         || bot_id.is_some()
         || parent.is_some()
@@ -398,6 +409,7 @@ pub(super) async fn execute_1(
             project_id,
             attachments,
             context_records,
+            additional_workspace_roots,
             ..
         } => {
             // S4-03: validate structured composer context records before creating the thread or
@@ -490,6 +502,54 @@ pub(super) async fn execute_1(
                     .into());
                 }
             };
+            if let Some(roots) = additional_workspace_roots.filter(|paths| !paths.is_empty()) {
+                if kind != ThreadKind::User
+                    || side_chat_of.is_some()
+                    || parent.is_some()
+                    || bot_id.is_some()
+                {
+                    return Err(command_error(
+                        Reason::InvalidRequest,
+                        "Additional workspace folders require a user chat",
+                    )
+                    .into());
+                }
+                if !host
+                    .inner
+                    .providers
+                    .instance(engine.provider_instance_id.as_str())
+                    .is_some_and(|instance| {
+                        matches!(instance.driver.as_str(), "codex" | "claudeAgent")
+                    })
+                {
+                    return Err(command_error(
+                        Reason::InvalidRequest,
+                        "Additional workspace folders require Codex or Claude",
+                    )
+                    .into());
+                }
+                let primary = match workspace_strategy.as_ref() {
+                    Some(goat2_contracts::WorkspaceStrategy::ExistingWorktree {
+                        worktree_path,
+                        ..
+                    }) => Some(std::path::Path::new(worktree_path)),
+                    Some(goat2_contracts::WorkspaceStrategy::Worktree { .. }) => None,
+                    _ => Some(workspace_root.as_path()),
+                };
+                engine.additional_workspace_roots =
+                    goat2_host_worktree::folder_access::additional_workspace_roots(primary, roots)
+                        .await
+                        .map_err(|err| {
+                            Refused::passing(
+                                if err.kind() == std::io::ErrorKind::TimedOut {
+                                    Reason::WorkspaceNotResponding
+                                } else {
+                                    Reason::InvalidRequest
+                                },
+                                err.to_string(),
+                            )
+                        })?;
+            }
             let mut inherited_plan = false;
             let mut reservation = None;
             let mut parent_mode = main.map(|card| card.engine.runtime_mode);

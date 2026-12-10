@@ -534,6 +534,7 @@ impl Host {
                 }),
                 launched_by: None,
                 engine: EngineConfig {
+                    additional_workspace_roots: None,
                     interaction_mode: Some(child_interaction_mode),
                     provider_instance_id: selection.instance_id.clone(),
                     model_selection: selection,

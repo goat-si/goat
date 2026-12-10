@@ -128,7 +128,7 @@ export function setGoat2RailDestinationShown(
   return toMutablePrefs(next);
 }
 
-/** Moves a destination one step up (-1) or down (+1) in GOAT 2's 7-destination order, keeping foreign/v1 IDs intact. */
+/** Moves a destination one step within the destination slots of the full icon order. */
 export function moveGoat2RailDestination(
   prefs: Goat2RailPrefs | undefined,
   id: Goat2RailDestinationId,
@@ -138,24 +138,12 @@ export function moveGoat2RailDestination(
   const ordered = orderGoat2RailDestinations(current.order);
   const from = ordered.indexOf(id);
   const to = from + delta;
-  if (from < 0 || to < 0 || to >= ordered.length) return toMutablePrefs(current);
-  const next = [...ordered];
-  const fromItem = next[from];
-  const toItem = next[to];
-  if (fromItem === undefined || toItem === undefined) return toMutablePrefs(current);
-  next[from] = toItem;
-  next[to] = fromItem;
-  // Preserve foreign / v1-only IDs (including any saved in current.order) in v1's canonical order.
-  const foreignFromSaved = current.order.filter(
-    (entry): entry is string => typeof entry === "string" && !isGoat2RailDestinationId(entry),
-  );
-  const foreignFromV1 = orderRailItems(foreignFromSaved).filter((entry) => !isGoat2RailDestinationId(entry));
-  const preservedForeign = [
-    ...foreignFromSaved,
-    ...foreignFromV1.filter((entry) => !foreignFromSaved.includes(entry)),
-  ];
+  const neighbor = ordered[to];
+  if (from < 0 || neighbor === undefined) return toMutablePrefs(current);
+  // The menu moves destinations within their slots. Bot and Threads shortcuts can occupy the slots between them.
+  const complete = new Set([...current.order, ...ordered, ...orderRailItems([])]);
   return {
-    order: [...next, ...preservedForeign],
+    order: [...complete].map((entry) => entry === id ? neighbor : entry === neighbor ? id : entry),
     shown: [...current.shown],
     hidden: [...current.hidden],
   };

@@ -326,6 +326,7 @@ fn git(dir: &Path, args: &[&str]) -> String {
 async fn start_thread_in(host: &Host, cwd: &Path) -> ThreadId {
     let reply = host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             req_id: "start".into(),
             client_request_id: format!("start-{}", cwd.display()),
             kind: ThreadKind::User,
@@ -1584,6 +1585,7 @@ async fn remote_preparing_worktree_refuses_writes_git_and_terminal() {
                 client_request_id: None,
                 request_hash: None,
                 engine: EngineConfig {
+                    additional_workspace_roots: None,
                     provider_instance_id: "codex".into(),
                     model_selection: ModelSelection {
                         instance_id: "codex".into(),
@@ -1937,6 +1939,7 @@ async fn workspaceless_bot_thread_refuses_remote_read_terminal_and_git() {
                 client_request_id: None,
                 request_hash: None,
                 engine: EngineConfig {
+                    additional_workspace_roots: None,
                     provider_instance_id: "codex".into(),
                     model_selection: ModelSelection {
                         instance_id: "codex".into(),
@@ -3010,6 +3013,7 @@ async fn peer_linked_pr_read_only_discloses_authorized_thread() {
             .b
             .host
             .command(ClientFrame::StartThread {
+                additional_workspace_roots: None,
                 req_id: format!("start-{index}"),
                 client_request_id: format!("start-{index}"),
                 kind: ThreadKind::User,

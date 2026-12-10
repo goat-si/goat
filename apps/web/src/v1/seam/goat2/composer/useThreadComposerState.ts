@@ -1,4 +1,3 @@
-import { setSideChatDraftChips, useSideChatDraftChips } from "../sideChat/sideChatDrafts.ts";
 import type { ComposerDraftChips } from "./composerDraftChips.ts";
 // Unified thread composer state hook combining persistent drafts, large-paste chips,
 // ArrowUp/ArrowDown sent prompt history, and Prompt Stash for GOAT 2's ThreadColumn.
@@ -43,11 +42,6 @@ import {
 } from "./promptStashStore.ts";
 import type { ComposerEditorHandle } from "./ComposerPromptEditor.tsx";
 
-export interface SideChatDraftAdapter {
-  readonly draft: string;
-  readonly setDraft: (update: string | ((current: string) => string)) => void;
-}
-
 export interface ThreadComposerState {
   readonly draft: string;
   readonly setDraft: (update: string | ((current: string) => string)) => void;
@@ -88,8 +82,6 @@ export function useThreadComposerState(input: {
   readonly threadId: string | null;
   /** Optional explicit persistence key (e.g. `bot:${botId}`) for drafts and prompt history. */
   readonly draftKey?: string | null;
-  /** Optional adapter for side-chat drafts (kept in sideChatDrafts store so closing a side tab drops its draft). */
-  readonly sideChatDraft?: SideChatDraftAdapter | null;
   /** Optional timeline user prompts (oldest -> newest) merged with recorded sent history. */
   readonly timelinePrompts?: ReadonlyArray<string>;
   readonly editorRef: { readonly current: ComposerEditorHandle | null };
@@ -99,29 +91,14 @@ export function useThreadComposerState(input: {
   const {
     threadId,
     draftKey: explicitDraftKey,
-    sideChatDraft = null,
     timelinePrompts = [],
     editorRef,
     suspended = false,
   } = input;
-  const draftKey = sideChatDraft ? null : (explicitDraftKey ?? composerDraftKeyForThread(threadId));
+  const draftKey = explicitDraftKey ?? composerDraftKeyForThread(threadId);
   const historyScopeKey = explicitDraftKey ?? threadId;
   const persisted = useComposerDraft(draftKey);
-  const sideDraftChips = useSideChatDraftChips(sideChatDraft ? threadId : null);
-  const [sidePastes, setSidePastes] = useState<ReadonlyArray<LargePasteChip>>([]);
-  const [sideContextRecords, setSideContextRecords] = useState<
-    ReadonlyArray<ComposerContextRecord>
-  >([]);
-
-  // Clear ephemeral side-chat pastes and context records when switching side chat thread.
-  useEffect(() => {
-    setSidePastes([]);
-    setSideContextRecords([]);
-  }, [threadId]);
-
-  const draft = sideChatDraft ? sideChatDraft.draft : persisted.text;
-  const largePastes = sideChatDraft ? sidePastes : persisted.largePastes;
-  const contextRecords = sideChatDraft ? sideContextRecords : persisted.contextRecords;
+  const { text: draft, largePastes, contextRecords } = persisted;
 
   const draftRef = useRef(draft);
   const pastesRef = useRef(largePastes);
@@ -147,41 +124,29 @@ export function useThreadComposerState(input: {
     expandLargePaste: expandPersistedLargePaste,
   } = persisted;
 
-  const setDraftChips = (chips: ComposerDraftChips) => { if (sideChatDraft && threadId) setSideChatDraftChips(threadId, draftRef.current, chips); else if (draftKey !== null) setComposerDraftChips(draftKey, chips); };
+  const setDraftChips = (chips: ComposerDraftChips) => setComposerDraftChips(draftKey, chips);
 
   const setContextRecords = (next: ReadonlyArray<ComposerContextRecord>) => {
     const pruned = pruneStaleTabContextRecords(draftRef.current, next);
     if (areContextRecordsEqual(pruned, contextRecordsRef.current)) return;
     contextRecordsRef.current = pruned;
-    if (sideChatDraft) {
-      setSideContextRecords(pruned);
-    } else if (draftKey !== null) {
-      setComposerDraftContextRecords(draftKey, pruned);
-    }
+    setComposerDraftContextRecords(draftKey, pruned);
   };
 
   const setDraft = useCallback(
     (update: string | ((current: string) => string)) => {
       draftRef.current = typeof update === "function" ? update(draftRef.current) : update;
-      if (sideChatDraft) {
-        sideChatDraft.setDraft(update);
-      } else {
-        setPersistedText(update);
-      }
+      setPersistedText(update);
     },
-    [sideChatDraft, setPersistedText],
+    [setPersistedText],
   );
 
   const setLargePastes = useCallback(
     (next: ReadonlyArray<LargePasteChip>) => {
       pastesRef.current = next;
-      if (sideChatDraft) {
-        setSidePastes(next);
-      } else {
-        setPersistedDraft({ text: persistedText, largePastes: next });
-      }
+      setPersistedDraft({ text: persistedText, largePastes: next });
     },
-    [sideChatDraft, setPersistedDraft, persistedText],
+    [setPersistedDraft, persistedText],
   );
 
   const setDraftWithPastes = useCallback(
@@ -189,15 +154,9 @@ export function useThreadComposerState(input: {
       draftRef.current = nextText;
       pastesRef.current = nextPastes;
       contextRecordsRef.current = [];
-      if (sideChatDraft) {
-        sideChatDraft.setDraft(nextText);
-        setSidePastes(nextPastes);
-        setSideContextRecords([]);
-      } else {
-        setPersistedDraft({ text: nextText, largePastes: nextPastes, contextRecords: [] });
-      }
+      setPersistedDraft({ text: nextText, largePastes: nextPastes, contextRecords: [] });
     },
-    [sideChatDraft, setPersistedDraft],
+    [setPersistedDraft],
   );
 
   // Prompt history cursor (per mounted thread/bot; resets on scope switch).
@@ -216,45 +175,23 @@ export function useThreadComposerState(input: {
   const handleLargePaste = useCallback(
     (pastedText: string) => {
       const chip = createLargePasteChip(pastedText);
-      if (sideChatDraft) {
-        setSidePastes((prev) => [...prev, chip]);
-      } else {
-        addPersistedLargePaste(chip);
-      }
+      addPersistedLargePaste(chip);
     },
-    [sideChatDraft, addPersistedLargePaste],
+    [addPersistedLargePaste],
   );
 
   const removeLargePaste = useCallback(
     (chipId: string) => {
-      if (sideChatDraft) {
-        setSidePastes((prev) => prev.filter((item) => item.id !== chipId));
-      } else {
-        removePersistedLargePaste(chipId);
-      }
+      removePersistedLargePaste(chipId);
     },
-    [sideChatDraft, removePersistedLargePaste],
+    [removePersistedLargePaste],
   );
 
   const expandLargePaste = useCallback(
     (chipId: string) => {
-      if (sideChatDraft) {
-        const chip = pastesRef.current.find((item) => item.id === chipId);
-        if (!chip) return;
-        const current = draftRef.current;
-        const nextText =
-          current.length === 0
-            ? chip.text
-            : current.endsWith("\n")
-              ? `${current}${chip.text}`
-              : `${current}\n\n${chip.text}`;
-        sideChatDraft.setDraft(nextText);
-        setSidePastes((prev) => prev.filter((item) => item.id !== chipId));
-        return;
-      }
       expandPersistedLargePaste(chipId);
     },
-    [sideChatDraft, expandPersistedLargePaste],
+    [expandPersistedLargePaste],
   );
 
   const buildSubmitPayload = useCallback((textOverride?: string) => {
@@ -272,9 +209,7 @@ export function useThreadComposerState(input: {
         ? editorRef.current.getContextRecords()
         : [];
     const savedRecords =
-      !sideChatDraft && draftKey !== null
-        ? (getComposerDraft(draftKey).contextRecords ?? contextRecordsRef.current)
-        : contextRecordsRef.current;
+      getComposerDraft(draftKey).contextRecords ?? contextRecordsRef.current;
     const prunedSaved = pruneStaleTabContextRecords(liveText, savedRecords);
     const fallbackRecords = extractContextRecordsFromMarkdown(liveText, prunedSaved);
     const mergedRecords = mergeContextRecords(liveRecords, fallbackRecords);
@@ -283,7 +218,7 @@ export function useThreadComposerState(input: {
       largePastes: pastesRef.current,
       contextRecords: mergedRecords,
     };
-  }, [editorRef, sideChatDraft, draftKey]);
+  }, [editorRef, draftKey]);
 
   const mountedRef = useRef(true);
   useEffect(() => {
@@ -299,21 +234,6 @@ export function useThreadComposerState(input: {
       readonly largePastes: ReadonlyArray<LargePasteChip>;
       readonly contextRecords?: ReadonlyArray<ComposerContextRecord>;
     }) => {
-      if (sideChatDraft) {
-        if (!mountedRef.current) return;
-        // Only restore if the draft was cleared while sending; never clobber in-flight user edits.
-        if (draftRef.current.trim().length === 0 && snapshot.text.length > 0) {
-          sideChatDraft.setDraft(snapshot.text);
-          if (snapshot.contextRecords && snapshot.contextRecords.length > 0) {
-            setSideContextRecords(pruneStaleTabContextRecords(snapshot.text, snapshot.contextRecords));
-          }
-        }
-        if (pastesRef.current.length === 0 && snapshot.largePastes.length > 0) {
-          setSidePastes(snapshot.largePastes);
-        }
-        return;
-      }
-      if (draftKey === null) return;
       const latest = getComposerDraft(draftKey);
       // Never clobber in-flight user edits; restore only fields that are currently empty.
       const restoringText = latest.text.trim().length === 0;
@@ -338,7 +258,7 @@ export function useThreadComposerState(input: {
         });
       }
     },
-    [sideChatDraft, draftKey],
+    [draftKey],
   );
 
   const clearAfterSend = useCallback(
@@ -355,24 +275,7 @@ export function useThreadComposerState(input: {
           editorRef.current.setValue("");
         }
       };
-      if (sideChatDraft) {
-        const clearedText = draftRef.current.trim() === sentText.trim();
-        sideChatDraft.setDraft((current) => (current.trim() === sentText.trim() ? "" : current));
-        if (clearedText) {
-          draftRef.current = "";
-          contextRecordsRef.current = [];
-        }
-        if (mountedRef.current) {
-          setSidePastes((prev) => prev.filter((p) => !sentIds.has(p.id)));
-          if (clearedText) {
-            setSideContextRecords([]);
-          }
-        }
-        clearLiveEditorIfMatching();
-        return;
-      }
       // Clear persisted draft directly in store even if the component unmounted while send was in flight.
-      if (draftKey === null) return;
       const latest = getComposerDraft(draftKey);
       const remainingPastes = latest.largePastes.filter((p) => !sentIds.has(p.id));
       const nextText = latest.text.trim() === sentText.trim() ? "" : latest.text;
@@ -389,7 +292,7 @@ export function useThreadComposerState(input: {
         clearLiveEditorIfMatching();
       }
     },
-    [sideChatDraft, draftKey, editorRef],
+    [draftKey, editorRef],
   );
 
   const recordSent = useCallback(
@@ -502,7 +405,7 @@ export function useThreadComposerState(input: {
     setLargePastes,
     contextRecords,
     setContextRecords,
-    draftChips: sideChatDraft ? sideDraftChips : persisted.draftChips,
+    draftChips: persisted.draftChips,
     setDraftChips,
     hasContent,
     handleLargePaste,

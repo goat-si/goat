@@ -244,6 +244,12 @@ function Details({ card, threadId, agents, density, stamp }: {
           : remoteRow()
       ) : project ? <BranchToolbar layout="panel" panelSection="workspace" {...toolbar} /> :
         <div><div className={`${THREAD_DETAILS_PANEL_LOCKED_ROW_CLASS} flex h-auto items-center break-all`}><FolderIcon className="mr-2 size-4 shrink-0 text-muted-foreground" aria-hidden />{workspacePath || writable.disabledReason || t("details.workspaceUnavailable")}</div><div className="mx-2 my-2 text-xs text-muted-foreground">{projectsUnavailable ? t("details.projectUnavailableWithReason", { reason: projectsUnavailable }) : t("details.projectUnavailable")}</div></div>) : null}
+      {!!card.engine.additionalWorkspaceRoots?.length && <div className="mx-2 my-2 text-xs">
+        <div className="text-muted-foreground">{t("newThread.folders.list")}</div>
+        <ul className="mt-1 space-y-1">
+          {card.engine.additionalWorkspaceRoots.map((path) => <li key={path} className="break-all">{path}</li>)}
+        </ul>
+      </div>}
       {density !== "essential" && !card.machine ? <OpenInPicker keybindings={keybindings} environmentId={GOAT2_ENVIRONMENT_ID}
         availableEditors={availableEditors} openInCwd={effectiveThreadCwd(card)} enableShortcut={availableEditors.length > 0} displayMode="panel" /> : null}
       {!card.machine && project && offersGit && (writable.disabledReason ? (

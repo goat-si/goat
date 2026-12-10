@@ -203,7 +203,12 @@ impl EngineFactory for ClaudeEngineFactory {
         if session.driver != EngineDriver::ClaudeAgent {
             return Err(EngineError::Unsupported("terminal_resume".into()));
         }
-        let (launch, _) = instance_launch(&self.options.launch, Some(target));
+        let (mut launch, _) = instance_launch(&self.options.launch, Some(target));
+        for path in engine.additional_workspace_roots.iter().flatten() {
+            launch
+                .launch_args
+                .extend(["--add-dir".to_owned(), path.clone()]);
+        }
         let mut compiled = CompiledModel::compile(&engine.model_selection);
         apply_instance_model_route(
             &self.model_routes,

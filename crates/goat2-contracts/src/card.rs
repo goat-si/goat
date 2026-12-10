@@ -185,6 +185,10 @@ impl EngineDriver {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct EngineConfig {
+    /// Additional user-selected working directories for this thread, on the engine host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub additional_workspace_roots: Option<Vec<String>>,
     pub provider_instance_id: ProviderInstanceId,
     pub model_selection: ModelSelection,
     pub runtime_mode: RuntimeMode,
@@ -197,6 +201,20 @@ pub struct EngineConfig {
     #[schemars(with = "ProviderInteractionMode")]
     pub interaction_mode: Option<ProviderInteractionMode>,
     pub cwd: String,
+}
+
+impl EngineConfig {
+    /// Initial settings for a thread running in one primary folder.
+    pub fn new(model_selection: ModelSelection, runtime_mode: RuntimeMode, cwd: String) -> Self {
+        Self {
+            provider_instance_id: model_selection.instance_id.clone(),
+            model_selection,
+            runtime_mode,
+            cwd,
+            interaction_mode: None,
+            additional_workspace_roots: None,
+        }
+    }
 }
 
 /// Last seen engine session pointer (Codex threadId). Not the thread's identity.

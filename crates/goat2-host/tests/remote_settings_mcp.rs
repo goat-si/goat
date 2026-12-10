@@ -390,6 +390,7 @@ impl McpMesh {
             .a
             .host
             .command(ClientFrame::StartThread {
+                additional_workspace_roots: None,
                 req_id: format!("st-{title}"),
                 client_request_id: format!("st-{title}"),
                 kind: ThreadKind::User,

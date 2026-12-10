@@ -55,6 +55,7 @@ export const SWAP_HELPER_SCRIPT = [
   // Authenticated ready handshake when generation is set.
   'if [ -n "$SWAP_GEN" ] && [ -d "$STAGING" ]; then printf "%s:%s\\n" "$SWAP_GEN" "$$" >"$STAGING/helper.ready.tmp" 2>/dev/null && mv -f -- "$STAGING/helper.ready.tmp" "$STAGING/helper.ready" 2>/dev/null || true; fi',
   "relaunch() {",
+  '  [ "$ACTIVATION" != none ] || return 0',
   '  case "$KIND" in',
   "    open)",
   "      rc=1",

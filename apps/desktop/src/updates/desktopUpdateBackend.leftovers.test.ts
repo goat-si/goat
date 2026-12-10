@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readdir, realpath, rm, stat, utimes, writeFile } from "
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, it } from "node:test";
-import { createDesktopUpdaterBackend, type DesktopUpdaterBackend } from "./desktopUpdateBackend.ts";
+import { createDesktopUpdaterBackend, type CreateDesktopUpdaterBackendOptions, type DesktopUpdaterBackend } from "./desktopUpdateBackend.ts";
 import { claimStagingDir, sweepUpdateLeftovers } from "./updateLeftovers.ts";
 import { makeFakeInPlaceDeps, type FakeInPlaceDeps, type FakeInPlaceOptions } from "../test-fixtures/fakeInPlaceUpdateDeps.ts";
 import { FakeIpcMain, makeIdleWork, makeSignedFixture } from "../test-fixtures/updaterBackendTestkit.ts";
@@ -55,6 +55,7 @@ interface Harness {
 async function macHarness(
   fakeOptions: (paths: { readonly dir: string; readonly updatesDir: string; readonly cacheDir: string }) => FakeInPlaceOptions = () => ({}),
   platform: NodeJS.Platform = "darwin",
+  options: Partial<Pick<CreateDesktopUpdaterBackendOptions, "hostHandoff" | "rendererRestart" | "hostProcessId" | "runningWork" | "autoDownload">> = {},
 ): Promise<Harness> {
   const dir = await makeTempDir();
   const appDir = join(dir, "GOAT 2.app");
@@ -99,11 +100,126 @@ async function macHarness(
       quitCalls += 1;
     },
     autoDownload: false,
+    ...options,
   });
   return { dir, updatesDir, cacheDir, backend, inPlace, quitCalls: () => quitCalls };
 }
 
 const attaches = (inPlace: FakeInPlaceDeps) => inPlace.calls.filter((c) => c.file === "hdiutil" && c.args[0] === "attach").length;
+
+describe("UI-only restart across releases", () => {
+  const host = { pid: 1717, instance: "original" };
+  for (const scenario of ["compatible", "incompatible", "host-changed", "release-failed"] as const) {
+    it(scenario, async () => {
+      let probes = 0;
+      let releases = 0;
+      const h = await macHarness(undefined, "darwin", {
+        autoDownload: true,
+        runningWork: { count: () => 2, refresh: async () => 2, subscribe: () => () => {} },
+        hostProcessId: () => host.pid,
+        hostHandoff: {
+          currentPid: () => host.pid,
+          compatible: async (_path, version) => {
+            assert.equal(version, "1.2.0");
+            probes++;
+            if (scenario === "incompatible") return null;
+            return scenario === "host-changed" && probes > 1 ? { ...host, instance: "different" } : host;
+          },
+          release: async (target) => {
+            assert.deepEqual(target, host);
+            releases++;
+            return scenario !== "release-failed";
+          },
+          stopIfIdle: async () => assert.fail("active host must never be stopped"),
+        },
+      });
+      try {
+        h.backend.configure();
+        await h.backend.updates.check();
+        assert.equal(h.backend.updates.getState().installPolicy, "install-on-quit");
+        assert.equal(h.backend.updates.getState().status, "ready");
+        assert.equal(h.quitCalls(), 0);
+        const result = await h.backend.updates.install();
+        assert.equal(result.completed, scenario === "compatible");
+        assert.equal(h.quitCalls(), scenario === "compatible" ? 1 : 0);
+        assert.equal(h.inPlace.spawns.length, scenario === "compatible" ? 1 : 0);
+        assert.equal(releases, scenario === "compatible" || scenario === "release-failed" ? 1 : 0);
+        if (scenario === "compatible") {
+          assert.equal(probes, 2);
+          assert.deepEqual(h.backend.preservedHost(), host);
+          assert.equal(h.inPlace.spawns[0]?.args[16], "", "the helper only waits for Electron");
+        } else if (scenario === "incompatible") {
+          assert.equal(result.state.pendingRestartReason, "running-work");
+          assert.equal(result.state.pendingRestartWorkCount, 2);
+        } else {
+          assert.equal(result.state.errorContext, "install");
+          assert.equal(h.backend.preservedHost(), null);
+        }
+      } finally { h.backend.dispose(); }
+    });
+  }
+
+  it("cancels the armed helper if new work wins the host idle-stop race", async () => {
+    const h = await macHarness(undefined, "darwin", {
+      autoDownload: true,
+      hostHandoff: {
+        currentPid: () => host.pid,
+        compatible: async () => null,
+        release: async () => assert.fail("nothing to detach"),
+        stopIfIdle: async () => false,
+      },
+    });
+    try {
+      h.backend.configure();
+      await h.backend.updates.check();
+      const result = await h.backend.updates.install();
+      assert.equal(result.completed, false);
+      assert.equal(h.quitCalls(), 0);
+      assert.equal(h.inPlace.spawns.length, 1);
+      assert.equal(await exists(h.inPlace.spawns[0]!.args[15]!), true);
+    } finally { h.backend.dispose(); }
+  });
+
+  it("keeps the app open if a newly opened window has a volatile draft during handoff", async () => {
+    let checks = 0;
+    let cancelled = false;
+    const h = await macHarness(undefined, "darwin", {
+      autoDownload: true,
+      rendererRestart: {
+        prepare: async () => ++checks === 1,
+        cancel: async () => { cancelled = true; },
+      },
+      hostHandoff: {
+        currentPid: () => host.pid,
+        compatible: async () => null,
+        release: async () => assert.fail("no active handoff"),
+        stopIfIdle: async () => assert.fail("unconfirmed window must keep its host"),
+      },
+    });
+    try {
+      h.backend.configure();
+      await h.backend.updates.check();
+      const result = await h.backend.updates.install();
+      assert.equal(result.completed, false);
+      assert.match(result.state.message ?? "", /draft or attachment/);
+      assert.equal(cancelled, true);
+      assert.equal(h.quitCalls(), 0);
+      assert.equal(await exists(h.inPlace.spawns[0]!.args[15]!), true);
+      assert.equal(h.backend.isQuittingForUpdate(), false);
+    } finally { h.backend.dispose(); }
+  });
+
+  it("install on ordinary quit leaves the desktop closed", async () => {
+    const h = await macHarness(undefined, "darwin", { autoDownload: true });
+    try {
+      h.backend.configure();
+      await h.backend.updates.check();
+      assert.equal(await h.backend.installOnQuit(), true);
+      assert.equal(h.inPlace.spawns[0]?.args[14], "none");
+      assert.equal(h.quitCalls(), 0);
+    } finally { h.backend.dispose(); }
+  });
+});
 
 describe("one update install at a time", () => {
   it("a second install after the handoff joins it: one staging, one helper, and the app is asked to quit again", async () => {

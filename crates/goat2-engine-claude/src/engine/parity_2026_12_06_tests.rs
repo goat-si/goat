@@ -136,6 +136,7 @@ for line in sys.stdin:
     let spec = SessionSpec::new(
         ThreadId::from("thr-claude-ctrl"),
         goat2_contracts::EngineConfig {
+            additional_workspace_roots: None,
             interaction_mode: None,
             provider_instance_id: goat2_contracts::ProviderInstanceId::from("claudeAgent"),
             model_selection: goat2_contracts::ModelSelection {
@@ -441,6 +442,7 @@ for line in sys.stdin:
     let spec = SessionSpec::new(
         ThreadId::from("thread-nonutf8"),
         goat2_contracts::EngineConfig {
+            additional_workspace_roots: None,
             interaction_mode: None,
             provider_instance_id: ProviderInstanceId::from("claudeAgent"),
             model_selection: goat2_contracts::ModelSelection {

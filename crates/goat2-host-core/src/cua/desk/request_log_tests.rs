@@ -188,6 +188,7 @@ fn mixed_batch_and_merge_back_inputs_are_not_person_started() {
         client_request_id: None,
         request_hash: None,
         engine: EngineConfig {
+            additional_workspace_roots: None,
             interaction_mode: None,
             provider_instance_id: "codex".into(),
             model_selection: ModelSelection {

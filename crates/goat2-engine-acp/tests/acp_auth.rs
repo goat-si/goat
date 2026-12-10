@@ -278,6 +278,7 @@ async fn grok_sign_in_verifies_key_stores_0600_injects_into_session_and_logout_r
         ..SessionSpec::new(
             "t".into(),
             EngineConfig {
+                additional_workspace_roots: None,
                 interaction_mode: None,
                 provider_instance_id: "grok".into(),
                 model_selection: ModelSelection {

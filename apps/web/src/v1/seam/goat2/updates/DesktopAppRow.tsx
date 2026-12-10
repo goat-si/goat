@@ -1,7 +1,7 @@
 import { localizeHostError } from "../../../../i18n/hostErrors";
 // The GOAT desktop app's row in the Update dialog (App & servers tab).
 // On this machine, inside the desktop app, the row follows the app's own updater, which downloads updates
-// on its own and restarts into them when no thread is running (GOAT 1: ElectronUpdater autoDownload,
+// in the background and coordinates the restart with the host (GOAT 1: ElectronUpdater autoDownload,
 // apps/desktop/src/electron/ElectronUpdater.ts:149, and the "Update downloaded" toast with its restart,
 // apps/web/src/components/desktopUpdate.toast.tsx:55-72 @ 916b5ccc1b2). GOAT 1 said it in a toast; GOAT 2
 // says it in the row, with the restart beside it. Anywhere else the host cannot update the app, so the row
@@ -20,6 +20,7 @@ import { Button } from "../../../components/ui/button";
 import { Spinner } from "../../../components/ui/spinner";
 import {
   formatMachineDisplayName,
+  isLocalMachinePlaceholder,
   formatVersionDelta,
   isThisMachineItem,
 } from "./updateEverything.logic.ts";
@@ -122,8 +123,12 @@ export function describeDesktopAppRow(
         );
       }
       const isExternalInstaller = state.status === "ready" && state.preStaged === false;
+      const count = state.pendingRestartWorkCount;
+      const waiting = typeof count === "number" && count > 0
+        ? t(count === 1 ? "fleetUpdates.dialog.statusWaitingBusyOne" : "fleetUpdates.dialog.statusWaitingBusyOther", { count })
+        : t("fleetUpdates.desktopApp.readyWaiting");
       const text = state.pendingRestartReason === "running-work"
-        ? t("fleetUpdates.desktopApp.readyWaiting")
+        ? waiting
         : state.installPolicy === "install-on-quit"
           ? t("fleetUpdates.desktopApp.readyOnQuit")
           : paused || state.pendingRestartReason === "paused"
@@ -184,12 +189,16 @@ export function describeDesktopAppRow(
 export function DesktopAppRow({
   item,
   desktop,
+  installInFooter = false,
 }: {
+  readonly installInFooter?: boolean;
   readonly item: FleetAppOrServerUpdateItem;
   /** The app's own updater when this row is the machine this desktop app runs on; null anywhere else. */
   readonly desktop: UseDesktopUpdatesResult | null;
 }) {
   const t = useWebT();
+  const local = isThisMachineItem(item) && !item.hostSubtitle &&
+    isLocalMachinePlaceholder(item.hostName, t("fleetUpdates.dialog.thisMachine"));
   const machineName = formatMachineDisplayName(item.hostName, item.hostSubtitle);
   const state = desktop?.state ?? null;
   // Why the last update did not install (the Windows installer's message and folder, #4262), whatever the row says now.
@@ -233,15 +242,15 @@ export function DesktopAppRow({
         </span>
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-1.5">
-            <span className="truncate text-sm font-medium text-foreground">{machineName}</span>
-            <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+            <span className="truncate text-sm font-medium text-foreground">{local ? kindLabel : machineName}</span>
+            {!local && <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
               {t("fleetUpdates.dialog.badgeApp")}
-            </span>
+            </span>}
           </div>
           <p className="mt-0.5 text-xs tabular-nums text-muted-foreground">
-            <span className="whitespace-nowrap">{kindLabel}</span>
+            {!local && <span className="whitespace-nowrap">{kindLabel}</span>}
             {/* Each version stays on one line; the line wraps only at the spaces between them. */}
-            {versions ? " · " : null}
+            {versions && !local ? " · " : null}
             {versions
               ? versions.split(" ").map((part, index) => (
                   <Fragment key={index}>
@@ -288,7 +297,7 @@ export function DesktopAppRow({
           ) : null}
         </div>
       </div>
-      {view.action ? (
+      {view.action && !(installInFooter && view.action.kind === "install") ? (
         <div className="shrink-0 self-center">
           <Button
             type="button"

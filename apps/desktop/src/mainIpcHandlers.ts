@@ -302,7 +302,9 @@ export function createMainIpcHandlers(b: MainIpcBindings) {
 
   let pickFolderInFlight = false;
   const pickFolder = async (event: Electron.IpcMainInvokeEvent, options: unknown) => {
-    if (!b.trustedInvoke(event) || pickFolderInFlight) return null;
+    const multiple = typeof options === "object" && options !== null &&
+      "multiple" in options && options.multiple === true;
+    if (!b.trustedInvoke(event) || pickFolderInFlight) return multiple ? [] : null;
     pickFolderInFlight = true;
     try {
       let defaultPath: string | undefined;
@@ -323,12 +325,13 @@ export function createMainIpcHandlers(b: MainIpcBindings) {
       }
       const owner = BrowserWindow.fromWebContents(event.sender) ?? b.mainWindow();
       const dialogOptions: Electron.OpenDialogOptions = {
-        properties: ["openDirectory", "createDirectory"],
+        properties: multiple ? ["openDirectory", "createDirectory", "multiSelections"] : ["openDirectory", "createDirectory"],
         ...(defaultPath !== undefined ? { defaultPath } : {}),
       };
       const result = await (owner && !owner.isDestroyed()
         ? dialog.showOpenDialog(owner, dialogOptions)
         : dialog.showOpenDialog(dialogOptions));
+      if (multiple) return result.canceled ? [] : result.filePaths;
       return result.canceled ? null : (result.filePaths[0] ?? null);
     } finally {
       pickFolderInFlight = false;

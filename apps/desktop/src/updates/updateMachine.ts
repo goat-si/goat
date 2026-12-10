@@ -126,6 +126,7 @@ export interface DesktopUpdateState {
   message: string | null;
   errorContext: "check" | "download" | "install" | null;
   canRetry: boolean;
+  pendingRestartWorkCount?: number | null;
   pendingRestartReason: "running-work" | "busy" | "unknown" | "paused" | null;
 }
 
@@ -148,7 +149,7 @@ export function initialState(
   return {
     epoch,
     seq: 0,
-    installPolicy: "restart-when-idle",
+    installPolicy: "install-on-quit",
     pendingUpdate: null,
     recoveryStatus: null,
     hostArch: process.arch,

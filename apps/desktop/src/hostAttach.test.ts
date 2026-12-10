@@ -1,9 +1,11 @@
 // One server per machine (PRD /lifecycle): the app attaches to this data dir's running host and
 // starts one only when none answers. Regression tests for GOAT v1's "two servers" problems
 // (thread store split, port takeover 401, Windows lookup skipped), against real fake-host processes.
+import { compatibleHostForStagedApp } from "./updates/stagedHostCompatibility.ts";
+import { canReplaceHost } from "./hostReleaseOrder.ts";
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -643,12 +645,12 @@ test("a spawned host that never wrote its record (stuck before it serves) is end
 // Owner rule 2026-11-29 (R-L slice 1b): "Restart GOAT host" replaces an attached host only when it is
 // proven started by this app install (v1 owner log + runtime record, matched by the host's own
 // /health) and idle; otherwise it says why and changes nothing.
-const OLD = { FAKE_HOST_VERSION: "0.0.0+old", GOAT2_HOST_OWNER: "app" };
+const OLD = { FAKE_HOST_VERSION: "goat2-v1.0.0", GOAT2_HOST_OWNER: "app" };
 
 test("app start replaces an idle older host proven to belong to this install", async () => {
   const dir = tempDir();
   const old = await outsideHost(dir, { ...OLD, GOAT2_APP_OWNER_ID: "install-a" });
-  const { supervisor, spawned } = await supervised(dir, { expectedVersion: "0.0.0+new", autoReplaceOwnerId: "install-a" }, { FAKE_HOST_VERSION: "0.0.0+new", GOAT2_APP_OWNER_ID: "install-a" });
+  const { supervisor, spawned } = await supervised(dir, { expectedVersion: "goat2-v1.3.0", autoReplaceOwnerId: "install-a" }, { FAKE_HOST_VERSION: "goat2-v1.3.0", GOAT2_APP_OWNER_ID: "install-a" });
   supervisor.start();
   await until(() => supervisor.state.mode === "owned" && supervisor.state.phase === "ready", 3_000);
   assert.equal(alive(old.pid!), false);
@@ -743,7 +745,7 @@ test("stop cancels an automatically queued replacement", async () => {
 
 async function attachedToOld(dir: string, hostEnv: Record<string, string>, extra: Partial<ConstructorParameters<typeof HostSupervisor>[0]> = {}) {
   const old = await outsideHost(dir, { ...OLD, ...hostEnv });
-  const s = await supervised(dir, { expectedVersion: "0.0.0+new", ...extra }, { FAKE_HOST_VERSION: "0.0.0+new", GOAT2_APP_OWNER_ID: "install-a" });
+  const s = await supervised(dir, { expectedVersion: "goat2-v1.3.0", ...extra }, { FAKE_HOST_VERSION: "goat2-v1.3.0", GOAT2_APP_OWNER_ID: "install-a" });
   s.supervisor.start();
   await until(() => s.supervisor.state.phase === "ready" && s.supervisor.state.mode === "attached");
   assert.equal(s.supervisor.state.updateNeeded, true);
@@ -896,4 +898,88 @@ test("Restart GOAT host proves its host across different locales and time zones"
       else process.env[key] = value;
     }
   }
+});
+
+test("launching an older desktop cannot replace a newer live host, including the manual restart action", async () => {
+  const dir = tempDir();
+  const stopLog = join(dir, "stop-log");
+  const old = await outsideHost(dir, { ...OLD, FAKE_HOST_VERSION: "goat2-v1.8.0", GOAT2_APP_OWNER_ID: "install-a", FAKE_HOST_STOP_IDLE_LOG: stopLog });
+  const { supervisor, spawned } = await supervised(dir, { expectedVersion: "goat2-v1.3.0", autoReplaceOwnerId: "install-a", attachWatchMs: 30 });
+  supervisor.start();
+  await until(() => supervisor.state.mode === "attached" && supervisor.state.phase === "ready");
+  assert.equal(supervisor.state.replaceQueued, false);
+  const result = await supervisor.replaceAttached("install-a");
+  assert.equal(result.kind, "refused");
+  assert.equal(existsSync(stopLog), false);
+  assert.equal(alive(old.pid!), true);
+  assert.equal(spawned(), 0);
+  old.kill("SIGTERM");
+  await until(() => supervisor.state.phase === "blocked");
+  assert.equal(spawned(), 0, "the obsolete app cannot fill a restarting host's vacant slot");
+});
+
+test("only ordered releases on the running host's train can replace it; dev hashes have no order", () => {
+  assert.ok(canReplaceHost("goat2-v1.2.0-nightly.20261210.2", "goat2-v1.2.0-nightly.20261210.11"));
+  assert.ok(!canReplaceHost("goat2-v1.2.0-nightly.20261210.11", "goat2-v1.2.0-nightly.20261210.2"));
+  assert.ok(!canReplaceHost("goat2-v1.2.0-nightly.2", "goat2-v1.2.0"));
+  assert.ok(canReplaceHost("goat2-v1.2.0-nightly.99999999", "goat2-v1.2.0-nightly.20261210.1"));
+  assert.ok(!canReplaceHost("0.0.0+dev", "0.0.0+ffff"));
+  assert.ok(canReplaceHost("0.0.0+dev", "0.0.0+dev"));
+  assert.ok(!canReplaceHost("", ""));
+});
+
+test("a staged UI across several releases keeps an active app-managed host until it becomes idle", async () => {
+  const dataDir = tempDir();
+  const busy = join(dataDir, "busy");
+  writeFileSync(busy, "1");
+  const owner = { GOAT2_APP_OWNER_ID: "install-a", GOAT2_HOST_OWNER: "app", FAKE_HOST_VERSION: "goat2-v1.0.0", FAKE_HOST_BUSY_FILE: busy, FAKE_HOST_EOF_STOPS: "1" };
+  const { supervisor: previous } = await supervised(dataDir, {expectedVersion:owner.FAKE_HOST_VERSION}, owner);
+  previous.start();
+  await until(() => previous.state.phase === "ready");
+  const record = readHostRecord(dataDir)!;
+  cleanups.push(() => { if (alive(record.pid)) process.kill(record.pid, "SIGKILL"); });
+  const stagedPath = join(dataDir, "Staged.app");
+  const archive = join(stagedPath, "Contents/Resources/app.asar");
+  mkdirSync(archive, {recursive:true});
+  const args = { dataDir, stagedPath, expectedPid: record.pid, targetVersion: "1.12.0", platform: "darwin" as const };
+  const writeStamp = (version:string, epoch?:string) => writeFileSync(join(archive, "build-info.json"), JSON.stringify({ channel:"stable",hostVersion:version,desktopHostCompatibility:epoch }));
+  assert.equal(await compatibleHostForStagedApp(args), null);
+  for (const epoch of [undefined, "a-breaking-wire-or-storage-epoch"]) {
+    writeStamp("goat2-v1.12.0", epoch);
+    assert.equal(await compatibleHostForStagedApp(args), null);
+  }
+  writeStamp("goat2-v1.11.0", "test-epoch");
+  assert.equal(await compatibleHostForStagedApp(args), null);
+  writeStamp("goat2-v1.12.0", "test-epoch");
+  const identity = await compatibleHostForStagedApp(args);
+  assert.deepEqual(identity, {pid:record.pid, instance:record.instance});
+  assert.equal(await previous.releaseForUpdate({pid:record.pid, instance:"replaced"}), false);
+  assert.equal(await previous.releaseForUpdate(identity!), true);
+  assert.equal(previous.state.mode, "attached");
+  assert.equal(previous.state.owner, "app");
+  await previous.stop();
+  assert.equal(alive(record.pid), true);
+  const {supervisor:next} = await supervised(dataDir, {expectedVersion:"goat2-v1.12.0", autoReplaceOwnerId:"install-a", idleRetryMs:50}, {...owner, FAKE_HOST_VERSION:"goat2-v1.12.0"});
+  next.start();
+  await until(() => next.state.mode === "attached" && next.state.replaceQueued);
+  assert.equal(next.state.pid, record.pid);
+  writeFileSync(busy, "0");
+  await until(() => next.state.mode === "owned" && next.state.phase === "ready");
+  assert.equal(alive(record.pid), false);
+});
+
+test("the final owned-host stop refuses a busy host before an incompatible update", async () => {
+  const dir = tempDir();
+  const busy = join(dir, "busy");
+  writeFileSync(busy, "1");
+  const {supervisor} = await supervised(dir, {}, { FAKE_HOST_VERSION:"goat2-v1.0.0", FAKE_HOST_BUSY_FILE:busy, GOAT2_HOST_OWNER:"app" });
+  supervisor.start();
+  await until(() => supervisor.state.phase === "ready");
+  assert.equal(await supervisor.stopOwnedIfIdleForUpdate("0.9.0"),false);
+  assert.equal(await supervisor.stopOwnedIfIdleForUpdate("1.10.0"),false);
+  assert.equal(alive(supervisor.state.pid!),true);
+  writeFileSync(busy,"0");
+  assert.equal(await supervisor.stopOwnedIfIdleForUpdate("1.10.0"),true);
+  await supervisor.stop();
+  assert.equal(supervisor.state.phase,"stopped");
 });

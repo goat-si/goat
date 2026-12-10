@@ -66,6 +66,7 @@ async fn start_with(
         ..SessionSpec::new(
             "t".into(),
             EngineConfig {
+                additional_workspace_roots: None,
                 interaction_mode: None,
                 provider_instance_id: "grok".into(),
                 model_selection: selection.clone(),
@@ -1062,6 +1063,7 @@ async fn initialize_rejects_protocol_version_above_two() {
         ..SessionSpec::new(
             "t".into(),
             EngineConfig {
+                additional_workspace_roots: None,
                 interaction_mode: None,
                 provider_instance_id: "grok".into(),
                 model_selection: selection(None),
@@ -1124,6 +1126,7 @@ async fn grok_session_receives_search_tool_and_acp_mcp_call_fallback_hint() {
         ..SessionSpec::new(
             "t".into(),
             EngineConfig {
+                additional_workspace_roots: None,
                 interaction_mode: None,
                 provider_instance_id: "grok".into(),
                 model_selection: selection(None),

@@ -4,7 +4,14 @@ import type { StagingSubPhase } from "./updateMachine.ts";
 export type UpdaterEvent = "checking-for-update" | "update-available" | "update-not-available" | "download-progress" | "update-downloaded" | "error";
 export type UpdaterListener = (...args: unknown[]) => void;
 /** automatic: an update the app started on its own (restart-when-idle), never one the person asked for. */
-export interface QuitAndInstallRequest { readonly automatic?: boolean; readonly force?: boolean }
+import type { UpdateHostIdentity } from "./stagedHostCompatibility.ts";
+export type { UpdateHostIdentity };
+export interface QuitAndInstallRequest {
+  readonly automatic?: boolean;
+  readonly force?: boolean;
+  /** Internal proof captured for this verified target; never accepted from renderer IPC. */
+  readonly preserveHost?: UpdateHostIdentity;
+}
 /** "deferred": an automatic install found the person back at the computer before the handoff; nothing quit. */
 export type QuitAndInstallOutcome = void | "deferred";
 export interface PrepareUpdateResult {

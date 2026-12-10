@@ -399,6 +399,7 @@ describe("createDesktopUpdaterBackend", () => {
       presence: { awaySeconds: () => awayAnswers.shift() ?? 0 },
     });
     try {
+      backend.updates.setInstallPolicy("restart-when-idle");
       await backend.adapter.checkForUpdates();
       await backend.adapter.downloadUpdate();
       const outcome = await backend.adapter.quitAndInstall({ automatic: true });

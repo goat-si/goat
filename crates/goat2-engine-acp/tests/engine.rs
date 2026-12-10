@@ -136,6 +136,7 @@ fn spec(cwd: &std::path::Path, mode: RuntimeMode) -> SessionSpec {
     SessionSpec::new(
         ThreadId::new("thread-1"),
         EngineConfig {
+            additional_workspace_roots: None,
             interaction_mode: None,
             provider_instance_id: ProviderInstanceId::new("mock"),
             model_selection: selection("mock-default"),

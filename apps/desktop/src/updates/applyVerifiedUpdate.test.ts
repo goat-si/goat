@@ -376,6 +376,7 @@ describe("applyVerifiedUpdateInPlace: Windows", () => {
       method: "windows-installer",
       targetPath: INSTALL_DIR,
       logPath: join(request.updatesDir, "install-helper.log"),
+      cancelPath: deps.spawns[0]!.args[deps.spawns[0]!.args.indexOf("-ReadyPath") + 1] + ".cancel",
       helperPid: FAKE_WINDOWS_HELPER_PID,
     });
     assert.equal(deps.calls.length, 1, "only the W1 pre-quit Authenticode check runs before spawning the helper");

@@ -842,3 +842,55 @@ export async function isBundleSnapshotSwapped(snapshot: BundleSnapshot): Promise
   }
   return false;
 }
+
+const ALLOWED_INSTALLER_EXTENSIONS_BY_PLATFORM: Readonly<
+  Record<string, readonly string[]>
+> = {
+  darwin: [".dmg", ".zip", ".pkg"],
+  win32: [".exe", ".msi", ".msix"],
+  linux: [".appimage", ".deb", ".rpm", ".tar.gz"],
+};
+
+function isAllowedInstallerFileName(filePath: string, platform: NodeJS.Platform): boolean {
+  const lowerName = basename(filePath).toLowerCase();
+  const allowed = ALLOWED_INSTALLER_EXTENSIONS_BY_PLATFORM[platform] ?? [];
+  return allowed.some((ext) => lowerName.endsWith(ext));
+}
+
+/** Whether file lies inside dir; Windows paths compare without regard to case (#4764). */
+function isInsideDir(file: string, dir: string, platform: NodeJS.Platform): boolean {
+  const prefix = dir.endsWith(sep) ? dir : `${dir}${sep}`;
+  return platform === "win32" ? file.toLowerCase().startsWith(prefix.toLowerCase()) : file.startsWith(prefix);
+}
+
+export async function validateVerifiedArtifactForInstall(
+  downloadedFile: string,
+  cacheDir: string,
+  platform: NodeJS.Platform,
+): Promise<void> {
+  const resolvedCacheDir = resolve(cacheDir);
+  const resolvedFile = resolve(downloadedFile);
+  if (!isInsideDir(resolvedFile, resolvedCacheDir, platform)) {
+    throw new UpdateDiagnostic("updateDiagnostic72");
+  }
+
+  let fileStat: Awaited<ReturnType<typeof lstat>>;
+  try {
+    fileStat = await lstat(resolvedFile);
+  } catch {
+    throw new UpdateDiagnostic("updateDiagnostic73");
+  }
+  if (fileStat.isSymbolicLink() || !fileStat.isFile() || fileStat.size <= 0) {
+    throw new UpdateDiagnostic("updateDiagnostic74");
+  }
+
+  const realCacheDir = await realpath(resolvedCacheDir);
+  const realFile = await realpath(resolvedFile);
+  if (!isInsideDir(realFile, realCacheDir, platform)) {
+    throw new UpdateDiagnostic("updateDiagnostic75");
+  }
+
+  if (!isAllowedInstallerFileName(resolvedFile, platform)) {
+    throw new UpdateDiagnostic("updateDiagnostic76", { v1: String(platform) });
+  }
+}

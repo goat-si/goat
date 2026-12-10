@@ -5419,6 +5419,16 @@
     "EngineConfig": {
       "description": "Engine settings for a thread, with v1 `OrchestrationV2AppThread` field names.",
       "properties": {
+        "additionalWorkspaceRoots": {
+          "description": "Additional user-selected working directories for this thread, on the engine host.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "cwd": {
           "type": "string"
         },
@@ -30745,6 +30755,10 @@
         },
         "machineInvite": {
           "description": "True when this host answers `machine_invite_create` and `machine_join_invite` (Pen 2 desktop-to-desktop\ninvite token pairing). Omitted when false, as a host before this field sends.",
+          "type": "boolean"
+        },
+        "multiFolderThreads": {
+          "description": "Local chats can include additional workspace folders for Codex and Claude.",
           "type": "boolean"
         },
         "phones": {

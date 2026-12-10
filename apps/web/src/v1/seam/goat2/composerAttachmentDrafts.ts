@@ -2,6 +2,7 @@
 // component the way the draft text does (composerDraftStore.ts). Leaving the screen unmounts the composer; the images, their
 // previews and their uploads stay until the person removes or sends them. GOAT 1 kept draft images in its module-level
 // draft store per thread (apps/web/src/composerDraftStore.ts ComposerThreadDraftState.images @ 916b5ccc1b2).
+import { setUpdateDraftBlocker } from "../../../desktop/updateDraftGuard";
 import type { DesktopSnapShotContext } from "../../../env.d.ts";
 import type { HostClient } from "../../../host/client.ts";
 import type { ComposerFileAttachment, ComposerImageAttachment } from "../../composerDraftStore";
@@ -58,6 +59,7 @@ export function writeComposerAttachmentDraft(
   } else {
     drafts.set(key, entries);
   }
+  setUpdateDraftBlocker("unsent-attachments", draftsByClient.size > 0);
   for (const listener of listeners) listener();
 }
 
@@ -81,5 +83,6 @@ export function __releaseComposerAttachmentDraftsForTests(): void {
     }
   }
   draftsByClient.clear();
+  setUpdateDraftBlocker("unsent-attachments", draftsByClient.size > 0);
   for (const listener of listeners) listener();
 }

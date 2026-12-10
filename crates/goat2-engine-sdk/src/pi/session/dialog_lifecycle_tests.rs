@@ -1534,6 +1534,7 @@ fn detects_plan_mode_from_runtime_mode_or_model_options() {
     let base = |runtime_mode: RuntimeMode,
                 options: Option<Vec<goat2_contracts::ProviderOptionSelection>>| {
         goat2_contracts::EngineConfig {
+            additional_workspace_roots: None,
             interaction_mode: None,
             provider_instance_id: goat2_contracts::ProviderInstanceId::from("pi"),
             model_selection: goat2_contracts::ModelSelection {

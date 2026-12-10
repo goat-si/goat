@@ -10,6 +10,7 @@ use super::*;
 /// A thread on `host` working in `cwd` (no turn started).
 async fn idle_thread_in(host: &Host, key: &str, cwd: &std::path::Path) -> ThreadId {
     host.command(ClientFrame::StartThread {
+        additional_workspace_roots: None,
         context_records: None,
         interaction_mode: None,
         attachments: None,

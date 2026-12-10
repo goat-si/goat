@@ -201,6 +201,7 @@ async fn start_person_run(
 ) -> (ThreadId, Caller) {
     let id = host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             context_records: None,
             interaction_mode: None,
             attachments: None,
@@ -3031,6 +3032,7 @@ async fn plan_mode_hard_refuses_control_plane_writes_even_in_full_access() {
     let cwd = dir.path().display().to_string();
     let tid = host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             context_records: None,
             interaction_mode: Some(goat2_contracts::ProviderInteractionMode::Plan),
             attachments: None,

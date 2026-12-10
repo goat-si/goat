@@ -22,8 +22,10 @@ import { WaitingStatus } from "./ForceUpdateNow.tsx";
 import {
   describeFleetRowNote,
   formatMachineDisplayName,
+  isLocalMachinePlaceholder,
   formatVersionDelta,
   isNeedsPrepareItem,
+  isThisMachineItem,
   isSelectableAppServerItem,
   isSelectableRuntimeItem,
   selectAllState,
@@ -61,6 +63,16 @@ function RowNote({
   }
   if (quiet && note.message !== null) {
     return <p className="mt-0.5 text-xs text-muted-foreground">{localizeHostError(note.message)}</p>;
+  }
+  const httpStatus = !applyFailed && note.message?.match(/\bHTTP(?:\/\d(?:\.\d)?)?\s+[45]\d\d\b/i)?.[0];
+  if (httpStatus) {
+    return <div role="alert" className="mt-1 space-y-1 text-xs">
+      <p className="text-error-foreground">{t("fleetUpdates.dialog.checkError")} · {httpStatus}</p>
+      <details className="text-muted-foreground">
+        <summary className="cursor-pointer">{t("onboardingDiag.technicalDetails")}</summary>
+        <p className="mt-1 break-words">{note.message}</p>
+      </details>
+    </div>;
   }
   return (
     <p className="mt-1 text-xs text-error-foreground" role="alert">
@@ -274,7 +286,9 @@ export function AppServerRow({
     item.kind === "app"
       ? t("fleetUpdates.dialog.appSubtitle")
       : t("fleetUpdates.dialog.serverSubtitle");
-  const secondaryText = versionDelta ? `${kindLabel} · ${versionDelta}` : kindLabel;
+  const local = isThisMachineItem(item) && !item.hostSubtitle &&
+    isLocalMachinePlaceholder(item.hostName, t("fleetUpdates.dialog.thisMachine"));
+  const secondaryText = local ? versionDelta : versionDelta ? `${kindLabel} · ${versionDelta}` : kindLabel;
   const rowError = progress?.status === "failed" ? progress.error : item.error;
   const checkboxId = `fleet-update-checkbox-${item.id}`;
 
@@ -290,7 +304,7 @@ export function AppServerRow({
           className="mt-0.5"
           checked={checked && selectable}
           disabled={!selectable || busyApplying}
-          aria-label={t("fleetUpdates.dialog.selectItemAria", { name: machineName })}
+          aria-label={t("fleetUpdates.dialog.selectItemAria", { name: local ? kindLabel : machineName })}
           onCheckedChange={(next) => onToggle(item.id, Boolean(next))}
         />
         <div className="min-w-0 flex-1">
@@ -299,7 +313,7 @@ export function AppServerRow({
             className={cn("block", selectable && !busyApplying ? "cursor-pointer" : "cursor-default")}
           >
             <div className="flex flex-wrap items-center gap-1.5">
-              <span className="truncate text-sm font-medium text-foreground">{machineName}</span>
+              <span className="truncate text-sm font-medium text-foreground">{local ? kindLabel : machineName}</span>
               {item.kind === "app" ? (
                 <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
                   {t("fleetUpdates.dialog.badgeApp")}
@@ -468,10 +482,13 @@ export function RuntimeMachineSection({
   // Any check failure on the machine, even beside rows that did answer, can be retried here.
   const retryable = group.offline || group.status !== null;
   const count = selectableIds.length;
+  const localLabel = t("fleetUpdates.dialog.thisMachine");
+  const placeholder = group.isThisMachine && isLocalMachinePlaceholder(group.name, localLabel);
+  const name = placeholder ? localLabel : group.name;
   const title = (
     <>
-      <span className="truncate text-sm font-medium text-foreground">{group.name}</span>
-      {group.isThisMachine ? (
+      <span className="truncate text-sm font-medium text-foreground">{name}</span>
+      {group.isThisMachine && !placeholder ? (
         <span className="shrink-0 text-xs text-muted-foreground">{t("fleetUpdates.dialog.thisMachine")}</span>
       ) : null}
       {group.openCodexRole ? (
@@ -493,7 +510,7 @@ export function RuntimeMachineSection({
   return (
     <section
       data-fleet-machine={group.key}
-      aria-label={group.name}
+      aria-label={name}
       className="overflow-hidden rounded-lg border border-border/75 bg-background"
     >
       <div data-fleet-machine-header="" className="bg-muted/30 px-3 py-2">
@@ -502,7 +519,7 @@ export function RuntimeMachineSection({
             checked={state === "checked"}
             indeterminate={state === "mixed"}
             disabled={selectableIds.length === 0 || busyApplying}
-            aria-label={t("fleetUpdates.dialog.selectMachineAria", { name: group.name })}
+            aria-label={t("fleetUpdates.dialog.selectMachineAria", { name })}
             onCheckedChange={() => onToggleMany(selectableIds, state !== "checked")}
           />
           {hasBody ? (
@@ -629,10 +646,12 @@ function MachineSummaryLine({
 
 function MachineName({ name, isThisMachine }: { readonly name: string; readonly isThisMachine: boolean }) {
   const t = useWebT();
+  const localLabel = t("fleetUpdates.dialog.thisMachine");
+  const placeholder = isThisMachine && isLocalMachinePlaceholder(name, localLabel);
   return (
     <>
-      <span className="text-foreground">{name}</span>
-      {isThisMachine ? <span> · {t("fleetUpdates.dialog.thisMachine")}</span> : null}
+      <span className="text-foreground">{placeholder ? localLabel : name}</span>
+      {isThisMachine && !placeholder ? <span> · {localLabel}</span> : null}
     </>
   );
 }

@@ -27,6 +27,7 @@ fn spec(instance_env: &[(&str, &str)]) -> SessionSpec {
     let spec = SessionSpec::new(
         ThreadId::new("th-acp-trust"),
         goat2_contracts::EngineConfig {
+            additional_workspace_roots: None,
             interaction_mode: None,
             provider_instance_id: goat2_contracts::ProviderInstanceId::new("gemini"),
             model_selection: goat2_contracts::ModelSelection {

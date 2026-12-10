@@ -70,6 +70,7 @@ async fn host_opens_site_notes_sqlite_and_wires_supervisor_delivery() {
             parent: None,
             launched_by: None,
             engine: EngineConfig {
+                additional_workspace_roots: None,
                 provider_instance_id: "codex".into(),
                 model_selection: ModelSelection {
                     instance_id: "codex".into(),
@@ -227,6 +228,7 @@ async fn host_opens_site_notes_sqlite_and_wires_supervisor_delivery() {
             parent: None,
             launched_by: None,
             engine: EngineConfig {
+                additional_workspace_roots: None,
                 provider_instance_id: "codex".into(),
                 model_selection: ModelSelection {
                     instance_id: "codex".into(),

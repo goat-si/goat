@@ -132,6 +132,7 @@ export async function handoffPreparedUpdate(
         ...(request.waitSeconds !== undefined ? { waitSeconds: request.waitSeconds } : {}),
         ...(request.helperReadyTimeoutMs !== undefined ? { readyTimeoutMs: request.helperReadyTimeoutMs } : {}),
         ...(request.relaunchInBackground === true ? { relaunchInBackground: true } : {}),
+        ...(request.stayClosed ? { stayClosed: true } : {}),
       },
       deps,
     );
@@ -146,6 +147,7 @@ export async function handoffPreparedUpdate(
       method: handle.method,
       targetPath: handle.targetPath,
       logPath: started.logPath,
+      cancelPath: started.cancelPath,
       ...(started.helperPid !== undefined ? { helperPid: started.helperPid } : {}),
     };
   }
@@ -193,7 +195,7 @@ export async function handoffPreparedUpdate(
       handle.relaunchPath,
       String(waitSeconds),
       handle.keepBackup ? "keep" : "delete",
-      request.relaunchInBackground === true ? "background" : "foreground",
+      request.stayClosed ? "none" : request.relaunchInBackground === true ? "background" : "foreground",
       cancelPath,
       typeof request.hostProcessId === "number" && request.hostProcessId > 0 ? String(request.hostProcessId) : "",
       swapLockPath,

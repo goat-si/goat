@@ -6,6 +6,7 @@
   --sidebar-header-row-height: 32px;
   --chrome-control-size: 28px;
   --chrome-icon-size: 16px;
+  --rail-glyph-brightness: 0.72;
   --chrome-control-gap: 4px;
   /* Warm neutral light surfaces (PRD §4.1-4.2) */
   --surface-shell: #EFEFEE;
@@ -120,6 +121,7 @@
 
 /* The dark shell steps down through the sidebar to the main canvas. */
 html.dark {
+  --rail-glyph-brightness: 1.28;
   --surface-shell: #222222;
   --surface-sidebar: #1B1B1B;
   --surface-well: #151515;
@@ -342,7 +344,40 @@ textarea.goat2-input::placeholder { color: var(--goat2-muted); opacity: 1; }
   min-height: 0;
 }
 /* G23 Item A: hide scrollbar chrome on short-window rail nav container. */
-[data-rail-nav-scroll=""] { scrollbar-width: none; }
+[data-rail-nav-scroll=""] {
+  align-items: center;
+  display: flex;
+  flex-direction: column;
+  flex: 0 1 auto;
+  gap: var(--chrome-control-gap);
+  margin-top: calc(-1 * var(--chrome-control-gap));
+  min-height: 0;
+  overflow-y: auto;
+  padding-top: var(--chrome-control-gap);
+  scrollbar-width: none;
+  width: 100%;
+}
+[data-rail-icon] { position: relative; flex-shrink: 0; }
+[data-rail-footer] { align-items: center; display: flex; flex-direction: column; gap: var(--chrome-control-gap); flex-shrink: 0; }
+[data-rail-account-dock] {
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--chrome-control-gap);
+  box-sizing: border-box;
+  height: var(--chrome-control-size);
+  width: var(--chrome-control-size);
+}
+[data-rail-dock-over] { background: var(--surface-shell); border-color: var(--fg-primary); }
+[data-rail-insert]::after {
+  background: var(--fg-primary);
+  border-radius: var(--chrome-control-gap);
+  content: "";
+  height: 2px;
+  inset-inline: 0;
+  pointer-events: none;
+  position: absolute;
+}
+[data-rail-insert="before"]::after { top: -2px; }
+[data-rail-insert="after"]::after { bottom: -2px; }
 [data-rail-nav-scroll=""]::-webkit-scrollbar { display: none; }
 [data-rail-threads=""] {
   background-color: transparent;
@@ -375,19 +410,30 @@ textarea.goat2-input::placeholder { color: var(--goat2-muted); opacity: 1; }
   outline: 2px solid var(--goat2-focus-ring);
   outline-offset: 2px;
 }
-[data-rail-hover-target]:hover:not([data-active="true"]),
-[data-rail-hover-target]:active:not([data-active="true"]) {
+/* Paper puts its stroke token on each shape. Updating the root stroke cannot override
+   those shapes. Rebind their token only inside the monochrome glyph, away from badges. */
+[data-rail-hover-target]:is(:hover, :active, :focus-visible):not(:disabled, [aria-disabled="true"], [data-disabled]) {
   transition-duration: 0ms;
-  background-color: var(--surface-row-hover) !important;
-  color: var(--goat2-ink) !important;
+  &:is(:hover, :active):not([data-active="true"]) { background-color: var(--surface-row-hover) !important; }
+  &:not([data-host-pressure]) > svg {
+    --goat2-muted: var(--fg-primary);
+    color: var(--fg-primary);
+  }
+  & [data-rail-account-avatar] { color: var(--fg-primary); }
+  /* Compositing the artwork keeps multicolored portraits and warning glyphs recognizable.
+     The badge and needs-you dot remain separate from the highlighted drawing. */
+  & > svg, & [data-bot-face] > :first-child, & [data-rail-account-avatar] > * {
+    filter: brightness(var(--rail-glyph-brightness));
+    transition-duration: 0ms;
+  }
 }
-[data-rail-hover-target]:hover:not([data-active="true"]) svg,
-[data-rail-hover-target]:active:not([data-active="true"]) svg {
-  color: var(--goat2-ink) !important;
-  stroke: currentColor !important;
+[data-rail-hover-target] > svg,
+[data-rail-hover-target] [data-bot-face] > :first-child,
+[data-rail-hover-target] [data-rail-account-avatar] > * {
+  transition: filter 90ms ease-out;
 }
 @media (prefers-reduced-motion: reduce) {
-  [data-rail-hover-target] { transition: none; }
+  [data-rail-hover-target], [data-rail-hover-target] * { transition: none; }
 }
 
 /* Keep bottom rail and composer controls crisp above scrolling content. */

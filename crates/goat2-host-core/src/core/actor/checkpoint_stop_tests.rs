@@ -86,6 +86,7 @@ async fn thread_in_repo(
         .set_baseline_budget_for_test(Duration::from_secs(30));
     let tid = host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             context_records: None,
             interaction_mode: None,
             attachments: None,

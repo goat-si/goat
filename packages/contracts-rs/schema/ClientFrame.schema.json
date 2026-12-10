@@ -12773,6 +12773,16 @@
     {
       "description": "Create a thread, optionally with its first input.",
       "properties": {
+        "additionalWorkspaceRoots": {
+          "description": "Additional local folders for the same agent session; cwd stays primary.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "attachments": {
           "description": "Attachments for the first message, with `text` (C5-36): the same shape and rules as\n`send_input`'s `attachments`, including draft uploads minted without a thread, which\nthis start binds to the new thread. `null` reads as absent, as for `send_input`.",
           "items": {

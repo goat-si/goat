@@ -1,14 +1,8 @@
-// GOAT 2 seam (lane F, face engine; owner FACE FINAL, PRD goat2-design b794ff3 "얼굴 결정 최종"): one GOAT 1 face engine
-// for every bot. The state is v1's (face.ts goatBotFace with its hold, faceHoldStep) from the bot's activity
-// (faceShell.ts); the motion is v1's (faceMotion.ts keyframes on the eyes layer only, one moving face per page). The GOAT
-// bot draws v1's own face (components/goatBot/GoatBotFace.tsx, lifted verbatim: GOAT_BOT_HEAD_PATH, its two short horns
-// part of the silhouette). A member bot draws its packages/bot-face shape (no horns, tuft or snout) in the same 20-unit
-// box with the same eyes, states and timings: GoatBotFace's markup (GoatBotFace.tsx:47-105) with the shape's body and
-// v1's eye drawing at the shape's eye centres (faceArt.ts). No circle or plate behind any face. A waiting face carries
-// GOAT 2's blue needs-you dot (structure/71 §5 colour, as in the owner's reference).
-import type { GoatBotFaceInput, GoatBotFaceState, FaceMotion } from "@goat/client-runtime/goatBot";
+// GOAT activity selects the expression and motion owner. Both renderers use the same profile artwork.
+import type { GoatBotFaceInput, GoatBotFaceState } from "@goat/client-runtime/goatBot";
 import {
   FACE_MOTION_RANK,
+  GOAT_BOT_HEAD_PATH,
   GOAT_BOT_HEAD_SLEEP_MARK_PATH,
   GOAT_BOT_HEAD_SLEEP_MARK_STROKE_WIDTH,
   GOAT_BOT_HEAD_STROKE_WIDTH,
@@ -17,53 +11,43 @@ import {
   goatBotRowReadingUntil,
 } from "@goat/client-runtime/goatBot";
 import { resolveFaceColorHex } from "@goat2/bot-face";
+import { AnimatedBotFace } from "./AnimatedBotFace";
 import { memo, useState } from "react";
-import { GoatBotFace } from "../../../components/goatBot/GoatBotFace";
 import { cn } from "../../../lib/utils";
-import { faceArt } from "./faceArt.ts";
+import { faceArt, GOAT_BOT_EYES } from "./faceArt.ts";
 import { MEMBER_BODY_TRANSFORM, memberBody, memberEyes, memberShapeId } from "./memberShapes.ts";
 import { useDeadlinePassed, useGoatBotFaceMotion, useGoatBotFaceState } from "./useBotFace.ts";
 import { botFaceInput } from "./faceShell.ts";
 import type { Goat2SidebarCard } from "../sidebar/cardShell.ts";
 
-/** The face spans 20 grid units, so one unit is 5% of the eyes layer's width (GoatBotFace.tsx:16-18). */
-const PERCENT_PER_UNIT = 5;
 const MEMBER_EYES_INK = "var(--goat2-bot-face-eyes, #FFFFFF)";
 const NEEDS_YOU = "var(--goat2-accent-blue, #0169CC)";
 
-// The lifted GoatBotFace starts its eye animation from a ref callback made in render; memo keeps a re-render with the
-// same state and motion from restarting it (the motion objects are faceMotion.ts constants).
-const StillGoatBotFace = memo(GoatBotFace);
-
-const MemberFace = memo(function MemberFace({ shape, color, state, motion }: { readonly shape: string; readonly color: string; readonly state: GoatBotFaceState; readonly motion: FaceMotion | null }) {
+const FaceDrawing = memo(function FaceDrawing({ main, shape, color, state }: {
+  readonly main: boolean; readonly shape: string; readonly color: string;
+  readonly state: GoatBotFaceState;
+}) {
   // Fade only on a change, never when the face first appears.
   const [firstState] = useState(state);
   const [changed, setChanged] = useState(false);
   if (!changed && state !== firstState) setChanged(true);
   const id = memberShapeId(shape);
-  const eyesAt = memberEyes(id);
+  const eyesAt = main ? GOAT_BOT_EYES : memberEyes(id);
+  const bodyInk = main ? "currentColor" : color;
+  const eyeInk = main ? "var(--goat-face-eyes, var(--background))" : MEMBER_EYES_INK;
   const art = faceArt(state, eyesAt);
-  const origin = { transformOrigin: `${(((eyesAt.left + eyesAt.right) / 2 - 2) / 20) * 100}% ${((eyesAt.y - 2) / 20) * 100}%` };
-  const animateEyes = (eyes: HTMLSpanElement | null) => {
-    if (eyes === null || motion === null) return;
-    const animation = eyes.animate(
-      motion.frames.map((frame) => ({ offset: frame.at, transform: `translateX(${frame.x * PERCENT_PER_UNIT}%) scaleY(${frame.scaleY})` })),
-      { duration: motion.cycleMs, iterations: Infinity, easing: "linear" },
-    );
-    return () => animation.cancel();
-  };
   return (
     <span key={state} data-face={state} className={cn("relative inline-block size-full", changed && "transition-opacity duration-150 starting:opacity-0 motion-reduce:transition-none")}>
       <svg aria-hidden viewBox={GOAT_BOT_HEAD_VIEWBOX} fill="none" xmlns="http://www.w3.org/2000/svg" className="absolute inset-0 size-full!" overflow="visible">
-        <path d={memberBody(id)} transform={MEMBER_BODY_TRANSFORM} fill={color} data-part="body" />
+        <path d={main ? GOAT_BOT_HEAD_PATH : memberBody(id)} transform={main ? undefined : MEMBER_BODY_TRANSFORM} fill={bodyInk} data-part={main ? undefined : "body"} />
         {art.sleepMark ? (
-          <path d={GOAT_BOT_HEAD_SLEEP_MARK_PATH} stroke={color} strokeWidth={GOAT_BOT_HEAD_SLEEP_MARK_STROKE_WIDTH} strokeLinecap="round" strokeLinejoin="round" />
+          <path d={GOAT_BOT_HEAD_SLEEP_MARK_PATH} stroke={bodyInk} strokeWidth={GOAT_BOT_HEAD_SLEEP_MARK_STROKE_WIDTH} strokeLinecap="round" strokeLinejoin="round" />
         ) : null}
       </svg>
-      <span ref={animateEyes} data-face-eyes style={origin} className="absolute inset-0">
+      <span data-face-eyes className={cn("absolute inset-0", main && "text-goat-face-eyes")}>
         <svg aria-hidden viewBox={GOAT_BOT_HEAD_VIEWBOX} fill="none" xmlns="http://www.w3.org/2000/svg" className="size-full!">
-          {art.eyes === "" ? null : <path d={art.eyes} fill={MEMBER_EYES_INK} />}
-          {art.strokes === "" ? null : <path d={art.strokes} stroke={MEMBER_EYES_INK} strokeWidth={GOAT_BOT_HEAD_STROKE_WIDTH} strokeLinecap="round" />}
+          {art.eyes && <path d={art.eyes} fill={eyeInk} />}
+          {art.strokes && <path d={art.strokes} stroke={eyeInk} strokeWidth={GOAT_BOT_HEAD_STROKE_WIDTH} strokeLinecap="round" />}
         </svg>
       </span>
     </span>
@@ -94,7 +78,9 @@ export function BotFaceV1(props: FaceLook & { readonly input: GoatBotFaceInput; 
 /** A face in a given state (the face gallery, the new-bot preview): v1's drawing and motion, no data behind it. */
 export const BotFaceDrawing = memo(function BotFaceDrawing(props: FaceLook & { readonly state: GoatBotFaceState; readonly since?: number | null }) {
   const { state } = props;
-  const { watch, motion } = useGoatBotFaceMotion(state, { rank: FACE_MOTION_RANK[props.place], since: props.since ?? null });
+  const { watch, motion, interactive } = useGoatBotFaceMotion(state, { rank: FACE_MOTION_RANK[props.place], since: props.since ?? null });
+  const engineState = state === "idle" ? "idle" : state === "finished" ? "done"
+    : motion && state === "working" ? "working" : motion && state === "reading" ? "listening" : null;
   const said = goatBotFaceLabel(state);
   const label = props.title ? (said ? `${props.title}, ${said}` : props.title) : said;
   const hex = resolveFaceColorHex(props.color);
@@ -107,12 +93,12 @@ export const BotFaceDrawing = memo(function BotFaceDrawing(props: FaceLook & { r
       aria-label={label ?? undefined}
       aria-hidden={label ? undefined : true}
       style={{ display: "inline-block", position: "relative", flexShrink: 0, width: props.size, height: props.size,
-        // v1 index.css:295-299: GOAT Bot's head is the foreground at 82%, its eyes the background.
-        color: props.main ? "color-mix(in srgb, var(--foreground) 82%, transparent)" : undefined }}
+        // Premix the muted ink so the moving horns, ears and head occlude each other.
+        color: props.main ? "var(--goat2-main-face-ink, color-mix(in srgb, var(--foreground) 82%, var(--background)))" : undefined }}
     >
-      {props.main
-        ? <StillGoatBotFace state={state} motion={motion} className="size-full" />
-        : <MemberFace shape={props.shape} color={hex} state={state} motion={motion} />}
+      {interactive && engineState
+        ? <AnimatedBotFace main={props.main} shape={props.shape} color={hex} size={props.size} state={engineState} />
+        : <FaceDrawing main={props.main} shape={props.shape} color={hex} state={state} />}
       {state === "waiting" ? (
         <svg aria-hidden viewBox={GOAT_BOT_HEAD_VIEWBOX} className="absolute inset-0 size-full!" overflow="visible" data-needs-you-dot="">
           <circle cx="20.2" cy="5.2" r="1.7" fill={NEEDS_YOU} stroke="var(--goat2-surface, #FFFFFF)" strokeWidth="0.8" />

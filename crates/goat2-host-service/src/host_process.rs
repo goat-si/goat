@@ -115,6 +115,11 @@ impl HostJsonSnapshots {
         }
     }
 
+    pub fn matches_instance(&self, instance: &str) -> bool {
+        let guard = self.state.lock().expect("host.json");
+        !guard.2 && !instance.is_empty() && guard.0.instance == instance
+    }
+
     /// Write snapshot `seq` unless a newer one is already written. Returns whether it wrote. A
     /// failed write changes nothing, so a later snapshot (or this one's older sibling, which is
     /// still newer than the file) is written in its place. Nothing is written after [Self::close].

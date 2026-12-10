@@ -1,6 +1,14 @@
 {
   "customNotices": [
     {
+      "name": "Grok Bot Characters",
+      "bundles": ["desktop", "web"],
+      "license": "MIT",
+      "version": "49bde09a6a2d13b08fa2ddd3a59a6fca2dc69e8e",
+      "sourceUrl": "https://github.com/ThePeeps191/grok-bot-characters",
+      "noticeFile": "apps/web/src/v1/seam/goat2/face/vendor/LICENSE.grok-bot-characters"
+    },
+    {
       "name": "Mozilla Public Suffix List",
       "bundles": ["desktop"],
       "license": "MPL-2.0",

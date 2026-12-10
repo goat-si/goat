@@ -223,6 +223,7 @@ async fn create_active_thread(
 ) -> (ThreadId, Caller) {
     let tid = host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             context_records: None,
             interaction_mode: None,
             attachments: None,
@@ -2587,6 +2588,7 @@ async fn restore_watchers_backfills_legacy_local_and_remote_launched_by_even_wit
         parent: None,
         launched_by: None,
         engine: EngineConfig {
+            additional_workspace_roots: None,
             interaction_mode: None,
             provider_instance_id: "codex".into(),
             model_selection: ModelSelection {
@@ -5149,6 +5151,7 @@ async fn remote_thread_context_reads_remote_same_id_thread_and_fails_closed() {
     // Seed threads with the EXACT SAME ThreadId ("t-shared-ctx") on BOTH hosts.
     let shared_id = ThreadId::new("t-shared-ctx");
     let seed_engine = goat2_contracts::EngineConfig {
+        additional_workspace_roots: None,
         provider_instance_id: "codex".into(),
         model_selection: ModelSelection {
             instance_id: "codex".into(),
@@ -5255,6 +5258,7 @@ async fn remote_thread_context_reads_remote_same_id_thread_and_fails_closed() {
          text: &str,
          records: Vec<goat2_contracts::ComposerContextRecord>| {
             ClientFrame::StartThread {
+                additional_workspace_roots: None,
                 attachments: None,
                 machine: None,
                 req_id: req_id.into(),
@@ -7968,6 +7972,7 @@ async fn organize_with_host_never_archives_a_side_chat_above_the_caller() {
     let side = b
         .host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             context_records: None,
             interaction_mode: None,
             attachments: None,

@@ -10,7 +10,7 @@ import { selectThreadRightPanelState, useRightPanelStore } from "../../../rightP
 import { rightPanelThreadRef } from "../rightPanel/V1ThreadRightPanel.tsx";
 import { V1SideChatCloseConfirm } from "./V1SideChatSurface.tsx";
 import { askWaitingQuestions, closeSideChats, liveSideChats, newSideChat, SIDE_CHAT_ARCHIVE_UNDO_TIMEOUT_MS, useSideChatClose } from "./sideChatPort";
-import { useSideChatDrafts } from "./sideChatDrafts";
+import { getComposerDraft } from "../composer/composerDraftStore";
 
 const base = demoWorld().threads["t-copy"]!.card;
 function card(id: string, patch: Partial<ThreadCard> = {}): ThreadCard {
@@ -395,7 +395,7 @@ it("blocks deferred /side remote @thread send when host lacks remoteThreadContex
   askWaitingQuestions(client as unknown as Parameters<typeof askWaitingQuestions>[0]);
 
   expect(sendMessage).not.toHaveBeenCalled();
-  expect(useSideChatDrafts.getState().byThread["t-side-legacy-1"]).toBe(prompt);
+  expect(getComposerDraft("t-side-legacy-1").text).toBe(prompt);
   expect(useSideChatClose.getState().error?.parentId).toBe("t-main-legacy");
   expect(useSideChatClose.getState().error?.message).toContain("macbookair");
 });

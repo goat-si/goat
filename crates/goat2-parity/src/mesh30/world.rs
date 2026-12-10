@@ -202,6 +202,7 @@ impl World {
                     launched_by: None,
                     side_chat_of: None,
                     engine: EngineConfig {
+                        additional_workspace_roots: None,
                         interaction_mode: None,
                         provider_instance_id: ProviderInstanceId::new("codex"),
                         model_selection: selection,

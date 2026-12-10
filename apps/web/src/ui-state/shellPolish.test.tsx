@@ -666,7 +666,7 @@ describe("G23 Items A & C + R1 guards: ThreadFrame, FleetSidebar, SideChat gutte
     expect(fleetScreenSrc).toContain('width: "100%"');
     expect(fleetScreenSrc).not.toMatch(/<nav aria-label=\{tr\("fleet\.sidebar\.ariaLabel"\)\}[^>]*width:\s*256/);
 
-    // DECISIONS 2143e084920: no left-rail Search icon, sole RailAccountMenu pinned to rail bottom on every screen.
+    // DECISIONS 2143e084920: the rail has one Account menu and no Search icon. The footer is its default position.
     // Compact Option 1 redesign: RailAccountMenu no longer dumps all 14 LIVE_SETTINGS_SECTIONS in the popover.
     // The app shell is App.tsx and the modules it re-exports from src/app/.
     const appSrc = [path.join(srcRoot, "App.tsx"), ...fs.readdirSync(path.join(srcRoot, "app")).filter((f) => f.endsWith(".tsx")).map((f) => path.join(srcRoot, "app", f))]
@@ -675,8 +675,7 @@ describe("G23 Items A & C + R1 guards: ThreadFrame, FleetSidebar, SideChat gutte
     expect(appSrc).not.toContain("P.RailSearch");
     expect(appSrc).not.toContain("LIVE_SETTINGS_SECTIONS");
     expect(appSrc).toContain("settingsPath={ui.settingsPath ?? SETTINGS_GENERAL_PATH}");
-    expect(appSrc).toContain("flexGrow: 0");
-    expect(appSrc).toContain("flexShrink: 1");
+    // e2e/workspace-rail-order.spec.ts checks the rendered scrolling region's flex sizing.
     // RailMemory is live and opens Settings > Memory directly without plannedProps.
     expect(appSrc).toMatch(/memory:\s*\{[\s\S]*?live:\s*true[\s\S]*?SETTINGS_MEMORY_PATH/);
     expect(appSrc).not.toContain('<P.RailMemory key="memory" button={plannedProps("library-memory")}');

@@ -71,16 +71,16 @@ function createChipEditor(
 describe("composerContextRecords (S4-03)", () => {
   it("retains side-chat chip metadata across unmount and keeps sessions separate", async () => {
     const skill = createSkillChipAttrs("cxc-loop");
-    const drafts: Record<string, string> = { "side-a": "$cxc-loop", "side-b": "$cxc-loop" };
+    setComposerDraft("side-a", { text: "$cxc-loop" });
+    setComposerDraft("side-b", { text: "$cxc-loop" });
     function Harness({ threadId }: { threadId: string }) {
       const editorRef = useRef<ComposerEditorHandle | null>(null);
-      const state = useThreadComposerState({ threadId, editorRef, sideChatDraft: { draft: drafts[threadId]!, setDraft: (update) => { drafts[threadId] = typeof update === "function" ? update(drafts[threadId]!) : update; } } });
+      const state = useThreadComposerState({ threadId, editorRef });
       return createElement(ComposerPromptEditor, { ref: editorRef, value: state.draft, draftIdentity: threadId, draftChips: state.draftChips, onDraftChipsChange: state.setDraftChips, placeholder: "Message", onChange: state.setDraft, onSubmit: () => {} });
     }
     root = createRoot(hostEl);
     await act(async () => root?.render(createElement(Harness, { threadId: "side-a" })));
-    const { setSideChatDraftChips } = await import("../sideChat/sideChatDrafts.ts");
-    await act(async () => setSideChatDraftChips("side-a", drafts["side-a"]!, { pullRequestChips: [], skillChips: [skill] }));
+    await act(async () => setComposerDraftChips("side-a", { pullRequestChips: [], skillChips: [skill] }));
     await act(async () => root?.render(createElement(Harness, { threadId: "side-b" })));
     expect(hostEl.querySelectorAll('[data-composer-skill-chip="true"]')).toHaveLength(0);
     await act(async () => root?.render(createElement(Harness, { threadId: "side-a" })));

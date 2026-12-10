@@ -8,6 +8,7 @@
 //! (`config::tests::...`, `service::env::tests::...`, `service::systemd::tests::...`) still find
 //! themselves.
 
+pub mod app_host_lifecycle;
 pub mod config;
 pub mod decommission;
 pub mod host_process;

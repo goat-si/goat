@@ -70,6 +70,7 @@ async fn a_quiet_thread_settles_at_the_next_host_start_after_the_set_quiet_time(
     let id = running
         .host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             context_records: None,
             interaction_mode: None,
             attachments: None,
