@@ -18,8 +18,16 @@ const pull = {
   created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z",
   closed_at: null, merged_at: null, labels: [],
 };
+const cafePull = {
+  id: "pr_one", number: 7, title: "Change", state: "open", draft: false,
+  sourceBranch: "feature", targetBranch: "main", headOid: null, observedBaseOid: null,
+  mergeRoute: "provider", author: { kind: "local", actorId: "act_one", handle: "alice", displayName: null, avatarUrl: null },
+  createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z", version: 4,
+  description: "Body", closedAt: null, mergedAt: null, sourceRepo: null,
+  capabilities: { comment: true, review: true, merge: true, edit: true, moderate: true },
+};
 type Answer = { status?: number; json?: unknown; body?: string; headers?: Record<string, string> };
-type Scenario = { name: string; method: string; extra?: Record<string, unknown>; answers: Answer[]; error?: string; list?: boolean };
+type Scenario = { name: string; method: string; provider?: "gitcafe" | "cursor-origin"; extra?: Record<string, unknown>; answers: Answer[]; error?: string; list?: boolean };
 const scenarios: Scenario[] = [
   { name: "pr-get-success", method: "pr.get", answers: [{ json: pull }] },
   { name: "pr-get-404", method: "pr.get", error: "not_found", answers: [{ status: 404, body: "missing" }] },
@@ -36,18 +44,29 @@ const scenarios: Scenario[] = [
   { name: "pr-list-all", method: "pr.list", list: true, answers: [{ json: [pull] }, { json: [] }] },
   { name: "pr-list-authored", method: "pr.list", list: true, extra: { involvement: "authored" }, answers: [{ json: { login: "me" } }, { json: [pull] }, { json: [] }] },
   { name: "pr-list-head", method: "pr.list", list: true, extra: { query: "head:feature" }, answers: [{ json: [pull] }] },
+  { provider: "gitcafe", name: "pr-get-success", method: "pr.get", answers: [{ json: cafePull }] },
+  { provider: "gitcafe", name: "pr-get-404", method: "pr.get", error: "not_found", answers: [{ status: 404, body: "missing" }] },
+  { provider: "gitcafe", name: "pr-get-401", method: "pr.get", error: "unavailable", answers: [{ status: 401, body: "unauthorized" }] },
+  { provider: "gitcafe", name: "pr-get-429", method: "pr.get", error: "rate_limited", answers: [{ status: 429, headers: { "retry-after": "60" }, body: "limited" }] },
+  { provider: "gitcafe", name: "pr-get-500", method: "pr.get", error: "transport", answers: [{ status: 500, body: "error" }] },
+  { provider: "gitcafe", name: "pr-get-malformed", method: "pr.get", error: "transport", answers: [{ body: "{broken" }] },
+  { provider: "gitcafe", name: "redirect-pr-get", method: "pr.get", answers: [{ status: 302, headers: { location: "/renamed" } }, { json: cafePull }] },
+  { provider: "gitcafe", name: "pr-set-file-viewed-unavailable", method: "pr.set_file_viewed", extra: { path: "a.txt", viewed: true }, error: "result_unknown", answers: [] },
 ];
 
 for (const scenario of scenarios) {
-  test(`forgejo ${scenario.name}`, async (t) => {
+  test(`${scenario.provider ?? "forgejo"} ${scenario.name}`, async (t) => {
     t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-01-01T00:00:00.000Z") });
+    const provider = scenario.provider ?? "forgejo";
+    const credentialOrigin = provider === "gitcafe" ? "https://git.cafe" : provider === "cursor-origin" ? "https://origin.cursor.com" : origin;
+    const upstream = provider === "cursor-origin" ? "https://api.cursor.com" : credentialOrigin;
     const previousFetch = globalThis.fetch;
     const exchanges: unknown[] = [];
     let next = 0;
     globalThis.fetch = async (input, init) => {
       const request = new Request(input, init);
       const url = new URL(request.url);
-      assert.equal(url.origin, origin);
+      assert.equal(url.origin, upstream);
       const answer = scenario.answers[next++];
       assert.ok(answer, `unexpected request ${request.method} ${url.pathname}`);
       const headers: Record<string, string> = {};
@@ -79,20 +98,20 @@ for (const scenario of scenarios) {
     try {
       const init = await send(1, "initialize", { protocol: 1, driver: "v1" });
       assert.deepEqual(init.result, { protocol: 1, driver: "v1" });
-      const credential = { provider: "forgejo", origin, account: "me", sourceFingerprint: "fixture" };
-      const params = { cwd: "/repo", host: "forgejo.example", repository: "acme/web",
+      const credential = { provider, origin: credentialOrigin, account: "me", sourceFingerprint: "fixture" };
+      const params = { cwd: "/repo", host: new URL(credentialOrigin).host, repository: "acme/web",
         ...(scenario.list ? { scopeId: "fixture-scope", state: "open", involvement: "all", limit: 50 } : { number: 7 }), credential, ...scenario.extra };
       const frame = await send(2, scenario.method, { ...params, credential: { ...credential, value: token } });
       assert.equal(next, scenario.answers.length, "all scripted exchanges used");
       if (scenario.error) assert.equal(frame.error?.code, scenario.error);
       else assert.ok(frame.result !== undefined, `expected success; got ${frame.error?.code}`);
       const result = frame.error ? { error: frame.error.code === "result_unknown" ? "transport" : frame.error.code } : { result: frame.result };
-      const fixture = { name: scenario.name, provider: "forgejo", rpc: { method: scenario.method, params, ...result }, exchanges };
+      const fixture = { name: scenario.name, provider, rpc: { method: scenario.method, params, ...result }, exchanges };
       const serialized = `${JSON.stringify(fixture, null, 2)}\n`;
       assert.ok(!serialized.includes(token));
       assert.doesNotMatch(serialized, /gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{20,}|ATBB[A-Za-z0-9]{20,}|(?:bearer|token|basic) +[A-Za-z0-9+/=_-]{16,}/i);
-      const path = fileURLToPath(new URL(`forgejo/${scenario.name}.json`, root));
-      if (process.env.GOAT2_RECORD_FORGE_FIXTURES === "1") { await mkdir(fileURLToPath(new URL("forgejo/", root)), { recursive: true }); await writeFile(path, serialized); }
+      const path = fileURLToPath(new URL(`${provider}/${scenario.name}.json`, root));
+      if (process.env.GOAT2_RECORD_FORGE_FIXTURES === "1") { await mkdir(fileURLToPath(new URL(`${provider}/`, root)), { recursive: true }); await writeFile(path, serialized); }
       else assert.equal(await readFile(path, "utf8"), serialized);
     } finally { await server.close(); globalThis.fetch = previousFetch; }
   });
