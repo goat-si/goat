@@ -819,6 +819,22 @@ impl SnapshotStore {
     }
 }
 
+#[cfg(test)]
+mod poison_recovery_test {
+    use super::*;
+
+    #[test]
+    fn snapshot_store_reads_after_lock_poisoning() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SnapshotStore::new(dir.path());
+        let _ = std::panic::catch_unwind(|| {
+            let _guard = store.lock.lock().unwrap();
+            panic!("poison the snapshot lock");
+        });
+        assert!(store.rows().unwrap().is_empty());
+    }
+}
+
 /// After a successful rename: sync the folder so the new name survives a power loss (Unix only:
 /// Windows cannot open a folder this way); a failure is only logged, the file is already written
 /// (lane E P2, as settings.rs).
