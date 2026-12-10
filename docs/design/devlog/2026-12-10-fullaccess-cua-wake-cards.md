@@ -55,8 +55,10 @@ Baseline `origin/goat2` b9b3010414 (2026-12-10).
   input starts records Allow once (or Decline, which wins over any Approve for the same run) under
   its own foreground request id in its `run.started` append, so the desk and
   `computer_use.request` read it unchanged. App approvals never carry (a revoke may come after the
-  answer); the agent asks again. The carry is in memory only: after a host restart the answer still
-  reaches the agent and the agent asks again.
+  answer); the agent asks again. A late app Decline does carry (it also blocks `@App` mention
+  admission in that run). The person's Stop drops every late approval still waiting to start its
+  run (Declines stay). The carry is in memory only: after a host restart the answer still reaches
+  the agent and the agent asks again.
 - GOAT 1 (reported by review): `packages/v1/contracts/src/agentSurface/entries/computer_use.ts:32`
   revokes foreground at Stop or turn end. GOAT 2 deliberately keeps the card past a normal turn
   end (owner 2026-12-10) and bounds it by Stop and expiry instead.
@@ -81,6 +83,11 @@ Baseline `origin/goat2` b9b3010414 (2026-12-10).
   `late_decline_of_a_foreground_card_denies_the_answered_run`,
   `person_stop_while_idle_closes_a_card_left_by_an_ended_run`,
   `answer_after_expiry_is_refused_and_the_card_expires`).
+- Review round 2 (same reviewer, on db7e240f6f): round-1 P1s resolved; new P1 late app Decline
+  dropped so `@App` mention admission could admit the app in the answered run; new P1 a late
+  approval queued behind another run survived the person's Stop. Both fixed in the next commit with
+  `late_app_decline_carries_and_late_app_approve_does_not` and
+  `person_stop_drops_a_pending_late_approval`. No third round (AGENTS.md: at most two).
 - GREEN: see the PR body for the commands and results on the branch head.
 
 ## Open Gaps

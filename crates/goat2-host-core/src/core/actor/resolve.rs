@@ -4,54 +4,62 @@ use super::*;
 
 impl Actor {
     /// The decisions a person gave late (a computer use card answered after its run ended, see
-    /// [Actor::resolve_inner]) for the inputs that start `run`: the run's foreground request,
-    /// opened and resolved with the person's outcome in the same append as `run.started`, so
-    /// every reader of the run's approvals (the desk, `computer_use.request`) sees the decision.
-    /// Only foreground decisions carry, as Allow once or Decline for that one run, and a Decline
-    /// wins over any Approve given for the same run. App approvals never carry: a revoke may
-    /// have come after the late answer, so the agent asks again in its new run.
+    /// [Actor::resolve_inner]) for the inputs that start `run`, recorded for `run` itself in the
+    /// same append as `run.started` so every reader of the run's approvals (the desk,
+    /// `computer_use.request`) sees them: a foreground answer as Allow once or Decline (a Decline
+    /// wins over any Approve for the same run), and an app answer only when it is a Decline (it
+    /// also blocks `@App` mention admission in that run). An app approval never carries: a revoke
+    /// may have come after the late answer, so the agent asks again in its new run.
     pub(super) fn carry_cua_answers(&mut self, run: &RunId, inputs: &[InputId]) -> Vec<LogEvent> {
         let thread = self.id.clone();
         let foreground = crate::cua::desk::foreground_request_id(&thread, run);
-        let mut carried: Option<(RequestOpened, RequestOutcome)> = None;
+        // Per request id for `run`, in answer order: the card and the carried outcome.
+        let mut carried: Vec<(RequestId, RequestOpened, RequestOutcome)> = Vec::new();
         self.carried_cua_answers.retain(|(input, card, outcome)| {
             if !inputs.contains(input) {
                 return true;
             }
-            if crate::cua::desk::person_card_base_for(&thread, card, run).as_ref()
-                == Some(&foreground)
-                && carried
-                    .as_ref()
-                    .is_none_or(|(_, kept)| *kept != RequestOutcome::Decline)
-            {
-                let outcome = match outcome {
-                    RequestOutcome::Decline => RequestOutcome::Decline,
-                    _ => RequestOutcome::Accept,
-                };
-                carried = Some((card.clone(), outcome));
+            let Some(base) = crate::cua::desk::person_card_base_for(&thread, card, run) else {
+                return false;
+            };
+            let outcome = match outcome {
+                RequestOutcome::Decline => RequestOutcome::Decline,
+                _ if base == foreground => RequestOutcome::Accept,
+                _ => return false,
+            };
+            match carried.iter_mut().find(|(id, _, _)| *id == base) {
+                Some(kept) if kept.2 == RequestOutcome::Decline => {}
+                Some(kept) => *kept = (base, card.clone(), outcome),
+                None => carried.push((base, card.clone(), outcome)),
             }
             false
         });
-        let Some((card, outcome)) = carried else {
-            return Vec::new();
-        };
-        let mut opened = card.clone();
-        opened.request_id = foreground.clone();
-        opened.run_id = Some(run.clone());
-        opened.item = None;
-        opened.item_id = None;
-        opened.opened_at = None;
-        opened.expires_at = None;
-        vec![
-            LogEvent::RequestOpened(opened),
-            LogEvent::RequestResolved(RequestResolved {
-                request_id: foreground,
+        let mut events = Vec::new();
+        for (base, card, outcome) in carried {
+            let mut opened = card.clone();
+            opened.request_id = base.clone();
+            opened.run_id = Some(run.clone());
+            opened.item = None;
+            opened.item_id = None;
+            opened.opened_at = None;
+            opened.expires_at = None;
+            events.push(LogEvent::RequestOpened(opened));
+            events.push(LogEvent::RequestResolved(RequestResolved {
+                request_id: base,
                 outcome,
                 option_id: None,
                 text: Some(format!("the person's answer to {}", card.request_id)),
                 answers: None,
-            }),
-        ]
+            }));
+        }
+        events
+    }
+
+    /// The person's Stop: a late approval not yet carried into a run is dropped (the run its
+    /// answer starts after the Stop gets nothing from it); a late Decline still carries.
+    pub(super) fn drop_carried_approvals(&mut self) {
+        self.carried_cua_answers
+            .retain(|(_, _, outcome)| *outcome == RequestOutcome::Decline);
     }
 
     /// The person's Stop closes every person computer use card still open on the thread, from

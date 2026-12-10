@@ -383,6 +383,127 @@ mod wake_lifecycle {
         );
     }
 
+    /// A late app Decline carries into the answered run (it also blocks @App mention admission
+    /// there); a late app Approve never does (round 2 review).
+    #[tokio::test]
+    async fn late_app_decline_carries_and_late_app_approve_does_not() {
+        let h = WakeHarness::open().await;
+        let desk = h.host.cua_desk().expect("desk").clone();
+        for (tag, outcome, carried) in [
+            (
+                "aa-app-decline",
+                "decline",
+                Some(crate::cua::approvals::AppAnswer::Deny),
+            ),
+            ("aa-app-accept", "accept", None),
+        ] {
+            let thread = h.thread(tag, "approval-required").await;
+            h.person_says(&thread, &format!("{tag}-person"), "use the calculator")
+                .await;
+            let caller = h.caller(&thread, None).await;
+            let asked = crate::mcp::extra_dispatch::handle_host(
+                &h.host,
+                &caller,
+                "computer_use.request",
+                serde_json::json!({"purpose": "use an app", "apps": ["com.apple.calculator"]}),
+            )
+            .await
+            .unwrap();
+            assert!(
+                matches!(asked, crate::api::SurfaceResult::NeedsHuman { .. }),
+                "{tag}: {asked:?}"
+            );
+            let card = h
+                .host
+                .store()
+                .fold(&thread)
+                .and_then(|f| {
+                    f.open_requests
+                        .into_iter()
+                        .find(|r| crate::cua::desk::is_person_cua_card(&thread, r))
+                })
+                .expect("app card")
+                .request_id;
+            assert!(h.codex.finish_turn(&thread, "asked; waiting"));
+            h.until("idle", |host| {
+                host.runtime_of(&thread)
+                    .is_some_and(|rt| rt.active_run.is_none())
+            })
+            .await;
+            assert!(h.open_ids(&thread).contains(&card), "{tag}: kept");
+            h.resolve(&thread, &card, outcome).await.unwrap();
+            let answered = h.caller(&thread, Some(&caller.run_id)).await;
+            assert_eq!(
+                desk.answer(&thread, &answered.run_id, "com.apple.calculator")
+                    .await,
+                carried,
+                "{tag}"
+            );
+            assert!(!desk.foreground_allowed(&thread, &answered.run_id).await);
+        }
+    }
+
+    /// The person's Stop drops a late approval still waiting behind another run: the run its
+    /// answer starts after the Stop gets no foreground control (round 2 review).
+    #[tokio::test]
+    async fn person_stop_drops_a_pending_late_approval() {
+        let h = WakeHarness::open().await;
+        let thread = h.thread("aa-stop-carry", "approval-required").await;
+        h.person_says(&thread, "person-1", "use the desktop").await;
+        let caller = h.caller(&thread, None).await;
+        let card = match h.foreground(&caller).await {
+            crate::api::SurfaceResult::NeedsHuman { handoff, .. } => {
+                RequestId::new(handoff.handoff_id)
+            }
+            other => panic!("expected the foreground card, got {other:?}"),
+        };
+        assert!(h.codex.finish_turn(&thread, "asked; waiting"));
+        h.until("idle", |host| {
+            host.runtime_of(&thread)
+                .is_some_and(|rt| rt.active_run.is_none())
+        })
+        .await;
+        // Another run is going when the person approves: the answer waits behind it.
+        h.person_says(&thread, "person-2", "something else first")
+            .await;
+        let busy = h.caller(&thread, Some(&caller.run_id)).await;
+        h.resolve(&thread, &card, "accept").await.unwrap();
+        assert_eq!(
+            h.host.runtime_of(&thread).and_then(|rt| rt.active_run),
+            Some(busy.run_id.clone()),
+            "the answer did not start a run while another one runs"
+        );
+        h.host
+            .command(WakeHarness::cmd(serde_json::json!({
+                "type": "stop_thread",
+                "reqId": "stop-carry",
+                "clientRequestId": "stop-carry",
+                "threadId": thread
+            })))
+            .await
+            .unwrap();
+        h.until("stopped", |host| {
+            host.runtime_of(&thread)
+                .is_some_and(|rt| rt.active_run.is_none())
+        })
+        .await;
+        h.host
+            .command(WakeHarness::cmd(serde_json::json!({
+                "type": "resume_queue",
+                "reqId": "resume-carry",
+                "clientRequestId": "resume-carry",
+                "threadId": thread
+            })))
+            .await
+            .unwrap();
+        let answered = h.caller(&thread, Some(&busy.run_id)).await;
+        let desk = h.host.cua_desk().expect("desk").clone();
+        assert!(
+            !desk.foreground_allowed(&thread, &answered.run_id).await,
+            "a late approval never outlives the person's Stop"
+        );
+    }
+
     /// A late Decline carries as Decline for the run it starts.
     #[tokio::test]
     async fn late_decline_of_a_foreground_card_denies_the_answered_run() {

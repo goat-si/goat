@@ -268,6 +268,8 @@ impl Actor {
             // run's close when it ends interrupted (finish.rs).
             let active = active.cloned();
             self.close_person_cards(active.as_ref());
+            // A late approval still waiting to start its run never outlives the Stop.
+            self.drop_carried_approvals();
         }
         // A queued start not begun yet does not happen: its input stays queued.
         self.start_only = None;
