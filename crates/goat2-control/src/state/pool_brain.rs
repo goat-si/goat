@@ -243,19 +243,20 @@ impl ControlState {
                     granted: true,
                 };
             }
-            if primary.as_deref() == Some(machine) && lease.hand_back_to.is_none() {
-                let mut asked = lease.clone();
+            let mut answer = lease.clone();
+            if primary.as_deref() == Some(machine) && answer.hand_back_to.is_none() {
+                let mut asked = answer;
                 asked.hand_back_to = Some(machine.to_owned());
                 let added = brain_bytes(&asked).saturating_sub(old_bytes);
                 if let Some(full) = self.check_budget(added) {
                     return full;
                 }
-                self.pool.brain_lease = Some(asked);
+                self.pool.brain_lease = Some(asked.clone());
                 self.adjust_budget(added, 0);
+                answer = asked;
             }
-            let lease = self.pool.brain_lease.clone().expect("held above");
             return Response::PoolBrain {
-                lease,
+                lease: answer,
                 granted: false,
             };
         }
