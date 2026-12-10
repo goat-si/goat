@@ -717,6 +717,7 @@ async fn run_handler(
             pending_request::dispatch(host, caller, path, args).await
         }
         _ if artifacts::handles(path) => artifacts::dispatch(service, caller, path, args).await,
+        _ if media_gen::handles(path) => media_gen::dispatch(service, caller, path, args).await,
         _ => {
             if control_extended::handles(path) {
                 control_extended::dispatch(service, caller, path, args, e)

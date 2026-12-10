@@ -2078,6 +2078,20 @@ impl WsHost for Host {
     fn storage_measure_dir(&self) -> Option<std::path::PathBuf> {
         Some(self.inner.opts.data_dir.clone())
     }
+    fn asset_service(&self) -> Option<Arc<crate::assets::AssetService>> {
+        Some(self.inner.files.assets().clone())
+    }
+    async fn thread_media_context(&self, id: &ThreadId) -> Option<crate::api::MediaCallerContext> {
+        let card = self.inner.store.card(id)?;
+        let ws = crate::worktree::wiring::resolve_thread_cwd(&card)
+            .await
+            .ok();
+        Some(crate::api::MediaCallerContext {
+            workspace_root: ws.map(std::path::PathBuf::from),
+            is_plan_mode: self.supplied_card_in_plan_mode(&card),
+            runtime_mode: card.engine.runtime_mode,
+        })
+    }
     fn auto_update_state(&self) -> Option<goat2_contracts::FleetAutoUpdateState> {
         self.inner
             .auto_update

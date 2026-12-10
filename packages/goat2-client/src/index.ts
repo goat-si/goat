@@ -22,6 +22,7 @@ export * from "./hostClient/index.ts";
 export * from "./hubPolicy.ts";
 export * from "./onboarding/index.ts";
 export * from "./videoInput.ts";
+export * from "./mediaGen.ts";
 export * from "./prWatchWake.ts";
 export * from "./exhaustive.ts";
 export * from "./artifactPins.ts";

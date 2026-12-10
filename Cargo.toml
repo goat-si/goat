@@ -46,6 +46,7 @@ goat2-host-checkpoint = { path = "crates/goat2-host-checkpoint" }
 goat2-host-skills = { path = "crates/goat2-host-skills" }
 goat2-host-channels = { path = "crates/goat2-host-channels" }
 goat2-host-speech = { path = "crates/goat2-host-speech" }
+goat2-host-media-gen = { path = "crates/goat2-host-media-gen" }
 goat2-host-diagnostics = { path = "crates/goat2-host-diagnostics" }
 goat2-host-screen = { path = "crates/goat2-host-screen" }
 goat2-host-assets = { path = "crates/goat2-host-assets" }

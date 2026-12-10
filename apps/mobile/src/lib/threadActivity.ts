@@ -1,3 +1,4 @@
+import { extractMediaGenCardData, isMediaGenToolName } from "@goat2/client";
 import { latestRunsEqual, feedEntryRunId, isUserMessageEntry } from "./threadFeedIdentity";
 import { createLiveFold } from "./threadLiveFold";
 import { liveToolActivitySummary } from "./threadLiveToolSummary";
@@ -138,6 +139,7 @@ export type {
 function isGeneratedImageToolName(toolName: string): boolean {
   const normalized = toolName.trim().toLowerCase();
   return (
+    isMediaGenToolName(normalized) ||
     normalized === "image_gen.imagegen" ||
     normalized === "imagegen" ||
     normalized === "generate_image" ||
@@ -165,19 +167,38 @@ function activitiesInlineToolImages(
   for (const activity of activities) {
     const projected = activity.projectedItem;
     const item = projected.item;
-    if (item.type !== "dynamic_tool" || item.status !== "completed") continue;
+    if (item.type !== "dynamic_tool") continue;
     const toolName = item.toolName;
     if (!toolName) continue;
+    const rawMeta =
+      "outputMeta" in item
+        ? (item as { readonly outputMeta?: { readonly mediaGen?: import("@goat2/client").CompactMediaGenRef | null } | null }).outputMeta
+        : undefined;
+    const mediaGen = extractMediaGenCardData({
+      toolName,
+      status: item.status,
+      toolSummary: item.title,
+      input: item.input,
+      output: item.output,
+      outputMeta: rawMeta,
+    });
+    const isMediaGen = mediaGen !== null;
+    if (!isMediaGen && item.status !== "completed") continue;
     const matches = options.generatedOnly
-      ? isGeneratedImageToolName(toolName)
-      : isInlinePromotedImageToolName(toolName);
+      ? isMediaGen || isGeneratedImageToolName(toolName)
+      : isMediaGen || isInlinePromotedImageToolName(toolName);
     if (!matches) continue;
-    if (activity.workEntry.viewedImagePath && viewedPaths.has(activity.workEntry.viewedImagePath)) {
+    if (!isMediaGen && activity.workEntry.viewedImagePath && viewedPaths.has(activity.workEntry.viewedImagePath)) {
       continue;
     }
     const label =
-      item.title?.trim() || (toolName.toLowerCase().includes("view") ? "Viewed image" : "Generated image");
-    const inlineImages = turnItemOutputImages(item);
+      item.title?.trim() ||
+      (mediaGen?.kind === "video"
+        ? "Generated video"
+        : toolName.toLowerCase().includes("view")
+          ? "Viewed image"
+          : "Generated image");
+    const inlineImages = item.status === "completed" ? turnItemOutputImages(item) : [];
     if (inlineImages.length > 0) {
       for (const img of inlineImages) {
         refs.push({
@@ -185,14 +206,16 @@ function activitiesInlineToolImages(
           itemId: projected.sourceItemId,
           index: img.index,
           label,
+          ...(mediaGen ? { mediaGen } : {}),
         });
       }
-    } else if (item.outputOmitted === true) {
+    } else if (isMediaGen || item.outputOmitted === true) {
       refs.push({
         threadId: projected.sourceThreadId,
         itemId: projected.sourceItemId,
         index: 0,
         label,
+        ...(mediaGen ? { mediaGen } : {}),
       });
     }
   }

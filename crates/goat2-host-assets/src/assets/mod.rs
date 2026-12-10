@@ -66,6 +66,10 @@ pub const MAX_THREAD_BLOB: usize = 2 * 1024 * 1024;
 /// Largest raster image blob kept from a tool's output (v1 `PROVIDER_SEND_TURN_MAX_IMAGE_BYTES`,
 /// `packages/contracts/src/chatAttachment.ts:15`).
 pub const MAX_TOOL_OUTPUT_IMAGE_BYTES: usize = 10 * 1024 * 1024;
+/// Largest generated image blob persisted by `put_generated_media_blob` (20 MiB).
+pub const MAX_GENERATED_IMAGE_BYTES: usize = goat2_contracts::MEDIA_GENERATED_IMAGE_MAX_BYTES;
+/// Largest generated video blob persisted by `put_generated_media_blob` (100 MiB).
+pub const MAX_GENERATED_VIDEO_BYTES: usize = goat2_contracts::MEDIA_GENERATED_VIDEO_MAX_BYTES;
 /// Most images kept from one completed tool item (v1 `MAX_TOOL_OUTPUT_IMAGES`,
 /// `packages/shared/src/toolOutput.ts:394`).
 pub const MAX_TOOL_OUTPUT_IMAGES_PER_ITEM: usize = 8;
