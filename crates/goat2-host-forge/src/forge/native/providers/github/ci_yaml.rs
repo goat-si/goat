@@ -202,21 +202,78 @@ fn split_flow(s: &str) -> Result<Vec<&str>, ()> {
 fn parse_key(s: &str) -> Result<String, ()> {
     scalar(s.trim())?.str().map(str::to_owned).ok_or(())
 }
+fn double_quoted(s: &str) -> Result<String, ()> {
+    let inner = s
+        .strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .ok_or(())?;
+    let mut chars = inner.chars();
+    let mut result = String::new();
+    while let Some(c) = chars.next() {
+        if c == '"' {
+            return Err(());
+        }
+        if c != '\\' {
+            result.push(c);
+            continue;
+        }
+        let escape = chars.next().ok_or(())?;
+        let c = match escape {
+            '0' => '\0',
+            'a' => '\u{7}',
+            'b' => '\u{8}',
+            't' | '\t' => '\t',
+            'n' => '\n',
+            'v' => '\u{b}',
+            'f' => '\u{c}',
+            'r' => '\r',
+            'e' => '\u{1b}',
+            ' ' => ' ',
+            '"' => '"',
+            '/' => '/',
+            '\\' => '\\',
+            'N' => '\u{85}',
+            '_' => '\u{a0}',
+            'L' => '\u{2028}',
+            'P' => '\u{2029}',
+            'x' | 'u' | 'U' => {
+                let count = match escape {
+                    'x' => 2,
+                    'u' => 4,
+                    _ => 8,
+                };
+                let digits: String = chars.by_ref().take(count).collect();
+                if digits.len() != count {
+                    return Err(());
+                }
+                char::from_u32(u32::from_str_radix(&digits, 16).map_err(|_| ())?).ok_or(())?
+            }
+            _ => return Err(()),
+        };
+        result.push(c);
+    }
+    Ok(result)
+}
 fn scalar(s: &str) -> Result<Node, ()> {
     if s.is_empty() {
         return Err(());
     }
     let v = if s.starts_with('"') {
-        serde_json::from_str::<String>(s)
-            .map(Value::String)
-            .map_err(|_| ())?
+        Value::String(double_quoted(s)?)
     } else if s.starts_with('\'') {
-        Value::String(
-            s.strip_prefix('\'')
-                .and_then(|x| x.strip_suffix('\''))
-                .ok_or(())?
-                .replace("''", "'"),
-        )
+        let inner = s
+            .strip_prefix('\'')
+            .and_then(|x| x.strip_suffix('\''))
+            .ok_or(())?;
+        let mut chars = inner.chars();
+        let mut out = String::new();
+        while let Some(c) = chars.next() {
+            if c == '\'' && chars.next() != Some('\'') {
+                return Err(());
+            }
+            out.push(c);
+        }
+        Value::String(out)
     } else if s.starts_with(['&', '*', '!', '{', '}', '[', ']', '%', '@', '`']) || s.contains(": ")
     {
         return Err(());
@@ -545,6 +602,14 @@ mod tests {
     use serde_json::json;
     #[test]
     fn matches_helper_dispatch_examples() {
+        assert_eq!(
+            parse(
+                "on:\n  workflow_dispatch:\n    inputs:\n      foo:\n        description: \"hello\\x20world\"\n"
+            ),
+            Ok(Some(vec![
+                json!({"name":"foo","description":"hello world","type":"string","required":false})
+            ]))
+        );
         assert_eq!(
             parse(
                 "on:\n  workflow_dispatch:\n    inputs:\n      target:\n        type: choice\n        options:\n        - dev\n        - prod\n"
