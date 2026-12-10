@@ -362,8 +362,6 @@ pub(crate) struct RestReply {
     pub body: Vec<u8>,
     /// The answer was longer than `max_bytes` and was cut.
     pub truncated: bool,
-    /// Served from the ETag cache after a 304.
-    pub not_modified: bool,
 }
 
 impl std::fmt::Debug for RestReply {
@@ -834,7 +832,6 @@ impl Ctx {
                 headers,
                 body,
                 truncated,
-                not_modified,
             }),
             AnswerTag::Unauthorized => Err(GhError::Unauthorized),
             AnswerTag::NotFound => Err(GhError::NotFound {

@@ -596,6 +596,23 @@ pub(super) fn parse(source: &str) -> Result<Option<Vec<Value>>, ()> {
     validate(parsed)
 }
 
+/// `parseDispatchWorkflow` for a document already read as strict JSON (YAML 1.2 includes JSON):
+/// the top level must be a mapping, then the same `on` rules as the YAML path.
+pub(super) fn validate_json(document: &Value) -> Result<Option<Vec<Value>>, ()> {
+    fn node(value: &Value) -> Node {
+        match value {
+            Value::Null => Node::Null,
+            Value::Object(map) => {
+                Node::Map(map.iter().map(|(k, v)| (k.clone(), node(v))).collect())
+            }
+            Value::Array(items) => Node::Seq(items.iter().map(node).collect()),
+            other => Node::Scalar(other.clone()),
+        }
+    }
+    let object = document.as_object().ok_or(())?;
+    validate(object.get("on").map_or(Node::Null, node))
+}
+
 #[cfg(test)]
 mod tests {
     use super::parse;
@@ -653,21 +670,4 @@ mod tests {
         assert!(parse("on: workflow_dispatch\njobs:\n  x: &anchor value\n  y: *anchor\n").is_err());
         assert!(parse("on: workflow_dispatch\njobs:\n  x: one\n  x: two\n").is_err());
     }
-}
-
-/// `parseDispatchWorkflow` for a document already read as strict JSON (YAML 1.2 includes JSON):
-/// the top level must be a mapping, then the same `on` rules as the YAML path.
-pub(super) fn validate_json(document: &Value) -> Result<Option<Vec<Value>>, ()> {
-    fn node(value: &Value) -> Node {
-        match value {
-            Value::Null => Node::Null,
-            Value::Object(map) => {
-                Node::Map(map.iter().map(|(k, v)| (k.clone(), node(v))).collect())
-            }
-            Value::Array(items) => Node::Seq(items.iter().map(node).collect()),
-            other => Node::Scalar(other.clone()),
-        }
-    }
-    let object = document.as_object().ok_or(())?;
-    validate(object.get("on").map_or(Node::Null, node))
 }

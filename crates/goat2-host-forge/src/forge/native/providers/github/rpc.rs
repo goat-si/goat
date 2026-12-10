@@ -12,7 +12,9 @@ use super::{
 };
 use crate::forge::ForgeError;
 
-/// Every helper method the GitHub driver serves (reads, writes and candidates).
+/// Every helper method the GitHub driver serves (reads, writes and candidates); the replay
+/// harness resolves fixture methods against it.
+#[cfg(test)]
 pub(crate) const METHODS: [&str; 47] = [
     "pr.get",
     "pr.checkout_info",
