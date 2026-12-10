@@ -1,7 +1,6 @@
 // Wave A-2 automation port actions (extracted from AutomationPorts.ts to keep every module well under 900 lines):
 // capture/capturePng (CaptureRedaction), listTabs, selectTab, claimTab, keepTab, tabStatus, querySelector,
 // selectOption, selectText, uploadFiles, and bounded evaluate (all text masked & admitted via DeliverySession).
-import { createHash } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
@@ -12,7 +11,6 @@ import {
   relayDeadlinePassed,
   refusal,
   toAutomationNavState,
-  type ActionProbeResult,
   type AgentTabRef,
   type AgentTabSummary,
   type AutomationController,
@@ -29,6 +27,7 @@ import type { AutomationTabSource } from "./AutomationPorts.ts";
 import type { AutomationCollabGuards } from "./AutomationCollabGuards.ts";
 import { createDocIdentityReader, createSecretFillActions, liveOriginOf, type SecretFence } from "./AutomationSecretFence.ts";
 import { popupSummaryMeta } from "./AutomationPopupBridge.ts";
+import { createWitnessActions } from "./AutomationWitnessActions.ts";
 import { preparePdfFetchText } from "../../screen/InlinePdfRead.ts";
 
 const MAX_EVALUATE_CHARS = 16_384;
@@ -98,7 +97,7 @@ export interface ActionContext {
   ) => Promise<AutomationReceipt>;
 }
 
-function rawNavUrlAndTitle(state: DesktopPreviewTabState, fallbackUrl: string | null): { readonly url: string; readonly title: string } {
+export function rawNavUrlAndTitle(state: DesktopPreviewTabState, fallbackUrl: string | null): { readonly url: string; readonly title: string } {
   if (state.navStatus.kind === "Idle") return { url: fallbackUrl ?? "", title: "" };
   return { url: state.navStatus.url, title: state.navStatus.title };
 }
@@ -241,7 +240,7 @@ function mapDomStatus(
   return refusal("unavailable", "The page action could not be completed; try again.");
 }
 
-export function createAutomationActions(ctx: ActionContext): Pick<AutomationPort, "capture" | "capturePng" | "captureLiveFrame" | "listTabs" | "selectTab" | "claimTab" | "keepTab" | "tabStatus" | "querySelector" | "selectOption" | "selectText" | "uploadFiles" | "evaluate" | "fetchInTab" | "matchElementValue" | "actionProbe" | "probeDraggable" | "fillSecret" | "fillLogin" | "fillCard"> & {
+export function createAutomationActions(ctx: ActionContext): Pick<AutomationPort, "capture" | "capturePng" | "captureLiveFrame" | "listTabs" | "selectTab" | "claimTab" | "keepTab" | "tabStatus" | "querySelector" | "selectOption" | "selectText" | "uploadFiles" | "evaluate" | "fetchInTab" | "matchElementValue" | "actionProbe" | "waitInPage" | "primeWitness" | "probeDraggable" | "fillSecret" | "fillLogin" | "fillCard"> & {
   scrollAtPoint(ref: AgentTabRef, input: { readonly x: number; readonly y: number; readonly deltaX: number; readonly deltaY: number; readonly frameId?: string }): Promise<{ readonly scrolled: boolean } | AutomationRefusal>;
   scrollOffsetsAtPoint(ref: AgentTabRef, point: { readonly x: number; readonly y: number; readonly frameId?: string }): Promise<{ readonly left: number; readonly top: number } | AutomationRefusal>;
   settleFrame?(ref: AgentTabRef, frameId?: string): Promise<void>;
@@ -928,22 +927,6 @@ export function createAutomationActions(ctx: ActionContext): Pick<AutomationPort
       });
     },
 
-    async actionProbe(ref, options): Promise<ActionProbeResult | AutomationRefusal> {
-      const checked = ctx.live(ref);
-      if ("kind" in checked) return checked;
-      const raw = rawNavUrlAndTitle(checked.state, checked.tab.url);
-      const urlHash = createHash("sha256").update(raw.url).digest("hex").slice(0, 16);
-      const navPhase = toAutomationNavState(checked.state.navStatus, checked.state).phase;
-      const isDialogOpen = ctx.tabs.hasOpenDialog ? ctx.tabs.hasOpenDialog(ref.tabId) : false;
-      let target: ActionProbeResult["target"];
-      if (!isDialogOpen && options?.backendNodeId !== undefined && Number.isSafeInteger(options.backendNodeId) && options.backendNodeId > 0 && ctx.tabs.probeElementState) {
-        const probed = await ctx.tabs.probeElementState(ref.tabId, options.backendNodeId, options.frameId);
-        if (probed !== null && typeof probed === "object") target = probed;
-      }
-      const dialogOpen = options?.readDialog && ctx.tabs.hasOpenDialog ? isDialogOpen : undefined;
-      ctx.collabGuards?.clearUnknownEffect(ref.tabId);
-      return { urlHash, surfaceGeneration: checked.tab.surfaceGeneration, navPhase, ...(dialogOpen !== undefined ? { dialogOpen } : {}), ...(target !== undefined ? { target } : {}) };
-    },
     async probeDraggable(ref, point, options) {
       const checked = ctx.live(ref);
       if ("kind" in checked) return checked;
@@ -981,5 +964,6 @@ export function createAutomationActions(ctx: ActionContext): Pick<AutomationPort
     },
 
     ...createSecretFillActions(ctx),
+    ...createWitnessActions(ctx),
   };
 }

@@ -2482,10 +2482,11 @@ fn prelude_scroll_accepts_target_object_and_rejects_conflicts() {
     assert_eq!(s_handle["args"][0]["deltaY"], 120, "{s_handle}");
     p.send(json!({"t":"reply","cellId":"scroll-target","callId":s_handle["callId"],"result":{"v":{"ok":true}}}));
 
+    // A no-arg tab.screenshot() is one screenshot call (no observe before it); its image carries the point ids.
     let shot = p.next_work();
-    assert_eq!(shot["method"], "observe", "{shot}");
-    assert_eq!(shot["args"][0]["screenshot"], json!(true), "{shot}");
-    p.send(json!({"t":"reply","cellId":"scroll-target","callId":shot["callId"],"result":{"v":{"targetRef":reference,"observationId":"obs-img","mode":"diff","indexedText":"[1] region \"Logs\"","elements":[{"index":1,"role":"region","name":"Logs","ref":el_ref}],"image":{"observationId":"obs-img","regionId":"reg-1","imageRef":"img-1","width":800,"height":600,"scale":2}}}}));
+    assert_eq!(shot["method"], "screenshot", "{shot}");
+    assert_eq!(shot["args"][0].get("screenshot"), None, "{shot}");
+    p.send(json!({"t":"reply","cellId":"scroll-target","callId":shot["callId"],"result":{"v":{"observationId":"obs-img","regionId":"reg-1","imageRef":"img-1","width":800,"height":600,"scale":2}}}));
 
     let s_pt = p.next_work();
     assert_eq!(s_pt["method"], "scroll", "{s_pt}");

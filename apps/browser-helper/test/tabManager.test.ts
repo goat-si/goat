@@ -204,8 +204,12 @@ describe("TabManager", () => {
       threadKey: "env:t1",
       request: { op: "navigate", tabRef, url: "https://example.test/second" },
     });
-    expect(nav.outcome).toEqual({ kind: "ok", receipt: { kind: "dispatched", requestId: "req-nav-1" } });
-    expect("value" in nav.outcome).toBe(false);
+    // The URL moved, so the navigation is confirmed; the value is the verification, never null.
+    expect(nav.outcome).toEqual({
+      kind: "ok",
+      receipt: { kind: "dispatched", requestId: "req-nav-1" },
+      value: { _verification: { verdict: "confirmed", evidence: ["observed:url_changed"] } },
+    });
 
     const back = await manager.handleTabRequest({
       id: "req-back-1",
@@ -641,7 +645,11 @@ describe("TabManager", () => {
       threadKey: "env:t1",
       request: { op: "history", tabRef, direction: "back" },
     });
-    expect(spaBack.outcome).toEqual({ kind: "ok", receipt: { kind: "dispatched", requestId: "p1-spa-back" } });
+    expect(spaBack.outcome).toEqual({
+      kind: "ok",
+      receipt: { kind: "dispatched", requestId: "p1-spa-back" },
+      value: { _verification: { verdict: "confirmed", evidence: ["observed:url_changed"] } },
+    });
 
     page.emitNav("https://example.test/spa-step-3");
     page.goBackHook = () => false; // URL does not change after dispatch

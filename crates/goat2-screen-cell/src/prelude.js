@@ -1503,9 +1503,13 @@ const __target = (binding, note, owner, extraProps = {}) => {
         ? ensureObserved().then(run)
         : run();
     },
-    // The timeout comes as a number, waitFor(c, 5000), or as options, waitFor(c, {timeoutMs: 5000}).
-    waitFor: (wanted = {}, options = {}) =>
-      wait(wanted, typeof options === 'number' ? options : __only('waitFor options', options, ['timeoutMs']).timeoutMs),
+    // The timeout comes as a number, waitFor(c, 5000), or as options, waitFor(c, {timeoutMs: 5000}) or {timeout: 5000}.
+    waitFor: (wanted = {}, options = {}) => {
+      const opts = typeof options === 'number' ? { timeoutMs: options } : __only('waitFor options', options, ['timeoutMs', 'timeout']);
+      if (opts.timeout !== undefined && opts.timeoutMs !== undefined && opts.timeout !== opts.timeoutMs)
+        throw new ScreenError('invalid_argument', 'waitFor takes timeoutMs or its alias timeout, not two different values; nothing was sent.', true);
+      return wait(wanted, opts.timeoutMs ?? opts.timeout);
+    },
     // An app input no longer waits for its effect to settle, so verify gives the app 60 ms to show it.
     verify: (wanted = {}) => wait(wanted, tab ? 250 : 60),
     rightClick: (arg = {}) => legacyInput('right_click', arg),
@@ -1840,15 +1844,9 @@ const __target = (binding, note, owner, extraProps = {}) => {
       }
       return act('select', 'select', { ...aim(target), ...choice });
     },
-    // Without options, keep the observe({screenshot:true}) path; with region/format/quality,
-    // call screenshot directly and retire element numbers so they wait for the next observe().
-    screenshot: async (arg) => {
-      if (arg === undefined || (arg !== null && typeof arg === 'object' && !Array.isArray(arg) && Object.keys(arg).length === 0)) {
-        const { image, ms, phases } = await observe({ screenshot: true });
-        seen.observation = undefined;
-        observationScope = undefined;
-        return { ...(ms === undefined ? {} : { ms, phases }), ...image };
-      }
+    // One screenshot call, with or without region/format/quality (no observation snapshot is taken for it);
+    // element numbers retire so they wait for the next observe().
+    screenshot: async (arg = {}) => {
       const opts = __only('screenshot options', arg, ['region', 'format', 'quality']);
       if (opts.region !== undefined) __only('screenshot region', opts.region, ['x', 'y', 'width', 'height']);
       const image = await call('screenshot', opts);

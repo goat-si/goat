@@ -330,6 +330,13 @@ export function createDeliverySessions(input: {
       return true;
     },
 
+    /** The raw values this recipient's masking knows (field values, filled secrets, cookies): main-process checks only. */
+    knownValues(recipient: string): ReadonlyArray<string> | AutomationRefusal {
+      const session = sessionFor(recipient);
+      if (session === null) return lostRefusal(recipient);
+      return [...session.values, ...[...session.cookies.values()].map((cookie) => cookie.value)];
+    },
+
     /** The masking finalizeObservation / finalizeLogs use for this recipient. */
     masking(recipient: string): ObservationMasking | AutomationRefusal {
       const session = sessionFor(recipient);

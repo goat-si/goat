@@ -5,6 +5,7 @@ import type { ManagedPopupTabRecord } from "../PopupLifecycle.ts";
 import type { AgentInputInjectionOptions, RemoteInputEcho } from "../Input.ts";
 import type { RedactedCaptureOptions } from "../Screencast.ts";
 import type { DomElementProbe, DomFetchError, DomFetchOk, DomFillOutcome } from "./AutomationDomHelpers.ts";
+import type { InPageRun } from "./AutomationPageWitness.ts";
 import type { Cookies } from "./pageSecrets.ts";
 import type { ObservationDraft } from "./Observation.ts";
 import type { AxNode, DomSnapshot, FrameTreeNode } from "./ObservationDraftBuilder.ts";
@@ -85,6 +86,8 @@ export interface AutomationTabSource {
   mainFrameHistoryEntryId?(runtimeTabId: string): Promise<number | null>;
   matchElementValue?(runtimeTabId: string, backendNodeId: number, expectedValue: string, frameId?: string): Promise<{ readonly matches: boolean } | "redaction_refused" | "devtools_open" | "unavailable" | null>;
   probeElementState?(runtimeTabId: string, backendNodeId: number, frameId?: string): Promise<DomElementProbe | "devtools_open" | "unavailable" | null>;
+  /** Awaits an expression in the main frame's isolated world (AutomationPageWitness.ts): the in-page wait and action witness. */
+  runInPage?(runtimeTabId: string, expression: string, timeoutMs: number): Promise<InPageRun>;
   probeDraggableAtPoint?(runtimeTabId: string, x: number, y: number, timeoutMs?: number): Promise<{ readonly draggable: boolean; readonly text: string } | "devtools_open" | "unavailable" | null>;
   fillSecretField?(runtimeTabId: string, backendNodeId: number | undefined, value: string, expectedOrigin: string, kind?: "secret" | "one_time_code"): Promise<"ok" | "field_mismatch" | "origin_mismatch" | "devtools_open" | "unavailable" | null>;
   fillLoginFields?(runtimeTabId: string, backendNodeId: number | undefined, credentials: { readonly username?: string; readonly password?: string }, expectedOrigin: string): Promise<DomFillOutcome | "field_mismatch" | "origin_mismatch" | "devtools_open" | "unavailable" | null>;

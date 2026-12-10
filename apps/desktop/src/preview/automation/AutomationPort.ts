@@ -39,6 +39,7 @@
 // reports them as state events (reset taken_over / returned) and refuses agent calls with user_in_control while the
 // person has control. An agent asks for a person with requestHandoff (a needs-you dock ask, docs/structure/70).
 import type { AutomationInspectPort } from "./AutomationInspectActions.ts";
+import type { ActionProbeOptions, ActionProbeResult, AutomationWitnessPort } from "./AutomationWitnessActions.ts";
 import type { DesktopPreviewNavStatus } from "../previewContracts.ts";
 import type { Delivery } from "./DeliverySession.ts";
 import type { Logs, Observation, ObservationLimits } from "./Observation.ts";
@@ -207,14 +208,7 @@ export interface FillDeliveryResult {
   readonly delivery?: "complete" | "partial" | "none";
   readonly filledFields?: ReadonlyArray<string>;
 }
-export interface ActionProbeResult {
-  readonly urlHash: string; readonly surfaceGeneration: number; readonly navPhase: AutomationNavState["phase"];
-  readonly dialogOpen?: boolean;
-  readonly target?: {
-    readonly exists: boolean; readonly checked?: boolean; readonly filled?: boolean;
-    readonly selectedHash?: string; readonly states?: ReadonlyArray<string>; readonly textHash?: string; readonly valueHash?: string;
-  };
-}
+export type { ActionProbeOptions, ActionProbeResult } from "./AutomationWitnessActions.ts";
 
 export interface AgentTabSummary {
   readonly tabId: string;
@@ -234,7 +228,7 @@ export interface AgentTabSummary {
   readonly hidden?: boolean;
 }
 
-export interface AutomationPort extends AutomationInspectPort {
+export interface AutomationPort extends AutomationInspectPort, AutomationWitnessPort {
   readonly version: typeof AUTOMATION_PORT_VERSION;
   /**
    * The thread this port serves, bound by the authenticated host channel when the port is opened (review P1-3 on
@@ -386,7 +380,7 @@ export interface AutomationPort extends AutomationInspectPort {
   verifyHumanEdits?(ref: AgentTabRef, backendNodeId: number | null, frameId: string | undefined, requestId: string): Promise<AutomationRefusal | null>;
   noteAgentFieldWrite?(ref: AgentTabRef, backendNodeId: number, value: string | null): void;
   /** Lightweight, non-admitting state probe for post-action verification (hashes/booleans only, never enters DeliverySession). */
-  actionProbe?(ref: AgentTabRef, options?: { readonly backendNodeId?: number; readonly frameId?: string; readonly readDialog?: boolean }): Promise<ActionProbeResult | AutomationRefusal>;
+  actionProbe?(ref: AgentTabRef, options?: ActionProbeOptions): Promise<ActionProbeResult | AutomationRefusal>;
   /** Returns the currently open JS dialog (type + DeliverySession-masked message), or null if none is open. */
   pendingDialog?(ref: AgentTabRef): Promise<{ readonly type: "alert" | "confirm" | "prompt" | "beforeunload"; readonly message: string } | null | AutomationRefusal>;
   /** Read-only, side-effect-free probe checking whether CSS point (x, y) hits an HTML5 draggable="true" source. */
