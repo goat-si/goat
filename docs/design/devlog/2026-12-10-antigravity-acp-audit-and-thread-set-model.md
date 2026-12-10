@@ -21,18 +21,37 @@
 
 ## Decisions
 1. **Coalesce consecutive assistant `messageId`s with no intervening tool** (`Segment.work_intervened`), preserving `m1 -> tool -> m2` splitting while eliminating artificial splits and duplicate `\n\n` seams; keep `TextDelta` concatenation byte-identical to `ItemCompleted.text`.
-2. **Retain contiguous unphased trailing assistant replies in Web `turnFolds.ts` & Zen mode**, clamped to the active `steerSegments` boundary (`segmentStart`) and excluding explicit `phase === "commentary"`, so already-persisted multi-segment logs stay visible without breaking `steerBottom.test.tsx` or `deriveSupersededAttemptFolds`.
-3. **Scope `table { width: max-content }` to wide (`>= 60rem`) breakout-eligible thread panes**, restoring `width: 100%` everywhere else (640–900px panes, bot timelines, right panels, full width) and adding `observeContent="horizontal"` + subtle resting horizontal scrollbar when overflowing.
-4. **Add dedicated unlisted `thread.set_model` MCP tool** routed over `SURFACE_PATHS` (`MESH_CAP_REMOTE_SET_MODEL`), keeping `prompt-budget` at `+0 B` (`15206 / 15206`) and moving pure JSON summary helpers (`thread_fold_state`, `thread_summary_json`, `thread_full_json`, `project_summary_json`, `card_json`) from `goat2-host-core` to `goat2-host-ports` so `host-core-src-lines` stays net `<= 0`.
+2. **Retain contiguous unphased trailing assistant replies in Web `turnFolds.ts` & Zen mode**, clamped to the active `steerSegments` boundary (`segmentStart`), stopping at superseded attempt boundaries, and excluding explicit `phase === "commentary"`, so already-persisted multi-segment logs stay visible without breaking `steerBottom.test.tsx` or `deriveSupersededAttemptFolds`.
+3. **Scope `table { width: max-content }` to wide (`>= 60rem`) timeline containers** (excluding the docked/sheet right panel), restoring `width: 100%` below `60rem` so 4-column comparison tables wrap cleanly at 640–900px while 12-column wide tables still scroll cleanly across 900px/1440px (including `wide`, `full`, and `bot` panes) and keep right-gutter breakout at 1440px; add `observeContent="horizontal"` and a subtle resting horizontal scrollbar when overflowing.
+4. **Add dedicated unlisted `thread.set_model` MCP tool** routed over `SURFACE_PATHS` (`MESH_CAP_REMOTE_SET_MODEL`), keeping `prompt-budget` at `+0 B` (`15206 / 15206`) and moving pure JSON summary, schedule conversion, and runtime-mode helpers from `goat2-host-core` to `goat2-host-ports` so `host-core-src-lines` stays well under ceiling. Pre-key decode + `model_shape_hint` + blank/length checks run in `call_pipeline.rs`; local/remote command keys are namespaced via `mcp_command_key` / `remote_command_key`; permission/Plan-mode option smuggling is rejected while option-based Plan mode is preserved across model switches; primary bot session threads are refused (directing to `bot.update`); and cross-provider switching is refused while any target thread has an active run (`provider_switch_busy`).
 
 ## Active Branches/SHAs
 | Branch | Owner | Scope | Tip SHA |
 |---|---|---|---|
-| `goat2_fix-antigravity-acp-full-audit` | Antigravity ACP audit lane | Slices 1–4 (ACP projector/protocol, Web fold & tables, `thread.set_model` MCP + Pen 2) | Pending commit |
+| `goat2_fix-antigravity-acp-full-audit` | Antigravity ACP audit lane | Slices 1–4 (`d015ad4d979` + C-Gate R1 fixes `41a0fe051b6` + merge `origin/goat2` `fb051607200`) | See git HEAD |
+
+## Independent Review (C-Gate)
+- **Round 1 (`d015ad4d979`)**: `REQUEST_CHANGES` — 0 P0, 5 P1 (`call_pipeline.rs` pre-key decode & blank `clientRequestId`, global `DedupeCache` key namespacing, Plan-mode option anti-smuggling & preservation, primary bot thread refusal, active-run cross-provider guard across all callers), 3 P2 (superseded attempt boundary in Web turn folds/Zen mode, fence-before-reads in `mcp_thread_set_model`, negative/boundary test coverage).
+- **Round 2 (`41a0fe051b6`)**: `APPROVE` — 0 P0, 0 P1, 0 P2.
 
 ## Verification Proofs
-*(Updated after final verification pass on HEAD.)*
-- `NOT RUN:` Full verification pending completion of Slice 4 tests and multi-round independent review.
+*(Run fresh on merged HEAD prior to PR open)*:
+- `cargo fmt --check`: PASS
+- `cargo clippy -p goat2-engine-acp -p goat2-host-api -p goat2-host-peer -p goat2-host-ports -p goat2-host-mcp-catalog -p goat2-host-mcp -p goat2-host-core -p goat2-host --all-targets --locked -- -D warnings`: PASS (0 warnings)
+- `cargo test -p goat2-engine-acp`: PASS (614 unit tests + all integration suites including 49/49 `tests/antigravity.rs`)
+- `cargo test -p goat2-host-api -p goat2-host-peer -p goat2-host-ports -p goat2-host-mcp --lib`: PASS (`goat2-host-api` 42/42, `goat2-host-ports` 198/198, `goat2-host-mcp` 237/237)
+- `cargo test -p goat2-host-core --lib thread_set_model`: PASS (3/3)
+- `cargo test -p goat2-host-core --lib instructions`: PASS (30/30)
+- `cargo test -p goat2-host-core --lib remote_dispatch`: PASS (92/92)
+- `pnpm --filter @goat2/web exec vitest run src/threads/steerBottom.test.tsx src/bot-home/botChatRows.test.ts`: PASS (14/14)
+- `pnpm --filter @goat2/web exec vitest run --project browser src/v1/seam/components/chat/MarkdownTableLayout.browser.test.tsx`: PASS (7/7)
+- `pnpm --filter @goat2/web exec playwright test e2e/chat-rich-block-alignment.spec.ts`: PASS (10/10, visually verified rendered 900px and 1440px screenshots)
+- `pnpm -r typecheck`: PASS
+- `pnpm check:ratchets`: PASS (all 40 ratchets green, `prompt-budget: 15206/15206`, `react-compiler-bailouts: 0/0`)
+- `pnpm check:i18n`: PASS (0 missing, 0 problems)
+- `python3 scripts/v1-lift.py --check`: PASS (0 problems)
+- `node scripts/check-discipline.ts origin/goat2 HEAD`: PASS (0 findings)
+- `NOT RUN:` Full cross-platform `cargo test --workspace` (deferred to CI / wave full run), `apps/mobile` Hermes simulator suite (no `apps/mobile/` files changed).
 
 ## Open Gaps
 - `session/fork` (`EngineFactory::fork`) remains unimplemented in `goat2-engine-acp`; `can_fork_thread` is now honestly `false` so portable fork runs reliably.
