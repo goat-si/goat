@@ -678,13 +678,14 @@ describe("mobile GOAT 2 cursor + baseline KV persistence", () => {
     flushGoat2CursorPersistenceSync();
     // Corrupt JSON in KV returns null safely without throwing.
     defaultHotShellKvStore.setStringSync(`goat2:shell-baseline:${envId}`, "{bad-json");
+    defaultHotShellKvStore.setStringSync(`goat2:shell-index:${envId}`, "{bad-json");
     defaultHotShellKvStore.setStringSync(`goat2:thread-baseline:${envId}:thr-1`, JSON.stringify({ cursor: { epoch: "e", seq: 1 }, state: { threadId: "wrong-id" } }));
     expect(mobileGoat2ShellCursorPersistence.loadBaseline?.(envId)).toBeNull();
     expect(mobileGoat2ThreadCursorPersistence.loadBaseline?.(envId, "thr-1")).toBeNull();
   });
 
   it("enforces shell/thread byte budgets (deleting stale cursor+baseline on overflow) and LRU cap on thread baselines", () => {
-    expect(MAX_SHELL_BASELINE_BYTES).toBe(512 * 1024);
+    expect(MAX_SHELL_BASELINE_BYTES).toBe(4 * 1024 * 1024);
     expect(MAX_THREAD_BASELINE_BYTES).toBe(256 * 1024);
     expect(MAX_PERSISTED_THREAD_BASELINES).toBe(20);
 
