@@ -1,0 +1,118 @@
+// Record independent helper processes against a scripted, loopback-only upstream.
+import { createServer } from "node:http";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { createInterface } from "node:readline";
+import { writeFile } from "node:fs/promises";
+import path from "node:path";
+
+const root = path.resolve(import.meta.dirname, "../../../../../..");
+const fixtures = path.resolve(import.meta.dirname, "..");
+const token = "replay-wire-token-CANARY";
+const scenarios = [
+  { provider: "bitbucket", name: "pr-get-success-api-token", method: "pr.get", status: 200, success: true, apiToken: true },
+  ...["azure-devops", "bitbucket"].flatMap(provider => ["pr.get", "pr.detail"].map(method => ({ provider, name: `${method.replace(".", "-")}-success`, method, status: 200, success: true }))),
+  ...[401, 403, 404, 429].flatMap(status => ["azure-devops", "bitbucket"].map(provider => ({ provider, name: `pr-get-http-${status}`, status }))),
+  ...["azure-devops", "bitbucket"].map(provider => ({ provider, name: "pr-get-malformed-json", status: 200, body: "{broken" })),
+  ...["azure-devops", "bitbucket"].map(provider => ({ provider, name: "pr-get-redirect", status: 302, location: "http://127.0.0.1:1/redirected" })),
+];
+
+for (const scenario of scenarios) {
+  const exchanges = [];
+  let origin = "";
+  const server = createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const expectedAuth = scenario.provider === "azure-devops"
+      ? `Basic ${Buffer.from(`:${token}`).toString("base64")}`
+      : scenario.apiToken ? `Basic ${Buffer.from(`person@example.test:${token}`).toString("base64")}` : `Bearer ${token}`;
+    if (req.headers.authorization !== expectedAuth) throw new Error("unexpected upstream authorization");
+    const headers = {};
+    for (const name of ["authorization", "accept", "content-type"]) {
+      const value = req.headers[name];
+      // Basic encodes the entire credential and cannot use replay's textual placeholder.
+      if (typeof value === "string" && !value.startsWith("Basic ")) headers[name] = value;
+    }
+    const request = { method: req.method, path: req.url, headers };
+    const body = Buffer.concat(chunks).toString("utf8");
+    request.body = body;
+    let responseBody = scenario.body ?? "";
+    if (scenario.success) {
+      const url = req.url ?? "";
+      const bitbucket = scenario.provider === "bitbucket";
+      const pullRequest = bitbucket ? {
+        id: 7, title: "Change 7", description: "Body", state: "OPEN", created_on: "2026-01-01T00:00:00Z", updated_on: "2026-01-01T00:00:00Z",
+        source: { branch: { name: "feature" }, commit: { hash: "abcdef0" } }, destination: { branch: { name: "main" } },
+        links: { html: { href: `${origin}/acme/web/pull-requests/7` } },
+      } : {
+        pullRequestId: 7, title: "Change 7", description: "Body", status: "active", isDraft: false, mergeStatus: "succeeded",
+        createdBy: { displayName: "Bob", uniqueName: "bob@example.test" }, reviewers: [], sourceRefName: "refs/heads/feature",
+        targetRefName: "refs/heads/main", creationDate: "2026-01-01T00:00:00Z", lastMergeSourceCommit: { commitId: "a".repeat(40) },
+        url: `${origin}/coll/proj/_apis/git/repositories/repo/pullRequests/7`,
+        repository: { id: "r-id", name: "repo", project: { id: "99999999-8888-4777-8666-555555555555", name: "proj" } },
+        _links: { web: { href: `${origin}/coll/proj/_git/repo/pullrequest/7` } },
+      };
+      responseBody = JSON.stringify(/pullrequests\/7(?:\?|$)/i.test(url) ? pullRequest : bitbucket ? { values: [] } : { value: [] });
+    }
+    const response = { status: scenario.status, headers: [["content-type", "application/json"]], body: responseBody };
+    if (scenario.location) response.headers.push(["location", scenario.location]);
+    if (scenario.status === 429) response.headers.push(["retry-after", "30"]);
+    exchanges.push({ request, response });
+    res.writeHead(response.status, Object.fromEntries(response.headers));
+    res.end(response.body);
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("loopback listener unavailable");
+  origin = `http://127.0.0.1:${address.port}`;
+  const host = new URL(origin).host;
+  const bitbucket = scenario.provider === "bitbucket";
+  const child = spawn(process.execPath, ["--import", path.join(root, "apps/forge-helper/test/support/v1Hooks.ts"), "--import", path.join(import.meta.dirname, "workspace-hooks.ts"), path.join(root, "apps/forge-helper/src/main.ts")], {
+    cwd: root, env: { PATH: "/nonexistent", ...(bitbucket ? { GOAT_BITBUCKET_API_BASE_URL: `${origin}/2.0` } : {}) }, stdio: ["pipe", "pipe", "pipe"],
+  });
+  const exited = once(child, "exit");
+  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  let stderr = "";
+  child.stderr.on("data", chunk => { stderr += chunk; });
+  async function call(id, method, params) {
+    child.stdin.write(`${JSON.stringify({ id, method, params })}\n`);
+    const line = await lines.next();
+    if (line.done) throw new Error(`helper exited before ${method}: ${stderr}`);
+    const reply = JSON.parse(line.value);
+    if (reply.id !== id) throw new Error(`unexpected helper reply id: ${reply.id}`);
+    return reply;
+  }
+  try {
+    const settings = bitbucket ? { trustedHosts: { bitbucket: [host] } } : {};
+    const initialized = await call(1, "initialize", { protocol: 1, driver: "v1", settings });
+    if (!initialized.result) throw new Error(`initialize failed: ${JSON.stringify(initialized)}`);
+    const params = { cwd: "/", host, repository: bitbucket ? "acme/web" : "coll/proj/_git/repo", number: 7,
+      credential: { provider: scenario.provider, origin, account: "person@example.test", sourceFingerprint: "fixture", value: token, ...(bitbucket ? { secretKind: scenario.apiToken ? "apiToken" : "accessToken" } : {}) } };
+    const method = scenario.method ?? "pr.get";
+    const reply = await call(2, method, params);
+    if (!exchanges.length) throw new Error(`${scenario.name}: helper made no upstream request`);
+    const rpc = { method, params };
+    if (scenario.success && reply.error) throw new Error(`${scenario.name}: helper failed: ${reply.error.code}`);
+    if (reply.error) rpc.error = ["bad_request", "result_unknown"].includes(reply.error.code) ? "transport" : reply.error.code;
+    else if (Object.hasOwn(reply, "result")) rpc.result = reply.result;
+    else throw new Error("helper returned neither result nor error");
+    const fixture = { name: `${scenario.provider} ${scenario.name}`, provider: scenario.provider, rpc, exchanges };
+    const replace = value => {
+      if (typeof value === "string") return value.replaceAll(origin, "{{origin}}").replaceAll(host, "{{host}}").replaceAll(token, "{{token}}");
+      if (Array.isArray(value)) return value.map(replace);
+      if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, k === "syncedAt" ? "{{syncedAt}}" : replace(v)]));
+      return value;
+    };
+    await writeFile(path.join(fixtures, scenario.provider, `${scenario.name}.json`), `${JSON.stringify(replace(fixture), null, 2)}\n`);
+    const shutdown = await call(3, "shutdown", {});
+    if (!shutdown.result) throw new Error("helper shutdown failed");
+    console.log(`${scenario.provider}/${scenario.name}: ${rpc.error ?? "success"}, ${exchanges.length} exchanges`);
+  } finally {
+    child.stdin.end();
+    child.kill();
+    await exited;
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+  }
+}
