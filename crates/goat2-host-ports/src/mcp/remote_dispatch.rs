@@ -92,9 +92,9 @@ pub fn precheck_thread_launch(
 /// A `thread.launch` on another host must say where its thread works: `cwd`, `projectId`, an
 /// existing worktree's path, or `scratch: true` (that host's default folder, outside any project).
 /// Without one the peer used its default folder (its home), and an agent filed nine top-level
-/// threads in a remote `$HOME` (2026-12-10). A new worktree also needs a repository, so
-/// `scratch` alone does not place one. Checked by the origin before sending and again by the
-/// peer, for origins that predate the check.
+/// threads in a remote `$HOME` (2026-12-10). A new worktree also needs a repository, and
+/// `scratch` drops `projectId` on the peer, so with `scratch` only `cwd` places one. Checked by
+/// the origin before sending and again by the peer, for origins that predate the check.
 #[allow(clippy::result_large_err)]
 pub fn require_remote_launch_folder(
     project_id: Option<&ProjectId>,
@@ -102,14 +102,17 @@ pub fn require_remote_launch_folder(
     scratch: Option<bool>,
     workspace_strategy: Option<&WorkspaceStrategy>,
 ) -> Result<(), SurfaceResult> {
-    if project_id.is_some()
-        || cwd.is_some_and(|c| !c.trim().is_empty())
-        || matches!(workspace_strategy, Some(WorkspaceStrategy::ExistingWorktree { .. }))
-    {
+    let scratch = scratch == Some(true);
+    let existing = matches!(
+        workspace_strategy,
+        Some(WorkspaceStrategy::ExistingWorktree { worktree_path, .. })
+            if !worktree_path.trim().is_empty()
+    );
+    if (project_id.is_some() && !scratch) || cwd.is_some_and(|c| !c.trim().is_empty()) || existing {
         return Ok(());
     }
     let worktree = matches!(workspace_strategy, Some(WorkspaceStrategy::Worktree { .. }));
-    if scratch == Some(true) && !worktree {
+    if scratch && !worktree {
         return Ok(());
     }
     let lead = if worktree {
@@ -274,9 +277,13 @@ mod tests {
         // Named folders launch, a worktree included.
         assert_eq!(check(Some(&project), None, None, None), None);
         assert_eq!(check(None, Some("/srv/app"), None, Some(&worktree)), None);
-        assert_eq!(check(Some(&project), None, Some(true), Some(&worktree)), None);
+        assert_eq!(
+            check(None, Some("/srv/app"), Some(true), Some(&worktree)),
+            None
+        );
         assert_eq!(check(None, None, None, Some(&existing)), None);
         assert_eq!(check(None, None, Some(true), None), None);
+        assert_eq!(check(Some(&project), None, Some(true), None), None);
         // Nothing named: the peer's home folder is never the fallback.
         for (cwd, scratch) in [(None, None), (None, Some(false)), (Some(" "), None)] {
             let (reason, message) = check(None, cwd, scratch, None).unwrap();
@@ -284,12 +291,22 @@ mod tests {
             assert!(message.contains("scratch: true"), "{message}");
             assert!(message.contains("workspaceStrategy"), "{message}");
         }
-        // A new worktree needs a repository; scratch names none.
-        for scratch in [None, Some(true)] {
-            let (reason, message) = check(None, None, scratch, Some(&worktree)).unwrap();
+        // A new worktree needs a repository; scratch names none and drops projectId on the peer.
+        for (project, scratch) in [
+            (None, None),
+            (None, Some(true)),
+            (Some(&project), Some(true)),
+        ] {
+            let (reason, message) = check(project, None, scratch, Some(&worktree)).unwrap();
             assert_eq!(reason, "remote_target_folder_required");
             assert!(message.contains("Git repository"), "{message}");
         }
+        // An existing worktree counts only with a path (a Rust caller can build a blank one).
+        let blank = WorkspaceStrategy::ExistingWorktree {
+            worktree_path: " ".into(),
+            branch: None,
+        };
+        assert!(check(None, None, None, Some(&blank)).is_some());
     }
 }
 

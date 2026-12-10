@@ -1894,7 +1894,7 @@ async fn offline_unknown_and_revoked_peer_return_clean_retryable_errors() {
                     host: Some("unknown-peer".into()),
                     project_id: None,
                     cwd: None,
-                    scratch: None,
+                    scratch: Some(true),
                     generate_title: None,
                     model_selection: None,
                     runtime_mode: None,
@@ -2013,7 +2013,7 @@ async fn offline_unknown_and_revoked_peer_return_clean_retryable_errors() {
                 host: Some("peer-b".into()),
                 project_id: None,
                 cwd: None,
-                scratch: None,
+                scratch: Some(true),
                 generate_title: None,
                 model_selection: None,
                 runtime_mode: None,
@@ -2097,6 +2097,7 @@ async fn offline_unknown_and_revoked_peer_return_clean_retryable_errors() {
     let keyed_args = serde_json::json!({
         "title": "Retryable Remote Launch",
         "host": "peer-b",
+        "scratch": true,
         "clientRequestId": "keyed-offline-retry-1"
     });
     let first = call_mcp(keyed_args.clone()).await;
@@ -4231,7 +4232,7 @@ async fn remote_plan_probe_timeout_is_bounded_on_unopened_peer() {
     let request: PeerRpcRequest = serde_json::from_value(serde_json::json!({
         "reqId": "timeout-plan", "body": {
             "op": "launch_thread", "callerThreadId": "parent", "callerRuntimeMode": "full-access",
-            "correlationId": "timeout-plan-correlation", "workKind": "launch", "title": "Plan",
+            "correlationId": "timeout-plan-correlation", "workKind": "launch", "title": "Plan", "scratch": true,
             "interactionMode": "plan", "modelSelection": {"instanceId":"codex", "model":"default"}
         }
     }))
@@ -4273,7 +4274,7 @@ async fn remote_plan_reports_probe_error_on_unopened_peer() {
     let request: PeerRpcRequest = serde_json::from_value(serde_json::json!({
         "reqId": "failed-plan", "body": {
             "op": "launch_thread", "callerThreadId": "parent", "callerRuntimeMode": "full-access",
-            "correlationId": "failed-plan-correlation", "workKind": "launch", "title": "Plan",
+            "correlationId": "failed-plan-correlation", "workKind": "launch", "title": "Plan", "scratch": true,
             "interactionMode": "plan", "modelSelection": {"instanceId":"codex", "model":"default"}
         }
     }))
@@ -4346,7 +4347,7 @@ async fn remote_plan_is_enforced_on_capable_peer() {
     )
     .await;
     let launch: ThreadLaunchArgs = serde_json::from_value(serde_json::json!({
-        "title":"Plan remote launch", "host":"peer-b", "interactionMode":"plan"
+        "title":"Plan remote launch", "host":"peer-b", "interactionMode":"plan", "scratch":true
     }))
     .unwrap();
     let result = unwrap_ok(peer_a.host.thread_launch(&caller, launch).await);
@@ -4584,7 +4585,7 @@ async fn mixed_version_peer_without_lineage_capability_receives_strict_v1_launch
     );
     *captured.lock().unwrap() = None;
     let launch: ThreadLaunchArgs = serde_json::from_value(serde_json::json!({
-        "title":"Plan on old peer", "host":"peer-legacy", "interactionMode":"plan"
+        "title":"Plan on old peer", "host":"peer-legacy", "interactionMode":"plan", "scratch":true
     }))
     .unwrap();
     let denied = peer_a.host.thread_launch(&coord_caller, launch).await;
@@ -4621,7 +4622,7 @@ async fn mixed_version_peer_without_lineage_capability_receives_strict_v1_launch
     );
 
     let narrowed: ThreadLaunchArgs = serde_json::from_value(serde_json::json!({
-        "title":"Restricted on old peer", "host":"peer-legacy",
+        "title":"Restricted on old peer", "host":"peer-legacy", "scratch":true,
         "capabilities":goat2_contracts::bot::BotSessionCapabilities::INCOGNITO_CAPABILITIES
     }))
     .unwrap();
@@ -5642,7 +5643,11 @@ async fn a_remote_launch_without_a_folder_is_refused_and_never_lands_in_the_peer
             "{refused:?}"
         );
     }
-    assert_eq!(b.host.store().cards().len(), cards_on_b, "nothing made on peer-b");
+    assert_eq!(
+        b.host.store().cards().len(),
+        cards_on_b,
+        "nothing made on peer-b"
+    );
 
     // scratch: true is the explicit way to use peer-b's default folder, outside any project.
     let scratch = unwrap_ok(
