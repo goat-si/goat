@@ -119,10 +119,6 @@
       "types": "./src/delimitedPreview.ts",
       "import": "./src/delimitedPreview.ts"
     },
-    "./composerPullRequestMatches": {
-      "types": "./src/composerPullRequestMatches.ts",
-      "import": "./src/composerPullRequestMatches.ts"
-    },
     "./themePalettes": {
       "types": "./src/themePalettes.ts",
       "import": "./src/themePalettes.ts"
@@ -163,10 +159,6 @@
       "types": "./src/sourceControl.ts",
       "import": "./src/sourceControl.ts"
     },
-    "./releaseResource": {
-      "types": "./src/releaseResource.ts",
-      "import": "./src/releaseResource.ts"
-    },
     "./httpObservability": {
       "types": "./src/httpObservability.ts",
       "import": "./src/httpObservability.ts"
@@ -178,10 +170,6 @@
     "./shell": {
       "types": "./src/shell.ts",
       "import": "./src/shell.ts"
-    },
-    "./cliPath": {
-      "types": "./src/cliPath.ts",
-      "import": "./src/cliPath.ts"
     },
     "./semver": {
       "types": "./src/semver.ts",
@@ -338,10 +326,6 @@
     "./composerTrigger": {
       "types": "./src/composerTrigger.ts",
       "import": "./src/composerTrigger.ts"
-    },
-    "./pullRequestComposerTrigger": {
-      "types": "./src/pullRequestComposerTrigger.ts",
-      "import": "./src/pullRequestComposerTrigger.ts"
     },
     "./composerInlineTokens": {
       "types": "./src/composerInlineTokens.ts",
@@ -546,10 +530,6 @@
     "./officeCjkFontAssets": {
       "types": "./src/officeCjkFontAssets.ts",
       "import": "./src/officeCjkFontAssets.ts"
-    },
-    "./cliRelease": {
-      "types": "./src/cliRelease.ts",
-      "import": "./src/cliRelease.ts"
     },
     "./diffCutLines": {
       "types": "./src/diffCutLines.ts",

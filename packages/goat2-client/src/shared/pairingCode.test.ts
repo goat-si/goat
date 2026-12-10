@@ -1,4 +1,4 @@
-import { expect, it } from "vite-plus/test";
+import { expect, it } from "vitest";
 import { normalizePairingCode } from "./pairingCode.ts";
 
 it("normalizes recognized pairing codes while leaving other credentials exact", () => {

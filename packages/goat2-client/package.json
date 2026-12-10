@@ -204,14 +204,6 @@
       "types": "./src/shared/releaseResource.ts",
       "import": "./src/shared/releaseResource.ts"
     },
-    "./cli-release": {
-      "types": "./src/shared/cliRelease.ts",
-      "import": "./src/shared/cliRelease.ts"
-    },
-    "./qr-code": {
-      "types": "./src/shared/qrCode.ts",
-      "import": "./src/shared/qrCode.ts"
-    },
     "./array": {
       "types": "./src/shared/Array.ts",
       "import": "./src/shared/Array.ts"
@@ -227,10 +219,6 @@
     "./theme-css-errors": {
       "types": "./src/shared/themeCssErrors.ts",
       "import": "./src/shared/themeCssErrors.ts"
-    },
-    "./cli-path": {
-      "types": "./src/shared/cliPath.ts",
-      "import": "./src/shared/cliPath.ts"
     },
     "./changed-file-kind": {
       "types": "./src/shared/changedFileKind.ts",
@@ -275,6 +263,10 @@
     "./preview-viewport": {
       "types": "./src/shared/previewViewport.ts",
       "import": "./src/shared/previewViewport.ts"
+    },
+    "./pairing-code": {
+      "types": "./src/shared/pairingCode.ts",
+      "import": "./src/shared/pairingCode.ts"
     }
   },
   "scripts": {

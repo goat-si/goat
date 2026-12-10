@@ -30,10 +30,12 @@ const versionParts = (version: string | undefined) => {
 };
 const belowMinimum = (version: string | undefined, minimum: string) => {
   const actual = versionParts(version);
-  const required = versionParts(minimum)!;
-  if (!actual) return false;
+  const required = versionParts(minimum);
+  if (!actual || !required) return false;
   for (let index = 0; index < 3; index++) {
-    if (actual[index] !== required[index]) return actual[index]! < required[index]!;
+    const have = actual[index] ?? 0;
+    const need = required[index] ?? 0;
+    if (have !== need) return have < need;
   }
   return false;
 };
