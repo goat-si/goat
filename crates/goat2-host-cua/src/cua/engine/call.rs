@@ -206,6 +206,7 @@ impl CuaAppEngine {
             .swap(false, std::sync::atomic::Ordering::SeqCst)
             && let Some(old) = inner.driver.take()
         {
+            inner.secret_fill_host_key = None;
             inner.cursor_synced = None;
             self.overlay_bridge
                 .lock()
@@ -443,6 +444,8 @@ impl CuaAppEngine {
             AppMethod::InvokeMenu => self.invoke_menu(inner, &ctx, &args).await,
             AppMethod::LaunchApp => self.launch(inner, &ctx, &args).await,
             AppMethod::SelectText => self.select_text(inner, &ctx, &args).await,
+            AppMethod::FillSecret => self.fill_secret(inner, &ctx, &args).await,
+            AppMethod::FillLogin => self.fill_login(inner, &ctx, &args).await,
             other => match input_tool(other) {
                 Some(tool) => self.input(inner, &ctx, tool, &args, batch_info).await,
                 None => Err(not_sent(

@@ -1,0 +1,219 @@
+//! Two-phase `0600` UDS secret-fill RPCs (`prepare_fill_secret` + `commit_fill_secret`)
+//! synced with `AI-4` (`agent-iphone`).
+//!
+//! Security invariants:
+//! - `prepare_fill_secret` validates snapshot, control epoch, target field, and foreground app
+//!   WITHOUT receiving any secret plaintext.
+//! - `commit_fill_secret` transmits plaintext strictly over the local `0600` UID-verified UDS
+//!   socket and never logs `text`.
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use super::{SidecarTransport, target_params};
+use crate::protocol::{
+    BatchActionReceipt, BatchActionRequest, CommandReceipt, CommandTarget, FillSecretMode,
+    PhoneCommand, PhoneError,
+};
+
+/// Result of `prepare_fill_secret` confirming the device is ready to accept a host-resolved secret.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrepareFillSecretResult {
+    pub prepared: bool,
+    pub prepare_token: String,
+    #[serde(default)]
+    pub expires_at_ms: u64,
+    #[serde(default)]
+    pub observed_snapshot_id: Option<String>,
+    #[serde(default)]
+    pub control_epoch: Option<u64>,
+}
+
+fn fill_secret_mode_str(mode: FillSecretMode) -> &'static str {
+    match mode {
+        FillSecretMode::Keypad => "keypad",
+        FillSecretMode::AxPress => "ax_press",
+        FillSecretMode::Text => "text",
+    }
+}
+
+impl SidecarTransport {
+    /// Phase 1: validates device readiness, snapshot, control epoch, foreground app, and optional
+    /// target ref BEFORE the host resolves any `SecretRef`.
+    pub async fn prepare_fill_secret(
+        &self,
+        target: &CommandTarget,
+        observed_snapshot_id: &str,
+        ref_id: Option<&str>,
+        expected_foreground_bundle: Option<&str>,
+        mode: FillSecretMode,
+    ) -> Result<PrepareFillSecretResult, PhoneError> {
+        let mut params = target_params(target);
+        if let Some(map) = params.as_object_mut() {
+            map.insert(
+                "observedSnapshotId".to_owned(),
+                Value::String(observed_snapshot_id.to_owned()),
+            );
+            map.insert(
+                "mode".to_owned(),
+                Value::String(fill_secret_mode_str(mode).to_owned()),
+            );
+            if let Some(r) = ref_id {
+                map.insert("refId".to_owned(), Value::String(r.to_owned()));
+            }
+            if let Some(fg) = expected_foreground_bundle {
+                map.insert(
+                    "expectedForegroundBundle".to_owned(),
+                    Value::String(fg.to_owned()),
+                );
+            }
+        }
+        let val = self.call_result("prepare_fill_secret", params).await?;
+        serde_json::from_value(val).map_err(|e| {
+            PhoneError::Transport(format!("invalid prepare_fill_secret response: {e}"))
+        })
+    }
+
+    /// Phase 2: delivers resolved secret text to the prepared token over the local `0600` UDS
+    /// socket. Never logs `text`.
+    pub async fn commit_fill_secret(
+        &self,
+        target: &CommandTarget,
+        prepare_token: &str,
+        text: &str,
+        mode: FillSecretMode,
+    ) -> Result<CommandReceipt, PhoneError> {
+        let mut params = target_params(target);
+        if let Some(map) = params.as_object_mut() {
+            map.insert(
+                "prepareToken".to_owned(),
+                Value::String(prepare_token.to_owned()),
+            );
+            map.insert("text".to_owned(), Value::String(text.to_owned()));
+            map.insert(
+                "mode".to_owned(),
+                Value::String(fill_secret_mode_str(mode).to_owned()),
+            );
+        }
+        let val = self.call_result("commit_fill_secret", params).await?;
+        serde_json::from_value(val)
+            .map_err(|e| PhoneError::Transport(format!("invalid commit_fill_secret receipt: {e}")))
+    }
+
+    /// Sends one `act` RPC with optional `expectedForegroundBundle` so the sidecar enforces
+    /// foreground binding atomically on-device right at dispatch time (`P1-3`).
+    pub async fn act_with_foreground(
+        &self,
+        target: &CommandTarget,
+        command: &PhoneCommand,
+        expected_foreground_bundle: Option<&str>,
+    ) -> Result<CommandReceipt, PhoneError> {
+        let mut params = target_params(target);
+        if let Some(map) = params.as_object_mut() {
+            map.insert(
+                "command".to_owned(),
+                serde_json::to_value(command).map_err(|e| {
+                    PhoneError::InvalidArgument(format!("serialize phone command: {e}"))
+                })?,
+            );
+            if let Some(fg) = expected_foreground_bundle {
+                map.insert(
+                    "expectedForegroundBundle".to_owned(),
+                    Value::String(fg.to_owned()),
+                );
+            }
+        }
+        let val = self.call_result("act", params).await?;
+        serde_json::from_value(val)
+            .map_err(|e| PhoneError::Transport(format!("invalid act receipt: {e}")))
+    }
+
+    /// Sends one `batch` RPC with optional `expectedForegroundBundle` for on-device enforcement.
+    pub async fn batch_with_foreground(
+        &self,
+        target: &CommandTarget,
+        batch: &BatchActionRequest,
+        expected_foreground_bundle: Option<&str>,
+    ) -> Result<BatchActionReceipt, PhoneError> {
+        let mut params = target_params(target);
+        if let Some(map) = params.as_object_mut() {
+            map.insert(
+                "batch".to_owned(),
+                serde_json::to_value(batch).map_err(|e| {
+                    PhoneError::InvalidArgument(format!("serialize batch request: {e}"))
+                })?,
+            );
+            if let Some(fg) = expected_foreground_bundle {
+                map.insert(
+                    "expectedForegroundBundle".to_owned(),
+                    Value::String(fg.to_owned()),
+                );
+            }
+        }
+        let val = self.call_result("batch", params).await?;
+        serde_json::from_value(val)
+            .map_err(|e| PhoneError::Transport(format!("invalid batch receipt: {e}")))
+    }
+
+    /// Sends one `live_input` event with optional `expectedForegroundBundle` so the sidecar
+    /// enforces Tier-A foreground binding atomically per event/gesture on-device (`P1-3`).
+    pub async fn live_input_with_foreground(
+        &self,
+        device_id: &str,
+        control_epoch: u64,
+        event: &crate::protocol::LiveInputEvent,
+        expected_foreground_bundle: Option<&str>,
+    ) -> Result<crate::protocol::ActionEffect, PhoneError> {
+        let mut params = json!({
+            "deviceId": device_id,
+            "controlEpoch": control_epoch,
+            "event": event,
+        });
+        if let Some(fg) = expected_foreground_bundle
+            && let Some(map) = params.as_object_mut()
+        {
+            map.insert(
+                "expectedForegroundBundle".to_owned(),
+                Value::String(fg.to_owned()),
+            );
+        }
+        let val = self.call_result("live_input", params).await?;
+        if let Some(eff) = val.get("effect") {
+            serde_json::from_value(eff.clone())
+                .map_err(|e| PhoneError::Transport(format!("invalid live_input effect: {e}")))
+        } else {
+            serde_json::from_value(val)
+                .map_err(|e| PhoneError::Transport(format!("invalid live_input response: {e}")))
+        }
+    }
+
+    /// Probes the sidecar's `status` endpoint for explicit `capabilities.foregroundBinding: true`
+    /// support so the host knows whether on-device `expectedForegroundBundle` enforcement is active.
+    pub async fn supports_foreground_binding(&self) -> Result<bool, PhoneError> {
+        let val = self.status().await?;
+        let cap_flag = val
+            .get("capabilities")
+            .and_then(|c| c.get("foregroundBinding"))
+            .and_then(Value::as_bool);
+        let top_flag = val
+            .get("foregroundBindingSupported")
+            .and_then(Value::as_bool);
+        Ok(cap_flag.or(top_flag).unwrap_or(false))
+    }
+}
+
+/// Scrubs any accidental echo of secret bytes from a receipt's detail object.
+pub(crate) fn scrub_receipt_secret(receipt: &mut CommandReceipt, secret_text: &str) {
+    if secret_text.is_empty() {
+        return;
+    }
+    if let Ok(serialized) = serde_json::to_string(&receipt.detail)
+        && serialized.contains(secret_text)
+    {
+        receipt.detail = json!({
+            "method": "fill_secret",
+            "redacted": true,
+        });
+    }
+}

@@ -34,6 +34,7 @@ import { useComputerUseSessions } from "./useComputerUseSessions.ts";
 import { Placeholder, PreviewSessionPicture } from "./PreviewSessionPicture.tsx";
 import { useGoat2HostedBrowserTab } from "../browser/Goat2BrowserHost.tsx";
 import { useEscapeLayer } from "../cua/useEscapeLayer.ts";
+import { escapeOwnedAbove } from "../../../../ui-state/escapeStack.ts";
 import {
   clearDesktopExplicitHumanTakeover,
   explicitTakeoverTabIdsForThread,
@@ -158,15 +159,6 @@ function CardHeaderIcon({ card }: { readonly card: PreviewCard }) {
     );
   }
   return <ComputerUseIcon className="size-4" />;
-}
-
-/** A dialog, menu or listbox owns Escape before the card behind it: the one the key comes from, or any open popup. */
-const ESCAPE_OWNER_SELECTOR = '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]';
-const OPEN_POPUP_SELECTOR = ':is([role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"])[data-open]';
-
-function isInsideEscapeOwner(target: EventTarget | null): boolean {
-  if (target instanceof Element && target.closest(ESCAPE_OWNER_SELECTOR) !== null) return true;
-  return typeof document !== "undefined" && document.querySelector(OPEN_POPUP_SELECTOR) !== null;
 }
 
 function CardTooltip({
@@ -412,7 +404,7 @@ export function PreviewSessionCards({ cards, stopped, dockedHidden = false, onSt
     tier: "overlayPanel",
     enabled: expanded !== null && !dockedHidden,
     claims: (event) =>
-      !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && openInfoCardId === null && !isInsideEscapeOwner(event.target),
+      !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && openInfoCardId === null && !escapeOwnedAbove(event.target),
     onEscape: () => setExpanded(null),
   });
   useEffect(() => {

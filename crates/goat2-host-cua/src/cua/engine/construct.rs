@@ -93,6 +93,7 @@ impl CuaAppEngine {
             desk,
             inner: Arc::new(tokio::sync::Mutex::new(Inner {
                 driver: None,
+                secret_fill_host_key: None,
                 generation: 0,
                 admitted: BTreeSet::new(),
                 cursor_synced: None,
@@ -136,6 +137,8 @@ impl CuaAppEngine {
             secure_input_rises: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             #[cfg(test)]
             secure_input_override: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            #[cfg(test)]
+            secure_input_pid_override: Arc::new(std::sync::atomic::AtomicU32::new(0)),
             #[cfg(test)]
             shutdown_timeout_override: std::sync::RwLock::new(None),
             #[cfg(test)]

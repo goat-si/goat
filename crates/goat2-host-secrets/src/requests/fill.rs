@@ -144,7 +144,7 @@ impl SecretRequests {
         // One use: if the stored copy cannot be deleted, the value is not handed out.
         let name = secret_ref.store_name().ok_or(Reason::InvalidRef)?;
         self.remove_used(&name)?;
-        Ok(SecretValue(stored.value))
+        Ok(SecretValue::new(stored.value))
     }
 
     pub(super) fn write_ref(
@@ -199,7 +199,7 @@ impl SecretRequests {
         self.use_reserved(
             target,
             Reserved::Secret,
-            |stored| Some(SecretValue(stored.value.clone())),
+            |stored| Some(SecretValue::new(stored.value.clone())),
             fill,
         )
         .await
@@ -226,7 +226,70 @@ impl SecretRequests {
                 origin: "",
             },
             Reserved::Device,
-            |stored| Some(SecretValue(stored.value.clone())),
+            |stored| Some(SecretValue::new(stored.value.clone())),
+            fill,
+        )
+        .await
+    }
+
+    /// A plain ref's value for a native desktop or mobile app fill, reserved atomically like
+    /// [Self::use_secret]. Accepts unbound refs or `app:<bundleId>` refs matching `app_id`;
+    /// refuses website-bound (`http://`/`https://`), login, and card refs without spending them.
+    /// Refunds strictly on [LoginDelivery::None]; spends on any other outcome, error, or drop.
+    pub async fn use_app_secret<F, Fut, E>(
+        &self,
+        secret_ref: &SecretRef,
+        thread_id: &ThreadId,
+        app_id: Option<&str>,
+        fill: F,
+    ) -> Result<LoginDelivery, UseError<E>>
+    where
+        F: FnOnce(SecretValue) -> Fut,
+        Fut: Future<Output = Result<LoginDelivery, E>>,
+    {
+        self.use_reserved(
+            FillTarget {
+                secret_ref,
+                thread_id,
+                origin: app_id.unwrap_or(""),
+            },
+            Reserved::AppSecret,
+            |stored| Some(SecretValue::new(stored.value.clone())),
+            fill,
+        )
+        .await
+    }
+
+    /// A login ref's username and password for a native desktop or mobile app fill, reserved
+    /// atomically like [Self::use_login] with zeroizing buffers. Accepts unbound login refs or
+    /// `app:<bundleId>` refs matching `app_id`; refuses website-bound (`http://`/`https://`) and
+    /// card refs without spending them. Refunds strictly on [LoginDelivery::None].
+    pub async fn use_app_login<F, Fut, E>(
+        &self,
+        secret_ref: &SecretRef,
+        thread_id: &ThreadId,
+        app_id: Option<&str>,
+        fill: F,
+    ) -> Result<LoginDelivery, UseError<E>>
+    where
+        F: FnOnce(AppLoginSecret) -> Fut,
+        Fut: Future<Output = Result<LoginDelivery, E>>,
+    {
+        self.use_reserved(
+            FillTarget {
+                secret_ref,
+                thread_id,
+                origin: app_id.unwrap_or(""),
+            },
+            Reserved::AppLogin,
+            |stored| {
+                serde_json::from_str::<LoginItem>(&stored.value)
+                    .ok()
+                    .map(|item| AppLoginSecret {
+                        username: ZeroizingString::new(item.username),
+                        password: ZeroizingString::new(item.password),
+                    })
+            },
             fill,
         )
         .await
@@ -306,7 +369,10 @@ impl SecretRequests {
         let (stored, item) = {
             let _guard = self.lock();
             let stored = self.read_ref(target.secret_ref, &scope, kind == Reserved::Code)?;
-            if matches!(kind, Reserved::Secret | Reserved::Device) {
+            if matches!(
+                kind,
+                Reserved::Secret | Reserved::Device | Reserved::AppSecret
+            ) {
                 // Same order as [Self::consume_ref] and [Self::consume_for_device_if]; the scope
                 // was checked by read_ref.
                 if stored.card_thread_id.is_some() {
@@ -322,22 +388,57 @@ impl SecretRequests {
                     return Err(SecretRequestError::new(Reason::OriginBound).into());
                 }
             }
+            if kind == Reserved::AppLogin && stored.card_thread_id.is_some() {
+                return Err(SecretRequestError::new(Reason::CardRef).into());
+            }
             let owner = match kind {
                 Reserved::Card => stored.card_thread_id.as_deref(),
-                Reserved::Login | Reserved::Code => stored.login_thread_id.as_deref(),
+                Reserved::Login | Reserved::AppLogin | Reserved::Code => {
+                    stored.login_thread_id.as_deref()
+                }
                 // Plain refs are bound to their scope (read_ref), not to one thread (v1 :371).
-                Reserved::Secret | Reserved::Device => Some(target.thread_id.as_str()),
+                Reserved::Secret | Reserved::Device | Reserved::AppSecret => {
+                    Some(target.thread_id.as_str())
+                }
             };
             if owner != Some(target.thread_id.as_str())
                 || stored.login_in_flight == Some(true)
-                || (kind == Reserved::Login && stored.login_consumed == Some(true))
+                || (matches!(kind, Reserved::Login | Reserved::AppLogin)
+                    && stored.login_consumed == Some(true))
                 || (kind == Reserved::Code && stored.code_setup.is_none())
             {
                 return Err(SecretRequestError::new(Reason::RefUnavailable).into());
             }
-            // A device ref has no origin (checked above); every other kind fills only its own.
-            if kind != Reserved::Device && stored.origin.as_deref() != Some(target.origin) {
-                return Err(SecretRequestError::new(Reason::OriginMismatch).into());
+            // Origin / app-scope check:
+            // - Device refs must have no origin (checked above).
+            // - AppSecret / AppLogin accept unbound refs or matching `app:<bundle>` refs, and
+            //   refuse website-bound (`http://`/`https://`) refs with `OriginBound` so they stay
+            //   usable on their own site.
+            // - Every other kind fills only its exact recorded web origin.
+            match kind {
+                Reserved::Device => {}
+                Reserved::AppSecret | Reserved::AppLogin => match stored.origin.as_deref() {
+                    None => {}
+                    Some(saved) => {
+                        if let Some(bound_app) = saved.strip_prefix("app:") {
+                            let bound_app = bound_app.trim();
+                            let target_app = target.origin.trim();
+                            if bound_app.is_empty()
+                                || target_app.is_empty()
+                                || !bound_app.eq_ignore_ascii_case(target_app)
+                            {
+                                return Err(SecretRequestError::new(Reason::OriginMismatch).into());
+                            }
+                        } else {
+                            return Err(SecretRequestError::new(Reason::OriginBound).into());
+                        }
+                    }
+                },
+                _ => {
+                    if stored.origin.as_deref() != Some(target.origin) {
+                        return Err(SecretRequestError::new(Reason::OriginMismatch).into());
+                    }
+                }
             }
             if kind == Reserved::Code
                 && (self.now)()
@@ -436,7 +537,7 @@ impl SecretRequests {
             self.write_ref(name, stored)?;
             return Ok(delivery);
         }
-        if kind == Reserved::Login && stored.code_setup.is_some() {
+        if matches!(kind, Reserved::Login | Reserved::AppLogin) && stored.code_setup.is_some() {
             let mut spent = stored.clone();
             spent.value = String::new();
             spent.login_consumed = Some(true);

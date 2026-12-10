@@ -90,6 +90,7 @@ async fn desktop_cua_actions_emit_cursor_phases_points_and_hub_snapshots() {
         binding,
         target_ref,
         limits: AppLimits::default(),
+        secret_requests: None,
         deadline: tokio::time::Instant::now() + Duration::from_secs(10),
     };
     let app_binding = Some(AppBinding {
@@ -275,6 +276,7 @@ async fn desktop_cua_cursor_phases_handle_emergency_stop_pause_and_approval_wait
         binding,
         target_ref,
         limits: AppLimits::default(),
+        secret_requests: None,
         deadline: tokio::time::Instant::now() + Duration::from_secs(10),
     };
     let app_binding = Some(AppBinding {

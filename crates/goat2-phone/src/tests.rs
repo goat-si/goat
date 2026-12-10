@@ -260,6 +260,8 @@ async fn swipe_with_options_enforces_policy_guard_wait_auth_secure_screen_and_ta
                 foreground_bundle: Some("com.example.bank".to_owned()),
                 locked: Some(false),
                 secure_screen_detected: secure,
+                has_password_field: false,
+                masked_regions: Vec::new(),
                 elements: vec![ObservedElement {
                     element_ref: ElementRef::new(snap, "@e1").unwrap(),
                     role: "secure_text_field".to_owned(),
@@ -553,6 +555,7 @@ fn fill_cmd() -> PhoneCommand {
         handle: crate::SecretHandle::new("secret-ref:0123456789abcdef0123456789abcdef").unwrap(),
         mode: crate::FillSecretMode::Text,
         snapshot_id: None,
+        ref_id: None,
     }
 }
 
@@ -719,10 +722,7 @@ async fn host_held_fill_refuses_sidecar_devices_before_resolving() {
             provider.clone(),
         )
         .await;
-    assert_eq!(
-        receipt.error_code.as_deref(),
-        Some("secret_fill_unsupported")
-    );
+    assert_eq!(receipt.error_code.as_deref(), Some("no_active_snapshot"));
     assert!(receipt.nothing_sent);
     assert_eq!(provider.calls(), 0);
 }

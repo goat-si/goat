@@ -141,6 +141,10 @@ pub struct Observation {
     pub locked: Option<bool>,
     #[serde(default)]
     pub secure_screen_detected: bool,
+    #[serde(default)]
+    pub has_password_field: bool,
+    #[serde(default)]
+    pub masked_regions: Vec<BoundingBox>,
     pub elements: Vec<ObservedElement>,
 }
 
@@ -420,6 +424,9 @@ pub enum PhoneCommand {
         #[serde(default, rename = "snapshotId", alias = "snapshot_id")]
         #[serde(skip_serializing_if = "Option::is_none")]
         snapshot_id: Option<SnapshotId>,
+        #[serde(default, rename = "refId", alias = "ref_id", alias = "ref")]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        ref_id: Option<String>,
     },
     PressKey {
         key: String,

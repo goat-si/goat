@@ -12,14 +12,14 @@ use crate::adapter_helpers::{redact_batch_receipts, sidecar_error_receipt};
 use crate::cover::CoverRecheck;
 use crate::engine::{CommandEngine, MockPhoneDriver, default_sidecar_capabilities};
 use crate::guards::{
-    ControlLockDenied, ControlLockLease, ControlLockState, EmergencyStopReport, PixelGuard,
-    PrivacyCurtainGate, WaitAuthChallenge, WaitAuthIssue,
+    ControlLockDenied, ControlLockLease, ControlLockState, DenylistPolicyGuard,
+    EmergencyStopReport, PixelGuard, PrivacyCurtainGate, WaitAuthChallenge, WaitAuthIssue,
 };
 use crate::protocol::{
     ActionEffect, BatchActionReceipt, BatchActionRequest, CommandReceipt, CommandTarget,
     CommandVerdict, DeviceCapabilities, DeviceDescriptor, DigitizerEdge, LiveInputEvent,
-    PhoneCommand, PhoneDriver, PhoneError, Platform, PolicyGuard, SecretProvider, SnapshotId,
-    SwipeMotion,
+    PhoneCommand, PhoneDriver, PhoneError, Platform, PolicyContext, PolicyDecision, PolicyGuard,
+    SecretAccessScope, SecretProvider, SnapshotId, SwipeMotion,
 };
 use crate::sidecar::{
     PhysicalIosSidecarHandle, SidecarConfig, SidecarDaemonProvider, SidecarTransport,
@@ -64,6 +64,7 @@ pub type Goat2PhoneRuntime = Goat2PhoneAdapter;
 pub struct Goat2PhoneAdapter {
     engine: Arc<CommandEngine>,
     privacy_curtain: Arc<PrivacyCurtainGate>,
+    policy_guard: Arc<dyn PolicyGuard>,
     sidecar: Arc<SidecarTransport>,
     ios_handle: PhysicalIosSidecarHandle,
     /// Fail-closed taint shadow for multi-step paced swipes interrupted after `TouchBegin`.
@@ -78,6 +79,11 @@ pub struct Goat2PhoneAdapter {
     sidecar_stopped_devices: StdMutex<BTreeSet<String>>,
     /// Open `wait_auth` handoffs for sidecar devices (in-process devices keep theirs in the engine).
     sidecar_wait_auth: StdMutex<BTreeMap<String, crate::guards::WaitAuthController>>,
+    /// Cached probe of whether the attached sidecar advertises `capabilities.foregroundBinding`.
+    sidecar_fg_binding_cap: StdMutex<Option<bool>>,
+    /// When true, mutating sidecar calls fail closed unless the sidecar explicitly advertises
+    /// `capabilities.foregroundBinding: true` (Wave 3 `AI-4` strict enforcement mode).
+    require_device_foreground_binding: bool,
 }
 
 impl fmt::Debug for Goat2PhoneAdapter {
@@ -103,12 +109,13 @@ impl Goat2PhoneAdapter {
         let privacy_curtain = config
             .privacy_curtain
             .unwrap_or_else(|| Arc::new(PrivacyCurtainGate::new()));
+        let policy_guard: Arc<dyn PolicyGuard> = config
+            .policy_guard
+            .unwrap_or_else(|| Arc::new(DenylistPolicyGuard::default_sensitive()));
         let mut engine = CommandEngine::new()
             .with_privacy_curtain(Arc::clone(&privacy_curtain))
-            .with_pixel_guard(config.pixel_guard);
-        if let Some(policy) = config.policy_guard {
-            engine = engine.with_policy_guard(policy);
-        }
+            .with_pixel_guard(config.pixel_guard)
+            .with_policy_guard(Arc::clone(&policy_guard));
         if let Some(secrets) = config.secret_provider {
             engine = engine.with_secret_provider(secrets);
         }
@@ -117,6 +124,7 @@ impl Goat2PhoneAdapter {
         Self {
             engine: Arc::new(engine),
             privacy_curtain,
+            policy_guard,
             sidecar,
             ios_handle,
             adapter_tainted: StdMutex::new(BTreeMap::new()),
@@ -124,7 +132,17 @@ impl Goat2PhoneAdapter {
             known_sidecar_devices: StdMutex::new(BTreeSet::new()),
             sidecar_stopped_devices: StdMutex::new(BTreeSet::new()),
             sidecar_wait_auth: StdMutex::new(BTreeMap::new()),
+            sidecar_fg_binding_cap: StdMutex::new(None),
+            require_device_foreground_binding: false,
         }
+    }
+
+    /// Requires the sidecar to explicitly advertise `capabilities.foregroundBinding: true` before
+    /// any mutating sidecar action is dispatched; fails closed with `foreground_binding_unsupported`
+    /// otherwise.
+    pub fn with_require_device_foreground_binding(mut self, required: bool) -> Self {
+        self.require_device_foreground_binding = required;
+        self
     }
 
     /// Builds a host-rooted adapter configured with `<data_dir>/tools/agent-iphone/...`
@@ -159,11 +177,13 @@ impl Goat2PhoneAdapter {
     pub fn with_mock(driver: Arc<MockPhoneDriver>) -> Self {
         let engine = CommandEngine::with_mock(driver);
         let privacy_curtain = engine.privacy_curtain();
+        let policy_guard: Arc<dyn PolicyGuard> = Arc::new(DenylistPolicyGuard::default_sensitive());
         let sidecar = Arc::new(SidecarTransport::new(SidecarConfig::default()));
         let ios_handle = PhysicalIosSidecarHandle::new(Arc::clone(&sidecar));
         Self {
             engine: Arc::new(engine),
             privacy_curtain,
+            policy_guard,
             sidecar,
             ios_handle,
             adapter_tainted: StdMutex::new(BTreeMap::new()),
@@ -171,6 +191,8 @@ impl Goat2PhoneAdapter {
             known_sidecar_devices: StdMutex::new(BTreeSet::new()),
             sidecar_stopped_devices: StdMutex::new(BTreeSet::new()),
             sidecar_wait_auth: StdMutex::new(BTreeMap::new()),
+            sidecar_fg_binding_cap: StdMutex::new(None),
+            require_device_foreground_binding: false,
         }
     }
 
@@ -890,10 +912,36 @@ impl Goat2PhoneAdapter {
         crate::protocol::redact_secure_element_values(&mut receipt.detail);
         if receipt.verdict == CommandVerdict::Confirmed {
             let guard = parse_cached_observation(&receipt);
+            let fg_bundle = guard.foreground_bundle.clone();
             self.last_observed
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .insert(device_id, guard);
+                .insert(device_id.clone(), guard);
+            if let PolicyDecision::Deny { code, reason } =
+                self.policy_guard.evaluate(&PolicyContext {
+                    device_id: device_id.clone(),
+                    platform: Platform::PhysicalIos,
+                    foreground_bundle: fg_bundle,
+                    allow_control: false,
+                    method: "phone.observe".to_owned(),
+                    is_mutating: false,
+                    secret_handle: None,
+                })
+            {
+                return CommandReceipt {
+                    verdict: CommandVerdict::Refused,
+                    effect: ActionEffect::NotSent,
+                    snapshot_id: None,
+                    error_code: Some(code),
+                    nothing_sent: true,
+                    detail: json!({
+                        "method": "phone.observe",
+                        "reason": reason,
+                        "privacyCurtainActive": true,
+                        "elements": [],
+                    }),
+                };
+            }
         }
         receipt
     }
@@ -918,6 +966,138 @@ impl Goat2PhoneAdapter {
         provider: Arc<dyn SecretProvider>,
     ) -> CommandReceipt {
         self.act_with(target.into(), command, Some(provider)).await
+    }
+
+    /// Returns the last observed foreground bundle ID for `device_id`, if any.
+    pub fn last_foreground_bundle(&self, device_id: &str) -> Option<String> {
+        self.last_observed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(device_id)
+            .and_then(|o| o.foreground_bundle.clone())
+    }
+
+    async fn sidecar_supports_foreground_binding(&self) -> bool {
+        if let Some(cached) = *self
+            .sidecar_fg_binding_cap
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+        {
+            return cached;
+        }
+        let supported = self
+            .sidecar
+            .supports_foreground_binding()
+            .await
+            .unwrap_or(false);
+        *self
+            .sidecar_fg_binding_cap
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(supported);
+        supported
+    }
+
+    /// Refreshes live foreground bundle state from the sidecar and evaluates Tier-A `policy_guard`
+    /// fail-closed before dispatching any mutating sidecar command (`P1-3`).
+    async fn verify_sidecar_mutation_foreground(
+        &self,
+        target: &CommandTarget,
+        method: &str,
+        open_app_bundle: Option<&str>,
+    ) -> Result<Option<String>, CommandReceipt> {
+        let device_id = &target.device_id;
+        let refused = |code: &str, reason: &str| CommandReceipt {
+            verdict: CommandVerdict::Refused,
+            effect: ActionEffect::NotSent,
+            snapshot_id: None,
+            error_code: Some(code.to_owned()),
+            nothing_sent: true,
+            detail: json!({ "method": method, "reason": reason }),
+        };
+        if self.require_device_foreground_binding
+            && open_app_bundle.is_none()
+            && !self.sidecar_supports_foreground_binding().await
+        {
+            return Err(refused(
+                "foreground_binding_unsupported",
+                "sidecar does not advertise atomic on-device foregroundBinding capability",
+            ));
+        }
+        if let Some(bundle) = open_app_bundle {
+            if let PolicyDecision::Deny { code, reason } =
+                self.policy_guard.evaluate(&PolicyContext {
+                    device_id: device_id.clone(),
+                    platform: Platform::PhysicalIos,
+                    foreground_bundle: Some(bundle.to_owned()),
+                    allow_control: true,
+                    method: method.to_owned(),
+                    is_mutating: true,
+                    secret_handle: None,
+                })
+            {
+                return Err(refused(&code, &reason));
+            }
+            return Ok(Some(bundle.to_owned()));
+        }
+
+        let prev_fg = self.last_foreground_bundle(device_id);
+        let fresh_obs = match self.sidecar.observe(target).await {
+            Ok(r) if r.verdict == CommandVerdict::Confirmed => r,
+            Ok(r) => {
+                let code = r.error_code.as_deref().unwrap_or("foreground_app_unknown");
+                return Err(refused(
+                    code,
+                    "could not verify live foreground app before mutating",
+                ));
+            }
+            Err(_) => {
+                return Err(refused(
+                    "foreground_app_unknown",
+                    "could not verify live foreground app before mutating",
+                ));
+            }
+        };
+        let fresh_guard = parse_cached_observation(&fresh_obs);
+        let fresh_fg = fresh_guard.foreground_bundle.clone();
+        let fresh_locked = fresh_guard.locked;
+        let fresh_secure = fresh_guard.secure_screen_detected;
+        self.last_observed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(device_id.clone(), fresh_guard);
+
+        if fresh_locked == Some(true) {
+            return Err(refused(
+                "device_locked",
+                "device locked before mutating action",
+            ));
+        }
+        if fresh_secure {
+            return Err(refused(
+                "secure_screen_detected",
+                "secure screen detected before mutating action",
+            ));
+        }
+        if let PolicyDecision::Deny { code, reason } = self.policy_guard.evaluate(&PolicyContext {
+            device_id: device_id.clone(),
+            platform: Platform::PhysicalIos,
+            foreground_bundle: fresh_fg.clone(),
+            allow_control: true,
+            method: method.to_owned(),
+            is_mutating: true,
+            secret_handle: None,
+        }) {
+            return Err(refused(&code, &reason));
+        }
+        if let (Some(prev), Some(curr)) = (prev_fg.as_deref(), fresh_fg.as_deref())
+            && !prev.eq_ignore_ascii_case(curr)
+        {
+            return Err(refused(
+                "foreground_changed",
+                "foreground app changed since last observation; re-observe before acting",
+            ));
+        }
+        Ok(fresh_fg)
     }
 
     async fn act_with(
@@ -971,16 +1151,6 @@ impl Goat2PhoneAdapter {
         let method = command.method_name();
         let mut command = command;
         let mut receipt = if self.use_sidecar_for(&device_id).await {
-            if secret_override.is_some() {
-                return CommandReceipt {
-                    verdict: CommandVerdict::Refused,
-                    effect: ActionEffect::NotSent,
-                    snapshot_id: None,
-                    error_code: Some("secret_fill_unsupported".to_owned()),
-                    nothing_sent: true,
-                    detail: json!({ "method": method }),
-                };
-            }
             if is_mutating && let Some(refusal) = self.sidecar_wait_auth_refusal(&device_id, method)
             {
                 return refusal;
@@ -995,13 +1165,159 @@ impl Goat2PhoneAdapter {
                     detail: json!({ "method": method }),
                 };
             }
+            if is_mutating && target.control_epoch.is_none() {
+                return CommandReceipt {
+                    verdict: CommandVerdict::Refused,
+                    effect: ActionEffect::NotSent,
+                    snapshot_id: None,
+                    error_code: Some("control_locked".to_owned()),
+                    nothing_sent: true,
+                    detail: json!({
+                        "method": method,
+                        "reason": "explicit controlEpoch is required for mutating sidecar actions",
+                    }),
+                };
+            }
             let cached_snapshot = self
                 .last_observed
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .get(&device_id)
                 .and_then(|o| o.snapshot_id.clone());
-            let mut unobserved_ref_target = false;
+            // Two-phase 0600 UDS secret fill (`prepare_fill_secret` -> resolve -> `commit_fill_secret`):
+            // never resolves secret bytes unless phase 1 succeeds on the sidecar.
+            if let Some(provider) = secret_override {
+                let PhoneCommand::FillSecret {
+                    handle,
+                    mode,
+                    snapshot_id,
+                    ref_id,
+                } = command
+                else {
+                    return CommandReceipt {
+                        verdict: CommandVerdict::Refused,
+                        effect: ActionEffect::NotSent,
+                        snapshot_id: None,
+                        error_code: Some("invalid_argument".to_owned()),
+                        nothing_sent: true,
+                        detail: json!({ "method": method }),
+                    };
+                };
+                let Some(obs_snap) = snapshot_id.or(cached_snapshot) else {
+                    return CommandReceipt {
+                        verdict: CommandVerdict::Refused,
+                        effect: ActionEffect::NotSent,
+                        snapshot_id: None,
+                        error_code: Some("no_active_snapshot".to_owned()),
+                        nothing_sent: true,
+                        detail: json!({ "method": method }),
+                    };
+                };
+                let verified_fg = match self
+                    .verify_sidecar_mutation_foreground(&target, method, None)
+                    .await
+                {
+                    Ok(fg) => fg,
+                    Err(refusal) => return refusal,
+                };
+                let prepared = match self
+                    .sidecar
+                    .prepare_fill_secret(
+                        &target,
+                        obs_snap.as_str(),
+                        ref_id.as_deref(),
+                        verified_fg.as_deref(),
+                        mode,
+                    )
+                    .await
+                {
+                    Ok(p) if p.prepared && !p.prepare_token.trim().is_empty() => p,
+                    Ok(_) => {
+                        return CommandReceipt {
+                            verdict: CommandVerdict::Refused,
+                            effect: ActionEffect::NotSent,
+                            snapshot_id: None,
+                            error_code: Some("secret_fill_refused".to_owned()),
+                            nothing_sent: true,
+                            detail: json!({ "method": method }),
+                        };
+                    }
+                    Err(PhoneError::Unimplemented(_)) => {
+                        return CommandReceipt {
+                            verdict: CommandVerdict::Refused,
+                            effect: ActionEffect::NotSent,
+                            snapshot_id: None,
+                            error_code: Some("secret_fill_unsupported".to_owned()),
+                            nothing_sent: true,
+                            detail: json!({ "method": method }),
+                        };
+                    }
+                    Err(err) => {
+                        return CommandReceipt {
+                            verdict: CommandVerdict::Refused,
+                            effect: ActionEffect::NotSent,
+                            snapshot_id: None,
+                            error_code: Some(swipe_error_code(&err).to_owned()),
+                            nothing_sent: true,
+                            detail: json!({ "method": method }),
+                        };
+                    }
+                };
+                let scope = SecretAccessScope {
+                    device_id: device_id.clone(),
+                    platform: Platform::PhysicalIos,
+                    foreground_bundle: verified_fg.clone(),
+                    operation: "fill_secret".to_owned(),
+                    target_field: ref_id.clone(),
+                };
+                let secret = match provider.resolve(&handle, &scope).await {
+                    Ok(s) => s,
+                    Err(_) => {
+                        return CommandReceipt {
+                            verdict: CommandVerdict::Refused,
+                            effect: ActionEffect::NotSent,
+                            snapshot_id: None,
+                            error_code: Some("credential_unavailable".to_owned()),
+                            nothing_sent: true,
+                            detail: json!({ "method": method }),
+                        };
+                    }
+                };
+                let commit_res = self
+                    .sidecar
+                    .commit_fill_secret(
+                        &target,
+                        &prepared.prepare_token,
+                        secret.expose_for_driver(),
+                        mode,
+                    )
+                    .await;
+                let receipt = match commit_res {
+                    Ok(mut r) => {
+                        crate::sidecar::scrub_receipt_secret(&mut r, secret.expose_for_driver());
+                        if r.effect.is_tainting() {
+                            self.mark_adapter_tainted(&device_id);
+                        }
+                        r
+                    }
+                    Err(err) => {
+                        self.mark_adapter_tainted(&device_id);
+                        CommandReceipt {
+                            verdict: CommandVerdict::Unverifiable,
+                            effect: ActionEffect::Unknown,
+                            snapshot_id: None,
+                            error_code: Some(swipe_error_code(&err).to_owned()),
+                            nothing_sent: false,
+                            detail: json!({ "method": method }),
+                        }
+                    }
+                };
+                drop(secret);
+                return receipt;
+            }
+            // Validate ref targets and snapshot binding BEFORE probing live foreground so an
+            // unobserved Tap/Fill fails closed with `no_active_snapshot` and never fabricates a
+            // cached snapshot from the foreground guard probe.
             match &mut command {
                 PhoneCommand::Tap {
                     ref_id,
@@ -1029,44 +1345,61 @@ impl Goat2PhoneAdapter {
                         if let Some(snap) = cached_snapshot.clone() {
                             *snapshot_id = Some(snap);
                         } else {
-                            unobserved_ref_target = true;
+                            return CommandReceipt {
+                                verdict: CommandVerdict::Refused,
+                                effect: ActionEffect::NotSent,
+                                snapshot_id: None,
+                                error_code: Some("no_active_snapshot".to_owned()),
+                                nothing_sent: true,
+                                detail: json!({
+                                    "method": method,
+                                    "reason": "observe must succeed before targeting an @eN ref",
+                                }),
+                            };
                         }
                     }
                 }
                 _ => {}
             }
-            match self.sidecar.act(&target, &command).await {
-                Ok(mut r) => {
-                    if unobserved_ref_target
-                        && r.verdict == CommandVerdict::Refused
-                        && r.error_code.as_deref() == Some("invalid_argument")
-                    {
-                        r.error_code = Some("no_active_snapshot".to_owned());
-                    }
+            // Tier-A fresh foreground verification on mutating sidecar calls (`P1-3`):
+            // probes live foreground (or validates OpenApp target bundle) before dispatching,
+            // failing closed on denied apps, unknown foreground, or foreground switch.
+            let expected_fg = if is_mutating {
+                let open_bundle = match &command {
+                    PhoneCommand::OpenApp { bundle_id } => Some(bundle_id.as_str()),
+                    _ => None,
+                };
+                match self
+                    .verify_sidecar_mutation_foreground(&target, method, open_bundle)
+                    .await
+                {
+                    Ok(fg) => fg,
+                    Err(refusal) => return refusal,
+                }
+            } else {
+                None
+            };
+            let act_fg = if matches!(command, PhoneCommand::OpenApp { .. }) {
+                None
+            } else {
+                expected_fg.as_deref()
+            };
+            match self
+                .sidecar
+                .act_with_foreground(&target, &command, act_fg)
+                .await
+            {
+                Ok(r) => {
                     if effect_bearing && r.effect.is_tainting() {
                         self.mark_adapter_tainted(&device_id);
                     }
                     r
                 }
                 Err(err) => {
-                    if unobserved_ref_target && matches!(err, PhoneError::InvalidArgument(_)) {
-                        CommandReceipt {
-                            verdict: CommandVerdict::Refused,
-                            effect: ActionEffect::NotSent,
-                            snapshot_id: None,
-                            error_code: Some("no_active_snapshot".to_owned()),
-                            nothing_sent: true,
-                            detail: json!({
-                                "method": method,
-                                "reason": "observe must succeed before targeting an @eN ref",
-                            }),
-                        }
-                    } else {
-                        if effect_bearing && matches!(err, PhoneError::Transport(_)) {
-                            self.mark_adapter_tainted(&device_id);
-                        }
-                        sidecar_error_receipt(method, &err, effect_bearing)
+                    if effect_bearing && matches!(err, PhoneError::Transport(_)) {
+                        self.mark_adapter_tainted(&device_id);
                     }
+                    sidecar_error_receipt(method, &err, effect_bearing)
                 }
             }
         } else {
@@ -1156,6 +1489,25 @@ impl Goat2PhoneAdapter {
                     }],
                 };
             }
+            if has_mutating && target.control_epoch.is_none() {
+                return BatchActionReceipt {
+                    completed_steps: 0,
+                    total_steps: request.steps.len(),
+                    halted: true,
+                    final_verdict: CommandVerdict::Refused,
+                    receipts: vec![CommandReceipt {
+                        verdict: CommandVerdict::Refused,
+                        effect: ActionEffect::NotSent,
+                        snapshot_id: None,
+                        error_code: Some("control_locked".to_owned()),
+                        nothing_sent: true,
+                        detail: json!({
+                            "method": "phone.batch",
+                            "reason": "explicit controlEpoch is required for mutating sidecar batch",
+                        }),
+                    }],
+                };
+            }
             if request.steps.iter().any(is_wait_step) {
                 // sidecar.batch would hand the waits to the daemon unguarded; run the steps here in
                 // order instead, each through act (which polls waits), with the engine's batch rules.
@@ -1167,7 +1519,57 @@ impl Goat2PhoneAdapter {
                 redact_batch_receipts(&mut batch);
                 return batch;
             }
-            let mut batch = match self.sidecar.batch(&target, &request).await {
+            let batch_expected_fg = if has_mutating {
+                for step in &request.steps {
+                    if let PhoneCommand::OpenApp { bundle_id } = step
+                        && let Err(refusal) = self
+                            .verify_sidecar_mutation_foreground(
+                                &target,
+                                "phone.open_app",
+                                Some(bundle_id.as_str()),
+                            )
+                            .await
+                    {
+                        return BatchActionReceipt {
+                            completed_steps: 0,
+                            total_steps: request.steps.len(),
+                            halted: true,
+                            final_verdict: CommandVerdict::Refused,
+                            receipts: vec![refusal],
+                        };
+                    }
+                }
+                let has_non_open_mutation = request
+                    .steps
+                    .iter()
+                    .any(|s| s.is_mutating() && !matches!(s, PhoneCommand::OpenApp { .. }));
+                if has_non_open_mutation {
+                    match self
+                        .verify_sidecar_mutation_foreground(&target, "phone.batch", None)
+                        .await
+                    {
+                        Ok(fg) => fg,
+                        Err(refusal) => {
+                            return BatchActionReceipt {
+                                completed_steps: 0,
+                                total_steps: request.steps.len(),
+                                halted: true,
+                                final_verdict: CommandVerdict::Refused,
+                                receipts: vec![refusal],
+                            };
+                        }
+                    }
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            let mut batch = match self
+                .sidecar
+                .batch_with_foreground(&target, &request, batch_expected_fg.as_deref())
+                .await
+            {
                 Ok(r) => {
                     if has_effect && r.receipts.iter().any(|s| s.effect.is_tainting()) {
                         self.mark_adapter_tainted(&target.device_id);
@@ -1306,6 +1708,18 @@ impl Goat2PhoneAdapter {
                 }
             };
 
+            let verified_fg = if self.use_sidecar_for(&target.device_id).await {
+                match self
+                    .verify_sidecar_mutation_foreground(&target, "phone.swipe", None)
+                    .await
+                {
+                    Ok(fg) => fg,
+                    Err(refusal) => return refusal,
+                }
+            } else {
+                None
+            };
+
             if let Some(cached) = self
                 .last_observed
                 .lock()
@@ -1350,7 +1764,7 @@ impl Goat2PhoneAdapter {
             let start_instant = tokio::time::Instant::now();
 
             match self
-                .send_live_input(
+                .send_live_input_bound(
                     &target.device_id,
                     active_epoch,
                     LiveInputEvent::TouchBegin {
@@ -1359,6 +1773,8 @@ impl Goat2PhoneAdapter {
                         y: request.start_y,
                         edge: request.edge,
                     },
+                    verified_fg.as_deref(),
+                    true,
                 )
                 .await
             {
@@ -1432,16 +1848,24 @@ impl Goat2PhoneAdapter {
             for (due, event) in move_events {
                 tokio::time::sleep_until(start_instant + due).await;
                 match self
-                    .send_live_input(&target.device_id, active_epoch, event)
+                    .send_live_input_bound(
+                        &target.device_id,
+                        active_epoch,
+                        event,
+                        verified_fg.as_deref(),
+                        false,
+                    )
                     .await
                 {
                     Ok(ActionEffect::Done) => {}
                     other => {
                         let _ = self
-                            .send_live_input(
+                            .send_live_input_bound(
                                 &target.device_id,
                                 active_epoch,
                                 LiveInputEvent::TouchCancel { contact_id: 1 },
+                                verified_fg.as_deref(),
+                                true,
                             )
                             .await;
                         self.mark_adapter_tainted(&target.device_id);
@@ -1500,12 +1924,24 @@ impl Goat2PhoneAdapter {
     }
 
     /// Dispatches a low-latency 60Hz interactive live input event enforcing `control_epoch`,
-    /// [`PrivacyCurtainGate`], [`PolicyGuard`], taint, and cached AX hit-test.
+    /// [`PrivacyCurtainGate`], [`PolicyGuard`], taint, and Tier-A foreground binding.
     pub async fn send_live_input(
         &self,
         device_id: &str,
         control_epoch: u64,
         event: LiveInputEvent,
+    ) -> Result<ActionEffect, PhoneError> {
+        self.send_live_input_bound(device_id, control_epoch, event, None, false)
+            .await
+    }
+
+    async fn send_live_input_bound(
+        &self,
+        device_id: &str,
+        control_epoch: u64,
+        event: LiveInputEvent,
+        preverified_fg: Option<&str>,
+        skip_probe_if_preverified: bool,
     ) -> Result<ActionEffect, PhoneError> {
         if self.is_adapter_tainted(device_id) {
             return Err(PhoneError::TaintedSession {
@@ -1528,9 +1964,53 @@ impl Goat2PhoneAdapter {
                     "privacy curtain active; live input blocked".to_owned(),
                 ));
             }
+            let expected_fg = if lifts_touch {
+                preverified_fg
+                    .map(str::to_owned)
+                    .or_else(|| self.last_foreground_bundle(device_id))
+            } else if skip_probe_if_preverified && let Some(fg) = preverified_fg {
+                Some(fg.to_owned())
+            } else if matches!(event, LiveInputEvent::TouchMove { .. })
+                && let Some(fg) = preverified_fg
+                && self.sidecar_supports_foreground_binding().await
+            {
+                // Sidecar enforces `expectedForegroundBundle` atomically on-device per TouchMove.
+                Some(fg.to_owned())
+            } else {
+                let target = CommandTarget::with_epoch(device_id, control_epoch);
+                let fresh = self
+                    .verify_sidecar_mutation_foreground(&target, "phone.live_input", None)
+                    .await
+                    .map_err(|refusal| {
+                        let code = refusal.error_code.as_deref().unwrap_or("policy_denied");
+                        let reason = refusal
+                            .detail
+                            .get("reason")
+                            .and_then(Value::as_str)
+                            .unwrap_or("live input refused by Tier-A foreground guard");
+                        PhoneError::PolicyDenied {
+                            code: code.to_owned(),
+                            reason: reason.to_owned(),
+                        }
+                    })?;
+                if let (Some(expected), Some(actual)) = (preverified_fg, fresh.as_deref())
+                    && !expected.eq_ignore_ascii_case(actual)
+                {
+                    return Err(PhoneError::PolicyDenied {
+                        code: "foreground_changed".to_owned(),
+                        reason: "foreground app changed during gesture".to_owned(),
+                    });
+                }
+                fresh
+            };
             return self
                 .sidecar
-                .live_input(device_id, control_epoch, &event)
+                .live_input_with_foreground(
+                    device_id,
+                    control_epoch,
+                    &event,
+                    expected_fg.as_deref(),
+                )
                 .await;
         }
         self.engine

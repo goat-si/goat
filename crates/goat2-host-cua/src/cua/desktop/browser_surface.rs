@@ -123,6 +123,7 @@ pub fn guarded(method: &str) -> bool {
             | "hover"
             | "move_cursor"
             | "type_text"
+            | "type_secret"
             | "set_value"
             | "press_key"
             | "select_text"
@@ -428,7 +429,7 @@ pub fn guard(
         }
     } else if let Some(el) = args.get("elementRef").filter(|v| v.is_object()) {
         add(Some(el));
-    } else if matches!(method, "type_text" | "press_key") {
+    } else if matches!(method, "type_text" | "type_secret" | "press_key") {
         candidates.push(read.and_then(|r| r.focused.as_ref().and_then(|t| r.targets.get(t))));
     } else {
         candidates.push(None);

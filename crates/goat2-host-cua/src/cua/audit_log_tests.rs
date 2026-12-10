@@ -17,6 +17,7 @@ fn context() -> AppCallCtx {
         target_ref: None,
         binding_hints: Default::default(),
         limits: AppLimits::default(),
+        secret_requests: None,
         deadline: tokio::time::Instant::now(),
     }
 }

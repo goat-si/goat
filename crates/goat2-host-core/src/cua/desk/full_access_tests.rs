@@ -197,6 +197,7 @@ async fn full_access_auto_admits_cua_apps_while_non_full_access_asks_and_emergen
         binding: None,
         target_ref: None,
         limits: AppLimits::default(),
+        secret_requests: None,
         deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
     };
 
@@ -421,6 +422,7 @@ async fn full_access_desk_denies_child_threads_and_honors_same_run_decline() {
         binding: None,
         target_ref: None,
         limits: AppLimits::default(),
+        secret_requests: None,
         deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
     };
 

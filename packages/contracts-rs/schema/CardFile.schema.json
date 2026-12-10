@@ -1442,6 +1442,30 @@
             "controlId"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A phone the asking thread drives, paused on its own Face ID, Touch ID or passcode prompt\n(`phone.waitAuth`). The host opens and closes it; `device_id` is the device's id on this\nhost (a UDID or serial), never a URL.",
+          "properties": {
+            "deviceId": {
+              "maxLength": 256,
+              "minLength": 1,
+              "not": {
+                "pattern": "://"
+              },
+              "pattern": "^[\t\n\u000b\f\r    -     　﻿]*[^\t\n\u000b\f\r    -     　﻿](?:[^\r\n  ]*[^\t\n\u000b\f\r    -     　﻿])?[\t\n\u000b\f\r    -     　﻿]*$",
+              "type": "string"
+            },
+            "kind": {
+              "const": "phone",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "deviceId"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -1454,7 +1478,8 @@
           "not": {
             "enum": [
               "browser",
-              "desktop"
+              "desktop",
+              "phone"
             ]
           },
           "type": "string"

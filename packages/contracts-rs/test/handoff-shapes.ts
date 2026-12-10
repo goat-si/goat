@@ -6,6 +6,8 @@ import { isKnownHandoffTarget } from "../src/index.js";
 const browser: HandoffTarget = { kind: "browser" };
 // @ts-expect-error a desktop target requires controlId
 const desktop: HandoffTarget = { kind: "desktop" };
+// @ts-expect-error -- a phone target requires deviceId
+const phoneless: HandoffTarget = { kind: "phone" };
 // @ts-expect-error a browser target takes tabId, not controlId
 const crossed: HandoffTarget = { kind: "browser", controlId: "control:1" };
 const ok: RequestHandoff = {
@@ -21,6 +23,10 @@ function describe(target: HandoffTarget): string {
       const tab: string = target.tabId;
       return `tab ${tab}`;
     }
+    if (target.kind === "phone") {
+      const device: string = target.deviceId;
+      return `phone ${device}`;
+    }
     const control: string = target.controlId;
     return `desktop ${control}`;
   }
@@ -30,6 +36,6 @@ function describe(target: HandoffTarget): string {
 }
 
 // An unknown kind read from JSON is a HandoffTarget and round-trips unchanged.
-const parsed = JSON.parse('{"kind":"phone","deviceId":"phone-1"}') as HandoffTarget;
+const parsed = JSON.parse('{"kind":"kiosk","kioskId":"kiosk-1"}') as HandoffTarget;
 const again: HandoffTarget = JSON.parse(JSON.stringify(parsed)) as HandoffTarget;
-void [browser, desktop, crossed, ok, describe(ok.target), describe(again)];
+void [browser, desktop, phoneless, crossed, ok, describe(ok.target), describe(again)];

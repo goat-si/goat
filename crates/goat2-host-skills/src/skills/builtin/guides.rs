@@ -261,7 +261,7 @@ GOAT has two layers to search before asking the person again:
 1. `memory.search`: curated memory, the rules, preferences and facts someone chose to keep. Look here first for how things are done.
 2. `thread.search`: the chat history itself, word for word (Korean, Chinese and Japanese words of two characters included). Use it for exact strings such as a SHA, an error line, a file name, a command or a decision someone typed.
 
-Give `thread.search` the narrowest scope: `"thread"` (this conversation, or `threadId`), `"subtree"` (a thread with its subagents, launched threads and forks), `"project"` or `"all"`. `thread` and `subtree` return up to 5 hits per thread, newest first, each with the message before and after it in `context`. `since`/`until` (RFC 3339 or `YYYY-MM-DD`) and `role` (`user` or `assistant`) narrow to messages. These options read this machine only, and the reply says `localOnly: true` when other machines were not asked.
+Give `thread.search` the narrowest scope: `"thread"` (this conversation, or `threadId`), `"subtree"` (a thread with its subagents, launched threads and forks), `"project"` or `"all"`. `thread` and `subtree` return up to 5 hits per thread, newest first, each with the message before and after it in `context`. `since`/`until` (RFC 3339 or `YYYY-MM-DD`) and `role` (`user` or `assistant`) narrow to messages. Without `host` these options read this machine only, and the reply says `localOnly: true` when other machines were not asked; with `host` they search that machine, and `thread`/`subtree` take a `threadId` of that machine.
 
 ```javascript
 const said = await goat.call("thread.search", { query: "ae6a3d3", scope: "subtree", context: 1 });

@@ -154,6 +154,15 @@ impl Goat2PhoneEngine {
             handoff.withdraw().await;
             return Err(receipt_error(receipt));
         }
+        // Published while the person is asked to authenticate: the host shows it as a thread
+        // request and closes that request when this slot drops, on every way out of this call.
+        let _published = self.wait_auths.open(super::super::ActivePhoneWaitAuth {
+            thread_id: ctx.thread.clone(),
+            run_id: ctx.run_id.clone(),
+            device_id: binding.device_id.clone(),
+            challenge_id: issue.challenge.challenge_id.clone(),
+            reason: reason.clone(),
+        });
         let mut watch = UnlockWatch::default();
         loop {
             let view = match tokio::time::timeout_at(deadline, self.adapter.observe(target.clone()))

@@ -48,4 +48,28 @@ describe("demo host search_threads", () => {
     const tree = searchFakeThreads(family, { ...base, scope: "subtree", threadId: "root" });
     expect(tree.matches.map((m) => m.threadId).sort()).toEqual(["child", "root"]);
   });
+
+  it("filters messages by role and day as the host does, leaving titles out", () => {
+    const asked = (runId: string, text: string, at: string): LogLine =>
+      ({
+        v: 1, seq: 1, at, type: "item.completed", runId,
+        item: { id: "u", threadId: "t", ordinal: 0, status: "completed", updatedAt: at, type: "user_message", messageId: "u-" + runId, text, createdBy: "user" },
+      }) as unknown as LogLine;
+    const world = [
+      thread("t", "gannet title", "2026-12-05T00:00:00Z", "p1", [
+        asked("r1", "gannet question", "2026-12-01T10:00:00Z"),
+        answer("r2", "gannet answer", "2026-12-03T10:00:00Z"),
+      ]),
+      thread("u", "gannet only in title", "2026-12-06T00:00:00Z", "p1", []),
+    ];
+    const base = { type: "search_threads", reqId: "r", clientRequestId: "k", query: "gannet" } as const;
+    // The newest hit is the agent's; a user filter still finds the person's older message.
+    const mine = searchFakeThreads(world, { ...base, roles: ["user"] });
+    expect(mine.matches.map((m) => [m.threadId, m.snippet])).toEqual([["t", "gannet question"]]);
+    // until as a bare date covers that whole day; since is inclusive.
+    const day = searchFakeThreads(world, { ...base, since: "2026-12-03", until: "2026-12-03" });
+    expect(day.matches.map((m) => m.snippet)).toEqual(["gannet answer"]);
+    const before = searchFakeThreads(world, { ...base, until: "2026-12-02" });
+    expect(before.matches.map((m) => m.snippet)).toEqual(["gannet question"]);
+  });
 });

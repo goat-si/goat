@@ -167,6 +167,8 @@ impl PhoneDriver for ContractPhoneDriver {
             foreground_bundle: Some(fg),
             locked: (!lock_unknown).then_some(locked),
             secure_screen_detected: self.secure_screen_detected.load(Ordering::SeqCst),
+            has_password_field: false,
+            masked_regions: Vec::new(),
             elements: vec![ObservedElement {
                 element_ref: ElementRef::new(snapshot_id.clone(), "@e1").unwrap(),
                 role: "button".to_owned(),

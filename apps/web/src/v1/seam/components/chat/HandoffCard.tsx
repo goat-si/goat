@@ -12,6 +12,7 @@ import {
   LockIcon,
   MonitorIcon,
   ShieldQuestionIcon,
+  SmartphoneIcon,
   TerminalIcon,
   UserCheckIcon,
   WifiOffIcon,
@@ -22,6 +23,9 @@ import { Button } from "../../../components/ui/button";
 import { cn } from "../../../lib/utils";
 
 export type HandoffResolveAction = "accept" | "cancel";
+
+/** Target path of a phone authentication wait (Face ID, Touch ID or passcode on a phone the agent drives). */
+export const PHONE_HANDOFF_PATH = "handoff.phone";
 
 export interface HandoffCardProps {
   readonly environmentId: EnvironmentId;
@@ -132,8 +136,11 @@ async function resolveHandoff(
       }
     }
     setResolvedState(outcomeToDisplayState(outcome));
+    const phone = handoff.target.path === PHONE_HANDOFF_PATH;
     setFeedback(
-      outcome === "accept" ? t("handoff.feedback.completed") : t("handoff.feedback.dismissed"),
+      outcome === "accept"
+        ? t(phone ? "handoff.feedback.resumed" : "handoff.feedback.completed")
+        : t(phone ? "handoff.feedback.stopped" : "handoff.feedback.dismissed"),
     );
   } catch (err: unknown) {
     setError(err instanceof Error && err.message.trim() ? err.message : t("handoff.error.update"));
@@ -174,11 +181,19 @@ function HandoffCardContent({
   const isPending =
     resolvedState === null && isHandoffPending(handoff.state);
   const canAct = Boolean(onResolve || client);
-  const Icon =
-    handoff.target.path === "computer_use.grant"
+  const isPhone = handoff.target.path === PHONE_HANDOFF_PATH;
+  const Icon = isPhone
+    ? SmartphoneIcon
+    : handoff.target.path === "computer_use.grant"
       ? MonitorIcon
       : (KIND_ICON[handoff.kind] ?? UserCheckIcon);
-  const kindLabel = t(KIND_LABEL_KEY[handoff.kind] ?? "handoff.kind.default");
+  const kindLabel = t(isPhone ? "handoff.kind.phone" : (KIND_LABEL_KEY[handoff.kind] ?? "handoff.kind.default"));
+  const acceptLabel = isPhone
+    ? t(pendingAction === "accept" ? "handoff.action.resuming" : "handoff.action.resume")
+    : t(pendingAction === "accept" ? "handoff.action.completing" : "handoff.action.complete");
+  const cancelLabel = isPhone
+    ? t(pendingAction === "cancel" ? "handoff.action.stopping" : "handoff.action.stop")
+    : t(pendingAction === "cancel" ? "handoff.action.dismissing" : "handoff.action.dismiss");
 
   const action = { handoff, offline, onTakeOver, onResolve, client, t, pendingAction, canAct, setPendingAction, setError, setFeedback, setResolvedState };
   const handleTakeOver = () => takeOverHandoff(action);
@@ -310,9 +325,7 @@ function HandoffCardContent({
                     disabled={offline || pendingAction !== null}
                     onClick={() => void handleAction("accept")}
                   >
-                    {pendingAction === "accept"
-                      ? t("handoff.action.completing")
-                      : t("handoff.action.complete")}
+                    {acceptLabel}
                   </Button>
                   <Button
                     type="button"
@@ -321,9 +334,7 @@ function HandoffCardContent({
                     disabled={offline || pendingAction !== null}
                     onClick={() => void handleAction("cancel")}
                   >
-                    {pendingAction === "cancel"
-                      ? t("handoff.action.dismissing")
-                      : t("handoff.action.dismiss")}
+                    {cancelLabel}
                   </Button>
                 </>
               ) : null}

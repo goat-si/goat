@@ -92,27 +92,81 @@ impl std::fmt::Display for SecretRef {
     }
 }
 
-/// A secret value on its way to the one place it is used. `Debug` is redacted.
+/// A UTF-8 string whose backing bytes are explicitly zeroized on `Drop`. `Debug` is redacted.
 #[derive(Clone, PartialEq, Eq)]
-pub struct SecretValue(String);
+pub struct ZeroizingString(Vec<u8>);
+
+impl ZeroizingString {
+    pub fn new(value: impl Into<String>) -> Self {
+        Self(value.into().into_bytes())
+    }
+
+    pub fn as_str(&self) -> &str {
+        std::str::from_utf8(&self.0).unwrap_or("")
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn into_inner_string(mut self) -> String {
+        let bytes = std::mem::take(&mut self.0);
+        String::from_utf8(bytes).unwrap_or_default()
+    }
+}
+
+impl Drop for ZeroizingString {
+    fn drop(&mut self) {
+        self.0.fill(0);
+        std::hint::black_box(&mut self.0);
+        std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+impl std::fmt::Debug for ZeroizingString {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ZeroizingString(<redacted>)")
+    }
+}
+
+/// A secret value on its way to the one place it is used. Zeroized on drop; `Debug` is redacted.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SecretValue(ZeroizingString);
 
 impl SecretValue {
     pub fn new(value: impl Into<String>) -> Self {
-        Self(value.into())
+        Self(ZeroizingString::new(value))
     }
 
     pub fn expose(&self) -> &str {
-        &self.0
+        self.0.as_str()
     }
 
     pub fn into_inner(self) -> String {
-        self.0
+        self.0.into_inner_string()
     }
 }
 
 impl std::fmt::Debug for SecretValue {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("SecretValue(<redacted>)")
+    }
+}
+
+/// Zeroizing login credential pair for native desktop and mobile app fills. `Debug` is redacted.
+#[derive(Clone, PartialEq, Eq)]
+pub struct AppLoginSecret {
+    pub username: ZeroizingString,
+    pub password: ZeroizingString,
+}
+
+impl std::fmt::Debug for AppLoginSecret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AppLoginSecret(<redacted>)")
     }
 }
 
@@ -473,6 +527,8 @@ enum Reserved {
     Code,
     Secret,
     Device,
+    AppSecret,
+    AppLogin,
 }
 
 /// Where a fill goes: the ref, the thread filling, and the page's origin.

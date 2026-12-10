@@ -498,18 +498,68 @@ async fn observe_screenshot_blacks_out_secure_field_pixels_at_retina_2x_and_jpeg
     assert_eq!(helper_err.code(), "secure_input_active");
     engine.set_helper_secure_input_active(false);
 
-    // 6. Focused password field (is_password: true, focused: true) blocks screenshot cross-platform.
+    // 6. D054 Tier B partial masking: a focused password field in a non-excluded app with valid
+    //    `redact_rects` partially masks ONLY the password box (even while OS secure input is active
+    //    for the same PID), while foreign or unknown secure-input PIDs still fail closed.
     std::fs::write(&mode_file, "focused_password").unwrap();
     let _ = engine
         .call(make_ctx(7), AppMethod::GetWindowState, json!({}))
         .await
         .expect("observe with focused password field succeeds with scrubbed tree");
     std::fs::write(&mode_file, "png2x").unwrap();
-    let focused_err = engine
+    engine
+        .secure_input_override
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    engine
+        .secure_input_pid_override
+        .store(42, std::sync::atomic::Ordering::SeqCst);
+    let partial_reply = engine
         .call(make_ctx(8), AppMethod::Screenshot, json!({}))
         .await
-        .expect_err("focused secure/password field in active tree must block screenshot");
-    assert_eq!(focused_err.code(), "secure_input_active");
+        .expect("D054: focused secure field owned by bound PID must partially redact screenshot");
+    let partial_img = partial_reply.image.expect("partially redacted png AppImage");
+    let (ppw, pph, ppixels) = super::super::private_mode::decode_png_rgba(&partial_img.bytes)
+        .expect("decode partially redacted png");
+    assert_eq!((ppw, pph), (200, 160));
+    for y in 36..64 {
+        for x in 36..84 {
+            let idx = ((y * ppw + x) * 4) as usize;
+            assert_eq!(
+                &ppixels[idx..idx + 4],
+                &[0, 0, 0, 255],
+                "D054 focused password pixel ({x},{y}) must be opaque black"
+            );
+        }
+    }
+    assert_eq!(
+        &ppixels[(10 * 200 + 10) * 4..(10 * 200 + 10) * 4 + 4],
+        &[230, 210, 190, 255],
+        "D054 surrounding login UI pixels must stay visible"
+    );
+
+    // 7. Negative: foreign PID owning secure input MUST still fail closed with secure_input_active.
+    engine
+        .secure_input_pid_override
+        .store(999, std::sync::atomic::Ordering::SeqCst);
+    let foreign_err = engine
+        .call(make_ctx(10), AppMethod::Screenshot, json!({}))
+        .await
+        .expect_err("foreign secure-input PID must fail closed");
+    assert_eq!(foreign_err.code(), "secure_input_active");
+
+    // 8. Negative: unknown secure-input PID (0) MUST still fail closed with secure_input_active.
+    engine
+        .secure_input_pid_override
+        .store(0, std::sync::atomic::Ordering::SeqCst);
+    let unknown_err = engine
+        .call(make_ctx(11), AppMethod::Screenshot, json!({}))
+        .await
+        .expect_err("unknown secure-input PID must fail closed");
+    assert_eq!(unknown_err.code(), "secure_input_active");
+
+    engine
+        .secure_input_override
+        .store(false, std::sync::atomic::Ordering::SeqCst);
 }
 
 #[test]

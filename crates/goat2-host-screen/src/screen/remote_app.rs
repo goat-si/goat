@@ -168,7 +168,8 @@ impl RoutingAppEngine {
             object.remove("host");
         }
         // INV-4: no secret, secret reference or credential fill ever leaves this machine.
-        if remote_app_carries_secret(&args)
+        if matches!(method, AppMethod::FillSecret | AppMethod::FillLogin)
+            || remote_app_carries_secret(&args)
             || ctx
                 .target_ref
                 .as_ref()

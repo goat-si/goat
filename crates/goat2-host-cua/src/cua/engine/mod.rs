@@ -128,6 +128,7 @@ mod menu_select_wait;
 mod observe;
 mod press_key_batch;
 mod readiness_wedge;
+mod secret_fill;
 mod session;
 mod settings_overlay;
 mod stop;
@@ -410,6 +411,10 @@ pub type ControlStateObserver = Arc<dyn Fn(goat2_contracts::ComputerUseControlSt
 
 struct Inner {
     driver: Option<CuaDriver>,
+    /// Per-driver-spawn 64-hex CSPRNG host authority token passed to `cua-driver` via
+    /// `CUA_DRIVER_SECRET_FILL_HOST_KEY` and attached as `host_authority` on host-only
+    /// `type_secret` RPCs. Cleared on driver drop; never logged.
+    secret_fill_host_key: Option<goat2_host_screen::secrets::ZeroizingString>,
     generation: u64,
     /// Bundle ids the running driver's manifest admits.
     admitted: BTreeSet<String>,
@@ -646,6 +651,8 @@ pub struct CuaAppEngine {
     secure_input_rises: Arc<std::sync::atomic::AtomicU64>,
     #[cfg(test)]
     secure_input_override: Arc<std::sync::atomic::AtomicBool>,
+    #[cfg(test)]
+    secure_input_pid_override: Arc<std::sync::atomic::AtomicU32>,
     #[cfg(test)]
     shutdown_timeout_override: std::sync::RwLock<Option<Duration>>,
     #[cfg(test)]
