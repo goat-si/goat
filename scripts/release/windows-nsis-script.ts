@@ -13,15 +13,24 @@ export interface WindowsUninstallInventory {
   readonly dirs: readonly string[];
 }
 
+export const WINDOWS_INSTALL_PREFIX_BUDGET = 90;
+export const WINDOWS_MAX_PATH_BUDGET = 260;
+
 export async function collectWindowsUninstallInventory(stageDir: string): Promise<WindowsUninstallInventory> {
   const root = resolve(stageDir);
   const files: string[] = [];
   const dirs: string[] = [];
+  let maxRelPathLen = 0;
+  let longestRelPath = "";
   const walk = async (dir: string): Promise<void> => {
     const entries = await readdir(dir, { withFileTypes: true });
     for (const entry of entries) {
       const fullPath = join(dir, entry.name);
       const rel = relative(root, fullPath).split("/").join("\\");
+      if (rel.length > maxRelPathLen) {
+        maxRelPathLen = rel.length;
+        longestRelPath = rel;
+      }
       if (entry.isSymbolicLink()) {
         throw new Error(`Windows staging directory contains unsupported symlink: ${rel}`);
       }
@@ -34,6 +43,11 @@ export async function collectWindowsUninstallInventory(stageDir: string): Promis
     }
   };
   await walk(root);
+  if (maxRelPathLen + WINDOWS_INSTALL_PREFIX_BUDGET > WINDOWS_MAX_PATH_BUDGET) {
+    throw new Error(
+      `Windows uninstall inventory exceeds MAX_PATH budget (${maxRelPathLen} + ${WINDOWS_INSTALL_PREFIX_BUDGET} > ${WINDOWS_MAX_PATH_BUDGET}): ${longestRelPath}`,
+    );
+  }
   files.sort((a, b) => a.localeCompare(b));
   // Remove deepest subdirectories first so non-recursive RMDir only deletes empty owned dirs.
   dirs.sort((a, b) => {
@@ -337,7 +351,16 @@ export function buildWindowsNsisScript(params: {
     "  Pop $R0",
     "  Goto goat2_tree_next",
     "goat2_tree_file:",
+    // W3: 3x250ms retry backoff on Delete to ride out brief Windows Defender file-handle scans.
+    "  StrCpy $R6 0",
+    "goat2_tree_file_try:",
+    "  ClearErrors",
     '  Delete "$R0\\$R2"',
+    "  IfErrors 0 goat2_tree_next",
+    "  IntOp $R6 $R6 + 1",
+    "  IntCmp $R6 3 goat2_tree_next 0 goat2_tree_next",
+    "  Sleep 250",
+    "  Goto goat2_tree_file_try",
     "goat2_tree_next:",
     "  FindNext $R1 $R2",
     "  Goto goat2_tree_entry",

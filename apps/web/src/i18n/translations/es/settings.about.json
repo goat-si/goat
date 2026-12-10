@@ -13,6 +13,7 @@
   "settings.about.noBuildStamp": "Los detalles de la compilación no están disponibles fuera de la aplicación de escritorio.",
   "settings.about.openSourceDescription": "Avisos sobre las dependencias, los recursos y las herramientas opcionales que usa GOAT.",
   "settings.about.openSourceTitle": "Licencias de código abierto",
+  "settings.about.openUpdateLog": "Abrir registro de actualización",
   "settings.about.releaseNotes.changesIn": "Cambios en {version}",
   "settings.about.releaseNotes.earlierReleases.one": "1 versión anterior no mostrada",
   "settings.about.releaseNotes.earlierReleases.other": "{count} versiones anteriores no mostradas",

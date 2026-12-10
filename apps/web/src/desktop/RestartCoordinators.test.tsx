@@ -1,0 +1,309 @@
+// @vitest-environment jsdom
+import { act } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { DesktopUpdateState, Goat2DesktopBridge, UpdateActionResult } from "../env.d.ts";
+import { ConfirmUpdateWorkspace, resetConfirmUpdateWorkspaceForTests } from "./ConfirmUpdateWorkspace.tsx";
+import { createDesktopUpdatesStore, describeDesktopUpdateStatus } from "./desktopUpdates.ts";
+import {
+  RestartActiveWorkDialog,
+  RestartProgressOverlay,
+  UpdateRecoveryBanner,
+} from "./RestartCoordinators.tsx";
+
+function makeState(overrides: Partial<DesktopUpdateState> = {}): DesktopUpdateState {
+  return {
+    epoch: "epoch-1",
+    seq: 1,
+    installPolicy: "restart-when-idle",
+    pendingUpdate: null,
+    recoveryStatus: null,
+    hostArch: "arm64",
+    appArch: "arm64",
+    runningUnderArm64Translation: false,
+    enabled: true,
+    status: "ready",
+    channel: "nightly",
+    currentVersion: "2.0.0",
+    availableVersion: "2.1.0",
+    downloadedVersion: "2.1.0",
+    stagedVersion: "2.1.0",
+    stagingPhase: null,
+    preStaged: true,
+    progress: { percent: 100 },
+    restart: null,
+    errorDetail: null,
+    releaseNotes: [],
+    omittedReleaseCount: 0,
+    downloadPercent: 100,
+    checkedAt: "2026-12-10T00:00:00Z",
+    message: null,
+    errorContext: null,
+    canRetry: true,
+    pendingRestartReason: null,
+    ...overrides,
+  };
+}
+
+let container: HTMLDivElement | null = null;
+afterEach(() => {
+  if (container) {
+    container.remove();
+    container = null;
+  }
+  resetConfirmUpdateWorkspaceForTests();
+  delete (window as { goat2Desktop?: unknown }).goat2Desktop;
+  vi.restoreAllMocks();
+});
+
+function mount(element: React.ReactElement) {
+  container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  act(() => {
+    root.render(element);
+  });
+  return {
+    container,
+    rerender: (next: React.ReactElement) => {
+      act(() => {
+        root.render(next);
+      });
+    },
+    unmount: () => {
+      act(() => {
+        root.unmount();
+      });
+    },
+  };
+}
+
+describe("Slice U1 — Frontier Restart UX & Store Convergence", () => {
+  it("drops stale invoke responses and delayed replies from retired epochs (P1 #6)", async () => {
+    const holder: { push: ((s: DesktopUpdateState) => void) | null } = { push: null };
+    let resolveOldRefresh!: (s: DesktopUpdateState) => void;
+    const bridge: Partial<Goat2DesktopBridge> = {
+      getUpdateState: () =>
+        new Promise<DesktopUpdateState>((resolve) => {
+          resolveOldRefresh = resolve;
+        }),
+      onUpdateState: (listener) => {
+        holder.push = listener;
+        return () => {
+          holder.push = null;
+        };
+      },
+    };
+    const store = createDesktopUpdatesStore(() => bridge as Goat2DesktopBridge);
+    const unsub = store.subscribe(() => {});
+
+    // Newer push arrives on epoch-1 seq 5.
+    holder.push?.(makeState({ epoch: "epoch-1", seq: 5, status: "ready" }));
+    expect(store.getSnapshot()?.seq).toBe(5);
+
+    // Delayed invoke response from epoch-1 seq 2 must be dropped.
+    resolveOldRefresh(makeState({ epoch: "epoch-1", seq: 2, status: "downloading" }));
+    await Promise.resolve();
+    expect(store.getSnapshot()?.status).toBe("ready");
+    expect(store.getSnapshot()?.seq).toBe(5);
+
+    // Push from new main session epoch-2 retires epoch-1.
+    holder.push?.(makeState({ epoch: "epoch-2", seq: 1, status: "up-to-date" }));
+    expect(store.getSnapshot()?.epoch).toBe("epoch-2");
+    expect(store.getSnapshot()?.status).toBe("up-to-date");
+
+    // Delayed push from retired epoch-1 with higher seq must still be dropped!
+    holder.push?.(makeState({ epoch: "epoch-1", seq: 99, status: "available" }));
+    expect(store.getSnapshot()?.epoch).toBe("epoch-2");
+    expect(store.getSnapshot()?.status).toBe("up-to-date");
+    unsub();
+  });
+
+  it("t=0ms optimistic lock blocks double-clicks, unlocks on refusal or rejection, and surfaces rejection", async () => {
+    let resolveInstall!: (r: UpdateActionResult) => void;
+    const installSpy = vi.fn(
+      () =>
+        new Promise<UpdateActionResult>((resolve) => {
+          resolveInstall = resolve;
+        }),
+    );
+    const bridge: Partial<Goat2DesktopBridge> = {
+      getUpdateState: async () => makeState({ seq: 3 }),
+      onUpdateState: () => () => {},
+      installUpdate: installSpy,
+    };
+    const store = createDesktopUpdatesStore(() => bridge as Goat2DesktopBridge);
+    const unsub = store.subscribe(() => {});
+    await store.refresh();
+
+    // First click sets pendingAction synchronously at t=0ms.
+    const first = store.installUpdate();
+    expect(store.getStoreSnapshot().pendingAction?.kind).toBe("restart");
+    expect(describeDesktopUpdateStatus(store.getSnapshot(), "en", true)).toMatchObject({
+      busy: true,
+      actionLabel: "Restarting…",
+    });
+
+    // Second click while pending is ignored.
+    const second = await store.installUpdate();
+    expect(second).toBeNull();
+    expect(installSpy).toHaveBeenCalledTimes(1);
+
+    // Explicit refusal clears lock so button never gets stuck.
+    resolveInstall({ accepted: false, completed: false, state: makeState({ seq: 3 }) });
+    await first;
+    expect(store.getStoreSnapshot().pendingAction).toBeNull();
+
+    // Rejection clears lock and records actionError instead of swallowing it.
+    installSpy.mockRejectedValueOnce(new Error("IPC channel unavailable"));
+    const failed = await store.installUpdate();
+    expect(failed).toBeNull();
+    expect(store.getStoreSnapshot().pendingAction).toBeNull();
+    expect(store.getStoreSnapshot().actionError).toContain("IPC channel unavailable");
+    unsub();
+  });
+
+  it("RestartActiveWorkDialog places safe initial focus on 'Restart after runs finish'", async () => {
+    const installSpy = vi.fn(async () => ({ accepted: true, completed: true, state: makeState() }));
+    const bridge: Partial<Goat2DesktopBridge> = {
+      getUpdateState: async () =>
+        makeState({
+          status: "restarting_confirm_active",
+          restart: { attemptId: "a1", startedAtMs: 1000, deadlineMs: 16000, activeWorkCount: 2, preStaged: true },
+        }),
+      onUpdateState: () => () => {},
+      installUpdate: installSpy,
+    };
+    const store = createDesktopUpdatesStore(() => bridge as Goat2DesktopBridge);
+    await store.refresh();
+
+    const mounted = mount(<RestartActiveWorkDialog store={store} />);
+    const deferBtn = document.querySelector("[data-restart-confirm-defer]");
+    const forceBtn = document.querySelector("[data-restart-confirm-force]");
+    expect(deferBtn).not.toBeNull();
+    expect(forceBtn).not.toBeNull();
+    expect(deferBtn?.getAttribute("data-slot")).toBe("dialog-action");
+    expect(forceBtn?.getAttribute("data-slot")).not.toBe("dialog-action");
+
+    act(() => {
+      (deferBtn as HTMLButtonElement).click();
+    });
+    expect(installSpy).toHaveBeenCalledWith({ mode: "when-work-finishes" });
+    mounted.unmount();
+  });
+
+  it("RestartProgressOverlay transitions 0-500ms -> >5s elapsed -> >15s Escape Hatch bar", async () => {
+    let fakeClock = 10_000;
+    const forceQuitSpy = vi.fn(async () => ({ accepted: true, completed: true, state: makeState({ status: "relaunching" }) }));
+    const openLogSpy = vi.fn(async () => true);
+    let pushState: ((s: DesktopUpdateState) => void) | null = null;
+    const bridge: Partial<Goat2DesktopBridge> = {
+      getUpdateState: async () =>
+        makeState({
+          seq: 1,
+          status: "restarting_stopping_work",
+          restart: { attemptId: "a2", startedAtMs: 10_000, deadlineMs: 25_000, activeWorkCount: 0, stoppingStep: "pausing_runs", preStaged: true },
+        }),
+      onUpdateState: (listener) => {
+        pushState = listener;
+        return () => { pushState = null; };
+      },
+      forceQuitAndRelaunchUpdate: forceQuitSpy,
+      openUpdateLog: openLogSpy,
+    };
+    const store = createDesktopUpdatesStore(() => bridge as Goat2DesktopBridge);
+    await store.refresh();
+
+    const mounted = mount(<RestartProgressOverlay store={store} nowMs={() => fakeClock} />);
+    expect(document.querySelector("[data-restart-step-copy]")?.textContent).toContain("Stopping active tasks");
+    expect(document.querySelector("[data-restart-elapsed]")).toBeNull();
+    expect(document.querySelector("[data-restart-escape-hatch]")).toBeNull();
+
+    // >5s reveals elapsed counter and cancel button.
+    fakeClock = 16_500;
+    act(() => {
+      pushState?.(
+        makeState({
+          seq: 2,
+          status: "restarting_stopping_work",
+          restart: { attemptId: "a2", startedAtMs: 10_000, deadlineMs: 25_000, activeWorkCount: 0, stoppingStep: "flushing_threads", preStaged: true },
+        }),
+      );
+    });
+    mounted.rerender(<RestartProgressOverlay store={store} nowMs={() => fakeClock} />);
+    expect(document.querySelector("[data-restart-elapsed]")?.textContent).toContain("6s");
+    expect(document.querySelector("[data-restart-overlay-cancel]")).not.toBeNull();
+
+    // >15s / stalled reveals Escape Hatch bar.
+    fakeClock = 26_000;
+    act(() => {
+      pushState?.(
+        makeState({
+          seq: 3,
+          status: "restarting_stopping_work",
+          restart: { attemptId: "a2", startedAtMs: 10_000, deadlineMs: 25_000, activeWorkCount: 0, stoppingStep: "closing_helpers", preStaged: true, stalled: true },
+        }),
+      );
+    });
+    mounted.rerender(<RestartProgressOverlay store={store} nowMs={() => fakeClock} />);
+    expect(document.querySelector("[data-restart-escape-hatch]")).not.toBeNull();
+    act(() => {
+      (document.querySelector("[data-restart-force-quit]") as HTMLButtonElement).click();
+      (document.querySelector("[data-restart-open-log]") as HTMLButtonElement).click();
+    });
+    expect(forceQuitSpy).toHaveBeenCalledTimes(1);
+    expect(openLogSpy).toHaveBeenCalledTimes(1);
+    mounted.unmount();
+  });
+
+  it("ConfirmUpdateWorkspace emits one-time 'Updated to vX.Y.Z' toast with What's changed action", async () => {
+    const notifyApplied = vi.fn();
+    const onOpenAbout = vi.fn();
+    (window as { goat2Desktop?: Partial<Goat2DesktopBridge> }).goat2Desktop = {
+      confirmUpdateWorkspace: async () => ({
+        confirmed: true,
+        appliedUpdate: { fromVersion: "2.0.0", targetVersion: "2.1.0", releaseNotes: [] },
+      }),
+    };
+    const mounted = mount(
+      <ConfirmUpdateWorkspace onOpenAboutUpdates={onOpenAbout} notifyApplied={notifyApplied} />,
+    );
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(notifyApplied).toHaveBeenCalledTimes(1);
+    expect(notifyApplied).toHaveBeenCalledWith(
+      { fromVersion: "2.0.0", targetVersion: "2.1.0", releaseNotes: [] },
+      onOpenAbout,
+    );
+    mounted.unmount();
+  });
+
+  it("UpdateRecoveryBanner renders role=alert for unlinked bundle and enforces 500ms accidental-click guard", async () => {
+    let fakeClock = 50_000;
+    const forceQuitSpy = vi.fn(async () => ({ accepted: true, completed: true, state: makeState({ status: "relaunching" }) }));
+    const bridge: Partial<Goat2DesktopBridge> = {
+      getUpdateState: async () => makeState({ status: "unlinked_bundle_restart_required" }),
+      onUpdateState: () => () => {},
+      forceQuitAndRelaunchUpdate: forceQuitSpy,
+    };
+    const store = createDesktopUpdatesStore(() => bridge as Goat2DesktopBridge);
+    await store.refresh();
+
+    const mounted = mount(<UpdateRecoveryBanner store={store} nowMs={() => fakeClock} />);
+    const banner = document.querySelector("[data-update-recovery-banner='unlinked']");
+    expect(banner?.getAttribute("role")).toBe("alert");
+    const btn = document.querySelector("[data-recovery-quit-reopen]") as HTMLButtonElement;
+
+    // Click within 500ms of mount is guarded against accidental clicks.
+    act(() => { btn.click(); });
+    expect(forceQuitSpy).not.toHaveBeenCalled();
+
+    // Click after 500ms fires cleanly.
+    fakeClock += 600;
+    act(() => { btn.click(); });
+    expect(forceQuitSpy).toHaveBeenCalledTimes(1);
+    mounted.unmount();
+  });
+});

@@ -119,20 +119,18 @@ describe("detectUpdateEnvironment", () => {
     });
     assert.match(needsAdmin ?? "", /administrator/i);
 
-    // Non-darwin and unpackaged builds return undefined
-    assert.equal(
-      detectDesktopUpdateInstallationNotice({
-        platform: "linux",
-        isPackaged: true,
-        execPath: "/opt/goat2/goat2",
-        probes: {
-          accessSync: () => {
-            throw makeErrno("EACCES");
-          },
+    // L7: Linux read-only system directory emits guidance; unpackaged builds return undefined
+    const linuxReadOnly = detectDesktopUpdateInstallationNotice({
+      platform: "linux",
+      isPackaged: true,
+      execPath: "/opt/goat2/goat2",
+      probes: {
+        accessSync: () => {
+          throw makeErrno("EACCES");
         },
-      }),
-      undefined,
-    );
+      },
+    });
+    assert.match(linuxReadOnly ?? "", /read-only|package manager/i);
     assert.equal(
       detectDesktopUpdateInstallationNotice({
         platform: "darwin",

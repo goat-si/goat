@@ -28,6 +28,8 @@
   "fleetUpdates.desktopApp.readyPaused": "Загружено. Автообновления выключены.",
   "fleetUpdates.desktopApp.readyWaiting": "Загружено. GOAT перезапустится и установит его, когда запущенные треды завершатся.",
   "fleetUpdates.desktopApp.restart": "Перезапустить и обновить",
+  "fleetUpdates.desktopApp.restarting": "Перезапуск…",
+  "fleetUpdates.desktopApp.staging": "Подготовка обновления…",
   "fleetUpdates.desktopApp.upToDate": "Актуальная версия",
   "fleetUpdates.desktopApp.updatesItselfHere": "Приложение на этой машине обновляется само.",
   "fleetUpdates.desktopApp.updatesItselfThere": "Приложение на той машине обновляется само.",

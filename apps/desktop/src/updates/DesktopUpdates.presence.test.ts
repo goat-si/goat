@@ -67,7 +67,7 @@ test("an automatic install the handoff defers re-arms without an error", async (
   await updates.check();
   await updates.download();
   await until(() => installs(feed) === 2, "the retry after the deferred handoff");
-  assert.equal(updates.getState().status, "downloaded");
+  assert.equal(updates.getState().status, "relaunching");
   assert.equal(updates.getState().message, null);
   assert.equal(storage.installTarget, "1.1.0", "the retry that went through wrote its record");
   assert.deepEqual(feed.installRequests, [{ automatic: true }, { automatic: true }]);

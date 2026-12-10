@@ -72,10 +72,23 @@ export type DesktopUpdateStatus =
   | "idle"
   | "checking"
   | "up-to-date"
+  | "up_to_date"
   | "available"
   | "downloading"
+  | "staging"
+  | "ready"
   | "downloaded"
-  | "error";
+  | "restarting_confirm_active"
+  | "restarting_stopping_work"
+  | "restarting_swapping"
+  | "relaunching"
+  | "error"
+  | "error_retryable"
+  | "error_permission"
+  | "error_disk_space"
+  | "error_translocated_or_readonly"
+  | "timeout_stalled"
+  | "unlinked_bundle_restart_required";
 
 export type DesktopRuntimeArch = "arm64" | "x64" | "other";
 export type DesktopTheme = "light" | "dark" | "system";
@@ -87,11 +100,66 @@ export const DesktopUpdateStatusSchema = Schema.Literals([
   "idle",
   "checking",
   "up-to-date",
+  "up_to_date",
   "available",
   "downloading",
+  "staging",
+  "ready",
   "downloaded",
+  "restarting_confirm_active",
+  "restarting_stopping_work",
+  "restarting_swapping",
+  "relaunching",
   "error",
+  "error_retryable",
+  "error_permission",
+  "error_disk_space",
+  "error_translocated_or_readonly",
+  "timeout_stalled",
+  "unlinked_bundle_restart_required",
 ]);
+
+export const DesktopUpdateStagingSubPhaseSchema = Schema.Literals([
+  "mounting",
+  "extracting",
+  "verifying_signature",
+  "preplacing",
+  "cleaning",
+]);
+export type DesktopUpdateStagingSubPhase = typeof DesktopUpdateStagingSubPhaseSchema.Type;
+
+export const DesktopUpdateProgressSchema = Schema.Struct({
+  percent: Schema.NullOr(Schema.Number),
+  transferredBytes: Schema.optionalKey(Schema.Number),
+  totalBytes: Schema.optionalKey(Schema.Number),
+  bytesPerSecond: Schema.optionalKey(Schema.Number),
+});
+export type DesktopUpdateProgress = typeof DesktopUpdateProgressSchema.Type;
+
+export const DesktopUpdateRestartPhaseSchema = Schema.Struct({
+  attemptId: Schema.String,
+  startedAtMs: Schema.Number,
+  deadlineMs: Schema.Number,
+  activeWorkCount: Schema.NullOr(Schema.Number),
+  activeWorkLabel: Schema.optionalKey(Schema.String),
+  stoppingStep: Schema.optionalKey(
+    Schema.Literals(["pausing_runs", "flushing_threads", "closing_helpers", "swapping"]),
+  ),
+  preStaged: Schema.Boolean,
+  stalled: Schema.optionalKey(Schema.Boolean),
+});
+export type DesktopUpdateRestartPhase = typeof DesktopUpdateRestartPhaseSchema.Type;
+
+export const DesktopUpdateErrorDetailSchema = Schema.Struct({
+  context: Schema.Literals(["check", "download", "stage", "restart", "environment"]),
+  code: Schema.NullOr(Schema.String),
+  message: Schema.String,
+  requiredBytes: Schema.optionalKey(Schema.Number),
+  availableBytes: Schema.optionalKey(Schema.Number),
+  logPath: Schema.optionalKey(Schema.String),
+  manualDownloadVersion: Schema.optionalKey(Schema.String),
+});
+export type DesktopUpdateErrorDetail = typeof DesktopUpdateErrorDetailSchema.Type;
 export const DesktopRuntimeArchSchema = Schema.Literals(["arm64", "x64", "other"]);
 export const DesktopThemeSchema = Schema.Literals(["light", "dark", "system"]);
 export const DesktopUpdateChannelSchema = Schema.Literals(["latest", "nightly"]);
@@ -215,9 +283,22 @@ export const DesktopUpdateInstallPolicySchema = Schema.Literals([
 ]);
 export type DesktopUpdateInstallPolicy = typeof DesktopUpdateInstallPolicySchema.Type;
 
+export interface AppliedDesktopUpdateInfo {
+  readonly fromVersion: string;
+  readonly targetVersion: string;
+  readonly releaseNotes: ReadonlyArray<DesktopUpdateReleaseNote>;
+}
+
+export interface ConfirmUpdateWorkspaceResult {
+  readonly confirmed: boolean;
+  readonly appliedUpdate?: AppliedDesktopUpdateInfo;
+}
+
 export interface DesktopUpdateState {
+  epoch?: string;
+  seq?: number;
   installPolicy: DesktopUpdateInstallPolicy;
-  pendingRestartReason: null | "busy" | "unknown" | "paused";
+  pendingRestartReason: null | "running-work" | "busy" | "unknown" | "paused";
   pendingUpdate: null | {
     readonly version: string;
     readonly channel: DesktopUpdateChannel;
@@ -233,6 +314,13 @@ export interface DesktopUpdateState {
   runningUnderArm64Translation: boolean;
   availableVersion: string | null;
   downloadedVersion: string | null;
+  stagedVersion?: string | null;
+  stagingPhase?: DesktopUpdateStagingSubPhase | null;
+  preStaged?: boolean;
+  progress?: DesktopUpdateProgress | null;
+  restart?: DesktopUpdateRestartPhase | null;
+  errorDetail?: DesktopUpdateErrorDetail | null;
+  lastAppliedUpdate?: AppliedDesktopUpdateInfo;
   releaseNotes: ReadonlyArray<DesktopUpdateReleaseNote>;
   omittedReleaseCount: number;
   downloadPercent: number | null;
@@ -274,13 +362,26 @@ export const DesktopUpdatePendingRecordSchema = Schema.NullOr(
   }),
 );
 
+export const AppliedDesktopUpdateInfoSchema = Schema.Struct({
+  fromVersion: Schema.String,
+  targetVersion: Schema.String,
+  releaseNotes: Schema.Array(DesktopUpdateReleaseNoteSchema),
+});
+
+export const ConfirmUpdateWorkspaceResultSchema = Schema.Struct({
+  confirmed: Schema.Boolean,
+  appliedUpdate: Schema.optionalKey(AppliedDesktopUpdateInfoSchema),
+});
+
 export const DesktopUpdateStateSchema = Schema.Struct({
+  epoch: Schema.optionalKey(Schema.String),
+  seq: Schema.optionalKey(Schema.Number),
   // These four fields arrived with automatic updates; defaults keep reports from
   // older desktops and servers decodable during a version transition.
   installPolicy: DesktopUpdateInstallPolicySchema.pipe(
     Schema.withDecodingDefault(Effect.succeed("restart-when-idle" as const)),
   ),
-  pendingRestartReason: Schema.NullOr(Schema.Literals(["busy", "unknown", "paused"])).pipe(
+  pendingRestartReason: Schema.NullOr(Schema.Literals(["running-work", "busy", "unknown", "paused"])).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
   pendingUpdate: DesktopUpdatePendingRecordSchema.pipe(
@@ -298,6 +399,13 @@ export const DesktopUpdateStateSchema = Schema.Struct({
   runningUnderArm64Translation: Schema.Boolean,
   availableVersion: Schema.NullOr(Schema.String),
   downloadedVersion: Schema.NullOr(Schema.String),
+  stagedVersion: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  stagingPhase: Schema.optionalKey(Schema.NullOr(DesktopUpdateStagingSubPhaseSchema)),
+  preStaged: Schema.optionalKey(Schema.Boolean),
+  progress: Schema.optionalKey(Schema.NullOr(DesktopUpdateProgressSchema)),
+  restart: Schema.optionalKey(Schema.NullOr(DesktopUpdateRestartPhaseSchema)),
+  errorDetail: Schema.optionalKey(Schema.NullOr(DesktopUpdateErrorDetailSchema)),
+  lastAppliedUpdate: Schema.optionalKey(AppliedDesktopUpdateInfoSchema),
   releaseNotes: Schema.Array(DesktopUpdateReleaseNoteSchema),
   omittedReleaseCount: Schema.Number,
   downloadPercent: Schema.NullOr(Schema.Number),

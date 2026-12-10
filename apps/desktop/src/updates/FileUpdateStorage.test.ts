@@ -166,10 +166,13 @@ describe("FileUpdateStorage", () => {
     assert.equal(await relaunched.readNotAppliedInstallVersion(), null);
     assert.equal(existsSync(recordPath), true);
 
-    assert.equal(await relaunched.confirmWorkspaceMounted(), true);
+    assert.deepEqual(await relaunched.confirmWorkspaceMounted(), {
+      confirmed: true,
+      appliedUpdate: { fromVersion: "1.0.0", targetVersion: "1.1.0", releaseNotes: [] },
+    });
     assert.equal(existsSync(recordPath), false);
     // A repeated acknowledgement is harmless.
-    assert.equal(await relaunched.confirmWorkspaceMounted(), false);
+    assert.deepEqual(await relaunched.confirmWorkspaceMounted(), { confirmed: false });
   });
 
   it("never lets a late workspace acknowledgement remove the next install's record", async () => {
@@ -180,7 +183,7 @@ describe("FileUpdateStorage", () => {
     await updated.readNotAppliedInstallVersion();
 
     await updated.writeInstallRecord("1.2.0");
-    assert.equal(await updated.confirmWorkspaceMounted(), false);
+    assert.deepEqual(await updated.confirmWorkspaceMounted(), { confirmed: false });
     assert.deepEqual(JSON.parse(await readFile(recordPath, "utf8")), { fromVersion: "1.1.0", targetVersion: "1.2.0" });
   });
 
@@ -188,9 +191,9 @@ describe("FileUpdateStorage", () => {
     const dir = await makeTempDir();
     const recordPath = join(dir, DESKTOP_UPDATE_INSTALL_RECORD_FILE);
     const running = createFileUpdateStorage(dir, "1.1.0");
-    assert.equal(await running.confirmWorkspaceMounted(), false);
+    assert.deepEqual(await running.confirmWorkspaceMounted(), { confirmed: false });
     await writeFile(recordPath, "{not json");
-    assert.equal(await running.confirmWorkspaceMounted(), false);
+    assert.deepEqual(await running.confirmWorkspaceMounted(), { confirmed: false });
     assert.equal(existsSync(recordPath), true);
   });
 

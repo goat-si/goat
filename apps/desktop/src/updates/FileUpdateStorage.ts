@@ -4,7 +4,8 @@ import { readFileSync } from "node:fs";
 import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { DesktopUpdateChannel } from "./updateChannels.ts";
-import type { DesktopUpdateState } from "./updateMachine.ts";
+import type { DesktopUpdateReleaseNote } from "./releaseNotes.ts";
+import type { ConfirmUpdateWorkspaceResult, DesktopUpdateState } from "./updateMachine.ts";
 import { makeUpdateInstallRecord, type InstallRecordPort } from "./updateInstallRecord.ts";
 import type { PendingUpdate, UpdateStoragePort } from "./UpdateStoragePort.ts";
 import { readWindowsInstallResult, type WindowsInstallResult } from "./windowsUpdateInstaller.ts";
@@ -140,16 +141,16 @@ export class FileUpdateStorage implements UpdateStoragePort {
     return readWindowsInstallResult(this.directory);
   }
 
-  async writeInstallRecord(targetVersion: string): Promise<void> {
+  async writeInstallRecord(targetVersion: string, releaseNotes?: readonly DesktopUpdateReleaseNote[]): Promise<void> {
     await mkdir(this.directory, { recursive: true });
-    await this.installRecord.writeInstallRecord(targetVersion);
+    await this.installRecord.writeInstallRecord(targetVersion, releaseNotes);
   }
 
   async removeInstallRecord(): Promise<void> {
     await this.installRecord.removeInstallRecord();
   }
 
-  async confirmWorkspaceMounted(): Promise<boolean> {
+  async confirmWorkspaceMounted(): Promise<ConfirmUpdateWorkspaceResult> {
     return this.installRecord.confirmWorkspaceMounted();
   }
 

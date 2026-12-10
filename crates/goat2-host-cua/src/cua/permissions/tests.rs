@@ -1865,3 +1865,67 @@ fn linux_preflight_names_the_driver_dependent_blocks() {
     });
     assert_eq!(headless.blocking_code, Some("no_display"));
 }
+
+#[test]
+fn unlinked_bundle_lookup_emits_bundle_unlinked_error_and_fails_closed() {
+    let (tcc, path) =
+        HostTcc::from_responsible_lookup(4242, ExecutableLookup::Unlinked { errno: 2 }, |_| {
+            unreachable!("signature reader must not run for unlinked executable")
+        });
+    assert_eq!(
+        tcc,
+        HostTcc::UnlinkedBundle {
+            pid: 4242,
+            last_errno: 2
+        }
+    );
+    assert!(path.is_none());
+    assert!(!tcc.is_goat_app());
+    assert!(!tcc.is_goat_app_with_mode(BundleTrustMode::StrictTeamPin));
+
+    let status = answer(true, true, 4242);
+    assert!(!status.host_attributed(&tcc));
+
+    let err = status
+        .not_ready_for_os("GOAT 2", &tcc, "macos")
+        .expect("unlinked bundle must fail closed");
+    assert_eq!(err.code, crate::api::ErrorCode::Unavailable);
+    assert_eq!(err.reason, "computer_use_bundle_unlinked");
+    let details = err.details.expect("details present");
+    assert_eq!(details["reason"], "bundle_unlinked_or_moved");
+    assert_eq!(details["pid"], 4242);
+    assert_eq!(details["lastErrno"], 2);
+    let next_step = details["nextStep"].as_str().expect("nextStep string");
+    assert!(next_step.contains("updated or moved on disk"));
+    assert!(next_step.contains("Quit and reopen GOAT 2"));
+    assert!(!next_step.contains("terminal"));
+}
+
+#[test]
+fn boot_baseline_detects_atomic_inode_swap_before_first_cua_probe() {
+    let exe_path = std::path::PathBuf::from("/Applications/GOAT 2.app/Contents/MacOS/GOAT 2");
+    let boot = (
+        4242u32,
+        super::status::ExeIdentity {
+            path: exe_path.clone(),
+            dev_ino: Some((1, 1001)),
+        },
+    );
+    assert!(!super::status::boot_baseline_drifted(
+        &boot,
+        4242,
+        &exe_path,
+        Some((1, 1001))
+    ));
+    // Atomic renameatx_np replaces the bundle at the exact same pathname with a new inode.
+    assert!(super::status::boot_baseline_drifted(
+        &boot,
+        4242,
+        &exe_path,
+        Some((1, 2002))
+    ));
+    // Unlinked pathname (ENOENT -> None) also triggers drift.
+    assert!(super::status::boot_baseline_drifted(
+        &boot, 4242, &exe_path, None
+    ));
+}

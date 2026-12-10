@@ -13,6 +13,7 @@
   "settings.about.noBuildStamp": "ビルドの詳細は、デスクトップアプリ以外では利用できません。",
   "settings.about.openSourceDescription": "GOAT が使用する依存ライブラリ、素材、オプションツールに関する通知です。",
   "settings.about.openSourceTitle": "オープンソースライセンス",
+  "settings.about.openUpdateLog": "更新ログを開く",
   "settings.about.releaseNotes.changesIn": "{version} の変更内容",
   "settings.about.releaseNotes.earlierReleases.one": "以前のリリース 1 件は表示されていません",
   "settings.about.releaseNotes.earlierReleases.other": "以前のリリース {count} 件は表示されていません",

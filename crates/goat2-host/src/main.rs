@@ -20,6 +20,10 @@ fn user_initiated_qos() {
 }
 
 fn main() {
+    if let Some(code) = goat2_host_kit::swap_exchange::maybe_run_from_args() {
+        std::process::exit(code);
+    }
+
     // `goat2-host --memory-embed-worker`: the out-of-process Bekko embedder the memory service
     // starts on demand (goat2_host_memory::embed_helper). It touches no host state.
     {

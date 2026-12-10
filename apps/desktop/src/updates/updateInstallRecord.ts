@@ -5,15 +5,54 @@
 // one at a time, and a confirmation removes only a record still awaiting this version, never the next install's.
 import { readFile, writeFile, rm } from "node:fs/promises";
 import { join } from "node:path";
+import type { DesktopUpdateReleaseNote } from "./releaseNotes.ts";
+import type { AppliedDesktopUpdateInfo, ConfirmUpdateWorkspaceResult } from "./updateMachine.ts";
+
 export const DESKTOP_UPDATE_INSTALL_RECORD_FILE = "desktop-update-install.json";
-export interface InstallRecord { fromVersion: string; targetVersion: string; phase?: "awaiting-workspace" }
+
+export interface InstallRecord {
+  fromVersion: string;
+  targetVersion: string;
+  phase?: "awaiting-workspace";
+  releaseNotes?: readonly DesktopUpdateReleaseNote[];
+}
+
 export interface InstallRecordPort {
   readNotAppliedInstallVersion(): Promise<string | null>;
-  writeInstallRecord(targetVersion: string): Promise<void>;
+  writeInstallRecord(targetVersion: string, releaseNotes?: readonly DesktopUpdateReleaseNote[]): Promise<void>;
   removeInstallRecord(): Promise<void>;
-  /** The updated workspace mounted: removes a record awaiting this version. True when one was removed. */
-  confirmWorkspaceMounted(): Promise<boolean>;
+  /** The updated workspace mounted: removes a record awaiting this version and returns applied update metadata. */
+  confirmWorkspaceMounted(): Promise<ConfirmUpdateWorkspaceResult>;
 }
+
+function sanitizeReleaseNotes(raw: unknown): readonly DesktopUpdateReleaseNote[] {
+  if (!Array.isArray(raw)) return [];
+  const out: DesktopUpdateReleaseNote[] = [];
+  for (const entry of raw) {
+    if (typeof entry !== "object" || entry === null || Array.isArray(entry)) continue;
+    const item = entry as Record<string, unknown>;
+    if (
+      typeof item["version"] !== "string" ||
+      !Array.isArray(item["items"]) ||
+      !item["items"].every((line) => typeof line === "string") ||
+      typeof item["totalItems"] !== "number" ||
+      !Number.isFinite(item["totalItems"]) ||
+      item["totalItems"] < 0
+    ) {
+      continue;
+    }
+    out.push({
+      version: item["version"],
+      items: item["items"],
+      totalItems: item["totalItems"],
+      ...(typeof item["releasedAt"] === "string" ? { releasedAt: item["releasedAt"] } : {}),
+      ...(typeof item["intro"] === "string" ? { intro: item["intro"] } : {}),
+      ...(typeof item["stats"] === "string" ? { stats: item["stats"] } : {}),
+    });
+  }
+  return out;
+}
+
 export function makeUpdateInstallRecord(directory: string, appVersion: string): InstallRecordPort {
   const path = join(directory, DESKTOP_UPDATE_INSTALL_RECORD_FILE);
   let queue: Promise<unknown> = Promise.resolve();
@@ -33,13 +72,27 @@ export function makeUpdateInstallRecord(directory: string, appVersion: string): 
       return null;
     }
     if (!record || typeof record !== "object") return null;
-    const { fromVersion, targetVersion, phase } = record as Partial<InstallRecord>;
+    const { fromVersion, targetVersion, phase, releaseNotes } = record as Partial<InstallRecord>;
     if (typeof fromVersion !== "string" || typeof targetVersion !== "string") return null;
-    return phase === "awaiting-workspace" ? { fromVersion, targetVersion, phase } : { fromVersion, targetVersion };
+    const notes = sanitizeReleaseNotes(releaseNotes);
+    return {
+      fromVersion,
+      targetVersion,
+      ...(phase === "awaiting-workspace" ? { phase } : {}),
+      ...(notes.length > 0 ? { releaseNotes: notes } : {}),
+    };
   };
   return {
-    writeInstallRecord: (targetVersion) =>
-      serial(async () => { await writeFile(path, JSON.stringify({ fromVersion: appVersion, targetVersion })); }),
+    writeInstallRecord: (targetVersion, releaseNotes) =>
+      serial(async () => {
+        const notes = sanitizeReleaseNotes(releaseNotes);
+        const payload: InstallRecord = {
+          fromVersion: appVersion,
+          targetVersion,
+          ...(notes.length > 0 ? { releaseNotes: notes } : {}),
+        };
+        await writeFile(path, JSON.stringify(payload));
+      }),
     removeInstallRecord: () => serial(remove),
     readNotAppliedInstallVersion: () =>
       serial(async () => {
@@ -56,11 +109,18 @@ export function makeUpdateInstallRecord(directory: string, appVersion: string): 
         return null;
       }),
     confirmWorkspaceMounted: () =>
-      serial(async () => {
+      serial(async (): Promise<ConfirmUpdateWorkspaceResult> => {
         const record = await read();
-        if (!record || record.phase !== "awaiting-workspace" || record.targetVersion !== appVersion) return false;
+        if (!record || record.phase !== "awaiting-workspace" || record.targetVersion !== appVersion) {
+          return { confirmed: false };
+        }
         await remove();
-        return true;
+        const appliedUpdate: AppliedDesktopUpdateInfo = {
+          fromVersion: record.fromVersion,
+          targetVersion: record.targetVersion,
+          releaseNotes: record.releaseNotes ?? [],
+        };
+        return { confirmed: true, appliedUpdate };
       }),
   };
 }

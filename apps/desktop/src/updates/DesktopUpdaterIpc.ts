@@ -3,7 +3,12 @@ import { IPC_CHANNELS } from "../ipcChannels.ts";
 import type { DesktopUpdateInstallPolicy, DesktopUpdates, UpdateActionResult } from "./DesktopUpdates.ts";
 import { isDesktopUpdateChannel, isDesktopUpdateInstallPolicy } from "./FileUpdateStorage.ts";
 import type { DesktopUpdateChannel } from "./updateChannels.ts";
-import type { DesktopUpdateState } from "./updateMachine.ts";
+import type {
+  ConfirmUpdateWorkspaceResult,
+  DesktopUpdateInstallMode,
+  DesktopUpdateInstallRequest,
+  DesktopUpdateState,
+} from "./updateMachine.ts";
 
 export interface UpdaterIpcEvent {
   readonly sender: unknown;
@@ -28,7 +33,11 @@ export interface InstallDesktopUpdaterIpcOptions<TEvent extends UpdaterIpcEvent 
   readonly updates: Pick<
     DesktopUpdates,
     "getState" | "setChannel" | "setInstallPolicy" | "check" | "download" | "install" | "subscribe" | "dispose"
-  >;
+  > & {
+    readonly forceQuitAndRelaunch?: () => Promise<UpdateActionResult>;
+    readonly dismissPostUpdate?: () => DesktopUpdateState;
+    readonly noteAppliedUpdate?: (applied: NonNullable<ConfirmUpdateWorkspaceResult["appliedUpdate"]>) => void;
+  };
   /** Build's default channel: enforces Dev lock-in (Dev cannot leave "dev"; non-Dev cannot enter "dev"). */
   readonly buildDefaultChannel?: DesktopUpdateChannel;
   /** GOAT 2 (Nightly): the build cannot leave its default channel at all. */
@@ -39,7 +48,9 @@ export interface InstallDesktopUpdaterIpcOptions<TEvent extends UpdaterIpcEvent 
   readonly onChannelChanged?: (channel: DesktopUpdateChannel) => Promise<void> | void;
   readonly onInstallPolicyChanged?: (policy: DesktopUpdateInstallPolicy) => Promise<void> | void;
   /** The workspace window mounted after an update applied (GOAT 1 #3992): clears the awaiting-workspace install record. */
-  readonly confirmWorkspaceMounted?: () => Promise<boolean>;
+  readonly confirmWorkspaceMounted?: () => Promise<ConfirmUpdateWorkspaceResult | boolean>;
+  /** Reveals or opens the swap/install helper log file. */
+  readonly openUpdateLog?: () => Promise<boolean>;
   readonly onDispose?: () => void;
   readonly log?: (line: string) => void;
 }
@@ -50,6 +61,45 @@ export interface DesktopUpdaterIpcController {
   dispose(): void;
 }
 
+const VALID_INSTALL_MODES = new Set<DesktopUpdateInstallMode>([
+  "interactive",
+  "force",
+  "when-work-finishes",
+  "cancel",
+]);
+
+function parseInstallRequest(raw: unknown): DesktopUpdateInstallRequest | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw !== "object" || Array.isArray(raw)) {
+    throw new UpdateDiagnostic("updateDiagnostic77", { v1: "invalid update install request" });
+  }
+  const obj = raw as Record<string, unknown>;
+  let mode: DesktopUpdateInstallMode | undefined;
+  if (obj["mode"] !== undefined) {
+    if (typeof obj["mode"] !== "string" || !VALID_INSTALL_MODES.has(obj["mode"] as DesktopUpdateInstallMode)) {
+      throw new UpdateDiagnostic("updateDiagnostic77", { v1: "invalid update install mode" });
+    }
+    mode = obj["mode"] as DesktopUpdateInstallMode;
+  }
+  let attemptId: string | undefined;
+  if (obj["attemptId"] !== undefined) {
+    if (typeof obj["attemptId"] !== "string" || obj["attemptId"].length === 0 || obj["attemptId"].length > 128) {
+      throw new UpdateDiagnostic("updateDiagnostic77", { v1: "invalid update attemptId" });
+    }
+    attemptId = obj["attemptId"];
+  }
+  return {
+    ...(mode !== undefined ? { mode } : {}),
+    ...(attemptId !== undefined ? { attemptId } : {}),
+  };
+}
+
+function normalizeConfirmWorkspaceResult(raw: ConfirmUpdateWorkspaceResult | boolean | undefined): ConfirmUpdateWorkspaceResult {
+  if (typeof raw === "boolean") return { confirmed: raw };
+  if (raw && typeof raw === "object" && typeof raw.confirmed === "boolean") return raw;
+  return { confirmed: false };
+}
+
 const HANDLED_UPDATE_CHANNELS = [
   IPC_CHANNELS.UPDATE_GET_STATE,
   IPC_CHANNELS.UPDATE_SET_CHANNEL,
@@ -57,6 +107,9 @@ const HANDLED_UPDATE_CHANNELS = [
   IPC_CHANNELS.UPDATE_CHECK,
   IPC_CHANNELS.UPDATE_DOWNLOAD,
   IPC_CHANNELS.UPDATE_INSTALL,
+  IPC_CHANNELS.UPDATE_FORCE_QUIT_AND_RELAUNCH,
+  IPC_CHANNELS.UPDATE_OPEN_LOG,
+  IPC_CHANNELS.UPDATE_DISMISS_POST_UPDATE,
   IPC_CHANNELS.UPDATE_CONFIRM_WORKSPACE,
 ] as const;
 
@@ -146,19 +199,55 @@ export function installDesktopUpdaterIpc<TEvent extends UpdaterIpcEvent = Update
 
   ipcMain.handle(
     IPC_CHANNELS.UPDATE_INSTALL,
-    async (event): Promise<UpdateActionResult> => {
+    async (event, rawRequest?: unknown): Promise<UpdateActionResult> => {
       assertTrusted(event);
-      if (options.beforeInstall !== undefined) {
+      const request = parseInstallRequest(rawRequest);
+      if (options.beforeInstall !== undefined && request?.mode !== "cancel") {
         await options.beforeInstall();
       }
-      return updates.install();
+      return updates.install(request);
     },
   );
 
-  ipcMain.handle(IPC_CHANNELS.UPDATE_CONFIRM_WORKSPACE, async (event): Promise<boolean> => {
-    assertTrusted(event);
-    return (await options.confirmWorkspaceMounted?.()) ?? false;
-  });
+  ipcMain.handle(
+    IPC_CHANNELS.UPDATE_FORCE_QUIT_AND_RELAUNCH,
+    async (event): Promise<UpdateActionResult> => {
+      assertTrusted(event);
+      if (typeof updates.forceQuitAndRelaunch === "function") {
+        return updates.forceQuitAndRelaunch();
+      }
+      return { accepted: false, completed: false, state: updates.getState() };
+    },
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.UPDATE_OPEN_LOG,
+    async (event): Promise<boolean> => {
+      assertTrusted(event);
+      return (await options.openUpdateLog?.()) ?? false;
+    },
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.UPDATE_DISMISS_POST_UPDATE,
+    (event): DesktopUpdateState => {
+      assertTrusted(event);
+      return updates.dismissPostUpdate?.() ?? updates.getState();
+    },
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.UPDATE_CONFIRM_WORKSPACE,
+    async (event): Promise<ConfirmUpdateWorkspaceResult> => {
+      assertTrusted(event);
+      const raw = await options.confirmWorkspaceMounted?.();
+      const result = normalizeConfirmWorkspaceResult(raw);
+      if (result.confirmed && result.appliedUpdate !== undefined) {
+        updates.noteAppliedUpdate?.(result.appliedUpdate);
+      }
+      return result;
+    },
+  );
 
   const sendStateToTarget = (target: UpdaterBroadcastTarget, state: DesktopUpdateState): void => {
     try {

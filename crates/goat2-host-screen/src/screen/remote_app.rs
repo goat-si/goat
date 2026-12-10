@@ -397,6 +397,10 @@ const KNOWN_REFUSALS: &[(&str, &str)] = &[
         "The other machine's computer use helper is not verified.",
     ),
     (
+        "computer_use_bundle_unlinked",
+        "GOAT 2 on the other machine was updated or moved on disk while running. Quit and reopen it to restore Computer Use permissions.",
+    ),
+    (
         "computer_use_helper_unreachable",
         "The other machine's computer use helper is not running.",
     ),

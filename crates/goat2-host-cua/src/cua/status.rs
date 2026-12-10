@@ -20,7 +20,9 @@ use goat2_contracts::{
 use serde_json::json;
 
 use super::driver::HelperApp;
-use super::permissions::grant_steps_for_os;
+use super::permissions::{
+    ExeIdentity, exe_identity_matches, grant_steps_for_os, read_path_dev_ino,
+};
 use super::{CuaDriver, DriverLaunch, HostTcc, Permission, PermissionStatus, manifest};
 
 /// The whole check (driver start, `check_permissions`, stop) gives up after this and answers
@@ -197,17 +199,73 @@ fn probed_input_monitoring(probe: &Probe, host: &HostTcc) -> Option<bool> {
     }
 }
 
-/// The host's responsible process and its verified bundle id, read once per process (codesign
-/// and plutil run with their own deadlines, off the async workers).
-async fn host_tcc() -> HostTcc {
-    static HOST: tokio::sync::OnceCell<HostTcc> = tokio::sync::OnceCell::const_new();
-    HOST.get_or_init(|| async {
-        tokio::task::spawn_blocking(HostTcc::current)
+#[derive(Debug, Clone)]
+struct CachedHostTcc {
+    tcc: HostTcc,
+    exe_identity: Option<ExeIdentity>,
+}
+
+/// Non-sticky cache for [HostTcc]: caches only verified positive `HostTcc::Responsible { bundle_id: Some(_), .. }`
+/// (or `HostTcc::NotApplicable`) and cheaply re-checks `symlink_metadata` `(dev, ino)` on the cached executable
+/// path so BOTH bundle unlinking (`ENOENT`) and atomic in-place bundle replacement (`renameatx_np` at the same
+/// pathname with a new inode) invalidate the cache immediately instead of staying stale.
+/// `HostTcc::UnlinkedBundle` and `HostTcc::Unknown` are NEVER permanently cached.
+#[derive(Default)]
+pub(crate) struct HostTccCache {
+    slot: tokio::sync::RwLock<Option<CachedHostTcc>>,
+}
+
+impl HostTccCache {
+    pub(crate) const fn new() -> Self {
+        Self {
+            slot: tokio::sync::RwLock::const_new(None),
+        }
+    }
+
+    pub(crate) async fn get_or_probe<F, P>(&self, probe: F, read_dev_ino: P) -> HostTcc
+    where
+        F: FnOnce() -> (HostTcc, Option<ExeIdentity>) + Send + 'static,
+        P: Fn(&std::path::Path) -> Option<(u64, u64)>,
+    {
+        let cached = { self.slot.read().await.clone() };
+        if let Some(cached) = cached {
+            let still_valid = match &cached.exe_identity {
+                Some(id) => exe_identity_matches(id, read_dev_ino(&id.path)),
+                None => true,
+            };
+            if still_valid {
+                return cached.tcc;
+            }
+            // Executable vanished or was atomically swapped (new dev/ino) after boot: invalidate and re-probe.
+            *self.slot.write().await = None;
+        }
+        let (tcc, exe_identity) = tokio::task::spawn_blocking(probe)
             .await
-            .unwrap_or(HostTcc::Unknown)
-    })
-    .await
-    .clone()
+            .unwrap_or((HostTcc::Unknown, None));
+        let should_cache = matches!(
+            &tcc,
+            HostTcc::NotApplicable
+                | HostTcc::Responsible {
+                    bundle_id: Some(_),
+                    ..
+                }
+        );
+        if should_cache {
+            *self.slot.write().await = Some(CachedHostTcc {
+                tcc: tcc.clone(),
+                exe_identity,
+            });
+        }
+        tcc
+    }
+}
+
+/// The host's responsible process and its verified bundle id (codesign and plutil run off the
+/// async workers; negative/unlinked results are never pinned permanently).
+async fn host_tcc() -> HostTcc {
+    static HOST: HostTccCache = HostTccCache::new();
+    HOST.get_or_probe(HostTcc::current_with_path, read_path_dev_ino)
+        .await
 }
 
 /// True only when host-side macOS Automation TCC probing is valid: macOS direct mode without a
@@ -426,6 +484,14 @@ pub fn answer_with_meta_for_os(
             Undetermined,
             Some(format!(
                 "The computer use driver in {app} did not answer. Quit and reopen {app}, then check again."
+            )),
+        ),
+        Probe::Answered(_) if matches!(host, HostTcc::UnlinkedBundle { .. }) => (
+            ComputerUseReadiness::IdentityUnverified,
+            Undetermined,
+            Undetermined,
+            Some(format!(
+                "{app} was updated or moved on disk while running. Quit and reopen {app} to restore Computer Use permissions."
             )),
         ),
         Probe::Answered(status)
@@ -1541,5 +1607,156 @@ mod tests {
         eprintln!("{}", serde_json::to_string(&p).unwrap());
         assert_ne!(p.state, ComputerUseReadiness::DriverUnavailable);
         wire(&p);
+    }
+
+    #[tokio::test]
+    async fn host_tcc_cache_never_pins_unlinked_bundle_and_rechecks_positive_path() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let cache = HostTccCache::new();
+        let probes = Arc::new(AtomicUsize::new(0));
+
+        // 1. UnlinkedBundle is never cached permanently.
+        let p1 = Arc::clone(&probes);
+        let first = cache
+            .get_or_probe(
+                move || {
+                    p1.fetch_add(1, Ordering::SeqCst);
+                    (
+                        HostTcc::UnlinkedBundle {
+                            pid: 77,
+                            last_errno: 2,
+                        },
+                        None,
+                    )
+                },
+                |_| Some((1, 100)),
+            )
+            .await;
+        assert_eq!(
+            first,
+            HostTcc::UnlinkedBundle {
+                pid: 77,
+                last_errno: 2
+            }
+        );
+
+        let p2 = Arc::clone(&probes);
+        let second = cache
+            .get_or_probe(
+                move || {
+                    p2.fetch_add(1, Ordering::SeqCst);
+                    (
+                        HostTcc::Responsible {
+                            pid: 77,
+                            bundle_id: Some("si.goat.goat2".into()),
+                            team_id: Some("U9ATA49N28".into()),
+                        },
+                        Some(ExeIdentity {
+                            path: std::path::PathBuf::from(
+                                "/Applications/GOAT 2.app/Contents/MacOS/GOAT 2",
+                            ),
+                            dev_ino: Some((1, 100)),
+                        }),
+                    )
+                },
+                |_| Some((1, 100)),
+            )
+            .await;
+        assert_eq!(probes.load(Ordering::SeqCst), 2);
+        assert!(matches!(
+            second,
+            HostTcc::Responsible {
+                bundle_id: Some(_),
+                ..
+            }
+        ));
+
+        // 2. While path still matches (dev, ino) on disk, positive Responsible answer is reused without re-probing.
+        let p3 = Arc::clone(&probes);
+        let third = cache
+            .get_or_probe(
+                move || {
+                    p3.fetch_add(1, Ordering::SeqCst);
+                    (HostTcc::Unknown, None)
+                },
+                |_| Some((1, 100)),
+            )
+            .await;
+        assert_eq!(probes.load(Ordering::SeqCst), 2);
+        assert_eq!(third, second);
+
+        // 3. Atomic bundle swap (same pathname, NEW inode (1, 200)) invalidates cache and re-probes!
+        let p4 = Arc::clone(&probes);
+        let swapped = cache
+            .get_or_probe(
+                move || {
+                    p4.fetch_add(1, Ordering::SeqCst);
+                    (
+                        HostTcc::UnlinkedBundle {
+                            pid: 77,
+                            last_errno: 2,
+                        },
+                        None,
+                    )
+                },
+                |_| Some((1, 200)),
+            )
+            .await;
+        assert_eq!(probes.load(Ordering::SeqCst), 3);
+        assert_eq!(
+            swapped,
+            HostTcc::UnlinkedBundle {
+                pid: 77,
+                last_errno: 2
+            }
+        );
+
+        // 4. Unlinked executable (None / ENOENT) also re-probes cleanly.
+        let p5 = Arc::clone(&probes);
+        let fourth = cache
+            .get_or_probe(
+                move || {
+                    p5.fetch_add(1, Ordering::SeqCst);
+                    (
+                        HostTcc::UnlinkedBundle {
+                            pid: 77,
+                            last_errno: 2,
+                        },
+                        None,
+                    )
+                },
+                |_| None,
+            )
+            .await;
+        assert_eq!(probes.load(Ordering::SeqCst), 4);
+        assert_eq!(
+            fourth,
+            HostTcc::UnlinkedBundle {
+                pid: 77,
+                last_errno: 2
+            }
+        );
+
+        // 4. answer_with_meta_for_os emits honest update-restart guidance, never terminal copy.
+        let perm_status: PermissionStatus = serde_json::from_value(json!({
+            "accessibility": true,
+            "screen_recording": true,
+            "source": { "attribution": "host", "embedded": true, "pid": 88, "responsible_pid": 77 }
+        }))
+        .unwrap();
+        let ans = answer_with_meta_for_os(
+            &Probe::Answered(perm_status),
+            &fourth,
+            100,
+            &StatusMeta::default(),
+            "macos",
+        );
+        assert_eq!(ans.state, ComputerUseReadiness::IdentityUnverified);
+        let step = ans.next_step.expect("next_step present");
+        assert!(step.contains("updated or moved on disk"));
+        assert!(step.contains("Quit and reopen"));
+        assert!(!step.contains("terminal"));
     }
 }

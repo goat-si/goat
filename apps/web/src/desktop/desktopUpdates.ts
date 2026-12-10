@@ -2,7 +2,9 @@ import { useSyncExternalStore } from "react";
 import type {
   DesktopUpdateChannel,
   DesktopUpdateInstallPolicy,
+  DesktopUpdateInstallRequest,
   DesktopUpdateState,
+  DesktopUpdateStatus,
   Goat2DesktopBridge,
   UpdateActionResult,
 } from "../env.d.ts";
@@ -19,6 +21,49 @@ export interface DesktopUpdateStatusSummary {
   readonly manualDownload?: { readonly version: string; readonly url: string };
   /** Why the last update did not install, as the Windows installer said (#4262); shown as an error line. */
   readonly failureNotice?: string;
+  /** True when the update log can be opened for troubleshooting. */
+  readonly canOpenLog?: boolean;
+}
+
+export interface PendingRestartAction {
+  readonly kind: "restart";
+  readonly requestGen: number;
+  readonly baselineSeq: number;
+  readonly startedAtMs: number;
+}
+
+export interface DesktopUpdatesSnapshot {
+  readonly state: DesktopUpdateState | null;
+  readonly pendingAction: PendingRestartAction | null;
+  readonly actionError: string | null;
+}
+
+export function isReadyDesktopUpdateStatus(status: DesktopUpdateStatus | undefined): boolean {
+  return status === "ready" || status === "downloaded";
+}
+
+function isUpToDateDesktopUpdateStatus(status: DesktopUpdateStatus | undefined): boolean {
+  return status === "up-to-date" || status === "up_to_date";
+}
+
+export function isRestartingDesktopUpdateStatus(status: DesktopUpdateStatus | undefined): boolean {
+  return (
+    status === "restarting_confirm_active" ||
+    status === "restarting_stopping_work" ||
+    status === "restarting_swapping" ||
+    status === "relaunching"
+  );
+}
+
+function isErrorDesktopUpdateStatus(status: DesktopUpdateStatus | undefined): boolean {
+  return (
+    status === "error" ||
+    status === "error_retryable" ||
+    status === "error_permission" ||
+    status === "error_disk_space" ||
+    status === "error_translocated_or_readonly" ||
+    status === "timeout_stalled"
+  );
 }
 
 // GOAT 2 releases publish to goat-si/goat2-releases under goat2-v<version> (.github/workflows/goat2-release.yml).
@@ -26,16 +71,10 @@ export function desktopReleasePageUrl(version: string): string {
   return `https://github.com/goat-si/goat2-releases/releases/tag/goat2-v${encodeURIComponent(version)}`;
 }
 
-function manualDownload(version: string | null): { manualDownload?: { version: string; url: string } } {
+function manualDownload(version: string | null | undefined): { manualDownload?: { version: string; url: string } } {
   return version ? { manualDownload: { version, url: desktopReleasePageUrl(version) } } : {};
 }
 
-/**
- * Why the last update did not install, in the person's words: the Windows installer's message for its exit code
- * (package-platform-release.ts buildWindowsNsisScript) with the folder it names, or the update helper's reason
- * (windowsUpdateInstaller.ts Write-Result) with the process that kept GOAT's folder busy or its error. Without
- * either, that the version did not install (the app does not restart for it on its own, DesktopUpdates.ts).
- */
 export function describeLastInstallFailure(state: DesktopUpdateState | null, locale?: WebLocale): string | null {
   const failure = state?.lastInstallFailure;
   if (failure === undefined) {
@@ -74,11 +113,15 @@ export function describeLastInstallFailure(state: DesktopUpdateState | null, loc
 
 export interface DesktopUpdatesStore {
   getSnapshot(): DesktopUpdateState | null;
+  getStoreSnapshot(): DesktopUpdatesSnapshot;
   subscribe(listener: () => void): () => void;
   refresh(): Promise<DesktopUpdateState | null>;
   checkForUpdate(): Promise<{ readonly checked: boolean; readonly state: DesktopUpdateState } | null>;
   downloadUpdate(): Promise<UpdateActionResult | null>;
-  installUpdate(): Promise<UpdateActionResult | null>;
+  installUpdate(request?: DesktopUpdateInstallRequest): Promise<UpdateActionResult | null>;
+  forceQuitAndRelaunch(): Promise<UpdateActionResult | null>;
+  openUpdateLog(): Promise<boolean>;
+  dismissPostUpdateNotice(): Promise<DesktopUpdateState | null>;
   setUpdateChannel(channel: DesktopUpdateChannel): Promise<DesktopUpdateState | null>;
   setInstallPolicy(policy: DesktopUpdateInstallPolicy): Promise<DesktopUpdateState | null>;
 }
@@ -86,13 +129,18 @@ export interface DesktopUpdatesStore {
 export function describeDesktopUpdateStatus(
   state: DesktopUpdateState | null,
   locale?: WebLocale,
+  restartingPending = false,
 ): DesktopUpdateStatusSummary {
-  const summary = describeStatus(state, locale);
+  const summary = describeStatus(state, locale, restartingPending);
   const failureNotice = describeLastInstallFailure(state, locale);
-  return failureNotice === null ? summary : { ...summary, failureNotice };
+  return failureNotice === null ? summary : { ...summary, failureNotice, canOpenLog: true };
 }
 
-function describeStatus(state: DesktopUpdateState | null, locale?: WebLocale): DesktopUpdateStatusSummary {
+function describeStatus(
+  state: DesktopUpdateState | null,
+  locale?: WebLocale,
+  restartingPending = false,
+): DesktopUpdateStatusSummary {
   if (state === null) {
     return {
       description: webT("desktop.updates.disabledDescription", undefined, locale),
@@ -110,6 +158,14 @@ function describeStatus(state: DesktopUpdateState | null, locale?: WebLocale): D
       busy: false,
     };
   }
+  if (restartingPending || isRestartingDesktopUpdateStatus(state.status)) {
+    return {
+      description: webT("desktop.updates.restartStepRelaunching", undefined, locale),
+      actionLabel: webT("desktop.updates.restartingAction", undefined, locale),
+      actionKind: null,
+      busy: true,
+    };
+  }
   switch (state.status) {
     case "checking":
       return {
@@ -119,6 +175,7 @@ function describeStatus(state: DesktopUpdateState | null, locale?: WebLocale): D
         busy: true,
       };
     case "up-to-date":
+    case "up_to_date":
       return {
         description: webT(
           "desktop.updates.upToDateDescription",
@@ -155,18 +212,30 @@ function describeStatus(state: DesktopUpdateState | null, locale?: WebLocale): D
         busy: true,
       };
     }
+    case "staging": {
+      const version = state.availableVersion ? ` v${state.availableVersion}` : "";
+      return {
+        description: webT("desktop.updates.stagingDescription", { version }, locale),
+        actionLabel: webT("desktop.updates.stagingAction", undefined, locale),
+        actionKind: null,
+        busy: true,
+      };
+    }
+    case "ready":
     case "downloaded": {
-      const version = state.downloadedVersion ? ` v${state.downloadedVersion}` : "";
+      const readyVer = state.stagedVersion ?? state.downloadedVersion;
+      const version = readyVer ? ` v${readyVer}` : "";
       if (state.errorContext === "install" && state.message) {
-        // GOAT 1 #3993: a failed install says so and offers the retry, instead of "ready to install" again.
         return {
           description: webT("desktop.updates.installFailedDescription", { version, message: state.message }, locale),
           actionLabel: webT("desktop.updates.retryInstallAction", undefined, locale),
           actionKind: "install",
           busy: false,
-          ...manualDownload(state.downloadedVersion ?? state.availableVersion),
+          canOpenLog: true,
+          ...manualDownload(readyVer ?? state.availableVersion),
         };
       }
+      const isExternalInstaller = state.status === "ready" && state.preStaged === false;
       const base =
         state.pendingRestartReason === "running-work"
           ? webT("desktop.updates.downloadedWaitingDescription", { version }, locale)
@@ -174,24 +243,69 @@ function describeStatus(state: DesktopUpdateState | null, locale?: WebLocale): D
             ? webT("desktop.updates.downloadedInstallOnQuitDescription", { version }, locale)
             : state.installPolicy === "paused" || state.pendingRestartReason === "paused"
               ? webT("desktop.updates.downloadedPausedDescription", { version }, locale)
-              : webT("desktop.updates.downloadedReadyDescription", { version }, locale);
+              : isExternalInstaller
+                ? webT("desktop.updates.readyInstallerDescription", { version }, locale)
+                : state.status === "ready"
+                  ? webT("desktop.updates.readyInstantDescription", { version }, locale)
+                  : webT("desktop.updates.downloadedReadyDescription", { version }, locale);
       return {
         description: state.message ? `${base} ${state.message}` : base,
-        actionLabel: webT("desktop.updates.installAction", undefined, locale),
+        actionLabel: isExternalInstaller
+          ? webT("desktop.updates.installInstallerAction", undefined, locale)
+          : webT("desktop.updates.installAction", undefined, locale),
         actionKind: "install",
         busy: false,
       };
     }
-    case "error": {
+    case "unlinked_bundle_restart_required":
+      return {
+        description: webT("desktop.updates.unlinkedBundleDescription", undefined, locale),
+        actionLabel: webT("desktop.updates.quitAndReopen", undefined, locale),
+        actionKind: "install",
+        busy: false,
+        canOpenLog: true,
+      };
+    case "error_disk_space":
+      return {
+        description: state.message ?? webT("desktop.updates.errorDiskSpace", undefined, locale),
+        actionLabel: webT("desktop.updates.retryAction", undefined, locale),
+        actionKind: state.availableVersion ? "download" : "check",
+        busy: false,
+        canOpenLog: true,
+        ...manualDownload(state.errorDetail?.manualDownloadVersion ?? state.availableVersion),
+      };
+    case "error_permission":
+    case "error_translocated_or_readonly":
+      return {
+        description: state.message ?? state.installationNotice ?? webT("desktop.updates.errorFallback", undefined, locale),
+        actionLabel: state.canRetry ? webT("desktop.updates.retryAction", undefined, locale) : null,
+        actionKind: state.canRetry ? "check" : null,
+        busy: false,
+        canOpenLog: true,
+        ...manualDownload(state.errorDetail?.manualDownloadVersion ?? state.availableVersion),
+      };
+    case "timeout_stalled":
+      return {
+        description: state.message ?? webT("desktop.updates.errorStalled", undefined, locale),
+        actionLabel: webT("desktop.updates.retryAction", undefined, locale),
+        actionKind: state.downloadedVersion ? "install" : "check",
+        busy: false,
+        canOpenLog: true,
+        ...manualDownload(state.errorDetail?.manualDownloadVersion ?? state.downloadedVersion ?? state.availableVersion),
+      };
+    case "error":
+    case "error_retryable": {
       const retryDownload = state.errorContext === "download" && state.availableVersion !== null;
+      const retryInstall = state.errorContext === "install" && (state.stagedVersion !== null || state.downloadedVersion !== null);
       return {
         description: state.message ?? webT("desktop.updates.errorFallback", undefined, locale),
         actionLabel: state.canRetry
           ? webT("desktop.updates.retryAction", undefined, locale)
           : webT("desktop.updates.checkAction", undefined, locale),
-        actionKind: retryDownload ? "download" : "check",
+        actionKind: retryInstall ? "install" : retryDownload ? "download" : "check",
         busy: false,
-        ...(retryDownload ? manualDownload(state.availableVersion) : {}),
+        ...(state.errorContext === "install" ? { canOpenLog: true } : {}),
+        ...(retryDownload || retryInstall ? manualDownload(state.errorDetail?.manualDownloadVersion ?? state.availableVersion) : {}),
       };
     }
     case "idle":
@@ -215,6 +329,9 @@ type DesktopUpdatesBridge = Pick<
   | "checkForUpdate"
   | "downloadUpdate"
   | "installUpdate"
+  | "forceQuitAndRelaunchUpdate"
+  | "openUpdateLog"
+  | "dismissPostUpdateNotice"
   | "onUpdateState"
 >;
 
@@ -227,28 +344,94 @@ export function createDesktopUpdatesStore(
   getBridge: () => DesktopUpdatesBridge | null = readDefaultBridge,
 ): DesktopUpdatesStore {
   let state: DesktopUpdateState | null = null;
+  let activeEpoch: string | null = null;
+  let activeSeq = -1;
+  const retiredEpochs = new Set<string>();
+  let pendingAction: PendingRestartAction | null = null;
+  let actionError: string | null = null;
+  let nextRequestGen = 0;
+  let snapshot: DesktopUpdatesSnapshot = { state: null, pendingAction: null, actionError: null };
   const listeners = new Set<() => void>();
   let unsubscribeBridge: (() => void) | null = null;
-  let version = 0;
+  let localCounter = 0;
 
-  const publish = (next: DesktopUpdateState | null): void => {
-    version += 1;
-    if (next === state) return;
-    state = next;
+  const emit = (): void => {
+    snapshot = { state, pendingAction, actionError };
     for (const listener of [...listeners]) {
       listener();
     }
   };
 
+  /**
+   * Monotonic `{ epoch, seq }` convergence gate (Terra A-Gate P1 #6):
+   * - Never lets `null` erase live non-null state.
+   * - Drops delayed responses from retired epochs so an old session can never roll back a new one.
+   * - Within an epoch, accepts only strictly newer `seq` (or legacy payloads without `seq`).
+   */
+  const publishIfNewer = (
+    next: DesktopUpdateState | null,
+    source: "push" | "invoke",
+    requestEpoch?: string | null,
+  ): boolean => {
+    if (next === null) return false;
+    const nextEpoch = typeof next.epoch === "string" && next.epoch.length > 0 ? next.epoch : null;
+    const nextSeq = typeof next.seq === "number" && Number.isSafeInteger(next.seq) ? next.seq : null;
+
+    if (nextEpoch !== null && retiredEpochs.has(nextEpoch)) {
+      return false;
+    }
+
+    if (activeEpoch === null) {
+      if (nextEpoch !== null) activeEpoch = nextEpoch;
+      if (nextSeq !== null) activeSeq = nextSeq;
+    } else if (nextEpoch !== null && nextEpoch !== activeEpoch) {
+      if (source === "push") {
+        retiredEpochs.add(activeEpoch);
+        activeEpoch = nextEpoch;
+        activeSeq = nextSeq ?? 0;
+      } else {
+        // Delayed invoke reply from another epoch after push already moved activeEpoch: retire & drop if requestEpoch mismatched.
+        if (requestEpoch !== undefined && requestEpoch !== activeEpoch) {
+          retiredEpochs.add(nextEpoch);
+          return false;
+        }
+        retiredEpochs.add(activeEpoch);
+        activeEpoch = nextEpoch;
+        activeSeq = nextSeq ?? 0;
+      }
+    } else if (nextSeq !== null) {
+      if (nextSeq <= activeSeq) {
+        return false;
+      }
+      activeSeq = nextSeq;
+    }
+
+    localCounter += 1;
+    const prev = state;
+    state = next;
+    // Clear optimistic restart lock once authoritative state advances out of ready/downloaded.
+    if (
+      pendingAction !== null &&
+      (!isReadyDesktopUpdateStatus(next.status) ||
+        (nextSeq !== null && nextSeq > pendingAction.baselineSeq && !isReadyDesktopUpdateStatus(next.status)))
+    ) {
+      pendingAction = null;
+    }
+    if (prev !== next) {
+      emit();
+    }
+    return true;
+  };
+
   const refresh = async (): Promise<DesktopUpdateState | null> => {
     const bridge = getBridge();
     if (!bridge?.getUpdateState) return null;
-    const requestedVersion = version;
+    const requestedCounter = localCounter;
+    const reqEpoch = activeEpoch;
     try {
-      const snapshot = await bridge.getUpdateState();
-      // Only apply initial fetch if no newer broadcast arrived in the meantime.
-      if (version === requestedVersion) {
-        publish(snapshot);
+      const fetched = await bridge.getUpdateState();
+      if (fetched && (fetched.seq !== undefined || localCounter === requestedCounter)) {
+        publishIfNewer(fetched, "invoke", reqEpoch);
       }
       return state;
     } catch {
@@ -261,7 +444,9 @@ export function createDesktopUpdatesStore(
     if (listeners.size === 1) {
       const bridge = getBridge();
       if (bridge?.onUpdateState) {
-        unsubscribeBridge = bridge.onUpdateState((next) => publish(next));
+        unsubscribeBridge = bridge.onUpdateState((next) => {
+          publishIfNewer(next, "push");
+        });
       }
       void refresh();
     }
@@ -281,11 +466,15 @@ export function createDesktopUpdatesStore(
   } | null> => {
     const bridge = getBridge();
     if (!bridge?.checkForUpdate) return null;
+    const reqEpoch = activeEpoch;
     try {
+      actionError = null;
       const result = await bridge.checkForUpdate();
-      publish(result.state);
+      publishIfNewer(result.state, "invoke", reqEpoch);
       return result;
-    } catch {
+    } catch (error) {
+      actionError = error instanceof Error ? error.message : String(error);
+      emit();
       return null;
     }
   };
@@ -293,22 +482,104 @@ export function createDesktopUpdatesStore(
   const downloadUpdate = async (): Promise<UpdateActionResult | null> => {
     const bridge = getBridge();
     if (!bridge?.downloadUpdate) return null;
+    const reqEpoch = activeEpoch;
     try {
+      actionError = null;
       const result = await bridge.downloadUpdate();
-      publish(result.state);
+      publishIfNewer(result.state, "invoke", reqEpoch);
       return result;
-    } catch {
+    } catch (error) {
+      actionError = error instanceof Error ? error.message : String(error);
+      emit();
       return null;
     }
   };
 
-  const installUpdate = async (): Promise<UpdateActionResult | null> => {
+  const installUpdate = async (
+    request?: DesktopUpdateInstallRequest,
+  ): Promise<UpdateActionResult | null> => {
     const bridge = getBridge();
     if (!bridge?.installUpdate) return null;
+    const mode = request?.mode ?? "interactive";
+    const isRestartInitiation = mode === "interactive" || mode === "force";
+
+    if (isRestartInitiation && pendingAction !== null) {
+      return null;
+    }
+
+    const reqEpoch = activeEpoch;
+    const myGen = ++nextRequestGen;
+    if (isRestartInitiation) {
+      pendingAction = {
+        kind: "restart",
+        requestGen: myGen,
+        baselineSeq: activeSeq,
+        startedAtMs: Date.now(),
+      };
+      actionError = null;
+      emit();
+    } else {
+      pendingAction = null;
+      actionError = null;
+      emit();
+    }
+
     try {
-      const result = await bridge.installUpdate();
-      publish(result.state);
+      const result = request === undefined ? await bridge.installUpdate() : await bridge.installUpdate(request);
+      publishIfNewer(result.state, "invoke", reqEpoch);
+      // Explicit refusal or no-op (e.g. !accepted or stayed in ready) clears optimistic lock immediately so button never sticks!
+      if (
+        pendingAction?.requestGen === myGen &&
+        (!result.accepted || (!result.completed && isReadyDesktopUpdateStatus(result.state.status)))
+      ) {
+        pendingAction = null;
+        emit();
+      }
       return result;
+    } catch (error) {
+      if (pendingAction?.requestGen === myGen) {
+        pendingAction = null;
+      }
+      actionError = error instanceof Error ? error.message : String(error);
+      emit();
+      return null;
+    }
+  };
+
+  const forceQuitAndRelaunch = async (): Promise<UpdateActionResult | null> => {
+    const bridge = getBridge();
+    if (!bridge?.forceQuitAndRelaunchUpdate) return null;
+    const reqEpoch = activeEpoch;
+    try {
+      actionError = null;
+      const result = await bridge.forceQuitAndRelaunchUpdate();
+      publishIfNewer(result.state, "invoke", reqEpoch);
+      return result;
+    } catch (error) {
+      actionError = error instanceof Error ? error.message : String(error);
+      emit();
+      return null;
+    }
+  };
+
+  const openUpdateLog = async (): Promise<boolean> => {
+    const bridge = getBridge();
+    if (!bridge?.openUpdateLog) return false;
+    try {
+      return await bridge.openUpdateLog();
+    } catch {
+      return false;
+    }
+  };
+
+  const dismissPostUpdateNotice = async (): Promise<DesktopUpdateState | null> => {
+    const bridge = getBridge();
+    if (!bridge?.dismissPostUpdateNotice) return null;
+    const reqEpoch = activeEpoch;
+    try {
+      const next = await bridge.dismissPostUpdateNotice();
+      publishIfNewer(next, "invoke", reqEpoch);
+      return next;
     } catch {
       return null;
     }
@@ -319,9 +590,10 @@ export function createDesktopUpdatesStore(
   ): Promise<DesktopUpdateState | null> => {
     const bridge = getBridge();
     if (!bridge?.setUpdateChannel) return null;
+    const reqEpoch = activeEpoch;
     try {
       const next = await bridge.setUpdateChannel(channel);
-      publish(next);
+      publishIfNewer(next, "invoke", reqEpoch);
       return next;
     } catch {
       return null;
@@ -333,9 +605,10 @@ export function createDesktopUpdatesStore(
   ): Promise<DesktopUpdateState | null> => {
     const bridge = getBridge();
     if (!bridge?.setInstallPolicy) return null;
+    const reqEpoch = activeEpoch;
     try {
       const next = await bridge.setInstallPolicy(policy);
-      publish(next);
+      publishIfNewer(next, "invoke", reqEpoch);
       return next;
     } catch {
       return null;
@@ -344,11 +617,15 @@ export function createDesktopUpdatesStore(
 
   return {
     getSnapshot: () => state,
+    getStoreSnapshot: () => snapshot,
     subscribe,
     refresh,
     checkForUpdate,
     downloadUpdate,
     installUpdate,
+    forceQuitAndRelaunch,
+    openUpdateLog,
+    dismissPostUpdateNotice,
     setUpdateChannel,
     setInstallPolicy,
   };
@@ -359,9 +636,14 @@ const sharedDesktopUpdatesStore = createDesktopUpdatesStore();
 export interface UseDesktopUpdatesResult {
   readonly state: DesktopUpdateState | null;
   readonly summary: DesktopUpdateStatusSummary;
+  readonly restartingPending: boolean;
+  readonly actionError: string | null;
   readonly checkForUpdate: DesktopUpdatesStore["checkForUpdate"];
   readonly downloadUpdate: DesktopUpdatesStore["downloadUpdate"];
   readonly installUpdate: DesktopUpdatesStore["installUpdate"];
+  readonly forceQuitAndRelaunch: DesktopUpdatesStore["forceQuitAndRelaunch"];
+  readonly openUpdateLog: DesktopUpdatesStore["openUpdateLog"];
+  readonly dismissPostUpdateNotice: DesktopUpdatesStore["dismissPostUpdateNotice"];
   readonly setUpdateChannel: DesktopUpdatesStore["setUpdateChannel"];
   readonly setInstallPolicy: DesktopUpdatesStore["setInstallPolicy"];
 }
@@ -370,13 +652,24 @@ export function useDesktopUpdates(
   store: DesktopUpdatesStore = sharedDesktopUpdatesStore,
 ): UseDesktopUpdatesResult {
   const locale = useWebLocale();
-  const state = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
+  const snap = useSyncExternalStore(
+    store.subscribe,
+    store.getStoreSnapshot,
+    store.getStoreSnapshot,
+  );
+  const restartingPending =
+    snap.pendingAction !== null || isRestartingDesktopUpdateStatus(snap.state?.status);
   return {
-    state,
-    summary: describeDesktopUpdateStatus(state, locale),
+    state: snap.state,
+    summary: describeDesktopUpdateStatus(snap.state, locale, restartingPending),
+    restartingPending,
+    actionError: snap.actionError,
     checkForUpdate: store.checkForUpdate,
     downloadUpdate: store.downloadUpdate,
     installUpdate: store.installUpdate,
+    forceQuitAndRelaunch: store.forceQuitAndRelaunch,
+    openUpdateLog: store.openUpdateLog,
+    dismissPostUpdateNotice: store.dismissPostUpdateNotice,
     setUpdateChannel: store.setUpdateChannel,
     setInstallPolicy: store.setInstallPolicy,
   };

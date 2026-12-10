@@ -13,6 +13,7 @@
   "settings.about.noBuildStamp": "Build-Details sind außerhalb der Desktop-App nicht verfügbar.",
   "settings.about.openSourceDescription": "Hinweise für Abhängigkeiten, Assets und optionale Werkzeuge, die von GOAT verwendet werden.",
   "settings.about.openSourceTitle": "Open-Source-Lizenzen",
+  "settings.about.openUpdateLog": "Update-Protokoll öffnen",
   "settings.about.releaseNotes.changesIn": "Änderungen in {version}",
   "settings.about.releaseNotes.earlierReleases.one": "1 frühere Version nicht angezeigt",
   "settings.about.releaseNotes.earlierReleases.other": "{count} frühere Versionen nicht angezeigt",

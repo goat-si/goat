@@ -404,7 +404,7 @@ describe("DesktopUpdaterIpc", () => {
         return true;
       },
     });
-    assert.equal(await ipcMain.invoke(IPC_CHANNELS.UPDATE_CONFIRM_WORKSPACE, trustedEvent), true);
+    assert.deepEqual(await ipcMain.invoke(IPC_CHANNELS.UPDATE_CONFIRM_WORKSPACE, trustedEvent), { confirmed: true });
     await assert.rejects(() => ipcMain.invoke(IPC_CHANNELS.UPDATE_CONFIRM_WORKSPACE, untrustedEvent), /Untrusted IPC sender/);
     assert.equal(confirmations, 1);
     controller.dispose();

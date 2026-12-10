@@ -28,6 +28,8 @@
   "fleetUpdates.desktopApp.readyPaused": "Téléchargée. Les mises à jour automatiques sont désactivées.",
   "fleetUpdates.desktopApp.readyWaiting": "Téléchargée. GOAT redémarre pour l’installer à la fin des fils en cours.",
   "fleetUpdates.desktopApp.restart": "Redémarrer pour mettre à jour",
+  "fleetUpdates.desktopApp.restarting": "Redémarrage…",
+  "fleetUpdates.desktopApp.staging": "Préparation de la mise à jour…",
   "fleetUpdates.desktopApp.upToDate": "À jour",
   "fleetUpdates.desktopApp.updatesItselfHere": "L’application de cette machine se met à jour toute seule.",
   "fleetUpdates.desktopApp.updatesItselfThere": "L’application de cette autre machine se met à jour toute seule.",

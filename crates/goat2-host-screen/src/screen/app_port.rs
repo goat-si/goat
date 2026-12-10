@@ -479,7 +479,9 @@ impl AppAvailabilityDiagnostic {
                     "computer_use_permission_missing" | "computer_use_permission_pending" => {
                         AppAvailabilityReason::PermissionMissing
                     }
-                    "computer_use_identity_unverified" => AppAvailabilityReason::IdentityUnverified,
+                    "computer_use_identity_unverified" | "computer_use_bundle_unlinked" => {
+                        AppAvailabilityReason::IdentityUnverified
+                    }
                     "driver_stop_unconfirmed" => AppAvailabilityReason::DriverStopUnconfirmed,
                     _ => AppAvailabilityReason::DriverUnavailable,
                 };

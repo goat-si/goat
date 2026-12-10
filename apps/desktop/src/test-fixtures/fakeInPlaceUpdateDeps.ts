@@ -42,6 +42,8 @@ export interface FakeInPlaceOptions {
   readonly windowsHelper?: "ready" | "silent";
   /** Windows: the pid the fake helper reports (default FAKE_WINDOWS_HELPER_PID). */
   readonly windowsHelperPid?: number;
+  /** Windows: pre-quit Authenticode check answer (default: "valid"). */
+  readonly windowsAuthenticodeResult?: string;
   /** Disk images already attached before the test runs (hdiutil info lists them). */
   readonly attached?: readonly FakeAttachedImage[];
   /** Holds every ditto call until it settles (an install caught in the middle of staging). */
@@ -132,10 +134,28 @@ export function makeFakeInPlaceDeps(options: FakeInPlaceOptions = {}): FakeInPla
       const last = args[args.length - 1] ?? "";
       if (file === "hdiutil" && args[0] === "info") return ok(hdiutilInfoPlist(attached));
       if (file === "hdiutil" && args[0] === "attach") {
-        const mount = args[args.indexOf("-mountpoint") + 1] as string;
+        const mountPointIdx = args.indexOf("-mountpoint");
+        const mountRandomIdx = args.indexOf("-mountrandom");
+        const mount =
+          mountPointIdx >= 0
+            ? (args[mountPointIdx + 1] as string)
+            : join(args[mountRandomIdx + 1] as string, "vol-" + String(nextDisk));
+        await mkdir(mount, { recursive: true });
         await populate(mount, options);
         await symlink("/Applications", join(mount, "Applications"));
-        attached.push({ imagePath: last, dev: "/dev/disk" + String(nextDisk++), mountPoint: mount, stuck: false });
+        const dev = "/dev/disk" + String(nextDisk++);
+        attached.push({ imagePath: last, dev, mountPoint: mount, stuck: false });
+        if (args.includes("-plist")) {
+          return ok(
+            [
+              '<?xml version="1.0" encoding="UTF-8"?>',
+              '<plist version="1.0"><dict><key>system-entities</key><array>',
+              `<dict><key>dev-entry</key><string>${dev}</string></dict>`,
+              `<dict><key>dev-entry</key><string>${dev}s1</string><key>mount-point</key><string>${xmlText(mount)}</string></dict>`,
+              "</array></dict></plist>",
+            ].join("\n"),
+          );
+        }
         return ok();
       }
       if (file === "hdiutil" && args[0] === "detach") {
@@ -174,13 +194,24 @@ export function makeFakeInPlaceDeps(options: FakeInPlaceOptions = {}): FakeInPla
         return ok();
       }
       if (file === "codesign" && args[0] === "-d" && args[1] === "-r-") {
-        if (options.noRequirement === true) return ok("", "Executable=x\n");
-        return ok("", 'Executable=x\ndesignated => identifier "si.goat.goat2.nightly" and anchor apple generic and certificate leaf[subject.OU] = TEAM123\n');
+        const team = isStaged(last) ? options.stagedTeam : options.currentTeam;
+        const shown = team === undefined ? "TEAM123" : (team ?? "not set");
+        const reqLine =
+          options.noRequirement === true
+            ? ""
+            : 'designated => identifier "si.goat.goat2.nightly" and anchor apple generic and certificate leaf[subject.OU] = TEAM123\n';
+        return ok("", `Executable=x\nIdentifier=x\nTeamIdentifier=${shown}\nCDHash=deadbeef0123456789abcdef\n${reqLine}`);
       }
       if (file === "codesign" && args[0] === "-d") {
         const team = isStaged(last) ? options.stagedTeam : options.currentTeam;
         const shown = team === undefined ? "TEAM123" : (team ?? "not set");
-        return ok("", "Identifier=x\nTeamIdentifier=" + shown + "\n");
+        return ok("", "Identifier=x\nTeamIdentifier=" + shown + "\nCDHash=deadbeef0123456789abcdef\n");
+      }
+      if (file.toLowerCase().endsWith("powershell.exe")) {
+        return ok((options.windowsAuthenticodeResult ?? "valid") + "\n");
+      }
+      if (file === "xattr" || file === "cp") {
+        throw new Error("unsupported in fake: " + file);
       }
       if (file === "tar") {
         if (args[0] === "-tzf") return ok("app/\napp/file\n");

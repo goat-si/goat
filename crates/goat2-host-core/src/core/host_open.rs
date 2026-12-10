@@ -50,6 +50,7 @@ impl Host {
         factories: std::collections::BTreeMap<String, Arc<dyn EngineFactory>>,
         stall: StallRecorder,
     ) -> StoreResult<Self> {
+        crate::cua::HostTcc::capture_boot_identity();
         let (cards_tx, _) = broadcast::channel(CARDS_TX_CAPACITY);
         // Bounded folder probes (fs_gate, layer 0) report a folder that stopped answering here.
         goat2_host_worktree::fs_gate::on_not_responding(|path| {

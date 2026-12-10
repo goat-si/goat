@@ -13,6 +13,7 @@
   "settings.about.noBuildStamp": "Les détails de la version ne sont pas disponibles en dehors de l’application de bureau.",
   "settings.about.openSourceDescription": "Mentions relatives aux dépendances, aux ressources et aux outils facultatifs utilisés par GOAT.",
   "settings.about.openSourceTitle": "Licences open source",
+  "settings.about.openUpdateLog": "Ouvrir le journal de mise à jour",
   "settings.about.releaseNotes.changesIn": "Modifications dans la version {version}",
   "settings.about.releaseNotes.earlierReleases.one": "1 version antérieure non affichée",
   "settings.about.releaseNotes.earlierReleases.other": "{count} versions antérieures non affichées",

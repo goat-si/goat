@@ -1,0 +1,170 @@
+import { expect, test, type Page } from "@playwright/test";
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
+
+const SCRATCH_OUT = process.env["GOAT2_U1_SCREENSHOT_DIR"] || null;
+async function maybeSnap(page: Page, name: string) {
+  if (!SCRATCH_OUT) return;
+  mkdirSync(SCRATCH_OUT, { recursive: true });
+  await page.screenshot({ path: join(SCRATCH_OUT, name) });
+}
+
+async function installMockDesktopUpdater(page: Page, initialTheme: "dark" | "light") {
+  await page.addInitScript((theme: "dark" | "light") => {
+    try {
+      window.localStorage.setItem("goat:theme", theme);
+    } catch {
+      // Ignore storage restrictions.
+    }
+    type Listener = (state: Record<string, unknown>) => void;
+    const listeners = new Set<Listener>();
+    let seq = 1;
+    let currentState: Record<string, unknown> = {
+      epoch: "e2e-epoch-1",
+      seq,
+      installPolicy: "restart-when-idle",
+      pendingUpdate: null,
+      recoveryStatus: null,
+      hostArch: "arm64",
+      appArch: "arm64",
+      runningUnderArm64Translation: false,
+      enabled: true,
+      status: "ready",
+      channel: "nightly",
+      currentVersion: "2.0.0",
+      availableVersion: "2.1.0",
+      downloadedVersion: "2.1.0",
+      stagedVersion: "2.1.0",
+      stagingPhase: null,
+      preStaged: true,
+      progress: { percent: 100 },
+      restart: null,
+      errorDetail: null,
+      releaseNotes: [
+        {
+          version: "2.1.0",
+          items: [
+            "Background update pre-staging makes restarts complete in under two seconds.",
+            "Cross-OS swap lock prevents double-launch races during updates.",
+          ],
+          totalItems: 2,
+        },
+      ],
+      omittedReleaseCount: 0,
+      downloadPercent: 100,
+      checkedAt: "2026-12-10T00:00:00.000Z",
+      message: null,
+      errorContext: null,
+      canRetry: true,
+      pendingRestartReason: null,
+    };
+
+    const emit = (patch: Record<string, unknown>) => {
+      seq += 1;
+      currentState = { ...currentState, ...patch, seq };
+      for (const listener of listeners) listener(currentState);
+    };
+
+    (window as unknown as { __pushDesktopUpdateState?: (patch: Record<string, unknown>) => void }).__pushDesktopUpdateState = emit;
+
+    (window as unknown as { goat2Host: unknown }).goat2Host = {
+      wsUrl: null,
+      token: "t",
+      build: { commit: "29066f22eb9a", branch: "goat2", builtAt: "2026-12-10T03:00:00.000Z", dirty: false },
+    };
+
+    (window as unknown as { goat2Desktop: unknown }).goat2Desktop = {
+      platform: "darwin",
+      getUpdateState: async () => currentState,
+      onUpdateState: (listener: Listener) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+      checkForUpdate: async () => ({ checked: true, state: currentState }),
+      downloadUpdate: async () => ({ accepted: true, completed: true, state: currentState }),
+      installUpdate: async (req?: { mode?: string }) => {
+        if (req?.mode === "cancel") {
+          emit({ status: "ready", restart: null });
+        } else if (req?.mode === "force") {
+          emit({
+            status: "restarting_stopping_work",
+            restart: {
+              attemptId: "e2e-attempt-1",
+              startedAtMs: Date.now() - 18_000,
+              deadlineMs: Date.now() - 3_000,
+              activeWorkCount: 2,
+              stoppingStep: "flushing_threads",
+              preStaged: true,
+              stalled: true,
+            },
+          });
+        } else {
+          emit({
+            status: "restarting_confirm_active",
+            restart: {
+              attemptId: "e2e-attempt-1",
+              startedAtMs: Date.now(),
+              deadlineMs: Date.now() + 15_000,
+              activeWorkCount: 2,
+              preStaged: true,
+            },
+          });
+        }
+        return { accepted: true, completed: false, state: currentState };
+      },
+      forceQuitAndRelaunchUpdate: async () => ({ accepted: true, completed: true, state: currentState }),
+      openUpdateLog: async () => true,
+      dismissPostUpdateNotice: async () => currentState,
+      confirmUpdateWorkspace: async () => ({ confirmed: false }),
+      setUpdateChannel: async () => currentState,
+      setInstallPolicy: async () => currentState,
+      openExternal: async () => true,
+    };
+  }, initialTheme);
+}
+
+async function openAbout(page: Page) {
+  await page.getByRole("button", { name: "Account and settings" }).click();
+  await page.getByRole("menuitem", { name: "Settings", exact: true }).click();
+  const nav = page.getByRole("navigation", { name: "Settings" });
+  await nav.getByRole("button", { name: "Security & System" }).click();
+  await page.getByRole("tab", { name: "About" }).click();
+  await expect(page.locator('[data-settings-page="about"]')).toBeVisible();
+}
+
+for (const theme of ["dark", "light"] as const) {
+  test(`Slice U1 restart UX renders cleanly in ${theme} mode`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme: theme });
+    await installMockDesktopUpdater(page, theme);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto("/?fake=1NEM-1");
+
+    await openAbout(page);
+    const about = page.locator('[data-settings-page="about"]');
+    await expect(about.getByRole("button", { name: "Restart to update" })).toBeVisible();
+    await maybeSnap(page, `u1-about-ready-${theme}.png`);
+
+    // Click Restart to update -> opens RestartActiveWorkDialog with safe initial focus on "Restart after runs finish".
+    await about.getByRole("button", { name: "Restart to update" }).click();
+    const deferBtn = page.getByRole("button", { name: "Restart after runs finish" });
+    await expect(deferBtn).toBeVisible();
+    await maybeSnap(page, `u1-active-work-dialog-${theme}.png`);
+
+    // Confirm Stop and force restart -> shows RestartProgressOverlay with >15s Escape Hatch bar.
+    await page.getByRole("button", { name: "Stop and force restart" }).click();
+    await expect(page.locator("[data-restart-progress-overlay]")).toBeVisible();
+    await expect(page.locator("[data-restart-escape-hatch]")).toBeVisible();
+    await maybeSnap(page, `u1-restart-overlay-escape-${theme}.png`);
+
+    // Transition to unlinked_bundle_restart_required -> displays UpdateRecoveryBanner (role=alert).
+    await page.evaluate(() => {
+      (window as unknown as { __pushDesktopUpdateState?: (p: Record<string, unknown>) => void })
+        .__pushDesktopUpdateState?.({
+          status: "unlinked_bundle_restart_required",
+          restart: null,
+        });
+    });
+    await expect(page.locator("[data-update-recovery-banner='unlinked']")).toBeVisible();
+    await maybeSnap(page, `u1-recovery-banner-${theme}.png`);
+  });
+}

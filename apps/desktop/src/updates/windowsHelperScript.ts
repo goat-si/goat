@@ -1,0 +1,465 @@
+import { BACKGROUND_RELAUNCH_FLAG } from "./updatePresence.ts";
+
+export const WINDOWS_DEFAULT_INSTALLER_TIMEOUT_SECONDS = 240;
+
+/**
+ * The Windows update helper. A constant: every value reaches it as a separate `-File` parameter,
+ * so names such as "GOAT 2 (Nightly).exe" are bound as plain strings and never parsed as PowerShell code.
+ */
+export const WINDOWS_INSTALL_HELPER_SCRIPT = String.raw`param(
+  [Parameter(Mandatory = $true)][string]$SetupPath,
+  [Parameter(Mandatory = $true)][string]$WaitPids,
+  [Parameter(Mandatory = $true)][string]$RegKey,
+  [Parameter(Mandatory = $true)][string]$AppName,
+  [Parameter(Mandatory = $true)][string]$ExeName,
+  [Parameter(Mandatory = $true)][string]$CurrentExe,
+  [Parameter(Mandatory = $true)][string]$LogPath,
+  [Parameter(Mandatory = $true)][string]$ReadyPath,
+  [Parameter(Mandatory = $true)][string]$LockPath,
+  [Parameter(Mandatory = $true)][string]$ResultPath,
+  [Parameter(Mandatory = $true)][int]$TimeoutSeconds,
+  [int]$InstallerTimeoutSeconds = 240,
+  [string]$Activation = 'foreground'
+)
+Set-StrictMode -Version 2
+$ErrorActionPreference = 'Stop'
+
+function Write-Log([string]$Message) {
+  try {
+    $stamp = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')
+    [IO.File]::AppendAllText($LogPath, "$stamp goat2-update-helper: $Message" + [Environment]::NewLine)
+  } catch { }
+}
+
+# Never hold the install folder open: the app may have started us with its own folder as the working directory,
+# and the installer renames that folder.
+$neutralDir = [IO.Path]::GetTempPath()
+[IO.Directory]::SetCurrentDirectory($neutralDir)
+Set-Location -LiteralPath $neutralDir
+
+function Get-InstallDir {
+  try {
+    $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\' + $RegKey
+    $location = (Get-ItemProperty -LiteralPath $key -Name InstallLocation -ErrorAction Stop).InstallLocation
+    if ($location -and (Test-Path -LiteralPath ([IO.Path]::Combine($location, $ExeName)) -PathType Leaf)) {
+      return $location
+    }
+  } catch { }
+  return [IO.Path]::Combine([IO.Path]::Combine($env:LOCALAPPDATA, 'Programs'), $AppName)
+}
+
+function Get-RegisteredDir {
+  try {
+    $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\' + $RegKey
+    $location = (Get-ItemProperty -LiteralPath $key -Name InstallLocation -ErrorAction Stop).InstallLocation
+    if ($location) { return [string]$location }
+  } catch { }
+  return ''
+}
+
+function Start-App([string]$Path) {
+  try {
+    $info = New-Object System.Diagnostics.ProcessStartInfo
+    $info.FileName = $Path
+    if ($Activation -eq 'background') { $info.Arguments = '@@BACKGROUND_RELAUNCH_FLAG@@' }
+    $info.UseShellExecute = $false
+    $info.CreateNoWindow = $true
+    $info.WorkingDirectory = [IO.Path]::GetDirectoryName($Path)
+    $started = [System.Diagnostics.Process]::Start($info)
+    Write-Log "started $Path (pid $($started.Id))"
+  } catch {
+    Write-Log ('could not start ' + $Path + ': ' + $_.Exception.Message)
+  }
+}
+
+function Start-Previous {
+  if (Test-Path -LiteralPath $CurrentExe -PathType Leaf) { Start-App $CurrentExe; return }
+  $installed = [IO.Path]::Combine((Get-InstallDir), $ExeName)
+  if (Test-Path -LiteralPath $installed -PathType Leaf) { Start-App $installed; return }
+  Write-Log 'no installed app to start again'
+}
+
+function Open-Lock {
+  try {
+    return [IO.File]::Open($LockPath, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+  } catch {
+    $hresult = 0
+    if ($null -ne $_.Exception.InnerException) { $hresult = $_.Exception.InnerException.HResult } else { $hresult = $_.Exception.HResult }
+    if ($hresult -eq -2147024864 -or $hresult -eq -2147024863) { return 'busy' }
+    Write-Log ('could not open the helper lock: ' + $_.Exception.Message)
+    return $null
+  }
+}
+
+function Release-Lock {
+  if ($null -ne $script:lock -and -not ($script:lock -is [string])) {
+    try { $script:lock.Dispose() } catch { }
+    $script:lock = $null
+  }
+}
+
+$lock = Open-Lock
+if ($null -eq $lock) { exit 11 }
+if ($lock -is [string]) {
+  Write-Log 'another update helper is running; this one leaves the install to it'
+  try { [IO.File]::WriteAllText($ReadyPath, 'busy ' + [string]$PID) } catch { }
+  exit 12
+}
+
+# W6: Capture live Process handles early (before GOAT quits) so WaitForExit uses SYNCHRONIZE handles
+# rather than PID polling alone, eliminating PID-reuse races. Dispose all handles before setup.exe /S.
+$watched = @()
+$appPid = 0
+foreach ($token in ($WaitPids -split ',')) {
+  $id = 0
+  if ([int]::TryParse($token.Trim(), [ref]$id) -and $id -gt 0) {
+    if ($appPid -eq 0) { $appPid = $id }
+    try {
+      $proc = [System.Diagnostics.Process]::GetProcessById($id)
+      $start = $null
+      try { $start = $proc.StartTime } catch { }
+      $watched += [pscustomobject]@{ Id = $id; Start = $start; Proc = $proc }
+    } catch { }
+  }
+}
+
+function Dispose-Watched {
+  foreach ($w in $watched) {
+    if ($null -ne $w.Proc) {
+      try { $w.Proc.Dispose() } catch { }
+      $w.Proc = $null
+    }
+  }
+}
+
+try {
+  [IO.File]::WriteAllText($ReadyPath, [string]$PID)
+} catch {
+  Dispose-Watched
+  Release-Lock
+  Write-Log 'could not write the ready marker; nothing installed'
+  exit 10
+}
+
+function Test-Watched([int]$Id) {
+  foreach ($w in $watched) {
+    if ($w.Id -ne $Id) { continue }
+    if ($null -ne $w.Proc) {
+      try { return (-not $w.Proc.HasExited) } catch { }
+    }
+    $p = Get-Process -Id $w.Id -ErrorAction SilentlyContinue
+    if ($null -eq $p) { return $false }
+    if ($null -eq $w.Start) { return $true }
+    try { return ($p.StartTime -eq $w.Start) } catch { return $true }
+  }
+  return $false
+}
+
+function Get-Blocker([string]$Dir) {
+  foreach ($w in $watched) {
+    if (Test-Watched $w.Id) {
+      $name = 'process'
+      try { $name = $w.Proc.ProcessName } catch { }
+      return "$name (pid $($w.Id))"
+    }
+  }
+  $prefix = $Dir.TrimEnd('\') + '\'
+  foreach ($p in (Get-Process)) {
+    $path = $null
+    try { $path = $p.Path } catch { }
+    if ($path -and $path.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) {
+      return "$($p.ProcessName) (pid $($p.Id))"
+    }
+  }
+  return $null
+}
+
+# W4 (strictly bounded): Only after appPid exited and grace expired, terminate known bundled sidecars
+# whose verified executable image path lies inside $Dir. Never kills unrelated system OpenConsole.exe.
+function Stop-OwnedInstallSidecars([string]$Dir) {
+  $prefix = $Dir.TrimEnd('\') + '\'
+  $allowed = @('goat2-host', 'goat2-pen', 'cua-driver')
+  foreach ($p in (Get-Process)) {
+    $path = $null
+    try { $path = $p.Path } catch { }
+    if (-not $path -or -not $path.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) { continue }
+    $pname = $p.ProcessName.ToLowerInvariant()
+    if ($allowed -notcontains $pname) { continue }
+    try {
+      # Re-verify path on open Process object immediately before Kill() to prevent PID-reuse mistakes.
+      $handlePath = $p.MainModule.FileName
+      if ($handlePath -and $handlePath.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) {
+        Write-Log "stopping lingering owned sidecar $pname (pid $($p.Id))"
+        $p.Kill()
+        [void]$p.WaitForExit(3000)
+      }
+    } catch { }
+  }
+}
+
+# W3: Non-destructive FileShare.None probe absorbing transient Defender scans, strictly disposed in finally.
+function Wait-FileShareProbe([string]$Path) {
+  if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $true }
+  for ($attempt = 0; $attempt -lt 10; $attempt++) {
+    $stream = $null
+    try {
+      $stream = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::None)
+      return $true
+    } catch {
+      Start-Sleep -Milliseconds 250
+    } finally {
+      if ($null -ne $stream) { try { $stream.Dispose() } catch { } }
+    }
+  }
+  return $false
+}
+
+function Format-Line([string]$Text) {
+  if ([string]::IsNullOrEmpty($Text)) { return '' }
+  $parts = @($Text -split '[\r\n]', 2)
+  $line = ([string]$parts[0]) -replace '[\x00-\x1F\x7F]', ''
+  if ($line.Length -gt 300) { $line = $line.Substring(0, 300) }
+  return $line
+}
+
+function Write-Result([int]$HelperExitCode, [string]$Reason, [string]$Dir = '', [int]$InstallerExitCode = 0, [string]$Blocker = '', [string]$Detail = '') {
+  $folder = ''
+  $installerCode = $null
+  if ($InstallerExitCode -ne 0) {
+    $installerCode = $InstallerExitCode
+    $Code = $InstallerExitCode
+    $base = $Dir.TrimEnd('\')
+    if ($Code -eq 6) {
+      foreach ($suffix in @('.update-new', '.update-old')) {
+        if (Test-Path -LiteralPath ($base + $suffix) -PathType Container) { $folder = $base + $suffix; break }
+      }
+    } elseif ($Code -eq 7) {
+      $registered = (Get-RegisteredDir).TrimEnd('\')
+      if ($registered.EndsWith('.update-old', [StringComparison]::OrdinalIgnoreCase)) { $folder = $registered } else { $folder = $base + '.update-old' }
+    } elseif ($Code -eq 8) {
+      $folder = $base
+    }
+    if ($folder -ne '') { Write-Log "the installer names the folder $folder" }
+  }
+  try {
+    $record = @{
+      folder = $folder
+      helperExitCode = $HelperExitCode
+      reason = $Reason
+      blocker = (Format-Line $Blocker)
+      detail = (Format-Line $Detail)
+    }
+    if ($null -ne $installerCode) { $record['installerExitCode'] = $installerCode }
+    $json = ConvertTo-Json -Compress -InputObject $record
+    [IO.File]::WriteAllText($ResultPath, $json)
+  } catch {
+    Write-Log ('could not write the result: ' + $_.Exception.Message)
+  }
+}
+
+try { [IO.File]::Delete($ResultPath) } catch { }
+
+$installDir = ''
+try {
+  $installDir = Get-InstallDir
+  Write-Log "waiting up to $TimeoutSeconds s for GOAT to exit (install folder: $installDir)"
+  $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
+
+  # W6: Wait directly on captured SYNCHRONIZE handles first.
+  foreach ($w in $watched) {
+    if ($null -ne $w.Proc) {
+      $remainingMs = [int][Math]::Max(0, ($deadline - [DateTime]::UtcNow).TotalMilliseconds)
+      if ($remainingMs -gt 0) {
+        try { [void]$w.Proc.WaitForExit($remainingMs) } catch { }
+      }
+    }
+  }
+
+  $sidecarGraceDone = $false
+  $blocker = Get-Blocker $installDir
+  while ($null -ne $blocker -and [DateTime]::UtcNow -lt $deadline) {
+    if (-not $sidecarGraceDone -and -not (Test-Watched $appPid)) {
+      Start-Sleep -Milliseconds 1500
+      Stop-OwnedInstallSidecars $installDir
+      $sidecarGraceDone = $true
+    } else {
+      Start-Sleep -Milliseconds 500
+    }
+    $blocker = Get-Blocker $installDir
+  }
+  if ($null -ne $blocker) {
+    $appStillAlive = Test-Watched $appPid
+    Dispose-Watched
+    Write-Log "$blocker still runs after $TimeoutSeconds s; installed app left unchanged"
+    Write-Result -HelperExitCode 2 -Reason 'blocked' -Blocker $blocker
+    Release-Lock
+    if (-not $appStillAlive) { Start-Previous }
+    exit 2
+  }
+  Dispose-Watched
+  Start-Sleep -Milliseconds 250
+
+  if (-not (Test-Path -LiteralPath $SetupPath -PathType Leaf)) {
+    Write-Log 'the verified installer is missing; installed app left unchanged'
+    Write-Result -HelperExitCode 3 -Reason 'setup-missing'
+    Release-Lock
+    Start-Previous
+    exit 3
+  }
+
+  $registered = Get-RegisteredDir
+  $runningDir = [IO.Path]::GetDirectoryName($CurrentExe)
+  $registeredOk = ($registered -eq '') -or [string]::Equals($registered.TrimEnd('\'), $runningDir.TrimEnd('\'), [StringComparison]::OrdinalIgnoreCase)
+  if (-not $registeredOk -and [string]::Equals($registered.TrimEnd('\'), $runningDir.TrimEnd('\') + '.update-old', [StringComparison]::OrdinalIgnoreCase) -and -not (Test-Path -LiteralPath $registered)) {
+    $registeredOk = $true
+  }
+  if (-not $registeredOk) {
+    Write-Log "the installer would update $registered, not $runningDir; installed app left unchanged"
+    Write-Result -HelperExitCode 7 -Reason 'helper-error' -Detail ('Windows lists GOAT as installed in ' + $registered + ', not in ' + $runningDir)
+    Release-Lock
+    Start-Previous
+    exit 7
+  }
+
+  # W1 second-line TOCTOU defense (primary check already ran pre-quit during background staging).
+  $currentSignature = $null
+  try { $currentSignature = Get-AuthenticodeSignature -LiteralPath $CurrentExe } catch { Write-Log ('could not read the signature of ' + $CurrentExe + ': ' + $_.Exception.Message) }
+  if ($null -ne $currentSignature -and $currentSignature.Status -eq 'Valid') {
+    $setupStatus = 'unreadable'
+    try { $setupStatus = [string](Get-AuthenticodeSignature -LiteralPath $SetupPath).Status } catch { }
+    if ($setupStatus -ne 'Valid') {
+      Write-Log "the installer's Authenticode signature is $setupStatus; installed app left unchanged"
+      Write-Result -HelperExitCode 8 -Reason 'helper-error' -Detail ('the installer is not validly signed (' + $setupStatus + ')')
+      Release-Lock
+      Start-Previous
+      exit 8
+    }
+  }
+
+  # W3: Non-destructive FileShare.None lock probe on main exe and bundled host before invoking setup.exe /S.
+  [void](Wait-FileShareProbe ([IO.Path]::Combine($installDir, $ExeName)))
+  [void](Wait-FileShareProbe ([IO.Path]::Combine($installDir, 'resources\bin\goat2-host.exe')))
+
+  Write-Log 'running the installer silently'
+  $info = New-Object System.Diagnostics.ProcessStartInfo
+  $info.FileName = $SetupPath
+  $info.Arguments = '/S'
+  $info.UseShellExecute = $false
+  $info.CreateNoWindow = $true
+  $info.WorkingDirectory = $neutralDir
+  $installer = [System.Diagnostics.Process]::Start($info)
+  if (-not $installer.WaitForExit($InstallerTimeoutSeconds * 1000)) {
+    # W7 + transactional recovery proof (C-Gate Round 2 P1 #4 & #6): kill stalled installer tree,
+    # require taskkill exit 0/128, verify parent exit AND zero remaining descendant/install-tree
+    # processes, and only restore a backup carrying NSIS's .goat2-update-folder marker.
+    Write-Log "the installer stalled after $InstallerTimeoutSeconds s; terminating process tree pid $($installer.Id)"
+    $killExit = -1
+    try {
+      & taskkill.exe /PID $installer.Id /T /F 2>$null | Out-Null
+      $killExit = $LASTEXITCODE
+    } catch { }
+    $installerExited = $false
+    try { $installerExited = $installer.WaitForExit(10000) } catch { }
+    if (-not $installerExited) {
+      try { $installerExited = $installer.HasExited } catch { }
+    }
+    $killOk = ($killExit -eq 0 -or $killExit -eq 128)
+    $oldDir = $installDir.TrimEnd('\') + '.update-old'
+    $newDir = $installDir.TrimEnd('\') + '.update-new'
+    $strayFound = $false
+    if ($killOk -and $installerExited) {
+      try {
+        $dirPrefixes = @(
+          ($installDir.TrimEnd('\') + '\'),
+          ($oldDir + '\'),
+          ($newDir + '\')
+        )
+        $procs = Get-CimInstance -ClassName Win32_Process -ErrorAction Stop
+        foreach ($p in $procs) {
+          if ([int]$p.ProcessId -eq $PID) { continue }
+          if ([int]$p.ParentProcessId -eq $installer.Id) { $strayFound = $true; break }
+          $ep = [string]$p.ExecutablePath
+          if (-not [string]::IsNullOrWhiteSpace($ep)) {
+            foreach ($pfx in $dirPrefixes) {
+              if ($ep.StartsWith($pfx, [System.StringComparison]::OrdinalIgnoreCase)) { $strayFound = $true; break }
+            }
+          }
+          if ($strayFound) { break }
+        }
+      } catch {
+        # Cannot prove descendant termination -> fail closed.
+        $strayFound = $true
+      }
+    }
+    if (-not $killOk -or -not $installerExited -or $strayFound) {
+      Write-Log "stalled installer pid $($installer.Id) teardown unproven (killExit=$killExit exited=$installerExited stray=$strayFound); refusing to relaunch"
+      Write-Result -HelperExitCode 4 -Reason 'installer-timeout' -Detail 'installer process tree could not be stopped cleanly; reinstall manually'
+      Release-Lock
+      exit 4
+    }
+    $mainExePath = [IO.Path]::Combine($installDir, $ExeName)
+    $oldExePath = [IO.Path]::Combine($oldDir, $ExeName)
+    # Match NSIS's real marker (WINDOWS_UPDATE_FOLDER_MARKER = '.goat2-update-folder', text empty or 'goat2-update-folder/1').
+    $oldMarkerPath = [IO.Path]::Combine($oldDir, '.goat2-update-folder')
+    $markerValid = $false
+    if (Test-Path -LiteralPath $oldMarkerPath -PathType Leaf) {
+      try {
+        $markerText = ([IO.File]::ReadAllText($oldMarkerPath)).Trim()
+        $markerValid = ($markerText -eq '' -or $markerText -eq 'goat2-update-folder/1')
+      } catch { }
+    }
+    $restored = $false
+    if (-not (Test-Path -LiteralPath $installDir) -and (Test-Path -LiteralPath $oldExePath -PathType Leaf) -and $markerValid) {
+      if (Wait-FileShareProbe $oldExePath) {
+        try {
+          [IO.Directory]::Move($oldDir, $installDir)
+          $restoredMarker = [IO.Path]::Combine($installDir, '.goat2-update-folder')
+          if (Test-Path -LiteralPath $restoredMarker -PathType Leaf) {
+            Remove-Item -LiteralPath $restoredMarker -Force -ErrorAction SilentlyContinue
+          }
+          $restored = (Test-Path -LiteralPath $mainExePath -PathType Leaf)
+          if ($restored) { Write-Log "restored verified backup $oldDir to $installDir after installer timeout" }
+        } catch {
+          Write-Log ('could not restore backup after installer timeout: ' + $_.Exception.Message)
+        }
+      }
+    }
+    if ($restored) {
+      Write-Result -HelperExitCode 4 -Reason 'installer-timeout'
+      Release-Lock
+      Start-Previous
+    } else {
+      Write-Result -HelperExitCode 4 -Reason 'installer-timeout' -Detail 'installer timed out in an indeterminate state; reinstall manually'
+      Release-Lock
+    }
+    exit 4
+  }
+  $code = $installer.ExitCode
+  if ($code -ne 0) {
+    Write-Log "the installer failed with exit code $code; the previous version stays installed"
+    Write-Result -HelperExitCode 5 -Reason 'installer' -Dir $installDir -InstallerExitCode $code
+    Release-Lock
+    Start-Previous
+    exit 5
+  }
+  $installedExe = [IO.Path]::Combine((Get-InstallDir), $ExeName)
+  if (-not (Test-Path -LiteralPath $installedExe -PathType Leaf)) {
+    Write-Log "the installer finished but $installedExe is missing"
+    Write-Result -HelperExitCode 6 -Reason 'installed-missing'
+    Release-Lock
+    Start-Previous
+    exit 6
+  }
+  Write-Log 'update installed; starting the new version'
+  Release-Lock
+  Start-App $installedExe
+  exit 0
+} catch {
+  Dispose-Watched
+  Write-Log ('update helper failed: ' + $_.Exception.Message)
+  Write-Result -HelperExitCode 9 -Reason 'helper-error' -Detail $_.Exception.Message
+  Release-Lock
+  Start-Previous
+  exit 9
+}
+`.replace("@@BACKGROUND_RELAUNCH_FLAG@@", BACKGROUND_RELAUNCH_FLAG);

@@ -41,6 +41,8 @@ import { restoreSplitFocus } from "../bot-home/splitFocus.ts";
 import { closeShortcutsHelp, isGoat2RailCustomized, KeyboardShortcutsDialog, openCommandPalette, ProviderUpdatesAction, RailAccountMenu, RailHostPressureWarning, RailMorePopover, resolveGoat2RailDestinations, resolveHostThreadSearcher, setV1Location, setV1Navigator, SidebarResizeHandle, toggleShortcutsHelp, toggleThreadRightPanel, useForgeCapability, usePublishHostProjects, useShortcutsHelpOpen, useSidebarActivityShortcutLabel, useSidebarActivityToggle, useThreadSidebarWidth, useV1InboxSummary, V1Boundary, V1CommandPalette, type RailMoreDestinationEntry } from "@v1/surfaces";
 import { setProvidersOpener } from "../providers/navigation.ts";
 import { ConfirmUpdateWorkspace } from "../desktop/ConfirmUpdateWorkspace.tsx";
+import { UpdateRecoveryBanner } from "../desktop/RestartCoordinators.tsx";
+import { SETTINGS_ABOUT_PATH } from "../settings/AboutSettingsPage.tsx";
 import { t as webTForLocale, useWebLocale, useWebT } from "../i18n/index.ts";
 import { SETTINGS_CHANNELS_PATH, SETTINGS_COMPUTER_USE_PATH, SETTINGS_GENERAL_PATH, SETTINGS_GOAT_BOT_PATH, SETTINGS_KEYBINDINGS_PATH, SETTINGS_MACHINES_PATH, SETTINGS_MEMORY_PATH, SETTINGS_PROJECTS_GIT_PATH, SETTINGS_PROVIDERS_PATH, withPreservedScope } from "../settings/SettingsMode.tsx";
 import { useMemoryDreamReview } from "../settings/memory/useMemoryDreamReview.ts";
@@ -805,6 +807,11 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
           flexDirection: hostedSnap.active ? "column" : undefined,
         }}
       >
+        {!isHostedLive && !workspaceBlocked ? (
+          <V1Boundary style={{ display: "contents" }}>
+            <UpdateRecoveryBanner />
+          </V1Boundary>
+        ) : null}
         {hostedSnap.active && hostedSnap.gate === "ready" ? (
           <PrimaryHubOfflineBanner
             hosts={hostedSnap.hosts}
@@ -814,8 +821,8 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
         ) : null}
         <div style={hostedSnap.active ? { flex: 1, minHeight: 0, position: "relative" } : { display: "contents" }}>
           {ui.mode === "settings"
-            ? <RootErrorBoundary key="settings" route={recoveryRoute}>{screen}<ConfirmUpdateWorkspace /></RootErrorBoundary>
-            : <LazyRouteBoundary route={recoveryRoute}>{screen}<LazyRouteLoaded route={recoveryRoute} /><ConfirmUpdateWorkspace /></LazyRouteBoundary>}
+            ? <RootErrorBoundary key="settings" route={recoveryRoute}>{screen}<ConfirmUpdateWorkspace onOpenAboutUpdates={() => { setSettingsHash("#app-updates"); setUi((s) => ({ mode: "settings", settingsPath: SETTINGS_ABOUT_PATH, settingsSearch: withPreservedScope(s.settingsSearch) })); }} /></RootErrorBoundary>
+            : <LazyRouteBoundary route={recoveryRoute}>{screen}<LazyRouteLoaded route={recoveryRoute} /><ConfirmUpdateWorkspace onOpenAboutUpdates={() => { setSettingsHash("#app-updates"); setUi((s) => ({ mode: "settings", settingsPath: SETTINGS_ABOUT_PATH, settingsSearch: withPreservedScope(s.settingsSearch) })); }} /></LazyRouteBoundary>}
         </div>
         {!scene && !isHostedLive && !workspaceBlocked ? <DevImportOfferBanner /> : null}
         {!scene && !isHostedLive && !workspaceBlocked ? <FirstRunIdentityGate onHome={openGoatHome} /> : null}

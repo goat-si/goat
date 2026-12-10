@@ -94,15 +94,13 @@ export function UpdateEverythingDialog({
   const withAppRow = (value: FleetUpdateCheckResult): FleetUpdateCheckResult =>
     inDesktopApp ? withDesktopAppRow(value, t("fleetUpdates.dialog.thisMachine")) : value;
   const appStatus = inDesktopApp ? desktop.state?.status : undefined;
-  const appHasUpdate = appStatus === "available" || appStatus === "downloading" || appStatus === "downloaded";
+  const appHasUpdate =
+    appStatus === "available" || appStatus === "downloading" || appStatus === "staging" ||
+    appStatus === "ready" || appStatus === "downloaded" || desktop.restartingPending;
   const desktopAppNeedsUpdate =
-    inDesktopApp &&
-    (appHasUpdate ||
-      (appStatus === "error" &&
-        (desktop.state?.errorContext === "download" ||
-          desktop.state?.errorContext === "install" ||
-          desktop.state?.availableVersion !== null)));
-  const appReadyToRestart = inDesktopApp && desktop.summary.actionKind === "install";
+    inDesktopApp && (appHasUpdate || ((appStatus === "error" || appStatus === "error_retryable") &&
+      (desktop.state?.errorContext === "download" || desktop.state?.errorContext === "install" || desktop.state?.availableVersion !== null)));
+  const appReadyToRestart = inDesktopApp && (desktop.summary.actionKind === "install" || desktop.restartingPending);
 
   const [check, setCheck] = useState<FleetUpdateCheckResult | null>(() => initialCheck && withAppRow(initialCheck));
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() =>
@@ -964,16 +962,16 @@ export function UpdateEverythingDialog({
               variant="default"
               data-slot="dialog-action"
               data-fleet-update-apply=""
-              disabled={!footerRestarts && (selectedCount === 0 || isApplying || unsupported)}
+              aria-busy={(footerRestarts && desktop.restartingPending) || isApplying || undefined}
+              disabled={footerRestarts ? desktop.restartingPending : (selectedCount === 0 || isApplying || unsupported)}
               onClick={footerRestarts ? () => void desktop.installUpdate() : handleApplySelected}
             >
               {isApplying ? (
-                <>
-                  <Spinner size="xs" tone="current" />
-                  <span>{t("fleetUpdates.dialog.updating")}</span>
-                </>
+                <><Spinner size="xs" tone="current" /><span>{t("fleetUpdates.dialog.updating")}</span></>
+              ) : footerRestarts && desktop.restartingPending ? (
+                <><Spinner size="xs" tone="current" /><span>{t("desktop.updates.restartingAction")}</span></>
               ) : footerRestarts ? (
-                t("fleetUpdates.desktopApp.restart")
+                desktop.summary.actionLabel ?? t("desktop.updates.installAction")
               ) : (
                 t("fleetUpdates.dialog.updateCount", { count: selectedCount })
               )}

@@ -91,6 +91,7 @@ fn closed_refusal_code(code: &str) -> String {
         | "computer_use_driver_missing"
         | "computer_use_helper_unreachable"
         | "computer_use_identity_unverified"
+        | "computer_use_bundle_unlinked"
         | "computer_use_unavailable"
         | "driver_stop_unconfirmed"
         | "driver_unavailable"

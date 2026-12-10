@@ -627,6 +627,8 @@ function createWindow(): BrowserWindow {
       win.webContents.send(IPC_CHANNELS.TRACKPAD_SCROLL_END);
     }
   });
+  win.webContents.on("will-prevent-unload", (e) => { if (subsystemsInstalled && desktopUpdaterBackend.isQuittingForUpdate()) e.preventDefault(); });
+  win.on("focus", () => { if (subsystemsInstalled) desktopUpdaterBackend.checkBundleUnlinked(); });
   win.webContents.on("zoom-changed", (_event, direction) => {
     if (!win.isDestroyed()) zoomMain(direction);
   });
@@ -803,29 +805,13 @@ function installSubsystems(m: Subsystems): void {
   subsystemsInstalled = true;
 }
 
-// v1 DesktopClerk: take the single-instance lock before anything else starts, and queue
-// second-instance / open-url / open-file events until the window exists (macOS hands launching links
-// and files before ready).
-if (!app.requestSingleInstanceLock()) {
-  app.quit();
-} else {
-  const pendingOpenUrls: string[] = [];
-  let handleOpenUrl = (url: string) => {
-    if (classifyIncomingDeepLink(url, applicationUrl) === null) return false;
-    pendingOpenUrls.push(url);
-    return true;
-  };
-  let handleOpenFile = (filePath: string) => {
-    const validPath = validateOpenFilePath(filePath, process.platform);
-    if (validPath === null) return false;
-    return mainIpc.queueOpenFileBeforeReady(filePath);
-  };
-  app.on("open-url", (event, url) => {
-    if (handleOpenUrl(url)) event.preventDefault();
-  });
-  app.on("open-file", (event, filePath) => {
-    if (handleOpenFile(filePath)) event.preventDefault();
-  });
+const pendingOpenUrls: string[] = [];
+let handleOpenUrl = (u: string) => classifyIncomingDeepLink(u, applicationUrl) !== null && (pendingOpenUrls.push(u), true);
+let handleOpenFile = (p: string) => validateOpenFilePath(p, process.platform) !== null && mainIpc.queueOpenFileBeforeReady(p);
+app.on("open-url", (e, u) => { if (handleOpenUrl(u)) e.preventDefault(); });
+app.on("open-file", (e, p) => { if (handleOpenFile(p)) e.preventDefault(); });
+const boot = () => {
+  if (!app.requestSingleInstanceLock()) { app.quit(); return; }
   // A second launch before installSubsystems() ran waits for it: windows need the browser and IPC bridges.
   const secondInstancesBeforeBoot: string[][] = [];
   const onSecondInstance = (argv: string[]) => {
@@ -916,12 +902,16 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   app.on("activate", () => {
-    // The person activated the app (Dock click): a window still loading after a background relaunch shows normally.
     startedInBackground.take();
-    // Before installSubsystems() whenReady opens the first window itself.
     if (subsystemsInstalled && liveAppWindows().length === 0) createWindow();
   });
-}
+};
+const ud = app.getPath("userData"), sl = join(ud, "updates/swap.lock"), go = (x: boolean) => (x ? app.exit(0) : boot());
+if (existsSync(sl) || existsSync(join(ud, "SingletonLock"))) {
+  void import("./updates/swapBootGuardBoot.ts")
+    .then((m) => go(m.guardBootDuringActiveSwapSync(ud, process.execPath, app.getVersion(), { log }).action === "exit"))
+    .catch(() => go(existsSync(sl)));
+} else boot();
 
 app.on("window-all-closed", () => {
   if (process.platform !== "darwin") app.quit();
@@ -937,6 +927,7 @@ const mainQuit = createMainQuit({
     subsystemsAbandoned = true;
   },
   supervisor,
+  dataDir: DATA_DIR,
   mainWindow,
   powerGuard,
   backgroundThrottling,

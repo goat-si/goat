@@ -44,7 +44,7 @@ export async function checkForUpdatesFromMenu(deps: MenuUpdateCheckDeps): Promis
     });
     return;
   }
-  if (state.status === "up-to-date") {
+  if (state.status === "up-to-date" || state.status === "up_to_date") {
     await showMessageBox({
       type: "info",
       title: t("updateUpToDate"),
@@ -62,15 +62,15 @@ export async function checkForUpdatesFromMenu(deps: MenuUpdateCheckDeps): Promis
       cancelId: 1,
     });
     if (response === 0) await updates.download();
-  } else if (state.status === "downloading") {
+  } else if (state.status === "downloading" || state.status === "staging") {
     await showMessageBox({
       type: "info",
       title: t("updateDownloading"),
       message: state.availableVersion === null ? t("updateDownloadingGeneric", { name: displayName }) : t("updateDownloadingVersion", { name: displayName, version: state.availableVersion }),
       buttons: [t("ok")],
     });
-  } else if (state.status === "downloaded") {
-    const readyVersion = state.downloadedVersion ?? state.availableVersion;
+  } else if (state.status === "downloaded" || state.status === "ready") {
+    const readyVersion = state.stagedVersion ?? state.downloadedVersion ?? state.availableVersion;
     const { response } = await showMessageBox({
       type: "info",
       title: t("updateReady"),
@@ -92,7 +92,14 @@ export async function checkForUpdatesFromMenu(deps: MenuUpdateCheckDeps): Promis
         buttons: [t("ok")],
       });
     }
-  } else if (state.status === "error") {
+  } else if (
+    state.status === "error" ||
+    state.status === "error_retryable" ||
+    state.status === "error_permission" ||
+    state.status === "error_disk_space" ||
+    state.status === "error_translocated_or_readonly" ||
+    state.status === "timeout_stalled"
+  ) {
     await showMessageBox({
       type: "warning",
       title: t("updateCheckFailed"),

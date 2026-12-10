@@ -23,6 +23,7 @@ import { ChevronLeftIcon } from "../../components/solar";
 import { WorkspacePageContainer } from "../../components/WorkspacePageContainer";
 import { Button } from "../../components/ui/button";
 import { Separator } from "../../components/ui/separator";
+import { Spinner } from "../../components/ui/spinner";
 import { readGoat2BuildStamp, type Goat2BuildStamp } from "../branding";
 import { ProviderUpdatesAction } from "../components/ProviderUpdatesAction.tsx";
 import type { AboutUpdateInstallPolicy, AboutUpdateReleaseNote, AboutUpdateStatusProps } from "./surfaces.types.ts";
@@ -170,10 +171,13 @@ export function AboutSettingsScreen({ updateStatus }: { readonly updateStatus?: 
       <Button
         size="sm"
         variant="outline"
+        className="gap-1.5"
+        aria-busy={updateStatus.busy || undefined}
         disabled={updateStatus.busy || !updateStatus.onAction}
         onClick={updateStatus.onAction}
       >
-        {updateStatus.actionLabel}
+        {updateStatus.busy ? <Spinner size="xs" tone="current" /> : null}
+        <span>{updateStatus.actionLabel}</span>
       </Button>
     ) : undefined;
   return (
@@ -200,16 +204,28 @@ export function AboutSettingsScreen({ updateStatus }: { readonly updateStatus?: 
               {updateStatus.failureNotice}
             </p>
           ) : null}
-          {updateStatus?.manualDownload ? (
-            <div className="border-t border-border px-4 py-2 text-xs sm:px-5">
-              <a
-                className="text-muted-foreground underline decoration-dotted underline-offset-4 hover:text-foreground"
-                href={updateStatus.manualDownload.url}
-                target="_blank"
-                rel="noreferrer noopener"
-              >
-                {t("settings.about.manualDownload", { version: updateStatus.manualDownload.version })}
-              </a>
+          {updateStatus?.manualDownload || updateStatus?.onOpenUpdateLog ? (
+            <div className="flex flex-wrap items-center gap-3 border-t border-border px-4 py-2 text-xs sm:px-5">
+              {updateStatus.manualDownload ? (
+                <a
+                  className="text-muted-foreground underline decoration-dotted underline-offset-4 hover:text-foreground"
+                  href={updateStatus.manualDownload.url}
+                  target="_blank"
+                  rel="noreferrer noopener"
+                >
+                  {t("settings.about.manualDownload", { version: updateStatus.manualDownload.version })}
+                </a>
+              ) : null}
+              {updateStatus.onOpenUpdateLog ? (
+                <button
+                  type="button"
+                  data-open-update-log=""
+                  className="cursor-pointer text-muted-foreground underline decoration-dotted underline-offset-4 hover:text-foreground"
+                  onClick={updateStatus.onOpenUpdateLog}
+                >
+                  {t("settings.about.openUpdateLog")}
+                </button>
+              ) : null}
             </div>
           ) : null}
           {updateStatus?.releaseNotes && updateStatus.releaseNotes.length > 0 ? (

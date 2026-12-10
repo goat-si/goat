@@ -28,6 +28,8 @@
   "fleetUpdates.desktopApp.readyPaused": "Downloaded. Automatic updates are off.",
   "fleetUpdates.desktopApp.readyWaiting": "Downloaded. GOAT restarts to install it when running threads finish.",
   "fleetUpdates.desktopApp.restart": "Restart to update",
+  "fleetUpdates.desktopApp.restarting": "Restarting…",
+  "fleetUpdates.desktopApp.staging": "Preparing update…",
   "fleetUpdates.desktopApp.upToDate": "Up to date",
   "fleetUpdates.desktopApp.updatesItselfHere": "The app updates itself on this machine.",
   "fleetUpdates.desktopApp.updatesItselfThere": "The app updates itself on that machine.",

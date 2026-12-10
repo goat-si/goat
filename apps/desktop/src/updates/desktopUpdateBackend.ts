@@ -21,7 +21,9 @@ import {
   createElectronUpdaterAdapter,
   type ElectronUpdaterAdapter,
 } from "./ElectronUpdaterAdapter.ts";
-import type { InPlaceUpdateDeps } from "./applyVerifiedUpdate.ts";
+import type { InPlaceUpdateDeps, PreparedUpdateHandle } from "./applyVerifiedUpdate.ts";
+import { capturePathDevInoSync, isPathUnlinkedOrReplacedSync, releaseSwapLock } from "./swapBootGuard.ts";
+import type { StagingSubPhase } from "./updateMachine.ts";
 import { liveHandoffArtifacts, writeHandoffRecord } from "./updateCache.ts";
 import {
   createFileUpdateStorage,
@@ -116,6 +118,12 @@ export interface CreateDesktopUpdaterBackendOptions<
   readonly askInstall: () => Promise<InstallChoice>;
   /** Launches a verified update installer on the host OS; empty string indicates success. */
   readonly openVerifiedArtifact: (downloadedFile: string) => Promise<string>;
+  /** Opens or reveals the update helper log file. */
+  readonly openUpdateLog?: (logPath: string) => Promise<boolean>;
+  /** True when at least one trusted renderer window can display the in-app restart dialog. */
+  readonly hasLiveWindow?: () => boolean;
+  /** Escape hatch: forces immediate quit & relaunch on stalled restart or unlinked bundle. */
+  readonly forceQuitAndRelaunch?: () => Promise<void> | void;
   readonly quitApp: () => void;
   /**
    * Programs the in-place updater runs (ditto, hdiutil, plutil, codesign, tar) and the detached swap helper.
@@ -169,6 +177,9 @@ export interface DesktopUpdaterBackend {
    * it; a call while one runs joins it.
    */
   sweepLeftovers(): Promise<UpdateLeftoverSweep>;
+  /** Checks whether the running bundle/executable on disk was unlinked or replaced since boot. */
+  checkBundleUnlinked(): boolean;
+  stopOwnedEngineGroups(dataDir: string | undefined, ownedPid: number): Promise<void>;
   dispose(): void;
 }
 
@@ -529,15 +540,100 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
 
   let quittingForUpdate = false;
   let installingOnQuit = false;
-  // One install at a time (GOAT 1 keeps its install action held from admission until the process exits, v1
-  // apps/desktop/src/updates/DesktopUpdates.ts:608-745, and its quit refuses a second one while it is active,
-  // apps/desktop/src/app/DesktopLifecycle.ts:175). The adapter refuses a concurrent call; these cover the time after
-  // a handoff, while the app is still quitting (host stop, browser tabs), and a quit that lands mid-staging.
   let installRun: Promise<unknown> | null = null;
   let handedOff = false;
-  // The waiting Unix swap helper's cancel marker (applyVerifiedUpdate.ts SWAP_HELPER_SCRIPT $13).
   let handOffCancelPath: string | null = null;
+  let handOffSwapGeneration: string | null = null;
   let leftoverSweep: Promise<UpdateLeftoverSweep> | null = null;
+
+  // Serialized, generation-bound owner for background pre-staged update handles (A-Gate P1 #3 & C-Gate P1 #7).
+  let prepareGen = 0;
+  let preparedHandle: PreparedUpdateHandle | null = null;
+  let prepareChain: Promise<void> = Promise.resolve();
+  const startupTargetPath = platform === "darwin" ? (macAppBundlePath ?? options.execPath) : options.execPath;
+  const startupDevIno = capturePathDevInoSync(startupTargetPath);
+  const updateLogPath = join(updatesDir, "install-helper.log");
+
+  async function disposeCurrentPrepared(): Promise<void> {
+    const current = preparedHandle;
+    preparedHandle = null;
+    if (current !== null) {
+      const { disposePreparedUpdate } = await import("./applyVerifiedUpdate.ts");
+      await disposePreparedUpdate(current);
+    }
+  }
+
+  function enqueuePrepare<T>(fn: () => Promise<T>): Promise<T> {
+    const next = prepareChain.then(fn, fn);
+    prepareChain = next.then(() => undefined, () => undefined);
+    return next;
+  }
+
+  function invalidatePrepared(): Promise<void> {
+    prepareGen += 1;
+    return enqueuePrepare(() => disposeCurrentPrepared());
+  }
+
+  function prepareBackgroundUpdate(
+    downloadedFile: string,
+    version: string,
+    onPhase?: (phase: StagingSubPhase) => void,
+  ): Promise<{ readonly preStaged: boolean }> {
+    prepareGen += 1;
+    const myGen = prepareGen;
+    return enqueuePrepare(async () => {
+      await disposeCurrentPrepared();
+      if (myGen !== prepareGen) {
+        return { preStaged: false };
+      }
+      if (!releaseKeyResolution.ok) {
+        throw releasePublicKeyError(releaseKeyResolution);
+      }
+      // If the runtime cannot apply this artifact in place (e.g., unpackaged Linux running outside AppImage,
+      // or macOS running outside a .app bundle), defer validation to install time with preStaged: false
+      // so bundle-swap detection and external-installer error paths run cleanly on user click.
+      const lowerFile = downloadedFile.toLowerCase();
+      if (
+        (platform === "darwin" && (lowerFile.endsWith(".dmg") || lowerFile.endsWith(".zip")) && !macAppBundlePath) ||
+        (platform === "linux" && lowerFile.endsWith(".appimage") && !env["APPIMAGE"])
+      ) {
+        return { preStaged: false };
+      }
+      await validateVerifiedArtifactForInstall(downloadedFile, cacheDir, platform);
+      if (myGen !== prepareGen) {
+        return { preStaged: false };
+      }
+      const { prepareInPlaceUpdate, createNodeInPlaceUpdateDeps, disposePreparedUpdate } = await import("./applyVerifiedUpdate.ts");
+      const prepared = await prepareInPlaceUpdate(
+        {
+          platform,
+          arch,
+          downloadedFile,
+          updatesDir,
+          userDataDir: options.userDataDir,
+          processId: options.processId ?? process.pid,
+          isPackaged: options.isPackaged,
+          execPath: options.execPath,
+          macAppBundlePath,
+          ...(channelBundleId !== undefined ? { expectedBundleId: channelBundleId } : {}),
+          expectedVersion: version,
+          ...(options.hostProcessId !== undefined ? { hostProcessId: options.hostProcessId() } : {}),
+          env,
+          ...(onPhase !== undefined ? { onStagingPhase: onPhase } : {}),
+        },
+        options.inPlaceUpdateDeps ?? createNodeInPlaceUpdateDeps(),
+      );
+      if (prepared.kind === "not-applicable") {
+        return { preStaged: false };
+      }
+      if (myGen !== prepareGen) {
+        await disposePreparedUpdate(prepared.handle);
+        return { preStaged: false };
+      }
+      preparedHandle = prepared.handle;
+      return { preStaged: prepared.handle.preStaged };
+    });
+  }
 
   const adapter = createElectronUpdaterAdapter({
     currentVersion: options.appVersion,
@@ -549,8 +645,6 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
     ...(options.fetch !== undefined ? { fetch: options.fetch } : {}),
     ...(bundlePath !== undefined ? { bundlePath } : {}),
     requireSignature: true,
-    // Packaged builds take only a feed the release signed, with its expiry and channel (issue #4762); the release
-    // workflow signs every feed it publishes (scripts/release/verify-release-artifacts.ts).
     requireSignedManifest: options.isPackaged,
     trustedPublicKeysPem: releaseKeyResolution.ok ? releaseKeyResolution.keysPem : [],
     ...(releaseKeyResolution.ok ? {} : { trustedPublicKeysError: () => releasePublicKeyError(releaseKeyResolution) }),
@@ -560,9 +654,6 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
       }
       await validateVerifiedArtifactForInstall(downloadedFile, cacheDir, platform);
     },
-    onBeforeQuitAndInstall: () => {
-      quittingForUpdate = true;
-    },
     protectedCacheFiles: () => liveHandoffArtifacts(updatesDir, Date.now()),
     installUpdate: async (downloadedFile, info, request) => {
       if (!releaseKeyResolution.ok) {
@@ -570,9 +661,8 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
         throw releasePublicKeyError(releaseKeyResolution);
       }
       if (handedOff) {
-        // A helper already waits to swap in the update this app handed it: staging again would race it (and a quit
-        // in the middle left a disk image mounted in a staging folder). Join it: ask the app to quit again.
         options.log?.(`updates: an update is already handed to its install helper; ${info.version} is not staged again`);
+        quittingForUpdate = true;
         if (!installingOnQuit) options.quitApp();
         return undefined;
       }
@@ -591,9 +681,6 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
     info: { readonly version: string },
     request: { readonly automatic?: boolean },
   ): Promise<"deferred" | undefined> {
-    // An automatic install (never one the person asked for) gives way when the person is back at the computer, the
-    // policy is no longer restart-when-idle or work started: before staging, and again after it, right before the
-    // irreversible helper handoff and quit.
     const automatic = request.automatic === true;
     const personAway = (): boolean =>
       !automatic ||
@@ -607,40 +694,55 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
     };
     if (!personAway()) return deferred();
     try {
-      // macOS .dmg/.zip and Linux AppImage/tarball replace the running app in place: everything is staged and
-      // checked before quitting, and a detached helper swaps and relaunches after this process exits.
-      // The installer loads only here, when a verified update installs, so app startup does not load it; a failed
-      // load fails this install like any other install error.
-      const { applyVerifiedUpdateInPlace, createNodeInPlaceUpdateDeps } = await import("./applyVerifiedUpdate.ts");
-      const applied = await applyVerifiedUpdateInPlace(
-        {
-          platform,
-          downloadedFile,
-          updatesDir,
-          processId: options.processId ?? process.pid,
-          isPackaged: options.isPackaged,
-          execPath: options.execPath,
-          macAppBundlePath,
-          ...(channelBundleId !== undefined ? { expectedBundleId: channelBundleId } : {}),
-          expectedVersion: info.version,
-          ...(options.hostProcessId !== undefined ? { hostProcessId: options.hostProcessId() } : {}),
-          env,
-          ...(automatic ? { relaunchInBackground: true, beforeHandoff: personAway } : {}),
-        },
-        options.inPlaceUpdateDeps ?? createNodeInPlaceUpdateDeps(),
-      );
+      const {
+        applyVerifiedUpdateInPlace,
+        createNodeInPlaceUpdateDeps,
+        handoffPreparedUpdate,
+      } = await import("./applyVerifiedUpdate.ts");
+      const inPlaceDeps = options.inPlaceUpdateDeps ?? createNodeInPlaceUpdateDeps();
+      const inPlaceReq = {
+        platform,
+        arch,
+        downloadedFile,
+        updatesDir,
+        userDataDir: options.userDataDir,
+        processId: options.processId ?? process.pid,
+        isPackaged: options.isPackaged,
+        execPath: options.execPath,
+        macAppBundlePath,
+        ...(channelBundleId !== undefined ? { expectedBundleId: channelBundleId } : {}),
+        expectedVersion: info.version,
+        ...(options.hostProcessId !== undefined ? { hostProcessId: options.hostProcessId() } : {}),
+        env,
+        ...(automatic ? { relaunchInBackground: true, beforeHandoff: personAway } : {}),
+      };
+
+      const existingHandle =
+        preparedHandle !== null &&
+        preparedHandle.downloadedFile === downloadedFile &&
+        preparedHandle.version === info.version
+          ? preparedHandle
+          : null;
+      if (existingHandle !== null) {
+        preparedHandle = null;
+      }
+
+      const applied =
+        existingHandle !== null
+          ? await handoffPreparedUpdate(existingHandle, inPlaceReq, inPlaceDeps)
+          : await applyVerifiedUpdateInPlace(inPlaceReq, inPlaceDeps);
+
       if (applied.kind === "deferred") {
         return deferred();
       } else if (applied.kind === "helper-spawned") {
         handedOff = true;
         handOffCancelPath = applied.cancelPath ?? null;
-        // The Windows helper runs setup.exe from the cache after this app exits, possibly after a new GOAT started.
+        handOffSwapGeneration = applied.swapGeneration ?? null;
         if (applied.method === "windows-installer") await recordHandoff(downloadedFile, applied.helperPid ?? null);
         options.log?.(
-          `updates: staged verified desktop update ${info.version} (${applied.method}); the helper replaces ${applied.targetPath} after quit and relaunches it (log: ${applied.logPath})`,
+          `updates: handed off verified desktop update ${info.version} (${applied.method}); the helper replaces ${applied.targetPath} after quit and relaunches it (log: ${applied.logPath})`,
         );
       } else {
-        // Real installers (Windows .exe/.msi/.msix, macOS .pkg, Linux .deb/.rpm) install themselves.
         if (!personAway()) return deferred();
         const openError = await options.openVerifiedArtifact(downloadedFile);
         if (typeof openError === "string" && openError.trim().length > 0) {
@@ -654,6 +756,8 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
       quittingForUpdate = false;
       throw error;
     }
+    // Arm quittingForUpdate ONLY after staging & helper handoff succeeded, right before quitApp()!
+    quittingForUpdate = true;
     if (!installingOnQuit) {
       options.quitApp();
     }
@@ -708,12 +812,60 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
     if (outcome === "timeout") options.log?.("updates: the update still stages after the quit waited for it; quitting anyway");
   }
 
+  async function cancelHandOff(): Promise<void> {
+    quittingForUpdate = false;
+    const cancelPath = handOffCancelPath;
+    const swapGen = handOffSwapGeneration;
+    if (swapGen !== null) {
+      await releaseSwapLock(updatesDir, swapGen).catch(() => undefined);
+      handOffSwapGeneration = null;
+    }
+    if (!handedOff || cancelPath === null) return;
+    try {
+      await writeFile(cancelPath, "", { flag: "w" });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") {
+        options.log?.(`updates: could not cancel the waiting update helper: ${String(error)}`);
+        return;
+      }
+    }
+    handedOff = false;
+    handOffCancelPath = null;
+    options.log?.("updates: the app keeps running; the waiting update helper was told to leave the installed app unchanged");
+  }
+
+  // Forward all UpdaterPort calls to `adapter` directly so `this` stays bound to `adapter`
+  // (keeping `backend.adapter.quitAndInstall()` and `lastDownloaded` consistent).
+  const updaterPort = {
+    get channel() { return adapter.channel; },
+    set channel(value: string) { adapter.channel = value; },
+    get allowPrerelease() { return adapter.allowPrerelease; },
+    set allowPrerelease(value: boolean) { adapter.allowPrerelease = value; },
+    get allowDowngrade() { return adapter.allowDowngrade; },
+    set allowDowngrade(value: boolean) { adapter.allowDowngrade = value; },
+    get autoDownload() { return adapter.autoDownload; },
+    set autoDownload(value: boolean) { adapter.autoDownload = value; },
+    get autoInstallOnAppQuit() { return adapter.autoInstallOnAppQuit; },
+    set autoInstallOnAppQuit(value: boolean) { adapter.autoInstallOnAppQuit = value; },
+    on: adapter.on.bind(adapter),
+    off: adapter.off.bind(adapter),
+    checkForUpdates: () => adapter.checkForUpdates(),
+    downloadUpdate: () => adapter.downloadUpdate(),
+    quitAndInstall: (request?: Parameters<typeof adapter.quitAndInstall>[0]) => adapter.quitAndInstall(request),
+    detectBundleSwap: () => adapter.detectBundleSwap(),
+    prepareUpdate: (downloadedFile: string, version: string, onPhase?: (phase: StagingSubPhase) => void) =>
+      prepareBackgroundUpdate(downloadedFile, version, onPhase),
+    invalidatePreparedUpdate: () => invalidatePrepared(),
+  };
+
   const savedInstallPolicy = readSavedInstallPolicySync(updatesDir);
+  const autoDownload =
+    environment.autoDownloadBlocked === true ? false : options.autoDownload;
   const updates = new DesktopUpdates({
     currentVersion: options.appVersion,
     channel: environment.channel,
     ...(savedInstallPolicy !== null ? { installPolicy: savedInstallPolicy } : {}),
-    updater: adapter,
+    updater: updaterPort,
     runningWork: options.runningWork,
     storage,
     runtimeInfo: environment.runtimeInfo,
@@ -721,8 +873,19 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
       ? { installationNotice: environment.installationNotice }
       : {}),
     askInstall: options.askInstall,
+    ...(options.hasLiveWindow !== undefined ? { hasLiveWindow: options.hasLiveWindow } : {}),
+    cancelHandOff,
+    forceQuitAndRelaunch: async () => {
+      if (options.forceQuitAndRelaunch !== undefined) {
+        await options.forceQuitAndRelaunch();
+      } else {
+        quittingForUpdate = true;
+        options.quitApp();
+      }
+    },
+    updateLogPath,
     ...(options.log !== undefined ? { log: options.log } : {}),
-    ...(options.autoDownload !== undefined ? { autoDownload: options.autoDownload } : {}),
+    ...(autoDownload !== undefined ? { autoDownload } : {}),
     ...(options.checkTimeoutMs !== undefined ? { checkTimeoutMs: options.checkTimeoutMs } : {}),
     ...(options.idleInstallDelayMs !== undefined
       ? { idleInstallDelayMs: options.idleInstallDelayMs }
@@ -743,6 +906,11 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
     onChannelChanged: (channel) => storage.writeSavedChannel(channel),
     onInstallPolicyChanged: (policy) => storage.writeSavedInstallPolicy(policy),
     confirmWorkspaceMounted: () => storage.confirmWorkspaceMounted(),
+    openUpdateLog: async () => {
+      if (options.openUpdateLog !== undefined) return options.openUpdateLog(updateLogPath);
+      const err = await options.openVerifiedArtifact(updateLogPath).catch(() => "failed");
+      return typeof err === "string" && err.trim().length === 0;
+    },
     onDispose: () => options.runningWork.dispose?.(),
     ...(options.log !== undefined ? { log: options.log } : {}),
   });
@@ -762,6 +930,13 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
       void sweepLeftovers().catch((error: unknown) => {
         options.log?.(`updates: cleaning update leftovers failed: ${String(error)}`);
       });
+      if (platform === "linux" && options.isPackaged) {
+        void import("../app/linuxDesktopEntry.ts")
+          .then(({ refreshLinuxDesktopEntries }) =>
+            refreshLinuxDesktopEntries({ execPath: options.execPath, ...(options.log !== undefined ? { log: options.log } : {}) }),
+          )
+          .catch(() => undefined);
+      }
       // GOAT 2 (Nightly) has no update feed yet: it never checks or downloads in the background, where
       // each check would only fail with "Update feed URL is not configured".
       if (channelLocked && feedBaseUrl === null) {
@@ -773,26 +948,14 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
     isQuittingForUpdate(): boolean {
       return quittingForUpdate;
     },
+    async stopOwnedEngineGroups(dataDir: string | undefined, ownedPid: number): Promise<void> {
+      const { endRecordedEngineGroups } = await import("../hostEngineGroups.ts");
+      await endRecordedEngineGroups(dataDir, ownedPid, undefined, options.log ?? (() => undefined));
+    },
     clearQuittingForUpdate(): void {
       quittingForUpdate = false;
     },
-    async cancelHandOff(): Promise<void> {
-      quittingForUpdate = false;
-      const cancelPath = handOffCancelPath;
-      if (!handedOff || cancelPath === null) return;
-      try {
-        await writeFile(cancelPath, "", { flag: "w" });
-      } catch (error) {
-        // The helper already finished or gave up and removed its staging folder: nothing waits any more.
-        if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") {
-          options.log?.(`updates: could not cancel the waiting update helper: ${String(error)}`);
-          return;
-        }
-      }
-      handedOff = false;
-      handOffCancelPath = null;
-      options.log?.("updates: the app keeps running; the waiting update helper was told to leave the installed app unchanged");
-    },
+    cancelHandOff,
     async installOnQuit(): Promise<boolean> {
       installingOnQuit = true;
       try {
@@ -804,7 +967,13 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
       }
     },
     sweepLeftovers,
+    checkBundleUnlinked(): boolean {
+      const unlinked = isPathUnlinkedOrReplacedSync(startupTargetPath, startupDevIno);
+      if (unlinked) updates.markBundleUnlinked();
+      return unlinked;
+    },
     dispose(): void {
+      void invalidatePrepared().catch(() => undefined);
       ipc.dispose();
     },
   };

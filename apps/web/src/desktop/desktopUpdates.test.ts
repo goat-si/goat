@@ -135,7 +135,7 @@ describe("describeDesktopUpdateStatus", () => {
       describeDesktopUpdateStatus(makeState({ status: "downloaded", downloadedVersion: "1.2.0" })),
     ).toEqual({
       description: "Update v1.2.0 is ready to install.",
-      actionLabel: "Install & restart",
+      actionLabel: "Restart to update",
       actionKind: "install",
       busy: false,
     });
@@ -145,7 +145,7 @@ describe("describeDesktopUpdateStatus", () => {
       ),
     ).toEqual({
       description: "Update v1.2.0 is downloaded and will install once running work finishes.",
-      actionLabel: "Install & restart",
+      actionLabel: "Restart to update",
       actionKind: "install",
       busy: false,
     });
@@ -155,7 +155,7 @@ describe("describeDesktopUpdateStatus", () => {
       ),
     ).toEqual({
       description: "Update v1.2.0 is downloaded and will install when you quit GOAT.",
-      actionLabel: "Install & restart",
+      actionLabel: "Restart to update",
       actionKind: "install",
       busy: false,
     });
@@ -165,7 +165,7 @@ describe("describeDesktopUpdateStatus", () => {
       ),
     ).toEqual({
       description: "Update v1.2.0 is downloaded. Automatic installation is paused.",
-      actionLabel: "Install & restart",
+      actionLabel: "Restart to update",
       actionKind: "install",
       busy: false,
     });
@@ -201,7 +201,7 @@ describe("describeDesktopUpdateStatus", () => {
       ),
     ).toEqual({
       description: "업데이트 v1.2.0 다운로드가 완료되었고 GOAT를 종료할 때 설치돼요.",
-      actionLabel: "설치 후 재시작",
+      actionLabel: "재시작하여 업데이트",
       actionKind: "install",
       busy: false,
     });
@@ -211,7 +211,7 @@ describe("describeDesktopUpdateStatus", () => {
       ),
     ).toEqual({
       description: "업데이트 v1.2.0 다운로드가 완료되었어요. 자동 설치가 일시 중지되어 있어요.",
-      actionLabel: "설치 후 재시작",
+      actionLabel: "재시작하여 업데이트",
       actionKind: "install",
       busy: false,
     });
@@ -279,7 +279,8 @@ describe("createDesktopUpdatesStore", () => {
     expect(bridge.setInstallPolicy).toHaveBeenCalledWith("paused");
     expect(store.getSnapshot()?.installPolicy).toBe("paused");
 
-    expect(seen).toEqual(["idle", "checking", "available", "downloading", "downloaded", "idle", "idle"]);
+    // installUpdate() emits once synchronously at t=0ms for the optimistic pendingAction lock.
+    expect(seen).toEqual(["idle", "checking", "available", "downloading", "downloaded", "downloaded", "idle", "idle"]);
 
     stop();
     expect(unsubscribeMock).toHaveBeenCalledOnce();
@@ -315,6 +316,7 @@ describe("describeDesktopUpdateStatus after a failed install or download (P1-04.
       actionLabel: "Retry install",
       actionKind: "install",
       busy: false,
+      canOpenLog: true,
       manualDownload: {
         version: "1.3.0",
         url: "https://github.com/goat-si/goat2-releases/releases/tag/goat2-v1.3.0",

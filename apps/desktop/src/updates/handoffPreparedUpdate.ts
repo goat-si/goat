@@ -1,0 +1,268 @@
+import { randomUUID } from "node:crypto";
+import { constants } from "node:fs";
+import { access, lstat, readFile, rm, writeFile } from "node:fs/promises";
+import { dirname, isAbsolute, join } from "node:path";
+import { UpdateDiagnostic } from "./UpdateDiagnostic.ts";
+import {
+  assertTreeContained,
+  computeTreeManifestSha256,
+  SWAP_HELPER_LOG_FILENAME,
+  type InPlaceUpdateDeps,
+  type InPlaceUpdateRequest,
+  type InPlaceUpdateResult,
+  type PreparedUpdateHandle,
+} from "./prepareInPlaceUpdate.ts";
+import { acquireSwapLock, releaseSwapLock, SWAP_LOCK_TTL_MS, updateSwapLockHelper } from "./swapBootGuard.ts";
+import { helperEnvironment, SWAP_HELPER_MAX_WAIT_S, SWAP_HELPER_SCRIPT } from "./swapHelperScript.ts";
+import { HELPER_PID_FILENAME } from "./updateLeftovers.ts";
+import { startWindowsUpdateInstall } from "./windowsUpdateInstaller.ts";
+
+function fail(detail: string): never {
+  throw new UpdateDiagnostic("updateDiagnostic77", { v1: detail });
+}
+
+/** Disposes an unused/invalidated PreparedUpdateHandle cleanly (on channel switch, newer offer, dispose). */
+export async function disposePreparedUpdate(handle: PreparedUpdateHandle | null | undefined): Promise<void> {
+  if (!handle) return;
+  try {
+    if (handle.method !== "windows-installer" && handle.stagedPath.length > 0) {
+      await rm(handle.stagedPath, { recursive: true, force: true }).catch(() => undefined);
+    }
+    if (handle.stagingDir.length > 0) {
+      await rm(handle.stagingDir, { recursive: true, force: true }).catch(() => undefined);
+    }
+  } finally {
+    handle.releaseStagingClaim();
+  }
+}
+
+/**
+ * Verifies a PreparedUpdateHandle is intact immediately prior to swap handoff:
+ * checks `(dev, ino)` of both target and staged tree, `assertTreeContained`, and full recursive
+ * tree manifest SHA-256 (Terra A-Gate P1 #1).
+ */
+export async function verifyPreparedHandleIntact(handle: PreparedUpdateHandle): Promise<boolean> {
+  try {
+    const stagedStat = await lstat(handle.stagedPath);
+    if (stagedStat.isSymbolicLink()) return false;
+    if (stagedStat.dev !== handle.stagedDevIno.dev || stagedStat.ino !== handle.stagedDevIno.ino) return false;
+    if (handle.method !== "windows-installer") {
+      const targetStat = await lstat(handle.targetPath);
+      if (targetStat.isSymbolicLink()) return false;
+      if (targetStat.dev !== handle.targetDevIno.dev || targetStat.ino !== handle.targetDevIno.ino) return false;
+      if (stagedStat.isDirectory()) await assertTreeContained(handle.stagedPath);
+    }
+    const manifest = await computeTreeManifestSha256(handle.stagedPath);
+    return manifest === handle.expectedTreeManifestSha256;
+  } catch {
+    return false;
+  }
+}
+
+async function shouldUseSystemdRun(
+  platform: NodeJS.Platform,
+  env: Readonly<Record<string, string | undefined>>,
+  deps: InPlaceUpdateDeps,
+): Promise<boolean> {
+  if (platform !== "linux") return false;
+  const xdg = env["XDG_RUNTIME_DIR"];
+  if (typeof xdg !== "string" || xdg.length === 0) return false;
+  const checkPath = deps.pathExists ?? ((p: string) => access(p).then(() => true, () => false));
+  if (!(await checkPath(join(xdg, "bus")))) return false;
+  for (const dir of (env["PATH"] ?? "/usr/bin:/bin").split(":")) {
+    if (dir.length > 0 && isAbsolute(dir)) {
+      if (await access(join(dir, "systemd-run"), constants.X_OK).then(() => true, () => false)) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Waits for `$STAGING/helper.ready` (`<swapGeneration>:<helperPid>`) written atomically by
+ * `SWAP_HELPER_SCRIPT` on startup. Critical for `systemd-run`, where `spawnDetached` returns the
+ * transient `systemd-run` client PID that exits immediately while the real `/bin/sh` helper runs
+ * inside the systemd user unit (C-Gate Round 2 P1 #3).
+ */
+async function waitForHelperReadyPid(
+  stagingDir: string,
+  swapGeneration: string,
+  timeoutMs: number,
+): Promise<number | null> {
+  const readyPath = join(stagingDir, "helper.ready");
+  const prefix = `${swapGeneration}:`;
+  const deadline = Date.now() + Math.max(100, timeoutMs);
+  while (Date.now() <= deadline) {
+    try {
+      const content = (await readFile(readyPath, "utf8")).trim();
+      if (content.startsWith(prefix)) {
+        const pid = Number.parseInt(content.slice(prefix.length), 10);
+        if (Number.isSafeInteger(pid) && pid > 1) return pid;
+      }
+    } catch {
+      // Not written yet.
+    }
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  return null;
+}
+
+/**
+ * Phase 2 — Instant Restart Handoff (`handoffPreparedUpdate`).
+ * Verifies the sealed handle, acquires exclusive generation-scoped `swap.lock`, spawns the detached
+ * swap helper, updates `swap.lock` with helperPid, and transfers staging ownership to the helper.
+ */
+export async function handoffPreparedUpdate(
+  handle: PreparedUpdateHandle,
+  request: InPlaceUpdateRequest,
+  deps: InPlaceUpdateDeps,
+): Promise<InPlaceUpdateResult> {
+  if (handle.method === "windows-installer") {
+    const intact = await verifyPreparedHandleIntact(handle);
+    if (!intact) throw new UpdateDiagnostic("updateArtifactSwap");
+    if (request.beforeHandoff !== undefined && !(await request.beforeHandoff())) return { kind: "deferred" };
+    const started = await startWindowsUpdateInstall(
+      {
+        setupPath: handle.stagedPath,
+        updatesDir: request.updatesDir,
+        processId: request.processId,
+        ...(request.hostProcessId !== undefined ? { hostProcessId: request.hostProcessId } : {}),
+        execPath: request.execPath,
+        ...(request.expectedBundleId !== undefined ? { bundleId: request.expectedBundleId } : {}),
+        env: helperEnvironment(request.env),
+        ...(request.waitSeconds !== undefined ? { waitSeconds: request.waitSeconds } : {}),
+        ...(request.helperReadyTimeoutMs !== undefined ? { readyTimeoutMs: request.helperReadyTimeoutMs } : {}),
+        ...(request.relaunchInBackground === true ? { relaunchInBackground: true } : {}),
+      },
+      deps,
+    );
+    if (request.beforeHandoff !== undefined && !(await request.beforeHandoff())) {
+      if (started.helperPid !== undefined) {
+        try { deps.killProcess?.(started.helperPid); } catch { /* Already gone. */ }
+      }
+      return { kind: "deferred" };
+    }
+    return {
+      kind: "helper-spawned",
+      method: handle.method,
+      targetPath: handle.targetPath,
+      logPath: started.logPath,
+      ...(started.helperPid !== undefined ? { helperPid: started.helperPid } : {}),
+    };
+  }
+
+  let swapGeneration: string | null = null;
+  let handedOff = false;
+  try {
+    const intact = await verifyPreparedHandleIntact(handle);
+    if (!intact) throw new UpdateDiagnostic("updateArtifactSwap");
+
+    if (request.beforeHandoff !== undefined && !(await request.beforeHandoff())) {
+      await disposePreparedUpdate(handle);
+      return { kind: "deferred" };
+    }
+
+    const nowMs = Date.now();
+    const waitSeconds = Math.max(0, Math.floor(request.waitSeconds ?? 0));
+    const effectiveWaitS = waitSeconds > 0 ? waitSeconds : SWAP_HELPER_MAX_WAIT_S;
+    const lockTtlMs = Math.max(SWAP_LOCK_TTL_MS, (effectiveWaitS + 120) * 1000);
+    swapGeneration = randomUUID();
+    const swapLockPath = await acquireSwapLock(request.updatesDir, {
+      generation: swapGeneration,
+      helperPid: null,
+      oldPid: request.processId,
+      targetPath: handle.targetPath,
+      targetVersion: handle.version,
+      createdAtMs: nowMs,
+      deadlineMs: nowMs + lockTtlMs,
+    });
+
+    const logPath = join(request.updatesDir, SWAP_HELPER_LOG_FILENAME);
+    const cancelPath = join(handle.stagingDir, "cancel");
+    const shArgs = [
+      "-c",
+      SWAP_HELPER_SCRIPT,
+      "goat2-update-helper",
+      String(request.processId),
+      handle.targetPath,
+      handle.stagedPath,
+      handle.stagedPath,
+      handle.backupPath,
+      handle.stagingDir,
+      logPath,
+      handle.relaunchKind,
+      handle.relaunchPath,
+      String(waitSeconds),
+      handle.keepBackup ? "keep" : "delete",
+      request.relaunchInBackground === true ? "background" : "foreground",
+      cancelPath,
+      typeof request.hostProcessId === "number" && request.hostProcessId > 0 ? String(request.hostProcessId) : "",
+      swapLockPath,
+      swapGeneration,
+      handle.expectedTreeManifestSha256,
+      handle.swapExchangeBin ?? "",
+      request.userDataDir ?? dirname(request.updatesDir),
+      request.platform === "linux" && typeof request.env["APPDIR"] === "string" ? request.env["APPDIR"] : "",
+      `${handle.stagedDevIno.dev}:${handle.stagedDevIno.ino}`,
+      `${handle.targetDevIno.dev}:${handle.targetDevIno.ino}`,
+    ];
+
+    const useSystemd = await shouldUseSystemdRun(request.platform, request.env, deps);
+    const spawnFile = useSystemd ? "systemd-run" : "/bin/sh";
+    const spawnArgs = useSystemd
+      ? ["--user", "--collect", "--quiet", `--unit=goat2-desktop-update-${request.processId}`, "/bin/sh", ...shArgs]
+      : shArgs;
+
+    let spawnedPid: number | undefined;
+    try {
+      spawnedPid = await deps.spawnDetached(spawnFile, spawnArgs, helperEnvironment(request.env));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code === "EROFS") {
+        throw new UpdateDiagnostic("updateInstallReadOnlyVolume");
+      }
+      fail("could not start the update helper: " + (error instanceof Error ? error.message : String(error)));
+    }
+
+    // C-Gate Round 2 P1 #3: under systemd-run, spawnedPid is the transient systemd-run client, NOT
+    // the helper shell inside the unit. Always resolve the authenticated helper PID from helper.ready.
+    const requireReady = useSystemd || deps.waitForHelperReady === true;
+    let helperPid: number | undefined = spawnedPid;
+    if (requireReady) {
+      const readyPid = await waitForHelperReadyPid(
+        handle.stagingDir,
+        swapGeneration,
+        request.helperReadyTimeoutMs ?? 5_000,
+      );
+      if (readyPid === null) {
+        if (!useSystemd && spawnedPid !== undefined) {
+          try { deps.killProcess?.(spawnedPid); } catch { /* best effort */ }
+        }
+        fail("update helper did not report ready before handoff");
+      }
+      helperPid = readyPid;
+    }
+
+    if (helperPid !== undefined) {
+      await updateSwapLockHelper(request.updatesDir, swapGeneration, helperPid).catch(() => undefined);
+      await writeFile(join(handle.stagingDir, HELPER_PID_FILENAME), String(helperPid), { flag: "wx" }).catch(() => undefined);
+    }
+    handedOff = true;
+    handle.releaseStagingClaim();
+    return {
+      kind: "helper-spawned",
+      method: handle.method,
+      targetPath: handle.targetPath,
+      logPath,
+      ...(helperPid !== undefined ? { helperPid } : {}),
+      cancelPath,
+      swapGeneration,
+    };
+  } catch (error) {
+    if (!handedOff) {
+      if (swapGeneration !== null) {
+        await releaseSwapLock(request.updatesDir, swapGeneration).catch(() => undefined);
+      }
+      await disposePreparedUpdate(handle);
+    }
+    throw error;
+  }
+}
