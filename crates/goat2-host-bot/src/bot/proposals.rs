@@ -235,7 +235,7 @@ pub(crate) async fn expire(host: &Host) -> Result<(), String> {
     Ok(())
 }
 
-#[allow(clippy::result_large_err)]
+#[allow(clippy::result_large_err)] // reason: the MCP surface answers with the shared SurfaceResult envelope
 pub(crate) async fn propose(host: &Host, caller: &Caller, args: BotProposeArgs) -> SurfaceResult {
     if !host.options().bot_proposals_enabled {
         return SurfaceResult::err(

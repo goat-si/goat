@@ -269,6 +269,7 @@ fn running_since_now(card: &ThreadCard, run: &str) -> ThreadCard {
 
 async fn tick_ms() {
     // Report times are compared with the run start at millisecond precision.
+    // discipline-allow: test-fixed-sleep advances the wall clock past one millisecond so report times order after the run start
     tokio::time::sleep(std::time::Duration::from_millis(20)).await;
 }
 

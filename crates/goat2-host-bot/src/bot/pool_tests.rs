@@ -132,6 +132,7 @@ async fn eventually(what: &str, f: impl Fn() -> bool) {
             start.elapsed() < Duration::from_secs(10),
             "timed out waiting for: {what}"
         );
+        // discipline-allow: test-fixed-sleep poll interval of a bounded wait loop (moved verbatim from goat2-host-core)
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 }
@@ -840,6 +841,7 @@ async fn the_host_claims_its_main_bot_once_its_control_plane_is_installed() {
             break;
         }
         assert!(start.elapsed() < Duration::from_secs(15), "no claim");
+        // discipline-allow: test-fixed-sleep poll interval of a bounded wait loop (moved verbatim from goat2-host-core)
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     eventually("the journal says kept", || {
@@ -962,6 +964,7 @@ async fn with_the_switch_off_an_active_control_plane_changes_nothing() {
     let tasks = host.tracked_tasks();
     start_with(&host, false);
     assert_eq!(host.tracked_tasks(), tasks, "no join task starts");
+    // discipline-allow: test-fixed-sleep absence check: no join task may run within this window (moved verbatim from goat2-host-core)
     tokio::time::sleep(Duration::from_millis(1_000)).await;
     let node = cp.node().unwrap();
     assert_eq!(node.read(|s| s.pool.clone()).await, Default::default());

@@ -207,6 +207,7 @@ async fn eventually(what: &str, f: impl AsyncFn() -> bool) {
             start.elapsed() < Duration::from_secs(20),
             "timed out waiting for: {what}"
         );
+        // discipline-allow: test-fixed-sleep poll interval of a bounded wait loop (moved verbatim from goat2-host-core)
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
@@ -239,6 +240,7 @@ impl BrainRecord for Slow<'_> {
         margin_ms: u64,
     ) -> Result<BrainFence, FenceCheckError> {
         let answer = self.inner.check(machine, fence, margin_ms).await;
+        // discipline-allow: test-fixed-sleep the fake record answers after a simulated link delay; nothing is read after it
         tokio::time::sleep(self.delay).await;
         answer
     }
@@ -272,6 +274,7 @@ async fn running_main_bot(host: &Host) -> (ThreadId, goat2_contracts::RunId) {
             return (thread, run);
         }
         assert!(start.elapsed() < Duration::from_secs(10), "no run");
+        // discipline-allow: test-fixed-sleep poll interval of a bounded wait loop (moved verbatim from goat2-host-core)
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 }

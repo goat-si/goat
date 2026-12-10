@@ -133,6 +133,7 @@ async fn wait_for_active_caller(host: &Host, thread: &ThreadId, kind: ThreadKind
             tokio::time::Instant::now() < deadline,
             "timed out waiting for active run on launched thread {thread}"
         );
+        // discipline-allow: test-fixed-sleep poll interval of a bounded wait loop (moved verbatim from goat2-host-core)
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
 }

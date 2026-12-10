@@ -26,7 +26,7 @@ struct WaitCaller {
     worker: Option<ThreadId>,
 }
 
-#[allow(clippy::result_large_err)] // The caller API returns the shared surface envelope.
+#[allow(clippy::result_large_err)] // reason: the caller API returns the shared surface envelope.
 fn resolve_caller(host: &Host, caller: &Caller) -> Result<WaitCaller, SurfaceResult> {
     let thread = caller.thread_id.clone();
     let (bot, worker) = if let Some(bot) = super::registry::bot_of_thread(host, &thread) {
@@ -155,7 +155,7 @@ pub(crate) fn wake_fence_valid(host: &Host, thread: &ThreadId) -> bool {
     }
     super::output_still_valid(host, thread).is_ok()
 }
-#[allow(clippy::needless_update)] // Test-only state fields need the default update.
+#[allow(clippy::needless_update)] // reason: test-only state fields need the default update.
 fn load(path: &Path) -> std::io::Result<WaitsState> {
     let (entries, pending) = read_file(path)?;
     Ok(WaitsState {
@@ -391,7 +391,7 @@ fn watching(entry: &WaitEntry) -> SurfaceResult {
     SurfaceResult::ok(value)
 }
 
-#[allow(clippy::result_large_err)] // Keep the same envelope as registration.
+#[allow(clippy::result_large_err)] // reason: keep the same envelope as registration.
 fn quota(state: &WaitsState, caller: &WaitCaller) -> Result<(), SurfaceResult> {
     let (exceeded, label) = if state.entries.len() + state.pending.len() >= 50 {
         (true, "host")

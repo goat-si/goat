@@ -397,6 +397,7 @@ async fn pair(fence_cap: bool) -> Pair {
         .is_ok_and(|r| r.local_main == LocalMain::Kept)
     {
         assert!(start.elapsed() < Duration::from_secs(20), "join");
+        // discipline-allow: test-fixed-sleep poll interval of a bounded wait loop (moved verbatim from goat2-host-core)
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     let mut caps = vec![
