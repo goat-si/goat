@@ -3,7 +3,7 @@ import { webT, useWebT } from "../../../../i18n/index";
 // Mirrors threadReviewComments.tsx: annotations live per thread in composerDraftStore, render as
 // removable chips above the active composer (with sanitized cropped screenshot thumbnails), and
 // serialize into <preview_annotation> blocks when sent to the thread.
-import { scopeThreadRef } from "@goat/client-runtime/environment";
+import { scopeThreadRef } from "@goat2/client/scoped-refs";
 import { ThreadId, type PreviewAnnotationPayload, type ScopedThreadRef } from "@goat/contracts";
 
 import {

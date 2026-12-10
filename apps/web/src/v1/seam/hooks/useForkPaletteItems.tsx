@@ -3,7 +3,7 @@ import { useWebT } from "../../../i18n/index.ts";
 // Wires CommandPalette "Fork thread" / "Fork thread in new worktree" actions to GOAT 2's live `fork_thread` host command.
 import { createElement, useRef, useState, useSyncExternalStore } from "react";
 import { findThreadCard, threadKey } from "../../../host/threadIdentity.ts";
-import { scopeThreadRef } from "@goat/client-runtime/environment";
+import { scopeThreadRef } from "@goat2/client/scoped-refs";
 import { ThreadId, type EnvironmentId } from "@goat/contracts";
 import type { ForkWorktreeOptions, ThreadCard } from "@goat2/contracts-rs";
 import { useOptionalHostClient } from "../../../host/HostProvider.tsx";

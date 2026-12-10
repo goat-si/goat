@@ -2,7 +2,7 @@
 // Opening a task from the bot chat unmounts it; coming back finds the answers, the question index and the message set
 // aside for them (v1 keeps them in one draft scope above the route, GoatBotRouteDrafts.tsx:46-110). Kept per thread
 // (and machine) for the page's life, never carried to another thread or computer.
-import type { PendingUserInputDraftAnswer } from "@goat/client-runtime/state/user-input-draft";
+import type { PendingUserInputDraftAnswer } from "@goat2/client/user-input-draft";
 
 export type DockDrafts = Record<string, Record<string, PendingUserInputDraftAnswer>>;
 

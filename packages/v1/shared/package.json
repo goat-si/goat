@@ -854,6 +854,7 @@
   },
   "dependencies": {
     "@goat/contracts": "workspace:*",
+    "@goat2/client": "workspace:*",
     "@noble/curves": "catalog:",
     "@noble/hashes": "catalog:",
     "css-tree": "3.2.1",

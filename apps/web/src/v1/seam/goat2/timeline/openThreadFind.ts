@@ -1,5 +1,5 @@
 import { ThreadId } from "@goat/contracts";
-import { scopedThreadKey, scopeThreadRef } from "@goat/client-runtime/environment";
+import { scopedThreadKey, scopeThreadRef } from "@goat2/client/scoped-refs";
 import {
   closeThreadFind,
   openThreadFind,

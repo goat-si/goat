@@ -3,7 +3,7 @@
 // shows the same "no preview" state as any other format without a viewer and the subheader's Save button opens it
 // elsewhere.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
-import type { OfficePreviewKind } from "@goat/shared/filePreview";
+import type { OfficePreviewKind } from "@goat2/client/file-preview";
 import { NoFilePreview } from "./NoFilePreview.tsx";
 
 export function OfficeFilePreview(props: {

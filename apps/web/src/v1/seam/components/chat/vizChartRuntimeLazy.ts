@@ -3,7 +3,7 @@ import {
   GOAT_VIZ_CHART_RUNTIME_JS,
   needsChartRuntime,
   rewriteExternalChartScripts,
-} from "@goat/shared/vizChartRuntime";
+} from "@goat2/client/viz-chart-runtime";
 
 export { needsChartRuntime, rewriteExternalChartScripts };
 

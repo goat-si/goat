@@ -4,7 +4,7 @@
 // there are no floating streams to close: an agent's new device session opens its thread's right-panel device tab.
 // Sessions the person opened from the Device panel stay with the panel (consumeUserOpenedDeviceSession); one seen
 // while the person's request is still open stays out of the baseline, so it is judged again once the request ends.
-import { scopedThreadKey, scopeThreadRef } from "@goat/client-runtime/environment";
+import { scopedThreadKey, scopeThreadRef } from "@goat2/client/scoped-refs";
 import type { DeviceServiceState, EnvironmentId } from "@goat/contracts";
 
 import { RIGHT_PANEL_INLINE_LAYOUT_MEDIA_QUERY } from "../../../rightPanelLayout";

@@ -5,7 +5,7 @@
 // opening it, Mark all as read and Clear read all send), then it is v1's green dot. Children keep v1's order: needs you,
 // running, then every finished child (failed ones included) newest first (launchFold.ts:261-271).
 import { memo, type ReactNode } from "react";
-import { scopeThreadRef, scopedThreadKey } from "@goat/client-runtime/environment";
+import { scopeThreadRef, scopedThreadKey } from "@goat2/client/scoped-refs";
 import {
   summarizeLaunchGroup,
   type LaunchChildState,

@@ -4,7 +4,7 @@
 // - `string` (PR URL) when a PR detail tab is active and its URL is known or constructible
 // - `null` when a PR detail tab is active but its URL is not yet available
 import { projectChangeRequestUrl } from "@goat/client-runtime/change-request-links";
-import { scopeProjectRef } from "@goat/client-runtime/environment";
+import { scopeProjectRef } from "@goat2/client/scoped-refs";
 import { sourceControlClients } from "@goat/client-runtime/source-control-clients";
 import { EnvironmentId, ProjectId, type ScopedThreadRef } from "@goat/contracts";
 import { useProject } from "../state/entities";
