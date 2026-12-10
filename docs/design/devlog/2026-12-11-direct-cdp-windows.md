@@ -28,20 +28,23 @@ Machine: a Windows 11 16-core lane machine, system Chrome, TCP dynamic port rang
 
 - `process.rs`: `kill_now` closes the job through `ProcessTree::kill` (whole tree; Unix process-group kill unchanged);
   profile removal runs off the async workers and retries for up to 10 s (`spawn_blocking` in `shutdown`, a thread from
-  `Drop`), warning without the path when it gives up; `--disable-breakpad` as Playwright does; clippy fix.
+  `Drop`), warning without the path when it gives up; `--disable-breakpad` as Playwright does. The clippy error was
+  fixed on `goat2` meanwhile (#5114, `cfg_attr(not(unix), allow(unused_mut))`); the merge keeps that fix.
 - `browser.rs` `setup_tab` applies `ops_emulate::media_params(None)` before the page runs; `restore_media` (after the PDF
   print-media check) restores the same defaults instead of clearing to the host theme.
 - Tests: Windows real-browser zero-orphan and profile-removal test (`process_tests.rs`, counts live processes whose
   command line names the unique profile folder, via CIM, printing counts only); `test_support::page_listener` keeps test
   pages above port 10080; SOCKS drop test budget 10 s; emulate test checks media after a PDF.
 
-## Verification (pinned `7ded99dea1` code, `67b9170b09` for the suite runs; the last commit only swaps a sleep for an interval)
+## Verification (`67b9170b09`/`7ded99dea1`; then the merge of `origin/goat2` `6494eece51`)
 
 - `cargo clippy -p goat2-host-screen --all-targets -- -D warnings`: exit 0. `cargo fmt --check`: exit 0.
   `node --experimental-strip-types scripts/check-discipline.ts origin/goat2 HEAD`: 0 findings.
 - `GOAT2_HEADLESS_CDP_DIRECT=1 cargo test -p goat2-host-screen --lib direct_cdp::`: 5 consecutive runs, 91 passed, 0 failed
   each; after each run 0 live processes naming a `goat2-cdp-` profile and 0 profile folders left.
 - `cargo test -p goat2-host-screen --lib`: 512 passed, 0 failed, 1 ignored (pre-existing).
+- After merging `origin/goat2` (`6494eece51`, adds `--block-new-web-contents`): clippy and fmt exit 0; the `direct_cdp::`
+  suite 2 runs, 91 passed each, 0 live processes and 0 profile folders left.
 - The new Windows orphan test fails on the base `process.rs` (`profile left, graceful=false`) and passed 10 of 10 isolated runs.
 - Independent review: gpt-6.1-terra (high), 1 round, 0 P0/P1; its two P2s (blocking removal on the runtime, silent
   give-up) are fixed in `67b9170b09`; P3 (the orphan test finds processes by profile marker, not job membership) stays:
