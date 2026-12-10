@@ -3,6 +3,10 @@ use super::*;
 
 #[async_trait]
 impl EngineSession for PiSession {
+    /// Prompt acknowledgement can reject a start after the writer has sent it.
+    fn reports_turn_started(&self) -> bool {
+        false
+    }
     async fn start_turn(
         &self,
         inputs: Vec<EngineInput>,

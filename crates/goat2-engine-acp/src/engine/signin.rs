@@ -118,6 +118,9 @@ impl SigninPending {
 
 #[async_trait]
 impl EngineSession for SigninPending {
+    fn reports_turn_started(&self) -> bool {
+        true
+    }
     fn live_capabilities(&self) -> Option<ProviderCapabilities> {
         self.live()?.live_capabilities()
     }

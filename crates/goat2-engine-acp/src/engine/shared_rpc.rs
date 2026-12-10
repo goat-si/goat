@@ -71,6 +71,11 @@ impl Shared {
                 sent = &mut verdict => match sent {
                     Ok(crate::send_gate::Sent::Written) => response.await,
                     Ok(crate::send_gate::Sent::Refused) => Err(refusal()),
+                    // Only a turn's prompt carries a check before its write; kept exhaustive.
+                    Ok(crate::send_gate::Sent::Withdrawn) => Err(agent_client_protocol::Error::new(
+                        agent_client_protocol::ErrorCode::INTERNAL_ERROR,
+                        format!("{method} was withdrawn before it was sent"),
+                    )),
                     Ok(crate::send_gate::Sent::WriteFailed) | Err(_) => Err(
                         agent_client_protocol::Error::new(
                             agent_client_protocol::ErrorCode::INTERNAL_ERROR,

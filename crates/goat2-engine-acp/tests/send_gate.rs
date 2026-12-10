@@ -447,15 +447,16 @@ async fn a_refused_turn_writes_no_prompt_and_keeps_the_preamble_for_the_next_tur
     // No system prompt: session/new carries no instructions.
     assert!(!logged(&log, "session/new")[0].to_string().contains(MEMORY));
     let refusing = Arc::new(TestGate::new(false));
+    let refused_settings = settings(RuntimeMode::FullAccess)
+        .with_run_id(Some(goat2_contracts::RunId::from("refused-run")));
     let refused = handle
         .session
-        .start_turn_gated(
-            input(RECALL),
-            &settings(RuntimeMode::FullAccess),
-            gate(&refusing),
-        )
+        .start_turn_gated(input(RECALL), &refused_settings, gate(&refusing))
         .await;
     declined_refused(&refused);
+    while let Ok(event) = handle.events.try_recv() {
+        assert!(!matches!(event, EngineEvent::TurnStarted { .. }));
+    }
     assert_eq!(refusing.events(), vec!["acquire 1", "refused 1"]);
     assert!(prompt_texts(&log).is_empty(), "{:?}", read_log(&log));
     let allowing = Arc::new(TestGate::new(true));
@@ -684,7 +685,7 @@ async fn a_memory_pause_waits_for_a_slow_gated_write() {
 async fn a_stop_while_a_gated_prompt_waits_writes_nothing_and_does_not_hang() {
     let dir = tempfile::tempdir().unwrap();
     let log = dir.path().join("log.jsonl");
-    let handle = factory(Flavor::new(&[(
+    let mut handle = factory(Flavor::new(&[(
         "GOAT_ACP_REQUEST_LOG_PATH",
         log.to_str().unwrap(),
     )]))
@@ -693,7 +694,8 @@ async fn a_stop_while_a_gated_prompt_waits_writes_nothing_and_does_not_hang() {
     .expect("start");
     let hold = Arc::new(Semaphore::new(0));
     let turn_gate = Arc::new(TestGate::scripted(vec![Step::Hold(Arc::clone(&hold))]));
-    let turn_settings = settings(RuntimeMode::FullAccess);
+    let turn_settings = settings(RuntimeMode::FullAccess)
+        .with_run_id(Some(goat2_contracts::RunId::from("stopped-run")));
     let turn = handle
         .session
         .start_turn_gated(input(RECALL), &turn_settings, gate(&turn_gate));
@@ -714,6 +716,9 @@ async fn a_stop_while_a_gated_prompt_waits_writes_nothing_and_does_not_hang() {
     );
     assert!(prompt_texts(&log).is_empty(), "{:?}", read_log(&log));
     assert_eq!(turn_gate.events(), vec!["acquire 1"]);
+    while let Ok(event) = handle.events.try_recv() {
+        assert!(!matches!(event, EngineEvent::TurnStarted { .. }));
+    }
 }
 
 /// (i) A start that failed with a sign-in link keeps the session's gate: the later turn that

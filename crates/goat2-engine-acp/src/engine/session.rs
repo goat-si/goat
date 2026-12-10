@@ -244,7 +244,13 @@ impl AcpSession {
             (turn_id, state.prompt_counter, turn_before)
         };
         match shared
-            .send_prompt(turn_id.clone(), prompt_seq, blocks, gate)
+            .send_prompt(
+                turn_id.clone(),
+                prompt_seq,
+                blocks,
+                gate,
+                settings.run_id.clone(),
+            )
             .await
         {
             Ok(()) => {
