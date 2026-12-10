@@ -60,10 +60,26 @@ machine's home folder outside any project or worktree.
   `cargo test -p goat2-host --test remote_dispatch_pen2 -- a_remote_launch_without_a_folder remote_launch_files_by_cwd`
   -> 2 failed: the folderless launch returned `Ok` with a new thread on peer-b, and the worktree case answered
   `target_required` from the peer.
-- GREEN: recorded in the lane report with the head SHA.
+- GREEN (Linux runner; branch head in the lane report):
+  - `cargo test -p goat2-host --test remote_dispatch_pen2` -> 121 passed; `--test plan_children` -> 2 passed.
+  - `cargo test -p goat2-host-core --lib` -> passed; remote dispatch and recovery subset after the review fixes -> 93
+    passed, including `a_folderless_remote_launch_reserved_before_the_check_is_still_reconciled`.
+  - `cargo test -p goat2-host-ports --lib` -> 200 passed; `cargo test -p goat2-host-mcp-catalog` -> 10 passed.
+  - `cargo fmt --all --check`, `cargo clippy --all-targets -- -D warnings` (ports, core, mcp-catalog) and
+    `cargo clippy -p goat2-host --test remote_dispatch_pen2 --test plan_children -- -D warnings` -> clean.
+  - `pnpm check:ratchets` -> `prompt-budget` 15206/15206, `host-core-src-lines` 152073/152090.
+  - `node scripts/check-discipline.ts origin/goat2 HEAD` -> 0 findings.
+- Review: `gpt-6.1-terra` (high). Round 1 BLOCK (P1 pending keyed reservations; P2 projectId with scratch for a
+  worktree; P2 blank existing-worktree path; P3 prompt wording); P1 and both P2 fixed. Round 2 PASS, no P0/P1.
+- NOT RUN: `cargo test -p goat2-host` over every test binary: linking them filled the runner's disk, and free space
+  then stayed under the 40 GB preflight floor.
 
 ## Open Gaps
 
+- P2 (review r2, fix forward): an end-to-end test with a pending origin receipt and a completed peer receipt that
+  returns the original thread and makes no duplicate.
+- P3 (review r2, fix forward): the resident `- Remote:` line names only cwd/projectId (prompt budget at its ceiling);
+  the guide and the refusal message name scratch and existing worktrees.
 - Remote `task.create` without `cwd` still uses the target host's default folder (its guide says it takes
   this thread's folder). Out of scope here; next step: decide whether a remote task should carry the caller's
   folder or need one.
