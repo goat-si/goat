@@ -1,0 +1,127 @@
+// @vitest-environment jsdom
+import { RegistryProvider } from "@effect/atom-react";
+import { act } from "react";
+import type { ReactNode } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
+
+const files = vi.hoisted(() => new Map<string, string>());
+const updates = vi.hoisted(() => ({ isEnabled: false, entries: [] as unknown[] }));
+
+vi.mock("expo-file-system", () => {
+  class File {
+    readonly uri: string;
+    constructor(...parts: ReadonlyArray<string | { readonly uri: string }>) {
+      this.uri = parts.map((part) => (typeof part === "string" ? part : part.uri)).join("/");
+    }
+    get exists() {
+      return files.has(this.uri);
+    }
+    textSync() {
+      const text = files.get(this.uri);
+      if (text === undefined) throw new Error("missing file");
+      return text;
+    }
+    write(text: string) {
+      files.set(this.uri, text);
+    }
+  }
+  return { File, Paths: { document: { uri: "documents" } } };
+});
+vi.mock("expo-updates", () => ({
+  get isEnabled() {
+    return updates.isEnabled;
+  },
+  readLogEntriesAsync: async () => updates.entries,
+}));
+vi.mock("expo-application", () => ({ nativeBuildVersion: "29947809" }));
+vi.mock("expo-constants", () => ({ default: { expoConfig: { version: "1.0.0" } } }));
+vi.mock("react-native", () => ({
+  View: (props: { readonly children?: ReactNode }) => <div>{props.children}</div>,
+}));
+vi.mock("react-native-safe-area-context", () => ({
+  useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
+}));
+vi.mock("../../components/ui/AppActivityIndicator", () => ({ AppActivityIndicator: () => null }));
+vi.mock("../../components/ui/ScreenScrollView", () => ({
+  ScreenScrollView: (props: { readonly children?: ReactNode }) => <div>{props.children}</div>,
+}));
+vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
+vi.mock("../../components/ui/AppText", () => ({
+  AppText: (props: { readonly children?: ReactNode }) => <span>{props.children}</span>,
+}));
+vi.mock("../../lib/copyTextWithHaptic", () => ({ tryCopyTextWithHaptic: async () => true }));
+vi.mock("../settings/components/SettingsActionRow", () => ({ SettingsActionRow: () => null }));
+vi.mock("../settings/components/SettingsScreen", () => ({
+  SettingsScreen: (props: { readonly children?: ReactNode }) => <div>{props.children}</div>,
+}));
+vi.mock("../settings/components/SettingsSection", () => ({
+  SettingsSection: (props: { readonly title: string; readonly children?: ReactNode }) => (
+    <section>
+      <h2>{props.title}</h2>
+      {props.children}
+    </section>
+  ),
+}));
+vi.mock("./ThreadStreamsSection", () => ({
+  ThreadStreamsSection: () => null,
+  useThreadStreamDiagnostics: () => [],
+}));
+
+import { SettingsDiagnosticsRouteScreen } from "./SettingsDiagnosticsRouteScreen";
+
+beforeEach(() => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  files.clear();
+  updates.isEnabled = false;
+  updates.entries = [];
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+async function renderScreen() {
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  await act(async () =>
+    root.render(
+      <RegistryProvider>
+        <SettingsDiagnosticsRouteScreen />
+      </RegistryProvider>,
+    ),
+  );
+  await act(async () => {});
+  return { container, unmount: () => act(async () => root.unmount()) };
+}
+
+it("lists a JavaScript error that closed the app after launch, from the device's fatal error log", async () => {
+  files.set(
+    "documents/fatal-js-errors.json",
+    JSON.stringify([
+      {
+        timestamp: Date.now() - 60_000,
+        message: "TypeError: Cannot read property 'uri' of undefined",
+        stack:
+          "TypeError: Cannot read property 'uri' of undefined\n    at handleCameraResult (address at index.bundle:1:2345)",
+      },
+    ]),
+  );
+
+  const screen = await renderScreen();
+
+  expect(screen.container.textContent).toContain(
+    "TypeError: Cannot read property 'uri' of undefined",
+  );
+  expect(screen.container.textContent).toContain("handleCameraResult");
+  expect(screen.container.textContent).not.toContain("Crash log unavailable");
+  await screen.unmount();
+});
+
+it("says no crash is recorded when neither log holds one", async () => {
+  const screen = await renderScreen();
+
+  expect(screen.container.textContent).toContain("No crashes recorded");
+  await screen.unmount();
+});
+
