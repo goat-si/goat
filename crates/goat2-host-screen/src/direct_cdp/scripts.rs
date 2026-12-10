@@ -458,6 +458,7 @@ pub(crate) fn to_collected_frame(
             .map(|t| CollectedText {
                 index: t.index,
                 text: t.text.clone(),
+                at: t.rects.first().map(|r| (r.x, r.y, r.height)),
             })
             .collect(),
         overflow: c.overflow,

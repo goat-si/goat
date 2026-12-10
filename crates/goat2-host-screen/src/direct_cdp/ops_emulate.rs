@@ -338,28 +338,53 @@ async fn checked_print(
     if handle.call_world(FORCE_LAYOUT_FN, &[]).await != Ok(Value::Bool(true)) {
         return refused("redaction_refused");
     }
-    let Ok(Value::String(mut text)) = handle
+    let Ok(Value::Object(page_text)) = handle
         .call_world(PRINT_TEXT_FN, &[json!(PRINT_TEXT_LIMIT)])
         .await
     else {
         // Too large or unreadable: it cannot be checked, so it is not printed.
         return refused("redaction_refused");
     };
+    let (Some(page_printed), Some(page_attrs)) = (
+        page_text.get("text").and_then(Value::as_str),
+        page_text.get("attrs").and_then(Value::as_str),
+    ) else {
+        return refused("redaction_refused");
+    };
     let Ok(root) = super::pierce::document(handle).await else {
         return refused("redaction_refused");
     };
-    let Some((strings, pseudos)) = super::pierce::strings_and_pseudos(&root, PRINT_TEXT_LIMIT)
+    let Some((dom_text, dom_attrs, pseudos)) =
+        super::pierce::strings_and_pseudos(&root, PRINT_TEXT_LIMIT)
     else {
         return refused("redaction_refused");
     };
-    text.push_str(&strings);
-    if !super::pierce::generated_content(handle, &pseudos, &mut text).await {
+    let mut generated = String::new();
+    if !super::pierce::generated_content(handle, &pseudos, &mut generated).await {
         return refused("redaction_refused");
     }
     let Some(known) = super::ops::known_secrets(handle).await else {
         return refused("unavailable");
     };
-    if holds_secret(&text, &known) {
+    // Each stream on its own (printed text in document order, attribute text, generated content),
+    // then everything together: an attribute or another stream never splits what prints.
+    let all = [
+        page_printed,
+        page_attrs,
+        dom_text.as_str(),
+        dom_attrs.as_str(),
+        generated.as_str(),
+    ]
+    .join("\n");
+    let streams = [
+        page_printed,
+        page_attrs,
+        &dom_text,
+        &dom_attrs,
+        &generated,
+        &all,
+    ];
+    if streams.iter().any(|stream| holds_secret(stream, &known)) {
         return refused("redaction_refused");
     }
     if Instant::now() >= handle.deadline {

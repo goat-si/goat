@@ -723,6 +723,8 @@ pub(crate) struct CollectedField {
 pub(crate) struct CollectedText {
     pub index: usize,
     pub text: String,
+    /// Where the run starts on screen (its first box, CSS px): left, top and line height.
+    pub at: Option<(f64, f64, f64)>,
 }
 #[derive(Clone, Debug, Default)]
 pub(crate) struct CollectedFrame {
@@ -784,13 +786,52 @@ pub(crate) fn decide_screenshot_frame(frame: &CollectedFrame, secrets: &[String]
         .filter(|t| !mask.contains(&t.index))
         .map(|t| t.text.as_str())
         .collect();
-    let split_secret =
-        unsafe_text(&rest.concat(), secrets) || unsafe_text(&rest.join(" "), secrets);
+    let split_secret = unsafe_text(&rest.concat(), secrets)
+        || unsafe_text(&rest.join(" "), secrets)
+        || visual_order_unsafe(frame, &mask, secrets);
     FrameDecision {
         show,
         mask,
         mask_all_text: frame.overflow || split_secret,
     }
+}
+
+/// The unmasked runs in reading order on screen (row by row, left to right; runs whose boxes share
+/// a line are one row), joined and checked: fragments that render side by side but sit apart in
+/// the DOM are caught too. A run without a box cannot be placed: the check then fails closed.
+fn visual_order_unsafe(frame: &CollectedFrame, masked: &[usize], secrets: &[String]) -> bool {
+    let mut placed: Vec<(f64, f64, f64, &str)> = Vec::new();
+    for text in frame.texts.iter().filter(|t| !masked.contains(&t.index)) {
+        let Some((x, y, h)) = text
+            .at
+            .filter(|(x, y, h)| x.is_finite() && y.is_finite() && h.is_finite())
+        else {
+            return true;
+        };
+        placed.push((x, y, h, &text.text));
+    }
+    placed.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.total_cmp(&b.0)));
+    let mut rows: Vec<Vec<(f64, &str)>> = Vec::new();
+    let mut row_top = f64::NEG_INFINITY;
+    let mut row_height = 0.0f64;
+    for (x, y, h, text) in placed {
+        if rows.is_empty() || y - row_top > row_height.max(h) / 2.0 {
+            rows.push(Vec::new());
+            row_top = y;
+            row_height = h;
+        }
+        if let Some(row) = rows.last_mut() {
+            row.push((x, text));
+        }
+    }
+    let lines: Vec<String> = rows
+        .into_iter()
+        .map(|mut row| {
+            row.sort_by(|a, b| a.0.total_cmp(&b.0));
+            row.into_iter().map(|(_, t)| t).collect::<Vec<_>>().concat()
+        })
+        .collect();
+    unsafe_text(&lines.concat(), secrets) || unsafe_text(&lines.join(" "), secrets)
 }
 #[cfg(test)]
 #[path = "redact_tests.rs"]

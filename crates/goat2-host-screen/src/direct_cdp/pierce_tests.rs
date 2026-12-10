@@ -20,8 +20,9 @@ fn strings_include_attributes_text_and_pseudo_ids() {
         {"nodeType": 1, "attributes": ["title", "hint words"], "pseudoElements": [{"nodeId": 77, "pseudoType": "before"}],
          "shadowRoots": [{"shadowRootType": "closed", "children": [{"nodeType": 3, "nodeValue": "inside closed"}]}]},
     ]});
-    let (text, pseudos) = strings_and_pseudos(&root, 10_000).unwrap();
-    assert!(text.contains("hint words") && text.contains("inside closed"));
+    let (text, attrs, pseudos) = strings_and_pseudos(&root, 10_000).unwrap();
+    assert!(attrs.contains("hint words") && !text.contains("hint words"));
+    assert!(text.contains("inside closed"));
     assert_eq!(pseudos, vec![77]);
     assert!(strings_and_pseudos(&root, 3).is_none());
     let mut deep = json!({"nodeType": 3});

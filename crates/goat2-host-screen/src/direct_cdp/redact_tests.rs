@@ -19,6 +19,7 @@ fn encoded_filled_secret_is_masked() {
         texts: vec![CollectedText {
             index: 1,
             text: "hello%20world".into(),
+            at: Some((0.0, 0.0, 10.0)),
         }],
         ..Default::default()
     };
@@ -63,6 +64,7 @@ fn screenshot_masks_secrets_and_overflow() {
         texts: vec![CollectedText {
             index: 3,
             text: "my secret value".into(),
+            at: Some((0.0, 0.0, 10.0)),
         }],
         overflow: true,
     };
@@ -85,4 +87,30 @@ fn observation_hides_sensitive_and_applies_limits() {
     assert!(!out.to_string().contains("secretvalue"));
     assert!(!out.to_string().contains("token=abc"));
     assert_eq!(out["omitted"]["byReason"]["cap"], 1);
+}
+
+#[test]
+fn fragments_side_by_side_on_screen_mask_all_text() {
+    let run = |index: usize, text: &str, x: f64, y: f64| CollectedText {
+        index,
+        text: text.into(),
+        at: Some((x, y, 20.0)),
+    };
+    // DOM order: "Visu", an unrelated label far below, "alSecret77" placed right after "Visu".
+    let frame = CollectedFrame {
+        texts: vec![
+            run(0, "Visu", 10.0, 100.0),
+            run(1, "footer", 10.0, 800.0),
+            run(2, "alSecret77", 58.0, 101.0),
+        ],
+        ..Default::default()
+    };
+    let secrets = vec!["VisualSecret77".to_owned()];
+    assert!(decide_screenshot_frame(&frame, &secrets).mask_all_text);
+    // Unrelated runs alone stay shown.
+    let calm = CollectedFrame {
+        texts: vec![run(0, "Hello", 10.0, 100.0), run(1, "world", 70.0, 100.0)],
+        ..Default::default()
+    };
+    assert!(!decide_screenshot_frame(&calm, &secrets).mask_all_text);
 }

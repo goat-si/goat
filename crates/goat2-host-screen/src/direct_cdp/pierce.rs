@@ -141,9 +141,14 @@ pub(crate) async fn closed_root_masks(handle: &TabHandle) -> Option<Vec<Redactio
     Some(masks)
 }
 
-/// Every text node value and attribute value in `root`, and the node ids of its pseudo-elements.
-pub(crate) fn strings_and_pseudos(root: &Value, limit: usize) -> Option<(String, Vec<i64>)> {
+/// Every text node value in document order, every attribute value (kept apart so an attribute
+/// never sits between two printed fragments), and the node ids of the pseudo-elements in `root`.
+pub(crate) fn strings_and_pseudos(
+    root: &Value,
+    limit: usize,
+) -> Option<(String, String, Vec<i64>)> {
     let mut out = String::new();
+    let mut attrs = String::new();
     let mut pseudos = Vec::new();
     let complete = walk(root, 0, &mut |node| {
         if node["nodeType"].as_u64() == Some(3)
@@ -159,8 +164,8 @@ pub(crate) fn strings_and_pseudos(root: &Value, limit: usize) -> Option<(String,
                 .step_by(2)
                 .filter_map(Value::as_str)
             {
-                out.push('\n');
-                out.push_str(value);
+                attrs.push('\n');
+                attrs.push_str(value);
             }
         }
         if node.get("pseudoType").is_some()
@@ -168,9 +173,9 @@ pub(crate) fn strings_and_pseudos(root: &Value, limit: usize) -> Option<(String,
         {
             pseudos.push(id);
         }
-        out.len() <= limit && pseudos.len() <= MAX_PSEUDO
+        out.len() + attrs.len() <= limit && pseudos.len() <= MAX_PSEUDO
     });
-    complete.then_some((out, pseudos))
+    complete.then_some((out, attrs, pseudos))
 }
 
 /// The computed `content` of each pseudo-element (under the media emulated now), appended to
