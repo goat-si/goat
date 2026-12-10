@@ -8,9 +8,13 @@
 // one assignment per field, so it stays cheap on Hermes. A chunk whose card objects are unchanged since the last write
 // keeps its encoded string and is not written again.
 //
-// Each chunk carries a token that the header lists; a missing, truncated, stale or malformed chunk makes the whole
-// read report "invalid" and the caller falls back to the legacy key or a full subscribe. Nothing here throws.
-// Hermes-safe: JSON, Map, Set, Array and Date.now only.
+// The header starts with a 64-bit hash of itself and lists, per chunk, a token and a 64-bit identity digest of its
+// cards (id, cardSeq, appliedSeq, machine node, field count): what decides whether the header's cursor matches the
+// card set. A chunk that is missing, truncated, stale, from another writer, has a card swapped, renumbered, dropped
+// or a field column removed makes the whole read report "invalid"; the caller then falls back to the legacy key or a
+// full subscribe. Nothing here throws. A full-content hash of every chunk was measured at about 24 ms per 650 KB
+// without a JIT (decode alone: 3.6 ms), so free-text field contents are covered only as the legacy string was.
+// Hermes-safe: JSON, Map, Set, Array, Math.imul, Math.random and Date.now only.
 import { utf8ByteLength } from "@goat2/client";
 
 export const SHELL_COLD_INDEX_VERSION = 2 as const;
@@ -19,6 +23,7 @@ export const SHELL_COLD_INDEX_CHUNK_CARDS = 128;
 export const MAX_SHELL_COLD_INDEX_BYTES = 4 * 1024 * 1024;
 
 const HEADER_KEY_PREFIX = "goat2:shell-index:";
+const HASH_CHARS = 16;
 
 export interface ShellColdIndexKv {
   readonly getStringSync: (key: string) => string | null;
@@ -51,12 +56,14 @@ interface MemoChunk {
   readonly cards: ReadonlyArray<unknown>;
   readonly json: string;
   readonly token: string;
+  readonly digest: string;
   readonly n: number;
 }
 
 interface MemoEntry {
   readonly chunks: ReadonlyArray<MemoChunk>;
-  readonly headerJson: string;
+  /** The stored header value (hash prefix plus JSON). */
+  readonly headerValue: string;
 }
 
 /** What one persistence instance last wrote or read per environment, so unchanged chunks are not encoded again. */
@@ -79,7 +86,83 @@ export function shellColdIndexChunkKey(environmentId: string, index: number): st
 let tokenCounter = 0;
 function nextToken(): string {
   tokenCounter = (tokenCounter + 1) % 0x7fffffff;
-  return Date.now().toString(36) + "." + tokenCounter.toString(36);
+  return (
+    Date.now().toString(36) +
+    "." +
+    tokenCounter.toString(36) +
+    "." +
+    Math.floor(Math.random() * 0x7fffffff).toString(36)
+  );
+}
+
+/** Two 32-bit multiply-xorshift lanes, fed UTF-16 units; finished to 16 hex chars. */
+interface HashState {
+  h1: number;
+  h2: number;
+}
+
+function hashStart(seed: number): HashState {
+  return { h1: 0xdeadbeef ^ seed, h2: 0x41c6ce57 ^ seed };
+}
+
+function hashFeed(state: HashState, text: string): void {
+  let h1 = state.h1;
+  let h2 = state.h2;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    h1 = Math.imul(h1 ^ code, 2654435761);
+    h2 = Math.imul(h2 ^ code, 1597334677);
+  }
+  state.h1 = h1;
+  state.h2 = h2;
+}
+
+function hashFinish(state: HashState): string {
+  let h1 = state.h1;
+  let h2 = state.h2;
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return (h2 >>> 0).toString(16).padStart(8, "0") + (h1 >>> 0).toString(16).padStart(8, "0");
+}
+
+/** 64-bit content hash of a string, 16 hex chars. */
+export function shellColdIndexContentHash(text: string): string {
+  const state = hashStart(text.length);
+  hashFeed(state, text);
+  return hashFinish(state);
+}
+
+/** The JSON of a stored header value, or null when its hash prefix does not match. */
+function headerJsonOf(value: string | null): string | null {
+  if (value === null || value.length <= HASH_CHARS) return null;
+  const json = value.slice(HASH_CHARS);
+  return shellColdIndexContentHash(json) === value.slice(0, HASH_CHARS) ? json : null;
+}
+
+function isEncodedField(value: unknown): boolean {
+  return value !== undefined && typeof value !== "function";
+}
+
+/**
+ * Digest of the identity of a chunk's cards: id, cardSeq, appliedSeq, machine node and the number of fields the
+ * index keeps for each card, in order. The writer digests the cards it encodes and the reader the cards it decoded.
+ */
+export function shellColdIndexIdentityDigest(cards: ReadonlyArray<unknown>): string {
+  const state = hashStart(cards.length);
+  for (const card of cards) {
+    if (!isPlainObject(card)) {
+      hashFeed(state, "\u0002");
+      continue;
+    }
+    let fields = 0;
+    for (const key of Object.keys(card)) if (isEncodedField(card[key])) fields++;
+    const machine = card.machine;
+    hashFeed(state, String(card.id));
+    hashFeed(state, "\u0001" + String(card.cardSeq) + "\u0001" + String(card.appliedSeq) + "\u0001");
+    if (isPlainObject(machine)) hashFeed(state, String(machine.nodeId));
+    hashFeed(state, "\u0001" + fields + "\u0002");
+  }
+  return hashFinish(state);
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -130,7 +213,8 @@ export function encodeShellColdIndexColumns(cards: ReadonlyArray<unknown>): Arra
   for (const card of cards) {
     if (!isPlainObject(card)) continue;
     for (const key of Object.keys(card)) {
-      if (card[key] === undefined || typeof card[key] === "function" || seen.has(key)) continue;
+      const value: unknown = card[key];
+      if (!isEncodedField(value) || seen.has(key)) continue;
       seen.add(key);
       keys.push(key);
     }
@@ -141,9 +225,10 @@ export function encodeShellColdIndexColumns(cards: ReadonlyArray<unknown>): Arra
     const values: Array<unknown> = [];
     for (let i = 0; i < n; i++) {
       const card = cards[i];
-      if (!isPlainObject(card)) continue;
+      // Own properties only: an inherited value (Object.prototype under "__proto__") is not a field of this card.
+      if (!isPlainObject(card) || !Object.prototype.hasOwnProperty.call(card, key)) continue;
       const value = card[key];
-      if (value === undefined || typeof value === "function") continue;
+      if (!isEncodedField(value)) continue;
       present.push(i);
       values.push(value);
     }
@@ -246,9 +331,10 @@ function sameCards(left: ReadonlyArray<unknown>, right: ReadonlyArray<unknown>):
 }
 
 function headerChunkCount(raw: string | null): number {
-  if (raw === null) return 0;
+  // An unverified header still names the chunks to delete; skip the hash prefix when it is there.
+  if (raw === null || raw.length <= HASH_CHARS) return 0;
   try {
-    const parsed: unknown = JSON.parse(raw);
+    const parsed: unknown = JSON.parse(raw.slice(HASH_CHARS));
     return isPlainObject(parsed) && Array.isArray(parsed.chunks) ? parsed.chunks.length : 0;
   } catch {
     return 0;
@@ -298,7 +384,7 @@ export function writeShellColdIndex(
   const storedHeader = kv.getStringSync(headerKey);
   let previous = memo.entries.get(environmentId);
   // Someone else changed or cleared the stored index (store reset, another writer): trust nothing remembered.
-  if (previous !== undefined && previous.headerJson !== storedHeader) previous = undefined;
+  if (previous !== undefined && previous.headerValue !== storedHeader) previous = undefined;
   const previousCount = previous?.chunks.length ?? headerChunkCount(storedHeader);
 
   const cards = baseline.cards;
@@ -319,7 +405,7 @@ export function writeShellColdIndex(
         n: slice.length,
         c: encodeShellColdIndexColumns(slice),
       });
-      chunks.push({ cards: slice, json, token, n: slice.length });
+      chunks.push({ cards: slice, json, token, digest: shellColdIndexIdentityDigest(slice), n: slice.length });
       dirty.push(index);
     }
     chars += chunks[index]!.json.length;
@@ -328,11 +414,12 @@ export function writeShellColdIndex(
     v: SHELL_COLD_INDEX_VERSION,
     cursor: baseline.cursor,
     n: cards.length,
-    chunks: chunks.map((chunk) => ({ t: chunk.token, n: chunk.n })),
+    chunks: chunks.map((chunk) => ({ t: chunk.token, n: chunk.n, d: chunk.digest })),
     ...(baseline.inbox !== undefined ? { inbox: [...baseline.inbox] } : {}),
   });
-  chars += headerJson.length;
-  const cap = overCap(chars, () => [headerJson, ...chunks.map((chunk) => chunk.json)]);
+  const headerValue = shellColdIndexContentHash(headerJson) + headerJson;
+  chars += headerValue.length;
+  const cap = overCap(chars, () => [headerValue, ...chunks.map((chunk) => chunk.json)]);
   if (cap.over) return { status: "over-cap", bytes: cap.bytes };
 
   for (const index of dirty) {
@@ -341,21 +428,34 @@ export function writeShellColdIndex(
   for (let i = chunks.length; i < previousCount; i++) {
     kv.deleteKeySync(shellColdIndexChunkKey(environmentId, i));
   }
-  if (headerJson !== storedHeader) kv.setStringSync(headerKey, headerJson);
-  memo.entries.set(environmentId, { chunks, headerJson });
+  if (headerValue !== storedHeader) kv.setStringSync(headerKey, headerValue);
+  memo.entries.set(environmentId, { chunks, headerValue });
   return { status: "written", chunksWritten: dirty.length, bytes: cap.bytes };
 }
 
-/** Reads and checks the whole index; "invalid" for any malformed, truncated, missing or stale part. */
+/** Reads and checks the whole index; "invalid" for any malformed, truncated, missing, stale or changed part. */
 export function readShellColdIndex(
+  kv: ShellColdIndexKv,
+  environmentId: string,
+  memo?: ShellColdIndexMemo,
+): ShellColdIndexRead {
+  const result = readShellColdIndexUnchecked(kv, environmentId, memo);
+  // A chunk this memo calls unchanged may be the bad one (a failed write, another writer): the next save rewrites all.
+  if (result.status === "invalid") memo?.entries.delete(environmentId);
+  return result;
+}
+
+function readShellColdIndexUnchecked(
   kv: ShellColdIndexKv,
   environmentId: string,
   memo?: ShellColdIndexMemo,
 ): ShellColdIndexRead {
   const headerRaw = kv.getStringSync(shellColdIndexHeaderKey(environmentId));
   if (headerRaw === null) return { status: "absent" };
+  const headerJson = headerJsonOf(headerRaw);
+  if (headerJson === null) return { status: "invalid" };
   try {
-    const header: unknown = JSON.parse(headerRaw);
+    const header: unknown = JSON.parse(headerJson);
     if (!isPlainObject(header) || header.v !== SHELL_COLD_INDEX_VERSION) return { status: "invalid" };
     const total = header.n;
     const entries = header.chunks;
@@ -369,7 +469,14 @@ export function readShellColdIndex(
     for (let index = 0; index < entries.length; index++) {
       const entry: unknown = entries[index];
       const expected = Math.min(SHELL_COLD_INDEX_CHUNK_CARDS, (total as number) - index * SHELL_COLD_INDEX_CHUNK_CARDS);
-      if (!isPlainObject(entry) || typeof entry.t !== "string" || entry.n !== expected) return { status: "invalid" };
+      if (
+        !isPlainObject(entry) ||
+        typeof entry.t !== "string" ||
+        typeof entry.d !== "string" ||
+        entry.n !== expected
+      ) {
+        return { status: "invalid" };
+      }
       const raw = kv.getStringSync(shellColdIndexChunkKey(environmentId, index));
       if (raw === null) return { status: "invalid" };
       const chunk: unknown = JSON.parse(raw);
@@ -383,14 +490,14 @@ export function readShellColdIndex(
         return { status: "invalid" };
       }
       const decoded = decodeShellColdIndexColumns(chunk.c, expected);
-      if (decoded === null) return { status: "invalid" };
+      if (decoded === null || shellColdIndexIdentityDigest(decoded) !== entry.d) return { status: "invalid" };
       for (const card of decoded) {
         if (!isValidCard(card)) return { status: "invalid" };
         cards.push(card);
       }
-      memoChunks.push({ cards: decoded, json: raw, token: entry.t, n: expected });
+      memoChunks.push({ cards: decoded, json: raw, token: entry.t, digest: entry.d, n: expected });
     }
-    memo?.entries.set(environmentId, { chunks: memoChunks, headerJson: headerRaw });
+    memo?.entries.set(environmentId, { chunks: memoChunks, headerValue: headerRaw });
     return {
       status: "ok",
       baseline: {

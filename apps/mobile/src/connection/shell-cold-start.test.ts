@@ -64,6 +64,11 @@ import {
 import { makeHostDouble } from "../../../../packages/v1/client-runtime/src/goat2/testing/hostDouble.ts";
 import { makeGoat2Wire } from "../../../../packages/v1/client-runtime/src/goat2/wire.ts";
 import { createMemoryKvBackend, type HotShellKvStore } from "../persistence/hot-shell-store";
+import {
+  decodeShellColdIndexColumns,
+  encodeShellColdIndexColumns,
+  shellColdIndexContentHash,
+} from "../persistence/shell-cold-index";
 import { createMobileGoat2CursorPersistence } from "./runtime";
 
 // Part 9 Phase 0: compact cold-start index for large accounts. Before it, a shell baseline past 512 KiB was dropped,
@@ -299,6 +304,13 @@ describe("compact cold-start shell index", () => {
     const cards = makeCards(600);
     const cursor = cursorFor(cards);
     const chunkKey = (i: number) => INDEX_PREFIX + ENV + ":" + i;
+    const readHeader = (kv: HotShellKvStore) =>
+      JSON.parse(kv.getStringSync(INDEX_PREFIX + ENV)!.slice(16)) as Record<string, unknown>;
+    // Re-signs the header, so only the check under test can catch the change.
+    const writeHeader = (kv: HotShellKvStore, header: unknown) => {
+      const json = JSON.stringify(header);
+      kv.setStringSync(INDEX_PREFIX + ENV, shellColdIndexContentHash(json) + json);
+    };
     const corruptions: ReadonlyArray<readonly [string, (kv: HotShellKvStore) => void]> = [
       ["header is not JSON", (kv) => kv.setStringSync(INDEX_PREFIX + ENV, "{bad")],
       ["header truncated", (kv) => kv.setStringSync(INDEX_PREFIX + ENV, kv.getStringSync(INDEX_PREFIX + ENV)!.slice(0, 40))],
@@ -314,10 +326,19 @@ describe("compact cold-start shell index", () => {
         column.x![0] = 99_999;
         kv.setStringSync(chunkKey(0), JSON.stringify(chunk));
       }],
-      ["card count disagrees", (kv) => {
-        const header = JSON.parse(kv.getStringSync(INDEX_PREFIX + ENV)!) as { n: number };
-        header.n = 601;
-        kv.setStringSync(INDEX_PREFIX + ENV, JSON.stringify(header));
+      ["card count disagrees (header re-signed)", (kv) => writeHeader(kv, { ...readHeader(kv), n: 601 })],
+      ["header cursor changed, JSON still valid", (kv) => {
+        const raw = kv.getStringSync(INDEX_PREFIX + ENV)!;
+        kv.setStringSync(INDEX_PREFIX + ENV, raw.replace('"cardSeq":600', '"cardSeq":601'));
+      }],
+      ["card id changed, JSON still valid", (kv) => {
+        const raw = kv.getStringSync(chunkKey(2))!;
+        kv.setStringSync(chunkKey(2), raw.replace('"thr_', '"thx_'));
+      }],
+      ["optional column removed, JSON still valid", (kv) => {
+        const chunk = JSON.parse(kv.getStringSync(chunkKey(1))!) as { c: Array<{ k: string }> };
+        chunk.c = chunk.c.filter((col) => col.k !== "unread");
+        kv.setStringSync(chunkKey(1), JSON.stringify(chunk));
       }],
       ["card without an id", (kv) => {
         const chunk = JSON.parse(kv.getStringSync(chunkKey(3))!) as { c: Array<{ k: string }> };
@@ -337,6 +358,37 @@ describe("compact cold-start shell index", () => {
       kv.setStringSync(LEGACY_KEY, JSON.stringify({ cursor: cursorFor(legacyCards), cards: legacyCards }));
       expect(createMobileGoat2CursorPersistence(kv).shell.loadBaseline(ENV)?.cards, label).toEqual(jsonCopy(legacyCards));
     }
+  });
+
+  it("never accepts another writer's chunks under its header", () => {
+    const kv = createMemoryKvBackend();
+    const first = createMobileGoat2CursorPersistence(kv).shell;
+    const second = createMobileGoat2CursorPersistence(kv).shell;
+    const cardsA = makeCards(300);
+    const cardsB = makeCards(300).map((card, i) => (i === 10 ? makeCard(10, 9_999) : card));
+    first.saveBaseline(ENV, { cursor: cursorFor(cardsA), cards: cardsA, inbox: [] });
+    const headerA = kv.getStringSync(INDEX_PREFIX + ENV)!;
+    second.saveBaseline(ENV, { cursor: cursorFor(cardsB), cards: cardsB, inbox: [] });
+    // An interleaving that leaves the first writer's header over the second writer's chunk 0.
+    kv.setStringSync(INDEX_PREFIX + ENV, headerA);
+    expect(createMobileGoat2CursorPersistence(kv).shell.loadBaseline(ENV)).toBeNull();
+    // The header is the one the first writer remembers, so only reading the index tells it a chunk is not its own;
+    // after that read its next save rewrites every chunk.
+    expect(first.loadBaseline(ENV)).toBeNull();
+    first.saveBaseline(ENV, { cursor: cursorFor(cardsA), cards: cardsA, inbox: [] });
+    expect(createMobileGoat2CursorPersistence(kv).shell.loadBaseline(ENV)?.cards).toEqual(jsonCopy(cardsA));
+  });
+
+  it("encodes only a card's own fields, so an own __proto__ field stays on its card", () => {
+    const withOwn = JSON.parse('{"id":"a","cardSeq":1,"engine":{},"__proto__":{"x":1}}') as Record<string, unknown>;
+    const plain = { id: "b", cardSeq: 2, engine: {} };
+    const decoded = decodeShellColdIndexColumns(
+      JSON.parse(JSON.stringify(encodeShellColdIndexColumns([withOwn, plain]))),
+      2,
+    )!;
+    expect(JSON.stringify(decoded)).toBe(JSON.stringify([withOwn, plain]));
+    expect(Object.prototype.hasOwnProperty.call(decoded[1], "__proto__")).toBe(false);
+    expect(Object.getPrototypeOf(decoded[0])).toBe(Object.prototype);
   });
 
   it("drops baseline and cursor together past the compact cap", () => {
