@@ -406,6 +406,10 @@ impl CuaAppEngine {
 
     /// Override the fallback enabled state (used by unit tests without a SettingsStore).
     pub fn set_enabled(&self, enabled: bool) {
+        if !enabled {
+            self.hard_stop_epoch
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
         self.enabled_default
             .store(enabled, std::sync::atomic::Ordering::SeqCst);
         self.live_frames_signal.bump();

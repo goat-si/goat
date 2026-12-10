@@ -2,6 +2,18 @@
 
 use super::*;
 
+/// A capture refused after the driver answered leaves no basis behind: cached_zoom needs
+/// `latest_screenshot`, so the refused frame (and the driver's backing copy of it) can never be
+/// cropped later. A fresh screenshot sets a new basis.
+fn retire_refused_capture(inner: &mut Inner, key: &(ThreadId, String)) {
+    if let Some(bound) = inner.bound.get_mut(key) {
+        if let Some(shot) = bound.latest_screenshot.take() {
+            bound.screenshots.remove(&shot.region_id);
+        }
+        bound.snapshot_id = None;
+    }
+}
+
 /// The refusal a privacy verdict calls for, with the overlay suppression reason it carries.
 /// Screenshots and accessibility tree reads share it, so both refuse with the same codes.
 fn privacy_refusal(verdict: CapturePrivacyVerdict) -> Option<(&'static str, AppError)> {
@@ -203,6 +215,7 @@ impl CuaAppEngine {
         let mut deferred_driver_cursor_restore: Option<String> = None;
         let mut pre_capture_cursor_synced: Option<(u64, HostCursorConfig)> = None;
         let capture_safety_generation = self.pause().safety_generation();
+        let capture_stop_mark = self.capture_stop_mark();
         let observe_result = if capture {
             let target_id =
                 self.bind_overlay_target(ctx, overlay_window_id, overlay_pid, &app, Some(&*bound));
@@ -671,6 +684,7 @@ impl CuaAppEngine {
                     if let Some(guard) = capture_overlay.take() {
                         guard.suppress(reason);
                     }
+                    retire_refused_capture(inner, &key);
                     return Err(error);
                 }
                 // Admitted: a window a refused tree read took out of live view comes back.
@@ -704,12 +718,14 @@ impl CuaAppEngine {
                             if let Some(guard) = capture_overlay.take() {
                                 guard.suppress("redaction_failed");
                             }
+                            retire_refused_capture(inner, &key);
                             return Err(redaction_failed_refusal("window_basis_unknown"));
                         }
                         let Some((mime_type, raw_bytes)) = decoded else {
                             if let Some(guard) = capture_overlay.take() {
                                 guard.suppress("redaction_failed");
                             }
+                            retire_refused_capture(inner, &key);
                             return Err(redaction_failed_refusal("invalid_image_payload"));
                         };
                         let Some(coord_space) = screenshot_redact_coord_space(metadata, shot_basis)
@@ -717,12 +733,14 @@ impl CuaAppEngine {
                             if let Some(guard) = capture_overlay.take() {
                                 guard.suppress("redaction_failed");
                             }
+                            retire_refused_capture(inner, &key);
                             return Err(redaction_failed_refusal("missing_window_bounds"));
                         };
                         if picture.width == 0 || picture.height == 0 {
                             if let Some(guard) = capture_overlay.take() {
                                 guard.suppress("redaction_failed");
                             }
+                            retire_refused_capture(inner, &key);
                             return Err(redaction_failed_refusal("invalid_image_dimensions"));
                         }
                         let redacted_bytes = match redact_image_bytes(
@@ -743,6 +761,7 @@ impl CuaAppEngine {
                                 if let Some(guard) = capture_overlay.take() {
                                     guard.suppress("redaction_failed");
                                 }
+                                retire_refused_capture(inner, &key);
                                 return Err(redaction_failed_refusal(err.reason_code()));
                             }
                         };
@@ -754,6 +773,7 @@ impl CuaAppEngine {
                             if let Some(guard) = capture_overlay.take() {
                                 guard.suppress("redaction_failed");
                             }
+                            retire_refused_capture(inner, &key);
                             return Err(redaction_failed_refusal("missing_image_ref"));
                         };
                         Some(AppImage {
@@ -765,6 +785,15 @@ impl CuaAppEngine {
                 } else {
                     None
                 };
+                // Last synchronous check before the frame leaves: a stop, lock or turn-off that
+                // landed while the driver captured drops it (the gate only checked at entry).
+                if let Some((reason, error)) = self.capture_stop_refusal(&capture_stop_mark) {
+                    if let Some(guard) = capture_overlay.take() {
+                        guard.suppress(reason);
+                    }
+                    retire_refused_capture(inner, &key);
+                    return Err(error);
+                }
                 let restore_blocker = self.capture_restore_blocker(capture_safety_generation);
                 if let Some(reason) = restore_blocker {
                     if let Some(guard) = capture_overlay.take() {

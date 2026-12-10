@@ -187,6 +187,7 @@ impl CuaAppEngine {
             screen_recording_guide_gate: crate::cua::permissions::ScreenRecordingGuideGate::new(),
             settings: std::sync::RwLock::new(None),
             enabled_default: std::sync::atomic::AtomicBool::new(true),
+            hard_stop_epoch: std::sync::atomic::AtomicU64::new(0),
             cursor_config: std::sync::RwLock::new(HostCursorConfig::default()),
             cursor_phases: Arc::new(std::sync::RwLock::new(None)),
             active_cursor_targets: Arc::new(std::sync::Mutex::new(HashMap::new())),

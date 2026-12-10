@@ -88,4 +88,26 @@ describe("needsYouCount with the host's person inbox (N-0)", () => {
     expect(inboxListener).toBeNull();
     expect(wakeCards).toBeNull();
   });
+
+  it("counts a demo client's cards and never subscribes to the demo host's empty inbox", () => {
+    let inboxSubscribed = 0;
+    let wakeCards: ((changes: CardChanges) => void) | null = null;
+    const cards: Record<string, ThreadCard> = { p: parent, c: child, o: own };
+    const source = {
+      getSnapshot: () => ({ connection: "open", demo: "notifications-modes", state: { cards, cardsCaughtUp: true } }),
+      watchCards: (fn: (changes: CardChanges) => void) => { wakeCards = fn; return () => { wakeCards = null; }; },
+      // The demo host answers SubscribeInbox with a loaded, empty list (fake-host/dispatch.ts).
+      watchInbox: (fn: (feed: InboxFeed) => void) => {
+        inboxSubscribed += 1;
+        fn({ loaded: true, items: [], unavailable: null });
+        return () => undefined;
+      },
+    };
+    const published: number[] = [];
+    const stop = watchNeedsYouCount(source, (n) => published.push(n));
+    wakeCards!({ all: true, ids: new Set() });
+    expect(inboxSubscribed).toBe(0);
+    expect(published.at(-1)).toBe(2);
+    stop();
+  });
 });

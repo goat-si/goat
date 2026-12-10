@@ -1,6 +1,8 @@
 // The host's person inbox (SubscribeInbox) as the needs-you total reads it (needsYouCount.ts, N-0): one reader per
 // client, shared by the rail bell, the dock badge and the tray, subscribed to client.watchInbox only while one of them
 // listens (the client keeps one wire subscription for all its watchers, InboxBridge's included).
+// A demo client reads no inbox, as InboxBridge does: the demo host answers SubscribeInbox with an empty list it never
+// fills (fake-host/dispatch.ts), so trusting it would zero every local card's count while its threads wait.
 import { useSyncExternalStore } from "react";
 import type { InboxFeed } from "@goat2/client";
 import type { ThreadCard } from "../host/wire.ts";
@@ -12,7 +14,10 @@ export interface InboxCountReader {
   readonly subscribe: (listener: () => void) => () => void;
 }
 
-type InboxClient = { readonly watchInbox?: (cb: (feed: InboxFeed) => void) => () => void };
+type InboxClient = {
+  readonly watchInbox?: (cb: (feed: InboxFeed) => void) => () => void;
+  readonly getSnapshot?: () => { readonly demo?: string | null };
+};
 
 const NO_READER: InboxCountReader = { get: () => null, subscribe: () => () => undefined };
 const readers = new WeakMap<object, InboxCountReader>();
@@ -41,10 +46,12 @@ function createReader(watchInbox: (cb: (feed: InboxFeed) => void) => () => void)
   };
 }
 
-/** The one inbox reader of this client. A client without the inbox feed (a test double) reads null. */
+/** The one inbox reader of this client. A client without the inbox feed (a test double) or a demo client reads null. */
 export function inboxCountReaderFor(client: object): InboxCountReader {
-  const watchInbox = (client as InboxClient).watchInbox;
+  const { watchInbox, getSnapshot } = client as InboxClient;
   if (typeof watchInbox !== "function") return NO_READER;
+  // demo is fixed when the client is built (HostClientOptions.demo), so the answer never changes for one client.
+  if (typeof getSnapshot === "function" && (getSnapshot.call(client).demo ?? null) !== null) return NO_READER;
   let reader = readers.get(client);
   if (!reader) {
     reader = createReader(watchInbox.bind(client));

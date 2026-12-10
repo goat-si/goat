@@ -11,6 +11,7 @@ include!("tests/real_apps_stop_tests.rs");
 include!("tests/cursor_sync_tests.rs");
 include!("tests/cursor_phases_overlay_tests.rs");
 include!("tests/capture_fence_tests.rs");
+include!("tests/capture_stop_frame_tests.rs");
 include!("tests/bind_session_lock_tests.rs");
 include!("tests/overlay_lease_tests.rs");
 include!("tests/live_cursor_frames_tests.rs");
