@@ -17,7 +17,11 @@
 // dismissed, and no answer is built for it (unloaded); the dock loads older pages to find the item.
 import { RuntimeRequestId, type ProviderApprovalOption, type ProviderRequestKind } from "@goat/contracts";
 import { isKnownTurnItem, type CodeCellApprovalMeta, type RequestHandoff, type RequestSecret } from "@goat2/contracts-rs";
-import type { ThreadPendingApproval, ThreadPendingUserInput, ThreadUserInputQuestion } from "@goat/client-runtime/state/thread-requests";
+import type {
+  ThreadPendingApproval,
+  ThreadPendingUserInput,
+  ThreadUserInputQuestion,
+} from "../../packages/client-runtime/src/state/threadRequests.ts";
 import { webT } from "../../../../i18n/index.ts";
 import type { RequestOpened, TurnItem } from "../../../../host/wire.ts";
 import type { ComputerUseApprovalCategory } from "../cua/cuaCopy.ts";

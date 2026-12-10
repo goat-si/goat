@@ -13,7 +13,7 @@ import type {
   ThreadPendingApproval,
   ThreadPendingUserInput,
   ThreadUserInputQuestion,
-} from "@goat/client-runtime/state/thread-requests";
+} from "../../packages/client-runtime/src/state/threadRequests.ts";
 import {
   approvalRequestKind,
   decisionItemCommonFields,

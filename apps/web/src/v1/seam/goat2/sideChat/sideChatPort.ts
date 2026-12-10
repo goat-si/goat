@@ -12,10 +12,8 @@ import { localizeHostError } from "../../../../i18n/hostErrors";
 import type { ScopedThreadRef } from "@goat/contracts";
 import { scopedThreadKey } from "@goat2/client/scoped-refs";
 import type { EnvironmentThreadShell } from "@goat/client-runtime/state/models";
-import {
-  matchesKeybindingShortcut,
-  parseKeybindingShortcut,
-} from "@goat/shared/keybindings";
+import { matchesKeybindingShortcut } from "@goat/shared/keybindings";
+import { parseKeybindingShortcut } from "@goat2/client/keybinding-shortcut";
 import type { ComposerContextRecord, ThreadCard } from "@goat2/contracts-rs";
 import { useEffect } from "react";
 import { create } from "zustand";

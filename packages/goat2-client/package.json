@@ -184,6 +184,34 @@
       "types": "./src/shared/filesystemBrowse.ts",
       "import": "./src/shared/filesystemBrowse.ts"
     },
+    "./mcp-app": {
+      "types": "./src/shared/mcpApp.ts",
+      "import": "./src/shared/mcpApp.ts"
+    },
+    "./assistant-insights": {
+      "types": "./src/shared/assistantInsights.ts",
+      "import": "./src/shared/assistantInsights.ts"
+    },
+    "./keybinding-shortcut": {
+      "types": "./src/shared/keybindingShortcut.ts",
+      "import": "./src/shared/keybindingShortcut.ts"
+    },
+    "./thread-list-section": {
+      "types": "./src/shared/threadListSection.ts",
+      "import": "./src/shared/threadListSection.ts"
+    },
+    "./html-render": {
+      "types": "./src/shared/htmlRender.ts",
+      "import": "./src/shared/htmlRender.ts"
+    },
+    "./bot-face-head": {
+      "types": "./src/shared/botFaceHead.ts",
+      "import": "./src/shared/botFaceHead.ts"
+    },
+    "./bot-face-motion": {
+      "types": "./src/shared/botFaceMotion.ts",
+      "import": "./src/shared/botFaceMotion.ts"
+    },
     "./testing/embeddedScriptTokens": {
       "types": "./src/testing/embeddedScriptTokensScenario.ts",
       "import": "./src/testing/embeddedScriptTokensScenario.ts"

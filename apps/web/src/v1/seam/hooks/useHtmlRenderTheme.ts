@@ -8,7 +8,7 @@ import {
   htmlRenderTheme,
   type HtmlRenderFonts,
   type HtmlRenderTheme,
-} from "@goat/shared/htmlRender";
+} from "@goat2/client/html-render";
 import {
   BUILT_IN_THEMES,
   getThemeColorsForAppearance,

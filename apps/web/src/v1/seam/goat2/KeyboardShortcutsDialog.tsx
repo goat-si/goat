@@ -2,7 +2,7 @@
 // Renders every active binding from live resolved keybindings plus built-in & desktop chords.
 import { useState } from "react";
 import type { ClientSettings } from "@goat/contracts";
-import { parseKeybindingShortcut } from "@goat/shared/keybindings";
+import { parseKeybindingShortcut } from "@goat2/client/keybinding-shortcut";
 import { useWebT, type WebTranslationKey } from "../../../i18n/index.ts";
 import { KeyboardIcon, SearchIcon, SettingsIcon } from "../../components/solar";
 import {

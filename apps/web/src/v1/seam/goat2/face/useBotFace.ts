@@ -4,16 +4,14 @@
 // reduced motion, and only if it holds the page's one motion, header first, then list, then rail). v1's file also reads
 // a conversation's turn items for its session faces, which GOAT 2 passes in as the face input instead.
 import { deadlineStore } from "@goat/client-runtime/clock";
+import { advanceGoatBotFace, goatBotFaceKey, type GoatBotFaceInput } from "@goat/client-runtime/goatBot";
 import {
-  advanceGoatBotFace,
   createFaceMotionArbiter,
   faceMotionEligible,
-  goatBotFaceKey,
   goatBotFaceMotion,
   type FaceMotion,
-  type GoatBotFaceInput,
-  type GoatBotFaceState,
-} from "@goat/client-runtime/goatBot";
+} from "@goat2/client/bot-face-motion";
+import { type GoatBotFaceState } from "@goat2/client/bot-face-head";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { useStableCallback } from "../../../hooks/useStableCallback";
 import { useReducedMotion } from "../../hooks/useAppearancePrefs.ts";

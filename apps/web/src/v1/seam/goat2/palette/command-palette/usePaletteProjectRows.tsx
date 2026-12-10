@@ -2,7 +2,7 @@
 import { topLevelThreadCandidates } from "../../../../components/sidebar/topLevelThreadCandidates";
 import { scopeProjectRef, scopeThreadRef } from "@goat2/client/scoped-refs";
 import { MessageSquareDashedIcon } from "../../../../components/solar";
-import { isScratchProject } from "@goat/client-runtime/state/projects";
+import { isScratchProject } from "../../../packages/client-runtime/src/state/projects.ts";
 import { useOrderWhileOpen } from "../../../../hooks/useOrderWhileOpen";
 import { getLatestThreadForProject, sortThreads } from "../../../../lib/threadSort";
 import { buildThreadRouteParams } from "../../../../threadRoutes";

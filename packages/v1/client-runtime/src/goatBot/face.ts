@@ -4,16 +4,10 @@ import * as DateTime from "effect/DateTime";
 
 import { goatBotNewestTaskChips, goatBotTaskWaitsOnPerson } from "./activity.ts";
 import { GOAT_BOT_READING_LIMIT_MS } from "./rows.ts";
+import type { GoatBotFaceState } from "@goat2/client/bot-face-head";
 
-/** What a bot's face shows. Each is a still drawing; a change fades once at most. */
-export type GoatBotFaceState =
-  | "idle"
-  | "reading"
-  | "working"
-  | "waiting"
-  | "failed"
-  | "finished"
-  | "sleeping";
+// The face states, their labels and the head art moved to @goat2/client (Cut 2B); v1 callers keep these paths.
+export { goatBotFaceLabel, goatBotFaceSpoken, type GoatBotFaceState } from "@goat2/client/bot-face-head";
 
 /** Only the session shell fields the face reads; every client already holds them. */
 export type GoatBotFaceShell = Pick<
@@ -51,29 +45,6 @@ export const SLEEP_AFTER_MS = 2 * 60 * 60_000;
 
 /** These skip the hold: the person should see them now. */
 const URGENT: ReadonlySet<GoatBotFaceState> = new Set(["waiting", "failed"]);
-
-const FACE_LABEL: Record<GoatBotFaceState, string | null> = {
-  idle: null,
-  reading: "Reading",
-  working: "Working",
-  waiting: "Waiting for you",
-  failed: "Last run failed",
-  finished: "Finished",
-  sleeping: "Sleeping",
-};
-
-/** What the face says to assistive technology; null when it only decorates. */
-export function goatBotFaceLabel(state: GoatBotFaceState): string | null {
-  return FACE_LABEL[state];
-}
-
-/**
- * The face's label where a row also counts what waits on the person, so waiting is said once and
- * with its count. A count means the face waits, since waiting beats every other face.
- */
-export function goatBotFaceSpoken(state: GoatBotFaceState, waitingCount: number): string | null {
-  return waitingCount > 0 ? `${waitingCount} waiting for you` : goatBotFaceLabel(state);
-}
 
 /** The parts of a bot's status (channel.getBotStatus) a roster row reads. */
 export interface GoatBotRowStatus {

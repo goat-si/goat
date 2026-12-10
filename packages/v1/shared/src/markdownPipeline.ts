@@ -767,9 +767,7 @@ function remarkNormalizeLinksAndTagInlineCode() {
   };
 }
 
-export function shouldPreserveAssistantLineBreaks(text: string): boolean {
-  return /^★ Insight(?:\s|─)/mu.test(text);
-}
+export { shouldPreserveAssistantLineBreaks } from "@goat2/client/assistant-insights";
 export { remarkAssistantInsights } from "./markdownAssistantInsights.ts";
 
 const linkDestinationProcessor = unified().use(remarkParse).use(remarkKeepWindowsPaths);

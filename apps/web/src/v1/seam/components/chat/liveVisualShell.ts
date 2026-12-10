@@ -15,8 +15,8 @@ import {
   htmlRenderThemeFragment,
   type HtmlRenderTheme,
   type WidgetDisplayMode,
-} from "@goat/shared/htmlRender";
-import { EVENT_CODE_SHORTCUT_KEYS } from "@goat/shared/keybindings";
+} from "@goat2/client/html-render";
+import { EVENT_CODE_SHORTCUT_KEYS } from "@goat2/client/keybinding-shortcut";
 import { parseLiveVisualFenceMeta } from "@goat2/client";
 import { GOAT_DARK_THEME_COLORS, GOAT_LIGHT_THEME_COLORS } from "../../goat2/themePaletteColors.ts";
 

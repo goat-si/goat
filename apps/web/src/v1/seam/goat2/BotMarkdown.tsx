@@ -5,7 +5,7 @@
 // ExpandedImageDialog.
 import { ThreadId } from "@goat/contracts";
 import { scopeThreadRef } from "@goat2/client/scoped-refs";
-import { shouldPreserveAssistantLineBreaks } from "@goat/shared/markdownPipeline";
+import { shouldPreserveAssistantLineBreaks } from "@goat2/client/assistant-insights";
 import ChatMarkdown from "../../components/ChatMarkdown";
 import { MESSAGE_HEADING_LEVEL } from "../../components/chat/TimelineRowParts";
 import { V1Boundary } from "../V1Boundary";

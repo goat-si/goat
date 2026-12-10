@@ -4,7 +4,7 @@
 // one-line "slim", and settled launched children inherit their parent's variant. Explicit "two-line"
 // or "one-line" overrides all rows, including launched child rows.
 import { useSyncExternalStore } from "react";
-import type { ThreadListSection } from "@goat/client-runtime/state/thread-list-priority";
+import type { ThreadListSection } from "@goat2/client/thread-list-section";
 import { resolveNestedRowVariant } from "../../../components/sidebar/settledLaunchShelf.ts";
 
 export type SidebarRowLayout = "auto" | "two-line" | "one-line";

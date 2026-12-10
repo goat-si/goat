@@ -6,16 +6,18 @@
 // box with the same eyes, states and timings: GoatBotFace's markup (GoatBotFace.tsx:47-105) with the shape's body and
 // v1's eye drawing at the shape's eye centres (faceArt.ts). No circle or plate behind any face. A waiting face carries
 // GOAT 2's blue needs-you dot (structure/71 §5 colour, as in the owner's reference).
-import type { GoatBotFaceInput, GoatBotFaceState, FaceMotion } from "@goat/client-runtime/goatBot";
+import type { GoatBotFaceInput } from "@goat/client-runtime/goatBot";
+import type { FaceMotion } from "@goat2/client/bot-face-motion";
+import type { GoatBotFaceState } from "@goat2/client/bot-face-head";
+import { goatBotRowReadingUntil } from "@goat/client-runtime/goatBot";
+import { FACE_MOTION_RANK } from "@goat2/client/bot-face-motion";
 import {
-  FACE_MOTION_RANK,
   GOAT_BOT_HEAD_SLEEP_MARK_PATH,
   GOAT_BOT_HEAD_SLEEP_MARK_STROKE_WIDTH,
   GOAT_BOT_HEAD_STROKE_WIDTH,
   GOAT_BOT_HEAD_VIEWBOX,
   goatBotFaceLabel,
-  goatBotRowReadingUntil,
-} from "@goat/client-runtime/goatBot";
+} from "@goat2/client/bot-face-head";
 import { resolveFaceColorHex } from "@goat2/bot-face";
 import { memo, useState } from "react";
 import { GoatBotFace } from "../../../components/goatBot/GoatBotFace";

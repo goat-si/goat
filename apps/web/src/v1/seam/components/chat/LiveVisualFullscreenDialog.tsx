@@ -1,12 +1,11 @@
 import { useLatestRef } from "../../../../lib/useLatest.ts";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { HTML_RENDER_COLUMN_WIDTH, htmlRenderFrameHeight } from "@goat/shared/htmlRender";
 import {
   GOAT_VIZ_HANDSHAKE_TYPE,
-  HTML_RENDER_COLUMN_WIDTH,
   WIDGET_STREAM_MAX_BYTES,
   goatVizPatchMessage,
   goatVizThemeMessage,
-  htmlRenderFrameHeight,
   readGoatVizError,
   readGoatVizFollowUp,
   readGoatVizOpenLink,
@@ -16,7 +15,7 @@ import {
   type GoatVizErrorKind,
   type HtmlRenderReference,
   type WidgetDisplayMode,
-} from "@goat/shared/htmlRender";
+} from "@goat2/client/html-render";
 import { MinusIcon, PlusIcon, TriangleAlertIcon, WrenchIcon, XIcon } from "~/components/solar";
 import { Button } from "~/components/ui/button";
 import { Dialog, DialogPopup, DialogTitle } from "~/components/ui/dialog";

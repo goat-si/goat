@@ -11,7 +11,6 @@ import {
   formatTokens,
   formatUsd,
 } from "./usageNumberFormat";
-import type { HourlyTotals } from "@goat/shared/usageMerge";
 import type {
   LedgerChartSeries,
   LedgerSessionRow,
@@ -56,7 +55,8 @@ export interface TokensCostViewProps {
 
 const DEFAULT_VISIBLE_THREADS = 5;
 const EMPTY_HOURS: readonly string[] = [];
-const EMPTY_HOURLY: readonly HourlyTotals[] = [];
+// The GOAT 2 ledger has no hourly series, so the chart gets none.
+const EMPTY_HOURLY = [] as const;
 
 const RANGE_OPTIONS: ReadonlyArray<UsageLedgerRange> = ["today", "7d", "30d", "90d", "all"];
 

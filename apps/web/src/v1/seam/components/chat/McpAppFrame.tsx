@@ -13,7 +13,7 @@ import {
   mcpAppAllowAttribute,
   mcpAppFileName,
   type McpAppReference,
-} from "@goat/shared/mcpApp";
+} from "@goat2/client/mcp-app";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import type { CommandResult, LogLine } from "../../../../host/wire.ts";
 import { useWebT, webT } from "../../../../i18n/index.ts";

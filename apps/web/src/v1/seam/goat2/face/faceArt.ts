@@ -2,7 +2,7 @@
 // v1 draws GOAT Bot's eyes at fixed centres (faceHead.ts:41-43 LEFT 8.9, RIGHT 15.1, EYE_Y 12.4); member bots use the
 // same drawing at their shape's eye centres in the same 20-unit box (the owner's reference, goat2-design motion/index.html
 // art(), is this code parameterised). Everything below is v1's (faceHead.ts:44-160), with LEFT / RIGHT / EYE_Y as inputs.
-import type { GoatBotFaceState, GoatBotHeadArt } from "@goat/client-runtime/goatBot";
+import type { GoatBotFaceState, GoatBotHeadArt } from "@goat2/client/bot-face-head";
 
 const HALF_WIDTH = 0.9;
 const HALF_HEIGHT = 1.85;

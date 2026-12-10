@@ -2,7 +2,6 @@
 // shows as tabs, in what order, and what the next one is called. GOAT 2 code beside the verbatim v1 sideChat.logic.ts:
 // listSideChatThreads is v1 findSideChatThread's filter (same environment, sideChatOf the parent, not archived or deleted)
 // returning every live side chat instead of the newest one. Listed in docs/PROVENANCE.md (P3-T side chat).
-import type { EnvironmentThreadShell } from "@goat/client-runtime/state/models";
 import type { ScopedThreadRef } from "@goat/contracts";
 import type { ThreadCard } from "@goat2/contracts-rs";
 
@@ -20,15 +19,26 @@ export function sideChatNumber(title: string): number | null {
   return match ? Number(match[1]) : null;
 }
 
+/** The thread shell fields that place a side chat under its parent and order its tab. */
+interface SideChatShell {
+  readonly id: string;
+  readonly environmentId: string;
+  readonly title: string;
+  readonly createdAt: string;
+  readonly sideChatOf?: string | null | undefined;
+  readonly archivedAt: string | null;
+  readonly deletedAt: string | null;
+}
+
 /**
  * The parent's live side chats, oldest first. A GOAT 2 card carries no creation time (seam cardShell maps createdAt from
  * updatedAt) and thread ids are random, so the order is the number in "Side N", which only grows; side chats without a
  * number come first, by their shell's createdAt.
  */
-export function listSideChatThreads(
-  shells: ReadonlyArray<EnvironmentThreadShell>,
+export function listSideChatThreads<Shell extends SideChatShell>(
+  shells: ReadonlyArray<Shell>,
   parent: ScopedThreadRef,
-): EnvironmentThreadShell[] {
+): Shell[] {
   const live = shells.filter(
     (shell) =>
       shell.environmentId === parent.environmentId &&
@@ -36,7 +46,7 @@ export function listSideChatThreads(
       shell.archivedAt === null &&
       shell.deletedAt === null,
   );
-  const rank = (shell: EnvironmentThreadShell) => sideChatNumber(shell.title) ?? 0;
+  const rank = (shell: Shell) => sideChatNumber(shell.title) ?? 0;
   return live.sort(
     (a, b) => rank(a) - rank(b) || a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id),
   );

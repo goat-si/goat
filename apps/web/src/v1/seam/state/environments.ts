@@ -3,7 +3,10 @@
 import { useContext, useSyncExternalStore } from "react";
 import { useAtomValue } from "@effect/atom-react";
 import { EnvironmentId, type ServerProvider } from "@goat/contracts";
-import type { ConnectionCatalogEntry, EnvironmentConnectionPresentation } from "@goat/client-runtime/connection";
+import type {
+  ConnectionCatalogEntry,
+  EnvironmentConnectionPresentation,
+} from "../packages/client-runtime/src/connection/index.ts";
 import * as Option from "effect/Option";
 import type { ThreadCard } from "@goat2/contracts-rs";
 
