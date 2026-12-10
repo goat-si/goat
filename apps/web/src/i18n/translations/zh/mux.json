@@ -17,6 +17,7 @@
   "mux.pane.zoomed": "已放大 ({index}/{total}) · {shortcut}",
   "mux.quickTerminal.failed": "无法打开终端。",
   "mux.quickTerminal.label": "新建终端",
+  "mux.quickTerminal.newChat": "在这个新聊天中新建终端",
   "mux.quickTerminal.unavailable": "请先打开一个聊天：终端在聊天的文件夹中运行。",
   "mux.spaces.cap": "最多保留 8 个 Space。",
   "mux.spaces.capAction": "解散最早的 Space 并拆分",

@@ -1,0 +1,352 @@
+//! Tool methods, file download and upload against the mock Slack.
+
+use serde_json::{Value, json};
+
+use super::mock::{Answer, BOT_TOKEN, Harness, USER_TOKEN};
+use crate::slack_helper::SlackTransportError;
+
+fn leased(extra: Value) -> Value {
+    let mut params = json!({ "connectionId": "slack-main", "leaseSeq": 1 });
+    if let (Some(target), Some(more)) = (params.as_object_mut(), extra.as_object()) {
+        target.extend(more.clone());
+    }
+    params
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reads_lookups_and_search_shape_messages_for_the_agent() {
+    let mut h = Harness::new().await;
+    h.start(json!({})).await;
+    h.mock.answer("conversations.history", Answer::json(json!({ "ok": true, "has_more": true, "messages": [
+        { "ts": "1.000002", "user": "U0BOB", "text": "newer", "files": [{ "name": "a.png", "url_private": "https://files.slack.com/x" }] },
+        { "ts": "1.000001", "user": "U0ALICE", "text": "older", "reply_count": 2 },
+    ]})));
+    let history = h
+        .ok(
+            "slack/channel_history",
+            leased(json!({ "channelId": "C0OPEN", "limit": 2 })),
+        )
+        .await;
+    assert_eq!(
+        history,
+        json!({ "channelId": "C0OPEN", "hasMore": true, "messages": [
+            { "ts": "1.000001", "userId": "U0ALICE", "text": "older", "replyCount": 2 },
+            { "ts": "1.000002", "userId": "U0BOB", "text": "newer", "files": ["a.png"] },
+        ]})
+    );
+    let call = &h.mock.calls("conversations.history")[0];
+    assert_eq!(
+        call.body["limit"], "2",
+        "GET arguments travel in the query string"
+    );
+
+    let thread = h
+        .ok(
+            "slack/thread_read",
+            leased(json!({ "channelId": "C0OPEN", "threadTs": "1.000001" })),
+        )
+        .await;
+    assert_eq!(thread["messages"], json!([]));
+    assert_eq!(
+        h.mock.calls("conversations.replies")[0].body["ts"],
+        "1.000001"
+    );
+    let too_many = h
+        .req(
+            "slack/thread_read",
+            leased(json!({ "channelId": "C0OPEN", "limit": 500 })),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(too_many, SlackTransportError::Failed { ref message, .. } if message == "limit must be 1 to 200")
+    );
+
+    h.mock.answer(
+        "conversations.members",
+        Answer::json(json!({ "ok": true, "members": ["U0ALICE", "U0GONE"],
+        "response_metadata": { "next_cursor": "c2" } })),
+    );
+    h.mock.answer(
+        "users.info",
+        Answer::json(
+            json!({ "ok": true, "user": { "id": "U0ALICE", "name": "alice",
+        "profile": { "real_name": "Alice A", "display_name": "ali" } } }),
+        ),
+    );
+    h.mock.answer(
+        "users.info",
+        Answer::json(json!({ "ok": false, "error": "user_not_found" })),
+    );
+    let members = h
+        .ok("slack/members", leased(json!({ "channelId": "C0OPEN" })))
+        .await;
+    assert_eq!(members["nextCursor"], "c2");
+    let ids: Vec<&str> = members["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["U0ALICE", "U0GONE"]);
+
+    h.mock.answer("search.messages", Answer::json(json!({ "ok": true, "messages": { "total": 7, "matches": [
+        { "ts": "1.000009", "user": "U0BOB", "text": "deploy", "channel": { "id": "C0OPEN", "name": "ops" },
+          "permalink": "https://acme.slack.com/archives/C0OPEN/p1" }] } })));
+    let found = h
+        .ok(
+            "slack/search",
+            leased(json!({ "query": "deploy", "userToken": USER_TOKEN })),
+        )
+        .await;
+    assert_eq!(found["total"], 7);
+    assert_eq!(found["matches"][0]["channelName"], "ops");
+    let search = &h.mock.calls("search.messages")[0];
+    assert_eq!(
+        search.auth.as_deref(),
+        Some(format!("Bearer {USER_TOKEN}").as_str())
+    );
+    let refused = h
+        .req(
+            "slack/search",
+            leased(json!({ "query": "deploy", "userToken": BOT_TOKEN })),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(refused, SlackTransportError::Failed { ref message, .. } if message == "search needs a user token")
+    );
+
+    let lookup = h
+        .req(
+            "slack/user_lookup",
+            leased(json!({ "email": "a@x.io", "query": "al" })),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(lookup, SlackTransportError::Failed { ref code, .. } if code == "bad_request")
+    );
+    h.mock.answer("users.list", Answer::json(json!({ "ok": true, "members": [
+        { "id": "U0ALICE", "name": "alice" }, { "id": "U0OLD", "name": "alina", "deleted": true }] })));
+    let by_name = h
+        .ok("slack/user_lookup", leased(json!({ "query": "ALI" })))
+        .await;
+    assert_eq!(by_name["users"].as_array().unwrap().len(), 1);
+
+    h.mock.answer(
+        "chat.delete",
+        Answer::json(json!({ "ok": false, "error": "message_not_found" })),
+    );
+    let deleted = h
+        .ok(
+            "slack/delete_message",
+            leased(json!({ "channelId": "C0OPEN", "ts": "1.000001" })),
+        )
+        .await;
+    assert_eq!(deleted, json!({ "deleted": false }));
+    let posted = h
+        .ok(
+            "slack/tool_post",
+            leased(
+                json!({ "channelId": "C0OPEN", "text": "  progress  ", "threadTs": "1.000001" }),
+            ),
+        )
+        .await;
+    assert_eq!(
+        posted,
+        json!({ "channelId": "C0OPEN", "ts": "1700000000.000100" })
+    );
+    assert_eq!(h.mock.calls("chat.postMessage")[0].body["text"], "progress");
+    h.assert_no_secret();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn downloads_follow_checked_redirects_without_carrying_the_token_across_origins() {
+    let mut h = Harness::new().await;
+    h.start(json!({})).await;
+    let dir = tempfile::tempdir().unwrap();
+    let dest = dir.path().join("report.txt");
+    h.mock.answer(
+        "file:/files-pri/T1-F1/report.txt",
+        Answer {
+            status: 302,
+            body: Vec::new(),
+            headers: vec![(
+                "location".into(),
+                "https://files-edge.slack-files.com/files-pri/T1-F1/edge.txt".into(),
+            )],
+        },
+    );
+    h.mock.answer(
+        "file:/files-pri/T1-F1/edge.txt",
+        Answer {
+            status: 200,
+            body: b"hello file".to_vec(),
+            headers: vec![("content-type".into(), "text/plain; charset=utf-8".into())],
+        },
+    );
+    let got = h
+        .ok(
+            "slack/download_file",
+            leased(
+                json!({ "url": "https://files.slack.com/files-pri/T1-F1/report.txt",
+            "destPath": dest.to_str().unwrap() }),
+            ),
+        )
+        .await;
+    assert_eq!(got["sizeBytes"], 10);
+    assert_eq!(got["contentType"], "text/plain");
+    assert_eq!(std::fs::read(&dest).unwrap(), b"hello file");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(&dest).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+    let first = &h.mock.calls("file:/files-pri/T1-F1/report.txt")[0];
+    assert_eq!(
+        first.auth.as_deref(),
+        Some(format!("Bearer {BOT_TOKEN}").as_str())
+    );
+    let second = &h.mock.calls("file:/files-pri/T1-F1/edge.txt")[0];
+    assert_eq!(
+        second.auth, None,
+        "the token never crosses to another origin"
+    );
+
+    h.mock.answer(
+        "file:/files-pri/T1-F1/login",
+        Answer {
+            status: 200,
+            body: b"<html>".to_vec(),
+            headers: vec![("content-type".into(), "text/html".into())],
+        },
+    );
+    let login = h
+        .req(
+            "slack/download_file",
+            leased(
+                json!({ "url": "https://files.slack.com/files-pri/T1-F1/login",
+            "destPath": dir.path().join("x").to_str().unwrap() }),
+            ),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(login, SlackTransportError::Slack { ref slack_error, .. } if slack_error == "login_page")
+    );
+    let outside = h
+        .req(
+            "slack/download_file",
+            leased(json!({ "url": "https://evil.example.com/f",
+            "destPath": dir.path().join("y").to_str().unwrap() })),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(outside, SlackTransportError::Slack { ref slack_error, ref message } if slack_error == "disallowed_url" && message == "refusing to download from https://evil.example.com"),
+        "{outside:?}"
+    );
+    h.mock.answer(
+        "file:/files-pri/T1-F1/big",
+        Answer {
+            status: 200,
+            body: vec![b'x'; 64],
+            headers: vec![("content-type".into(), "application/octet-stream".into())],
+        },
+    );
+    let big = h
+        .req(
+            "slack/download_file",
+            leased(
+                json!({ "url": "https://files.slack.com/files-pri/T1-F1/big",
+            "destPath": dir.path().join("z").to_str().unwrap(), "maxBytes": 10 }),
+            ),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(big, SlackTransportError::Slack { ref slack_error, .. } if slack_error == "size_exceeded")
+    );
+    assert!(!dir.path().join("z").exists());
+    let relative = h
+        .req(
+            "slack/download_file",
+            leased(json!({ "url": "https://files.slack.com/a", "destPath": "rel/x" })),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(relative, SlackTransportError::Failed { ref message, .. } if message == "destPath must be absolute")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn uploads_use_the_external_upload_flow() {
+    let mut h = Harness::new().await;
+    h.start(json!({})).await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("notes.md");
+    std::fs::write(&path, b"# notes").unwrap();
+    h.mock.answer(
+        "files.getUploadURLExternal",
+        Answer::json(json!({ "ok": true,
+        "upload_url": "https://files.slack.com/upload/v1/abc", "file_id": "F0NOTES" })),
+    );
+    let uploaded = h
+        .ok(
+            "slack/upload",
+            leased(
+                json!({ "channelId": "C0OPEN", "path": path.to_str().unwrap(),
+            "comment": "here", "threadTs": "1.000001" }),
+            ),
+        )
+        .await;
+    assert_eq!(uploaded, json!({ "fileId": "F0NOTES", "bytes": 7 }));
+    let ticket = &h.mock.calls("files.getUploadURLExternal")[0];
+    assert_eq!(ticket.body["filename"], "notes.md");
+    assert_eq!(ticket.body["length"], "7");
+    let upload = &h.mock.calls("upload")[0];
+    assert_eq!(upload.body["bytes"], 7);
+    assert_eq!(
+        upload.auth, None,
+        "the upload URL carries its own ticket, never the token"
+    );
+    let done = &h.mock.calls("files.completeUploadExternal")[0];
+    assert_eq!(
+        done.body["files"],
+        json!([{ "id": "F0NOTES", "title": "notes.md" }])
+    );
+    assert_eq!(done.body["initial_comment"], "here");
+
+    h.mock.answer(
+        "files.getUploadURLExternal",
+        Answer::json(json!({ "ok": true,
+        "upload_url": "https://evil.example.com/up", "file_id": "F1" })),
+    );
+    let evil = h
+        .req(
+            "slack/upload",
+            leased(json!({ "channelId": "C0OPEN", "path": path.to_str().unwrap() })),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(evil, SlackTransportError::Slack { ref slack_error, .. } if slack_error == "invalid_upload_ticket")
+    );
+    let empty = dir.path().join("empty");
+    std::fs::write(&empty, b"").unwrap();
+    let refused = h
+        .req(
+            "slack/upload",
+            leased(json!({ "channelId": "C0OPEN", "path": empty.to_str().unwrap() })),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(refused, SlackTransportError::Failed { ref code, .. } if code == "bad_request")
+    );
+}

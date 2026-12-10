@@ -98,7 +98,7 @@ WORKSPACE_PKG_RE = re.compile(r"^packages/((?:provider|source-control)-[a-z-]+|c
 
 def workspace_pkg(p):
     m = WORKSPACE_PKG_RE.match(p)
-    return m is not None and os.path.isdir(os.path.join(ROOT, "packages/v1", m.group(1)))
+    return m is not None and os.path.isfile(os.path.join(ROOT, "packages/v1", m.group(1), "package.json"))
 
 def mirror(p):
     """v1 apps/web/src/<X> -> <X>; v1 packages/... -> packages/... (layout shared with goat2_providers_ui).
@@ -321,6 +321,7 @@ def expand(lifted):
 def main(check):
     lifted = expand(lift_set())
     rows, aliases, bridges, problems, workspace_bridges = [], {}, {}, [], {}
+    relative_bridges = set()
     for p in sorted(BRIDGED):
         if p not in FILES: problems.append(f"bridge: line names no v1 file at {V1_REF}: {p}")
         if p in ADAPTED: problems.append(f"bridge: and adapted: lines both name {p}: a bridged module is never lifted")
@@ -337,6 +338,19 @@ def main(check):
                 problems.append(f"split: folder is not a folder under apps/web/src/v1/seam/: {folder}")
             elif split_digest(folder) != pin:
                 problems.append(f"split folder differs from its pinned SHA-256: {folder} (record {split_digest(folder)} in its split: line)")
+    # Forge-helper imports some package roots that no browser lift imports. Its pkg entries
+    # still need aliases because the helper consumes the generated web alias map.
+    helper_list = os.path.join(LIFT_D, "forge_helper.txt")
+    for line in open(helper_list):
+        spec = line.split("#", 1)[0].strip()
+        if not spec.startswith("pkg:"):
+            continue
+        spec = spec[4:].strip()
+        target = resolve_pkg(spec)
+        if target is None:
+            problems.append(f"unresolved forge-helper package export {spec}")
+        else:
+            aliases[spec] = repo_path(target) if target in lifted else ("apps/web/src/v1/seam/" + seam_rel(target))
     externals = {}
     def scan(f, text):
         """Classify the imports of lifted file (or split part) f into rows, aliases, bridges and externals."""
@@ -350,7 +364,9 @@ def main(check):
                 if kind in ("SEAM", "GOAT2"):  # direct import of GOAT 2 code: nothing to generate
                     rows.append((f, spec, kind, tgt)); continue
                 kind = "LIFT" if tgt in lifted else "BRIDGE"
-                if kind == "BRIDGE": bridges.setdefault(tgt, set()).add(f)
+                if kind == "BRIDGE":
+                    bridges.setdefault(tgt, set()).add(f)
+                    relative_bridges.add(tgt)
                 rows.append((f, spec, kind, tgt))
             elif spec.startswith("@goat/"):
                 tgt = resolve_pkg(spec)
@@ -413,8 +429,8 @@ def main(check):
             problems.append(f"bridge not implemented: seam/{seam_rel(tgt)} (used by {', '.join(sorted(bridges[tgt]))})")
         if tgt.startswith("packages/"):
             if not os.path.exists(seam_file): problems.append(f"bridge not implemented: seam/{seam_rel(tgt)}")
-            # Lifted package files reach sibling bridges by relative path (./state/runtime.ts), which the alias map
-            # does not cover, so package bridges get the same mirrored re-export as app bridges.
+            # Aliases already resolve package imports; only relative imports need a mirror.
+            if tgt not in relative_bridges: continue
         mirror_path = os.path.join(OUT, mirror(tgt))
         if os.path.relpath(mirror_path, OUT).startswith((".." + os.sep, "seam" + os.sep)):
             problems.append(f"bridge re-export would land outside the v1 tree or in seam/: {os.path.relpath(mirror_path, ROOT)} ({tgt})"); continue

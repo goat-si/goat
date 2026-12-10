@@ -2458,6 +2458,31 @@ async fn speech_http_transcribe_oversized_body_returns_clean_413_without_tcp_rst
     server.abort();
 }
 
+/// The Python 3 the fake speech helpers run on: the first of `python3`, `py -3` (the Windows launcher) and
+/// `python` that runs Python 3, resolved to its `sys.executable` so the backend spawns the interpreter itself
+/// (no launcher process in between). Windows installs `python3` and `python` as Microsoft Store stubs that exit
+/// 9009, so trying `python3` alone fails every helper round trip there.
+fn python3() -> std::path::PathBuf {
+    static PYTHON: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    PYTHON
+        .get_or_init(|| {
+            let probe = "import sys; assert sys.version_info[0] == 3; print(sys.executable)";
+            [&["python3"][..], &["py", "-3"], &["python"]]
+                .into_iter()
+                .find_map(|command| {
+                    let out = std::process::Command::new(command[0])
+                        .args(&command[1..])
+                        .args(["-c", probe])
+                        .output()
+                        .ok()?;
+                    let path = String::from_utf8(out.stdout).ok()?.trim().to_owned();
+                    (out.status.success() && !path.is_empty()).then(|| path.into())
+                })
+                .expect("the fake speech helpers need Python 3 on PATH (python3, py -3 or python)")
+        })
+        .clone()
+}
+
 #[tokio::test]
 async fn helper_round_trip_retries_cpu_and_cancels() {
     use super::helper::HelperSpeechBackend;
@@ -2497,7 +2522,7 @@ for line in sys.stdin:
         ),
     )
     .unwrap();
-    let backend = HelperSpeechBackend::new(&service, "python3".into(), vec![script.into()]);
+    let backend = HelperSpeechBackend::new(&service, python3(), vec![script.into()]);
     let config = SpeechSessionConfig {
         sample_rate_hz: 24_000,
         locale: Some("en-US".into()),
@@ -2582,7 +2607,7 @@ for line in sys.stdin:
         ),
     )
     .unwrap();
-    let backend = HelperSpeechBackend::new(&service, "python3".into(), vec![script.into()]);
+    let backend = HelperSpeechBackend::new(&service, python3(), vec![script.into()]);
     let config = SpeechSessionConfig {
         sample_rate_hz: 24_000,
         locale: Some("en-GB".into()),
@@ -3092,7 +3117,7 @@ for line in sys.stdin:
         ),
     )
     .unwrap();
-    let backend = HelperSpeechBackend::new(&service, "python3".into(), vec![script.into()]);
+    let backend = HelperSpeechBackend::new(&service, python3(), vec![script.into()]);
     let config = SpeechSessionConfig {
         sample_rate_hz: 16_000,
         locale: Some("en-US".into()),
@@ -3171,7 +3196,7 @@ for line in sys.stdin:
     .unwrap();
     // Arm short request timeout only on feed/begin; load still keeps its 15s startup budget,
     // and chunk #1 completes a full round-trip proving the child is running before chunk #2 hangs.
-    let backend = HelperSpeechBackend::new(&service, "python3".into(), vec![script.into()])
+    let backend = HelperSpeechBackend::new(&service, python3(), vec![script.into()])
         .with_request_timeout(Duration::from_millis(350));
     let config = SpeechSessionConfig {
         sample_rate_hz: 16_000,

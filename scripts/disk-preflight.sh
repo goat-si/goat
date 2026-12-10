@@ -11,6 +11,15 @@ set -u
 # Rules come from origin/goat2, never from a stale checkout (scripts/lib/ops-fresh.sh).
 if [ -f "$(dirname "$0")/lib/ops-fresh.sh" ]; then . "$(dirname "$0")/lib/ops-fresh.sh"; ops_fresh_guard "$0" "$@"; fi
 
+# Git Bash or MSYS bash on Windows can start without HOME (only USERPROFILE is set), and set -u would stop at the
+# first "$HOME". Use USERPROFILE then (cygpath when there is one, else forward slashes for MSYS 1.0), and export it
+# for dev-machine-check.sh. With neither set, HOME stays empty and the marker steps below are skipped: the
+# free-space check does not need a home folder.
+if [ -z "${HOME:-}" ] && [ -n "${USERPROFILE:-}" ]; then
+  HOME="$(cygpath -u "$USERPROFILE" 2>/dev/null || printf '%s' "$USERPROFILE" | tr '\\' '/')"
+fi
+export HOME="${HOME:-}"
+
 min_gb="${GOAT2_MIN_FREE_GB:-40}"
 warn_gb="${GOAT2_WARN_FREE_GB:-80}"
 repo="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
@@ -27,18 +36,22 @@ avail_gb=$(( avail_kb * 1024 / 1000000000 ))
 # Spotlight markers (harmless, idempotent).
 mark() { [ -d "$1" ] && [ ! -e "$1/.metadata_never_index" ] && : > "$1/.metadata_never_index"; }
 mark "$repo/target"
-for d in "$HOME"/Developer/goat2 "$HOME"/Developer/goat2_*; do
-  [ -d "$d/target" ] && mark "$d/target"
-done
-mark "$HOME/Developer/goat2_review"
-mkdir -p "$HOME/.cache/goat2/scratch" 2>/dev/null && mark "$HOME/.cache/goat2"
+if [ -n "$HOME" ]; then
+  for d in "$HOME"/Developer/goat2 "$HOME"/Developer/goat2_*; do
+    [ -d "$d/target" ] && mark "$d/target"
+  done
+  mark "$HOME/Developer/goat2_review"
+  mkdir -p "$HOME/.cache/goat2/scratch" 2>/dev/null && mark "$HOME/.cache/goat2"
+fi
 
 report() {
   echo "disk-preflight: $host has ${avail_gb} GB free (refuse < ${min_gb}, warn < ${warn_gb})"
   echo "largest build folders on this machine (du counts kache clones again; df is the truth):"
-  for d in "$HOME"/Developer/goat2 "$HOME"/Developer/goat2_*; do
-    [ -d "$d/target" ] && du -sk "$d/target" 2>/dev/null
-  done | sort -rn | head -8 | awk '{printf "  %6.1f GB  %s\n", $1/1000000, $2}'
+  if [ -n "$HOME" ]; then
+    for d in "$HOME"/Developer/goat2 "$HOME"/Developer/goat2_*; do
+      [ -d "$d/target" ] && du -sk "$d/target" 2>/dev/null
+    done | sort -rn | head -8 | awk '{printf "  %6.1f GB  %s\n", $1/1000000, $2}'
+  fi
   if command -v kache >/dev/null 2>&1; then
     echo "kache:"; kache stats 2>/dev/null | sed -n '/^Storage/,/^  Index/p' | sed 's/^/  /'
   fi

@@ -269,7 +269,9 @@ impl AttachmentUploads {
 
     fn undo_sent_unlocked(&self, thread_id: &ThreadId, ids: &[String], key: &str, at: u64) {
         let lock = self.thread_lock(thread_id);
-        let _guard = lock.lock().expect("upload record");
+        let _guard = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(dir) = self.thread_dir(thread_id) else {
             return;
         };
@@ -478,7 +480,9 @@ impl AttachmentUploads {
         }
         let settle = || {
             let draft_lock = self.thread_lock(&draft);
-            let _draft_guard = draft_lock.lock().expect("upload record");
+            let _draft_guard = draft_lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let Some(drafts_dir) = self.thread_dir(&draft) else {
                 return;
             };
@@ -514,7 +518,9 @@ impl AttachmentUploads {
                 return;
             }
             let thread_lock = self.thread_lock(thread_id);
-            let _thread_guard = thread_lock.lock().expect("upload record");
+            let _thread_guard = thread_lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Some(thread_dir) = self.thread_dir(thread_id) {
                 self.undo_binding(thread_id, &thread_dir, &drafts_dir, bound, key, attempt);
             }
@@ -545,7 +551,10 @@ impl AttachmentUploads {
             }
         }
         {
-            let mut in_flight = self.in_flight.lock().expect("in flight");
+            let mut in_flight = self
+                .in_flight
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             for id in bound {
                 if in_flight.get(id).is_some_and(|a| *a == attempt) {
                     in_flight.remove(id);
@@ -566,7 +575,9 @@ impl AttachmentUploads {
     ) -> Vec<(ThreadId, String, u64, Vec<String>)> {
         let draft = draft_id();
         let draft_lock = self.thread_lock(&draft);
-        let _draft_guard = draft_lock.lock().expect("upload record");
+        let _draft_guard = draft_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(record) = self
             .thread_dir(&draft)
             .and_then(|d| Self::read_record(&d).ok())
@@ -574,7 +585,11 @@ impl AttachmentUploads {
             return Vec::new();
         };
         let now = self.now();
-        let in_flight = self.in_flight.lock().expect("in flight").clone();
+        let in_flight = self
+            .in_flight
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
         let mut out: Vec<(ThreadId, String, u64, Vec<String>)> = Vec::new();
         for (id, upload) in &record.uploads {
             let Some(binding) = &upload.binding else {

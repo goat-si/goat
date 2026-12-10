@@ -1,0 +1,213 @@
+//! Cursor factory: the shared ACP driver with the Cursor flavor for sessions, plus Cursor's own CLI
+//! probe, sign-in and account usage limits.
+use async_trait::async_trait;
+use goat2_contracts::{
+    EngineConfig, EngineRef, ProviderAuthMethod, ProviderAuthState, ProviderCapabilities,
+    ProviderProbeResult, ProviderSetup, ServerProviderAuthStatus, ServerProviderState,
+};
+use goat2_engine_acp::{AcpEngineFactory, AcpTimeouts, AttachmentResolver};
+use goat2_engine_api::{
+    EngineError, EngineFactory, EngineHandle, ProbeOptions, ProbeOutcome, ProbeUsageUpdate,
+    ProviderTarget, SendGate, SessionSpec, TerminalLaunch, TextGenerationRequest,
+    WorkspaceProbeResult,
+};
+use std::{path::PathBuf, sync::Arc, time::Duration};
+use tokio::sync::mpsc;
+
+pub struct CursorFactory {
+    inner: AcpEngineFactory,
+    auth: crate::auth::CursorAuth,
+    /// The program for instances whose launch names none (`GOAT2_CURSOR_BIN`).
+    binary: Option<PathBuf>,
+}
+impl CursorFactory {
+    pub fn new(binary: Option<PathBuf>) -> Self {
+        Self {
+            inner: AcpEngineFactory::new(Arc::new(crate::flavor::Cursor {
+                binary_path: binary.clone(),
+            })),
+            auth: crate::auth::CursorAuth::new(),
+            binary,
+        }
+    }
+    /// `target` with the factory's program filled in where its launch names none, so the CLI
+    /// commands the factory runs itself (probe, sign-in) use the same program as sessions.
+    fn effective(&self, target: &ProviderTarget) -> ProviderTarget {
+        let mut target = target.clone();
+        if let Some(binary) = &self.binary {
+            let launch = target.launch.get_or_insert_with(Default::default);
+            if launch.binary.is_none() {
+                launch.binary = Some(binary.clone());
+            }
+        }
+        target
+    }
+    pub fn with_attachment_resolver(mut self, resolver: AttachmentResolver) -> Self {
+        self.inner = self.inner.with_attachment_resolver(resolver);
+        self
+    }
+    pub fn with_mcp_bridge(mut self, bridge: goat2_engine_acp::McpBridgeCommand) -> Self {
+        self.inner = self.inner.with_mcp_bridge(bridge);
+        self
+    }
+    pub fn with_timeouts(mut self, timeouts: AcpTimeouts) -> Self {
+        self.inner = self.inner.with_timeouts(timeouts);
+        self
+    }
+}
+#[async_trait]
+impl EngineFactory for CursorFactory {
+    async fn start(&self, spec: SessionSpec) -> Result<EngineHandle, EngineError> {
+        self.inner.start(spec).await
+    }
+    fn send_gate_support(&self) -> bool {
+        self.inner.send_gate_support()
+    }
+    async fn start_gated(
+        &self,
+        spec: SessionSpec,
+        gate: Option<Arc<dyn SendGate>>,
+    ) -> Result<EngineHandle, EngineError> {
+        self.inner.start_gated(spec, gate).await
+    }
+    async fn fork(&self, spec: goat2_engine_api::NativeForkSpec) -> Result<EngineRef, EngineError> {
+        self.inner.fork(spec).await
+    }
+    fn terminal_resume(
+        &self,
+        target: &ProviderTarget,
+        session: &EngineRef,
+        engine: &EngineConfig,
+    ) -> Result<TerminalLaunch, EngineError> {
+        self.inner.terminal_resume(target, session, engine)
+    }
+    fn capabilities(&self) -> ProviderCapabilities {
+        self.inner.capabilities()
+    }
+    fn supports_plan_mode(&self, probe: &ProviderProbeResult) -> bool {
+        // The shared driver hands a flavor the runtime mode only, never the interaction mode, so
+        // Cursor's `plan` session mode cannot be selected per turn yet.
+        let _ = probe;
+        false
+    }
+    fn screen_approval_identity(&self) -> bool {
+        self.inner.screen_approval_identity()
+    }
+    async fn probe(&self) -> Result<ProviderProbeResult, EngineError> {
+        self.probe_instance(&ProviderTarget {
+            instance_id: "cursor".into(),
+            launch: None,
+            home: None,
+            shared_home: None,
+            server_url: None,
+            server_password: None,
+        })
+        .await
+    }
+    async fn probe_instance(
+        &self,
+        target: &ProviderTarget,
+    ) -> Result<ProviderProbeResult, EngineError> {
+        Ok(crate::probe::probe(&self.effective(target)).await)
+    }
+    async fn probe_instance_with(
+        &self,
+        target: &ProviderTarget,
+        options: &ProbeOptions,
+    ) -> Result<ProviderProbeResult, EngineError> {
+        let _ = options;
+        self.probe_instance(target).await
+    }
+    async fn probe_instance_full(
+        &self,
+        target: &ProviderTarget,
+        options: &ProbeOptions,
+    ) -> Result<ProbeOutcome, EngineError> {
+        let probe = self.probe_instance_with(target, options).await?;
+        let usage = if probe.auth.status == ServerProviderAuthStatus::Unauthenticated {
+            ProbeUsageUpdate::Clear
+        } else if probe.status == ServerProviderState::Error {
+            ProbeUsageUpdate::Unchanged
+        } else {
+            crate::usage::read_usage_limits(target, &probe.checked_at, Duration::from_secs(6)).await
+        };
+        Ok(ProbeOutcome { probe, usage })
+    }
+    async fn probe_workspace(
+        &self,
+        target: &ProviderTarget,
+        cwd: &str,
+    ) -> Result<WorkspaceProbeResult, EngineError> {
+        self.inner.probe_workspace(target, cwd).await
+    }
+    fn model_route(&self, target: &ProviderTarget) -> Option<String> {
+        self.inner.model_route(target)
+    }
+    async fn generate_text(
+        &self,
+        target: &ProviderTarget,
+        request: TextGenerationRequest,
+    ) -> Result<serde_json::Value, EngineError> {
+        self.inner.generate_text(target, request).await
+    }
+    fn text_completion_isolation(
+        &self,
+        target: &ProviderTarget,
+    ) -> Option<goat2_engine_api::TextCompletionIsolation> {
+        self.inner.text_completion_isolation(target)
+    }
+    async fn generate_text_isolated(
+        &self,
+        target: &ProviderTarget,
+        request: TextGenerationRequest,
+    ) -> Result<serde_json::Value, EngineError> {
+        self.inner.generate_text_isolated(target, request).await
+    }
+    fn setup(&self) -> ProviderSetup {
+        ProviderSetup {
+            can_authenticate: true,
+            can_install: false,
+            documentation_url: None,
+        }
+    }
+    async fn auth_methods(
+        &self,
+        target: &ProviderTarget,
+    ) -> Result<Vec<ProviderAuthMethod>, EngineError> {
+        Ok(self.auth.methods(target))
+    }
+    async fn auth_start(
+        &self,
+        target: &ProviderTarget,
+        method_id: Option<String>,
+        updates: mpsc::UnboundedSender<ProviderAuthState>,
+    ) -> Result<ProviderAuthState, EngineError> {
+        self.auth
+            .start(&self.effective(target), method_id, updates)
+            .await
+    }
+    async fn auth_cancel(
+        &self,
+        target: &ProviderTarget,
+        flow_id: &str,
+    ) -> Result<ProviderAuthState, EngineError> {
+        self.auth.cancel(&self.effective(target), flow_id).await
+    }
+    async fn auth_logout(&self, target: &ProviderTarget) -> Result<ProviderAuthState, EngineError> {
+        self.auth.logout(&self.effective(target)).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn setup_and_capabilities_are_exposed() {
+        let factory = CursorFactory::new(None);
+        assert!(factory.setup().can_authenticate);
+        assert!(!factory.setup().can_install);
+        assert!(factory.send_gate_support());
+        assert_eq!(factory.capabilities(), crate::capabilities::native());
+    }
+}
