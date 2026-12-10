@@ -16,11 +16,18 @@ vi.mock("../../components/ui/AppText", () => ({
 }));
 vi.mock("../../components/ui/Button", () => ({ Button: () => null }));
 vi.mock("./thread-work-log", () => ({ ThreadDisclosureChevron: () => null }));
-vi.mock("../../lib/useUniwindTheme", () => ({ useUniwindTheme: () => ({ "--color-icon-subtle": "black" }) }));
-vi.mock("../../native/useEnrichedLinkVariants", () => ({ withChipIcon: (value: unknown) => value }));
+vi.mock("../../lib/useUniwindTheme", () => ({
+  useUniwindTheme: () => ({ "--color-icon-subtle": "black" }),
+}));
+vi.mock("../../native/useEnrichedLinkVariants", () => ({
+  withChipIcon: (value: unknown) => value,
+}));
 vi.mock("../../state/entities", () => {
   const icons = new Map<string, string>();
-  return { useLiveThreadLinkLabels: (markdown: string) => markdown, useContextChipIcons: () => icons };
+  return {
+    useLiveThreadLinkLabels: (markdown: string) => markdown,
+    useContextChipIcons: () => icons,
+  };
 });
 vi.mock("../../native/SelectableMarkdownText", () => ({
   SelectableMarkdownText: ({ markdown }: { markdown: string }) => {
@@ -80,11 +87,25 @@ it("isolates the fold through the live markdown content parent", () => {
   renders.clear();
   const root = createRoot(document.createElement("div"));
   const markdownStyles = { nativeTextStyle: {} as never };
-  const linkHandlers = { onLinkPress: () => {}, fileContextMenu: () => undefined, onFileContextMenuAction: () => {} };
+  const linkHandlers = {
+    onLinkPress: () => {},
+    fileContextMenu: () => undefined,
+    onFileContextMenuAction: () => {},
+  };
   const renderImage = () => null;
-  const render = (tail: string) => act(() => root.render(
-    <AssistantMarkdownContent markdown={`<details open>\n<summary>More</summary>\n\nPrefix\n\n</details>\n\n${tail}`} streaming environmentId={EnvironmentId.make("test")} markdownStyles={markdownStyles} linkHandlers={linkHandlers} renderImage={renderImage} />,
-  ));
+  const render = (tail: string) =>
+    act(() =>
+      root.render(
+        <AssistantMarkdownContent
+          markdown={`<details open>\n<summary>More</summary>\n\nPrefix\n\n</details>\n\n${tail}`}
+          streaming
+          environmentId={EnvironmentId.make("test")}
+          markdownStyles={markdownStyles}
+          linkHandlers={linkHandlers}
+          renderImage={renderImage}
+        />,
+      ),
+    );
   try {
     render("Tail 1");
     render("Tail 2");
