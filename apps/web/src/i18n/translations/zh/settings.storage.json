@@ -26,7 +26,7 @@
   "settings.storage.folders.partial": "扫描提前结束，部分文件夹可能缺失或计算偏小。",
   "settings.storage.folders.sharedNote": "克隆的文件按完整大小计算，删除后释放的空间可能更少。",
   "settings.storage.folders.title": "GOAT 文件夹",
-  "settings.storage.folders.total": "GOAT 文件夹共 {size}",
+  "settings.storage.folders.total": "共 {size}",
   "settings.storage.folders.unsupported": "这台电脑的系统无法测量 GOAT 文件夹。",
   "settings.storage.foldersUnavailable": "此主机暂不支持文件夹用量扫描和项目清理。",
   "settings.storage.freeSpaceUnavailable": "此主机暂不支持报告磁盘剩余空间。",

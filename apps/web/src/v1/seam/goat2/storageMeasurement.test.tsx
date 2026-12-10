@@ -19,6 +19,12 @@ import { storageMeasurementRows } from "./storageMeasurement.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
+const hostedOrigin = vi.hoisted(() => ({ value: false }));
+vi.mock("../../../hosted/hostedRuntime.ts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../hosted/hostedRuntime.ts")>()),
+  isHostedBrowserOrigin: () => hostedOrigin.value,
+}));
+
 type Answer = { readonly ok: true; readonly measurement: StorageMeasurement } | { readonly ok: false; readonly code: string; readonly message: string };
 
 /** The demo host, plus a host that serves storage measurement (host_status.storageMeasure) with scripted answers. */
@@ -87,6 +93,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup?.();
   cleanup = null;
+  hostedOrigin.value = false;
   document.body.innerHTML = "";
   vi.restoreAllMocks();
 });
@@ -132,5 +139,21 @@ describe("Settings › Storage › GOAT folders (measure_storage)", () => {
     const { folders, container } = await render(false);
     expect(folders()).toBeNull();
     expect(container.querySelector("#storage-disk-usage")?.textContent).toContain("GOAT folders");
+  });
+
+  it("sends one scan for a double click", async () => {
+    const { host, folders } = await render(true);
+    host.answers.push({ ok: true, measurement: { status: "complete", categories: { logs: 10 }, threads: {}, totalBytes: 10, recoverableBytes: null } });
+    const button = folders()?.querySelector("button");
+    act(() => { button?.click(); button?.click(); });
+    await flush();
+    expect(host.measured).toHaveLength(1);
+  });
+
+  it("offers no measurement on the hosted web, whose Pen session the host refuses it on", async () => {
+    hostedOrigin.value = true;
+    const { folders, host } = await render(true);
+    expect(folders()).toBeNull();
+    expect(host.measured).toHaveLength(0);
   });
 });

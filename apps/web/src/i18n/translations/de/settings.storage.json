@@ -26,7 +26,7 @@
   "settings.storage.folders.partial": "Die Messung hat vorzeitig aufgehört, daher können Ordner fehlen oder zu klein gezählt sein.",
   "settings.storage.folders.sharedNote": "Geklonte Dateien zählen voll, Löschen kann also weniger Platz freigeben.",
   "settings.storage.folders.title": "GOAT-Ordner",
-  "settings.storage.folders.total": "{size} in den GOAT-Ordnern",
+  "settings.storage.folders.total": "{size} insgesamt",
   "settings.storage.folders.unsupported": "Das System dieses Computers kann die GOAT-Ordner nicht messen.",
   "settings.storage.foldersUnavailable": "Das Scannen der Ordnergrößen und das Bereinigen einzelner Einträge sind auf diesem Host noch nicht verfügbar.",
   "settings.storage.freeSpaceUnavailable": "Die Anzeige des freien Speicherplatzes ist auf diesem Host noch nicht verfügbar.",

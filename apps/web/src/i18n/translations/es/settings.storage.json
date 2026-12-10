@@ -26,7 +26,7 @@
   "settings.storage.folders.partial": "La medición se detuvo antes de tiempo, así que pueden faltar carpetas o contar menos.",
   "settings.storage.folders.sharedNote": "Los archivos clonados cuentan completos, así que borrarlos puede liberar menos espacio.",
   "settings.storage.folders.title": "Carpetas de GOAT",
-  "settings.storage.folders.total": "{size} en las carpetas de GOAT",
+  "settings.storage.folders.total": "{size} en total",
   "settings.storage.folders.unsupported": "El sistema de este ordenador no puede medir las carpetas de GOAT.",
   "settings.storage.foldersUnavailable": "El análisis del uso de carpetas y la limpieza de elementos aún no están disponibles en este host.",
   "settings.storage.freeSpaceUnavailable": "El informe de espacio libre en disco aún no está disponible en este host.",

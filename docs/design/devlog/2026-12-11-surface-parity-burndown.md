@@ -44,7 +44,8 @@ x desktop/web/hosted = 33 slots, 55 mobile slots).
   which pin control a version offers, and the refusal code. The phone's `artifactsModel.ts` re-exports it.
 - Web: Settings > Storage > Disk usage shows GOAT folders from `measure_storage` when `host_status.storageMeasure` is
   true (an explicit Measure button, largest category first, partial and unsupported states, an error with a retry);
-  older hosts keep the previous section. The artifact viewer pins and unpins the shown version and marks pinned
+  older hosts keep the previous section. The hosted web offers no measurement: its Pen session is refused
+  `measure_storage` (`LocalUiOnly`), so hosted is classified `na` with that evidence (review round 2, P1). The artifact viewer pins and unpins the shown version and marks pinned
   versions in the picker. The thread PR popover offers Watch for changes / Stop watching beside Unlink through
   `@goat2/client` `setThreadPullRequestWatch`, gated for other machines like link and unlink.
 - Classified `na` with the evidence above: 39 phone gaps (`LocalUiOnly`), the fleet summary trio on desktop/web/hosted

@@ -309,7 +309,8 @@
         "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): adding, joining, trusting, retrying and forgetting machines happens at a desktop of the fleet"
       },
       "client:measure_storage": {
-        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): storage measurement and worktree cleanup previews are answered at the desktop's Settings > Storage"
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): storage measurement and worktree cleanup previews are answered at the desktop's Settings > Storage",
+        "hosted": "na: the host refuses it on the hosted web's Pen session (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs); Settings > Storage offers the measurement only on the desktop app and the local web (storageMeasurement.ts)"
       },
       "client:memory_approve_pending_l1": {
         "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): memory maintenance and review (sync, compact, reindex, dream runs, pending approvals) stay with the desktop's Settings > Memory"

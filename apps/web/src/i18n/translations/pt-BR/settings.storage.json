@@ -26,7 +26,7 @@
   "settings.storage.folders.partial": "A medição parou antes do fim, então algumas pastas podem faltar ou contar menos.",
   "settings.storage.folders.sharedNote": "Arquivos clonados contam por inteiro, então apagá-los pode liberar menos espaço.",
   "settings.storage.folders.title": "Pastas do GOAT",
-  "settings.storage.folders.total": "{size} nas pastas do GOAT",
+  "settings.storage.folders.total": "{size} no total",
   "settings.storage.folders.unsupported": "O sistema deste computador não consegue medir as pastas do GOAT.",
   "settings.storage.foldersUnavailable": "A verificação do uso de pastas e a limpeza de itens ainda não estão disponíveis neste host.",
   "settings.storage.freeSpaceUnavailable": "A informação de espaço livre em disco ainda não está disponível neste host.",

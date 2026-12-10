@@ -26,7 +26,7 @@
   "settings.storage.folders.partial": "Измерение остановилось раньше, поэтому некоторые папки могут отсутствовать или учтены не полностью.",
   "settings.storage.folders.sharedNote": "Клонированные файлы учитываются целиком, поэтому их удаление может освободить меньше места.",
   "settings.storage.folders.title": "Папки GOAT",
-  "settings.storage.folders.total": "{size} в папках GOAT",
+  "settings.storage.folders.total": "Всего {size}",
   "settings.storage.folders.unsupported": "Система этого компьютера не может измерить папки GOAT.",
   "settings.storage.foldersUnavailable": "Подсчёт размера папок и очистка элементов на этом хосте пока недоступны.",
   "settings.storage.freeSpaceUnavailable": "Отчёт о свободном месте на диске на этом хосте пока недоступен.",

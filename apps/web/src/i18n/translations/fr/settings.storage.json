@@ -26,7 +26,7 @@
   "settings.storage.folders.partial": "La mesure s’est arrêtée tôt : certains dossiers peuvent manquer ou être sous-estimés.",
   "settings.storage.folders.sharedNote": "Les fichiers clonés comptent en entier : les supprimer peut libérer moins d’espace.",
   "settings.storage.folders.title": "Dossiers de GOAT",
-  "settings.storage.folders.total": "{size} dans les dossiers de GOAT",
+  "settings.storage.folders.total": "{size} au total",
   "settings.storage.folders.unsupported": "Le système de cet ordinateur ne peut pas mesurer les dossiers de GOAT.",
   "settings.storage.foldersUnavailable": "L’analyse de l’utilisation des dossiers et le nettoyage des éléments ne sont pas encore disponibles sur cet hôte.",
   "settings.storage.freeSpaceUnavailable": "L’affichage de l’espace disque libre n’est pas encore disponible sur cet hôte.",
