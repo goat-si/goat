@@ -1,0 +1,133 @@
+use super::SeccompArch;
+
+pub fn dangerous_syscalls(arch: SeccompArch) -> &'static [u32] {
+    match arch {
+        SeccompArch::X86_64 => &[
+            101, // ptrace
+            246, // kexec_load
+            165, // mount
+            166, // umount2
+            169, // reboot
+            321, // bpf
+            175, // init_module
+            313, // finit_module
+            176, // delete_module
+            161, // chroot
+            155, // pivot_root
+            272, // unshare
+            308, // setns
+            250, // keyctl
+            248, // add_key
+            249, // request_key
+            310, // process_vm_readv
+            311, // process_vm_writev
+            62,  // kill
+            200, // tkill
+            129, // rt_sigqueueinfo
+            297, // rt_tgsigqueueinfo
+            424, // pidfd_send_signal
+            425, // io_uring_setup
+            426, // io_uring_enter
+            427, // io_uring_register
+        ],
+        SeccompArch::Aarch64 => &[
+            117, // ptrace
+            104, // kexec_load
+            40,  // mount
+            39,  // umount2
+            142, // reboot
+            280, // bpf
+            105, // init_module
+            273, // finit_module
+            106, // delete_module
+            51,  // chroot
+            41,  // pivot_root
+            97,  // unshare
+            268, // setns
+            219, // keyctl
+            217, // add_key
+            218, // request_key
+            270, // process_vm_readv
+            271, // process_vm_writev
+            129, // kill
+            130, // tkill
+            138, // rt_sigqueueinfo
+            240, // rt_tgsigqueueinfo
+            424, // pidfd_send_signal
+            425, // io_uring_setup
+            426, // io_uring_enter
+            427, // io_uring_register
+        ],
+    }
+}
+
+pub fn network_syscalls(arch: SeccompArch) -> &'static [u32] {
+    match arch {
+        SeccompArch::X86_64 => &[
+            41,  // socket
+            42,  // connect
+            49,  // bind
+            50,  // listen
+            43,  // accept
+            288, // accept4
+            44,  // sendto
+            46,  // sendmsg
+        ],
+        SeccompArch::Aarch64 => &[
+            198, // socket
+            203, // connect
+            200, // bind
+            201, // listen
+            202, // accept
+            242, // accept4
+            206, // sendto
+            211, // sendmsg
+        ],
+    }
+}
+
+pub const fn clone_syscall(arch: SeccompArch) -> u32 {
+    match arch {
+        SeccompArch::X86_64 => 56,
+        SeccompArch::Aarch64 => 220,
+    }
+}
+
+pub const fn clone3_syscall() -> u32 {
+    435
+}
+
+pub const fn tgkill_syscall(arch: SeccompArch) -> u32 {
+    match arch {
+        SeccompArch::X86_64 => 234,
+        SeccompArch::Aarch64 => 131,
+    }
+}
+
+pub fn fork_syscalls(arch: SeccompArch) -> &'static [u32] {
+    match arch {
+        SeccompArch::X86_64 => &[
+            56,  // clone
+            435, // clone3
+            57,  // fork
+            58,  // vfork
+        ],
+        SeccompArch::Aarch64 => &[
+            220, // clone
+            435, // clone3
+        ],
+    }
+}
+
+pub fn exec_syscalls(arch: SeccompArch) -> &'static [u32] {
+    match arch {
+        SeccompArch::X86_64 => &[
+            59,  // execve
+            322, // execveat
+        ],
+        SeccompArch::Aarch64 => &[
+            221, // execve
+            281, // execveat
+        ],
+    }
+}
