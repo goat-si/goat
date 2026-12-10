@@ -22,6 +22,7 @@ use crate::capabilities::{SECRET_GEMINI_API_KEY, SECRET_OPENAI_API_KEY, SECRET_X
 use crate::download::{DownloadPolicy, download_media_url, is_globally_routable_ip};
 use crate::error::MediaGenError;
 use crate::imaging;
+#[cfg(unix)]
 use crate::inputs::{InputRoots, read_image_input};
 use crate::providers::ProviderEndpoints;
 use crate::save_path::{SavePathPolicy, validate_output_path};
@@ -366,7 +367,8 @@ fn save_path_security_blocks_traversal_secrets_symlinks_data_dir_and_phone() {
         runtime_mode: RuntimeMode::FullAccess,
         ..policy.clone()
     };
-    let ok_abs = tmp.path().join("exports/hero.png");
+    // Canonical: macOS temp folders sit under the /var -> /private/var link, which the policy refuses.
+    let ok_abs = tmp.path().canonicalize().unwrap().join("exports/hero.png");
     assert!(validate_output_path(ok_abs.to_str().unwrap(), &full_policy).is_ok());
     let in_data = data.join("host.json");
     assert!(validate_output_path(in_data.to_str().unwrap(), &full_policy).is_err());
