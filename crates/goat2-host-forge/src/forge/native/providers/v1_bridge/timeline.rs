@@ -33,6 +33,34 @@ pub(crate) async fn timeline<P: V1Provider>(
     Ok(activity)
 }
 
+/// `pr-reads.ts:47-55`: only a unique commit on the PR can scope a diff or contents read.
+pub(crate) async fn scoped_commit<P: V1Provider>(
+    provider: &P,
+    call: &Call,
+    number: u32,
+    commit: &str,
+) -> V1Result<String> {
+    if !(7..=64).contains(&commit.len()) || !commit.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(ForgeError::NotFound.into());
+    }
+    let wanted = commit.to_ascii_lowercase();
+    let activity = timeline(provider, call, number).await?;
+    let commits = activity
+        .get("commits")
+        .and_then(Value::as_array)
+        .ok_or(ForgeError::Transport)?;
+    let mut matches = commits.iter().filter_map(|item| {
+        item.get("oid")
+            .and_then(Value::as_str)
+            .filter(|oid| oid.to_ascii_lowercase().starts_with(&wanted))
+    });
+    let found = matches.next().ok_or(ForgeError::NotFound)?;
+    if matches.next().is_some() {
+        return Err(ForgeError::NotFound.into());
+    }
+    Ok(found.to_owned())
+}
+
 /// `pr-reads.ts:26-41`: bound cursors, deduplicate comments and enforce reported count.
 async fn complete<P: V1Provider>(
     provider: &P,
@@ -250,6 +278,29 @@ mod tests {
         assert_eq!(
             timeline(&provider, &call(), 1).await,
             Err(ForgeError::Transport.into())
+        );
+    }
+
+    #[tokio::test]
+    async fn scoped_commit_requires_a_unique_listed_prefix() {
+        let mut provider = Fake {
+            first: json!({"reviewThreads":[], "commits":[{"oid":"abcdef0123456789"}]}),
+            page: json!({}),
+        };
+        assert_eq!(
+            scoped_commit(&provider, &call(), 1, "ABCDEF0")
+                .await
+                .unwrap(),
+            "abcdef0123456789"
+        );
+        assert_eq!(
+            scoped_commit(&provider, &call(), 1, "bad").await,
+            Err(ForgeError::NotFound.into())
+        );
+        provider.first["commits"] = json!([{"oid":"abcdef0123456789"}, {"oid":"abcdef0999999999"}]);
+        assert_eq!(
+            scoped_commit(&provider, &call(), 1, "abcdef0").await,
+            Err(ForgeError::NotFound.into())
         );
     }
 }
