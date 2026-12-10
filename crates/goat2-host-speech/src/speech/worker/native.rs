@@ -207,6 +207,14 @@ pub fn check_contract(dir: &Path) -> Result<(), EngineError> {
     }
 }
 
+/// The engine folder as an absolute path. Windows loads the library with LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, which needs a
+/// fully qualified path, and the backend init gets the same folder; a relative folder (a release probe, a relative
+/// GOAT2_SPEECH_ENGINE_DIR) is resolved against the working folder once, before anything loads.
+pub fn absolute_engine_dir(dir: &Path) -> Result<PathBuf, EngineError> {
+    std::path::absolute(dir)
+        .map_err(|_| EngineError::other("The native speech engine is unavailable.".into()))
+}
+
 /// Opens the library so its own dependencies resolve from its folder; the library is never unloaded.
 fn open_library(path: &Path) -> Result<&'static libloading::Library, EngineError> {
     #[cfg(windows)]
@@ -331,6 +339,7 @@ impl NativeEngine {
         if let Some(api) = self.api {
             return Ok(api);
         }
+        self.dir = absolute_engine_dir(&self.dir)?;
         let api = bind(&self.dir)?;
         self.api = Some(api);
         Ok(api)

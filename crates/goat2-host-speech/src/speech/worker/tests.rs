@@ -427,3 +427,19 @@ fn an_oversized_line_is_refused_without_buffering_it_and_the_next_line_still_run
         ]
     );
 }
+
+#[test]
+fn a_relative_engine_folder_is_made_absolute_before_the_library_loads() {
+    let dir =
+        super::native::absolute_engine_dir(std::path::Path::new("build/speech-engine-deploy"))
+            .unwrap();
+    assert!(dir.is_absolute(), "{}", dir.display());
+    assert_eq!(
+        dir,
+        std::env::current_dir()
+            .unwrap()
+            .join("build/speech-engine-deploy")
+    );
+    let given = std::env::temp_dir().join("engine");
+    assert_eq!(super::native::absolute_engine_dir(&given).unwrap(), given);
+}
