@@ -4,7 +4,9 @@
 
 use std::collections::BTreeMap;
 
-use goat2_contracts::{ChatAttachment, ChatAttachmentType, RequestOutcome};
+use goat2_contracts::RequestOutcome;
+#[cfg(unix)]
+use goat2_contracts::{ChatAttachment, ChatAttachmentType};
 use goat2_engine_api::{
     ExternalMcpTransport, Instructions, RequestAnswer, ResolvedExternalMcpServer,
 };
