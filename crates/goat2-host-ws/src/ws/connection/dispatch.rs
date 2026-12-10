@@ -489,9 +489,11 @@ pub(super) async fn dispatch(frame: ClientFrame, cx: FrameCx<'_>) {
                 None => goat2_contracts::LiveViewRemoteState::default(),
                 Some(hub) => match action {
                     goat2_contracts::LiveViewRemoteGuardAction::Status => hub.remote_state(),
-                    goat2_contracts::LiveViewRemoteGuardAction::Pause => hub.set_remote_paused(true),
+                    goat2_contracts::LiveViewRemoteGuardAction::Pause => {
+                        hub.set_remote_paused(true).await
+                    }
                     goat2_contracts::LiveViewRemoteGuardAction::Resume => {
-                        hub.set_remote_paused(false)
+                        hub.set_remote_paused(false).await
                     }
                     goat2_contracts::LiveViewRemoteGuardAction::Cut => hub.cut_remote(),
                 },

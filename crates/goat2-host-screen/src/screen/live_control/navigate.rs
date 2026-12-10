@@ -105,6 +105,8 @@ pub(crate) struct LiveNavigateTabRequest<'a> {
     pub(crate) tab_id: Option<&'a str>,
     pub(crate) url: ScreenRelayUrl,
     pub(crate) open_new_tab: bool,
+    /// A phone or another machine navigates: held to the remote pause gate.
+    pub(crate) remote: bool,
 }
 
 impl LiveControlTable {
@@ -122,8 +124,14 @@ impl LiveControlTable {
             tab_id,
             url,
             open_new_tab,
+            remote,
         } = req;
         validate_live_navigation_url(url.as_str())?;
+        // Held until the navigation is dispatched, so a Pause returns only after it.
+        let _gate = self.remote_gate(remote).await;
+        if remote && self.remote_paused() {
+            return Err(super::paused_error());
+        }
         if !hub.port().enabled() {
             return Err(LiveViewControlError::new(
                 "not_available",

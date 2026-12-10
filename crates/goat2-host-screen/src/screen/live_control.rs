@@ -155,6 +155,10 @@ pub(crate) struct LiveControlTable {
     remote_paused: AtomicBool,
     /// Remote viewers' sessions and the pause flag, republished under `leases` on every change.
     remote_state: watch::Sender<LiveViewRemoteState>,
+    /// Remote takeovers, inputs and navigations hold this shared while they check the pause flag and
+    /// dispatch; Pause sets the flag, then waits for it exclusively, so it returns only after every
+    /// remote operation already past the check has finished (later ones see the flag and stop).
+    remote_gate: tokio::sync::RwLock<()>,
 }
 
 impl Default for LiveControlTable {
@@ -168,6 +172,7 @@ impl Default for LiveControlTable {
             pending_releases: Mutex::new(HashMap::new()),
             remote_paused: AtomicBool::new(false),
             remote_state: watch::channel(LiveViewRemoteState::default()).0,
+            remote_gate: tokio::sync::RwLock::new(()),
         }
     }
 }
@@ -249,11 +254,32 @@ impl LiveControlTable {
         self.remote_paused.load(Ordering::SeqCst)
     }
 
-    /// Pauses or resumes remote viewers' control. Pausing with no remote session changes nothing.
-    pub(crate) fn set_remote_paused(&self, paused: bool) -> LiveViewRemoteState {
-        let leases = self.leases.lock().unwrap_or_else(|e| e.into_inner());
-        self.remote_paused.store(paused, Ordering::SeqCst);
-        self.publish_remote_locked(&leases)
+    /// Pauses or resumes remote viewers' control. Pausing with no remote lease changes nothing. A
+    /// pause returns once every remote take, input or navigation that passed the check before it has
+    /// finished, so nothing a remote viewer sent lands after the person saw "paused".
+    pub(crate) async fn set_remote_paused(&self, paused: bool) -> LiveViewRemoteState {
+        {
+            let leases = self.leases.lock().unwrap_or_else(|e| e.into_inner());
+            self.remote_paused.store(paused, Ordering::SeqCst);
+            self.publish_remote_locked(&leases);
+        }
+        if paused {
+            drop(self.remote_gate.write().await);
+        }
+        self.remote_state()
+    }
+
+    /// Held by a remote viewer's take, input or navigation from its pause check to the end of its
+    /// dispatch; None for the person at this machine.
+    pub(crate) async fn remote_gate(
+        &self,
+        remote: bool,
+    ) -> Option<tokio::sync::RwLockReadGuard<'_, ()>> {
+        if remote {
+            Some(self.remote_gate.read().await)
+        } else {
+            None
+        }
     }
 
     /// Ends every remote viewer's control lease (phones and other machines), releasing held input
@@ -315,7 +341,8 @@ impl LiveControlTable {
             (a.thread_id.as_str(), a.tab_id.as_ref().map(|t| t.as_str()))
                 .cmp(&(b.thread_id.as_str(), b.tab_id.as_ref().map(|t| t.as_str())))
         });
-        if sessions.is_empty() {
+        // A pending remote takeover keeps the pause: it is refused when it completes.
+        if !leases.values().any(|lease| lease.remote.is_some()) {
             self.remote_paused.store(false, Ordering::SeqCst);
         }
         let next = LiveViewRemoteState {
@@ -429,7 +456,10 @@ impl LiveControlTable {
 
     /// [Self::take_control] for a viewer that is not the person at this machine when `remote` is
     /// set: its lease is listed in [Self::remote_state] and refused while remote control is paused.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "take_control's arguments plus the remote viewer kind"
+    )]
     pub(crate) async fn take_control_as(
         &self,
         hub: &Arc<BrowserLiveFramesHub>,
@@ -440,6 +470,7 @@ impl LiveControlTable {
         on_revoked: Option<ControlRevokedCallback>,
         remote: Option<LiveViewRemoteViewer>,
     ) -> Result<LiveViewControlState, LiveViewControlError> {
+        let _gate = self.remote_gate(remote.is_some()).await;
         if remote.is_some() && self.remote_paused() {
             return Err(paused_error());
         }
@@ -1066,6 +1097,13 @@ impl LiveControlTable {
                     })?
             }
         };
+        let remote = self
+            .leases
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&key)
+            .is_some_and(|lease| lease.remote.is_some());
+        let _gate = self.remote_gate(remote).await;
 
         // Serialize per-tab input strictly FIFO with take/release.
         let _prune = PruneTabOpLocksOnDrop(&self.tab_op_locks);

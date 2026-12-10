@@ -681,27 +681,15 @@ impl LiveViewControlQueue {
                 );
                 return;
             };
-            if remote && hub.remote_paused() {
-                send(
-                    &tx,
-                    HostFrame::command_err(
-                        req_id,
-                        live_view_control_err(
-                            "live_view_paused",
-                            "The person at this machine paused remote control.",
-                        ),
-                    ),
-                );
-                return;
-            }
             let result = hub
-                .navigate_tab(
+                .navigate_tab_as(
                     conn_id,
                     alive.clone(),
                     &thread_id,
                     tab_id.as_ref().map(|t| t.as_str()),
                     url,
                     open_new_tab,
+                    remote,
                 )
                 .await;
             if let Some(denied) = super::live_access::ticket_refusal(ticket.as_ref()) {

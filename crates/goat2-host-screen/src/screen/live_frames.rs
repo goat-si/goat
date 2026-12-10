@@ -382,8 +382,9 @@ impl BrowserLiveFramesHub {
     }
 
     /// Pauses (`true`) or resumes remote viewers' control; the person here is never affected.
-    pub fn set_remote_paused(&self, paused: bool) -> goat2_contracts::LiveViewRemoteState {
-        self.control.set_remote_paused(paused)
+    /// A pause returns once remote operations already under way have finished.
+    pub async fn set_remote_paused(&self, paused: bool) -> goat2_contracts::LiveViewRemoteState {
+        self.control.set_remote_paused(paused).await
     }
 
     /// Ends every remote viewer's control here; they keep watching.
@@ -425,6 +426,26 @@ impl BrowserLiveFramesHub {
         url: goat2_contracts::screen_relay::ScreenRelayUrl,
         open_new_tab: bool,
     ) -> Result<goat2_contracts::LiveViewControlState, LiveViewControlError> {
+        self.navigate_tab_as(conn_id, alive, thread_id, tab_id, url, open_new_tab, false)
+            .await
+    }
+
+    /// [Self::navigate_tab] for a phone or another machine when `remote`: refused with
+    /// `live_view_paused` while the person here has paused remote control.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "navigate_tab's arguments plus whether the viewer is remote"
+    )]
+    pub async fn navigate_tab_as(
+        self: &Arc<Self>,
+        conn_id: u64,
+        alive: impl Into<ControlAlive>,
+        thread_id: &ThreadId,
+        tab_id: Option<&str>,
+        url: goat2_contracts::screen_relay::ScreenRelayUrl,
+        open_new_tab: bool,
+        remote: bool,
+    ) -> Result<goat2_contracts::LiveViewControlState, LiveViewControlError> {
         self.control
             .navigate_tab(
                 self,
@@ -435,6 +456,7 @@ impl BrowserLiveFramesHub {
                     tab_id,
                     url,
                     open_new_tab,
+                    remote,
                 },
             )
             .await

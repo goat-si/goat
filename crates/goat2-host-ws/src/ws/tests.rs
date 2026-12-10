@@ -9796,3 +9796,5 @@ async fn notification_dismissed_reaches_only_presence_registered_connections() {
     .await;
     assert!(quiet.is_err(), "unexpected frame {quiet:?}");
 }
+
+mod live_view_remote;
