@@ -9,6 +9,35 @@ fn unsupported() -> super::super::v1_bridge::V1Error {
     Failure::new(FailureReason::Failed).into()
 }
 
+// `OriginPullRequestProvider.ts:356`: the parent number is interpolated using JS number
+// formatting, including exponential notation outside the ordinary decimal range.
+fn number_segment(value: f64) -> String {
+    if value.is_nan() {
+        return "NaN".to_owned();
+    }
+    if value == f64::INFINITY {
+        return "Infinity".to_owned();
+    }
+    if value == f64::NEG_INFINITY {
+        return "-Infinity".to_owned();
+    }
+    if value == 0.0 {
+        return "0".to_owned();
+    }
+    if !(1e-6..1e21).contains(&value.abs()) {
+        let formatted = format!("{value:e}");
+        if let Some((mantissa, exponent)) = formatted.split_once('e')
+            && let Ok(exponent) = exponent.parse::<i32>()
+        {
+            return format!(
+                "{mantissa}e{}{exponent}",
+                if exponent >= 0 { "+" } else { "" }
+            );
+        }
+    }
+    value.to_string()
+}
+
 /// `OriginPullRequestProvider.ts:323`: write answers are ignored after JSON decoding.
 async fn write(
     pool: &ClientPool,
@@ -34,16 +63,7 @@ pub(super) async fn action(
             let pull: model::Pull =
                 transport::api(pool, call, ForgeMethod::Get, &path, None).await?;
             if let Some(parent) = pull.stack.and_then(|s| s.parent_pull_request) {
-                let parent_number = parent.number.number();
-                let parent_number = if parent_number == f64::INFINITY {
-                    "Infinity".to_owned()
-                } else if parent_number == f64::NEG_INFINITY {
-                    "-Infinity".to_owned()
-                } else if parent_number == 0.0 {
-                    "0".to_owned()
-                } else {
-                    parent_number.to_string()
-                };
+                let parent_number = number_segment(parent.number.number());
                 // v1 converts the numeric parent to a URL segment; avoid silently truncating it.
                 let parent_path = format!(
                     "{}/pulls/{parent_number}",
@@ -410,5 +430,21 @@ mod tests {
             );
         }
         server.finish().unwrap();
+    }
+    #[test]
+    fn parent_number_segments_follow_js_exponent_boundaries() {
+        for (value, expected) in [
+            (0.0, "0"),
+            (-0.0, "0"),
+            (1e20, "100000000000000000000"),
+            (1e21, "1e+21"),
+            (1e-6, "0.000001"),
+            (1e-7, "1e-7"),
+            (f64::INFINITY, "Infinity"),
+            (f64::NEG_INFINITY, "-Infinity"),
+        ] {
+            assert_eq!(number_segment(value), expected);
+        }
+        assert_eq!(number_segment(f64::NAN), "NaN");
     }
 }
