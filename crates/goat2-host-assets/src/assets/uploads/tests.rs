@@ -704,3 +704,35 @@ fn poisoned_test_hook_slots_remain_usable() {
     service.fail_binding_for_tests(None);
     service.hold_settles_for_tests(false).release();
 }
+
+#[test]
+fn poisoned_copy_rendezvous_remains_usable() {
+    let (_dir, service, _, _) = fixture();
+    let meet = Arc::new((Mutex::new(1usize), std::sync::Condvar::new()));
+    std::thread::scope(|scope| {
+        let slot = &service.copy_rendezvous;
+        let count = &meet.0;
+        assert!(
+            scope
+                .spawn(move || {
+                    let _slot = slot.lock().unwrap();
+                    let _count = count.lock().unwrap();
+                    panic!("poison copy rendezvous");
+                })
+                .join()
+                .is_err()
+        );
+    });
+    *service
+        .copy_rendezvous
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(meet.clone());
+    service.copy_rendezvous();
+    assert_eq!(
+        *meet
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+        2
+    );
+}
