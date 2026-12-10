@@ -949,6 +949,23 @@ mod tests {
     }
 
     #[test]
+    fn poisoned_snapshot_owner_update_fails_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let snapshots = HostJsonSnapshots::new(dir.path().join("host.json"), HostJson::default());
+        std::thread::scope(|scope| {
+            let result = scope
+                .spawn(|| {
+                    let _guard = snapshots.state.lock().unwrap();
+                    panic!("poison the snapshot state");
+                })
+                .join();
+            assert!(result.is_err());
+        });
+        assert!(snapshots.set_owner(HostOwner::Service).is_err());
+        assert!(!dir.path().join("host.json").exists());
+    }
+
+    #[test]
     fn a_live_pid_with_another_identity_is_a_reused_pid_and_counts_as_gone() {
         let sleeper = Sleeper::start();
         let pid = sleeper.0.id();
