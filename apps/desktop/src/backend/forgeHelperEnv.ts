@@ -1,10 +1,8 @@
 // The forge helper (apps/forge-helper: machine-wide forge adapter over stdio JSONL) ships in the
 // packaged app as Contents/Resources/forge-helper/{package.json,dist,node_modules}.
-// The host starts the helper with the app's own Electron binary as Node, matching engineHelperEnv.ts
-// and GOAT v1 (v1 apps/desktop/src/backend/DesktopBackendConfiguration.ts: process.execPath with
-// ELECTRON_RUN_AS_NODE). The host sets ELECTRON_RUN_AS_NODE on the helper child only
-// (GOAT2_FORGE_HELPER_RUN_AS_NODE); the shell never sets ELECTRON_RUN_AS_NODE on the host.
+// The host starts the helper using the standalone Node shipped in the same resources folder.
 import { join } from "node:path";
+import { bundledHelperNodePath } from "./helperNodeRuntime.ts";
 
 export const FORGE_HELPER_ENV_NAMES = [
   "GOAT2_FORGE_HELPER_ENTRY",
@@ -18,6 +16,7 @@ export interface ForgeHelperLocation {
   /** The app's Electron binary (process.execPath). */
   readonly execPath: string;
   readonly exists: (path: string) => boolean;
+  readonly platform?: NodeJS.Platform;
 }
 
 /**
@@ -31,8 +30,9 @@ export function applyForgeHelperEnv(env: NodeJS.ProcessEnv, location: ForgeHelpe
   for (const name of FORGE_HELPER_ENV_NAMES) delete env[name];
   const entry = join(location.resourcesPath, "forge-helper", "dist", "main.js");
   if (!location.exists(entry)) return null;
+  const node = bundledHelperNodePath(location.resourcesPath, location.platform);
+  if (!location.exists(node)) throw new Error(`Bundled Node runtime is missing: ${node}`);
   env.GOAT2_FORGE_HELPER_ENTRY = entry;
-  env.GOAT2_FORGE_HELPER_NODE = location.execPath;
-  env.GOAT2_FORGE_HELPER_RUN_AS_NODE = "1";
+  env.GOAT2_FORGE_HELPER_NODE = node;
   return entry;
 }

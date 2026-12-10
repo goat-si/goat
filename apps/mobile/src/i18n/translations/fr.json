@@ -3149,5 +3149,10 @@
   "3414b088dde8621b": "Enregistrement...",
   "3d3bda5079efdd6b": "Enregistrer les outils",
   "bb0220b04e4ae46f": "Masquer le manifeste de l'app Slack",
-  "f4e977391f2afffc": "Afficher le manifeste de l'app Slack avec ces autorisations"
+  "f4e977391f2afffc": "Afficher le manifeste de l'app Slack avec ces autorisations",
+  "7d6296e90657ac43": "Ouvrir le terminal ({count} en cours)",
+  "85e47b54b33c4cce": "Demander à un agent dans une nouvelle conversation",
+  "fa09be5560f30491": "Ouvrir un shell sur l’une de vos machines",
+  "1c02d2b831977b3e": "Exécuter {script}",
+  "9bcc8ff15d20cba6": "Touchez + puis Nouveau terminal, ou touchez le bouton terminal dans un fil."
 }

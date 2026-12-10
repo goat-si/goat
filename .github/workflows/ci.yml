@@ -154,6 +154,11 @@ jobs:
       - name: Prepare the lidge slot
         if: ${{ runner.environment == 'self-hosted' }}
         working-directory: ${{ github.workspace }}
+        # GOAT2_BROWSER_HELPER_SANDBOX=0: the lidge box (Ubuntu, kernel.apparmor_restrict_unprivileged_userns=1)
+        # refuses Chromium's sandbox for the Playwright headless shell in the slot's ~/.cache/ms-playwright
+        # ("No usable sandbox!", exit 133), so the direct_cdp real-browser tests take the operator opt-out
+        # documented in apps/browser-helper/PROTOCOL.md, as Playwright's own launches there already do.
+        # Hosted runners keep the sandbox on.
         run: |
           find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
           mkdir -p /tmp/t
@@ -163,6 +168,7 @@ jobs:
             echo VITEST_MAX_WORKERS=6
             echo GOMAXPROCS=8
             echo TMPDIR=/tmp/t
+            echo GOAT2_BROWSER_HELPER_SANDBOX=0
           } >> "$GITHUB_ENV"
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0

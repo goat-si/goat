@@ -1,6 +1,6 @@
 // GOAT View Multiplexer on the thread screen (Part 7 P1-26, MUX-2): binds the Spaces store (apps/web/src/mux) to the open
 // thread, the host's cards and terminals. The host model stays flat; this only arranges what it has.
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import type { MachineRef } from "@goat2/contracts-rs";
 import { terminalTitle as resolveTerminalTitle } from "@goat2/client";
 import {
@@ -25,6 +25,7 @@ import { useLatestRef } from "../../lib/useLatest.ts";
 import { stageMaxPanes } from "../../mux/dropGeometry.ts";
 import { MuxStage, platformOf } from "../../mux/MuxStage.tsx";
 import { muxShortcutLabel } from "../../mux/muxShortcuts.ts";
+import { newChatTerminalReady, resolveQuickTerminal, runNewChatTerminal, subscribeNewChatTerminalRunner } from "../../mux/newChatTerminal.ts";
 import { QuickTerminalButton } from "../../mux/QuickTerminal.tsx";
 import { SidebarTerminals, type TerminalMachine } from "../../mux/SidebarTerminals.tsx";
 import { SpacesSection } from "../../mux/SpacesSection.tsx";
@@ -188,9 +189,20 @@ export function useThreadMux({ ui, setUi, selectedKey, writableCwd, cardsSettled
     terminalTitle: (threadKey, terminalId) => titleOf({ kind: "terminal", threadKey, terminalId, machineId: "", cwd: "" }),
     onShowSingle: (entity) => showSingle(entity),
   });
-  const quickReason = selectedKey === null || folder === null ? t("mux.quickTerminal.unavailable") : null;
+  // The sidebar's [>_] beside + New chat: a terminal in the open chat's folder, or on the New chat screen the chat
+  // started with a terminal beside it (as the composer's Open terminal does); unavailable only when neither can be.
+  const newChatReady = useSyncExternalStore(subscribeNewChatTerminalRunner, newChatTerminalReady, newChatTerminalReady);
+  const quickTarget = resolveQuickTerminal({
+    threadReady: selectedKey !== null && folder !== null,
+    newChatReady: selectedKey === null && newChatReady,
+  });
+  const quickReason = quickTarget === "unavailable" ? t("mux.quickTerminal.unavailable") : null;
   const quickShortcut = muxShortcutLabel("quickTerminal", platform);
   const quickTerminal = () => {
+    if (quickTarget === "new_chat") {
+      runNewChatTerminal();
+      return;
+    }
     if (selectedKey === null || folder === null) return;
     const key = selectedKey;
     void launchMuxTerminal(client, key, folder).then((opened) => {
@@ -288,7 +300,14 @@ export function useThreadMux({ ui, setUi, selectedKey, writableCwd, cardsSettled
         }}
       />
     ),
-    quickTerminalButton: <QuickTerminalButton shortcut={quickShortcut} disabledReason={quickReason} onOpen={quickTerminal} />,
+    quickTerminalButton: (
+      <QuickTerminalButton
+        shortcut={quickShortcut}
+        disabledReason={quickReason}
+        {...(quickTarget === "new_chat" ? { hint: t("mux.quickTerminal.newChat") } : {})}
+        onOpen={quickTerminal}
+      />
+    ),
     focusedEntity: space ? focusedEntity(space) : null,
   };
 }

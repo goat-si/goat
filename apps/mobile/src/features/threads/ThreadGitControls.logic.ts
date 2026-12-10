@@ -19,3 +19,11 @@ function truncateMiddle(value: string, maxLength: number): string {
 export function compactMenuBranchLabel(branch: string): string {
   return truncateMiddle(branch, 24);
 }
+
+/**
+ * Phones (iPhone, Android phones and foldables) give the thread header's [>_] one tap to the thread's terminal screen;
+ * an iPad keeps its Terminal menu beside the chat.
+ */
+export function usesOneTapTerminalButton(platform: { readonly OS: string; readonly isPad?: boolean }): boolean {
+  return platform.OS === "android" || (platform.OS === "ios" && platform.isPad !== true);
+}

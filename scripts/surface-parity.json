@@ -547,7 +547,8 @@
         {
           "surface": "host",
           "paths": [
-            "crates/goat2-contracts/src/machine.rs"
+            "crates/goat2-contracts/src/machine.rs",
+            "crates/goat2-contracts/src/machine/host.rs"
           ],
           "scopes": [
             "MESH_HELLO_MAX_CAPABILITIES",

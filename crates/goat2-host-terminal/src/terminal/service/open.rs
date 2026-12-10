@@ -45,7 +45,7 @@ impl TerminalService {
         *self
             .generations
             .lock()
-            .expect("generations")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(address)
             .unwrap_or(&0)
     }
@@ -305,7 +305,8 @@ impl TerminalService {
         cols: u16,
         rows: u16,
     ) -> Result<(TerminalInfo, bool), TerminalError> {
-        let args = serde_json::to_string(&json!([thread_id, cwd, argv, cols, rows])).expect("json");
+        let args = serde_json::to_string(&json!([thread_id, cwd, argv, cols, rows]))
+            .map_err(|e| HcError::Protocol(e.to_string()))?;
         let (cell, repeat) = self.request_cell(client_request_id, args)?;
         let result = cell
             .get_or_init(|| async {
@@ -334,7 +335,10 @@ impl TerminalService {
         client_request_id: &str,
         args: String,
     ) -> Result<(OpenCell, bool), TerminalError> {
-        let mut opens = self.opens.lock().expect("opens");
+        let mut opens = self
+            .opens
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         match opens.iter().find(|(k, _, _)| k == client_request_id) {
             Some((_, first_args, _)) if *first_args != args => {
                 Err(TerminalError::IdempotencyConflict)
@@ -374,7 +378,8 @@ impl TerminalService {
         cwd_override: Option<&str>,
         env_for: impl FnOnce(&str) -> BTreeMap<String, String>,
     ) -> Result<(TerminalInfo, bool), TerminalError> {
-        let args = serde_json::to_string(&json!(["restart", address, cols, rows])).expect("json");
+        let args = serde_json::to_string(&json!(["restart", address, cols, rows]))
+            .map_err(|e| HcError::Protocol(e.to_string()))?;
         let (cell, repeat) = self.request_cell(client_request_id, args)?;
         let result = cell
             .get_or_init(|| self.restart_in_cwd(address, cols, rows, cwd_override, env_for))

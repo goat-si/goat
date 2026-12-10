@@ -12,6 +12,13 @@ set -u
 # Rules come from origin/goat2, never from a stale checkout (scripts/lib/ops-fresh.sh).
 if [ -f "$(dirname "$0")/lib/ops-fresh.sh" ]; then . "$(dirname "$0")/lib/ops-fresh.sh"; ops_fresh_guard "$0" "$@"; fi
 
+# Windows (Git Bash, MSYS): paths from the Windows environment (USERPROFILE, CARGO_HOME) in a form bash can test.
+# cygpath when there is one (Git Bash), else forward slashes (MSYS 1.0 has no cygpath but reads C:/Users/...).
+posix_path() { cygpath -u "$1" 2>/dev/null || printf '%s' "$1" | tr '\\' '/'; }
+# Git Bash or MSYS bash can start without HOME (only USERPROFILE is set); set -u would stop at the first "$HOME".
+if [ -z "${HOME:-}" ] && [ -n "${USERPROFILE:-}" ]; then HOME="$(posix_path "$USERPROFILE")"; fi
+export HOME="${HOME:-}"
+
 host="$(hostname -s 2>/dev/null || hostname)"
 if [ -n "${CI:-}" ]; then
   echo "dev-machine-check: CI ($host): kache is not required"
@@ -91,7 +98,15 @@ fi
 # reads, in cargo's order: environment, then .cargo/config(.toml) from the working directory (where the caller runs
 # cargo) up to /, then CARGO_HOME; the [profile.dev] fallback is the workspace root's Cargo.toml.
 repo_root="$(cd "$(dirname "$0")/.." && pwd)"
-cargo_home="${CARGO_HOME:-$HOME/.cargo}"
+# cargo's home: CARGO_HOME, else ~/.cargo, where ~ on Windows is the profile folder (USERPROFILE), whatever the
+# bash HOME says (MSYS 1.0 sets its own /home/<user>).
+if [ -n "${CARGO_HOME:-}" ]; then cargo_home="$(posix_path "$CARGO_HOME")"
+else
+  case "$(uname -s 2>/dev/null)" in
+    MINGW* | MSYS* | CYGWIN*) cargo_home="$(posix_path "${USERPROFILE:-$HOME}")/.cargo" ;;
+    *) cargo_home="$HOME/.cargo" ;;
+  esac
+fi
 # toml_get <file> <dotted key>: the value of "[a.b]" + "key = v" or a top-level "a.b.key = v". Table names and keys
 # are compared with quotes and the spaces around dots removed ([profile."dev"], "build" . incremental); inline tables
 # (profile = { dev = { ... } }) are not read.
@@ -120,11 +135,15 @@ cargo_config_files() {
   for f in "$cargo_home/config" "$cargo_home/config.toml"; do [ -f "$f" ] && { echo "$f"; break; }; done
 }
 # cargo_config_get <dotted key>: prints "<value> (<file>)" for the first config file that sets it.
+# The file lists are read through here-strings, never < <(...): MSYS 1.0 bash (bash 3.1, first on PATH on some
+# Windows machines) has no process substitution, so every config file was silently skipped there.
 cargo_config_get() {
-  local f v
+  local f v files
+  files="$(cargo_config_files)"
   while IFS= read -r f; do
+    [ -n "$f" ] || continue
     if v="$(toml_get "$f" "$1")"; then echo "$v"; echo "$f"; return 0; fi
-  done < <(cargo_config_files)
+  done <<<"$files"
   return 1
 }
 
@@ -228,9 +247,14 @@ elif [ -n "${RUSTFLAGS+set}" ]; then check_flags RUSTFLAGS "$RUSTFLAGS"
 else
   for name in $(compgen -e | grep -E '^CARGO_TARGET_.+_RUSTFLAGS$'); do check_flags "$name" "${!name}"; done
   [ -n "${CARGO_BUILD_RUSTFLAGS+set}" ] && check_flags CARGO_BUILD_RUSTFLAGS "$CARGO_BUILD_RUSTFLAGS"
+  config_files="$(cargo_config_files)"
   while IFS= read -r file; do
-    while IFS="$(printf '\t')" read -r key val; do check_flags "$key in $file" "$val"; done < <(rustflags_entries "$file")
-  done < <(cargo_config_files)
+    [ -n "$file" ] || continue
+    entries="$(rustflags_entries "$file")"
+    while IFS="$(printf '\t')" read -r key val; do
+      [ -n "$key" ] && check_flags "$key in $file" "$val"
+    done <<<"$entries"
+  done <<<"$config_files"
 fi
 if [ -n "$bad_flag" ]; then
   add "dev builds carry debug info ($flags_from has $bad_flag): on macOS every test and bin build writes a .dSYM" \
