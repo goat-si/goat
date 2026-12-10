@@ -49,7 +49,7 @@
   "settings.computerUse.driverInstall.body": "{target} peut télécharger le pilote d’utilisation de l’ordinateur épinglé et vérifier son SHA-256 avant de l’installer. L’installer n’active pas l’utilisation de l’ordinateur.",
   "settings.computerUse.driverInstall.button": "Installer le pilote",
   "settings.computerUse.driverInstall.failed": "Le pilote n’a pas été installé.",
-  "settings.computerUse.driverInstall.installed": "Pilote {version} installé. Nouvelle vérification de l’utilisation de l’ordinateur.",
+  "settings.computerUse.driverInstall.installed": "Pilote {version} installé.",
   "settings.computerUse.driverInstall.installing": "Installation…",
   "settings.computerUse.driverInstall.title": "Pilote non installé",
   "settings.computerUse.enable": "Activer l’utilisation de l’ordinateur",

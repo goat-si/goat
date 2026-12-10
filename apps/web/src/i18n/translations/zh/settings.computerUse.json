@@ -49,7 +49,7 @@
   "settings.computerUse.driverInstall.body": "{target} 可以下载固定版本的电脑操作驱动，并在安装前校验其 SHA-256。安装不会开启电脑操作。",
   "settings.computerUse.driverInstall.button": "安装驱动",
   "settings.computerUse.driverInstall.failed": "驱动未安装。",
-  "settings.computerUse.driverInstall.installed": "已安装驱动 {version}。正在重新检查电脑操作。",
+  "settings.computerUse.driverInstall.installed": "已安装驱动 {version}。",
   "settings.computerUse.driverInstall.installing": "正在安装…",
   "settings.computerUse.driverInstall.title": "驱动未安装",
   "settings.computerUse.enable": "启用电脑操作",

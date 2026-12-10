@@ -49,7 +49,7 @@
   "settings.computerUse.driverInstall.body": "{target} can download the pinned computer use driver and check its SHA-256 before installing it. Installing it does not turn computer use on.",
   "settings.computerUse.driverInstall.button": "Install driver",
   "settings.computerUse.driverInstall.failed": "The driver was not installed.",
-  "settings.computerUse.driverInstall.installed": "Driver {version} installed. Checking computer use again.",
+  "settings.computerUse.driverInstall.installed": "Driver {version} installed.",
   "settings.computerUse.driverInstall.installing": "Installing…",
   "settings.computerUse.driverInstall.title": "Driver not installed",
   "settings.computerUse.enable": "Enable Computer Use",

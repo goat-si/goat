@@ -49,7 +49,7 @@
   "settings.computerUse.driverInstall.body": "{target} puede descargar el controlador fijado de uso del ordenador y comprobar su SHA-256 antes de instalarlo. Instalarlo no activa el uso del ordenador.",
   "settings.computerUse.driverInstall.button": "Instalar controlador",
   "settings.computerUse.driverInstall.failed": "El controlador no se instaló.",
-  "settings.computerUse.driverInstall.installed": "Controlador {version} instalado. Comprobando de nuevo el uso del ordenador.",
+  "settings.computerUse.driverInstall.installed": "Controlador {version} instalado.",
   "settings.computerUse.driverInstall.installing": "Instalando…",
   "settings.computerUse.driverInstall.title": "Controlador no instalado",
   "settings.computerUse.enable": "Activar el uso del ordenador",

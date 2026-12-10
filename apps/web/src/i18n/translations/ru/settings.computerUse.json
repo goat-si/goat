@@ -49,7 +49,7 @@
   "settings.computerUse.driverInstall.body": "{target} может скачать закреплённую версию драйвера управления компьютером и проверить её SHA-256 перед установкой. Установка не включает управление компьютером.",
   "settings.computerUse.driverInstall.button": "Установить драйвер",
   "settings.computerUse.driverInstall.failed": "Драйвер не был установлен.",
-  "settings.computerUse.driverInstall.installed": "Драйвер {version} установлен. Управление компьютером проверяется снова.",
+  "settings.computerUse.driverInstall.installed": "Драйвер {version} установлен.",
   "settings.computerUse.driverInstall.installing": "Установка…",
   "settings.computerUse.driverInstall.title": "Драйвер не установлен",
   "settings.computerUse.enable": "Включить управление компьютером",

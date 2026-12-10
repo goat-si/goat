@@ -49,7 +49,7 @@
   "settings.computerUse.driverInstall.body": "{target} kann den festgelegten Treiber für Computernutzung herunterladen und vor der Installation seine SHA-256-Prüfsumme prüfen. Die Installation schaltet die Computernutzung nicht ein.",
   "settings.computerUse.driverInstall.button": "Treiber installieren",
   "settings.computerUse.driverInstall.failed": "Der Treiber wurde nicht installiert.",
-  "settings.computerUse.driverInstall.installed": "Treiber {version} installiert. Computernutzung wird erneut geprüft.",
+  "settings.computerUse.driverInstall.installed": "Treiber {version} installiert.",
   "settings.computerUse.driverInstall.installing": "Wird installiert…",
   "settings.computerUse.driverInstall.title": "Treiber nicht installiert",
   "settings.computerUse.enable": "Computersteuerung aktivieren",

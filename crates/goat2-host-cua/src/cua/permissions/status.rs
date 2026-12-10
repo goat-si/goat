@@ -408,18 +408,37 @@ struct RawPermissionStatus {
     wayland_enabled: Option<bool>,
     #[serde(default)]
     atspi: Option<bool>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "string_or_none")]
     atspi_bus_address: Option<String>,
     #[serde(default)]
     toolkit_accessibility: Option<bool>,
-    #[serde(default)]
+    // The pinned driver (0.73.1-goat.9) answers a boolean; older builds a string.
+    #[serde(default, deserialize_with = "string_or_bool")]
     accessibility_enabled_env: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "string_or_none")]
     dbus_session_bus_address: Option<String>,
     #[serde(default)]
     xsend_event: Option<bool>,
     #[serde(default)]
     portal_capture: Option<bool>,
+}
+
+/// A Linux status text the driver may also send as a boolean: `true`/`false` read as "1"/"0".
+fn string_or_bool<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    Ok(match Value::deserialize(d)? {
+        Value::String(s) => Some(s),
+        Value::Bool(b) => Some(if b { "1" } else { "0" }.to_owned()),
+        _ => None,
+    })
+}
+
+/// A Linux status text (a bus address): anything but a string reads as absent, never failing the
+/// whole `check_permissions` answer.
+fn string_or_none<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    Ok(match Value::deserialize(d)? {
+        Value::String(s) => Some(s),
+        _ => None,
+    })
 }
 
 /// Windows-specific fields reported by `goat-cu`'s `check_permissions` (`platform-windows`).

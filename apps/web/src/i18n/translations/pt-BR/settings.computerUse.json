@@ -49,7 +49,7 @@
   "settings.computerUse.driverInstall.body": "{target} pode baixar o driver fixado de uso do computador e conferir seu SHA-256 antes de instalá-lo. Instalar não ativa o uso do computador.",
   "settings.computerUse.driverInstall.button": "Instalar driver",
   "settings.computerUse.driverInstall.failed": "O driver não foi instalado.",
-  "settings.computerUse.driverInstall.installed": "Driver {version} instalado. Verificando o uso do computador de novo.",
+  "settings.computerUse.driverInstall.installed": "Driver {version} instalado.",
   "settings.computerUse.driverInstall.installing": "Instalando…",
   "settings.computerUse.driverInstall.title": "Driver não instalado",
   "settings.computerUse.enable": "Ativar o uso do computador",
