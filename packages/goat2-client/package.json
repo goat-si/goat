@@ -152,6 +152,10 @@
       "types": "./src/shared/mediaPreview.ts",
       "import": "./src/shared/mediaPreview.ts"
     },
+    "./media-path": {
+      "types": "./src/mediaPath.ts",
+      "import": "./src/mediaPath.ts"
+    },
     "./image-mime": {
       "types": "./src/shared/image.ts",
       "import": "./src/shared/image.ts"
@@ -175,6 +179,10 @@
     "./testing/coreParity": {
       "types": "./src/testing/coreParityScenario.ts",
       "import": "./src/testing/coreParityScenario.ts"
+    },
+    "./provider-meta": {
+      "types": "./src/provider-meta/index.ts",
+      "import": "./src/provider-meta/index.ts"
     }
   },
   "scripts": {

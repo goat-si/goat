@@ -1,7 +1,10 @@
 import {
   classifyMarkdownImageSource,
+  expandHomeWithCwd,
+  isAbsoluteMediaPath,
+  isHomeRelativePath,
   markdownImageSourceFragment,
-} from "@goat/client-runtime/markdown-images";
+} from "@goat2/client";
 import { audioMimeTypeFromExtension, mediaMimeTypeFromExtension } from "@goat/shared/mediaPreview";
 import { splitFilePathPosition } from "@goat/shared/fileLinks";
 import { parseMarkdownFileLink } from "@goat/shared/markdownLinks";
@@ -49,7 +52,10 @@ export function resolveMarkdownMediaPreview(
   | { readonly kind: "video"; readonly source: MediaVideoPreviewSource }
   | null {
   if (parseMarkdownFileLink(href)?.line !== undefined) return null;
-  const classified = classifyMarkdownImageSource(href, input.workspaceRoot);
+  const effectiveHref = isHomeRelativePath(href)
+    ? expandHomeWithCwd(href, input.workspaceRoot)
+    : href;
+  const classified = classifyMarkdownImageSource(effectiveHref, input.workspaceRoot);
   if (classified._tag === "Direct" && /^data:(?!image\/|video\/)/i.test(classified.uri))
     return null;
   if (classified._tag !== "Blocked") {
@@ -118,8 +124,11 @@ export function resolveMarkdownMediaPreview(
             _tag: "media-file" as const,
             threadId: input.threadId,
             path,
-            // Written relative to the thread's workspace, so only that host's file is meant.
-            ...(classified._tag === "WorkspaceFile" && classified.relative
+            // Only keep `hostOnly` for workspace-relative paths; absolute paths (including those
+            // resolved relative to an external markdown document) are authorized by the host policy.
+            ...(classified._tag === "WorkspaceFile" &&
+            classified.relative &&
+            !isAbsoluteMediaPath(path)
               ? { hostOnly: true as const }
               : {}),
           }

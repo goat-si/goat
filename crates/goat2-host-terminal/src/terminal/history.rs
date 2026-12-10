@@ -199,7 +199,9 @@ impl BoundedHistory {
     }
 
     fn drop_front(&mut self) {
-        let byte = self.data.pop_front().expect("history byte");
+        let Some(byte) = self.data.pop_front() else {
+            return;
+        };
         if byte == b'\n' {
             self.line_breaks -= 1;
         }

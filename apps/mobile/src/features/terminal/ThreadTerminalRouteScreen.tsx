@@ -19,7 +19,7 @@ import { confirmTerminalClose } from "./terminalClose";
 import { useNativeColumnLayoutMetrics } from "../../native/native-layout-metrics";
 import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { useAtomMount } from "@effect/atom-react";
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Platform, Pressable, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { AppText as Text } from "../../components/ui/AppText";
@@ -90,17 +90,6 @@ import { createTerminalPasteSession } from "./terminalPaste";
 import { cacheTerminalGridSize, getCachedTerminalGridSize } from "./terminalUiState";
 import { getKeyboardShowEpoch, subscribeKeyboardShowing } from "./terminalKeyboardShowing";
 import { useSafeGT } from "../../i18n/safeGT";
-import { useTerminalAccess } from "./useTerminalAccess";
-import {
-  encodeStickyInput,
-  isTerminalGestureStart,
-  pressKeyBarKey,
-  STICKY_MODIFIERS_OFF,
-  TERMINAL_EDGE_GUARD_PT,
-  TERMINAL_RESIZE_DEBOUNCE_MS,
-  type TerminalKeyBarKey,
-} from "@goat2/client";
-import { SPECIAL_KEY_BAR_HEIGHT, TerminalSpecialKeyBar } from "./lens/TerminalSpecialKeyBar";
 
 const DEFAULT_TERMINAL_COLS = 80;
 const DEFAULT_TERMINAL_ROWS = 24;
@@ -135,11 +124,23 @@ type ThreadTerminalRouteScreenProps = StaticScreenProps<{
 
 type ThreadSelection = ReturnType<typeof useThreadSelection>;
 
-/** MUX-4: the terminal shown inside the thread's lens instead of its own route. */
-export interface ThreadTerminalLensMode {
-  /** False while the chat side of the lens is shown: the view stays mounted, hidden, and stops resizing the PTY. */
-  readonly visible: boolean;
-  readonly onShowChat: () => void;
+function useTerminalAccess(environmentId: EnvironmentId | null) {
+  const session = useEnvironmentQuery(
+    environmentId === null ? null : environmentSession.sessionStateAtom(environmentId),
+  );
+  const isAuthenticated = session.error === null && session.data?.authenticated === true;
+  return {
+    session,
+    isAuthenticated,
+    canOperate:
+      isAuthenticated &&
+      session.data !== null &&
+      sessionGrantsScope(session.data, AuthTerminalOperateScope),
+    canRead:
+      isAuthenticated &&
+      session.data !== null &&
+      sessionGrantsScope(session.data, AuthTerminalReadScope),
+  };
 }
 
 export function ThreadTerminalRouteScreen(props: ThreadTerminalRouteScreenProps) {
@@ -226,7 +227,7 @@ function readLiveTerminalSessions(
     }));
 }
 
-export function ThreadTerminal(props: {
+function ThreadTerminal(props: {
   readonly params: ThreadTerminalRouteScreenProps["route"]["params"];
   readonly routeEnvironmentId: EnvironmentId | null;
   readonly selection: ThreadSelection;
@@ -235,10 +236,8 @@ export function ThreadTerminal(props: {
   readonly hasExplicitTerminalId: boolean;
   readonly access: ReturnType<typeof useTerminalAccess>;
   readonly knownSessions: ReturnType<typeof useKnownTerminalSessions>;
-  readonly lens?: ThreadTerminalLensMode;
 }) {
   const gt = useSafeGT();
-  const lens = props.lens;
   const { params, routeEnvironmentId, thread: selectedThread, terminalId } = props;
   const { selectedThreadProject, selectedEnvironmentConnection } = props.selection;
   const {
@@ -258,17 +257,6 @@ export function ThreadTerminal(props: {
   const writeTerminal = useAtomCommand(terminalEnvironment.write, "terminal write");
   const clearTerminal = useAtomCommand(terminalEnvironment.clear, "terminal clear");
   const closeTerminal = useAtomCommand(terminalEnvironment.close, "terminal close");
-  const restartTerminal = useAtomCommand(terminalEnvironment.restart, "terminal restart");
-  const [stickyModifiers, setStickyModifiers] = useState(STICKY_MODIFIERS_OFF);
-  const resizeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  // oxlint-disable-next-line goat/react-effect-budget -- a debounced resize still pending when the view unmounts is dropped, never sent to a detached session
-  useEffect(
-    () => () => {
-      if (resizeTimerRef.current !== null) clearTimeout(resizeTimerRef.current);
-      resizeTimerRef.current = null;
-    },
-    [],
-  );
   const retryEnvironment = useRetryEnvironment();
   const selectedThreadDetail = useSelectedThreadProjection();
   const selectedThreadDetailWorktreePath =
@@ -319,8 +307,6 @@ export function ThreadTerminal(props: {
   );
   const [pasteSession] = useState(createTerminalPasteSession);
   const exitNavigation = useTerminalExitNavigation({
-    // In the lens an exited shell keeps its output and offers Restart; nothing navigates.
-    disabled: lens !== undefined,
     environmentId: String(selectedThread.environmentId),
     threadId: String(selectedThread.id),
     readFallbackTerminalId: () =>
@@ -340,8 +326,6 @@ export function ThreadTerminal(props: {
       initialInput: pendingLaunch?.initialInput,
       canOperate: () =>
         readEnvironmentScope(selectedThread.environmentId, AuthTerminalOperateScope),
-      // The lens keeps an exited shell's output on screen and offers Restart.
-      keepEnded: lens !== undefined,
       onExit: exitNavigation.exited,
       onLiveChange: (live) => {
         if (live) exitNavigation.restarted();
@@ -475,17 +459,13 @@ export function ThreadTerminal(props: {
   const isAccessoryVisible = canOperateTerminal && keyboardState.isVisible && !isAccessoryDismissed;
   // Android's terminal owns an EditText; turning off autoFocus also clears its native focus.
   const terminalAutoFocus =
-    lens !== undefined && !lens.visible
-      ? false
-      : Platform.OS === "android"
+    Platform.OS === "android"
       ? !isAccessoryDismissed &&
         (!SHOWCASE_ENABLED || keyboardFocusRequest > 0 || keyboardState.isVisible)
       : !SHOWCASE_ENABLED;
-  const terminalBottomInset = lens
-    ? (keyboardState.isVisible ? keyboardState.height : insets.bottom) +
-      (canOperateTerminal ? SPECIAL_KEY_BAR_HEIGHT : 0)
-    : (keyboardState.isVisible ? keyboardState.height : 0) +
-      (isAccessoryVisible ? TERMINAL_ACCESSORY_HEIGHT : 0);
+  const terminalBottomInset =
+    (keyboardState.isVisible ? keyboardState.height : 0) +
+    (isAccessoryVisible ? TERMINAL_ACCESSORY_HEIGHT : 0);
 
   const terminalMenuSessions = useMemo<ReadonlyArray<TerminalMenuSession>>(
     () =>
@@ -566,20 +546,10 @@ export function ThreadTerminal(props: {
       return;
     }
 
-    if (lens) {
-      const result = encodeStickyInput(stickyModifiers, data, { ctrlVPastes: hostPlatform !== "mac" });
-      if (result.state !== stickyModifiers) setStickyModifiers(result.state);
-      if (result.effect.kind === "paste") void pasteFromClipboard();
-      else void writeInput(result.effect.data);
-      return;
-    }
-
     writeModifiedInput(data);
   };
 
   const handleResize = (size: { readonly cols: number; readonly rows: number }) => {
-    // A hidden lens view has no real size; resizing the PTY to it would rewrap the shell for nothing.
-    if (lens !== undefined && !lens.visible) return;
     terminalDebugLog("native:onResize", {
       cols: size.cols,
       rows: size.rows,
@@ -594,15 +564,6 @@ export function ThreadTerminal(props: {
         },
         size,
       );
-    }
-    if (lens) {
-      // Keyboard animations and rotation fire many layouts; the PTY gets the size they settle on.
-      if (resizeTimerRef.current !== null) clearTimeout(resizeTimerRef.current);
-      resizeTimerRef.current = setTimeout(() => {
-        resizeTimerRef.current = null;
-        terminalSessionDriver.reportGridSize(size);
-      }, TERMINAL_RESIZE_DEBOUNCE_MS);
-      return;
     }
     terminalSessionDriver.reportGridSize(size);
   };
@@ -622,10 +583,6 @@ export function ThreadTerminal(props: {
   };
 
   const handleBack = () => {
-    if (lens) {
-      lens.onShowChat();
-      return;
-    }
     if (navigation.canGoBack()) {
       navigation.goBack();
       return;
@@ -712,43 +669,6 @@ export function ThreadTerminal(props: {
     writeModifiedInput(action.data);
   };
 
-  const handleKeyBarKey = (key: TerminalKeyBarKey) => {
-    const result = pressKeyBarKey(stickyModifiers, key, Date.now());
-    setStickyModifiers(result.state);
-    const effect = result.effect;
-    if (effect.kind === "write") void writeInput(effect.data);
-    else if (effect.kind === "paste") void pasteFromClipboard();
-    else if (effect.kind === "clear") handleClearTerminal();
-    else if (effect.kind === "attach-output") {
-      void KeyboardController.dismiss();
-      requestCapture();
-    }
-  };
-
-  const terminalEnded = terminal.status === "exited" || terminal.status === "error";
-  const handleRestart = () => {
-    if (!readEnvironmentScope(selectedThread.environmentId, AuthTerminalOperateScope) || launchLocation === null) {
-      return;
-    }
-    const grid =
-      getCachedTerminalGridSize({
-        environmentId: selectedThread.environmentId,
-        threadId: selectedThread.id,
-        terminalId,
-      }) ?? initialAttachGridSize;
-    void restartTerminal({
-      environmentId: selectedThread.environmentId,
-      input: {
-        threadId: selectedThread.id,
-        terminalId,
-        cwd: launchLocation.cwd,
-        worktreePath: launchLocation.worktreePath,
-        cols: grid.cols,
-        rows: grid.rows,
-      },
-    });
-  };
-
   const handleDismissKeyboard = () => {
     setAccessory((current) => ({ ...current, dismissed: true }));
     void KeyboardController.dismiss();
@@ -793,12 +713,10 @@ export function ThreadTerminal(props: {
           onClose={() => setCapturedOutput(null)}
           onAttach={() => {
             setCapturedOutput(null);
-            if (lens) lens.onShowChat();
-            else if (navigation.canGoBack()) navigation.goBack();
+            if (navigation.canGoBack()) navigation.goBack();
           }}
         />
       ) : null}
-      {lens ? null : (
       <TerminalHeader
         canOperateTerminal={canOperateTerminal}
         subtitle={headerSubtitle}
@@ -818,7 +736,6 @@ export function ThreadTerminal(props: {
         onOpenNewTerminal={handleOpenNewTerminal}
         onSelectTerminal={handleSelectTerminal}
       />
-      )}
 
       <ScreenContent>
         <View
@@ -829,8 +746,8 @@ export function ThreadTerminal(props: {
                 ? themeVariables["--color-card-alt"]
                 : terminalTheme.background,
             // ThreadTerminal uses an opaque header outside transparent iOS workspace columns.
-            paddingTop: lens ? 0 : Platform.OS === "ios" ? (nativeColumnMetrics?.safeArea.top ?? 0) : 0,
-            paddingBottom: lens ? 0 : !keyboardState.isVisible ? insets.bottom : 0,
+            paddingTop: Platform.OS === "ios" ? (nativeColumnMetrics?.safeArea.top ?? 0) : 0,
+            paddingBottom: !keyboardState.isVisible ? insets.bottom : 0,
           }}
         >
           {!isEnvironmentReady ? (
@@ -893,8 +810,6 @@ export function ThreadTerminal(props: {
           ) : (
             <>
               <View
-                // Raw PTY output is never read aloud as it streams; VoiceOver and TalkBack read it on focus.
-                accessibilityLiveRegion="none"
                 style={{
                   flex: 1,
                   paddingBottom: terminalBottomInset,
@@ -936,42 +851,7 @@ export function ThreadTerminal(props: {
                 />
               </View>
 
-              {lens ? (
-                <>
-                  <View
-                    // The left edge belongs to the back swipe: terminal gestures start right of it.
-                    testID="terminal-edge-guard"
-                    onStartShouldSetResponder={(event) => !isTerminalGestureStart(event.nativeEvent.locationX)}
-                    style={{ position: "absolute", left: 0, top: 0, bottom: 0, width: TERMINAL_EDGE_GUARD_PT }}
-                  />
-                  {terminalEnded && canOperateTerminal ? (
-                    <View
-                      style={{
-                        position: "absolute",
-                        right: 12,
-                        bottom: terminalBottomInset + 12,
-                      }}
-                    >
-                      <Button label={gt("Restart")} tone="secondary" onPress={handleRestart} />
-                    </View>
-                  ) : null}
-                  {canOperateTerminal ? (
-                    <KeyboardStickyView
-                      style={{ position: "absolute", bottom: 0, left: 0, right: 0 }}
-                      offset={{ closed: -insets.bottom, opened: 0 }}
-                    >
-                      <TerminalSpecialKeyBar
-                        modifiers={stickyModifiers}
-                        theme={terminalTheme}
-                        keyboardVisible={keyboardState.isVisible}
-                        canAttachOutput={hasNativeTerminalSurface()}
-                        onKey={handleKeyBarKey}
-                        onToggleKeyboard={keyboardState.isVisible ? handleDismissKeyboard : handleShowKeyboard}
-                      />
-                    </KeyboardStickyView>
-                  ) : null}
-                </>
-              ) : Platform.OS === "android" && !keyboardState.isVisible ? (
+              {Platform.OS === "android" && !keyboardState.isVisible ? (
                 <View className="min-h-14 flex-row items-center gap-2 bg-card-alt px-2">
                   {hasNativeTerminalSurface() ? (
                     <Button label={gt("Attach output")} tone="text" onPress={requestCapture} />

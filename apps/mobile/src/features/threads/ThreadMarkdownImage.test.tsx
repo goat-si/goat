@@ -428,3 +428,32 @@ it("displays the image after retrying a transient unavailable tool-output image"
   expect(container.querySelector("img")?.getAttribute("src")).toBe("data:image/png;base64,BBBB");
   expect(container.textContent).not.toContain("Image unavailable");
 });
+
+it("refuses oversized inline SVGs above 2 MiB without invoking the SVG parser", async () => {
+  vi.mocked(parse).mockClear();
+  const oversized = `<svg xmlns="http://www.w3.org/2000/svg">${"a".repeat(2 * 1024 * 1024 + 16)}</svg>`;
+  vi.mocked(fetch).mockResolvedValueOnce({
+    ok: true,
+    status: 200,
+    headers: new Headers({ "content-length": String(oversized.length) }),
+    text: async () => oversized,
+  } as unknown as Awaited<ReturnType<typeof fetch>>);
+  const registry = AtomRegistry.make();
+  await act(async () =>
+    root.render(
+      <RegistryContext.Provider value={registry}>
+        <ThreadMarkdownImageView
+          uri="https://host/api/assets/tok/huge.svg"
+          sourceKey="huge-svg"
+          unavailable={false}
+          format="svg"
+          alt="Huge vector"
+          onPressPreview={() => undefined}
+        />
+      </RegistryContext.Provider>,
+    ),
+  );
+  await act(async () => {});
+  expect(vi.mocked(parse)).not.toHaveBeenCalled();
+  expect(container.textContent).toContain("Image unavailable");
+});

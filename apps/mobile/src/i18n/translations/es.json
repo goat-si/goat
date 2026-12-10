@@ -3149,5 +3149,10 @@
   "3414b088dde8621b": "Guardando...",
   "3d3bda5079efdd6b": "Guardar herramientas",
   "bb0220b04e4ae46f": "Ocultar el manifiesto de la app de Slack",
-  "f4e977391f2afffc": "Mostrar el manifiesto de la app de Slack con estos permisos"
+  "f4e977391f2afffc": "Mostrar el manifiesto de la app de Slack con estos permisos",
+  "7d6296e90657ac43": "Abrir terminal ({count} en ejecución)",
+  "85e47b54b33c4cce": "Pregunta a un agente en una conversación nueva",
+  "fa09be5560f30491": "Abre una shell en una de tus máquinas",
+  "1c02d2b831977b3e": "Ejecutar {script}",
+  "9bcc8ff15d20cba6": "Toca + y elige Nuevo terminal, o toca el botón de terminal en un hilo."
 }

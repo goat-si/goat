@@ -1,20 +1,23 @@
 // Quick terminal (Part 7 P1-26, MUX-2): the sidebar's 32x32 [>_] keycap (Cmd+Option+T) and the New chat composer's quiet
 // "Open terminal (Cmd+J)" ghost. No dialog: the terminal opens in the open thread's folder and lands in a pane beside it.
-// Terminals are thread-scoped on the host, so without an open thread both say why they are unavailable.
+// Terminals are thread-scoped on the host, so on the New chat screen both start that chat and open a terminal beside it
+// (newChatTerminal.ts); with neither an open thread nor a New chat they say why they are unavailable.
 import { HintTooltip } from "@v1/hint-tooltip";
 import { useWebT } from "../i18n/index.ts";
 import { TerminalGlyph } from "./muxIcons.tsx";
 import "./mux.css";
 
-export function QuickTerminalButton({ shortcut, disabledReason, onOpen }: {
+export function QuickTerminalButton({ shortcut, disabledReason, hint, onOpen }: {
   readonly shortcut: string;
   readonly disabledReason: string | null;
+  /** What a click does when it is more than a terminal in the open chat's folder (the New chat screen). */
+  readonly hint?: string;
   readonly onOpen: () => void;
 }) {
   const t = useWebT();
   const label = t("mux.quickTerminal.label");
   return (
-    <HintTooltip label={disabledReason ?? label + " (" + shortcut + ")"} side="bottom" describe>
+    <HintTooltip label={disabledReason ?? (hint ?? label) + " (" + shortcut + ")"} side="bottom" describe>
       <button
         type="button"
         className="goat-mux-quick-terminal"
