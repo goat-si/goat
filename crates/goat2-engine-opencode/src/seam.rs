@@ -47,7 +47,7 @@ pub(crate) struct ExternalServer {
 impl std::fmt::Debug for ExternalServer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ExternalServer")
-            .field("url", &self.url)
+            .field("url", &crate::runtime::http::safe_origin(&self.url))
             .field(
                 "password",
                 &(!self.password.is_empty()).then_some("<redacted>"),

@@ -29,7 +29,7 @@ use serde_json::{Value, json};
 use tokio::{io::AsyncReadExt as _, sync::oneshot, time::Instant};
 
 use super::{
-    capabilities::supports_native_goals,
+    capabilities::advertised_native_goals,
     runtime::{self, Options, Runtime, Startup},
     sdk_call::{self, CallError},
     usage_limits,
@@ -157,7 +157,7 @@ struct Known {
 /// capabilities.ts:103-107 `capabilitiesForOpenCode2`.
 pub(super) fn capabilities_for(version: &str) -> ProviderCapabilities {
     let mut capabilities = goat2_engine_sdk::capabilities::opencode2();
-    capabilities.turns.supports_native_goals = Some(supports_native_goals(version));
+    capabilities.turns.supports_native_goals = Some(advertised_native_goals(version));
     capabilities
 }
 

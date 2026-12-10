@@ -454,3 +454,17 @@ fn the_event_stream_reconnects_after_the_sdk_backoff() {
         Duration::from_secs(1)
     );
 }
+
+/// Review R1 P1-2: a session whose first event subscription fails is never handed out (a turn
+/// accepted without a live stream could lose its terminal and approval events); the start fails,
+/// creates no OpenCode session and leaves the server to the caller to close.
+#[tokio::test]
+async fn a_failed_first_event_subscription_fails_the_start() {
+    let fake = Fake::start().await;
+    fake.refuse_events();
+    let Err((error, _sink, _server)) = try_start(&fake, params(), "", false).await else {
+        panic!("the start must fail without a live event stream");
+    };
+    assert!(matches!(error, EngineError::StartFailed(_)), "{error:?}");
+    assert_eq!(fake.count("create"), 0, "no OpenCode session was created");
+}

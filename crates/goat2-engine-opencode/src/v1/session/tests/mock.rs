@@ -103,6 +103,8 @@ struct FakeState {
     prompt_gate: Option<Gate>,
     provider_gate: Option<Gate>,
     history_gate: Option<Gate>,
+    /// `/event` answers 503 instead of a stream.
+    refuse_events: bool,
 }
 
 struct Shared {
@@ -264,6 +266,11 @@ impl Fake {
         self.shared.pushed.load(Ordering::SeqCst)
     }
 
+    /// Make `/event` refuse subscriptions (503).
+    pub(super) fn refuse_events(&self) {
+        self.with(|state| state.refuse_events = true);
+    }
+
     /// End the `/event` stream cleanly.
     pub(super) fn end_events(&self) {
         self.shared.sse.lock().unwrap().take();
@@ -361,6 +368,9 @@ fn emit_finish(
 }
 
 async fn events(State(shared): App) -> Response {
+    if shared.state.lock().unwrap().refuse_events {
+        return Response::builder().status(503).body(Body::empty()).unwrap();
+    }
     let (sender, receiver) = mpsc::unbounded_channel::<String>();
     *shared.sse.lock().unwrap() = Some(sender);
     shared.pushed.store(0, Ordering::SeqCst);

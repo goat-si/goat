@@ -311,7 +311,11 @@ async fn a_normal_launch_reads_the_inventory_and_lists_models_without_connected_
     assert_eq!(probe["auth"], json!({"status": "authenticated"}));
     assert_eq!(probe["version"], "2.2.5");
     assert_eq!(probe["message"], "OpenCode 2.2.5 lists 2 models.");
-    assert_eq!(native_goals(&report), Some(true));
+    assert_eq!(
+        native_goals(&report),
+        Some(false),
+        "goal control is not implemented"
+    );
     let rows: Vec<Value> = probe["models"]
         .as_array()
         .unwrap()
@@ -358,7 +362,11 @@ async fn an_empty_inventory_is_a_warning_with_unknown_auth_and_version_capabilit
     assert_eq!(status(&report), "warning");
     assert_eq!(probe_json(&report)["auth"], json!({"status": "unknown"}));
     assert_eq!(probe_json(&report)["models"], json!([]));
-    assert_eq!(native_goals(&report), Some(true));
+    assert_eq!(
+        native_goals(&report),
+        Some(false),
+        "goal control is not implemented"
+    );
     assert_eq!(fixture.server.closes(), 1);
 }
 
@@ -427,7 +435,12 @@ async fn native_goals_follow_the_running_version() {
         let fixture = Fixture::new(Script::default()).await;
         fixture.mock.state.lock().unwrap().version = version.into();
         let report = fixture.probe().await;
-        assert_eq!(native_goals(&report), Some(enabled), "{version}");
+        // The version gate holds, but nothing is advertised until goal control is implemented.
+        assert_eq!(
+            native_goals(&report),
+            Some(enabled && crate::v2::capabilities::GOAL_CONTROL_IMPLEMENTED),
+            "{version}"
+        );
         assert_eq!(probe_json(&report)["version"], version);
         assert_eq!(fixture.server.closes(), 1);
     }
@@ -643,7 +656,11 @@ async fn endless_plugin_activation_returns_a_warning_within_the_25_second_budget
     assert_eq!(json["installed"], true);
     assert_eq!(json["version"], "2.2.5");
     assert_eq!(json["models"], json!([]));
-    assert_eq!(native_goals(&report), Some(true));
+    assert_eq!(
+        native_goals(&report),
+        Some(false),
+        "goal control is not implemented"
+    );
     assert!(
         json["message"]
             .as_str()
@@ -721,7 +738,11 @@ async fn a_startup_that_outlives_its_budget_is_a_warning_and_its_server_is_close
     let report = probe(fixture.params(), deps).await.unwrap();
     assert_eq!(status(&report), "warning");
     assert_eq!(probe_json(&report)["installed"], true);
-    assert_eq!(native_goals(&report), Some(true));
+    assert_eq!(
+        native_goals(&report),
+        Some(false),
+        "goal control is not implemented"
+    );
     assert_eq!(fixture.server.closes(), 1, "the late server is closed");
 }
 

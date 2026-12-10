@@ -74,7 +74,7 @@ pub(crate) struct ExternalHandle {
 impl std::fmt::Debug for ExternalHandle {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ExternalHandle")
-            .field("url", &self.url)
+            .field("url", &super::http::safe_origin(&self.url))
             .field(
                 "password",
                 &(!self.password.is_empty()).then_some("<redacted>"),

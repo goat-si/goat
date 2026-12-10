@@ -21,7 +21,8 @@ fn goals_begin_at_stable_2_2_5() {
 #[test]
 fn the_flags_parse_into_the_contract_with_the_goal_switch() {
     let on = for_version("2.2.5").expect("capabilities parse");
-    assert_eq!(on.turns.supports_native_goals, Some(true));
+    // Not advertised until goal control is implemented (GOAL_CONTROL_IMPLEMENTED).
+    assert_eq!(on.turns.supports_native_goals, Some(false));
     let off = for_version("2.0.28").expect("capabilities parse");
     assert_eq!(off.turns.supports_native_goals, Some(false));
     let round = serde_json::to_value(&off).unwrap();

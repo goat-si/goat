@@ -96,7 +96,7 @@ fn land(state: &Shared, index: usize) {
 }
 
 #[tokio::test]
-async fn an_aborted_earlier_write_that_lands_late_is_overwritten_again() {
+async fn an_aborted_earlier_write_is_overwritten_again_and_the_withdrawal_fails_closed() {
     let (url, state) = serve().await;
     let entry = Arc::new(GoatEntry::new(
         Api::new(Http::new(&url, None).unwrap()),
@@ -163,7 +163,15 @@ async fn an_aborted_earlier_write_that_lands_late_is_overwritten_again() {
         .abort();
     reached(&state, 3).await;
     land(&state, 2);
-    withdrawn.await.unwrap().unwrap();
+    // Rewritten clean, yet the withdrawal fails closed: the abandoned write could still land later
+    // (nothing cancels it on the server), so the host stops the session.
+    let error = withdrawn.await.unwrap().unwrap_err();
+    assert_eq!(
+        error,
+        EngineError::Transport(
+            "OpenCode 2 replaced GOAT's instructions, but an earlier write may still land".into()
+        )
+    );
     assert_eq!(state.lock().unwrap().value, "GOAT rules");
     assert!(
         waits

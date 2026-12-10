@@ -49,6 +49,8 @@ impl Drop for InFlight {
 pub(super) enum WriteError {
     Cancelled,
     Api(ApiError),
+    /// The entry was rewritten, but an abandoned earlier write may still reach the server.
+    MayLandLate,
 }
 
 impl WriteError {
@@ -95,6 +97,12 @@ impl GoatEntry {
     /// Rewrites the entry with `value`, bounded at 10 s by `wait` (the session's timer) and
     /// cancelled with `parent`. When an earlier write was abandoned it may reach the server after
     /// this one: wait [GOAT_ENTRY_SETTLE] and write `value` again (`goatEntry.ts:60-76` `replace`).
+    ///
+    /// Fail-closed beyond the TS (review R1 P1-1): the server has no way to cancel the abandoned
+    /// write, so it can still land after both rewrites and the settle and put the memory-bearing
+    /// instructions back. After rewriting, a withdrawal that had an abandoned write in flight
+    /// answers an error; the host then stops the session (`EngineSession::withdraw_memory`), which
+    /// closes an owned server, and the next start writes the entry again before its first turn.
     pub(super) async fn replace(
         &self,
         value: &str,
@@ -111,13 +119,17 @@ impl GoatEntry {
                 .await
                 .map_err(|_| WriteError::Cancelled)?;
             self.write(value, &controller).await?;
-            self.abandoned.store(false, Ordering::SeqCst);
-            Ok::<(), WriteError>(())
+            Err::<(), WriteError>(WriteError::MayLandLate)
         };
         let could_not =
             || EngineError::Transport("OpenCode 2 could not replace GOAT's instructions".into());
         let result = tokio::select! {
-            written = rewrite => written.map_err(|_| could_not()),
+            written = rewrite => written.map_err(|error| match error {
+                WriteError::MayLandLate => EngineError::Transport(
+                    "OpenCode 2 replaced GOAT's instructions, but an earlier write may still land".into(),
+                ),
+                _ => could_not(),
+            }),
             waited = wait(GOAT_ENTRY_WITHDRAW, controller.clone()) => match waited {
                 Ok(()) => Err(EngineError::Transport(
                     "OpenCode 2 did not replace GOAT's instructions within 10 s".into(),

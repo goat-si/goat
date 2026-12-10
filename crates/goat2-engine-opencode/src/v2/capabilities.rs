@@ -75,10 +75,22 @@ pub(super) fn supports_native_goals(version: &str) -> bool {
     }
 }
 
+/// Native goals need [goat2_engine_api::EngineSession::goal_control] and goal events (GOAT 1
+/// `provider-opencode/src/server/v2/adapter.ts:209-376`, the `opencode.goal` RPC). The helper
+/// advertised the flag from 2.2.5 on without implementing either, so the host's goal controls got
+/// `Unsupported`; this driver advertises it only once it implements goal control. Until then the
+/// flag stays false whatever the version, and [supports_native_goals] is the gate it will use.
+pub(super) const GOAL_CONTROL_IMPLEMENTED: bool = false;
+
+/// Whether to advertise native goals for `version` ([GOAL_CONTROL_IMPLEMENTED]).
+pub(super) fn advertised_native_goals(version: &str) -> bool {
+    GOAL_CONTROL_IMPLEMENTED && supports_native_goals(version)
+}
+
 /// `capabilities.ts:104-108` `capabilitiesForOpenCode2`.
 pub(super) fn for_version(version: &str) -> Option<ProviderCapabilities> {
     let mut value = base();
-    value["turns"]["supportsNativeGoals"] = json!(supports_native_goals(version));
+    value["turns"]["supportsNativeGoals"] = json!(advertised_native_goals(version));
     serde_json::from_value(value).ok()
 }
 

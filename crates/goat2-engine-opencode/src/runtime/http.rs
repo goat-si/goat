@@ -114,6 +114,15 @@ impl std::fmt::Debug for HttpError {
     }
 }
 
+/// A configured server URL as diagnostics may show it: its origin only (scheme, host, port), never
+/// userinfo, path or query, which can carry credentials; `<invalid url>` when it does not parse.
+pub(crate) fn safe_origin(url: &str) -> String {
+    match Url::parse(url.trim()) {
+        Ok(parsed) if parsed.host_str().is_some() => parsed.origin().ascii_serialization(),
+        _ => "<invalid url>".to_owned(),
+    }
+}
+
 /// HTTP `Authorization` value for OpenCode's Basic auth (user `opencode`).
 pub(crate) fn basic_auth_header(password: &str) -> String {
     format!("Basic {}", basic_auth_token(password))
@@ -519,6 +528,26 @@ mod tests {
             debug.contains("directory") && debug.contains("authorization"),
             "{debug}"
         );
+    }
+
+    #[test]
+    fn safe_origin_drops_userinfo_path_and_query() {
+        assert_eq!(
+            safe_origin(" https://user:secret@example.test:8443/base?token=abc#x "),
+            "https://example.test:8443"
+        );
+        assert_eq!(safe_origin("not a url"), "<invalid url>");
+        let external = crate::seam::ExternalServer {
+            url: "http://admin:pw-in-url@10.0.0.5:4096/?token=tok-in-query".into(),
+            password: "the-password".into(),
+        };
+        let handle =
+            super::super::server::ExternalHandle::new(external.url.clone(), "the-password");
+        let printed = format!("{external:?} {handle:?}");
+        for hidden in ["pw-in-url", "tok-in-query", "admin", "the-password"] {
+            assert!(!printed.contains(hidden), "{printed}");
+        }
+        assert!(printed.contains("http://10.0.0.5:4096"), "{printed}");
     }
 
     #[test]
