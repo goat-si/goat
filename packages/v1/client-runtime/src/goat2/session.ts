@@ -817,6 +817,23 @@ export const registerGoat2SkillsMethods = () => ({
   [GLOBAL_SKILLS_WS_METHODS.globalRescan]: (wire: Wire) => rescanGoat2GlobalSkills(wire),
 });
 
+/** Commands used by the mobile artifact library; missing payloads are protocol errors. */
+export const registerGoat2ArtifactMethods = () => {
+  const command = (wire: Wire, input: unknown, type: string, key: "artifactList" | "artifactDetail" | "artifactText") =>
+    wire.command({ ...(input as object ?? {}), type } as CommandBody).pipe(
+      Effect.flatMap((value) => {
+        const result = value?.[key];
+        return result == null ? Effect.fail(new Error(`Host did not return ${key}`)) : Effect.succeed(result);
+      }),
+    );
+  return {
+    "goat2.artifactList": (wire: Wire, input: unknown) => command(wire, input, "artifact_list", "artifactList"),
+    "goat2.artifactGet": (wire: Wire, input: unknown) => command(wire, input, "artifact_get", "artifactDetail"),
+    "goat2.artifactReadText": (wire: Wire, input: unknown) => command(wire, input, "artifact_read_text", "artifactText"),
+    "goat2.artifactSetPinned": (wire: Wire, input: unknown) => command(wire, input, "artifact_set_pinned", "artifactDetail"),
+  };
+};
+
 export const registerGoat2MemoryLibraryMethods = () => ({
   [GOAT2_MEMORY_STATUS_METHOD]: (wire: Wire, input: unknown) =>
     readGoat2MemoryStatus(wire, (input ?? {}) as Goat2MemoryStatusInput),
@@ -850,6 +867,7 @@ export const goat2Methods: Record<
   registerGoat2LiveViewMethods(),
   registerGoat2SkillsMethods(),
   registerGoat2MemoryLibraryMethods(),
+  registerGoat2ArtifactMethods(),
   registerGoat2UsageMethods(),
   registerGoat2WorkspaceMethods(),
   registerGoat2TerminalMethods(),

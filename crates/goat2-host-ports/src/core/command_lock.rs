@@ -134,6 +134,7 @@ pub fn command_label(frame: &crate::api::Command) -> &'static str {
         crate::api::Command::ArtifactCreate { .. } => "ArtifactCreate",
         crate::api::Command::ArtifactPromote { .. } => "ArtifactPromote",
         crate::api::Command::ArtifactRestore { .. } => "ArtifactRestore",
+        crate::api::Command::ArtifactSetPinned { .. } => "ArtifactSetPinned",
         crate::api::Command::ArtifactRenderOpen { .. } => "ArtifactRenderOpen",
         crate::api::Command::CreateAttachmentUploadUrl { .. } => "CreateAttachmentUploadUrl",
         crate::api::Command::McpAppRequest { .. } => "McpAppRequest",

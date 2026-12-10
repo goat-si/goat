@@ -1,0 +1,194 @@
+import { describe, expect, it } from "vite-plus/test";
+
+import { createMemoryKvBackend } from "../../persistence/hot-shell-store";
+import { ARTIFACT_CACHE_MAX_TEXTS, createArtifactCache } from "./artifactsCache";
+import type { ArtifactDetail, ArtifactRecord, ArtifactVersionRecord } from "./artifactsModel";
+import {
+  ARTIFACT_MAX_PINNED_VERSIONS,
+  artifactSource,
+  groupArtifacts,
+  pinToggle,
+  sandboxDocument,
+  selectVersion,
+  viewerFor,
+} from "./artifactsModel";
+
+const record = (id: string, title: string, updatedAtMs: number): ArtifactRecord => ({
+  artifactId: id,
+  title,
+  kind: "markdown",
+  latestVersion: 1,
+  latestVersionId: "artv_" + id,
+  updatedAtMs,
+  createdAtMs: 1,
+});
+
+const version = (n: number, pinned = false): ArtifactVersionRecord => ({
+  artifactId: "art_a",
+  version: n,
+  versionId: "artv_" + n,
+  contentSha256: "sha" + n,
+  rawBytes: 10,
+  pinned,
+  change: n === 1 ? "create" : "patch",
+  createdAtMs: n,
+});
+
+describe("artifact list grouping", () => {
+  it("puts artifacts with a pinned version first and the rest newest first, filtered by title", () => {
+    const list = [record("a", "Alpha plan", 1), record("b", "Beta chart", 3), record("c", "Gamma", 2)];
+    const groups = groupArtifacts(list, new Set(["c"]), "");
+    expect(groups.pinned.map((r) => r.artifactId)).toEqual(["c"]);
+    expect(groups.recent.map((r) => r.artifactId)).toEqual(["b", "a"]);
+    const filtered = groupArtifacts(list, new Set(["c"]), "  PLAN ");
+    expect(filtered.pinned).toEqual([]);
+    expect(filtered.recent.map((r) => r.artifactId)).toEqual(["a"]);
+  });
+});
+
+describe("version switching", () => {
+  it("opens the asked version when it still exists, else the newest", () => {
+    const versions = [version(3), version(2), version(1)];
+    expect(selectVersion(versions, 2)?.version).toBe(2);
+    expect(selectVersion(versions, 9)?.version).toBe(3);
+    expect(selectVersion(versions, null)?.version).toBe(3);
+    expect(selectVersion([], null)).toBeNull();
+  });
+});
+
+describe("pin control", () => {
+  it("pins and unpins while connected and refuses a 26th pin", () => {
+    const some = [version(2), version(1, true)];
+    expect(pinToggle(some, 2, true)).toEqual({ action: "pin", disabled: false });
+    expect(pinToggle(some, 1, true)).toEqual({ action: "unpin", disabled: false });
+    const full = Array.from({ length: ARTIFACT_MAX_PINNED_VERSIONS + 1 }, (_, i) =>
+      version(i + 1, i < ARTIFACT_MAX_PINNED_VERSIONS),
+    );
+    expect(pinToggle(full, ARTIFACT_MAX_PINNED_VERSIONS + 1, true)).toEqual({
+      action: "pin",
+      disabled: true,
+      reason: "limit",
+    });
+    // A pinned one can still be unpinned at the cap.
+    expect(pinToggle(full, 1, true)).toEqual({ action: "unpin", disabled: false });
+  });
+
+  it("is disabled offline", () => {
+    expect(pinToggle([version(1, true)], 1, false)).toEqual({ action: "unpin", disabled: true, reason: "offline" });
+    expect(pinToggle([version(1)], 1, false)).toEqual({ action: "pin", disabled: true, reason: "offline" });
+  });
+});
+
+describe("source badge", () => {
+  it("never calls cached text live", () => {
+    expect(artifactSource(true, true, null)).toEqual({ kind: "live" });
+    expect(artifactSource(true, false, { savedAtMs: 5 })).toEqual({ kind: "cached", savedAtMs: 5 });
+    expect(artifactSource(false, true, { savedAtMs: 5 })).toEqual({ kind: "cached", savedAtMs: 5 });
+    expect(artifactSource(false, false, null)).toEqual({ kind: "unavailable" });
+  });
+});
+
+describe("viewer choice", () => {
+  it("sends html and svg to the sandbox, charts to the native chart and the rest to text", () => {
+    expect(viewerFor("html")).toBe("sandboxed_html");
+    expect(viewerFor("svg")).toBe("sandboxed_html");
+    expect(viewerFor("chart_json")).toBe("chart");
+    expect(viewerFor("markdown")).toBe("markdown");
+    expect(viewerFor("mermaid")).toBe("source");
+    expect(viewerFor("code")).toBe("source");
+    expect(viewerFor("react")).toBe("source");
+    expect(sandboxDocument("svg", "<svg/>")).toContain("<body");
+    expect(sandboxDocument("html", "<p>x</p>")).toBe("<p>x</p>");
+  });
+});
+
+describe("offline cache", () => {
+  const detail = (pinned: boolean): ArtifactDetail => ({
+    artifact: record("art_a", "A", 1),
+    versions: [version(1, pinned)],
+  });
+
+  it("keeps list, versions and texts per machine and knows which artifacts are pinned", () => {
+    const kv = createMemoryKvBackend();
+    const cache = createArtifactCache(kv, "env-1");
+    const other = createArtifactCache(kv, "env-2");
+    cache.writeList([record("art_a", "A", 1)], 100);
+    cache.writeDetail(detail(true), 100);
+    cache.writeText("art_a", "artv_1", "sha1", "hello", 100);
+    expect(cache.readList()).toEqual({ value: [record("art_a", "A", 1)], savedAtMs: 100 });
+    expect(cache.readText("art_a", "artv_1", "sha1")).toEqual({ value: "hello", savedAtMs: 100 });
+    // Another hash of the same version id is a different text.
+    expect(cache.readText("art_a", "artv_1", "sha2")).toBeNull();
+    expect(cache.pinnedIds([record("art_a", "A", 1)])).toEqual(new Set(["art_a"]));
+    expect(other.readList()).toBeNull();
+    cache.writeDetail(detail(false), 101);
+    expect(cache.pinnedIds([record("art_a", "A", 1)])).toEqual(new Set());
+  });
+
+  it("evicts the least recently cached texts past the cap", () => {
+    const kv = createMemoryKvBackend();
+    const cache = createArtifactCache(kv, "env");
+    for (let i = 0; i <= ARTIFACT_CACHE_MAX_TEXTS; i++) cache.writeText("art_a", "artv_" + i, "sha", "t" + i, i);
+    expect(cache.readText("art_a", "artv_0", "sha")).toBeNull();
+    expect(cache.readText("art_a", "artv_1", "sha")?.value).toBe("t1");
+    expect(cache.readText("art_a", "artv_" + ARTIFACT_CACHE_MAX_TEXTS, "sha")?.value).toBe("t" + ARTIFACT_CACHE_MAX_TEXTS);
+  });
+
+  it("survives a store that throws", () => {
+    const broken = {
+      getStringSync: () => {
+        throw new Error("io");
+      },
+      setStringSync: () => {
+        throw new Error("io");
+      },
+      deleteKeySync: () => undefined,
+      clearAllSync: () => undefined,
+    };
+    const cache = createArtifactCache(broken, "env");
+    expect(() => cache.writeList([], 1)).not.toThrow();
+    expect(cache.readList()).toBeNull();
+  });
+});
+
+
+describe("list paging", () => {
+  it("reads every page with the host's page size and stops at the last one", async () => {
+    const { Effect } = await import("effect");
+    const { ARTIFACT_LIST_MAX_PAGES, readAllArtifactPages } = await import("./artifactsModel");
+    const asked: Array<string | null> = [];
+    const pages: Record<string, { artifacts: ArtifactRecord[]; nextCursor?: string }> = {
+      first: { artifacts: [record("a", "A", 1)], nextCursor: "c1" },
+      c1: { artifacts: [record("b", "B", 1)], nextCursor: "c2" },
+      c2: { artifacts: [record("c", "C", 1)] },
+    };
+    const all = await Effect.runPromise(
+      readAllArtifactPages((cursor) => {
+        asked.push(cursor);
+        return Effect.succeed(pages[cursor ?? "first"]);
+      }),
+    );
+    expect(all.map((r) => r.artifactId)).toEqual(["a", "b", "c"]);
+    expect(asked).toEqual([null, "c1", "c2"]);
+    // A host that never ends the list is read at most the store's 2,000 artifacts deep.
+    let calls = 0;
+    await Effect.runPromise(
+      readAllArtifactPages(() => {
+        calls++;
+        return Effect.succeed({ artifacts: [], nextCursor: "again" });
+      }),
+    );
+    expect(calls).toBe(ARTIFACT_LIST_MAX_PAGES);
+  });
+});
+
+describe("malformed list answers", () => {
+  it("fails instead of showing an empty live list", async () => {
+    const { Effect, Exit } = await import("effect");
+    const { readAllArtifactPages } = await import("./artifactsModel");
+    for (const answer of [null, {}, { artifacts: "x" }, "nope"]) {
+      const exit = await Effect.runPromiseExit(readAllArtifactPages(() => Effect.succeed(answer)));
+      expect(Exit.isFailure(exit)).toBe(true);
+    }
+  });
+});

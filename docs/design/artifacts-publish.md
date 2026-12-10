@@ -6,6 +6,10 @@ yet: no button, flag, endpoint or MCP path exists, and none may be added before 
 shipped path ([artifacts-p1d.md](./artifacts-p1d.md) section 6): it reads the owning machine live through the Pen
 relay and keeps nothing anywhere else.
 
+Update 2026-12-10: the host-side core of a publish (redaction review, immutable snapshot, fail-closed revocation, an
+off-by-default endpoint switch with no network client) is a library in `goat2-host-assets`
+([artifacts-p2-p4.md](./artifacts-p2-p4.md) section 2). No product path calls it yet.
+
 ## 1. What publishing is
 
 Publishing makes **one pinned version** of an artifact readable without the owning machine: an immutable snapshot of

@@ -310,6 +310,14 @@ closed_frame!(closed_artifact_promote, (String, String, ThreadId, String, Option
     #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] kind: Option<crate::ArtifactKind>,
     #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>
 }, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.path, r.title, r.kind, r.machine));
+closed_frame!(closed_artifact_set_pinned, (String, String, crate::ArtifactId, u32, bool, Option<crate::MachineRef>), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String,
+    #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+    artifact_id: crate::ArtifactId,
+    version: u32,
+    pinned: bool,
+    #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>
+}, |r: Raw| (r.req_id, r.client_request_id, r.artifact_id, r.version, r.pinned, r.machine));
 closed_frame!(closed_artifact_restore, (String, String, crate::ArtifactId, u32, u32, Option<crate::MachineRef>), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String,
     #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
