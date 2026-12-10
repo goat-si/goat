@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentShellStatus } from "@goat/client-runtime/state/shell";
 import type { EnvironmentId, MessageId } from "@goat/contracts";
+import * as Option from "effect/Option";
 import { Atom } from "effect/reactivity";
 
 import { appAtomRegistry } from "./atom-registry";
@@ -67,8 +68,17 @@ export const queuedThreadKeysAtom = Atom.make((get): ReadonlySet<string> => {
       keys.add(threadKey);
     }
   }
-  return keys;
+  // An outbox change that leaves the members alone (a new task queued, a second message, an edit) keeps the same set,
+  // so the Threads list that reads it does not render again.
+  const previous = Option.getOrUndefined(get.self<ReadonlySet<string>>());
+  return previous !== undefined && sameMembers(previous, keys) ? previous : keys;
 }).pipe(Atom.keepAlive, Atom.withLabel("mobile:thread-outbox:queued-thread-keys"));
+
+function sameMembers(previous: ReadonlySet<string>, next: ReadonlySet<string>): boolean {
+  if (previous.size !== next.size) return false;
+  for (const key of next) if (!previous.has(key)) return false;
+  return true;
+}
 
 export function useQueuedThreadKeys(): ReadonlySet<string> {
   return useAtomValue(queuedThreadKeysAtom);

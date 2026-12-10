@@ -1,3 +1,5 @@
+import { formatMessage } from "generaltranslation";
+import { hashSource } from "generaltranslation/id";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vite-plus/test";
@@ -164,6 +166,8 @@ vi.mock("@goat/client-runtime/state/runtime", async (original) => ({
 }));
 import { MobileBotLibrary } from "./MobileBotLibrary";
 import { botFileReads } from "@goat/client-runtime/goatBot";
+import { SafeGTContext, type SafeGTFn } from "../../i18n/safeGT";
+import ko from "../../i18n/translations/ko.json";
 
 const environmentId = EnvironmentId.make("env");
 const pdf = new Uint8Array([37, 80, 68, 70]);
@@ -254,6 +258,34 @@ it("offline says so and loads once GOAT Bot is back", async () => {
   expect(state.requested).not.toHaveBeenCalled();
   await render({ connected: true });
   expect(container.textContent).toContain("deck.pdf");
+});
+
+it("says its offline, older-server and empty states in the person's language", async () => {
+  const koGT: SafeGTFn = (source, vars) => {
+    const translated = (ko as Record<string, string>)[hashSource({ source, dataFormat: "ICU" })];
+    expect(translated, source).toBeDefined();
+    return formatMessage(translated ?? source, { locales: "ko", variables: vars as Record<string, string> });
+  };
+  const renderKo = async (props: Props = {}) => {
+    document.body.appendChild(container);
+    if (!root) root = createRoot(container);
+    await act(async () =>
+      root?.render(
+        <SafeGTContext value={koGT}>
+          <MobileBotLibrary environmentId={environmentId} connected supported {...props} />
+        </SafeGTContext>,
+      ),
+    );
+  };
+  setup({ data: { artifacts: [], truncated: false } });
+  await renderKo({ connected: false });
+  expect(container.textContent).toBe("GOAT Bot이(가) 오프라인이라 파일을 볼 수 없어요.");
+  await renderKo({ supported: false });
+  expect(container.textContent).toBe("파일을 보려면 더 최신 버전의 GOAT 서버가 필요해요.");
+  await renderKo({ botName: "Scout" });
+  expect(container.textContent).toContain("아직 파일이 없어요");
+  expect(container.textContent).toContain("Scout이(가) 저장한 파일이 여기에 표시돼요.");
+  expect(container.textContent).toContain("이 컴퓨터에서 모든 봇이 저장한 파일이에요. 봇별로 나뉘어 있지 않아요.");
 });
 
 it.each([

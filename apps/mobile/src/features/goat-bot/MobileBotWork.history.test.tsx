@@ -334,6 +334,7 @@ vi.mock("../settings/appearance/useScaledTextRole", () => ({ useScaledTextRole: 
 vi.mock("./GoatBotFace", () => ({ GoatBotFaceAvatar: () => null }));
 vi.mock("../../state/use-remote-environment-registry", () => ({
   useRemoteConnectionStatus: () => ({ connectedEnvironments: [] }),
+  useRemoteEnvironmentConnected: () => false,
 }));
 vi.mock("./GoatBotLinkedText", () => ({ GoatBotLinkedText: () => null }));
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));

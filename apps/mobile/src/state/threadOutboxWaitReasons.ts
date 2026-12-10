@@ -35,8 +35,10 @@ export function setQueuedMessageWaitReason(
 export function useQueuedMessageWaitReason(
   messageId: MessageId | undefined,
 ): QueuedMessageWaitReason | undefined {
-  const reasons = useAtomValue(queuedMessageWaitReasonsAtom);
-  return messageId === undefined ? undefined : reasons[messageId];
+  // Selects this row's reason, so a reason set for one queued message renders that row only (and never a draft row).
+  return useAtomValue(queuedMessageWaitReasonsAtom, (reasons) =>
+    messageId === undefined ? undefined : reasons[messageId],
+  );
 }
 
 const PLAN_REFUSAL = /plan mode is not enabled|does not support plan mode|interaction mode is not enabled/i;
