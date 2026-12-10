@@ -1251,6 +1251,11 @@ async fn tools_list_and_describe_follow_two_layer_probe_and_freeze() {
         json!(true),
         "goat_run must carry _meta[\"anthropic/alwaysLoad\"] == true (S3-05): {goat_run_tool}"
     );
+    assert_eq!(
+        goat_run_tool["_meta"]["antigravity/alwaysLoad"],
+        json!(true),
+        "goat_run must carry every eager-load key: {goat_run_tool}"
+    );
     let claude_tools: Vec<String> = claude_tool_entries
         .iter()
         .map(|t| t["name"].as_str().unwrap().to_owned())

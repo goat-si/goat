@@ -75,9 +75,9 @@ use listen_sessions::{
 };
 #[cfg(test)]
 use listen_sessions::{MAX_LISTEN_SESSIONS_HOST, MAX_LISTEN_SESSIONS_PER_CALLER};
-use listing::listed_tools;
 #[cfg(test)]
 use listing::{CORE_SIGNATURE_PATHS, core_signatures};
+use listing::{always_load_meta, listed_tools};
 pub(crate) use outside_client::{
     OUTSIDE_CLIENT_THREAD_REQUIRED_REASON, check_outside_client_policy,
 };
