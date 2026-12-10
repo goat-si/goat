@@ -4,18 +4,15 @@
 use super::*;
 use goat2_host_ports::unshipped::Unshipped;
 
-fn decode_arg<T: serde::de::DeserializeOwned>(
-    args: Value,
-    entry: &Value,
-) -> Result<T, SurfaceResult> {
-    serde_json::from_value(args).map_err(|error| invalid(entry, error.to_string()))
+fn decode_arg<T: serde::de::DeserializeOwned>(args: Value) -> Result<T, serde_json::Error> {
+    serde_json::from_value(args)
 }
 
 macro_rules! decode_or_invalid {
     ($args:expr, $entry:expr, $wrap:expr) => {
-        match decode_arg($args, $entry) {
+        match decode_arg($args) {
             Ok(value) => value,
-            Err(error) => return ($wrap)(error),
+            Err(error) => return ($wrap)(invalid($entry, error.to_string())),
         }
     };
 }
