@@ -1,7 +1,7 @@
 import {
   deriveAvailableInstanceId,
   deriveInstanceId,
-} from "@goat/client-runtime/provider-instance-ids";
+} from "@goat2/client/provider-instance-ids";
 import {
   defaultInstanceIdForDriver,
   ProviderDriverKind,

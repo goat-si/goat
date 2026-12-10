@@ -78,7 +78,7 @@ import {
 } from "./composerTriggerParity";
 import { useComposerCapabilityContext } from "./useComposerCapabilityContext";
 import { buildComposerModelItems } from "./composerModelMentions";
-import { formatComposerModelMention } from "@goat/client-runtime/composer-model-mentions";
+import { formatComposerModelMention } from "@goat2/client/composer-model-mentions";
 import type { ModelOption } from "../../lib/modelOptions";
 import {
   buildMobileSkillSearchFields,

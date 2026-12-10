@@ -1,4 +1,4 @@
-import { rankComposerModelMentions } from "@goat/client-runtime/composer-model-mentions";
+import { rankComposerModelMentions } from "@goat2/client/composer-model-mentions";
 import type { ServerProvider } from "@goat/contracts";
 import type { ModelOption } from "../../lib/modelOptions";
 
