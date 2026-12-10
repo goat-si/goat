@@ -22,7 +22,7 @@ echo $$ > pid
 printf '%s' "$port" > port.tmp && mv port.tmp port
 i=0
 while [ ! -f go ]; do sleep 0.05; i=$((i+1)); [ $i -gt 400 ] && exit 4; done
-echo "opencode server listening on http://127.0.0.1:$port"
+echo "server listening on http://127.0.0.1:$port"
 while [ ! -f die ]; do sleep 0.05; done
 exit 0
 "#;

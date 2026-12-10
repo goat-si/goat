@@ -609,3 +609,7 @@ async fn go_usage(request: GoUsageRequest) -> UsageReport {
 #[cfg(test)]
 #[path = "probe_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "probe_entry_tests.rs"]
+mod entry_tests;

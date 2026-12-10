@@ -3,6 +3,34 @@
 
 use super::*;
 
+#[test]
+fn the_strict_announcement_takes_both_the_2x_and_the_prefixed_wording() {
+    let strict = announcement(true).unwrap();
+    let url = |text: &str| {
+        strict
+            .captures(text)
+            .and_then(|found| found.get(1))
+            .map(|found| found.as_str().to_owned())
+    };
+    // What a real OpenCode 2.0.28 prints.
+    assert_eq!(
+        url("server listening on http://127.0.0.1:4096\n").as_deref(),
+        Some("http://127.0.0.1:4096")
+    );
+    assert_eq!(
+        url("Opencode Server Listening on http://127.0.0.1:4096\r\n").as_deref(),
+        Some("http://127.0.0.1:4096")
+    );
+    // A line is complete only with its newline (the URL may still be arriving).
+    assert_eq!(url("server listening on http://127.0.0.1:40"), None);
+    assert_eq!(url("observer listening on http://127.0.0.1:4096\n"), None);
+    assert_eq!(
+        accepted_url("http://127.0.0.1:4096", true, 4096).as_deref(),
+        Some("http://127.0.0.1:4096")
+    );
+    assert_eq!(accepted_url("http://127.0.0.1:4097", true, 4096), None);
+}
+
 #[cfg(unix)]
 mod unix {
     use super::*;

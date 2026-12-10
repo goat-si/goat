@@ -696,35 +696,6 @@ async fn generation_selection_time_is_charged_to_the_shared_budget() {
     assert_eq!(fixture.reads("model"), 19);
 }
 
-/// The production entry (`crate::v2::probe`, called by the factory's index.ts dispatch) uses the
-/// dispatch's selection and counts the budget from before it: with the 25 s spent it answers the
-/// pending warning for the selected version and never runs the (missing) binary again.
-#[tokio::test(start_paused = true)]
-async fn the_dispatch_entry_uses_its_selection_and_start_time() {
-    let started = tokio::time::Instant::now();
-    tokio::time::advance(Duration::from_secs(26)).await;
-    let params = ProbeParams {
-        instance_id: "opencode".into(),
-        cwd: None,
-        launch: Some(goat2_engine_api::LaunchSpec {
-            binary: Some(PathBuf::from("/nonexistent/goat2-opencode-probe-test")),
-            ..Default::default()
-        }),
-        external: None,
-    };
-    let selected = Probed {
-        generation: Generation::V2,
-        version: "2.0.28".into(),
-    };
-    let report = crate::v2::probe(params, selected, started).await.unwrap();
-    let json = probe_json(&report);
-    assert_eq!(status(&report), "warning");
-    assert_eq!(json["version"], "2.0.28");
-    assert_eq!(json["installed"], true);
-    assert_eq!(json["message"], super::PENDING);
-    assert!(report.capabilities.is_some());
-}
-
 #[tokio::test]
 async fn a_startup_that_outlives_its_budget_is_a_warning_and_its_server_is_closed() {
     let fixture = Fixture::new(Script::default()).await;
