@@ -63,6 +63,15 @@ Baseline `origin/goat2` `3bcc0f7e955` (#5035, Step 1), merged with `08b12cd5830`
   3 failed, 1 passed (Pool off). GREEN: tray suite 51 passed.
 - New UI (`PoolBrainUi.test.tsx`, `poolBrain.test.ts`): 9 passed, including Pool off draws nothing and sends the
   same frames as an empty Bot home.
+- Review round 1 (Codex gpt-6.1-terra xhigh): APPROVE, no P0/P1, four P2s fixed forward with tests in
+  `93d1c1dc55e`: the failover field's schema accepted `null` (now `schemars(with)`, schema and serde both refuse
+  it); a fresh primary change could read as asleep until the new primary asked for the brain back (a failover now
+  shows only after two keeper reads in a row, `pool_view::confirm_failover`, and a set's own read shows none); the
+  card kept an old result after another client changed the primary; a dismissal came back when the store refused the
+  write. No round 2 (only P0/P1 open one, AGENTS.md "Review rules").
+- `pnpm -r typecheck` caught `pool_primary_set.machine: string` clashing with the `machine: MachineRef` routing field
+  generic code spreads over command bodies (`packages/v1/client-runtime/src/goat2/commandMethod.ts`); the field is
+  now `primary`.
 - Final-head gates are listed in the PR.
 - NOT RUN: a live two-desktop session with `GOAT2_POOL=1` (the switch stays off on the owner's machines).
 

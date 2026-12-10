@@ -119,7 +119,8 @@ describe("opening and notifications", () => {
   it("count the Pool main's thread as on screen in the Bot home under its machine-scoped key", () => {
     const state = travel();
     expect(threadsOnScreen(ui({ botId: "goat" }), state, MAIN)).toEqual([HOME_KEY]);
-    expect(threadsOnScreen(ui({ botId: null }), state, MAIN)).toEqual([HOME_KEY]);
+    // A bot id with no row falls back to the main row, which is the Pool main here.
+    expect(threadsOnScreen(ui({ botId: "gone" }), state, MAIN)).toEqual([HOME_KEY]);
   });
 
   it("Pool off: what is on screen and where a thread opens are unchanged", () => {
