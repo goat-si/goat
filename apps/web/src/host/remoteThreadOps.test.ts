@@ -415,5 +415,29 @@ describe("HostClient remote thread guard", () => {
     expect(sent[1]).not.toHaveProperty("machine");
     client.close();
   });
+
+  it("gates threadless remote listComposerSkills on remoteSkillsMcp (not remoteSkills)", async () => {
+    const remoteMachine = { nodeId: "mbp-hub", name: "jun's MacBook Pro" };
+    // Host with remoteSkills=true but remoteSkillsMcp=false must NOT send a threadless remote rescan
+    const panelOnly = connected();
+    const panelStatus = panelOnly.transport.sent.find((f): f is Extract<ClientFrame, { type: "subscribe_host_status" }> => f.type === "subscribe_host_status");
+    if (!panelStatus) throw new Error("expected subscribe_host_status");
+    panelOnly.transport.emit({ type: "host_status", subId: panelStatus.subId, remoteSkills: true, remoteSkillsMcp: false } as unknown as HostFrame);
+    expect(await panelOnly.client.listComposerSkills({ machine: remoteMachine })).toMatchObject({ ok: false, unsupported: true });
+    expect(panelOnly.transport.sent.some((f) => f.type === "rescan_global_skills")).toBe(false);
+    panelOnly.client.close();
+
+    // Host with remoteSkillsMcp=true sends threadless rescan_global_skills with machine
+    const { transport, client } = connected();
+    const statusSub = transport.sent.find((f): f is Extract<ClientFrame, { type: "subscribe_host_status" }> => f.type === "subscribe_host_status");
+    if (!statusSub) throw new Error("expected subscribe_host_status");
+    transport.emit({ type: "host_status", subId: statusSub.subId, remoteSkillsMcp: true } as unknown as HostFrame);
+    void client.listComposerSkills({ machine: remoteMachine });
+    const sent = transport.sent.filter((f) => f.type === "rescan_global_skills");
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({ machine: remoteMachine, includeBuiltIn: true });
+    expect(sent[0]).not.toHaveProperty("threadId");
+    client.close();
+  });
 });
 

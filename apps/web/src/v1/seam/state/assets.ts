@@ -9,7 +9,7 @@ import * as Cause from "effect/Cause";
 import { Atom, AsyncResult } from "effect/reactivity";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { activeTimelineThreadAtom, timelineHostAtom } from "../goat2/timeline/hostItems.ts";
-import { mintAssetResourceUrl } from "../goat2/timeline/assetUrl.ts";
+import { mintAssetResourceUrl, revokeMintedBlobUrl } from "../goat2/timeline/assetUrl.ts";
 
 interface AssetCreateTarget {
   readonly environmentId: EnvironmentId;
@@ -37,16 +37,23 @@ const createUrl = Atom.family((target: AssetCreateTarget) =>
     const cardCwd = scopedThreadId ? effectiveThreadCwd(client.getSnapshot().state.cards[scopedThreadId]) : null;
     const cwd = target.input.cwd ?? (resource._tag === "draft-workspace-file" ? resource.cwd : cardCwd ?? activeScope.cwd);
     let cancelled = false;
+    let mintedBlobUrl: string | null = null;
     get.addFinalizer(() => {
       cancelled = true;
+      revokeMintedBlobUrl(mintedBlobUrl);
+      mintedBlobUrl = null;
     });
     void mintAssetResourceUrl(client, resource, { threadId: scopedThreadId, cwd }).then(
       (minted) => {
-        if (cancelled) return;
+        if (cancelled) {
+          revokeMintedBlobUrl(minted?.url);
+          return;
+        }
         if (minted === null) {
           get.setSelf(AsyncResult.failure(Cause.fail(new Error("Asset is unavailable."))));
           return;
         }
+        mintedBlobUrl = minted.url;
         get.setSelf(
           AsyncResult.success({
             relativeUrl: minted.url,

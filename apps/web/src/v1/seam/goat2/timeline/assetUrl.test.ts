@@ -642,4 +642,32 @@ describe("native-app-icon asset URL resolution", () => {
       createObjectURL.mockRestore();
     }
   });
+
+  it("coerces active HTML/SVG MIME types to application/octet-stream on hosted-web workspace blob URLs", async () => {
+    const seenBlobs: Blob[] = [];
+    const createObjectURL = vi.spyOn(URL, "createObjectURL").mockImplementation((obj: Blob | MediaSource) => {
+      if (obj instanceof Blob) seenBlobs.push(obj);
+      return "blob:https://nightly.app.trygoat.ai/sanitized";
+    });
+    const penFetch = vi.fn<typeof fetch>().mockResolvedValue(new Response("<svg onload=alert(1)/>", {
+      status: 200,
+      headers: { "Content-Type": "image/svg+xml; charset=utf-8" },
+    }));
+    setHostedHttpSource(() => penFetch);
+    try {
+      const client = {
+        workspaceAssetUrl: vi.fn(async () => ({
+          ok: true,
+          value: { assetUrl: { relativeUrl: "/api/assets/tok456/icon.svg", expiresAt: Date.now() + 60_000 } },
+        })),
+      } as unknown as HostClient;
+      const minted = await mintWorkspaceAssetUrl(client, "/repo", "icon.svg");
+      expect(minted?.url).toBe("blob:https://nightly.app.trygoat.ai/sanitized");
+      expect(seenBlobs).toHaveLength(1);
+      expect(seenBlobs[0]?.type).toBe("application/octet-stream");
+    } finally {
+      setHostedHttpSource(null);
+      createObjectURL.mockRestore();
+    }
+  });
 });

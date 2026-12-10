@@ -278,7 +278,7 @@ export function ComputerUseAllowedAppsCard({
           ) : entries.length > 0 ? (
             <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
               {entries.map((entry) => {
-                const liveCard = cards[entry.threadId];
+                const liveCard = cards[entry.openKey];
                 const displayTitle = liveCard ? threadLabel(liveCard) : entry.title;
                 return (
                 <div

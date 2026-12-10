@@ -440,6 +440,7 @@ function useChatMarkdownState({
   const canUseShellActions =
     fileActions &&
     canOperateHost &&
+    !isRemoteThreadKey(threadRef?.threadId) &&
     canUseMarkdownFileShellActions(environmentId, remoteOpen.state.mode, remoteOpen.isResolved);
   const openMarkdownMedia = (
     source: string,

@@ -175,8 +175,13 @@ export abstract class HostClientSettings extends HostClientWatches {
     clientRequestId = newId(),
   ): Promise<ComposerSkillCatalogAnswer> {
     const target = input.threadId ? this.resolveThreadTarget(input.threadId, input.machine ?? undefined) : null;
+    if (target?.machine) {
+      if (this.hostFlags.remoteSkillsSupported !== true) return { ok: false, unsupported: true };
+    } else if (input.machine) {
+      // Threadless `rescan_global_skills` with `machine` routes through remote_settings (`remoteSkillsMcp`), not remote_panel (`remoteSkills`).
+      if (this.hostFlags.remoteSkillsMcp !== true) return { ok: false, unsupported: true };
+    }
     const remoteMachine = target?.machine ?? input.machine ?? null;
-    if (remoteMachine && this.hostFlags.remoteSkillsSupported !== true) return { ok: false, unsupported: true };
     const result = await this.forwardReadCommand(composerSkillsBody(input, target), clientRequestId);
     if (!result.ok) return refusedAnswer(result.error);
     const value = parseComposerSkillCatalog(result.value, remoteMachine ? undefined : input.cwd);

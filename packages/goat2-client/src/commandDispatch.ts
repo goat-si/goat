@@ -67,12 +67,19 @@ export function resolveTerminalScope(
     uniqueTracked = target;
   }
   if (uniqueTracked?.machine) return uniqueTracked;
+  let uniqueWatch: OptionalThreadScope | undefined;
   for (const watch of watches) {
     if (watch.terminalId === terminalId && watch.scope) {
       const fromWatch = resolveOptionalThreadScope(cards, watch.scope);
-      if (fromWatch?.machine) return fromWatch;
+      if (!fromWatch?.machine) continue;
+      if (uniqueWatch?.machine && uniqueWatch.machine.nodeId !== fromWatch.machine.nodeId) {
+        uniqueWatch = undefined;
+        break;
+      }
+      uniqueWatch = fromWatch;
     }
   }
+  if (uniqueWatch?.machine) return uniqueWatch;
   return {};
 }
 

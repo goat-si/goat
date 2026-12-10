@@ -281,7 +281,8 @@ export function ensureComposerSkillCatalogLoaded(
 }
 
 /** A thread (or new thread draft) on another machine reads that machine's skills when this host can (host status
- * remoteSkills): the catalog scope for that thread or machine, or undefined when this machine's own catalog applies. */
+ * `remoteSkills` for started threads, `remoteSkillsMcp` for threadless new-thread drafts): the catalog scope for that
+ * thread or machine, or undefined when this machine's own catalog applies. */
 export function useOwnerSkillsScope(
   client: HostClient | null | undefined,
   machine: { readonly nodeId: string } | null,
@@ -289,7 +290,10 @@ export function useOwnerSkillsScope(
 ): string | undefined {
   const on = useSyncExternalStore(
     (onChange) => (client && typeof client.watchHostStatus === "function" ? client.watchHostStatus(() => onChange()) : () => {}),
-    () => typeof client?.remoteSkills === "function" && client.remoteSkills() === true,
+    () =>
+      threadId !== null
+        ? typeof client?.remoteSkills === "function" && client.remoteSkills() === true
+        : typeof client?.remoteSkillsMcp === "function" && client.remoteSkillsMcp() === true,
     () => false,
   );
   if (machine === null || !on) return undefined;

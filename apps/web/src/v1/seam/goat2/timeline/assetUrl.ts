@@ -216,6 +216,21 @@ function resolveMintedUrl(relativeUrl: string, allowHtmlDataUrl: boolean): strin
   }
 }
 
+const ACTIVE_BLOB_MIME_TYPES = new Set([
+  "text/html",
+  "application/xhtml+xml",
+  "image/svg+xml",
+  "text/xml",
+  "application/xml",
+]);
+
+/** Revokes a `blob:` URL previously minted for hosted-web asset display. */
+export function revokeMintedBlobUrl(url: string | null | undefined): void {
+  if (url && url.startsWith("blob:") && typeof URL.revokeObjectURL === "function") {
+    URL.revokeObjectURL(url);
+  }
+}
+
 async function resolveHostedOrMintedUrl(relativeUrl: string, allowHtmlDataUrl: boolean): Promise<string | null> {
   const trimmed = relativeUrl.trim();
   if (!trimmed || CONTROL_CHAR_RE.test(trimmed)) return null;
@@ -231,8 +246,12 @@ async function resolveHostedOrMintedUrl(relativeUrl: string, allowHtmlDataUrl: b
     const response = await hosted.fetch(resolved.toString(), { method: "GET" });
     if (!response.ok) return null;
     const bytes = await response.arrayBuffer();
-    const contentType = response.headers.get("content-type")?.trim() || "application/octet-stream";
-    return URL.createObjectURL(new Blob([bytes], { type: contentType }));
+    const rawType = response.headers.get("content-type")?.trim() || "application/octet-stream";
+    const baseType = rawType.split(";", 1)[0]?.trim().toLowerCase() ?? "";
+    const safeType = !allowHtmlDataUrl && ACTIVE_BLOB_MIME_TYPES.has(baseType)
+      ? "application/octet-stream"
+      : rawType;
+    return URL.createObjectURL(new Blob([bytes], { type: safeType }));
   } catch {
     return null;
   }
@@ -376,7 +395,7 @@ export async function mintAssetResourceUrl(
     if (!result.ok) return null;
     const minted = (result.value as { assetUrl?: { relativeUrl?: unknown; expiresAt?: unknown } } | undefined)?.assetUrl;
     if (typeof minted?.relativeUrl !== "string" || typeof minted.expiresAt !== "number") return null;
-    const url = resolveMintedUrl(minted.relativeUrl, false);
+    const url = await resolveHostedOrMintedUrl(minted.relativeUrl, false);
     return url ? { url, expiresAt: minted.expiresAt, sourcePath: absPath, ...parseAssetMetadata(minted) } : null;
   }
   if (resource._tag === "draft-workspace-file") {
@@ -395,7 +414,7 @@ export async function mintAssetResourceUrl(
     if (source.kind === "attachment") {
       return mintThreadAssetUrl(client, source.threadId, source.attachmentId);
     }
-    const url = resolveMintedUrl(source.url, false);
+    const url = await resolveHostedOrMintedUrl(source.url, false);
     if (!url) return null;
     return { url, expiresAt: Date.now() + 3_600_000 };
   }

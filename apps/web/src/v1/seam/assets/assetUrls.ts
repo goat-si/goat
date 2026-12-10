@@ -11,7 +11,7 @@ import { useRenderPhase } from "../../../lib/renderPhase.ts";
 import { threadKey, threadKeyParts } from "../../../host/threadIdentity.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../goat2/environment.ts";
 import { filesThreadFolder } from "../goat2/files/hostFiles.ts";
-import { mintAssetResourceUrl, type MintedAssetUrl } from "../goat2/timeline/assetUrl.ts";
+import { mintAssetResourceUrl, revokeMintedBlobUrl, type MintedAssetUrl } from "../goat2/timeline/assetUrl.ts";
 import { useTimelineThreadId, useTimelineWorkspaceRoot } from "../goat2/timeline/threadContext.ts";
 
 export type AssetUrlState = (
@@ -318,32 +318,39 @@ export function useAssetUrls(
       const hit = assetUrlCache.get(key);
       if (hit?.kind === "failed") return [];
       if (hit?.kind === "ok" && isFresh(hit.value)) return [];
+      if (inFlightMints.has(key)) return [];
       return [{ key, resource }];
     });
     if (missing.length === 0) return;
 
-    let cancelled = false;
     const epoch = currentCacheEpoch();
-    void Promise.all(
-      missing.map(async ({ key, resource }) => {
-        const minted = await mintAssetResourceUrl(client, resource, {
-          threadId: resolveResourceThreadId(resource, timelineThreadId, environmentId),
-          cwd: resolveResourceCwd(resource, null, timelineCwd),
-        }).catch(() => null);
-        if (cancelled || epoch !== currentCacheEpoch()) return;
-        if (minted !== null) {
-          writeCached(key, minted, epoch);
-        } else {
-          writeFailed(key, epoch);
-        }
-      }),
-    );
-
-    return () => {
-      cancelled = true;
-    };
-    // Deps on purpose: keyed by the serialized resource signature and the cache version.
-  }, [signature, client, open, timelineThreadId, timelineCwd, version]);
+    for (const { key, resource } of missing) {
+      const promise: Promise<MintedAssetUrl | null> = mintAssetResourceUrl(client, resource, {
+        threadId: resolveResourceThreadId(resource, timelineThreadId, environmentId),
+        cwd: resolveResourceCwd(resource, null, timelineCwd),
+      })
+        .catch(() => null)
+        .then((minted) => {
+          if (epoch !== currentCacheEpoch()) {
+            revokeMintedBlobUrl(minted?.url);
+            return null;
+          }
+          if (minted !== null) {
+            writeCached(key, minted, epoch);
+          } else {
+            writeFailed(key, epoch);
+          }
+          return minted;
+        })
+        .finally(() => {
+          if (inFlightMints.get(key) === promise) {
+            inFlightMints.delete(key);
+          }
+        });
+      inFlightMints.set(key, promise);
+    }
+    // Deps on purpose: keyed by the serialized resource signature and connection; inFlightMints deduplicates across sibling completions.
+  }, [signature, client, open, timelineThreadId, timelineCwd]);
 
   // Recomputed when the keys or the cache version change (the cache and the clock live outside React): React Compiler
   // caches this call on its arguments, the same inputs the hand-kept ref cache compared before.
@@ -373,6 +380,7 @@ export function useAssetUrlRefresh(
     const epoch = currentCacheEpoch();
     const minted = await mintAssetResourceUrl(client, resource, { threadId, cwd, forceRefresh: true, revision: revision ?? null }).catch(() => null);
     if (epoch !== currentCacheEpoch() || client.getSnapshot().connection !== "open") {
+      revokeMintedBlobUrl(minted?.url);
       return null;
     }
     if (minted !== null) {

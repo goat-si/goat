@@ -101,6 +101,7 @@ export function BotsChannelsSettingsMain(props: BotsChannelsSettingsMainProps): 
   if (!scoped.openable) {
     return (
       <SettingsPageShell dataPage="bots-channels">
+        <SettingsScopeSentence compact />
         <div role="status" data-bots-remote-unavailable="" style={{ backgroundColor: SUBTLE, border: "1px solid " + BORDER, borderRadius: 12, padding: "10px 16px", ...text(13, INK) }}>
           {tr("settings.bot.remoteUnavailable", { machine })}
         </div>

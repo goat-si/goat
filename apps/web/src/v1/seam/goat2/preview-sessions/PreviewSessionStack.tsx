@@ -881,7 +881,11 @@ export function PreviewSessionStack({ threadId }: { readonly onOpenThread: (thre
     }
     if (!client) return;
     if (card?.machine && typeof client.command === "function") {
-      void Promise.resolve(client.command({ type: "resume_computer_use", machine: card.machine } as never)).catch(reportResumeError);
+      void Promise.resolve(client.command({ type: "resume_computer_use", machine: card.machine } as never))
+        .then((res) => {
+          if (res && !res.ok) reportResumeError(new Error(res.error?.message ?? "Failed to resume Computer Use."));
+        })
+        .catch(reportResumeError);
       return;
     }
     void Promise.resolve(client.resumeComputerUse()).catch(reportResumeError);

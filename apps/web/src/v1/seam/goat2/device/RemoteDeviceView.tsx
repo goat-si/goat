@@ -139,18 +139,21 @@ function RemoteDeviceState(props: {
   const [liveFrame, setLiveFrame] = useState<{ readonly key: string; readonly data: PhoneRelayFrame } | null>(null);
   const [frameError, setFrameError] = useState<string | null>(null);
   const [inputError, setInputError] = useState<string | null>(null);
-  const [frameBump, setFrameBump] = useState(0);
   const pointerStartRef = useRef<PointerStart | null>(null);
+  const refreshFrameRef = useRef<(() => void) | null>(null);
+  const machineNodeId = machineRef.nodeId;
+  const machineName = machineRef.name;
 
   // oxlint-disable-next-line goat/react-effect-budget -- read another machine's device state while the tab is shown and every few seconds (no device event stream crosses Pen 2)
   useEffect(() => {
     if (!visible) return;
+    const targetMachine: MachineRef = { nodeId: machineNodeId, name: machineName };
     let live = true;
     const read = async () => {
-      const result = await client.command({ type: "device_settings", request: { kind: "state" }, machine: machineRef } as never);
+      const result = await client.command({ type: "device_settings", request: { kind: "state" }, machine: targetMachine } as never);
       if (!live) return;
       if (!result.ok) {
-        setError(result.error?.message ?? webT("deviceUi.remoteReadFailed", { machine: machineLabel(machineRef) }));
+        setError(result.error?.message ?? webT("deviceUi.remoteReadFailed", { machine: machineLabel(targetMachine) }));
         return;
       }
       const value = (result.value as { deviceSettings?: unknown } | undefined)?.deviceSettings;
@@ -167,7 +170,7 @@ function RemoteDeviceState(props: {
       live = false;
       clearInterval(timer);
     };
-  }, [client, machineRef, visible]);
+  }, [client, machineNodeId, machineName, visible]);
 
   const deviceFor = (hostId: string, deviceId: string) =>
     state?.devices.find((device) => device.hostId === hostId && device.id === deviceId);
@@ -193,7 +196,12 @@ function RemoteDeviceState(props: {
 
   // oxlint-disable-next-line goat/react-effect-budget -- polls Pen 2 phoneFrame snapshots for the selected remote device while visible
   useEffect(() => {
-    if (!visible || !activeKey || !activeDeviceId || !activeHostId || state?.hostStatus === "disabled") return;
+    if (!visible || !activeKey || !activeDeviceId || !activeHostId || state?.hostStatus === "disabled") {
+      refreshFrameRef.current = null;
+      setLiveFrame(null);
+      return;
+    }
+    const targetMachine: MachineRef = { nodeId: machineNodeId, name: machineName };
     let live = true;
     let inFlight = false;
     const readFrame = () => {
@@ -203,11 +211,12 @@ function RemoteDeviceState(props: {
         .command({
           type: "device_settings",
           request: { kind: "phoneFrame", hostId: activeHostId, deviceId: activeDeviceId },
-          machine: machineRef,
+          machine: targetMachine,
         } as never)
         .then((result) => {
           if (!live) return;
           if (!result.ok) {
+            setLiveFrame(null);
             setFrameError(result.error?.message ?? webT("deviceUi.streamError"));
             return;
           }
@@ -215,24 +224,33 @@ function RemoteDeviceState(props: {
           if (parsed) {
             setLiveFrame({ key: activeKey, data: parsed });
             setFrameError(null);
+          } else {
+            setLiveFrame(null);
+            setFrameError(webT("deviceUi.streamError"));
           }
         })
         .catch(() => {
-          if (live) setFrameError(webT("deviceUi.streamError"));
+          if (live) {
+            setLiveFrame(null);
+            setFrameError(webT("deviceUi.streamError"));
+          }
         })
         .finally(() => {
           inFlight = false;
         });
     };
-    void readFrame();
+    refreshFrameRef.current = readFrame;
+    readFrame();
     const timer = setInterval(() => {
-      if (typeof document === "undefined" || document.visibilityState === "visible") void readFrame();
+      if (typeof document === "undefined" || document.visibilityState === "visible") readFrame();
     }, REMOTE_PHONE_FRAME_POLL_MS);
     return () => {
       live = false;
+      refreshFrameRef.current = null;
       clearInterval(timer);
+      setLiveFrame(null);
     };
-  }, [client, machineRef, visible, activeKey, activeHostId, activeDeviceId, state?.hostStatus, frameBump]);
+  }, [client, machineNodeId, machineName, visible, activeKey, activeHostId, activeDeviceId, state?.hostStatus]);
 
   const sendInput = (input: PhoneRelayInput) => {
     if (!activeTarget) return;
@@ -240,7 +258,7 @@ function RemoteDeviceState(props: {
       .command({
         type: "device_settings",
         request: { kind: "phoneInput", hostId: activeTarget.hostId, deviceId: activeTarget.deviceId, input },
-        machine: machineRef,
+        machine: { nodeId: machineNodeId, name: machineName },
       } as never)
       .then((result) => {
         if (!result.ok) {
@@ -248,7 +266,7 @@ function RemoteDeviceState(props: {
           return;
         }
         setInputError(null);
-        setFrameBump((n) => n + 1);
+        refreshFrameRef.current?.();
       });
   };
 

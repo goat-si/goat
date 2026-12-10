@@ -145,4 +145,55 @@ describe("RemoteDeviceView live phone relay", () => {
     expect(container.querySelector("[data-remote-device-secure]")).not.toBeNull();
     expect(container.querySelector("[data-remote-device-screen] img")).toBeNull();
   });
+
+  it("clears stale pixels fail-closed and shows frameError when a subsequent phoneFrame fails", async () => {
+    let failFrames = false;
+    const command = vi.fn(async (body: { request: { kind: string } }) => {
+      if (body.request.kind === "state") {
+        return {
+          ok: true,
+          value: {
+            deviceSettings: {
+              hostStatus: "ready",
+              devices: [{ id: "sim-1", hostId: "local", name: "iPhone 18", platform: "ios", physical: false, booted: true, version: "27.3" }],
+              sessions: [{ threadId: "thr_3", hostId: "local", deviceId: "sim-1", platform: "ios" }],
+            },
+          },
+        };
+      }
+      if (body.request.kind === "phoneInput") {
+        failFrames = true;
+        return { ok: true, value: { deviceSettings: { ok: true } } };
+      }
+      if (failFrames) {
+        return { ok: false, error: { code: "forbidden", message: "Remote Live Access turned off" } };
+      }
+      return {
+        ok: true,
+        value: {
+          deviceSettings: {
+            secureScreen: false,
+            frame: { mimeType: "image/jpeg", dataBase64: "/9j/4AAQSkZJRg==", width: 390, height: 844 },
+          },
+        },
+      };
+    });
+    mockClient.current = { command };
+
+    act(() => {
+      root.render(createElement(RemoteDeviceView, { machine: studio, threadId: "thr_3", visible: true }));
+    });
+    await flushMicrotasks();
+    expect(container.querySelector("[data-remote-device-screen] img")).not.toBeNull();
+
+    // Trigger post-input frame refresh which now fails with Remote Live Access off
+    const homeBtn = container.querySelector('button[aria-label="Home"]') as HTMLButtonElement;
+    act(() => {
+      homeBtn.click();
+    });
+    await flushMicrotasks();
+
+    expect(container.querySelector("[data-remote-device-screen] img")).toBeNull();
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain("Remote Live Access turned off");
+  });
 });
