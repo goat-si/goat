@@ -714,6 +714,14 @@ pub fn bot_of_thread(host: &Host, thread: &goat2_contracts::ThreadId) -> Option<
 }
 
 /// The bot whose own session thread (its first tab) this is; None for a chat tab.
+#[cfg(any(test, feature = "test-support"))]
+pub fn test_primary_bot_of_thread(
+    host: &Host,
+    thread: &goat2_contracts::ThreadId,
+) -> Option<BotProfile> {
+    primary_bot_of_thread(host, thread)
+}
+
 pub(crate) fn primary_bot_of_thread(
     host: &Host,
     thread: &goat2_contracts::ThreadId,

@@ -19,13 +19,13 @@ use goat2_contracts::{
 };
 
 use crate::core::Host;
-pub use goat2_host_core::bot::tools::{
-    SWITCH_ENV, pending_remote_cancels, remote_dispatch_for_tests, retry_remote_cancels,
-};
 
 /// v1 `BotToolNameList` (`botProfile.ts:27-29`): at most 256 names, each at most 256 characters.
 pub const MAX_NAMES: usize = 256;
 pub const MAX_NAME_CHARS: usize = 256;
+/// The switch that turns bot tool limits on ([crate::core::HostOptions::bot_tools_enabled]).
+pub const SWITCH_ENV: &str = "GOAT2_BOT_TOOLS";
+
 /// v1 `task.cancelled` reason (`channelBotToolRevocation.ts:31`).
 pub fn stopped_reason(bot: &BotProfile) -> String {
     format!("Stopped: {}'s tools changed", bot.name)
@@ -77,7 +77,8 @@ pub(crate) fn refusal(host: &Host, card: &ThreadCard) -> Option<String> {
     }
     let id = card.engine.provider_instance_id.as_str();
     let destination = host
-        .providers_service()
+        .inner
+        .providers
         .instance(id)
         .and_then(|i| i.display_name.clone())
         .unwrap_or_else(|| id.to_owned());
@@ -90,7 +91,7 @@ pub(crate) fn refusal(host: &Host, card: &ThreadCard) -> Option<String> {
 /// The stop reason for work launched from `thread` when that thread's bot has narrowed tools
 /// (a remote launch that answered after the narrowing, S1b).
 pub(crate) fn narrowed_reason(host: &Host, thread: &goat2_contracts::ThreadId) -> Option<String> {
-    let card = host.store().card(thread)?;
+    let card = host.inner.store.card(thread)?;
     let bot = owner(host, &card)?;
     BotTools::narrowed(None, bot.tools.as_ref()).then(|| stopped_reason(&bot))
 }
@@ -108,7 +109,8 @@ pub(crate) fn narrowed_reason(host: &Host, thread: &goat2_contracts::ThreadId) -
 pub(crate) async fn stop_running(host: &Host, bot: &BotProfile) -> Vec<goat2_contracts::ThreadId> {
     let reason = stopped_reason(bot);
     let owned: Vec<ThreadCard> = host
-        .store()
+        .inner
+        .store
         .cards()
         .into_iter()
         .filter(|c| owner(host, c).is_some_and(|b| b.bot_id == bot.bot_id))
@@ -132,13 +134,12 @@ pub(crate) async fn stop_running(host: &Host, bot: &BotProfile) -> Vec<goat2_con
             Ok(outcome) if outcome.cancelled => stopped.push(card.id.clone()),
             Ok(_) => {}
             Err(refusal) => {
-                tracing::warn!(target: "goat2_host_core::bot::tools", thread = %card.id, bot = %bot.bot_id, reason = %refusal.message, "could not stop a thread after the bot's tools changed");
+                tracing::warn!(thread = %card.id, bot = %bot.bot_id, reason = %refusal.message, "could not stop a thread after the bot's tools changed");
             }
         }
     }
     let origins: HashSet<goat2_contracts::ThreadId> = owned.into_iter().map(|c| c.id).collect();
-    let (queued, _saved) = goat2_host_core::bot::tools::queue_cancels_from(
-        host,
+    let (queued, _saved) = host.inner.mesh.remote_dispatch().queue_cancels_from(
         &origins,
         &reason,
         Some(StoppedBy::ToolsChanged),
@@ -161,7 +162,8 @@ pub(crate) async fn stop_running(host: &Host, bot: &BotProfile) -> Vec<goat2_con
 pub(crate) async fn stop_for_capabilities(host: &Host, bot: &BotProfile) -> Result<(), String> {
     let reason = format!("Stopped: {}'s capabilities changed", bot.name);
     let mut owned: Vec<(usize, ThreadCard)> = host
-        .store()
+        .inner
+        .store
         .cards()
         .into_iter()
         .filter_map(|card| capability_depth(host, &card, bot).map(|depth| (depth, card)))
@@ -187,12 +189,11 @@ pub(crate) async fn stop_for_capabilities(host: &Host, bot: &BotProfile) -> Resu
             .await
         {
             failed = true;
-            tracing::warn!(target: "goat2_host_core::bot::tools", thread = %card.id, bot = %bot.bot_id, reason = %refusal.message, "could not stop a thread after capabilities narrowed");
+            tracing::warn!(thread = %card.id, bot = %bot.bot_id, reason = %refusal.message, "could not stop a thread after capabilities narrowed");
         }
     }
     let origins: HashSet<_> = owned.into_iter().map(|(_, card)| card.id).collect();
-    let (queued, _) = goat2_host_core::bot::tools::queue_cancels_from(
-        host,
+    let (queued, _) = host.inner.mesh.remote_dispatch().queue_cancels_from(
         &origins,
         &reason,
         Some(StoppedBy::CapabilitiesChanged),
@@ -248,8 +249,32 @@ fn capability_depth(host: &Host, card: &ThreadCard, bot: &BotProfile) -> Option<
         pending.extend(
             parents
                 .into_iter()
-                .filter_map(|id| host.store().card(&id).map(|card| (card, depth + 1))),
+                .filter_map(|id| host.inner.store.card(&id).map(|card| (card, depth + 1))),
         );
     }
     direct_bot_id.then_some(0)
+}
+
+/// Try every queued remote cancel of narrowed bots now, whatever its backoff (tests, and a
+/// person's retry); a failure still backs off from now.
+pub async fn retry_remote_cancels(host: &Host) {
+    crate::mcp::remote_dispatch::run_pending_cancels(
+        host,
+        chrono::Utc::now().timestamp_millis(),
+        true,
+    )
+    .await;
+}
+
+/// Tests only: the host's remote dispatch service (legacy-peer and lost-answer hooks).
+#[doc(hidden)]
+pub fn remote_dispatch_for_tests(
+    host: &Host,
+) -> std::sync::Arc<crate::mcp::remote_dispatch::RemoteDispatchService> {
+    host.inner.mesh.remote_dispatch().clone()
+}
+
+/// How many remote cancels still wait to reach their machine.
+pub fn pending_remote_cancels(host: &Host) -> usize {
+    host.inner.mesh.remote_dispatch().pending_cancels().len()
 }

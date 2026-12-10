@@ -8,12 +8,11 @@ use async_trait::async_trait;
 use goat2_contracts::pool_replica::{PoolReplica, PoolReplicaAck};
 use goat2_contracts::{
     BotChatTabAction, BotId, BotProposal, CommandError, CommandValue, EngineRef, InputId,
-    InputSource, LogLine, ModelSelection, NotifyKind, PoolBrainStatus, PoolMainBot,
-    PoolPrimaryResult, QueuedInput, RunId, RunOutcome, ThreadCard, ThreadId, ThreadKind,
+    InputSource, LogLine, NotifyKind, PoolBrainStatus, PoolMainBot, PoolPrimaryResult, QueuedInput,
+    RunId, RunOutcome, ThreadCard, ThreadId, ThreadKind,
 };
 
 use super::super::brief::HandoffContext;
-use super::super::commands::BotChange;
 use super::super::fast_tier::TurnTier;
 use super::super::pool_brain::{BrainPermit, BrainRefusal, PeerFenceRefusal};
 use super::super::pool_sync::ReplicaRefusal;
@@ -195,14 +194,6 @@ impl BotRuntime for NoBots {
         surface_refused()
     }
 
-    fn tool_refusal(&self, _: &Host, _: &ThreadCard) -> Option<String> {
-        None
-    }
-
-    fn narrowed_reason(&self, _: &Host, _: &ThreadId) -> Option<String> {
-        None
-    }
-
     fn serves_rows(&self, _: &Host) -> bool {
         false
     }
@@ -340,57 +331,16 @@ impl BotRuntime for NoBots {
         Ok(())
     }
 
+    async fn proposals_forget_creation(&self, _: &Host, _: &BotId) -> Result<(), String> {
+        Ok(())
+    }
+
     async fn notes_read(&self, _: &Host, _: &Caller, _: BotNotesReadArgs) -> SurfaceResult {
         surface_refused()
     }
 
     async fn notes_change(&self, _: &Host, _: &Caller, _: BotNotesChangeArgs) -> SurfaceResult {
         surface_refused()
-    }
-
-    async fn apply_bot_model_selection(
-        &self,
-        _: &Host,
-        _: &ThreadId,
-        _: &ModelSelection,
-    ) -> Result<ModelSelection, CommandError> {
-        Err(refused())
-    }
-
-    async fn update_bot_with_memory_isolation(
-        &self,
-        _: &Host,
-        _: &BotId,
-        _: BotChange,
-        _: Option<bool>,
-    ) -> CommandReply {
-        Err(refused())
-    }
-
-    async fn archive_bot(&self, _: &Host, _: &BotId) -> CommandReply {
-        Err(refused())
-    }
-
-    async fn restore_bot(&self, _: &Host, _: &BotId) -> CommandReply {
-        Err(refused())
-    }
-
-    async fn delete_bot(&self, _: &Host, _: &BotId) -> CommandReply {
-        Err(refused())
-    }
-
-    async fn list_bot_notes(&self, _: &Host, _: &BotId) -> CommandReply {
-        Err(refused())
-    }
-
-    async fn write_bot_notes(
-        &self,
-        _: &Host,
-        _: &BotId,
-        _: String,
-        _: Option<String>,
-    ) -> CommandReply {
-        Err(refused())
     }
 
     async fn bot_chat_tab(&self, _: &Host, _: &BotId, _: BotChatTabAction) -> CommandReply {

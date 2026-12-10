@@ -29,7 +29,7 @@ async fn held_worker() -> HeldWorker {
     .await;
     let bot = fx.host.bots_snapshot()[0].clone();
     let worker = worker_of(&fx.host, &fx.dir, &bot.session_thread_id, "Bot worker");
-    let cards = fx.host.cards_tx().subscribe();
+    let cards = fx.host.inner.cards_tx.subscribe();
     let hold = fx.fake.hold_all_turn_starts();
     send_input(&fx.host, &worker).await;
     let run = tokio::time::timeout(HANG_GUARD, armed_rx.recv())

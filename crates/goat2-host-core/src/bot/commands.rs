@@ -4,16 +4,13 @@
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
 
-use goat2_contracts::{BotId, BotRole, LogEvent, ModelSelection, ThreadChanged, ThreadId};
+use goat2_contracts::{BotFace, BotId, BotRole, LogEvent, ModelSelection, ThreadChanged, ThreadId};
 use serde::{Deserialize, Serialize};
 
-use super::{mcp::NOTES_LOCK, notes, registry};
+use super::{attention, mcp::NOTES_LOCK, notes, registry};
 use crate::api::{CommandReply, CommandValue, Reason, command_error};
 use crate::core::Host;
 use crate::core::actor::{Msg, QueueEdit};
-pub use goat2_host_core::bot::commands::{
-    BotChange, backups_refused, check_bot_runtime_mode, mark_read, thread_runtime_mode,
-};
 
 const ARCHIVED_ROUTINES_FILE: &str = "archived-routines.json";
 
@@ -23,7 +20,7 @@ static BOT_LIFECYCLE_LOCKS: LazyLock<
     std::sync::Mutex<HashMap<BotId, Arc<tokio::sync::Mutex<()>>>>,
 > = LazyLock::new(Default::default);
 
-pub(crate) async fn lock_bot_lifecycle(bot_id: &BotId) -> tokio::sync::OwnedMutexGuard<()> {
+pub async fn lock_bot_lifecycle(bot_id: &BotId) -> tokio::sync::OwnedMutexGuard<()> {
     let lock = {
         let mut map = BOT_LIFECYCLE_LOCKS
             .lock()
@@ -122,7 +119,7 @@ fn unarchive_bot_session_thread(
     host: &Host,
     thread_id: &ThreadId,
 ) -> Result<(), crate::api::CommandError> {
-    let store = &host.store();
+    let store = &host.inner.store;
     let Some(card) = store.card(thread_id) else {
         return Ok(());
     };
@@ -145,6 +142,23 @@ fn unarchive_bot_session_thread(
     host.append(thread_id, clear())
         .map_err(|e| command_error(Reason::Internal, e.to_string()))?;
     Ok(())
+}
+
+/// `update_bot` fields (None = unchanged; `instructions: Some("")` clears them).
+pub(crate) struct BotChange {
+    pub name: Option<String>,
+    pub purpose: Option<String>,
+    pub face: Option<BotFace>,
+    pub default_model_selection: Option<ModelSelection>,
+    pub instructions: Option<String>,
+    pub capabilities: Option<goat2_contracts::bot::BotSessionCapabilities>,
+    /// `update_bot.tools` ([super::tools]); None = unchanged.
+    pub tools: Option<goat2_contracts::BotTools>,
+    /// Replaces `BotProfile.approved_fallbacks` when present.
+    pub approved_fallbacks: Option<Vec<goat2_contracts::ApprovedFallback>>,
+    /// `update_bot.runtimeMode`: the bot thread's runtime mode, applied to its own thread and
+    /// saved as `BotProfile.runtime_mode`; None = unchanged.
+    pub runtime_mode: Option<goat2_contracts::RuntimeMode>,
 }
 
 fn apply_memory_capabilities(
@@ -193,14 +207,14 @@ pub(crate) async fn apply_bot_model_selection(
     thread_id: &ThreadId,
     selection: &ModelSelection,
 ) -> Result<ModelSelection, crate::api::CommandError> {
-    let Some(card) = host.store().card(thread_id) else {
+    let Some(card) = host.inner.store.card(thread_id) else {
         return Err(command_error(Reason::ThreadNotFound, "thread not found"));
     };
     let current = card.engine.provider_instance_id.to_string();
     let wanted = selection.instance_id.to_string();
     let cross_provider = wanted != current;
     if cross_provider {
-        match host.providers_service().instance(&wanted) {
+        match host.inner.providers.instance(&wanted) {
             None => {
                 return Err(command_error(
                     Reason::InvalidRequest,
@@ -216,7 +230,8 @@ pub(crate) async fn apply_bot_model_selection(
             Some(_) => {}
         }
         if let Some(other) = host
-            .providers_service()
+            .inner
+            .providers
             .model_elsewhere(&wanted, &selection.model)
         {
             let (to, theirs) = crate::core::commands::provider_names(host, &wanted, &other);
@@ -229,7 +244,8 @@ pub(crate) async fn apply_bot_model_selection(
             ));
         }
     } else if let Some(other) = host
-        .providers_service()
+        .inner
+        .providers
         .model_elsewhere(&current, &selection.model)
     {
         let (own, theirs) = crate::core::commands::provider_names(host, &current, &other);
@@ -266,7 +282,8 @@ pub(crate) async fn apply_bot_model_selection(
             Err(_)
                 if cross_provider
                     && host
-                        .store()
+                        .inner
+                        .store
                         .card(thread_id)
                         .is_some_and(|c| crate::core::commands::thread_started(host, &c)) =>
             {
@@ -411,7 +428,9 @@ pub(crate) async fn update_bot_with_memory_isolation(
         || change.tools.is_some()
     {
         Some(
-            host.memory_service()
+            host.inner
+                .secrets
+                .memory()
                 .send_fence_pause()
                 .await
                 .ok_or_else(|| {
@@ -435,7 +454,9 @@ pub(crate) async fn update_bot_with_memory_isolation(
     let caps_changed = before_caps != super::capabilities::effective_bot_capabilities(&candidate)
         || before_explicit != candidate.capabilities.is_some();
     if caps_changed {
-        host.memory_service()
+        host.inner
+            .secrets
+            .memory()
             .invalidate_capability_policy()
             .map_err(|e| command_error(Reason::Internal, e))?;
     }
@@ -502,6 +523,38 @@ pub(crate) async fn update_bot_with_memory_isolation(
         bot: Some(Box::new(updated)),
         ..Default::default()
     })
+}
+
+/// Why a bot's backup models refuse a change, for a person.
+pub(crate) fn backups_refused(why: &str) -> String {
+    format!("the bot's backup models do not fit this model: {why}; change or remove them first")
+}
+
+/// A bot's runtime mode must be one this host knows: an unknown one has no approval policy, so it
+/// is refused before anything changes (a thread created by this host never runs one).
+#[allow(clippy::result_large_err)] // reason: the contracts CommandError, as core/commands.rs change()
+pub(crate) fn check_bot_runtime_mode(
+    mode: Option<&goat2_contracts::RuntimeMode>,
+) -> Result<(), crate::api::CommandError> {
+    match mode {
+        Some(goat2_contracts::RuntimeMode::Unknown(other)) => Err(command_error(
+            Reason::InvalidRequest,
+            format!("unknown runtime mode {other}"),
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// Moves the bot's own thread to `mode` through its actor (as `change_thread` does), unless it
+/// The runtime mode a bot's thread runs with now. A profile saves this (never the mode a request
+/// asked for), so concurrent changes settle on what the thread actually took.
+pub(crate) fn thread_runtime_mode(
+    host: &Host,
+    thread_id: &goat2_contracts::ThreadId,
+) -> Option<goat2_contracts::RuntimeMode> {
+    host.store()
+        .card(thread_id)
+        .map(|card| card.engine.runtime_mode)
 }
 
 /// Moves the bot's own thread to `mode` through its actor (as `change_thread` does), unless it
@@ -607,11 +660,27 @@ pub(crate) async fn write_bot_notes(
     })
 }
 
+#[allow(clippy::result_large_err)] // the contracts CommandError, as core/commands.rs change()
+pub(crate) fn mark_read(host: &Host, thread: &ThreadId, seq: u64) -> CommandReply {
+    attention::mark_read(host, thread, seq)
+        .ok_or_else(|| command_error(Reason::ThreadNotFound, "thread not found"))?;
+    // A subscriber whose link was down now (a phone, another machine's card link) resumes from a
+    // cursor this cardSeq-less change is at or past: it is sent again then (ws cards_answer).
+    // Recorded before the publish, so a subscriber starting between the two cannot miss both.
+    host.note_read_refreshed(thread);
+    // Published under the thread's publish lock, so never after a delete's CardRemoved.
+    host.publish_refreshed(thread);
+    Ok(CommandValue {
+        thread_id: Some(thread.clone()),
+        ..Default::default()
+    })
+}
+
 /// Archive a member bot: marks `archived_at` FIRST so concurrent inputs/firings fail closed,
 /// then stops active runs, cancels queued inputs, pauses bound scheduled tasks (persisting their
 /// IDs recoverably before pausing), and archives its session thread (kept read-only).
 /// Fails closed for the main bot.
-pub(crate) async fn archive_bot(host: &Host, bot_id: &BotId) -> CommandReply {
+pub async fn archive_bot(host: &Host, bot_id: &BotId) -> CommandReply {
     let _lifecycle = lock_bot_lifecycle(bot_id).await;
     let bot = host
         .bot(bot_id)
@@ -650,7 +719,7 @@ pub(crate) async fn archive_bot(host: &Host, bot_id: &BotId) -> CommandReply {
     //    a hold the user had set manually prior to archiving.
     let mut stored = load_archived_routines(host, bot_id);
     let mut stored_dirty = false;
-    if host.store().card(&thread_id).is_some() {
+    if host.inner.store.card(&thread_id).is_some() {
         let was_held = host.is_queue_held(&thread_id);
         let _ = crate::core::commands::ask(host, &thread_id, |tx| Msg::Stop {
             hold: true,
@@ -661,7 +730,7 @@ pub(crate) async fn archive_bot(host: &Host, bot_id: &BotId) -> CommandReply {
             stored.held_queue_by_archive = true;
             stored_dirty = true;
         }
-        if let Some(fold) = host.store().fold(&thread_id) {
+        if let Some(fold) = host.inner.store.fold(&thread_id) {
             for queued in fold.queued_inputs {
                 let input_id = queued.input_id;
                 let _ = crate::core::commands::ask(host, &thread_id, |tx| {
@@ -677,7 +746,7 @@ pub(crate) async fn archive_bot(host: &Host, bot_id: &BotId) -> CommandReply {
     //    refused while the bot is archived (bot_of_thread finds the bot through every tab).
     for tab in &bot.chat_tabs {
         let tab_id = &tab.thread_id;
-        if host.store().card(tab_id).is_none() {
+        if host.inner.store.card(tab_id).is_none() {
             continue;
         }
         let was_held = host.is_queue_held(tab_id);
@@ -690,7 +759,7 @@ pub(crate) async fn archive_bot(host: &Host, bot_id: &BotId) -> CommandReply {
             stored.held_tab_queues.push(tab_id.clone());
             stored_dirty = true;
         }
-        if let Some(fold) = host.store().fold(tab_id) {
+        if let Some(fold) = host.inner.store.fold(tab_id) {
             for queued in fold.queued_inputs {
                 let input_id = queued.input_id;
                 let _ = crate::core::commands::ask(host, tab_id, |tx| {
@@ -737,7 +806,8 @@ pub(crate) async fn archive_bot(host: &Host, bot_id: &BotId) -> CommandReply {
 
     // 4. Archive the bot's session thread (kept read-only until restore).
     if host
-        .store()
+        .inner
+        .store
         .card(&thread_id)
         .is_some_and(|c| c.archived_at.is_none())
     {
@@ -756,7 +826,7 @@ pub(crate) async fn archive_bot(host: &Host, bot_id: &BotId) -> CommandReply {
 /// tasks FIRST, keeping `archived_at` intact on failure so retries heal cleanly, and clears
 /// `archived_at` LAST. Even when `archived_at` is already `None`, drains any leftover
 /// `archived-routines.json` and ensures the session thread is unarchived.
-pub(crate) async fn restore_bot(host: &Host, bot_id: &BotId) -> CommandReply {
+pub async fn restore_bot(host: &Host, bot_id: &BotId) -> CommandReply {
     let _lifecycle = lock_bot_lifecycle(bot_id).await;
     let bot = host
         .bot(bot_id)
@@ -800,11 +870,11 @@ pub(crate) async fn restore_bot(host: &Host, bot_id: &BotId) -> CommandReply {
     }
 
     // 3. Release queue hold only if archive_bot itself placed it.
-    if stored.held_queue_by_archive && host.store().card(&thread_id).is_some() {
+    if stored.held_queue_by_archive && host.inner.store.card(&thread_id).is_some() {
         let _ = crate::core::commands::ask(host, &thread_id, Msg::ResumeQueue).await;
     }
     for tab_id in &stored.held_tab_queues {
-        if host.store().card(tab_id).is_some() {
+        if host.inner.store.card(tab_id).is_some() {
             let _ = crate::core::commands::ask(host, tab_id, Msg::ResumeQueue).await;
         }
     }
@@ -833,7 +903,7 @@ pub(crate) async fn restore_bot(host: &Host, bot_id: &BotId) -> CommandReply {
 /// Permanently delete an archived member bot, its notes and session metadata, any scheduled tasks
 /// bound to its session thread, and its session thread.
 /// Fails closed for the main bot and for active (non-archived) member bots.
-pub(crate) async fn delete_bot(host: &Host, bot_id: &BotId) -> CommandReply {
+pub async fn delete_bot(host: &Host, bot_id: &BotId) -> CommandReply {
     let lifecycle = lock_bot_lifecycle(bot_id).await;
     let bot = host
         .bot(bot_id)
@@ -870,7 +940,8 @@ pub(crate) async fn delete_bot(host: &Host, bot_id: &BotId) -> CommandReply {
         .chain(bot.chat_tabs.iter().map(|t| t.thread_id.clone()))
         .collect();
     let running = chats.iter().any(|chat| {
-        host.store()
+        host.inner
+            .store
             .fold(chat)
             .is_some_and(|f| f.active_run_id.is_some())
             || host
@@ -891,7 +962,7 @@ pub(crate) async fn delete_bot(host: &Host, bot_id: &BotId) -> CommandReply {
 
     // Delete the bot's chat tabs (#4246), then its session thread, cleanly if they still exist.
     for chat in chats.iter().rev() {
-        if host.store().card(chat).is_some()
+        if host.inner.store.card(chat).is_some()
             && let Err(refusal) = host.delete_thread(chat).await
             && refusal.code != Reason::ThreadNotFound
         {
@@ -904,7 +975,9 @@ pub(crate) async fn delete_bot(host: &Host, bot_id: &BotId) -> CommandReply {
     // derived bot-notes SQLite partition is removed cleanly.
     let bot_mem_prefix = format!("bots/{}/", bot_id.as_str());
     let mut bot_mem_paths: std::collections::BTreeSet<String> = host
-        .memory_service()
+        .inner
+        .secrets
+        .memory()
         .list_files(Some(bot_mem_prefix.clone()), true)
         .await
         .unwrap_or_default()
@@ -917,7 +990,9 @@ pub(crate) async fn delete_bot(host: &Host, bot_id: &BotId) -> CommandReply {
     }
     for rel_path in bot_mem_paths {
         if let Err(err) = host
-            .memory_service()
+            .inner
+            .secrets
+            .memory()
             .forget(goat2_memory::ForgetRequest {
                 memory_id: None,
                 sentence: None,
@@ -928,15 +1003,17 @@ pub(crate) async fn delete_bot(host: &Host, bot_id: &BotId) -> CommandReply {
             })
             .await
         {
-            tracing::warn!(target: "goat2_host_core::bot::commands", bot = %bot_id, path = %rel_path, %err, "failed to purge deleted bot memory file");
+            tracing::warn!(bot = %bot_id, path = %rel_path, %err, "failed to purge deleted bot memory file");
         }
     }
     let _ = host
-        .memory_service()
+        .inner
+        .secrets
+        .memory()
         .remove_bot_notes_index(bot_id.as_str().to_owned())
         .await;
     if let Ok(bot_mem_dir) = goat2_memory::paths::resolve_no_symlinks(
-        host.memory_service().memory_root(),
+        host.inner.secrets.memory().memory_root(),
         std::path::Path::new("bots").join(bot_id.as_str()).as_path(),
     ) && bot_mem_dir.exists()
     {
@@ -982,7 +1059,7 @@ mod tests {
         host.set_mcp_url("http://127.0.0.1:1/mcp".into());
         host.start(&[]).await.unwrap();
         let thread = host.bots_snapshot()[0].session_thread_id.clone();
-        let mut rx = host.cards_tx().subscribe();
+        let mut rx = host.inner.cards_tx.subscribe();
         // mark_read has seen the card...
         assert!(super::attention::mark_read(&host, &thread, 1).is_some());
         // ...then the thread is deleted before the refresh goes out.
@@ -1183,7 +1260,7 @@ mod tests {
         .await
         .expect("write note before archive");
 
-        let mut rx = host.cards_tx().subscribe();
+        let mut rx = host.inner.cards_tx.subscribe();
         let archived_reply = run_cmd(
             &host,
             goat2_contracts::ClientFrame::ArchiveBot {
@@ -1200,7 +1277,8 @@ mod tests {
         assert_eq!(archived_reply.bot_id, Some(bot_id.clone()));
         assert_eq!(archived_reply.thread_id, Some(thread_id.clone()));
         assert!(
-            host.store()
+            host.inner
+                .store
                 .card(&thread_id)
                 .expect("session thread kept")
                 .archived_at
@@ -1442,7 +1520,7 @@ mod tests {
         drop(host);
         let host = open_test_host(dir.path()).await;
 
-        let mut rx = host.cards_tx().subscribe();
+        let mut rx = host.inner.cards_tx.subscribe();
         let restored_reply = run_cmd(
             &host,
             goat2_contracts::ClientFrame::RestoreBot {
@@ -1462,7 +1540,8 @@ mod tests {
                 .is_none()
         );
         assert!(
-            host.store()
+            host.inner
+                .store
                 .card(&thread_id)
                 .expect("session thread exists")
                 .archived_at
@@ -1649,7 +1728,7 @@ mod tests {
         .await
         .expect("archive before delete");
 
-        let mut rx = host.cards_tx().subscribe();
+        let mut rx = host.inner.cards_tx.subscribe();
         let deleted_reply = run_cmd(
             &host,
             goat2_contracts::ClientFrame::DeleteBot {
@@ -1686,7 +1765,7 @@ mod tests {
                 .exists(),
             "delete_bot must remove canonical memory/bots/<id>/ directory"
         );
-        assert!(host.store().card(&thread_id).is_none());
+        assert!(host.inner.store.card(&thread_id).is_none());
         assert!(
             host.scheduled_tasks()
                 .get_task(&task.scheduled_task_id)
@@ -1715,7 +1794,7 @@ mod tests {
         drop(host);
         let host = open_test_host(dir.path()).await;
         assert!(host.bot(&bot_id).is_none());
-        assert!(host.store().card(&thread_id).is_none());
+        assert!(host.inner.store.card(&thread_id).is_none());
         host.shutdown().await;
     }
 
@@ -1890,7 +1969,14 @@ mod tests {
         super::registry::update_bot(&host, &bot_id, |b| b.archived_at = None)
             .expect("clear archived_at to simulate partial state");
         assert!(host.bot(&bot_id).unwrap().archived_at.is_none());
-        assert!(host.store().card(&thread_id).unwrap().archived_at.is_some());
+        assert!(
+            host.inner
+                .store
+                .card(&thread_id)
+                .unwrap()
+                .archived_at
+                .is_some()
+        );
 
         // Calling restore_bot even on an already-active profile self-heals everything!
         let reply = super::restore_bot(&host, &bot_id)
@@ -1898,7 +1984,12 @@ mod tests {
             .expect("self-healing restore_bot");
         assert!(reply.bot.unwrap().archived_at.is_none());
         assert!(
-            host.store().card(&thread_id).unwrap().archived_at.is_none(),
+            host.inner
+                .store
+                .card(&thread_id)
+                .unwrap()
+                .archived_at
+                .is_none(),
             "session thread must be unarchived by self-healing restore"
         );
         assert!(
@@ -1944,7 +2035,7 @@ mod tests {
                 let bot = host.bot(&bot_id).expect("restored bot exists");
                 assert!(bot.archived_at.is_none());
                 assert!(
-                    host.store().card(&thread_id).is_some(),
+                    host.inner.store.card(&thread_id).is_some(),
                     "restored bot must still have its session thread"
                 );
                 // Clean up by archiving and deleting so we also test lifecycle lock cleanup.
@@ -1955,7 +2046,7 @@ mod tests {
                 // Delete won first -> bot and thread are gone, restore saw bot_not_found.
                 assert_eq!(rest_err.reason, "bot_not_found");
                 assert!(host.bot(&bot_id).is_none());
-                assert!(host.store().card(&thread_id).is_none());
+                assert!(host.inner.store.card(&thread_id).is_none());
             }
             (r, d) => panic!(
                 "concurrent restore_bot and delete_bot violated serialization: restore={r:?}, delete={d:?}"
@@ -1981,7 +2072,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let host = open_test_host(dir.path()).await;
         let member = create_member_bot(&host, "member-wire-iso", "Wire Isolated Bot").await;
-        let mem_root = host.memory_service().memory_root().to_path_buf();
+        let mem_root = host.inner.secrets.memory().memory_root().to_path_buf();
         std::fs::write(mem_root.join("USER.md"), "- SHARED_USER_FACT_WIRE.\n").unwrap();
         std::fs::create_dir_all(mem_root.join("bots").join(member.bot_id.as_str())).unwrap();
         std::fs::write(
@@ -2043,7 +2134,9 @@ mod tests {
         let mut caps = goat2_contracts::bot::BotSessionCapabilities::PERSONAL_CAPABILITIES;
         caps.personal_memory = false;
         let generation_before = host
-            .memory_service()
+            .inner
+            .secrets
+            .memory()
             .policy_generation_for(&member.session_thread_id);
         let updated = host
             .command(goat2_contracts::ClientFrame::UpdateBot {
@@ -2076,7 +2169,9 @@ mod tests {
         assert!(!explicit.rendered.contains("SHARED_USER_FACT_WIRE"));
         assert!(explicit.rendered.contains("BOT_ONLY_FACT_WIRE"));
         assert_ne!(
-            host.memory_service()
+            host.inner
+                .secrets
+                .memory()
                 .policy_generation_for(&member.session_thread_id),
             generation_before
         );
@@ -2096,7 +2191,7 @@ mod tests {
         let member = create_member_bot(&host, "member-iso", "Isolated Bot").await;
         assert!(!member.exclude_shared_memory);
 
-        let mut rx = host.cards_tx().subscribe();
+        let mut rx = host.inner.cards_tx.subscribe();
         let updated = super::set_bot_exclude_shared_memory(&host, &member.bot_id, true)
             .await
             .expect("enable exclude_shared_memory");

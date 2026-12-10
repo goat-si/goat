@@ -2,23 +2,32 @@
 //! and the receiving machine checks it again before anything runs. Two hosts share one real
 //! control record (as two machines of one Pool); the receiver answers over a real `/mesh/rpc`
 //! WebSocket through [handle_peer_rpc].
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use async_trait::async_trait;
 use futures_util::{SinkExt, StreamExt};
 use goat2_contracts::{BotRole, HostFrame, MachineRef, MeshHello, RunId, ThreadId, ThreadKind};
-use serde_json::Value;
+use goat2_host_peer::peer::{
+    MESH_CAP_REMOTE_DISPATCH, MESH_CAP_REMOTE_DISPATCH_INTERACTION,
+    MESH_CAP_REMOTE_DISPATCH_LINEAGE, Peer,
+};
+use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message;
 
-use super::*;
+use crate::api::{Caller, McpHost, ReportDeliveryMode, SurfaceResult, ThreadWaitArgs};
+use crate::bot::HostBots as _;
 use crate::bot::pool::PoolRole;
 use crate::bot::pool::{self, LocalMain};
 use crate::bot::pool_brain::{
     BrainCtx, BrainPermit, HeldBrain, NodeBrain, held, keep_once, set_held, set_permit,
 };
-use crate::core::HostOptions;
+use crate::core::{Host, HostOptions};
 use crate::engine::fake::{FakeEngine, FakeScript};
 use crate::stall::StallRecorder;
+use goat2_host_core::mcp::remote_dispatch::brain_test_support::*;
+use goat2_host_core::mcp::remote_dispatch::*;
 
 const SENDER: &str = "m-solo";
 const RECEIVER: &str = "m-b";
@@ -90,7 +99,7 @@ impl PeerDialer for Loop {
             }
         });
         Ok(OpenedPeerStream {
-            stream: crate::ws::peer::peer_io(Vec::new(), client),
+            stream: goat2_host_core::ws::peer::peer_io(Vec::new(), client),
             peer_node_id: RECEIVER.into(),
             peer_name: RECEIVER.into(),
             expect_device: Some(RECEIVER.into()),
@@ -171,7 +180,7 @@ impl PeerDialer for ClosePeer {
             }
         });
         Ok(OpenedPeerStream {
-            stream: crate::ws::peer::peer_io(Vec::new(), client),
+            stream: goat2_host_core::ws::peer::peer_io(Vec::new(), client),
             peer_node_id: RECEIVER.into(),
             peer_name: RECEIVER.into(),
             expect_device: Some(RECEIVER.into()),
@@ -195,16 +204,11 @@ async fn promoted_remote_close_case(covered: bool, answer_on_close: bool) {
             report_delivery: ReportDeliveryMode::Wake,
             created_at: crate::util::now_rfc3339(),
         };
-        pair.sender
-            .inner
-            .mesh
-            .remote_dispatch()
-            .state
-            .lock()
-            .unwrap()
-            .persisted
-            .dispatched
-            .insert("covered".into(), dispatched);
+        insert_dispatched(
+            pair.sender.remote_dispatch_service(),
+            "covered".into(),
+            dispatched,
+        );
     }
     let seen = Arc::new(Mutex::new(Vec::new()));
     let closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -223,7 +227,7 @@ async fn promoted_remote_close_case(covered: bool, answer_on_close: bool) {
         input_id: None,
         return_reply: Some(true),
     };
-    let (mut live, _) = pair.sender.watch(&pair.bot.thread_id);
+    let (mut live, _) = pair.sender.test_watch(&pair.bot.thread_id);
     let host = pair.sender.clone();
     let caller = pair.bot.clone();
     let requested_peer = if covered { "renamed-peer" } else { RECEIVER };
@@ -256,7 +260,7 @@ async fn promoted_remote_close_case(covered: bool, answer_on_close: bool) {
     .await
     .expect("peer received wait");
     assert_eq!(
-        pair.sender.promote_inflight_waits(
+        pair.sender.test_promote_inflight_waits(
             &pair.bot.thread_id,
             &pair.bot.run_id,
             goat2_contracts::InputId::new("followup")
@@ -292,7 +296,7 @@ async fn promoted_remote_close_case(covered: bool, answer_on_close: bool) {
         })
         .await
         .unwrap();
-        let count = pair.sender.inner.store.read_after(&pair.bot.thread_id, 0).unwrap().iter().filter(|line| matches!(&line.event, goat2_contracts::LogEvent::InputAccepted(input) if matches!(input.from, goat2_contracts::InputSource::System) && input.text.contains("remote-run"))).count();
+        let count = pair.sender.store().read_after(&pair.bot.thread_id, 0).unwrap().iter().filter(|line| matches!(&line.event, goat2_contracts::LogEvent::InputAccepted(input) if matches!(input.from, goat2_contracts::InputSource::System) && input.text.contains("remote-run"))).count();
         assert_eq!(count, 1);
     }
     {
@@ -330,7 +334,7 @@ async fn promoted_local_launch_reply_uses_existing_watcher_once() {
         .unwrap()
         .session_thread_id;
     let caller = active(&host, &parent, ThreadKind::Bot);
-    let engine = host.inner.store.card(&parent).unwrap().engine;
+    let engine = host.store().card(&parent).unwrap().engine;
     let target = create_thread(
         &host,
         None,
@@ -362,23 +366,21 @@ async fn promoted_local_launch_reply_uses_existing_watcher_once() {
     )
     .unwrap();
     host.runtime_update(&target, |rt| rt.busy = true);
-    {
-        let mut state = host.inner.mesh.remote_dispatch().state.lock().unwrap();
-        state.persisted.local_launches.insert(
-            target.to_string(),
-            LocalLaunchBinding {
-                thread_id: target.clone(),
-                launcher_thread_id: parent.clone(),
-                correlation_id: "test-correlation".into(),
-                notify_on_completion: true,
-                report_delivery: ReportDeliveryMode::Wake,
-                next_report_seq: 0,
-                report_receipts: Default::default(),
-                created_at: crate::util::now_rfc3339(),
-                completion_seq: None,
-            },
-        );
-    }
+    insert_local_launch(
+        host.remote_dispatch_service(),
+        target.to_string(),
+        LocalLaunchBinding {
+            thread_id: target.clone(),
+            launcher_thread_id: parent.clone(),
+            correlation_id: "test-correlation".into(),
+            notify_on_completion: true,
+            report_delivery: ReportDeliveryMode::Wake,
+            next_report_seq: 0,
+            report_receipts: Default::default(),
+            created_at: crate::util::now_rfc3339(),
+            completion_seq: None,
+        },
+    );
     spawn_local_completion_watcher(
         host.clone(),
         target.clone(),
@@ -387,7 +389,7 @@ async fn promoted_local_launch_reply_uses_existing_watcher_once() {
         true,
         None,
     );
-    let (mut live, _) = host.watch(&parent);
+    let (mut live, _) = host.test_watch(&parent);
     let args = ThreadWaitArgs {
         thread_id: target.clone(),
         timeout_ms: Some(10_000),
@@ -413,7 +415,7 @@ async fn promoted_local_launch_reply_uses_existing_watcher_once() {
     let mut outcome_wait = Box::pin(host.thread_wait(&caller, args));
     assert!(futures_util::poll!(&mut outcome_wait).is_pending());
     assert_eq!(
-        host.promote_inflight_waits(
+        host.test_promote_inflight_waits(
             &parent,
             &caller.run_id,
             goat2_contracts::InputId::new("followup")
@@ -522,7 +524,7 @@ impl Pair {
     }
 
     fn receiver_cards(&self) -> usize {
-        self.receiver.inner.store.cards().len()
+        self.receiver.store().cards().len()
     }
 
     async fn shutdown(self) {
@@ -545,12 +547,10 @@ async fn pair(fence_cap: bool) -> Pair {
     )
     .await
     .unwrap();
-    assert!(sender.inner.mesh.control_plane().set(cp.clone()).is_ok());
-    assert!(receiver.inner.mesh.control_plane().set(cp.clone()).is_ok());
+    assert!(sender.control_plane_slot().set(cp.clone()).is_ok());
+    assert!(receiver.control_plane_slot().set(cp.clone()).is_ok());
     for h in [&sender, &receiver] {
-        h.inner
-            .bot
-            .state()
+        h.bot_services()
             .pool_on
             .store(true, std::sync::atomic::Ordering::Relaxed);
     }
@@ -608,16 +608,12 @@ async fn pair(fence_cap: bool) -> Pair {
 /// Makes `thread` an MCP caller with an active run.
 fn active(host: &Host, thread: &ThreadId, kind: ThreadKind) -> Caller {
     let run = RunId::new(format!("run-{thread}"));
-    host.inner.runtime.lock().unwrap().insert(
-        thread.clone(),
-        crate::core::Runtime {
-            active_run: Some(run.clone()),
-            session_alive: true,
-            process_generation: 1,
-            kind: Some(kind.clone()),
-            ..crate::core::Runtime::default()
-        },
-    );
+    host.test_set_runtime(thread.clone(), |rt| {
+        rt.active_run = Some(run.clone());
+        rt.session_alive = true;
+        rt.process_generation = 1;
+        rt.kind = Some(kind.clone());
+    });
     Caller {
         thread_id: thread.clone(),
         run_id: run,
@@ -828,9 +824,7 @@ async fn the_receiver_refuses_a_fence_it_cannot_confirm_before_anything_runs() {
     assert_eq!(error_reason(&stale).as_deref(), Some("brain_fenced"));
     assert!(!stale.error.as_ref().unwrap().retryable);
     p.receiver
-        .inner
-        .bot
-        .state()
+        .bot_services()
         .pool_on
         .store(false, std::sync::atomic::Ordering::Relaxed);
     let off = handle_peer_rpc(
@@ -843,9 +837,7 @@ async fn the_receiver_refuses_a_fence_it_cannot_confirm_before_anything_runs() {
     assert_eq!(p.receiver_cards(), before, "no refused request ran");
 
     p.receiver
-        .inner
-        .bot
-        .state()
+        .bot_services()
         .pool_on
         .store(true, std::sync::atomic::Ordering::Relaxed);
     let live = handle_peer_rpc(
@@ -891,7 +883,7 @@ async fn the_pooled_main_bot_sends_nothing_it_cannot_fence() {
     assert_eq!(p.seen.lock().unwrap().len(), 1);
 
     // A dispatch path that skipped the stamp: refused before the frame is written.
-    let mut client = open_and_handshake_peer_rpc(p.sender.inner.mesh.remote_dispatch(), RECEIVER)
+    let mut client = open_and_handshake_peer_rpc(p.sender.remote_dispatch_service(), RECEIVER)
         .await
         .unwrap();
     let deadline = client.deadline;

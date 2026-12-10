@@ -18,12 +18,11 @@ use async_trait::async_trait;
 use goat2_contracts::pool_replica::{PoolReplica, PoolReplicaAck};
 use goat2_contracts::{
     BotChatTabAction, BotId, BotProposal, CommandError, CommandValue, EngineRef, InputId,
-    InputSource, LogLine, ModelSelection, NotifyKind, PoolBrainStatus, PoolMainBot,
-    PoolPrimaryResult, QueuedInput, RunId, RunOutcome, ThreadCard, ThreadId, ThreadKind,
+    InputSource, LogLine, NotifyKind, PoolBrainStatus, PoolMainBot, PoolPrimaryResult, QueuedInput,
+    RunId, RunOutcome, ThreadCard, ThreadId, ThreadKind,
 };
 
 use super::brief::HandoffContext;
-use super::commands::BotChange;
 use super::fast_tier::TurnTier;
 use super::pool_brain::{BrainPermit, BrainRefusal, PeerFenceRefusal};
 use super::pool_sync::ReplicaRefusal;
@@ -141,10 +140,6 @@ pub trait BotRuntime: Send + Sync + 'static {
     fn list_waits(&self, host: &Host, caller: &Caller, args: BotListWaitsArgs) -> SurfaceResult;
     fn cancel_wait(&self, host: &Host, caller: &Caller, args: BotCancelWaitArgs) -> SurfaceResult;
 
-    // Bot tools (crate::bot::tools).
-    fn tool_refusal(&self, host: &Host, card: &ThreadCard) -> Option<String>;
-    fn narrowed_reason(&self, host: &Host, thread: &ThreadId) -> Option<String>;
-
     // The work ledger and its watchdog (crate::bot::{work_ledger, watchdog}).
     fn serves_rows(&self, host: &Host) -> bool;
     fn work_rows(&self, host: &Host, bot_id: &BotId) -> Vec<goat2_contracts::BotWorkRow>;
@@ -244,6 +239,7 @@ pub trait BotRuntime: Send + Sync + 'static {
         key: &str,
     ) -> Result<Vec<BotProposal>, CommandError>;
     async fn proposals_expire(&self, host: &Host) -> Result<(), String>;
+    async fn proposals_forget_creation(&self, host: &Host, bot_id: &BotId) -> Result<(), String>;
 
     // Bot notes over MCP (crate::bot::mcp).
     async fn notes_read(
@@ -259,31 +255,7 @@ pub trait BotRuntime: Send + Sync + 'static {
         args: BotNotesChangeArgs,
     ) -> SurfaceResult;
 
-    // Bot commands from the UI (crate::bot::{commands, chat_tabs}).
-    async fn apply_bot_model_selection(
-        &self,
-        host: &Host,
-        thread_id: &ThreadId,
-        selection: &ModelSelection,
-    ) -> Result<ModelSelection, CommandError>;
-    async fn update_bot_with_memory_isolation(
-        &self,
-        host: &Host,
-        bot_id: &BotId,
-        change: BotChange,
-        exclude_shared_memory: Option<bool>,
-    ) -> CommandReply;
-    async fn archive_bot(&self, host: &Host, bot_id: &BotId) -> CommandReply;
-    async fn restore_bot(&self, host: &Host, bot_id: &BotId) -> CommandReply;
-    async fn delete_bot(&self, host: &Host, bot_id: &BotId) -> CommandReply;
-    async fn list_bot_notes(&self, host: &Host, bot_id: &BotId) -> CommandReply;
-    async fn write_bot_notes(
-        &self,
-        host: &Host,
-        bot_id: &BotId,
-        text: String,
-        expected_revision: Option<String>,
-    ) -> CommandReply;
+    // Bot chat tabs from the UI (crate::bot::chat_tabs).
     async fn bot_chat_tab(
         &self,
         host: &Host,

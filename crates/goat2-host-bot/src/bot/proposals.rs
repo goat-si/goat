@@ -542,6 +542,7 @@ mod tests {
     async fn test_host(dir: &std::path::Path) -> Host {
         let (store, _) = crate::store::LaneAStore::open(dir).unwrap();
         let mut opts = HostOptions::new(dir.to_path_buf(), 1, "t".into(), "/tmp".into());
+        opts.bot_runtime = Some(crate::BotService::FACTORY);
         opts.bot_proposals_enabled = true;
         let host = Host::open(
             opts,

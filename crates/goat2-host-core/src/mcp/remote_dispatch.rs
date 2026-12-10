@@ -163,7 +163,7 @@ mod service;
 // ------------------------------------------------------------------ Peer RPC client transport
 
 /// An authenticated, handshaked `/mesh/rpc` client socket bound to a single overall deadline.
-pub(crate) struct PeerRpcClient {
+pub struct PeerRpcClient {
     socket: WebSocketStream<PeerIo>,
     peer_node_id: String,
     peer_device_id: String,
@@ -298,7 +298,7 @@ pub(crate) struct PeerRpcClient {
     supports_report_attachments: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_REMOTE_ARTIFACTS].
     supports_artifacts: bool,
-    deadline: tokio::time::Instant,
+    pub deadline: tokio::time::Instant,
 }
 
 /// What an agent-origin write ([PeerRpcBody::is_agent_write]) on a [PeerRpcClient] carries of the
@@ -524,9 +524,38 @@ mod unit_tests;
 #[cfg(test)]
 #[path = "remote_dispatch_agent_files_tests.rs"]
 mod agent_files_tests;
-#[cfg(test)]
-#[path = "remote_dispatch_brain_tests.rs"]
-mod brain_tests;
+/// The remote dispatch internals the Pool brain fence tests drive (goat2-host-bot
+/// `bot::remote_dispatch_brain_tests`: two hosts, one Pool record, a real `/mesh/rpc` link).
+#[cfg(any(test, feature = "test-support"))]
+pub mod brain_test_support {
+    pub use super::completion::spawn_local_completion_watcher;
+    pub use super::peer_dispatch::handle_peer_rpc_body;
+    pub use super::peer_handshake::open_and_handshake_peer_rpc;
+    pub use super::peer_rpc::rpc_round_trip;
+
+    /// Records a thread this host dispatched to another machine, under `correlation_id`.
+    pub fn insert_dispatched(
+        service: &super::RemoteDispatchService,
+        correlation_id: String,
+        dispatched: super::DispatchedThread,
+    ) {
+        let mut state = service.state.lock().unwrap_or_else(|p| p.into_inner());
+        state
+            .persisted
+            .dispatched
+            .insert(correlation_id, dispatched);
+    }
+
+    /// Records a local launch binding for `thread` (a child another thread launched here).
+    pub fn insert_local_launch(
+        service: &super::RemoteDispatchService,
+        thread: String,
+        binding: super::LocalLaunchBinding,
+    ) {
+        let mut state = service.state.lock().unwrap_or_else(|p| p.into_inner());
+        state.persisted.local_launches.insert(thread, binding);
+    }
+}
 #[cfg(test)]
 #[path = "remote_dispatch_launch_recovery_tests.rs"]
 mod launch_recovery_tests;

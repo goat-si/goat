@@ -180,6 +180,7 @@ async fn unconfirmed_brain_refuses_promise_notice_and_child_fallback() {
     let dir = tempfile::tempdir().unwrap();
     let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
     let mut options = HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into());
+    options.bot_runtime = Some(crate::BotService::FACTORY);
     options.bot_guards.child_result_fallback_after = Duration::from_millis(100);
     options.bot_guards.check_every = Duration::from_millis(20);
     let host = Host::open(
@@ -424,7 +425,11 @@ async fn open_host(dir: &std::path::Path) -> Host {
 async fn open_host_with(dir: &std::path::Path, script: crate::engine::fake::FakeScript) -> Host {
     let (store, _) = crate::store::LaneAStore::open(dir).unwrap();
     let host = Host::open(
-        HostOptions::new(dir.to_path_buf(), 1, "t".into(), "/tmp".into()),
+        {
+            let mut opts = HostOptions::new(dir.to_path_buf(), 1, "t".into(), "/tmp".into());
+            opts.bot_runtime = Some(crate::BotService::FACTORY);
+            opts
+        },
         Arc::new(store),
         Arc::new(crate::engine::fake::FakeEngine::new(script)),
         StallRecorder::open(dir).unwrap(),
@@ -764,7 +769,7 @@ async fn a_write_after_its_permit_ran_out_is_refused() {
         checked_at_ms: 10_000,
     };
     let sent = Instant::now();
-    let p = BrainPermit::of(&answer, sent, 1_000_000).unwrap();
+    let p = super::permit_of(&answer, sent, 1_000_000).unwrap();
     // 20_000 - 10_000 - margin.
     let left = 10_000 - BRAIN_CHECK_MARGIN_MS;
     assert_eq!(p.until, sent + Duration::from_millis(left));
@@ -776,7 +781,7 @@ async fn a_write_after_its_permit_ran_out_is_refused() {
     assert!(!p.valid_at(sent + Duration::from_millis(left), 0));
     // A dead answer, or one with no time past the margin, gives no permit.
     assert_eq!(
-        BrainPermit::of(
+        super::permit_of(
             &BrainFence {
                 live: false,
                 ..answer.clone()
@@ -787,7 +792,7 @@ async fn a_write_after_its_permit_ran_out_is_refused() {
         None
     );
     assert_eq!(
-        BrainPermit::of(
+        super::permit_of(
             &BrainFence {
                 checked_at_ms: 16_000,
                 ..answer.clone()
@@ -1269,7 +1274,11 @@ async fn an_override_reply_of_the_main_bot_waits_for_the_brain_fence() {
     let fake = Arc::new(crate::engine::fake::FakeEngine::new(Default::default()));
     let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
     let host = Host::open(
-        HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
+        {
+            let mut opts = HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into());
+            opts.bot_runtime = Some(crate::BotService::FACTORY);
+            opts
+        },
         Arc::new(store),
         fake.clone(),
         StallRecorder::open(dir.path()).unwrap(),
@@ -1988,7 +1997,7 @@ async fn a_cleanup_session_stop_past_its_brain_deadline_is_refused() {
         .find(|b| b.role == BotRole::Main)
         .unwrap();
     let thread = main.session_thread_id.clone();
-    assert!(host.actor(&thread).is_some(), "the thread's actor runs");
+    assert!(host.test_actor_exists(&thread), "the thread's actor runs");
     let passed = BrainDeadline {
         until: Instant::now() + Duration::from_secs(60),
         until_wall_ms: now_ms() - 1,
@@ -1996,12 +2005,12 @@ async fn a_cleanup_session_stop_past_its_brain_deadline_is_refused() {
     let refused = CALL_BRAIN_DEADLINE
         .scope(
             passed,
-            host.stop_idle_session_for_workspace_generation(&thread, None),
+            host.test_stop_idle_session_for_workspace_generation(&thread, None),
         )
         .await;
     assert_eq!(refused, Err(()));
     assert_eq!(
-        host.stop_idle_session_for_workspace_generation(&thread, None)
+        host.test_stop_idle_session_for_workspace_generation(&thread, None)
             .await,
         Ok(())
     );

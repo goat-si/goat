@@ -246,7 +246,11 @@ mod tests {
     async fn open_host(dir: &std::path::Path) -> Host {
         let (store, _) = crate::store::LaneAStore::open(dir).unwrap();
         let host = Host::open(
-            HostOptions::new(dir.to_path_buf(), 1, "t".into(), "/tmp".into()),
+            {
+                let mut opts = HostOptions::new(dir.to_path_buf(), 1, "t".into(), "/tmp".into());
+                opts.bot_runtime = Some(crate::BotService::FACTORY);
+                opts
+            },
             Arc::new(store),
             Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
             StallRecorder::open(dir).unwrap(),
@@ -359,8 +363,8 @@ mod tests {
         assert_eq!(view.bot_id, bot.bot_id);
         assert_eq!(view.session_thread_id, t1, "the bot as seen from the tab");
         assert!(registry::is_bot_thread(&host, &t2));
-        assert!(registry::primary_bot_of_thread(&host, &t1).is_none());
-        assert!(registry::primary_bot_of_thread(&host, &session).is_some());
+        assert!(registry::test_primary_bot_of_thread(&host, &t1).is_none());
+        assert!(registry::test_primary_bot_of_thread(&host, &session).is_some());
 
         let refused = tab(
             &host,

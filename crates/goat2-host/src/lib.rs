@@ -16,7 +16,6 @@ pub use goat2_host_core::appearance;
 pub use goat2_host_core::artifacts;
 pub use goat2_host_core::assets;
 pub mod auth;
-// The bot services and, re-exported there at their old paths, host-core's bot kernel.
 pub use goat2_host_bot::bot;
 pub use goat2_host_core::channels;
 pub use goat2_host_core::checkpoint;

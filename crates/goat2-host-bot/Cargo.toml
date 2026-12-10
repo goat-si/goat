@@ -39,11 +39,13 @@ tracing.workspace = true
 url.workspace = true
 
 [dev-dependencies]
+goat2-host-api.workspace = true
 goat2-host-core = { workspace = true, features = ["test-support"] }
 goat2-host-ports = { workspace = true, features = ["test-support"] }
 goat2-host-store = { workspace = true, features = ["test-support"] }
 goat2-host-testkit.workspace = true
 tempfile.workspace = true
+tokio-tungstenite.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 
 [target.'cfg(unix)'.dev-dependencies]

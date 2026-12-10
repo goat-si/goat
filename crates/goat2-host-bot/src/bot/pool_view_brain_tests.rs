@@ -195,7 +195,11 @@ fn a_failover_shows_after_two_keeper_reads_in_a_row() {
 async fn open_host(dir: &Path) -> Host {
     let (store, _) = crate::store::LaneAStore::open(dir).unwrap();
     let host = Host::open(
-        HostOptions::new(dir.to_path_buf(), 1, "t".into(), "/tmp".into()),
+        {
+            let mut opts = HostOptions::new(dir.to_path_buf(), 1, "t".into(), "/tmp".into());
+            opts.bot_runtime = Some(crate::BotService::FACTORY);
+            opts
+        },
         Arc::new(store),
         Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
         StallRecorder::open(dir).unwrap(),

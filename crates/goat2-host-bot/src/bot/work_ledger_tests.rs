@@ -618,6 +618,7 @@ async fn test_host_with_fake(
         },
     ));
     let mut opts = HostOptions::new(dir.to_path_buf(), 1, "t".into(), "/tmp".into());
+    opts.bot_runtime = Some(crate::BotService::FACTORY);
     // These tests drive the watchdog by hand with a fake clock: no supervisor of their own, and
     // a bot's delegation goes through the ledger only where a test turns it on (ADMISSION_ON).
     opts.bot_watchdog = false;
@@ -715,7 +716,7 @@ async fn persisted_live_events_ring_but_replay_does_not() {
         vec![notify(goat2_contracts::NotifyKind::Result)],
     )
     .unwrap();
-    host.append_replay(&bot, vec![notify(goat2_contracts::NotifyKind::Result)])
+    host.test_append_replay(&bot, vec![notify(goat2_contracts::NotifyKind::Result)])
         .unwrap();
     let request = RequestOpened {
         response_mode: None,
@@ -1016,7 +1017,7 @@ async fn an_ask_the_bot_left_unanswered_is_escalated_to_the_person() {
     };
     host.append(&card.id, vec![LogEvent::RequestOpened(request.clone())])
         .unwrap();
-    super::routing::opened(host.clone(), card.id.clone(), request.clone()).await;
+    super::routing::test_opened(host.clone(), card.id.clone(), request.clone()).await;
     let item = super::decisions::item_id(&card.id, &request);
     assert!(super::routing::route(&host, &item).is_some_and(|r| r.escalation.is_none()));
 
@@ -1236,7 +1237,7 @@ async fn an_escalation_that_cannot_be_written_is_retried_not_acknowledged() {
     };
     host.append(&card.id, vec![LogEvent::RequestOpened(request.clone())])
         .unwrap();
-    super::routing::opened(host.clone(), card.id.clone(), request.clone()).await;
+    super::routing::test_opened(host.clone(), card.id.clone(), request.clone()).await;
     let item = super::decisions::item_id(&card.id, &request);
     watchdog::observe(&host, &running(&host.store().card(&card.id).unwrap()), T0);
     assert_eq!(watchdog::tick(&host, T0 + 30 * MIN).len(), 1);
@@ -2476,7 +2477,7 @@ async fn a_bots_task_create_goes_through_its_work_ledger_only_with_the_switch() 
 
     // A start that fails after its admission (the parent's child budget is full) frees its lane.
     work_ledger::with(&host, |l| l.set_max_lanes(&b, 2));
-    let held: Vec<_> = std::iter::from_fn(|| host.reserve_child(&bot_thread)).collect();
+    let held: Vec<_> = std::iter::from_fn(|| host.test_reserve_child(&bot_thread)).collect();
     let refused = host.task_create(&caller, args("Lane C", "key-c")).await;
     assert_eq!(error_reason(refused), "child_budget");
     drop(held);

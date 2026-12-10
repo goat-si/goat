@@ -21,4 +21,4 @@ pub(crate) use goat2_host_core::{
     api, control_plane, core, engine, mcp, memory, scheduled_tasks, util,
 };
 #[cfg(test)]
-pub(crate) use goat2_host_core::{stall, store};
+pub(crate) use goat2_host_core::{push, stall, store, test_store};

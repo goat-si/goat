@@ -1,7 +1,6 @@
 //! URL waits: matching, missing text, blocked addresses and redirects, error backoff.
 
 use super::*;
-use crate::bot::HostBots as _;
 
 #[tokio::test]
 async fn url_matches_and_blocked_redirects_remain_latched() {
@@ -83,7 +82,16 @@ async fn latched_match_survives_restart_and_expiry_then_delivers() {
         },
     ));
     let host = Host::open(
-        crate::core::HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
+        {
+            let mut opts = crate::core::HostOptions::new(
+                dir.path().to_path_buf(),
+                1,
+                "t".into(),
+                "/tmp".into(),
+            );
+            opts.bot_runtime = Some(crate::BotService::FACTORY);
+            opts
+        },
         Arc::new(store),
         fake,
         crate::stall::StallRecorder::open(dir.path()).unwrap(),

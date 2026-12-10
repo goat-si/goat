@@ -1324,12 +1324,14 @@ pub fn owed(host: &Host) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     fn test_host() -> (tempfile::TempDir, Host) {
         let dir = tempfile::tempdir().unwrap();
         let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
-        let opts =
+        let mut opts =
             crate::core::HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into());
+        opts.bot_runtime = Some(crate::BotService::FACTORY);
         let host = Host::open(
             opts,
             std::sync::Arc::new(store),
@@ -1506,6 +1508,7 @@ mod tests {
         let store = std::sync::Arc::new(crate::test_store::Counting::open(dir.path()));
         let mut opts =
             crate::core::HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into());
+        opts.bot_runtime = Some(crate::BotService::FACTORY);
         opts.bot_guards.child_result_fallback_after = Duration::from_millis(100);
         opts.bot_guards.check_every = Duration::from_millis(50);
         let host = Host::open(

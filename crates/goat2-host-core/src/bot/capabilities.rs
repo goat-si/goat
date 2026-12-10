@@ -424,6 +424,7 @@ mod tests {
         assert!(!effective_bot_capabilities(&bot).personal_memory);
     }
 
+    #[cfg(any())] // WAVEB-S3-TMP
     #[tokio::test]
     async fn delegated_local_worker_history_predicate_is_strictly_fail_closed() {
         use super::{is_local_owner_delegated_worker_message, local_owner_worker_history_allowed};

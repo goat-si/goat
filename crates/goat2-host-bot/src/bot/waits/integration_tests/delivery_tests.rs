@@ -2,7 +2,6 @@
 //! that must never read through a swapped path.
 
 use super::*;
-use crate::bot::HostBots as _;
 
 #[tokio::test]
 async fn pending_wake_survives_restart_and_is_delivered_once() {
@@ -29,7 +28,16 @@ async fn pending_wake_survives_restart_and_is_delivered_once() {
         },
     ));
     let host = Host::open(
-        crate::core::HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
+        {
+            let mut opts = crate::core::HostOptions::new(
+                dir.path().to_path_buf(),
+                1,
+                "t".into(),
+                "/tmp".into(),
+            );
+            opts.bot_runtime = Some(crate::BotService::FACTORY);
+            opts
+        },
         Arc::new(store),
         fake,
         crate::stall::StallRecorder::open(dir.path()).unwrap(),
@@ -537,9 +545,7 @@ async fn archived_bot_keeps_undelivered_wake() {
             legacy_identity: None,
         });
     }
-    host.inner
-        .bot
-        .lock_bots()
+    host.test_lock_bots()
         .unwrap()
         .iter_mut()
         .find(|profile| profile.bot_id == bot.bot_id)
@@ -596,7 +602,16 @@ async fn legacy_outbox_above_cap_loads_and_delivers_every_wake() {
         },
     ));
     let host = Host::open(
-        crate::core::HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
+        {
+            let mut opts = crate::core::HostOptions::new(
+                dir.path().to_path_buf(),
+                1,
+                "t".into(),
+                "/tmp".into(),
+            );
+            opts.bot_runtime = Some(crate::BotService::FACTORY);
+            opts
+        },
         Arc::new(store),
         fake,
         crate::stall::StallRecorder::open(dir.path()).unwrap(),

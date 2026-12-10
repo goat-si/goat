@@ -4,6 +4,15 @@ use super::*;
 use goat2_host_ports::push::{dismiss::Settle, ring::ring_for_lines};
 
 impl Host {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn test_append_replay(
+        &self,
+        id: &ThreadId,
+        events: Vec<LogEvent>,
+    ) -> StoreResult<Appended> {
+        self.append_replay(id, events)
+    }
+
     /// Append and broadcast. Every log write goes through here.
     pub fn append(&self, id: &ThreadId, events: Vec<LogEvent>) -> StoreResult<Appended> {
         self.append_with(id, events, false, true)

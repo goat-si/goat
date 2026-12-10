@@ -85,6 +85,7 @@ async fn setup_slow_expiry() -> T {
 
 fn options(path: std::path::PathBuf, generation: u64) -> HostOptions {
     HostOptions {
+        bot_runtime: Some(goat2_host::bot::runtime::BotService::FACTORY),
         bot_proposals_enabled: true,
         idle_stop: Duration::from_secs(30),
         bot_guards: guards(),

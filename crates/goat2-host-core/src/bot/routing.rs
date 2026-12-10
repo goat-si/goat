@@ -128,6 +128,11 @@ pub fn parent_thread_id(host: &Host, card: &goat2_contracts::ThreadCard) -> Opti
 
 /// A worker opened `request`: wake its parent once and route the item to it first. Approvals and
 /// sign-ins go to the person only.
+#[cfg(any(test, feature = "test-support"))]
+pub async fn test_opened(host: Host, child: ThreadId, request: RequestOpened) {
+    opened(host, child, request).await
+}
+
 pub(crate) async fn opened(host: Host, child: ThreadId, request: RequestOpened) {
     if request.kind == RequestKind::UsageLimit {
         return;

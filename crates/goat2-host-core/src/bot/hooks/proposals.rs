@@ -46,3 +46,12 @@ pub(crate) async fn list_for_bot(
 pub(crate) async fn expire(host: &Host) -> Result<(), String> {
     host.bot_runtime().proposals_expire(host).await
 }
+
+pub(crate) async fn forget_creation(
+    host: &Host,
+    bot_id: &goat2_contracts::BotId,
+) -> Result<(), String> {
+    host.bot_runtime()
+        .proposals_forget_creation(host, bot_id)
+        .await
+}

@@ -7,14 +7,13 @@
 
 // The bot kernel and the host-wide feed, kept in goat2-host-core.
 pub use goat2_host_core::bot::{
-    STEERED_MESSAGE, alerts, asks, async_promise, attention, capabilities, decisions,
+    STEERED_MESSAGE, alerts, asks, async_promise, attention, capabilities, commands, decisions,
     engine_steers, escalation, expiry, fast_tier, frame_steer, from_person, input_mode,
-    model_policy, models, notes, registry, routing, untrusted,
+    model_policy, models, notes, registry, routing, tools, untrusted,
 };
 
 pub mod brief;
 pub mod chat_tabs;
-pub mod commands;
 pub mod guards;
 pub mod mcp;
 pub mod pool;
@@ -23,12 +22,11 @@ pub mod pool_sync;
 pub mod pool_view;
 pub mod proposals;
 pub mod receipt_lang;
+#[cfg(test)]
+mod remote_dispatch_brain_tests;
 pub mod runtime;
 #[cfg(test)]
 mod runtime_mode_tests;
-pub mod tools;
-#[cfg(test)]
-mod tools_cancel_tests;
 pub(crate) mod waits;
 pub mod waits_ssrf;
 pub mod watchdog;

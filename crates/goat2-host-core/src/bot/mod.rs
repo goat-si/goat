@@ -1,6 +1,7 @@
 //! Bots on the host (PRD part2/bot.md). Host-core keeps the bot policy kernel the actor consults on
 //! every turn (`capabilities`, `registry`, `routing`, `escalation`, `asks`, `models`, `model_policy`) and
-//! the host-wide feed (`attention`, `alerts`, `decisions`, `expiry`). The bot services (briefs, receipt
+//! the host-wide feed (`attention`, `alerts`, `decisions`, `expiry`), the bot commands from the UI
+//! (`commands`, the registry's write path) and the bot tool limits (`tools`). The bot services (briefs, receipt
 //! guards, waits, the Pool, the work ledger and watchdog, proposals, bot notes over MCP, bot chat tabs
 //! and the bot commands) live in goat2-host-bot (docs/design/adr-host-core-upward-mcp-bot-split.md,
 //! Wave B S3); the core calls them through single-call hooks that forward to the installed
@@ -12,6 +13,7 @@ pub mod asks;
 pub mod async_promise;
 pub mod attention;
 pub mod capabilities;
+pub mod commands;
 pub mod decisions;
 pub mod escalation;
 pub mod expiry;
@@ -19,8 +21,8 @@ pub mod expiry;
 pub use goat2_host_ports::bot::fast_tier;
 mod hooks;
 pub use hooks::{
-    brief, chat_tabs, commands, guards, mcp, pool, pool_brain, pool_sync, pool_view, proposals,
-    tools, waits, watchdog, work_ledger,
+    brief, chat_tabs, guards, mcp, pool, pool_brain, pool_sync, pool_view, proposals, waits,
+    watchdog, work_ledger,
 };
 pub mod model_policy;
 pub mod models;
@@ -28,6 +30,9 @@ pub mod notes;
 pub mod registry;
 pub mod routing;
 pub mod runtime;
+pub mod tools;
+#[cfg(test)]
+mod tools_cancel_tests;
 pub mod untrusted;
 
 use std::sync::Mutex;

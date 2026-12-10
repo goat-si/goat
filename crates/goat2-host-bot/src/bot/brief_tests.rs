@@ -102,7 +102,11 @@ async fn brief_omits_duplicate_standing_notes_when_l1_carries_bot_memory_and_rot
     let dir = tempfile::tempdir().unwrap();
     let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
     let host = Host::open(
-        HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
+        {
+            let mut opts = HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into());
+            opts.bot_runtime = Some(crate::BotService::FACTORY);
+            opts
+        },
         Arc::new(store),
         Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
         StallRecorder::open(dir.path()).unwrap(),

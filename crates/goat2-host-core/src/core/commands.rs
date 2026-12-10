@@ -41,6 +41,8 @@ mod execute_11_13;
 mod execute_2_3;
 mod execute_4_5;
 mod execute_6_7;
+#[cfg(any(test, feature = "test-support"))]
+pub use execute_6_7::STALL_STOP_HOOK;
 mod execute_8_9_14;
 mod merge_back;
 mod providers;

@@ -9,22 +9,21 @@ use async_trait::async_trait;
 use goat2_contracts::pool_replica::{PoolReplica, PoolReplicaAck};
 use goat2_contracts::{
     BotChatTabAction, BotId, BotProposal, BotWorkRow, CommandError, CommandValue, EngineRef,
-    InputId, InputSource, LogLine, ModelSelection, NotifyKind, PoolBrainStatus, PoolMainBot,
-    PoolPrimaryResult, QueuedInput, RunId, RunOutcome, ThreadCard, ThreadId, ThreadKind,
+    InputId, InputSource, LogLine, NotifyKind, PoolBrainStatus, PoolMainBot, PoolPrimaryResult,
+    QueuedInput, RunId, RunOutcome, ThreadCard, ThreadId, ThreadKind,
 };
 use goat2_host_core::bot::runtime::{
     BotRuntime, BotRuntimeFactory, BriefHandle, ChildLane, PendingBrief, RemoteLane,
 };
 
 use super::brief::HandoffContext;
-use super::commands::BotChange;
 use super::fast_tier::TurnTier;
 use super::pool_brain::{BrainPermit, BrainRefusal, PeerFenceRefusal};
 use super::pool_sync::ReplicaRefusal;
 use super::pool_view::PrimarySetError;
 use super::{
-    BotState, alerts, attention, chat_tabs, commands, expiry, guards, mcp, models, pool,
-    pool_brain, pool_sync, pool_view, proposals, routing, tools, waits, watchdog, work_ledger,
+    BotState, alerts, attention, chat_tabs, expiry, guards, mcp, models, pool, pool_brain,
+    pool_sync, pool_view, proposals, routing, waits, watchdog, work_ledger,
 };
 use crate::api::{
     BotCancelWaitArgs, BotListWaitsArgs, BotNotesChangeArgs, BotNotesReadArgs, BotProposeArgs,
@@ -319,14 +318,6 @@ impl BotRuntime for BotService {
         waits::cancel_wait(host, caller, args)
     }
 
-    fn tool_refusal(&self, host: &Host, card: &ThreadCard) -> Option<String> {
-        tools::refusal(host, card)
-    }
-
-    fn narrowed_reason(&self, host: &Host, thread: &ThreadId) -> Option<String> {
-        tools::narrowed_reason(host, thread)
-    }
-
     fn serves_rows(&self, host: &Host) -> bool {
         watchdog::serves_rows(host)
     }
@@ -507,6 +498,10 @@ impl BotRuntime for BotService {
         proposals::expire(host).await
     }
 
+    async fn proposals_forget_creation(&self, host: &Host, bot_id: &BotId) -> Result<(), String> {
+        proposals::forget_creation(host, bot_id).await
+    }
+
     async fn notes_read(
         &self,
         host: &Host,
@@ -523,52 +518,6 @@ impl BotRuntime for BotService {
         args: BotNotesChangeArgs,
     ) -> SurfaceResult {
         mcp::notes_change(host, caller, args).await
-    }
-
-    async fn apply_bot_model_selection(
-        &self,
-        host: &Host,
-        thread_id: &ThreadId,
-        selection: &ModelSelection,
-    ) -> Result<ModelSelection, CommandError> {
-        commands::apply_bot_model_selection(host, thread_id, selection).await
-    }
-
-    async fn update_bot_with_memory_isolation(
-        &self,
-        host: &Host,
-        bot_id: &BotId,
-        change: BotChange,
-        exclude_shared_memory: Option<bool>,
-    ) -> CommandReply {
-        commands::update_bot_with_memory_isolation(host, bot_id, change, exclude_shared_memory)
-            .await
-    }
-
-    async fn archive_bot(&self, host: &Host, bot_id: &BotId) -> CommandReply {
-        commands::archive_bot(host, bot_id).await
-    }
-
-    async fn restore_bot(&self, host: &Host, bot_id: &BotId) -> CommandReply {
-        commands::restore_bot(host, bot_id).await
-    }
-
-    async fn delete_bot(&self, host: &Host, bot_id: &BotId) -> CommandReply {
-        commands::delete_bot(host, bot_id).await
-    }
-
-    async fn list_bot_notes(&self, host: &Host, bot_id: &BotId) -> CommandReply {
-        commands::list_bot_notes(host, bot_id).await
-    }
-
-    async fn write_bot_notes(
-        &self,
-        host: &Host,
-        bot_id: &BotId,
-        text: String,
-        expected_revision: Option<String>,
-    ) -> CommandReply {
-        commands::write_bot_notes(host, bot_id, text, expected_revision).await
     }
 
     async fn bot_chat_tab(

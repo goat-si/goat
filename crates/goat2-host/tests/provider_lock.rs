@@ -294,6 +294,7 @@ async fn two_drivers(
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().to_path_buf();
     let opts = HostOptions {
+        bot_runtime: Some(goat2_host::bot::runtime::BotService::FACTORY),
         memory_sample: Duration::from_secs(3600),
         ..HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
     };

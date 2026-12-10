@@ -186,7 +186,11 @@ async fn desk(machine: &'static str, shared: &Arc<Shared>) -> Desk {
     });
     let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
     let host = Host::open(
-        HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
+        {
+            let mut opts = HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into());
+            opts.bot_runtime = Some(crate::BotService::FACTORY);
+            opts
+        },
         Arc::new(store),
         Arc::new(fake.clone()),
         StallRecorder::open(dir.path()).unwrap(),

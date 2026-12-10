@@ -364,7 +364,6 @@ async fn start_inner(
     };
     let default_cwd = std::env::var("HOME").unwrap_or_else(|_| "/".to_owned());
     let mut opts = HostOptions::new(data_dir.clone(), generation, ui_token.clone(), default_cwd);
-    // The bot services (goat2-host-bot): host-core reaches them only through this runtime.
     opts.bot_runtime = Some(goat2_host_bot::BotService::FACTORY);
     opts.host_owner = cfg.owner;
     // GOAT2_MAX_RUNS: a fixed run cap (Part 1 demo, tests). Unset = admission by host pressure.

@@ -1,5 +1,7 @@
 //! Host-core's side of `crate::bot::mcp` (goat2-host-bot): `bot.notes_read` and `bot.notes_change`.
 
+pub(crate) use goat2_host_memory::bot::mcp::NOTES_LOCK;
+
 use crate::api::{BotNotesChangeArgs, BotNotesReadArgs, Caller, SurfaceResult};
 use crate::core::Host;
 

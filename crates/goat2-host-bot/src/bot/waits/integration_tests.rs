@@ -44,7 +44,12 @@ async fn fixture_with_fake(dir: &Path) -> (Host, Caller, Arc<crate::engine::fake
         },
     ));
     let host = Host::open(
-        crate::core::HostOptions::new(dir.to_path_buf(), 1, "t".into(), "/tmp".into()),
+        {
+            let mut opts =
+                crate::core::HostOptions::new(dir.to_path_buf(), 1, "t".into(), "/tmp".into());
+            opts.bot_runtime = Some(crate::BotService::FACTORY);
+            opts
+        },
         Arc::new(store),
         fake.clone(),
         crate::stall::StallRecorder::open(dir).unwrap(),
@@ -268,7 +273,7 @@ async fn archive_race_is_rejected() {
     let dir = tempfile::tempdir().unwrap();
     let (host, caller) = fixture(dir.path()).await;
     host.bot_services().waits.lock().unwrap().race_hook = Some(|host| {
-        host.inner.bot.lock_bots().unwrap()[0].archived_at = Some("2026-01-01T00:00:00Z".into());
+        host.test_lock_bots().unwrap()[0].archived_at = Some("2026-01-01T00:00:00Z".into());
     });
     assert_eq!(
         reason(wait_until(&host, &caller, args(&dir.path().join("missing"), None)).await),
