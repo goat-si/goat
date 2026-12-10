@@ -386,6 +386,9 @@ fn stop_requested(cancel: &Cancel) -> bool {
 #[cfg(all(test, unix))]
 mod deferred_setup_tests;
 
+#[cfg(test)]
+mod log_tests;
+
 /// Resolves once a stop is requested; never without a cancel channel (or once its sender is gone).
 async fn stop_signal(cancel: Cancel) {
     if let Some(mut c) = cancel

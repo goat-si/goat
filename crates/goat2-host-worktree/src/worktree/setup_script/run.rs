@@ -450,3 +450,7 @@ pub(super) async fn read_lines(
     }
     lines.emit(&mut sink);
 }
+
+#[cfg(all(test, unix))]
+#[path = "run_poison_tests.rs"]
+mod poison_tests;
