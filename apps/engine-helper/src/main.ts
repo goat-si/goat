@@ -6,11 +6,11 @@ import { engineLoaders } from "./engines.ts";
 import { guardInspector } from "./inspectorGuard.ts";
 import { createServer, createStdinLineFramer, MAX_STDIN_LINE_BYTES, redactText } from "./server.ts";
 import { classifyRejection } from "./rejections.ts";
+import { prepareChildEnv } from "./runtimeEnv.ts";
 import { createSlackIpc } from "./slack/ipc.ts";
 
-// Electron-as-Node needs this only to start the helper. Engines and the agent commands they run
-// inherit process.env, and the variable breaks every Electron app they launch.
-delete process.env["ELECTRON_RUN_AS_NODE"];
+// Engines and the agent commands they run inherit process.env (see runtimeEnv.ts).
+prepareChildEnv(process.env);
 
 // Before any SDK loads: no inspector unless the app is a debugging build (see inspectorGuard.ts).
 guardInspector(process, (line) => process.stderr.write(`${line}\n`));
