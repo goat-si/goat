@@ -223,4 +223,32 @@ mod tests {
         let huge_dim = make_test_png(512, 512);
         assert!(store.store_png(&huge_dim).is_none());
     }
+
+    #[test]
+    fn poisoned_surface_cache_allows_remembering() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SurfaceIconStore::new(dir.path());
+        std::thread::scope(|scope| {
+            let map = &store.bundle_to_hash;
+            assert!(
+                scope
+                    .spawn(move || {
+                        let _guard = map.lock().unwrap();
+                        panic!("poison surface cache");
+                    })
+                    .join()
+                    .is_err()
+            );
+        });
+        store.remember_bundle_hash("app".into(), "hash".into());
+        assert_eq!(
+            store
+                .bundle_to_hash
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get("app")
+                .map(String::as_str),
+            Some("hash")
+        );
+    }
 }
