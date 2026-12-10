@@ -259,22 +259,31 @@ export function classifyMarkdownImageSource(
   if (source.length === 0 || source.startsWith("#") || source.startsWith("?")) {
     return { _tag: "Blocked" };
   }
+  if (CONTROL_CHAR_RE.test(source)) {
+    return { _tag: "Blocked" };
+  }
   if (DIRECT_IMAGE_SOURCE_PATTERN.test(source)) {
     return { _tag: "Direct", uri: source };
   }
   if (/^file:/i.test(source)) {
+    const rawFilePath = splitMarkdownLinkSearchAndHash(source).path;
+    if (ENCODED_UNSAFE_PATH_RE.test(rawFilePath)) {
+      return { _tag: "Blocked" };
+    }
     const target = parseFileUrlHref(source);
-    return target === null
-      ? { _tag: "Blocked" }
-      : hostFileSource(
-          stripSlashPrefixedWindowsDrive(safeDecodeURIComponent(target.path)),
-          workspaceRoot,
-        );
+    if (target === null) return { _tag: "Blocked" };
+    const decoded = stripSlashPrefixedWindowsDrive(safeDecodeURIComponent(target.path));
+    if (!decoded || CONTROL_CHAR_RE.test(decoded)) {
+      return { _tag: "Blocked" };
+    }
+    return hostFileSource(decoded, workspaceRoot);
   }
-  const path = stripSlashPrefixedWindowsDrive(
-    safeDecodeURIComponent(splitMarkdownLinkSearchAndHash(source).path),
-  );
-  if (path.length === 0) return { _tag: "Blocked" };
+  const rawPath = splitMarkdownLinkSearchAndHash(source).path;
+  if (ENCODED_UNSAFE_PATH_RE.test(rawPath)) {
+    return { _tag: "Blocked" };
+  }
+  const path = stripSlashPrefixedWindowsDrive(safeDecodeURIComponent(rawPath));
+  if (path.length === 0 || CONTROL_CHAR_RE.test(path)) return { _tag: "Blocked" };
   if (path.startsWith("/") || isWindowsAbsolutePath(path)) {
     return hostFileSource(path, workspaceRoot);
   }

@@ -61,6 +61,30 @@ describe("mediaPath (shared Web/Desktop/Mobile media & path helpers)", () => {
     expect(classifyMarkdownImageSource("\\\\evil\\share\\a.png", "/Users/u/repo")).toEqual({
       _tag: "Blocked",
     });
+    expect(classifyMarkdownImageSource("<./My Folder/fig 1.png#top>", "/Users/u/repo")).toEqual({
+      _tag: "WorkspaceFile",
+      path: "/Users/u/repo/My Folder/fig 1.png",
+      relative: true,
+    });
+    expect(
+      classifyMarkdownImageSource("file:///C:/My%20Docs/fig%201.png#section", "/Users/u/repo"),
+    ).toEqual({
+      _tag: "WorkspaceFile",
+      path: "C:/My Docs/fig 1.png",
+    });
+    expect(
+      classifyMarkdownImageSource("./sub%2f..%2f.ssh/id_ed25519", "/Users/u/repo"),
+    ).toEqual({
+      _tag: "Blocked",
+    });
+    expect(
+      classifyMarkdownImageSource("file:///Users/u/a%2f..%2f.ssh/id_ed25519", "/Users/u/repo"),
+    ).toEqual({
+      _tag: "Blocked",
+    });
+    expect(classifyMarkdownImageSource("./fig%00.png", "/Users/u/repo")).toEqual({
+      _tag: "Blocked",
+    });
     expect(markdownImageSourceFragment("./fig.png#section")).toBe("#section");
   });
 
