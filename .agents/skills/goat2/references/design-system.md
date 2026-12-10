@@ -36,6 +36,7 @@ derive from the specification; never invent local colors, radii, layouts or inte
 6. **SVG discipline.** Unified `1.75px` stroke `currentColor` monochrome UI SVGs, `@goat2/provider-icons` on every
    model/agent surface, `@goat2/bot-face` on every bot. Never 2-letter uppercase monograms or emoji/ASCII icons.
 7. **Chrome, sidebar and composer.**
+   - Shell icon buttons use `--chrome-control-size` (28 px), `--chrome-icon-size` (16 px), and `--chrome-control-gap` (4 px). With no left OS caption controls the toggle shares the rail center at x=22. Open `/design-system/` on the web dev server for working examples (DESIGN.md §4.1).
    - `40px` Topbar: `[● ● ●][◧][<][>]` beside the traffic lights, `[GOAT logo SVG]` flush to the sidebar edge, no
      `GOAT` text, no topbar bell, lineless separation from the `13px` breadcrumb, right 4-chip order frozen.
    - Threads Sidebar: `236px` default / `168px` min; Row 1 Search + Folder View; Row 2 `+ New chat` keycap +

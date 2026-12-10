@@ -307,8 +307,10 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
   const openSplitDialog = useStableCallback(() => { splitOriginMessage.current = document.activeElement?.closest<HTMLElement>("[data-message-id]")?.dataset.messageId ?? null; setSplitDialog(true); });
   const botTopBar = renderTopBar(
     bot ? <P.TopTitle face={<Face bot={bot} size={20} live />} name={bot.name} button={{}} /> : null,
-    <P.TopActions split={btn(webT("split.open"), openSplitDialog, { "data-split-opener": "" })} share={hiddenProps("share")} stamp={stamp}
-      panel={btn(webT("nav.toggleRightPanel"), toggleBotRightPanel, { "aria-pressed": responsiveRightPanel.effectiveOpen, "data-active": responsiveRightPanel.effectiveOpen })} />,
+    <div data-bot-titlebar-actions="">
+      <P.TopActions split={btn(webT("split.open"), openSplitDialog, { "data-split-opener": "" })} share={hiddenProps("share")} stamp={stamp}
+        panel={btn(webT("nav.toggleRightPanel"), toggleBotRightPanel, { "aria-pressed": responsiveRightPanel.effectiveOpen, "data-active": responsiveRightPanel.effectiveOpen })} />
+    </div>,
   );
 
   const forgeEnabled = useForgeCapability(client);

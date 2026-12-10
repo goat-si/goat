@@ -1,7 +1,6 @@
 // GOAT 2 seam (lane F, owner 2026-11-29): the thread-mode title bar controls from GOAT v1, in the owner's order: sidebar
 // toggle, back, forward, GOAT logo (v1 puts the logo before back/forward; recorded GOAT 2 delta). Sidebar collapsed: the
-// horns only (owner). While the sidebar is open the same row ends with the bell and the needs-you count (owner), so the
-// two can never overlap.
+// horns sit beside Forward. Expanding the sidebar anchors the horns to its far edge.
 // - SidebarTrigger: markup copied verbatim from v1 components/ui/sidebar.tsx:447-469 @916b5cc, with v1's tooltip
 //   wrapper (AppSidebarLayout.tsx:405-418; "Toggle main sidebar (⌘B)"); GOAT 2 has no v1 SidebarProvider, so the open
 //   state and the toggle come from GOAT 2's ui-state.
@@ -36,7 +35,7 @@ function SidebarTrigger({ isOpen, onToggle, className, onClick, disabled, ...pro
   return (
     <Button
       className={cn(
-        "size-[var(--workspace-titlebar-control-size)]! [-webkit-app-region:no-drag]",
+        "size-[var(--chrome-control-size)]! [-webkit-app-region:no-drag]",
         className,
       )}
       data-sidebar="trigger"
@@ -93,15 +92,15 @@ export function ThreadTitlebarControls(props: {
   const t = useWebT();
   if (props.probe) {
     return (
-      <div className="flex h-[var(--workspace-topbar-height)] min-w-0 items-center gap-1">
-        <span className="size-[var(--workspace-titlebar-control-size)] shrink-0" />
+      <div className="flex h-[var(--workspace-topbar-height)] min-w-0 items-center gap-[var(--chrome-control-gap)]">
+        <span className="size-[var(--chrome-control-size)] shrink-0" />
         {hasNavigationApi() ? (
-          <div className="flex items-center">
-            <span className="size-8 shrink-0 sm:size-7" />
-            <span className="size-8 shrink-0 sm:size-7" />
+          <div className="flex items-center gap-[var(--chrome-control-gap)]">
+            <span className="size-[var(--chrome-control-size)] shrink-0" />
+            <span className="size-[var(--chrome-control-size)] shrink-0" />
           </div>
         ) : null}
-        <span className={cn("inline-flex h-7 w-fit min-w-0 max-w-full shrink-0 items-center overflow-hidden rounded-md px-1.5", alignLogoEnd && "ml-auto")}>
+        <span className={cn("inline-flex size-[var(--chrome-control-size)] justify-center min-w-0 max-w-full shrink-0 items-center overflow-hidden rounded-md", alignLogoEnd && "ml-auto")}>
           <SidebarBrandMark />
         </span>
       </div>
@@ -110,7 +109,7 @@ export function ThreadTitlebarControls(props: {
   return (
     <div
       data-thread-titlebar=""
-      className={cn("flex h-[var(--workspace-topbar-height)] min-w-0 items-center gap-1", props.fill && "w-full")}
+      className={cn("flex h-[var(--workspace-topbar-height)] min-w-0 items-center gap-[var(--chrome-control-gap)]", props.fill && "w-full")}
       style={props.width ? { width: props.width } : undefined}
     >
       <Tooltip>
@@ -142,7 +141,7 @@ export function ThreadTitlebarControls(props: {
           props.onOpenGoat();
         }}
         className={cn(
-          "relative z-10 h-7 w-fit min-w-0 max-w-full shrink-0 items-center overflow-hidden rounded-md px-1.5 outline-hidden ring-ring focus-visible:ring-2 focus-visible:ring-inset",
+          "relative z-10 size-[var(--chrome-control-size)] justify-center min-w-0 max-w-full shrink-0 items-center overflow-hidden rounded-md outline-hidden ring-ring focus-visible:ring-2 focus-visible:ring-inset",
           "pointer-events-auto flex [-webkit-app-region:no-drag]",
           "text-foreground hover:bg-accent",
           alignLogoEnd && "ml-auto",

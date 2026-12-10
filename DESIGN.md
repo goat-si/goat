@@ -201,6 +201,32 @@ Resting rows reserve `border: 1px solid transparent` so transitioning to the sel
 - **Native window controls:** The desktop shell reserves the caption-button area reported by Electron. On macOS the left cluster follows the traffic lights. On Windows and Linux it follows the available titlebar rectangle. The chat header or the right panel tab row owns the trailing inset, whichever touches the window edge.
 - **Right 4-Chip Order (Frozen):** `[Side chat] [Thread details] [Terminal] [Right panel]`.
 
+#### Shell icon buttons and working examples
+
+| Part | Measurement | Placement |
+|---|---:|---|
+| App-owned icon button | 28 × 28 px | Center vertically in the 40 px titlebar (6 px above and below). |
+| Navigation glyph | 16 × 16 px | Center in its button. Rail portraits and status badges keep their own artwork sizes. |
+| Adjacent icon buttons | 4 px gap | Apply inside the history group as well as between groups. |
+| Outer gutter | 8 px | With no native controls on the left, the toggle sits at x=8, directly above the 44 px rail's center at x=22. With native controls, measure from the free titlebar rectangle. |
+
+Use the `--chrome-control-size`, `--chrome-icon-size`, and `--chrome-control-gap` tokens in `apps/web/src/app.css` for desktop shell buttons. The history buttons keep their positions when disabled. Opening the sidebar moves the logo to the end of the sidebar column. The toggle and history stay in place.
+
+**Working examples.** Run the web development server and open [the design system gallery](apps/web/design-system/index.html) at `/design-system/`. Switch between Bot expanded, Bot collapsed and Threads. Each example runs the production components with fixture data. Use Tab to inspect focus, press Space on the toggle, or resize the window to check the compact layout. The browser preview includes simulated traffic lights. Use the local Electron app for native caption placement.
+
+| Windows · sidebar expanded | Windows · sidebar collapsed |
+|---|---|
+| ![Expanded sidebar with the GOAT logo at the far edge](docs/design/titlebar-expanded.png) | ![Collapsed sidebar with the GOAT logo beside Forward](docs/design/titlebar-collapsed.png) |
+
+**[Decision Log]**
+
+- **Purpose.** Keep shell navigation in the same place as the person switches screens.
+- **Constraint.** The generated Paper bot header, v1 history buttons, and thread header each supplied their own dimensions. Native caption buttons occupy different parts of the window.
+- **Alternatives.** Considered changing each board export and adding a second static component gallery.
+- **Choice.** Share the shell size tokens, size the v1 width probe to match its visible row, and reuse real app scenes for examples.
+- **Reason.** Generated boards can be replaced during an import. The GOAT 2 seam owns its shell overrides and retains v1 navigation behavior.
+- **Trade-off.** Real scenes exercise keyboard and layout behavior but use browser caption simulation in the gallery. The Windows images above show native desktop placement.
+
 ### 4.2 Far-Left Rail (`44px`) & 9-Screen Parity Map
 
 The `44px` rail renders pure monochrome `1.75px` SVGs (plus the main bot `@goat2/bot-face` at top; additional bots appear on the rail only when explicitly added via the rail `...` button) with the Account / Settings trigger permanently pinned to the bottom (`z-index: 30`):

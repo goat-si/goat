@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>GOAT 디자인 시스템 · 타이틀 바와 레일</title>
+  <link rel="stylesheet" href="/src/app.css">
+  <style>
+    body { display: block; overflow: auto; margin: 0; color: var(--fg-primary); background: var(--surface-well); font: 15px/1.6 system-ui, sans-serif; }
+    main { max-width: 1400px; margin: auto; padding: clamp(16px, 3vw, 44px); }
+    h1 { margin: 0 0 8px; font-size: 28px; }
+    p { margin: 0 0 20px; color: var(--fg-muted); }
+    nav { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 12px; }
+    a { padding: 5px 12px; border-radius: 6px; color: var(--fg-secondary); text-decoration: underline; text-underline-offset: 3px; }
+    a[aria-current] { color: var(--fg-primary); background: var(--surface-row-selected); text-decoration: none; }
+    iframe { display: block; box-sizing: border-box; width: 100%; height: clamp(360px, 58vh, 680px); border: 1px solid var(--border-strong); border-radius: 8px; background: var(--surface-shell); }
+    dl { display: flex; flex-wrap: wrap; gap: 12px 32px; margin: 20px 0; }
+    dt { color: var(--fg-muted); font-size: 13px; }
+    dd { margin: 0; font-variant-numeric: tabular-nums; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>타이틀 바와 레일</h1>
+    <p>예시에서 사이드바를 열고 닫아 보세요. 토글과 뒤로·앞으로 버튼은 자리를 유지하고, GOAT 로고는 펼친 사이드바의 오른쪽 끝에 맞춰집니다.</p>
+    <nav aria-label="화면 예시">
+      <a href="/?fake=2R-1" target="preview" aria-current="true">봇 · 펼침</a>
+      <a href="/?fake=FF-1" target="preview">봇 · 접힘</a>
+      <a href="/?fake=1N65-1" target="preview">스레드</a>
+    </nav>
+    <iframe name="preview" title="GOAT 실제 화면 예시" src="/?fake=2R-1"></iframe>
+    <dl>
+      <div><dt>타이틀 바 높이</dt><dd>40 px</dd></div>
+      <div><dt>레일 너비</dt><dd>44 px</dd></div>
+      <div><dt>아이콘 버튼</dt><dd>28 × 28 px</dd></div>
+      <div><dt>아이콘</dt><dd>16 × 16 px</dd></div>
+      <div><dt>버튼 간격</dt><dd>4 px</dd></div>
+    </dl>
+    <p>Windows에서 토글은 레일 중심인 22 px에 놓입니다. macOS에서는 창 제어 버튼 다음에 놓입니다. 위 웹 예시는 왼쪽에 창 제어 버튼을 그립니다.</p>
+  </main>
+  <script type="module">
+    const links = Array.from(document.querySelectorAll("nav a"));
+    document.querySelector("iframe").addEventListener("load", (event) => {
+      const url = event.currentTarget.contentWindow.location.href;
+      for (const link of links) {
+        if (link.href === url) link.setAttribute("aria-current", "true");
+        else link.removeAttribute("aria-current");
+      }
+    });
+  </script>
+</body>
+</html>

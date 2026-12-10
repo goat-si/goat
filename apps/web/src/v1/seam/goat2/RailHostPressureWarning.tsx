@@ -32,7 +32,7 @@ export const RailHostPressureWarning = memo(function RailHostPressureWarning() {
               type="button"
               aria-label={title}
               data-host-pressure={strained.map((entry) => entry.nodeId).join(" ")}
-              className="inline-flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-lg bg-sidebar-control-surface text-warning outline-hidden ring-ring transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-inset"
+              className="inline-flex size-[var(--chrome-control-size)] shrink-0 cursor-pointer items-center justify-center rounded-lg bg-sidebar-control-surface text-warning outline-hidden ring-ring transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-inset"
             />
           }
         >

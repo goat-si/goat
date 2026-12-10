@@ -350,7 +350,7 @@ export function RailAccountMenu({
                     aria-label={translate("rail.account.triggerAria")}
                     data-active={active || undefined}
                     aria-current={active ? "page" : undefined}
-                    className="flex size-[30px] shrink-0 cursor-pointer items-center justify-center rounded-lg hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring data-[active=true]:bg-accent data-popup-open:bg-accent"
+                    className="flex size-[var(--chrome-control-size)] shrink-0 cursor-pointer items-center justify-center rounded-lg hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring data-[active=true]:bg-accent data-popup-open:bg-accent"
                   />
                 }
               />
@@ -360,7 +360,7 @@ export function RailAccountMenu({
               aria-hidden
               className="flex size-[22px] items-center justify-center rounded-full bg-muted text-muted-foreground text-[11px] font-semibold"
             >
-              {initial ? <span data-rail-account-initial="">{initial}</span> : <UserRoundIcon className="size-3.5" />}
+              {initial ? <span data-rail-account-initial="">{initial}</span> : <UserRoundIcon className="size-[var(--chrome-icon-size)]" />}
             </span>
           </TooltipTrigger>
           <TooltipPopup side="right">{translate("rail.account.triggerAria")}</TooltipPopup>

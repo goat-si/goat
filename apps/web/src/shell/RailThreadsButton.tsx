@@ -35,16 +35,16 @@ export function RailThreadsButton({ active, button }: RailThreadsButtonProps) {
         cursor: "pointer",
         display: "flex",
         flexShrink: "0",
-        height: "30px",
+        height: "var(--chrome-control-size)",
         justifyContent: "center",
         padding: 0,
-        width: "30px",
+        width: "var(--chrome-control-size)",
         ...(rest.style ?? {}),
       }}
     >
       <svg
-        width="17"
-        height="17"
+        width="16"
+        height="16"
         viewBox="0 0 24 24"
         fill="none"
         xmlns="http://www.w3.org/2000/svg"

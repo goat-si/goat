@@ -28,10 +28,13 @@ function availableRect() {
 // Browser previews draw traffic lights. A macOS shell without the overlay API
 // also needs their original space, e.g. when previewing the UI in an older build.
 const previewControlsLeft = () => 91;
+// In a 44px rail a 28px control has an 8px gutter on both sides.
+export const CHROME_EDGE_INSET = 8;
+
 function controlsLeft() {
   const platform = window.goat2Desktop?.platform;
   if (!platform || (platform === "darwin" && !overlay())) return previewControlsLeft();
-  return 16 + (availableRect()?.x ?? 0);
+  return CHROME_EDGE_INSET + (availableRect()?.x ?? 0);
 }
 
 function rightInset() {

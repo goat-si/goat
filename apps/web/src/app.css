@@ -2,6 +2,9 @@
    these only switch states the static export draws once (active/selected) and fit the 1440×900 frame
    to the window. */
 :root {
+  --chrome-control-size: 28px;
+  --chrome-icon-size: 16px;
+  --chrome-control-gap: 4px;
   /* Semantic 3-step pure carbon Light tokens (PRD §4.1-4.2) */
   --surface-shell: #F5F5F5;
   --surface-sidebar: #F8F8F9;
@@ -342,6 +345,26 @@ textarea.goat2-input::placeholder { color: var(--goat2-muted); opacity: 1; }
 [data-rail-nav-scroll=""]::-webkit-scrollbar { display: none; }
 [data-rail-threads=""] {
   background-color: transparent;
+}
+/* Rail parts include generated inline dimensions. Keep their badges and bot portraits intrinsic. */
+[data-rail-hover-target] {
+  width: var(--chrome-control-size) !important;
+  height: var(--chrome-control-size) !important;
+}
+[data-rail-hover-target] > svg,
+[data-window-controls] :is(button, [role="button"]) > svg {
+  width: var(--chrome-icon-size);
+  height: var(--chrome-icon-size);
+}
+/* Paper exports inline dimensions. Scope the override to the titlebar so a board refresh preserves its geometry. */
+[data-bot-titlebar-actions] > div { gap: var(--chrome-control-gap) !important; }
+[data-bot-titlebar-actions] [role="button"] {
+  width: var(--chrome-control-size) !important;
+  height: var(--chrome-control-size) !important;
+}
+[data-bot-titlebar-actions] [role="button"] > svg {
+  width: var(--chrome-icon-size);
+  height: var(--chrome-icon-size);
 }
 [data-rail-hover-target] {
   -webkit-app-region: no-drag;

@@ -43,11 +43,11 @@ describe("TopBar / SharedTitlebarControls lineless logo-only chrome (no topbar b
     try {
       const buttons = view.container.querySelector<HTMLElement>("[data-topleft]")!;
       const bar = view.container.querySelector<HTMLElement>("[data-topbar]")!;
-      expect(buttons.style.paddingLeft).toBe("16px");
+      expect(buttons.style.paddingLeft).toBe("8px");
       expect(bar.style.paddingRight).toBe("138px");
       left = 96;
       act(() => { overlay.dispatchEvent(new Event("geometrychange")); });
-      expect(buttons.style.paddingLeft).toBe("112px");
+      expect(buttons.style.paddingLeft).toBe("104px");
       Object.assign(overlay, { visible: false });
       act(() => { overlay.dispatchEvent(new Event("geometrychange")); });
       expect(bar.style.paddingRight).toBe("0px");
@@ -142,8 +142,8 @@ describe("RailThreadsButton -> Mobile text.alignleft / IconAlignLeft glyph", () 
     const svg = root?.querySelector("svg");
     expect(svg).not.toBeNull();
     expect(svg?.getAttribute("data-icon")).toBe("threads-align-left");
-    expect(svg?.getAttribute("width")).toBe("17");
-    expect(svg?.getAttribute("height")).toBe("17");
+    expect(svg?.getAttribute("width")).toBe("16");
+    expect(svg?.getAttribute("height")).toBe("16");
 
     const paths = [...(svg?.querySelectorAll("path") ?? [])].map((path) => path.getAttribute("d"));
     expect(paths).toEqual(["M4 6h16", "M4 12h10", "M4 18h14"]);

@@ -160,12 +160,12 @@ function ProviderUpdatesTrigger({
           <TooltipTrigger render={<button
             type="button"
             aria-label={label}
-            className={cn("inline-flex items-center justify-center outline-hidden ring-ring transition-colors focus-visible:ring-2 focus-visible:ring-inset size-10 shrink-0 rounded-lg cursor-pointer bg-sidebar-control-surface text-sidebar-foreground hover:bg-accent gap-1 text-xs font-medium tabular-nums", className)}
+            className={cn("inline-flex items-center justify-center outline-hidden ring-ring transition-colors focus-visible:ring-2 focus-visible:ring-inset relative size-[var(--chrome-control-size)] shrink-0 rounded-lg cursor-pointer bg-sidebar-control-surface text-sidebar-foreground hover:bg-accent gap-1 text-xs font-medium tabular-nums", className)}
             onClick={() => handleOpenChange(true)}
             data-fleet-update-trigger="sidebar"
           />}>
             <CircleArrowUpIcon className="size-4" aria-hidden />
-            {totalCount ? <span aria-hidden="true">{totalCount}</span> : null}
+            {totalCount ? <span aria-hidden="true" className="absolute -right-1 -top-0.5 min-w-[13px] rounded-full bg-foreground px-0.5 text-center text-[9px] leading-[13px] text-background">{totalCount > 99 ? "99+" : totalCount}</span> : null}
           </TooltipTrigger>
           <TooltipPopup side="right">{label}</TooltipPopup>
         </Tooltip></TooltipProvider>

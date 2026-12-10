@@ -2,7 +2,7 @@
 // Reuses v1's ThreadTitlebarControls so every screen gets identical icons, sizing, spacing, disabled-aware
 // History Back/Forward, and right-aligned GOAT logo SVG without hand-editing generated paper/parts.tsx.
 import type { ReactNode } from "react";
-import { useTitlebarControlsLeft, useTitlebarRightInset } from "./titlebarGeometry.ts";
+import { CHROME_EDGE_INSET, useTitlebarControlsLeft, useTitlebarRightInset } from "./titlebarGeometry.ts";
 import { ThreadTitlebarControls, V1Boundary } from "@v1/surfaces";
 
 export const TOPBAR_HEIGHT = 40;
@@ -41,7 +41,7 @@ export function SharedTitlebarControls({
         alignItems: "center",
         display: fill ? "flex" : "contents",
         ...(fill ? { flex: "1 1 0%", minWidth: 0 } : {}),
-        ["--workspace-topbar-height" as string]: "28px",
+        ["--workspace-topbar-height" as string]: "var(--chrome-control-size)",
       }}
     >
       {probe}
@@ -163,7 +163,7 @@ export function TopBar({
           justifyContent: "space-between",
           minWidth: 0,
           paddingLeft: 16,
-          paddingRight: 20,
+          paddingRight: CHROME_EDGE_INSET,
         }}
       >
         <div
@@ -184,7 +184,7 @@ export function TopBar({
             alignItems: "center",
             display: "flex",
             flexShrink: 0,
-            gap: 2,
+            gap: "var(--chrome-control-gap)",
           }}
         >
           {actions}
