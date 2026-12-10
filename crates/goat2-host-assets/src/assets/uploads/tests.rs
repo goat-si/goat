@@ -611,3 +611,22 @@ fn poisoned_upload_record_returns_storage_error() {
         Err(CreateError::Storage)
     ));
 }
+
+#[test]
+fn poisoned_upload_lock_registry_keeps_existing_locks() {
+    let (_dir, service, thread, _) = fixture();
+    let existing = service.thread_lock(&thread);
+    std::thread::scope(|scope| {
+        let registry = &service.locks;
+        assert!(
+            scope
+                .spawn(move || {
+                    let _guard = registry.lock().unwrap();
+                    panic!("poison upload lock registry");
+                })
+                .join()
+                .is_err()
+        );
+    });
+    assert!(Arc::ptr_eq(&existing, &service.thread_lock(&thread)));
+}
