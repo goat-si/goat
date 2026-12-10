@@ -570,7 +570,7 @@ fn wait_for_child_exit(
 
 /// Runs a short `systemctl` command under the spawn lock and gives it 10 s; a hung one is killed
 /// and counts as no answer.
-fn bounded_output(mut cmd: std::process::Command) -> Option<std::process::Output> {
+pub(super) fn bounded_output(mut cmd: std::process::Command) -> Option<std::process::Output> {
     let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn()).ok()?;
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     loop {
@@ -586,52 +586,6 @@ fn bounded_output(mut cmd: std::process::Command) -> Option<std::process::Output
             }
         }
     }
-}
-
-/// Polls a transient user unit until it is no longer active (a collected unit reads `inactive`):
-/// true, or false once `until_ms` passed first. A failed or hung read is never an end, and neither is
-/// a unit systemd does not know (`LoadState=not-found`) unless it was confirmed started or `seen`
-/// loaded before: an unconfirmed start whose unit never appeared may still come up (#4768).
-fn wait_for_unit_end(
-    unit: &str,
-    bus_env: &super::super::systemd::ManagerEnv,
-    until_ms: u64,
-    seen: &mut bool,
-) -> bool {
-    use std::process::{Command, Stdio};
-    super::super::updater_fence::poll_until(until_ms, Duration::from_secs(5), unix_ms_now, || {
-        let mut cmd = Command::new("systemctl");
-        // No --value: systemd before 230 rejects it (see systemd::property_value).
-        with_manager_env(&mut cmd, bus_env);
-        cmd.args([
-            "--user",
-            "show",
-            "-p",
-            "ActiveState",
-            "-p",
-            "LoadState",
-            unit,
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-        let Some(text) = bounded_output(cmd)
-            .filter(|out| out.status.success())
-            .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
-        else {
-            return false;
-        };
-        let read = |key| {
-            super::super::systemd::property_value(&text, key)
-                .ok()
-                .map(|v| v.trim().to_owned())
-        };
-        unit_reads_ended(
-            read("ActiveState").as_deref(),
-            read("LoadState").as_deref(),
-            seen,
-        )
-    })
 }
 
 /// One `systemctl show` read of a transient unit: whether it has ended. `seen` records that the unit
