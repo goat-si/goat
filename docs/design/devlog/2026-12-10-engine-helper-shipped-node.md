@@ -64,3 +64,17 @@ Baseline origin/goat2 3b438ace71 (2026-12-10). Independent read-only audit: one 
 - NOT RUN: scripts/build-dev-app.sh and its signed-app load check (macOS only; this lane runs on Linux). The new
   shipped-Node branch only runs when Resources/node/bin/node exists, which no build stages yet.
 - NOT RUN: a packaged app with the fuse off end to end (needs the release step above and the other three helpers moved).
+## Review
+- Round 1 (Terra xhigh, read-only, HEAD d42bfcd1bc): P1, a `GOAT2_HELPER_CHILD_NODE_OPTIONS` the host itself inherited
+  was never removed, so it could reach the helper's children as NODE_OPTIONS past the inspector policy. P2, the
+  helper runtime guard ran only for a macOS app given to the CLI. Fixed in 671ca4071e: the carry is a host runtime
+  key (crates/goat2-engine-api/src/process.rs) and every helper launch removes it before setting only the vetted
+  value (real-spawn test crates/goat2-engine-sdk/tests/helper_child_node_options.rs, which printed the hostile
+  `--require` before the fix); scripts/release/desktop-fuses.ts runs the guard for Linux, Windows and macOS releases
+  (new case in scripts/release/desktop-fuses.test.ts, red before the change).
+- Round 2 (same reviewer, HEAD 671ca4071e): zero P0/P1.
+- Final gates on 671ca4071e: fmt, clippy `-D warnings` and `cargo test --locked` for goat2-engine-sdk,
+  goat2-engine-api, goat2-host-channels, goat2-engine-claude (exit 0, no failures); apps/engine-helper 651/651;
+  `pnpm -r typecheck` exit 0; `pnpm check:ratchets` exit 0 (host-core-src-lines 152076/152090,
+  rust-file-lines-over-1000 136/136, scripts/ratchets.json untouched); `node scripts/check-discipline.ts origin/goat2
+  HEAD` 0 findings.
