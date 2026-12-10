@@ -3,6 +3,7 @@ import { isRemoteDelegatedChild } from "@goat/shared/threadLaunchState";
 import { scopeThreadRef, scopedThreadKey } from "../environment/scoped.ts";
 import type { EnvironmentThreadShell } from "./models.ts";
 import { THREAD_STATUS_TEXT } from "./threadActivityAnnouncement.ts";
+import type { ThreadListSection } from "@goat2/client/thread-list-section";
 
 /** A thread row's status, shared by the web sidebar and the mobile thread list. */
 export type ThreadListStatus =
@@ -203,13 +204,8 @@ export function holdThreadPriorityRank(input: {
   return input.holds.get(input.key) === input.settledOverride ? 2 : null;
 }
 
-export type ThreadListSection =
-  | "priority"
-  | "pinned"
-  | "active"
-  | "working"
-  | "snoozed"
-  | "settled";
+// Moved to @goat2/client (Cut 2B) for the web sidebar's row layout; v1 callers keep this path.
+export type { ThreadListSection } from "@goat2/client/thread-list-section";
 
 /** Snooze wins until its wake boundary. Priority overlays lifecycle; otherwise settlement wins over a stale pin. */
 export function resolveThreadListSection(input: {

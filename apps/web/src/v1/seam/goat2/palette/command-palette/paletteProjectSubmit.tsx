@@ -2,7 +2,6 @@
 import { topLevelThreadCandidates } from "../../../../components/sidebar/topLevelThreadCandidates";
 import { scopeProjectRef, scopeThreadRef } from "@goat2/client/scoped-refs";
 import {
-  canCreateProjectInEnvironment,
   getCloneDestinationPath,
   getCloneDirectoryPath,
   getDefaultCloneUrl,
@@ -12,6 +11,7 @@ import {
   normalizePastedCloneUrl,
   addProjectRemoteSourceProvider,
 } from "@goat/client-runtime/operations/projects";
+import { canCreateProjectInEnvironment } from "@goat2/client/connection-phase";
 import {
   isAtomCommandInterrupted,
   settlePromise,

@@ -16,9 +16,9 @@ import {
   compileResolvedKeybindingRule,
   compileResolvedKeybindingsConfig,
   mergeWithDefaultKeybindings,
-  parseKeybindingShortcut,
   parseKeybindingWhenExpression,
 } from "@goat/shared/keybindings";
+import { parseKeybindingShortcut } from "@goat2/client/keybinding-shortcut";
 import * as Schema from "effect/Schema";
 import { useSyncExternalStore } from "react";
 import { isCommandPaletteOpen } from "../../commandPaletteBus";

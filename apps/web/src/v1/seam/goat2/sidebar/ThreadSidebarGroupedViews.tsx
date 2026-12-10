@@ -9,7 +9,7 @@ import { useRenderPhase } from "../../../../lib/renderPhase.ts";
 import type { FleetLiveHeadRow, MachineThreadCounts } from "@goat2/client";
 import type { EnvironmentThreadShell } from "@goat/client-runtime/state/models";
 import type { ThreadPriorityRank } from "@goat/client-runtime/state/thread-list-priority";
-import { sortPinnedThreadsByOrderKey } from "@goat/client-runtime/state/thread-sort";
+import { sortPinnedThreadsByOrderKey } from "@goat2/client/thread-sort";
 import type { SidebarThreadSortOrder } from "@goat/contracts/settings";
 import { cardSnoozed } from "../../../../host/cardSnooze.ts";
 import type { HostClient } from "../../../../host/client.ts";

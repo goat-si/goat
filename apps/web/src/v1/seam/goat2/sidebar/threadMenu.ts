@@ -18,7 +18,8 @@ import { remoteActionDetail, remoteProjectSettingsDetail } from "../../../../hos
 import type { Goat2SidebarCard as ThreadCard } from "./cardShell.ts";
 import { cardSnoozed } from "../../../../host/cardSnooze.ts";
 import { threadKey } from "../../../../host/threadIdentity.ts";
-import { canSnooze, pickSnoozePreset, resolveSnoozePresets, type SnoozePreset } from "@goat/client-runtime/state/thread-settled";
+import { canSnooze } from "@goat/client-runtime/state/thread-settled";
+import { pickSnoozePreset, resolveSnoozePresets, type SnoozePreset } from "@goat2/client/snooze-presets";
 import { canStopSidebarDelegatedChild, isSidebarDelegatedChildThread } from "../../../components/Sidebar.logic.ts";
 import {
   buildThreadActionMenuItems,
