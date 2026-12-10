@@ -94,6 +94,8 @@ bridge beside it, or an unreadable cache key, keeps the direct launch and logs a
 
 - MCP telemetry (slice 1) records the real launch, but process attribution only looks at the engine's direct children,
   so a wrapped server shows as the proxy under its category and the real server (a grandchild) is not attributed.
+  Fixed 2026-12-10: the proxy (and its subtree) counts for the server its launch names, and no longer for the
+  built-in `goat` server ([devlog](./2026-12-10-p4d-idle-engine-mcp-hygiene.md)).
 - The proxy and, while a server runs, its reaper cost a few MB each per opted-in server and session.
 
 ## Tests
