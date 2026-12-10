@@ -23,7 +23,7 @@ Azure recordings use empty settings. All Bitbucket recordings use
 loopback settings, not production defaults. PATH is `/nonexistent`. Fixture errors record
 only the host-side code; 429 retry timestamps need a separate assertion.
 
-Current matrix: successful `pr.get` and `pr.detail`; `pr.get` against HTTP 401, 403, 404, 429, malformed JSON, wrong PR number, and cross-origin redirects. Azure also covers API-version negotiation and sign-in HTML. Both providers cover comment and update writes; Bitbucket also covers comment editing, replies, resolving and reopening threads, closing, and approving.
+Current matrix: successful `pr.get`, `pr.detail`, `pr.timeline`, and one-file `pr.diff`; an empty Azure `pr.list`; `pr.get` against HTTP 401, 403, 404, 429, malformed JSON, wrong PR number, and cross-origin redirects. Azure also covers API-version negotiation and sign-in HTML. Both providers cover comment and update writes; Bitbucket also covers comment editing, replies, resolving and reopening threads, closing, and approving.
 This is a partial matrix: remaining writes, paging, retry-time, and
 other RPC scenarios still need recording. Native Bitbucket replay also needs the test-only
 trusted-host/API-base constructor from the Bitbucket implementation lane.

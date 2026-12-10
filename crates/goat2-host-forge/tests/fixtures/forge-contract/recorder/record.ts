@@ -10,6 +10,10 @@ const root = path.resolve(import.meta.dirname, "../../../../../..");
 const fixtures = path.resolve(import.meta.dirname, "..");
 const token = "replay-wire-token-CANARY";
 const scenarios = [
+  { provider: "azure-devops", name: "pr-diff-one-file", method: "pr.diff", status: 200, success: true, azureDiff: true },
+  { provider: "bitbucket", name: "pr-diff-one-file", method: "pr.diff", status: 200, success: true, diff: true },
+  ...["azure-devops", "bitbucket"].map(provider => ({ provider, name: "pr-timeline-empty", method: "pr.timeline", status: 200, success: true })),
+  { provider: "azure-devops", name: "pr-list-empty", method: "pr.list", status: 200, success: true, list: true },
   ...["azure-devops", "bitbucket"].map(provider => ({ provider, name: "pr-update-success", method: "pr.update", status: 200, body: "{}", write: true, input: { title: "Updated title" } })),
   ...[
     ["pr.update_comment", { commentId: "3", kind: "issue-comment", body: "Updated comment" }],
@@ -30,7 +34,9 @@ const scenarios = [
   ...["azure-devops", "bitbucket"].map(provider => ({ provider, name: "pr-get-redirect", status: 302, location: "http://127.0.0.1:1/redirected" })),
 ];
 
-for (const scenario of scenarios) {
+const selected = scenarios.filter(item => process.argv.length <= 2 || process.argv.slice(2).includes(item.name));
+if (!selected.length) throw new Error("no matching recorder scenarios");
+for (const scenario of selected) {
   const exchanges = [];
   let origin = "";
   const server = createServer(async (req, res) => {
@@ -69,10 +75,18 @@ for (const scenario of scenarios) {
         if (bitbucket) pullRequest.id = 8;
         else pullRequest.pullRequestId = 8;
       }
-      responseBody = JSON.stringify(/pullrequests\/7(?:\?|$)/i.test(url) ? pullRequest : bitbucket ? { values: [] } : { value: [] });
+      responseBody = scenario.azureDiff && /\/iterations(?:\?|$)/.test(url)
+        ? JSON.stringify({ value: [{ id: 1, sourceRefCommit: { commitId: "a".repeat(40) }, commonRefCommit: { commitId: "b".repeat(40) } }] })
+        : scenario.azureDiff && /\/changes(?:\?|$)/.test(url)
+        ? JSON.stringify({ changeEntries: [{ changeType: "edit", item: { path: "/a.txt", objectId: "c".repeat(40), originalObjectId: "d".repeat(40), gitObjectType: "blob" } }] })
+        : scenario.azureDiff && /\/items\?/.test(url)
+        ? JSON.stringify({ content: url.includes("a".repeat(40)) ? "new\n" : "old\n", contentMetadata: { isBinary: false } })
+        : scenario.diff && /\/diff(?:\?|$)/.test(url)
+        ? "diff --git a/a.txt b/a.txt\nindex 1111111..2222222 100644\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\n"
+        : JSON.stringify(/pullrequests\/7(?:\?|$)/i.test(url) ? pullRequest : bitbucket ? { values: [] } : { value: [] });
     }
     const negotiate = scenario.negotiate && exchanges.length === 0;
-    const response = { status: negotiate ? 400 : scenario.status,
+    const response = { status: negotiate ? 400 : scenario.azureDiff && (req.url ?? "").includes("/blobs") ? 404 : scenario.status,
       headers: [["content-type", scenario.html ? "text/html" : "application/json"]],
       body: negotiate ? JSON.stringify({ typeKey: "VssVersionOutOfRangeException" }) : responseBody };
     if (scenario.location) response.headers.push(["location", scenario.location]);
@@ -107,7 +121,7 @@ for (const scenario of scenarios) {
     const settings = bitbucket ? { trustedHosts: { bitbucket: [host] } } : {};
     const initialized = await call(1, "initialize", { protocol: 1, driver: "v1", settings });
     if (!initialized.result) throw new Error(`initialize failed: ${JSON.stringify(initialized)}`);
-    const params = { cwd: "/", host, repository: bitbucket ? "acme/web" : "coll/proj/_git/repo", number: 7,
+    const params = { cwd: "/", host, repository: bitbucket ? "acme/web" : "coll/proj/_git/repo", ...(scenario.list ? { scopeId: "scope", state: "open", involvement: "all", limit: 10 } : { number: 7 }),
       credential: { provider: scenario.provider, origin, account: "person@example.test", sourceFingerprint: "fixture", value: token, ...(bitbucket ? { secretKind: scenario.apiToken ? "apiToken" : "accessToken" } : {}) }, ...(scenario.write ? (scenario.input ?? { body: "Hello from fixture" }) : {}) };
     const method = scenario.method ?? "pr.get";
     const reply = await call(2, method, params);
