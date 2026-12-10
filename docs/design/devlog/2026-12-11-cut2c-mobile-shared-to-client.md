@@ -106,3 +106,32 @@ import-closure scan of the Repo Hygiene node suites finds no bare specifier besi
 `docs/v1-lift-inventory.md` (regenerated, `v1-lift.py --check` 0 problems). `check-ratchets` passes
 (`ts-orphan-exports-and-stubs` 302/302 under the ceiling #5121 set, 0/0 impure imports, 0/0 non-null).
 
+## Merge with goat2 4198e75c17 (v1 teardown queue: #5160, #5116, #5165, #5119, #5136, #5149)
+
+47 commits; merged once, no rebase or force push. Resolutions:
+
+- `searchRanking` was the only module both lanes moved: Cut 2B (#5116) moved it to the same `@goat2/client/search-ranking`
+  subpath. goat2's client file, test and v1 stub are kept (byte-identical test), and Cut 2C's duplicate pin is dropped from
+  `cut2c_client.txt` (`cut2b_client.txt` pins the stub). Cut 2C now moves 22 modules.
+- `packages/goat2-client/package.json`: both export blocks kept (138 exports, no duplicate key, every path exists).
+  `packages/v1/shared/package.json`: goat2's list minus Cut 2C's 15 deleted modules (the diff against goat2 is exactly those
+  15 entries).
+- Six mobile files (`goatBotComposerTriggers`, `pullRequestDiffPages`, `terminalMenu`, `AssistantMarkdownContent`,
+  `ComposerCommandPopover`, `threadActivity`): each side had repointed a different import to `@goat2/client`; the
+  resolution keeps every import on its client subpath and goat2's `useMemo` import.
+- goat2's new `SettingsHubNodesRouteScreen.idle.test.tsx` mocked `@goat/shared/goatConnect`, which the screen no longer
+  imports, so the mock would have stopped applying; it now mocks `@goat2/client/goat-connect`.
+- Cut 3E (#5160) removed the last caller of `listensOnLoopback`, which made it a new orphan (273/272). It and
+  `isWildcardHost` (used only by it) had no caller anywhere, v1 included, so both are deleted from the client's
+  `hostClassification.ts`.
+- `docs/v1-lift-inventory.md` regenerated.
+
+Verification on the merged tree (`pnpm install --frozen-lockfile` first: the merged lockfile adds `@goat2/client` to
+`packages/v1/source-control-core`, and without it typecheck failed with TS2307 on `@goat2/client/forge-definitions`):
+`pnpm -r --workspace-concurrency=1 typecheck` exit 0; `pnpm check:ratchets` exit 0 (`ts-orphan-exports-and-stubs` 272/272,
+0/0, 0/0); `scripts/v1-lift.py --check` 0 problems both through the Windows wrapper and unmodified under WSL `python3`
+(`GIT_DIR` pointed at the worktree's git dir); `@goat2/client` tests 192 files, 1,898 tests pass; the touched mobile set
+1,611 of 1,612 tests pass. `src/lib/threadActivity.test.ts` "promotes completed image_gen.imagegen output images" fails the
+same way on untouched `origin/goat2` 4198e75c17. The Repo Hygiene node suites load with no `ERR_MODULE_NOT_FOUND` (26 of 30
+pass; the 4 failures are the Windows-only cases that fail on untouched `origin/goat2`).
+
