@@ -89,6 +89,13 @@ Made by the Bundle 2 lane (coordinator thread) unless noted.
   `PullRequestDiffResult.mergeProof` for that page, scanned by the host itself (a report a
   backend sends is dropped); the report is `complete: false` when the page is truncated, withholds
   files or has a next page.
+- **Review round 1 (independent reviewer, P1).** A diff path is attacker-controlled and was
+  copied into every finding and every added line without a bound, so a crafted diff under the
+  byte bound could force gigabytes of allocation. Paths are now cut to 1,024 characters in the
+  middle (the leading directories and the file name with its extension stay readable for the
+  rules), a cut makes the report incomplete, and header path matching no longer collects every
+  split. Test: a 200,000-character path with 300 findings gave a 40 MB report before the fix and
+  stays under 2 MB after it.
 
 ## Active Branches/SHAs
 

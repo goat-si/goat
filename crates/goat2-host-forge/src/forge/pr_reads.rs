@@ -299,7 +299,8 @@ impl ForgeHost {
         };
         match self.pr_read(cwd, args.reference, params).await? {
             ForgeRead::Diff(mut value) => {
-                value.merge_proof = merge_proof.then(|| crate::forge::merge_proof::scan_page(&value));
+                value.merge_proof =
+                    merge_proof.then(|| crate::forge::merge_proof::scan_page(&value));
                 Ok(value)
             }
             _ => Err(ForgeHostError::Failed(

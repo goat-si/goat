@@ -46,7 +46,13 @@ fn a_clean_change_is_clean_and_counts_what_it_scanned() {
 fn added_conflict_markers_block_with_new_side_line_numbers() {
     let patch = added(
         "src/lib.rs",
-        &["<<<<<<< HEAD", "let a = 1;", "=======", "let a = 2;", ">>>>>>> topic"],
+        &[
+            "<<<<<<< HEAD",
+            "let a = 1;",
+            "=======",
+            "let a = 2;",
+            ">>>>>>> topic",
+        ],
     );
     let report = scan(&patch);
     assert_eq!(report.verdict, Verdict::Block);
@@ -63,7 +69,10 @@ fn added_conflict_markers_block_with_new_side_line_numbers() {
             (Some(6), Severity::Block, Category::ConflictMarker),
         ]
     );
-    let diff3 = added("a.txt", &["<<<<<<< ours", "||||||| base", "=======", ">>>>>>> theirs"]);
+    let diff3 = added(
+        "a.txt",
+        &["<<<<<<< ours", "||||||| base", "=======", ">>>>>>> theirs"],
+    );
     assert_eq!(scan(&diff3).findings.len(), 4);
 }
 
@@ -87,11 +96,20 @@ fn credentials_block_and_never_appear_in_the_report() {
         ("private-key", "-----BEGIN RSA PRIVATE KEY-----"),
         ("private-key", "-----BEGIN OPENSSH PRIVATE KEY-----"),
         ("cloud-access-key", "aws_key = AKIAIOSFODNN7EXAMPLQ"),
-        ("forge-token", "token: ghp_0123456789abcdefghijklmnopqrstuvwxyzAB"),
+        (
+            "forge-token",
+            "token: ghp_0123456789abcdefghijklmnopqrstuvwxyzAB",
+        ),
         ("forge-token", "GITLAB=glpat-0123456789abcdefghij"),
-        ("forge-token", "pat = github_pat_11ABCDEFG0123456789_abcdefghijklmnop"),
+        (
+            "forge-token",
+            "pat = github_pat_11ABCDEFG0123456789_abcdefghijklmnop",
+        ),
         ("chat-token", "SLACK=xoxb-123456789012-abcdefghijkl"),
-        ("api-secret-key", "client.key(\"sk-proj-0123456789abcdefghijklmnop\")"),
+        (
+            "api-secret-key",
+            "client.key(\"sk-proj-0123456789abcdefghijklmnop\")",
+        ),
         (
             "jwt",
             "auth = eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U",
@@ -99,8 +117,17 @@ fn credentials_block_and_never_appear_in_the_report() {
     ];
     for (rule, line) in secrets {
         let report = scan(&added("config/app.py", &[line]));
-        assert_eq!(report.verdict, Verdict::Block, "{line}: {:?}", report.findings);
-        assert!(rules(&report).contains(&rule), "{line}: {:?}", rules(&report));
+        assert_eq!(
+            report.verdict,
+            Verdict::Block,
+            "{line}: {:?}",
+            report.findings
+        );
+        assert!(
+            rules(&report).contains(&rule),
+            "{line}: {:?}",
+            rules(&report)
+        );
         let json = serialized(&report);
         let secret = line
             .split(['=', ' ', '"', '('])
@@ -115,8 +142,15 @@ fn credentials_block_and_never_appear_in_the_report() {
 
 #[test]
 fn generic_secret_assignments_warn_and_placeholders_do_not() {
-    let report = scan(&added("src/settings.ts", &["const apiKey = \"Zr8Qk2LmW9xT4vNp7Hs3\";"]));
-    assert!(rules(&report).contains(&"secret-assignment"), "{:?}", report.findings);
+    let report = scan(&added(
+        "src/settings.ts",
+        &["const apiKey = \"Zr8Qk2LmW9xT4vNp7Hs3\";"],
+    ));
+    assert!(
+        rules(&report).contains(&"secret-assignment"),
+        "{:?}",
+        report.findings
+    );
     assert!(!serialized(&report).contains("Zr8Qk2LmW9xT4vNp7Hs3"));
     for placeholder in [
         "const apiKey = \"your-api-key-goes-here\";",
@@ -135,7 +169,10 @@ fn generic_secret_assignments_warn_and_placeholders_do_not() {
 
 #[test]
 fn env_files_warn_and_their_secret_values_block() {
-    let report = scan(&added(".env", &["DEBUG=1", "DATABASE_PASSWORD=hunter2hunter2"]));
+    let report = scan(&added(
+        ".env",
+        &["DEBUG=1", "DATABASE_PASSWORD=hunter2hunter2"],
+    ));
     assert_eq!(report.verdict, Verdict::Block);
     assert!(rules(&report).contains(&"env-file"));
     assert!(rules(&report).contains(&"env-secret"));
@@ -149,18 +186,43 @@ fn debug_leftovers_warn_in_code_only() {
     let cases = [
         ("web/app.ts", "  console.log(state);", "debug-print"),
         ("web/app.ts", "  debugger;", "debugger-statement"),
-        ("web/app.test.ts", "it.only(\"works\", () => {", "focused-test"),
-        ("web/app.test.ts", "describe.only(\"suite\", () => {", "focused-test"),
+        (
+            "web/app.test.ts",
+            "it.only(\"works\", () => {",
+            "focused-test",
+        ),
+        (
+            "web/app.test.ts",
+            "describe.only(\"suite\", () => {",
+            "focused-test",
+        ),
         ("web/app.spec.js", "fit(\"works\", () => {", "focused-test"),
         ("src/lib.rs", "    dbg!(value);", "debug-macro"),
-        ("src/lib.rs", "    eprintln!(\"DEBUG state {value:?}\");", "debug-print"),
+        (
+            "src/lib.rs",
+            "    eprintln!(\"DEBUG state {value:?}\");",
+            "debug-print",
+        ),
         ("tool/run.py", "    breakpoint()", "debugger-statement"),
-        ("tool/run.py", "    import pdb; pdb.set_trace()", "debugger-statement"),
-        ("app/models/user.rb", "    binding.pry", "debugger-statement"),
+        (
+            "tool/run.py",
+            "    import pdb; pdb.set_trace()",
+            "debugger-statement",
+        ),
+        (
+            "app/models/user.rb",
+            "    binding.pry",
+            "debugger-statement",
+        ),
     ];
     for (path, line, rule) in cases {
         let report = scan(&added(path, &[line]));
-        assert_eq!(report.verdict, Verdict::Warn, "{path}: {line}: {:?}", report.findings);
+        assert_eq!(
+            report.verdict,
+            Verdict::Warn,
+            "{path}: {line}: {:?}",
+            report.findings
+        );
         assert_eq!(rules(&report), vec![rule], "{path}: {line}");
         assert_eq!(report.findings[0].category, Category::DebugArtifact);
     }
@@ -173,7 +235,12 @@ fn debug_leftovers_warn_in_code_only() {
         ("web/split.ts", "const fit = (a, b) => a;"),
     ] {
         let report = scan(&added(path, &[line]));
-        assert_eq!(report.verdict, Verdict::Clean, "{path}: {line}: {:?}", report.findings);
+        assert_eq!(
+            report.verdict,
+            Verdict::Clean,
+            "{path}: {line}: {:?}",
+            report.findings
+        );
     }
 }
 
@@ -198,16 +265,31 @@ fn binary_and_generated_files_warn() {
         "logs/server.log",
     ] {
         let report = scan(&added(path, &["x"]));
-        assert!(rules(&report).contains(&"build-output"), "{path}: {:?}", report.findings);
+        assert!(
+            rules(&report).contains(&"build-output"),
+            "{path}: {:?}",
+            report.findings
+        );
         assert_eq!(report.verdict, Verdict::Warn);
     }
-    let generated = scan(&added("src/schema.rs", &["// @generated by the schema tool. DO NOT EDIT.", "pub struct A;"]));
+    let generated = scan(&added(
+        "src/schema.rs",
+        &[
+            "// @generated by the schema tool. DO NOT EDIT.",
+            "pub struct A;",
+        ],
+    ));
     assert_eq!(rules(&generated), vec!["generated-file"]);
 
     let long = "x".repeat(MAX_LINE_CHARS + 1);
-    assert_eq!(rules(&scan(&added("web/vendor.js", &[long.as_str()]))), vec!["minified-line"]);
+    assert_eq!(
+        rules(&scan(&added("web/vendor.js", &[long.as_str()]))),
+        vec!["minified-line"]
+    );
 
-    let many: Vec<String> = (0..=LARGE_FILE_ADDED_LINES).map(|i| format!("row {i}")).collect();
+    let many: Vec<String> = (0..=LARGE_FILE_ADDED_LINES)
+        .map(|i| format!("row {i}"))
+        .collect();
     let many: Vec<&str> = many.iter().map(String::as_str).collect();
     let report = scan(&added("data/rows.csv", &many));
     assert_eq!(rules(&report), vec!["large-addition"]);
@@ -293,11 +375,22 @@ fn a_patch_over_the_byte_bound_is_incomplete() {
 
 #[test]
 fn excerpts_are_short_and_masked() {
-    let line = format!("console.log(\"{}\", \"ghp_0123456789abcdefghijklmnopqrstuvwxyzAB\");", "y".repeat(400));
+    let line = format!(
+        "console.log(\"{}\", \"ghp_0123456789abcdefghijklmnopqrstuvwxyzAB\");",
+        "y".repeat(400)
+    );
     let report = scan(&added("web/app.ts", &[line.as_str()]));
     for finding in &report.findings {
-        assert!(finding.excerpt.chars().count() <= MAX_EXCERPT_CHARS + 1, "{}", finding.excerpt);
-        assert!(!finding.excerpt.contains("ghp_0123456789"), "{}", finding.excerpt);
+        assert!(
+            finding.excerpt.chars().count() <= MAX_EXCERPT_CHARS + 1,
+            "{}",
+            finding.excerpt
+        );
+        assert!(
+            !finding.excerpt.contains("ghp_0123456789"),
+            "{}",
+            finding.excerpt
+        );
     }
 }
 
@@ -315,4 +408,29 @@ fn a_page_report_is_incomplete_when_the_page_is_cut_or_continues() {
     assert!(scan_page(&page(false, None)).complete);
     assert!(!scan_page(&page(true, None)).complete);
     assert!(!scan_page(&page(false, Some("next"))).complete);
+}
+
+#[test]
+fn long_paths_are_bounded_in_every_finding_and_make_the_report_incomplete() {
+    let path = format!("src/{}.ts", "p".repeat(200_000));
+    let lines: Vec<&str> = std::iter::repeat_n("debugger;", 300).collect();
+    let report = scan(&added(&path, &lines));
+    let json = serialized(&report);
+    assert!(
+        json.len() < 2 * 1024 * 1024,
+        "report of {} bytes",
+        json.len()
+    );
+    assert!(!report.complete, "a cut path is not the whole change");
+    assert_eq!(report.findings.len(), MAX_FINDINGS);
+    for finding in &report.findings {
+        assert!(finding.path.chars().count() <= MAX_PATH_CHARS + 1);
+        assert!(finding.path.starts_with("src/ppp") && finding.path.ends_with("ppp.ts"));
+    }
+    let renamed = format!(
+        "diff --git a/a.ts b/b.ts\nrename from a.ts\nrename to {path}\n--- a/a.ts\n+++ b/{path}\n@@ -1 +1,2 @@\n keep\n+debugger;\n"
+    );
+    let report = scan(&renamed);
+    assert!(report.findings[0].path.chars().count() <= MAX_PATH_CHARS + 1);
+    assert!(!report.complete);
 }

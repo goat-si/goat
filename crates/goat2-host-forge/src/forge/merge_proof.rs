@@ -28,6 +28,10 @@ pub const MAX_FINDINGS: usize = 200;
 pub const MAX_SCAN_BYTES: usize = 8 * 1024 * 1024;
 /// Characters of a finding's excerpt (an ellipsis marks a cut).
 pub const MAX_EXCERPT_CHARS: usize = 120;
+/// Characters of a path a finding carries (an ellipsis marks a cut; the report is then
+/// incomplete). Paths come from the diff, so without a bound one long path would be copied into
+/// every finding and every added line.
+pub const MAX_PATH_CHARS: usize = 1_024;
 /// An added line longer than this is reported as minified or generated content.
 pub const MAX_LINE_CHARS: usize = 2_000;
 /// A file adding more lines than this is reported as a large addition.
@@ -81,9 +85,8 @@ static JS_FOCUSED: LazyLock<Regex> = LazyLock::new(|| {
 static RUST_DBG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bdbg!\s*\(").expect("rule"));
 static RUST_DEBUG_PRINT: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"\be?print(?:ln)?!\s*\(\s*"[^"]*\bDEBUG\b"#).expect("rule"));
-static PY_DEBUGGER: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?:\bbreakpoint\(\s*\)|\bi?pdb\.set_trace\s*\()").expect("rule")
-});
+static PY_DEBUGGER: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?:\bbreakpoint\(\s*\)|\bi?pdb\.set_trace\s*\()").expect("rule"));
 static RB_DEBUGGER: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?:\bbinding\.pry\b|^\s*byebug\b)").expect("rule"));
 
@@ -134,6 +137,8 @@ enum State {
 #[derive(Default)]
 struct File {
     path: String,
+    /// The path was longer than [MAX_PATH_CHARS] and was cut.
+    path_cut: bool,
     deleted: bool,
     binary: bool,
     added: u32,
@@ -141,6 +146,29 @@ struct File {
     separators: Vec<u32>,
     generated: bool,
     minified: bool,
+}
+
+impl File {
+    /// Record the file's path, bounded to [MAX_PATH_CHARS].
+    fn set_path(&mut self, path: &str) {
+        let (path, cut) = bounded_path(path);
+        self.path = path;
+        self.path_cut |= cut;
+    }
+}
+
+/// A path of at most [MAX_PATH_CHARS] characters and whether it was cut. The cut is in the middle
+/// (an ellipsis marks it), so the leading directories and the file name with its extension, which
+/// the rules read, are kept.
+fn bounded_path(path: &str) -> (String, bool) {
+    let count = path.chars().count();
+    if count <= MAX_PATH_CHARS {
+        return (path.to_owned(), false);
+    }
+    let half = MAX_PATH_CHARS / 2;
+    let head: String = path.chars().take(half).collect();
+    let tail: String = path.chars().skip(count - (MAX_PATH_CHARS - half - 1)).collect();
+    (format!("{head}…{tail}"), true)
 }
 
 struct Scan {
@@ -208,7 +236,7 @@ impl Scan {
             && next_is_new_header
             && (self.file.is_none() || self.state == State::Between)
         {
-            self.start_file(String::new());
+            self.start_file("");
         }
         let Some(file) = &mut self.file else {
             return;
@@ -218,17 +246,17 @@ impl Scan {
             if path == "/dev/null" {
                 file.deleted = true;
             } else {
-                file.path = side_path(path, "b/");
+                file.set_path(side_path(path, "b/"));
             }
         } else if let Some(path) = line.strip_prefix("--- ") {
             let path = path.split('\t').next().unwrap_or(path);
             if file.path.is_empty() && path != "/dev/null" {
-                file.path = side_path(path, "a/");
+                file.set_path(side_path(path, "a/"));
             }
         } else if line.starts_with("deleted file mode") {
             file.deleted = true;
         } else if let Some(path) = line.strip_prefix("rename to ") {
-            file.path = unquote(path).to_owned();
+            file.set_path(unquote(path));
         } else if line.starts_with("Binary files ") && line.ends_with(" differ") {
             file.binary = true;
             if line.ends_with(" and /dev/null differ") {
@@ -260,14 +288,13 @@ impl Scan {
         }
     }
 
-    fn start_file(&mut self, path: String) {
+    fn start_file(&mut self, path: &str) {
         self.finish_file();
         self.files += 1;
         self.state = State::Header;
-        self.file = Some(File {
-            path,
-            ..File::default()
-        });
+        let mut file = File::default();
+        file.set_path(path);
+        self.file = Some(file);
     }
 
     fn added_line(&mut self, content: &str, number: u32) {
@@ -294,7 +321,12 @@ impl Scan {
         for (rule, pattern) in TOKEN_RULES.iter() {
             if pattern.is_match(content) {
                 secret = true;
-                self.push(&path, line, (rule, Category::Secret, Severity::Block), content);
+                self.push(
+                    &path,
+                    line,
+                    (rule, Category::Secret, Severity::Block),
+                    content,
+                );
             }
         }
         if !secret
@@ -310,10 +342,19 @@ impl Scan {
         }
 
         if let Some(rule) = debug_rule(&path, content) {
-            self.push(&path, line, (rule, Category::DebugArtifact, Severity::Warn), content);
+            self.push(
+                &path,
+                line,
+                (rule, Category::DebugArtifact, Severity::Warn),
+                content,
+            );
         }
 
-        let generated = ("generated-file", Category::BinaryOrGenerated, Severity::Warn);
+        let generated = (
+            "generated-file",
+            Category::BinaryOrGenerated,
+            Severity::Warn,
+        );
         if !file.generated
             && number <= GENERATED_HEADER_LINES
             && (content.contains("@generated") || content.contains("DO NOT EDIT"))
@@ -333,6 +374,9 @@ impl Scan {
         let Some(file) = self.file.take() else {
             return;
         };
+        if file.path_cut {
+            self.complete = false;
+        }
         let path = file.path.as_str();
         if file.conflict_markers {
             for number in &file.separators {
@@ -350,7 +394,12 @@ impl Scan {
             self.push(path, None, warn("build-output"), path);
         }
         if is_env_file(path) {
-            self.push(path, None, ("env-file", Category::Secret, Severity::Warn), path);
+            self.push(
+                path,
+                None,
+                ("env-file", Category::Secret, Severity::Warn),
+                path,
+            );
         }
         if file.added > LARGE_FILE_ADDED_LINES {
             let note = format!("{} added lines", file.added);
@@ -416,26 +465,27 @@ fn hunk_header(line: &str) -> Option<(u64, u64, u32)> {
 
 /// The new-side path of "diff --git a/<old> b/<new>": the split where both sides name the same
 /// file (paths with spaces), else the last " b/" (renames; "+++" and "rename to" refine it).
-fn git_header_path(rest: &str) -> String {
+fn git_header_path(rest: &str) -> &str {
     let rest = rest.trim();
-    let splits: Vec<usize> = rest.match_indices(" b/").map(|(i, _)| i).collect();
-    for &i in &splits {
+    let mut last = None;
+    for (i, _) in rest.match_indices(" b/") {
         let (a, b) = (&rest[..i], &rest[i + 1..]);
         if a.strip_prefix("a/")
             .is_some_and(|a| Some(a) == b.strip_prefix("b/"))
         {
-            return b[2..].to_owned();
+            return &b[2..];
         }
+        last = Some(i);
     }
-    match splits.last() {
-        Some(&i) => rest[i + 3..].to_owned(),
+    match last {
+        Some(i) => &rest[i + 3..],
         None => side_path(rest, "b/"),
     }
 }
 
-fn side_path(path: &str, prefix: &str) -> String {
+fn side_path<'a>(path: &'a str, prefix: &str) -> &'a str {
     let path = unquote(path.trim_end());
-    path.strip_prefix(prefix).unwrap_or(path).to_owned()
+    path.strip_prefix(prefix).unwrap_or(path)
 }
 
 fn unquote(path: &str) -> &str {
@@ -455,8 +505,22 @@ fn is_placeholder(value: &str) -> bool {
     let first = lower.chars().next();
     lower.chars().all(|c| Some(c) == first)
         || [
-            "your", "example", "changeme", "change-me", "replace", "placeholder", "dummy",
-            "sample", "xxxx", "****", "$\u{7b}", "{{", "<", "process.env", "redacted", "todo",
+            "your",
+            "example",
+            "changeme",
+            "change-me",
+            "replace",
+            "placeholder",
+            "dummy",
+            "sample",
+            "xxxx",
+            "****",
+            "$\u{7b}",
+            "{{",
+            "<",
+            "process.env",
+            "redacted",
+            "todo",
         ]
         .iter()
         .any(|marker| lower.contains(marker))
@@ -541,8 +605,12 @@ fn debug_rule(path: &str, content: &str) -> Option<&'static str> {
                 None
             }
         }
-        "py" => PY_DEBUGGER.is_match(content).then_some("debugger-statement"),
-        "rb" => RB_DEBUGGER.is_match(content).then_some("debugger-statement"),
+        "py" => PY_DEBUGGER
+            .is_match(content)
+            .then_some("debugger-statement"),
+        "rb" => RB_DEBUGGER
+            .is_match(content)
+            .then_some("debugger-statement"),
         _ => None,
     }
 }

@@ -512,17 +512,29 @@ async fn diff_read_attaches_a_merge_proof_only_when_asked() {
         .pull_request_diff(data.path().into(), read(serde_json::json!({})))
         .await
         .unwrap();
-    assert_eq!(plain.merge_proof, None, "no report unless the read asks for one");
+    assert_eq!(
+        plain.merge_proof, None,
+        "no report unless the read asks for one"
+    );
 
     let first = forge
-        .pull_request_diff(data.path().into(), read(serde_json::json!({"mergeProof": true})))
+        .pull_request_diff(
+            data.path().into(),
+            read(serde_json::json!({"mergeProof": true})),
+        )
         .await
         .unwrap()
         .merge_proof
         .expect("a merge proof for this page");
-    assert_eq!(first.verdict, goat2_contracts::PullRequestMergeProofVerdict::Block);
+    assert_eq!(
+        first.verdict,
+        goat2_contracts::PullRequestMergeProofVerdict::Block
+    );
     assert_eq!(first.findings.len(), 2);
-    assert!(!first.complete, "the page continues, so the proof is partial");
+    assert!(
+        !first.complete,
+        "the page continues, so the proof is partial"
+    );
 
     let last = forge
         .pull_request_diff(
