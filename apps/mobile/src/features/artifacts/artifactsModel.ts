@@ -1,7 +1,41 @@
 import * as Effect from "effect/Effect";
 
 import type { AppSymbolName } from "../../components/ui/AppSymbol";
-import type { ArtifactDetail, ArtifactKind, ArtifactRecord, ArtifactVersionRecord } from "./artifactsClient";
+
+export type ArtifactKind = "html" | "markdown" | "svg" | "mermaid" | "chart_json" | "code" | (string & {});
+
+export interface ArtifactRecord {
+  readonly artifactId: string;
+  readonly title: string;
+  readonly kind: ArtifactKind;
+  readonly latestVersion: number;
+  readonly latestVersionId: string;
+  readonly updatedAtMs: number;
+  readonly createdAtMs: number;
+}
+
+export interface ArtifactVersionRecord {
+  readonly artifactId: string;
+  readonly version: number;
+  readonly versionId: string;
+  readonly contentSha256: string;
+  readonly rawBytes: number;
+  readonly pinned: boolean;
+  readonly change: string;
+  readonly createdAtMs: number;
+}
+
+export interface ArtifactDetail {
+  readonly artifact: ArtifactRecord;
+  /** Newest first. */
+  readonly versions: ReadonlyArray<ArtifactVersionRecord>;
+}
+
+export interface ArtifactText {
+  readonly artifact: ArtifactRecord;
+  readonly version: ArtifactVersionRecord;
+  readonly text: string;
+}
 
 /** The host's cap on pinned versions per artifact (goat2-contracts ARTIFACT_MAX_PINNED_VERSIONS). */
 export const ARTIFACT_MAX_PINNED_VERSIONS = 25;

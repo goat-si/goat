@@ -5,50 +5,29 @@ import * as Option from "effect/Option";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 
 import { connectionAtomRuntime } from "../../connection/runtime";
-import { ARTIFACT_LIST_PAGE, ArtifactsLocalError, readAllArtifactPages } from "./artifactsModel";
+import {
+  ARTIFACT_LIST_PAGE,
+  ArtifactsLocalError,
+  readAllArtifactPages,
+  type ArtifactDetail,
+  type ArtifactText,
+} from "./artifactsModel";
 
-export { ArtifactsLocalError, type ArtifactsLocalErrorCode } from "./artifactsModel";
+export {
+  ArtifactsLocalError,
+  type ArtifactDetail,
+  type ArtifactKind,
+  type ArtifactRecord,
+  type ArtifactText,
+  type ArtifactVersionRecord,
+  type ArtifactsLocalErrorCode,
+} from "./artifactsModel";
 
 // Durable artifacts on the paired machine (host `artifact_list`, `artifact_get`, `artifact_read_text`,
 // `artifact_set_pinned`), reached through the goat2.artifact* methods of @goat/client-runtime (goat2/session.ts).
 // The host lets a phone read artifacts and pin versions; creating or changing text stays on the desktop.
 
 type DynamicClient = Record<string, ((payload?: unknown) => Effect.Effect<unknown, unknown>) | undefined>;
-
-export type ArtifactKind = "html" | "markdown" | "svg" | "mermaid" | "chart_json" | "code" | (string & {});
-
-export interface ArtifactRecord {
-  readonly artifactId: string;
-  readonly title: string;
-  readonly kind: ArtifactKind;
-  readonly latestVersion: number;
-  readonly latestVersionId: string;
-  readonly updatedAtMs: number;
-  readonly createdAtMs: number;
-}
-
-export interface ArtifactVersionRecord {
-  readonly artifactId: string;
-  readonly version: number;
-  readonly versionId: string;
-  readonly contentSha256: string;
-  readonly rawBytes: number;
-  readonly pinned: boolean;
-  readonly change: string;
-  readonly createdAtMs: number;
-}
-
-export interface ArtifactDetail {
-  readonly artifact: ArtifactRecord;
-  /** Newest first. */
-  readonly versions: ReadonlyArray<ArtifactVersionRecord>;
-}
-
-export interface ArtifactText {
-  readonly artifact: ArtifactRecord;
-  readonly version: ArtifactVersionRecord;
-  readonly text: string;
-}
 
 /** Host error text, else null (the screen shows its own words). */
 export function artifactsErrorMessage(error: unknown): string | null {

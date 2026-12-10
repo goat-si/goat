@@ -1,5 +1,5 @@
 import type { HotShellKvStore } from "../../persistence/hot-shell-store";
-import type { ArtifactDetail, ArtifactRecord } from "./artifactsClient";
+import type { ArtifactDetail, ArtifactRecord } from "./artifactsModel";
 
 // Offline copies of what this phone already read from a machine, in the hot-shell key-value store.
 // Versions are immutable, so a text is keyed by artifact, version id and content hash and never goes

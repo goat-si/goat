@@ -2,7 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { createMemoryKvBackend } from "../../persistence/hot-shell-store";
 import { ARTIFACT_CACHE_MAX_TEXTS, createArtifactCache } from "./artifactsCache";
-import type { ArtifactDetail, ArtifactRecord, ArtifactVersionRecord } from "./artifactsClient";
+import type { ArtifactDetail, ArtifactRecord, ArtifactVersionRecord } from "./artifactsModel";
 import {
   ARTIFACT_MAX_PINNED_VERSIONS,
   artifactSource,
