@@ -8,14 +8,17 @@ Four extra candidates sent by the wave coordinator (corpus spot-check #2) were t
 
 ## P1 fixed
 
-**Native Cursor dropped every answer to `cursor/ask_question`.** `crates/goat2-engine-cursor/src/ext.rs` answered with
+**Native Cursor answered `cursor/ask_question` in the wrong shape.** `crates/goat2-engine-cursor/src/ext.rs` answered with
 `answers` as a map keyed by question id (`{"q":["a"]}`) and discarded any text that matched no option, while the
 question offered free text (`allow_custom_answer: None`). Cursor's schema is a list of
 `{questionId, selectedOptionIds, freeformText?}` entries: `AskQuestionResult.Answer` (`question_id`,
 `selected_option_ids`, `freeform_text`) in the `@cursor/sdk` 1.5.7 npm package, matching the third-party ACP notes
-that document the nested `outcome` envelope. With `GOAT2_CURSOR_NATIVE=1` the user's choice or typed answer therefore
-never reached the agent. Fix: one list entry per answered question in question order, labels translated to option ids,
-unmatched non-blank text sent as `freeformText`. RED first: `ext::tests::answers_are_a_list_in_question_order_and_keep_free_text`
+that document the nested `outcome` envelope. Inferred from that schema (no live `cursor-agent` session ran): with
+`GOAT2_CURSOR_NATIVE=1` Cursor could not read the user's choice, and typed text was lost before it left GOAT. Fix: one
+list entry per answered question in question order, option ids matched before labels, unmatched non-blank text sent as
+`freeformText`. Review (Terra, high): APPROVE; text equal to an option label still counts as that option because the
+shared client submits choices and typed text as plain strings (P2, needs a contract change).
+RED first: `ext::tests::answers_are_a_list_in_question_order_and_keep_free_text`
 and the updated `asks_with_option_ids_and_supports_cancel` failed on the base with the map shape and the dropped text;
 `tests/acp.rs` `ask_question_is_a_user_input_request_answered_in_cursors_envelope` pinned the old shape and now pins
 the list. `cargo test -p goat2-engine-cursor`: 21 unit + 16 ACP tests pass; `cargo fmt --check` and

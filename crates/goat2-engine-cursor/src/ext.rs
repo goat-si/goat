@@ -30,10 +30,12 @@ fn answer(questions: &[UserInputQuestion], answers: Option<&Map<String, Value>>)
         let mut ids: Vec<String> = Vec::new();
         let mut typed: Vec<&str> = Vec::new();
         for value in values {
+            // An option id wins over another option's label that happens to equal it.
             let picked = question
                 .options
                 .iter()
-                .find(|option| option.label == value || option.value.as_deref() == Some(value));
+                .find(|option| option.value.as_deref() == Some(value))
+                .or_else(|| question.options.iter().find(|option| option.label == value));
             match picked {
                 Some(option) => {
                     ids.push(option.value.clone().unwrap_or_else(|| option.label.clone()));

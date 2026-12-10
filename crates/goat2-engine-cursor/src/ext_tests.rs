@@ -51,6 +51,18 @@ fn answers_are_a_list_in_question_order_and_keep_free_text() {
 }
 
 #[test]
+fn an_option_id_wins_over_another_options_equal_label() {
+    let params = json!({"questions":[{"id":"q","prompt":"Pick","options":[{"id":"a","label":"b"},{"id":"b","label":"Bee"}]}]});
+    let ExtRequest::AskUser { answer, .. } = request("cursor/ask_question", &params) else {
+        panic!("not a question")
+    };
+    assert_eq!(
+        answer(json!({"q":"b"}).as_object()),
+        json!({"outcome":{"outcome":"answered","answers":[{"questionId":"q","selectedOptionIds":["b"]}]}})
+    );
+}
+
+#[test]
 fn plan_and_unknown_requests_are_answered() {
     for params in [json!({"plan":"# Plan"}), json!({})] {
         let ExtRequest::CapturePlan { response, .. } = request("cursor/create_plan", &params)
