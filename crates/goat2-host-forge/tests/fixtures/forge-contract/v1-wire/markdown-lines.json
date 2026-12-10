@@ -1,0 +1,2587 @@
+[
+  {
+    "input": "",
+    "expected": []
+  },
+  {
+    "input": "before\n\n\n\nafter",
+    "expected": [
+      "before",
+      "after"
+    ]
+  },
+  {
+    "input": "> ",
+    "expected": []
+  },
+  {
+    "input": "- ",
+    "expected": []
+  },
+  {
+    "input": "1. ",
+    "expected": []
+  },
+  {
+    "input": "> - ",
+    "expected": []
+  },
+  {
+    "input": "```\n\n```",
+    "expected": []
+  },
+  {
+    "input": "<!--\n\n-->",
+    "expected": []
+  },
+  {
+    "input": "\n\nHOLD: tail",
+    "expected": [
+      "HOLD: tail"
+    ]
+  },
+  {
+    "input": "HOLD: blocked",
+    "expected": [
+      "HOLD: blocked"
+    ]
+  },
+  {
+    "input": "before\n\nHOLD: blocked\n\nafter",
+    "expected": [
+      "before",
+      "HOLD: blocked",
+      "after"
+    ]
+  },
+  {
+    "input": "> HOLD: blocked",
+    "expected": [
+      "HOLD: blocked"
+    ]
+  },
+  {
+    "input": "- HOLD: blocked",
+    "expected": [
+      "HOLD: blocked"
+    ]
+  },
+  {
+    "input": "1. HOLD: blocked",
+    "expected": [
+      "HOLD: blocked"
+    ]
+  },
+  {
+    "input": "> - HOLD: blocked",
+    "expected": [
+      "HOLD: blocked"
+    ]
+  },
+  {
+    "input": "```\nHOLD: blocked\n```",
+    "expected": []
+  },
+  {
+    "input": "<!--\nHOLD: blocked\n-->",
+    "expected": []
+  },
+  {
+    "input": "HOLD: blocked\n\nHOLD: tail",
+    "expected": [
+      "HOLD: blocked",
+      "HOLD: tail"
+    ]
+  },
+  {
+    "input": "hold: waiting\nsecond line",
+    "expected": [
+      "hold: waiting",
+      "second line"
+    ]
+  },
+  {
+    "input": "before\n\nhold: waiting\nsecond line\n\nafter",
+    "expected": [
+      "before",
+      "hold: waiting",
+      "second line",
+      "after"
+    ]
+  },
+  {
+    "input": "> hold: waiting\n> second line",
+    "expected": [
+      "hold: waiting",
+      "second line"
+    ]
+  },
+  {
+    "input": "- hold: waiting\n  second line",
+    "expected": [
+      "hold: waiting",
+      "second line"
+    ]
+  },
+  {
+    "input": "1. hold: waiting\n   second line",
+    "expected": [
+      "hold: waiting",
+      "second line"
+    ]
+  },
+  {
+    "input": "> - hold: waiting\n>   second line",
+    "expected": [
+      "hold: waiting",
+      "second line"
+    ]
+  },
+  {
+    "input": "```\nhold: waiting\nsecond line\n```",
+    "expected": []
+  },
+  {
+    "input": "<!--\nhold: waiting\nsecond line\n-->",
+    "expected": []
+  },
+  {
+    "input": "hold: waiting\nsecond line\n\nHOLD: tail",
+    "expected": [
+      "hold: waiting",
+      "second line",
+      "HOLD: tail"
+    ]
+  },
+  {
+    "input": "# HOLD: heading #",
+    "expected": [
+      "HOLD: heading"
+    ]
+  },
+  {
+    "input": "before\n\n# HOLD: heading #\n\nafter",
+    "expected": [
+      "before",
+      "HOLD: heading",
+      "after"
+    ]
+  },
+  {
+    "input": "> # HOLD: heading #",
+    "expected": [
+      "HOLD: heading"
+    ]
+  },
+  {
+    "input": "- # HOLD: heading #",
+    "expected": [
+      "HOLD: heading"
+    ]
+  },
+  {
+    "input": "1. # HOLD: heading #",
+    "expected": [
+      "HOLD: heading"
+    ]
+  },
+  {
+    "input": "> - # HOLD: heading #",
+    "expected": [
+      "HOLD: heading"
+    ]
+  },
+  {
+    "input": "```\n# HOLD: heading #\n```",
+    "expected": []
+  },
+  {
+    "input": "<!--\n# HOLD: heading #\n-->",
+    "expected": []
+  },
+  {
+    "input": "# HOLD: heading #\n\nHOLD: tail",
+    "expected": [
+      "HOLD: heading",
+      "HOLD: tail"
+    ]
+  },
+  {
+    "input": "HOLD: title\n===",
+    "expected": [
+      "HOLD: title"
+    ]
+  },
+  {
+    "input": "before\n\nHOLD: title\n===\n\nafter",
+    "expected": [
+      "before",
+      "HOLD: title",
+      "after"
+    ]
+  },
+  {
+    "input": "> HOLD: title\n> ===",
+    "expected": [
+      "HOLD: title"
+    ]
+  },
+  {
+    "input": "- HOLD: title\n  ===",
+    "expected": [
+      "HOLD: title"
+    ]
+  },
+  {
+    "input": "1. HOLD: title\n   ===",
+    "expected": [
+      "HOLD: title"
+    ]
+  },
+  {
+    "input": "> - HOLD: title\n>   ===",
+    "expected": [
+      "HOLD: title"
+    ]
+  },
+  {
+    "input": "```\nHOLD: title\n===\n```",
+    "expected": []
+  },
+  {
+    "input": "<!--\nHOLD: title\n===\n-->",
+    "expected": []
+  },
+  {
+    "input": "HOLD: title\n===\n\nHOLD: tail",
+    "expected": [
+      "HOLD: title",
+      "HOLD: tail"
+    ]
+  },
+  {
+    "input": "HOLD: title\n---",
+    "expected": [
+      "HOLD: title"
+    ]
+  },
+  {
+    "input": "before\n\nHOLD: title\n---\n\nafter",
+    "expected": [
+      "before",
+      "HOLD: title",
+      "after"
+    ]
+  },
+  {
+    "input": "> HOLD: title\n> ---",
+    "expected": [
+      "HOLD: title"
+    ]
+  },
+  {
+    "input": "- HOLD: title\n  ---",
+    "expected": [
+      "HOLD: title"
+    ]
+  },
+  {
+    "input": "1. HOLD: title\n   ---",
+    "expected": [
+      "HOLD: title"
+    ]
+  },
+  {
+    "input": "> - HOLD: title\n>   ---",
+    "expected": [
+      "HOLD: title"
+    ]
+  },
+  {
+    "input": "```\nHOLD: title\n---\n```",
+    "expected": []
+  },
+  {
+    "input": "<!--\nHOLD: title\n---\n-->",
+    "expected": []
+  },
+  {
+    "input": "HOLD: title\n---\n\nHOLD: tail",
+    "expected": [
+      "HOLD: title",
+      "HOLD: tail"
+    ]
+  },
+  {
+    "input": "> HOLD: quoted",
+    "expected": [
+      "HOLD: quoted"
+    ]
+  },
+  {
+    "input": "before\n\n> HOLD: quoted\n\nafter",
+    "expected": [
+      "before",
+      "HOLD: quoted",
+      "after"
+    ]
+  },
+  {
+    "input": "> > HOLD: quoted",
+    "expected": [
+      "HOLD: quoted"
+    ]
+  },
+  {
+    "input": "- > HOLD: quoted",
+    "expected": [
+      "HOLD: quoted"
+    ]
+  },
+  {
+    "input": "1. > HOLD: quoted",
+    "expected": [
+      "HOLD: quoted"
+    ]
+  },
+  {
+    "input": "> - > HOLD: quoted",
+    "expected": [
+      "HOLD: quoted"
+    ]
+  },
+  {
+    "input": "```\n> HOLD: quoted\n```",
+    "expected": []
+  },
+  {
+    "input": "<!--\n> HOLD: quoted\n-->",
+    "expected": []
+  },
+  {
+    "input": "> HOLD: quoted\n\nHOLD: tail",
+    "expected": [
+      "HOLD: quoted",
+      "HOLD: tail"
+    ]
+  },
+  {
+    "input": "- HOLD: item\n  continuation",
+    "expected": [
+      "HOLD: item",
+      "continuation"
+    ]
+  },
+  {
+    "input": "before\n\n- HOLD: item\n  continuation\n\nafter",
+    "expected": [
+      "before",
+      "HOLD: item",
+      "continuation",
+      "after"
+    ]
+  },
+  {
+    "input": "> - HOLD: item\n>   continuation",
+    "expected": [
+      "HOLD: item",
+      "continuation"
+    ]
+  },
+  {
+    "input": "- - HOLD: item\n    continuation",
+    "expected": [
+      "HOLD: item",
+      "continuation"
+    ]
+  },
+  {
+    "input": "1. - HOLD: item\n     continuation",
+    "expected": [
+      "HOLD: item",
+      "continuation"
+    ]
+  },
+  {
+    "input": "> - - HOLD: item\n>     continuation",
+    "expected": [
+      "HOLD: item",
+      "continuation"
+    ]
+  },
+  {
+    "input": "```\n- HOLD: item\n  continuation\n```",
+    "expected": []
+  },
+  {
+    "input": "<!--\n- HOLD: item\n  continuation\n-->",
+    "expected": []
+  },
+  {
+    "input": "- HOLD: item\n  continuation\n\nHOLD: tail",
+    "expected": [
+      "HOLD: item",
+      "continuation",
+      "HOLD: tail"
+    ]
+  },
+  {
+    "input": "1. HOLD: item\n\n   more",
+    "expected": [
+      "HOLD: item",
+      "more"
+    ]
+  },
+  {
+    "input": "before\n\n1. HOLD: item\n\n   more\n\nafter",
+    "expected": [
+      "before",
+      "HOLD: item",
+      "more",
+      "after"
+    ]
+  },
+  {
+    "input": "> 1. HOLD: item\n> \n>    more",
+    "expected": [
+      "HOLD: item",
+      "more"
+    ]
+  },
+  {
+    "input": "- 1. HOLD: item\n  \n     more",
+    "expected": [
+      "HOLD: item",
+      "more"
+    ]
+  },
+  {
+    "input": "1. 1. HOLD: item\n   \n      more",
+    "expected": [
+      "HOLD: item",
+      "more"
+    ]
+  },
+  {
+    "input": "> - 1. HOLD: item\n>   \n>      more",
+    "expected": [
+      "HOLD: item",
+      "more"
+    ]
+  },
+  {
+    "input": "```\n1. HOLD: item\n\n   more\n```",
+    "expected": []
+  },
+  {
+    "input": "<!--\n1. HOLD: item\n\n   more\n-->",
+    "expected": []
+  },
+  {
+    "input": "1. HOLD: item\n\n   more\n\nHOLD: tail",
+    "expected": [
+      "HOLD: item",
+      "more",
+      "HOLD: tail"
+    ]
+  },
+  {
+    "input": "```js\nHOLD: hidden\n```\nHOLD: visible",
+    "expected": [
+      "HOLD: visible"
+    ]
+  },
+  {
+    "input": "before\n\n```js\nHOLD: hidden\n```\nHOLD: visible\n\nafter",
+    "expected": [
+      "before",
+      "HOLD: visible",
+      "after"
+    ]
+  },
+  {
+    "input": "> ```js\n> HOLD: hidden\n> ```\n> HOLD: visible",
+    "expected": [
+      "HOLD: visible"
+    ]
+  },
+  {
+    "input": "- ```js\n  HOLD: hidden\n  ```\n  HOLD: visible",
+    "expected": [
+      "HOLD: visible"
+    ]
+  },
+  {
+    "input": "1. ```js\n   HOLD: hidden\n   ```\n   HOLD: visible",
+    "expected": [
+      "HOLD: visible"
+    ]
+  },
+  {
+    "input": "> - ```js\n>   HOLD: hidden\n>   ```\n>   HOLD: visible",
+    "expected": [
+      "HOLD: visible"
+    ]
+  },
+  {
+    "input": "```\n```js\nHOLD: hidden\n```\nHOLD: visible\n```",
+    "expected": [
+      "HOLD: visible"
+    ]
+  },
+  {
+    "input": "<!--\n```js\nHOLD: hidden\n```\nHOLD: visible\n-->",
+    "expected": []
+  },
+  {
+    "input": "```js\nHOLD: hidden\n```\nHOLD: visible\n\nHOLD: tail",
+    "expected": [
+      "HOLD: visible",
+      "HOLD: tail"
+    ]
+  },
+  {
+    "input": "~~~\nHOLD: hidden\n~~~~",
+    "expected": []
+  },
+  {
+    "input": "before\n\n~~~\nHOLD: hidden\n~~~~\n\nafter",
+    "expected": [
+      "before",
+      "after"
+    ]
+  },
+  {
+    "input": "> ~~~\n> HOLD: hidden\n> ~~~~",
+    "expected": []
+  },
+  {
+    "input": "- ~~~\n  HOLD: hidden\n  ~~~~",
+    "expected": []
+  },
+  {
+    "input": "1. ~~~\n   HOLD: hidden\n   ~~~~",
+    "expected": []
+  },
+  {
+    "input": "> - ~~~\n>   HOLD: hidden\n>   ~~~~",
+    "expected": []
+  },
+  {
+    "input": "```\n~~~\nHOLD: hidden\n~~~~\n```",
+    "expected": []
+  },
+  {
+    "input": "<!--\n~~~\nHOLD: hidden\n~~~~\n-->",
+    "expected": []
+  },
+  {
+    "input": "~~~\nHOLD: hidden\n~~~~\n\nHOLD: tail",
+    "expected": [
+      "HOLD: tail"
+    ]
+  },
+  {
+    "input": "    HOLD: indented",
+    "expected": []
+  },
+  {
+    "input": "before\n\n    HOLD: indented\n\nafter",
+    "expected": [
+      "before",
+      "after"
+    ]
+  },
+  {
+    "input": ">     HOLD: indented",
+    "expected": []
+  },
+  {
+    "input": "-     HOLD: indented",
+    "expected": []
+  },
+  {
+    "input": "1.     HOLD: indented",
+    "expected": []
+  },
+  {
+    "input": "> -     HOLD: indented",
+    "expected": []
+  },
+  {
+    "input": "```\n    HOLD: indented\n```",
+    "expected": []
+  },
+  {
+    "input": "<!--\n    HOLD: indented\n-->",
+    "expected": []
+  },
+  {
+    "input": "    HOLD: indented\n\nHOLD: tail",
+    "expected": [
+      "HOLD: tail"
+    ]
+  },
+  {
+    "input": "<!-- HOLD: hidden -->\n\nHOLD: visible",
+    "expected": [
+      "HOLD: visible"
+    ]
+  },
+  {
+    "input": "before\n\n<!-- HOLD: hidden -->\n\nHOLD: visible\n\nafter",
+    "expected": [
+      "before",
+      "HOLD: visible",
+      "after"
+    ]
+  },
+  {
+    "input": "> <!-- HOLD: hidden -->\n> \n> HOLD: visible",
+    "expected": [
+      "HOLD: visible"
+    ]
+  },
+  {
+    "input": "- <!-- HOLD: hidden -->\n  \n  HOLD: visible",
+    "expected": [
+      "HOLD: visible"
+    ]
+  },
+  {
+    "input": "1. <!-- HOLD: hidden -->\n   \n   HOLD: visible",
+    "expected": [
+      "HOLD: visible"
+    ]
+  },
+  {
+    "input": "> - <!-- HOLD: hidden -->\n>   \n>   HOLD: visible",
+    "expected": [
+      "HOLD: visible"
+    ]
+  },
+  {
+    "input": "```\n<!-- HOLD: hidden -->\n\nHOLD: visible\n```",
+    "expected": []
+  },
+  {
+    "input": "<!--\n<!-- HOLD: hidden -->\n\nHOLD: visible\n-->",
+    "expected": [
+      "HOLD: visible",
+      "-->"
+    ]
+  },
+  {
+    "input": "<!-- HOLD: hidden -->\n\nHOLD: visible\n\nHOLD: tail",
+    "expected": [
+      "HOLD: visible",
+      "HOLD: tail"
+    ]
+  },
+  {
+    "input": "<div>\nHOLD: hidden\n</div>\n\nHOLD: visible",
+    "expected": [
+      "HOLD: visible"
+    ]
+  },
+  {
+    "input": "before\n\n<div>\nHOLD: hidden\n</div>\n\nHOLD: visible\n\nafter",
+    "expected": [
+      "before",
+      "HOLD: visible",
+      "after"
+    ]
+  },
+  {
+    "input": "> <div>\n> HOLD: hidden\n> </div>\n> \n> HOLD: visible",
+    "expected": [
+      "HOLD: visible"
+    ]
+  },
+  {
+    "input": "- <div>\n  HOLD: hidden\n  </div>\n  \n  HOLD: visible",
+    "expected": [
+      "HOLD: visible"
+    ]
+  },
+  {
+    "input": "1. <div>\n   HOLD: hidden\n   </div>\n   \n   HOLD: visible",
+    "expected": [
+      "HOLD: visible"
+    ]
+  },
+  {
+    "input": "> - <div>\n>   HOLD: hidden\n>   </div>\n>   \n>   HOLD: visible",
+    "expected": [
+      "HOLD: visible"
+    ]
+  },
+  {
+    "input": "```\n<div>\nHOLD: hidden\n</div>\n\nHOLD: visible\n```",
+    "expected": []
+  },
+  {
+    "input": "<!--\n<div>\nHOLD: hidden\n</div>\n\nHOLD: visible\n-->",
+    "expected": []
+  },
+  {
+    "input": "<div>\nHOLD: hidden\n</div>\n\nHOLD: visible\n\nHOLD: tail",
+    "expected": [
+      "HOLD: visible",
+      "HOLD: tail"
+    ]
+  },
+  {
+    "input": "---\nHOLD: visible",
+    "expected": [
+      "HOLD: visible"
+    ]
+  },
+  {
+    "input": "before\n\n---\nHOLD: visible\n\nafter",
+    "expected": [
+      "before",
+      "HOLD: visible",
+      "after"
+    ]
+  },
+  {
+    "input": "> ---\n> HOLD: visible",
+    "expected": [
+      "HOLD: visible"
+    ]
+  },
+  {
+    "input": "- ---\n  HOLD: visible",
+    "expected": [
+      "HOLD: visible"
+    ]
+  },
+  {
+    "input": "1. ---\n   HOLD: visible",
+    "expected": [
+      "HOLD: visible"
+    ]
+  },
+  {
+    "input": "> - ---\n>   HOLD: visible",
+    "expected": [
+      "HOLD: visible"
+    ]
+  },
+  {
+    "input": "```\n---\nHOLD: visible\n```",
+    "expected": []
+  },
+  {
+    "input": "<!--\n---\nHOLD: visible\n-->",
+    "expected": []
+  },
+  {
+    "input": "---\nHOLD: visible\n\nHOLD: tail",
+    "expected": [
+      "HOLD: visible",
+      "HOLD: tail"
+    ]
+  },
+  {
+    "input": "[ref]: https://example.com\n\n[HOLD: link][ref]",
+    "expected": [
+      "HOLD: link"
+    ]
+  },
+  {
+    "input": "before\n\n[ref]: https://example.com\n\n[HOLD: link][ref]\n\nafter",
+    "expected": [
+      "before",
+      "HOLD: link",
+      "after"
+    ]
+  },
+  {
+    "input": "> [ref]: https://example.com\n> \n> [HOLD: link][ref]",
+    "expected": [
+      "HOLD: link"
+    ]
+  },
+  {
+    "input": "- [ref]: https://example.com\n  \n  [HOLD: link][ref]",
+    "expected": [
+      "HOLD: link"
+    ]
+  },
+  {
+    "input": "1. [ref]: https://example.com\n   \n   [HOLD: link][ref]",
+    "expected": [
+      "HOLD: link"
+    ]
+  },
+  {
+    "input": "> - [ref]: https://example.com\n>   \n>   [HOLD: link][ref]",
+    "expected": [
+      "HOLD: link"
+    ]
+  },
+  {
+    "input": "```\n[ref]: https://example.com\n\n[HOLD: link][ref]\n```",
+    "expected": []
+  },
+  {
+    "input": "<!--\n[ref]: https://example.com\n\n[HOLD: link][ref]\n-->",
+    "expected": []
+  },
+  {
+    "input": "[ref]: https://example.com\n\n[HOLD: link][ref]\n\nHOLD: tail",
+    "expected": [
+      "HOLD: link",
+      "HOLD: tail"
+    ]
+  },
+  {
+    "input": "| a | b |\n| --- | --- |\n| HOLD: hidden | x |",
+    "expected": []
+  },
+  {
+    "input": "before\n\n| a | b |\n| --- | --- |\n| HOLD: hidden | x |\n\nafter",
+    "expected": [
+      "before",
+      "after"
+    ]
+  },
+  {
+    "input": "> | a | b |\n> | --- | --- |\n> | HOLD: hidden | x |",
+    "expected": []
+  },
+  {
+    "input": "- | a | b |\n  | --- | --- |\n  | HOLD: hidden | x |",
+    "expected": []
+  },
+  {
+    "input": "1. | a | b |\n   | --- | --- |\n   | HOLD: hidden | x |",
+    "expected": []
+  },
+  {
+    "input": "> - | a | b |\n>   | --- | --- |\n>   | HOLD: hidden | x |",
+    "expected": []
+  },
+  {
+    "input": "```\n| a | b |\n| --- | --- |\n| HOLD: hidden | x |\n```",
+    "expected": []
+  },
+  {
+    "input": "<!--\n| a | b |\n| --- | --- |\n| HOLD: hidden | x |\n-->",
+    "expected": []
+  },
+  {
+    "input": "| a | b |\n| --- | --- |\n| HOLD: hidden | x |\n\nHOLD: tail",
+    "expected": [
+      "HOLD: tail"
+    ]
+  },
+  {
+    "input": "**HOLD:** blocked",
+    "expected": [
+      "HOLD: blocked"
+    ]
+  },
+  {
+    "input": "before\n\n**HOLD:** blocked\n\nafter",
+    "expected": [
+      "before",
+      "HOLD: blocked",
+      "after"
+    ]
+  },
+  {
+    "input": "> **HOLD:** blocked",
+    "expected": [
+      "HOLD: blocked"
+    ]
+  },
+  {
+    "input": "- **HOLD:** blocked",
+    "expected": [
+      "HOLD: blocked"
+    ]
+  },
+  {
+    "input": "1. **HOLD:** blocked",
+    "expected": [
+      "HOLD: blocked"
+    ]
+  },
+  {
+    "input": "> - **HOLD:** blocked",
+    "expected": [
+      "HOLD: blocked"
+    ]
+  },
+  {
+    "input": "```\n**HOLD:** blocked\n```",
+    "expected": []
+  },
+  {
+    "input": "<!--\n**HOLD:** blocked\n-->",
+    "expected": []
+  },
+  {
+    "input": "**HOLD:** blocked\n\nHOLD: tail",
+    "expected": [
+      "HOLD: blocked",
+      "HOLD: tail"
+    ]
+  },
+  {
+    "input": "*HOLD:* blocked",
+    "expected": [
+      "HOLD: blocked"
+    ]
+  },
+  {
+    "input": "before\n\n*HOLD:* blocked\n\nafter",
+    "expected": [
+      "before",
+      "HOLD: blocked",
+      "after"
+    ]
+  },
+  {
+    "input": "> *HOLD:* blocked",
+    "expected": [
+      "HOLD: blocked"
+    ]
+  },
+  {
+    "input": "- *HOLD:* blocked",
+    "expected": [
+      "HOLD: blocked"
+    ]
+  },
+  {
+    "input": "1. *HOLD:* blocked",
+    "expected": [
+      "HOLD: blocked"
+    ]
+  },
+  {
+    "input": "> - *HOLD:* blocked",
+    "expected": [
+      "HOLD: blocked"
+    ]
+  },
+  {
+    "input": "```\n*HOLD:* blocked\n```",
+    "expected": []
+  },
+  {
+    "input": "<!--\n*HOLD:* blocked\n-->",
+    "expected": []
+  },
+  {
+    "input": "*HOLD:* blocked\n\nHOLD: tail",
+    "expected": [
+      "HOLD: blocked",
+      "HOLD: tail"
+    ]
+  },
+  {
+    "input": "~~HOLD:~~ blocked",
+    "expected": [
+      "HOLD: blocked"
+    ]
+  },
+  {
+    "input": "before\n\n~~HOLD:~~ blocked\n\nafter",
+    "expected": [
+      "before",
+      "HOLD: blocked",
+      "after"
+    ]
+  },
+  {
+    "input": "> ~~HOLD:~~ blocked",
+    "expected": [
+      "HOLD: blocked"
+    ]
+  },
+  {
+    "input": "- ~~HOLD:~~ blocked",
+    "expected": [
+      "HOLD: blocked"
+    ]
+  },
+  {
+    "input": "1. ~~HOLD:~~ blocked",
+    "expected": [
+      "HOLD: blocked"
+    ]
+  },
+  {
+    "input": "> - ~~HOLD:~~ blocked",
+    "expected": [
+      "HOLD: blocked"
+    ]
+  },
+  {
+    "input": "```\n~~HOLD:~~ blocked\n```",
+    "expected": []
+  },
+  {
+    "input": "<!--\n~~HOLD:~~ blocked\n-->",
+    "expected": []
+  },
+  {
+    "input": "~~HOLD:~~ blocked\n\nHOLD: tail",
+    "expected": [
+      "HOLD: blocked",
+      "HOLD: tail"
+    ]
+  },
+  {
+    "input": "[HOLD: link](https://example.com)",
+    "expected": [
+      "HOLD: link"
+    ]
+  },
+  {
+    "input": "before\n\n[HOLD: link](https://example.com)\n\nafter",
+    "expected": [
+      "before",
+      "HOLD: link",
+      "after"
+    ]
+  },
+  {
+    "input": "> [HOLD: link](https://example.com)",
+    "expected": [
+      "HOLD: link"
+    ]
+  },
+  {
+    "input": "- [HOLD: link](https://example.com)",
+    "expected": [
+      "HOLD: link"
+    ]
+  },
+  {
+    "input": "1. [HOLD: link](https://example.com)",
+    "expected": [
+      "HOLD: link"
+    ]
+  },
+  {
+    "input": "> - [HOLD: link](https://example.com)",
+    "expected": [
+      "HOLD: link"
+    ]
+  },
+  {
+    "input": "```\n[HOLD: link](https://example.com)\n```",
+    "expected": []
+  },
+  {
+    "input": "<!--\n[HOLD: link](https://example.com)\n-->",
+    "expected": []
+  },
+  {
+    "input": "[HOLD: link](https://example.com)\n\nHOLD: tail",
+    "expected": [
+      "HOLD: link",
+      "HOLD: tail"
+    ]
+  },
+  {
+    "input": "![HOLD: image](https://example.com/a.png)",
+    "expected": [
+      ""
+    ]
+  },
+  {
+    "input": "before\n\n![HOLD: image](https://example.com/a.png)\n\nafter",
+    "expected": [
+      "before",
+      "",
+      "after"
+    ]
+  },
+  {
+    "input": "> ![HOLD: image](https://example.com/a.png)",
+    "expected": [
+      ""
+    ]
+  },
+  {
+    "input": "- ![HOLD: image](https://example.com/a.png)",
+    "expected": [
+      ""
+    ]
+  },
+  {
+    "input": "1. ![HOLD: image](https://example.com/a.png)",
+    "expected": [
+      ""
+    ]
+  },
+  {
+    "input": "> - ![HOLD: image](https://example.com/a.png)",
+    "expected": [
+      ""
+    ]
+  },
+  {
+    "input": "```\n![HOLD: image](https://example.com/a.png)\n```",
+    "expected": []
+  },
+  {
+    "input": "<!--\n![HOLD: image](https://example.com/a.png)\n-->",
+    "expected": []
+  },
+  {
+    "input": "![HOLD: image](https://example.com/a.png)\n\nHOLD: tail",
+    "expected": [
+      "",
+      "HOLD: tail"
+    ]
+  },
+  {
+    "input": "<https://example.com>",
+    "expected": [
+      "https://example.com"
+    ]
+  },
+  {
+    "input": "before\n\n<https://example.com>\n\nafter",
+    "expected": [
+      "before",
+      "https://example.com",
+      "after"
+    ]
+  },
+  {
+    "input": "> <https://example.com>",
+    "expected": [
+      "https://example.com"
+    ]
+  },
+  {
+    "input": "- <https://example.com>",
+    "expected": [
+      "https://example.com"
+    ]
+  },
+  {
+    "input": "1. <https://example.com>",
+    "expected": [
+      "https://example.com"
+    ]
+  },
+  {
+    "input": "> - <https://example.com>",
+    "expected": [
+      "https://example.com"
+    ]
+  },
+  {
+    "input": "```\n<https://example.com>\n```",
+    "expected": []
+  },
+  {
+    "input": "<!--\n<https://example.com>\n-->",
+    "expected": []
+  },
+  {
+    "input": "<https://example.com>\n\nHOLD: tail",
+    "expected": [
+      "https://example.com",
+      "HOLD: tail"
+    ]
+  },
+  {
+    "input": "<span>HOLD:</span> blocked",
+    "expected": [
+      "HOLD: blocked"
+    ]
+  },
+  {
+    "input": "before\n\n<span>HOLD:</span> blocked\n\nafter",
+    "expected": [
+      "before",
+      "HOLD: blocked",
+      "after"
+    ]
+  },
+  {
+    "input": "> <span>HOLD:</span> blocked",
+    "expected": [
+      "HOLD: blocked"
+    ]
+  },
+  {
+    "input": "- <span>HOLD:</span> blocked",
+    "expected": [
+      "HOLD: blocked"
+    ]
+  },
+  {
+    "input": "1. <span>HOLD:</span> blocked",
+    "expected": [
+      "HOLD: blocked"
+    ]
+  },
+  {
+    "input": "> - <span>HOLD:</span> blocked",
+    "expected": [
+      "HOLD: blocked"
+    ]
+  },
+  {
+    "input": "```\n<span>HOLD:</span> blocked\n```",
+    "expected": []
+  },
+  {
+    "input": "<!--\n<span>HOLD:</span> blocked\n-->",
+    "expected": []
+  },
+  {
+    "input": "<span>HOLD:</span> blocked\n\nHOLD: tail",
+    "expected": [
+      "HOLD: blocked",
+      "HOLD: tail"
+    ]
+  },
+  {
+    "input": "`HOLD:` blocked",
+    "expected": [
+      "HOLD: blocked"
+    ]
+  },
+  {
+    "input": "before\n\n`HOLD:` blocked\n\nafter",
+    "expected": [
+      "before",
+      "HOLD: blocked",
+      "after"
+    ]
+  },
+  {
+    "input": "> `HOLD:` blocked",
+    "expected": [
+      "HOLD: blocked"
+    ]
+  },
+  {
+    "input": "- `HOLD:` blocked",
+    "expected": [
+      "HOLD: blocked"
+    ]
+  },
+  {
+    "input": "1. `HOLD:` blocked",
+    "expected": [
+      "HOLD: blocked"
+    ]
+  },
+  {
+    "input": "> - `HOLD:` blocked",
+    "expected": [
+      "HOLD: blocked"
+    ]
+  },
+  {
+    "input": "```\n`HOLD:` blocked\n```",
+    "expected": []
+  },
+  {
+    "input": "<!--\n`HOLD:` blocked\n-->",
+    "expected": []
+  },
+  {
+    "input": "`HOLD:` blocked\n\nHOLD: tail",
+    "expected": [
+      "HOLD: blocked",
+      "HOLD: tail"
+    ]
+  },
+  {
+    "input": "`` HOLD: ` code ``",
+    "expected": [
+      "HOLD: ` code"
+    ]
+  },
+  {
+    "input": "before\n\n`` HOLD: ` code ``\n\nafter",
+    "expected": [
+      "before",
+      "HOLD: ` code",
+      "after"
+    ]
+  },
+  {
+    "input": "> `` HOLD: ` code ``",
+    "expected": [
+      "HOLD: ` code"
+    ]
+  },
+  {
+    "input": "- `` HOLD: ` code ``",
+    "expected": [
+      "HOLD: ` code"
+    ]
+  },
+  {
+    "input": "1. `` HOLD: ` code ``",
+    "expected": [
+      "HOLD: ` code"
+    ]
+  },
+  {
+    "input": "> - `` HOLD: ` code ``",
+    "expected": [
+      "HOLD: ` code"
+    ]
+  },
+  {
+    "input": "```\n`` HOLD: ` code ``\n```",
+    "expected": []
+  },
+  {
+    "input": "<!--\n`` HOLD: ` code ``\n-->",
+    "expected": []
+  },
+  {
+    "input": "`` HOLD: ` code ``\n\nHOLD: tail",
+    "expected": [
+      "HOLD: ` code",
+      "HOLD: tail"
+    ]
+  },
+  {
+    "input": "HOLD:\\*literal\\*",
+    "expected": [
+      "HOLD:*literal*"
+    ]
+  },
+  {
+    "input": "before\n\nHOLD:\\*literal\\*\n\nafter",
+    "expected": [
+      "before",
+      "HOLD:*literal*",
+      "after"
+    ]
+  },
+  {
+    "input": "> HOLD:\\*literal\\*",
+    "expected": [
+      "HOLD:*literal*"
+    ]
+  },
+  {
+    "input": "- HOLD:\\*literal\\*",
+    "expected": [
+      "HOLD:*literal*"
+    ]
+  },
+  {
+    "input": "1. HOLD:\\*literal\\*",
+    "expected": [
+      "HOLD:*literal*"
+    ]
+  },
+  {
+    "input": "> - HOLD:\\*literal\\*",
+    "expected": [
+      "HOLD:*literal*"
+    ]
+  },
+  {
+    "input": "```\nHOLD:\\*literal\\*\n```",
+    "expected": []
+  },
+  {
+    "input": "<!--\nHOLD:\\*literal\\*\n-->",
+    "expected": []
+  },
+  {
+    "input": "HOLD:\\*literal\\*\n\nHOLD: tail",
+    "expected": [
+      "HOLD:*literal*",
+      "HOLD: tail"
+    ]
+  },
+  {
+    "input": "HOLD: &amp; &#x41; &copy;",
+    "expected": [
+      "HOLD: & A ©"
+    ]
+  },
+  {
+    "input": "before\n\nHOLD: &amp; &#x41; &copy;\n\nafter",
+    "expected": [
+      "before",
+      "HOLD: & A ©",
+      "after"
+    ]
+  },
+  {
+    "input": "> HOLD: &amp; &#x41; &copy;",
+    "expected": [
+      "HOLD: & A ©"
+    ]
+  },
+  {
+    "input": "- HOLD: &amp; &#x41; &copy;",
+    "expected": [
+      "HOLD: & A ©"
+    ]
+  },
+  {
+    "input": "1. HOLD: &amp; &#x41; &copy;",
+    "expected": [
+      "HOLD: & A ©"
+    ]
+  },
+  {
+    "input": "> - HOLD: &amp; &#x41; &copy;",
+    "expected": [
+      "HOLD: & A ©"
+    ]
+  },
+  {
+    "input": "```\nHOLD: &amp; &#x41; &copy;\n```",
+    "expected": []
+  },
+  {
+    "input": "<!--\nHOLD: &amp; &#x41; &copy;\n-->",
+    "expected": []
+  },
+  {
+    "input": "HOLD: &amp; &#x41; &copy;\n\nHOLD: tail",
+    "expected": [
+      "HOLD: & A ©",
+      "HOLD: tail"
+    ]
+  },
+  {
+    "input": "HOLD: first  \nsecond",
+    "expected": [
+      "HOLD: first",
+      "second"
+    ]
+  },
+  {
+    "input": "before\n\nHOLD: first  \nsecond\n\nafter",
+    "expected": [
+      "before",
+      "HOLD: first",
+      "second",
+      "after"
+    ]
+  },
+  {
+    "input": "> HOLD: first  \n> second",
+    "expected": [
+      "HOLD: first",
+      "second"
+    ]
+  },
+  {
+    "input": "- HOLD: first  \n  second",
+    "expected": [
+      "HOLD: first",
+      "second"
+    ]
+  },
+  {
+    "input": "1. HOLD: first  \n   second",
+    "expected": [
+      "HOLD: first",
+      "second"
+    ]
+  },
+  {
+    "input": "> - HOLD: first  \n>   second",
+    "expected": [
+      "HOLD: first",
+      "second"
+    ]
+  },
+  {
+    "input": "```\nHOLD: first  \nsecond\n```",
+    "expected": []
+  },
+  {
+    "input": "<!--\nHOLD: first  \nsecond\n-->",
+    "expected": []
+  },
+  {
+    "input": "HOLD: first  \nsecond\n\nHOLD: tail",
+    "expected": [
+      "HOLD: first",
+      "second",
+      "HOLD: tail"
+    ]
+  },
+  {
+    "input": "HOLD: first\\\nsecond",
+    "expected": [
+      "HOLD: first",
+      "second"
+    ]
+  },
+  {
+    "input": "before\n\nHOLD: first\\\nsecond\n\nafter",
+    "expected": [
+      "before",
+      "HOLD: first",
+      "second",
+      "after"
+    ]
+  },
+  {
+    "input": "> HOLD: first\\\n> second",
+    "expected": [
+      "HOLD: first",
+      "second"
+    ]
+  },
+  {
+    "input": "- HOLD: first\\\n  second",
+    "expected": [
+      "HOLD: first",
+      "second"
+    ]
+  },
+  {
+    "input": "1. HOLD: first\\\n   second",
+    "expected": [
+      "HOLD: first",
+      "second"
+    ]
+  },
+  {
+    "input": "> - HOLD: first\\\n>   second",
+    "expected": [
+      "HOLD: first",
+      "second"
+    ]
+  },
+  {
+    "input": "```\nHOLD: first\\\nsecond\n```",
+    "expected": []
+  },
+  {
+    "input": "<!--\nHOLD: first\\\nsecond\n-->",
+    "expected": []
+  },
+  {
+    "input": "HOLD: first\\\nsecond\n\nHOLD: tail",
+    "expected": [
+      "HOLD: first",
+      "second",
+      "HOLD: tail"
+    ]
+  },
+  {
+    "input": "HOLD: first\nsecond",
+    "expected": [
+      "HOLD: first",
+      "second"
+    ]
+  },
+  {
+    "input": "before\n\nHOLD: first\nsecond\n\nafter",
+    "expected": [
+      "before",
+      "HOLD: first",
+      "second",
+      "after"
+    ]
+  },
+  {
+    "input": "> HOLD: first\n> second",
+    "expected": [
+      "HOLD: first",
+      "second"
+    ]
+  },
+  {
+    "input": "- HOLD: first\n  second",
+    "expected": [
+      "HOLD: first",
+      "second"
+    ]
+  },
+  {
+    "input": "1. HOLD: first\n   second",
+    "expected": [
+      "HOLD: first",
+      "second"
+    ]
+  },
+  {
+    "input": "> - HOLD: first\n>   second",
+    "expected": [
+      "HOLD: first",
+      "second"
+    ]
+  },
+  {
+    "input": "```\nHOLD: first\nsecond\n```",
+    "expected": []
+  },
+  {
+    "input": "<!--\nHOLD: first\nsecond\n-->",
+    "expected": []
+  },
+  {
+    "input": "HOLD: first\nsecond\n\nHOLD: tail",
+    "expected": [
+      "HOLD: first",
+      "second",
+      "HOLD: tail"
+    ]
+  },
+  {
+    "input": "[^note]: HOLD: footnote\n\nHOLD: text[^note]",
+    "expected": [
+      "HOLD: footnote",
+      "HOLD: text"
+    ]
+  },
+  {
+    "input": "before\n\n[^note]: HOLD: footnote\n\nHOLD: text[^note]\n\nafter",
+    "expected": [
+      "before",
+      "HOLD: footnote",
+      "HOLD: text",
+      "after"
+    ]
+  },
+  {
+    "input": "> [^note]: HOLD: footnote\n> \n> HOLD: text[^note]",
+    "expected": [
+      "HOLD: footnote",
+      "HOLD: text"
+    ]
+  },
+  {
+    "input": "- [^note]: HOLD: footnote\n  \n  HOLD: text[^note]",
+    "expected": [
+      "HOLD: footnote",
+      "HOLD: text"
+    ]
+  },
+  {
+    "input": "1. [^note]: HOLD: footnote\n   \n   HOLD: text[^note]",
+    "expected": [
+      "HOLD: footnote",
+      "HOLD: text"
+    ]
+  },
+  {
+    "input": "> - [^note]: HOLD: footnote\n>   \n>   HOLD: text[^note]",
+    "expected": [
+      "HOLD: footnote",
+      "HOLD: text"
+    ]
+  },
+  {
+    "input": "```\n[^note]: HOLD: footnote\n\nHOLD: text[^note]\n```",
+    "expected": []
+  },
+  {
+    "input": "<!--\n[^note]: HOLD: footnote\n\nHOLD: text[^note]\n-->",
+    "expected": []
+  },
+  {
+    "input": "[^note]: HOLD: footnote\n\nHOLD: text[^note]\n\nHOLD: tail",
+    "expected": [
+      "HOLD: footnote",
+      "HOLD: text",
+      "HOLD: tail"
+    ]
+  },
+  {
+    "input": "HOLD: [missing reference][none]",
+    "expected": [
+      "HOLD: [missing reference][none]"
+    ]
+  },
+  {
+    "input": "before\n\nHOLD: [missing reference][none]\n\nafter",
+    "expected": [
+      "before",
+      "HOLD: [missing reference][none]",
+      "after"
+    ]
+  },
+  {
+    "input": "> HOLD: [missing reference][none]",
+    "expected": [
+      "HOLD: [missing reference][none]"
+    ]
+  },
+  {
+    "input": "- HOLD: [missing reference][none]",
+    "expected": [
+      "HOLD: [missing reference][none]"
+    ]
+  },
+  {
+    "input": "1. HOLD: [missing reference][none]",
+    "expected": [
+      "HOLD: [missing reference][none]"
+    ]
+  },
+  {
+    "input": "> - HOLD: [missing reference][none]",
+    "expected": [
+      "HOLD: [missing reference][none]"
+    ]
+  },
+  {
+    "input": "```\nHOLD: [missing reference][none]\n```",
+    "expected": []
+  },
+  {
+    "input": "<!--\nHOLD: [missing reference][none]\n-->",
+    "expected": []
+  },
+  {
+    "input": "HOLD: [missing reference][none]\n\nHOLD: tail",
+    "expected": [
+      "HOLD: [missing reference][none]",
+      "HOLD: tail"
+    ]
+  },
+  {
+    "input": "HOLD: ![alt][missing]",
+    "expected": [
+      "HOLD: ![alt][missing]"
+    ]
+  },
+  {
+    "input": "before\n\nHOLD: ![alt][missing]\n\nafter",
+    "expected": [
+      "before",
+      "HOLD: ![alt][missing]",
+      "after"
+    ]
+  },
+  {
+    "input": "> HOLD: ![alt][missing]",
+    "expected": [
+      "HOLD: ![alt][missing]"
+    ]
+  },
+  {
+    "input": "- HOLD: ![alt][missing]",
+    "expected": [
+      "HOLD: ![alt][missing]"
+    ]
+  },
+  {
+    "input": "1. HOLD: ![alt][missing]",
+    "expected": [
+      "HOLD: ![alt][missing]"
+    ]
+  },
+  {
+    "input": "> - HOLD: ![alt][missing]",
+    "expected": [
+      "HOLD: ![alt][missing]"
+    ]
+  },
+  {
+    "input": "```\nHOLD: ![alt][missing]\n```",
+    "expected": []
+  },
+  {
+    "input": "<!--\nHOLD: ![alt][missing]\n-->",
+    "expected": []
+  },
+  {
+    "input": "HOLD: ![alt][missing]\n\nHOLD: tail",
+    "expected": [
+      "HOLD: ![alt][missing]",
+      "HOLD: tail"
+    ]
+  },
+  {
+    "input": "#not a heading",
+    "expected": [
+      "#not a heading"
+    ]
+  },
+  {
+    "input": "before\n\n#not a heading\n\nafter",
+    "expected": [
+      "before",
+      "#not a heading",
+      "after"
+    ]
+  },
+  {
+    "input": "> #not a heading",
+    "expected": [
+      "#not a heading"
+    ]
+  },
+  {
+    "input": "- #not a heading",
+    "expected": [
+      "#not a heading"
+    ]
+  },
+  {
+    "input": "1. #not a heading",
+    "expected": [
+      "#not a heading"
+    ]
+  },
+  {
+    "input": "> - #not a heading",
+    "expected": [
+      "#not a heading"
+    ]
+  },
+  {
+    "input": "```\n#not a heading\n```",
+    "expected": []
+  },
+  {
+    "input": "<!--\n#not a heading\n-->",
+    "expected": []
+  },
+  {
+    "input": "#not a heading\n\nHOLD: tail",
+    "expected": [
+      "#not a heading",
+      "HOLD: tail"
+    ]
+  },
+  {
+    "input": "## HOLD: **nested** ##",
+    "expected": [
+      "HOLD: nested"
+    ]
+  },
+  {
+    "input": "before\n\n## HOLD: **nested** ##\n\nafter",
+    "expected": [
+      "before",
+      "HOLD: nested",
+      "after"
+    ]
+  },
+  {
+    "input": "> ## HOLD: **nested** ##",
+    "expected": [
+      "HOLD: nested"
+    ]
+  },
+  {
+    "input": "- ## HOLD: **nested** ##",
+    "expected": [
+      "HOLD: nested"
+    ]
+  },
+  {
+    "input": "1. ## HOLD: **nested** ##",
+    "expected": [
+      "HOLD: nested"
+    ]
+  },
+  {
+    "input": "> - ## HOLD: **nested** ##",
+    "expected": [
+      "HOLD: nested"
+    ]
+  },
+  {
+    "input": "```\n## HOLD: **nested** ##\n```",
+    "expected": []
+  },
+  {
+    "input": "<!--\n## HOLD: **nested** ##\n-->",
+    "expected": []
+  },
+  {
+    "input": "## HOLD: **nested** ##\n\nHOLD: tail",
+    "expected": [
+      "HOLD: nested",
+      "HOLD: tail"
+    ]
+  },
+  {
+    "input": "- > HOLD: nested\n  > continuation",
+    "expected": [
+      "HOLD: nested",
+      "continuation"
+    ]
+  },
+  {
+    "input": "before\n\n- > HOLD: nested\n  > continuation\n\nafter",
+    "expected": [
+      "before",
+      "HOLD: nested",
+      "continuation",
+      "after"
+    ]
+  },
+  {
+    "input": "> - > HOLD: nested\n>   > continuation",
+    "expected": [
+      "HOLD: nested",
+      "continuation"
+    ]
+  },
+  {
+    "input": "- - > HOLD: nested\n    > continuation",
+    "expected": [
+      "HOLD: nested",
+      "continuation"
+    ]
+  },
+  {
+    "input": "1. - > HOLD: nested\n     > continuation",
+    "expected": [
+      "HOLD: nested",
+      "continuation"
+    ]
+  },
+  {
+    "input": "> - - > HOLD: nested\n>     > continuation",
+    "expected": [
+      "HOLD: nested",
+      "continuation"
+    ]
+  },
+  {
+    "input": "```\n- > HOLD: nested\n  > continuation\n```",
+    "expected": []
+  },
+  {
+    "input": "<!--\n- > HOLD: nested\n  > continuation\n-->",
+    "expected": []
+  },
+  {
+    "input": "- > HOLD: nested\n  > continuation\n\nHOLD: tail",
+    "expected": [
+      "HOLD: nested",
+      "continuation",
+      "HOLD: tail"
+    ]
+  },
+  {
+    "input": "> HOLD: quoted\nlazy continuation",
+    "expected": [
+      "HOLD: quoted",
+      "lazy continuation"
+    ]
+  },
+  {
+    "input": "before\n\n> HOLD: quoted\nlazy continuation\n\nafter",
+    "expected": [
+      "before",
+      "HOLD: quoted",
+      "lazy continuation",
+      "after"
+    ]
+  },
+  {
+    "input": "> > HOLD: quoted\n> lazy continuation",
+    "expected": [
+      "HOLD: quoted",
+      "lazy continuation"
+    ]
+  },
+  {
+    "input": "- > HOLD: quoted\n  lazy continuation",
+    "expected": [
+      "HOLD: quoted",
+      "lazy continuation"
+    ]
+  },
+  {
+    "input": "1. > HOLD: quoted\n   lazy continuation",
+    "expected": [
+      "HOLD: quoted",
+      "lazy continuation"
+    ]
+  },
+  {
+    "input": "> - > HOLD: quoted\n>   lazy continuation",
+    "expected": [
+      "HOLD: quoted",
+      "lazy continuation"
+    ]
+  },
+  {
+    "input": "```\n> HOLD: quoted\nlazy continuation\n```",
+    "expected": []
+  },
+  {
+    "input": "<!--\n> HOLD: quoted\nlazy continuation\n-->",
+    "expected": []
+  },
+  {
+    "input": "> HOLD: quoted\nlazy continuation\n\nHOLD: tail",
+    "expected": [
+      "HOLD: quoted",
+      "lazy continuation",
+      "HOLD: tail"
+    ]
+  },
+  {
+    "input": "HOLD: a\n\n    code\n\nHOLD: b",
+    "expected": [
+      "HOLD: a",
+      "HOLD: b"
+    ]
+  },
+  {
+    "input": "before\n\nHOLD: a\n\n    code\n\nHOLD: b\n\nafter",
+    "expected": [
+      "before",
+      "HOLD: a",
+      "HOLD: b",
+      "after"
+    ]
+  },
+  {
+    "input": "> HOLD: a\n> \n>     code\n> \n> HOLD: b",
+    "expected": [
+      "HOLD: a",
+      "HOLD: b"
+    ]
+  },
+  {
+    "input": "- HOLD: a\n  \n      code\n  \n  HOLD: b",
+    "expected": [
+      "HOLD: a",
+      "HOLD: b"
+    ]
+  },
+  {
+    "input": "1. HOLD: a\n   \n       code\n   \n   HOLD: b",
+    "expected": [
+      "HOLD: a",
+      "HOLD: b"
+    ]
+  },
+  {
+    "input": "> - HOLD: a\n>   \n>       code\n>   \n>   HOLD: b",
+    "expected": [
+      "HOLD: a",
+      "HOLD: b"
+    ]
+  },
+  {
+    "input": "```\nHOLD: a\n\n    code\n\nHOLD: b\n```",
+    "expected": []
+  },
+  {
+    "input": "<!--\nHOLD: a\n\n    code\n\nHOLD: b\n-->",
+    "expected": []
+  },
+  {
+    "input": "HOLD: a\n\n    code\n\nHOLD: b\n\nHOLD: tail",
+    "expected": [
+      "HOLD: a",
+      "HOLD: b",
+      "HOLD: tail"
+    ]
+  },
+  {
+    "input": "<script>\nHOLD: hidden\n</script>\nHOLD: after",
+    "expected": [
+      "HOLD: after"
+    ]
+  },
+  {
+    "input": "before\n\n<script>\nHOLD: hidden\n</script>\nHOLD: after\n\nafter",
+    "expected": [
+      "before",
+      "HOLD: after",
+      "after"
+    ]
+  },
+  {
+    "input": "> <script>\n> HOLD: hidden\n> </script>\n> HOLD: after",
+    "expected": [
+      "HOLD: after"
+    ]
+  },
+  {
+    "input": "- <script>\n  HOLD: hidden\n  </script>\n  HOLD: after",
+    "expected": [
+      "HOLD: after"
+    ]
+  },
+  {
+    "input": "1. <script>\n   HOLD: hidden\n   </script>\n   HOLD: after",
+    "expected": [
+      "HOLD: after"
+    ]
+  },
+  {
+    "input": "> - <script>\n>   HOLD: hidden\n>   </script>\n>   HOLD: after",
+    "expected": [
+      "HOLD: after"
+    ]
+  },
+  {
+    "input": "```\n<script>\nHOLD: hidden\n</script>\nHOLD: after\n```",
+    "expected": []
+  },
+  {
+    "input": "<!--\n<script>\nHOLD: hidden\n</script>\nHOLD: after\n-->",
+    "expected": []
+  },
+  {
+    "input": "<script>\nHOLD: hidden\n</script>\nHOLD: after\n\nHOLD: tail",
+    "expected": [
+      "HOLD: after",
+      "HOLD: tail"
+    ]
+  },
+  {
+    "input": "HOLD: &notanentity; &#0; &#x80;",
+    "expected": [
+      "HOLD: &notanentity; � �"
+    ]
+  },
+  {
+    "input": "before\n\nHOLD: &notanentity; &#0; &#x80;\n\nafter",
+    "expected": [
+      "before",
+      "HOLD: &notanentity; � �",
+      "after"
+    ]
+  },
+  {
+    "input": "> HOLD: &notanentity; &#0; &#x80;",
+    "expected": [
+      "HOLD: &notanentity; � �"
+    ]
+  },
+  {
+    "input": "- HOLD: &notanentity; &#0; &#x80;",
+    "expected": [
+      "HOLD: &notanentity; � �"
+    ]
+  },
+  {
+    "input": "1. HOLD: &notanentity; &#0; &#x80;",
+    "expected": [
+      "HOLD: &notanentity; � �"
+    ]
+  },
+  {
+    "input": "> - HOLD: &notanentity; &#0; &#x80;",
+    "expected": [
+      "HOLD: &notanentity; � �"
+    ]
+  },
+  {
+    "input": "```\nHOLD: &notanentity; &#0; &#x80;\n```",
+    "expected": []
+  },
+  {
+    "input": "<!--\nHOLD: &notanentity; &#0; &#x80;\n-->",
+    "expected": []
+  },
+  {
+    "input": "HOLD: &notanentity; &#0; &#x80;\n\nHOLD: tail",
+    "expected": [
+      "HOLD: &notanentity; � �",
+      "HOLD: tail"
+    ]
+  },
+  {
+    "input": "HOLD: a\r\nb",
+    "expected": [
+      "HOLD: a",
+      "b"
+    ]
+  },
+  {
+    "input": "before\n\nHOLD: a\r\nb\n\nafter",
+    "expected": [
+      "before",
+      "HOLD: a",
+      "b",
+      "after"
+    ]
+  },
+  {
+    "input": "> HOLD: a\r\n> b",
+    "expected": [
+      "HOLD: a",
+      "b"
+    ]
+  },
+  {
+    "input": "- HOLD: a\r\n  b",
+    "expected": [
+      "HOLD: a",
+      "b"
+    ]
+  },
+  {
+    "input": "1. HOLD: a\r\n   b",
+    "expected": [
+      "HOLD: a",
+      "b"
+    ]
+  },
+  {
+    "input": "> - HOLD: a\r\n>   b",
+    "expected": [
+      "HOLD: a",
+      "b"
+    ]
+  },
+  {
+    "input": "```\nHOLD: a\r\nb\n```",
+    "expected": []
+  },
+  {
+    "input": "<!--\nHOLD: a\r\nb\n-->",
+    "expected": []
+  },
+  {
+    "input": "HOLD: a\r\nb\n\nHOLD: tail",
+    "expected": [
+      "HOLD: a",
+      "b",
+      "HOLD: tail"
+    ]
+  },
+  {
+    "input": " HOLD: space ",
+    "expected": [
+      "HOLD: space"
+    ]
+  },
+  {
+    "input": "before\n\n HOLD: space \n\nafter",
+    "expected": [
+      "before",
+      "HOLD: space",
+      "after"
+    ]
+  },
+  {
+    "input": ">  HOLD: space ",
+    "expected": [
+      "HOLD: space"
+    ]
+  },
+  {
+    "input": "-  HOLD: space ",
+    "expected": [
+      "HOLD: space"
+    ]
+  },
+  {
+    "input": "1.  HOLD: space ",
+    "expected": [
+      "HOLD: space"
+    ]
+  },
+  {
+    "input": "> -  HOLD: space ",
+    "expected": [
+      "HOLD: space"
+    ]
+  },
+  {
+    "input": "```\n HOLD: space \n```",
+    "expected": []
+  },
+  {
+    "input": "<!--\n HOLD: space \n-->",
+    "expected": []
+  },
+  {
+    "input": " HOLD: space \n\nHOLD: tail",
+    "expected": [
+      "HOLD: space",
+      "HOLD: tail"
+    ]
+  },
+  {
+    "input": "HOLD: [![image](x)](y)",
+    "expected": [
+      "HOLD:"
+    ]
+  },
+  {
+    "input": "before\n\nHOLD: [![image](x)](y)\n\nafter",
+    "expected": [
+      "before",
+      "HOLD:",
+      "after"
+    ]
+  },
+  {
+    "input": "> HOLD: [![image](x)](y)",
+    "expected": [
+      "HOLD:"
+    ]
+  },
+  {
+    "input": "- HOLD: [![image](x)](y)",
+    "expected": [
+      "HOLD:"
+    ]
+  },
+  {
+    "input": "1. HOLD: [![image](x)](y)",
+    "expected": [
+      "HOLD:"
+    ]
+  },
+  {
+    "input": "> - HOLD: [![image](x)](y)",
+    "expected": [
+      "HOLD:"
+    ]
+  },
+  {
+    "input": "```\nHOLD: [![image](x)](y)\n```",
+    "expected": []
+  },
+  {
+    "input": "<!--\nHOLD: [![image](x)](y)\n-->",
+    "expected": []
+  },
+  {
+    "input": "HOLD: [![image](x)](y)\n\nHOLD: tail",
+    "expected": [
+      "HOLD:",
+      "HOLD: tail"
+    ]
+  },
+  {
+    "input": "HOLD: <i title=\"x\">text</i>",
+    "expected": [
+      "HOLD: text"
+    ]
+  },
+  {
+    "input": "before\n\nHOLD: <i title=\"x\">text</i>\n\nafter",
+    "expected": [
+      "before",
+      "HOLD: text",
+      "after"
+    ]
+  },
+  {
+    "input": "> HOLD: <i title=\"x\">text</i>",
+    "expected": [
+      "HOLD: text"
+    ]
+  },
+  {
+    "input": "- HOLD: <i title=\"x\">text</i>",
+    "expected": [
+      "HOLD: text"
+    ]
+  },
+  {
+    "input": "1. HOLD: <i title=\"x\">text</i>",
+    "expected": [
+      "HOLD: text"
+    ]
+  },
+  {
+    "input": "> - HOLD: <i title=\"x\">text</i>",
+    "expected": [
+      "HOLD: text"
+    ]
+  },
+  {
+    "input": "```\nHOLD: <i title=\"x\">text</i>\n```",
+    "expected": []
+  },
+  {
+    "input": "<!--\nHOLD: <i title=\"x\">text</i>\n-->",
+    "expected": []
+  },
+  {
+    "input": "HOLD: <i title=\"x\">text</i>\n\nHOLD: tail",
+    "expected": [
+      "HOLD: text",
+      "HOLD: tail"
+    ]
+  },
+  {
+    "input": "HOLD: a\t b",
+    "expected": [
+      "HOLD: a\t b"
+    ]
+  },
+  {
+    "input": "before\n\nHOLD: a\t b\n\nafter",
+    "expected": [
+      "before",
+      "HOLD: a\t b",
+      "after"
+    ]
+  },
+  {
+    "input": "> HOLD: a\t b",
+    "expected": [
+      "HOLD: a\t b"
+    ]
+  },
+  {
+    "input": "- HOLD: a\t b",
+    "expected": [
+      "HOLD: a\t b"
+    ]
+  },
+  {
+    "input": "1. HOLD: a\t b",
+    "expected": [
+      "HOLD: a\t b"
+    ]
+  },
+  {
+    "input": "> - HOLD: a\t b",
+    "expected": [
+      "HOLD: a\t b"
+    ]
+  },
+  {
+    "input": "```\nHOLD: a\t b\n```",
+    "expected": []
+  },
+  {
+    "input": "<!--\nHOLD: a\t b\n-->",
+    "expected": []
+  },
+  {
+    "input": "HOLD: a\t b\n\nHOLD: tail",
+    "expected": [
+      "HOLD: a\t b",
+      "HOLD: tail"
+    ]
+  },
+  {
+    "input": "HOLD: [link](<https://example.com/a b> \"title\")",
+    "expected": [
+      "HOLD: link"
+    ]
+  },
+  {
+    "input": "before\n\nHOLD: [link](<https://example.com/a b> \"title\")\n\nafter",
+    "expected": [
+      "before",
+      "HOLD: link",
+      "after"
+    ]
+  },
+  {
+    "input": "> HOLD: [link](<https://example.com/a b> \"title\")",
+    "expected": [
+      "HOLD: link"
+    ]
+  },
+  {
+    "input": "- HOLD: [link](<https://example.com/a b> \"title\")",
+    "expected": [
+      "HOLD: link"
+    ]
+  },
+  {
+    "input": "1. HOLD: [link](<https://example.com/a b> \"title\")",
+    "expected": [
+      "HOLD: link"
+    ]
+  },
+  {
+    "input": "> - HOLD: [link](<https://example.com/a b> \"title\")",
+    "expected": [
+      "HOLD: link"
+    ]
+  },
+  {
+    "input": "```\nHOLD: [link](<https://example.com/a b> \"title\")\n```",
+    "expected": []
+  },
+  {
+    "input": "<!--\nHOLD: [link](<https://example.com/a b> \"title\")\n-->",
+    "expected": []
+  },
+  {
+    "input": "HOLD: [link](<https://example.com/a b> \"title\")\n\nHOLD: tail",
+    "expected": [
+      "HOLD: link",
+      "HOLD: tail"
+    ]
+  },
+  {
+    "input": "a\n---\nb",
+    "expected": [
+      "a",
+      "b"
+    ]
+  },
+  {
+    "input": "before\n\na\n---\nb\n\nafter",
+    "expected": [
+      "before",
+      "a",
+      "b",
+      "after"
+    ]
+  },
+  {
+    "input": "> a\n> ---\n> b",
+    "expected": [
+      "a",
+      "b"
+    ]
+  },
+  {
+    "input": "- a\n  ---\n  b",
+    "expected": [
+      "a",
+      "b"
+    ]
+  },
+  {
+    "input": "1. a\n   ---\n   b",
+    "expected": [
+      "a",
+      "b"
+    ]
+  },
+  {
+    "input": "> - a\n>   ---\n>   b",
+    "expected": [
+      "a",
+      "b"
+    ]
+  },
+  {
+    "input": "```\na\n---\nb\n```",
+    "expected": []
+  },
+  {
+    "input": "<!--\na\n---\nb\n-->",
+    "expected": []
+  },
+  {
+    "input": "a\n---\nb\n\nHOLD: tail",
+    "expected": [
+      "a",
+      "b",
+      "HOLD: tail"
+    ]
+  }
+]
