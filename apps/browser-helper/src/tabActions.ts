@@ -6,7 +6,7 @@ import type { ModifierKey, PageDialogHandle, PageLike } from "./pageAdapter.ts";
 import { isTransientNavigationRedactionError, ScreenshotRedactionError, sleepWithAbort } from "./screenshotRedaction.ts";
 import { dispatchWheelWithShadowFallback } from "./shadowScroll.ts";
 import { executeDragOp } from "./tabDrag.ts";
-import { executeTabExtraOp, parseObserveQuery, type TabEmulationState } from "./tabExtraActions.ts";
+import { executeTabExtraOp, filterObservedByQuery, parseObserveQuery, type TabEmulationState } from "./tabExtraActions.ts";
 import type { DomObserveQuery } from "./domScripts.ts";
 import { executeTabFetch } from "./tabFetch.ts";
 import { resolveInlinePdfReadPage } from "./inlinePdf.ts";
@@ -196,7 +196,7 @@ async function observeTab(
     readDynamicSecrets(tab),
   ]);
   const dynamicRedactor = secrets ? createDynamicSecretRedactor(secrets) : undefined;
-  return finalizeObservation(draft, limits, dynamicRedactor);
+  return filterObservedByQuery(finalizeObservation(draft, limits, dynamicRedactor), query);
 }
 
 async function resolveTargetBackendId(

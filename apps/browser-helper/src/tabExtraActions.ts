@@ -2,7 +2,7 @@
 // clear_storage. Emulation is cell-scoped like on the desktop: the host sends emulate { reset: true }
 // when the cell ends, and a reset puts back the context's own 1440x900 viewport and media defaults.
 import type { DomObserveQuery } from "./domScripts.ts";
-import { redactUrl, type ScreenTabOutcome } from "./observation.ts";
+import { redactUrl, type Observation, type ScreenTabOutcome } from "./observation.ts";
 import type { PageLike } from "./pageAdapter.ts";
 import { dispatchedOk, refused, type LiveTabHandle } from "./tabActions.ts";
 
@@ -259,3 +259,15 @@ export function openProfileOf(request: Readonly<Record<string, unknown>>): "defa
   return refused("params_not_allowed");
 }
 
+/** observe({ query }) on the redacted observation: an element whose withheld or redacted content held
+ * the guess never matches, so a query cannot probe a secret. */
+export function filterObservedByQuery(obs: Observation, query: DomObserveQuery | undefined): Observation {
+  if (!query || (query.text === undefined && query.name === undefined && query.role === undefined)) return obs;
+  const has = (value: string | undefined, needle: string | undefined): boolean =>
+    needle === undefined || (value ?? "").toLowerCase().includes(needle.trim().toLowerCase());
+  const elements = obs.elements.filter((el) => {
+    if ((query.text !== undefined || query.name !== undefined) && el.omitted !== undefined) return false;
+    return has(el.role, query.role) && has(el.name, query.name) && has((el.name ?? "") + " " + (el.text ?? ""), query.text);
+  });
+  return { ...obs, elements };
+}

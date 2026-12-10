@@ -478,7 +478,7 @@ impl CellActions {
 
     pub(super) fn note_phone(&mut self, method: super::phone_port::PhoneMethod) {
         use super::phone_port::PhoneMethod::*;
-        if matches!(method, PhoneFillSecret) {
+        if matches!(method, PhoneFillSecret | PhoneFillLogin) {
             self.secret_fill = true;
         }
         match method {

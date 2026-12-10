@@ -323,25 +323,20 @@ describe("BD-203: DOM_OBSERVE_SCRIPT Korean sensitive fields, CSS masking, label
   });
 });
 
-describe("observe({ query }): filtered inside the page", () => {
+describe("observe({ query }): only the role is matched inside the page", () => {
   const page = [
     { tagName: "button", textContent: "Sign in" },
     { tagName: "button", textContent: "Sign up" },
     { tagName: "a", attrs: { href: "/help" }, textContent: "Sign in help" },
     { tagName: "p", textContent: "Welcome back" },
-    { tagName: "input", attrs: { type: "password", placeholder: "Sign in password" }, value: "pw-123" },
   ];
-  it("keeps only elements matching every given field, case-insensitively", () => {
+  it("keeps the elements of the asked role and leaves name and text for after redaction", () => {
     const names = (opts: Record<string, unknown>) => runDomObserve(page, {}, {}, opts).elements.map((e) => e.name ?? null);
-    expect(names({ maxElements: 200 })).toHaveLength(5);
-    expect(names({ maxElements: 200, query: { text: "sign IN" } })).toEqual(["Sign in", "Sign in help"]);
-    expect(names({ maxElements: 200, query: { role: "button", text: "sign" } })).toEqual(["Sign in", "Sign up"]);
-    expect(names({ maxElements: 200, query: { name: "welcome" } })).toEqual([]);
-    expect(runDomObserve(page, {}, {}, { maxElements: 200, query: { text: "welcome" } }).elements).toHaveLength(1);
+    expect(names({ maxElements: 200 })).toHaveLength(4);
+    expect(names({ maxElements: 200, query: { role: "button" } })).toEqual(["Sign in", "Sign up"]);
+    expect(names({ maxElements: 200, query: { text: "zzz", name: "zzz" } })).toHaveLength(4);
   });
-  it("never matches a sensitive field by its withheld name, and caps only matching elements", () => {
-    const sensitive = runDomObserve(page, {}, {}, { maxElements: 200, query: { text: "password" } });
-    expect(sensitive.elements).toEqual([]);
+  it("caps only the elements of the asked role", () => {
     const capped = runDomObserve(page, {}, {}, { maxElements: 1, query: { role: "button" } }) as unknown as { elements: unknown[]; omittedCap: number };
     expect(capped.elements).toHaveLength(1);
     expect(capped.omittedCap).toBe(1);

@@ -73,7 +73,7 @@ function handle(page: PageLike, emulation?: { current: TabEmulationState | null 
 const run = (tab: LiveTabHandle, request: Record<string, unknown>) =>
   executeTabOp({ tab, op: String(request["op"]), requestId: "req-1", request, deadline: 60_000, monotonicNow: () => 0, allowedUploadRoots: [] });
 
-function cdpRecorder(answer: (call: Cdp) => unknown = () => ({})): { calls: Cdp[]; sendCdp: PageLike["sendCdp"] } {
+function cdpRecorder(answer: (call: Cdp) => unknown = () => ({})): { calls: Cdp[]; sendCdp: NonNullable<PageLike["sendCdp"]> } {
   const calls: Cdp[] = [];
   return { calls, sendCdp: async (method, params) => { const call = { method, params: params ? { ...params } : undefined }; calls.push(call); return answer(call); } };
 }
@@ -243,3 +243,74 @@ describe("headless incognito tabs", () => {
     await tabs.shutdown();
   });
 });
+
+describe("headless observe query never probes a secret", () => {
+  it("matches name and text only after redaction", async () => {
+    const secret = "Zq9sessionTOKENvalue77";
+    const url = "https://shop.example.com/";
+    const tab = handle(mockPage({
+      collectDynamicSecrets: async () => ({ cookies: [{ name: "sid", value: secret }], sensitiveValues: [] }),
+      collectObservationDraft: async (input) => ({
+        ref: input.ref, surfaceGeneration: 1, url, title: "Shop",
+        frames: [{ frameId: "main", parentFrameId: null, url }],
+        elements: [
+          { frameId: "main", backendNodeId: 1, parentBackendNodeId: null, role: "generic", text: "your session " + secret + " is active", bounds: { x: 0, y: 0, width: 10, height: 10 } },
+          { frameId: "main", backendNodeId: 2, parentBackendNodeId: null, role: "button", name: "Sign out", bounds: { x: 0, y: 20, width: 10, height: 10 } },
+        ],
+      }),
+    }));
+    const ids = async (query: Record<string, string>) => {
+      const out = await run(tab, { op: "observe", query });
+      assert.equal(out.kind, "ok");
+      return ((out as { value?: { elements?: Array<{ backendNodeId: number; text?: string }> } }).value?.elements ?? []).map((e) => e.backendNodeId);
+    };
+    assert.deepEqual(await ids({ text: "Zq9sess" }), [], "a guess at the redacted cookie finds nothing");
+    assert.deepEqual(await ids({ text: secret }), []);
+    assert.deepEqual(await ids({ text: "your session" }), [1], "the redacted element is still found by its visible text");
+    assert.deepEqual(await ids({ role: "button", name: "sign" }), [2]);
+  });
+});
+
+describe("headless incognito popups", () => {
+  it("keeps the incognito context until its last page closes", async () => {
+    let popupHandler: ((popup: PageLike, opener?: PageLike | null) => void) | undefined;
+    const contexts: Array<{ closed: boolean }> = [];
+    let rootPage: PageLike | undefined;
+    const browser: BrowserLike = {
+      newContext: async (): Promise<BrowserContextLike> => {
+        const record = { closed: false };
+        contexts.push(record);
+        return {
+          newPage: async () => { rootPage = mockPage({}, "about:blank"); return rootPage; },
+          onPopup: (handler) => { popupHandler = handler; },
+          close: async () => { record.closed = true; },
+        };
+      },
+      close: async () => undefined,
+      isConnected: () => true,
+      onDisconnected: () => undefined,
+    };
+    const tabs = new TabManager({
+      executablePath: "/usr/bin/chromium",
+      browserLauncher: async () => browser,
+      egressProxyFactory: async () => ({ port: 1080, proxyUrl: "socks5://127.0.0.1:1080", close: async () => undefined }),
+      discoveryOptions: { env: {}, platform: "darwin", existsSync: () => true },
+    });
+    let seq = 0;
+    const send = (request: Record<string, unknown>) => tabs.handleTabRequest({ id: tabs.epoch + ".c:" + String(++seq), threadKey: "local:t1", request });
+    const opened = await send({ op: "open_with_profile", url: "about:blank", profile: { incognito: true } });
+    assert.equal(opened.outcome.kind, "ok");
+    const popup = mockPage({}, "https://shop.example.com/popup");
+    popupHandler?.(popup, rootPage);
+    const listed = await send({ op: "list_tabs" });
+    const listedTabs = (listed.outcome as { value?: { tabs?: unknown[] } }).value?.tabs ?? [];
+    assert.equal(listedTabs.length, 2, "the popup is a tab of the thread");
+    await send({ op: "close", tabRef: (opened.outcome as { tabRef?: unknown }).tabRef });
+    assert.equal(contexts[0]?.closed, false, "the popup still uses the incognito context");
+    await popup.close();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(contexts[0]?.closed, true, "the last page closing closes the context");
+    await tabs.shutdown();
+  });
+});
+

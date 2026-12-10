@@ -97,17 +97,26 @@ export function filterDraftElements<
   if (opts.fullPage === false) {
     out = out.filter((el) => !(el.states?.includes("offscreen") ?? false));
   }
-  if (opts.query) {
-    const query = opts.query;
-    out = out.filter((el) => {
-      const sensitive = el.sensitive === true || el.omitted === "sensitive";
-      const matches = (value: string, needle: string | undefined) => needle === undefined || value.toLowerCase().includes(needle.toLowerCase());
-      return matches(el.role, query.role) &&
-        (!(query.name !== undefined || query.text !== undefined) || !sensitive) &&
-        matches(el.name ?? "", query.name) && matches(`${el.name ?? ""} ${el.text ?? ""}`, query.text);
-    });
+  // Only the role part of a query is matched on the raw draft; name and text are matched after redaction
+  // (filterObservationByQuery), so a query cannot tell whether a redacted value contains a guess.
+  if (opts.query?.role !== undefined) {
+    const role = opts.query.role.toLowerCase();
+    out = out.filter((el) => el.role.toLowerCase().includes(role));
   }
   return out;
+}
+
+/** observe({ query }) name/text part, on the finalized (redacted) observation: withheld elements never match. */
+export function filterObservationByQuery<T extends { readonly elements: ReadonlyArray<{ readonly role: string; readonly name?: string | undefined; readonly text?: string | undefined; readonly omitted?: string | undefined }> }>(
+  observation: T,
+  query: { readonly text?: string; readonly role?: string; readonly name?: string } | undefined,
+): T {
+  if (!query || (query.text === undefined && query.name === undefined)) return observation;
+  const has = (value: string | undefined, needle: string | undefined): boolean =>
+    needle === undefined || (value ?? "").toLowerCase().includes(needle.toLowerCase());
+  const elements = observation.elements.filter((el) =>
+    el.omitted === undefined && has(el.name, query.name) && has((el.name ?? "") + " " + (el.text ?? ""), query.text));
+  return { ...observation, elements };
 }
 
 export interface DocIdentity {

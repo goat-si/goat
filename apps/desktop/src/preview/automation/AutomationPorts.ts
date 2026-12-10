@@ -3,7 +3,7 @@
 // dispose() ends only one port's subscriptions; the ledger and tabs survive across reconnects.
 import type { DesktopPreviewTabState } from "../previewContracts.ts";
 import { agentInputOptionsForCdp } from "../Input.ts";
-import { createDocIdentityReader, createSecretFence, filterDraftElements } from "./AutomationSecretFence.ts";
+import { createDocIdentityReader, createSecretFence, filterDraftElements, filterObservationByQuery } from "./AutomationSecretFence.ts";
 import { normalizePreviewUrl } from "../previewUrl.ts";
 import { isSensitiveField, redactText, REDACTION_REPLACEMENT } from "@goat2/secret-redaction";
 import { createDeliverySessions } from "./DeliverySession.ts";
@@ -815,7 +815,7 @@ export function createAutomationPorts(deps: {
           scopeNodeId !== undefined || options?.interactiveOnly === true || options?.fullPage === false || options?.query !== undefined
             ? { ...baseDraft, elements: filterDraftElements(baseDraft.elements, { ...(options?.query ? { query: options.query } : {}), ...(scopeNodeId !== undefined ? { scopeNodeId } : {}), ...(options?.interactiveOnly !== undefined ? { interactiveOnly: options.interactiveOnly } : {}), ...(options?.fullPage !== undefined ? { fullPage: options.fullPage } : {}) }) }
             : baseDraft;
-        const observation = finalizeObservation(filteredDraft, masking, limits);
+        const observation = filterObservationByQuery(finalizeObservation(filteredDraft, masking, limits), options?.query);
         const delivery = sessions.admit(threadKey, observationSlots(observation));
         if ("kind" in delivery) return delivery;
         collabGuards.markObserved(ref.tabId, observation.elements);

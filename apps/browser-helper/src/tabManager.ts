@@ -725,7 +725,7 @@ export class TabManager {
     const created = await browser.newContext({ viewport: { ...DEFAULT_VIEWPORT }, allowLoopbackEgress: this.allowLoopbackEgress });
     if (this.disposed || this.browser !== browser) { await created.close().catch(() => undefined); throw new Error("browser_disconnected"); }
     this.receiptLedger.markThreadActive(threadKey);
-    created.onPopup?.((popupPage, openerPage) => this.registerPopupPage(threadKey, popupPage, openerPage));
+    created.onPopup?.((popupPage, openerPage) => this.registerPopupPage(threadKey, popupPage, openerPage, created));
     return created;
   }
   private async handleOpen(
@@ -900,7 +900,9 @@ export class TabManager {
       await dialog.dismiss().catch(() => undefined);
     }
     await tab.page.close().catch(() => undefined);
-    await tab.ephemeralContext?.close().catch(() => undefined);
+    // An incognito context closes with its last page (the tab or a popup it opened).
+    const ephemeral = tab.ephemeralContext;
+    if (ephemeral && ![...this.tabs.values()].some((other) => other.ephemeralContext === ephemeral)) await ephemeral.close().catch(() => undefined);
     await this.closeEmptyContext(tab.threadKey);
   }
   private async closeEmptyContext(threadKey: string): Promise<void> {
@@ -962,7 +964,7 @@ export class TabManager {
       buildSummary: (tab) => this.buildSummary(tab),
     });
   }
-  private registerPopupPage(threadKey: string, page: PageLike, openerPage?: PageLike | null): void {
+  private registerPopupPage(threadKey: string, page: PageLike, openerPage?: PageLike | null, ephemeral?: BrowserContextLike): void {
     if (this.disposed || page.isClosed()) return;
     if (this.tabs.size + this.pendingOpensTotal >= this.maxTabsTotal || this.countTabsForThread(threadKey) + (this.pendingOpensByThread.get(threadKey) ?? 0) >= this.maxTabsPerThread) {
       void page.close().catch(() => undefined);
@@ -977,7 +979,7 @@ export class TabManager {
       navigatingByHelper: false, kept: false, keptAt: 0, keptReason: undefined,
       pendingDialog: null, logs: [], nextLogSeq: 1, droppedLogs: 0,
       lastUsedAt: this.wallNow(), closed: false, isPopup: true, adopted: false,
-      ...(openerTabId !== undefined ? { openerTabId: popupRootTabId(openerTabId) } : {}), opChain: Promise.resolve(),
+      ...(openerTabId !== undefined ? { openerTabId: popupRootTabId(openerTabId) } : {}), opChain: Promise.resolve(), ...(ephemeral ? { ephemeralContext: ephemeral } : {}),
     };
     this.wirePageEvents(tab);
     this.tabs.set(tabId, tab);
