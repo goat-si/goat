@@ -281,7 +281,9 @@ export function BotInspector({
                   <BotOverviewTasks key={bot.botId + ":slack"} tasks={activity.channels} childTimes={childTimes} now={now()} onOpenTask={onOpenTask} listState={listState} heading={webT("botHome.activity.channelsTitle")} headingIcon={<SlackLogo size={12} />} />
                 </div>
               ) : null}
-              <HostBotOverviewRoutines botThreadId={bot.threadId} onOpenRoutines={onOpenRoutines} onRoutineCount={setRoutineCount} />
+              {!remoteMachine ? (
+                <HostBotOverviewRoutines botThreadId={bot.threadId} onOpenRoutines={onOpenRoutines} onRoutineCount={setRoutineCount} />
+              ) : null}
               <div data-inspector-section="computers" style={{ display: "flex", flexDirection: "column" }}>
                 <HostBotOverviewComputers onManageMachines={onOpenMachines} />
               </div>
@@ -344,7 +346,12 @@ export function BotInspector({
           </div>
         ) : tab === "library" ? (
           <div role="tabpanel" id={ids + "panel-library"} aria-labelledby={ids + "tab-library"} data-inspector-panel="library" style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", minHeight: 0 }}>
-            <BotLibrary threadId={bot.threadId} botName={bot.name} onOpenMemory={onOpenMemory} />
+            <BotLibrary
+              threadId={bot.threadId && remoteMachine ? threadKey(bot.threadId, remoteMachine) : bot.threadId}
+              machine={remoteMachine ?? null}
+              botName={bot.name}
+              onOpenMemory={onOpenMemory}
+            />
           </div>
         ) : (
           <div role="tabpanel" id={ids + "panel-settings"} aria-labelledby={ids + "tab-settings"} data-inspector-panel="settings" style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", minHeight: 0 }}>

@@ -1,6 +1,6 @@
 import { HostErrorText } from "../../i18n/HostErrorText";
 import { useEffect, useRef, useState } from "react";
-import type { DirectoryBrowseEntry, ProjectCloneSnapshot } from "@goat2/contracts-rs";
+import type { DirectoryBrowseEntry, MachineRef, ProjectCloneSnapshot } from "@goat2/contracts-rs";
 import { useClient } from "../../host/HostProvider.tsx";
 import { useHostProjectClones } from "../../host/useHostProjectClones.ts";
 import { formatCloneFailureMessage } from "@v1/surfaces";
@@ -32,10 +32,12 @@ export type CloneRepositoryHandler = (
 ) => Promise<{ readonly ok: true; readonly cwd: string } | { readonly ok: false; readonly error: string }>;
 
 export function AddProjectCard({
+  machine = null,
   onCreated,
   onCancel,
   onCloneRepository,
 }: {
+  readonly machine?: MachineRef | null;
   readonly onCreated: (projectId: string) => void;
   readonly onCancel: () => void;
   readonly onCloneRepository?: CloneRepositoryHandler | undefined;
@@ -43,6 +45,8 @@ export function AddProjectCard({
   const client = useClient();
   const webT = useWebT();
   const [mode, setMode] = useState<"folder" | "clone" | "title">("folder");
+  const isRemote = machine !== null;
+  const activeMode = isRemote && mode === "clone" ? "folder" : mode;
   const [workspaceRoot, setWorkspaceRoot] = useState("");
   const [cloneRepo, setCloneRepo] = useState("");
   const [cloneProtocol, setCloneProtocol] = useState<CloneProtocol>("https");
@@ -82,11 +86,11 @@ export function AddProjectCard({
     }
   }, [activeClone, activeCloneId, onCreated, webT]);
 
-  const activeFolderPath = mode === "clone" ? cloneDestination : workspaceRoot;
+  const activeFolderPath = activeMode === "clone" ? cloneDestination : workspaceRoot;
 
   // oxlint-disable-next-line goat/react-effect-budget -- queries host browse_directory suggestions as the user types a folder path
   useEffect(() => {
-    if (mode !== "folder" && mode !== "clone") {
+    if (activeMode !== "folder" && activeMode !== "clone") {
       setSuggestions([]);
       return;
     }
@@ -103,7 +107,7 @@ export function AddProjectCard({
     const seq = ++browseSeq.current;
     const timer = window.setTimeout(() => {
       void client
-        .command({ type: "browse_directory", partialPath })
+        .command({ type: "browse_directory", partialPath, ...(machine ? { machine } : {}) })
         .then((res) => {
           if (!active || browseSeq.current !== seq) return;
           if (res.ok && res.value?.directoryBrowse) {
@@ -120,7 +124,7 @@ export function AddProjectCard({
       active = false;
       window.clearTimeout(timer);
     };
-  }, [activeFolderPath, client, mode]);
+  }, [activeFolderPath, activeMode, client, machine]);
 
   const pickFolder = async () => {
     const picker = window.goat2Desktop?.pickFolder;
@@ -168,6 +172,7 @@ export function AddProjectCard({
       workspaceRoot: targetWorkspaceRoot,
       title,
       createWorkspaceRootIfMissing: createMissing,
+      machine,
     });
     if (!built.ok) {
       setError(built.error);
@@ -194,7 +199,7 @@ export function AddProjectCard({
 
   const submit = async () => {
     if (busy) return;
-    if (mode === "clone") {
+    if (activeMode === "clone") {
       if (!parsedClone.ok) {
         setError(
           parsedClone.reason === "invalid_repo"
@@ -265,10 +270,11 @@ export function AddProjectCard({
     }
 
     const built = buildCreateProjectCommand({
-      mode,
+      mode: activeMode,
       workspaceRoot,
       title,
       createWorkspaceRootIfMissing: createIfMissing,
+      machine,
     });
     if (!built.ok) {
       setError(built.error);
@@ -345,8 +351,8 @@ export function AddProjectCard({
     setError(null);
   };
 
-  const inferredTitle = inferProjectTitleFromPath(mode === "clone" ? cloneDestination : workspaceRoot);
-  const canPickFolder = Boolean(window.goat2Desktop?.pickFolder);
+  const inferredTitle = inferProjectTitleFromPath(activeMode === "clone" ? cloneDestination : workspaceRoot);
+  const canPickFolder = !isRemote && Boolean(window.goat2Desktop?.pickFolder);
 
   const suggestionList = suggestions.length > 0 ? (
     <div style={SUBTLE_BOX_STYLE} role="listbox" aria-label={webT("settings.projects.add.suggestionsAria")}>
@@ -397,45 +403,47 @@ export function AddProjectCard({
         <div style={SEGMENT_TRACK} role="group" aria-label={webT("settings.projects.add.modeGroupAria")}>
           <button
             type="button"
-            aria-pressed={mode === "folder"}
+            aria-pressed={activeMode === "folder"}
             disabled={busy}
             onClick={() => {
               setMode("folder");
               setError(null);
             }}
-            style={segmentButtonStyle(mode === "folder")}
+            style={segmentButtonStyle(activeMode === "folder")}
           >
             {webT("settings.projects.add.modeFolder")}
           </button>
+          {!isRemote ? (
+            <button
+              type="button"
+              aria-pressed={activeMode === "clone"}
+              disabled={busy}
+              onClick={() => {
+                setMode("clone");
+                setCopiedCloneCmd(false);
+                setError(null);
+              }}
+              style={segmentButtonStyle(activeMode === "clone")}
+            >
+              {webT("settings.projects.add.modeClone")}
+            </button>
+          ) : null}
           <button
             type="button"
-            aria-pressed={mode === "clone"}
-            disabled={busy}
-            onClick={() => {
-              setMode("clone");
-              setCopiedCloneCmd(false);
-              setError(null);
-            }}
-            style={segmentButtonStyle(mode === "clone")}
-          >
-            {webT("settings.projects.add.modeClone")}
-          </button>
-          <button
-            type="button"
-            aria-pressed={mode === "title"}
+            aria-pressed={activeMode === "title"}
             disabled={busy}
             onClick={() => {
               setMode("title");
               setError(null);
             }}
-            style={segmentButtonStyle(mode === "title")}
+            style={segmentButtonStyle(activeMode === "title")}
           >
             {webT("settings.projects.add.modeTitle")}
           </button>
         </div>
       </div>
 
-      {mode === "folder" ? (
+      {activeMode === "folder" ? (
         <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
           <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
             <label htmlFor="add-project-folder-input" style={text(12, INK, 500)}>
@@ -506,7 +514,7 @@ export function AddProjectCard({
             <span style={text(12, INK)}>{webT("settings.projects.add.createIfMissing")}</span>
           </label>
         </div>
-      ) : mode === "clone" ? (
+      ) : activeMode === "clone" ? (
         <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
           <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
             <label htmlFor="add-project-clone-repo-input" style={text(12, INK, 500)}>
@@ -731,12 +739,12 @@ export function AddProjectCard({
             style={{ ...PRIMARY_BUTTON, ...disabledStyle(busy) }}
           >
             {busy
-              ? mode === "clone"
+              ? activeMode === "clone"
                 ? webT("settings.projects.add.cloning")
                 : webT("settings.projects.add.adding")
-              : mode === "title"
+              : activeMode === "title"
                 ? webT("settings.projects.add.createAction")
-                : mode === "clone"
+                : activeMode === "clone"
                   ? webT("settings.projects.add.cloneAction")
                   : webT("settings.projects.add.addAction")}
           </button>

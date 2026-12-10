@@ -3,6 +3,7 @@ import { useLatestRef } from "../lib/useLatest.ts";
 import { useEffect, useRef, useState } from "react";
 import { V1Boundary } from "@v1/surfaces";
 import { useHostContext, useHostSelector } from "../host/HostProvider.tsx";
+import { threadKey } from "../host/threadIdentity.ts";
 import {
   memoryCancelDream, memoryCompact, memoryDreamNow, memoryForget, memoryListFiles,
   memoryListHistoryRuns, memoryReadFile, memoryRebuildIndex, memoryRemoveFile,
@@ -826,7 +827,7 @@ function LocalMemorySettingsMain({ onOpenThread, initialTab = "overview", remote
                 onSelectFile={handleSelectFile}
                 onCreatePage={handleCreatePage}
                 onOpenConflicts={handleOpenConflicts}
-                onOpenThread={onOpenThread}
+                onOpenThread={onOpenThread ? (id) => onOpenThread(remote ? threadKey(id, remote.machine) : id) : undefined}
                 onToggleHistory={() => setShowHistory((open) => !open)}
                 onStartEdit={() => {
                   if (!activeFile) return;
