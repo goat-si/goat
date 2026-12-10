@@ -599,5 +599,4 @@ mod manage_tests;
 
 #[cfg(test)]
 #[path = "account_http_tests.rs"]
-#[rustfmt::skip]
 mod tests;

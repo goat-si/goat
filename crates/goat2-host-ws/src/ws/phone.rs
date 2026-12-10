@@ -708,10 +708,8 @@ mod scope_tests;
 
 #[cfg(test)]
 #[path = "phone_tests.rs"]
-#[rustfmt::skip]
 mod tests;
 
 #[cfg(test)]
 #[path = "phone_mobile_live_view_mode_tests.rs"]
-#[rustfmt::skip]
 mod mobile_live_view_mode_tests;

@@ -424,9 +424,7 @@ async fn login_complete_recovers_200_via_account_status_when_code_already_consum
         .post(format!("{base}/api/account/login/complete"))
         .bearer_auth("tok")
         .header("content-type", "application/json")
-        .body(
-            r#"{"provider":"google","deviceCode":"dev_consumed","expiresIn":300,"interval":3}"#,
-        )
+        .body(r#"{"provider":"google","deviceCode":"dev_consumed","expiresIn":300,"interval":3}"#)
         .send()
         .await
         .unwrap();

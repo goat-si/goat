@@ -353,7 +353,10 @@ fn artifact_reads_on_this_host_need_orchestration_read_and_everything_else_is_lo
         phone_frame_policy(&feed),
         PhoneFramePolicy::Scope("orchestration:read")
     );
-    let remote_feed: ClientFrame = serde_json::from_value(json!({"type":"subscribe_artifacts","subId":"a","machine":{"nodeId":"peer","name":"Peer"}})).unwrap();
+    let remote_feed: ClientFrame = serde_json::from_value(
+        json!({"type":"subscribe_artifacts","subId":"a","machine":{"nodeId":"peer","name":"Peer"}}),
+    )
+    .unwrap();
     assert_eq!(
         phone_frame_policy(&remote_feed),
         PhoneFramePolicy::LocalUiOnly
@@ -578,8 +581,8 @@ fn phone_remote_thread_frames_match_local_policy() {
         json!({"type":"resolve_request","reqId":"r","clientRequestId":"c","threadId":"t","requestId":"q","outcome":"cancel"}),
     ];
     for local in samples {
-        let local_frame: ClientFrame = serde_json::from_value(local.clone())
-            .unwrap_or_else(|e| panic!("local {local}: {e}"));
+        let local_frame: ClientFrame =
+            serde_json::from_value(local.clone()).unwrap_or_else(|e| panic!("local {local}: {e}"));
         let mut remote = local;
         remote["machine"] = machine.clone();
         let remote_frame: ClientFrame = serde_json::from_value(remote).expect("remote frame");
@@ -1504,8 +1507,8 @@ async fn account_verified_client_admitted_on_ws_while_unlisted_unverified_return
     assert!(session.frame_allowed(&allowed_frame));
     assert!(!session.frame_allowed(&denied_frame));
 
-    let verified_router = phone_router(host, phones, gate, WsOptions::default()).layer(
-        axum::middleware::from_fn({
+    let verified_router =
+        phone_router(host, phones, gate, WsOptions::default()).layer(axum::middleware::from_fn({
             let client = verified.clone();
             move |mut req: axum::extract::Request, next: axum::middleware::Next| {
                 let client = client.clone();
@@ -1514,8 +1517,7 @@ async fn account_verified_client_admitted_on_ws_while_unlisted_unverified_return
                     next.run(req).await
                 }
             }
-        }),
-    );
+        }));
     let verified_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let verified_addr = verified_listener.local_addr().unwrap();
     let verified_srv = tokio::spawn(async move {
