@@ -111,7 +111,7 @@ import {
   inspectorAllowed,
   installInspectorGuard,
   publishInspectorDecision,
-  stripInspectOptions,
+  scrubNodeOptions,
 } from "./inspectorGuard.ts";
 import type { InstallChoice } from "./updates/DesktopUpdates.ts";
 import { backgroundRelaunch } from "./updates/updatePresence.ts";
@@ -256,7 +256,10 @@ if (droppedSshSessionNames.length > 0) {
   const inspectorOk = inspectorAllowed(process.env, build, app.isPackaged);
   installInspectorGuard(process, inspectorOk, log);
   publishInspectorDecision(process.env, inspectorOk);
-  if (stripInspectOptions(process.env, inspectorOk))
+  const scrubbed = scrubNodeOptions(process.env, inspectorOk, app.isPackaged);
+  if (scrubbed === "all")
+    log("NODE_OPTIONS is not honoured by a packaged build: removed for the host and its helpers");
+  else if (scrubbed === "inspector")
     log("NODE_OPTIONS asked for a Node inspector: removed for the host and its helpers (no inspector)");
 }
 

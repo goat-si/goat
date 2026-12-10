@@ -48,6 +48,23 @@ export function stripInspectOptions(env: NodeJS.ProcessEnv, allowed: boolean): b
   return true;
 }
 
+// A packaged build turns Electron's EnableNodeOptionsEnvironmentVariable fuse off, so its own processes ignore
+// NODE_OPTIONS. The host and engine helpers it starts may run a stock Node that does read it, and there
+// --require, --import or --experimental-loader run code before GOAT does. So a packaged build that is not a
+// debugging build drops NODE_OPTIONS whatever it holds. An unpackaged run and a debugging build keep the
+// inspector-only rule above, so local hooks such as --enable-source-maps keep working while developing.
+export type NodeOptionsScrub = "inspector" | "all" | null;
+
+/** Applies the main process's NODE_OPTIONS decision for the host and its helpers. Returns what it removed. */
+export function scrubNodeOptions(env: NodeJS.ProcessEnv, allowed: boolean, packaged: boolean): NodeOptionsScrub {
+  if (packaged && !allowed) {
+    if (env.NODE_OPTIONS === undefined) return null;
+    delete env.NODE_OPTIONS;
+    return "all";
+  }
+  return stripInspectOptions(env, allowed) ? "inspector" : null;
+}
+
 /** Ignores SIGUSR1 (logging it) unless the inspector is allowed. Returns whether it installed the handler. */
 export function installInspectorGuard(
   proc: Pick<NodeJS.Process, "on">,

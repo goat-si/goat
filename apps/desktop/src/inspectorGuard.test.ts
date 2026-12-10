@@ -1,5 +1,8 @@
 import { spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
@@ -7,6 +10,7 @@ import {
   inspectorAllowed,
   installInspectorGuard,
   publishInspectorDecision,
+  scrubNodeOptions,
   stripInspectOptions,
 } from "./inspectorGuard.ts";
 
@@ -84,6 +88,56 @@ describe("inspector guard", () => {
       assert.doesNotMatch(err, /Debugger listening/);
     });
   }
+
+  it("a packaged build without the debugging opt-in drops every NODE_OPTIONS, not only inspector ones", () => {
+    for (const value of [
+      "--require=/tmp/hook.js",
+      '--import "data:text/javascript,1"',
+      "--experimental-loader=./x.mjs",
+      "--max-old-space-size=4096",
+      "--inspect-brk",
+    ]) {
+      const env: NodeJS.ProcessEnv = { NODE_OPTIONS: value };
+      assert.equal(scrubNodeOptions(env, false, true), "all", value);
+      assert.equal("NODE_OPTIONS" in env, false, value);
+    }
+    const empty: NodeJS.ProcessEnv = { NODE_OPTIONS: "" };
+    assert.equal(scrubNodeOptions(empty, false, true), "all");
+    assert.equal("NODE_OPTIONS" in empty, false);
+    const none: NodeJS.ProcessEnv = {};
+    assert.equal(scrubNodeOptions(none, false, true), null);
+  });
+
+  it("a packaged debugging build and an unpackaged run keep the narrower inspector-only rule", () => {
+    const debugBuild: NodeJS.ProcessEnv = { NODE_OPTIONS: "--require=/tmp/hook.js --inspect" };
+    assert.equal(scrubNodeOptions(debugBuild, true, true), null);
+    assert.equal(debugBuild.NODE_OPTIONS, "--require=/tmp/hook.js --inspect");
+    const devRun: NodeJS.ProcessEnv = { NODE_OPTIONS: "--require=/tmp/hook.js" };
+    assert.equal(scrubNodeOptions(devRun, false, false), null);
+    assert.equal(devRun.NODE_OPTIONS, "--require=/tmp/hook.js");
+    const devInspect: NodeJS.ProcessEnv = { NODE_OPTIONS: "--inspect-brk" };
+    assert.equal(scrubNodeOptions(devInspect, false, false), "inspector");
+    assert.equal("NODE_OPTIONS" in devInspect, false);
+  });
+
+  it("a stock Node child of a packaged build does not load a --require hook from NODE_OPTIONS", { skip: process.platform === "win32" }, async () => {
+    const dir = mkdtempSync(join(tmpdir(), "goat2-node-options-"));
+    try {
+      const hook = join(dir, "hook.cjs");
+      writeFileSync(hook, "console.log('hook-loaded');\n");
+      const env: NodeJS.ProcessEnv = { ...process.env, NODE_OPTIONS: `--require=${hook}` };
+      scrubNodeOptions(env, false, true);
+      const child = spawn(process.execPath, ["-e", "console.log('child-ran')"], { env, stdio: ["ignore", "pipe", "pipe"] });
+      let out = "";
+      child.stdout.on("data", (b: Buffer) => (out += b.toString()));
+      const code = await new Promise<number | null>((resolve) => child.on("exit", (c) => resolve(c)));
+      assert.equal(code, 0);
+      assert.match(out, /child-ran/);
+      assert.doesNotMatch(out, /hook-loaded/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 
   it("installs no SIGUSR1 handler when the inspector is allowed", () => {
     const proc = new EventEmitter();
