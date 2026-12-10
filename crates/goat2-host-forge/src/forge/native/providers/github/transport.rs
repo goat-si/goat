@@ -155,9 +155,12 @@ impl Shared {
         if let Some(client) = clients.get(&key) {
             return Ok(client.clone());
         }
-        // Each request carries its own deadline (30 s by default, longer for whole patches).
+        // Each request carries its own deadline (30 s by default, longer for whole patches). The
+        // helper never retried a GitHub request (v1 GitHubRest/GraphQL send once), so neither do
+        // we: one attempt per request, reads included.
         let config = ForgeHttpConfig {
             timeout: self.config.timeout.max(Duration::from_secs(300)),
+            read_retries: 0,
             ..self.config.clone()
         };
         let client = Arc::new(ForgeHttpClient::new(origin, config).map_err(|_| GhError::Request)?);
