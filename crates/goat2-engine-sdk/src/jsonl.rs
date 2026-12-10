@@ -45,6 +45,9 @@ pub const CLOSE_INPUT_BOUND: Duration = Duration::from_secs(2);
 pub trait Dialect: Send + Sync + 'static {
     /// `Some((id, result))` when `record` answers request `id`.
     fn response(&self, record: &Value) -> Option<(String, Result<Value, RemoteError>)>;
+
+    /// Called when a nonempty malformed record is dropped. Existing dialects ignore it.
+    fn malformed(&self, _reason: &'static str) {}
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -224,15 +227,24 @@ impl Connection {
                 if line.last() == Some(&b'\r') {
                     line.pop();
                 }
-                if let Ok(Value::Object(map)) = serde_json::from_slice::<Value>(&line) {
-                    let record = Value::Object(map);
-                    let delivered = dialect.response(&record).is_some_and(|(id, result)| {
-                        self.complete(&id, result.map_err(CallError::Remote))
-                    });
-                    if !delivered {
-                        let _ = tx.send(Inbound::Record(record));
+                if !line.iter().all(u8::is_ascii_whitespace) {
+                    match serde_json::from_slice::<Value>(&line) {
+                        Ok(Value::Object(map)) => {
+                            let record = Value::Object(map);
+                            let delivered =
+                                dialect.response(&record).is_some_and(|(id, result)| {
+                                    self.complete(&id, result.map_err(CallError::Remote))
+                                });
+                            if !delivered {
+                                let _ = tx.send(Inbound::Record(record));
+                            }
+                        }
+                        Ok(_) => dialect.malformed("record is not an object"),
+                        Err(_) => dialect.malformed("record is not JSON"),
                     }
                 }
+            } else {
+                dialect.malformed("record exceeds size limit");
             }
             line.clear();
             dropping = false;
@@ -616,6 +628,31 @@ mod tests {
                 Ok(record.get("result")?.clone()),
             ))
         }
+    }
+
+    #[tokio::test]
+    async fn malformed_hook_reports_only_dropped_nonempty_records() {
+        struct Reporting(mpsc::UnboundedSender<&'static str>);
+        impl Dialect for Reporting {
+            fn response(&self, _: &Value) -> Option<(String, Result<Value, RemoteError>)> {
+                None
+            }
+            fn malformed(&self, reason: &'static str) {
+                let _ = self.0.send(reason);
+            }
+        }
+        let (stdin, _child_in) = tokio::io::duplex(64);
+        let (mut child_out, stdout) = tokio::io::duplex(1024);
+        let (tx, mut errors) = mpsc::unbounded_channel();
+        let (_connection, mut inbound) = Connection::start_io(stdin, stdout, Reporting(tx));
+        child_out
+            .write_all(b"\n \t\r\nnope\n42\n{}\r\n")
+            .await
+            .unwrap();
+        assert_eq!(errors.recv().await, Some("record is not JSON"));
+        assert_eq!(errors.recv().await, Some("record is not an object"));
+        assert!(matches!(inbound.recv().await, Some(Inbound::Record(_))));
+        assert!(errors.try_recv().is_err());
     }
 
     /// Permits once `allow` has one; each permit holds a read guard of `fence` (the host's
