@@ -146,3 +146,51 @@ async fn workflow_child_is_auto_approved_only_in_full_access() {
         handle.session.shutdown().await;
     }
 }
+
+#[tokio::test]
+async fn session_accept_uses_once_for_screen_approvals() {
+    for (tool, expected) in [("shell", "session"), ("mcp__goat__goat_screen_run", "once")] {
+        let fixture = Fixture::new(json!({"after":{"turn/start":[[
+            {"method":"approval/requested","params":{"sessionId":"$sessionId","turnId":"$turnId","approvalId":"a1","toolName":tool,"toolCallId":"call1","subject":{"kind":"shell","command":"ls"},"availableChoices":[{"choiceId":"once","decision":"approved","scope":"once"},{"choiceId":"session","decision":"approvedForSession","scope":"session"}]}}
+        ]]}}));
+        let mut handle = MuseFactory::new()
+            .start(fixture.spec(RuntimeMode::ApprovalRequired))
+            .await
+            .unwrap();
+        assert!(matches!(
+            handle
+                .session
+                .start_turn(input("approval"), &settings(RuntimeMode::ApprovalRequired))
+                .await,
+            TurnStartResult::Accepted { .. }
+        ));
+        let key = loop {
+            match tokio::time::timeout(Duration::from_secs(10), handle.events.recv())
+                .await
+                .unwrap()
+                .unwrap()
+            {
+                EngineEvent::RequestOpened { key, .. } => break key,
+                EngineEvent::Exited { reason } => panic!("unexpected exit: {reason}"),
+                _ => {}
+            }
+        };
+        handle
+            .session
+            .answer_request(
+                &key,
+                RequestAnswer {
+                    outcome: RequestOutcome::AcceptForSession,
+                    text: None,
+                    answers: None,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            fixture.frames("approval/decide")[0]["params"]["choiceId"],
+            expected
+        );
+        handle.session.shutdown().await;
+    }
+}
