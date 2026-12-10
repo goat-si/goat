@@ -485,6 +485,7 @@ pub(crate) async fn run_with(name: &str, glab: Glab) -> Result<(), String> {
         let call = Call {
             api: GitLabApi::new(client, SecretValue::new(TOKEN), identity.clone()),
             key,
+            cwd: request.cwd.to_string_lossy().into_owned(),
         };
         if let Some(op) = read_op(&fixture.method, &params) {
             let value = read_value(&call, &op).await?;

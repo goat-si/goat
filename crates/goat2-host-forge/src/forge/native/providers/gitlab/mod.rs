@@ -139,6 +139,8 @@ impl Shared {
 pub(crate) struct Call {
     pub api: GitLabApi,
     pub key: MrKey,
+    /// The request's folder, as the helper's wire carried it (diff resume cursors are scoped to it).
+    pub cwd: String,
 }
 
 /// The native GitLab backend.
@@ -393,6 +395,7 @@ impl GitLabBackend {
     ) -> Dispatched<T> {
         check_value(identity, value).map_err(boxed)?;
         let key = admit(request, identity).map_err(boxed)?;
+        let cwd = request.cwd.to_string_lossy().into_owned();
         let shared = Arc::clone(&self.shared);
         let identity = identity.clone();
         let value = value.cloned();
@@ -403,6 +406,7 @@ impl GitLabBackend {
                 let call = Call {
                     api: GitLabApi::new(client, token, identity).with_fence(fence),
                     key,
+                    cwd,
                 };
                 run(call).await
             }

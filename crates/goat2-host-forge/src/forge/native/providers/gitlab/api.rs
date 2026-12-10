@@ -150,6 +150,11 @@ impl GitLabApi {
         self.http.origin()
     }
 
+    /// The admitted credential (diff resume cursors are scoped to it, as in `diff-frame.ts`).
+    pub(crate) fn identity(&self) -> &CredentialIdentity {
+        &self.identity
+    }
+
     /// The token, only to check that an answer does not echo it.
     pub(crate) fn token(&self) -> &SecretValue {
         &self.token
