@@ -6,6 +6,7 @@
 
 mod notify;
 mod requests;
+mod scrub;
 mod start;
 mod state;
 mod stream;
@@ -28,6 +29,7 @@ use super::wire::{CommandOptions, MspClient, MspError, MspInbound};
 use crate::helper::AttachmentResolver;
 use crate::jsonl::Inbound;
 use crate::process::{ChildProcess, group_rss_bytes_of};
+use scrub::Scrubber;
 use state::State;
 use stream::DeltaStage;
 
@@ -66,6 +68,8 @@ struct Inner {
     events: mpsc::UnboundedSender<Inbound>,
     /// The helper's streaming stage (Bearer hold-back) in front of the translator.
     stream: Mutex<DeltaStage>,
+    /// The helper's event redaction (redact.ts redactEvent) on everything the stage lets out.
+    scrubber: Scrubber,
     process: tokio::sync::Mutex<Option<ChildProcess>>,
     pgid: u32,
     /// P0-01.8: the start's gate; `turn/start` (it carries the preamble) and `turn/steer` go through it.
@@ -98,6 +102,7 @@ impl Inner {
 
     fn send_all(&self, events: Vec<Value>) {
         for event in events {
+            let event = self.scrubber.scrub_event(event);
             let _ = self.events.send(Inbound::Record(json!({ "event": event })));
         }
     }
@@ -126,8 +131,13 @@ impl Inner {
             timeout: COMMAND_TIMEOUT,
             gate,
         };
+        let ungated = options.gate.is_none();
         let answer = self.client.command(method, body, options).await;
-        if matches!(answer, Err(MspError::Timeout)) {
+        // A deadline hit fails the session; for an ungated command, "not sent" means the host stopped
+        // reading its input before the deadline (a real memory gate's wait is the turn's own decline).
+        if matches!(answer, Err(MspError::Timeout))
+            || (ungated && matches!(answer, Err(MspError::NotSent(_))))
+        {
             self.fail("Muse request timed out");
         }
         answer

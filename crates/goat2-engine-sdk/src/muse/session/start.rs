@@ -11,6 +11,7 @@ use goat2_engine_api::{
 use serde_json::{Map, Value, json};
 use tokio::sync::mpsc;
 
+use super::scrub::Scrubber;
 use super::state::State;
 use super::stream::DeltaStage;
 use super::{Config, Inner, MuseSession};
@@ -126,7 +127,18 @@ fn stage_secrets(spec: &SessionSpec, mut secrets: Vec<String>) -> Vec<String> {
         secrets.push(spec.mcp.bearer_token.clone());
     }
     for server in &spec.external_mcp_servers {
-        secrets.extend(server.redactable_secret_values().map(str::to_string));
+        for value in server.redactable_secret_values() {
+            secrets.push(value.to_string());
+            // redact.ts BEARER_HEADER_VALUE: a "Bearer <token>" header's token on its own.
+            let trimmed = value.trim();
+            if trimmed.len() > 7
+                && trimmed[..7].eq_ignore_ascii_case("bearer ")
+                && let Some(token) = trimmed[7..].split_whitespace().next()
+                && token.chars().count() >= MIN_SECRET_LEN
+            {
+                secrets.push(token.to_string());
+            }
+        }
     }
     if let Some(password) = spec
         .instance
@@ -191,7 +203,8 @@ pub(crate) async fn start_session(
         .unwrap_or_else(|| spec.engine.provider_instance_id.clone());
     let env_secrets = environment_secrets(&launch);
     let redaction = Arc::new(HelperRedaction::from_spec_with(&spec, &env_secrets));
-    let stage = DeltaStage::new(&stage_secrets(&spec, env_secrets));
+    let secrets = stage_secrets(&spec, env_secrets);
+    let stage = DeltaStage::new(&secrets);
     let translator = Translator::new(
         spec.thread_id.clone(),
         instance_id.clone(),
@@ -232,6 +245,7 @@ pub(crate) async fn start_session(
         state: Mutex::new(state),
         events: raw_tx,
         stream: Mutex::new(stage),
+        scrubber: Scrubber::new(secrets),
         process: tokio::sync::Mutex::new(Some(process)),
         pgid,
         gate,

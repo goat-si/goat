@@ -359,12 +359,10 @@ impl MspClient {
     ) -> Result<Value, MspError> {
         let id = self.next_id();
         let frame = Self::frame(&id, method, params);
-        bounded(
-            timeout,
-            self.connection.call(format!("s:{id}"), &frame, timeout),
-        )
-        .await
-        .map_err(MspError::from_call)
+        self.connection
+            .call_gated(format!("s:{id}"), &frame, open_gate(), timeout)
+            .await
+            .map_err(MspError::from_call)
     }
 
     /// An idempotent command: `params` gains `commandId`; `overloaded` / `backpressured` are retried with
@@ -390,15 +388,12 @@ impl MspClient {
             let id = self.next_id();
             let frame = Self::frame(&id, method, Some(params.clone()));
             let key = format!("s:{id}");
-            let answer = match &options.gate {
-                Some(gate) => {
-                    self.connection
-                        .call_gated(key, &frame, Arc::clone(gate), remaining)
-                        .await
-                }
-                None => bounded(remaining, self.connection.call(key, &frame, remaining)).await,
-            }
-            .map_err(MspError::from_call);
+            let gate = options.gate.clone().unwrap_or_else(open_gate);
+            let answer = self
+                .connection
+                .call_gated(key, &frame, gate, remaining)
+                .await
+                .map_err(MspError::from_call);
             match answer {
                 Ok(ack) => {
                     if let Some(echo) = ack.get("commandId")
@@ -435,17 +430,21 @@ impl MspClient {
     }
 }
 
-/// The whole call under one deadline. `Connection::call` starts its own timeout only once the record is
-/// written, so a host that stops reading its stdin would hold a caller forever; a write that already began still
-/// finishes in the connection's writer, so a timed-out command may have reached Muse (callers treat Timeout as
-/// unknown).
-async fn bounded(
-    timeout: Duration,
-    call: impl std::future::Future<Output = Result<Value, CallError>>,
-) -> Result<Value, CallError> {
-    tokio::time::timeout(timeout, call)
-        .await
-        .unwrap_or(Err(CallError::Timeout(timeout)))
+/// A gate that always permits: every MSP request goes through [Connection::call_gated], whose one deadline
+/// covers the queue, the write and the answer, and whose record is never written once its caller stopped
+/// waiting before the write began (a plain [Connection::call] times out only after its write, and a queued
+/// plain record is still written later, even at shutdown).
+struct OpenGate;
+
+#[async_trait::async_trait]
+impl SendGate for OpenGate {
+    async fn acquire(&self) -> Result<goat2_engine_api::SendPermit, goat2_engine_api::SendRefused> {
+        Ok(goat2_engine_api::SendPermit::new(()))
+    }
+}
+
+fn open_gate() -> Arc<dyn SendGate> {
+    Arc::new(OpenGate)
 }
 
 fn dropped(reason: &str) -> MspInbound {
