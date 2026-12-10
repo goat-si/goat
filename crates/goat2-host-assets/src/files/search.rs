@@ -878,3 +878,27 @@ fn read_text(
 fn same_file(_: &std::fs::Metadata, real: &Path) -> bool {
     std::fs::symlink_metadata(real).is_ok_and(|now| now.is_file())
 }
+
+#[cfg(test)]
+mod pattern_limit_tests {
+    use super::*;
+
+    #[test]
+    fn oversized_literal_returns_search_failure() {
+        let root = tempfile::tempdir().unwrap();
+        let mut input: ProjectSearchContentsInput = serde_json::from_value(serde_json::json!({
+            "cwd": root.path().to_str().unwrap(),
+            "query": "a",
+            "limit": 1,
+            "caseSensitive": false,
+            "wholeWord": false,
+            "useRegex": false
+        }))
+        .unwrap();
+        input.query = "a".repeat(1_100_000);
+        assert!(matches!(
+            search_contents(&IgnoreCache::default(), &input),
+            Err(SearchFailure::SearchFailed)
+        ));
+    }
+}
