@@ -778,6 +778,16 @@ jobs:
           node "${pkg_args[@]}"
 
       # 2 of 3: the desktop exe the packager fused and kept in --windows-stage-dir; makensis then runs again around it.
+      - name: Check the release run still waits before signing the desktop exe
+        if: success() && steps.signpath_plan.outputs.mode == 'sign'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PARENT_RUN_ID" > "$RUNNER_TEMP/parent-run.json"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PARENT_RUN_ID/jobs?filter=latest&per_page=100" > "$RUNNER_TEMP/parent-jobs.json"
+          node scripts/release/windows-handoff.ts check-parent --run-json "$RUNNER_TEMP/parent-run.json" --jobs-json "$RUNNER_TEMP/parent-jobs.json"
+
       - name: Upload the Windows desktop exe for signing
         id: signpath_exe_upload
         if: success() && steps.signpath_plan.outputs.mode == 'sign'
@@ -827,6 +837,16 @@ jobs:
             --setup-exe "release-platform/GOAT-2-${CHANNEL}-${VERSION}-${SHORT_SHA}-win-${ARCH}-setup.exe"
 
       # 3 of 3: the NSIS installer itself, before the verify step installs and smoke-tests it.
+      - name: Check the release run still waits before signing the installer
+        if: success() && steps.signpath_plan.outputs.mode == 'sign'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PARENT_RUN_ID" > "$RUNNER_TEMP/parent-run.json"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PARENT_RUN_ID/jobs?filter=latest&per_page=100" > "$RUNNER_TEMP/parent-jobs.json"
+          node scripts/release/windows-handoff.ts check-parent --run-json "$RUNNER_TEMP/parent-run.json" --jobs-json "$RUNNER_TEMP/parent-jobs.json"
+
       - name: Upload the Windows installer for signing
         id: signpath_setup_upload
         if: success() && steps.signpath_plan.outputs.mode == 'sign'

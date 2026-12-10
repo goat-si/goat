@@ -1212,6 +1212,17 @@ NodeTest.test("the Windows run signs only what a waiting goat2-release.yml run a
   const legNames = [...jobSteps(workflowJobs(windowsYml).get("desktop_windows") ?? "").keys()];
   const recheck = legNames.indexOf("Check the release run still waits for this build");
   NodeAssert.ok(recheck >= 0 && recheck < legNames.indexOf("Plan Windows signing"), legNames.join(" | "));
+  // And again before each later request: between two SignPath submissions there is a fresh re-check.
+  const legSteps = [...jobSteps(workflowJobs(windowsYml).get("desktop_windows") ?? "").entries()];
+  let lastCheck = -1;
+  let lastSubmit = -1;
+  legSteps.forEach(([name, text], index) => {
+    if (name.startsWith("Check the release run still waits")) lastCheck = index;
+    if (text.includes("uses: " + SIGNPATH_SUBMIT_ACTION)) {
+      NodeAssert.ok(lastCheck > lastSubmit, name + " needs a re-check of the release run after the previous request");
+      lastSubmit = index;
+    }
+  });
 
   // A failed Windows run is counted before this job fails; a leg may be missing only then.
   const steps = jobSteps(signpathJob);
