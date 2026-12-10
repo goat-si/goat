@@ -175,5 +175,73 @@ for (const theme of ["light", "dark"] as const) {
     await notSetUp.click();
     await expect(page.locator("[data-goat2-usage]")).toBeHidden();
   });
+
+  test("Usage fleet: 9 Antigravity machines at 0% weekly left fold into 1 inferred account card (" + theme + ")", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 960 });
+    await page.addInitScript((mode) => window.localStorage.setItem("goat2:theme", mode), theme);
+    await page.goto("/?fake=1");
+    await page.waitForFunction(() => "__goat2FakeHost" in window);
+
+    const now = Date.now();
+    const iso = (offsetMs: number) => new Date(now + offsetMs).toISOString();
+    const baseWeeklyResetMs = Math.floor(now / 60_000) * 60_000 + 37_000 + 2 * 24 * HOUR + 5 * HOUR;
+    const agyUsage = (jitterMs: number, ageMs: number) => ({
+      providerInstanceId: "antigravity",
+      checkedAt: iso(-ageMs),
+      route: "native",
+      windows: [
+        { id: "session", kind: "session", label: "5-hour", usedPercent: 0, resetsAt: null, windowDurationMins: 300 },
+        { id: "weekly", kind: "weekly", label: "Weekly", usedPercent: 100, resetsAt: new Date(baseWeeklyResetMs + jitterMs).toISOString(), windowDurationMins: 10080 },
+      ],
+    });
+    const localAgy = [{
+      instanceId: "antigravity",
+      driver: "antigravity",
+      enabled: true,
+      showInteractionModeToggle: false,
+      planMode: { supported: false },
+      capabilities: CAPABILITIES,
+      probe: { installed: true, version: "2.0.0", cli: "present", status: "ready", auth: { status: "authenticated", canLogout: true }, models: [], checkedAt: iso(-MINUTE) },
+      usage: agyUsage(0, MINUTE),
+    }];
+    const remoteNodes = ["ag-2", "ag-3", "ag-4", "ag-5", "ag-6", "ag-7", "ag-8", "ag-9"];
+    const fleetUsage = remoteNodes.map((nodeId, idx) => ({
+      machine: { nodeId, name: nodeId },
+      state: "online",
+      lastSeenAt: iso(-5_000),
+      providers: [{
+        instanceId: "antigravity",
+        driver: "antigravity",
+        usage: agyUsage(idx % 2 === 0 ? 0 : 1_000, (idx + 2) * MINUTE),
+      }],
+    }));
+    await page.evaluate(({ fleetUsage, localAgy, remoteNodes }) => {
+      const host = (window as unknown as {
+        __goat2FakeHost: {
+          serveFleetProviders(byNode: unknown, local: unknown): void;
+          serveFleetUsage(machines: unknown): void;
+          showFleetSnapshot(snapshot: unknown): void;
+        };
+      }).__goat2FakeHost;
+      host.serveFleetProviders({}, localAgy);
+      host.serveFleetUsage(fleetUsage);
+      const mk = (nodeId: string, remote: boolean) => ({
+        status: { machine: { nodeId, name: nodeId }, state: "online", version: "0.0.0+demo", ...(remote ? { path: "direct" } : {}) },
+      });
+      host.showFleetSnapshot({ machines: [mk("ag-1", false), ...remoteNodes.map((n) => mk(n, true))] });
+    }, { fleetUsage, localAgy, remoteNodes });
+
+    await page.getByRole("button", { name: "Usage", exact: true }).click();
+    const usage = page.locator("[data-goat2-usage]");
+    const section = usage.locator('[data-usage-fleet-provider="antigravity"]');
+    await expect(section).toBeVisible();
+    await expect(usage.locator('[data-usage-fleet-provider-summary="antigravity"]')).toHaveText("1 account across 9 machines");
+    const cards = section.locator("[data-usage-account-card]");
+    await expect(cards).toHaveCount(1);
+    await expect(cards.first()).toContainText("Likely the same account");
+    await expect(cards.first()).toContainText("0% left");
+    await page.mouse.move(720, 900);
+    await page.screenshot({ path: join(out, "usage-antigravity-dedup-" + theme + ".png") });
+  });
 }
 

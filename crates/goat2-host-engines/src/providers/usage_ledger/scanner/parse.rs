@@ -71,6 +71,30 @@ pub(super) fn parse_codex_line(
             }
             None
         }
+        "token_usage_record" => {
+            if let Some(model) = payload
+                .and_then(|p| p.get("model"))
+                .or_else(|| value.get("model"))
+                .and_then(non_empty_str)
+            {
+                parser.last_model = Some(model.to_owned());
+            }
+            if parser.session_id.is_none()
+                && let Some(sid) = payload
+                    .and_then(|p| {
+                        get_session_id_field(p).or_else(|| {
+                            p.get("thread_id")
+                                .or_else(|| p.get("threadId"))
+                                .and_then(non_empty_str)
+                        })
+                    })
+                    .or_else(|| get_session_id_field(value))
+            {
+                parser.session_id = Some(sid.to_owned());
+            }
+            // Paired with `event_msg:token_count` carrying cumulative totals; never double-count.
+            None
+        }
         "event_msg" | "token_count" => {
             let info = if record_type == "event_msg" {
                 let p = payload?;
@@ -147,6 +171,7 @@ pub(super) fn parse_codex_line(
                     Some(prev)
                         if total.input_tokens >= prev.input_tokens
                             && total.cached_input_tokens >= prev.cached_input_tokens
+                            && total.cache_write_input_tokens >= prev.cache_write_input_tokens
                             && total.output_tokens >= prev.output_tokens
                             && total.reasoning_output_tokens >= prev.reasoning_output_tokens =>
                     {
@@ -154,6 +179,8 @@ pub(super) fn parse_codex_line(
                             input_tokens: total.input_tokens - prev.input_tokens,
                             cached_input_tokens: total.cached_input_tokens
                                 - prev.cached_input_tokens,
+                            cache_write_input_tokens: total.cache_write_input_tokens
+                                - prev.cache_write_input_tokens,
                             output_tokens: total.output_tokens - prev.output_tokens,
                             reasoning_output_tokens: total.reasoning_output_tokens
                                 - prev.reasoning_output_tokens,
@@ -170,7 +197,10 @@ pub(super) fn parse_codex_line(
             };
 
             let cache_read_tokens = delta.cached_input_tokens;
-            let input_tokens = delta.input_tokens.saturating_sub(delta.cached_input_tokens);
+            let cache_write_tokens = delta.cache_write_input_tokens;
+            let input_tokens = delta
+                .input_tokens
+                .saturating_sub(cache_read_tokens.saturating_add(cache_write_tokens));
             let (output_tokens, reasoning_tokens) = if delta.output_tokens
                 >= delta.reasoning_output_tokens
                 && (delta.total_tokens == 0
@@ -187,7 +217,7 @@ pub(super) fn parse_codex_line(
             let tokens = TokenCounts {
                 input_tokens,
                 cache_read_tokens,
-                cache_write_tokens: 0,
+                cache_write_tokens,
                 cache_write_5m_tokens: None,
                 cache_write_1h_tokens: None,
                 output_tokens,
@@ -213,11 +243,30 @@ pub(super) fn parse_codex_line(
                 .or_else(|| extract_cost_usd(info))
                 .or_else(|| extract_cost_usd(value));
 
+            // Deduplicate Codex rollouts copied between `sessions/` and `archived_sessions/`
+            // (or re-scanned across profiles) using ordinal or cumulative totals + timestamp.
+            let ordinal = value.get("ordinal").and_then(Value::as_u64);
+            let dedup_key = if let Some(ord) = ordinal {
+                Some(format!("codex:{session_id}:ord:{ord}"))
+            } else if let Some(total) = total_usage {
+                let ts_key = event_ts_ms.unwrap_or(0);
+                Some(format!(
+                    "codex:{session_id}:tot:{ts_key}:{}:{}:{}:{}:{}",
+                    total.input_tokens,
+                    total.cached_input_tokens,
+                    total.cache_write_input_tokens,
+                    total.output_tokens,
+                    total.reasoning_output_tokens
+                ))
+            } else {
+                None
+            };
+
             Some(UsageEvent {
                 provider: UsageProvider::Codex,
                 model,
                 session_id,
-                dedup_key: None,
+                dedup_key,
                 timestamp,
                 tokens,
                 reported_cost_usd,
@@ -363,6 +412,18 @@ fn parse_optional_codex_totals(
         Some(Value::Object(obj)) => Ok(Some(CodexCumulativeTotals {
             input_tokens: read_u64_field(obj, "input_tokens", "inputTokens")?,
             cached_input_tokens: read_u64_field(obj, "cached_input_tokens", "cachedInputTokens")?,
+            cache_write_input_tokens: match read_optional_u64_field(
+                obj,
+                "cache_write_input_tokens",
+                "cacheWriteInputTokens",
+            )? {
+                Some(v) => v,
+                None => read_u64_field(
+                    obj,
+                    "cache_creation_input_tokens",
+                    "cacheCreationInputTokens",
+                )?,
+            },
             output_tokens: read_u64_field(obj, "output_tokens", "outputTokens")?,
             reasoning_output_tokens: read_u64_field(
                 obj,

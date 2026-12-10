@@ -360,6 +360,8 @@ export function dockRequests(
   };
 
   for (const r of open) {
+    // Usage limits are recovery notices, not questions requiring an answer.
+    if (r.kind === "usage_limit") continue;
     const requestId = RuntimeRequestId.make(r.requestId);
     const createdAt = r.at ?? "";
     const item = r.item ?? items[r.requestId];

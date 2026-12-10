@@ -6,7 +6,8 @@ import type { PoolFailoverNotice } from "@goat2/contracts-rs";
 import { useClient } from "../host/HostProvider.tsx";
 import { useFleetFeed } from "../fleet/useFleetFeed.ts";
 import { fillCopy } from "./copy.ts";
-import { dismissFailover, poolMachineName, usePoolBrain, useVisibleFailover } from "./poolBrain.ts";
+import { poolMachineName, poolMachinesFromFleet } from "@goat2/client/pool-brain";
+import { dismissFailover, usePoolBrain, useVisibleFailover } from "./poolBrain.ts";
 import { usePoolCopy } from "./poolCopy.ts";
 
 export interface PoolFailoverBannerProps {
@@ -46,7 +47,7 @@ export function PoolFailoverBanner({ notice, nameOf, onDismiss }: PoolFailoverBa
 
 function HostPoolFailoverBannerBody({ notice }: { readonly notice: PoolFailoverNotice }) {
   const feed = useFleetFeed();
-  return <PoolFailoverBanner notice={notice} nameOf={(nodeId) => poolMachineName(feed.snapshot, nodeId)} onDismiss={dismissFailover} />;
+  return <PoolFailoverBanner notice={notice} nameOf={(nodeId) => poolMachineName(poolMachinesFromFleet(feed.snapshot), nodeId)} onDismiss={dismissFailover} />;
 }
 
 /** The banner on the live host: only while host_status.poolBrain carries a failover not yet dismissed. */

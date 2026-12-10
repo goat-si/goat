@@ -130,10 +130,6 @@ const ZONE2_ALLOWED_TIERS: ReadonlySet<TextMatchTier> = new Set([
   "segment-fuzzy",
 ]);
 
-export function isHarnessSkillSource(source: SkillSourceKind): source is HarnessSkillSource {
-  return source === "antigravity" || source === "codex" || source === "claude";
-}
-
 /** Maps a thread's provider driver onto its corresponding skill catalog harness source. */
 export function resolveActiveSkillSource(providerDriver?: string | null): SkillSourceKind | null {
   if (!providerDriver) return null;

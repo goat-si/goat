@@ -186,7 +186,7 @@ impl SpeechService {
             .download_state
             .lock()
             .unwrap_or_else(|p| p.into_inner());
-        if state.cancel.is_some() {
+        if state.cancel.is_some() || self.is_removing_model() {
             return Err("speech_busy");
         }
         let (cancel_tx, mut cancel_rx) = watch::channel(false);
