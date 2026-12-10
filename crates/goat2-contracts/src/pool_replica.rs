@@ -50,7 +50,8 @@ pub struct PoolReplica {
     /// The bot's notes file as it is; None when it has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory: Option<String>,
-    /// The notes file was larger than [`POOL_REPLICA_MAX_MEMORY_BYTES`] and is not carried.
+    /// The notes file is not carried (larger than [`POOL_REPLICA_MAX_MEMORY_BYTES`], or the sender
+    /// could not read it): unknown, never a deletion, so a receiver keeps the notes it has.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub memory_omitted: bool,
 }

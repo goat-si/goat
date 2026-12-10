@@ -966,7 +966,7 @@ pub fn tail(host: &Host, thread: &ThreadId, exclude: &[goat2_contracts::InputId]
 }
 
 /// The newest of `said` (oldest first) within the budget of [tail], oldest first: a Pool
-/// stand-in's recent conversation (`pool_sync::standin_tail`).
+/// stand-in's recent conversation (`pool_sync::replicated_tail`).
 pub(crate) fn within_tail_budget(said: Vec<Said>) -> Vec<Said> {
     let mut newest_first = Vec::new();
     let mut used = 0;
@@ -1133,7 +1133,7 @@ fn build_with_handoff_options_and_range(
     };
     let kids = children(host, &bot.session_thread_id);
     // A Pool stand-in continues the main bot's replicated conversation.
-    let mut recent = match super::pool_sync::standin_tail(host, bot, exclude) {
+    let mut recent = match super::pool_sync::replicated_tail(host, bot, exclude) {
         Some(said) => within_tail_budget(said),
         None => tail(host, &bot.session_thread_id, exclude),
     };

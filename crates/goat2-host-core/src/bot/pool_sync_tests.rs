@@ -636,6 +636,7 @@ async fn a_fenced_primary_never_overwrites_a_newer_primarys_replica() {
             floor: old.fence,
             replica: Some(old.clone()),
             seeded: None,
+            ..Default::default()
         })
         .unwrap(),
     )
@@ -790,7 +791,7 @@ async fn with_the_pool_off_nothing_replicates() {
             .load(Ordering::SeqCst)
     );
     assert!(b.host.bot(&BotId::new(STANDIN_BOT_ID)).is_none());
-    assert_eq!(standin_tail(&a.host, &the_main_bot(&a.host), &[]), None);
+    assert_eq!(replicated_tail(&a.host, &the_main_bot(&a.host), &[]), None);
     let main_thread = the_main_bot(&a.host).session_thread_id;
     assert_eq!(
         pool_brain::output_allowed(&a.host, &main_thread).await,
@@ -801,6 +802,253 @@ async fn with_the_pool_off_nothing_replicates() {
         a.host.store().card(&main_thread).map(|c| c.kind),
         Some(ThreadKind::Bot)
     );
+    a.host.shutdown().await;
+    b.host.shutdown().await;
+}
+
+/// m-a holds the brain with history, m-b took it over and its stand-in answers.
+async fn standing_in(shared: &Arc<Shared>) -> (Desk, Desk, u64) {
+    let a = main_with_history(shared).await;
+    let b = desk("m-b", shared).await;
+    sync_once(
+        &a.host,
+        &Wire {
+            from: "m-a",
+            to: vec![&b],
+        },
+    )
+    .await;
+    let granted = b_takes_over(&a, &b, T0).await;
+    let report = sync_once(
+        &b.host,
+        &Wire {
+            from: "m-b",
+            to: vec![&a],
+        },
+    )
+    .await;
+    assert!(report.standing_in, "{report:?}");
+    (a, b, granted)
+}
+
+fn standin_of(desk: &Desk) -> BotProfile {
+    desk.host
+        .bot(&BotId::new(STANDIN_BOT_ID))
+        .expect("a stand-in")
+}
+
+fn notes_text(desk: &Desk, bot: &str) -> String {
+    std::fs::read_to_string(notes::notes_path(desk.dir.path(), bot)).unwrap_or_default()
+}
+
+/// Review R1 P1: what the person said to the stand-in and what it noted become the main bot's
+/// when its machine takes the brain back, and travel on in the main's next replica.
+#[tokio::test]
+async fn the_main_takes_back_what_its_stand_in_said_and_noted() {
+    let shared = pool_record();
+    let (a, b, granted) = standing_in(&shared).await;
+    let c = desk("m-c", &shared).await;
+    let thread = standin_of(&b).session_thread_id;
+    say(&b, &thread, "sb-1", "I switched to coffee").await;
+    bot_said(&b, &thread, "Noted: coffee now.");
+    notes::append(
+        &notes::notes_path(b.dir.path(), STANDIN_BOT_ID),
+        "Jun drinks coffee now",
+        "2026-12-10",
+        None,
+        None,
+    )
+    .unwrap();
+    // m-a wakes (still believing its old lease); the stand-in's replica reaches it.
+    a.link.cut(false);
+    let sent = sync_once(
+        &b.host,
+        &Wire {
+            from: "m-b",
+            to: vec![&a],
+        },
+    )
+    .await;
+    assert_eq!(sent.delivered, vec!["m-a".to_owned()], "{sent:?}");
+    // m-b sleeps; m-a takes the brain back.
+    b.link.cut(true);
+    let lapsed = granted + BRAIN_TTL_MS + 1;
+    tick(&a.host, &a.link, "m-a", 1, lapsed).await;
+    tick(&a.host, &a.link, "m-a", 1, lapsed + BRAIN_TTL_MS + 1).await;
+    assert_eq!(
+        pool_brain::held(&a.host).map(|h| h.machine),
+        Some("m-a".to_owned())
+    );
+    let main = the_main_bot(&a.host);
+    let back = sync_once(
+        &a.host,
+        &Wire {
+            from: "m-a",
+            to: vec![&c],
+        },
+    )
+    .await;
+    assert_eq!(back.delivered, vec!["m-c".to_owned()], "{back:?}");
+    let notes_now = notes_text(&a, "goat");
+    assert!(
+        notes_now.contains("Jun drinks coffee now") && notes_now.contains("Jun likes tea"),
+        "{notes_now}"
+    );
+    assert!(
+        crate::bot::brief::read_record(&a.host, &main).is_none(),
+        "the main bot's next message starts a fresh session"
+    );
+    let said: Vec<String> = kept(&c).conversation.into_iter().map(|m| m.text).collect();
+    for text in [
+        "what's my favorite drink?",
+        "I switched to coffee",
+        "Noted: coffee now.",
+    ] {
+        assert!(said.iter().any(|s| s == text), "{text} in {said:?}");
+    }
+    let (brief, _) = crate::bot::brief::build(&a.host, &main, "hello again", &[]);
+    assert!(
+        brief.contains("Person: I switched to coffee\nGOAT Bot: Noted: coffee now."),
+        "{brief}"
+    );
+    // Taken in once: a second step changes nothing more.
+    let notes_before = notes_text(&a, "goat");
+    sync_once(
+        &a.host,
+        &Wire {
+            from: "m-a",
+            to: vec![&c],
+        },
+    )
+    .await;
+    assert_eq!(notes_text(&a, "goat"), notes_before);
+    for d in [a, b, c] {
+        d.host.shutdown().await;
+    }
+}
+
+#[test]
+fn the_main_takes_a_stand_ins_notes_whole_only_when_its_own_did_not_change() {
+    let theirs = "# notes\n- tea\n- coffee\n";
+    // Unchanged here since sent: the stand-in's whole, a withdrawn line included.
+    assert_eq!(
+        merged_notes("# notes\n- tea\n- old\n", Some("r1"), Some("r1"), theirs),
+        theirs
+    );
+    // Changed on both sides: every stand-in line added, nothing here dropped.
+    assert_eq!(
+        merged_notes("# notes\n- tea\n- mine", Some("r2"), Some("r1"), theirs),
+        "# notes\n- tea\n- mine\n- coffee\n"
+    );
+    // Never sent and no notes here: the stand-in's.
+    assert_eq!(merged_notes("", None, None, theirs), theirs);
+}
+
+/// Review R1 P1: a live secret value in the profile, the conversation or the notes never leaves
+/// the machine in a replica.
+#[tokio::test]
+async fn a_replica_carries_no_live_secret_value() {
+    let shared = pool_record();
+    let a = main_with_history(&shared).await;
+    let secret = "sk-live-0123456789abcdef-pool";
+    let _live = a
+        .host
+        .inner
+        .secrets
+        .approval_values()
+        .register(secret)
+        .unwrap();
+    registry::update_bot(&a.host, &BotId::new("goat"), |b| {
+        b.instructions = Some(format!("Use the key {secret} for billing."));
+        b.purpose = format!("Keeps {secret}");
+    })
+    .unwrap();
+    let thread = the_main_bot(&a.host).session_thread_id;
+    bot_said(&a, &thread, &format!("Your key is {secret}"));
+    notes::append(
+        &notes::notes_path(a.dir.path(), "goat"),
+        &format!("billing key {secret}"),
+        "2026-12-10",
+        None,
+        None,
+    )
+    .unwrap();
+    let replica = build_replica(&a.host, &the_main_bot(&a.host), None, "goat", "m-a", 1, 1);
+    let wire = serde_json::to_string(&replica).unwrap();
+    assert!(!wire.contains(secret), "{wire}");
+    assert!(
+        replica
+            .profile
+            .instructions
+            .unwrap()
+            .contains("Use the key")
+    );
+    a.host.shutdown().await;
+}
+
+/// Review R1 P1: notes a replica does not carry are unknown, never a deletion: the stand-in
+/// keeps the notes it has.
+#[tokio::test]
+async fn a_replica_without_notes_keeps_the_stand_ins_notes() {
+    let shared = pool_record();
+    let (a, b, _) = standing_in(&shared).await;
+    assert!(notes_text(&b, STANDIN_BOT_ID).contains("Jun likes tea"));
+    let mut newer = kept(&b);
+    newer.seq += 1;
+    newer.memory = None;
+    newer.memory_omitted = true;
+    newer.profile.purpose = "changed".into();
+    let mut file = read_file(b.dir.path()).unwrap();
+    file.replica = Some(newer);
+    write_file(b.dir.path(), &file).unwrap();
+    sync_once(
+        &b.host,
+        &Wire {
+            from: "m-b",
+            to: vec![&a],
+        },
+    )
+    .await;
+    assert_eq!(
+        standin_of(&b).purpose,
+        "changed",
+        "the newer replica was seeded"
+    );
+    assert!(
+        notes_text(&b, STANDIN_BOT_ID).contains("Jun likes tea"),
+        "the stand-in keeps its notes"
+    );
+    a.host.shutdown().await;
+    b.host.shutdown().await;
+}
+
+/// Review R1 P1: a stand-in left answering when the Pool is turned off is refused every write
+/// and retired at start.
+#[tokio::test]
+async fn a_stand_in_left_active_never_answers_with_the_pool_off() {
+    let shared = pool_record();
+    let (a, b, _) = standing_in(&shared).await;
+    let thread = standin_of(&b).session_thread_id;
+    b.host
+        .inner
+        .bot
+        .state()
+        .pool_on
+        .store(false, Ordering::Relaxed);
+    assert!(matches!(
+        pool_brain::output_allowed(&b.host, &thread).await,
+        Err(pool_brain::BrainRefusal::Unconfirmed(_))
+    ));
+    assert!(pool_brain::output_still_valid(&b.host, &thread).is_err());
+    assert!(pool_brain::output_permit(&b.host, &thread).is_err());
+    assert!(pool_brain::dispatch_fence(&b.host, &thread).is_err());
+    crate::bot::pool::start_with(&b.host, false);
+    eventually("the stand-in retired", || {
+        let s = standin_of(&b);
+        s.role == BotRole::Member && s.archived_at.is_some()
+    })
+    .await;
+    assert!(pool_brain::output_allowed(&b.host, &thread).await.is_err());
     a.host.shutdown().await;
     b.host.shutdown().await;
 }

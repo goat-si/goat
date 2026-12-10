@@ -654,6 +654,18 @@ pub(crate) fn main_bot_of(host: &Host, thread: &ThreadId) -> Option<BotProfile> 
     (answers_for_main(&bot) && card.bot_id.as_ref() == Some(&bot.bot_id)).then_some(bot)
 }
 
+/// With the Pool off nothing is gated, except the Pool stand-in: it never answers outside a
+/// Pool (a stand-in left active when the switch was turned off is retired at start,
+/// `pool_sync::retire_when_off`, and refused until then).
+fn ungated_unless_standin(host: &Host, thread: &ThreadId) -> Result<(), BrainRefusal> {
+    match main_bot_of(host, thread) {
+        Some(bot) if super::pool_sync::is_standin(&bot.bot_id) => Err(BrainRefusal::Unconfirmed(
+            "the Pool is off on this machine, so its stand-in does not answer".into(),
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// A permit an earlier gate of `thread` recorded that is still good now under the fence this
 /// machine still holds on `machine`: by the permit's construction no other machine can be granted
 /// the brain before it ends, so a second write in that window needs no new quorum answer.
@@ -681,7 +693,7 @@ fn reusable_permit(host: &Host, thread: &ThreadId, machine: &str) -> Option<Brai
 /// docs); a gated write's permit is kept for [`output_still_valid`] and [`dispatch_fence`].
 pub(crate) async fn output_allowed(host: &Host, thread: &ThreadId) -> Result<(), BrainRefusal> {
     if !host.inner.bot.state().pool_on.load(Ordering::Relaxed) {
-        return Ok(());
+        return ungated_unless_standin(host, thread);
     }
     if main_bot_of(host, thread).is_none() {
         return Ok(());
@@ -721,7 +733,7 @@ pub(crate) async fn output_allowed(host: &Host, thread: &ThreadId) -> Result<(),
 /// the permit it got is still good now. Writes [`output_allowed`] did not gate pass.
 pub(crate) fn output_still_valid(host: &Host, thread: &ThreadId) -> Result<(), BrainRefusal> {
     if !host.inner.bot.state().pool_on.load(Ordering::Relaxed) {
-        return Ok(());
+        return ungated_unless_standin(host, thread);
     }
     if main_bot_of(host, thread).is_none() {
         return Ok(());
@@ -771,9 +783,10 @@ pub(crate) fn output_permit(
     host: &Host,
     thread: &ThreadId,
 ) -> Result<Option<BrainPermit>, BrainRefusal> {
-    if !host.inner.bot.state().pool_on.load(Ordering::Relaxed)
-        || main_bot_of(host, thread).is_none()
-    {
+    if !host.inner.bot.state().pool_on.load(Ordering::Relaxed) {
+        return ungated_unless_standin(host, thread).map(|()| None);
+    }
+    if main_bot_of(host, thread).is_none() {
         return Ok(None);
     }
     let permit = host
@@ -804,7 +817,7 @@ pub(crate) fn dispatch_fence(
     thread: &ThreadId,
 ) -> Result<Option<PeerBrainFence>, BrainRefusal> {
     if !host.inner.bot.state().pool_on.load(Ordering::Relaxed) {
-        return Ok(None);
+        return ungated_unless_standin(host, thread).map(|()| None);
     }
     let Some(bot) = main_bot_of(host, thread) else {
         return Ok(None);

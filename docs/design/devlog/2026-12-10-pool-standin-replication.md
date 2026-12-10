@@ -38,8 +38,9 @@ onto `08b12cd5830` before review.
   `packages/contracts-rs` is unchanged): profile (name, purpose, instructions, face), the newest
   200 messages within 512 KiB (16 KiB each; the person's human inputs and the bot's `user.notified`
   lines, as the brief's tail reads them; the watchdog's notices left out), the notes file up to
-  256 KiB (the notes write limit; larger is sent as `memoryOmitted` and the stand-in's notes are
-  emptied, never left stale). Live secret values are redacted before anything leaves the machine.
+  256 KiB (the notes write limit; larger or unreadable is sent as `memoryOmitted`, which a
+  receiver treats as unknown and keeps the notes it has). Live secret values are redacted from
+  the profile, the conversation and the notes before anything leaves the machine.
 - Fence (`bot/pool_sync.rs` `admit` + `receive_with`): a replica is kept only when it names the
   Pen-proved sender and the journal's main bot, is newer than `floor` (the newest fence this
   machine took or held; a promoted stand-in raises it to its own lease), is above the lease this
@@ -55,10 +56,20 @@ onto `08b12cd5830` before review.
   the brain moves away it becomes an archived member (its runs stop, queued input is cancelled
   like any archive), so this desktop's Bot home shows the main's machine again.
 - The stand-in's brief carries the replicated conversation followed by its own
-  (`pool_sync::standin_tail`, budgeted like `brief::tail`).
+  (`pool_sync::replicated_tail`, budgeted like `brief::tail`).
 - The keeper runs one replication step after each tick in its own task (`pool_sync::kick`), so a
   slow desktop never delays the lease renewal. A snapshot is rebuilt only when its source changed
   (thread length, notes revision, profile, base replica, fence); each desktop gets it once.
+- Failback: the stand-in publishes too, so the main's machine keeps the stand-in's replica once it
+  is awake. When it takes the brain back it takes that replica in once (`pool_sync::absorb`,
+  marked `absorbed` in the replica file) before it sends anything: the main bot's notes become the
+  stand-in's whole when they did not change here since this machine last sent them
+  (`publishedMemory`), else the stand-in's new lines are added; the stand-in's conversation
+  continues in the main bot's brief and its next replicas; its next message starts a fresh
+  briefed session.
+- With the Pool off the brain gate refuses every write of the stand-in, and host start retires a
+  stand-in an earlier run left answering (`pool_sync::retire_when_off`).
+- A replica is kept only while the quorum's permit is still good at the write.
 
 ## Active Branches/SHAs
 
@@ -74,13 +85,23 @@ onto `08b12cd5830` before review.
   removed: `the_brain_holder_replicates_the_main_bots_conversation_and_memory` failed.
 - GREEN (observed): `cargo test -p goat2-host-core --lib -- bot::pool mcp::remote_dispatch::security_tests bot::brief`:
   86 passed. Final-head gates are listed in the PR.
+- Review round 1 (Codex gpt-6.1-terra xhigh): BLOCK, four P1s (failback lost the stand-in's turns
+  and notes; profile fields not redacted; an omitted notes file emptied the receiver's; a stand-in
+  left active answered ungated with the Pool off) and one P2 (the quorum permit was not checked at
+  the write). All fixed. RED (observed, each fix turned off): `cargo test -p goat2-host-core --lib bot::pool_sync`:
+  4 failed (`the_main_takes_back_what_its_stand_in_said_and_noted`,
+  `a_replica_carries_no_live_secret_value`, `a_replica_without_notes_keeps_the_stand_ins_notes`,
+  `a_stand_in_left_active_never_answers_with_the_pool_off`), 6 passed. GREEN with the fixes:
+  `cargo test -p goat2-host-core --lib -- bot::pool bot::brief`: 84 passed.
 - NOT RUN: a live two-desktop session with `GOAT2_POOL=1` (owner decision; the switch stays off).
 
 ## Open Gaps
 
-1. Turns a stand-in answered are not merged back into the main bot's own thread or notes when the
-   main's machine takes the brain back; its next replica replaces the stand-in's. The stand-in's
-   thread keeps them, and a later stand-in on that desktop still reads them.
+1. A stand-in's turns reach the main bot only through its brief and replicas, not its own thread
+   log; and only if the main's machine was awake to take the stand-in's replica before it took
+   the brain back (a primary that wakes and takes the brain back while the stand-in is already
+   unreachable answers without them). Notes withdrawn on only one side stay after a merge where
+   both sides changed.
 2. Shared (person-level) memory and chat tabs are not replicated; only the main bot's session
    thread, notes file and profile.
 3. A live engine session of the main bot on its own machine is not rotated by a replica.

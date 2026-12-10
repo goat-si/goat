@@ -19,7 +19,7 @@
 //!   and which now holds the brain answers with a local stand-in bot ([`STANDIN_BOT_ID`], role
 //!   main while it stands in). It is seeded from the replica it holds (profile, notes file) once
 //!   per replica, which also starts its next engine session afresh, and its session brief carries
-//!   the replicated conversation before its own ([`standin_tail`]). The brain fences it by its
+//!   the replicated conversation before its own ([`replicated_tail`]). The brain fences it by its
 //!   id whatever its role ([`super::pool_brain::main_bot_of`]). Without a replica of the Pool's
 //!   main bot no stand-in answers. When the brain moves away it becomes an archived member
 //!   again (its runs stop, its queue is held), so this machine's Bot home shows the main bot's
@@ -100,6 +100,14 @@ pub struct ReplicaFile {
     /// The replica the stand-in was last seeded from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seeded: Option<Mark>,
+    /// On the main bot's own machine: the stand-in replica whose conversation and notes the main
+    /// bot took in when this machine took the brain back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub absorbed: Option<Mark>,
+    /// On the main bot's own machine: the revision of its notes file when this machine last sent a
+    /// replica of it (notes unchanged here since then are replaced whole by a stand-in's).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub published_memory: Option<String>,
 }
 
 pub fn replica_path(data_dir: &Path) -> PathBuf {
@@ -334,7 +342,7 @@ pub(crate) async fn receive_with(
         machine: peer.to_owned(),
         fence: replica.fence,
     };
-    pool_brain::verify_fence_with(record, pool_on, peer, &fence)
+    let permit = pool_brain::verify_fence_with(record, pool_on, peer, &fence)
         .await
         .map_err(|refusal| match refusal {
             PeerFenceRefusal::Mismatch { claimed } => ReplicaRefusal::Mismatch { claimed },
@@ -350,6 +358,13 @@ pub(crate) async fn receive_with(
     let mark = Mark::of(&replica);
     file.floor = file.floor.max(replica.fence);
     file.replica = Some(replica);
+    // The confirmation is good only until its permit ends: a pause since then may have outlived
+    // the sender's lease.
+    if !permit.valid_at(std::time::Instant::now(), now_ms()) {
+        return Err(ReplicaRefusal::Unverified(
+            "the Pool's confirmation ran out before the replica was kept".into(),
+        ));
+    }
     write_file(&data_dir, &file).map_err(|e| ReplicaRefusal::Io(e.to_string()))?;
     tracing::debug!(%peer, fence = mark.fence, seq = mark.seq, "pool replica kept");
     Ok(ack(true, mark))
@@ -473,11 +488,12 @@ fn read_memory(host: &Host, bot_id: &BotId) -> Result<Option<String>, ()> {
     }
 }
 
-fn profile_of(bot: &BotProfile) -> PoolReplicaProfile {
+fn profile_of(host: &Host, bot: &BotProfile) -> PoolReplicaProfile {
+    let values = host.inner.secrets.approval_values();
     PoolReplicaProfile {
-        name: bot.name.clone(),
-        purpose: bot.purpose.clone(),
-        instructions: bot.instructions.clone(),
+        name: values.redact(&bot.name),
+        purpose: values.redact(&bot.purpose),
+        instructions: bot.instructions.as_deref().map(|t| values.redact(t)),
         face: Some(bot.face.clone()),
     }
 }
@@ -523,7 +539,7 @@ pub(crate) fn build_replica(
         machine: machine.to_owned(),
         fence,
         seq,
-        profile: profile_of(source),
+        profile: profile_of(host, source),
         conversation,
         omitted_messages: omitted,
         memory,
@@ -650,6 +666,101 @@ fn answering_bot(
     Some((bot, base))
 }
 
+/// On the main bot's own machine: the stand-in replica it took in, whose conversation its own
+/// continues (None when it took in none).
+fn absorbed_base(host: &Host, main: &MainRef, me: &str) -> Option<PoolReplica> {
+    let file = read_file(&host.options().data_dir).ok()?;
+    let replica = file.replica?;
+    (replica.bot_id == main.bot_id
+        && replica.machine != me
+        && file.absorbed == Some(Mark::of(&replica)))
+    .then_some(replica)
+}
+
+fn notes_revision(host: &Host, bot_id: &str) -> Option<String> {
+    let path = notes::canonical_notes_path(&host.options().data_dir, bot_id);
+    std::fs::read(path)
+        .ok()
+        .map(|b| notes::revision_of(&String::from_utf8_lossy(&b)))
+}
+
+/// The main bot's notes after a stand-in's: the stand-in's whole when the notes here did not
+/// change since this machine last sent them (`published`), else every stand-in line not here yet
+/// added to them (a line withdrawn on only one side stays).
+fn merged_notes(
+    current: &str,
+    current_rev: Option<&str>,
+    published: Option<&str>,
+    theirs: &str,
+) -> String {
+    if current_rev == published {
+        return theirs.to_owned();
+    }
+    let have: HashSet<&str> = current.lines().map(str::trim).collect();
+    let mut next = current.to_owned();
+    for line in theirs.lines() {
+        if line.trim().is_empty() || have.contains(line.trim()) {
+            continue;
+        }
+        if !next.is_empty() && !next.ends_with('\n') {
+            next.push('\n');
+        }
+        next.push_str(line);
+        next.push('\n');
+    }
+    next
+}
+
+/// The main bot's own machine holds the brain again: what a stand-in said and noted meanwhile
+/// (the newest replica this machine kept from another machine) becomes the main bot's, once per
+/// replica. Its notes are merged ([`merged_notes`]; notes the stand-in did not carry stay), its
+/// conversation continues in the main bot's brief and replicas ([`replicated_tail`],
+/// [`absorbed_base`]), and its next message starts a fresh session briefed with both.
+async fn absorb(host: &Host, main: &MainRef, me: &str) -> Result<(), String> {
+    let data_dir = host.options().data_dir.clone();
+    let _one = host.inner.bot.state().pool_sync.lock().await;
+    let mut file = read_file(&data_dir).map_err(|e| e.to_string())?;
+    let Some(replica) = file
+        .replica
+        .clone()
+        .filter(|r| r.bot_id == main.bot_id && r.machine != me)
+    else {
+        return Ok(());
+    };
+    let mark = Mark::of(&replica);
+    if file.absorbed == Some(mark) {
+        return Ok(());
+    }
+    let bot = host
+        .bot(&BotId::new(main.bot_id.clone()))
+        .ok_or("the main bot is not on this machine")?;
+    if !replica.memory_omitted {
+        let path = notes::resolved_notes_path(&data_dir, bot.bot_id.as_str());
+        let _writer = NOTES_LOCK.lock().expect("notes lock");
+        let current = match std::fs::read(&path) {
+            Ok(b) => String::from_utf8_lossy(&b).into_owned(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(e) => return Err(format!("the main bot's notes cannot be read: {e}")),
+        };
+        let current_rev = path.exists().then(|| notes::revision_of(&current));
+        let next = merged_notes(
+            &current,
+            current_rev.as_deref(),
+            file.published_memory.as_deref(),
+            replica.memory.as_deref().unwrap_or(""),
+        );
+        if next != current {
+            let expected = notes::list(&path).map_err(|e| e.to_string())?.revision;
+            notes::write(&path, &next, expected.as_deref()).map_err(|e| format!("{e:?}"))?;
+        }
+    }
+    super::brief::forget_record(host, &bot).map_err(|e| e.to_string())?;
+    file.absorbed = Some(mark);
+    write_file(&data_dir, &file).map_err(|e| e.to_string())?;
+    tracing::info!(from = %replica.machine, fence = mark.fence, "pool: the main bot took in what its stand-in said and noted");
+    Ok(())
+}
+
 /// The snapshot to send now: rebuilt only when what it is built from changed.
 fn snapshot(
     host: &Host,
@@ -670,7 +781,7 @@ fn snapshot(
         source.session_thread_id,
         host.store().last_seq(&source.session_thread_id),
         memory_rev,
-        serde_json::to_string(&profile_of(source)).unwrap_or_default(),
+        serde_json::to_string(&profile_of(host, source)).unwrap_or_default(),
         base.map(Mark::of),
         held.fence,
     );
@@ -729,9 +840,31 @@ pub(crate) async fn sync_once(host: &Host, link: &impl ReplicaLink) -> SyncRepor
     let Some(held) = held else {
         return report;
     };
-    let Some((source, base)) = answering_bot(host, &journal, &main, &me) else {
+    if main.machine == me
+        && let Err(err) = absorb(host, &main, &me).await
+    {
+        // Not sent until it is taken in: a replica without it would replace the stand-in's.
+        tracing::warn!(%err, "pool replica: the stand-in's replica was not taken in");
+        return report;
+    }
+    let Some((source, mut base)) = answering_bot(host, &journal, &main, &me) else {
         return report;
     };
+    if main.machine == me {
+        base = absorbed_base(host, &main, &me);
+        // What this machine sends of the main bot's notes, for the next stand-in's merge.
+        let rev = notes_revision(host, &main.bot_id);
+        let _one = host.inner.bot.state().pool_sync.lock().await;
+        if let Ok(mut file) = read_file(&data_dir)
+            && file.published_memory != rev
+        {
+            file.published_memory = rev;
+            if let Err(err) = write_file(&data_dir, &file) {
+                tracing::warn!(%err, "pool replica: the replica file was not written");
+                return report;
+            }
+        }
+    }
     let replica = {
         let host = host.clone();
         let main = main.clone();
@@ -827,8 +960,15 @@ fn default_face() -> BotFace {
 }
 
 /// Replaces the stand-in's notes file with the replica's (an empty file when the main bot has
-/// none or its notes were too large to carry: notes the person withdrew there never stay here).
+/// none: notes the person withdrew there never stay here). Notes the replica does not carry
+/// (`memoryOmitted`: too large or unreadable there) are unknown, so the stand-in keeps its own.
 fn seed_memory(host: &Host, replica: &PoolReplica) -> Result<(), String> {
+    if replica.memory_omitted {
+        tracing::warn!(
+            "pool: the replica does not carry the main bot's notes; the stand-in keeps its own"
+        );
+        return Ok(());
+    }
     let path = notes::resolved_notes_path(&host.options().data_dir, STANDIN_BOT_ID);
     let text = replica.memory.clone().unwrap_or_default();
     if replica.memory.is_none() && !path.exists() {
@@ -964,22 +1104,57 @@ async fn deactivate(host: &Host) -> Result<(), String> {
     Ok(())
 }
 
+/// Hook (host start with the Pool off): a stand-in an earlier run left answering becomes an
+/// archived member (its writes are refused meanwhile, `pool_brain::output_allowed`). A machine
+/// that never stood in has none, so nothing runs.
+pub(crate) fn retire_when_off(host: &Host) {
+    let active = host
+        .bot(&BotId::new(STANDIN_BOT_ID))
+        .is_some_and(|b| b.role == BotRole::Main || b.archived_at.is_none());
+    if !active {
+        return;
+    }
+    let h = host.clone();
+    let task = tokio::spawn(async move {
+        if let Err(err) = deactivate(&h).await {
+            tracing::warn!(%err, "pool: the stand-in was not retired with the Pool off");
+        }
+    });
+    host.track(&task);
+}
+
 /// Hook (the session brief's recent conversation): for the stand-in, the replicated
-/// conversation followed by its own, oldest first (the brief keeps the newest that fit its
-/// budget); None for any other bot.
-pub(crate) fn standin_tail(
+/// conversation followed by its own; for the Pool main bot on its own machine after it took in a
+/// stand-in's replica, that replica's conversation merged with its own. Oldest first (the brief
+/// keeps the newest that fit its budget). None for any other bot, a chat tab, or the Pool off.
+pub(crate) fn replicated_tail(
     host: &Host,
     bot: &BotProfile,
     exclude: &[InputId],
 ) -> Option<Vec<Said>> {
-    if !is_standin(&bot.bot_id) {
+    let primary_chat = || {
+        host.bot(&bot.bot_id)
+            .is_some_and(|b| b.session_thread_id == bot.session_thread_id)
+    };
+    let replicated = if is_standin(&bot.bot_id) {
+        read_file(&host.options().data_dir)
+            .ok()
+            .and_then(|f| f.replica)
+            .map(|r| r.conversation)
+            .unwrap_or_default()
+    } else if bot.role == BotRole::Main
+        && host.inner.bot.state().pool_on.load(Ordering::Relaxed)
+        && primary_chat()
+    {
+        let journal = read_journal(&host.options().data_dir).ok()?;
+        let (main, me) = (journal.main?, journal.machine?);
+        if main.machine != me || main.bot_id != bot.bot_id.as_str() {
+            return None;
+        }
+        absorbed_base(host, &main, &me)?.conversation
+    } else {
         return None;
-    }
-    let replicated = read_file(&host.options().data_dir)
-        .ok()
-        .and_then(|f| f.replica)
-        .map(|r| r.conversation)
-        .unwrap_or_default();
+    };
     let (own, _) = read_messages(
         host,
         &bot.session_thread_id,
