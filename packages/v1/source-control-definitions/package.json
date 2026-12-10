@@ -19,7 +19,8 @@
     "@goat/source-control-forgejo": "workspace:*",
     "@goat/source-control-gitcafe": "workspace:*",
     "@goat/source-control-github": "workspace:*",
-    "@goat/source-control-gitlab": "workspace:*"
+    "@goat/source-control-gitlab": "workspace:*",
+    "@goat2/client": "workspace:*"
   },
   "devDependencies": {
     "typescript": "npm:@tsc-rs/typescript@0.8.0"

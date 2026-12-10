@@ -286,7 +286,11 @@ async fn result(
         Err(_) => return StatusCode::NO_CONTENT.into_response(),
         // the pairing went without an answer (cannot happen: every end sends one)
         Ok(Err(_)) => return refused("expired"),
-        Ok(Ok(d)) => d.clone().expect("checked"),
+        Ok(Ok(d)) => match d.clone() {
+            Some(decision) => decision,
+            // `wait_for` returned it as Some; a cleared decision reads like a pairing without an answer.
+            None => return refused("expired"),
+        },
     };
     match decision {
         Decision::Refused(reason) => refused(reason),

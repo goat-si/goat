@@ -204,8 +204,8 @@ pub(super) async fn run_setup_outcome(
     let output = Arc::new(Mutex::new(PreparationLog::new()));
     let output_lines = output.clone();
     let on_line: Arc<dyn Fn(&str) + Send + Sync> = Arc::new(move |l: &str| {
-        lines.lock().unwrap().append(l);
-        output_lines.lock().unwrap().append(l);
+        crate::worktree::prep_log::append_shared(&lines, l);
+        crate::worktree::prep_log::append_shared(&output_lines, l);
     });
     #[cfg(any(test, feature = "test-support"))]
     if let Some(contents) = test_hooks::REPLACE_SETUP_BEFORE_SPAWN
@@ -330,10 +330,7 @@ pub(super) async fn run_setup_outcome(
             ..
         }) if exit_code == 0 || report_exit => {
             log.note(&format!("Setup script exited with {}.", exit_code));
-            let output_tail = output
-                .lock()
-                .unwrap()
-                .render()
+            let output_tail = crate::worktree::prep_log::render_shared(&output)
                 .unwrap_or_default()
                 .lines()
                 .map(|l| clip(l, 300))

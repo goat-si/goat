@@ -75,35 +75,28 @@ pub(super) fn update_checked(
         runner.ensure_host_absent(dir)?;
     }
     let old_version = if pid.is_some() {
-        Some(
-            host["version"]
-                .as_str()
-                .filter(|v| !v.is_empty())
-                .ok_or("running service has no version; refusing update")?
-                .to_owned(),
-        )
+        host["version"]
+            .as_str()
+            .filter(|v| !v.is_empty())
+            .ok_or("running service has no version; refusing update")?
+            .to_owned()
     } else if old_stable {
-        Some(
-            layout
-                .version()?
-                .ok_or("installed stable copy has no version; refusing update")?,
-        )
+        layout
+            .version()?
+            .ok_or("installed stable copy has no version; refusing update")?
     } else {
-        Some(
-            old_exe
-                .parent()
-                .and_then(Path::file_name)
-                .and_then(|v| v.to_str())
-                .ok_or("installed version is not UTF-8")?
-                .to_owned(),
-        )
+        old_exe
+            .parent()
+            .and_then(Path::file_name)
+            .and_then(|v| v.to_str())
+            .ok_or("installed version is not UTF-8")?
+            .to_owned()
     };
     if let Some(expected) = expected_old
-        && old_version.as_deref() != Some(expected)
+        && old_version != expected
     {
         return Err(format!(
-            "the service now runs {}, not {expected} as planned; refusing update",
-            old_version.as_deref().unwrap_or("an unknown version")
+            "the service now runs {old_version}, not {expected} as planned; refusing update"
         ));
     }
     let spec = Spec {
@@ -179,7 +172,6 @@ pub(super) fn update_checked(
         }
         return Ok(report);
     };
-    let old_version = old_version.expect("old version was established before stopping");
     // Recovery gets its own deadline, but retains the same unit lock.
     let recovery = Context {
         deadline: Instant::now() + Duration::from_secs(180),
@@ -191,18 +183,16 @@ pub(super) fn update_checked(
     {
         let host = recovery.runner.host_status(dir, Duration::from_secs(2));
         if Some(&current_job) == job.as_ref()
-            && pid.is_some()
+            && let Some(pid) = pid
             && host["running"] == true
             && host["owner"] == "service"
-            && host["pid"].as_u64() == pid.map(u64::from)
+            && host["pid"].as_u64() == Some(u64::from(pid))
             && host["dataDir"].as_str() == dir.to_str()
             && host["version"].as_str() == Some(&old_version)
             && recovery.remaining().and_then(|remaining| {
-                recovery.runner.service_stopping(
-                    dir,
-                    pid.expect("checked above"),
-                    remaining.min(Duration::from_secs(2)),
-                )
+                recovery
+                    .runner
+                    .service_stopping(dir, pid, remaining.min(Duration::from_secs(2)))
             }) == Ok(false)
         {
             // A bootout whose client timed out can still be carried out after this probe (S9c

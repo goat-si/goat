@@ -7,10 +7,6 @@
       "types": "./src/shared/definition.ts",
       "import": "./src/shared/definition.ts"
     },
-    "./shared/threadPullRequests": {
-      "types": "./src/shared/threadPullRequests.ts",
-      "import": "./src/shared/threadPullRequests.ts"
-    },
     "./server/diffFileRevisions": {
       "types": "./src/server/diffFileRevisions.ts",
       "import": "./src/server/diffFileRevisions.ts"
@@ -59,7 +55,8 @@
   "dependencies": {
     "@goat/contracts": "workspace:*",
     "@goat/shared": "workspace:*",
-    "effect": "catalog:"
+    "effect": "catalog:",
+    "@goat2/client": "workspace:*"
   },
   "devDependencies": {
     "@effect/vitest": "catalog:",

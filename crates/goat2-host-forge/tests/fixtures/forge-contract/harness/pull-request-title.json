@@ -1,0 +1,32 @@
+{
+  "name": "harness self-test: one conditional GET answered from the ETag cache",
+  "provider": "harness",
+  "rpc": {
+    "method": "pr.title",
+    "params": { "repository": "acme/repo", "number": 7 },
+    "result": { "title": "Fix the parser", "url": "{{origin}}/acme/repo/pull/7", "cached": true }
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "/repos/acme/repo/pulls/7",
+        "headers": { "authorization": "Bearer {{token}}", "accept": "application/vnd.github+json" },
+        "absentHeaders": ["if-none-match", "cookie"]
+      },
+      "response": {
+        "status": 200,
+        "headers": [["etag", "\"v1\""]],
+        "json": { "title": "Fix the parser", "html_url": "{{origin}}/acme/repo/pull/7" }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/repos/acme/repo/pulls/7",
+        "headers": { "authorization": "Bearer {{token}}", "if-none-match": "\"v1\"" }
+      },
+      "response": { "status": 304, "headers": [["etag", "\"v1\""]] }
+    }
+  ]
+}
