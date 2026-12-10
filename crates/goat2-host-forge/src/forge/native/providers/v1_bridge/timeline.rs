@@ -206,10 +206,10 @@ pub(super) mod tests {
             &self,
             _: &CredentialIdentity,
             _: &SecretValue,
-            _: &str,
+            host: &str,
             _: Option<&str>,
         ) -> Result<String, ForgeError> {
-            Err(ForgeError::Unavailable)
+            Ok(host.to_owned())
         }
         fn check_link(&self, _: &str, _: &str, _: u32, _: &str) -> Result<(), ForgeError> {
             Err(ForgeError::Unavailable)

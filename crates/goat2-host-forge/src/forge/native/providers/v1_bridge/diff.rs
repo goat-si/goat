@@ -12,6 +12,8 @@ pub(crate) async fn diff<P: V1Provider>(
     input: &DiffInput,
     frame_input: &Value,
 ) -> V1Result<Value> {
+    // The helper parses resumes during request admission, including path-scoped diffs.
+    let source = diff_frame::source_cursor(frame_input)?;
     let caps = provider.capabilities();
     if caps.get("diff") != Some(&Value::Bool(true))
         || (input.path.is_some() && caps.get("withheldFileDiff") != Some(&Value::Bool(true)))
@@ -23,11 +25,7 @@ pub(crate) async fn diff<P: V1Provider>(
         upstream.commit =
             Some(timeline::scoped_commit(provider, call, input.number, commit).await?);
     }
-    upstream.cursor = if input.path.is_some() {
-        None
-    } else {
-        diff_frame::source_cursor(frame_input)?
-    };
+    upstream.cursor = if input.path.is_some() { None } else { source };
     let result = provider.diff(call, &upstream).await?;
     Ok(diff_frame::frame_diff(frame_input, &result)?)
 }
@@ -49,6 +47,16 @@ mod tests {
             path: Some("x".into()),
             ..DiffInput::default()
         };
+        assert_eq!(
+            diff(
+                &provider,
+                &call(),
+                &input,
+                &json!({"cursor":"goat2-diff-v1:bad"})
+            )
+            .await,
+            Err(ForgeError::BadRequest.into())
+        );
         assert_eq!(
             diff(&provider, &call(), &input, &json!({})).await,
             Err(ForgeError::Unavailable.into())
