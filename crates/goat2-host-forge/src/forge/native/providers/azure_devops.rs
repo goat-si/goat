@@ -4,6 +4,14 @@
 //! it. Every answer goes through [v1_wire::WireBackend], which keeps the helper server's rules and the
 //! host's decoders; HTTP goes only through `ForgeHttpClient`. RPC parity is not implemented yet.
 
+#[allow(dead_code)]
+mod json_checks;
+#[allow(dead_code)]
+mod json_pr;
+mod repo_ref;
+#[allow(dead_code)]
+mod rest;
+
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -25,8 +33,11 @@ pub(super) struct AzureDevOps {
 
 impl AzureDevOps {
     pub(super) fn new(context: &NativeContext) -> Self {
+        let mut config = context.http.clone();
+        config.read_retries = 0;
+        config.max_body_bytes = 64 * 1024 * 1024;
         Self {
-            http: HttpPool::new(context.http.clone()),
+            http: HttpPool::new(config),
         }
     }
 }
@@ -39,6 +50,22 @@ impl WireProvider for AzureDevOps {
 
     async fn call(&self, call: WireCall<'_>) -> Result<Value, ForgeError> {
         match call.method {
+            "pr.get"
+            | "pr.detail"
+            | "pr.list"
+            | "pr.timeline"
+            | "pr.diff"
+            | "pr.diff_file_contents"
+            | "pr.capabilities"
+            | "pr.routing_identity"
+            | "pr.merge_hold"
+            | "pr.comment"
+            | "pr.update"
+            | "pr.submit_review"
+            | "pr.run_action" => {
+                let _ = repo_ref::admitted(call.params, call.credential)?;
+                Err(ForgeError::Unavailable)
+            }
             _ => Err(ForgeError::Unavailable),
         }
     }
