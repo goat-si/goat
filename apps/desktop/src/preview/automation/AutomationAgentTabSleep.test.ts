@@ -160,6 +160,18 @@ test("a wake that timed out asks the renderer again on the next step, and quitti
   await port.wakeAgentTab?.(ref, deadlineClock() + 600);
   await port.wakeAgentTab?.(ref, deadlineClock() + 600);
   assert.equal(h.wakes.length, 2);
+  // A short step that gives up does not release a longer one: it still gets the page once it settles.
+  const long = port.wakeAgentTab?.(ref, deadlineClock() + 10_000);
+  await port.wakeAgentTab?.(ref, deadlineClock() + 600);
+  let longDone = false;
+  void long?.then(() => (longDone = true));
+  await flush();
+  assert.equal(longDone, false);
+  h.set(runtime, state(runtime, { webContentsId: 79, navStatus: { kind: "Success", url: "https://example.com/", title: "" } }));
+  await long;
+  assert.equal((await port.navigate(id(9), ref, "https://example.com/after")).kind, "dispatched");
+  clock.now += AGENT_TAB_IDLE_MS + 1;
+  h.idleClose(runtime);
   const started = deadlineClock();
   const waiting = port.wakeAgentTab?.(ref, started + 10_000);
   await flush();

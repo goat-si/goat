@@ -43,7 +43,10 @@ const settled = (state: DesktopPreviewTabState | null): boolean =>
   state !== null && state.webContentsId !== null && (state.navStatus.kind === "Success" || state.navStatus.kind === "LoadFailed");
 
 export function createAgentTabSleep(deps: AgentTabSleepDeps) {
-  const waking = new Map<string, { readonly done: Promise<void>; readonly resolve: () => void }>();
+  /** One wake per tab, shared by every step waiting on it; stale: a waiter timed out, so the next step asks again. */
+  const waking = new Map<string, { readonly done: Promise<void>; readonly resolve: () => void; stale: boolean }>();
+  const send = (tab: AgentTab, deadlineAt: number | undefined): boolean =>
+    deps.wake?.({ threadKey: tab.threadKey, tabId: tab.tabId, ...(deadlineAt === undefined ? {} : { deadlineAt }) }) !== false;
   const persistent = (runtimeTabId: string): boolean => {
     const partition = deps.guestPartition?.(runtimeTabId);
     return typeof partition === "string" && partition.startsWith("persist:");
@@ -89,20 +92,24 @@ export function createAgentTabSleep(deps: AgentTabSleepDeps) {
       if (entry === undefined) {
         let resolve!: () => void;
         const done = new Promise<void>((r) => (resolve = r));
-        const current = { done, resolve };
+        const current = { done, resolve, stale: false };
         entry = current;
         waking.set(runtimeTabId, current);
         void done.then(() => { if (waking.get(runtimeTabId) === current) waking.delete(runtimeTabId); });
-        if (deps.wake?.({ threadKey: tab.threadKey, tabId: tab.tabId, ...(deadlineAt === undefined ? {} : { deadlineAt }) }) === false) {
+        if (!send(tab, deadlineAt)) {
           current.resolve();
           return;
         }
+      } else if (entry.stale) {
+        // An earlier waiter gave up: the renderer may have dropped that request. Ask again; everyone keeps waiting together.
+        entry.stale = false;
+        if (!send(tab, deadlineAt)) return;
       }
       let timer: ReturnType<typeof setTimeout> | undefined;
       const timedOut = await Promise.race([entry.done.then(() => false), new Promise<boolean>((r) => (timer = setTimeout(() => r(true), left)))]);
       clearTimeout(timer);
-      // Not back in time: the next step asks the renderer again instead of joining a request it may have dropped.
-      if (timedOut && waking.get(runtimeTabId) === entry) entry.resolve();
+      // Not back in time: the next step asks the renderer again; other steps keep waiting within their own deadlines.
+      if (timedOut && waking.get(runtimeTabId) === entry) entry.stale = true;
     },
     /** The tab closed for good (or the port went away): end any wait on it. */
     forget(runtimeTabId: string): void {
