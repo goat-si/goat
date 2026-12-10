@@ -76,6 +76,7 @@ impl Direct<'_> {
                 "application/json",
             );
         }
+        self.bound.credential.before_send(method)?;
         let response = client
             .send(request)
             .await

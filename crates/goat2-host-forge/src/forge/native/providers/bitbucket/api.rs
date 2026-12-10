@@ -25,6 +25,8 @@ pub(super) enum ApiError {
     Paused { retry_at: u64 },
     /// Anything else: request, untrusted URL, decode or read failures.
     Failed,
+    /// The dispatch fence refused the request before it left ([Admitted::before_send]).
+    Fenced(crate::forge::ForgeError),
 }
 
 impl ApiError {
@@ -32,6 +34,7 @@ impl ApiError {
     pub(super) fn forge(self) -> crate::forge::ForgeError {
         use crate::forge::ForgeError;
         match self {
+            Self::Fenced(error) => error,
             Self::Status { status: 401, .. } => ForgeError::Unavailable,
             Self::Paused { retry_at } => ForgeError::RateLimited {
                 retry_at: Some(retry_at),
@@ -47,7 +50,10 @@ impl ApiError {
 
     /// v1 `recoverRead`: a 429 or a pause still reaches the caller.
     pub(super) fn recoverable(self) -> bool {
-        !matches!(self, Self::Paused { .. } | Self::Status { status: 429, .. })
+        !matches!(
+            self,
+            Self::Paused { .. } | Self::Status { status: 429, .. } | Self::Fenced(_)
+        )
     }
 }
 
@@ -188,7 +194,7 @@ impl Api {
         outcome
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)] // reason: one private call site, v1 request's own parameters.
     async fn send(
         &self,
         api_origin: &str,
@@ -208,6 +214,10 @@ impl Api {
         if let Some(body) = body {
             request = request.body(body.into_bytes(), "application/json");
         }
+        bound
+            .credential
+            .before_send(method)
+            .map_err(ApiError::Fenced)?;
         let response = match client.send(request).await {
             Ok(response) => response,
             Err(ForgeHttpError::Redirected { .. }) => return Err(ApiError::Failed),

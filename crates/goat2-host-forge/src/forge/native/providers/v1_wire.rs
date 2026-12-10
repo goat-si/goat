@@ -26,7 +26,10 @@ mod contract_tests;
 #[cfg(test)]
 pub(super) mod replay_support;
 
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 
 use async_trait::async_trait;
 use serde_json::Value;
@@ -47,18 +50,22 @@ pub(super) use patch_paths::{
 };
 pub(super) use rules::is_write_method;
 
-use super::super::{ForgeHttpClient, ForgeHttpConfig, NativeProvider};
+use super::super::{ForgeHttpClient, ForgeHttpConfig, ForgeMethod, NativeProvider};
 use crate::forge::{
-    ForgeError,
+    DispatchFence, ForgeError,
     credentials::{CredentialIdentity, SecretKind},
 };
 use crate::secrets::SecretValue;
 
-/// The credential the host admitted for one call: its identity and the value computed with it.
+/// The credential the host admitted for one call: its identity, the value computed with it, and
+/// the dispatch fence every upstream request of the call passes first ([Admitted::before_send]).
 #[derive(Clone)]
 pub(super) struct Admitted {
     identity: CredentialIdentity,
     value: SecretValue,
+    fence: Option<DispatchFence>,
+    /// Set once a mutating request of this call was handed to the transport.
+    wrote: Arc<AtomicBool>,
 }
 
 impl std::fmt::Debug for Admitted {
@@ -72,7 +79,34 @@ impl std::fmt::Debug for Admitted {
 #[allow(dead_code)]
 impl Admitted {
     pub(super) fn new(identity: CredentialIdentity, value: SecretValue) -> Self {
-        Self { identity, value }
+        Self {
+            identity,
+            value,
+            fence: None,
+            wrote: Arc::new(AtomicBool::new(false)),
+        }
+    }
+    /// Check `fence` immediately before every upstream request (`forge/mod.rs` `DispatchFence`):
+    /// a credential replaced or revoked since admission sends nothing more.
+    pub(super) fn with_fence(mut self, fence: DispatchFence) -> Self {
+        self.fence = Some(fence);
+        self
+    }
+    /// Call right before handing a fully built request to the transport, with nothing awaited in
+    /// between: fails with the fence's error while the snapshot is no longer current, and records
+    /// that a mutating request left so a later failure is an unknown outcome.
+    pub(super) fn before_send(&self, method: ForgeMethod) -> Result<(), ForgeError> {
+        if let Some(fence) = &self.fence {
+            fence.run(|| ())?;
+        }
+        if !method.is_read() {
+            self.wrote.store(true, Ordering::SeqCst);
+        }
+        Ok(())
+    }
+    /// Whether a mutating request of this call was handed to the transport.
+    pub(super) fn wrote(&self) -> bool {
+        self.wrote.load(Ordering::SeqCst)
     }
     pub(super) fn identity(&self) -> &CredentialIdentity {
         &self.identity

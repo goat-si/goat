@@ -97,7 +97,7 @@ impl<P: WireProvider> WireBackend<P> {
     ) -> Dispatched<T> {
         let provider = self.provider.clone();
         let prober = self.prober.clone();
-        let credential = Admitted::new(identity.clone(), value.clone());
+        let credential = Admitted::new(identity.clone(), value.clone()).with_fence(fence.clone());
         Ok(async move {
             let run = async {
                 // The snapshot must still be current when the first upstream request goes out.
@@ -112,9 +112,16 @@ impl<P: WireProvider> WireBackend<P> {
                 .await?;
                 decode(value)
             };
+            // The helper answers an aborted mutation result_unknown (server.ts `complete`), which
+            // the host reads as Transport: a write may have been applied before the deadline.
+            let expired = if is_mutation(method) {
+                ForgeError::Transport
+            } else {
+                ForgeError::Timeout
+            };
             tokio::time::timeout(CALL_TIMEOUT, run)
                 .await
-                .unwrap_or(Err(ForgeError::Timeout))
+                .unwrap_or(Err(expired))
                 .map_err(|error| Box::new(error) as ForgeBackendError)
         }
         .boxed())
@@ -217,6 +224,8 @@ async fn answer<P: WireProvider + ?Sized>(
         // helper answers result_unknown, which the host reads as Transport (helper/receive.rs).
         return outcome.map_err(|error| match error {
             ForgeError::WritePrecondition => ForgeError::WritePrecondition,
+            // The fence refused the first write: nothing was applied.
+            ForgeError::Invalidated if !credential.wrote() => ForgeError::Invalidated,
             _ if is_mutation(method) => ForgeError::Transport,
             other => other,
         });

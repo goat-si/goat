@@ -2,7 +2,10 @@
 
 use std::{
     num::NonZeroU32,
-    sync::{Arc, Mutex, atomic::AtomicBool},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use async_trait::async_trait;
@@ -10,7 +13,8 @@ use goat2_contracts::{PullRequestInvolvement, PullRequestListState};
 use serde_json::{Value, json};
 
 use super::super::super::{
-    NativeConfigError, NativeContext, NativeProvider, NativeSelection, Route, RouterForgeBackend,
+    ForgeMethod, NativeConfigError, NativeContext, NativeProvider, NativeSelection, Route,
+    RouterForgeBackend,
 };
 use super::{Admitted, ChangeRequest, WireCall, WireProvider, backend, frames, to_summary};
 use crate::forge::{
@@ -560,4 +564,132 @@ async fn the_helper_servers_provider_rules_refuse_before_the_provider() {
             .await
             .is_ok()
     );
+}
+
+/// A provider that hands one request per step to the transport through [Admitted::before_send],
+/// and replaces the credential (the fence turns stale) just before step `invalidate_at`.
+struct Steps {
+    steps: Vec<ForgeMethod>,
+    invalidate_at: Option<usize>,
+    stale: Arc<AtomicBool>,
+    delay: Option<std::time::Duration>,
+    sent: Arc<Mutex<Vec<ForgeMethod>>>,
+}
+
+#[async_trait]
+impl WireProvider for Steps {
+    fn kind(&self) -> NativeProvider {
+        NativeProvider::Bitbucket
+    }
+    async fn call(&self, call: WireCall<'_>) -> Result<Value, ForgeError> {
+        if let Some(delay) = self.delay {
+            tokio::time::sleep(delay).await;
+        }
+        for (index, method) in self.steps.iter().enumerate() {
+            if self.invalidate_at == Some(index) {
+                self.stale.store(true, Ordering::SeqCst);
+            }
+            call.credential.before_send(*method)?;
+            self.sent.lock().unwrap().push(*method);
+        }
+        Ok(json!({}))
+    }
+    async fn status(
+        &self,
+        _cwd: Option<&str>,
+        _credential: &Admitted,
+    ) -> Result<Value, ForgeError> {
+        Ok(json!({"kind": "bitbucket"}))
+    }
+}
+
+async fn run_steps(
+    method: &str,
+    steps: Vec<ForgeMethod>,
+    invalidate_at: Option<usize>,
+    delay: Option<std::time::Duration>,
+) -> (Result<Value, ForgeError>, Vec<ForgeMethod>) {
+    let stale = Arc::new(AtomicBool::new(false));
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let backend = backend(Steps {
+        steps,
+        invalidate_at,
+        stale: stale.clone(),
+        delay,
+        sent: sent.clone(),
+    });
+    let fence = DispatchFence {
+        snapshot: snapshot(),
+        state: Arc::new(Mutex::new(State::default())),
+        invalidated: stale,
+    };
+    let value = SecretValue::new(TOKEN);
+    let input = json!({"body": "hi"});
+    let result = match backend.dispatch_pr_write(
+        &request(7),
+        method,
+        &input,
+        &identity(),
+        Some(&value),
+        fence,
+    ) {
+        Ok(future) => future
+            .await
+            .map_err(|error| *error.downcast::<ForgeError>().unwrap()),
+        Err(error) => Err(*error.downcast::<ForgeError>().unwrap()),
+    };
+    let sent = sent.lock().unwrap().clone();
+    (result, sent)
+}
+
+#[tokio::test]
+async fn the_fence_is_checked_again_before_every_upstream_request() {
+    // Replaced before the write left: nothing was applied, so the answer is Invalidated.
+    let (result, sent) = run_steps("pr.comment", vec![ForgeMethod::Post], Some(0), None).await;
+    assert_eq!((result, sent), (Err(ForgeError::Invalidated), vec![]));
+    // Replaced while a preliminary read was out: the write never leaves.
+    let (result, sent) = run_steps(
+        "pr.request_reviewers",
+        vec![ForgeMethod::Get, ForgeMethod::Put],
+        Some(1),
+        None,
+    )
+    .await;
+    assert_eq!(
+        (result, sent),
+        (Err(ForgeError::Invalidated), vec![ForgeMethod::Get])
+    );
+    // Replaced after a first write left: the outcome is unknown (the helper's result_unknown).
+    let (result, sent) = run_steps(
+        "pr.submit_review",
+        vec![ForgeMethod::Post, ForgeMethod::Post],
+        Some(1),
+        None,
+    )
+    .await;
+    assert_eq!(
+        (result, sent),
+        (Err(ForgeError::Transport), vec![ForgeMethod::Post])
+    );
+    // A current fence lets every step through.
+    let (result, sent) = run_steps(
+        "pr.submit_review",
+        vec![ForgeMethod::Post, ForgeMethod::Post],
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(
+        (result, sent),
+        (Ok(json!({})), vec![ForgeMethod::Post, ForgeMethod::Post])
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_mutation_past_the_call_budget_is_an_unknown_outcome_and_a_read_a_timeout() {
+    let slow = Some(backend::CALL_TIMEOUT * 2);
+    let (result, _) = run_steps("pr.comment", vec![ForgeMethod::Post], None, slow).await;
+    assert_eq!(result, Err(ForgeError::Transport));
+    let (result, _) = run_steps("pr.capabilities", vec![ForgeMethod::Get], None, slow).await;
+    assert_eq!(result, Err(ForgeError::Timeout));
 }

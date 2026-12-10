@@ -60,6 +60,7 @@ fn settle<T>(result: CliResult<T>, scope: &Scope<'_>) -> Result<T, ForgeError> {
         },
         CliError::NotFound => ForgeError::NotFound,
         CliError::Authentication => ForgeError::Unavailable,
+        CliError::Failed(Some(rest::RestError::Fenced(error))) => error,
         CliError::Failed(_) | CliError::Read | CliError::Incomplete => ForgeError::Transport,
     })
 }

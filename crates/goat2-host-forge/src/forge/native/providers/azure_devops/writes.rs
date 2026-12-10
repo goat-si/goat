@@ -39,6 +39,7 @@ pub(super) fn viewer_permissions() -> Map<String, Value> {
 /// The write path's failure mapping (`azure-devops-writes.ts` `failure`).
 fn failure(error: RestError) -> ForgeError {
     match error {
+        RestError::Fenced(error) => error,
         RestError::RateLimited(retry_at) => ForgeError::RateLimited { retry_at },
         RestError::Unauthenticated => ForgeError::Unavailable,
         RestError::NotFound => ForgeError::NotFound,

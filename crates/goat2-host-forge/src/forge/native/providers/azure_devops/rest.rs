@@ -29,6 +29,8 @@ pub(super) enum RestError {
     RateLimited(Option<u64>),
     TooLarge,
     Transport,
+    /// The dispatch fence refused the request before it left ([Admitted::before_send]).
+    Fenced(crate::forge::ForgeError),
 }
 
 /// Where a request goes: below the project API base, or exactly `<organization>/_apis/connectionData`.
@@ -257,6 +259,9 @@ impl Rest {
             if let Some(body) = &call.body {
                 request = request.body(body.clone(), "application/json");
             }
+            credential
+                .before_send(call.method)
+                .map_err(RestError::Fenced)?;
             let response = match client.send(request).await {
                 Ok(response) => response,
                 // 3xx is Azure sending an unusable token to its sign-in page.

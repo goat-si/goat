@@ -102,7 +102,8 @@ impl Prober for SystemProber {
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
             .kill_on_drop(true);
-        let Ok(mut child) = command.spawn() else {
+        goat2_engine_api::spawn_guard::NoConsoleWindow::no_console_window(&mut command);
+        let Ok(mut child) = goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn()) else {
             return ProbeOutput::default();
         };
         let run = async {
@@ -125,7 +126,7 @@ impl Prober for SystemProber {
 
     fn resolve(&self, command: &str) -> Option<PathBuf> {
         let path = std::env::var_os("PATH")?;
-        std::env::split_paths(&path).find_map(|dir| {
+        goat2_engine_api::path_env::split_paths(&path).find_map(|dir| {
             let candidate = dir.join(command);
             let metadata = std::fs::metadata(&candidate).ok()?;
             #[cfg(unix)]

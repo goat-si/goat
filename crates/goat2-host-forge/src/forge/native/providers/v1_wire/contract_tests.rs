@@ -33,6 +33,7 @@ async fn recorded_helper_contracts() {
             system_proxy: false,
             ..Default::default()
         },
+        credential_context: None,
     };
     let root =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/forge-contract");
@@ -87,6 +88,7 @@ async fn bitbucket_api_token_uses_basic_authorization() {
             system_proxy: false,
             ..Default::default()
         },
+        credential_context: None,
     };
     let received = run_contract(&fixture, TOKEN, |target| async move {
         let backend = backend(Bitbucket::with_api_base(
