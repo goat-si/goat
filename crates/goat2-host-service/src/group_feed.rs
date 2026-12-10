@@ -81,7 +81,9 @@ impl GroupFeed {
 
     /// The owned groups changed: written now. Returns whether `host.json` holds them.
     fn publish(&self) -> bool {
-        let mut state = self.state.lock().expect("group feed");
+        let Ok(mut state) = self.state.lock() else {
+            return false;
+        };
         state.0 += 1;
         let owned = goat2_engine_api::owned_groups::snapshot();
         self.snapshots
