@@ -1483,6 +1483,11 @@ async fn native_mutations_wait_for_an_unsettled_begin() {
             .await,
             "round {round}: late begin settled"
         );
+        // Taps target a fresh observation (#5051: an unobserved @eN ref is refused).
+        backend
+            .observe(NATIVE_UDID, ObserveOptions::default())
+            .await
+            .unwrap();
         let epoch = fake.state.epoch.load(Ordering::SeqCst);
         tap(backend.clone(), epoch).await.unwrap();
     }
