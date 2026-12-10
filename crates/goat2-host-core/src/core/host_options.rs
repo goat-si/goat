@@ -164,6 +164,9 @@ pub struct HostOptions {
     /// engine so `list_computer_use_apps`, `revoke_computer_use_app`, and `host_status.computerUseApps`
     /// are active).
     pub cua_desk: Option<Arc<crate::cua::desk::HostDesk>>,
+    /// How `computer_use_install_driver` downloads and checks the pinned driver; `None` uses the
+    /// system provisioner (HTTPS download, SHA-256 check, `--version`). Tests inject an offline one.
+    pub cua_driver_provision_ops: Option<Arc<dyn crate::cua::provision::ProvisionOps>>,
     /// Optional live desktop computer-use preview frames hub (`subscribe_preview_frames`).
     pub preview_frames: Option<Arc<crate::cua::live_frames::LiveFramesHub>>,
     /// Optional live browser preview frames hub (`subscribe_preview_frames` with `surface: "browser"`).
@@ -408,6 +411,7 @@ impl HostOptions {
             shared_phone_daemon: None,
             devices: None,
             cua_desk: None,
+            cua_driver_provision_ops: None,
             preview_frames: None,
             browser_preview_frames: None,
             skills_home_dir: crate::skills::default_home_dir(),

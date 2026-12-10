@@ -1725,6 +1725,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::RevokeComputerUseApp { .. }
         | Command::StopComputerUse { .. }
         | Command::ResumeComputerUse { .. }
+        | Command::ComputerUseInstallDriver { .. }
         | Command::CreateAttachmentUploadUrl { .. }
         | Command::CreatePhoneInvite { .. }
         | Command::GetThreadWorkspaceStatus { .. }

@@ -53,6 +53,9 @@ pub struct PlatformPreflightDiagnostics {
     /// `wayland_session_unsupported`, `wayland_backend_disabled`), so readiness answers with it
     /// and its own next step instead of a generic `computer_use_unavailable`.
     pub blocking_code: Option<&'static str>,
+    /// Linux: the desktop session checks Settings shows (display server, session, AT-SPI,
+    /// capture, input), read from the session itself whether or not a driver is installed yet.
+    pub linux_session: Option<goat2_contracts::ComputerUseLinuxSession>,
 }
 
 impl PlatformPreflightDiagnostics {
