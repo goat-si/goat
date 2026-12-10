@@ -1,4 +1,5 @@
 use super::{permission_kind, session_rules};
+use goat2_contracts::RuntimeMode;
 
 fn effect<'a>(rules: &'a [super::Rule], action: &str) -> Option<&'a str> {
     rules
@@ -24,13 +25,13 @@ fn kinds_follow_action_or_tool_name() {
 #[test]
 fn plan_and_runtime_modes_preserve_thread_and_screen_boundaries() {
     for mode in [
-        "full-access",
-        "auto",
-        "auto-accept-edits",
-        "approval-required",
+        RuntimeMode::FullAccess,
+        RuntimeMode::Auto,
+        RuntimeMode::AutoAcceptEdits,
+        RuntimeMode::ApprovalRequired,
     ] {
         let rules = session_rules(
-            mode,
+            &mode,
             true,
             &[],
             &[],
@@ -45,7 +46,7 @@ fn plan_and_runtime_modes_preserve_thread_and_screen_boundaries() {
         assert_eq!(effect(&rules, "subagent"), Some("deny"));
     }
     let full = session_rules(
-        "full-access",
+        &RuntimeMode::FullAccess,
         false,
         &[],
         &[],
@@ -55,7 +56,7 @@ fn plan_and_runtime_modes_preserve_thread_and_screen_boundaries() {
     assert_eq!(effect(&full, "goat-own_*"), Some("allow"));
     assert_eq!(effect(&full, "cua-own_*"), Some("allow"));
     let auto = session_rules(
-        "auto",
+        &RuntimeMode::Auto,
         false,
         &[],
         &[],
@@ -64,4 +65,8 @@ fn plan_and_runtime_modes_preserve_thread_and_screen_boundaries() {
     );
     assert_eq!(effect(&auto, "goat-own_goat_run"), Some("allow"));
     assert_eq!(effect(&auto, "cua-own_*"), Some("ask"));
+    let unknown: RuntimeMode = serde_json::from_str("\"future-mode\"").unwrap();
+    let unknown_rules = session_rules(&unknown, false, &[], &[], None, false);
+    assert_eq!(effect(&unknown_rules, "shell"), Some("ask"));
+    assert_eq!(effect(&unknown_rules, "edit"), Some("ask"));
 }

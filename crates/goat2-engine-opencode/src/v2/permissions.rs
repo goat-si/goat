@@ -1,5 +1,9 @@
 //! Permission rule ordering for OpenCode 2 sessions.
 
+use goat2_contracts::RuntimeMode;
+
+use crate::common::runtime_mode::known_runtime_mode;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Rule {
     pub action: String,
@@ -37,21 +41,22 @@ pub(super) fn permission_kind(action: &str, tool: Option<&str>) -> &'static str 
 /// Port of `apps/engine-helper/src/engines/opencode2/permissions.ts:61-112`.
 /// The server applies the last matching rule, so the order here is security-sensitive.
 pub(super) fn session_rules(
-    mode: &str,
+    mode: &RuntimeMode,
     plan: bool,
     paths: &[Rule],
     grants: &[Rule],
     names: Option<(&str, Option<&str>)>,
     subagents_off: bool,
 ) -> Vec<Rule> {
-    let mut rules = if mode == "full-access" {
+    let mode = known_runtime_mode(mode);
+    let mut rules = if mode == RuntimeMode::FullAccess {
         vec![rule("*", "allow")]
     } else {
         vec![
             rule("shell", "ask"),
             rule(
                 "edit",
-                if mode == "auto-accept-edits" {
+                if mode == RuntimeMode::AutoAcceptEdits {
                     "allow"
                 } else {
                     "ask"
@@ -70,7 +75,7 @@ pub(super) fn session_rules(
         Some((goat, cua)) => {
             rules.push(rule("t3-code-*", "deny"));
             rules.push(rule("goat-*", "deny"));
-            let full = mode == "full-access" && !plan;
+            let full = mode == RuntimeMode::FullAccess && !plan;
             rules.push(rule(
                 &format!("{goat}_*"),
                 if full { "allow" } else { "ask" },
@@ -81,7 +86,7 @@ pub(super) fn session_rules(
             if !full {
                 rules.push(rule(&format!("{goat}_goat_describe"), "allow"));
             }
-            if !plan && (mode == "auto" || mode == "auto-accept-edits") {
+            if !plan && (mode == RuntimeMode::Auto || mode == RuntimeMode::AutoAcceptEdits) {
                 rules.push(rule(&format!("{goat}_goat_run"), "allow"));
                 rules.push(rule(&format!("{goat}_goat_code_run"), "allow"));
             }
