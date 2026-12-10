@@ -143,27 +143,27 @@ pub(super) async fn execute_login(
         .and_then(|s| valid_trimmed_field(s, 64));
     let step1_expires_at = step1_val.get("expiresAt").and_then(parse_rfc3339_or_millis);
 
-    if !wait
-        || native_required
-        || device_code.is_none()
-        || (step1_account.status == AccountAuthStatus::SignedIn && device_code.is_none())
-    {
-        if step1_account.status == AccountAuthStatus::SignedIn && step1_account.account_id.is_some()
-        {
-            let _ = save_local_account_state(data_dir, &step1_account);
+    // Only a waiting, non-native login with a device code goes on to step 2; everything else
+    // (including a signed-in account without a device code) returns the step-1 start.
+    let device_code = match device_code {
+        Some(device_code) if wait && !native_required => device_code,
+        _ => {
+            if step1_account.status == AccountAuthStatus::SignedIn
+                && step1_account.account_id.is_some()
+            {
+                let _ = save_local_account_state(data_dir, &step1_account);
+            }
+            let start = ConnectLoginStart {
+                provider,
+                login_url,
+                verification_uri: step1_verification_uri,
+                user_code: step1_user_code,
+                expires_at: step1_expires_at,
+                account: step1_account,
+            };
+            return serialize_login_start(&start, &login_secrets);
         }
-        let start = ConnectLoginStart {
-            provider,
-            login_url,
-            verification_uri: step1_verification_uri,
-            user_code: step1_user_code,
-            expires_at: step1_expires_at,
-            account: step1_account,
-        };
-        return serialize_login_start(&start, &login_secrets);
-    }
-
-    let device_code = device_code.expect("checked Some above");
+    };
     emit_login_prompt_stderr(
         step1_verification_uri.as_deref(),
         step1_user_code.as_deref(),

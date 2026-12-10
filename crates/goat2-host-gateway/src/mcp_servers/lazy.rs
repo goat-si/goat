@@ -7,9 +7,8 @@
 //! shared between sessions.
 
 use goat2_engine_api::{ExternalMcpTransport, ResolvedExternalMcpServer};
-use hmac::{Hmac, Mac};
+use hmac::Mac;
 use rand::RngCore;
-use sha2::Sha256;
 use std::{
     io::{self, Read, Write},
     path::{Path, PathBuf},
@@ -87,8 +86,7 @@ fn cache_digest<'a>(
     args: &[String],
     env: impl Iterator<Item = (&'a String, &'a String)>,
 ) -> String {
-    let mut mac =
-        Hmac::<Sha256>::new_from_slice(&launch.cache_key).expect("HMAC accepts any key length");
+    let mut mac = crate::hmac_key::hmac_sha256(&launch.cache_key);
     let mut field = |bytes: &[u8]| {
         mac.update(&(bytes.len() as u64).to_le_bytes());
         mac.update(bytes);

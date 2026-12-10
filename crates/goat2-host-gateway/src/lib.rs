@@ -13,6 +13,7 @@ pub mod gateway {
     #[cfg(test)]
     mod tests;
 }
+mod hmac_key;
 pub mod mcp_servers;
 
 // The old in-crate paths `crate::secrets::...` and `crate::settings::...` keep resolving.

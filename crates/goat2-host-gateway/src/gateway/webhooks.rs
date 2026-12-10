@@ -28,7 +28,7 @@ use goat2_contracts::{
     WebhookIngressConfig, WebhookIngressDecision, WebhookIngressVerdict, WebhookSignatureEncoding,
 };
 use goat2_secret_redaction::redact_text;
-use hmac::{Hmac, Mac};
+use hmac::Mac;
 use sha2::{Digest, Sha256};
 
 use super::share_links::ClockFn;
@@ -43,8 +43,6 @@ pub use signing::{
     compute_webhook_signature, is_webhook_credential_name, scrub_webhook_headers,
     scrub_webhook_query,
 };
-
-type HmacSha256 = Hmac<Sha256>;
 
 /// Minimum permitted replay window in seconds.
 pub const MIN_REPLAY_WINDOW_SECS: u32 = 10;
@@ -625,10 +623,9 @@ impl WebhookIngressGateway {
                 .map_err(|err| WebhookGatewayError::Storage(err.kind()))?;
         }
         let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        let entry = state
-            .endpoints
-            .get_mut(webhook_id)
-            .expect("endpoint presence checked above");
+        let Some(entry) = state.endpoints.get_mut(webhook_id) else {
+            return Err(WebhookGatewayError::UnknownEndpoint);
+        };
         entry.endpoint.config.held = held;
         Ok(entry.endpoint.config.clone())
     }

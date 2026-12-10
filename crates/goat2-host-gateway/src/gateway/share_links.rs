@@ -20,16 +20,13 @@ use goat2_contracts::{
     GuestShareSnapshotView, GuestShareStatus, ThreadId,
 };
 use goat2_secret_redaction::redact_text;
-use hmac::{Hmac, Mac};
+use hmac::Mac;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
-use sha2::Sha256;
 
 use super::store::GatewayStore;
 use crate::secrets::approval_values::ApprovalValues;
 use crate::secrets::store::SecretStore;
-
-type HmacSha256 = Hmac<Sha256>;
 
 /// Version prefix for signed guest share tokens.
 pub const GUEST_SHARE_TOKEN_VERSION: &str = "g2s1";
@@ -498,8 +495,7 @@ impl GuestShareService {
             return Err(ShareLinkError::InvalidSignature);
         }
 
-        let mut mac =
-            HmacSha256::new_from_slice(self.signing_key.as_bytes()).expect("HMAC accepts 32 bytes");
+        let mut mac = crate::hmac_key::hmac_sha256(self.signing_key.as_bytes());
         mac.update(GUEST_SHARE_DOMAIN_SEPARATOR);
         mac.update(payload_b64.as_bytes());
         mac.verify_slice(&tag_bytes)
@@ -719,8 +715,7 @@ impl GuestShareService {
 
     fn sign_payload_bytes(&self, payload_json: &[u8]) -> String {
         let payload_b64 = URL_SAFE_NO_PAD.encode(payload_json);
-        let mut mac =
-            HmacSha256::new_from_slice(self.signing_key.as_bytes()).expect("HMAC accepts 32 bytes");
+        let mut mac = crate::hmac_key::hmac_sha256(self.signing_key.as_bytes());
         mac.update(GUEST_SHARE_DOMAIN_SEPARATOR);
         mac.update(payload_b64.as_bytes());
         let tag = mac.finalize().into_bytes();
