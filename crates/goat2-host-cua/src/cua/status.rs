@@ -20,7 +20,9 @@ use goat2_contracts::{
 use serde_json::json;
 
 use super::driver::HelperApp;
-use super::permissions::{ExeIdentity, exe_identity_matches, grant_steps_for_os, read_path_dev_ino};
+use super::permissions::{
+    ExeIdentity, exe_identity_matches, grant_steps_for_os, read_path_dev_ino,
+};
 use super::{CuaDriver, DriverLaunch, HostTcc, Permission, PermissionStatus, manifest};
 
 /// The whole check (driver start, `check_permissions`, stop) gives up after this and answers
@@ -1652,7 +1654,9 @@ mod tests {
                             team_id: Some("U9ATA49N28".into()),
                         },
                         Some(ExeIdentity {
-                            path: std::path::PathBuf::from("/Applications/GOAT 2.app/Contents/MacOS/GOAT 2"),
+                            path: std::path::PathBuf::from(
+                                "/Applications/GOAT 2.app/Contents/MacOS/GOAT 2",
+                            ),
                             dev_ino: Some((1, 100)),
                         }),
                     )
@@ -1661,7 +1665,13 @@ mod tests {
             )
             .await;
         assert_eq!(probes.load(Ordering::SeqCst), 2);
-        assert!(matches!(second, HostTcc::Responsible { bundle_id: Some(_), .. }));
+        assert!(matches!(
+            second,
+            HostTcc::Responsible {
+                bundle_id: Some(_),
+                ..
+            }
+        ));
 
         // 2. While path still matches (dev, ino) on disk, positive Responsible answer is reused without re-probing.
         let p3 = Arc::clone(&probes);

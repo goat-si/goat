@@ -210,8 +210,11 @@ impl HostTcc {
                                 None,
                             );
                         }
-                        let (tcc, path) =
-                            Self::from_responsible_lookup(pid, lookup, signature_of_main_executable);
+                        let (tcc, path) = Self::from_responsible_lookup(
+                            pid,
+                            lookup,
+                            signature_of_main_executable,
+                        );
                         return (
                             tcc,
                             path.map(|p| ExeIdentity {

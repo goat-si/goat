@@ -1868,11 +1868,10 @@ fn linux_preflight_names_the_driver_dependent_blocks() {
 
 #[test]
 fn unlinked_bundle_lookup_emits_bundle_unlinked_error_and_fails_closed() {
-    let (tcc, path) = HostTcc::from_responsible_lookup(
-        4242,
-        ExecutableLookup::Unlinked { errno: 2 },
-        |_| unreachable!("signature reader must not run for unlinked executable"),
-    );
+    let (tcc, path) =
+        HostTcc::from_responsible_lookup(4242, ExecutableLookup::Unlinked { errno: 2 }, |_| {
+            unreachable!("signature reader must not run for unlinked executable")
+        });
     assert_eq!(
         tcc,
         HostTcc::UnlinkedBundle {
@@ -1927,9 +1926,6 @@ fn boot_baseline_detects_atomic_inode_swap_before_first_cua_probe() {
     ));
     // Unlinked pathname (ENOENT -> None) also triggers drift.
     assert!(super::status::boot_baseline_drifted(
-        &boot,
-        4242,
-        &exe_path,
-        None
+        &boot, 4242, &exe_path, None
     ));
 }
