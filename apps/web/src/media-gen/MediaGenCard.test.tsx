@@ -183,6 +183,18 @@ describe("MediaGenCard & MediaGenStudioPanel", () => {
     });
     expect(container.textContent).toContain("First frame");
     expect(container.textContent).toContain("Save path (optional)");
+    let signal: AbortSignal | null | undefined;
+    vi.mocked(globalThis.fetch).mockImplementation((_url, init) => {
+      signal = init?.signal;
+      return new Promise((_resolve, reject) => {
+        signal?.addEventListener("abort", () => reject(Object.assign(new Error("cancelled"), { name: "AbortError" })));
+      });
+    });
+    const generate = [...container.querySelectorAll("button")].find((button) => button.textContent === "Generate");
+    expect(generate).toBeDefined();
+    await act(async () => { generate?.click(); });
+    expect(signal?.aborted).toBe(false);
     unmount();
+    expect(signal?.aborted).toBe(true);
   });
 });

@@ -537,6 +537,7 @@ async fn mock_http_openai_google_xai_end_to_end_and_idempotency() {
                 assert!(headers.get("authorization").is_some());
                 if body["model"].as_str().unwrap_or("").starts_with("gpt-image") {
                     st.openai_hits.fetch_add(1, Ordering::SeqCst);
+                    tokio::time::sleep(Duration::from_millis(50)).await;
                 }
                 (
                     StatusCode::OK,
@@ -634,6 +635,7 @@ async fn mock_http_openai_google_xai_end_to_end_and_idempotency() {
         openai_base: base_url.clone(),
         google_base: base_url.clone(),
         vertex_base_template: base_url.clone(),
+        allow_non_google_vertex_host: true,
         xai_base: base_url.clone(),
         download_policy: DownloadPolicy::for_loopback_test(),
         poll_interval: Duration::from_millis(10),
@@ -663,7 +665,12 @@ async fn mock_http_openai_google_xai_end_to_end_and_idempotency() {
         output_path: Some("assets/icon.png".into()),
         client_request_id: Some("req-img-1".into()),
     };
-    let res1 = svc.generate_image(&ctx, &img_args).await.unwrap();
+    let (first, duplicate) = tokio::join!(
+        svc.generate_image(&ctx, &img_args),
+        svc2.generate_image(&ctx, &img_args)
+    );
+    let res1 = first.unwrap();
+    assert_eq!(duplicate.unwrap().attachment_id, res1.attachment_id);
     assert_eq!(res1.kind, MediaKind::Image);
     assert_eq!(res1.provider, "openai");
     assert_eq!(res1.width, Some(8));
@@ -815,5 +822,265 @@ async fn mock_http_openai_google_xai_end_to_end_and_idempotency() {
     );
     assert!(!serde_json::to_string(&caps).unwrap().contains(canary_xai));
 
+    server.abort();
+}
+
+fn test_video_request(model: &str) -> crate::validate::ValidatedVideoRequest {
+    crate::validate::ValidatedVideoRequest {
+        profile: crate::capabilities::find_model(model).unwrap(),
+        prompt: "test".into(),
+        image_path: None,
+        last_frame_path: None,
+        keyframes: vec![],
+        reference_images: vec![],
+        duration_seconds: 6,
+        aspect_ratio: None,
+        resolution: None,
+        audio: None,
+        source_video_path: None,
+        output_path: None,
+    }
+}
+
+#[tokio::test]
+async fn vertex_rejects_invalid_authority_before_network() {
+    let hits = Arc::new(AtomicUsize::new(0));
+    let counter = hits.clone();
+    let app = Router::new().fallback(move || {
+        let counter = counter.clone();
+        async move {
+            counter.fetch_add(1, Ordering::SeqCst);
+            "{}"
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    let endpoints = ProviderEndpoints {
+        vertex_base_template: base,
+        ..Default::default()
+    };
+    let req = test_video_request("veo-3.1-generate-001");
+    let secret = SecretPlaintext::new("test");
+    for (project, location) in [
+        ("valid-project", "evil.example#"),
+        ("valid-project", "x@evil"),
+        ("valid-project", "a/b"),
+        ("evil.example#", "us-central1"),
+        ("p@x", "us-central1"),
+        ("a/b", "us-central1"),
+        ("my project", "us-central1"),
+        ("..", "us-central1"),
+        ("-abcde", "us-central1"),
+        ("valid-project", "-us-central1"),
+        ("valid-project", "us-central1"),
+    ] {
+        let err = crate::providers::google::run_video_vertex_veo(
+            &req, None, None, &secret, project, location, &endpoints,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(err, MediaGenError::InvalidRequest(_)),
+            "{project}, {location}: {err}"
+        );
+    }
+    assert_eq!(hits.load(Ordering::SeqCst), 0);
+    let mut mock_endpoints = endpoints.clone();
+    mock_endpoints.allow_non_google_vertex_host = true;
+    let err = crate::providers::google::run_video_vertex_veo(
+        &req,
+        None,
+        None,
+        &secret,
+        "valid-project",
+        "us-central1",
+        &mock_endpoints,
+    )
+    .await
+    .unwrap_err();
+    assert!(!matches!(err, MediaGenError::InvalidRequest(_)));
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+    server.abort();
+}
+
+#[tokio::test]
+async fn oversized_video_submit_is_rejected() {
+    let app = Router::new().route(
+        "/v1/videos/generations",
+        post(|| async { "x".repeat(3 * 1024 * 1024) }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    let endpoints = ProviderEndpoints {
+        xai_base: base,
+        ..Default::default()
+    };
+    let req = test_video_request("grok-imagine-video-1.5");
+    let err = crate::providers::xai::run_video(
+        &req,
+        None,
+        None,
+        &[],
+        &[],
+        None,
+        &SecretPlaintext::new("test"),
+        &endpoints,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(err, MediaGenError::Provider(ref message) if message.contains("response too large")),
+        "{err}"
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn in_flight_conflict_and_cancellation_release_reservation() {
+    use crate::idempotency::{Begin, IdempotencyCache};
+    let cache = IdempotencyCache::default();
+    let guard = match cache.begin("key", "same").await.unwrap() {
+        Begin::Reserved(guard) => guard,
+        Begin::Cached(_) => panic!("unexpected cache hit"),
+    };
+    assert!(matches!(
+        cache.begin("key", "different").await,
+        Err(MediaGenError::IdempotencyConflict(_))
+    ));
+    let waiting = cache.begin("key", "same");
+    tokio::pin!(waiting);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(20), &mut waiting)
+            .await
+            .is_err()
+    );
+    drop(guard);
+    assert!(matches!(waiting.await.unwrap(), Begin::Reserved(_)));
+}
+
+#[tokio::test]
+async fn oversized_chunked_response_is_rejected() {
+    let app = Router::new().route(
+        "/",
+        get(|| async {
+            let chunks = (0..3).map(|_| Ok::<_, std::io::Error>(vec![b'x'; 1024 * 1024]));
+            axum::body::Body::from_stream(futures_util::stream::iter(chunks))
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    let response = reqwest::get(url).await.unwrap();
+    assert!(response.content_length().is_none());
+    let err = crate::providers::read_body_limited(response, 2 * 1024 * 1024)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, MediaGenError::Provider(ref message) if message.contains("response too large"))
+    );
+    server.abort();
+}
+
+/// A cancelled job (its future dropped: the HTTP client went away and axum dropped the handler)
+/// gives its image slot back at once, so later jobs are not stuck behind a vendor call nobody waits for.
+#[tokio::test]
+async fn dropped_jobs_release_their_image_slots() {
+    let (_tmp, data_dir, ws_dir, thread_id, assets) = setup_host_dirs();
+    seed_vault_secret(&data_dir, SECRET_OPENAI_API_KEY, "sk-test-slot-release");
+
+    let hits = Arc::new(AtomicUsize::new(0));
+    let counter = hits.clone();
+    // The vendor accepts every request and never answers.
+    let app = Router::new().route(
+        "/v1/images/generations",
+        post(move || {
+            let counter = counter.clone();
+            async move {
+                counter.fetch_add(1, Ordering::SeqCst);
+                std::future::pending::<()>().await;
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let endpoints = ProviderEndpoints {
+        openai_base: base_url,
+        download_policy: DownloadPolicy::for_loopback_test(),
+        ..Default::default()
+    };
+    let svc = Arc::new(MediaGenService::with_endpoints(
+        assets, data_dir, endpoints, false,
+    ));
+    let ctx = MediaExecutionContext {
+        thread_id,
+        workspace_root: Some(ws_dir),
+        runtime_mode: RuntimeMode::FullAccess,
+        is_plan_mode: false,
+        is_phone_caller: false,
+    };
+    let args = MediaGenerateImageArgs {
+        prompt: "slot test".into(),
+        provider: Some(MediaProviderChoice::OpenAi),
+        model: Some("gpt-image-2.6-sunburst".into()),
+        reference_images: vec![],
+        aspect_ratio: None,
+        resolution: None,
+        transparent_background: None,
+        output_format: None,
+        output_path: None,
+        client_request_id: None,
+    };
+    let start = |svc: Arc<MediaGenService>| {
+        let (ctx, args) = (ctx.clone(), args.clone());
+        tokio::spawn(async move { svc.generate_image(&ctx, &args).await })
+    };
+    let wait_for_hits = |want: usize| {
+        let hits = hits.clone();
+        async move {
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while hits.load(Ordering::SeqCst) < want {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .is_ok()
+        }
+    };
+
+    let max = crate::service::MAX_CONCURRENT_IMAGE_JOBS;
+    let holders: Vec<_> = (0..max).map(|_| start(svc.clone())).collect();
+    assert!(
+        wait_for_hits(max).await,
+        "every slot holder reached the vendor"
+    );
+
+    // All slots are taken: one more job waits for a slot and never reaches the vendor.
+    let queued = start(svc.clone());
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(hits.load(Ordering::SeqCst), max);
+
+    for holder in &holders {
+        holder.abort();
+    }
+    for holder in holders {
+        assert!(holder.await.unwrap_err().is_cancelled());
+    }
+    assert!(
+        wait_for_hits(max + 1).await,
+        "a dropped job must release its slot so the queued job reaches the vendor"
+    );
+
+    queued.abort();
     server.abort();
 }

@@ -94,13 +94,26 @@ fn spawn_bounded_reader<R: Read + Send + 'static>(
     rx
 }
 
-fn probe_version_line(path: &Path) -> Option<String> {
+fn version_probe_command(path: &Path) -> Command {
     let mut cmd = Command::new(path);
     cmd.arg("--version")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .no_console_window();
+    // A PATH binary of unknown origin: it never sees the host's identity or bridge tokens, and runs
+    // in its own process group so a timed-out probe takes anything it started down with it.
+    goat2_engine_api::process::scrub_host_runtime_env(&mut cmd);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    cmd
+}
+
+fn probe_version_line(path: &Path) -> Option<String> {
+    let mut cmd = version_probe_command(path);
     let mut child = spawn_locked(|| cmd.spawn()).ok()?;
     let stdout_rx = child.stdout.take().map(spawn_bounded_reader);
     let stderr_rx = child.stderr.take().map(spawn_bounded_reader);
@@ -112,6 +125,14 @@ fn probe_version_line(path: &Path) -> Option<String> {
                 std::thread::sleep(Duration::from_millis(15));
             }
             _ => {
+                #[cfg(unix)]
+                if child.id() > 1 {
+                    // SAFETY: the leader is unreaped (try_wait never returned Some), so its pid is
+                    // still this probe's own process group id; pids 0 and 1 are never signalled.
+                    unsafe {
+                        libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL);
+                    }
+                }
                 let _ = child.kill();
                 let _ = child.wait();
                 return None;
@@ -135,6 +156,31 @@ fn probe_version_line(path: &Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn version_probe_never_inherits_host_runtime_env() {
+        let cmd = version_probe_command(Path::new("agent"));
+        let removed: Vec<String> = cmd
+            .get_envs()
+            .filter(|(_, value)| value.is_none())
+            .map(|(key, _)| key.to_string_lossy().into_owned())
+            .collect();
+        for key in [
+            "GOAT2_PASSKEY_BRIDGE_TOKEN",
+            "GOAT2_HOST_TOKEN",
+            "GOAT2_DATA_DIR",
+            "ELECTRON_RUN_AS_NODE",
+        ] {
+            assert!(
+                removed.iter().any(|k| k == key),
+                "{key} must be scrubbed from the PATH --version probe"
+            );
+        }
+        assert_eq!(
+            cmd.get_args().collect::<Vec<_>>(),
+            [std::ffi::OsStr::new("--version")]
+        );
+    }
 
     #[cfg(unix)]
     #[test]

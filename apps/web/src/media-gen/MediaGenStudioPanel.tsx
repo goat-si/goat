@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type {
   MediaGenerationResult,
   MediaOperation,
@@ -126,6 +126,11 @@ export function MediaGenStudioPanel({ request }: { readonly request: MediaGenStu
   const [kfPathDraft, setKfPathDraft] = useState("");
   const [kfTimeDraft, setKfTimeDraft] = useState("2");
   const [keyframes, setKeyframes] = useState<ReadonlyArray<MediaVideoKeyframe>>([]);
+  const activeRequest = useRef<AbortController | null>(null);
+  useEffect(() => () => {
+    activeRequest.current?.abort();
+    activeRequest.current = null;
+  }, []);
   const [submitting, setSubmitting] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
   const [latestResult, setLatestResult] = useState<MediaGenerationResult | null>(null);
@@ -183,14 +188,22 @@ export function MediaGenStudioPanel({ request }: { readonly request: MediaGenStu
         setErrorText(issues[0]?.message ?? "Invalid video request.");
         return;
       }
+      activeRequest.current?.abort();
+      const controller = new AbortController();
+      activeRequest.current = controller;
       setSubmitting(true);
       try {
-        const res = await generateVideoViaApi(request.threadId, args);
-        setLatestResult(res);
+        const res = await generateVideoViaApi(request.threadId, args, controller.signal);
+        if (!controller.signal.aborted) setLatestResult(res);
       } catch (err: unknown) {
-        setErrorText(extractApiErrorMessage(err));
+        if (!controller.signal.aborted && !(err instanceof Error && err.name === "AbortError")) {
+          setErrorText(extractApiErrorMessage(err));
+        }
       }
-      setSubmitting(false);
+      if (activeRequest.current === controller) {
+        activeRequest.current = null;
+        setSubmitting(false);
+      }
       return;
     }
 
@@ -211,16 +224,24 @@ export function MediaGenStudioPanel({ request }: { readonly request: MediaGenStu
       setErrorText(issues[0]?.message ?? "Invalid image request.");
       return;
     }
+    activeRequest.current?.abort();
+    const controller = new AbortController();
+    activeRequest.current = controller;
     setSubmitting(true);
     try {
       const res = isEdit
-        ? await editImageViaApi(request.threadId, baseArgs)
-        : await generateImageViaApi(request.threadId, baseArgs);
-      setLatestResult(res);
+        ? await editImageViaApi(request.threadId, baseArgs, controller.signal)
+        : await generateImageViaApi(request.threadId, baseArgs, controller.signal);
+      if (!controller.signal.aborted) setLatestResult(res);
     } catch (err: unknown) {
-      setErrorText(extractApiErrorMessage(err));
+      if (!controller.signal.aborted && !(err instanceof Error && err.name === "AbortError")) {
+        setErrorText(extractApiErrorMessage(err));
+      }
     }
-    setSubmitting(false);
+    if (activeRequest.current === controller) {
+      activeRequest.current = null;
+      setSubmitting(false);
+    }
   }
 
   return (

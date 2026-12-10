@@ -64,6 +64,19 @@ describe("mobile media-gen Pen HTTP client & studio events", () => {
     expect(result.kind).toBe("video");
   });
 
+  it("forwards cancellation to the Pen generation request", async () => {
+    const controller = new AbortController();
+    const fetchFn = vi.fn((_url: string, init?: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => reject(Object.assign(new Error("aborted"), { name: "AbortError" })));
+      }),
+    );
+    const pending = generateMobileVideo(FAKE_TARGET, "thr_1", { prompt: "test" }, fetchFn as never, controller.signal);
+    expect(fetchFn.mock.calls[0]?.[1]?.signal).toBe(controller.signal);
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+  });
+
   it("opens and closes studio prefill events without throwing in Hermes/Node", () => {
     openMobileMediaGenStudio({
       environmentId: "env-1" as never,
