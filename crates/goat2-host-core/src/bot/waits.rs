@@ -179,14 +179,25 @@ pub(crate) fn start(host: &Host) {
     drop(state);
     let host = host.clone();
     let tracked = host.clone();
+    let wake = host.inner.bot.state().waits_wake.clone();
     let task = tokio::spawn(async move {
-        let mut interval = tokio::time::interval(std::time::Duration::from_millis(LOCAL_POLL_MS));
+        // P4-B: parked (no timer) while nothing waits; [create_wait] wakes it.
+        let mut every = goat2_host_kit::util::GatedInterval::new(
+            std::time::Duration::from_millis(LOCAL_POLL_MS),
+            wake,
+        );
         loop {
-            interval.tick().await;
+            every.tick(|| has_work(&host)).await;
             tick_once(&host, chrono::Utc::now()).await;
         }
     });
     tracked.track(&task);
+}
+
+/// Whether the poller has anything to do: a wait to probe or a wake to deliver.
+fn has_work(host: &Host) -> bool {
+    let state = host.inner.bot.state().waits.lock().expect("waits lock");
+    state.loaded && (!state.entries.is_empty() || !state.pending.is_empty())
 }
 
 pub(crate) fn flush(host: &Host) {
@@ -609,6 +620,8 @@ pub(crate) async fn wait_until(
         state.entries.pop();
         return error(ErrorCode::Unavailable, "waits_unwritable", e.to_string());
     }
+    drop(state);
+    host.inner.bot.state().waits_wake.notify_one();
     watching(&entry)
 }
 

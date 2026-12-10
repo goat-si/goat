@@ -19,7 +19,7 @@ describe("desktop boot: post-paint work waits for the first window (SB-01)", () 
     const sync = body("function syncCliShimsOnce(", "\n}\n");
     const gate = sync.indexOf("afterFirstPaint.run(");
     assert.ok(gate > 0, "syncCliShimsOnce must queue the sync on afterFirstPaint");
-    assert.ok(sync.indexOf("lazy.syncCliShimsAtStartup(") > gate, "the synchronous shim sync runs inside the gated task");
+    assert.ok(sync.indexOf("lazy.syncCliShimsAtStartup(") > gate, "the shim sync runs inside the gated task");
     assert.equal([...main.matchAll(/lazy\.syncCliShimsAtStartup\(/gu)].length, 1);
   });
 
