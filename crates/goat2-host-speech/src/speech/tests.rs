@@ -2508,7 +2508,19 @@ for line in sys.stdin:
         .unwrap();
     assert_eq!(preview.as_deref(), Some("Americanss, ask"));
     let pid: u32 = std::fs::read_to_string(&pid_file).unwrap().parse().unwrap();
+    // A9: the engine leads its own group; it is in host.json engineGroups while it lives, so a
+    // SIGKILLed host's engine is ended by the app or the next host start. Red before: never recorded.
+    #[cfg(unix)]
+    assert!(
+        goat2_engine_api::owned_groups::pgids().contains(&(pid as i32)),
+        "the live speech engine's group is recorded"
+    );
     backend.cancel_session("first").await;
+    #[cfg(unix)]
+    assert!(
+        !goat2_engine_api::owned_groups::pgids().contains(&(pid as i32)),
+        "released when the session ends"
+    );
     #[cfg(target_os = "linux")]
     tokio::time::timeout(Duration::from_secs(10), async {
         while std::path::Path::new(&format!("/proc/{pid}")).exists() {

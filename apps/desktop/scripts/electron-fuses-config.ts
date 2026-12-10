@@ -9,10 +9,12 @@
 //   6. GrantFileProtocolExtraPrivileges      = false  (renderer uses goat2(-dev)://app, never privileged file://)
 //
 // Decision B1 (RunAsNode):
-//   Kept intact/configurable (default true) until B1 is measured and retired: packaged GOAT 2
-//   starts the SDK engine helper with its own Electron binary via ELECTRON_RUN_AS_NODE=1
-//   (apps/desktop/src/backend/engineHelperEnv.ts and scripts/build-dev-app.sh). Flipping B1 off
-//   can be tested cleanly via GOAT2_ELECTRON_RUN_AS_NODE=0.
+//   Stays enabled in every shipped build. The host starts the engine, forge, browser and speech helpers
+//   with the app's own Electron binary under ELECTRON_RUN_AS_NODE=1 (apps/desktop/src/backend/*HelperEnv.ts,
+//   crates/goat2-host-speech/src/speech/helper.rs). Measured on Electron 45.5.0 (scripts/prove-electron-fuses.ts,
+//   case run-as-node-off): with the fuse off that launch starts the app instead of the helper, so turning it
+//   off needs a separate signed Node runtime or helpers moved to utilityProcess first (docs/backlog/P2.md).
+//   scripts/build-dev-app.sh refuses GOAT2_ELECTRON_RUN_AS_NODE=0; runAsNode:false stays for that proof.
 import {
   FuseState,
   FuseV1Options,
@@ -27,7 +29,7 @@ export const ELECTRON_FUSE_SENTINEL = "dL7pKGdnNz796PbbjQWNKmHXBZaB9tsX";
 export interface ElectronFusePolicyOptions {
   /** Keeps EnableNodeCliInspectArguments enabled for deliberate Dev debugging builds (GOAT2_DEV_INSPECT=1). */
   readonly allowDevInspect?: boolean;
-  /** Decision B1: keeps RunAsNode enabled for engineHelperEnv.ts unless explicitly turned off (GOAT2_ELECTRON_RUN_AS_NODE=0). */
+  /** Decision B1: RunAsNode stays enabled for the Node-mode helpers; false only for scripts/prove-electron-fuses.ts. */
   readonly runAsNode?: boolean;
 }
 
@@ -50,7 +52,7 @@ export const ELECTRON_FUSE_SPECS: readonly ElectronFuseSpec[] = [
     name: "RunAsNode",
     category: "decision-b1",
     expected: (policy) => policy.runAsNode,
-    rationale: "Decision B1: configurable (default enabled) for engineHelperEnv.ts until measured",
+    rationale: "Decision B1: enabled; the engine, forge, browser and speech helpers run as the app's binary in Node mode",
   },
   {
     option: FuseV1Options.EnableCookieEncryption,

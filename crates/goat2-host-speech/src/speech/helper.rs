@@ -49,6 +49,9 @@ struct HelperProc {
     /// The engine's pid, which leads its Unix process group; Windows ends the job instead.
     #[cfg(unix)]
     pid: Option<u32>,
+    /// Records the engine's process group in host.json while it lives: on EOF the engine finishes
+    /// its queued requests first, so a stuck one would keep it alive after a SIGKILLed host (A9).
+    _group: Option<goat2_engine_api::owned_groups::OwnedGroup>,
 }
 
 impl HelperProc {
@@ -234,11 +237,23 @@ impl HelperSpeechBackend {
                 goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn())
             })
             .map_err(|_| failed("Could not start speech engine."))?;
+        let (group, not_recorded) = match goat2_engine_api::owned_groups::register_child(&child) {
+            Ok(group) => (group, None),
+            Err(e) => (None, Some(e)),
+        };
         let registration = self.procs.register(HelperProc {
             tree,
             #[cfg(unix)]
             pid: child.id(),
+            _group: group,
         });
+        if let Some(e) = not_recorded {
+            // Unrecorded, it would outlive a SIGKILLed host (A9): end its group now (dropping the
+            // registration kills it; the child is reaped on drop).
+            tracing::warn!(error = %e, "speech engine stopped: process group not recorded");
+            drop(registration);
+            return Err(failed("Could not start speech engine."));
+        }
         let stdin = child
             .stdin
             .take()

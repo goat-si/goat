@@ -7,13 +7,14 @@
 // EnableEmbeddedAsarIntegrityValidation: on Windows Electron checks resources\app.asar against the exe's
 // Integrity/ElectronAsar resource, so fuseDesktopExecutable writes that resource first. Linux Electron has no ASAR
 // integrity check; the fuse is set anyway so every platform ships one wire.
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { applyElectronFuses } from "../../apps/desktop/scripts/set-electron-fuses.ts";
 import {
   ELECTRON_FUSE_SENTINEL,
+  expectedElectronFuseStates,
   readElectronFuseWire,
   resolveElectronFusePolicy,
   type ResolvedElectronFusePolicy,
@@ -24,7 +25,7 @@ import {
   readWindowsAsarIntegrity,
   writeWindowsAsarIntegrity,
 } from "../../apps/desktop/scripts/windows-asar-integrity.ts";
-import { verifyFuseWireStates } from "../verify-electron-fuses.ts";
+import { asarIntegrityFromInfoPlist, verifyAsarBundleIntegrity, verifyFuseWireStates } from "../verify-electron-fuses.ts";
 import type { CrossPlatform } from "./release-types.ts";
 
 export const RELEASE_ELECTRON_FUSE_POLICY: ResolvedElectronFusePolicy = resolveElectronFusePolicy({ allowDevInspect: false, runAsNode: true });
@@ -47,6 +48,18 @@ export async function fuseDesktopExecutable(platform: CrossPlatform, appDir: str
   await applyElectronFuses(exePath, RELEASE_ELECTRON_FUSE_POLICY);
 }
 
+/** Reads the fuse wire at path (an exe, or a macOS .app whose wire is in its Electron Framework) against the release policy. */
+async function auditReleaseFuseWire(path: string, checks: string[], issues: string[]): Promise<void> {
+  try {
+    const wire = await readElectronFuseWire(path);
+    const audit = verifyFuseWireStates(wire, { allowDevInspect: false, expectRunAsNode: "enabled" });
+    issues.push(...audit.issues.map((issue) => `Electron fuse ${issue}`));
+    if (audit.ok) checks.push(`Electron fuses: ${audit.checks.map((c) => `${c.name}=${c.actual}`).join(", ")}`);
+  } catch (error) {
+    issues.push(`Electron fuse wire unreadable (sentinel ${ELECTRON_FUSE_SENTINEL}): ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
 /**
  * Verifies a Linux or Windows desktop app folder: every managed fuse in its release state, the app loads only from
  * resources/app.asar (no unpacked resources/app, no default_app.asar) and, on Windows, the exe's integrity resource
@@ -55,14 +68,7 @@ export async function fuseDesktopExecutable(platform: CrossPlatform, appDir: str
 export async function verifyDesktopFuses(platform: CrossPlatform, appDir: string, exePath: string): Promise<DesktopFuseReport> {
   const checks: string[] = [];
   const issues: string[] = [];
-  try {
-    const wire = await readElectronFuseWire(exePath);
-    const audit = verifyFuseWireStates(wire, { allowDevInspect: false, expectRunAsNode: "enabled" });
-    issues.push(...audit.issues.map((issue) => `Electron fuse ${issue}`));
-    if (audit.ok) checks.push(`Electron fuses: ${audit.checks.map((c) => `${c.name}=${c.actual}`).join(", ")}`);
-  } catch (error) {
-    issues.push(`Electron fuse wire unreadable (sentinel ${ELECTRON_FUSE_SENTINEL}): ${error instanceof Error ? error.message : String(error)}`);
-  }
+  await auditReleaseFuseWire(exePath, checks, issues);
 
   const asarPath = appAsarPath(appDir);
   if (existsSync(join(appDir, "resources", "app"))) issues.push("unpacked resources/app folder ships beside OnlyLoadAppFromAsar");
@@ -111,8 +117,67 @@ export async function checkDesktopFuses(
   for (const check of report.checks) params.checks.push(`${params.label}: ${check}`);
 }
 
+/**
+ * macOS: verifies a shipped .app (from the DMG or the ZIP) the way verifyDesktopFuses checks Linux and Windows: every
+ * managed fuse in its release state (Electron keeps the wire in Contents/Frameworks/Electron Framework.framework), the
+ * app loads only from Contents/Resources/app.asar (no unpacked Resources/app, no default_app.asar) and Info.plist
+ * ElectronAsarIntegrity names that archive's SHA-256 header hash. infoPlist: the bundle's parsed Info.plist, or null
+ * when it could not be read (already reported by the caller).
+ */
+export async function verifyMacDesktopFuses(appPath: string, infoPlist: Readonly<Record<string, unknown>> | null): Promise<DesktopFuseReport> {
+  const checks: string[] = [];
+  const issues: string[] = [];
+  await auditReleaseFuseWire(appPath, checks, issues);
+  const integrity = infoPlist === null ? { error: "Info.plist unreadable" } : asarIntegrityFromInfoPlist(infoPlist, "Resources/app.asar");
+  const asar = verifyAsarBundleIntegrity(appPath, integrity);
+  if (asar.ok) checks.push(`ASAR integrity: Resources/app.asar ${ASAR_INTEGRITY_ALGORITHM}=${asar.actualHeaderHash ?? "none"}`);
+  else issues.push(...asar.issues.map((issue) => `ASAR integrity: ${issue}`));
+  return { ok: issues.length === 0, checks, issues };
+}
+
+/** verify-release-artifacts (macOS): runs verifyMacDesktopFuses and adds its issues and checks under label. */
+export async function checkMacDesktopFuses(
+  params: { readonly appPath: string; readonly infoPlist: Readonly<Record<string, unknown>> | null; readonly label: string; readonly problems: string[]; readonly checks: string[] },
+): Promise<void> {
+  const report = await verifyMacDesktopFuses(params.appPath, params.infoPlist);
+  for (const issue of report.issues) params.problems.push(`${params.label}: ${issue}`);
+  for (const check of report.checks) params.checks.push(`${params.label}: ${check}`);
+}
+
 /** Electron 45's V1 fuse wire as shipped, before any flip (one byte per FuseV1Options index, "1" on, "0" off). */
 export const STOCK_ELECTRON_FUSE_WIRE = "101100011";
+
+/** Test fixture: the stock wire with every managed fuse in its release state. */
+export function releaseElectronFuseWire(): string {
+  const wire = STOCK_ELECTRON_FUSE_WIRE.split("");
+  for (const item of expectedElectronFuseStates(RELEASE_ELECTRON_FUSE_POLICY)) wire[item.spec.option] = item.expectedBoolean ? "1" : "0";
+  return wire.join("");
+}
+
+/**
+ * Test fixture: the Electron pieces of a macOS .app as build-dev-app.sh leaves them: an Electron Framework binary
+ * carrying a fuse wire (the release one unless wire is given) and a real Contents/Resources/app.asar. Returns the
+ * archive's header hash for Info.plist ElectronAsarIntegrity (macAsarIntegrityPlistEntry).
+ */
+export function stageMacAppFuseFixture(appDir: string, binary: Buffer, wire: string = releaseElectronFuseWire()): string {
+  const framework = join(appDir, "Contents", "Frameworks", "Electron Framework.framework");
+  mkdirSync(framework, { recursive: true });
+  writeFileSync(join(framework, "Electron Framework"), withElectronFuseWire(binary, "linux", wire));
+  const resources = join(appDir, "Contents", "Resources");
+  mkdirSync(resources, { recursive: true });
+  const src = mkdtempSync(join(tmpdir(), "goat2-mac-asar-src-"));
+  try {
+    writeFileSync(join(src, "package.json"), JSON.stringify({ name: "goat2-stable", main: "dist/main.js" }));
+    return packDirectoryToAsar(src, join(resources, "app.asar")).headerHash;
+  } finally {
+    rmSync(src, { recursive: true, force: true });
+  }
+}
+
+/** Test fixture: the Info.plist XML entry stageMacAppFuseFixture's archive needs. */
+export function macAsarIntegrityPlistEntry(headerHash: string): string {
+  return `<key>ElectronAsarIntegrity</key><dict><key>Resources/app.asar</key><dict><key>algorithm</key><string>${ASAR_INTEGRITY_ALGORITHM}</string><key>hash</key><string>${headerHash}</string></dict></dict>`;
+}
 
 /**
  * Test fixture: puts an Electron fuse wire into a minimal binary from verify-binary-format.ts. ELF: appended. PE
