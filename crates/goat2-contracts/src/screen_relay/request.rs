@@ -3,6 +3,7 @@
 use super::*;
 
 /// What the host asks the desktop to do with a thread's tabs, tagged by op.
+// discipline-allow: suppression-reason preserve the existing public request variant fields.
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(
