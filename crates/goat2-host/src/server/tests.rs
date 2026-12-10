@@ -390,9 +390,11 @@ fn the_real_engine_registers_codex_claude_and_the_acp_drivers() {
         owner_id: None,
     };
     let real = super::built_in_factories(&cfg(EngineChoice::Codex), dir.path());
-    // Codex, Claude, the ACP engines and the SDK engines that need no helper (Pi, OmO) always register;
-    // Cursor, OpenCode and Muse only when GOAT2_ENGINE_HELPER_ENTRY is set (engine::sdk tests
-    // cover both cases without reading this process's environment).
+    // Codex, Claude, the ACP engines and the SDK engines always register. Cursor, OpenCode and Muse
+    // run on their native Rust drivers by default (Node Exit EH-1), so they register with no
+    // engine helper; only a switch set to `0` with no GOAT2_ENGINE_HELPER_ENTRY drops one
+    // (engine::sdk tests cover each case without reading this process's environment).
+    let native = crate::engine::sdk::NativeEngines::from_env();
     let helper = std::env::var_os("GOAT2_ENGINE_HELPER_ENTRY").is_some();
     let mut expected = vec![
         "antigravity",
@@ -403,10 +405,16 @@ fn the_real_engine_registers_codex_claude_and_the_acp_drivers() {
         "omo",
         "pi",
     ];
-    if helper {
-        expected.extend(["cursor", "muse", "opencode"]);
-        expected.sort();
+    for (kind, on) in [
+        ("cursor", native.cursor),
+        ("muse", native.muse),
+        ("opencode", native.opencode),
+    ] {
+        if on || helper {
+            expected.push(kind);
+        }
     }
+    expected.sort();
     assert_eq!(
         real.keys().map(String::as_str).collect::<Vec<_>>(),
         expected

@@ -44,6 +44,23 @@ impl NativeEngines {
             opencode: goat2_engine_opencode::native_switch_on(),
         }
     }
+
+    /// True when some engine is switched back to the engine helper.
+    pub fn needs_helper(self) -> bool {
+        !(self.cursor && self.muse && self.opencode)
+    }
+}
+
+/// The engine helper launch for [sdk_factories], resolved only when an engine still runs on it.
+pub fn helper_launch_for(
+    native: NativeEngines,
+    resolve: impl FnOnce() -> Option<HelperLaunch>,
+) -> Option<HelperLaunch> {
+    if native.needs_helper() {
+        resolve()
+    } else {
+        None
+    }
 }
 
 /// The SDK engines, keyed by driver kind (v1 ProviderDriverKind slug) for the host's factory
@@ -258,13 +275,15 @@ mod tests {
     };
 
     #[test]
-    fn the_native_muse_switch_is_exactly_one() {
+    fn the_native_muse_switch_is_on_unless_explicitly_off() {
         use std::ffi::OsStr;
-        assert!(muse_native_selected(Some(OsStr::new("1"))));
-        for value in ["0", "true", "yes", " 1", ""] {
+        for value in ["1", "true", "yes", " 1", ""] {
+            assert!(muse_native_selected(Some(OsStr::new(value))), "{value:?}");
+        }
+        for value in ["0", "false", "no", "off", " Off "] {
             assert!(!muse_native_selected(Some(OsStr::new(value))), "{value:?}");
         }
-        assert!(!muse_native_selected(None));
+        assert!(muse_native_selected(None));
     }
 
     #[test]

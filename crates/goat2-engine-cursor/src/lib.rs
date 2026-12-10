@@ -55,13 +55,13 @@ pub fn native_enabled_from_env() -> bool {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn the_switch_takes_only_truthy_values() {
-        for on in ["1", "true", "TRUE", " yes ", "On"] {
+    fn the_switch_is_on_by_default_and_only_an_explicit_off_turns_it_off() {
+        for on in ["1", "true", "TRUE", " yes ", "On", "", "native", "2"] {
             assert!(super::native_enabled(Some(on)), "{on}");
         }
-        for off in ["", "0", "false", "no", "native", "2"] {
+        for off in ["0", "false", "FALSE", " no ", "off", "Off"] {
             assert!(!super::native_enabled(Some(off)), "{off}");
         }
-        assert!(!super::native_enabled(None));
+        assert!(super::native_enabled(None));
     }
 }

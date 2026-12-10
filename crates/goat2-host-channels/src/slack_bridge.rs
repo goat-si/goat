@@ -403,10 +403,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_native_switch_is_opt_in() {
-        assert!(native_switch_on(Some("1")));
-        assert!(native_switch_on(Some(" true ")));
-        for off in [None, Some(""), Some("0"), Some("false"), Some("yes")] {
+    fn the_native_switch_is_on_unless_explicitly_off() {
+        for on in [None, Some(""), Some("1"), Some(" true "), Some("yes"), Some("on")] {
+            assert!(native_switch_on(on), "{on:?}");
+        }
+        for off in [Some("0"), Some("false"), Some(" FALSE "), Some("no"), Some("off")] {
             assert!(!native_switch_on(off), "{off:?}");
         }
     }

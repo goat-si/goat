@@ -41,15 +41,17 @@ pub fn native_switch_value(value: Option<&std::ffi::OsStr>) -> bool {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn only_exactly_one_turns_the_native_driver_on() {
+    fn the_native_driver_is_on_unless_explicitly_switched_off() {
         use std::ffi::OsStr;
-        assert!(super::native_switch_value(Some(OsStr::new("1"))));
-        for off in ["", "0", "true", " 1", "yes"] {
+        for on in ["1", "", "true", " 1", "yes", "on"] {
+            assert!(super::native_switch_value(Some(OsStr::new(on))), "{on:?}");
+        }
+        for off in ["0", " 0 ", "false", "False", "no", "off", "OFF"] {
             assert!(
                 !super::native_switch_value(Some(OsStr::new(off))),
                 "{off:?}"
             );
         }
-        assert!(!super::native_switch_value(None));
+        assert!(super::native_switch_value(None));
     }
 }
