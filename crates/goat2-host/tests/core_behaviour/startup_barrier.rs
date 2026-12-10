@@ -195,3 +195,49 @@ async fn a_failed_recovery_keeps_queued_runs_and_commands_closed() {
     assert_eq!(accepted_for(&t, &id, "sb-queued"), 1);
     drop(keep);
 }
+
+/// P4-B: recovery starts the inbox feed, after the listener answers, so a subscribe_inbox sent
+/// while recovery runs is neither refused nor answered before it (settings read meanwhile), and
+/// it gets the list once recovery ran.
+#[tokio::test]
+async fn subscribe_inbox_while_recovering_gets_the_list_once_recovery_ran() {
+    use futures_util::SinkExt;
+    use tokio_tungstenite::tungstenite::Message;
+    let keep = tempfile::tempdir().unwrap();
+    let (t, settled) = open_recovering(keep.path());
+    let url = serve_cards(&t.host).await;
+    let (mut ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+    for frame in [
+        serde_json::json!({"type":"subscribe_inbox","subId":"in"}),
+        serde_json::json!({"type":"subscribe_settings","subId":"probe"}),
+    ] {
+        ws.send(Message::text(frame.to_string())).await.unwrap();
+    }
+    loop {
+        let frame = next_frame(&mut ws).await;
+        assert_ne!(
+            frame["subId"], "in",
+            "nothing for the inbox while recovering: {frame}"
+        );
+        if frame["subId"] == "probe" {
+            break;
+        }
+    }
+    let barrier = &t.host.scheduler().startup;
+    eventually("the inbox subscription waits for recovery", || {
+        barrier.waiting() == 1
+    })
+    .await;
+    assert_eq!(barrier.phase(), StartupPhase::Recovering);
+
+    t.host.start(&settled).await.unwrap();
+    let inbox = loop {
+        let frame = next_frame(&mut ws).await;
+        if frame["subId"] == "in" {
+            break frame;
+        }
+    };
+    assert_eq!(inbox["type"], "inbox", "{inbox}");
+    assert_eq!(inbox["items"], serde_json::json!([]), "{inbox}");
+    drop(keep);
+}
