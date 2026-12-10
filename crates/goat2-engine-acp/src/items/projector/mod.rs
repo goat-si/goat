@@ -452,17 +452,19 @@ impl TurnProjector {
     }
 
     /// v1 appendText (adapter.ts:1509-1537) for the assistant or reasoning segment: another
-    /// `messageId` closes the open one, an open segment without one takes the first later id.
-    /// Returns the segment's item id, and whether a held segment (owner decision G19) is now
-    /// to close: its construct finished at a whitespace or construct boundary, or it took
-    /// [HOLD_MAX_BYTES] since the tool. Text deltas are appended whole.
+    /// `messageId` closes the open one once intervening work happened (or for reasoning), while
+    /// consecutive assistant `messageId`s with no intervening tool coalesce into one seamless
+    /// reply so multi-step ACP responses are never split and folded. Returns the segment's item
+    /// id, the live delta text to broadcast (omitted while only leading whitespace has arrived so
+    /// whitespace-only segments never leak an orphaned live stream), and whether a held segment
+    /// (owner decision G19) is now to close.
     fn append_segment(
         &mut self,
         reasoning: bool,
         text: &str,
         message_id: Option<String>,
         out: &mut Vec<EngineEvent>,
-    ) -> (ItemId, bool) {
+    ) -> (ItemId, Option<String>, bool) {
         let current = if reasoning {
             &self.reasoning
         } else {
@@ -471,7 +473,14 @@ impl TurnProjector {
         let switches = current.as_ref().is_some_and(
             |s| matches!((&s.message_id, &message_id), (Some(open), Some(new)) if open != new),
         );
-        if switches {
+        let split_on_switch = switches
+            && (reasoning
+                || self
+                    .assistant
+                    .as_ref()
+                    .is_some_and(|segment| segment.work_intervened));
+        let coalesce_switch = switches && !split_on_switch;
+        if split_on_switch {
             if reasoning {
                 self.close_reasoning(out);
             } else {
@@ -493,6 +502,7 @@ impl TurnProjector {
                 ordinal: None,
                 scan: MarkdownScan::new(),
                 held: None,
+                work_intervened: false,
             });
             if reasoning {
                 self.reasoning = segment;
@@ -500,6 +510,23 @@ impl TurnProjector {
                 self.assistant = segment;
             }
         }
+        let effective_text = if coalesce_switch
+            && let Some(segment) = self.assistant.as_ref()
+            && segment.text.ends_with("\n\n")
+            && let Some(trimmed) = text.strip_prefix("\n\n")
+        {
+            trimmed
+        } else {
+            text
+        };
+        let had_visible = {
+            let segment = if reasoning {
+                &self.reasoning
+            } else {
+                &self.assistant
+            };
+            !segment.as_ref().expect("segment").text.trim().is_empty()
+        };
         let needs_ordinal = {
             let segment = if reasoning {
                 &self.reasoning
@@ -507,7 +534,8 @@ impl TurnProjector {
                 &self.assistant
             };
             let segment = segment.as_ref().expect("segment");
-            segment.ordinal.is_none() && !(segment.text.trim().is_empty() && text.trim().is_empty())
+            segment.ordinal.is_none()
+                && !(segment.text.trim().is_empty() && effective_text.trim().is_empty())
         };
         let ordinal = needs_ordinal.then(|| self.take_ordinal());
         let segment = if reasoning {
@@ -516,7 +544,7 @@ impl TurnProjector {
             self.assistant.as_mut()
         }
         .expect("segment");
-        if segment.message_id.is_none() {
+        if coalesce_switch || segment.message_id.is_none() {
             segment.message_id = message_id;
         }
         if segment.message_id.is_some() {
@@ -526,17 +554,27 @@ impl TurnProjector {
         if ordinal.is_some() {
             segment.ordinal = ordinal;
         }
-        segment.text.push_str(text);
-        segment.scan.feed(text);
+        segment.text.push_str(effective_text);
+        segment.scan.feed(effective_text);
+        let has_visible = !segment.text.trim().is_empty();
+        let delta = if !has_visible {
+            None
+        } else if !had_visible {
+            Some(segment.text.clone())
+        } else if effective_text.is_empty() {
+            None
+        } else {
+            Some(effective_text.to_owned())
+        };
         let release = segment.held.as_mut().is_some_and(|held| {
-            *held += text.len();
+            *held += effective_text.len();
             *held >= HOLD_MAX_BYTES || (!segment.scan.unfinished() && segment.scan.at_boundary())
         });
         let item_id = segment.item_id.clone();
-        if !reasoning && !text.trim().is_empty() {
+        if !reasoning && !effective_text.trim().is_empty() {
             self.assistant_text_seq += 1;
         }
-        (item_id, release)
+        (item_id, delta, release)
     }
 
     /// Monotonic sequence of non-empty assistant text chunks observed in this turn.

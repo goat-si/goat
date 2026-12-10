@@ -379,6 +379,9 @@ macro_rules! host_frame_vcs_runtime {
             /// revoked externally (e.g. tab closed, desktop takeover, or disconnect cleanup).
             LiveViewControlChanged {
                 control: crate::LiveViewControlState,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                machine: Option<crate::MachineRef>,
             },
         }
     };

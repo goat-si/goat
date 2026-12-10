@@ -2,7 +2,9 @@
 // whenever that thread has an active browser tab or live agent cursor space.
 // Supports pure Fragment attachment via threadKey (preserving strict <ul> > <li> markup),
 // keyboard focus/blur support, mutual exclusion across nested launch-group rows, real per-thread
-// environmentId resolution, and coordinate-free cursor subscriptions.
+// environmentId resolution, and coordinate-free cursor subscriptions. While its card is pending or open the row owns
+// the sidebar's one hover surface (components/sidebar/sidebarHoverSurface.ts): the row's details tooltip stays closed,
+// a control in the row with its own tooltip takes over (the card closes), and back on the row body the card returns.
 import { scopeThreadRef, scopedThreadKey } from "@goat2/client/scoped-refs";
 import { EnvironmentId, ThreadId } from "@goat/contracts";
 import {
@@ -21,6 +23,11 @@ import { useLatestRef } from "../../../../lib/useLatest.ts";
 import { useRenderPhase } from "../../../../lib/renderPhase.ts";
 import { useShallow } from "zustand/react/shallow";
 import { useRightPanelStore, type RightPanelSurface } from "../../../rightPanelStore";
+import {
+  claimSidebarHoverPreview,
+  isSidebarRowControlTarget,
+  releaseSidebarHoverPreview,
+} from "../../components/sidebar/sidebarHoverSurface";
 import { useGoat2BrowserTabsStore } from "../../previewStateStore";
 import { useThreadAgentCursorSummary } from "../browser/agentCursorStore";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
@@ -135,6 +142,14 @@ export function SidebarThreadHoverPreview(props: SidebarThreadHoverPreviewProps)
     enabled,
     dismissKey: `${isActive}:${dragging}`,
     group: "sidebar",
+    onActivate: (close) =>
+      claimSidebarHoverPreview({
+        rowKey: resolvedThreadKey,
+        row: () => triggerRef.current,
+        card: () => cardRef.current,
+        close,
+      }),
+    onDeactivate: () => releaseSidebarHoverPreview(resolvedThreadKey),
   });
 
   const measureAnchor = (element?: HTMLElement | null) => {
@@ -159,6 +174,7 @@ export function SidebarThreadHoverPreview(props: SidebarThreadHoverPreviewProps)
   const latestHandlersRef = useLatestRef({
     enabled,
     open: hover.open,
+    isActive: hover.isActive,
     onTriggerEnter: hover.onTriggerEnter,
     onTriggerLeave: hover.onTriggerLeave,
     closeImmediately: hover.closeImmediately,
@@ -184,11 +200,13 @@ export function SidebarThreadHoverPreview(props: SidebarThreadHoverPreviewProps)
       targetEl.removeAttribute("data-sidebar-hover-preview-trigger");
     }
 
-    const onPointerEnter = (event: PointerEvent) => {
+    // Also on pointerover: coming back from a row control to the row body brings the card back.
+    const onPointerOver = (event: PointerEvent) => {
       const h = latestHandlersRef.current;
       if (!h.enabled || isNestedPreviewTarget(event.target, targetEl)) return;
-      event.stopPropagation();
-      h.measureAnchor(targetEl);
+      if (isSidebarRowControlTarget(event.target, targetEl)) return;
+      // An open or pending card keeps its place; entering again only cancels a pending close.
+      if (!h.isActive()) h.measureAnchor(targetEl);
       h.onTriggerEnter();
     };
     const onPointerLeave = (event: PointerEvent) => {
@@ -208,6 +226,11 @@ export function SidebarThreadHoverPreview(props: SidebarThreadHoverPreviewProps)
     const onFocusIn = (event: FocusEvent) => {
       const h = latestHandlersRef.current;
       if (!h.enabled || pointerDownInsideRef.current || isNestedPreviewTarget(event.target, targetEl)) return;
+      if (isSidebarRowControlTarget(event.target, targetEl)) {
+        // A focused row control names itself with its own tooltip.
+        if (h.isActive()) h.closeImmediately();
+        return;
+      }
       event.stopPropagation();
       h.measureAnchor(targetEl);
       h.onTriggerEnter();
@@ -220,13 +243,15 @@ export function SidebarThreadHoverPreview(props: SidebarThreadHoverPreviewProps)
       latestHandlersRef.current.closeImmediately();
     };
 
-    targetEl.addEventListener("pointerenter", onPointerEnter);
+    targetEl.addEventListener("pointerenter", onPointerOver);
+    targetEl.addEventListener("pointerover", onPointerOver);
     targetEl.addEventListener("pointerleave", onPointerLeave);
     targetEl.addEventListener("pointerdown", onPointerDown);
     targetEl.addEventListener("focusin", onFocusIn);
     targetEl.addEventListener("focusout", onFocusOut);
     return () => {
-      targetEl.removeEventListener("pointerenter", onPointerEnter);
+      targetEl.removeEventListener("pointerenter", onPointerOver);
+      targetEl.removeEventListener("pointerover", onPointerOver);
       targetEl.removeEventListener("pointerleave", onPointerLeave);
       targetEl.removeEventListener("pointerdown", onPointerDown);
       targetEl.removeEventListener("focusin", onFocusIn);

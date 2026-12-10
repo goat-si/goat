@@ -6,6 +6,7 @@
 import type { AssetResource, EnvironmentId } from "@goat/contracts";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { useOptionalHostClient } from "../../../host/HostProvider.tsx";
+import { onClearHostedAssetBlobs } from "../../../hosted/hostedHttp.ts";
 import type { AssetUrlState } from "./assetUrls.ts";
 import { mintThreadAssetUrl, type MintedAssetUrl } from "../goat2/timeline/assetUrl.ts";
 import { useTimelineThreadId } from "../goat2/timeline/threadContext.ts";
@@ -18,6 +19,9 @@ const MAX_CACHED = 200;
 /** A minted URL and the client's disconnect count when it was minted: any later disconnect may be a host restart. */
 type CachedAssetUrl = MintedAssetUrl & { readonly disconnects: number };
 const cache = new Map<string, CachedAssetUrl>();
+onClearHostedAssetBlobs(() => {
+  cache.clear();
+});
 const clientIds = new WeakMap<object, number>();
 let nextClientId = 0;
 const noSubscribe = () => () => {};

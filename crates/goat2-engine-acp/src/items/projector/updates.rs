@@ -23,13 +23,15 @@ impl TurnProjector {
                     return;
                 };
                 self.close_reasoning(out);
-                let (item_id, release) =
+                let (item_id, delta, release) =
                     self.append_segment(false, &text, chunk_message_id(update), out);
-                out.push(EngineEvent::TextDelta {
-                    turn_id: self.turn_id.clone(),
-                    item_id,
-                    text,
-                });
+                if let Some(delta) = delta {
+                    out.push(EngineEvent::TextDelta {
+                        turn_id: self.turn_id.clone(),
+                        item_id,
+                        text: delta,
+                    });
+                }
                 if release {
                     self.close_assistant(out);
                 }
@@ -39,25 +41,36 @@ impl TurnProjector {
                     return;
                 };
                 self.close_assistant(out);
-                let (item_id, release) =
+                let (item_id, delta, release) =
                     self.append_segment(true, &text, chunk_message_id(update), out);
-                // Reasoning streams as reasoning (live UI, side chat), never as assistant text.
-                out.push(EngineEvent::ContentDelta {
-                    turn_id: self.turn_id.clone(),
-                    item_id,
-                    stream_kind: ContentStreamKind::ReasoningText,
-                    text,
-                });
+                if let Some(delta) = delta {
+                    // Reasoning streams as reasoning (live UI, side chat), never as assistant text.
+                    out.push(EngineEvent::ContentDelta {
+                        turn_id: self.turn_id.clone(),
+                        item_id,
+                        stream_kind: ContentStreamKind::ReasoningText,
+                        text: delta,
+                    });
+                }
                 if release {
                     self.close_reasoning(out);
                 }
             }
             "tool_call" | "tool_call_update" => {
-                self.close_unnamed_segments(out);
+                let Some(id) = text_field(update, "toolCallId") else {
+                    return;
+                };
+                let already_projected =
+                    self.tool_ordinals.contains_key(&id) || self.written_tools.contains(&id);
+                if !already_projected {
+                    self.close_unnamed_segments(out);
+                    if let Some(assistant) = self.assistant.as_mut() {
+                        assistant.work_intervened = true;
+                    }
+                }
                 if self.observe_tool_call(update).is_none() {
                     return;
                 }
-                let id = text_field(update, "toolCallId").unwrap_or_default();
                 self.after_tool_update(&id, out);
             }
             // v1 `trackChunkPaths` (autoAcceptEdits.ts:177-182, adapter.ts:4016-4023): a content
@@ -214,7 +227,7 @@ impl TurnProjector {
             && self
                 .assistant
                 .as_ref()
-                .is_some_and(|segment| segment.held.is_none() && !segment.scan.unfinished()))
+                .is_some_and(|segment| segment.held.is_none()))
         .then_some(goat2_contracts::AssistantMessagePhase::FinalAnswer);
         self.close_assistant_with_phase(final_phase, out);
         for index in 0..self.tools.len() {
@@ -241,9 +254,17 @@ impl TurnProjector {
     }
 }
 
-/// Text of an ACP content block (v1 `acpContentBlockDisplayText` for text blocks).
+/// Text of an ACP content block or ACP v2 array of content blocks (v1 `acpContentBlockDisplayText`).
 pub fn content_text(content: Option<&Value>) -> Option<String> {
     let content = content?;
+    if let Some(items) = content.as_array() {
+        let joined: Vec<String> = items.iter().filter_map(content_block_text).collect();
+        return (!joined.is_empty()).then(|| joined.join("\n"));
+    }
+    content_block_text(content)
+}
+
+fn content_block_text(content: &Value) -> Option<String> {
     match content.get("type").and_then(Value::as_str) {
         Some("text") | None => content
             .get("text")

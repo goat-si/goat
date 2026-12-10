@@ -50,7 +50,7 @@
   "deviceUi.refreshDevices": "Refresh devices",
   "deviceUi.remoteAlsoRunning": "Also running on {machine}",
   "deviceUi.remoteDisabled": "Device support is off on {machine}.",
-  "deviceUi.remoteIntro": "This thread runs on {machine}. Live video and control stay there; open this thread on {machine} to watch or steer a device.",
+  "deviceUi.remoteIntro": "This thread runs on {machine}. Live screen frames and touch or button input relay directly to that device.",
   "deviceUi.remoteKindAndroidDevice": "Android device",
   "deviceUi.remoteKindAndroidEmulator": "Android Emulator",
   "deviceUi.remoteKindIosDevice": "iOS device",

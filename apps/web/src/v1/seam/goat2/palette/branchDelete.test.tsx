@@ -13,7 +13,7 @@ import { toastManager } from "../../../components/ui/toast";
 import { V1Boundary } from "../../V1Boundary.tsx";
 import { setGoat2HostProjects } from "../newThreadDraft";
 import { setGoat2RefsClient } from "../../state/vcs";
-import { BranchPickerDeletableItem } from "./branchDelete";
+import { BranchPickerDeletableItem, useCommandPaletteDeleteBranchItem } from "./branchDelete";
 import { clearPalettePortStateForTests } from "./palettePort";
 import { V1CommandPalette, type V1CommandPaletteProps } from "./V1CommandPalette";
 
@@ -738,5 +738,30 @@ describe("Branch Delete UI (BranchPickerDeletableItem + Command Palette Delete b
     }
     await flush();
     expect(document.activeElement).toBe(searchInput);
+  });
+
+  it("F-1: forwards remote threadId to list_refs when loading Command Palette Delete branch items", async () => {
+    const h = makeHarness();
+    h.open();
+    setGoat2RefsClient(h.client);
+    function Probe() {
+      useCommandPaletteDeleteBranchItem({ open: true, cwd: "/srv/repo", threadId: "studio-node::thr_r1" });
+      return null;
+    }
+    await act(async () => {
+      root.render(
+        <V1Boundary>
+          <Probe />
+        </V1Boundary>,
+      );
+    });
+    await flush();
+    const listReq = h.sent.find((f) => f.type === "list_refs");
+    expect(listReq).toMatchObject({
+      type: "list_refs",
+      cwd: "/srv/repo",
+      threadId: "studio-node::thr_r1",
+      refKind: "local",
+    });
   });
 });

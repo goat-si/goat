@@ -701,18 +701,18 @@ describe("verifyPlatformArtifacts server archive pieces", () => {
       );
       assert.equal(ok.ok, true);
       assert.ok(ok.checks.some((c) => c.includes("forge-helper/dist/main.js")), ok.checks.join("\n"));
-      assert.ok(ok.checks.some((c) => c.includes("speech-helper/dist/main.js")), ok.checks.join("\n"));
+      assert.ok(ok.checks.some((c) => c.includes("speech-engine/libtranscribe.so")), ok.checks.join("\n"));
       assert.ok(ok.checks.some((c) => c.includes("node/bin/node --version (v26.12.1)")), ok.checks.join("\n"));
 
       await assert.rejects(() =>
         verifyPlatformArtifacts(
           { platform: "linux", arch: "x64", dir, version: STABLE_VERSION, channel: "stable", sha: TEST_SHA, reportPath: join(work, "missing.json") },
-          createMockPlatformRunner({ ...base, omitServerPieces: ["forge-helper/dist/main.js", "speech-helper/dist/main.js", "node/bin/node", "hc", "engine-helper/node_modules/"] }),
+          createMockPlatformRunner({ ...base, omitServerPieces: ["forge-helper/dist/main.js", "speech-engine/libtranscribe.so", "node/bin/node", "hc", "engine-helper/node_modules/"] }),
         ),
       );
       const missing = (JSON.parse(await readFile(join(work, "missing.json"), "utf8")) as PlatformVerifyReport).problems.join("\n");
       assert.match(missing, /missing server piece forge-helper\/dist\/main\.js/u);
-      assert.match(missing, /missing server piece speech-helper\/dist\/main\.js/u);
+      assert.match(missing, /missing server piece speech-engine\/libtranscribe\.so/u);
       assert.match(missing, /missing server piece node\/bin\/node/u);
       assert.match(missing, /missing server piece hc/u);
       assert.match(missing, /missing server piece engine-helper\/node_modules\//u);

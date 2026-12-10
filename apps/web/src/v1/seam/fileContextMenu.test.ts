@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { EnvironmentId } from "@goat/contracts";
 import type { AtomRegistry } from "effect/reactivity";
 
+import { threadKey } from "../../host/threadIdentity";
+import { isRemoteThreadKey } from "./editorPreferences";
 import {
   buildFileContextMenuItems,
   resolveFileContextMenuAbsolutePath,
@@ -147,5 +149,12 @@ describe("shellEnvironment.openInEditor seam", () => {
       input: { cwd: "/repo/src/a.ts", editor: "cursor" },
     });
     expect(result._tag).toBe("Failure");
+  });
+
+  it("F-4: identifies remote thread keys so local editor/Finder actions refuse remote paths", () => {
+    expect(isRemoteThreadKey(threadKey("thr_1", { nodeId: "node-studio" }))).toBe(true);
+    expect(isRemoteThreadKey("thr_local")).toBe(false);
+    expect(isRemoteThreadKey(null)).toBe(false);
+    expect(isRemoteThreadKey(undefined)).toBe(false);
   });
 });

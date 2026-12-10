@@ -2,7 +2,7 @@
 // scripts/build-dev-app.sh (apps/desktop/scripts/set-electron-fuses.ts, then scripts/verify-electron-fuses.ts),
 // from the one source apps/desktop/scripts/electron-fuses-config.ts. Release builds never take the
 // GOAT2_DEV_INSPECT / GOAT2_ELECTRON_RUN_AS_NODE overrides: Node inspector off, RunAsNode on (Decision B1: the app
-// still runs its forge, browser and speech helpers with its own exe under ELECTRON_RUN_AS_NODE). A fuse-off build
+// still runs its forge and browser helpers with its own exe under ELECTRON_RUN_AS_NODE). A fuse-off build
 // passes only when every bundled Node helper starts on the Node shipped in resources/node (verifyHelperRuntimes).
 //
 // EnableEmbeddedAsarIntegrityValidation: on Windows Electron checks resources\app.asar against the exe's

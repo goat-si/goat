@@ -224,7 +224,7 @@ function Get-ReleaseText([string]$url, [string]$origin = $url) {
 }
 $cpu = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
 switch ($cpu) { 'AMD64' { $arch = 'x64' } 'ARM64' { $arch = 'arm64' } default { Fail "unsupported CPU $cpu" } }
-$speechServerPieces = @('speech-helper/package.json', 'speech-helper/dist/main.js', 'speech-helper/node_modules/')
+$speechServerPieces = @('speech-engine/contract.json', 'speech-engine/transcribe.dll')
 if ($arch -eq 'x64') { $windowsServerPieces += $speechServerPieces }
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 $versions = Join-Path $Prefix 'versions'

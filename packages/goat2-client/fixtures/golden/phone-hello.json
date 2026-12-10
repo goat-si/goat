@@ -1,0 +1,529 @@
+{
+  "schema": "goat2-golden/1",
+  "domain": "phone-hello",
+  "description": "The first frame of every phone stream (HostFrame phone_hello). The host writes and reads it with its serde rules; the phone decodes it with @goat2/client decodePhoneHello. accept says whether both read it; decoded is the value both read back (text trimmed of ECMAScript whitespace). Protocol version 0 is left out on purpose: the host refuses it, the phone reads it to report an old host.",
+  "vectors": [
+    {
+      "name": "minimal",
+      "frame": {
+        "type": "phone_hello",
+        "hello": {"protocolVersion":1,"minProtocolVersion":1,"capabilities":[],"hostVersion":"1"},
+        "environmentId": "machine-a",
+        "label": "Machine A",
+        "phoneId": "gr2q7gf5lh6pzfdnurnkvputhm"
+      },
+      "accept": true,
+      "decoded": {
+        "type": "phone_hello",
+        "hello": {"protocolVersion":1,"minProtocolVersion":1,"capabilities":[],"hostVersion":"1"},
+        "environmentId": "machine-a",
+        "label": "Machine A",
+        "phoneId": "gr2q7gf5lh6pzfdnurnkvputhm"
+      }
+    },
+    {
+      "name": "protocol range 1 to 3 with capabilities",
+      "frame": {
+        "type": "phone_hello",
+        "hello": {
+          "protocolVersion": 3,
+          "minProtocolVersion": 1,
+          "capabilities": ["push/1","cards_changed"],
+          "hostVersion": "1"
+        },
+        "environmentId": "machine-a",
+        "label": "Machine A",
+        "phoneId": "gr2q7gf5lh6pzfdnurnkvputhm"
+      },
+      "accept": true,
+      "decoded": {
+        "type": "phone_hello",
+        "hello": {
+          "protocolVersion": 3,
+          "minProtocolVersion": 1,
+          "capabilities": ["push/1","cards_changed"],
+          "hostVersion": "1"
+        },
+        "environmentId": "machine-a",
+        "label": "Machine A",
+        "phoneId": "gr2q7gf5lh6pzfdnurnkvputhm"
+      }
+    },
+    {
+      "name": "padded label, host version and capability are trimmed",
+      "frame": {
+        "type": "phone_hello",
+        "hello": {"protocolVersion":1,"minProtocolVersion":1,"capabilities":[" push/1 "],"hostVersion":" 2.1.0 "},
+        "environmentId": "machine-a",
+        "label": "  Machine A ",
+        "phoneId": "gr2q7gf5lh6pzfdnurnkvputhm"
+      },
+      "accept": true,
+      "decoded": {
+        "type": "phone_hello",
+        "hello": {"protocolVersion":1,"minProtocolVersion":1,"capabilities":["push/1"],"hostVersion":"2.1.0"},
+        "environmentId": "machine-a",
+        "label": "Machine A",
+        "phoneId": "gr2q7gf5lh6pzfdnurnkvputhm"
+      }
+    },
+    {
+      "name": "label padded with a tab is trimmed before the control check",
+      "frame": {
+        "type": "phone_hello",
+        "hello": {"protocolVersion":1,"minProtocolVersion":1,"capabilities":[],"hostVersion":"1"},
+        "environmentId": "machine-a",
+        "label": "\tMachine A\t",
+        "phoneId": "gr2q7gf5lh6pzfdnurnkvputhm"
+      },
+      "accept": true,
+      "decoded": {
+        "type": "phone_hello",
+        "hello": {"protocolVersion":1,"minProtocolVersion":1,"capabilities":[],"hostVersion":"1"},
+        "environmentId": "machine-a",
+        "label": "Machine A",
+        "phoneId": "gr2q7gf5lh6pzfdnurnkvputhm"
+      }
+    },
+    {
+      "name": "host version padded with a tab",
+      "frame": {
+        "type": "phone_hello",
+        "hello": {"protocolVersion":1,"minProtocolVersion":1,"capabilities":[],"hostVersion":"2.1.0\t"},
+        "environmentId": "machine-a",
+        "label": "Machine A",
+        "phoneId": "gr2q7gf5lh6pzfdnurnkvputhm"
+      },
+      "accept": false
+    },
+    {
+      "name": "capability padded with a tab",
+      "frame": {
+        "type": "phone_hello",
+        "hello": {"protocolVersion":1,"minProtocolVersion":1,"capabilities":["push/1\t"],"hostVersion":"1"},
+        "environmentId": "machine-a",
+        "label": "Machine A",
+        "phoneId": "gr2q7gf5lh6pzfdnurnkvputhm"
+      },
+      "accept": false
+    },
+    {
+      "name": "owner trust and scopes",
+      "frame": {
+        "type": "phone_hello",
+        "hello": {"protocolVersion":1,"minProtocolVersion":1,"capabilities":[],"hostVersion":"1"},
+        "environmentId": "machine-a",
+        "label": "Machine A",
+        "phoneId": "gr2q7gf5lh6pzfdnurnkvputhm",
+        "trustLevel": "owner",
+        "scopes": ["threads:read","threads:write","a0_b-c:d1_e"]
+      },
+      "accept": true,
+      "decoded": {
+        "type": "phone_hello",
+        "hello": {"protocolVersion":1,"minProtocolVersion":1,"capabilities":[],"hostVersion":"1"},
+        "environmentId": "machine-a",
+        "label": "Machine A",
+        "phoneId": "gr2q7gf5lh6pzfdnurnkvputhm",
+        "trustLevel": "owner",
+        "scopes": ["threads:read","threads:write","a0_b-c:d1_e"]
+      }
+    },
+    {
+      "name": "empty scopes grant nothing and still decode",
+      "frame": {
+        "type": "phone_hello",
+        "hello": {"protocolVersion":1,"minProtocolVersion":1,"capabilities":[],"hostVersion":"1"},
+        "environmentId": "machine-a",
+        "label": "Machine A",
+        "phoneId": "gr2q7gf5lh6pzfdnurnkvputhm",
+        "scopes": []
+      },
+      "accept": true,
+      "decoded": {
+        "type": "phone_hello",
+        "hello": {"protocolVersion":1,"minProtocolVersion":1,"capabilities":[],"hostVersion":"1"},
+        "environmentId": "machine-a",
+        "label": "Machine A",
+        "phoneId": "gr2q7gf5lh6pzfdnurnkvputhm",
+        "scopes": []
+      }
+    },
+    {
+      "name": "push target",
+      "frame": {
+        "type": "phone_hello",
+        "hello": {"protocolVersion":1,"minProtocolVersion":1,"capabilities":[],"hostVersion":"1"},
+        "environmentId": "machine-a",
+        "label": "Machine A",
+        "phoneId": "gr2q7gf5lh6pzfdnurnkvputhm",
+        "push": {"baseUrl":"https://relay.example.test","accountId":"acct-1"}
+      },
+      "accept": true,
+      "decoded": {
+        "type": "phone_hello",
+        "hello": {"protocolVersion":1,"minProtocolVersion":1,"capabilities":[],"hostVersion":"1"},
+        "environmentId": "machine-a",
+        "label": "Machine A",
+        "phoneId": "gr2q7gf5lh6pzfdnurnkvputhm",
+        "push": {"baseUrl":"https://relay.example.test","accountId":"acct-1"}
+      }
+    },
+    {
+      "name": "unknown field from a newer host is ignored",
+      "frame": {
+        "type": "phone_hello",
+        "hello": {"protocolVersion":1,"minProtocolVersion":1,"capabilities":[],"hostVersion":"1"},
+        "environmentId": "machine-a",
+        "label": "Machine A",
+        "phoneId": "gr2q7gf5lh6pzfdnurnkvputhm",
+        "futureField": {"nested":true}
+      },
+      "accept": true,
+      "decoded": {
+        "type": "phone_hello",
+        "hello": {"protocolVersion":1,"minProtocolVersion":1,"capabilities":[],"hostVersion":"1"},
+        "environmentId": "machine-a",
+        "label": "Machine A",
+        "phoneId": "gr2q7gf5lh6pzfdnurnkvputhm"
+      }
+    },
+    {
+      "name": "environment id with dot, underscore and hyphen",
+      "frame": {
+        "type": "phone_hello",
+        "hello": {"protocolVersion":1,"minProtocolVersion":1,"capabilities":[],"hostVersion":"1"},
+        "environmentId": "mac-studio.local_1",
+        "label": "Machine A",
+        "phoneId": "gr2q7gf5lh6pzfdnurnkvputhm"
+      },
+      "accept": true,
+      "decoded": {
+        "type": "phone_hello",
+        "hello": {"protocolVersion":1,"minProtocolVersion":1,"capabilities":[],"hostVersion":"1"},
+        "environmentId": "mac-studio.local_1",
+        "label": "Machine A",
+        "phoneId": "gr2q7gf5lh6pzfdnurnkvputhm"
+      }
+    },
+    {
+      "name": "label of 256 UTF-16 units",
+      "frame": {
+        "type": "phone_hello",
+        "hello": {"protocolVersion":1,"minProtocolVersion":1,"capabilities":[],"hostVersion":"1"},
+        "environmentId": "machine-a",
+        "label": "LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL",
+        "phoneId": "gr2q7gf5lh6pzfdnurnkvputhm"
+      },
+      "accept": true,
+      "decoded": {
+        "type": "phone_hello",
+        "hello": {"protocolVersion":1,"minProtocolVersion":1,"capabilities":[],"hostVersion":"1"},
+        "environmentId": "machine-a",
+        "label": "LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL",
+        "phoneId": "gr2q7gf5lh6pzfdnurnkvputhm"
+      }
+    },
+    {
+      "name": "256 capabilities",
+      "frame": {
+        "type": "phone_hello",
+        "hello": {
+          "protocolVersion": 1,
+          "minProtocolVersion": 1,
+          "capabilities": ["c0","c1","c2","c3","c4","c5","c6","c7","c8","c9","c10","c11","c12","c13","c14","c15","c16","c17","c18","c19","c20","c21","c22","c23","c24","c25","c26","c27","c28","c29","c30","c31","c32","c33","c34","c35","c36","c37","c38","c39","c40","c41","c42","c43","c44","c45","c46","c47","c48","c49","c50","c51","c52","c53","c54","c55","c56","c57","c58","c59","c60","c61","c62","c63","c64","c65","c66","c67","c68","c69","c70","c71","c72","c73","c74","c75","c76","c77","c78","c79","c80","c81","c82","c83","c84","c85","c86","c87","c88","c89","c90","c91","c92","c93","c94","c95","c96","c97","c98","c99","c100","c101","c102","c103","c104","c105","c106","c107","c108","c109","c110","c111","c112","c113","c114","c115","c116","c117","c118","c119","c120","c121","c122","c123","c124","c125","c126","c127","c128","c129","c130","c131","c132","c133","c134","c135","c136","c137","c138","c139","c140","c141","c142","c143","c144","c145","c146","c147","c148","c149","c150","c151","c152","c153","c154","c155","c156","c157","c158","c159","c160","c161","c162","c163","c164","c165","c166","c167","c168","c169","c170","c171","c172","c173","c174","c175","c176","c177","c178","c179","c180","c181","c182","c183","c184","c185","c186","c187","c188","c189","c190","c191","c192","c193","c194","c195","c196","c197","c198","c199","c200","c201","c202","c203","c204","c205","c206","c207","c208","c209","c210","c211","c212","c213","c214","c215","c216","c217","c218","c219","c220","c221","c222","c223","c224","c225","c226","c227","c228","c229","c230","c231","c232","c233","c234","c235","c236","c237","c238","c239","c240","c241","c242","c243","c244","c245","c246","c247","c248","c249","c250","c251","c252","c253","c254","c255"],
+          "hostVersion": "1"
+        },
+        "environmentId": "machine-a",
+        "label": "Machine A",
+        "phoneId": "gr2q7gf5lh6pzfdnurnkvputhm"
+      },
+      "accept": true,
+      "decoded": {
+        "type": "phone_hello",
+        "hello": {
+          "protocolVersion": 1,
+          "minProtocolVersion": 1,
+          "capabilities": ["c0","c1","c2","c3","c4","c5","c6","c7","c8","c9","c10","c11","c12","c13","c14","c15","c16","c17","c18","c19","c20","c21","c22","c23","c24","c25","c26","c27","c28","c29","c30","c31","c32","c33","c34","c35","c36","c37","c38","c39","c40","c41","c42","c43","c44","c45","c46","c47","c48","c49","c50","c51","c52","c53","c54","c55","c56","c57","c58","c59","c60","c61","c62","c63","c64","c65","c66","c67","c68","c69","c70","c71","c72","c73","c74","c75","c76","c77","c78","c79","c80","c81","c82","c83","c84","c85","c86","c87","c88","c89","c90","c91","c92","c93","c94","c95","c96","c97","c98","c99","c100","c101","c102","c103","c104","c105","c106","c107","c108","c109","c110","c111","c112","c113","c114","c115","c116","c117","c118","c119","c120","c121","c122","c123","c124","c125","c126","c127","c128","c129","c130","c131","c132","c133","c134","c135","c136","c137","c138","c139","c140","c141","c142","c143","c144","c145","c146","c147","c148","c149","c150","c151","c152","c153","c154","c155","c156","c157","c158","c159","c160","c161","c162","c163","c164","c165","c166","c167","c168","c169","c170","c171","c172","c173","c174","c175","c176","c177","c178","c179","c180","c181","c182","c183","c184","c185","c186","c187","c188","c189","c190","c191","c192","c193","c194","c195","c196","c197","c198","c199","c200","c201","c202","c203","c204","c205","c206","c207","c208","c209","c210","c211","c212","c213","c214","c215","c216","c217","c218","c219","c220","c221","c222","c223","c224","c225","c226","c227","c228","c229","c230","c231","c232","c233","c234","c235","c236","c237","c238","c239","c240","c241","c242","c243","c244","c245","c246","c247","c248","c249","c250","c251","c252","c253","c254","c255"],
+          "hostVersion": "1"
+        },
+        "environmentId": "machine-a",
+        "label": "Machine A",
+        "phoneId": "gr2q7gf5lh6pzfdnurnkvputhm"
+      }
+    },
+    {
+      "name": "257 capabilities",
+      "frame": {
+        "type": "phone_hello",
+        "hello": {
+          "protocolVersion": 1,
+          "minProtocolVersion": 1,
+          "capabilities": ["c0","c1","c2","c3","c4","c5","c6","c7","c8","c9","c10","c11","c12","c13","c14","c15","c16","c17","c18","c19","c20","c21","c22","c23","c24","c25","c26","c27","c28","c29","c30","c31","c32","c33","c34","c35","c36","c37","c38","c39","c40","c41","c42","c43","c44","c45","c46","c47","c48","c49","c50","c51","c52","c53","c54","c55","c56","c57","c58","c59","c60","c61","c62","c63","c64","c65","c66","c67","c68","c69","c70","c71","c72","c73","c74","c75","c76","c77","c78","c79","c80","c81","c82","c83","c84","c85","c86","c87","c88","c89","c90","c91","c92","c93","c94","c95","c96","c97","c98","c99","c100","c101","c102","c103","c104","c105","c106","c107","c108","c109","c110","c111","c112","c113","c114","c115","c116","c117","c118","c119","c120","c121","c122","c123","c124","c125","c126","c127","c128","c129","c130","c131","c132","c133","c134","c135","c136","c137","c138","c139","c140","c141","c142","c143","c144","c145","c146","c147","c148","c149","c150","c151","c152","c153","c154","c155","c156","c157","c158","c159","c160","c161","c162","c163","c164","c165","c166","c167","c168","c169","c170","c171","c172","c173","c174","c175","c176","c177","c178","c179","c180","c181","c182","c183","c184","c185","c186","c187","c188","c189","c190","c191","c192","c193","c194","c195","c196","c197","c198","c199","c200","c201","c202","c203","c204","c205","c206","c207","c208","c209","c210","c211","c212","c213","c214","c215","c216","c217","c218","c219","c220","c221","c222","c223","c224","c225","c226","c227","c228","c229","c230","c231","c232","c233","c234","c235","c236","c237","c238","c239","c240","c241","c242","c243","c244","c245","c246","c247","c248","c249","c250","c251","c252","c253","c254","c255","c256"],
+          "hostVersion": "1"
+        },
+        "environmentId": "machine-a",
+        "label": "Machine A",
+        "phoneId": "gr2q7gf5lh6pzfdnurnkvputhm"
+      },
+      "accept": false
+    },
+    {
+      "name": "capability with a control character",
+      "frame": {
+        "type": "phone_hello",
+        "hello": {"protocolVersion":1,"minProtocolVersion":1,"capabilities":["push\u0001"],"hostVersion":"1"},
+        "environmentId": "machine-a",
+        "label": "Machine A",
+        "phoneId": "gr2q7gf5lh6pzfdnurnkvputhm"
+      },
+      "accept": false
+    },
+    {
+      "name": "blank capability",
+      "frame": {
+        "type": "phone_hello",
+        "hello": {"protocolVersion":1,"minProtocolVersion":1,"capabilities":["  "],"hostVersion":"1"},
+        "environmentId": "machine-a",
+        "label": "Machine A",
+        "phoneId": "gr2q7gf5lh6pzfdnurnkvputhm"
+      },
+      "accept": false
+    },
+    {
+      "name": "min protocol version above protocol version",
+      "frame": {
+        "type": "phone_hello",
+        "hello": {"protocolVersion":1,"minProtocolVersion":2,"capabilities":[],"hostVersion":"1"},
+        "environmentId": "machine-a",
+        "label": "Machine A",
+        "phoneId": "gr2q7gf5lh6pzfdnurnkvputhm"
+      },
+      "accept": false
+    },
+    {
+      "name": "protocol version above u32",
+      "frame": {
+        "type": "phone_hello",
+        "hello": {"protocolVersion":4294967296,"minProtocolVersion":1,"capabilities":[],"hostVersion":"1"},
+        "environmentId": "machine-a",
+        "label": "Machine A",
+        "phoneId": "gr2q7gf5lh6pzfdnurnkvputhm"
+      },
+      "accept": false
+    },
+    {
+      "name": "fractional protocol version",
+      "frame": {
+        "type": "phone_hello",
+        "hello": {"protocolVersion":1.5,"minProtocolVersion":1,"capabilities":[],"hostVersion":"1"},
+        "environmentId": "machine-a",
+        "label": "Machine A",
+        "phoneId": "gr2q7gf5lh6pzfdnurnkvputhm"
+      },
+      "accept": false
+    },
+    {
+      "name": "missing host version",
+      "frame": {
+        "type": "phone_hello",
+        "hello": {"protocolVersion":1,"minProtocolVersion":1,"capabilities":[]},
+        "environmentId": "machine-a",
+        "label": "Machine A",
+        "phoneId": "gr2q7gf5lh6pzfdnurnkvputhm"
+      },
+      "accept": false
+    },
+    {
+      "name": "blank host version",
+      "frame": {
+        "type": "phone_hello",
+        "hello": {"protocolVersion":1,"minProtocolVersion":1,"capabilities":[],"hostVersion":"   "},
+        "environmentId": "machine-a",
+        "label": "Machine A",
+        "phoneId": "gr2q7gf5lh6pzfdnurnkvputhm"
+      },
+      "accept": false
+    },
+    {
+      "name": "capabilities not a list",
+      "frame": {
+        "type": "phone_hello",
+        "hello": {"protocolVersion":1,"minProtocolVersion":1,"capabilities":"push/1","hostVersion":"1"},
+        "environmentId": "machine-a",
+        "label": "Machine A",
+        "phoneId": "gr2q7gf5lh6pzfdnurnkvputhm"
+      },
+      "accept": false
+    },
+    {
+      "name": "uppercase phone id",
+      "frame": {
+        "type": "phone_hello",
+        "hello": {"protocolVersion":1,"minProtocolVersion":1,"capabilities":[],"hostVersion":"1"},
+        "environmentId": "machine-a",
+        "label": "Machine A",
+        "phoneId": "GR2Q7GF5LH6PZFDNURNKVPUTHM"
+      },
+      "accept": false
+    },
+    {
+      "name": "phone id of 25 characters",
+      "frame": {
+        "type": "phone_hello",
+        "hello": {"protocolVersion":1,"minProtocolVersion":1,"capabilities":[],"hostVersion":"1"},
+        "environmentId": "machine-a",
+        "label": "Machine A",
+        "phoneId": "gr2q7gf5lh6pzfdnurnkvputh"
+      },
+      "accept": false
+    },
+    {
+      "name": "missing phone id",
+      "frame": {
+        "type": "phone_hello",
+        "hello": {"protocolVersion":1,"minProtocolVersion":1,"capabilities":[],"hostVersion":"1"},
+        "environmentId": "machine-a",
+        "label": "Machine A"
+      },
+      "accept": false
+    },
+    {
+      "name": "environment id starting with a hyphen",
+      "frame": {
+        "type": "phone_hello",
+        "hello": {"protocolVersion":1,"minProtocolVersion":1,"capabilities":[],"hostVersion":"1"},
+        "environmentId": "-machine",
+        "label": "Machine A",
+        "phoneId": "gr2q7gf5lh6pzfdnurnkvputhm"
+      },
+      "accept": false
+    },
+    {
+      "name": "environment id with a space",
+      "frame": {
+        "type": "phone_hello",
+        "hello": {"protocolVersion":1,"minProtocolVersion":1,"capabilities":[],"hostVersion":"1"},
+        "environmentId": "machine a",
+        "label": "Machine A",
+        "phoneId": "gr2q7gf5lh6pzfdnurnkvputhm"
+      },
+      "accept": false
+    },
+    {
+      "name": "blank label",
+      "frame": {
+        "type": "phone_hello",
+        "hello": {"protocolVersion":1,"minProtocolVersion":1,"capabilities":[],"hostVersion":"1"},
+        "environmentId": "machine-a",
+        "label": "   ",
+        "phoneId": "gr2q7gf5lh6pzfdnurnkvputhm"
+      },
+      "accept": false
+    },
+    {
+      "name": "label with a line separator",
+      "frame": {
+        "type": "phone_hello",
+        "hello": {"protocolVersion":1,"minProtocolVersion":1,"capabilities":[],"hostVersion":"1"},
+        "environmentId": "machine-a",
+        "label": "Machine A",
+        "phoneId": "gr2q7gf5lh6pzfdnurnkvputhm"
+      },
+      "accept": false
+    },
+    {
+      "name": "label with a C1 control",
+      "frame": {
+        "type": "phone_hello",
+        "hello": {"protocolVersion":1,"minProtocolVersion":1,"capabilities":[],"hostVersion":"1"},
+        "environmentId": "machine-a",
+        "label": "MachineA",
+        "phoneId": "gr2q7gf5lh6pzfdnurnkvputhm"
+      },
+      "accept": false
+    },
+    {
+      "name": "label of 257 UTF-16 units",
+      "frame": {
+        "type": "phone_hello",
+        "hello": {"protocolVersion":1,"minProtocolVersion":1,"capabilities":[],"hostVersion":"1"},
+        "environmentId": "machine-a",
+        "label": "LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL",
+        "phoneId": "gr2q7gf5lh6pzfdnurnkvputhm"
+      },
+      "accept": false
+    },
+    {
+      "name": "trust level other than owner",
+      "frame": {
+        "type": "phone_hello",
+        "hello": {"protocolVersion":1,"minProtocolVersion":1,"capabilities":[],"hostVersion":"1"},
+        "environmentId": "machine-a",
+        "label": "Machine A",
+        "phoneId": "gr2q7gf5lh6pzfdnurnkvputhm",
+        "trustLevel": "guest"
+      },
+      "accept": false
+    },
+    {
+      "name": "duplicate scopes",
+      "frame": {
+        "type": "phone_hello",
+        "hello": {"protocolVersion":1,"minProtocolVersion":1,"capabilities":[],"hostVersion":"1"},
+        "environmentId": "machine-a",
+        "label": "Machine A",
+        "phoneId": "gr2q7gf5lh6pzfdnurnkvputhm",
+        "scopes": ["threads:read","threads:read"]
+      },
+      "accept": false
+    },
+    {
+      "name": "scope without a colon",
+      "frame": {
+        "type": "phone_hello",
+        "hello": {"protocolVersion":1,"minProtocolVersion":1,"capabilities":[],"hostVersion":"1"},
+        "environmentId": "machine-a",
+        "label": "Machine A",
+        "phoneId": "gr2q7gf5lh6pzfdnurnkvputhm",
+        "scopes": ["threads"]
+      },
+      "accept": false
+    },
+    {
+      "name": "scope ending with a colon",
+      "frame": {
+        "type": "phone_hello",
+        "hello": {"protocolVersion":1,"minProtocolVersion":1,"capabilities":[],"hostVersion":"1"},
+        "environmentId": "machine-a",
+        "label": "Machine A",
+        "phoneId": "gr2q7gf5lh6pzfdnurnkvputhm",
+        "scopes": ["threads:"]
+      },
+      "accept": false
+    },
+    {
+      "name": "scope starting with a digit",
+      "frame": {
+        "type": "phone_hello",
+        "hello": {"protocolVersion":1,"minProtocolVersion":1,"capabilities":[],"hostVersion":"1"},
+        "environmentId": "machine-a",
+        "label": "Machine A",
+        "phoneId": "gr2q7gf5lh6pzfdnurnkvputhm",
+        "scopes": ["1threads:read"]
+      },
+      "accept": false
+    },
+    {
+      "name": "another frame type",
+      "frame": {
+        "type": "mesh_hello",
+        "hello": {"protocolVersion":1,"minProtocolVersion":1,"capabilities":[],"hostVersion":"1"},
+        "environmentId": "machine-a",
+        "label": "Machine A",
+        "phoneId": "gr2q7gf5lh6pzfdnurnkvputhm"
+      },
+      "accept": false
+    }
+  ]
+}

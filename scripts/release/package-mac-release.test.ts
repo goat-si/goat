@@ -82,6 +82,10 @@ async function createFakeAppAndRepo(baseDir: string): Promise<{ appPath: string;
     await writeFile(join(resDir, helper, "package.json"), "{}");
     await writeFile(join(resDir, helper, "dist", "main.js"), "// helper\n");
   }
+  await mkdir(join(binDir, "speech-engine", "licenses"), { recursive: true });
+  await writeFile(join(binDir, "speech-engine", "contract.json"), "{}");
+  await writeFile(join(binDir, "speech-engine", "libtranscribe.dylib"), "lib\n");
+  await writeFile(join(binDir, "speech-engine", "licenses", "LICENSE"), "MIT\n");
   const repoRoot = join(baseDir, "repo");
   await mkdir(join(repoRoot, "apps", "desktop", "resources"), { recursive: true });
   await writeFile(join(repoRoot, "LICENSE"), "MIT License\n");
@@ -93,6 +97,12 @@ async function createFakeAppAndRepo(baseDir: string): Promise<{ appPath: string;
   await writeFile(join(serverRuntimeDir, "node", "LICENSE"), "Node license\n");
   return { appPath, repoRoot, serverRuntimeDir };
 }
+
+/** What the updater of a host from before the speech worker requires of an update archive, checked by that host before it
+ * runs anything new (scripts/install-goat2-server.sh linux_server_pieces / darwin_server_pieces at c4a7d510bcb, which
+ * crates/goat2-host-service/src/update/server_archive.rs required_entries mirrors). */
+const PRE_SPEECH_WORKER_UPDATER_LINUX = "goat2-host goat2 goat2-acp-mcp-bridge goat2-screen-cell goat2-pen libonnxruntime.so LICENSE NOTICE runtime-manifest.json release-public-key.pem node/bin/node node/LICENSE engine-helper/package.json engine-helper/dist/main.js engine-helper/node_modules/ forge-helper/package.json forge-helper/dist/main.js forge-helper/node_modules/ browser-helper/package.json browser-helper/dist/main.js browser-helper/node_modules/ hc herdr-core/LICENSE herdr-core/THIRD-PARTY-NOTICES speech-helper/package.json speech-helper/dist/main.js speech-helper/node_modules/".split(" ");
+const PRE_SPEECH_WORKER_UPDATER_DARWIN = "goat2-host goat2 goat2-acp-mcp-bridge goat2-screen-cell goat2-pen LICENSE NOTICE runtime-manifest.json release-public-key.pem node/bin/node node/LICENSE engine-helper/package.json engine-helper/dist/main.js engine-helper/node_modules/ forge-helper/package.json forge-helper/dist/main.js forge-helper/node_modules/ browser-helper/package.json browser-helper/dist/main.js browser-helper/node_modules/ hc herdr-core/LICENSE herdr-core/THIRD-PARTY-NOTICES speech-helper/package.json speech-helper/dist/main.js speech-helper/node_modules/".split(" ");
 
 describe("release-types", () => {
   it("parses valid stable, nightly, and dryrun tags", () => {
@@ -346,6 +356,9 @@ describe("packageMacRelease", () => {
       for (const rel of requiredServerArchiveEntries("darwin", "arm64")) {
         assert.ok(capturedMacServerFiles.includes(rel), `macOS server archive lacks ${rel}`);
       }
+      for (const rel of PRE_SPEECH_WORKER_UPDATER_DARWIN) {
+        assert.ok(capturedMacServerFiles.includes(rel), `a host from before the speech worker refuses this update: it lacks ${rel}`);
+      }
       assert.deepEqual(capturedMacServerFiles.filter((e) => e.endsWith("@")), [], "macOS server archive holds no symlinks");
       assert.ok(
         calls.some((c) => c.program === "codesign" && c.args.includes("--entitlements") && c.args.some((a) => a.endsWith("node/bin/node"))),
@@ -563,6 +576,9 @@ describe("packagePlatformRelease", () => {
       for (const rel of requiredServerArchiveEntries("linux", "x64")) {
         assert.ok(staged.includes(rel), `server archive lacks ${rel}: ${staged.join(", ")}`);
       }
+      for (const rel of PRE_SPEECH_WORKER_UPDATER_LINUX) {
+        assert.ok(staged.includes(rel), `a host from before the speech worker refuses this update: it lacks ${rel}`);
+      }
       assert.deepEqual(staged.filter((e) => e.endsWith("@")), [], "the server archive holds no symlinks");
 
       // The host's updater checks SHA256SUMS.sig with the release key, so a server archive is never built without it.
@@ -573,9 +589,9 @@ describe("packagePlatformRelease", () => {
       await assert.rejects(() => packagePlatformRelease(options, runner), /server archive is missing forge-helper\/dist\/main\.js/u);
       await writeFile(join(repoRoot, "build", "forge-helper-deploy", "dist", "main.js"), "// helper\n");
 
-      await rm(join(repoRoot, "build", "speech-helper-deploy", "dist", "main.js"));
-      await assert.rejects(() => packagePlatformRelease(options, runner), /server archive is missing speech-helper\/dist\/main\.js/u);
-      await writeFile(join(repoRoot, "build", "speech-helper-deploy", "dist", "main.js"), "// helper\n");
+      await rm(join(repoRoot, "build", "speech-engine-deploy", "libtranscribe.so"));
+      await assert.rejects(() => packagePlatformRelease(options, runner), /Missing required file for speech-engine\/libtranscribe\.so/u);
+      await writeFile(join(repoRoot, "build", "speech-engine-deploy", "libtranscribe.so"), "lib\n");
 
       await rm(join(serverRuntimeDir, "hc"));
       await assert.rejects(() => packagePlatformRelease(options, runner), /herdr-core hc/u);
@@ -728,7 +744,7 @@ describe("packagePlatformRelease", () => {
           zipCalled = true;
           const dst = options?.env?.["GOAT2_ZIP_DST"] ?? "";
           const src = options?.env?.["GOAT2_ZIP_SRC"] ?? "";
-          await assert.rejects(() => lstat(join(src, "speech-helper")), { code: "ENOENT" });
+          await assert.rejects(() => lstat(join(src, "speech-engine")), { code: "ENOENT" });
           await writeFile(dst, "PK-zip");
           return { exitCode: 0, stdout: "", stderr: "" };
         }
@@ -736,7 +752,7 @@ describe("packagePlatformRelease", () => {
           nsiScript = await readFile(args[0] ?? "", "utf8");
           const stageDir = /File \/r "([^"]+)\\\*\.\*"/u.exec(nsiScript)?.[1] ?? "";
           stagedFuseIssues = (await verifyDesktopFuses("windows", stageDir, join(stageDir, "GOAT 2.exe"))).issues;
-          await assert.rejects(() => lstat(join(stageDir, "resources", "speech-helper")), { code: "ENOENT" });
+          await assert.rejects(() => lstat(join(stageDir, "resources", "bin", "speech-engine")), { code: "ENOENT" });
           const outMatch = /OutFile "([^"]+)"/u.exec(nsiScript);
           if (outMatch?.[1]) await writeFile(outMatch[1], buildMinimalNsisPeBuffer("x86"));
           return { exitCode: 0, stdout: "", stderr: "" };

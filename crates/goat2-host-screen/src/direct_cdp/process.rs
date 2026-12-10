@@ -210,8 +210,8 @@ impl BrowserProcess {
         Ok((process, connection, events))
     }
 
-    /// The browser's process id (also its process group id on Unix).
-    #[cfg(test)]
+    /// The browser's process id (its process group id on Unix), for Linux zero-orphan tests.
+    #[cfg(all(test, target_os = "linux"))]
     pub(crate) fn pid(&self) -> Option<u32> {
         self.pid
     }

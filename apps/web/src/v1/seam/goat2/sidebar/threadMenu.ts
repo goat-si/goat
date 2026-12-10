@@ -328,10 +328,12 @@ export function runThreadMenuPick(
     return;
   }
   switch (picked) {
-    case "find":
-      openThreadFindForId(card.id);
-      window.dispatchEvent(new CustomEvent("goat2-open-find-thread", { detail: card.id }));
+    case "find": {
+      const key = threadKey(card.id, card.machine);
+      openThreadFindForId(key);
+      window.dispatchEvent(new CustomEvent("goat2-open-find-thread", { detail: key }));
       return;
+    }
     case "fork:current": return actions.fork?.("current");
     case "fork:worktree": return actions.fork?.("worktree");
     case "new-thread-on-branch": {

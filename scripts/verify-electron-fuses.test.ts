@@ -563,11 +563,11 @@ describe("bundled Node helpers and the RunAsNode fuse", () => {
   });
 
   it("with the fuse off, a helper that still starts on the app's binary is refused even beside a shipped Node", () => {
-    const audit = verifyHelperRuntimes(resources(["engine-helper", "forge-helper", "speech-helper"], true), FuseState.DISABLE, "darwin");
+    const audit = verifyHelperRuntimes(resources(["engine-helper", "forge-helper", "browser-helper"], true), FuseState.DISABLE, "darwin");
     assert.equal(audit.ok, false);
     const text = audit.issues.join("\n");
     assert.match(text, /forge-helper starts on the app's binary as Node/u);
-    assert.match(text, /speech-helper starts on the app's binary as Node/u);
+    assert.match(text, /browser-helper starts on the app's binary as Node/u);
     assert.doesNotMatch(text, /engine-helper/u);
   });
 

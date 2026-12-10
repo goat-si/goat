@@ -17,6 +17,7 @@ import type {
   ProjectSearchEntriesResult,
 } from "@goat/contracts";
 
+import { threadKeyParts } from "../../../host/threadIdentity.ts";
 import { searchWorkspaceEntries } from "../goat2/files/hostFiles.ts";
 
 export interface ChatFileLinkProject {
@@ -34,6 +35,7 @@ export interface FindChatFileLinkMatchInput {
   readonly workspaceRelativePath: string;
   readonly cwd: string;
   readonly environmentId: EnvironmentId;
+  readonly threadId?: string | undefined;
   readonly threadProjectId?: ProjectId | undefined;
   readonly projects?: ReadonlyArray<ChatFileLinkProject> | undefined;
   readonly searchProjectEntries?: ChatFileLinkEntrySearcher | undefined;
@@ -67,7 +69,8 @@ async function queryWorkspaceFiles(
     kind: "file",
   };
 
-  if (input.searchProjectEntries) {
+  const isRemoteThread = input.threadId ? threadKeyParts(input.threadId) !== null : false;
+  if (input.searchProjectEntries && !isRemoteThread) {
     try {
       const result = await input.searchProjectEntries({
         environmentId: input.environmentId,
@@ -80,7 +83,10 @@ async function queryWorkspaceFiles(
   }
 
   try {
-    const result = await searchWorkspaceEntries(searchInput);
+    const result = await searchWorkspaceEntries({
+      ...searchInput,
+      ...(input.threadId ? { threadId: input.threadId } : {}),
+    });
     return result.entries;
   } catch {
     return null;

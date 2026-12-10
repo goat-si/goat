@@ -313,7 +313,13 @@ function AgentDetailDockedComposer({
         }
       : { emergencyStopped: false, reason: null, stoppedAt: null };
   const openComputerUseSettings =
-    onOpenComputerUseSettings ?? (() => { void navigate({ to: '/settings/computer-use' }); });
+    onOpenComputerUseSettings ??
+    (() => {
+      void navigate({
+        to: '/settings/computer-use',
+        ...(childCard?.machine ? { search: { scopeMachine: childCard.machine.nodeId } as never } : {}),
+      });
+    });
   const dock = useComposerDock({
     threadId: dockThreadId,
     ...(childCard?.machine ? { machine: childCard.machine } : {}),
