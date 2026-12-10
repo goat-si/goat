@@ -45,7 +45,14 @@ Base: `origin/goat2` `97814a7b8c`. Branch: `goat2_acp_parity_fx`. Scope: `crates
   out at once (with strict counting the interrupt scenario failed: the host stopped the agent before the runner's
   release), the ACP binary is checked only for an ACP stream, and an error exit is refused at load (v1
   `acp-replay-agent.ts:233`). New tests cover each.
-- Further checks and round 2: see the PR body for this branch.
+- Review round 2 (same reviewer, on `43f464932d`): PASS, no P0/P1. P2 fix forward: the cancel flag is per
+  process; key it by session or prompt once a recording overlaps sessions (one session per process today).
+- Observed on `43f464932d`: `cargo test -p goat2-parity --locked` all pass (11/11 runner process tests; the
+  interrupt scenario consumed whole in 5/5 repeat runs), `cargo clippy -p goat2-parity --tests -- -D warnings`
+  clean, `cargo check --workspace --all-targets --locked` ok, `cargo fmt --all --check` ok, `pnpm check:ratchets` ok,
+  `python3 scripts/v1-lift.py --check` 0 problems, `check-discipline.ts` 0 findings.
+- NOT RUN: Windows build and runner tests (no Windows host in this lane; the change adds no `cfg`-gated code);
+  full CI (`scripts/ci-full.sh`, owner batch).
 
 ## Next
 
