@@ -123,7 +123,9 @@ impl ControlNode {
         if m.purged.is_some() {
             return Ok(());
         }
-        let applied = m.last_applied.expect("waited for it");
+        let applied = m.last_applied.ok_or_else(|| {
+            ProposeError::SeedNotSealed("applied index missing after wait".to_owned())
+        })?;
         self.raft
             .trigger()
             .snapshot()
