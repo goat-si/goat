@@ -60,9 +60,10 @@ exec git "$@"
     // Wait (bounded) for two scans to be running, then give a third every chance to start.
     let deadline = Instant::now() + Duration::from_secs(10);
     while !started(2) && Instant::now() < deadline {
-        tokio::time::sleep(Duration::from_millis(10)).await;
+        tokio::task::yield_now().await;
     }
     let two_running = started(2);
+    // discipline-allow: test-fixed-sleep a window in which a third scan must NOT start; a pass never depends on it ending in time
     tokio::time::sleep(Duration::from_millis(500)).await;
     let before_release = std::fs::read_to_string(&starts).unwrap_or_default();
     std::fs::write(&release, "go").unwrap();
@@ -151,7 +152,7 @@ impl Repo {
     async fn wait_for_copy(&self) -> bool {
         let deadline = Instant::now() + Duration::from_secs(10);
         while restat_index::current_copy(&self.index).is_none() && Instant::now() < deadline {
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            tokio::task::yield_now().await;
         }
         restat_index::current_copy(&self.index).is_some()
     }
@@ -260,6 +261,7 @@ async fn restat_index_bench() {
             started.elapsed().as_millis(),
             restat_index::current_copy(&index).is_some(),
         ));
+        // discipline-allow: test-fixed-sleep spacing of an ignored timing bench, no assertion depends on it
         tokio::time::sleep(Duration::from_millis(1500)).await;
     }
     eprintln!("read_git_status ms (copy present after the read): {times:?}");
@@ -292,4 +294,19 @@ async fn a_retired_copy_stays_on_disk_while_a_read_holds_it() {
     assert!(held.intact());
     drop(held);
     assert!(!path.exists(), "the last holder did not remove the copy");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_copy_is_trusted_for_a_bounded_time_only() {
+    let repo = stale_repo();
+    read_git_status(&repo.git, &repo.work).await.unwrap();
+    assert!(repo.wait_for_copy().await, "no index copy was refreshed");
+    restat_index::expire_copy_for_tests(&repo.index);
+    assert!(restat_index::current_copy(&repo.index).is_none());
+    read_git_status(&repo.git, &repo.work).await.unwrap();
+    assert_eq!(repo.last_read(), "real", "an expired copy was read");
+    assert!(
+        repo.wait_for_copy().await,
+        "the expired copy was not refreshed again"
+    );
 }

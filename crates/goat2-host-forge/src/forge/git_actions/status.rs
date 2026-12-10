@@ -506,7 +506,11 @@ async fn scan(
         )
         .await;
         let diff_out = match (&copy, index) {
-            (Some(copy), Some(index)) if !copy.intact() || first.is_err() => {
+            (Some(copy), Some(index))
+                if !copy.intact()
+                    || first.as_ref().is_ok_and(|o| !o.success())
+                    || first.is_err() =>
+            {
                 restat_index::forget(index);
                 diff_index(git, cwd, root_path.as_deref(), &tracked_paths, None).await?
             }

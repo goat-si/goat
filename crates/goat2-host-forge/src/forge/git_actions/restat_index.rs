@@ -20,6 +20,12 @@
 //! name, [IndexCopy] pins it, and the file goes when the last pin does. A read also checks that its
 //! copy is still the file installed ([IndexCopy::intact]) and otherwise answers from the real index,
 //! for a temp-folder cleaner that removes files behind the host's back.
+//!
+//! Off unless GOAT2_STATUS_INDEX_COPY=1 (owner decision pending, devlog "Review round 2"): a
+//! refreshed copy trusts stat data the stale real index would have re-hashed, so an equal-size edit
+//! that restores the file's old mtime (and, with core.trustctime=false, any later such edit) reads
+//! clean through the copy while the real index reports it modified, as it would after any git that
+//! refreshes the real index. A copy is trusted for at most [MAX_AGE], which bounds that window.
 
 #[cfg(unix)]
 pub(super) use imp::*;
@@ -72,6 +78,20 @@ mod imp {
     pub(in crate::forge::git_actions) const RESTAT_AFTER: Duration = Duration::from_millis(100);
     /// Copies kept at once (each the size of its index); the oldest goes first.
     const MAX_COPIES: usize = 32;
+    /// How long a copy is trusted before the next slow read refreshes a new one from the real index
+    /// (which re-hashes whatever the copy's stat data was hiding).
+    pub(in crate::forge::git_actions) const MAX_AGE: Duration = Duration::from_secs(30);
+
+    /// GOAT2_STATUS_INDEX_COPY=1 turns copies on (read once per process); tests always use them.
+    fn enabled() -> bool {
+        if cfg!(test) {
+            return true;
+        }
+        static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ENABLED.get_or_init(|| {
+            std::env::var_os("GOAT2_STATUS_INDEX_COPY").is_some_and(|value| value == "1")
+        })
+    }
 
     /// What identifies one written file: git replaces the index by renaming a new file over it, so
     /// any write changes the inode, and the times and size catch an in-place rewrite.
@@ -127,6 +147,7 @@ mod imp {
         source: Identity,
         copy: IndexCopy,
         order: u64,
+        at: std::time::Instant,
     }
 
     #[derive(Default)]
@@ -144,10 +165,14 @@ mod imp {
 
     /// The refreshed copy to read instead of index, when the real index is still the one copied.
     pub(in crate::forge::git_actions) fn current_copy(index: &Path) -> Option<IndexCopy> {
+        if !enabled() {
+            return None;
+        }
         let now = identity(index)?;
         let copies = copies();
         let installed = copies.by_index.get(index)?;
-        (installed.source == now).then(|| installed.copy.clone())
+        (installed.source == now && installed.at.elapsed() < MAX_AGE)
+            .then(|| installed.copy.clone())
     }
 
     /// Stop using the copy for index; its file goes once no read holds it.
@@ -158,7 +183,7 @@ mod imp {
 
     /// Whether a slow read of index should start a refresh: none running and no current copy.
     pub(in crate::forge::git_actions) fn wants_refresh(index: &Path) -> bool {
-        !copies().refreshing.contains(index) && current_copy(index).is_none()
+        enabled() && !copies().refreshing.contains(index) && current_copy(index).is_none()
     }
 
     struct Refreshing(PathBuf);
@@ -281,6 +306,7 @@ mod imp {
                 source,
                 copy,
                 order: install,
+                at: std::time::Instant::now(),
             },
         );
         let mut retired = vec![replaced];
@@ -350,5 +376,13 @@ mod imp {
             .by_index
             .get(index)
             .map(|installed| installed.copy.path().to_owned())
+    }
+
+    /// Make the copy of index look older than [MAX_AGE].
+    #[cfg(test)]
+    pub(in crate::forge::git_actions) fn expire_copy_for_tests(index: &Path) {
+        if let Some(installed) = copies().by_index.get_mut(index) {
+            installed.at -= MAX_AGE;
+        }
     }
 }
