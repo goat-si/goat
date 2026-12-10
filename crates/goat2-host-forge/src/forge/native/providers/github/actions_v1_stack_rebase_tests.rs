@@ -116,6 +116,7 @@ async fn an_invalidated_credential_stops_the_cascade_after_the_push_in_flight() 
                 std::fs::write(&release, "").expect("release");
                 return;
             }
+            // discipline-allow: test-fixed-sleep bounded poll (10 s max) for the hook's readiness file; the order is fixed by the blocking hook, not by timing.
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
         panic!("the first layer was never pushed");

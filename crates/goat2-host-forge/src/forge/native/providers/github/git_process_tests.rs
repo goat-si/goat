@@ -55,6 +55,7 @@ async fn descendant_pid(file: &Path) -> i32 {
         {
             return pid;
         }
+        // discipline-allow: test-fixed-sleep bounded poll (10 s max) until the child proves it started its descendant.
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     panic!("the git alias never started its descendant");
@@ -92,6 +93,7 @@ async fn dropping_a_running_step_ends_git_and_every_descendant() {
             gone = true;
             break;
         }
+        // discipline-allow: test-fixed-sleep bounded poll (10 s max) until init reaps the killed descendant; no fixed wait is relied on.
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     if !gone {
