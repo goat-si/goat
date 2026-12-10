@@ -24,10 +24,22 @@ pub use super::terminal::TerminalReason as Terminal;
 
 const STALL_CODE: &str = "capture_backend_stalled";
 // The driver's refusal once native capture is off (cua-driver platform-macos capture.rs).
+#[allow(
+    clippy::expect_used,
+    reason = "literal pattern; tests force it to compile"
+)]
 static STALL_MESSAGE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"capture_backend_stalled: [0-9]+ earlier native captures never completed")
         .expect("valid regex")
 });
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn stall_message_pattern_compiles() {
+        std::sync::LazyLock::force(&super::STALL_MESSAGE);
+    }
+}
 
 /// Whether a driver reply says its native screen capture is stuck until the driver restarts. Only
 /// an error's code, reason or message counts: a window can show the word in its own text.
