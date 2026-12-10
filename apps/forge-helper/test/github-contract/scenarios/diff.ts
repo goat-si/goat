@@ -1,8 +1,16 @@
 import type { Scenario } from "../scenario.ts";
+import { createHash } from "node:crypto";
 
 const key = { cwd: "/synthetic", host: "github.com", repository: "acme/web", number: 7 };
 const patch = "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\n";
+const largePatch = `diff --git a/a b/a\n${"a".repeat(550_000)}\ndiff --git a/b b/b\n${"b".repeat(550_000)}\n`;
+const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+const scope = digest([key.cwd, key.host, key.repository, key.number, null, null, null, ["github", "https://github.com", "octocat", "stable-fingerprint", null, null, null, null]]);
+const page = digest({ patch: largePatch, truncated: false, nextCursor: null });
+const resume = "goat2-diff-v1:" + Buffer.from(JSON.stringify({ scope, source: null, offset: 1, page })).toString("base64url");
 export const scenarios: Scenario[] = [
+  { file: "diff/frame-first.json", name: "diff frame splits complete files", method: "pr.diff", params: key, answer: () => ({ body: largePatch }) },
+  { file: "diff/frame-resume.json", name: "diff frame resumes complete files", method: "pr.diff", params: { ...key, cursor: resume }, answer: () => ({ body: largePatch }) },
   { file: "diff/simple.json", name: "aggregate diff", method: "pr.diff", params: key,
     answer: () => ({ body: patch }) },
   { file: "diff/enterprise.json", name: "enterprise aggregate diff", method: "pr.diff", params: { ...key, host: "ghe.example.com" },

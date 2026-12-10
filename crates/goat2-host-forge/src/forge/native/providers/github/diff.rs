@@ -8,6 +8,8 @@ use std::time::Duration;
 use super::transport::{Ctx, GhError, Rest, fixed_failure};
 use crate::forge::ForgeError;
 
+#[path = "diff_frame.rs"]
+mod frame;
 #[path = "diff_page.rs"]
 mod page;
 #[path = "diff_paths.rs"]
@@ -59,6 +61,20 @@ async fn files_page(cx: &Ctx, route: &str, page_number: u32) -> Result<Value, Gh
 }
 
 pub(crate) async fn rpc_diff(cx: &Ctx, params: &Value) -> Result<Value, ForgeError> {
+    let resume = frame::resume(cx, params)?;
+    let mut provider_params = params.clone();
+    if let Some(resume) = resume {
+        if let Some(source) = resume.source {
+            provider_params["cursor"] = json!(source);
+        } else if let Some(object) = provider_params.as_object_mut() {
+            object.remove("cursor");
+        }
+    }
+    let result = provider_diff(cx, &provider_params).await?;
+    frame::frame(cx, params, result)
+}
+
+async fn provider_diff(cx: &Ctx, params: &Value) -> Result<Value, ForgeError> {
     if params.get("commit").is_some() {
         return Err(ForgeError::Unavailable);
     }
@@ -179,7 +195,7 @@ pub(crate) async fn rpc_diff_file_contents(cx: &Ctx, params: &Value) -> Result<V
         if let Some(c) = &cursor {
             input["cursor"] = json!(c);
         }
-        let result = rpc_diff(cx, &input).await?;
+        let result = provider_diff(cx, &input).await?;
         let patch = result["patch"].as_str().ok_or(ForgeError::Transport)?;
         if paths::paths(patch).iter().any(|(old, new)| {
             old.as_deref().or(new.as_deref()) == Some(old_path)
