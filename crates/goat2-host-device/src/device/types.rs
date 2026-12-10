@@ -865,6 +865,7 @@ pub fn with_boot_records(
         .as_deref()
         .unwrap_or(&[])
         .iter()
+        .filter(|entry| !entry.device.physical)
         .map(|entry| DeviceBootRecord {
             host_id: entry.device.host_id.clone(),
             device_id: entry.device.id.clone(),
@@ -885,8 +886,11 @@ pub fn with_boot_records(
                     .iter()
                     .any(|s| s.host_id == rec.host_id && s.device_id == rec.device_id)
                 && !listed.iter().any(|d| {
+                    // Simulators can share a name, so only an emulator's AVD name stands in for
+                    // its serial; a simulator record goes only when its own UUID is listed stopped.
                     d.host_id == rec.host_id
-                        && (d.id == rec.device_id || d.name == rec.device_name)
+                        && (d.id == rec.device_id
+                            || (d.platform == DevicePlatform::Android && d.name == rec.device_name))
                         && !d.booted
                 })
         })

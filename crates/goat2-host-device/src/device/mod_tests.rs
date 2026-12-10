@@ -222,6 +222,66 @@ fn with_boot_records_tracks_and_prunes_stopped_devices() {
     assert!(s2.booted_by.as_ref().unwrap().is_empty());
 }
 
+/// Two simulators may share a name: a stopped one prunes only its own UUID's record, never the
+/// record of a running GOAT-booted simulator with the same name. A physical device that shows up
+/// as booting never gets a record.
+#[test]
+fn with_boot_records_prunes_simulators_by_uuid_and_never_records_physical_devices() {
+    let tmp = tempfile::tempdir().unwrap();
+    let svc = DeviceService::new(tmp.path().to_path_buf(), "tok".to_owned());
+    let base = svc.inner.lock().unwrap().state.clone();
+    let sim = |id: &str, booted: bool| DeviceSummary {
+        host_id: "local".to_owned(),
+        id: id.to_owned(),
+        platform: DevicePlatform::Ios,
+        name: "iPhone 17".to_owned(),
+        version: "iOS 26.0".to_owned(),
+        booted,
+        physical: false,
+        transport: None,
+        paused: None,
+        allow_control: None,
+        locked: None,
+        wait_auth: None,
+    };
+    let owned = "11111111-1111-4111-8111-111111111111";
+    let other = "22222222-2222-4222-8222-222222222222";
+    let mut booting = base.clone();
+    booting.booting_devices = Some(vec![BootingDevice {
+        device: sim(owned, false),
+        thread_id: "t-1".to_owned(),
+    }]);
+    let s1 = with_boot_records(&base, booting, false);
+    assert_eq!(s1.booted_by.as_ref().unwrap().len(), 1);
+
+    let mut listed = s1.clone();
+    listed.booting_devices = Some(Vec::new());
+    listed.devices = vec![sim(owned, true), sim(other, false)];
+    let s2 = with_boot_records(&s1, listed, true);
+    let records = s2.booted_by.as_ref().unwrap();
+    assert_eq!(
+        records.len(),
+        1,
+        "a same-name stopped simulator pruned the record"
+    );
+    assert_eq!(records[0].device_id, owned);
+
+    let mut stopped = s2.clone();
+    stopped.devices = vec![sim(owned, false), sim(other, false)];
+    let s3 = with_boot_records(&s2, stopped, true);
+    assert!(s3.booted_by.as_ref().unwrap().is_empty());
+
+    let mut phone = sim("00008110-000A1B2C3D4E5F6G", false);
+    phone.physical = true;
+    let mut physical_booting = base.clone();
+    physical_booting.booting_devices = Some(vec![BootingDevice {
+        device: phone,
+        thread_id: "t-2".to_owned(),
+    }]);
+    let s4 = with_boot_records(&base, physical_booting, false);
+    assert!(s4.booted_by.as_ref().unwrap().is_empty());
+}
+
 #[tokio::test]
 async fn physical_android_shutdown_is_rejected_before_hub_access() {
     let tmp = tempfile::tempdir().unwrap();
@@ -1556,4 +1616,93 @@ async fn run_action_refuses_physical_ios_instead_of_routing_to_simctl() {
             err.message
         );
     }
+}
+
+#[tokio::test]
+async fn simulator_ownership_records_only_goat_boots_and_guards_shutdown() {
+    use super::test_support::{FakeDeviceHost, FakeHubDevice, enable_device_support};
+    const OWNED: &str = "0A7ED22A-DD38-470E-8CAC-A0F706BDA4FB";
+    const EXTERNAL: &str = "1A7ED22A-DD38-470E-8CAC-A0F706BDA4FB";
+    let fake = FakeDeviceHost::new(vec![
+        FakeHubDevice::ios(OWNED, "owned"),
+        FakeHubDevice::ios(EXTERNAL, "owned").booted(),
+    ]);
+    let tmp = tempfile::tempdir().unwrap();
+    let svc = DeviceService::with_host(tmp.path().to_path_buf(), "tok".into(), fake.clone());
+    enable_device_support(&svc, true).await;
+    for (id, thread) in [(OWNED, "owner"), (EXTERNAL, "external")] {
+        svc.open(DeviceOpenInput {
+            thread_id: thread.into(),
+            host_id: None,
+            device_id: id.into(),
+            platform: DevicePlatform::Ios,
+            boot: Some(true),
+        })
+        .await
+        .unwrap();
+    }
+    let records = svc.state().await.booted_by.unwrap_or_default();
+    assert!(
+        records
+            .iter()
+            .any(|r| r.device_id == OWNED && r.thread_id == "owner"),
+        "GOAT boot must record simulator ownership"
+    );
+    assert!(!records.iter().any(|r| r.device_id == EXTERNAL));
+    let err = svc.shutdown_device(None, EXTERNAL).await.unwrap_err();
+    assert_eq!(
+        (err.code, err.reason.as_str()),
+        ("device_action_unavailable", "unsupported")
+    );
+    assert!(fake.hub().log().shutdowns.is_empty());
+    svc.shutdown_device(None, OWNED).await.unwrap();
+    assert_eq!(fake.hub().log().shutdowns, vec![OWNED]);
+    assert!(
+        !svc.state()
+            .await
+            .booted_by
+            .unwrap_or_default()
+            .iter()
+            .any(|r| r.device_id == OWNED)
+    );
+    svc.shutdown_all().await;
+}
+
+#[tokio::test]
+async fn simulator_ownership_shared_close_refuses_but_sole_close_stops() {
+    use super::test_support::{FakeDeviceHost, FakeHubDevice, enable_device_support};
+    const ID: &str = "0A7ED22A-DD38-470E-8CAC-A0F706BDA4FB";
+    let fake = FakeDeviceHost::new(vec![FakeHubDevice::ios(ID, "external").booted()]);
+    let tmp = tempfile::tempdir().unwrap();
+    let svc = DeviceService::with_host(tmp.path().to_path_buf(), "tok".into(), fake.clone());
+    enable_device_support(&svc, true).await;
+    for thread in ["a", "b"] {
+        svc.open(DeviceOpenInput {
+            thread_id: thread.into(),
+            host_id: None,
+            device_id: ID.into(),
+            platform: DevicePlatform::Ios,
+            boot: Some(true),
+        })
+        .await
+        .unwrap();
+    }
+    let close = |thread: &str, shutdown| DeviceCloseInput {
+        thread_id: thread.into(),
+        host_id: None,
+        device_id: Some(ID.into()),
+        shutdown: Some(shutdown),
+    };
+    let err = svc.close(close("a", true)).await.unwrap_err();
+    assert_eq!(
+        (err.code, err.reason.as_str()),
+        ("device_action_unavailable", "unsupported")
+    );
+    assert!(fake.hub().log().shutdowns.is_empty());
+    assert_eq!(svc.sessions_for_thread("a").await.len(), 1);
+    assert_eq!(svc.sessions_for_thread("b").await.len(), 1);
+    svc.close(close("b", false)).await.unwrap();
+    svc.close(close("a", true)).await.unwrap();
+    assert_eq!(fake.hub().log().shutdowns, vec![ID]);
+    svc.shutdown_all().await;
 }

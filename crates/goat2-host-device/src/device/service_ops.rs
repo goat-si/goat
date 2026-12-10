@@ -84,7 +84,16 @@ impl DeviceService {
             ));
         }
         match device.platform {
-            DevicePlatform::Ios => operations::validate_simulator_uuid(&device.id)?,
+            DevicePlatform::Ios => {
+                operations::validate_simulator_uuid(&device.id)?;
+                if policy == ShutdownPolicy::OwnedOnly && !self.is_booted_by_goat(&device) {
+                    return Err(DeviceError::action_unavailable(
+                        "shutdown",
+                        device.platform,
+                        "unsupported",
+                    ));
+                }
+            }
             DevicePlatform::Android => {
                 if !operations::is_android_emulator_serial(&device.id)
                     || (policy == ShutdownPolicy::OwnedOnly && !self.is_booted_by_goat(&device))

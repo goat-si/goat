@@ -391,7 +391,9 @@ impl DeviceService {
             .any(|rec| {
                 rec.host_id == device.host_id
                     && (rec.device_id == device.id
-                        || (!device.name.is_empty() && rec.device_name == device.name))
+                        || (device.platform == DevicePlatform::Android
+                            && !device.name.is_empty()
+                            && rec.device_name == device.name))
             })
     }
 
