@@ -50,6 +50,10 @@ export const DEFAULT_RESOURCES_DIR = fileURLToPath(new URL("../resources", impor
  */
 export function classifyMacEntitlementRole(filePath: string): MacEntitlementRole {
   const normalized = filePath.replaceAll("\\", "/").replace(/\/+$/u, "");
+  // The standalone Node binary runs V8 and needs JIT even under hardened runtime.
+  if (/\.app\/Contents\/Resources\/node\/bin\/node$/u.test(normalized)) {
+    return "renderer";
+  }
   if (/\/Contents\/Frameworks\/[^/]+ Helper \(Plugin\)\.app(?:\/Contents\/MacOS\/[^/]+)?$/u.test(normalized)) {
     return "plugin";
   }
