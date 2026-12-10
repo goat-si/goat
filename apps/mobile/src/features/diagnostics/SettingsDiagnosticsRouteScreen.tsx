@@ -22,7 +22,7 @@ import {
   parseStartupCrashRecords,
   type StartupCrashRecord,
 } from "./crash-log-model";
-import { fatalErrorCrashRecords, readRecordedFatalErrors } from "./fatal-error-log";
+import { fatalErrorCrashRecords, readRecordedFatalErrors, redactCrashRecord } from "./fatal-error-log";
 import { appFatalErrorLogFile } from "./fatal-error-log-file";
 import { ThreadStreamsSection, useThreadStreamDiagnostics } from "./ThreadStreamsSection";
 import { formatThreadStreamReport } from "@goat/client-runtime/state/thread-stream-diagnostics";
@@ -37,6 +37,8 @@ type CrashLogState =
       readonly records: ReadonlyArray<StartupCrashRecord>;
       /** expo-updates keeps launch crashes only in store and TestFlight builds. */
       readonly startupLog: boolean;
+      /** False when the app's own fatal error log could not be read. */
+      readonly recordedLog: boolean;
     };
 
 const startupCrashRecords: Effect.Effect<ReadonlyArray<StartupCrashRecord> | null> = Updates.isEnabled
@@ -55,14 +57,18 @@ const startupCrashRecords: Effect.Effect<ReadonlyArray<StartupCrashRecord> | nul
 const crashLogAtom = Atom.make(
   Effect.map(
     startupCrashRecords,
-    (startup): CrashLogState => ({
-      status: "ready",
-      records: mergeCrashRecords(
-        startup ?? [],
-        fatalErrorCrashRecords(readRecordedFatalErrors(appFatalErrorLogFile(), Date.now())),
-      ),
-      startupLog: startup !== null,
-    }),
+    (startup): CrashLogState => {
+      const recorded = readRecordedFatalErrors(appFatalErrorLogFile(), Date.now());
+      return {
+        status: "ready",
+        // Redacted for the screen and the copied report, expo-updates records included.
+        records: mergeCrashRecords(startup ?? [], fatalErrorCrashRecords(recorded ?? [])).map(
+          redactCrashRecord,
+        ),
+        startupLog: startup !== null,
+        recordedLog: recorded !== null,
+      };
+    },
   ),
 ).pipe(Atom.withLabel("mobile:diagnostics-crash-log"));
 
@@ -115,6 +121,12 @@ export function SettingsDiagnosticsRouteScreen() {
               <AppActivityIndicator />
               <Text className="text-center text-sm text-foreground-muted">Reading crash log…</Text>
             </View>
+          ) : records.length === 0 && !state.recordedLog ? (
+            <EmptyState
+              icon="exclamationmark.triangle"
+              title="Crash log unavailable"
+              detail="The app's crash log could not be read."
+            />
           ) : records.length === 0 ? (
             <EmptyState
               icon="checkmark.circle"
@@ -161,7 +173,7 @@ export function SettingsDiagnosticsRouteScreen() {
 }
 
 function EmptyState(props: {
-  readonly icon: "checkmark.circle";
+  readonly icon: "exclamationmark.triangle" | "checkmark.circle";
   readonly title: string;
   readonly detail: string;
 }) {

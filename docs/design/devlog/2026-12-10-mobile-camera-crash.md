@@ -47,18 +47,30 @@ between, #5024, #5025, #5026 and #5029, touch no camera code).
   hands the error to the handler it replaced; Settings > Diagnostics lists these records beside the
   expo-updates launch crashes. JS-only, so it ships with the next build without native changes.
 - Do not guess a camera fix without the message: every candidate found by reading is speculative.
+- Review round 1 (Codex gpt-6.1-terra xhigh on `7abed350ae6`, CHANGES REQUIRED, two P1): expo-file-system 58
+  `File.write` is an AsyncFunction (`ios/FileSystemModule.swift:382-388`), so the record raced the abort;
+  the recorder now uses `writeSync`. The redaction missed percent-encoded pairing links
+  (`goat2://pair?pairingUrl=https%3A...%23token%3D...`); it now treats `=`, `&` and `#` at any encoding
+  depth and masks a nested `pairingUrl` whole, and the screen redacts every row it shows or copies,
+  expo-updates records included. P2s taken too: an unreadable log shows "Crash log unavailable" instead of
+  "No crashes recorded"; the recorder installs from `apps/mobile/index.ts` before `App` loads; the log
+  lives in the cache folder (not backed up) and expired records are pruned at startup; the replaced handler
+  runs in a `finally`.
 
 ## Active Branches/SHAs
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `goat2_mobile-camera-crash` | mobile camera crash lane | fatal error recorder + Diagnostics | red `440d4c7b603`, fix `7abed350ae6` (2026-12-10) |
+| `goat2_mobile-camera-crash` | mobile camera crash lane | fatal error recorder + Diagnostics | red `440d4c7b603`, fix `7abed350ae6`, review fixes on top (2026-12-10) |
 
 ## Verification Proofs
 
 - Red first: `npx vitest run src/features/diagnostics/SettingsDiagnosticsRouteScreen.test.tsx` with the
   base screen source -> 2 failed ("Crash log unavailable" instead of the recorded error); with the fix ->
   passed. `npx vitest run src/features/diagnostics/` -> 4 files, 12 tests passed on `7abed350ae6`.
+- Review round 1, red first on `24e6f6a5085`: the adapter test (expo-file-system mock with an async
+  `write` and a synchronous `writeSync`) failed with nothing on disk when the replaced handler ran, and the
+  encoded pairing link test failed with the token still present; both pass after the fixes.
 - `pnpm --filter @goat/mobile typecheck`, `pnpm check:i18n`, `pnpm check:ratchets`,
   `python3 scripts/v1-lift.py --check` -> exit 0; `node scripts/check-discipline.ts 3bcc0f7e955 HEAD` -> 0 findings.
 - NOT RUN: a live reproduction on a simulator. The Dev app built and installed, but this host could not

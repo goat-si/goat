@@ -20,13 +20,14 @@ vi.mock("expo-file-system", () => {
     textSync() {
       const text = files.get(this.uri);
       if (text === undefined) throw new Error("missing file");
+      if (text === "<unreadable>") throw new Error("permission denied");
       return text;
     }
-    write(text: string) {
+    writeSync(text: string) {
       files.set(this.uri, text);
     }
   }
-  return { File, Paths: { document: { uri: "documents" } } };
+  return { File, Paths: { cache: { uri: "cache" } } };
 });
 vi.mock("expo-updates", () => ({
   get isEnabled() {
@@ -97,7 +98,7 @@ async function renderScreen() {
 
 it("lists a JavaScript error that closed the app after launch, from the device's fatal error log", async () => {
   files.set(
-    "documents/fatal-js-errors.json",
+    "cache/fatal-js-errors.json",
     JSON.stringify([
       {
         timestamp: Date.now() - 60_000,
@@ -122,6 +123,16 @@ it("says no crash is recorded when neither log holds one", async () => {
   const screen = await renderScreen();
 
   expect(screen.container.textContent).toContain("No crashes recorded");
+  await screen.unmount();
+});
+
+it("says the crash log is unavailable when the app's log cannot be read", async () => {
+  files.set("cache/fatal-js-errors.json", "<unreadable>");
+
+  const screen = await renderScreen();
+
+  expect(screen.container.textContent).toContain("Crash log unavailable");
+  expect(screen.container.textContent).not.toContain("No crashes recorded");
   await screen.unmount();
 });
 

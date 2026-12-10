@@ -71,7 +71,6 @@ import {
   settingsLinkPage,
 } from "./features/workspace/workspace-selection-store";
 import { recoverPendingComposerCameraPhoto } from "./state/composerCameraRecovery";
-import { installAppFatalErrorRecorder } from "./features/diagnostics/fatal-error-log-file";
 import { workspaceDetailLinkAction } from "./features/workspace/workspace-detail-selection";
 import { NativeLayoutMetricsProvider } from "./native/native-layout-metrics";
 
@@ -85,8 +84,6 @@ if (process.env.EXPO_PUBLIC_SHOWCASE === "1") {
 }
 
 void SplashScreen.preventAutoHideAsync().catch(() => {});
-// Before anything else can fail: keeps the reason of a fatal JavaScript error for Diagnostics.
-installAppFatalErrorRecorder();
 void hydrateWorkspaceSelections();
 void recoverPendingComposerCameraPhoto();
 

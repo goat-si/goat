@@ -5,7 +5,10 @@ import {
   FATAL_ERROR_LOG_WINDOW_MS,
   fatalErrorCrashRecords,
   installFatalErrorRecorder,
+  pruneRecordedFatalErrors,
   readRecordedFatalErrors,
+  recordFatalError,
+  redactFatalErrorText,
   type ErrorUtilsLike,
   type FatalErrorLogFile,
 } from "./fatal-error-log";
@@ -101,7 +104,7 @@ describe("installFatalErrorRecorder", () => {
       true,
     );
 
-    const records = readRecordedFatalErrors(log.file, 7);
+    const records = readRecordedFatalErrors(log.file, 7) ?? [];
     expect(records.map((record) => record.timestamp)).toEqual([3, 4, 5, 6, 7]);
     const last = records.at(-1)!;
     expect(last.message).toContain("?token=***&x=1#token=***");
@@ -114,7 +117,7 @@ describe("installFatalErrorRecorder", () => {
 });
 
 describe("readRecordedFatalErrors", () => {
-  it("drops records older than the window and reads a damaged log as empty", () => {
+  it("drops records older than the window and reads a damaged log as unreadable", () => {
     const now = FATAL_ERROR_LOG_WINDOW_MS + 10;
     const log = memoryFile(
       JSON.stringify([
@@ -123,8 +126,27 @@ describe("readRecordedFatalErrors", () => {
         { timestamp: "x", message: 1 },
       ]),
     );
-    expect(readRecordedFatalErrors(log.file, now).map((record) => record.message)).toEqual(["new"]);
-    expect(readRecordedFatalErrors(memoryFile("{not json").file, now)).toEqual([]);
+    expect(readRecordedFatalErrors(log.file, now)?.map((record) => record.message)).toEqual(["new"]);
+    expect(readRecordedFatalErrors(memoryFile("{not json").file, now)).toBeNull();
+    expect(readRecordedFatalErrors(memoryFile(null).file, now)).toEqual([]);
+  });
+
+  it("replaces a damaged log with the new record", () => {
+    const log = memoryFile("{not json");
+    recordFatalError(log.file, new Error("boom"), 5);
+    expect(readRecordedFatalErrors(log.file, 5)?.map((record) => record.message)).toEqual(["Error: boom"]);
+  });
+
+  it("prunes expired records from the device and leaves a current log untouched", () => {
+    const now = FATAL_ERROR_LOG_WINDOW_MS + 10;
+    const current = JSON.stringify([{ timestamp: now - 1, message: "new", stack: "" }]);
+    const log = memoryFile(JSON.stringify([{ timestamp: 5, message: "old", stack: "" }, ...JSON.parse(current)]));
+    pruneRecordedFatalErrors(log.file, now);
+    expect(log.text()).toBe(current);
+
+    const write = vi.fn();
+    pruneRecordedFatalErrors({ read: () => current, write }, now);
+    expect(write).not.toHaveBeenCalled();
   });
 });
 
@@ -158,6 +180,23 @@ describe("crash rows", () => {
     expect(mergeCrashRecords([startup], recorded)).toEqual([startup]);
     const later = fatalErrorCrashRecords([{ timestamp: 200_000, message: "TypeError: boom", stack: "" }]);
     expect(mergeCrashRecords([startup], later).map((record) => record.timestamp)).toEqual([200_000, 10_400]);
+  });
+});
+
+
+describe("redactFatalErrorText", () => {
+  it("masks credentials inside an encoded GOAT pairing link and nested links", () => {
+    const text = [
+      "pair failed: goat2://pair?pairingUrl=https%3A%2F%2Fremote.example.com%2Fpair%23token%3Dpairing-secret-1",
+      "double: goat2://pair?pairingUrl=https%253A%252F%252Fh%252Fpair%2523token%253Dpairing-secret-2",
+      "pen: goat2://pair?pen=pen-secret-3 and https://h/x?a=1&token=plain-secret-4#token=hash-secret-5",
+    ].join("\n");
+    const redacted = redactFatalErrorText(text);
+    for (const secret of ["pairing-secret-1", "pairing-secret-2", "pen-secret-3", "plain-secret-4", "hash-secret-5"]) {
+      expect(redacted).not.toContain(secret);
+    }
+    expect(redacted).toContain("goat2://pair?pairingUrl=***");
+    expect(redacted).toContain("?a=1&token=***#token=***");
   });
 });
 

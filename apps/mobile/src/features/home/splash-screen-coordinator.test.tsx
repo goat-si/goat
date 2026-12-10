@@ -104,9 +104,6 @@ vi.mock("../goat-bot/useKeptPerComputer", () => ({
 vi.mock("../../state/composerCameraRecovery", () => ({
   recoverPendingComposerCameraPhoto: async () => {},
 }));
-vi.mock("../diagnostics/fatal-error-log-file", () => ({
-  installAppFatalErrorRecorder: () => {},
-}));
 vi.mock("../../state/use-composer-drafts", () => ({
   subscribeComposerDraftModelReconciliation: () => () => {},
 }));
