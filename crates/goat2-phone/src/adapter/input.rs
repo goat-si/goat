@@ -339,7 +339,7 @@ impl Goat2PhoneAdapter {
             .await
     }
 
-    pub(super) async fn send_live_input_bound(
+    async fn send_live_input_bound(
         &self,
         device_id: &str,
         control_epoch: u64,

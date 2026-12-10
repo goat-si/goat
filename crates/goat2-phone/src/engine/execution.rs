@@ -502,7 +502,7 @@ impl CommandEngine {
     /// Re-checks, after a host-held secret was resolved, that nothing changed while it resolved:
     /// no emergency stop, the same live control epoch (not paused, revoked or expired), no taint or
     /// pending wait-auth, and the observation the fill was checked against is still the latest.
-    pub(super) async fn fill_fences_still_hold(
+    async fn fill_fences_still_hold(
         &self,
         device_id: &str,
         active_epoch: u64,
@@ -536,7 +536,7 @@ impl CommandEngine {
     }
 
     #[allow(clippy::too_many_arguments)] // -- internal helper tying effect receipt to taint state
-    pub(super) async fn finalize_effect(
+    async fn finalize_effect(
         &self,
         device_id: &str,
         method: &'static str,
@@ -586,7 +586,7 @@ impl CommandEngine {
         }
     }
 
-    pub(super) async fn record_taint(
+    async fn record_taint(
         &self,
         device_id: &str,
         call_id: u64,
@@ -609,7 +609,7 @@ impl CommandEngine {
     /// Taints the session after a HID release whose outcome is unknown. The recovery boundary moves
     /// to the session's latest observation even when the session was already tainted, so only an
     /// observation taken after the release clears it.
-    pub(super) async fn record_release_taint(&self, device_id: &str, control_epoch: u64) {
+    async fn record_release_taint(&self, device_id: &str, control_epoch: u64) {
         let mut state = self.state.lock().await;
         let call_id = state.alloc_call_id();
         if let Some(session) = state.sessions.get_mut(device_id) {

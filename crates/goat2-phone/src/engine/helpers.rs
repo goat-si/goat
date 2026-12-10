@@ -85,7 +85,7 @@ const BROWSER_BUNDLES: &[&str] = &[
     "com.google.android.googlequicksearchbox",
 ];
 
-pub(super) fn is_browser_bundle(bundle: &str) -> bool {
+fn is_browser_bundle(bundle: &str) -> bool {
     let bundle = bundle.to_ascii_lowercase();
     BROWSER_BUNDLES.contains(&bundle.as_str())
 }
