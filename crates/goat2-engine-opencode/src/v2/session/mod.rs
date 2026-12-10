@@ -25,6 +25,9 @@ mod mcp;
 mod requests;
 mod route;
 #[cfg(test)]
+#[path = "session_more_tests.rs"]
+mod session_more_tests;
+#[cfg(test)]
 #[path = "session_tests.rs"]
 mod session_tests;
 mod settle;

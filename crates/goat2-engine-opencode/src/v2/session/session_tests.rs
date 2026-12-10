@@ -242,6 +242,3 @@ async fn declares_that_unread_steers_are_taken_back_if_the_session_dies() {
     assert!(session.unread_steers_cancelled_on_exit());
     session.shutdown().await;
 }
-
-#[allow(dead_code)]
-fn unused(_: Value) {}
