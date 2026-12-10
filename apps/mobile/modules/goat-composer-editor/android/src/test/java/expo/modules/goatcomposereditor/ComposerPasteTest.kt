@@ -334,6 +334,24 @@ class ComposerPasteTest {
     assertEquals("beforehello", target.text.toString())
   }
 
+  @Test
+  fun lineThresholdInterceptsShortMultiLinePasteUnderByteThreshold() {
+    editor.textPasteThresholdBytes = 5 * 1024
+    editor.textPasteThresholdLines = 25
+    var intercepted: String? = null
+    editor.pasteTextListener = { text, _, _ -> intercepted = text }
+
+    val lines24 = (1..24).joinToString("\n") { "l$it" } + "\n"
+    clipboard.setPrimaryClip(ClipData.newPlainText("lines24", lines24))
+    assertFalse(editor.onTextContextMenuItem(android.R.id.paste))
+    assertEquals(null, intercepted)
+
+    val lines25 = (1..25).joinToString("\n") { "l$it" }
+    clipboard.setPrimaryClip(ClipData.newPlainText("lines25", lines25))
+    assertTrue(editor.onTextContextMenuItem(android.R.id.paste))
+    assertEquals(lines25, intercepted)
+  }
+
   private class DropImageProvider : ContentProvider() {
     override fun onCreate() = true
     override fun getType(uri: Uri): String {
