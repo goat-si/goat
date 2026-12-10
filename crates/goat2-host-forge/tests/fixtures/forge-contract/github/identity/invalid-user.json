@@ -1,0 +1,36 @@
+{
+  "name": "pr.routing_identity: an answer without a login is transport",
+  "provider": "github",
+  "rpc": {
+    "method": "pr.routing_identity",
+    "params": {
+      "cwd": "/synthetic",
+      "host": "github.com",
+      "repository": "acme/web",
+      "number": 7
+    },
+    "error": "transport"
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "/user",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "application/vnd.github+json",
+          "x-github-api-version": "2022-11-28"
+        },
+        "absentHeaders": [
+          "if-none-match"
+        ]
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "id": 42
+        }
+      }
+    }
+  ]
+}
