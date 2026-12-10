@@ -180,7 +180,7 @@ impl AttachmentUploads {
             (to_bind.is_empty(), &drafts_dir, drafts.as_mut())
         {
             {
-                let mut in_flight = self.in_flight.lock().expect("in flight");
+                let mut in_flight = self.in_flight.lock().map_err(|_| ResolveError::Storage)?;
                 for id in &to_bind {
                     in_flight.insert(id.clone(), attempt);
                 }
@@ -201,7 +201,7 @@ impl AttachmentUploads {
                 Err(BindFailed::Undo) => {
                     // A storage error before the input: undone at once (the draft is free again).
                     self.undo_binding(thread_id, thread_dir, drafts_dir, &to_bind, key, attempt);
-                    let mut in_flight = self.in_flight.lock().expect("in flight");
+                    let mut in_flight = self.in_flight.lock().map_err(|_| ResolveError::Storage)?;
                     for id in &to_bind {
                         in_flight.remove(id);
                     }
