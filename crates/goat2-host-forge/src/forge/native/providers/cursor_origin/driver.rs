@@ -203,11 +203,8 @@ mod tests {
                 let _ = std::fs::remove_dir_all(&self.0);
             }
         }
-        let root = std::env::var_os("HOME")
-            .map(std::path::PathBuf::from)
-            .unwrap()
-            .join(".cache/goat2/scratch/forge-b5");
-        let path = root.join(format!("origin-status-{}", std::process::id()));
+        // A short-lived test fixture, never a build output or live GOAT data home.
+        let path = std::env::temp_dir().join(format!("goat-origin-status-{}", std::process::id()));
         std::fs::create_dir(&path).unwrap();
         let scratch = Scratch(path);
         let executable = scratch.0.join("origin-fake");
