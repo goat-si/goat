@@ -5,9 +5,9 @@ import {
   isHomeRelativePath,
   markdownImageSourceFragment,
 } from "@goat2/client";
-import { audioMimeTypeFromExtension, mediaMimeTypeFromExtension } from "@goat/shared/mediaPreview";
-import { splitFilePathPosition } from "@goat/shared/fileLinks";
-import { parseMarkdownFileLink } from "@goat/shared/markdownLinks";
+import { audioMimeTypeFromExtension, mediaMimeTypeFromExtension } from "@goat2/client/media-preview";
+import { splitFilePathPosition } from "@goat2/client/file-links";
+import { parseMarkdownFileLink } from "@goat2/client/markdown-links";
 import {
   mediaFileReference,
   mediaUrlReference,

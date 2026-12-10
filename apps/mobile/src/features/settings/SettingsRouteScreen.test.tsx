@@ -31,7 +31,7 @@ vi.mock("@react-navigation/native", () => ({
 vi.mock("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }),
 }));
-vi.mock("@goat/shared/goatConnect", () => ({
+vi.mock("@goat2/client/goat-connect", () => ({
   GOAT_CONNECT_COMING_SOON: {
     title: "GOAT Connect",
     status: "Unavailable",

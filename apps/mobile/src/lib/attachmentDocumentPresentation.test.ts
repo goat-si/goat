@@ -1,5 +1,5 @@
 import { expect, it } from "vite-plus/test";
-import { filePreviewKind } from "@goat/shared/filePreview";
+import { filePreviewKind } from "@goat2/client/file-preview";
 
 it.each([
   [

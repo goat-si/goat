@@ -34,7 +34,8 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { MOBILE_APP_IDENTITY } from "../packages/v1/shared/src/mobileAppIdentity.ts";
+// A relative path: Repo Hygiene runs these scripts with bare Node and no node_modules, so @goat2/client cannot resolve.
+import { MOBILE_APP_IDENTITY } from "../packages/goat2-client/src/shared/mobileAppIdentity.ts";
 import {
   LIVE_TURN_PROMPT,
   replayScript,

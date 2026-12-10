@@ -9,7 +9,7 @@ import { describe, it } from "node:test";
 import {
   DEFAULT_IOS_TEAM_ID,
   MOBILE_APP_IDENTITY,
-} from "../packages/v1/shared/src/mobileAppIdentity.ts";
+} from "../packages/goat2-client/src/shared/mobileAppIdentity.ts";
 
 import {
   archiveProblems,

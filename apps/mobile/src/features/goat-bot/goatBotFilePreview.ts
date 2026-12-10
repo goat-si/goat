@@ -1,6 +1,6 @@
 import { botArtifactPreview } from "@goat/client-runtime/goatBot";
 import type { ChannelReadBotArtifactResult } from "@goat/contracts";
-import { readImageDimensions } from "@goat/shared/imageDimensions";
+import { readImageDimensions } from "@goat2/client/image-dimensions";
 import remarkGfm from "remark-gfm";
 import remarkParse from "remark-parse";
 import { unified } from "unified";

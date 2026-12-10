@@ -66,7 +66,7 @@ import { useReasoningText } from "../../state/entities";
 import { environmentThreadDetails, threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useFormattingLocale } from "../../i18n/I18nProvider";
-import { toolActivityFaviconUrl } from "@goat/shared/favicon";
+import { toolActivityFaviconUrl } from "@goat2/client/favicon";
 import { isJavaScriptReplTool } from "@goat/shared/toolActivity";
 import {
   computerUseDisplayInput,

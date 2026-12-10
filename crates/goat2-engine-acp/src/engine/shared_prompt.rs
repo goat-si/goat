@@ -351,8 +351,8 @@ impl Shared {
             let plan_requested =
                 settings.interaction_mode == goat2_contracts::ProviderInteractionMode::Plan;
             let desired_write = if plan_requested {
-                match crate::registry::modes::plan_mode(&choices) {
-                    Some(plan_id) => crate::flavor::runtime_set_mode(plan_id, &context),
+                match self.flavor.plan_session_mode(&choices) {
+                    Some(plan_id) => crate::flavor::runtime_set_mode(&plan_id, &context),
                     None => ModeWrite::Unavailable(
                         "This ACP agent does not advertise a Plan session mode.".into(),
                     ),

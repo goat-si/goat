@@ -97,9 +97,14 @@ other-model - Other model"
                         json!({"jsonrpc":"2.0","id":id,"error":{"code":-32000,"message":"Authentication required"}}),
                     )?;
                 } else {
+                    let modes = if scenario == "ask-mode" {
+                        json!([{"id":"agent","name":"Agent"},{"id":"ask","name":"Ask"}])
+                    } else {
+                        json!([{"id":"agent","name":"Agent"},{"id":"ask","name":"Ask"},{"id":"plan","name":"Plan"}])
+                    };
                     reply(
                         &id,
-                        json!({"sessionId":"cursor-session","modes":{"currentModeId":"agent","availableModes":[{"id":"agent","name":"Agent"},{"id":"ask","name":"Ask"},{"id":"plan","name":"Plan"}]},"configOptions":[{"id":"model","name":"Model","type":"select","currentValue":"test-model","options":[{"value":"test-model","name":"Test model"}]}]}),
+                        json!({"sessionId":"cursor-session","modes":{"currentModeId":"agent","availableModes":modes},"configOptions":[{"id":"model","name":"Model","type":"select","currentValue":"test-model","options":[{"value":"test-model","name":"Test model"}]}]}),
                     )?;
                 }
             }

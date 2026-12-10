@@ -57,11 +57,59 @@ fn answer(questions: &[UserInputQuestion], answers: Option<&Map<String, Value>>)
 
 pub(crate) fn request(method: &str, params: &Value) -> ExtRequest {
     match method {
-        "cursor/create_plan" => ExtRequest::CapturePlan {
-            markdown: text(params, &["plan", "markdown", "content"]).map(str::to_owned),
-            fallback: "Cursor proposed a plan.".into(),
-            response: json!({"outcome":{"outcome":"accepted"}}),
-        },
+        "cursor/create_plan" => {
+            let markdown = text(params, &["plan", "markdown", "content"]).map(str::to_owned);
+            let fallback = "Cursor proposed a plan.".to_owned();
+            let summary = markdown.clone().unwrap_or_else(|| fallback.clone());
+            let questions = vec![UserInputQuestion {
+                id: "plan-approval".into(),
+                header: "Plan review".into(),
+                question: summary.clone(),
+                options: vec![
+                    UserInputOption {
+                        label: "Accept".into(),
+                        description: "Approve this plan".into(),
+                        value: Some("accept".into()),
+                        preview: None,
+                    },
+                    UserInputOption {
+                        label: "Reject".into(),
+                        description: "Reject this plan".into(),
+                        value: Some("reject".into()),
+                        preview: None,
+                    },
+                ],
+                multi_select: Some(false),
+                allow_custom_answer: Some(false),
+                initial_answer: None,
+                required: Some(true),
+            }];
+            ExtRequest::ReviewPlan {
+                markdown,
+                fallback,
+                native_id: text(params, &["toolCallId", "requestId", "id"])
+                    .unwrap_or("cursor-plan")
+                    .to_owned(),
+                summary,
+                questions,
+                answer: Box::new(|answers| {
+                    let choice =
+                        answers
+                            .and_then(|a| a.get("plan-approval"))
+                            .and_then(|v| match v {
+                                Value::String(s) => Some(s.as_str()),
+                                Value::Array(a) if a.len() == 1 => a[0].as_str(),
+                                _ => None,
+                            });
+                    let outcome = match choice {
+                        Some("accept" | "Accept") => "accepted",
+                        Some("reject" | "Reject") => "rejected",
+                        _ => "cancelled",
+                    };
+                    json!({"outcome":{"outcome":outcome}})
+                }),
+            }
+        }
         "cursor/ask_question" => {
             let source = params
                 .get("questions")

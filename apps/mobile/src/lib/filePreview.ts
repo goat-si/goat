@@ -1,4 +1,4 @@
-import { filePreviewKind } from "@goat/shared/filePreview";
+import { filePreviewKind } from "@goat2/client/file-preview";
 
 export function inlineFilePreviewKind(file: { readonly name: string; readonly mimeType?: string }) {
   return filePreviewKind(file) === "audio" ? "audio" : null;

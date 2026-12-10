@@ -179,6 +179,44 @@ async fn a_refused_or_late_handoff_leaves_the_envelope_unacked_for_redelivery() 
     assert_eq!(h.mock.next_ack().await, json!({ "envelope_id": "env-9" }));
 }
 
+/// Slack redelivers an envelope that is not ACKed within 3 s, so however long the host's handoff
+/// is configured to wait, the ACK-or-redeliver decision comes inside that window.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_slow_handoff_never_holds_the_ack_past_slacks_window() {
+    let mut h = Harness::with_handoff(Duration::from_secs(10)).await;
+    h.start(json!({})).await;
+    let envelope = events_api("env-10", "Ev0010", dm("slow", "1700000010.000100"));
+
+    h.mock.push(envelope.clone());
+    let (slow, _) = h.inbound().await;
+    let timed_out = h.sidecar("error").await;
+    assert_eq!(timed_out["code"], "inbound_handoff_failed");
+    assert_eq!(
+        timed_out["message"],
+        "Slack inbound handoff timed out after 2500ms"
+    );
+    let stale = h
+        .ok(
+            "slack/inbound_result",
+            json!({ "handoffId": slow, "ok": true }),
+        )
+        .await;
+    assert_eq!(stale, json!({ "settled": false }));
+    h.mock.no_ack_within(Duration::from_millis(50)).await;
+
+    // The redelivery is handed off once more (the host's message key makes it the same input) and
+    // ACKed once committed.
+    h.mock.push(envelope);
+    let (again, _) = h.inbound().await;
+    assert_ne!(again, slow);
+    h.ok(
+        "slack/inbound_result",
+        json!({ "handoffId": again, "ok": true }),
+    )
+    .await;
+    assert_eq!(h.mock.next_ack().await, json!({ "envelope_id": "env-10" }));
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn channel_messages_route_by_mention_tracking_and_scope() {
     let mut h = Harness::new().await;

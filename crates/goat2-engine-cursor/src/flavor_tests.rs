@@ -138,3 +138,29 @@ fn refusal_mode_and_auth() {
             .is_none()
     );
 }
+
+#[test]
+fn plan_mode_prefers_plan_then_ask_and_leaves_normal_mode_unchanged() {
+    let flavor = Cursor::default();
+    let choices = vec![
+        ("agent".into(), "Agent".into()),
+        ("ask".into(), "Ask".into()),
+        ("plan".into(), "Plan".into()),
+    ];
+    assert_eq!(flavor.plan_session_mode(&choices).as_deref(), Some("plan"));
+    assert_eq!(
+        flavor.plan_session_mode(&choices[..2]).as_deref(),
+        Some("ask")
+    );
+    assert_eq!(flavor.plan_session_mode(&choices[..1]), None);
+    let modes = ModeState {
+        current_mode_id: "plan".into(),
+        available: choices,
+    };
+    assert_eq!(
+        flavor
+            .session_mode_for(RuntimeMode::FullAccess, Some(&modes))
+            .as_deref(),
+        Some("agent")
+    );
+}

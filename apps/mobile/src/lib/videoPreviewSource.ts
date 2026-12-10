@@ -4,7 +4,7 @@ import {
   type ChatFileAttachment,
   type EnvironmentId,
 } from "@goat/contracts";
-import { videoMimeType } from "@goat/shared/video";
+import { videoMimeType } from "@goat2/client/video-mime";
 
 import type { DraftComposerFileAttachment } from "./composerImages";
 import type { MediaActionsSource } from "./mediaActionsSource";
