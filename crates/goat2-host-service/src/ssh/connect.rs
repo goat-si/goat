@@ -145,10 +145,16 @@ fn failed(
 
 fn new_token() -> String {
     use ring::rand::SecureRandom as _;
+    token_with(|bytes| {
+        ring::rand::SystemRandom::new()
+            .fill(bytes)
+            .map_err(|_| "system random")
+    })
+}
+
+fn token_with(fill: impl FnOnce(&mut [u8]) -> Result<(), &'static str>) -> String {
     let mut bytes = [0u8; 16];
-    ring::rand::SystemRandom::new()
-        .fill(&mut bytes)
-        .expect("system random");
+    fill(&mut bytes).expect("system random");
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
