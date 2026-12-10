@@ -81,6 +81,42 @@ All findings incorporated into the revised build design:
     - Prefer `frame.viewportWidth ?? liveControl?.viewportWidth ?? frame.width`.
     - Surface backend refusal details (`enable_agent_browser_access = false`, `remote_outdated`, `bad_frame`, `live_access_*`) clearly in toasts.
 
-- *A-Gate Round 2*: pending.
-- *Implementation & tests*: pending.
-- *C-Gate reviews*: pending.
+### A-Gate Round 2 (`thr_5e86f3daa7b7ea86cf0c26ec648a85b1`, `gemini-4-neon` `high`) — `PASS`
+- Zero P0/P1 findings remaining. Build-time notes incorporated:
+  - Added `ScreenTabRequest::HumanNavigate { tab_ref, .. }` to `request_tab` in both `crates/goat2-host-screen/src/screen/browser_helper/fallback.rs` and `crates/goat2-host-screen/src/screen/relay.rs`.
+  - Mirrored bounded navigate semaphore (`MAX_IN_FLIGHT_NAVIGATES = 2`) in `crates/goat2-host-ws/src/ws/peer/panel_stream.rs` via `peer_live_view_queue.spawn_navigate(...)` so slow remote loads never stall `peer_live_view_queue` releases or the 1s `preview_tick` keepalive.
+
+### Build & Implementation Notes
+- Implemented `replaceRemoteBrowserSurface` in `apps/web/src/v1/seam/goat2/browser/remoteBrowserTabs.ts` rather than editing `apps/web/src/v1/rightPanelStore.ts`, keeping `python3 scripts/v1-lift.py --check` at 0 problems.
+- Extracted `crates/goat2-host-screen/src/screen/live_control/navigate.rs` and `apps/web/src/v1/seam/goat2/browser/RemoteBrowserImeSink.tsx` to keep `live_control.rs` (`1000` lines), `AutomationPorts.ts` (`1000` lines), and `RemoteBrowserLiveView.tsx` (`984` lines) strictly within file-line ratchets.
+- Implemented Promise `.then/.finally` control flows in `RemoteBrowserLiveView.tsx` with `useState`-cached React 19 wheel ref callback (`0` new `useEffect`, `0` `useCallback`, `0` React Compiler bailouts).
+
+### C-Gate Reviews (`thr_93fb021bb6984be8867a9947ee82317c`, `gemini-4-neon` `high`)
+- **Round 1 (`d65412785dc86359d1d09a0d1ae1337bf1bfb919`)**: `REVISE` (0 P0, 2 P1, 3 P2).
+  - Fixed P1-1: updated `AutomationLiveControl.ts` `humanNavigate` + `AutomationPorts.ts` `onAfterNavigate` to compute `canonicalLoopbackOrigin(targetUrl)`, manage `authorizedLoopbackOrigin` / `inFlightAgentNavOrigin` in `try/finally`, and refresh `fence.learnCurrentDoc`, with localhost regression test in `ScreenLiveControl.test.ts`.
+  - Fixed P1-2: added `clearLiveViewControl(client, target)` in `livePictureSource.ts`, called on remote tab surface transitions before `replaceRemoteBrowserSurface` and on `live_view_input` `not_in_control` refusals in `RemoteBrowserLiveView.tsx`, with regression tests in `RemoteBrowserInteractive.test.tsx`.
+  - Fixed P2-1..3: `notify_revoked_leases` before `HumanReleaseControl` on `Open` fallback in `navigate.rs`; `{ timeoutMs: 25_000 }` on `HostClient.liveViewNavigate` in `watches.ts`; hidden `<textarea data-remote-browser-ime="">` sink in `RemoteBrowserImeSink.tsx` for OS Korean/CJK IME and paste parity.
+- **Round 2 (`b45967f71784307ed527a65ea1dbdf4590957c9c`)**: **`PASS`** (0 P0, 0 P1 remaining).
+
+### Verification Proofs (Fresh Runs)
+- `GOAT2_CONTRACTS_BLESS=1 cargo test -p goat2-contracts --test generated && cargo test -p goat2-contracts`: PASS (exit 0).
+- `cargo fmt --check`: PASS.
+- `cargo clippy -p goat2-contracts -p goat2-host-peer -p goat2-host-ports -p goat2-host-screen -p goat2-host-ws -p goat2-host --all-targets -- -D warnings`: PASS (0 warnings).
+- `cargo test -p goat2-host-screen live_control`: PASS (7 passed, 0 failed).
+- `cargo test -p goat2-host-ws mobile_live_view_mode_tests`: PASS (4 passed, 0 failed).
+- `cargo test -p goat2-host --test remote_thread_view remote_browser_live_view`: PASS (3 passed, 0 failed).
+- `cargo check --workspace --all-targets --locked`: PASS.
+- `node --experimental-strip-types --test apps/desktop/src/screen/ScreenLiveControl.test.ts`: PASS (4 passed, 0 failed).
+- `pnpm --filter @goat2/client test src/watchCommands.test.ts`: PASS (12 passed, 0 failed).
+- `pnpm --filter @goat2/web exec vitest run src/v1/seam/goat2/browser/remoteBrowserInput.test.ts src/v1/seam/goat2/browser/RemoteBrowserTab.test.tsx src/v1/seam/goat2/browser/HostBrowserLiveView.test.tsx src/v1/seam/goat2/browser/RemoteBrowserInteractive.test.tsx src/v1/seam/goat2/preview-sessions/PreviewSessionLiveView.test.tsx`: PASS (20 passed, 0 failed).
+- `pnpm --filter @goat2/web exec vitest run --project browser src/v1/seam/goat2/browser/RemoteBrowserInteractive.browser.test.tsx`: PASS (1 passed, 0 failed; Light/Dark closed-tab + live Take Control visual screenshots captured & verified).
+- `pnpm -r typecheck`: PASS.
+- `pnpm check:ratchets`: PASS (all ceilings met, 0 compiler bailouts, `host-core-src-lines: 152077 / 152090`).
+- `pnpm check:i18n`: PASS (9 languages, 8936 keys, 0 missing, 0 problems).
+- `python3 scripts/v1-lift.py --check`: PASS (1571 lifted, 228 bridges, 69 externals, 0 problems).
+- `node scripts/check-discipline.ts origin/goat2 HEAD`: PASS (0 findings).
+- `NOT RUN:` full workspace `cargo test --workspace` and Linux/Windows cross-platform CI (covered by GitHub Actions PR fast CI and post-merge full CI); live two-machine Pen 2 hardware E2E (`macmini` / Cloud VM) deferred to QA after PR opens.
+
+### Follow-ups (Stacked / Non-Overlapping)
+- Add native `case "human_navigate":` in `apps/browser-helper/src/tabActions.ts` once sibling lane `[Overnight-DirectCDP-1]` lands so controlled headless tabs navigate in-place instead of opening a fresh tab via the `UnsupportedOp` fallback (zero wire protocol changes required).
+- `apps/mobile/` preserves paired-phone Rule 6 unchanged; interactive URL bar / `live_view_navigate` for mobile remains a separate follow-up outside `apps/mobile/src/connection/`.
