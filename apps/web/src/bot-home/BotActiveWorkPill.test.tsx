@@ -89,11 +89,31 @@ describe("botActiveWorkItems", () => {
     expect(botActiveWorkItems([])).toEqual([]);
     expect(botActiveWorkItems([worker("t-d", "Done", { status: "done", activeRunId: null })])).toEqual([]);
   });
+
+  it("counts a running Slack conversation as background work and marks it as Slack (owner 2026-12-10)", () => {
+    const items = botActiveWorkItems([
+      worker("t-a", "Build APK"),
+      worker("thr_slack_ab12", "Slack: deploy status?", { kind: "bot" }),
+      worker("thr_slack_done", "Slack: hi", { kind: "bot", status: "done", activeRunId: null }),
+    ]);
+    expect(items.map((i) => [i.title, i.slack])).toEqual([["Build APK", false], ["Slack: deploy status?", true]]);
+  });
 });
 
 describe("Active Work pill in the live status footer", () => {
-  const one: BotActiveWorkItem[] = [{ key: "t-a", title: "Build APK" }];
-  const two: BotActiveWorkItem[] = [{ key: "t-a", title: "Build APK" }, { key: "n1:t-b", title: "Write release notes" }];
+  const one: BotActiveWorkItem[] = [{ key: "t-a", title: "Build APK", slack: false }];
+  const two: BotActiveWorkItem[] = [{ key: "t-a", title: "Build APK", slack: false }, { key: "n1:t-b", title: "Write release notes", slack: false }];
+
+  it("marks a Slack conversation with Slack's logo on the pill and in the picker", () => {
+    const slack: BotActiveWorkItem[] = [{ key: "thr_slack_ab12", title: "Slack: deploy status?", slack: true }, { key: "t-a", title: "Build APK", slack: false }];
+    const host = render(createElement(BotLiveStatusFooter, { ...idle, activeWork: slack, onOpenTask: vi.fn() }));
+    const button = pill(host);
+    expect(button?.textContent).toBe("2 tasks running · Slack: deploy status? +1");
+    expect(button?.querySelector("[data-slack-logo]")).not.toBeNull();
+    act(() => button?.click());
+    const rows = [...host.querySelectorAll<HTMLButtonElement>("[data-bot-active-work-picker] button[data-bot-active-work-item]")];
+    expect(rows.map((r) => r.querySelector("[data-slack-logo]") !== null)).toEqual([true, false]);
+  });
 
   it("is hidden with no active work", () => {
     const host = render(createElement(BotLiveStatusFooter, { ...idle, activeWork: [], onOpenTask: vi.fn() }));

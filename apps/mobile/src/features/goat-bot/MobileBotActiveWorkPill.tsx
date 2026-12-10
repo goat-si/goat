@@ -14,7 +14,8 @@ import Animated, {
 import { useSafeGT } from "../../i18n/safeGT";
 import { useAppActive, useReduceMotionEnabled } from "../../lib/appState";
 import { useScaledTextRole } from "../settings/appearance/useScaledTextRole";
-import type { MobileBotActiveWork } from "./mobileBotLiveStatus";
+import { isSlackActiveWork, type MobileBotActiveWork } from "./mobileBotLiveStatus";
+import { MobileSlackLogo } from "./MobileBotSvgChips";
 
 const PULSE_MS = 1000;
 
@@ -86,6 +87,7 @@ export function MobileBotActiveWorkPill(props: {
       >
         <View className="max-w-full flex-row items-center gap-2 rounded-full border border-border-subtle bg-subtle px-3 py-1">
           <PulseDot animate={appActive && !reducedMotion && props.inView !== false} />
+          {isSlackActiveWork(first) ? <MobileSlackLogo size={12} testID="goat-bot-active-work-slack" /> : null}
           <Text className="shrink text-foreground-muted" style={label} numberOfLines={1}>
             {text}
           </Text>
@@ -106,8 +108,9 @@ export function MobileBotActiveWorkPill(props: {
                 setOpen(false);
                 props.onOpen(item);
               }}
-              className="min-h-[44px] justify-center px-3 active:opacity-70"
+              className="min-h-[44px] flex-row items-center gap-2 px-3 active:opacity-70"
             >
+              {isSlackActiveWork(item) ? <MobileSlackLogo size={12} testID="goat-bot-active-work-item-slack" /> : null}
               <Text className="text-foreground" style={label} numberOfLines={1}>
                 {titleOf(item)}
               </Text>

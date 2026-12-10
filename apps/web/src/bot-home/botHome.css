@@ -1170,3 +1170,26 @@ button.bh-group-row:focus-visible,
   .bh-section-action, .bh-section-icon-btn, .bh-group-row, .bh-group-footer, .bh-inline-link, .bh-row-chevron, .bh-icon-dismiss,
   .bh-worker-icon-btn, .bh-worker-fold-btn, .bh-worker-fold-chevron { transition: none; }
 }
+/* Activity at a glance (BotActivityBuckets): four quiet counts above the bot's lists. */
+.bh-activity-buckets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.bh-activity-bucket {
+  align-items: center;
+  border: 1px solid var(--goat2-border, #ECECEC);
+  border-radius: 999px;
+  color: var(--goat2-ink, #0D0D0D);
+  display: inline-flex;
+  font-size: 12px;
+  gap: 5px;
+  line-height: 16px;
+  padding: 2px 9px;
+}
+.bh-activity-bucket[data-empty="true"] { color: var(--goat2-faint, #8F8F8F); }
+.bh-activity-bucket[data-attention="true"] { border-color: var(--goat2-accent-blue, #0169CC); color: var(--goat2-accent-blue, #0169CC); }
+.bh-activity-bucket [data-bot-activity-count] { font-weight: 600; }

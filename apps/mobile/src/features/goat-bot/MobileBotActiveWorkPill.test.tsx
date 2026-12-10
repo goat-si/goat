@@ -65,6 +65,9 @@ vi.mock("../../lib/appState", () => ({
 vi.mock("../settings/appearance/useScaledTextRole", () => ({
   useScaledTextRole: () => ({ fontSize: 13, lineHeight: 18 }),
 }));
+vi.mock("./MobileBotSvgChips", () => ({
+  MobileSlackLogo: (props: { testID?: string }) => <i data-testid={props.testID} data-slack-logo="" />,
+}));
 
 import type { GoatBotKeptWork } from "./useKeptWhileOffline";
 import { deriveSessionLiveStatus, mobileActiveWorkTarget, mobileBotActiveWork, type MobileBotActiveWork } from "./mobileBotLiveStatus";
@@ -210,6 +213,16 @@ describe("Active Work pill in the live status footer", () => {
     await act(async () => root.render(footer(one)));
     await act(async () => root.render(footer(two)));
     expect(container.querySelector('[data-testid="goat-bot-active-work-picker"]')).toBeNull();
+  });
+
+  it("counts a Slack conversation the bot is answering, marked with Slack's logo on the pill and in the list", async () => {
+    const c0 = await draw(
+      <MobileBotLiveStatusFooter status={{ kind: "background", count: 2 }} botName="GOAT Bot" inView onOpenActiveWork={() => {}} onOpenWork={() => {}}
+        activeWork={[{ taskId: taskId("s"), title: "Slack: deploy status?", worker: { environmentId: ENV, threadId: "thr_slack_ab12" as ThreadId } }, ...one]} />,
+    );
+    expect(c0.querySelector('[data-testid="goat-bot-active-work-slack"]')).not.toBeNull();
+    await act(async () => pill(c0)?.click());
+    expect(c0.querySelectorAll('[data-testid="goat-bot-active-work-item-slack"]').length).toBe(1);
   });
 
   it("sits beside the bot's own Thinking line while its turn runs", async () => {

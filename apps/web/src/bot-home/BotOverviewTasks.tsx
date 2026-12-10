@@ -1,7 +1,7 @@
 // Bot Home Overview > Tasks priority list: single flat list sorted needs_you -> failed -> running -> done
 // (newest first within each group), with quiet remote peer pills, strict 2-line rows, and done-row collapse after 2 items. The list says
 // whether it is still loading, out of reach (saved cards) or settled, so a loading list never reads as empty (UX-STATE-01).
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useState, type ReactNode } from "react";
 import { botTaskPullRequestsSpokenLabel, V1BotTaskPullRequestChips } from "@v1/surfaces";
 import { HintTooltip } from "@v1/hint-tooltip";
 import { botTaskBucket, sortBotTasks, type BotTaskBucket } from "../host/cardSelectors.ts";
@@ -112,6 +112,8 @@ export function BotOverviewTasks({
   now,
   onOpenTask,
   listState = "ready",
+  heading,
+  headingIcon,
 }: {
   readonly tasks: ReadonlyArray<ThreadCard>;
   /** The bot's work ledger rows (goat2_p7_host_events S5), only when the host keeps the ledger (host_status.botWorkLedger):
@@ -123,6 +125,10 @@ export function BotOverviewTasks({
   readonly onOpenTask: (threadId: string) => void;
   /** loading: cards not caught up yet; offline: the host is out of reach, the cards are the saved ones. */
   readonly listState?: TaskListState;
+  /** The section's name when it lists something other than the bot's tasks (Slack & channels); default Tasks. */
+  readonly heading?: string | undefined;
+  /** A mark before the heading (the Slack logo for Slack & channels). */
+  readonly headingIcon?: ReactNode;
 }) {
   const webT = useWebT();
   const copy = useBotHomeCopy();
@@ -262,7 +268,8 @@ export function BotOverviewTasks({
     <section aria-labelledby={titleId} className="bh-inspector-section">
       <div className="bh-section-header">
         <div className="bh-section-head-left">
-          <h3 id={titleId} className="bh-section-label">{webT("botHome.tasks.title")}</h3>
+          {headingIcon ? <span aria-hidden="true" style={{ display: "inline-flex", marginRight: 6 }}>{headingIcon}</span> : null}
+          <h3 id={titleId} className="bh-section-label">{heading ?? webT("botHome.tasks.title")}</h3>
         </div>
         {!loadingEmpty && total > 0 ? <span className="bh-section-count">{total}</span> : null}
       </div>

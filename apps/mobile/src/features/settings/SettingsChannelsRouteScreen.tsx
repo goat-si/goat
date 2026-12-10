@@ -7,11 +7,18 @@ import { useSafeGT, type SafeGTFn } from "../../i18n/safeGT";
 import { Text, View } from "react-native";
 
 import { ScreenScrollView } from "../../components/ui/ScreenScrollView";
+import { MobileSlackLogo } from "../goat-bot/MobileBotSvgChips";
 import { pickMobileGoatBotHomeEnvironment } from "../goat-bot/goatBotHomeMode";
 import { useMobileGoatBotHomeMode } from "../goat-bot/useMobileGoatBotHomeMode";
 import { SettingsScreen } from "./components/SettingsScreen";
 import { MobileSlackConnectionPanel, MobileSlackManifestCard, SlackButton } from "./MobileSlackParts";
-import { mobileSlackNeedsSetup, mobileSlackStatusText, type MobileSlackState } from "./mobileSlackChannel";
+import {
+  mobileSlackAccess,
+  mobileSlackNeedsSetup,
+  mobileSlackStatusText,
+  type MobileSlackAccess,
+  type MobileSlackState,
+} from "./mobileSlackChannel";
 import { useMobileSlackChannel, type MobileSlackChannel } from "./useMobileSlackChannel";
 
 export function SettingsChannelsRouteScreen() {
@@ -69,6 +76,22 @@ function guidance(state: MobileSlackState, gt: SafeGTFn): string | null {
   }
 }
 
+/** Who may use the bot from Slack, in words: linked accounts only, or everyone in the workspace with a mode. */
+function accessText(access: MobileSlackAccess, gt: SafeGTFn): string {
+  if (access.kind === "linked_only") return gt("Linked accounts only", { $context: "slackAccess" });
+  const mode =
+    access.mode === "full-access"
+      ? gt("Full Access", { $context: "slackAccess" })
+      : access.mode === "auto"
+        ? gt("Auto", { $context: "slackAccess" })
+        : access.mode === "auto-accept-edits"
+          ? gt("Auto-accept edits", { $context: "slackAccess" })
+          : access.mode === "approval-required"
+            ? gt("Approval required", { $context: "slackAccess" })
+            : gt("Custom", { $context: "slackAccess" });
+  return gt("Everyone in the workspace: {mode}", { $context: "slackAccess", mode });
+}
+
 /** The screen's content for one computer's Slack state; split out so it renders without navigation. */
 export function MobileSlackChannelBody(props: { readonly slack: MobileSlackChannel }) {
   const gt = useSafeGT();
@@ -76,13 +99,22 @@ export function MobileSlackChannelBody(props: { readonly slack: MobileSlackChann
   const needsSetup = state?.kind === "ready" && mobileSlackNeedsSetup(state.config);
   const text = state === null ? null : guidance(state, gt);
   const noticeId = needsSetup ? "setup" : (state?.kind ?? "none");
+  const configured = state?.kind === "ready" && state.config !== null && !needsSetup ? state.config : null;
   return (
     <View className="gap-4">
       <View className="gap-1">
-        <Text className="text-lg font-semibold text-foreground">{gt("Slack")}</Text>
+        <View className="flex-row items-center gap-2">
+          <MobileSlackLogo size={20} testID="slack-logo" />
+          <Text className="text-lg font-semibold text-foreground">{gt("Slack")}</Text>
+        </View>
         <Text accessibilityLiveRegion="polite" testID="slack-status-text" className="text-foreground">
           {(state !== null && state.kind !== "no_computer" ? state.computer + ": " : "") + mobileSlackStatusText(state)}
         </Text>
+        {configured ? (
+          <Text testID="slack-access-text" className="text-foreground-muted">
+            {accessText(mobileSlackAccess(configured), gt)}
+          </Text>
+        ) : null}
       </View>
       {text ? <Notice testID={"slack-notice-" + noticeId}>{text}</Notice> : null}
       {state?.kind === "error" ? (

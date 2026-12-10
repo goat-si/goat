@@ -88,8 +88,6 @@ import { mobileActiveWorkTarget, type MobileBotActiveWork } from "./mobileBotLiv
 import { useMobileBotEditing } from "./MobileNewBotNameRow";
 import { chatFilesScope, GoatBotFilesProvider } from "./GoatBotReplyFiles";
 import { useBotFileOpener } from "./MobileBotFileViewer";
-import { GoatBotStepsAbove, GoatBotStepsMark } from "./GoatBotStepsMark";
-import { useGoatBotActivityMarks } from "./useGoatBotActivityMarks";
 import { GoatBotTaskRow } from "./GoatBotTaskRow";
 import { GoatBotTimelineRow } from "./GoatBotTimelineRow";
 import { useMobileGoatBotModelMenu } from "./useMobileGoatBotModel";
@@ -384,24 +382,14 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
     visibleRows,
     JSON.stringify([session.historyEnvironmentId, session.threadId, taskId ?? null]),
   );
-  // The chat owns its file opener, so an image shown over it also pauses reading the steps.
+  // The chat owns its file opener.
   const opener = useBotFileOpener(
     session.historyEnvironmentId,
     title,
     chatFilesScope(session.historyEnvironmentId, session.threadId),
   );
-  const {
-    placement,
-    opened,
-    toggle: toggleSteps,
-  } = useGoatBotActivityMarks({
-    chat: session,
-    taskId: taskId ?? null,
-    rows: visibleRows,
-    // Steps lines belong to a task's own view, like the web's thread view; the main chat shows
-    // only the live progress line, and reads no session's steps at all.
-    reading: taskId !== undefined && props.visible && props.foreground !== false && !opener.covered,
-  });
+  // The chat is a conversation only (owner 2026-12-10): no tool steps above replies, in the main chat or a task's.
+  // What the bot is doing shows in the live progress line and the Active Work pill; a task's steps open in its Peek.
   const listRef = useRef<LegendListRef>(null);
   const reducedMotion = useReduceMotionEnabled();
   const caughtUp = newBelow.caughtUp;
@@ -447,8 +435,8 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
   const streaming = useMemo(() => new Set(streamingKey.split("\n")), [streamingKey]);
   const focusDivider = unread.focusDivider;
   const listExtraData = useMemo(
-    () => ({ accent, eventsKey, focusDivider, placement, opened, streamingKey }),
-    [accent, eventsKey, focusDivider, placement, opened, streamingKey],
+    () => ({ accent, eventsKey, focusDivider, streamingKey }),
+    [accent, eventsKey, focusDivider, streamingKey],
   );
   const renderItem = useCallback(
     ({ item }: { item: GoatBotChatItem }) => {
@@ -457,40 +445,31 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
           <GoatBotUnreadDividerRow focus={unread.focusDivider} onFocused={unread.dividerFocused} />
         );
       return (
-        <GoatBotStepsAbove
-          mark={placement.beforeRow.get(item.id)}
-          opened={opened}
-          onToggle={toggleSteps}
-        >
-          <GoatBotTimelineRow
-            row={item}
-            canSend={session.canSend}
-            onSend={onAnswer}
-            onSomethingElse={onSomethingElse}
-            onRetry={session.onRetryInput}
-            onDiscard={session.onDiscardInput}
-            onSelectThread={onSelectThread}
-            resolveProposal={session.resolveProposal}
-            onOpenEvent={onOpenEvent}
-            environmentId={session.historyEnvironmentId}
-            threadId={session.threadId}
-            botName={title}
-            botEmoji={botEmoji}
-            accent={accent}
-            streaming={streaming.has(item.id)}
-            executionText={modelPolicy.captions.get(item.id)}
-            executionLocale={modelPolicy.locale}
-            onPressMediaPreview={setMediaPreview}
-          />
-        </GoatBotStepsAbove>
+        <GoatBotTimelineRow
+          row={item}
+          canSend={session.canSend}
+          onSend={onAnswer}
+          onSomethingElse={onSomethingElse}
+          onRetry={session.onRetryInput}
+          onDiscard={session.onDiscardInput}
+          onSelectThread={onSelectThread}
+          resolveProposal={session.resolveProposal}
+          onOpenEvent={onOpenEvent}
+          environmentId={session.historyEnvironmentId}
+          threadId={session.threadId}
+          botName={title}
+          botEmoji={botEmoji}
+          accent={accent}
+          streaming={streaming.has(item.id)}
+          executionText={modelPolicy.captions.get(item.id)}
+          executionLocale={modelPolicy.locale}
+          onPressMediaPreview={setMediaPreview}
+        />
       );
     },
     [
       unread.focusDivider,
       unread.dividerFocused,
-      placement,
-      opened,
-      toggleSteps,
       session.canSend,
       onAnswer,
       onSomethingElse,
@@ -662,30 +641,21 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
   );
   const listFooterComponent = useMemo(
     () =>
-      placement.trailing || (!taskId && session.homeConnected && session.activity && !session.liveStatus) ? (
+      !taskId && session.homeConnected && session.activity && !session.liveStatus ? (
         <View>
-          {placement.trailing ? (
-            <GoatBotStepsMark
-              mark={placement.trailing}
-              opened={opened}
-              onToggle={toggleSteps}
+          {/* Only the progress line is measured: its motion runs while it shows. */}
+          <View testID="goat-bot-progress-line" onLayout={handleFooterLayout}>
+            <GoatBotActivityLine
+              activity={session.activity}
+              botName={title}
+              emoji={botEmoji}
+              accent={accent}
+              inView={footerInView}
             />
-          ) : null}
-          {!taskId && session.homeConnected && session.activity && !session.liveStatus ? (
-            // Only the progress line is measured: its motion runs while it shows.
-            <View testID="goat-bot-progress-line" onLayout={handleFooterLayout}>
-              <GoatBotActivityLine
-                activity={session.activity}
-                botName={title}
-                emoji={botEmoji}
-                accent={accent}
-                inView={footerInView}
-              />
-            </View>
-          ) : null}
+          </View>
         </View>
       ) : null,
-    [accent, botEmoji, footerInView, handleFooterLayout, opened, placement.trailing, session.activity, session.homeConnected, session.liveStatus, taskId, title, toggleSteps],
+    [accent, botEmoji, footerInView, handleFooterLayout, session.activity, session.homeConnected, session.liveStatus, taskId, title],
   );
   return (
     <GoatBotFilesProvider

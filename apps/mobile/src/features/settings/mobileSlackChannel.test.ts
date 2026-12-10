@@ -4,6 +4,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   isMobileSlackPhoneOp,
   mobileSlackAvailabilityState,
+  mobileSlackAccess,
   mobileSlackErrorText,
   mobileSlackNeedsSetup,
   mobileSlackStatusText,
@@ -18,6 +19,13 @@ const CONFIG = {
 };
 
 describe("mobile Slack channel model", () => {
+  it("names who may use the bot from Slack: linked accounts only, or the workspace with its mode", () => {
+    expect(mobileSlackAccess({ ...CONFIG, authMode: "linked" })).toEqual({ kind: "linked_only" });
+    expect(mobileSlackAccess(CONFIG)).toEqual({ kind: "workspace", mode: "auto" });
+    expect(mobileSlackAccess({ ...CONFIG, unlinkedRuntimeModeCeiling: "full-access" })).toEqual({ kind: "workspace", mode: "full-access" });
+    expect(mobileSlackAccess({ ...CONFIG, unlinkedRuntimeModeCeiling: "future-mode" })).toEqual({ kind: "workspace", mode: "other" });
+  });
+
   it("reads settings only from a host whose phone socket serves Slack", () => {
     expect(mobileSlackAvailabilityState("Mac", "phone", true)).toBe("read_settings");
     expect(mobileSlackAvailabilityState("Mac", "desktop_only", true)).toEqual({ kind: "desktop_only", computer: "Mac" });

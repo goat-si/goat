@@ -19,10 +19,14 @@
 // send (a system input led by the host's "[GOAT: the agent in GOAT thread ..." sender note, core/instructions.rs
 // with_message_sender_note), and the quiet "task finished" notice a child's completion wake becomes (a notification
 // whose source is a delegated task). The bot's own reply about that work still shows.
+//
+// Standalone events are kept by name (owner 2026-12-10, pure bot chat): a stopped run's end, an engine error and the person's
+// own decisions (a handoff ask, a secret request). Any other event type, including one a newer host adds before this list
+// knows it, stays in the thread view, so tool and engine plumbing never reaches the bot chat by default.
 
 const BOT_CHAT_ROW_KINDS = new Set(["message", "sent-message", "assistant-meta", "html-render", "mcp-app"]);
-/** Standalone events that are threads (the right panel lists them) or engine plumbing (the thread view shows them). */
-const THREAD_EVENT_TYPES = new Set(["subagent", "fork", "handoff"]);
+/** Standalone events the person acts on or must see: a run's end, an engine error, a handoff ask, a secret request. */
+const PERSON_FACING_EVENT_TYPES = new Set(["run_interrupt_result", "error", "human_handoff", "secret_request"]);
 const PERSON_FACING_WORK_TYPES = new Set(["system_notice", "notification", "error"]);
 
 interface WorkEntry {
@@ -72,7 +76,7 @@ function personFacingWork(row: { readonly kind: string }): boolean {
 
 function personFacingEvent(row: { readonly kind: string }): boolean {
   const type = (row as { readonly projectedItem?: { readonly item?: { readonly type?: string } } }).projectedItem?.item?.type;
-  return type === undefined || !THREAD_EVENT_TYPES.has(type);
+  return type !== undefined && PERSON_FACING_EVENT_TYPES.has(type);
 }
 
 /** The rows the bot chat shows, in v1's order; the same array when nothing is left out. */

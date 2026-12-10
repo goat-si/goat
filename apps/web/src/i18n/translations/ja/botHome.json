@@ -1,4 +1,7 @@
 {
+  "botHome.activity.channelsTitle": "Slack とチャンネル",
+  "botHome.activity.slack": "Slack",
+  "botHome.activity.summaryLabel": "アクティビティの概要",
   "botHome.cancelReply": "返信をキャンセル",
   "botHome.computerBlocked": "要確認",
   "botHome.computerGoatOff": "GOAT はオフです",

@@ -14,6 +14,7 @@ import {
 import { slackLinkCommand, swapSlackTokens, type SlackTokenField } from "./slackManifest.ts";
 import { CredentialField, LinkCommandCopy, SlackChannelPicker, SlackManifestPanel, TokenCheckNotice, withNode } from "./SlackSetupParts.tsx";
 import { SlackSetupWizard } from "./SlackSetupWizard.tsx";
+import { SlackLogo } from "../bot-home/BotChromeChips.tsx";
 import { useSlackChannelList } from "./useSlackChannelList.ts";
 import {
   BORDER, BORDER_STRONG, DANGER, DANGER_BORDER, MONO, SURFACE, SURFACE_MUTED, WARN, boxStyle, cardStyle, choicePillStyle,
@@ -485,7 +486,10 @@ export function SlackSettingsPage({
       <style>{SCOPED_STYLES}</style>
       <div style={{ boxSizing: "border-box", width: "100%", maxWidth: 720, padding: "28px 32px 48px", ...colGap(0) }}>
         <header style={{ ...colGap(4), marginBottom: 18 }}>
-          <h1 style={{ ...text(20, INK, 600), margin: 0, textWrap: "balance" }}>Slack</h1>
+          <h1 style={{ ...text(20, INK, 600), alignItems: "center", display: "flex", gap: 10, margin: 0, textWrap: "balance" }}>
+            <SlackLogo size={22} />
+            <span>Slack</span>
+          </h1>
           <p style={{ ...text(13, MUTED), margin: 0, maxWidth: "65ch" }}>
             {t("settings.slack.description")}
           </p>

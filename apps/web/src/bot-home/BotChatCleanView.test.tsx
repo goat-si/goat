@@ -149,6 +149,53 @@ describe("web bot chat leaves out the turn memory bar", () => {
   });
 });
 
+const toolRun = (threadId: string): LogLine[] => [
+  accepted(1, "i1", "Is the build green?"),
+  started(2, "r1", ["i1"]),
+  makeLine(3, at(3), { type: "item.completed", runId: "r1", engineLocator: null, item: makeItem(threadId, "r1", "cmd-1", at(3), {
+    type: "command_execution", input: "pnpm test --filter raw-tool-call", exitCode: 0, output: "ok" }) } as never),
+  makeLine(4, at(4), { type: "item.completed", runId: "r1", engineLocator: null, item: makeItem(threadId, "r1", "a1", at(4), {
+    type: "assistant_message", messageId: "a1", text: "Yes, the build is green.", streaming: false }) } as never),
+  finished(5, "r1"),
+];
+
+describe("a bot conversation beside the bot chat (Split) reads as the bot chat (owner 2026-12-10)", () => {
+  const SLACK = "thr_slack_ab12";
+  it("shows the question and the answer of a Slack conversation, never its tool rows", async () => {
+    teardown.push(installTimelineDomShims());
+    const card = makeBotCard(SLACK, { title: "Slack: build?", parent: { threadId: THREAD, byItemId: "slack-ab12" } } as never);
+    const { transport, client } = connectedClient(card);
+    const mounted = mountWithHost(client, createElement(ThreadColumn, { card, onStarted: vi.fn(), splitPane: true } as never));
+    teardown.push(mounted.unmount);
+    await flush();
+    act(() => emitLines(transport, SLACK, toolRun(SLACK)));
+    await flush();
+    const text = mounted.host.textContent ?? "";
+    expect(text).toContain("Is the build green?");
+    expect(text).toContain("Yes, the build is green.");
+    expect(text).not.toContain("raw-tool-call");
+    // A thread view folds the finished turn's work behind "Worked for ..."; the bot chat has no such row.
+    expect(text).not.toContain("Worked for");
+  });
+
+  it("keeps the full trace in the thread view (the pane's Full button) and for a person's thread in Split", async () => {
+    for (const [card, splitPane] of [
+      [makeBotCard(SLACK, { title: "Slack: build?" }), false],
+      [makeBotCard("t-coding", { kind: "thread", botId: null } as never), true],
+    ] as const) {
+      teardown.push(installTimelineDomShims());
+      const { transport, client } = connectedClient(card);
+      const mounted = mountWithHost(client, createElement(ThreadColumn, { card, onStarted: vi.fn(), splitPane } as never));
+      await flush();
+      act(() => emitLines(transport, card.id, toolRun(card.id)));
+      await flush();
+      expect(mounted.host.textContent).toContain("Yes, the build is green.");
+      expect(mounted.host.textContent).toContain("Worked for");
+      mounted.unmount();
+    }
+  });
+});
+
 
 describe("web bot chat Show more / Show less (owner 2026-12-06 polish)", () => {
   // Long answers fold by default (owner 2026-12-09): nothing is set before a test, and the device choice is reset after.

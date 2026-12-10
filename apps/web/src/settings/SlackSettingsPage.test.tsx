@@ -18,6 +18,7 @@ import {
   type SlackPingResult,
   type SlackSettingsSavePayload,
 } from "./SlackSettingsPage.tsx";
+import { baselineFromConfig } from "./slackSettingsModel.ts";
 
 Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", {
   configurable: true,
@@ -105,10 +106,11 @@ function connectedConfig(overrides: Partial<SlackConnectionConfig> = {}): SlackC
 }
 
 describe("SlackSettingsPage", () => {
-  it("exports canonical route path and safe default policy constants", () => {
+  it("exports canonical route path and default policy constants: a new Slack connection runs with Full Access (owner 2026-12-10)", () => {
     expect(SETTINGS_SLACK_PATH).toBe("/settings/slack");
     expect(DEFAULT_SLACK_AUTH_MODE).toBe("linked");
-    expect(DEFAULT_SLACK_UNLINKED_RUNTIME_MODE).toBe("approval-required");
+    expect(DEFAULT_SLACK_UNLINKED_RUNTIME_MODE).toBe("full-access");
+    expect(baselineFromConfig(null).unlinkedRuntimeModeCeiling).toBe("full-access");
     expect(isValidSlackChannelId("C0123456789")).toBe(true);
     expect(isValidSlackChannelId("G9876543210")).toBe(true);
     expect(isValidSlackChannelId("#general")).toBe(false);

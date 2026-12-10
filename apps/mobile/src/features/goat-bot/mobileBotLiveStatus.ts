@@ -33,6 +33,11 @@ export interface MobileBotActiveWork {
   readonly worker: { readonly environmentId: EnvironmentId; readonly threadId: ThreadId } | null;
 }
 
+/** A Slack conversation the bot is answering: the host names its thread thr_slack_<hash> (or thr_slack_unlinked_<hash>). */
+export function isSlackActiveWork(item: MobileBotActiveWork): boolean {
+  return item.worker !== null && String(item.worker.threadId).startsWith("thr_slack_");
+}
+
 /** Where one tap on an active task goes: its worker thread, else the task's own screen, else Home. */
 export type MobileActiveWorkTarget =
   | { readonly kind: "thread"; readonly environmentId: EnvironmentId; readonly threadId: ThreadId }

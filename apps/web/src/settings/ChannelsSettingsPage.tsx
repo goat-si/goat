@@ -9,6 +9,7 @@ import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
 import { SETTINGS_CHANNELS_PATH } from "./SettingsMode.tsx";
 import { CARD_STYLE, SECONDARY_BUTTON, StatusPill, type PillTone } from "./projects/styles.tsx";
 import { SlackSettingsPage } from "./SlackSettingsPage.tsx";
+import { SlackLogo } from "../bot-home/BotChromeChips.tsx";
 import { createSlackHostPort, type SlackHostPort, type SlackHostSnapshot, type SlackHostState } from "./slackHostAdapter.ts";
 import type { SlackBotOption, SlackChannelOption, SlackConnectionStatus } from "./slackSettingsModel.ts";
 
@@ -30,19 +31,8 @@ const STATUS_COPY: Readonly<Record<SlackConnectionStatus, { readonly key: WebTra
 };
 
 function ChannelGlyph({ id }: { readonly id: ChannelId }) {
-  if (id === "slack") {
-    return (
-      <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" style={{ flexShrink: 0 }}>
-        <path
-          d="M8.5 3.5v17M15.5 3.5v17M3.5 8.5h17M3.5 15.5h17"
-          fill="none"
-          stroke={INK}
-          strokeWidth="1.6"
-          strokeLinecap="round"
-        />
-      </svg>
-    );
-  }
+  // Slack is the one built-in channel, shown with its own logo as in the bot's Channels row and on the phone.
+  if (id === "slack") return <SlackLogo size={18} />;
   if (id === "telegram") {
     return (
       <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" style={{ flexShrink: 0 }}>

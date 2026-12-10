@@ -35,6 +35,7 @@ vi.mock("./components/SettingsScreen", () => ({ SettingsScreen: (p: { children?:
 vi.mock("../goat-bot/useMobileGoatBotHomeMode", () => ({ useMobileGoatBotHomeMode: () => ({ environments: [], botRef: null }) }));
 vi.mock("../goat-bot/goatBotHomeMode", () => ({ pickMobileGoatBotHomeEnvironment: () => null }));
 vi.mock("./useMobileSlackChannel", () => ({ useMobileSlackChannel: () => ({ state: null, refresh: () => {}, run: async () => ({ ok: false }) }) }));
+vi.mock("../goat-bot/MobileBotSvgChips", () => ({ MobileSlackLogo: (p: { testID?: string }) => <i data-slack-logo="" data-testid={p.testID} /> }));
 
 import { MobileSlackChannelBody } from "./SettingsChannelsRouteScreen";
 import type { MobileSlackChannel } from "./useMobileSlackChannel";
@@ -72,6 +73,17 @@ const CONFIG = {
 const slack = (state: MobileSlackChannel["state"], run: MobileSlackChannel["run"] = vi.fn()): MobileSlackChannel => ({ state, refresh: vi.fn(), run });
 
 describe("Settings › Channels (Slack) on the phone", () => {
+  it("heads the screen with Slack's logo and says who may use the bot and with what mode (Full Access by default)", async () => {
+    const linked = await mount(<MobileSlackChannelBody slack={slack({ kind: "ready", computer: "Studio", config: CONFIG, linkedUsers: [] })} />);
+    expect(byTestId(linked, "slack-logo")?.hasAttribute("data-slack-logo")).toBe(true);
+    expect(byTestId(linked, "slack-access-text")?.textContent).toBe("Linked accounts only");
+    const workspace = { ...CONFIG, authMode: "workspace" as const, unlinkedRuntimeModeCeiling: "full-access" as const };
+    const open = await mount(<MobileSlackChannelBody slack={slack({ kind: "ready", computer: "Studio", config: workspace, linkedUsers: [] })} />);
+    expect(byTestId(open, "slack-access-text")?.textContent).toBe("Everyone in the workspace: Full Access");
+    const unset = await mount(<MobileSlackChannelBody slack={slack({ kind: "desktop_only", computer: "Studio" })} />);
+    expect(byTestId(unset, "slack-access-text")).toBeNull();
+  });
+
   it("on a host that keeps Slack on its desktop app: says so, offers the manifest tools, and no token fields", async () => {
     mocks.openURL.mockResolvedValue(undefined);
     mocks.copy.mockResolvedValue(true);

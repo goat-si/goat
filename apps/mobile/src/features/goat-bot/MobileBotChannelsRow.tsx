@@ -5,7 +5,7 @@ import { Text, View } from "react-native";
 
 import { mobileSlackNeedsSetup, mobileSlackStatusText } from "../settings/mobileSlackChannel";
 import { useMobileSlackChannel } from "../settings/useMobileSlackChannel";
-import { MobileBotActionChip, MobileBotSvgIcon } from "./MobileBotSvgChips";
+import { MobileBotActionChip, MobileSlackLogo } from "./MobileBotSvgChips";
 
 export function MobileBotChannelsRow(props: {
   readonly environmentId: EnvironmentId | null;
@@ -20,7 +20,7 @@ export function MobileBotChannelsRow(props: {
         accessibilityLabel={"Slack, " + mobileSlackStatusText(state)}
         className="min-h-[44px] flex-row items-center gap-3 py-1.5"
       >
-        <MobileBotSvgIcon name="message" size={16} colorClassName="accent-icon" testID="bot-channels-icon-slack" />
+        <MobileSlackLogo size={16} testID="bot-channels-icon-slack" />
         <View className="min-w-0 flex-1 gap-0.5">
           <Text className="font-medium text-foreground">Slack</Text>
           <Text testID="bot-channels-slack-status" className="text-foreground-muted">
@@ -29,7 +29,7 @@ export function MobileBotChannelsRow(props: {
         </View>
       </View>
       <MobileBotActionChip
-        icon="message"
+        leading={<MobileSlackLogo size={15} />}
         label={configured ? "Manage Slack" : "Connect Slack"}
         testID="bot-channels-open"
         onPress={props.onOpenChannels}

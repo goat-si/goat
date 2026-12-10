@@ -3039,5 +3039,12 @@
   "b10e0ade06466967": "Filtrar artefactos por título",
   "e3fcb9e22b8fd16d": "Los artefactos no están disponibles para esta máquina.",
   "a050f678e33cd9b5": "Los artefactos viven en tu máquina",
-  "e64bb3c15cedadda": "Vincula una máquina para leer las páginas, diagramas e informes que tus agentes guardaron allí."
+  "e64bb3c15cedadda": "Vincula una máquina para leer las páginas, diagramas e informes que tus agentes guardaron allí.",
+  "b93a68321f0b9225": "Solo cuentas vinculadas",
+  "03739b4cd32e1751": "Acceso total",
+  "f533a2b39b987e22": "Automático",
+  "7d47d465481978da": "Aceptar ediciones automáticamente",
+  "7ea5e9c18a54dff1": "Requiere aprobación",
+  "b16efb33d05a9dc7": "Personalizado",
+  "ecda89b1db4c22ab": "Todos en el espacio de trabajo: {mode}"
 }

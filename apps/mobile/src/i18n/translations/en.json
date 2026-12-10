@@ -3039,5 +3039,12 @@
   "b10e0ade06466967": "Filter artifacts by title",
   "e3fcb9e22b8fd16d": "Artifacts are not available for this machine.",
   "a050f678e33cd9b5": "Artifacts live on your machine",
-  "e64bb3c15cedadda": "Pair a machine to read the pages, diagrams and reports your agents saved there."
+  "e64bb3c15cedadda": "Pair a machine to read the pages, diagrams and reports your agents saved there.",
+  "b93a68321f0b9225": "Linked accounts only",
+  "03739b4cd32e1751": "Full Access",
+  "f533a2b39b987e22": "Auto",
+  "7d47d465481978da": "Auto-accept edits",
+  "7ea5e9c18a54dff1": "Approval required",
+  "b16efb33d05a9dc7": "Custom",
+  "ecda89b1db4c22ab": "Everyone in the workspace: {mode}"
 }

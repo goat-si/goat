@@ -3039,5 +3039,12 @@
   "b10e0ade06466967": "Filtrer les artefacts par titre",
   "e3fcb9e22b8fd16d": "Les artefacts ne sont pas disponibles pour cette machine.",
   "a050f678e33cd9b5": "Les artefacts sont stockés sur votre machine",
-  "e64bb3c15cedadda": "Associez une machine pour lire les pages, diagrammes et rapports que vos agents y ont enregistrés."
+  "e64bb3c15cedadda": "Associez une machine pour lire les pages, diagrammes et rapports que vos agents y ont enregistrés.",
+  "b93a68321f0b9225": "Comptes associés uniquement",
+  "03739b4cd32e1751": "Accès complet",
+  "f533a2b39b987e22": "Automatique",
+  "7d47d465481978da": "Accepter les modifications automatiquement",
+  "7ea5e9c18a54dff1": "Approbation requise",
+  "b16efb33d05a9dc7": "Personnalisé",
+  "ecda89b1db4c22ab": "Tout l'espace de travail : {mode}"
 }

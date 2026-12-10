@@ -18,7 +18,11 @@ import {
   MemoryBookIcon,
   RoutineSparkIcon,
   SlackBadgeIcon,
+  SlackLogo,
 } from "./BotChromeChips.tsx";
+import { BotActivityBuckets } from "./BotActivityBuckets.tsx";
+import { botActivityCounts, splitBotActivity } from "./botActivity.ts";
+import { useWebT } from "../i18n/index.ts";
 import { BotLibrary } from "./BotLibrary.tsx";
 import { BotOverviewBody } from "./BotOverviewBody.tsx";
 import { HostBotOverviewComputers } from "./BotOverviewComputers.tsx";
@@ -125,6 +129,7 @@ export function BotInspector({
   focusWorkNonce = 0,
 }: BotInspectorProps) {
   const copy = useBotSidebarCopy();
+  const webT = useWebT();
   const ids = useId();
   const [tab, setTab] = useState<InspectorTab>("activity");
   const [suggestedOpen, setSuggestedOpen] = useState(false);
@@ -168,6 +173,8 @@ export function BotInspector({
       ? workerThreads(hostState, bot.threadId, localNodeId)
       : [];
   const childTimes = new Map<string, string>();
+  const activity = splitBotActivity(workers);
+  const counts = botActivityCounts(workers, ledgerOn ? work : undefined);
   for (const e of parent.entries) if (e.kind === "child" && e.reported) childTimes.set(e.childThreadId, duration(e.at, e.reported.at));
   const suggested = suggestions({ slack, routineCount, hidden: hiddenSuggestions });
   const runSuggestion: Readonly<Record<SuggestionId, () => void>> = {
@@ -263,9 +270,17 @@ export function BotInspector({
         {tab === "activity" ? (
           <div role="tabpanel" id={ids + "panel-activity"} aria-labelledby={ids + "tab-activity"} data-inspector-panel="activity" style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", minHeight: 0 }}>
             <BotOverviewBody>
-              <div data-inspector-section="tasks" style={{ display: "flex", flexDirection: "column" }}>
-                <BotOverviewTasks key={bot.botId} tasks={workers} work={ledgerOn ? work : undefined} childTimes={childTimes} now={now()} onOpenTask={onOpenTask} listState={listState} />
+              <div data-inspector-section="buckets" style={{ display: "flex", flexDirection: "column" }}>
+                <BotActivityBuckets counts={counts} />
               </div>
+              <div data-inspector-section="tasks" style={{ display: "flex", flexDirection: "column" }}>
+                <BotOverviewTasks key={bot.botId} tasks={activity.tasks} work={ledgerOn ? work : undefined} childTimes={childTimes} now={now()} onOpenTask={onOpenTask} listState={listState} />
+              </div>
+              {activity.channels.length > 0 ? (
+                <div data-inspector-section="channels" style={{ display: "flex", flexDirection: "column" }}>
+                  <BotOverviewTasks key={bot.botId + ":slack"} tasks={activity.channels} childTimes={childTimes} now={now()} onOpenTask={onOpenTask} listState={listState} heading={webT("botHome.activity.channelsTitle")} headingIcon={<SlackLogo size={12} />} />
+                </div>
+              ) : null}
               <HostBotOverviewRoutines botThreadId={bot.threadId} onOpenRoutines={onOpenRoutines} onRoutineCount={setRoutineCount} />
               <div data-inspector-section="computers" style={{ display: "flex", flexDirection: "column" }}>
                 <HostBotOverviewComputers onManageMachines={onOpenMachines} />
