@@ -12,6 +12,8 @@ vi.mock("../conversation-find/BotFindHeaderButton", () => ({
   BotFindChipButton: () => null,
 }));
 vi.mock("./useGoatBotTriggerSources", () => ({ useGoatBotTriggerSources: () => null }));
+vi.mock("../../lib/protectedData", () => ({ whenProtectedDataAvailable: async () => {} }));
+vi.mock("expo-secure-store", () => ({ getItemAsync: async () => null, setItemAsync: async () => {} }));
 vi.mock("./useGoatBotScreenModelPolicy", () => ({ useGoatBotScreenModelPolicy: () => ({ dock: null, holdsDraft: false, replacesBanner: false, captions: new Map(), locale: "en" }) }));
 vi.mock("./GoatBotHeroFace", () => ({ GoatBotHeroFace: () => null }));
 // The model sheet hook needs the workspace's settings route provider; useGoatBotSettingsSheet.test covers it.

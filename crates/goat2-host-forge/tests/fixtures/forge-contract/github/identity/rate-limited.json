@@ -1,0 +1,54 @@
+{
+  "name": "pr.routing_identity: a primary rate limit answers rate_limited",
+  "provider": "github",
+  "rpc": {
+    "method": "pr.routing_identity",
+    "params": {
+      "cwd": "/synthetic",
+      "host": "github.com",
+      "repository": "acme/web",
+      "number": 7
+    },
+    "error": "rate_limited"
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "/user",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "application/vnd.github+json",
+          "x-github-api-version": "2022-11-28"
+        },
+        "absentHeaders": [
+          "if-none-match"
+        ]
+      },
+      "response": {
+        "status": 403,
+        "headers": [
+          [
+            "x-ratelimit-resource",
+            "core"
+          ],
+          [
+            "x-ratelimit-limit",
+            "5000"
+          ],
+          [
+            "x-ratelimit-remaining",
+            "0"
+          ],
+          [
+            "x-ratelimit-reset",
+            "1796950800"
+          ]
+        ],
+        "json": {
+          "message": "API rate limit exceeded"
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,51 @@
+{
+  "name": "issue.search: primary limit",
+  "provider": "github",
+  "rpc": {
+    "method": "issue.search",
+    "params": {
+      "cwd": "/synthetic",
+      "host": "github.com",
+      "repository": "acme/web",
+      "number": 7,
+      "page": 1,
+      "state": "open",
+      "query": "bug",
+      "labels": [],
+      "assignedToMe": false
+    },
+    "error": "transport"
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "/search/issues?q=repo%3Aacme%2Fweb+is%3Aissue+is%3Aopen+%22bug%22&per_page=30&page=1",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "application/vnd.github+json",
+          "x-github-api-version": "2022-11-28"
+        },
+        "absentHeaders": [
+          "if-none-match"
+        ]
+      },
+      "response": {
+        "status": 403,
+        "headers": [
+          [
+            "x-ratelimit-remaining",
+            "0"
+          ],
+          [
+            "x-ratelimit-reset",
+            "1796950800"
+          ]
+        ],
+        "json": {
+          "message": "API rate limit exceeded"
+        }
+      }
+    }
+  ]
+}

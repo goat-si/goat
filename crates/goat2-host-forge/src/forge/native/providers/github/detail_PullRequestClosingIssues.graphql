@@ -1,0 +1,1 @@
+query PullRequestClosingIssues($owner:String!$name:String!$number:Int!){goatRateLimit:rateLimit{cost} repository(owner:$owner name:$name){pullRequest(number:$number){closingIssuesReferences(first:10){totalCount nodes{number title state url repository{nameWithOwner}}}}}}

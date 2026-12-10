@@ -88,14 +88,27 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function mount(props: { scope: string; exact?: boolean; reply?: (frame: ClientFrame & { type: "git_apply_patch" }) => HostFrame }) {
+type ApplyFrame = ClientFrame & { type: "git_apply_patch" };
+
+function mount(props: {
+  scope: string;
+  exact?: boolean;
+  reply?: (frame: ApplyFrame) => HostFrame;
+  /** Frames this returns true for are answered only when the test calls the stored release. */
+  hold?: (frame: ApplyFrame) => boolean;
+}) {
   const onApplied = vi.fn();
   const onShowWhitespace = vi.fn();
+  const held: Array<() => void> = [];
   const transport = new ScriptedTransport((frame, emit) => {
     if (frame.type !== "git_apply_patch") return;
     const answer =
       props.reply?.(frame) ??
       ({ type: "command_result", reqId: frame.reqId, ok: true, value: { gitApplyPatch: { action: frame.action, files: ["src/app.ts"] } } } as HostFrame);
+    if (props.hold?.(frame)) {
+      held.push(() => emit(answer));
+      return;
+    }
     queueMicrotask(() => emit(answer));
   });
   const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: "test" });
@@ -120,7 +133,7 @@ function mount(props: { scope: string; exact?: boolean; reply?: (frame: ClientFr
       </V1I18n>,
     );
   });
-  return { transport, onApplied, onShowWhitespace };
+  return { transport, onApplied, onShowWhitespace, held };
 }
 
 const button = (selector: string) => document.querySelector<HTMLButtonElement>(selector);
@@ -195,5 +208,29 @@ describe("HunkActionsMenu", () => {
     await act(async () => show.click());
     expect(onShowWhitespace).toHaveBeenCalledTimes(1);
     expect(applied(transport)).toHaveLength(0);
+  });
+
+  it("sends one Undo at a time and holds hunk actions until it lands", async () => {
+    const toast = vi.spyOn(toastManager, "add");
+    const { transport, onApplied, held } = mount({ scope: "unstaged", hold: (frame) => frame.action === "unstage" });
+    await openMenu();
+    await act(async () => document.querySelector<HTMLButtonElement>('[data-hunk-actions-row="0"] [data-hunk-action="stage"]')!.click());
+    expect(applied(transport)).toHaveLength(1);
+    const notice = toast.mock.calls.at(-1)?.[0] as { actionProps?: { onClick: () => void } };
+
+    await act(async () => notice.actionProps!.onClick());
+    await act(async () => notice.actionProps!.onClick());
+    expect(applied(transport).filter((frame) => frame.action === "unstage")).toHaveLength(1);
+
+    await openMenu();
+    const stage = document.querySelector<HTMLButtonElement>('[data-hunk-actions-row="1"] [data-hunk-action="stage"]')!;
+    expect(stage.disabled).toBe(true);
+    await act(async () => stage.click());
+    expect(applied(transport)).toHaveLength(2);
+
+    expect(held).toHaveLength(1);
+    await act(async () => held[0]!());
+    expect(onApplied).toHaveBeenCalledTimes(2);
+    expect(document.querySelector<HTMLButtonElement>('[data-hunk-actions-row="1"] [data-hunk-action="stage"]')!.disabled).toBe(false);
   });
 });

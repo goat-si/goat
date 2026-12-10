@@ -12,7 +12,7 @@ import {
   PullRequestMediaContext,
   usePullRequestMediaUrl,
 } from "./PullRequestMedia";
-import { videoMimeType } from "@goat/shared/video";
+import { videoMimeType } from "@goat2/client/video-mime";
 import { createContext, useContext, useCallback, useMemo, useState } from "react";
 import {
   changeRequestReferenceAutolinker,

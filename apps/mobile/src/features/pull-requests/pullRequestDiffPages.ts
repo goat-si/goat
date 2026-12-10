@@ -1,5 +1,5 @@
-import { hasCutLines } from "@goat/shared/diffCutLines";
-import { orderDiffFilesForReview } from "@goat/client-runtime/diff-file-order";
+import { hasCutLines } from "@goat2/client/diff-cut-lines";
+import { orderDiffFilesForReview } from "@goat2/client/diff-file-order";
 import type { ChangeRequestTerminology } from "@goat/client-runtime/source-control-clients";
 import type { PullRequestDiffResult } from "@goat/contracts";
 import {

@@ -1,5 +1,5 @@
 import type { EnvironmentId } from "@goat/contracts";
-import type { CodexArtifactTemplate } from "@goat/shared/codexArtifactTemplates";
+import type { CodexArtifactTemplate } from "@goat2/client/codex-artifact-templates";
 import { memo, useMemo } from "react";
 
 import { useUniwindTheme } from "../../lib/useUniwindTheme";

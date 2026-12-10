@@ -4,8 +4,8 @@ import {
   replaceTextRange,
   type ComposerTrigger,
   type ComposerTriggerKind,
-} from "@goat/shared/composerTrigger";
-import { normalizeSearchQuery, scoreQueryMatch } from "@goat/shared/searchRanking";
+} from "@goat2/client/composer-trigger";
+import { normalizeSearchQuery, scoreQueryMatch } from "@goat2/client/search-ranking";
 import {
   computeMobileFrecency,
   computeMobileLatchBonus,

@@ -188,6 +188,98 @@ async fn a_folder_outside_git_is_not_a_repository() {
     assert_eq!(err, ApplyPatchError::NotRepository);
 }
 
+/// A one-line text edit to `path`, with optional extended header lines before `---`.
+fn edit_patch(path: &str, extended: &str) -> String {
+    format!(
+        "diff --git a/{path} b/{path}\n{extended}--- a/{path}\n+++ b/{path}\n@@ -1 +1 @@\n-a\n+b\n"
+    )
+}
+
+/// Refused patches are refused before git runs: in a folder that is not a repository, a patch that
+/// reached git would report `NotRepository` instead.
+async fn assert_refused_before_git(patch: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let err = apply_patch(
+        &Git::default(),
+        dir.path(),
+        patch,
+        GitApplyPatchAction::Stage,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(err, ApplyPatchError::InvalidRequest(_)),
+        "{patch:?}: {err:?}"
+    );
+    assert!(
+        matches!(patch_paths(patch), Err(ApplyPatchError::InvalidRequest(_))),
+        "{patch:?}"
+    );
+}
+
+#[tokio::test]
+async fn symlink_and_gitlink_modes_are_refused_before_git_runs() {
+    for extended in [
+        "new file mode 120000\n",
+        "new file mode 160000\n",
+        "deleted file mode 120000\n",
+        "deleted file mode 160000\n",
+        "old mode 100644\nnew mode 120000\n",
+        "old mode 120000\nnew mode 100644\n",
+        "old mode 100644\nnew mode 160000\n",
+        "old mode 160000\nnew mode 100644\n",
+        "index 1111111..2222222 120000\n",
+        "index 1111111..2222222 160000\n",
+    ] {
+        assert_refused_before_git(&edit_patch("link", extended)).await;
+    }
+}
+
+#[tokio::test]
+async fn nested_and_disguised_git_folders_are_refused_before_git_runs() {
+    for path in [
+        "sub/.git/config",
+        "sub/.GIT/hooks/pre-commit",
+        ".Git/config",
+        ".git./config",
+        ".git. ./config",
+        "sub/.git /config",
+        "sub/.git",
+        "git~1/config",
+        "sub/GIT~1/hooks/post-checkout",
+        "GIT~2/config",
+        "notes.txt:stream",
+        "sub/notes.txt::$DATA",
+        "sub/a:b/notes.txt",
+    ] {
+        assert_refused_before_git(&edit_patch(path, "")).await;
+    }
+    for header in ["rename to sub/.git/config\n", "copy to sub/GIT~1/config\n"] {
+        assert_refused_before_git(&edit_patch("notes.txt", header)).await;
+    }
+}
+
+#[test]
+fn ordinary_modes_and_look_alike_names_still_pass() {
+    for (path, extended) in [
+        ("notes.txt", "old mode 100644\nnew mode 100755\n"),
+        ("run.sh", "new file mode 100755\n"),
+        ("notes.txt", "index 1111111..2222222 100644\n"),
+        (".gitignore", ""),
+        ("sub/.github/workflows/ci.yml", ""),
+        ("docs/git~1.md", ""),
+        ("sub/.gitmodules.bak", ""),
+        ("sub/my.git/readme", ""),
+        ("sub/gé~1/readme", ""),
+    ] {
+        assert_eq!(
+            patch_paths(&edit_patch(path, extended)).unwrap(),
+            vec![path.to_owned()],
+            "{path} {extended:?}"
+        );
+    }
+}
+
 #[test]
 fn patch_paths_lists_new_side_then_deleted_old_side() {
     let patch = "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-a\n+b\ndiff --git a/gone.txt b/gone.txt\n--- a/gone.txt\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\n";

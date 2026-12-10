@@ -124,7 +124,7 @@ pub(super) fn refusal_step(reason: &str) -> &'static str {
         }
         "tab_limit" => "Close a tab this thread no longer needs, then open the new one.",
         "no_history_entry" => "There is no page to go to in that direction.",
-        "browser_not_installed" => crate::screen::browser_helper::INSTALL_HINT,
+        "browser_not_installed" => crate::screen::headless_browser::INSTALL_HINT,
         "capture_timeout" => {
             "The browser tab did not produce a painted frame in time; observe the tab and try screenshot() again."
         }

@@ -84,9 +84,9 @@ pub(crate) mod screen {
     pub use goat2_host_core::screen::*;
 
     #[cfg(test)]
-    mod browser_helper_host_tests;
-    #[cfg(test)]
     mod engine_choice_host_tests;
+    #[cfg(test)]
+    mod headless_browser_host_tests;
     #[cfg(test)]
     mod site_notes_host_tests;
 }

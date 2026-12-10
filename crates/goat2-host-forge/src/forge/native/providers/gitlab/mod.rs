@@ -337,6 +337,11 @@ pub(crate) async fn write_value(
         Err(GlError::Forge(ForgeError::WritePrecondition)) => {
             return Err(ForgeError::WritePrecondition);
         }
+        // The fence refused before any mutating request of this call was written: nothing was
+        // applied, so the host may treat it as the credential change it is (as v1_wire does).
+        Err(GlError::Forge(ForgeError::Invalidated)) if !call.api.wrote() => {
+            return Err(ForgeError::Invalidated);
+        }
         Err(_) if mutation => return Err(ForgeError::Transport),
         Err(error) => return Err(error.into_forge()),
     };

@@ -1,0 +1,97 @@
+{
+  "name": "issue.state: unusable mutation reply",
+  "provider": "github",
+  "rpc": {
+    "method": "issue.state",
+    "params": {
+      "cwd": "/synthetic",
+      "host": "github.com",
+      "repository": "acme/web",
+      "number": 7,
+      "state": "closed"
+    },
+    "error": "transport"
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "POST",
+        "path": "/graphql",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "application/graphql-response+json, application/json",
+          "x-github-api-version": "2022-11-28",
+          "content-type": "application/json"
+        },
+        "json": {
+          "query": "query IssueWritePermissions($owner:String!$name:String!$number:Int!){goatRateLimit:rateLimit{cost} repository(owner:$owner name:$name){viewerPermission viewerCanCreateIssues issue(number:$number){viewerCanUpdate viewerCanUpdateMetadata viewerCanClose viewerCanReopen}}viewer{id}}",
+          "operationName": "IssueWritePermissions",
+          "variables": {
+            "owner": "acme",
+            "name": "web",
+            "number": 7
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "data": {
+            "viewer": {
+              "id": "USER_42"
+            },
+            "repository": {
+              "viewerPermission": "WRITE",
+              "viewerCanCreateIssues": true,
+              "issue": {
+                "viewerCanUpdate": true,
+                "viewerCanUpdateMetadata": true,
+                "viewerCanClose": true,
+                "viewerCanReopen": true
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/repos/acme/web/issues/7",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "application/vnd.github+json",
+          "x-github-api-version": "2022-11-28"
+        },
+        "absentHeaders": [
+          "if-none-match"
+        ]
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "number": 7
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "PATCH",
+        "path": "/repos/acme/web/issues/7",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "application/vnd.github+json",
+          "x-github-api-version": "2022-11-28",
+          "content-type": "application/json"
+        },
+        "json": {
+          "state": "closed"
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {}
+      }
+    }
+  ]
+}

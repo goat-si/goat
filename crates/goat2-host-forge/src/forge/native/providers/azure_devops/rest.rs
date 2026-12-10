@@ -264,6 +264,10 @@ impl Rest {
                 .map_err(RestError::Fenced)?;
             let response = match client.send(request).await {
                 Ok(response) => response,
+                Err(ForgeHttpError::Fenced(error)) => {
+                    credential.not_sent(call.method);
+                    return Err(RestError::Fenced(error));
+                }
                 // 3xx is Azure sending an unusable token to its sign-in page.
                 Err(ForgeHttpError::Redirected { .. }) => return Err(RestError::Unauthenticated),
                 Err(ForgeHttpError::BodyTooLarge) => return Err(RestError::TooLarge),

@@ -15,7 +15,7 @@ import {
 import { extractFilePatch } from "@goat/client-runtime/work-log/file-change-diff";
 import type { ThreadCheckpointSummary } from "@goat/client-runtime/state/thread-checkpoints";
 import type { EnvironmentId, OrchestrationV2ProjectedTurnItem } from "@goat/contracts";
-import { workspaceRelativeFilePath } from "@goat/shared/path";
+import { workspaceRelativeFilePath } from "@goat2/client/path";
 
 import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";

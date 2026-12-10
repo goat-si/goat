@@ -8,7 +8,7 @@
 //! thread used before.
 
 use super::routing::{self, EngineSelection};
-use crate::screen::browser_helper::request_tab;
+use crate::screen::headless_browser::request_tab;
 use crate::screen::relay::{TabPort, TabSend, TabUnavailableReason};
 use async_trait::async_trait;
 use goat2_contracts::screen_relay::{

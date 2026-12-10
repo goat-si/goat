@@ -584,12 +584,23 @@ pub mod fixture {
         } else {
             goat2_contracts::InputSource::System
         };
-        LogEvent::InputAccepted(
-            serde_json::from_value(serde_json::json!({
-                "inputId": id, "from": from, "mode": "followup", "text": "x", "clientRequestId": id,
-            }))
-            .unwrap(),
-        )
+        LogEvent::InputAccepted(goat2_contracts::InputAccepted {
+            input_id: InputId::new(id.to_owned()),
+            from,
+            mode: goat2_contracts::InputMode::Followup,
+            text: "x".to_owned(),
+            attachments: Vec::new(),
+            context_records: Vec::new(),
+            client_request_id: id.to_owned(),
+            created_by: None,
+            sender_thread_id: None,
+            creation_source: None,
+            kind: None,
+            source: None,
+            request_hash: None,
+            starts_run: false,
+            model_override: None,
+        })
     }
 
     pub fn started(run: &str, inputs: &[&str]) -> LogEvent {

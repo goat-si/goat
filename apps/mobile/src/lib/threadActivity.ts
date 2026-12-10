@@ -69,9 +69,9 @@ import {
   formatReadToolLabel,
   formatSearchToolLabel,
 } from "@goat/shared/toolActivity";
-import { claudeResumeCompactionAge } from "@goat/shared/claudeCompaction";
+import { claudeResumeCompactionAge } from "@goat2/client/claude-compaction";
 import { formatDuration } from "@goat2/client/orchestration-timing";
-import { truncate } from "@goat/shared/String";
+import { truncate } from "@goat2/client/string";
 import {
   commandActionsRowLabel,
   compactCommandActionPath,

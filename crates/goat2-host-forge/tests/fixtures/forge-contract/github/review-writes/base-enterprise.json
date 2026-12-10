@@ -1,0 +1,41 @@
+{
+  "name": "update base enterprise",
+  "provider": "github",
+  "rpc": {
+    "method": "pr.update",
+    "params": {
+      "cwd": "/synthetic",
+      "host": "ghe.example.com",
+      "repository": "acme/web",
+      "number": 7,
+      "baseRefName": "develop"
+    },
+    "result": {}
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "PATCH",
+        "path": "/api/v3/repos/acme/web/pulls/7",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "application/vnd.github+json",
+          "x-github-api-version": "2022-11-28",
+          "content-type": "application/json"
+        },
+        "json": {
+          "base": "develop"
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "number": 7,
+          "base": {
+            "ref": "develop"
+          }
+        }
+      }
+    }
+  ]
+}

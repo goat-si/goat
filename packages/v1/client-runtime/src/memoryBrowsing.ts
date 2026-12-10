@@ -19,7 +19,19 @@ import * as Cause from "effect/Cause";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import type { AsyncResult } from "effect/reactivity";
+import {
+  memoryHiddenSelectionLabel as hiddenSelectionLabel,
+  memoryPreview,
+} from "@goat2/client/memory-browsing";
 import { EnvironmentRpcUnavailableError } from "./rpc/client.ts";
+
+// Wording and limits moved to @goat2/client (Cut 3D); contract-shaped requests and the move flow stay here.
+export * from "@goat2/client/memory-browsing";
+
+/** v1 callers keep the branded memory id; the label itself is the client's. */
+export function memoryHiddenSelectionLabel(memoryId: MemoryId) {
+  return hiddenSelectionLabel(memoryId);
+}
 
 // Indexed phrase search works at every supported scope size, unlike bounded substring scans.
 const MEMORY_SEARCH_MODE = "fts" satisfies MemorySearchInput["mode"];
@@ -48,40 +60,11 @@ export function memorySearchInput(input: BrowseInput, query: string): MemorySear
   return { ...memoryBrowseInput(input), query: query.trim(), mode: MEMORY_SEARCH_MODE };
 }
 
-export function presentMemoryPage(page: MemoryPage, searching: boolean) {
-  if (searching && page.indexCoverage && page.indexCoverage.status !== "available") {
-    return "Results are incomplete; memories may still be available";
-  }
-  if (page.items.length > 0) return null;
-  if (page.nextCursor) return "No matching memories on this page. Continue to the next page.";
-  return searching ? "No memories found" : "No memories yet.";
-}
-
-export function memoryPreview(text: string) {
-  let preview = "";
-  let length = 0;
-  for (const character of text) {
-    if (length++ === 120) break;
-    preview += character;
-  }
-  return preview;
-}
-
 export function memorySelectionPreview(item: import("@goat/contracts").MemoryItem | undefined) {
   return item?.status === "active" && item.localAvailability.exposure === "visible"
     ? memoryPreview(item.payload.text)
     : undefined;
 }
-
-export function memoryHiddenSelectionLabel(memoryId: MemoryId) {
-  return `Memory ${memoryId.slice(-8)} · Text hidden`;
-}
-
-export function memoryScopeLabel(scope: MemoryScope) {
-  return scope.kind === "user" ? "User" : scope.kind === "project" ? "Project" : "Thread";
-}
-
-export const MEMORY_FORGET_SELECTION_LIMIT = 40;
 
 export function memoryForgetRequest(
   item: import("@goat/contracts").MemoryItem,
@@ -260,34 +243,4 @@ export async function submitMemoryMoves(
     refresh,
     allMoved: rows.every(({ input }) => attempts.get(input.memoryId)?.outcome.status === "moved"),
   };
-}
-
-export function memoryMoveOutcomeMessage(outcome: MemoryMoveOutcome): string {
-  switch (outcome.status) {
-    case "moved":
-      return "Moved.";
-    case "uncertain":
-      if (outcome.receiptCheck === "missing")
-        return "No move receipt was found. Show the memory again to retry.";
-      if (outcome.receiptCheck === "unsupported")
-        return "Move receipt recovery is unavailable on this environment. Show the memory again to retry.";
-      return "Could not confirm the move. Retry uses the same request.";
-    case "stale":
-      return "The memory changed. Refresh or select it again before moving it.";
-    case "refused":
-      switch (outcome.code) {
-        case "capacity_exceeded":
-          return "The destination is full.";
-        case "not_found":
-        case "source_invalidated":
-          return "The destination is no longer available.";
-        case "hub_upgrade_required":
-          return "Update the memory hub and its members before moving memories.";
-        case "forget_pending":
-        case "forgotten":
-          return "The memory was forgotten or is waiting to be forgotten.";
-        default:
-          return "The memory could not be moved.";
-      }
-  }
 }

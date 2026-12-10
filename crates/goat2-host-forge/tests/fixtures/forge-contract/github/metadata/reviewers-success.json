@@ -1,0 +1,103 @@
+{
+  "name": "pr.reviewer_candidates success",
+  "provider": "github",
+  "rpc": {
+    "method": "pr.reviewer_candidates",
+    "params": {
+      "cwd": "/synthetic",
+      "host": "github.com",
+      "repository": "acme/web",
+      "number": 7
+    },
+    "result": {
+      "candidates": [
+        {
+          "id": "team",
+          "kind": "team",
+          "login": "acme/team",
+          "name": "Team",
+          "avatarUrl": null,
+          "isRequested": true
+        },
+        {
+          "id": "alice",
+          "kind": "user",
+          "login": "alice",
+          "name": "Alice",
+          "avatarUrl": "https://avatars.example/alice",
+          "isRequested": false
+        }
+      ],
+      "truncated": true
+    }
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "POST",
+        "path": "/graphql",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "application/graphql-response+json, application/json",
+          "x-github-api-version": "2022-11-28",
+          "content-type": "application/json"
+        },
+        "json": {
+          "query": "query ReviewerCandidates($owner:String!$name:String!$number:Int!$query:String){goatRateLimit:rateLimit{cost} repository(owner:$owner name:$name){assignableUsers(first:100 query:$query){pageInfo{hasNextPage}nodes{login name avatarUrl}}pullRequest(number:$number){author{__typename login}reviewRequests(first:100){nodes{requestedReviewer{__typename...on User{login name avatarUrl}...on Team{slug combinedSlug teamName:name teamAvatarUrl:avatarUrl}...on Bot{login avatarUrl}}}}}}}",
+          "operationName": "ReviewerCandidates",
+          "variables": {
+            "owner": "acme",
+            "name": "web",
+            "number": 7,
+            "query": null
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "data": {
+            "repository": {
+              "assignableUsers": {
+                "pageInfo": {
+                  "hasNextPage": true
+                },
+                "nodes": [
+                  {
+                    "login": "author",
+                    "name": "Author",
+                    "avatarUrl": "https://avatars.example/author"
+                  },
+                  {
+                    "login": "alice",
+                    "name": "Alice",
+                    "avatarUrl": "https://avatars.example/alice"
+                  }
+                ]
+              },
+              "pullRequest": {
+                "author": {
+                  "__typename": "User",
+                  "login": "author"
+                },
+                "reviewRequests": {
+                  "nodes": [
+                    {
+                      "requestedReviewer": {
+                        "__typename": "Team",
+                        "slug": "team",
+                        "combinedSlug": "acme/team",
+                        "teamName": "Team",
+                        "teamAvatarUrl": null
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

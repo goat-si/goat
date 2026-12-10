@@ -177,17 +177,19 @@ fn grants_of_another_responsible_process_are_never_shown() {
         bundle_id: Some("si.goat.goat2".into()),
         team_id: None,
     };
-    let wrong_team_dev = HostTcc::Responsible {
+    // A Nightly app signed by any team but the release team (a maintainer's own team is a Dev-only
+    // allowance: docs/operations/computer-use-dev.md).
+    let wrong_team_nightly = HostTcc::Responsible {
         pid: 500,
-        bundle_id: Some("si.goat.goat2.dev".into()),
-        team_id: Some("EVIL123456".into()),
+        bundle_id: Some("si.goat.goat2.nightly".into()),
+        team_id: Some("OTHER67890".into()),
     };
     for (host, responsible) in [
         (goat("si.goat.goat2"), 77),
         (HostTcc::Unknown, 500),
         (terminal, 500),
         (ad_hoc_prod, 500),
-        (wrong_team_dev, 500),
+        (wrong_team_nightly, 500),
     ] {
         let v = wire(&answer(
             &Probe::Answered(status(true, true, responsible)),

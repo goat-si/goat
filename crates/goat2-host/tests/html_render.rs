@@ -16,6 +16,7 @@ use goat2_host::engine::fake::{FakeCall, FakeEngine, FakeScript};
 use goat2_host::html_render::BOOTSTRAP;
 use goat2_host::stall::StallRecorder;
 use goat2_host::store::LaneAStore;
+use goat2_host_assets::artifact_render::egress_lockdown_bootstrap;
 use serde_json::{Value, json};
 
 struct Fixture {
@@ -280,7 +281,8 @@ async fn inline_html_is_kept_with_the_bootstrap_after_head_and_answers_a_referen
     assert_eq!(
         f.page(&thread, &out),
         format!(
-            "<!doctype html><html><head>{META}{BOOTSTRAP}<title>Build</title></head><body><p>ok</p></body></html>"
+            "<!doctype html>{}<html><head>{META}{BOOTSTRAP}<title>Build</title></head><body><p>ok</p></body></html>",
+            egress_lockdown_bootstrap()
         )
     );
     // The kept page is what the app's frame is served: a URL the asset route answers.
@@ -307,11 +309,13 @@ async fn inline_html_is_kept_with_the_bootstrap_after_head_and_answers_a_referen
         .await;
     assert_eq!(out["value"]["htmlRender"]["title"], "HTML", "{out}");
     assert_eq!(out["value"]["htmlRender"]["height"], 2000);
-    // A fragment is wrapped in a full document with the Visualize root element (Part 12).
+    // A fragment is wrapped in a full document with the Visualize root element (Part 12); the
+    // egress lockdown opens its head.
     assert_eq!(
         f.page(&thread, &out),
         format!(
-            r#"<!doctype html><html><head>{META}{BOOTSTRAP}</head><body><div id="goat-viz-root"><p>x</p></div></body></html>"#
+            r#"<!doctype html><html><head>{}{META}{BOOTSTRAP}</head><body><div id="goat-viz-root"><p>x</p></div></body></html>"#,
+            egress_lockdown_bootstrap()
         )
     );
 }

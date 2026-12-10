@@ -1,0 +1,51 @@
+{
+  "name": "remove labels serially",
+  "provider": "github",
+  "rpc": {
+    "method": "pr.set_labels",
+    "params": {
+      "cwd": "/synthetic",
+      "host": "github.com",
+      "repository": "acme/web",
+      "number": 7,
+      "labels": [
+        "bug",
+        "need review"
+      ],
+      "applied": false
+    },
+    "result": {}
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "DELETE",
+        "path": "/repos/acme/web/issues/7/labels/bug",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "application/vnd.github+json",
+          "x-github-api-version": "2022-11-28"
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": []
+      }
+    },
+    {
+      "request": {
+        "method": "DELETE",
+        "path": "/repos/acme/web/issues/7/labels/need%20review",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "application/vnd.github+json",
+          "x-github-api-version": "2022-11-28"
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": []
+      }
+    }
+  ]
+}

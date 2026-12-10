@@ -16,9 +16,9 @@ impl HelperApp {
     /// The helper app at `app`, accepted only when its code signature passes GOAT's Team-ID pin
     /// policy ([crate::cua::permissions::verify_goat_bundle] under
     /// [crate::cua::permissions::BundleTrustMode::AllowAdHocDevOnly]: release/nightly helpers ALWAYS
-    /// require Developer ID `U9ATA49N28` + strict deep `-R=`; dev helpers signed with a Team ID
-    /// must be `U9ATA49N28`; ad-hoc is allowed only for `.dev` helpers) and its bundle id is in
-    /// [HELPER_BUNDLE_IDS].
+    /// require [crate::cua::permissions::GOAT_DEVELOPER_ID_TEAM] + strict deep `-R=`; dev helpers
+    /// signed with a Team ID pass `-R=` pinned to that team; ad-hoc is allowed only for `.dev`
+    /// helpers) and its bundle id is in [HELPER_BUNDLE_IDS].
     pub fn at(app: &Path) -> Option<Self> {
         Self::at_with_mode(
             app,
@@ -125,8 +125,14 @@ pub(crate) struct VerifiedBundledHelper {
 /// Finds a verified GOAT 2 helper bundle inside `<app>/Contents/Helpers/`, returning the host app
 /// and helper signature info read during discovery so callers do not re-run `codesign` (`DF-102`).
 pub(crate) fn find_bundled_helper_with_sigs(app: &Path) -> Option<VerifiedBundledHelper> {
+    // The host app's own signature is verified (strict seal, and for GOAT bundle ids the -R= team
+    // requirement) before its team decides which helper it may run: fields read from an altered
+    // bundle never vouch for a helper.
     #[cfg(target_os = "macos")]
-    let app_sig = crate::cua::permissions::read_code_signature(app);
+    let app_sig = crate::cua::permissions::signed_bundle_info(
+        app,
+        crate::cua::permissions::BundleTrustMode::AllowAdHocDevOnly,
+    );
     #[cfg(not(target_os = "macos"))]
     let app_sig: Option<crate::cua::permissions::CodeSignatureInfo> = None;
 
@@ -140,12 +146,31 @@ pub(crate) fn find_bundled_helper_with_sigs(app: &Path) -> Option<VerifiedBundle
     found.sort();
     found.iter().find_map(|p| {
         let (helper, source_sig, verified_requirement) = HelperApp::at_with_mode_and_sig(p, mode)?;
+        if !bundled_helper_fits_app(app_sig.as_ref(), &source_sig) {
+            return None;
+        }
         Some(VerifiedBundledHelper {
             helper,
             app_sig: app_sig.clone(),
             source_sig,
             verified_requirement,
         })
+    })
+}
+
+/// Whether a bundled helper may serve the GOAT app it sits in, given that app's verified
+/// signature: the same channel ([crate::cua::permissions::helper_matches_app_channel]) and, for a
+/// team-signed app (any maintainer's Dev certificate included), the app's own team
+/// ([crate::cua::permissions::helper_team_matches_app]). An app whose own signature did not verify
+/// (an altered bundle, or none) vouches for nothing, so no helper fits it and computer use fails
+/// closed there. A helper that does not fit is skipped, so a later one that does is still found.
+pub(crate) fn bundled_helper_fits_app(
+    app_sig: Option<&crate::cua::permissions::CodeSignatureInfo>,
+    helper_sig: &crate::cua::permissions::CodeSignatureInfo,
+) -> bool {
+    app_sig.is_some_and(|app| {
+        crate::cua::permissions::helper_matches_app_channel(&app.bundle_id, &helper_sig.bundle_id)
+            && crate::cua::permissions::helper_team_matches_app(app, helper_sig).is_ok()
     })
 }
 

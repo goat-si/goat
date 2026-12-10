@@ -22,6 +22,7 @@ impl Scratch {
         std::fs::create_dir_all(&root)
             .map_err(|_| EngineError::Transport("OpenCode text generation failed.".into()))?;
         let dir = root.join(uuid::Uuid::new_v4().to_string());
+        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut builder = std::fs::DirBuilder::new();
         #[cfg(unix)]
         {

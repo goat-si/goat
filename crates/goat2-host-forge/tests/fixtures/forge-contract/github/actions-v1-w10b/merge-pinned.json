@@ -1,0 +1,122 @@
+{
+  "name": "merge pinned",
+  "provider": "github",
+  "rpc": {
+    "method": "pr.run_action",
+    "params": {
+      "cwd": "/synthetic",
+      "host": "github.com",
+      "repository": "acme/web",
+      "number": 7,
+      "action": "merge",
+      "headSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "mergeMethod": "squash"
+    },
+    "result": {
+      "summary": {
+        "host": "github.com",
+        "repository": "acme/web",
+        "number": 7,
+        "url": "https://github.com/acme/web/pull/7",
+        "state": "open",
+        "title": "Example",
+        "headBranch": "feature",
+        "baseBranch": "main",
+        "isDraft": false,
+        "updatedAt": "2026-12-10T00:00:00Z",
+        "syncedAt": "2026-12-11T00:00:00.000Z"
+      }
+    }
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "POST",
+        "path": "/graphql",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "application/graphql-response+json, application/json",
+          "x-github-api-version": "2022-11-28",
+          "content-type": "application/json"
+        },
+        "json": {
+          "query": "query PullRequestActionState($owner:String!$name:String!$number:Int!$headRef:String!){goatRateLimit:rateLimit{cost} repository(owner:$owner name:$name){pullRequest(number:$number){id headRefOid isMergeQueueEnabled mergeStateStatus baseRef{compare(headRef:$headRef){behindBy}}}}}",
+          "operationName": "PullRequestActionState",
+          "variables": {
+            "owner": "acme",
+            "name": "web",
+            "number": 7,
+            "headRef": "refs/pull/7/head"
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "data": {
+            "repository": {
+              "pullRequest": {
+                "id": "PR_1",
+                "headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "isMergeQueueEnabled": false,
+                "mergeStateStatus": "BLOCKED",
+                "baseRef": {
+                  "compare": {
+                    "behindBy": 1
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/graphql",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "application/graphql-response+json, application/json",
+          "x-github-api-version": "2022-11-28",
+          "content-type": "application/json"
+        },
+        "json": {
+          "query": "mutation MergePullRequest($input:MergePullRequestInput!){mergePullRequest(input:$input){pullRequest{...PullRequestActionSummary}}}fragment PullRequestActionSummary on PullRequest{number title url headRefName baseRefName state isDraft updatedAt mergedAt closedAt headRefOid author{__typename login avatarUrl...on User{name}}autoMergeRequest{mergeMethod}}",
+          "operationName": "MergePullRequest",
+          "variables": {
+            "input": {
+              "expectedHeadOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "mergeMethod": "SQUASH",
+              "pullRequestId": "PR_1"
+            }
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "data": {
+            "mergePullRequest": {
+              "pullRequest": {
+                "number": 7,
+                "title": "Example",
+                "url": "https://github.com/acme/web/pull/7",
+                "headRefName": "feature",
+                "baseRefName": "main",
+                "state": "OPEN",
+                "isDraft": false,
+                "updatedAt": "2026-12-10T00:00:00Z",
+                "mergedAt": null,
+                "closedAt": null,
+                "headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "author": null,
+                "autoMergeRequest": null
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

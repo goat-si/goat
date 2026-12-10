@@ -1,0 +1,117 @@
+{
+  "name": "stack update multiple permission",
+  "provider": "github",
+  "rpc": {
+    "method": "pr.run_action",
+    "params": {
+      "cwd": "/synthetic",
+      "host": "github.com",
+      "repository": "acme/web",
+      "number": 8,
+      "action": "update-branch",
+      "stackNumber": 1,
+      "expectedStackHeads": [
+        {
+          "number": 7,
+          "headSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        {
+          "number": 8,
+          "headSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        }
+      ]
+    },
+    "error": "transport"
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "/repos/acme/web/stacks?pull_request=8",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "application/vnd.github+json",
+          "x-github-api-version": "2022-11-28"
+        },
+        "absentHeaders": [
+          "if-none-match"
+        ]
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "number": 1,
+            "url": "https://github.com/acme/web/stacks/1",
+            "base": "main",
+            "pull_requests": [
+              {
+                "number": 7,
+                "state": "open",
+                "head": {
+                  "ref": "feature",
+                  "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                }
+              },
+              {
+                "number": 8,
+                "state": "open",
+                "head": {
+                  "ref": "upper",
+                  "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/graphql",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "application/graphql-response+json, application/json",
+          "x-github-api-version": "2022-11-28",
+          "content-type": "application/json"
+        },
+        "json": {
+          "query": "query PullRequestBranchAccess($_0_owner:String!$_0_name:String!$_0_number:Int!$_1_owner:String!$_1_name:String!$_1_number:Int!){goatRateLimit:rateLimit{cost} _0_repository:repository(owner:$_0_owner name:$_0_name){pullRequest(number:$_0_number){headRepository{viewerPermission}maintainerCanModify}}_1_repository:repository(owner:$_1_owner name:$_1_name){pullRequest(number:$_1_number){headRepository{viewerPermission}maintainerCanModify}}}",
+          "operationName": "PullRequestBranchAccess",
+          "variables": {
+            "_0_owner": "acme",
+            "_0_name": "web",
+            "_0_number": 7,
+            "_1_owner": "acme",
+            "_1_name": "web",
+            "_1_number": 8
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "data": {
+            "_0_repository": {
+              "pullRequest": {
+                "headRepository": {
+                  "viewerPermission": "WRITE"
+                },
+                "maintainerCanModify": false
+              }
+            },
+            "_1_repository": {
+              "pullRequest": {
+                "headRepository": {
+                  "viewerPermission": "READ"
+                },
+                "maintainerCanModify": false
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

@@ -18,6 +18,15 @@
 //! 5. Secrets never reach `Debug`, `Display` or tracing: tokens live in [zeroize::Zeroizing]
 //!    buffers, header values are marked sensitive, errors carry no strings, and request `Debug`
 //!    shows no query, header value or body. Every request URL must stay on the client's origin.
+//! 6. A request under a [DispatchFence] (its own, [ForgeRequest::fence], or the dispatch's ambient
+//!    one, [fenced]) passes it right before every attempt and again inside the connector, once
+//!    DNS, connect, proxy and TLS are done and before the request is written (`http/fence.rs`
+//!    holds the exact remaining window). A fenced mutation always opens its own connection, so no
+//!    pooled connection freed during that wait can carry it unchecked; a fenced read may reuse a
+//!    pooled connection (a connection freed while it waited for a new one can carry it without the
+//!    connector check) and so passes the fence again once answered, and its answer is dropped and
+//!    never cached when the fence no longer holds. A refused fence is [ForgeHttpError::Fenced]:
+//!    nothing was written, never an unknown outcome.
 
 use std::{
     sync::{Arc, Mutex},
@@ -28,14 +37,16 @@ use base64::Engine as _;
 use reqwest::header::{self, HeaderMap, HeaderName, HeaderValue};
 use zeroize::Zeroizing;
 
-use crate::forge::ForgeError;
 use crate::forge::credentials::CredentialIdentity;
+use crate::forge::{DispatchFence, ForgeError};
 use crate::secrets::SecretValue;
 
 mod conditional;
+mod fence;
 mod quota;
 
 use conditional::{CachedRead, ConditionalCache};
+pub use fence::fenced;
 pub use quota::{
     DEFAULT_UNVERIFIED_COOLDOWN_MS, QuotaGuard, QuotaHeaders, QuotaPermit, QuotaPriority,
     QuotaSnapshot, ResetKind, reserve_floor,
@@ -149,6 +160,10 @@ pub enum ForgeHttpError {
     BodyTooLarge,
     #[error("forge answer could not be decoded")]
     Decode,
+    /// The dispatch fence refused the request before it was written (the credential was rotated,
+    /// revoked or the call invalidated): nothing left. Carries the fence's own error.
+    #[error("forge request refused: its credential changed before it was sent")]
+    Fenced(ForgeError),
 }
 
 impl From<ForgeHttpError> for ForgeError {
@@ -171,6 +186,7 @@ impl From<ForgeHttpError> for ForgeError {
             ForgeHttpError::QuotaUnverified => ForgeError::RateLimited { retry_at: None },
             ForgeHttpError::Timeout => ForgeError::Timeout,
             ForgeHttpError::BodyTooLarge => ForgeError::PayloadTooLarge,
+            ForgeHttpError::Fenced(error) => error,
         }
     }
 }
@@ -255,6 +271,7 @@ pub struct ForgeRequest {
     priority: QuotaPriority,
     invalid: bool,
     manual_redirects: bool,
+    fence: Option<DispatchFence>,
 }
 
 impl ForgeRequest {
@@ -270,6 +287,7 @@ impl ForgeRequest {
             priority: QuotaPriority::Background,
             invalid: false,
             manual_redirects: false,
+            fence: None,
         }
     }
     pub fn get(url: url::Url) -> Self {
@@ -360,6 +378,12 @@ impl ForgeRequest {
         self.manual_redirects = true;
         self
     }
+
+    /// Send under `fence` (rule 6) even outside a fenced dispatch, e.g. from a spawned task.
+    pub fn fence(mut self, fence: DispatchFence) -> Self {
+        self.fence = Some(fence);
+        self
+    }
 }
 
 impl std::fmt::Debug for ForgeRequest {
@@ -383,6 +407,7 @@ impl std::fmt::Debug for ForgeRequest {
             )
             .field("conditional", &self.conditional)
             .field("priority", &self.priority)
+            .field("fenced", &self.fence.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -467,19 +492,70 @@ fn exhausted(headers: &HeaderMap) -> bool {
             .any(|name| headers.get(*name).and_then(|v| v.to_str().ok()) == Some("0"))
 }
 
-/// When to retry, in epoch milliseconds: `Retry-After` seconds, else a reset header.
+pub(crate) fn retry_after_value(value: &str, now_ms: u64) -> Option<u64> {
+    let value = value.trim();
+    let ceiling = now_ms.saturating_add(300_000);
+    if !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()) {
+        let seconds = value.bytes().fold(0u64, |n, byte| {
+            n.saturating_mul(10).saturating_add(u64::from(byte - b'0'))
+        });
+        return Some(
+            now_ms
+                .saturating_add(seconds.saturating_mul(1000))
+                .min(ceiling),
+        );
+    }
+    let at = chrono::DateTime::parse_from_rfc2822(value)
+        .ok()?
+        .timestamp_millis();
+    Some(u64::try_from(at).unwrap_or(0).clamp(now_ms, ceiling))
+}
+
+/// When to retry, in epoch milliseconds: `Retry-After` seconds or date, else a reset header.
 fn retry_at(headers: &HeaderMap, now_ms: u64) -> Option<u64> {
     let seconds = |name: &str| -> Option<u64> {
         headers.get(name)?.to_str().ok()?.trim().parse::<u64>().ok()
     };
-    if let Some(after) = seconds(header::RETRY_AFTER.as_str()) {
-        return now_ms.checked_add(after.checked_mul(1000)?);
+    if let Some(after) = headers
+        .get(header::RETRY_AFTER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| retry_after_value(v, now_ms))
+    {
+        return Some(after);
     }
     ["x-ratelimit-reset", "ratelimit-reset"]
         .iter()
         .find_map(|name| seconds(name))
-        .and_then(|reset| reset.checked_mul(1000))
+        .map(|reset| reset.saturating_mul(1000))
         .filter(|at| *at > now_ms)
+        .map(|at| at.min(now_ms.saturating_add(300_000)))
+}
+
+#[cfg(test)]
+mod retry_after_tests {
+    use super::*;
+    use reqwest::header::HeaderValue;
+
+    #[test]
+    fn retry_after_date_and_all_delays_are_bounded() {
+        let now = 1_000;
+        let mut headers = HeaderMap::new();
+        for (name, value, expected) in [
+            ("retry-after", "Thu, 01 Jan 1970 00:02:01 GMT", 121_000),
+            ("retry-after", "Thu, 01 Jan 1970 00:00:00 GMT", now),
+            ("retry-after", "99999", now + 300_000),
+            (
+                "retry-after",
+                "Thu, 01 Jan 2099 00:00:00 GMT",
+                now + 300_000,
+            ),
+            ("x-ratelimit-reset", "99999", now + 300_000),
+        ] {
+            headers.clear();
+            headers.insert(name, HeaderValue::from_str(value).unwrap());
+            assert_eq!(retry_at(&headers, now), Some(expected), "{name}: {value}");
+        }
+    }
 }
 
 pub(crate) fn now_ms() -> u64 {
@@ -541,6 +617,9 @@ impl Drop for InvalidateOnDrop<'_> {
 pub struct ForgeHttpClient {
     origin: String,
     client: reqwest::Client,
+    /// No idle pool: a fenced mutation opens its own connection, so the connector's fence check
+    /// is the last wait before it is written (rule 6).
+    unpooled: reqwest::Client,
     config: Arc<ForgeHttpConfig>,
     etags: Arc<Mutex<ConditionalCache>>,
     quota: Option<Arc<QuotaGuard>>,
@@ -558,6 +637,26 @@ impl std::fmt::Debug for ForgeHttpClient {
 impl ForgeHttpClient {
     /// `origin` must be an `http`/`https` origin with no user, path, query or fragment.
     pub fn new(origin: &str, config: ForgeHttpConfig) -> Result<Self, ForgeHttpError> {
+        Self::build(origin, config, |builder| builder)
+    }
+
+    /// Tests: resolve names with `resolver` (e.g. one that waits) instead of the system resolver.
+    #[cfg(test)]
+    pub(crate) fn with_resolver<R: reqwest::dns::Resolve + 'static>(
+        origin: &str,
+        config: ForgeHttpConfig,
+        resolver: Arc<R>,
+    ) -> Result<Self, ForgeHttpError> {
+        Self::build(origin, config, move |builder| {
+            builder.dns_resolver(resolver.clone())
+        })
+    }
+
+    fn build(
+        origin: &str,
+        config: ForgeHttpConfig,
+        customize: impl Fn(reqwest::ClientBuilder) -> reqwest::ClientBuilder,
+    ) -> Result<Self, ForgeHttpError> {
         let parsed = url::Url::parse(origin).map_err(|_| ForgeHttpError::InvalidRequest)?;
         if !matches!(parsed.scheme(), "http" | "https")
             || parsed.host_str().is_none_or(str::is_empty)
@@ -569,20 +668,29 @@ impl ForgeHttpClient {
         {
             return Err(ForgeHttpError::InvalidRequest);
         }
-        let mut builder = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .retry(reqwest::retry::never())
-            .referer(false)
-            .connect_timeout(config.connect_timeout)
-            .timeout(config.timeout)
-            .user_agent(config.user_agent.clone());
-        if !config.system_proxy {
-            builder = builder.no_proxy();
-        }
-        let client = builder.build().map_err(|_| ForgeHttpError::Transport)?;
+        let client = |pooled: bool| {
+            let mut builder = reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .retry(reqwest::retry::never())
+                .referer(false)
+                .connect_timeout(config.connect_timeout)
+                .timeout(config.timeout)
+                .user_agent(config.user_agent.clone())
+                .connector_layer(fence::FenceLayer);
+            if !pooled {
+                builder = builder.pool_max_idle_per_host(0);
+            }
+            if !config.system_proxy {
+                builder = builder.no_proxy();
+            }
+            customize(builder)
+                .build()
+                .map_err(|_| ForgeHttpError::Transport)
+        };
         Ok(Self {
             origin: parsed.origin().ascii_serialization(),
-            client,
+            client: client(true)?,
+            unpooled: client(false)?,
             etags: Arc::new(Mutex::new(ConditionalCache::new(
                 config.conditional_entries,
                 config.conditional_bytes,
@@ -647,6 +755,12 @@ impl ForgeHttpClient {
             .map(ForgeAuth::header_value)
             .transpose()?;
         let mutation = !request.method.is_read();
+        let fence = request.fence.clone().or_else(fence::ambient);
+        let transport = if fence.is_some() && mutation {
+            &self.unpooled
+        } else {
+            &self.client
+        };
         // A mutation makes every cached read of its credential suspect, before and after it runs.
         let _invalidate = mutation.then(|| {
             let guard = InvalidateOnDrop {
@@ -683,9 +797,7 @@ impl ForgeHttpClient {
                 }
                 _ => (None, 0),
             };
-            let mut builder = self
-                .client
-                .request(request.method.as_reqwest(), request.url.clone());
+            let mut builder = transport.request(request.method.as_reqwest(), request.url.clone());
             if let Some(value) = &auth
                 && let Some(auth) = &request.auth
             {
@@ -704,10 +816,29 @@ impl ForgeHttpClient {
                     .header(header::CONTENT_TYPE, *content_type)
                     .body(body.clone());
             }
-            let response = match builder.send().await {
+            // The request is fully built: nothing awaits between this check and the send, and the
+            // connector checks again once the connection is up.
+            let sent = match &fence {
+                Some(fence) => {
+                    fence.run(|| ()).map_err(ForgeHttpError::Fenced)?;
+                    fenced(fence.clone(), builder.send()).await
+                }
+                None => builder.send().await,
+            };
+            let response = match sent {
                 Ok(response) => response,
                 Err(error) => {
                     drop(permit);
+                    // The connector dropped the new connection unused: nothing was written.
+                    if let Some(kind) = fence::refused(&error) {
+                        return Err(ForgeHttpError::Fenced(kind));
+                    }
+                    if !mutation
+                        && let Some(fence) = &fence
+                        && let Err(kind) = fence.run(|| ())
+                    {
+                        return Err(ForgeHttpError::Fenced(kind));
+                    }
                     if mutation {
                         // Only a failed connect proves nothing was sent.
                         return Err(if error.is_connect() && !error.is_timeout() {
@@ -755,6 +886,14 @@ impl ForgeHttpClient {
                     continue;
                 }
             };
+            // A read answered after its credential changed may have left on a pooled connection
+            // the connector never saw: drop the answer, cache nothing (rule 6).
+            if !mutation
+                && let Some(fence) = &fence
+                && let Err(kind) = fence.run(|| ())
+            {
+                return Err(ForgeHttpError::Fenced(kind));
+            }
             if !mutation && matches!(status, 500 | 502 | 503 | 504) && !last {
                 self.backoff(attempt).await;
                 continue;

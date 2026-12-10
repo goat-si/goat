@@ -151,6 +151,33 @@ impl Shared {
                     }
                     let _ = responder.respond(response);
                 }
+                ExtRequest::ReviewPlan {
+                    markdown,
+                    fallback,
+                    native_id,
+                    summary,
+                    questions,
+                    answer,
+                } => {
+                    let mut out = Vec::new();
+                    if let Some(turn) = self.state.lock().expect("state").turn.as_mut() {
+                        let markdown = markdown
+                            .or_else(|| turn.projector.last_proposed_plan())
+                            .unwrap_or(fallback);
+                        turn.projector.proposed_plan(markdown, &mut out);
+                    }
+                    for event in out {
+                        emit(self, event);
+                    }
+                    self.on_ext_question(
+                        native_id,
+                        summary,
+                        questions,
+                        answer,
+                        self.provider_native_request(&params),
+                        responder,
+                    );
+                }
                 ExtRequest::AskUser {
                     native_id,
                     summary,
@@ -279,7 +306,11 @@ impl Shared {
                 let _ = responder.respond(value);
                 return;
             }
-            Some(ExtRequest::Unhandled | ExtRequest::CapturePlan { .. }) => {
+            Some(
+                ExtRequest::Unhandled
+                | ExtRequest::CapturePlan { .. }
+                | ExtRequest::ReviewPlan { .. },
+            ) => {
                 let _ = responder.respond(cancelled());
                 return;
             }

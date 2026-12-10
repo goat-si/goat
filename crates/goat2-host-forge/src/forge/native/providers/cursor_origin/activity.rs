@@ -6,32 +6,44 @@ use serde_json::{Value, json};
 
 /// `OriginPullRequestProvider.ts:443`: unread parts are empty and truncated, except auth,
 /// rate-limit and not-found errors, which must reach the caller.
-async fn part<T: DeserializeOwned>(
+fn recoverable(error: &V1Error) -> bool {
+    matches!(error, V1Error::Provider(failure) if !matches!(
+        failure.reason,
+        FailureReason::RateLimited | FailureReason::Unauthenticated | FailureReason::NotFound
+    ))
+}
+
+/// A list's first page, or `None` when it failed in a way that leaves the part unread.
+async fn first<T: DeserializeOwned>(
     pool: &ClientPool,
     call: &Call,
     number: u32,
     suffix: &str,
     field: &str,
+) -> V1Result<Option<(Vec<T>, Option<String>)>> {
+    let path = paths::pull(&call.repository, number, suffix);
+    match diff::page(pool, call, &path, field, None).await {
+        Ok(page) => Ok(Some(page)),
+        Err(error) if recoverable(&error) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// The rest of a list after [first]; an unread part is empty and truncated.
+async fn finish<T: DeserializeOwned>(
+    pool: &ClientPool,
+    call: &Call,
+    number: u32,
+    (suffix, field): (&str, &str),
+    first: Option<(Vec<T>, Option<String>)>,
 ) -> V1Result<(Vec<T>, bool)> {
-    match diff::pages(
-        pool,
-        call,
-        &paths::pull(&call.repository, number, suffix),
-        field,
-    )
-    .await
-    {
+    let Some(first) = first else {
+        return Ok((Vec::new(), true));
+    };
+    let path = paths::pull(&call.repository, number, suffix);
+    match diff::rest(pool, call, &path, field, first).await {
         Ok(value) => Ok(value),
-        Err(V1Error::Provider(failure))
-            if !matches!(
-                failure.reason,
-                FailureReason::RateLimited
-                    | FailureReason::Unauthenticated
-                    | FailureReason::NotFound
-            ) =>
-        {
-            Ok((Vec::new(), true))
-        }
+        Err(error) if recoverable(&error) => Ok((Vec::new(), true)),
         Err(error) => Err(error),
     }
 }
@@ -83,12 +95,20 @@ pub(super) async fn activity(pool: &ClientPool, call: &Call, number: u32) -> V1R
             Err(error) => Err(error),
         }
     };
-    let ((comments, comments_truncated), (reviews, reviews_truncated), (commits, _), pull) = tokio::try_join!(
-        part::<model::Comment>(pool, call, number, "/comments", "comments"),
-        part::<model::Review>(pool, call, number, "/reviews", "reviews"),
-        part::<model::Commit>(pool, call, number, "/commits", "commits"),
-        pull_read,
-    )?;
+    // The v1 provider reads these at once (Effect.all), so its first pages and the pull leave in
+    // this order and later pages after them; one request at a time in that order sends the same.
+    const COMMENTS: (&str, &str) = ("/comments", "comments");
+    const REVIEWS: (&str, &str) = ("/reviews", "reviews");
+    const COMMITS: (&str, &str) = ("/commits", "commits");
+    let comments_first =
+        first::<model::Comment>(pool, call, number, COMMENTS.0, COMMENTS.1).await?;
+    let reviews_first = first::<model::Review>(pool, call, number, REVIEWS.0, REVIEWS.1).await?;
+    let commits_first = first::<model::Commit>(pool, call, number, COMMITS.0, COMMITS.1).await?;
+    let pull = pull_read.await?;
+    let (comments, comments_truncated) =
+        finish(pool, call, number, COMMENTS, comments_first).await?;
+    let (reviews, reviews_truncated) = finish(pool, call, number, REVIEWS, reviews_first).await?;
+    let (commits, _) = finish(pool, call, number, COMMITS, commits_first).await?;
     let review_threads = threads(&comments, pull.as_ref().and_then(|p| p.head.sha.as_deref()));
     let mut discussion: Vec<Value> = comments.iter().filter(|c| c.thread.as_ref().and_then(|t| t.path.as_deref()).is_none_or(|s| s.is_empty())).map(|c| json!({"id":c.id,"kind":"issue-comment","author":model::actor(c.author.as_ref()),"body":c.body.as_deref().unwrap_or(""),"createdAt":c.created_at,"editedAt":edited(c),"url":null,"path":null,"reviewState":null})).collect();
     discussion.extend(reviews.iter().map(|r| {
@@ -194,6 +214,63 @@ mod tests {
             2
         );
         assert_eq!(result["commentsTruncated"], false);
+        server.finish().unwrap();
+    }
+
+    /// The v1 provider's concurrent reads leave in a fixed order (first pages, the pull, then
+    /// later pages); the replay server matches exchanges strictly in that order. Requests must
+    /// therefore leave one at a time: while the first answer is held back nothing else is sent.
+    #[tokio::test]
+    async fn activity_sends_one_request_at_a_time_in_recorded_order() {
+        use super::super::super::v1_bridge::Clock;
+        use crate::forge::native::{
+            ForgeHttpConfig,
+            replay::{Exchange, ReplayServer},
+        };
+        use crate::secrets::SecretValue;
+        use std::sync::Arc;
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let base = "/v1/origin/repos/acme/web/pulls/7";
+        let server = ReplayServer::start(
+            vec![
+                Exchange::new("GET", &format!("{base}/comments?pageSize=100"), 200)
+                    .json(json!({"comments":[{"id":"c1","createdAt":"2026-01-01","body":"one"}],"nextPageToken":"page-2"}))
+                    .gate(gate.clone()),
+                Exchange::new("GET", &format!("{base}/reviews?pageSize=100"), 200)
+                    .json(json!({"reviews":[]})),
+                Exchange::new("GET", &format!("{base}/commits?pageSize=100"), 200)
+                    .json(json!({"commits":[]})),
+                Exchange::new("GET", base, 200).json(json!({"number":7,"title":"Change",
+                    "webUrl":"https://cursor.com/codebase/acme/web/pull/7",
+                    "head":{"ref":"feature"},"base":{"ref":"main"}})),
+                Exchange::new("GET", &format!("{base}/comments?pageSize=100&pageToken=page-2"), 200)
+                    .json(json!({"comments":[{"id":"c2","createdAt":"2026-01-02","body":"two"}]})),
+            ],
+            "test-token",
+        )
+        .await;
+        let pool = ClientPool::new(ForgeHttpConfig::default()).with_transport(server.origin());
+        let call = Call {
+            host: "origin.cursor.com".into(),
+            repository: "acme/web".into(),
+            origin: "https://origin.cursor.com".into(),
+            token: SecretValue::new("test-token"),
+            identity: None,
+            fence: None,
+            clock: Clock::default(),
+        };
+        let held = async {
+            server.arrived(1).await;
+            // Only a regression could send more in this window; the fixed code cannot.
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            let sent = server.received().len();
+            gate.add_permits(1);
+            sent
+        };
+        let (read, sent) = tokio::join!(activity(&pool, &call, 7), held);
+        assert_eq!(sent, 1, "a request left before the first answer arrived");
+        let read = read.unwrap();
+        assert_eq!(read["commentCount"], 2, "{read}");
         server.finish().unwrap();
     }
 }

@@ -2,13 +2,13 @@
 
 /**
  * The person's agent browser policy (Track 6A-2), as the host sends it to the desktop relay and the headless
- * browser-helper: on every tab request and on its own whenever it changes. Both browsers enforce it in their agent
+ * Rust DirectCDP backend: on every tab request and on its own whenever it changes. Both browsers enforce it in their agent
  * egress guards on every request an agent page makes (navigation, redirect, subresource, WebSocket, popup).
  */
 export type ScreenBrowserPolicy = {
 /**
  * Grows by one with each change within one host start; a browser ignores a policy older than the one it holds
- * (the floor resets when the desktop attaches or the helper starts).
+ * (the floor resets when the desktop attaches or the headless backend starts).
  */
 generation: number,
 /**

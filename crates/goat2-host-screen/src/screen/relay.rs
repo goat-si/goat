@@ -127,7 +127,7 @@ pub trait TabPort: Send + Sync {
         deadline: Instant,
     ) -> TabSend;
     /// Send one request with the thread's authorized local upload roots (used by headless
-    /// `@goat2/browser-helper` defense-in-depth upload containment).
+    /// browser defense-in-depth upload containment, `direct_cdp::ops_upload`).
     async fn send_with_upload_roots(
         &self,
         thread: &ThreadId,
@@ -152,10 +152,10 @@ pub trait TabPort: Send + Sync {
 /// A structured reason for [TabSend::Unavailable], surfaced to agents as the error code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TabUnavailableReason {
-    /// No desktop browser is attached and the headless helper found no installed browser
-    /// (browser-helper `browser_not_installed`, apps/browser-helper/PROTOCOL.md).
+    /// No desktop browser is attached and the headless browser found no installed browser
+    /// (`browser_not_installed`).
     BrowserNotInstalled,
-    /// No desktop browser is attached and the headless helper is not ready.
+    /// No desktop browser is attached and the headless browser is not ready.
     HelperUnavailable,
 }
 
@@ -455,7 +455,7 @@ pub struct TabRelay {
     /// Bounded in-memory `(thread_key, tab_id) -> (origin, sha256_hash)` map populated by
     /// side-channel `ScreenTabFavicon` frames; never retains raw base64 bytes.
     tab_favicons: Mutex<HashMap<(String, String), (String, String)>>,
-    /// The person's agent browser policy (Track 6A-2), set by [super::browser_helper::FallbackTabPort]; stamped on
+    /// The person's agent browser policy (Track 6A-2), set by [super::headless_browser::FallbackTabPort]; stamped on
     /// every request and pushed to a capable attachment on each change and on attach. Permissive until set: the
     /// supervisor's tab gate denies until the host installs its policy.
     browser_policy: Mutex<goat2_contracts::screen_relay::ScreenBrowserPolicy>,

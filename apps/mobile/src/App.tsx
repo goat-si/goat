@@ -44,7 +44,7 @@ import {
   pairingFormLinkAction,
   workspaceTabLinkAction,
 } from "./lib/appLinking";
-import { APP_SCHEMES } from "@goat/shared/mobileAppIdentity";
+import { APP_SCHEMES } from "@goat2/client/mobile-app-identity";
 import { hasCloudPublicConfig } from "./features/cloud/publicConfig";
 import { takeScheduledTaskNewLink } from "./features/settings/scheduled-task-editor-state";
 import {

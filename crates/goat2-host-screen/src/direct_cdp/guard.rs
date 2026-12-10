@@ -1,5 +1,5 @@
 //! The Fetch-stage egress decision for every paused request and redirect hop (parity with
-//! apps/browser-helper/src/contextEgressGuard.ts), and the per-context loopback grants.
+//! the retired Node helper's contextEgressGuard.ts), and the per-context loopback grants.
 //!
 //! The SOCKS5 policy proxy ([super::socks]) still checks every connection; this layer adds what
 //! only the browser knows: which frame asked, which hop redirected, and whether the agent itself

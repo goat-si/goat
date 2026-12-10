@@ -169,9 +169,14 @@ impl InstallerOps for MacInstallerOps {
     async fn signature(&self, bundle: &Path) -> Option<CodeSignatureInfo> {
         #[cfg(target_os = "macos")]
         {
+            // Verified, never read alone: a bundle whose seal (or, for a GOAT bundle id, team
+            // requirement) fails yields no signature, so its fields can never vouch for anything.
             let bundle = bundle.to_path_buf();
             tokio::task::spawn_blocking(move || {
-                crate::cua::permissions::read_code_signature(&bundle)
+                crate::cua::permissions::signed_bundle_info(
+                    &bundle,
+                    crate::cua::permissions::BundleTrustMode::AllowAdHocDevOnly,
+                )
             })
             .await
             .ok()
