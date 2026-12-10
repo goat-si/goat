@@ -111,9 +111,8 @@ fn device(id: &str, wait: Option<(&str, Option<&str>)>) -> DeviceSummary {
         paused: Some(false),
         allow_control: Some(true),
         locked: Some(true),
-        wait_auth: wait.map(|(reason, thread)| DeviceWaitAuth {
-            reason: reason.to_owned(),
-            thread_id: thread.map(str::to_owned),
+        wait_auth: wait.map(|(reason, thread)| {
+            DeviceWaitAuth::new(reason.to_owned(), thread.map(str::to_owned))
         }),
     }
 }
@@ -229,7 +228,11 @@ fn both_producers_name_one_wait_per_thread_and_phone() {
     assert_eq!(key.thread_id, thread);
     assert_eq!(wait.reason, "Face ID");
     assert_eq!(wait.device_name.as_deref(), Some("Jun's iPhone"));
-    assert_eq!(wait.generation, "service");
+    assert!(
+        wait.generation.starts_with("service:"),
+        "{}",
+        wait.generation
+    );
 
     // The engine's wait for the same phone (any case) replaces the service's and knows the run.
     let both = wanted(&devices, &sessions, &[engine_wait(&thread, "run-1", "c1")]);
@@ -499,5 +502,28 @@ async fn resume_is_refused_while_the_engine_still_waits_and_the_request_stays() 
     book.reconcile(&host, &wanted(&[], &[], &engine.board.subscribe().borrow()));
     assert!(open_phone_requests(&host, &thread).is_empty());
     assert!(host.inner.store.card(&thread).unwrap().needs_you.is_none());
+    host.shutdown().await;
+}
+
+/// Review round 2 P1: a lagged subscriber that missed the end of one device service wait and
+/// the start of the next on the same thread and phone still opens a request for the new wait.
+#[tokio::test]
+async fn a_new_device_service_wait_after_a_lag_is_a_new_request() {
+    let (_dir, host, thread) = host_with(None);
+    let sessions = [session(thread.as_str(), UDID)];
+    let mut book = PhoneWaitRequests::default();
+    let first_wait = [device(UDID, Some(("Face ID", Some(thread.as_str()))))];
+    book.reconcile(&host, &wanted(&first_wait, &sessions, &[]));
+    let first = open_phone_requests(&host, &thread)[0].request_id.clone();
+    resolve(&host, &thread, &first, RequestOutcome::Cancel).await;
+    // The snapshot after the lag already shows the next wait: same key, new generation.
+    let next_wait = [device(UDID, Some(("Face ID", Some(thread.as_str()))))];
+    book.reconcile(&host, &wanted(&next_wait, &sessions, &[]));
+    let open = open_phone_requests(&host, &thread);
+    assert_eq!(open.len(), 1, "the next wait is shown");
+    assert_ne!(open[0].request_id, first);
+    // The same wait seen again opens nothing more.
+    book.reconcile(&host, &wanted(&next_wait, &sessions, &[]));
+    assert_eq!(open_phone_requests(&host, &thread).len(), 1);
     host.shutdown().await;
 }

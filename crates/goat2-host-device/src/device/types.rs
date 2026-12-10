@@ -49,6 +49,23 @@ pub struct DeviceWaitAuth {
     pub reason: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread_id: Option<String>,
+    /// Host-only: which wait this is, unique per wait in this process, so a consumer that missed
+    /// updates (a lagged subscriber) can tell a new wait on the same phone from the old one.
+    /// Never on the wire.
+    #[serde(skip)]
+    pub generation: u64,
+}
+
+impl DeviceWaitAuth {
+    /// A new wait with a fresh [Self::generation].
+    pub fn new(reason: String, thread_id: Option<String>) -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        Self {
+            reason,
+            thread_id,
+            generation: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -952,6 +969,7 @@ mod tests {
             wait_auth: Some(DeviceWaitAuth {
                 reason: "Face ID".into(),
                 thread_id: Some("thr-1".into()),
+                generation: 0,
             }),
         };
         let phys_json = serde_json::to_value(&phys).unwrap();

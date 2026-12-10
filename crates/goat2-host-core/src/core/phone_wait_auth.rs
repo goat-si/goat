@@ -101,7 +101,7 @@ pub(crate) fn wanted(
                 device_id: d.id.clone(),
                 device_name: Some(d.name.clone()),
                 reason: wait.reason.clone(),
-                generation: "service".to_owned(),
+                generation: format!("service:{}", wait.generation),
             },
         );
     }
