@@ -248,6 +248,8 @@ impl OpencodeFactory {
     /// falls back to the 1.x probe (it classifies installed/missing), an external one maps to
     /// the fixed external failure.
     async fn probe_report(params: ProbeParams) -> Result<ProbeReport, EngineError> {
+        // index.ts:191: the probe budget counts the selection too.
+        let started = tokio::time::Instant::now();
         let selected = Self::generation(
             params.launch.as_ref(),
             params.cwd.as_deref(),
@@ -255,10 +257,9 @@ impl OpencodeFactory {
         )
         .await;
         match selected {
-            Ok(Probed {
-                generation: Generation::V2,
-                ..
-            }) => crate::v2::probe(params).await,
+            Ok(selected) if selected.generation == Generation::V2 => {
+                crate::v2::probe(params, selected, started).await
+            }
             Ok(_) => crate::v1::probe(params).await,
             Err(detail) if params.external.is_some() => Ok(ProbeReport {
                 probe: external_probe_failure(detail, None),

@@ -8,8 +8,9 @@
 //! permissions are denied up front); an interactive form fails the generation; the answer is the
 //! text of the session's `session.text.ended` events once `session.execution.succeeded` arrives,
 //! parsed as one JSON value. The session is interrupted and removed and the runtime closed before
-//! the answer returns. Error texts are fixed: provider failures are classified
-//! ([crate::common::failures]) without echoing their text.
+//! the answer returns; a caller that drops the generation (the host's cancel, the TS abort signal)
+//! gets the same cleanup on a spawned task ([Cleanup]). Error texts are fixed: provider failures
+//! are classified ([crate::common::failures]) without echoing their text.
 
 use std::{path::Path, path::PathBuf, time::Duration};
 
@@ -20,7 +21,7 @@ use tokio::time::Instant;
 
 use super::{
     model_ref::{ModelRef, model_ref},
-    runtime::{self, Options, Runtime, Startup},
+    runtime::{self, Closer, Options, Runtime, Startup},
     sdk_call,
 };
 use crate::{
@@ -259,35 +260,96 @@ pub(super) async fn generate_with(
         startup,
     )
     .await;
-    let answer = match started {
-        Ok(runtime) => with_runtime(runtime, &params, &scratch.0, deadline).await,
+    match started {
+        Ok(runtime) => {
+            let location = scratch.0.clone();
+            with_runtime_keeping(runtime, &params, &location, deadline, Some(scratch)).await
+        }
         Err(_) if Instant::now() >= deadline => Err(transport(TIMED_OUT)),
-        Err(_) => Err(transport(FAILED)),
-    };
-    drop(scratch);
-    answer
+        Err(_) => {
+            drop(scratch);
+            Err(transport(FAILED))
+        }
+    }
 }
 
 /// What the generation ended with.
 type Outcome = Result<String, EngineError>;
 
+/// textGeneration.ts:257-273 `finally`: interrupt and remove the session (5 s each), close the
+/// runtime, then remove the scratch folder. [Cleanup::finish] awaits it; when the generation is
+/// dropped mid-flight the same steps run on a spawned task (the v1 port's `Cleanup` does the
+/// same), so an external server never keeps the session and an owned one is closed before its
+/// working folder goes.
+struct Cleanup {
+    session: Option<String>,
+    armed: Option<(Http, Closer, Option<Scratch>)>,
+}
+
+impl Cleanup {
+    async fn finish(mut self) {
+        if let Some((http, closer, scratch)) = self.armed.take() {
+            undo(http, closer, self.session.take(), scratch).await;
+        }
+    }
+}
+
+impl Drop for Cleanup {
+    fn drop(&mut self) {
+        if let Some((http, closer, scratch)) = self.armed.take() {
+            let session = self.session.take();
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn(undo(http, closer, session, scratch));
+            }
+        }
+    }
+}
+
+async fn undo(http: Http, closer: Closer, session: Option<String>, scratch: Option<Scratch>) {
+    if let Some(id) = &session {
+        let id = sdk_call::segment(id);
+        let interrupt = Request::post(format!("/api/session/{id}/interrupt")).timeout(CALL_BOUND);
+        let _ = sdk_call::call(&http, interrupt, sdk_call::SESSION_INTERRUPT).await;
+        let remove = Request::delete(format!("/api/session/{id}")).timeout(CALL_BOUND);
+        let _ = sdk_call::call(&http, remove, sdk_call::SESSION_REMOVE).await;
+    }
+    closer.close().await;
+    drop(scratch);
+}
+
 /// textGeneration.ts:72-275 `generateOpenCode2TextWithRuntime`: the runtime is closed on every
 /// path, including an invalid model.
+#[cfg(test)]
 pub(super) async fn with_runtime(
+    runtime: Runtime,
+    params: &TextParams,
+    location: &Path,
+    deadline: Instant,
+) -> Result<Value, EngineError> {
+    with_runtime_keeping(runtime, params, location, deadline, None).await
+}
+
+/// [with_runtime] that also owns the scratch folder at `location`, removed after the runtime closed.
+async fn with_runtime_keeping(
     mut runtime: Runtime,
     params: &TextParams,
     location: &Path,
     deadline: Instant,
+    scratch: Option<Scratch>,
 ) -> Result<Value, EngineError> {
     let model = match resolve_model_ref(params) {
         Ok(model) => model,
         Err(error) => {
             runtime.close().await;
+            drop(scratch);
             return Err(error);
         }
     };
     let http = runtime.http.clone();
-    let mut session = None;
+    let mut cleanup = Cleanup {
+        session: None,
+        armed: Some((http.clone(), runtime.closer(), scratch)),
+    };
     let outcome = converse(
         &mut runtime,
         &Turn {
@@ -297,16 +359,10 @@ pub(super) async fn with_runtime(
             model: &model,
             deadline,
         },
-        &mut session,
+        &mut cleanup.session,
     )
     .await;
-    if let Some(id) = &session {
-        let id = sdk_call::segment(id);
-        let interrupt = Request::post(format!("/api/session/{id}/interrupt")).timeout(CALL_BOUND);
-        let _ = sdk_call::call(&http, interrupt, sdk_call::SESSION_INTERRUPT).await;
-        let remove = Request::delete(format!("/api/session/{id}")).timeout(CALL_BOUND);
-        let _ = sdk_call::call(&http, remove, sdk_call::SESSION_REMOVE).await;
-    }
+    cleanup.finish().await;
     runtime.close().await;
     let text = outcome?;
     if text.is_empty() {

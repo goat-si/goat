@@ -587,9 +587,55 @@ async fn the_scratch_folder_is_removed_on_timeout_and_when_the_caller_gives_up()
     assert!(scratch.is_dir());
     task.abort();
     let _ = task.await;
+    // The cleanup runs on a spawned task: interrupt, remove, close, then the folder.
+    let cleaned = eventually(|| {
+        dropped.called("POST", "/api/session/session-v2/interrupt")
+            && dropped.called("DELETE", "/api/session/session-v2")
+            && !scratch.exists()
+    })
+    .await;
     assert!(
-        !scratch.exists(),
-        "dropping the generation removes its folder"
+        cleaned,
+        "dropping the generation interrupts and removes its session and removes its folder: {:?}",
+        dropped.calls()
+    );
+}
+
+/// Poll `done` for up to 5 s.
+async fn eventually(done: impl Fn() -> bool) -> bool {
+    let until = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < until {
+        if done() {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    done()
+}
+
+#[tokio::test]
+async fn dropping_a_generation_on_an_owned_server_closes_it_after_cleaning_the_session() {
+    let fixture = Fixture::new().await;
+    let _gate = fixture.hold_prompt();
+    let request = params("openai/gpt-5", Duration::from_secs(30));
+    let task = tokio::spawn(generate_with(request, fixture.startup()));
+    fixture.shared.prompted.notified().await;
+    let scratch = location(&fixture);
+    assert_eq!(fixture.started.lock().unwrap()[0].cwd, scratch);
+    assert_eq!(fixture.server.closes(), 0);
+    task.abort();
+    let _ = task.await;
+    let cleaned = eventually(|| {
+        fixture.server.closes() == 1
+            && fixture.called("DELETE", "/api/session/session-v2")
+            && !scratch.exists()
+    })
+    .await;
+    assert!(
+        cleaned,
+        "the owned server is closed once and the session removed: closes={} calls={:?}",
+        fixture.server.closes(),
+        fixture.calls()
     );
 }
 

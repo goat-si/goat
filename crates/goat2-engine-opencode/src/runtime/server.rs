@@ -212,7 +212,11 @@ impl Server for OwnedServer {
 
 fn announcement(strict: bool) -> Option<Regex> {
     let pattern = if strict {
-        r"(?i)opencode server listening[^\r\n]*\bon\s+(https?://[^\s]+)\r?\n"
+        // OpenCode 2.x prints `server listening on <url>` (2.0.28); GOAT v1 matched
+        // `server listening on <url>` on any line (provider-opencode openCodeServerUrl.ts:3), the
+        // helper's opencode2/runtime.ts:135 only the `opencode `-prefixed form, which a real 2.x
+        // never printed. Both are accepted; the URL must still be exactly this launch's port.
+        r"(?i)(?:\bopencode\s+)?\bserver listening[^\r\n]*\bon\s+(https?://[^\s]+)\r?\n"
     } else {
         r"opencode server listening[^\r\n]*\bon\s+(https?://[^\s]+)\r?\n"
     };
