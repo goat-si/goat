@@ -72,6 +72,7 @@ fn job_tree_role() {
                     goat2_engine_api::spawn_guard::ProcessTree::spawn(&mut cmd, |c| c.spawn())
                         .unwrap();
                 std::fs::write(out.join("owner-ready"), b"").unwrap();
+                // discipline-allow: test-fixed-sleep the owner only has to stay alive until the test kills it
                 tokio::time::sleep(Duration::from_secs(120)).await;
             });
         }
@@ -84,6 +85,7 @@ fn job_tree_role() {
             // Runs as long as the leaf (120 s) unless the job ends both first.
             let _ = leaf.wait();
         }
+        // discipline-allow: test-fixed-sleep the leaf only has to stay alive until its job ends it
         Ok("leaf") => std::thread::sleep(Duration::from_secs(120)),
         other => panic!("unknown role {other:?}"),
     }
@@ -103,6 +105,7 @@ fn owner_killed_abruptly_ends_its_whole_tree() {
             let _ = owner.kill();
             panic!("the owner's child never reported its pids");
         }
+        // discipline-allow: test-fixed-sleep poll interval of the bounded wait for the child's start proof
         std::thread::sleep(Duration::from_millis(20));
     };
     let pids: Vec<u32> = pids.split(' ').map(|p| p.parse().unwrap()).collect();
