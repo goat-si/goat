@@ -60,6 +60,9 @@ struct Fake {
     on_watch: OnWatch,
     /// Run once inside [WsHost::wait_operational] (P4-B recovery cards regression tests).
     on_wait_operational: OnWatch,
+    /// How restart recovery ended, as [WsHost::wait_operational] answers it once it is set; None
+    /// while recovery runs (P4-B). Recovered at once unless a test holds it.
+    recovery: tokio::sync::watch::Sender<Option<Result<(), String>>>,
     /// What [WsHost::remote_cards] answers (R-D).
     remote: std::sync::Mutex<Option<Arc<RemoteCards>>>,
     /// The inbox list; served by [WsHost::watch_inbox] only while `serves_inbox` is set.
@@ -160,7 +163,13 @@ impl WsHost for Fake {
         if let Some(hook) = hook {
             hook(self);
         }
-        Ok(())
+        let mut recovery = self.recovery.subscribe();
+        let outcome = recovery
+            .wait_for(Option::is_some)
+            .await
+            .expect("the fake host holds the recovery sender")
+            .clone();
+        outcome.expect("wait_for returns a set outcome")
     }
     fn watch_cursor(
         &self,
@@ -524,6 +533,7 @@ async fn setup_with_pause(
         ended_streams: Default::default(),
         on_watch: Default::default(),
         on_wait_operational: Default::default(),
+        recovery: tokio::sync::watch::channel(Some(Ok(()))).0,
         remote: Default::default(),
         read_refreshed: Default::default(),
         overflow: Default::default(),
@@ -4549,6 +4559,7 @@ async fn setup_served(
         ended_streams: Default::default(),
         on_watch: Default::default(),
         on_wait_operational: Default::default(),
+        recovery: tokio::sync::watch::channel(Some(Ok(()))).0,
         remote: Default::default(),
         read_refreshed: Default::default(),
         overflow: Default::default(),
@@ -6093,6 +6104,61 @@ async fn inbox_without_a_feed_is_refused_with_its_sub_id() {
         assert_eq!(err["code"], "not_available", "{err}");
         assert_eq!(err["subId"], sub, "{err}");
     }
+}
+
+/// P4-B: the host starts its inbox feed in restart recovery, after its listener answers. A
+/// subscribe_inbox made while recovery runs is neither refused nor answered; once recovery has
+/// started the feed and opened the barrier, the subscription gets the list.
+#[tokio::test]
+async fn subscribe_inbox_while_recovery_runs_waits_for_the_feed() {
+    let (_dir, host, url) = setup().await;
+    host.recovery.send_replace(None);
+    let mut ws = connect(&url).await;
+    write(&mut ws, json!({"type":"subscribe_inbox","subId":"in"})).await;
+    write(
+        &mut ws,
+        json!({"type":"stop_thread","reqId":"probe","clientRequestId":"probe","threadId":"t"}),
+    )
+    .await;
+    loop {
+        let frame = read(&mut ws).await;
+        assert_ne!(frame["subId"], "in", "nothing for the inbox while recovery runs: {frame}");
+        if frame["type"] == "command_result" && frame["reqId"] == "probe" {
+            break;
+        }
+    }
+    // Recovery starts the feed, then opens the barrier.
+    let _ = host
+        .inbox
+        .send_replace(Ok(Arc::new(vec![decision("d1", "")].into())));
+    host.serves_inbox
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    host.recovery.send_replace(Some(Ok(())));
+    let first = read(&mut ws).await;
+    assert_eq!(
+        (&first["type"], &first["subId"]),
+        (&json!("inbox"), &json!("in")),
+        "{first}"
+    );
+    assert_eq!(inbox_ids(&first), ["d1"]);
+}
+
+/// P4-B: a recovery that failed never started the inbox feed; subscribe_inbox is refused with
+/// the recovery error (what /health and refused writes say), not as a feed that has not shipped.
+#[tokio::test]
+async fn subscribe_inbox_after_a_failed_recovery_is_refused_with_the_recovery_error() {
+    let (_dir, host, url) = setup().await;
+    let why = "recovery: the bots folder is not a folder";
+    host.recovery.send_replace(Some(Err(why.to_owned())));
+    let mut ws = connect(&url).await;
+    write(&mut ws, json!({"type":"subscribe_inbox","subId":"in"})).await;
+    let err = read(&mut ws).await;
+    assert_eq!(
+        (&err["type"], &err["code"], &err["subId"]),
+        (&json!("error"), &json!("not_available"), &json!("in")),
+        "{err}"
+    );
+    assert_eq!(err["message"], why, "{err}");
 }
 
 /// A client that stops reading while the inbox changes 300 times gets the newest list once
