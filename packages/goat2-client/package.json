@@ -247,6 +247,34 @@
     "./opencodex-compat": {
       "types": "./src/shared/opencodexCompat.ts",
       "import": "./src/shared/opencodexCompat.ts"
+    },
+    "./thread-pull-requests": {
+      "types": "./src/shared/threadPullRequests.ts",
+      "import": "./src/shared/threadPullRequests.ts"
+    },
+    "./goat-bot-templates": {
+      "types": "./src/shared/goatBotTemplates.ts",
+      "import": "./src/shared/goatBotTemplates.ts"
+    },
+    "./goat-bot-names": {
+      "types": "./src/shared/goatBotNames.ts",
+      "import": "./src/shared/goatBotNames.ts"
+    },
+    "./composer-pull-request-matches": {
+      "types": "./src/shared/composerPullRequestMatches.ts",
+      "import": "./src/shared/composerPullRequestMatches.ts"
+    },
+    "./pull-request-composer-trigger": {
+      "types": "./src/shared/pullRequestComposerTrigger.ts",
+      "import": "./src/shared/pullRequestComposerTrigger.ts"
+    },
+    "./orchestration-timing": {
+      "types": "./src/shared/orchestrationTiming.ts",
+      "import": "./src/shared/orchestrationTiming.ts"
+    },
+    "./preview-viewport": {
+      "types": "./src/shared/previewViewport.ts",
+      "import": "./src/shared/previewViewport.ts"
     }
   },
   "scripts": {

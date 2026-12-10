@@ -69,7 +69,7 @@ import {
   formatSearchToolLabel,
 } from "@goat/shared/toolActivity";
 import { claudeResumeCompactionAge } from "@goat/shared/claudeCompaction";
-import { formatDuration } from "@goat/shared/orchestrationTiming";
+import { formatDuration } from "@goat2/client/orchestration-timing";
 import { truncate } from "@goat/shared/String";
 import {
   commandActionsRowLabel,

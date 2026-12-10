@@ -1,15 +1,23 @@
-import { describe, expect, it } from "vite-plus/test";
-
-import type { ThreadPullRequestKey, ThreadPullRequestLink } from "@goat/contracts";
+import { describe, expect, it } from "vitest";
 
 import {
   composerPullRequestRepository,
   composerPullRequestsFromLinks,
   filterComposerPullRequestMatches,
   withLinkedComposerPullRequestsFirst,
+  type ComposerPullRequestLinkFields,
+  type PullRequestKeyFields,
 } from "./composerPullRequestMatches.ts";
 
-const keyOf = (entry: ThreadPullRequestKey) =>
+// A v1 ThreadPullRequestLink fixture: the fields the helpers read plus ones they ignore.
+type ThreadPullRequestLink = Omit<ComposerPullRequestLinkFields, "snapshot"> & {
+  readonly snapshot:
+    | (NonNullable<ComposerPullRequestLinkFields["snapshot"]> & { readonly syncedAt: string })
+    | null;
+  readonly stack: null;
+};
+
+const keyOf = (entry: PullRequestKeyFields) =>
   `${entry.host.trim().toLowerCase()}/${entry.repository.trim().toLowerCase()}#${entry.number}`;
 
 const entry = (number: number, updatedAt: string) => ({
