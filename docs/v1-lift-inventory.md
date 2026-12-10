@@ -912,6 +912,7 @@ Lifted files: 1518. Bridges: 244. Externals: 69.
 | apps/web/src/components/DiffPanel.tsx | ./diffs/cachedFileEntry | LIFT | apps/web/src/components/diffs/cachedFileEntry.ts |
 | apps/web/src/components/DiffPanel.tsx | ./diffs/useReviewFilePatches | LIFT | apps/web/src/components/diffs/useReviewFilePatches.ts |
 | apps/web/src/components/DiffPanel.tsx | ./diffs/DiffFileLoadingBoundary | LIFT | apps/web/src/components/diffs/DiffFileLoadingBoundary.tsx |
+| apps/web/src/components/DiffPanel.tsx | ../seam/goat2/changes/HunkActionsMenu | SEAM | apps/web/src/v1/seam/goat2/changes/HunkActionsMenu.tsx |
 | apps/web/src/components/DiffPanelShell.tsx | react | EXTERNAL | react |
 | apps/web/src/components/DiffPanelShell.tsx | ~/env | LIFT | apps/web/src/env.ts |
 | apps/web/src/components/DiffPanelShell.tsx | ~/lib/utils | LIFT | apps/web/src/lib/utils.ts |
