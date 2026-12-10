@@ -2,9 +2,9 @@
 
 ## Status
 
-- **Phase**: B (Build — A-Gate passed after R2 fix)
+- **Phase**: D (Done — C-Gate R2 passed with 0 P0/P1, Web Light/Dark & Mobile iOS Simulator Hermes paired E2E verified)
 - **Work Class**: C3 (shared `@goat2/client` policy + Web & Mobile composer parity + hot-path latency + i18n)
-- **Base SHA**: `613edc4b4b0` (`origin/goat2`)
+- **Base SHA**: `613edc4b4b0` (merged `origin/goat2` @ `13ac81a0e8b`)
 
 ## Objective
 
@@ -45,6 +45,24 @@ All 4 P0 and 7 P1 findings from Round 1 (`thr_fc649f1cd035a3dd9b83acfb32788d7a`)
 - P1 #10 (`workspaceCwd` in `V1ThreadComposer`): pass `providerCwd` from `ThreadColumn` and `BotChat`; strict path-separator boundary check in `classifyLocalDropPath`.
 - P1 #11 (GOAT 1 `wouldExceedInputLimit`): `classifyComposerPaste` overrides `below_threshold`/`single_url`/`inside_code_block` when input exceeds 120K wire limit.
 
-## Verification (Pending)
+## Review & Visual Verification
 
-- NOT RUN: `@goat2/client` vitest, `apps/web` vitest, `apps/mobile` vitest, `pnpm -r typecheck`, `pnpm check:ratchets`, `pnpm check:i18n`, `python3 scripts/v1-lift.py --check`, `node scripts/check-discipline.ts origin/goat2 HEAD`, Web browser E2E screenshot, Mobile iOS Simulator Hermes paired E2E screenshot.
+- **A-Gate R1 & R2**: All 4 P0 + 7 P1 (R1) and 1 P1 (R2 `clearAfterSend` upload race) resolved before Build.
+- **C-Gate R1**: 2 P1 findings (`LargePasteStrip.tsx` hard-coded fallback string in JSX + `DESIGN.md` `FE-TYPO-FLOOR-01` sub-12px classes) + 2 P2 + 3 P3 polish notes fixed.
+- **C-Gate R2**: **PASS (0 P0/P1)**.
+- **Web Visual Verification (Dark & Light modes)**: Verified live composer collapse of 30-line CJK/English text into `pasted-text.txt` chip (`2 KB · 30 lines · ~574 tok`), expandable preview panel (`>= 12px` neutral monochrome typography, Korean + English rendering, Copy + Paste inline + Remove), monochrome budget pill, and 1-click "Paste inline" restoration.
+- **Mobile iOS Simulator Paired E2E (`GOAT Dev iPhone`, Hermes Release build)**: Built PR head natively (`GOAT2Dev.app`, ad-hoc signed, `codesign --verify --deep --strict`), paired to isolated scratch GOAT Dev host via `scripts/mobile-paired-e2e.ts --platform ios --open-thread fix`, drove 100% via GOAT Phone Use (`device.open` + `screen.phone()`): pasted a 30-line (`< 5 KiB`) CJK/English block -> collapsed natively into `pasted-text.txt` (proving Swift `textPasteThresholdLines` + `@goat2/client` parity), opened `AttachmentFileScreen`, verified `File actions -> Paste inline`, unwrapped atomically back into live thread composer, `0` React JS errors (`com.facebook.react.log`).
+
+## Verification
+
+- Full exact-HEAD checks run after this devlog commit:
+  - `pnpm --filter @goat2/client test`
+  - Affected `apps/web` vitest suites (unit + unit-compiled)
+  - Affected `apps/mobile` vitest suites + `bash apps/mobile/modules/goat-composer-editor/tests/run-ios.sh`
+  - `pnpm -r typecheck`
+  - `pnpm check:ratchets`
+  - `pnpm check:i18n`
+  - `pnpm check:parity`
+  - `python3 scripts/v1-lift.py --check`
+  - `node scripts/check-discipline.ts origin/goat2 HEAD`
+- NOT RUN: Android Gradle `ComposerPasteTest.kt` (no Android emulator/Gradle run in this local iOS-focused lane; Kotlin parity audited in C-Gate and mirrors Swift `countNormalizedLines` + `textPasteThresholdLines`).
