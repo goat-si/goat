@@ -109,19 +109,25 @@ export function UsageLimitRecoveryCard({
   }
   async function performRecovery(action: "retry" | "dismiss") {
     if (!visibleRecovery || pending) return;
+    const { runId: recoveryRun, requestId } = visibleRecovery;
+    // A withdrawn request (no id) is hidden here for its run; the host has nothing left to close.
+    if (action === "dismiss" && requestId === null) {
+      setHiddenRun(recoveryRun);
+      return;
+    }
+    const send =
+      action === "retry"
+        ? recoveryRun !== null && onRetry ? () => onRetry(recoveryRun) : null
+        : requestId !== null && onDismiss ? () => onDismiss(requestId) : null;
+    if (send === null) return;
     setPending(true);
     setError(null);
-    try {
-      if (action === "retry" && visibleRecovery.runId && onRetry) await onRetry(visibleRecovery.runId);
-      if (action === "dismiss") {
-        if (visibleRecovery.requestId && onDismiss) await onDismiss(visibleRecovery.requestId);
-        else if (visibleRecovery.requestId === null) setHiddenRun(visibleRecovery.runId);
-      }
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setPending(false);
-    }
+    const failure = await send().then(
+      () => null,
+      (cause: unknown) => (cause instanceof Error ? cause.message : String(cause)),
+    );
+    if (failure !== null) setError(failure);
+    setPending(false);
   }
   return (
     <View
