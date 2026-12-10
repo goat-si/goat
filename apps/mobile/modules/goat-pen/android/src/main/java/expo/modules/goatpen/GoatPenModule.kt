@@ -82,6 +82,7 @@ class GoatPenModule : Module() {
     if (secret.size == 64) Penbridge.makeIdentityFromSecret(secret) else Penbridge.makeIdentity(secret)
   private data class Target(val id: mobile.Identity, val node: mobile.Node, val service: String, val timeout: Long)
   private data class DestroyTargets(
+    val opens: List<Op>,
     val sockets: List<Socket>,
     val pairings: List<Pairing>,
     val rooms: List<AccountRoom>,
@@ -119,6 +120,20 @@ class GoatPenModule : Module() {
   private fun emitAccountRoomEvent(name: String, payload: Map<String, Any>) {
     val dead = synchronized(lock) { destroyed }
     if (!dead) sendEvent(name, payload)
+  }
+  // Expo runs an AsyncFunction without a Promise on "expo.modules.AsyncFunctionQueue": ONE thread shared by every Expo
+  // module (SecureStore, SQLite, expo-network, FileSystem...). A Go call there that waits (a lock a dial holds, a relay
+  // socket's close handshake after a background stay) holds all of them, and the app froze on foreground resume until
+  // a machine connected. Every call into Go that can wait takes a Promise and runs here, on ioExecutor
+  // (native-queue.test.ts).
+  private fun offModuleQueue(promise: Promise, code: String, block: () -> Any?) {
+    ioExecutor.execute {
+      try {
+        promise.resolve(block())
+      } catch (e: Exception) {
+        promise.reject(code, e.message, e)
+      }
+    }
   }
   private fun normalizeFilePath(raw: String): String =
     if (raw.startsWith("file://")) Uri.parse(raw).path ?: raw else raw
@@ -175,14 +190,22 @@ class GoatPenModule : Module() {
         emitAccountRoomEvent("onNetworkPathChanged", mapOf("summary" to summary, "satisfied" to satisfied))
       }
     }
-    AsyncFunction("networkPathSummary") { networkPath?.current() }
-    AsyncFunction("localTailnet") { Penbridge.localTailnet() }
-    AsyncFunction("forgetRelayWinners") { Penbridge.forgetRelayWinners() }
-    AsyncFunction("forgetNodeRelayWinner") { nodeId: String -> Penbridge.forgetNodeRelayWinner(nodeId) }
+    AsyncFunction("networkPathSummary") { promise: Promise -> offModuleQueue(promise, "ERR_PEN_PATH") { networkPath?.current() } }
+    AsyncFunction("localTailnet") { promise: Promise -> offModuleQueue(promise, "ERR_PEN_PATH") { Penbridge.localTailnet() } }
+    AsyncFunction("forgetRelayWinners") { promise: Promise ->
+      offModuleQueue(promise, "ERR_PEN_PATH") { Penbridge.forgetRelayWinners(); null }
+    }
+    AsyncFunction("forgetNodeRelayWinner") { nodeId: String, promise: Promise ->
+      offModuleQueue(promise, "ERR_PEN_PATH") { Penbridge.forgetNodeRelayWinner(nodeId); null }
+    }
     AsyncFunction("socketPath") { id: String -> synchronized(lock) { sockets[id] }?.path() ?: "" }
     AsyncFunction("allowedRelays") { Mobile.allowedRelays().split("\n").filter { it.isNotEmpty() } }
-    AsyncFunction("forgetDirectAddrs") { nodeId: String -> useDirectAddrCacheFile(); Penbridge.forgetDirectAddrs(nodeId) }
-    AsyncFunction("clearDirectAddrs") { useDirectAddrCacheFile(); Penbridge.clearDirectAddrs() }
+    AsyncFunction("forgetDirectAddrs") { nodeId: String, promise: Promise ->
+      offModuleQueue(promise, "ERR_PEN_PATH") { useDirectAddrCacheFile(); Penbridge.forgetDirectAddrs(nodeId); null }
+    }
+    AsyncFunction("clearDirectAddrs") { promise: Promise ->
+      offModuleQueue(promise, "ERR_PEN_PATH") { useDirectAddrCacheFile(); Penbridge.clearDirectAddrs(); null }
+    }
     AsyncFunction("newIdentity") {
       val key = Penbridge.newNoiseKey()
       mapOf("noiseKey" to encode(key), "noisePub" to makeIdentity(key).noisePub())
@@ -190,7 +213,10 @@ class GoatPenModule : Module() {
     AsyncFunction("noisePubFromKey") { key: String -> makeIdentity(decode(key)).noisePub() }
     AsyncFunction("signPubFromKey") { key: String -> makeIdentity(decode(key)).signPub() }
     AsyncFunction("cancelOpen") { requestId: String -> synchronized(lock) { opens[requestId] }?.cancel(); Unit }
-    AsyncFunction("evictPenTunnelSessions") { Penbridge.evictTunnelSessions().toInt() }
+    // Called on every foreground resume and network change.
+    AsyncFunction("evictPenTunnelSessions") { promise: Promise ->
+      offModuleQueue(promise, "ERR_PEN_EVICT") { Penbridge.evictTunnelSessions().toInt() }
+    }
     AsyncFunction("pair") { options: Map<String, Any>, promise: Promise ->
       val requestId = options["requestId"] as String
       val op = Penbridge.newOp()
@@ -203,7 +229,9 @@ class GoatPenModule : Module() {
           val hash = stream.handshakeHash()
           if (hash == null || hash.size != 32) { stream.close(); error("invalid Pen handshake hash") }
           val id = UUID.randomUUID().toString()
-          synchronized(lock) { if (destroyed) { stream.close(); error("module destroyed") }; pairings[id] = stream }
+          // Closing waits on the network: never under the module lock (OnDestroy and every call on Expo's queue take it).
+          val dead = synchronized(lock) { if (!destroyed) pairings[id] = stream; destroyed }
+          if (dead) { runCatching { stream.close() }; error("module destroyed") }
           synchronized(lock) { if (opens[requestId] === op) opens.remove(requestId) }
           promise.resolve(mapOf("pairingId" to id, "code" to stream.code(), "sas" to stream.sas(), "handshakeHash" to encode(hash)))
         } catch (e: Exception) {
@@ -320,11 +348,14 @@ class GoatPenModule : Module() {
           val target = target(options)
           val socket = op.openSocket(target.id, target.node, target.service, options["path"] as String, target.timeout)
           val id = UUID.randomUUID().toString()
-          synchronized(lock) {
-            if (destroyed) { socket.close(1000, "destroyed"); error("module destroyed") }
-            sockets[id] = socket
-            sendExecutors[id] = SerialExecutor(ioExecutor)
+          val dead = synchronized(lock) {
+            if (!destroyed) {
+              sockets[id] = socket
+              sendExecutors[id] = SerialExecutor(ioExecutor)
+            }
+            destroyed
           }
+          if (dead) { runCatching { socket.close(1000, "destroyed") }; error("module destroyed") }
           readers.execute { read(socket, id) }
           synchronized(lock) { if (opens[requestId] === op) opens.remove(requestId) }
           promise.resolve(id)
@@ -451,39 +482,45 @@ class GoatPenModule : Module() {
         }
       }
     }
-    AsyncFunction("unregisterMediaProxyRoute") { routeUrl: String ->
-      synchronized(lock) { mediaProxy }?.unregisterRoute(routeUrl)
-      Unit
+    AsyncFunction("unregisterMediaProxyRoute") { routeUrl: String, promise: Promise ->
+      offModuleQueue(promise, "ERR_PEN_MEDIA_PROXY") {
+        synchronized(lock) { mediaProxy }?.unregisterRoute(routeUrl)
+        null
+      }
     }
 
     // Account Room
-    AsyncFunction("subscribeAccountRoom") { options: Map<String, Any> ->
-      val identity = makeIdentity(decode(options["noiseKey"] as String))
-      val accountId = options["accountId"] as String
-      val roomKey = decode(options["roomKey"] as String)
-      val relayUrl = options["relayUrl"] as String
-      val entitlement = (options["entitlement"] as? String) ?: ""
-      val roomId = UUID.randomUUID().toString()
-      val listener = object : AccountRoomListener {
-        override fun onPresence(snapshotJSON: String?) {
-          emitAccountRoomEvent("onAccountRoomPresence", mapOf("roomId" to roomId, "snapshotJson" to (snapshotJSON ?: "{}")))
+    AsyncFunction("subscribeAccountRoom") { options: Map<String, Any>, promise: Promise ->
+      offModuleQueue(promise, "ERR_PEN_ACCOUNT_ROOM") {
+        val identity = makeIdentity(decode(options["noiseKey"] as String))
+        val accountId = options["accountId"] as String
+        val roomKey = decode(options["roomKey"] as String)
+        val relayUrl = options["relayUrl"] as String
+        val entitlement = (options["entitlement"] as? String) ?: ""
+        val roomId = UUID.randomUUID().toString()
+        val listener = object : AccountRoomListener {
+          override fun onPresence(snapshotJSON: String?) {
+            emitAccountRoomEvent("onAccountRoomPresence", mapOf("roomId" to roomId, "snapshotJson" to (snapshotJSON ?: "{}")))
+          }
+          override fun onState(state: String?) {
+            emitAccountRoomEvent("onAccountRoomState", mapOf("roomId" to roomId, "state" to (state ?: "")))
+          }
+          override fun onError(message: String?) {
+            emitAccountRoomEvent("onAccountRoomError", mapOf("roomId" to roomId, "message" to (message ?: "")))
+          }
         }
-        override fun onState(state: String?) {
-          emitAccountRoomEvent("onAccountRoomState", mapOf("roomId" to roomId, "state" to (state ?: "")))
+        val room = Penbridge.subscribeAccountRoom(identity, accountId, roomKey, relayUrl, entitlement, listener)
+        val dead = synchronized(lock) {
+          if (!destroyed) accountRooms[roomId] = room
+          destroyed
         }
-        override fun onError(message: String?) {
-          emitAccountRoomEvent("onAccountRoomError", mapOf("roomId" to roomId, "message" to (message ?: "")))
-        }
-      }
-      val room = Penbridge.subscribeAccountRoom(identity, accountId, roomKey, relayUrl, entitlement, listener)
-      synchronized(lock) {
-        if (destroyed) {
+        // stop() waits for the room's goroutines: never under the module lock (openSocket takes it on Expo's queue).
+        if (dead) {
           room.stop()
           error("module destroyed")
         }
-        accountRooms[roomId] = room
+        roomId
       }
-      roomId
     }
     AsyncFunction("publishAccountRoomPresence") { roomId: String, nodeId: String, name: String, online: Boolean, relay: String, promise: Promise ->
       val room = synchronized(lock) { accountRooms[roomId] }
@@ -500,17 +537,24 @@ class GoatPenModule : Module() {
         }
       }
     }
-    AsyncFunction("updateAccountRoomNetworkState") { roomId: String, state: String ->
-      val room = synchronized(lock) { accountRooms[roomId] } ?: error("unknown account room")
-      room.updateNetworkState(state)
+    AsyncFunction("updateAccountRoomNetworkState") { roomId: String, state: String, promise: Promise ->
+      offModuleQueue(promise, "ERR_PEN_ACCOUNT_ROOM") {
+        val room = synchronized(lock) { accountRooms[roomId] } ?: error("unknown account room")
+        room.updateNetworkState(state)
+        null
+      }
     }
-    AsyncFunction("accountRoomSnapshot") { roomId: String ->
-      val room = synchronized(lock) { accountRooms[roomId] } ?: error("unknown account room")
-      room.snapshotJSON()
+    AsyncFunction("accountRoomSnapshot") { roomId: String, promise: Promise ->
+      offModuleQueue(promise, "ERR_PEN_ACCOUNT_ROOM") {
+        val room = synchronized(lock) { accountRooms[roomId] } ?: error("unknown account room")
+        room.snapshotJSON()
+      }
     }
-    AsyncFunction("stopAccountRoom") { roomId: String ->
-      synchronized(lock) { accountRooms.remove(roomId) }?.stop()
-      Unit
+    AsyncFunction("stopAccountRoom") { roomId: String, promise: Promise ->
+      offModuleQueue(promise, "ERR_PEN_ACCOUNT_ROOM") {
+        synchronized(lock) { accountRooms.remove(roomId) }?.stop()
+        null
+      }
     }
 
     // Push Registration & Silent Badge Sync
@@ -584,12 +628,10 @@ class GoatPenModule : Module() {
       }
       val publicKey = ingress.publicKeyBase64()
       val handleId = UUID.randomUUID().toString()
-      synchronized(lock) {
-        if (destroyed) {
-          ingress.stop()
-          error("module destroyed")
-        }
-        sleepIngresses[handleId] = ingress
+      val dead = synchronized(lock) { if (!destroyed) sleepIngresses[handleId] = ingress; destroyed }
+      if (dead) {
+        ingress.stop()
+        error("module destroyed")
       }
       mapOf("handleId" to handleId, "publicKey" to publicKey, "privateKey" to encode(privKey))
     }
@@ -597,12 +639,10 @@ class GoatPenModule : Module() {
       val ingress = Penbridge.restoreSleepIngress(decode(privateKey), maxDepth.toLong(), maxPayload.toLong())
       val publicKey = ingress.publicKeyBase64()
       val handleId = UUID.randomUUID().toString()
-      synchronized(lock) {
-        if (destroyed) {
-          ingress.stop()
-          error("module destroyed")
-        }
-        sleepIngresses[handleId] = ingress
+      val dead = synchronized(lock) { if (!destroyed) sleepIngresses[handleId] = ingress; destroyed }
+      if (dead) {
+        ingress.stop()
+        error("module destroyed")
       }
       mapOf("handleId" to handleId, "publicKey" to publicKey)
     }
@@ -721,10 +761,10 @@ class GoatPenModule : Module() {
       networkPath?.stop()
       val all = synchronized(lock) {
         destroyed = true
-        opens.values.forEach { it.cancel() }
+        val pending = opens.values.toList()
         opens.clear()
         sendExecutors.clear()
-        val result = DestroyTargets(sockets.values.toList(), pairings.values.toList(), accountRooms.values.toList(), sleepIngresses.values.toList(), mediaProxy)
+        val result = DestroyTargets(pending, sockets.values.toList(), pairings.values.toList(), accountRooms.values.toList(), sleepIngresses.values.toList(), mediaProxy)
         sockets.clear()
         pairings.clear()
         accountRooms.clear()
@@ -732,6 +772,7 @@ class GoatPenModule : Module() {
         mediaProxy = null
         result
       }
+      all.opens.forEach { runCatching { it.cancel() } }
       runCatching {
         batchScheduler.execute { batcher.reset() }
       }

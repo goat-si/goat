@@ -261,6 +261,43 @@ func TestRetiredAndIdleTunnelsClose(t *testing.T) {
 	eventually(t, "the idle tunnel to close", func() bool { return tr.live.Load() == 0 })
 }
 
+// After the app comes back from the background the relay tunnels are usually dead: the peer never answers the close
+// frame. Retire (the phone's EvictTunnelSessions on every foreground resume) and the close of a retired tunnel's last
+// session must still return at once. The WebSocket close handshake waits up to 5 s for the write and 5 s for the
+// peer's answer; done in the caller it held the native module queue on resume (and froze the app) until it timed out.
+func TestRetiringATunnelWhosePeerNeverAnswersTheCloseDoesNotBlock(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	tr := newTunnelRelay(t, "stall")
+	id := newID(t)
+	tunnels := relay.NewTunnels()
+	tunnels.IdleClose = time.Hour
+	tctx := relay.WithTunnels(ctx, tunnels)
+	if c, err := relay.Dial(tctx, tr.rs.URL, id.NodeID()); err == nil {
+		_ = c.Close(wire.CodeNormal) // the first dial takes a socket and starts the probe
+	}
+	eventually(t, "the probe", func() bool { return tunnels.Supported(tr.rs.URL) })
+
+	// The probe's tunnel has no session: Retire ends it.
+	start := time.Now()
+	tunnels.Retire()
+	if took := time.Since(start); took > time.Second {
+		t.Fatalf("Retire of a tunnel whose peer never answers the close took %v, want it to return at once", took)
+	}
+
+	// A retired tunnel with a session ends when that session closes: the close must not wait for the peer either.
+	a, err := relay.Dial(tctx, tr.rs.URL, id.NodeID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	tunnels.Retire()
+	start = time.Now()
+	_ = a.Close(wire.CodeNormal)
+	if took := time.Since(start); took > time.Second {
+		t.Fatalf("closing the last session of a retired, unanswering tunnel took %v, want it to return at once", took)
+	}
+}
+
 func TestATunnelThatNeverAnswersPongIsNotProbedForAnHour(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

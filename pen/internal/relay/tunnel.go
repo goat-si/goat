@@ -458,10 +458,16 @@ func (s *tunnelSock) write(typ websocket.MessageType, p []byte) error {
 }
 
 // end closes the socket with code and fails its sessions with err.
+// end fails every session of the tunnel and takes it out of the pool at once; the WebSocket close handshake runs
+// behind it. That handshake waits up to 5 s for its write and 5 s for the relay's answer, and a tunnel that sat through
+// a background stay usually answers nothing: Retire (the phone's EvictTunnelSessions on every foreground resume), a
+// dial that finds a stale tunnel and the close of a retired tunnel's last session must not wait for it.
 func (s *tunnelSock) end(code uint16, err error) {
 	s.fail(err)
-	_ = s.ws.Close(websocket.StatusCode(code), "")
-	s.cancel()
+	go func() {
+		_ = s.ws.Close(websocket.StatusCode(code), "")
+		s.cancel()
+	}()
 }
 
 func (s *tunnelSock) retire() {
