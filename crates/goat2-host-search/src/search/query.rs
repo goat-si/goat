@@ -611,11 +611,7 @@ fn message_hits(
     req: &SearchRequest,
 ) -> SearchResult<(Vec<MessageRow>, bool)> {
     let mut params: Vec<Value> = Vec::new();
-    let single_scan = search.pair_match.is_none() && search.fts_match.is_none();
-    let scan_capped = single_scan && conn.query_row(
-        &format!("SELECT EXISTS(SELECT 1 FROM messages ORDER BY rowid DESC LIMIT 1 OFFSET {MESSAGE_CANDIDATE_LIMIT})"),
-        [], |row| row.get::<_, bool>(0),
-    )?;
+    let mut scan_capped = false;
     let sql = if let Some((pairs, long)) = &search.pair_match {
         params.push(Value::Text(pairs.clone()));
         let bounds = time_bounds(req, "pair_search.rowid", &mut params);
@@ -677,15 +673,29 @@ fn message_hits(
                 )
             }
             None => {
+                // A lone Hangul syllable has no index term: scan the newest messages that pass the
+                // thread, time and role filters, at most MESSAGE_CANDIDATE_LIMIT of them, and say
+                // so when older ones were left out.
+                let bounds = time_bounds(req, "m.rowid", &mut params);
                 params.extend(eligible.params.iter().cloned());
                 let roles = role_filter(req, &mut params);
+                let filtered = format!(
+                    "FROM messages AS m JOIN threads AS t ON t.thread_id = m.thread_id
+                     WHERE m.indexed = 1{bounds} AND {}{roles}",
+                    eligible.sql
+                );
+                scan_capped = conn.query_row(
+                    &format!("SELECT EXISTS(SELECT 1 {filtered} ORDER BY m.rowid DESC LIMIT 1 OFFSET {MESSAGE_CANDIDATE_LIMIT})"),
+                    params_from_iter(params.iter()),
+                    |row| row.get::<_, bool>(0),
+                )?;
                 let narrow = narrowing("m.text", search, &mut params);
                 format!("WITH candidates AS MATERIALIZED (
-                    SELECT rowid FROM messages ORDER BY rowid DESC LIMIT {MESSAGE_CANDIDATE_LIMIT}
+                    SELECT m.rowid {filtered} ORDER BY m.rowid DESC LIMIT {MESSAGE_CANDIDATE_LIMIT}
                 ) SELECT {THREAD_COLUMNS}, m.message_id, m.role, m.text, m.created_at, m.run_id, m.rowid
                 FROM candidates c JOIN messages m ON m.rowid = c.rowid
                 JOIN threads t ON t.thread_id = m.thread_id
-                WHERE m.indexed = 1 AND {}{roles} AND {narrow} ORDER BY c.rowid DESC LIMIT {MESSAGE_HIT_LIMIT}", eligible.sql)
+                WHERE {narrow} ORDER BY c.rowid DESC LIMIT {MESSAGE_HIT_LIMIT}")
             }
         }
     };

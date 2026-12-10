@@ -275,6 +275,9 @@ fn is_home_private_dir(path: &Path, parts: &[String]) -> bool {
     if !path.has_root() {
         return false;
     }
+    if is_private_cli_dir_in_homes(parts, account_homes()) {
+        return true;
+    }
     match parts {
         [first, dir, ..] if first == "root" => matches!(dir.as_str(), ".cursor" | ".grok"),
         [first, _, dir, ..] if first == "home" || first == "users" => {
@@ -284,7 +287,46 @@ fn is_home_private_dir(path: &Path, parts: &[String]) -> bool {
     }
 }
 
+/// Whether `parts` sits in `.cursor` or `.grok` directly inside one of `homes` (normalized
+/// segments), so a home on another volume or in a non-standard place is covered too.
+fn is_private_cli_dir_in_homes(parts: &[String], homes: &[Vec<String>]) -> bool {
+    homes.iter().any(|home| {
+        !home.is_empty()
+            && parts.len() > home.len()
+            && parts.starts_with(home)
+            && matches!(parts[home.len()].as_str(), ".cursor" | ".grok")
+    })
+}
+
+/// The account's home folder as this process sees it (`HOME`, or `USERPROFILE` on Windows), both
+/// as written and canonicalized, read once.
+fn account_homes() -> &'static [Vec<String>] {
+    static HOMES: std::sync::OnceLock<Vec<Vec<String>>> = std::sync::OnceLock::new();
+    HOMES.get_or_init(|| {
+        let mut homes = Vec::new();
+        for name in ["HOME", "USERPROFILE"] {
+            let Some(raw) = std::env::var_os(name) else {
+                continue;
+            };
+            let home = std::path::PathBuf::from(raw);
+            if !home.is_absolute() {
+                continue;
+            }
+            if let Ok(canonical) = home.canonicalize() {
+                homes.push(normalized_normal_segments(&canonical));
+            }
+            homes.push(normalized_normal_segments(&home));
+        }
+        homes.retain(|home| !home.is_empty());
+        homes.sort();
+        homes.dedup();
+        homes
+    })
+}
+
 fn is_browser_secret(parts: &[String]) -> bool {
+    // SQLite keeps recent writes in `-wal`/`-journal` files and an index in `-shm` beside the
+    // database, so they hold the same records.
     let chromium = [
         &["appdata", "local", "google", "chrome", "user data"][..],
         &["appdata", "local", "microsoft", "edge", "user data"],
@@ -319,7 +361,7 @@ fn is_browser_secret(parts: &[String]) -> bool {
                 if window.iter().map(String::as_str).eq(root.iter().copied())
                     && parts[i + root.len()..]
                         .iter()
-                        .any(|s| roots.1.contains(&s.as_str()))
+                        .any(|s| roots.1.contains(&without_sqlite_sidecar(s)))
                 {
                     return true;
                 }
@@ -327,6 +369,14 @@ fn is_browser_secret(parts: &[String]) -> bool {
         }
     }
     false
+}
+
+/// A segment with any SQLite sidecar suffix removed (`cookies-wal` -> `cookies`).
+fn without_sqlite_sidecar(seg: &str) -> &str {
+    ["-wal", "-journal", "-shm"]
+        .iter()
+        .find_map(|suffix| seg.strip_suffix(suffix))
+        .unwrap_or(seg)
 }
 
 fn is_env_secret_name(seg: &str) -> bool {
@@ -466,7 +516,7 @@ pub fn is_sensitive_path(path: &Path, purpose: AccessPurpose) -> bool {
                 && parts
                     .iter()
                     .skip(i + 2)
-                    .any(|tail| BROWSER_SECRET_FILES.contains(&tail.as_str()))
+                    .any(|tail| BROWSER_SECRET_FILES.contains(&without_sqlite_sidecar(tail)))
             {
                 return true;
             }
@@ -557,6 +607,32 @@ mod tests {
     }
 
     #[test]
+    fn private_cli_dirs_are_blocked_under_the_account_home_wherever_it_is_mounted() {
+        let homes = vec![normalized_normal_segments(Path::new(
+            "/Volumes/Data/Users/alice",
+        ))];
+        for path in [
+            "/Volumes/Data/Users/alice/.cursor/mcp.json",
+            "/Volumes/Data/Users/Alice/.GROK/config",
+        ] {
+            assert!(
+                is_private_cli_dir_in_homes(&normalized_normal_segments(Path::new(path)), &homes),
+                "expected blocked: {path}"
+            );
+        }
+        for path in [
+            "/Volumes/Data/Users/alice/repo/.cursor/rules/x.mdc",
+            "/Volumes/Data/Users/bob/.cursor/mcp.json",
+            "/Volumes/Data/Users/alice/.cursorrules",
+        ] {
+            assert!(
+                !is_private_cli_dir_in_homes(&normalized_normal_segments(Path::new(path)), &homes),
+                "unexpected block: {path}"
+            );
+        }
+    }
+
+    #[test]
     fn browser_profile_secrets_are_blocked() {
         let chromium_roots = [
             "/Users/u/AppData/Local/Google/Chrome/User Data",
@@ -600,13 +676,15 @@ mod tests {
         ] {
             for root in roots {
                 for name in names {
-                    let path = format!("{root}/Default/{name}");
-                    for purpose in [
-                        AccessPurpose::ExternalDocumentRead,
-                        AccessPurpose::MediaAsset,
-                    ] {
-                        if !is_sensitive_path(Path::new(&path), purpose) {
-                            failures.push(format!("{path}: {purpose:?}"));
+                    for sidecar in ["", "-wal", "-journal", "-shm"] {
+                        let path = format!("{root}/Default/{name}{sidecar}");
+                        for purpose in [
+                            AccessPurpose::ExternalDocumentRead,
+                            AccessPurpose::MediaAsset,
+                        ] {
+                            if !is_sensitive_path(Path::new(&path), purpose) {
+                                failures.push(format!("{path}: {purpose:?}"));
+                            }
                         }
                     }
                 }

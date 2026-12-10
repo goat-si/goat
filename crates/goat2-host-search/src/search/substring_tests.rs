@@ -92,6 +92,36 @@ fn korean_single_syllable_scan_is_bounded() {
 }
 
 #[test]
+fn korean_single_syllable_scan_applies_the_thread_filter_before_its_cap() {
+    let mut w = World::new();
+    let old = w.thread("old", "untitled", None);
+    w.say(&old, "대한민국", None);
+    w.thread("busy", "untitled", None);
+    assert!(w.index().wait_indexed(Duration::from_secs(10)));
+    {
+        let conn = super::lock(&w.index().write);
+        let last: i64 = conn
+            .query_row("SELECT max(rowid) FROM messages", [], |r| r.get(0))
+            .unwrap();
+        conn.execute_batch(&format!("WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x < {}) INSERT INTO messages(rowid, thread_id, message_id, role, created_at, text, indexed) SELECT {last}+x, 'busy', 'filler-' || x, 'user', '2026-01-01T00:00:00Z', 'unrelated', 1 FROM n;", super::rules::MESSAGE_CANDIDATE_LIMIT + 5)).unwrap();
+    }
+    let result = w
+        .index()
+        .search(&SearchRequest {
+            query: "한".into(),
+            thread_ids: Some(vec![old]),
+            ..SearchRequest::default()
+        })
+        .unwrap();
+    assert_eq!(
+        result.matches.len(),
+        1,
+        "newer messages in another thread must not crowd out the selected thread"
+    );
+    assert!(!result.truncated, "the selected thread has one message");
+}
+
+#[test]
 fn korean_normalization_old_index_is_rebuilt() {
     let mut w = World::new();
     let t = w.thread("legacy-nfd", "untitled", None);
