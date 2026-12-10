@@ -1751,14 +1751,24 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                             }
                             ClientFrame::SubscribeInbox { sub_id, accept_parts } => {
                                 subs.remove(&sub_id);
-                                match app.host.watch_inbox() {
-                                    Some(rx) => {
-                                        let remote_cards = app.host.remote_cards();
-                                        let tx=tx.for_subscription(); let live=tx.live.clone(); let id=sub_id.clone(); let accept = accept_parts == Some(true); let wires=app.inbox_wires.clone();
-                                        let handle=tokio::spawn(async move { inbox_with_remote(rx,remote_cards,tx,id,accept,wires).await }); subs.insert(sub_id,Sub::new(handle,None,live));
+                                // The host starts its inbox feed in restart recovery (P4-B), after the listener
+                                // answers: a subscription made while recovery runs waits for the feed, and one made
+                                // after a failed recovery is told why there is none.
+                                let host=app.host.clone(); let tx=tx.for_subscription(); let live=tx.live.clone(); let id=sub_id.clone(); let accept = accept_parts == Some(true); let wires=app.inbox_wires.clone();
+                                let handle=tokio::spawn(async move {
+                                    let feed = match host.watch_inbox() {
+                                        Some(rx) => Ok(rx),
+                                        None => {
+                                            let recovered = host.wait_operational().await;
+                                            host.watch_inbox().ok_or_else(|| recovered.err().unwrap_or_else(|| Unshipped::Feed.message().to_owned()))
+                                        }
+                                    };
+                                    match feed {
+                                        Ok(rx) => inbox_with_remote(rx,host.remote_cards(),tx,id,accept,wires).await,
+                                        Err(why) => error(&tx.unbounded(),Some(id),None,"not_available",why),
                                     }
-                                    None => error(&tx,Some(sub_id),None,"not_available",Unshipped::Feed.message()),
-                                }
+                                });
+                                subs.insert(sub_id,Sub::new(handle,None,live));
                             }
                             ClientFrame::SubscribeAttention { sub_id, after_sequence } => {
                                 subs.remove(&sub_id);

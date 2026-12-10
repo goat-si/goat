@@ -6122,7 +6122,10 @@ async fn subscribe_inbox_while_recovery_runs_waits_for_the_feed() {
     .await;
     loop {
         let frame = read(&mut ws).await;
-        assert_ne!(frame["subId"], "in", "nothing for the inbox while recovery runs: {frame}");
+        assert_ne!(
+            frame["subId"], "in",
+            "nothing for the inbox while recovery runs: {frame}"
+        );
         if frame["type"] == "command_result" && frame["reqId"] == "probe" {
             break;
         }

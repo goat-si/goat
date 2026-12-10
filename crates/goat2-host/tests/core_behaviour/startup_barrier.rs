@@ -215,7 +215,10 @@ async fn subscribe_inbox_while_recovering_gets_the_list_once_recovery_ran() {
     }
     loop {
         let frame = next_frame(&mut ws).await;
-        assert_ne!(frame["subId"], "in", "nothing for the inbox while recovering: {frame}");
+        assert_ne!(
+            frame["subId"], "in",
+            "nothing for the inbox while recovering: {frame}"
+        );
         if frame["subId"] == "probe" {
             break;
         }
