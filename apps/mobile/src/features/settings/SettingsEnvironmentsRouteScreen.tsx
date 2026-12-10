@@ -1,4 +1,4 @@
-import { isGoatConnectEnabled } from "@goat/shared/goatConnect";
+import { isGoatConnectEnabled } from "@goat2/client/goat-connect";
 import { LegendList } from "@legendapp/list/react-native";
 import { useNavigation } from "@react-navigation/native";
 import { useAtomValue } from "@effect/atom-react";

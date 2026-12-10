@@ -1,5 +1,5 @@
-import { APP_SCHEMES } from "@goat/shared/mobileAppIdentity";
-import { MOBILE_PAIRING_URL_PARAM } from "@goat/shared/mobilePairingLink";
+import { APP_SCHEMES } from "@goat2/client/mobile-app-identity";
+import { MOBILE_PAIRING_URL_PARAM } from "@goat2/client/mobile-pairing-link";
 import { readHostedPairingRequest } from "@goat/shared/remote";
 import * as Schema from "effect/Schema";
 

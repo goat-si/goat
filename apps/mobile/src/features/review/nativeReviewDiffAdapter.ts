@@ -1,4 +1,4 @@
-import { cutLineNoteStart } from "@goat/shared/diffCutLines";
+import { cutLineNoteStart } from "@goat2/client/diff-cut-lines";
 import type { NativeReviewDiffRow, NativeReviewDiffTheme } from "../diffs/nativeReviewDiffSurface";
 import type { NativeReviewDiffFile } from "../diffs/nativeReviewDiffTypes";
 import * as Arr from "effect/Array";

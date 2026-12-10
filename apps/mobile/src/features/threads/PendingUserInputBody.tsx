@@ -4,7 +4,7 @@ import {
   markdownProseDirection,
   textDirection,
   type TextDirection,
-} from "@goat/shared/textDirection";
+} from "@goat2/client/text-direction";
 import { useNavigation } from "@react-navigation/native";
 import { resolveMarkdownLinkPresentation } from "../../lib/markdownLinks";
 import {

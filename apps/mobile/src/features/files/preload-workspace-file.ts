@@ -5,7 +5,7 @@ import type { EnvironmentId } from "@goat/contracts";
 import {
   isWorkspaceBrowserPreviewPath,
   isWorkspaceImagePreviewPath,
-} from "@goat/shared/filePreview";
+} from "@goat2/client/file-preview";
 
 import { appAtomRegistry } from "../../state/atom-registry";
 import { projectEnvironment } from "../../state/projects";

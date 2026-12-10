@@ -34,7 +34,7 @@ describe("resolveCloudPublicConfig", () => {
   });
 });
 
-vi.mock("@goat/shared/goatConnect", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@goat/shared/goatConnect")>()),
+vi.mock("@goat2/client/goat-connect", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@goat2/client/goat-connect")>()),
   isGoatConnectEnabled: () => true,
 }));

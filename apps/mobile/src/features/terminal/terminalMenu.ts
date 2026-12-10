@@ -1,6 +1,6 @@
 import { type KnownTerminalSession } from "@goat/client-runtime/state/terminal";
 import { DEFAULT_TERMINAL_ID, type ProjectScript } from "@goat/contracts";
-import { fileBasename, isWindowsAbsolutePath } from "@goat/shared/path";
+import { fileBasename, isWindowsAbsolutePath } from "@goat2/client/path";
 import { nextTerminalId, resolveTerminalSessionLabel } from "@goat/shared/terminalLabels";
 import * as Arr from "effect/Array";
 import * as Order from "effect/Order";

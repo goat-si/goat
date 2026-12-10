@@ -253,7 +253,7 @@ vi.mock("./managedRelayTokenStore", async () => {
     },
   };
 });
-vi.mock("@goat/shared/goatConnect", async (original) => ({
-  ...(await original<typeof import("@goat/shared/goatConnect")>()),
+vi.mock("@goat2/client/goat-connect", async (original) => ({
+  ...(await original<typeof import("@goat2/client/goat-connect")>()),
   isGoatConnectEnabled: () => true,
 }));

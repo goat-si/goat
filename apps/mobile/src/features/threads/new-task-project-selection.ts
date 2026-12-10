@@ -1,7 +1,7 @@
 import { isRepositoryRootProject } from "@goat/client-runtime/state/project-grouping";
 import type { EnvironmentProject } from "@goat/client-runtime/state/shell";
 import { repositoryGroupingKeyOf, type EnvironmentId } from "@goat/contracts";
-import { fileBasename } from "@goat/shared/path";
+import { fileBasename } from "@goat2/client/path";
 
 import { scopedProjectKey } from "../../lib/scopedEntities";
 import type { HomeProjectScope } from "../home/homeThreadList";

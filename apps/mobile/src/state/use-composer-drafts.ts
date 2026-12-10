@@ -58,8 +58,8 @@ import {
   sanitizeComposerContextLabel,
   replaceComposerContextReferences,
 } from "@goat/shared/composerContextReferences";
-import { imageMimeType } from "@goat/shared/image";
-import { videoMimeType } from "@goat/shared/video";
+import { imageMimeType } from "@goat2/client/image-mime";
+import { videoMimeType } from "@goat2/client/video-mime";
 import * as ShareIds from "../lib/composer-image-schema";
 import {
   composerAttachmentFileReferenceKey,

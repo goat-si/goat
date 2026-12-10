@@ -1,7 +1,7 @@
 import type { FilesystemEntryMetadata } from "@goat/contracts";
-import { filePreviewDelimiter } from "@goat/shared/delimitedPreview";
-import { resolvePathLinkTarget } from "@goat/shared/fileLinks";
-import { isWorkspaceAudioPreviewPath, isWorkspaceVideoPreviewPath } from "@goat/shared/filePreview";
+import { filePreviewDelimiter } from "@goat2/client/delimited-preview";
+import { resolvePathLinkTarget } from "@goat2/client/file-links";
+import { isWorkspaceAudioPreviewPath, isWorkspaceVideoPreviewPath } from "@goat2/client/file-preview";
 
 export interface FileBreadcrumb {
   readonly label: string;

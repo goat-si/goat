@@ -1,9 +1,2 @@
-export function truncate(text: string, maxLength = 50): string {
-  const trimmed = text.trim();
-  const characters = Array.from(trimmed);
-  if (characters.length <= maxLength) {
-    return trimmed;
-  }
-
-  return `${characters.slice(0, maxLength).join("").trimEnd()}...`;
-}
+// Moved to @goat2/client (Cut 2C): apps/mobile imports it from there; v1 callers keep this path.
+export * from "@goat2/client/string";

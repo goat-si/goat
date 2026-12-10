@@ -1,4 +1,4 @@
-import { detectComposerTrigger } from "@goat/shared/composerTrigger";
+import { detectComposerTrigger } from "@goat2/client/composer-trigger";
 import { act, createElement, useLayoutEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vite-plus/test";

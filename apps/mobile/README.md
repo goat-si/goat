@@ -25,7 +25,7 @@ and bundle identifiers live in
 Run commands from `apps/mobile`.
 
 GOAT Connect is disabled in every build while `GOAT_CONNECT_ENABLED=false` in
-`@goat/shared/goatConnect`, even when public configuration is present. Use direct pairing or
+`@goat2/client/goat-connect`, even when public configuration is present. Use direct pairing or
 Tailscale for remote access. Dormant Connect configuration belongs in the repository-root `.env` or
 `.env.local`, not an `apps/mobile/.env` file.
 

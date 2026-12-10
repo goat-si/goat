@@ -1,4 +1,4 @@
-import { findThreadSearchOccurrences } from "@goat/shared/threadSearch";
+import { findThreadSearchOccurrences } from "@goat2/client/thread-search";
 
 import type { ThreadFeedEntry } from "../../lib/threadActivityTypes";
 

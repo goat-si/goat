@@ -1,5 +1,5 @@
 import { useIsFocused } from "@react-navigation/native";
-import { videoMimeType } from "@goat/shared/video";
+import { videoMimeType } from "@goat2/client/video-mime";
 import { useEffect, useEffectEvent, useState } from "react";
 import { Keyboard, Modal, Platform, Pressable, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";

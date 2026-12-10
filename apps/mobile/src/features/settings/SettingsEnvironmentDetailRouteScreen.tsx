@@ -1,6 +1,6 @@
 import { useSafeGT } from "../../i18n/safeGT";
 import { evaluateMobileHubCandidate } from "@goat2/client";
-import { GOAT_CONNECT_COMING_SOON, isGoatConnectEnabled } from "@goat/shared/goatConnect";
+import { GOAT_CONNECT_COMING_SOON, isGoatConnectEnabled } from "@goat2/client/goat-connect";
 import { environmentCatalog } from "../../connection/catalog";
 import { isGoatConnectOnlyEnvironment } from "../connection/environmentSections";
 import { selectHubEnvironmentId } from "../connection/hubEnvironment";

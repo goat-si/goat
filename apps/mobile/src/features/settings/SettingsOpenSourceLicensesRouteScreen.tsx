@@ -10,7 +10,7 @@ import {
   findThirdPartyLicenseEntry,
   thirdPartyLicenseEntryKey,
   type ThirdPartyLicenseEntry,
-} from "@goat/shared/thirdPartyLicenses";
+} from "@goat2/client/third-party-licenses";
 import { useCallback, useMemo, useRef, useState } from "react";
 import { Platform, Pressable, type TextInputInstance, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";

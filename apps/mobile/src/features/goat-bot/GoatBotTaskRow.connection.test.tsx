@@ -50,7 +50,7 @@ vi.mock("../../state/workspace", async () => {
   };
 });
 vi.mock("../../components/ui/Dialog", () => ({ alert: vi.fn() }));
-vi.mock("@goat/shared/goatConnect", () => ({ isGoatConnectEnabled: () => false }));
+vi.mock("@goat2/client/goat-connect", () => ({ isGoatConnectEnabled: () => false }));
 vi.mock("../cloud/publicConfig", () => ({ hasCloudPublicConfig: () => false }));
 vi.mock("../connection/useConnectionController", () => ({ useConnectionController: () => ({}) }));
 vi.mock("../../state/atom-registry", () => ({ appAtomRegistry: { get: () => null, set: vi.fn() } }));

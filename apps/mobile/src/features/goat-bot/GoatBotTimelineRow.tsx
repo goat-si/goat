@@ -11,7 +11,7 @@ import {
   type EnvironmentId,
   type GoatBotEventSubject,
 } from "@goat/contracts";
-import { mediaMimeTypeFromExtension } from "@goat/shared/mediaPreview";
+import { mediaMimeTypeFromExtension } from "@goat2/client/media-preview";
 import { lazy, memo, Suspense, useCallback, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 

@@ -1,13 +1,2 @@
-export type BrandChannel = "stable" | "nightly" | "dev";
-/** Flat app-icon backgrounds per release channel. */
-export const BRAND_CHANNEL_ICON_BACKGROUND: Record<BrandChannel, string> = {
-  stable: "#18181b",
-  nightly: "#1e1b4b",
-  dev: "#1d4ed8",
-};
-/** Channel badge text; stable shows no badge. */
-export const BRAND_CHANNEL_LABEL: Record<BrandChannel, string | null> = {
-  stable: null,
-  nightly: "Nightly",
-  dev: "Dev",
-};
+// Moved to @goat2/client (Cut 2C): apps/mobile imports it from there; v1 callers keep this path.
+export * from "@goat2/client/brand-channels";

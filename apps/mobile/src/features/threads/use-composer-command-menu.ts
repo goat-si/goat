@@ -38,7 +38,7 @@ import { USAGE_LIMITS_COMMAND } from "@goat/shared/usageLimits";
 import {
   serializeComposerFileLink,
   type ComposerTrigger,
-} from "@goat/shared/composerTrigger";
+} from "@goat2/client/composer-trigger";
 import {
   dedupeProviderSkillsByName,
   getProviderSkillsForSlashMenu,

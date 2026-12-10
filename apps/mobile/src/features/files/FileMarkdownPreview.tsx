@@ -2,7 +2,7 @@ import { settlePromise } from "@goat/client-runtime/state/runtime";
 import type { EnvironmentId, ThreadId } from "@goat/contracts";
 import { resolveMobileMarkdownMediaSource } from "../../lib/markdownMediaSource";
 import { getBrowseDirectoryPath } from "@goat/client-runtime/state/projects";
-import { maskMarkdownFrontmatter } from "@goat/shared/markdownFrontmatter";
+import { maskMarkdownFrontmatter } from "@goat2/client/markdown-frontmatter";
 import { useState } from "react";
 import { StackActions, useNavigation } from "@react-navigation/native";
 import { RefreshControl, ScrollView, View } from "react-native";

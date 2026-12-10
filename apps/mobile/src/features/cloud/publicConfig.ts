@@ -1,7 +1,7 @@
-import { isGoatConnectEnabled } from "@goat/shared/goatConnect";
+import { isGoatConnectEnabled } from "@goat2/client/goat-connect";
 import Constants from "expo-constants";
 import { relayClerkTokenOptions } from "@goat/shared/relayAuth";
-import { normalizeSecureRelayUrl } from "@goat/shared/relayUrl";
+import { normalizeSecureRelayUrl } from "@goat2/client/relay-url";
 import * as Schema from "effect/Schema";
 
 export class CloudPublicConfigMissingError extends Schema.TaggedError<CloudPublicConfigMissingError>()(

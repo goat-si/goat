@@ -1,7 +1,7 @@
 import {
   decodeThirdPartyLicenseManifest,
   type ThirdPartyLicenseManifest,
-} from "@goat/shared/thirdPartyLicenses";
+} from "@goat2/client/third-party-licenses";
 
 let cachedManifest: ThirdPartyLicenseManifest | undefined;
 

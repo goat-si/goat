@@ -1,12 +1,12 @@
-import { fileBasename } from "@goat/shared/path";
-import { fileLinkLabel } from "@goat/shared/fileLinks";
+import { fileBasename } from "@goat2/client/path";
+import { fileLinkLabel } from "@goat2/client/file-links";
 import {
   inlineCodeFilePathCandidate,
   normalizeMarkdownLinkDestination,
   parseMarkdownFileLink,
-} from "@goat/shared/markdownLinks";
+} from "@goat2/client/markdown-links";
 import { parseThreadLinkHref } from "@goat/shared/threadLinks";
-import { videoMimeType } from "@goat/shared/video";
+import { videoMimeType } from "@goat2/client/video-mime";
 
 import type { MARKDOWN_FILE_ICON_SOURCES } from "./markdownFileIcons.generated";
 

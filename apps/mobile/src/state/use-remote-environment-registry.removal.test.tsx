@@ -30,7 +30,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("../components/ui/Dialog", () => ({ alert: mocks.alert }));
-vi.mock("@goat/shared/goatConnect", () => ({ isGoatConnectEnabled: () => false }));
+vi.mock("@goat2/client/goat-connect", () => ({ isGoatConnectEnabled: () => false }));
 vi.mock("../features/cloud/publicConfig", () => ({ hasCloudPublicConfig: () => false }));
 vi.mock("@effect/atom-react", () => ({ useAtomValue: () => null }));
 vi.mock("@react-navigation/native", () => ({ useNavigation: () => ({ navigate: vi.fn() }) }));

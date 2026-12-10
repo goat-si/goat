@@ -19,8 +19,8 @@ import {
   isComposerAttachmentFileRetained,
   resolveOwnedComposerAttachmentFileUri,
 } from "./composerAttachmentFiles";
-import { imageMimeType } from "@goat/shared/image";
-import { videoMimeType } from "@goat/shared/video";
+import { imageMimeType } from "@goat2/client/image-mime";
+import { videoMimeType } from "@goat2/client/video-mime";
 import { fitComposerImage, renderPhoto } from "./composerImageFit";
 import { beginForegroundHandoff } from "./foreground-handoff";
 import { uuidv4 } from "./uuid";

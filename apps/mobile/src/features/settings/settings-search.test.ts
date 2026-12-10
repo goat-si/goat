@@ -1,10 +1,10 @@
 import { describe, expect, it, vi } from "vite-plus/test";
-import { isGoatConnectEnabled } from "@goat/shared/goatConnect";
+import { isGoatConnectEnabled } from "@goat2/client/goat-connect";
 
 import { filterSettingsSections } from "./settings-search";
 
-vi.mock("@goat/shared/goatConnect", async (importOriginal) => {
-  const original = await importOriginal<typeof import("@goat/shared/goatConnect")>();
+vi.mock("@goat2/client/goat-connect", async (importOriginal) => {
+  const original = await importOriginal<typeof import("@goat2/client/goat-connect")>();
   return { ...original, isGoatConnectEnabled: vi.fn(original.isGoatConnectEnabled) };
 });
 

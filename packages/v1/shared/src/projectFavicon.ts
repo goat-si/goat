@@ -1,50 +1,9 @@
-import { WORKSPACE_IMAGE_PREVIEW_EXTENSIONS } from "./mediaPreview.ts";
+// Moved to @goat2/client (Cut 2C): apps/mobile imports it from there; v1 callers keep this path.
+export * from "@goat2/client/project-favicon";
+import { PROJECT_FAVICON_EXTENSIONS } from "@goat2/client/project-favicon";
 
-export const PROJECT_FAVICON_FALLBACK_MARKER = "project-favicon-missing";
-
-// Favicons render in every client's <img>, and Chromium cannot decode HEIC/HEIF.
-export const PROJECT_FAVICON_EXTENSIONS = [
-  ...WORKSPACE_IMAGE_PREVIEW_EXTENSIONS.filter(
-    (extension) => extension !== ".heic" && extension !== ".heif",
-  ),
-  ".icns",
-] as const;
-
+// Only v1 tests call this, so it stays with v1 instead of shipping in @goat2/client without a caller.
 export function isProjectFaviconPath(path: string): boolean {
   const literalPath = path.toLowerCase();
   return PROJECT_FAVICON_EXTENSIONS.some((extension) => literalPath.endsWith(extension));
-}
-
-export function getProjectFaviconResourceKey(
-  environmentId: string,
-  workspaceRoot: string,
-  faviconPath?: string | null,
-) {
-  return JSON.stringify([environmentId, workspaceRoot, faviconPath || null]);
-}
-
-export function getProjectFaviconCacheKey(
-  environmentId: string,
-  workspaceRoot: string,
-  url: string,
-) {
-  let revision = url;
-
-  try {
-    const pathname = new URL(url, "https://goat.invalid").pathname;
-    revision = pathname.slice(pathname.lastIndexOf("/") + 1);
-  } catch {}
-
-  return JSON.stringify([environmentId, workspaceRoot, revision]);
-}
-
-export function isProjectFaviconFallbackUrl(url: string | null | undefined): boolean {
-  if (!url) return false;
-
-  try {
-    const pathname = new URL(url, "https://goat.invalid").pathname;
-    return pathname.slice(pathname.lastIndexOf("/") + 1) === PROJECT_FAVICON_FALLBACK_MARKER;
-  } catch {
-    return false;
-  }
 }

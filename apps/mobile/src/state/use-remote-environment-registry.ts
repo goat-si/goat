@@ -1,4 +1,4 @@
-import { isGoatConnectEnabled } from "@goat/shared/goatConnect";
+import { isGoatConnectEnabled } from "@goat2/client/goat-connect";
 import * as Dialog from "../components/ui/Dialog";
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId } from "@goat/contracts";

@@ -1,9 +1,9 @@
 import { formatFilePathForClipboard } from "@goat/client-runtime/media-actions";
-import { fileBasename } from "@goat/shared/path";
+import { fileBasename } from "@goat2/client/path";
 import type { ThreadId } from "@goat/contracts";
 import { resolveMarkdownLinkPresentation } from "../../lib/markdownLinks";
 import type { MarkdownFileContextMenu } from "../../native/SelectableMarkdownText.types";
-import { hostPreviewMimeTypeFromExtension } from "@goat/shared/filePreview";
+import { hostPreviewMimeTypeFromExtension } from "@goat2/client/file-preview";
 
 import {
   isAbsolutePath,

@@ -4,7 +4,7 @@ import {
   squashAtomCommandFailure,
 } from "@goat/client-runtime/state/runtime";
 import type { EnvironmentId, ThreadId } from "@goat/contracts";
-import { proposedPlanTitle, stripDisplayedPlanMarkdown } from "@goat/shared/proposedPlanText";
+import { proposedPlanTitle, stripDisplayedPlanMarkdown } from "@goat2/client/proposed-plan-text";
 import { useRef, useState, type ReactNode } from "react";
 import { View } from "react-native";
 

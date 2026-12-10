@@ -1,4 +1,4 @@
-import type { FilePreviewKind } from "@goat/shared/filePreview";
+import type { FilePreviewKind } from "@goat2/client/file-preview";
 
 export function attachmentDocumentPresentation(input: {
   kind: FilePreviewKind;

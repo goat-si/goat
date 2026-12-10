@@ -4,8 +4,8 @@ import { Pressable, View } from "react-native";
 import {
   codexArtifactTemplatePresentationLabel,
   type CodexArtifactTemplate,
-} from "@goat/shared/codexArtifactTemplates";
-import { textDirection } from "@goat/shared/textDirection";
+} from "@goat2/client/codex-artifact-templates";
+import { textDirection } from "@goat2/client/text-direction";
 import {
   renderCodexInlineDirectivesAsMarkdown,
   splitCodexArtifactTemplateMarkdown,

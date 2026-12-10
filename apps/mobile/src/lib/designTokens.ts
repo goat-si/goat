@@ -1,4 +1,4 @@
-import { MOTION } from "@goat/shared/motionTokens";
+import { MOTION } from "@goat2/client/motion-tokens";
 
 export const MOBILE_SHAPE = {
   /** Same as --radius-card in global.css. */

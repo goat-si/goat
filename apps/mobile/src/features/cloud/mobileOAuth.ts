@@ -10,7 +10,7 @@
  * - Zero raw JWTs, assertions, verifiers, or device codes in error messages or logs.
  */
 import type * as WebBrowser from "expo-web-browser";
-import { APP_SCHEMES, PRODUCTION_SCHEME } from "@goat/shared/mobileAppIdentity";
+import { APP_SCHEMES, PRODUCTION_SCHEME } from "@goat2/client/mobile-app-identity";
 
 export const DEFAULT_MOBILE_LOGIN_URL = "https://auth.trygoat.ai";
 export const ALLOWED_MOBILE_OAUTH_SCHEMES: ReadonlyArray<string> = APP_SCHEMES;

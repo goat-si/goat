@@ -1,4 +1,4 @@
-import { isGoatConnectPushEnabled } from "@goat/shared/goatConnect";
+import { isGoatConnectPushEnabled } from "@goat2/client/goat-connect";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { supportsAndroidAgentNotifications } from "./androidNotifications";
 import { supportsAgentAwarenessPush } from "./capabilities";
@@ -13,8 +13,8 @@ const actualGoatConnect = vi.hoisted(() => ({
   isGoatConnectPushEnabled: (): boolean => false,
 }));
 
-vi.mock("@goat/shared/goatConnect", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@goat/shared/goatConnect")>();
+vi.mock("@goat2/client/goat-connect", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@goat2/client/goat-connect")>();
   actualGoatConnect.isGoatConnectPushEnabled = actual.isGoatConnectPushEnabled;
   return {
     ...actual,

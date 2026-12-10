@@ -13,7 +13,7 @@ import type {
   ServerProviderSkill,
   ServerProviderSlashCommand,
 } from "@goat/contracts";
-import type { ComposerTriggerKind } from "@goat/shared/composerTrigger";
+import type { ComposerTriggerKind } from "@goat2/client/composer-trigger";
 import { formatProviderSkillDisplayName } from "@goat/shared/inlineSkills";
 import { memo } from "react";
 import { Pressable, ScrollView, StyleSheet, View, type ViewStyle } from "react-native";

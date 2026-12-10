@@ -1,4 +1,4 @@
-import { imageMimeType } from "@goat/shared/image";
+import { imageMimeType } from "@goat2/client/image-mime";
 import type { EnvironmentId } from "@goat/contracts";
 import type { FilePreviewItem } from "../components/FilePreviewModal.types";
 import { isFileBackedComposerAttachment, type DraftComposerAttachment } from "./composerImages";

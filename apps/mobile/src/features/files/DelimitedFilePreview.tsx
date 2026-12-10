@@ -1,6 +1,6 @@
 /* oxlint-disable react/no-array-index-key -- Captured table cells have stable positions and may contain identical values. */
 import { ScrollView, View } from "react-native";
-import type { parseDelimitedPreview } from "@goat/shared/delimitedPreview";
+import type { parseDelimitedPreview } from "@goat2/client/delimited-preview";
 import { AppText as Text } from "../../components/ui/AppText";
 import { NativeScrollView } from "../../native/NativeScrollViewMarker";
 import { FilePreviewNotice } from "./FilePreviewFeedback";

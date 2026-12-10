@@ -7,7 +7,7 @@ import type { ChatAttachment, ChatFileAttachment, EnvironmentId } from "@goat/co
 import { resolveAssetUrl } from "@goat/client-runtime/state/assets";
 import { formatAttachmentSize } from "@goat/client-runtime/state/attachments";
 import { settlePromise, squashAtomCommandFailure } from "@goat/client-runtime/state/runtime";
-import { videoMimeType } from "@goat/shared/video";
+import { videoMimeType } from "@goat2/client/video-mime";
 import { SymbolView } from "../../../components/ui/AppSymbol";
 import { useFocusEffect, useNavigation } from "@react-navigation/native";
 import { memo, useCallback, useRef, useState, useId } from "react";

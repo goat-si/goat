@@ -1,4 +1,4 @@
-import { APP_SCHEMES } from "@goat/shared/mobileAppIdentity";
+import { APP_SCHEMES } from "@goat2/client/mobile-app-identity";
 import * as Schema from "effect/Schema";
 import { Linking } from "react-native";
 

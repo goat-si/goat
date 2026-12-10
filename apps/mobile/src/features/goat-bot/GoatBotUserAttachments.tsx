@@ -4,7 +4,7 @@ import {
   type ChatFileAttachment,
   type EnvironmentId,
 } from "@goat/contracts";
-import { mediaMimeTypeFromExtension } from "@goat/shared/mediaPreview";
+import { mediaMimeTypeFromExtension } from "@goat2/client/media-preview";
 import { Text, View, type TextStyle } from "react-native";
 
 import { FilePreviewGallery } from "../../components/FilePreviewGallery";

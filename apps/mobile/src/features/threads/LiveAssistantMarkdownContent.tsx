@@ -3,7 +3,7 @@ import type {
   OrchestrationV2ProjectedTurnItem,
   ScopedThreadRef,
 } from "@goat/contracts";
-import type { CodexArtifactTemplate } from "@goat/shared/codexArtifactTemplates";
+import type { CodexArtifactTemplate } from "@goat2/client/codex-artifact-templates";
 import { memo } from "react";
 
 import { renderAssistantCitationsAsText } from "@goat/shared/assistantCitations";

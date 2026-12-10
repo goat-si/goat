@@ -75,10 +75,6 @@
       "types": "./src/urlCredentialRedaction.ts",
       "import": "./src/urlCredentialRedaction.ts"
     },
-    "./boundedProcessOutput": {
-      "types": "./src/boundedProcessOutput.ts",
-      "import": "./src/boundedProcessOutput.ts"
-    },
     "./boundedLines": {
       "types": "./src/boundedLines.ts",
       "import": "./src/boundedLines.ts"
@@ -154,10 +150,6 @@
     "./sshRuntimeProtocol": {
       "types": "./src/sshRuntimeProtocol.ts",
       "import": "./src/sshRuntimeProtocol.ts"
-    },
-    "./windowsHostProcess": {
-      "types": "./src/windowsHostProcess.ts",
-      "import": "./src/windowsHostProcess.ts"
     },
     "./authScopeOptions": {
       "types": "./src/authScopeOptions.ts",
@@ -242,10 +234,6 @@
     "./httpObservability": {
       "types": "./src/httpObservability.ts",
       "import": "./src/httpObservability.ts"
-    },
-    "./editor": {
-      "types": "./src/editor.ts",
-      "import": "./src/editor.ts"
     },
     "./shell": {
       "types": "./src/shell.ts",
@@ -383,10 +371,6 @@
       "types": "./src/telemetryId.ts",
       "import": "./src/telemetryId.ts"
     },
-    "./analyticsAllowlist": {
-      "types": "./src/analyticsAllowlist.ts",
-      "import": "./src/analyticsAllowlist.ts"
-    },
     "./relayAuth": {
       "types": "./src/relayAuth.ts",
       "import": "./src/relayAuth.ts"
@@ -415,10 +399,6 @@
       "types": "./src/cliArgs.ts",
       "import": "./src/cliArgs.ts"
     },
-    "./closedPipe": {
-      "types": "./src/closedPipe.ts",
-      "import": "./src/closedPipe.ts"
-    },
     "./connectAuth": {
       "types": "./src/connectAuth.ts",
       "import": "./src/connectAuth.ts"
@@ -438,10 +418,6 @@
     "./keybindings": {
       "types": "./src/keybindings.ts",
       "import": "./src/keybindings.ts"
-    },
-    "./threadTranscript": {
-      "types": "./src/threadTranscript.ts",
-      "import": "./src/threadTranscript.ts"
     },
     "./paletteSearch": {
       "types": "./src/paletteSearch.ts",
@@ -571,21 +547,9 @@
       "types": "./src/testing/symlinks.ts",
       "import": "./src/testing/symlinks.ts"
     },
-    "./testing/fileNames": {
-      "types": "./src/testing/fileNames.ts",
-      "import": "./src/testing/fileNames.ts"
-    },
     "./testing/gitEnv": {
       "types": "./src/testing/gitEnv.ts",
       "import": "./src/testing/gitEnv.ts"
-    },
-    "./httpReadiness": {
-      "types": "./src/httpReadiness.ts",
-      "import": "./src/httpReadiness.ts"
-    },
-    "./databaseMigrationLog": {
-      "types": "./src/databaseMigrationLog.ts",
-      "import": "./src/databaseMigrationLog.ts"
     },
     "./devHome": {
       "types": "./src/devHome.ts",
@@ -594,14 +558,6 @@
     "./goatHome": {
       "types": "./src/goatHome.ts",
       "import": "./src/goatHome.ts"
-    },
-    "./desktopAppServer": {
-      "types": "./src/desktopAppServer.ts",
-      "import": "./src/desktopAppServer.ts"
-    },
-    "./devProxy": {
-      "types": "./src/devProxy.ts",
-      "import": "./src/devProxy.ts"
     },
     "./usageMerge": {
       "types": "./src/usageMerge.ts",
@@ -695,10 +651,6 @@
       "types": "./src/hostClassification.ts",
       "import": "./src/hostClassification.ts"
     },
-    "./officeCjkFontAssets": {
-      "types": "./src/officeCjkFontAssets.ts",
-      "import": "./src/officeCjkFontAssets.ts"
-    },
     "./cliRelease": {
       "types": "./src/cliRelease.ts",
       "import": "./src/cliRelease.ts"
@@ -718,10 +670,6 @@
     "./providerAuthReturnUrl": {
       "types": "./src/providerAuthReturnUrl.ts",
       "import": "./src/providerAuthReturnUrl.ts"
-    },
-    "./codexAuthCallback": {
-      "types": "./src/codexAuthCallback.ts",
-      "import": "./src/codexAuthCallback.ts"
     },
     "./codexAuthHandoff": {
       "types": "./src/codexAuthHandoff.ts",
@@ -783,10 +731,6 @@
       "types": "./src/threadFindText.ts",
       "import": "./src/threadFindText.ts"
     },
-    "./markdownTextLines": {
-      "types": "./src/markdownTextLines.ts",
-      "import": "./src/markdownTextLines.ts"
-    },
     "./threadSearch": {
       "types": "./src/threadSearch.ts",
       "import": "./src/threadSearch.ts"
@@ -794,10 +738,6 @@
     "./markdownLinks": {
       "types": "./src/markdownLinks.ts",
       "import": "./src/markdownLinks.ts"
-    },
-    "./markdownImages": {
-      "types": "./src/markdownImages.ts",
-      "import": "./src/markdownImages.ts"
     },
     "./fileLinks": {
       "types": "./src/fileLinks.ts",

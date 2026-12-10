@@ -1,6 +1,6 @@
 import { formatWorkspaceFileReadError } from "@goat/client-runtime/file-preview";
 import { formatFilePathForClipboard } from "@goat/client-runtime/media-actions";
-import { resolvePathLinkTarget } from "@goat/shared/fileLinks";
+import { resolvePathLinkTarget } from "@goat2/client/file-links";
 import { resolveFilesystemReadAccess } from "@goat/client-runtime/state/filesystem";
 import { environmentSession } from "../../state/session";
 import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
@@ -14,16 +14,16 @@ import {
   type ProjectReadFileResult,
   ThreadId,
 } from "@goat/contracts";
-import { videoMimeType } from "@goat/shared/video";
+import { videoMimeType } from "@goat2/client/video-mime";
 import {
   isWorkspaceBrowserPreviewPath,
   isWorkspaceImagePreviewPath,
   mediaMimeTypeFromExtension,
-} from "@goat/shared/filePreview";
+} from "@goat2/client/file-preview";
 import { mediaFileReference } from "@goat/client-runtime/media-reference";
 
 import { ScreenContent } from "../../components/ui/ScreenContent";
-import { filePreviewDelimiter, parseDelimitedPreview } from "@goat/shared/delimitedPreview";
+import { filePreviewDelimiter, parseDelimitedPreview } from "@goat2/client/delimited-preview";
 import { DelimitedFilePreview } from "./DelimitedFilePreview";
 import { AudioFilePreview } from "./AudioFilePreview";
 import { EmptyState } from "../../components/ui/EmptyState";
