@@ -6,6 +6,8 @@ use super::{
 };
 use crate::forge::ForgeError;
 use serde_json::{Value, json};
+#[path = "contents_paths.rs"]
+mod paths;
 
 /// `drivers/pr-reads.ts` `contents`: find the file pair before reading its revisions.
 pub(crate) async fn contents(call: &Call, params: &ContentsParams) -> Result<Value, GlError> {
@@ -16,8 +18,7 @@ pub(crate) async fn contents(call: &Call, params: &ContentsParams) -> Result<Val
             return Err(ForgeError::PayloadTooLarge.into());
         }
         let slice = diff::diff_page(call, commit.as_deref(), page).await?;
-        if slice
-            .files
+        if paths::parse(&slice.patch)
             .iter()
             .any(|(old, new)| old == &params.old_path && new == &params.new_path)
         {
@@ -29,10 +30,8 @@ pub(crate) async fn contents(call: &Call, params: &ContentsParams) -> Result<Val
         page = next.parse().map_err(|_| GlError::Transport)?;
     }
     let refs = match commit.as_deref() {
-        Some(c) => reads::commit_diff_refs(call, c, params.change_type == "new")
-            .await
-            .map_err(diff::read_error)?,
-        None => reads::diff_refs(call).await.map_err(diff::read_error)?,
+        Some(c) => reads::commit_diff_refs(call, c, params.change_type == "new").await?,
+        None => reads::diff_refs(call).await?,
     };
     let old = async {
         if params.change_type == "new" {
@@ -62,7 +61,7 @@ async fn read_file(call: &Call, revision: &str, path: &str) -> Result<String, Gl
     );
     let answer = match call.api.get_capped(&path, 1024 * 1024).await {
         Err(GlError::TooLarge) => return Err(GlError::Transport),
-        other => other.map_err(diff::read_error)?,
+        other => other?,
     };
     let text = answer.text()?;
     if text.contains('\0') {
