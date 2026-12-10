@@ -16,12 +16,9 @@ vi.mock("expo-file-system", () => {
       return files.get(this.uri) ?? "";
     }
     write(text: string) {
-      return new Promise<void>((resolve) =>
-        setTimeout(() => {
-          files.set(this.uri, text);
-          resolve();
-        }, 0),
-      );
+      return Promise.resolve().then(() => {
+        files.set(this.uri, text);
+      });
     }
     writeSync(text: string) {
       files.set(this.uri, text);
