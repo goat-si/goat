@@ -1,0 +1,17 @@
+{
+  "name": "action-unsupported-dismiss-review",
+  "provider": "gitlab",
+  "rpc": {
+    "method": "pr.run_action",
+    "params": {
+      "host": "{{host}}",
+      "repository": "team/repo",
+      "number": 7,
+      "action": "dismiss-review",
+      "reviewId": "123",
+      "message": "test"
+    },
+    "error": "bad_request"
+  },
+  "exchanges": []
+}

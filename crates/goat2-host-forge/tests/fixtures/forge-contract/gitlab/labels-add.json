@@ -1,0 +1,44 @@
+{
+  "name": "labels-add",
+  "provider": "gitlab",
+  "rpc": {
+    "method": "pr.set_labels",
+    "params": {
+      "host": "{{host}}",
+      "repository": "team/repo",
+      "number": 7,
+      "labels": [
+        "bug"
+      ],
+      "applied": true
+    },
+    "result": {}
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/labels/bug?include_ancestor_groups=true"
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "name": "bug"
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "PUT",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7",
+        "json": {
+          "add_labels": "bug"
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {}
+      }
+    }
+  ]
+}

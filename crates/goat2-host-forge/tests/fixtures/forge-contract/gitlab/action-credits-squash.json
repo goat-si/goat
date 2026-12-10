@@ -1,0 +1,17 @@
+{
+  "name": "action-credits-squash",
+  "provider": "gitlab",
+  "rpc": {
+    "method": "pr.run_action",
+    "params": {
+      "host": "{{host}}",
+      "repository": "team/repo",
+      "number": 7,
+      "action": "merge",
+      "headSha": "abc123",
+      "removeAgentCreditsOnMerge": true
+    },
+    "error": "bad_request"
+  },
+  "exchanges": []
+}

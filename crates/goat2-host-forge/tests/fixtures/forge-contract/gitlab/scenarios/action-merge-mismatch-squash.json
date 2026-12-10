@@ -1,0 +1,33 @@
+{
+  "name": "action-merge-mismatch-squash",
+  "rpc": {
+    "method": "pr.run_action",
+    "params": {
+      "host": "gitlab.example.test",
+      "repository": "team/repo",
+      "number": 7,
+      "action": "merge",
+      "headSha": "abc123",
+      "mergeMethod": "squash"
+    }
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "PUT",
+        "path": "projects/team%2Frepo/merge_requests/7/merge",
+        "json": {
+          "sha": "abc123",
+          "squash": true,
+          "auto_merge": false
+        }
+      },
+      "response": {
+        "status": 409,
+        "json": {
+          "message": "SHA does not match HEAD of source branch"
+        }
+      }
+    }
+  ]
+}

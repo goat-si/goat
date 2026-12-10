@@ -1,0 +1,17 @@
+{
+  "name": "reaction-rejected-path",
+  "provider": "gitlab",
+  "rpc": {
+    "method": "pr.set_reaction",
+    "params": {
+      "host": "{{host}}",
+      "repository": "team/repo",
+      "number": 7,
+      "subjectId": "!",
+      "content": "heart",
+      "reacted": true
+    },
+    "error": "result_unknown"
+  },
+  "exchanges": []
+}
