@@ -52,7 +52,7 @@ export const ELECTRON_FUSE_SPECS: readonly ElectronFuseSpec[] = [
     name: "RunAsNode",
     category: "decision-b1",
     expected: (policy) => policy.runAsNode,
-    rationale: "Decision B1: enabled; the engine, forge, browser and speech helpers run as the app's binary in Node mode",
+    rationale: "Decision B1: enabled while a bundled helper still runs as the app's binary in Node mode (forge, browser, speech; the engine helper uses the shipped Node when the bundle has one)",
   },
   {
     option: FuseV1Options.EnableCookieEncryption,

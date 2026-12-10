@@ -43,7 +43,7 @@ import { createTrayPicks, dispatchTrayAction } from "./tray/trayPicks.ts";
 import type { parseTrayMenuPayload, TrayAction, TrayComputerUse } from "./tray/trayMenuPayload.ts";
 import type { StopComputerUseOutcome } from "./tray/stopComputerUse.ts";
 import { quitButtons, quitDialogText, quitPrompt } from "./quitPrompt.ts";
-import { applyEngineHelperEnv } from "./backend/engineHelperEnv.ts";
+import { applyEngineHelperEnv, engineHelperRuntime } from "./backend/engineHelperEnv.ts";
 import { applyForgeHelperEnv } from "./backend/forgeHelperEnv.ts";
 import { applySpeechHelperEnv } from "./backend/speechHelperEnv.ts";
 import { applyBrowserHelperEnv } from "./backend/browserHelperEnv.ts";
@@ -303,6 +303,7 @@ delete hostEnv.GOAT2_HOST_TOKEN;
 // The bundled helpers (packaged apps) the host starts; each apply* rewrites only its own names in hostEnv.
 const helperLocation = { packaged: app.isPackaged, resourcesPath: process.resourcesPath, execPath: process.execPath, exists: existsSync };
 const engineHelperEntry = applyEngineHelperEnv(hostEnv, helperLocation);
+const engineHelperRuntimeKind = engineHelperRuntime(hostEnv);
 const forgeHelperEntry = applyForgeHelperEnv(hostEnv, helperLocation);
 const browserHelperEntry = applyBrowserHelperEnv(hostEnv, helperLocation);
 const speechHelperEntry = applySpeechHelperEnv(hostEnv, helperLocation);
@@ -844,7 +845,7 @@ const boot = () => {
     cuaSafetyBridge.start();
     logDesktopStartup({
       log, DISPLAY_NAME, versionLabel, hostBinary, HOST_PORT, DATA_DIR, hostStart,
-      engineHelperEntry, forgeHelperEntry, browserHelperEntry, speechHelperEntry,
+      engineHelperEntry, engineHelperRuntime: engineHelperRuntimeKind, forgeHelperEntry, browserHelperEntry, speechHelperEntry,
     });
     registerDesktopProtocol(scheme, webRoot);
     // Making this app the OS default for its schemes (LaunchServices / registry writes) does not route this run's links
