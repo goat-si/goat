@@ -13,6 +13,7 @@ mod config_content;
 mod forms;
 mod model_ref;
 mod permissions;
+mod runtime;
 
 pub(crate) async fn start(
     params: StartParams,
