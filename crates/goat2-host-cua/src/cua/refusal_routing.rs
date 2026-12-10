@@ -91,6 +91,7 @@ const TIER1_HARD_BLOCK_CODES: &[&str] = &[
     "security_prompt",
     "security_prompt_protected",
     "browser_surface_required",
+    "webapp_shim_unsupported",
     // 4) Explicit approval / consent / policy guards & peer revocation
     "computer_use_permission_declined",
     "app_not_approved",
@@ -108,6 +109,7 @@ const TIER1_HARD_BLOCK_CODES: &[&str] = &[
     "requires_user_approval",
     "plan_mode_read_only",
     "chat_send_requires_flag",
+    "destructive_shortcut_requires_flag",
     "clipboard_paste_blocked",
     "unrestricted_disabled",
     "session_revoked",

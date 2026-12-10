@@ -981,3 +981,24 @@ fn confirmed_writes_recoverable_refusals_resolve_ms_and_unknown_privacy() {
         );
     }
 }
+
+#[test]
+fn destructive_and_webapp_refusal_details_are_audited() {
+    use crate::screen::app_port::{AppError, SafeRefusalCode};
+    for (code, detail) in [
+        ("permission_denied", "destructive_shortcut_requires_flag"),
+        ("unsupported", "webapp_shim_unsupported"),
+    ] {
+        let error = AppError::new(code, "refused", Effect::NotSent)
+            .with_detail(SafeRefusalCode::parse(detail).unwrap());
+        let mut record = Record::new(
+            &context(),
+            AppMethod::PressKey,
+            Some(Effect::NotSent),
+            false,
+            None,
+        );
+        record.classify(Some(&error));
+        assert_eq!(serde_json::to_value(record).unwrap()["refusal"], detail);
+    }
+}

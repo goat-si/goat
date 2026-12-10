@@ -967,3 +967,39 @@ fn screen_cursor_state_and_set_enabled_validate_args_and_return_frozen_guest_obj
         })
     );
 }
+
+#[test]
+fn app_press_forwards_destructive_approval_and_rejects_non_boolean() {
+    let mut p = Process::new();
+    p.cell(
+        "destructive",
+        "const app = await screen.app(); return await app.press('cmd+q', {destructive:true})",
+        false,
+        deadline(5000),
+    );
+    let bind = p.next();
+    let reference = json!({"id":"original", "kind":"app", "environmentId":"env", "runId":"run", "turnId":"turn", "generation":1});
+    p.send(json!({"t":"reply", "cellId":"destructive", "callId":bind["callId"], "result":{"v":{"targetRef":reference}}}));
+    let call = p.next();
+    assert_eq!(call["method"], "press_key", "{call}");
+    assert_eq!(call["args"][0]["destructive"], true, "{call}");
+    p.reply("destructive", call["callId"].as_u64().unwrap());
+    assert_eq!(p.next()["status"], "completed");
+    p.cell(
+        "bad-destructive",
+        "const app = await screen.app(); return await app.press('cmd+q', {destructive:'yes'})",
+        false,
+        deadline(5000),
+    );
+    let bind = p.next();
+    p.send(json!({"t":"reply", "cellId":"bad-destructive", "callId":bind["callId"], "result":{"v":{"targetRef":reference}}}));
+    let out = p.next();
+    assert_eq!(out["status"], "failed", "{out}");
+    assert!(
+        out["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("destructive"),
+        "{out}"
+    );
+}

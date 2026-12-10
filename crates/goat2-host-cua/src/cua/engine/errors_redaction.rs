@@ -6,6 +6,14 @@ use super::*;
 /// validation refusals preserve actionable next steps without ever exposing runtime text.
 pub(super) fn static_detail_text(detail: &str) -> Option<(&'static str, &'static str)> {
     match detail {
+        "destructive_shortcut_requires_flag" => Some((
+            "This shortcut can quit an app, log out, lock, restart or shut down the machine, or open system controls; nothing was sent.",
+            "Retry with { destructive: true } only if the person asked for that action.",
+        )),
+        "webapp_shim_unsupported" => Some((
+            "Web app windows are not supported on the desktop app surface.",
+            "Open the site with screen.openTab({ url }) or ask the person.",
+        )),
         "type_replace_unsupported" => Some((
             "Use setValue(target, text) to replace a field's whole value; type() inserts at the cursor.",
             "Call setValue(target, text) instead of type(..., { replace: true }).",
