@@ -12,6 +12,7 @@
 //! The host registers this driver for `opencode` only when [NATIVE_SWITCH_ENV] is `1`
 //! (`crates/goat2-host-engines/src/engine/sdk.rs`); otherwise the helper path stays in place.
 
+pub(crate) mod common;
 pub(crate) mod runtime;
 pub(crate) mod seam;
 pub(crate) mod v1;
