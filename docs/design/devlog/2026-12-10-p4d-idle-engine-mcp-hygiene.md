@@ -74,7 +74,11 @@ Commit `ef4ce221802` on lidge (Linux x86_64), `RUST_TEST_THREADS=4`.
   (engine-acp lib 605, its `engine` suite 83; host-engines lib 148; host-diagnostics lib 59; every other target ok).
 - `cargo clippy --locked --no-deps -p goat2-host-diagnostics -p goat2-host-engines -p goat2-engine-acp --all-targets -- -D warnings`: exit 0.
 - `cargo check --locked --workspace --all-targets`: exit 0. `cargo fmt --all --check`: clean.
-- GATES_LINE
+- `pnpm check:ratchets`: exit 0, no ceiling raised. `python3 scripts/v1-lift.py --check`: 0 problems.
+  `node scripts/check-discipline.ts origin/goat2 HEAD`: 0 findings.
+- Windows `cfg` hygiene: the diff adds no `cfg`-gated code or platform-only imports; `lazy_stdio_launch` is used on
+  every platform (the process table is empty off Unix).
+- Review: Codex `gpt-6.1-terra` xhigh, round 1 running.
 
 NOT RUN: `cargo test --workspace`; macOS and Windows runs (no Windows target installed on this machine; the change adds
 no `cfg`-gated code); a live registry agent reclaim and a live diagnostics read with an opted-in server.
