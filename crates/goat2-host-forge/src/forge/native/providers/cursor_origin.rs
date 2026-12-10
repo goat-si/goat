@@ -9,6 +9,8 @@ use std::sync::Arc;
 use super::super::{NativeContext, NativeForgeBackend};
 
 mod driver;
+mod model;
+mod paths;
 mod response;
 mod transport;
 

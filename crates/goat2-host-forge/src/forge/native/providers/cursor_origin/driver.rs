@@ -143,10 +143,7 @@ pub(super) async fn status(program: &str, cwd: &str) -> Value {
             let Ok(exit) = child.wait().await else {
                 return false;
             };
-            exit.success()
-                && out.is_ok_and(|n| n <= 4096)
-                && err.is_ok_and(|n| n <= 4096)
-                && out.unwrap_or(4097) + err.unwrap_or(4097) <= 4096
+            exit.success() && matches!((out, err), (Ok(out), Ok(err)) if out + err <= 4096)
         };
         match tokio::time::timeout(Duration::from_secs(5), probe).await {
             Ok(result) => result,
