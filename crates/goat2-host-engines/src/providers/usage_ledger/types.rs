@@ -669,7 +669,9 @@ impl UsageLedgerConfig {
         if !self.opencode_data_dirs.is_empty() {
             return self.opencode_data_dirs.clone();
         }
-        let mut dirs = vec![self.home_dir.join(".local").join("share").join("opencode")];
+        let xdg_dir = self.home_dir.join(".local").join("share").join("opencode");
+        // macOS also keeps OpenCode data under Application Support; every other OS has one folder
+        // (built per OS so neither build carries an unused `mut`).
         #[cfg(target_os = "macos")]
         {
             let macos_dir = self
@@ -677,11 +679,11 @@ impl UsageLedgerConfig {
                 .join("Library")
                 .join("Application Support")
                 .join("opencode");
-            if !dirs.contains(&macos_dir) {
-                dirs.push(macos_dir);
+            if macos_dir != xdg_dir {
+                return vec![xdg_dir, macos_dir];
             }
         }
-        dirs
+        vec![xdg_dir]
     }
 
     /// Effective directory scanned for Muse session history (`<muse_home>/sessions`).
