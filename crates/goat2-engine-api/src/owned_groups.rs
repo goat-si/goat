@@ -190,6 +190,22 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    #[test]
+    fn a_panic_while_holding_the_registry_does_not_break_later_calls() {
+        let poisoner = std::thread::spawn(|| {
+            let _held = registry().lock().unwrap_or_else(PoisonError::into_inner);
+            panic!("poison the owned groups registry");
+        });
+        assert!(poisoner.join().is_err());
+        assert!(registry().is_poisoned());
+        // Before the fix every later call panicked with "owned groups: PoisonError". Registration
+        // itself is covered by the test below; a parallel refusing listener there would make a
+        // register() here flaky, so this checks the calls that only take the lock.
+        let _ = pgids();
+        let _ = snapshot();
+        drop(subscribe(|| true));
+    }
+
     // Other tests in this binary may hold groups too: assertions look at this test's own pgids.
     // One test: a refusing listener is process-wide and would fail registrations elsewhere.
     #[test]
