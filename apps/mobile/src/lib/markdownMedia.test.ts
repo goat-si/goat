@@ -151,7 +151,11 @@ describe("resolveMarkdownMediaPreview", () => {
       expect(
         resolveMarkdownMediaPreview(href, { ...input, threadId: undefined })?.source,
       ).toMatchObject({
-        resource: { _tag: "draft-workspace-file", cwd: "/repo", path: `/repo/${href}` },
+        resource: {
+          _tag: "draft-workspace-file",
+          cwd: "/repo",
+          path: `/repo/${href.slice("./".length)}`,
+        },
       });
     },
   );
@@ -222,10 +226,23 @@ describe("resolveMarkdownMediaPreview", () => {
     "javascript:report.csv",
     "data:text/csv,a,b",
     "ftp://server/report.csv",
-    "~/report.csv",
   ])("rejects blocked document links and embeds: %s", (href) => {
     expect(resolveMarkdownMediaPreview(href, input)).toBeNull();
     expect(resolveMarkdownMediaPreview(href, { ...input, imageEmbed: true })).toBeNull();
+  });
+
+  it("opens home-relative documents on the thread's host", () => {
+    const media = (workspaceRoot: string) =>
+      resolveMarkdownMediaPreview("~/report.csv", { ...input, workspaceRoot })?.source;
+    // A home inferred from the workspace expands; otherwise the host expands its own home.
+    expect(media("/Users/alex/repo")).toMatchObject({
+      resource: { _tag: "media-file", threadId: "thread-1", path: "/Users/alex/report.csv" },
+    });
+    const unexpanded = media("/repo");
+    expect(unexpanded).toMatchObject({ resource: { _tag: "media-file", path: "~/report.csv" } });
+    expect(unexpanded && "resource" in unexpanded && unexpanded.resource).not.toHaveProperty(
+      "hostOnly",
+    );
   });
 
   it.each([
@@ -365,12 +382,19 @@ describe("resolveMarkdownMediaPreview", () => {
 });
 
 describe("relative Markdown media on mobile", () => {
-  it("keeps a relative image on the thread's host and lets an absolute one fall back", () => {
-    expect(resolveMarkdownMediaPreview("../shared/report.png", input)?.source).toMatchObject({
-      resource: { _tag: "media-file", path: "/repo/../shared/report.png", hostOnly: true },
+  // The Markdown's folder may lie outside the thread workspace (an opened external document), so a
+  // resolved path carries no hostOnly: the host's path policy decides, and minting refuses `..`.
+  it("resolves relative and absolute media to the same host file without hostOnly", () => {
+    const resource = (href: string) => {
+      const source = resolveMarkdownMediaPreview(href, input)?.source;
+      return source && "resource" in source ? source.resource : undefined;
+    };
+    const absolute = { _tag: "media-file", threadId: "thread-1", path: "/repo/shared/report.png" };
+    expect(resource("shared/report.png")).toStrictEqual(absolute);
+    expect(resource("/repo/shared/report.png")).toStrictEqual(absolute);
+    expect(resource("../shared/report.png")).toStrictEqual({
+      ...absolute,
+      path: "/repo/../shared/report.png",
     });
-    const absolute = resolveMarkdownMediaPreview("/repo/shared/report.png", input)?.source;
-    expect(absolute).toMatchObject({ resource: { _tag: "media-file" } });
-    expect(absolute && "resource" in absolute && absolute.resource).not.toHaveProperty("hostOnly");
   });
 });
