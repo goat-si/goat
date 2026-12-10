@@ -23,6 +23,43 @@ function readAppState(): typeof ReactNative.AppState | null {
   }
 }
 
+interface AndroidWindowFocusTracker {
+  focused: boolean;
+  readonly listeners: Set<(focused: boolean) => void>;
+}
+
+const androidWindowFocusTrackers = new WeakMap<object, AndroidWindowFocusTracker>();
+
+/**
+ * Keeps a persistent Android window-focus tracker per AppState instance so blur/focus
+ * transitions occurring while a secret field is disabled (`editable === false`) or before
+ * a new protected secret surface mounts are never missed.
+ */
+function getAndroidWindowFocusTracker(
+  appState: typeof ReactNative.AppState,
+): AndroidWindowFocusTracker {
+  const existing = androidWindowFocusTrackers.get(appState);
+  if (existing) return existing;
+  const tracker: AndroidWindowFocusTracker = {
+    focused: true,
+    listeners: new Set(),
+  };
+  androidWindowFocusTrackers.set(appState, tracker);
+  if (typeof appState.addEventListener === "function") {
+    appState.addEventListener("blur", () => {
+      if (!tracker.focused) return;
+      tracker.focused = false;
+      for (const listener of tracker.listeners) listener(false);
+    });
+    appState.addEventListener("focus", () => {
+      if (tracker.focused) return;
+      tracker.focused = true;
+      for (const listener of tracker.listeners) listener(true);
+    });
+  }
+  return tracker;
+}
+
 export interface SecretRevealMeta {
   readonly phase: ProtectedSecretPhase;
   readonly armed: boolean;
@@ -47,8 +84,10 @@ export function useSecretReveal(editable: boolean, maskOnWindowBlur = false) {
   );
   const [appForeground, setAppForeground] = useState<boolean>(() => {
     const appState = readAppState();
-    const current = appState?.currentState;
-    return current !== "background" && current !== "inactive";
+    const active =
+      appState?.currentState !== "background" && appState?.currentState !== "inactive";
+    if (!maskOnWindowBlur || !appState) return active;
+    return active && getAndroidWindowFocusTracker(appState).focused;
   });
   const [nowMs, setNowMs] = useState(() => Date.now());
 
@@ -92,12 +131,13 @@ export function useSecretReveal(editable: boolean, maskOnWindowBlur = false) {
     };
   }, [editable, state.revealed, state.autoHideAtMs]);
 
-  // oxlint-disable-next-line goat/react-effect-budget -- tracks AppState active state and Android window focus independently; arms only after both become active
+  // oxlint-disable-next-line goat/react-effect-budget -- tracks AppState active state and persistent Android window focus regardless of editable; arms only after both become active
   useEffect(() => {
     const appState = readAppState();
-    if (!editable || !appState || typeof appState.addEventListener !== "function") return;
+    if (!appState || typeof appState.addEventListener !== "function") return;
+    const tracker = maskOnWindowBlur ? getAndroidWindowFocusTracker(appState) : null;
     let appActive = appState.currentState !== "background" && appState.currentState !== "inactive";
-    let windowFocused = true;
+    let windowFocused = tracker ? tracker.focused : true;
     let bothActive = appActive && windowFocused;
     setAppForeground(bothActive);
 
@@ -116,18 +156,13 @@ export function useSecretReveal(editable: boolean, maskOnWindowBlur = false) {
     const subscription = appState.addEventListener("change", (next) => {
       sync(next === "active", windowFocused);
     });
-    const blur = maskOnWindowBlur
-      ? appState.addEventListener("blur", () => sync(appActive, false))
-      : undefined;
-    const focus = maskOnWindowBlur
-      ? appState.addEventListener("focus", () => sync(appActive, true))
-      : undefined;
+    const onFocusChange = (nextFocused: boolean) => sync(appActive, nextFocused);
+    tracker?.listeners.add(onFocusChange);
     return () => {
       subscription.remove();
-      blur?.remove();
-      focus?.remove();
+      tracker?.listeners.delete(onFocusChange);
     };
-  }, [editable, maskOnWindowBlur]);
+  }, [maskOnWindowBlur]);
 
   const revealed = editable && appForeground && state.revealed;
   const armed = editable && appForeground && state.phase !== "arming";

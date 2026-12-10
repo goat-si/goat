@@ -246,6 +246,79 @@ describe("Mobile 4-layer protected secret controls", () => {
         vi.advanceTimersByTime(1);
       });
       expect(toggle().disabled).toBe(false);
+
+      // Disable -> Android window blur while disabled -> re-enable: MUST stay unarmed until focus returns + 500ms.
+      await act(async () => {
+        root.render(
+          <PlainSecretTextInput
+            accessibilityLabel="Secret"
+            placeholder="Paste secret"
+            value={secretVal}
+            editable={false}
+            maskOnWindowBlur
+            onChangeText={() => {}}
+            onSubmitEditing={() => {}}
+          />,
+        );
+      });
+      await act(async () => {
+        harness.blur.forEach((listener) => listener());
+      });
+      await act(async () => {
+        root.render(
+          <PlainSecretTextInput
+            accessibilityLabel="Secret"
+            placeholder="Paste secret"
+            value={secretVal}
+            editable
+            maskOnWindowBlur
+            onChangeText={() => {}}
+            onSubmitEditing={() => {}}
+          />,
+        );
+        vi.advanceTimersByTime(5_000);
+      });
+      expect(toggle().disabled).toBe(true);
+
+      // A newly mounted protected input while Android window is already blurred MUST also stay unarmed until focus returns.
+      const secondContainer = document.createElement("div");
+      const secondRoot = createRoot(secondContainer);
+      try {
+        await act(async () => {
+          secondRoot.render(
+            <PlainSecretTextInput
+              accessibilityLabel="Second secret"
+              placeholder="Paste secret"
+              value={secretVal}
+              editable
+              maskOnWindowBlur
+              onChangeText={() => {}}
+              onSubmitEditing={() => {}}
+            />,
+          );
+          vi.advanceTimersByTime(5_000);
+        });
+        const secondToggle = () =>
+          secondContainer.querySelector<HTMLButtonElement>('button[aria-label="Show secret"]')!;
+        expect(secondToggle().disabled).toBe(true);
+
+        // Once focus returns, both surfaces start a fresh 500ms settle.
+        await act(async () => {
+          harness.focus.forEach((listener) => listener());
+        });
+        await act(async () => {
+          vi.advanceTimersByTime(PROTECTED_SECRET_ARM_DELAY_MS - 1);
+        });
+        expect(toggle().disabled).toBe(true);
+        expect(secondToggle().disabled).toBe(true);
+        await act(async () => {
+          vi.advanceTimersByTime(1);
+        });
+        expect(toggle().disabled).toBe(false);
+        expect(secondToggle().disabled).toBe(false);
+      } finally {
+        await act(async () => secondRoot.unmount());
+      }
     } finally {
       await act(async () => root.unmount());
     }
