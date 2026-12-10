@@ -3,8 +3,7 @@ use super::{permission_kind, session_rules};
 fn effect<'a>(rules: &'a [super::Rule], action: &str) -> Option<&'a str> {
     rules
         .iter()
-        .filter(|rule| rule.action == action)
-        .next_back()
+        .rfind(|rule| rule.action == action)
         .map(|rule| rule.effect.as_str())
 }
 
