@@ -17,6 +17,7 @@ import * as Dialog from "../../components/ui/Dialog";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import { useChildThreadInputs, useThreadReportedModelSelection } from "../../state/entities";
 import { UsageLimitRecoveryCard } from "./UsageLimitRecoveryCard";
+import { useGoat2UsageLimitRecovery } from "./useGoat2UsageLimitRecovery";
 import { useFocusEffect, useIsFocused, useNavigation } from "@react-navigation/native";
 import { useAppActive } from "../../lib/appState";
 import {
@@ -261,6 +262,7 @@ function ThreadDetailBody(
   const [composerOwnsKeyboard, setComposerOwnsKeyboard] = useState(false);
   if (sidebarSearchActive && composerOwnsKeyboard) setComposerOwnsKeyboard(false);
   const navigation = useNavigation();
+  const usageLimitRecovery = useGoat2UsageLimitRecovery(props.environmentId, props.selectedThread.id);
   const openLinkedThread = useOpenLinkedThread();
   const openInspector = useOpenThreadInspector();
   const { session: voiceInputSession } = useGlobalVoiceInput();
@@ -1636,9 +1638,12 @@ function ThreadDetailBody(
                     </Animated.View>
                   ) : null}
                   <UsageLimitRecoveryCard
-                    key={props.selectedThread.latestRun?.runId}
+                    key={`${props.selectedThread.id}:${props.selectedThread.latestRun?.runId ?? ""}`}
                     thread={props.selectedThread}
                     environmentId={props.environmentId}
+                    goat2Recovery={usageLimitRecovery.recovery}
+                    onRetry={usageLimitRecovery.retry}
+                    onDismiss={usageLimitRecovery.dismiss}
                   />
                   <ComposerThreadBars
                     threadRef={props.selectedThreadDetailRef}

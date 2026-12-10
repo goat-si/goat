@@ -299,7 +299,7 @@ async fn ask_question_is_a_user_input_request_answered_in_cursors_envelope() {
     );
     assert_eq!(
         reply_to_fixture(&run),
-        json!({"outcome": {"outcome": "answered", "answers": {"q1": ["a"]}}})
+        json!({"outcome": {"outcome": "answered", "answers": [{"questionId": "q1", "selectedOptionIds": ["a"]}]}})
     );
 }
 

@@ -128,10 +128,10 @@ fn blob_location<'a>(
     Some((id, name))
 }
 
-/// The attachment's saved file and, when the driver asks (native images are sent inline), its
+/// The attachment's saved file and, when the driver asks, its
 /// bytes. The bytes are read through descriptors (`open_blob`), so no folder swapped for a
-/// symlink can redirect them. The path only names the file in the text Codex reads (v1
-/// `resolveAttachmentPath`); Codex opens it itself, as in v1. `None` makes the driver name the
+/// symlink can redirect them. Codex opens the saved path for native images and can read it from the
+/// text for other attachments. `None` makes the driver name the
 /// attachment unavailable (an image declines the turn), as v1 does.
 fn resolve_attachment(
     threads: &Path,

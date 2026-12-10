@@ -517,7 +517,7 @@ pub fn too_large_step(capture: bool, query: bool) -> &'static str {
 }
 
 fn quote(text: &str) -> String {
-    serde_json::to_string(text).expect("string serializes")
+    serde_json::Value::from(text).to_string()
 }
 
 /// A filtered read's tree text, rebuilt from the driver's element list: the filter can keep a line

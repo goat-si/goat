@@ -327,6 +327,8 @@
   "desktop.updateDownloadingGeneric": "{name} の新しいバージョンは既にダウンロード中です。",
   "desktop.updateDownloadingVersion": "{name} {version} は既にダウンロード中です。",
   "desktop.updateFeedNoOffer": "更新フィードから、更新があるかどうかの情報が返されませんでした。",
+  "desktop.updateFeedSerialInvalid": "更新マニフェストのシリアル番号は正の整数である必要があります。",
+  "desktop.updateFeedSerialRollback": "更新マニフェストのシリアル番号が前回検証したフィードより古いため、ロールバックを拒否しました。",
   "desktop.updateInstallFailed": "アップデートのインストールに失敗しました",
   "desktop.updateInstallFailedMessage": "アップデートをインストールできませんでした。",
   "desktop.updateInstallLinuxFlatpak": "GOAT は Flatpak でインストールされているため、更新は Flatpak が管理します。flatpak update を実行して更新してください。",

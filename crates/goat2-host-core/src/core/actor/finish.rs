@@ -478,6 +478,22 @@ impl Actor {
         // it starts a stream again (on_engine's turn check). Nothing is awaited from here to the
         // append.
         self.host.stream_clear(&self.id);
+        if let Some(usage) = run.usage.as_deref()
+            && let Some(card) = self.host.inner.store.card(&self.id)
+        {
+            let driver = card
+                .engine_ref
+                .as_ref()
+                .map(|r| r.driver.driver_kind())
+                .unwrap_or_else(|| card.engine.provider_instance_id.as_str());
+            self.host.inner.usage_ledger.record_run_token_usage(
+                driver,
+                self.id.as_str(),
+                run.run_id.as_str(),
+                &card.engine.model_selection.model,
+                usage,
+            );
+        }
         let appended = self.append(events);
         self.host.inner.secrets.memory().end_turn_receipt(&self.id);
         if self

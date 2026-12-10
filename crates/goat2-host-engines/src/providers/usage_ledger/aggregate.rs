@@ -112,14 +112,37 @@ pub fn deduplicate_events<'a>(
     out
 }
 
-#[derive(Debug, Clone, Copy)]
-struct EventCost {
-    estimated_usd: Option<f64>,
-    reported_usd: Option<f64>,
-    effective_usd: Option<f64>,
+/// Fixed-point USD scaling factor (pico-dollars: 1 USD = 1e12 pico-dollars).
+/// Makes cost summation associative and order-independent across raw scans and materialized rollups
+/// while keeping every per-token pricing rate exact to 12 decimal places.
+pub(crate) const USD_PICO_SCALE: f64 = 1_000_000_000_000.0;
+
+pub(crate) fn usd_to_pico(usd: f64) -> i128 {
+    if !usd.is_finite() {
+        return 0;
+    }
+    let scaled = (usd * USD_PICO_SCALE).round();
+    if scaled >= i128::MAX as f64 {
+        i128::MAX
+    } else if scaled <= i128::MIN as f64 {
+        i128::MIN
+    } else {
+        scaled as i128
+    }
 }
 
-fn event_cost(event: &UsageEvent, catalog: Option<&PricingCatalog>) -> EventCost {
+pub(crate) fn pico_to_usd(pico: i128) -> f64 {
+    pico as f64 / USD_PICO_SCALE
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct EventCost {
+    pub(crate) estimated_usd: Option<f64>,
+    pub(crate) reported_usd: Option<f64>,
+    pub(crate) effective_usd: Option<f64>,
+}
+
+pub(crate) fn event_cost(event: &UsageEvent, catalog: Option<&PricingCatalog>) -> EventCost {
     let cost = match catalog {
         Some(cat) => {
             calculate_cost_with_catalog(cat, &event.model, &event.tokens, event.reported_cost_usd)
@@ -133,6 +156,28 @@ fn event_cost(event: &UsageEvent, catalog: Option<&PricingCatalog>) -> EventCost
     }
 }
 
+/// One pre-aggregated `(bucket_30m, provider, session_id, model)` row loaded from SQLite rollups.
+#[derive(Debug, Clone)]
+pub(crate) struct RollupBucketRow {
+    pub(crate) bucket_30m: i64,
+    pub(crate) provider: UsageProvider,
+    pub(crate) session_id: String,
+    pub(crate) model: String,
+    pub(crate) first_seen: Option<DateTime<Utc>>,
+    pub(crate) last_seen: Option<DateTime<Utc>>,
+    pub(crate) event_count: u64,
+    pub(crate) input_tokens: u64,
+    pub(crate) cache_read_tokens: u64,
+    pub(crate) cache_write_tokens: u64,
+    pub(crate) output_tokens: u64,
+    pub(crate) reasoning_tokens: u64,
+    pub(crate) estimated_cost_pico: i128,
+    pub(crate) reported_cost_pico: Option<i128>,
+    pub(crate) effective_cost_pico: i128,
+    pub(crate) priced_event_count: u64,
+    pub(crate) unpriced_event_count: u64,
+}
+
 #[derive(Debug, Default)]
 struct AggregateAcc {
     event_count: u64,
@@ -141,9 +186,9 @@ struct AggregateAcc {
     cache_write_tokens: u64,
     output_tokens: u64,
     reasoning_tokens: u64,
-    estimated_cost_usd: f64,
-    reported_cost_usd: Option<f64>,
-    effective_cost_usd: f64,
+    estimated_cost_pico: i128,
+    reported_cost_pico: Option<i128>,
+    effective_cost_pico: i128,
     priced_event_count: u64,
     unpriced_event_count: u64,
 }
@@ -166,17 +211,48 @@ impl AggregateAcc {
             .saturating_add(event.tokens.reasoning_tokens);
 
         if let Some(est) = cost.estimated_usd {
-            self.estimated_cost_usd += est;
+            self.estimated_cost_pico = self.estimated_cost_pico.saturating_add(usd_to_pico(est));
         }
         if let Some(rep) = cost.reported_usd {
-            self.reported_cost_usd = Some(self.reported_cost_usd.unwrap_or(0.0) + rep);
+            self.reported_cost_pico = Some(
+                self.reported_cost_pico
+                    .unwrap_or(0)
+                    .saturating_add(usd_to_pico(rep)),
+            );
         }
         if let Some(eff) = cost.effective_usd {
-            self.effective_cost_usd += eff;
+            self.effective_cost_pico = self.effective_cost_pico.saturating_add(usd_to_pico(eff));
             self.priced_event_count = self.priced_event_count.saturating_add(1);
         } else {
             self.unpriced_event_count = self.unpriced_event_count.saturating_add(1);
         }
+    }
+
+    fn add_rollup(&mut self, row: &RollupBucketRow) {
+        self.event_count = self.event_count.saturating_add(row.event_count);
+        self.input_tokens = self.input_tokens.saturating_add(row.input_tokens);
+        self.cache_read_tokens = self.cache_read_tokens.saturating_add(row.cache_read_tokens);
+        self.cache_write_tokens = self
+            .cache_write_tokens
+            .saturating_add(row.cache_write_tokens);
+        self.output_tokens = self.output_tokens.saturating_add(row.output_tokens);
+        self.reasoning_tokens = self.reasoning_tokens.saturating_add(row.reasoning_tokens);
+        self.estimated_cost_pico = self
+            .estimated_cost_pico
+            .saturating_add(row.estimated_cost_pico);
+        if let Some(rep) = row.reported_cost_pico {
+            self.reported_cost_pico =
+                Some(self.reported_cost_pico.unwrap_or(0).saturating_add(rep));
+        }
+        self.effective_cost_pico = self
+            .effective_cost_pico
+            .saturating_add(row.effective_cost_pico);
+        self.priced_event_count = self
+            .priced_event_count
+            .saturating_add(row.priced_event_count);
+        self.unpriced_event_count = self
+            .unpriced_event_count
+            .saturating_add(row.unpriced_event_count);
     }
 
     fn finalize(self) -> UsageAggregate {
@@ -202,9 +278,9 @@ impl AggregateAcc {
             reasoning_tokens: self.reasoning_tokens,
             total_tokens,
             cache_hit_rate,
-            estimated_cost_usd: self.estimated_cost_usd,
-            reported_cost_usd: self.reported_cost_usd,
-            effective_cost_usd: self.effective_cost_usd,
+            estimated_cost_usd: pico_to_usd(self.estimated_cost_pico),
+            reported_cost_usd: self.reported_cost_pico.map(pico_to_usd),
+            effective_cost_usd: pico_to_usd(self.effective_cost_pico),
             priced_event_count: self.priced_event_count,
             unpriced_event_count: self.unpriced_event_count,
         }
@@ -235,6 +311,25 @@ impl SessionAcc {
             });
         }
         self.aggregate.add(event, cost);
+    }
+
+    fn add_rollup(&mut self, row: &RollupBucketRow) {
+        if !self.models.contains(&row.model) {
+            self.models.insert(row.model.clone());
+        }
+        if let Some(ts) = row.first_seen {
+            self.first_seen = Some(match self.first_seen {
+                Some(existing) => existing.min(ts),
+                None => ts,
+            });
+        }
+        if let Some(ts) = row.last_seen {
+            self.last_seen = Some(match self.last_seen {
+                Some(existing) => existing.max(ts),
+                None => ts,
+            });
+        }
+        self.aggregate.add_rollup(row);
     }
 
     fn finalize(self, provider: UsageProvider, session_id: String) -> SessionUsageRow {
@@ -306,6 +401,44 @@ impl BucketAcc {
             let mut acc = SessionAcc::default();
             acc.add(event, cost);
             sessions.insert(event.session_id.clone(), acc);
+        }
+    }
+
+    fn add_rollup<Tz: TimeZone>(&mut self, row: &RollupBucketRow, tz: &Tz) {
+        self.totals.add_rollup(row);
+        self.by_provider
+            .entry(row.provider)
+            .or_default()
+            .add_rollup(row);
+
+        let models = self.by_model.entry(row.provider).or_default();
+        if let Some(acc) = models.get_mut(&row.model) {
+            acc.add_rollup(row);
+        } else {
+            let mut acc = AggregateAcc::default();
+            acc.add_rollup(row);
+            models.insert(row.model.clone(), acc);
+        }
+
+        if let Some(ts) = row.first_seen {
+            let day = ts
+                .with_timezone(tz)
+                .date_naive()
+                .format("%Y-%m-%d")
+                .to_string();
+            self.by_day
+                .entry((day, row.provider))
+                .or_default()
+                .add_rollup(row);
+        }
+
+        let sessions = self.by_session.entry(row.provider).or_default();
+        if let Some(acc) = sessions.get_mut(&row.session_id) {
+            acc.add_rollup(row);
+        } else {
+            let mut acc = SessionAcc::default();
+            acc.add_rollup(row);
+            sessions.insert(row.session_id.clone(), acc);
         }
     }
 
@@ -562,6 +695,30 @@ impl<'a, Tz: TimeZone> SnapshotAccumulator<'a, Tz> {
         }
     }
 
+    pub(crate) fn add_rollup_to_window(&mut self, window: UsageWindow, row: &RollupBucketRow) {
+        let tz = self.tz;
+        match window {
+            UsageWindow::All => self.all.add_rollup(row, tz),
+            UsageWindow::Today => self.today.add_rollup(row, tz),
+            UsageWindow::Week7d => self.week_7d.add_rollup(row, tz),
+            UsageWindow::Month30d => self.month_30d.add_rollup(row, tz),
+            UsageWindow::Quarter90d => self.quarter_90d.add_rollup(row, tz),
+        }
+    }
+
+    pub(crate) fn cutoffs(&self) -> (DateTime<Utc>, DateTime<Utc>, DateTime<Utc>, DateTime<Utc>) {
+        (
+            self.today_start,
+            self.week_cutoff,
+            self.month_cutoff,
+            self.quarter_cutoff,
+        )
+    }
+
+    pub(crate) fn tz(&self) -> &'a Tz {
+        self.tz
+    }
+
     pub(crate) fn finish(self) -> UsageLedgerSnapshot {
         UsageLedgerSnapshot {
             generated_at: self.now,
@@ -608,6 +765,14 @@ impl<'a, Tz: TimeZone> WindowAccumulator<'a, Tz> {
             let cost = event_cost(event, self.catalog);
             self.bucket.add(event, cost, self.tz);
         }
+    }
+
+    pub(crate) fn add_rollup(&mut self, row: &RollupBucketRow) {
+        self.bucket.add_rollup(row, self.tz);
+    }
+
+    pub(crate) fn tz(&self) -> &'a Tz {
+        self.tz
     }
 
     pub(crate) fn finish(self) -> UsageBucketReport {

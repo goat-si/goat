@@ -32,12 +32,20 @@ pub struct TreeLine {
 }
 
 // "- [12] AXRow \"title\" = \"value\" (description) [id=… actions=[…]]"; unnumbered lines lack [n].
+#[allow(
+    clippy::expect_used,
+    reason = "literal pattern; literal_pattern_tests forces it to compile"
+)]
 pub static LINE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
         r"^([{JS_S}]*)- (?:\[([0-9]+)\] )?([A-Za-z0-9_]+)({JS_DOT}*)$"
     ))
     .expect("valid regex")
 });
+#[allow(
+    clippy::expect_used,
+    reason = "literal pattern; literal_pattern_tests forces it to compile"
+)]
 static QUOTED: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
         r#"^[{JS_S}]*(?:"((?:[^"\\]|\\{JS_DOT})*)")?(?:[{JS_S}]*=[{JS_S}]*"((?:[^"\\]|\\{JS_DOT})*)")?"#
@@ -160,6 +168,10 @@ pub struct Marker<'a> {
     pub digits: &'a str,
 }
 
+#[allow(
+    clippy::expect_used,
+    reason = "literal pattern; literal_pattern_tests forces it to compile"
+)]
 static MARKER_AT: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(&format!(r"^([{JS_S}]*- )\[([0-9]+)\] ")).expect("valid regex"));
 
@@ -187,7 +199,7 @@ pub fn line_start_markers<'a>(markdown: &'a str, marker_at: &Regex) -> Vec<Marke
         let Some(found) = marker_at.captures(&markdown[at..]) else {
             continue;
         };
-        let whole = found.get(0).expect("match");
+        let whole = found.get_match();
         markers.push(Marker {
             start: at,
             end: at + whole.end(),
@@ -292,6 +304,10 @@ pub fn unmark_unverified(markdown: &str, entries: &[Listed]) -> String {
     out
 }
 
+#[allow(
+    clippy::expect_used,
+    reason = "literal pattern; literal_pattern_tests forces it to compile"
+)]
 static TITLE_MARKER: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^ *- \[([0-9]+)\] ").expect("valid regex"));
 
@@ -394,7 +410,7 @@ pub fn pair_tree_text(markdown: &str) -> String {
                 && second.role == "AXStaticText"
                 && second.words.as_deref().is_some_and(|w| !w.is_empty())
             {
-                let quote = |s: &str| serde_json::to_string(s).expect("string serializes");
+                let quote = |s: &str| serde_json::Value::from(s).to_string();
                 out.push(format!(
                     "{}- AXStaticText {} = {}",
                     " ".repeat(first.depth),
@@ -411,10 +427,15 @@ pub fn pair_tree_text(markdown: &str) -> String {
     out.join("\n")
 }
 
+#[allow(
+    clippy::expect_used,
+    reason = "literal pattern; literal_pattern_tests forces it to compile"
+)]
+static NAMED: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^[nN][aA][mM][eE]:([^\n]*)\n").expect("valid regex"));
+
 /// A custom action the driver reports as name:<label>\ntarget:…\nselector:… shows as its label.
 pub fn action_name(action: &str) -> String {
-    static NAMED: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"^[nN][aA][mM][eE]:([^\n]*)\n").expect("valid regex"));
     let named = NAMED
         .captures(action)
         .and_then(|c| c.get(1))
@@ -422,15 +443,20 @@ pub fn action_name(action: &str) -> String {
     js_trim(named.unwrap_or(action)).to_owned()
 }
 
+// /…/gi without u: ASCII case folding only, so the words are spelled as ASCII classes.
+#[allow(
+    clippy::expect_used,
+    reason = "literal pattern; literal_pattern_tests forces it to compile"
+)]
+static ACTION: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"[nN][aA][mM][eE]:([^,\]\\]*?)\\[nN][tT][aA][rR][gG][eE][tT]:[^,\]]*?\\[nN][sS][eE][lL][eE][cC][tT][oO][rR]:[^,\]]*",
+    )
+    .expect("valid regex")
+});
+
 /// The same, inside the tree text's actions=[…] lists, where the driver escapes the newlines.
 pub fn clean_action_text(markdown: &str) -> String {
-    // /…/gi without u: ASCII case folding only, so the words are spelled as ASCII classes.
-    static ACTION: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(
-            r"[nN][aA][mM][eE]:([^,\]\\]*?)\\[nN][tT][aA][rR][gG][eE][tT]:[^,\]]*?\\[nN][sS][eE][lL][eE][cC][tT][oO][rR]:[^,\]]*",
-        )
-        .expect("valid regex")
-    });
     ACTION.replace_all(markdown, "$1").into_owned()
 }
 
@@ -519,4 +545,17 @@ pub fn keep_tree_lines(markdown: &str, keep: &HashSet<usize>) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+#[cfg(test)]
+mod literal_pattern_tests {
+    #[test]
+    fn literal_patterns_compile() {
+        std::sync::LazyLock::force(&super::LINE);
+        std::sync::LazyLock::force(&super::QUOTED);
+        std::sync::LazyLock::force(&super::MARKER_AT);
+        std::sync::LazyLock::force(&super::TITLE_MARKER);
+        std::sync::LazyLock::force(&super::NAMED);
+        std::sync::LazyLock::force(&super::ACTION);
+    }
 }

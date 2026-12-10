@@ -3022,7 +3022,10 @@ impl WsHost for Host {
     }
 
     fn usage_has_scanned(&self) -> Option<bool> {
-        Some(self.inner.usage_ledger.has_scanned())
+        Some(
+            self.inner.usage_ledger.has_scanned()
+                || self.inner.usage_ledger.has_persisted_snapshot(),
+        )
     }
 
     async fn query_usage(&self, refresh: bool) -> Option<goat2_contracts::UsageLedgerSnapshot> {

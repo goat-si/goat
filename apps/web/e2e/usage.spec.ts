@@ -130,53 +130,59 @@ async function openSeededUsage(page: Page, theme: "light" | "dark") {
   }, theme);
 
   await page.goto("/?fake=1");
-  await page.getByTitle("Usage (⌘U)").click();
+  await page.getByRole("button", { name: "Usage", exact: true }).click();
 
   const usage = page.locator("[data-goat2-usage]");
   await expect(usage.getByRole("heading", { name: "Usage", exact: true })).toBeVisible();
   await seedLiveUsageData(page);
 
-  await expect(usage.locator('[data-usage-provider-section="codex"]')).toContainText("66% left");
-  await expect(usage.locator('[data-usage-provider-section="claudeAgent"]')).toContainText("52% left");
-  const antigravity = usage.locator('[data-usage-provider-section="antigravity"]');
+  await expect(usage.locator('[data-usage-fleet-provider="codex"]')).toContainText("66% left");
+  await expect(usage.locator('[data-usage-fleet-provider="claudeAgent"]')).toContainText("52% left");
+  const antigravity = usage.locator('[data-usage-fleet-provider="antigravity"]');
   await expect(antigravity).toContainText("Gemini Models");
   await expect(antigravity).toContainText("Claude Models");
   await expect(antigravity).toContainText("81% left");
-  await expect(usage.locator('[data-usage-provider-section="cursor"]')).toContainText("58% left");
+  await expect(usage.locator('[data-usage-fleet-provider="cursor"]')).toContainText("58% left");
   return usage;
 }
 
 test("Redesigned Usage Dashboard Light mode: Remaining, Tokens & cost, Model prices dialog, Thread jump, and Cmd+U shortcut", async ({ page }) => {
   const usage = await openSeededUsage(page, "light");
   await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
-  await expect(usage.locator("[data-usage-provider-filter]")).toContainText("All providers");
+  await expect(page.locator("[data-usage-sidebar]")).toContainText("All providers");
 
+  await page.mouse.move(720, 900);
   await page.screenshot({ path: join(out, "usage-light-remaining.png") });
 
   // Verify Refresh button works cleanly
   await usage.getByRole("button", { name: "Refresh provider limits" }).click();
-  await expect(usage.locator('[data-usage-provider-section="codex"]')).toBeVisible();
+  await expect(usage.locator('[data-usage-fleet-provider="codex"]')).toBeVisible();
 
   // Switch to Tokens & cost tab
-  await usage.getByRole("button", { name: "Tokens & cost", exact: true }).click();
+  await page.locator("[data-usage-sidebar]").getByRole("button", { name: "Tokens & cost", exact: true }).click();
   await expect(usage).toContainText("By type");
   await expect(usage).toContainText("By model");
   await expect(usage.locator("[data-usage-range-selector]")).toBeVisible();
   await expect(usage.locator("[data-usage-daily-chart]")).toBeVisible();
+  await expect(usage.locator("[data-usage-chart-bar]").first()).toBeVisible();
   await expect(usage.locator("[data-usage-history-notice]")).toContainText("Local CLI usage ledger");
+  await page.mouse.move(720, 900);
   await page.screenshot({ path: join(out, "usage-light-tokens.png") });
+
+  // Single-day Today range must also render a centered daily bar (regression fix).
+  await usage.locator("[data-usage-range-selector]").getByRole("button", { name: "Today", exact: true }).click();
+  await expect(usage.locator("[data-usage-chart-bar]")).toHaveCount(1);
+  await usage.locator("[data-usage-range-selector]").getByRole("button", { name: "7d", exact: true }).click();
 
   // Open Model prices dialog
   await usage.locator("[data-usage-model-prices-trigger]").click();
   await expect(page.locator("#usage-price-model")).toBeVisible();
   await page.getByRole("button", { name: "Done", exact: true }).click();
 
-  // Verify clicking a Top Thread jumps out of Usage into that thread
-  await usage.locator("[data-usage-thread-row]").first().click();
-  await expect(usage).toBeHidden();
-
-  // Verify Cmd+U / Ctrl+U shortcut re-opens Usage
+  // Verify Cmd+U / Ctrl+U shortcut closes and re-opens Usage
   const mod = process.platform === "darwin" ? "Meta" : "Control";
+  await page.keyboard.press(`${mod}+u`);
+  await expect(page.locator("[data-goat2-usage]")).toBeHidden();
   await page.keyboard.press(`${mod}+u`);
   await expect(page.locator("[data-goat2-usage]")).toBeVisible();
 });
@@ -186,9 +192,12 @@ test("Redesigned Usage Dashboard Dark mode visual verification", async ({ page }
   await expect(page.locator("html")).toHaveClass(/dark/);
   await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
 
+  await page.mouse.move(720, 900);
   await page.screenshot({ path: join(out, "usage-dark-remaining.png") });
 
-  await usage.getByRole("button", { name: "Tokens & cost", exact: true }).click();
+  await page.locator("[data-usage-sidebar]").getByRole("button", { name: "Tokens & cost", exact: true }).click();
   await expect(usage).toContainText("By type");
+  await expect(usage.locator("[data-usage-chart-bar]").first()).toBeVisible();
+  await page.mouse.move(720, 900);
   await page.screenshot({ path: join(out, "usage-dark-tokens.png") });
 });

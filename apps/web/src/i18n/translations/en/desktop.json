@@ -327,6 +327,8 @@
   "desktop.updateDownloadingGeneric": "A new version of {name} is already downloading.",
   "desktop.updateDownloadingVersion": "{name} {version} is already downloading.",
   "desktop.updateFeedNoOffer": "Update feed did not report an available or unavailable update.",
+  "desktop.updateFeedSerialInvalid": "Update manifest serial must be a positive integer.",
+  "desktop.updateFeedSerialRollback": "Update manifest serial is older than the last verified feed (rollback refused).",
   "desktop.updateInstallFailed": "Update installation failed",
   "desktop.updateInstallFailedMessage": "Could not install the update.",
   "desktop.updateInstallLinuxFlatpak": "GOAT is installed through Flatpak, so automatic updates are managed by Flatpak. Run flatpak update to upgrade GOAT.",
