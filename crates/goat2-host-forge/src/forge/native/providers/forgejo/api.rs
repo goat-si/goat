@@ -126,4 +126,35 @@ mod tests {
         assert!(!truncated);
         server.finish().unwrap();
     }
+
+    #[tokio::test]
+    async fn malformed_json_is_a_provider_failure() {
+        let server = ReplayServer::start(
+            vec![
+                Exchange::new("GET", "/api/v1/user", 200)
+                    .expect_header("authorization", "token fixture-token")
+                    .body_text("{bad"),
+            ],
+            "fixture-token",
+        )
+        .await;
+        let pool = ClientPool::new(ForgeHttpConfig::default()).with_transport(server.origin());
+        let call = Call {
+            cwd: "/".into(),
+            host: "example.test".into(),
+            repository: "o/r".into(),
+            origin: server.origin().into(),
+            token: SecretValue::new("fixture-token"),
+            identity: None,
+            fence: None,
+            clock: Clock::default(),
+        };
+        assert_eq!(
+            read::<Value>(&pool, &call, "user").await.err(),
+            Some(super::super::super::v1_bridge::V1Error::Provider(
+                Failure::new(FailureReason::Failed)
+            ))
+        );
+        server.finish().unwrap();
+    }
 }

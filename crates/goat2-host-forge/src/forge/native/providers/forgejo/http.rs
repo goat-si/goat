@@ -164,4 +164,49 @@ mod tests {
             server.finish().unwrap();
         }
     }
+
+    #[tokio::test]
+    async fn redirects_and_oversized_reads_fail_without_following() {
+        let server = ReplayServer::start(
+            vec![
+                Exchange::new("GET", "/api/v1/user", 302)
+                    .expect_header("authorization", "token fixture-token")
+                    .header("location", "https://other.test/user"),
+                Exchange::new("GET", "/api/v1/user", 200)
+                    .expect_header("authorization", "token fixture-token")
+                    .body_text("this response exceeds the configured cap"),
+            ],
+            "fixture-token",
+        )
+        .await;
+        let config = ForgeHttpConfig {
+            max_body_bytes: 8,
+            read_retries: 0,
+            ..ForgeHttpConfig::default()
+        };
+        let pool = ClientPool::new(config).with_transport(server.origin());
+        for _ in 0..2 {
+            assert_eq!(
+                request(
+                    &pool,
+                    &call(server.origin()),
+                    ForgeMethod::Get,
+                    "user",
+                    None
+                )
+                .await
+                .err(),
+                Some(V1Error::Provider(Failure::new(FailureReason::Failed)))
+            );
+        }
+        server.finish().unwrap();
+    }
+
+    #[test]
+    fn unknown_mutation_outcome_is_transport() {
+        assert_eq!(
+            failure(ForgeHttpError::UnknownOutcome),
+            V1Error::Forge(crate::forge::ForgeError::Transport)
+        );
+    }
 }
