@@ -325,10 +325,13 @@ class JsonLines {
   constructor(stream: NodeJS.ReadableStream) {
     stream.setEncoding("utf8");
     stream.on("data", (chunk: string) => this.push(chunk));
-    stream.on("end", () => {
-      this.ended = true;
-      for (const waiter of this.waiters.splice(0)) waiter.fail(new Error("the helper closed its output"));
-    });
+    stream.on("end", () => this.fail(new Error("the helper closed its output")));
+  }
+
+  /** Ends the stream for every waiter, now and later (the process ended or could not start). */
+  fail(error: Error): void {
+    this.ended = true;
+    for (const waiter of this.waiters.splice(0)) waiter.fail(error);
   }
 
   private push(chunk: string): void {
@@ -381,14 +384,43 @@ class JsonLines {
   }
 }
 
-/** Ends a helper launch: stdin closed (its signal to quit), SIGKILL past the grace; returns once reaped. */
-async function stop(child: cp.ChildProcess, graceMs = 5_000): Promise<void> {
-  if (child.exitCode !== null || child.signalCode !== null) return;
-  const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
-  child.stdin?.end();
-  const timer = setTimeout(() => child.kill("SIGKILL"), graceMs);
-  await exited;
-  clearTimeout(timer);
+interface Launch {
+  child: cp.ChildProcessWithoutNullStreams;
+  out: JsonLines;
+  /** Settles once the process is gone: closed after running, or failed to start. */
+  gone: Promise<void>;
+}
+
+/** Starts one helper process with every failure routed to its readers instead of an unhandled event. */
+function launch(deps: BenchDeps, executable: string, args: string[]): Launch {
+  const child = deps.spawn(executable, args);
+  const out = new JsonLines(child.stdout);
+  const gone = new Promise<void>((resolve) => {
+    child.once("close", () => resolve());
+    child.once("error", (error) => {
+      out.fail(new Error("could not run the helper: " + error.message));
+      resolve();
+    });
+  });
+  // A write after the helper ended fails with EPIPE; the waiting reader already reports that.
+  child.stdin.on("error", () => undefined);
+  child.stderr.resume();
+  return { child, out, gone };
+}
+
+/** A bound for a wait; unref'd so a bound that lost its race never holds the process open. */
+const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms).unref());
+
+/** Ends a helper launch: stdin closed (its signal to quit), SIGKILL past the grace, bounded wait for the end. */
+async function stop(run: Launch, graceMs = 5_000): Promise<void> {
+  const { child } = run;
+  if (child.pid !== undefined && child.exitCode === null && child.signalCode === null) {
+    child.stdin.end();
+    const timer = setTimeout(() => child.kill("SIGKILL"), graceMs);
+    await Promise.race([run.gone, delay(graceMs * 2)]);
+    clearTimeout(timer);
+  }
+  await Promise.race([run.gone, delay(graceMs)]);
 }
 
 interface Samples {
@@ -443,10 +475,9 @@ function record(report: BenchReport, metric: string, samples: Samples): void {
 
 async function serviceMetrics(deps: BenchDeps, options: BenchOptions, executable: string, report: BenchReport) {
   const started = deps.now();
-  const child = deps.spawn(executable, []);
-  child.stderr.resume();
+  const run = launch(deps, executable, []);
+  const { child, out } = run;
   try {
-    const out = new JsonLines(child.stdout);
     await out.next((m) => m.type === "hello", options.timeoutMs, "service greeting");
     report.metrics["service.cold_start_ms"] = summarize([deps.now() - started], "ms");
     let sequence = 0;
@@ -474,19 +505,19 @@ async function serviceMetrics(deps: BenchDeps, options: BenchOptions, executable
     }
     report.metrics["rss.service_kb"] = summarize([deps.sampleRss(child.pid ?? 0).totalKb], "kB");
   } finally {
-    await stop(child);
+    await stop(run);
   }
 }
 
 async function mcpMetrics(deps: BenchDeps, options: BenchOptions, executable: string, report: BenchReport) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "goat2-cua-bench-"));
-  const manifestPath = path.join(dir, "capability-manifest.yaml");
-  fs.writeFileSync(manifestPath, capabilityManifest([options.targetBundleId]), { mode: 0o600 });
-  const started = deps.now();
-  const child = deps.spawn(executable, ["--mcp", "--capability-manifest", manifestPath]);
-  child.stderr.resume();
+  let run: Launch | undefined;
   try {
-    const out = new JsonLines(child.stdout);
+    const manifestPath = path.join(dir, "capability-manifest.yaml");
+    fs.writeFileSync(manifestPath, capabilityManifest([options.targetBundleId]), { mode: 0o600 });
+    const started = deps.now();
+    run = launch(deps, executable, ["--mcp", "--capability-manifest", manifestPath]);
+    const { child, out } = run;
     let sequence = 0;
     const rpc = (method: string, params: Message): Promise<Message> => {
       sequence += 1;
@@ -530,7 +561,7 @@ async function mcpMetrics(deps: BenchDeps, options: BenchOptions, executable: st
     report.metrics["rss.driver_kb"] =
       rss.driverKb === null ? summarize([], "kB", 0, "no cua-driver process found") : summarize([rss.driverKb], "kB");
   } finally {
-    await stop(child);
+    if (run !== undefined) await stop(run);
     fs.rmSync(dir, { recursive: true, force: true });
   }
 }
@@ -635,9 +666,31 @@ export const macDeps: BenchDeps = {
   warn: (line) => process.stderr.write(line + "\n"),
 };
 
+/** The build's own settings that pass through the scrubbed environment (docs/operations/computer-use-dev.md). */
+const BUILD_SETTINGS = [
+  "GOAT2_CUA_SIGN_IDENTITY",
+  "GOAT2_MAC_SIGN_IDENTITY",
+  "GOAT2_LOCAL_CUA_DRIVER",
+  "GOAT2_HELPER_ARCH",
+];
+const BUILD_TIMEOUT_MS = 30 * 60_000;
+
 function buildHelper(options: BenchOptions): string {
   const [script, ...args] = buildCommand(options);
-  const out = cp.spawnSync(script ?? BUILD_SCRIPT, args, { encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] });
+  const env = scrubbedEnv();
+  for (const name of BUILD_SETTINGS) {
+    const value = process.env[name];
+    if (value !== undefined) env[name] = value;
+  }
+  const out = cp.spawnSync(script ?? BUILD_SCRIPT, args, {
+    encoding: "utf8",
+    env,
+    stdio: ["ignore", "pipe", "inherit"],
+    timeout: BUILD_TIMEOUT_MS,
+  });
+  if (out.error !== undefined) {
+    throw new Error("scripts/build-computer-use-helper.sh did not finish: " + out.error.message);
+  }
   const lines = (out.stdout ?? "").split("\n").filter((line) => line.trim() !== "");
   if (out.status !== 0 || lines.length === 0) throw new Error("scripts/build-computer-use-helper.sh failed");
   return lines[lines.length - 1] ?? "";

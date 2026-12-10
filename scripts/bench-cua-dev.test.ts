@@ -190,6 +190,17 @@ test("MCP failures are read from JSON-RPC errors and isError results", () => {
 
 const POSIX_ONLY = { skip: process.platform === "win32" };
 
+test("a helper that cannot start fails the run cleanly", POSIX_ONLY, async () => {
+  const { dir, app } = fakeApp();
+  try {
+    fs.rmSync(path.join(app, "Contents", "MacOS", "fake"));
+    const options = parseArgs(["--helper", app, "--iterations", "1", "--timeout-ms", "2000"]);
+    await assert.rejects(runBenchmark(app, options, fakeDeps([])), /could not run the helper: .*ENOENT/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("a full run through a fake helper: service and MCP metrics, one skipped", POSIX_ONLY, async () => {
   const { dir, app } = fakeApp();
   const warnings: string[] = [];
