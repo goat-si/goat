@@ -389,7 +389,7 @@ for app in {apps}; do [ -d \"$app\" ] && lc_skip=1; done\n\
   lc_out=$(mktemp 2>/dev/null) || continue\n\
   \"$lc\" status --json </dev/null >\"$lc_out\" 2>/dev/null &\n\
   lc_pid=$!\n\
-  ( sleep 5; kill \"$lc_pid\" 2>/dev/null ) >/dev/null 2>&1 &\n\
+  ( sleep 5; kill \"$lc_pid\" 2>/dev/null; sleep 1; kill -9 \"$lc_pid\" 2>/dev/null ) >/dev/null 2>&1 &\n\
   lc_dog=$!\n\
   wait \"$lc_pid\" 2>/dev/null\n\
   kill \"$lc_dog\" 2>/dev/null\n\
