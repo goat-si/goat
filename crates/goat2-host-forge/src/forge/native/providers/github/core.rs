@@ -175,14 +175,7 @@ fn validate_core(repo: &Value, pr: &Value) -> Result<(), GhError> {
     ] {
         pr.get(field).ok_or(GhError::Invalid)?;
     }
-    if !matches!(pr["state"].as_str(), Some("OPEN" | "CLOSED" | "MERGED"))
-        || !matches!(
-            pr["mergeable"].as_str(),
-            Some("MERGEABLE" | "CONFLICTING" | "UNKNOWN")
-        )
-    {
-        return Err(GhError::Invalid);
-    }
+    text(pr, "mergeable")?;
     for field in ["mergedAt", "closedAt"] {
         if !pr[field].is_null() && !pr[field].is_string() {
             return Err(GhError::Invalid);
