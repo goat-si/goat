@@ -183,6 +183,18 @@
     "./scheduled-task-worktree": {
       "types": "./src/shared/scheduledTaskWorktree.ts",
       "import": "./src/shared/scheduledTaskWorktree.ts"
+    },
+    "./scheduled-task-time-zone": {
+      "types": "./src/shared/scheduledTaskTimeZone.ts",
+      "import": "./src/shared/scheduledTaskTimeZone.ts"
+    },
+    "./scheduled-task-webhook": {
+      "types": "./src/shared/scheduledTaskWebhook.ts",
+      "import": "./src/shared/scheduledTaskWebhook.ts"
+    },
+    "./memory-browsing": {
+      "types": "./src/shared/memoryBrowsing.ts",
+      "import": "./src/shared/memoryBrowsing.ts"
     }
   },
   "scripts": {

@@ -1,4 +1,4 @@
-import { expect, it } from "vite-plus/test";
+import { expect, it } from "vitest";
 
 import { scheduleTimeZoneLabel } from "./scheduledTaskTimeZone.ts";
 
@@ -9,4 +9,6 @@ it("uses short names instead of full IANA zones", () => {
   expect(scheduleTimeZoneLabel("America/Los_Angeles")).toMatch(/^(PT|Los Angeles Time)$/);
   expect(scheduleTimeZoneLabel("America/Los_Angeles", "2027-01-15T17:00:00Z")).toBe("PST");
   expect(scheduleTimeZoneLabel("America/Los_Angeles", "2027-07-15T16:00:00Z")).toBe("PDT");
+  expect(scheduleTimeZoneLabel("America/Los_Angeles", "2027-01-15T17:00:00")).toBe("PST");
+  expect(scheduleTimeZoneLabel("America/Los_Angeles", "not a time")).toBeUndefined();
 });

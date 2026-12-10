@@ -8,7 +8,7 @@ import {
   type MemoryScope,
   type MemorySpaceId,
 } from "@goat/contracts";
-import { memoryScopeLabel } from "@goat/client-runtime/memory-browsing";
+import { memoryScopeLabel } from "@goat2/client/memory-browsing";
 import {
   memorySaveMessage,
   memorySaveNeedsReview,
