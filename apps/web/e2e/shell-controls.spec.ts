@@ -35,3 +35,34 @@ test("the design examples use equal shell controls and a stationary navigation g
   const compact = await positions();
   expect(compact).toEqual([compact[0], compact[0]! + 32, compact[0]! + 64]);
 });
+
+for (const width of [236, 168]) {
+  test(`Settings and Threads keep their sidebar controls aligned at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.addInitScript(w => localStorage.setItem("chat_thread_sidebar_width", String(w)), width);
+    await page.goto("/?fake=1N65-1");
+    const search = page.locator(".shell-sidebar-search");
+    const action = page.locator(".shell-sidebar-action");
+    const measure = async () => {
+      const field = (await search.boundingBox())!;
+      const button = (await action.boundingBox())!;
+      const icon = (await action.locator("svg").first().boundingBox())!;
+      const label = (await action.locator("span").first().boundingBox())!;
+      const input = (await search.locator("input").boundingBox())!;
+      expect(button.y - field.y).toBe(36);
+      expect(field.height).toBe(32);
+      expect(button.height).toBe(32);
+      expect(input.x).toBe(label.x);
+      await expect(action).toHaveCSS("box-shadow", "none");
+      return { x: field.x, y: field.y, button, iconX: icon.x, inputX: input.x };
+    };
+    await expect(action).toBeVisible();
+    const threads = await measure();
+    await page.locator("[data-rail-account] button").first().click();
+    await page.locator("[data-rail-account-action=settings]").click();
+    await expect(page.locator("[data-settings-return]")).toBeVisible();
+    expect(await measure()).toEqual(threads);
+    await action.click();
+    await expect(page.locator("[data-thread-sidebar-header]")).toBeVisible();
+  });
+}

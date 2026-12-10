@@ -42,7 +42,7 @@ adapted:apps/web/src/components/sidebar/SidebarPriorityHeader.tsx 7e95ae795b56c6
 apps/web/src/components/ui/collapsible-section-header.tsx
 apps/web/src/components/sidebar/useLaunchGroups.ts
 # owner 2026-11-29 new-thread brief (2): v1 sidebar top row (search + project scope + new thread)
-adapted:apps/web/src/components/sidebar/SidebarThreadHeader.tsx 30278532062d1bf407b996d0f8aa74de231b81a177a15a0744b5e753c868aff0  # GOAT 2 desktop redesign adaptation
+adapted:apps/web/src/components/sidebar/SidebarThreadHeader.tsx 1f32c04a2233c9acdf7739442e365e0cd5719d77894753ef88da4b95ce4326b5  # GOAT 2 desktop redesign adaptation
 adapted:apps/web/src/components/sidebar/SidebarProjectScope.tsx 8b4e4aeb8c75b1fbd165b8d1023ea71f839445db5e2da91f1226d0824ecd4c88  # GOAT 2: optional activity order subscription owned by the picker while visible
 apps/web/src/components/ProjectEnvironmentBadge.tsx
 packages/client-runtime/src/state/projectGrouping.ts

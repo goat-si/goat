@@ -28,6 +28,7 @@ export function sceneUi(scene: string): Partial<UiState> {
     case "agents-running": case "agents-native": return { ...base, mode: "threads", threadId: "t-coordinator" };
     // #4631 follow-up (not boards): t-copy runs on Studio Mac; its ≡ details show Studio Mac's project scripts, or why not.
     case "remote-project-scripts": case "remote-project-scripts-outdated": return { ...base, mode: "threads", threadId: threadKey("t-copy", { nodeId: "peer-studio" }) };
+    case "settings-from-threads": return { ...base, mode: "settings", settingsPath: "/settings/general", returnContext: { mode: "threads", threadId: "t-billing" } };
     case "settings-general": return { ...base, mode: "settings", settingsPath: "/settings/general", settingsSearch: {} };
     // #4245 verification scenes (not boards): Settings > Appearance; the Reviewer bot with a long table-and-code answer.
     case "settings-appearance": return { ...base, mode: "settings", settingsPath: "/settings/appearance", settingsSearch: {} };

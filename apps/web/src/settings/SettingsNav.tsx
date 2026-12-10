@@ -321,95 +321,13 @@ export function SettingsNav({
         display: "flex",
         flexDirection: "column",
         flexShrink: 0,
-        gap: 6,
-        paddingBottom: 8,
-        paddingInline: 8,
-        paddingTop: 8,
+        gap: "var(--chrome-control-gap)",
         width: 236,
         minHeight: 0,
         overflow: "auto",
       }}
     >
-      {returnControl ? (
-        <div
-          role="navigation"
-          aria-label={webT("settings.nav.backTo", { target: returnControl.label })}
-          data-settings-return=""
-          {...(returnControl.targetId ? { "data-return-banner": returnControl.targetId } : {})}
-          style={{ display: "flex", alignItems: "center", gap: 4, flexShrink: 0 }}
-        >
-          <button
-            type="button"
-            data-return-banner-back=""
-            aria-label={webT("settings.nav.backToAria", { target: returnControl.label })}
-            onClick={returnControl.onReturn}
-            className="goat2-btn settings-return-button"
-          >
-            <SettingsArrowLeftSvg size={13} />
-            <span
-              style={{
-                flex: 1,
-                minWidth: 0,
-                overflow: "hidden",
-                textOverflow: "ellipsis",
-                whiteSpace: "nowrap",
-                ...text(12, INK, 500),
-              }}
-            >
-              {webT("settings.nav.backTo", { target: returnControl.label })}
-            </span>
-            <span
-              aria-hidden="true"
-              style={{
-                border: "1px solid var(--goat2-border-strong, #DADADA)",
-                borderRadius: 4,
-                flexShrink: 0,
-                paddingBlock: 1,
-                paddingInline: 4,
-                ...text(11, FAINT),
-                lineHeight: "12px",
-              }}
-            >
-              {webT("settings.nav.escKey")}
-            </span>
-          </button>
-          {returnControl.onDismiss ? (
-            <button
-              type="button"
-              data-return-banner-dismiss=""
-              aria-label={webT("botSidebar.returnDismiss")}
-              onClick={returnControl.onDismiss}
-              style={{
-                all: "unset",
-                alignItems: "center",
-                borderRadius: 6,
-                color: FAINT,
-                cursor: "pointer",
-                display: "inline-flex",
-                flexShrink: 0,
-                height: 26,
-                justifyContent: "center",
-                width: 22,
-              }}
-            >
-              <XIcon size={12} />
-            </button>
-          ) : null}
-        </div>
-      ) : null}
-
-      <label
-        style={{
-          alignItems: "center",
-          backgroundColor: "var(--goat2-input-bg, #EDEDED)",
-          borderRadius: 8,
-          display: "flex",
-          flexShrink: 0,
-          gap: 8,
-          height: 30,
-          paddingInline: 9,
-        }}
-      >
+      <label className="shell-sidebar-search">
         <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true">
           <circle cx="11" cy="11" r="7" fill="none" stroke={FAINT} strokeWidth="1.75" />
           <path d="m20 20-3.5-3.5" stroke={FAINT} strokeWidth="1.75" strokeLinecap="round" />
@@ -429,7 +347,7 @@ export function SettingsNav({
             setActiveIndex(0);
           }}
           onKeyDown={handleSearchKeyDown}
-          style={{ all: "unset", flex: 1, minWidth: 0, fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 13, lineHeight: "16px", color: INK }}
+          className="shell-sidebar-input"
         />
         {isSearching ? (
           <button
@@ -444,9 +362,65 @@ export function SettingsNav({
             <XIcon size={12} />
           </button>
         ) : (
-          <span aria-hidden="true" style={{ border: "1px solid var(--goat2-border-strong, #DADADA)", borderRadius: 4, paddingBlock: 1, paddingInline: 5, ...text(12, FAINT), lineHeight: "14px" }}>/</span>
+          <span aria-hidden="true" className="shell-sidebar-shortcut">/</span>
         )}
       </label>
+      {returnControl ? (
+        <div
+          role="navigation"
+          aria-label={webT("settings.nav.backTo", { target: returnControl.label })}
+          data-settings-return=""
+          {...(returnControl.targetId ? { "data-return-banner": returnControl.targetId } : {})}
+          className="shell-sidebar-action-row"
+        >
+          <button
+            type="button"
+            data-return-banner-back=""
+            aria-label={webT("settings.nav.backToAria", { target: returnControl.label })}
+            onClick={returnControl.onReturn}
+            className="shell-sidebar-action"
+          >
+            <SettingsArrowLeftSvg size={14} />
+            <span
+              style={{
+                flex: 1,
+                minWidth: 0,
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+                whiteSpace: "nowrap",
+                textAlign: "start",
+              }}
+            >
+              {webT("settings.nav.backTo", { target: returnControl.label })}
+            </span>
+            <span aria-hidden="true" className="shell-sidebar-shortcut">
+              {webT("settings.nav.escKey")}
+            </span>
+          </button>
+          {returnControl.onDismiss ? (
+            <button
+              type="button"
+              data-return-banner-dismiss=""
+              aria-label={webT("botSidebar.returnDismiss")}
+              onClick={returnControl.onDismiss}
+              style={{
+                all: "unset",
+                alignItems: "center",
+                borderRadius: 6,
+                color: FAINT,
+                cursor: "pointer",
+                display: "inline-flex",
+                flexShrink: 0,
+                height: "var(--chrome-control-size)",
+                justifyContent: "center",
+                width: "var(--chrome-control-size)",
+              }}
+            >
+              <XIcon size={12} />
+            </button>
+          ) : null}
+        </div>
+      ) : null}
 
       {isSearching ? (
         results.length === 0 ? (
@@ -540,20 +514,19 @@ export function SettingsNav({
                       borderRadius: 8,
                       display: "flex",
                       flexShrink: 0,
-                      gap: 9,
-                      height: 29,
+                      gap: 8,
+                      height: "var(--sidebar-header-row-height)",
                       paddingInline: 8,
                       cursor: "pointer",
                       color: on ? INK : "var(--goat2-muted, #5D5D5D)",
                       ...(on
                         ? {
                             backgroundColor: "var(--goat2-row-selected, #EAEAEA)",
-                            boxShadow: "inset 0 1px 0 var(--bevel-highlight, rgba(255,255,255,0.6)), 0 1px 2px var(--bevel-contact-shadow, rgba(0,0,0,0.03))",
                           }
                         : {}),
                     }}
                   >
-                    <Icon size={15} />
+                    <Icon size={14} />
                     <span
                       style={{
                         flex: 1,

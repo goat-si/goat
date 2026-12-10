@@ -2,6 +2,8 @@
    these only switch states the static export draws once (active/selected) and fit the 1440×900 frame
    to the window. */
 :root {
+  --sidebar-header-inset: 8px;
+  --sidebar-header-row-height: 32px;
   --chrome-control-size: 28px;
   --chrome-icon-size: 16px;
   --chrome-control-gap: 4px;
@@ -797,16 +799,69 @@ textarea.goat2-input::placeholder { color: var(--goat2-muted); opacity: 1; }
   opacity: 0.48;
   cursor: not-allowed;
 }
-.settings-return-button {
-  flex: 1;
+/* Settings and Threads use the same rows so switching modes preserves the search and action positions. */
+[data-settings-nav] { padding: var(--sidebar-header-inset); }
+/* The docked Settings frame already draws the first pixel of the top and left gutters. */
+[data-card] > [data-resizable-sidebar] > [data-settings-nav] {
+  padding-top: calc(var(--sidebar-header-inset) - 1px);
+  padding-left: calc(var(--sidebar-header-inset) - 1px);
+  padding-right: calc(var(--sidebar-header-inset) + 1px);
+}
+.shell-sidebar-action-row {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  gap: var(--chrome-control-gap);
+}
+.shell-sidebar-search,
+.shell-sidebar-action {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
   min-width: 0;
-  height: 30px;
+  height: var(--sidebar-header-row-height);
   padding: 0 8px;
-  gap: 7px;
+  gap: 8px;
+  border: 1px solid var(--border-subtle);
   border-radius: 8px;
-  border-color: var(--border-subtle);
-  background-color: transparent;
+  color: var(--fg-primary);
+  font: 500 13px/16px system-ui, sans-serif;
+}
+.shell-sidebar-search {
+  flex: 1;
+  background: var(--surface-code-well);
+}
+[data-settings-nav] > .shell-sidebar-search { flex: none; }
+.shell-sidebar-action {
+  flex: 1;
+  background: transparent;
+  cursor: pointer;
   text-align: start;
+}
+.shell-sidebar-action:hover:not(:disabled) { background: var(--surface-row-hover); }
+.shell-sidebar-action:disabled { opacity: .48; cursor: default; }
+.shell-sidebar-action:focus-visible,
+.shell-sidebar-search:focus-within {
+  outline: 2px solid var(--goat2-focus-ring);
+  outline-offset: -2px;
+}
+.shell-sidebar-input,
+.shell-sidebar-search input[data-slot="input"] {
+  min-width: 0;
+  flex: 1;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  outline: none;
+  font: inherit;
+  color: inherit;
+}
+.shell-sidebar-search input::placeholder { color: var(--fg-muted); opacity: 1; }
+.shell-sidebar-shortcut {
+  flex: none;
+  color: var(--fg-muted);
+  font: 400 11px/14px system-ui, sans-serif;
 }
 .goat2-btn--primary {
   background-color: var(--goat2-ink);

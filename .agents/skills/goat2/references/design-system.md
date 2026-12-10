@@ -39,7 +39,7 @@ derive from the specification; never invent local colors, radii, layouts or inte
    - Shell icon buttons use `--chrome-control-size` (28 px), `--chrome-icon-size` (16 px), and `--chrome-control-gap` (4 px). With no left OS caption controls the toggle shares the rail center at x=22. Open `/design-system/` on the web dev server for working examples (DESIGN.md §4.1).
    - `40px` Topbar: `[● ● ●][◧][<][>]` beside the traffic lights, `[GOAT logo SVG]` flush to the sidebar edge, no
      `GOAT` text, no topbar bell, lineless separation from the `13px` breadcrumb, right 4-chip order frozen.
-   - Threads Sidebar: `236px` default / `168px` min; Row 1 Search + Folder View; Row 2 `+ New chat` keycap +
+   - Threads Sidebar: `236px` default / `168px` min; Row 1 Search + Folder View; Row 2 flat `+ New chat` action +
      Activity View; `Pinned` before `Priority`; `12px` pinned 1-line truncated launch fold; clickable bottom
      `Threads N ^` shelf; no fake `Recent`; strict 2-line row truncation (`ROW-TRUNCATE-01`).
    - Composer and New Chat: single-layer `14px` composer for Threads and Bots, compact `NewThreadToolbar` (GOAT logo

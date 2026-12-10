@@ -67,7 +67,7 @@ Surface role?
 │    ├─ Composer ──► L2-Card: Single-layer 14px tactile card (#FFFFFF Light / #222222 Dark)
 │    │               Uniform 1px border + interior 1px top catchlight + subtle --composer-float
 │    ├─ User Message Bubble ──► L2-Bubble: Neutral matte fill (14px radius, 1px hairline border)
-│    ├─ Primary Sidebar CTA (`+ New chat`, `<- Back`) & Active Selected Row ──► L2-Keycap (8px radius)
+│    ├─ Threads / Settings sidebar actions ──► flat 1px rim (8px radius)
 │    └─ Resting rows / auxiliary buttons / inner composer chips / topbar icons ──► Flat Borderless
 └─ 5. Ephemeral Floating Layer (Menu, Popover, Tooltip, Dialog, Bottom Sheet)
      └─ L3-Overlay: #FFFFFF Light / #2B2B2A Dark, 1px crisp rim + grounded shadow, portal z-index
@@ -181,7 +181,7 @@ Resting rows reserve `border: 1px solid transparent` so transitioning to the sel
 | **YES 2** | Single-Layer Tactile Composer Card (`14px`) | Uniform `1px` rim + interior top catchlight + `--composer-float`, `20px` bottom offset (no double border) |
 | **YES 3** | User Message Bubble (`14px`) | `--surface-user-bubble` + uniform `1px` hairline rim |
 | **YES 4** | Unified Pane Resize Handles (4 types) | `8–10px` hit zone + `55ms` intent delay + `90ms` `scaleY/X` `1.5px` rail + adjacent seam highlight |
-| **YES 5** | Primary Sidebar CTAs (`+ New chat`, `<- Back`) & Active Selected Row | `8px` tactile keycap (`KEYCAP-DEPTH-01`) |
+| **NO** | Threads and Settings header actions, Settings selection | Flat outline on actions, neutral fill on selection; 8px radius |
 | **NO 1** | Agent Prose Responses | Open flat canvas; zero card boxes, backgrounds, or shadows |
 | **NO 2** | Tool Calls & Work Logs | Open flat canvas; `12px` typographic hierarchy and spacing only |
 | **NO 3** | Resting Sidebar / Pulls / Inbox / Fleet Rows | Flat and borderless; pure CSS `:hover` neutral tint only |
@@ -247,9 +247,9 @@ The `44px` rail renders pure monochrome `1.75px` SVGs (plus the main bot `@goat2
 ### 4.3 Threads Sidebar (`236px` default / `168px` min)
 
 - **Geometry:** Default width `236px`, minimum width `168px`, compact `4px` left/right inner padding so rows retain readable titles even at narrow widths.
-- **Header Controls (2 rows, aligned):**
+- **Header Controls (Threads and Settings):** Measure the first row 8px from the outer top and left edges. Search comes first; the main action and any auxiliary button come second. Both rows are 32px tall, separated by 4px. Align the 14px leading icons and the 13px text in both rows. Header actions have a flat 1px rim and 8px corners.
   - **Row 1:** Inline `Search` field + `[Folder View]` monochrome SVG icon button.
-  - **Row 2:** **`+ New chat`** tactile keycap chip (`⌘N` hint auto-hides via `@container` at `<= 205px`) + **`[Activity View]`** monochrome SVG icon button aligned 1:1 vertically beneath `[Folder View]`.
+  - **Row 2:** **`+ New chat`** flat action (`⌘N` hint auto-hides via `@container` at `<= 205px`) + **`[Activity View]`** monochrome SVG icon button aligned 1:1 vertically beneath `[Folder View]`.
 - **Section Order (Immutable):**
   1. **`Pinned`** — always first when non-empty, in user drag order.
   2. **`Priority (N)`** — rank 0 needs-you, rank 1 running, rank 2 unread finished. Header retains sort (`•••`) and clear-read (`≡✓`) `1.75px` monochrome SVGs. Child threads launched by a parent fold under the parent row on a **pinned `12px` single-line truncated launch fold** (`› N threads · M running`, `min-w-0 truncate`, `shrink-0` status dots — never wraps to 2 lines even at `168px`).
@@ -304,7 +304,7 @@ All desktop and mobile Settings share one canonical registry (`SETTINGS_ROUTES`)
 ### 6.2 Structural Invariants
 
 - **Single-Column Stack & Providers Master-Detail Exception (`IA-RULE-03`):** Settings pages render inside `<SettingsPageShell>` at `max-width: 720px` as a single vertical stack with `>` inner drill-down (`<- Back to [parent page]`), with two deliberate workspace exceptions: `Providers` preserves side-by-side master-detail (left provider list + right live account/model/probe detail) for rapid multi-provider switching, and `Memory & Storage` hosts the folder-accordion + editorial canvas split.
-- **Universal Return (`IA-RULE-04`):** `<SettingsNav>` pins **`<- Back to [prev] (Esc)`** at the top of the sidebar. Pressing it, `Esc`, or `⌘,` returns to `ui.returnContext` in one action. The return button uses a flat surface with one thin neutral border. Hover adds a row tint and keyboard focus shows the shared focus outline.
+- **Universal Return (`IA-RULE-04`):** `<SettingsNav>` pins **`<- Back to [prev] (Esc)`** in the second row below the search field. Pressing it, `Esc`, or `⌘,` returns to `ui.returnContext` in one action. The return button uses a flat surface with one thin neutral border. Hover adds a row tint and keyboard focus shows the shared focus outline.
 - **Scope Preservation:** Every cross-link and redirect inside Settings must preserve `?scopeMachine=`. `SettingsScopeBar` mounts automatically from `SETTINGS_ROUTES` metadata.
 - **Single Search & Mandatory States (`UX-STATE-01`):** One search input at the top of `<SettingsNav>` (shared with `V1CommandPalette`, zero duplicate search bars inside page bodies). Every page implements `SettingsPageLead`, `SettingsDirtyBar`, `SettingsDangerZone` (where destructive), and all six `UX-STATE-01` states: Loading skeleton, Empty CTA, Error preserving user input, Offline, Remote Unavailable, and Permission tri-state.
 
