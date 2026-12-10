@@ -14,7 +14,9 @@ pub(super) fn destructive_action(args: &Map<String, Value>) -> Option<&'static s
         "escape" if has("ctrl") && has("shift") => Some("open task manager"),
         "power" | "eject" if has("ctrl") && has("cmd") => Some("restart or shut down the machine"),
         "f4" if has("option") => Some("close the app"),
-        "delete" | "forward_delete" if has("ctrl") && has("option") => {
+        // Every spelling of Delete the drivers accept: `del` and the keypad's `KP_Delete` stay
+        // as written after canonicalization.
+        "delete" | "forward_delete" | "del" | "kpdelete" if has("ctrl") && has("option") => {
             Some("open system security controls")
         }
         _ => None,

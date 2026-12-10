@@ -60,6 +60,9 @@ fn destructive_shortcuts_and_safe_edits() {
         "alt+f4",
         "ctrl+alt+delete",
         "ctrl+alt+forward_delete",
+        "ctrl+alt+del",
+        "Control+Option+Del",
+        "ctrl+alt+KP_Delete",
         "ctrl+shift+escape",
     ] {
         let args = json!({"key": chord});
@@ -68,6 +71,15 @@ fn destructive_shortcuts_and_safe_edits() {
                 .refused
                 .is_some(),
             "{chord}"
+        );
+    }
+    for key in ["del", "Delete", "KP_Delete"] {
+        let args = json!({"key": key, "modifiers": ["ctrl", "alt"]});
+        assert!(
+            admission("press_key", args.as_object().unwrap(), None)
+                .refused
+                .is_some(),
+            "{key}"
         );
     }
     for chord in ["cmd+w", "cmd+l", "cmd+z"] {
@@ -103,7 +115,15 @@ fn approved_shortcut_is_stripped_from_driver_input() {
 
 #[test]
 fn batch_preflight_refuses_destructive_chord() {
-    let args = json!({"key":"cmd+q"});
+    for args in [
+        json!({"key":"cmd+q"}),
+        json!({"key":"del", "modifiers":["ctrl", "alt"]}),
+    ] {
+        batch_preflight_refuses(&args);
+    }
+}
+
+fn batch_preflight_refuses(args: &Value) {
     let calls = [1_u64, 2];
     let result = preflight_desktop_batch(
         &calls,
