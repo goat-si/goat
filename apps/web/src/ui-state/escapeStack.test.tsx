@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { blankCard } from "../host/fakeHost.ts";
 import type { ThreadCard } from "../host/wire.ts";
 import { ContextUsageRing } from "../threads/ContextUsageRing.tsx";
-import { Popover, PopoverPopup, PopoverTrigger } from "../v1/components/ui/popover.tsx";
+import { Popover } from "@base-ui/react/popover";
 import { useEscEmergencyStop } from "../v1/seam/goat2/cua/ComputerUseEscStopNotice.tsx";
 import { escapeOwnedAbove, openEscapeOwner } from "./escapeStack.ts";
 import { DEFAULT_UI } from "./uiState.ts";
@@ -67,10 +67,13 @@ const escape = (patch: KeyboardEventInit = {}) => new KeyboardEvent("keydown", {
 describe("Escape stack (W4-3)", () => {
   it("closes only an open Base UI popover while computer use runs: no emergency stop, no stop_turn", () => {
     const { emergencyStop, stoppedTurn } = app();
+    // The popup as components/ui/popover.tsx renders it (Base UI Popover, data-slot="popover-popup").
     render(
-      createElement(Popover, { defaultOpen: true },
-        createElement(PopoverTrigger, null, "Open"),
-        createElement(PopoverPopup, null, createElement("button", { id: "inside" }, "Inside"))),
+      createElement(Popover.Root, { defaultOpen: true },
+        createElement(Popover.Trigger, null, "Open"),
+        createElement(Popover.Portal, null,
+          createElement(Popover.Positioner, null,
+            createElement(Popover.Popup, { "data-slot": "popover-popup" } as Record<string, unknown>, createElement("button", { id: "inside" }, "Inside"))))),
     );
     const popup = document.querySelector('[data-slot="popover-popup"]');
     expect(popup).not.toBeNull();
