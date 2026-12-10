@@ -476,6 +476,7 @@ pub(super) fn spawn_local_completion_watcher(
                                 OriginReportStatus::Failed,
                                 &preparation_failure_summary(error, *can_retry, reason.as_ref()),
                                 format!("local-preparation:{correlation_id}:{}", completed.run_id),
+                                None,
                                 Some(&completed.run_id),
                             )
                             .await
@@ -569,6 +570,7 @@ pub(super) async fn deliver_local_run_completion(
         status,
         &summary,
         client_request_id,
+        None,
         Some(&finished.run_id),
     )
     .await;
@@ -602,10 +604,18 @@ pub(super) async fn deliver_local_question(
         "Request {} needs input: {}",
         request.request_id, request.summary
     );
-    let client_request_id = format!(
-        "local-question:{correlation_id}:{:x}",
-        Sha256::digest(request.request_id.as_str())
-    );
+    let request_hash = format!("{:x}", Sha256::digest(request.request_id.as_str()));
+    let legacy_client_request_id = format!("local-question:{correlation_id}:{request_hash}");
+    let (client_request_id, legacy_dedupe_key) = match request.run_id.as_ref() {
+        Some(run_id) if !run_id.as_str().is_empty() => (
+            format!(
+                "local-question:{correlation_id}:{}:{request_hash}",
+                run_id.as_str()
+            ),
+            Some(legacy_client_request_id),
+        ),
+        _ => (legacy_client_request_id, None),
+    };
     deliver_local_wake(
         host,
         thread_id,
@@ -614,6 +624,7 @@ pub(super) async fn deliver_local_question(
         OriginReportStatus::NeedsInput,
         &summary,
         client_request_id,
+        legacy_dedupe_key.as_deref(),
         request.run_id.as_ref(),
     )
     .await
@@ -633,6 +644,7 @@ pub(super) async fn deliver_local_wake(
     status: OriginReportStatus,
     summary: &str,
     client_request_id: String,
+    legacy_dedupe_key: Option<&str>,
     source_run_id: Option<&RunId>,
 ) -> bool {
     let local_label = crate::api::WsHost::this_machine(host)
@@ -643,11 +655,18 @@ pub(super) async fn deliver_local_wake(
     let store = host.inner.store.clone();
     let launcher = launcher_thread_id.clone();
     let key = client_request_id.clone();
+    let legacy_key = legacy_dedupe_key.map(str::to_owned);
     if let Ok(Ok(true)) = tokio::task::spawn_blocking(move || {
         store.read_after(&launcher, 0).map(|lines| {
-            lines.iter().any(
-                |l| matches!(&l.event, LogEvent::InputAccepted(i) if i.client_request_id == key),
-            )
+            lines.iter().any(|l| match &l.event {
+                LogEvent::InputAccepted(i) => {
+                    i.client_request_id == key
+                        || legacy_key
+                            .as_deref()
+                            .is_some_and(|legacy| i.client_request_id == legacy)
+                }
+                _ => false,
+            })
         })
     })
     .await

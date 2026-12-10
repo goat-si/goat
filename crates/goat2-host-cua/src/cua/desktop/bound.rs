@@ -68,6 +68,14 @@ pub struct BoundWindow {
     pub points_stale: Option<PointsStale>,
     pub needs_settle_before_capture: bool,
     pub input_driven_at: Option<i64>,
+    /// Wall-clock timestamp (ms) of the last completed input on this window, preserved across
+    /// `settle_capture_if_needed` solely for the bounded `GHOST_FADE_RECENT_INPUT_WINDOW_MS`
+    /// (`v2.1 D11`) fade-poll check without keeping `input_driven_at` set indefinitely.
+    pub last_input_at: Option<i64>,
+    /// True after a completed input until the next screenshot checks for Chromium background
+    /// paint-freeze, so `settle_capture_if_needed` clearing `input_driven_at` does not hide a
+    /// frozen post-input screenshot and a later screenshot without fresh input does not repeat it.
+    pub pending_paint_freeze_check: bool,
     pub frames: Option<ElementFrames>,
     pub elements_by_token: Option<HashMap<String, GuardElement>>,
     /// Set when the previous input on this window clicked a table cell (v1: number | string).
@@ -125,6 +133,8 @@ impl BoundWindow {
             points_stale: None,
             needs_settle_before_capture: false,
             input_driven_at: None,
+            last_input_at: None,
+            pending_paint_freeze_check: false,
             frames: None,
             elements_by_token: None,
             last_clicked_table_cell: None,

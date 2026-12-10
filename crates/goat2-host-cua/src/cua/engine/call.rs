@@ -298,6 +298,9 @@ impl CuaAppEngine {
         };
         if method == AppMethod::EndForeground {
             inner.leases.release_thread(&ctx.thread);
+            inner
+                .foreground_window_leases
+                .retain(|(t, _, _)| t != &ctx.thread);
             if inner.foreground_ended.len() >= 4096 {
                 inner.foreground_ended.clear();
             }

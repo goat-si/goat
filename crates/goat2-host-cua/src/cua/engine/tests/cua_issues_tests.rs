@@ -749,3 +749,270 @@ async fn background_menu_window_not_key_guidance_is_not_circular() {
     );
     assert_eq!(refusal["recoveryAction"], json!("use_different_tool"));
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn d017_bring_to_front_foreground_lease_promotes_modifier_click_and_clears_on_end_foreground()
+{
+    let dir = tempfile::Builder::new()
+        .prefix("cua-d017-fg-lease-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let log = dir.path().join("calls.jsonl");
+    let extra = r#"
+        if name == "bring_to_front":
+            send({"jsonrpc":"2.0","id":req_id,"result":ok_result({"effect":"confirmed","activated":True})})
+            handled = True
+        elif name in ("click", "right_click"):
+            send({"jsonrpc":"2.0","id":req_id,"result":ok_result({"effect":"confirmed","delivery_mode":args.get("delivery_mode")})})
+            handled = True
+"#;
+    let script = fake_mcp_driver_script(super::super::pin::DRIVER_VERSION, None, &log, extra);
+    let exe = write_fake_mcp_executable(dir.path(), "d017-driver", &script);
+    let launch = DriverLaunch {
+        executable: exe,
+        state_dir: dir.path().join("cua"),
+        helper: None,
+    };
+    let desk = Arc::new(Desk::default());
+    desk.full_access
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let engine = CuaAppEngine::new(Some(launch), None, desk);
+
+    wait_fake_driver_startup(
+        &log,
+        engine.call(
+            startup_ctx(),
+            AppMethod::BindApp,
+            json!({"bundle_id": "com.apple.TextEdit", "window_id": 7}),
+        ),
+    )
+    .await
+    .expect("bind");
+
+    let mut ctx = bound_ctx();
+    // 1. Before bring_to_front, modifier click stays background.
+    ctx.call_id = 1;
+    engine
+        .call(
+            ctx.clone(),
+            AppMethod::Click,
+            json!({"x": 20, "y": 20, "modifiers": ["cmd"]}),
+        )
+        .await
+        .expect("pre-lease modifier click");
+
+    // 2. bring_to_front acquires the foreground lease on (thread, run_id, window 7).
+    ctx.call_id = 2;
+    engine
+        .call(ctx.clone(), AppMethod::BringToFront, json!({"settle": false}))
+        .await
+        .expect("bringToFront");
+
+    // 3. Under active foreground lease, click and right_click with non-empty modifiers promote to
+    //    `delivery_mode: "foreground"`, while plain click without modifiers stays `"background"`.
+    ctx.call_id = 3;
+    engine
+        .call(
+            ctx.clone(),
+            AppMethod::Click,
+            json!({"x": 20, "y": 20, "modifiers": ["cmd"]}),
+        )
+        .await
+        .expect("leased modifier click");
+    ctx.call_id = 4;
+    engine
+        .call(
+            ctx.clone(),
+            AppMethod::RightClick,
+            json!({"x": 20, "y": 20, "modifiers": ["shift"]}),
+        )
+        .await
+        .expect("leased modifier right_click");
+    ctx.call_id = 5;
+    engine
+        .call(ctx.clone(), AppMethod::Click, json!({"x": 20, "y": 20}))
+        .await
+        .expect("plain click without modifiers");
+
+    // 4. end_foreground clears the lease; subsequent modifier click returns to `"background"`.
+    ctx.call_id = 6;
+    engine
+        .call(ctx.clone(), AppMethod::EndForeground, json!({}))
+        .await
+        .expect("endForeground");
+    ctx.call_id = 7;
+    engine
+        .call(
+            ctx.clone(),
+            AppMethod::Click,
+            json!({"x": 20, "y": 20, "modifiers": ["cmd"]}),
+        )
+        .await
+        .expect("post-endForeground modifier click");
+
+    // 5. Re-entering bring_to_front in the same FullAccess turn re-acquires the lease.
+    ctx.call_id = 8;
+    engine
+        .call(ctx.clone(), AppMethod::BringToFront, json!({"settle": false}))
+        .await
+        .expect("re-enter bringToFront");
+    ctx.call_id = 9;
+    engine
+        .call(
+            ctx.clone(),
+            AppMethod::Click,
+            json!({"x": 20, "y": 20, "modifiers": ["alt"]}),
+        )
+        .await
+        .expect("re-leased modifier click");
+
+    let logged: Vec<Value> = std::fs::read_to_string(&log)
+        .unwrap()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|entry| {
+            matches!(
+                entry.get("tool").and_then(Value::as_str),
+                Some("click" | "right_click")
+            )
+        })
+        .collect();
+    assert_eq!(logged.len(), 6, "expected 6 click/right_click calls: {logged:?}");
+    let modes: Vec<(&str, &str)> = logged
+        .iter()
+        .map(|entry| {
+            (
+                entry["tool"].as_str().unwrap(),
+                entry["args"]["delivery_mode"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        modes,
+        vec![
+            ("click", "background"),
+            ("click", "foreground"),
+            ("right_click", "foreground"),
+            ("click", "background"),
+            ("click", "background"),
+            ("click", "foreground"),
+        ],
+        "modifier clicks must promote to foreground strictly while the window foreground lease is held"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn d017_unconfirmed_bring_to_front_never_acquires_or_retains_foreground_lease() {
+    let dir = tempfile::Builder::new()
+        .prefix("cua-d017-unconfirmed-btf-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let log = dir.path().join("calls.jsonl");
+    let extra = r#"
+        if not hasattr(log_event, "_btf_seq"):
+            log_event._btf_seq = 0
+        if name == "bring_to_front":
+            log_event._btf_seq += 1
+            seq = log_event._btf_seq
+            if seq == 1:
+                # isError: false, but effect is unverifiable -> must NOT acquire lease.
+                send({"jsonrpc":"2.0","id":req_id,"result":ok_result({"effect":"unverifiable","activated":True})})
+            elif seq == 2:
+                # effect confirmed, but activated field missing -> must NOT acquire lease.
+                send({"jsonrpc":"2.0","id":req_id,"result":ok_result({"effect":"confirmed"})})
+            elif seq == 3:
+                # effect confirmed, but activated is false -> must NOT acquire lease.
+                send({"jsonrpc":"2.0","id":req_id,"result":ok_result({"effect":"confirmed","activated":False})})
+            elif seq == 4:
+                # Affirmatively confirmed + activated: true -> acquires lease.
+                send({"jsonrpc":"2.0","id":req_id,"result":ok_result({"effect":"confirmed","activated":True})})
+            elif seq == 5:
+                # Subsequent unconfirmed bring_to_front clears any previously held lease.
+                send({"jsonrpc":"2.0","id":req_id,"result":ok_result({"effect":"unverifiable","activated":True})})
+            elif seq == 6:
+                # Re-acquire lease.
+                send({"jsonrpc":"2.0","id":req_id,"result":ok_result({"effect":"confirmed","activated":True})})
+            elif seq == 7:
+                # Pass-through Tier 2 refusal early-return clears prior lease.
+                send({"jsonrpc":"2.0","id":req_id,"result":err_result({"effect":"refused","code":"window_not_key","activated":False,"request_accepted":False},"window not key")})
+            elif seq == 8:
+                # Re-acquire lease again.
+                send({"jsonrpc":"2.0","id":req_id,"result":ok_result({"effect":"confirmed","activated":True})})
+            else:
+                # Error / possible-commit unknown outcome (`Err` early-return) clears prior lease.
+                send({"jsonrpc":"2.0","id":req_id,"result":err_result({"code":"delivery_failed"},"bring_to_front failed")})
+            handled = True
+        elif name == "click":
+            send({"jsonrpc":"2.0","id":req_id,"result":ok_result({"effect":"confirmed","delivery_mode":args.get("delivery_mode")})})
+            handled = True
+"#;
+    let script = fake_mcp_driver_script(super::super::pin::DRIVER_VERSION, None, &log, extra);
+    let exe = write_fake_mcp_executable(dir.path(), "d017-unconfirmed-driver", &script);
+    let launch = DriverLaunch {
+        executable: exe,
+        state_dir: dir.path().join("cua"),
+        helper: None,
+    };
+    let desk = Arc::new(Desk::default());
+    desk.full_access
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let engine = CuaAppEngine::new(Some(launch), None, desk);
+
+    wait_fake_driver_startup(
+        &log,
+        engine.call(
+            startup_ctx(),
+            AppMethod::BindApp,
+            json!({"bundle_id": "com.apple.TextEdit", "window_id": 7}),
+        ),
+    )
+    .await
+    .expect("bind");
+
+    let mut ctx = bound_ctx();
+    for step in 1..=9 {
+        ctx.call_id = step * 2 - 1;
+        let btf = engine
+            .call(ctx.clone(), AppMethod::BringToFront, json!({"settle": false}))
+            .await;
+        if step == 9 {
+            assert!(btf.is_err(), "step 9 bring_to_front should return Err");
+        } else {
+            btf.expect("bring_to_front reply");
+        }
+        ctx.call_id = step * 2;
+        engine
+            .call(
+                ctx.clone(),
+                AppMethod::Click,
+                json!({"x": 20, "y": 20, "modifiers": ["cmd"]}),
+            )
+            .await
+            .expect("modifier click");
+    }
+
+    let modes: Vec<String> = std::fs::read_to_string(&log)
+        .unwrap()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|entry| entry.get("tool").and_then(Value::as_str) == Some("click"))
+        .map(|entry| entry["args"]["delivery_mode"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(
+        modes,
+        vec![
+            "background",
+            "background",
+            "background",
+            "foreground",
+            "background",
+            "foreground",
+            "background",
+            "foreground",
+            "background",
+        ],
+        "only affirmatively confirmed + activated:true bring_to_front may hold the foreground lease, and pass-through/error outcomes must clear any prior lease"
+    );
+}

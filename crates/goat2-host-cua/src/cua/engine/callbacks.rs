@@ -476,6 +476,7 @@ impl CuaAppEngine {
             self.activity_handle().clear_all();
             let mut inner = self.inner.lock().await;
             let released = inner.leases.release_all();
+            inner.foreground_window_leases.clear();
             let now = now_ms();
             {
                 let mut pause = self.pause();

@@ -409,6 +409,7 @@ impl EngineStopHandle {
         extra_threads: Vec<ThreadId>,
     ) -> Vec<ThreadId> {
         let mut halted: BTreeSet<ThreadId> = inner.leases.release_all().into_iter().collect();
+        inner.foreground_window_leases.clear();
         for thread in extra_threads {
             halted.insert(thread);
         }

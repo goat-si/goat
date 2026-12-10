@@ -1,7 +1,8 @@
 //! Fail-closed `FullAccess` CUA ancestry and recursive run-provenance verification, plus the
 //! bounded in-memory tracker for MCP-dispatched `(sender_thread_id, sender_run_id)` bindings.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::hash::Hash;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -9,6 +10,7 @@ use goat2_contracts::{
     InputId, InputSource, LaunchLineageKind, LogEvent, RunId, RuntimeMode, ThreadCard, ThreadId,
     ThreadKind,
 };
+use sha2::{Digest as _, Sha256};
 
 use super::{
     DeskEvents, DispatchedInputRef, RunInputProvenance, inspect_run_inputs_in, person_facing_thread,
@@ -20,22 +22,90 @@ const MAX_DISPATCHED_INPUT_RUNS: usize = 4096;
 const MAX_CUA_ANCESTRY_DEPTH: usize = 32;
 const MAX_VERIFIED_PROVENANCE_RUNS: usize = 64;
 
+/// Bounded FIFO-evicting map so overflow evicts only the oldest entries instead of wiping
+/// active provenance bindings mid-session (`#4917`).
+struct BoundedFifoMap<K, V> {
+    entries: HashMap<K, (V, u64)>,
+    order: VecDeque<(K, u64)>,
+    next_seq: u64,
+    cap: usize,
+}
+
+impl<K, V> BoundedFifoMap<K, V>
+where
+    K: Eq + Hash + Clone,
+{
+    fn new(cap: usize) -> Self {
+        Self {
+            entries: HashMap::new(),
+            order: VecDeque::new(),
+            next_seq: 0,
+            cap: cap.max(1),
+        }
+    }
+
+    fn insert(&mut self, key: K, value: V) {
+        let seq = self.next_seq;
+        self.next_seq = self.next_seq.wrapping_add(1);
+        self.entries.insert(key.clone(), (value, seq));
+        self.order.push_back((key, seq));
+        while self.entries.len() > self.cap {
+            let Some((oldest_key, oldest_seq)) = self.order.pop_front() else {
+                break;
+            };
+            if self
+                .entries
+                .get(&oldest_key)
+                .is_some_and(|(_, cur_seq)| *cur_seq == oldest_seq)
+            {
+                self.entries.remove(&oldest_key);
+            }
+        }
+        if self.order.len() > self.cap.saturating_mul(4) {
+            let entries = &self.entries;
+            self.order
+                .retain(|(k, s)| entries.get(k).is_some_and(|(_, cur)| cur == s));
+        }
+    }
+
+    fn remove(&mut self, key: &K) -> Option<V> {
+        self.entries.remove(key).map(|(v, _)| v)
+    }
+
+    fn get(&self, key: &K) -> Option<&V> {
+        self.entries.get(key).map(|(v, _)| v)
+    }
+}
+
 /// Bounded in-memory tracker for authenticated `(sender_thread_id, sender_run_id)` provenance on
 /// local MCP-dispatched inputs (`thread.launch`, `task.create`/`thread.start`, `thread.send`,
-/// `continueFrom`, local launch wakes, and `origin.report`). Evicts on overflow (fail-closed:
-/// callers prompt if provenance cannot be verified).
-#[derive(Default)]
+/// `continueFrom`, local launch wakes, and `origin.report`). Evicts oldest entries FIFO on
+/// overflow (fail-closed: callers prompt if provenance cannot be verified).
 pub struct DispatchedInputRuns {
     inner: Mutex<DispatchedInputRunsInner>,
 }
 
-#[derive(Default)]
+impl Default for DispatchedInputRuns {
+    fn default() -> Self {
+        Self::with_capacity(MAX_DISPATCHED_INPUT_RUNS)
+    }
+}
+
 struct DispatchedInputRunsInner {
-    pending_by_key: HashMap<(ThreadId, String), (ThreadId, RunId)>,
-    by_input_id: HashMap<(ThreadId, InputId), (ThreadId, RunId)>,
+    pending_by_key: BoundedFifoMap<(ThreadId, String), (ThreadId, RunId)>,
+    by_input_id: BoundedFifoMap<(ThreadId, InputId), (ThreadId, RunId)>,
 }
 
 impl DispatchedInputRuns {
+    fn with_capacity(cap: usize) -> Self {
+        Self {
+            inner: Mutex::new(DispatchedInputRunsInner {
+                pending_by_key: BoundedFifoMap::new(cap),
+                by_input_id: BoundedFifoMap::new(cap),
+            }),
+        }
+    }
+
     pub fn record_pending(
         &self,
         target_thread: &ThreadId,
@@ -47,9 +117,6 @@ impl DispatchedInputRuns {
             return;
         }
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if guard.pending_by_key.len() >= MAX_DISPATCHED_INPUT_RUNS {
-            guard.pending_by_key.clear();
-        }
         guard.pending_by_key.insert(
             (target_thread.clone(), client_request_id.to_owned()),
             (sender_thread.clone(), sender_run.clone()),
@@ -68,9 +135,6 @@ impl DispatchedInputRuns {
         if let Some((recorded_sender, sender_run)) = guard.pending_by_key.remove(&key)
             && &recorded_sender == sender_thread
         {
-            if guard.by_input_id.len() >= MAX_DISPATCHED_INPUT_RUNS {
-                guard.by_input_id.clear();
-            }
             guard.by_input_id.insert(
                 (target_thread.clone(), input_id.clone()),
                 (recorded_sender, sender_run),
@@ -252,6 +316,25 @@ fn resolve_durable_creation_sender_run(
     None
 }
 
+fn resolve_durable_question_child_run(
+    store: &dyn ThreadStore,
+    child_thread_id: &ThreadId,
+    request_id_sha256: &str,
+) -> Option<RunId> {
+    let lines = store.read_after(child_thread_id, 0).ok()?;
+    lines.iter().find_map(|line| match &line.event {
+        LogEvent::RequestOpened(opened) => {
+            let digest = format!("{:x}", Sha256::digest(opened.request_id.as_str()));
+            if digest == request_id_sha256 {
+                opened.run_id.clone().filter(|r| !r.as_str().is_empty())
+            } else {
+                None
+            }
+        }
+        _ => None,
+    })
+}
+
 async fn is_full_access_cua_run_inner<H: CuaProvenanceHost>(
     host: &H,
     views: Option<&Arc<LogViews<DeskEvents>>>,
@@ -282,7 +365,9 @@ async fn is_full_access_cua_run_inner<H: CuaProvenanceHost>(
         let thread = thread_id.clone();
         let run = run_id.clone();
         let use_views = if depth == 0 { views.cloned() } else { None };
-        let allow_child_wakes = depth > 0;
+        // Evaluate `child_wake_deps` uniformly at `depth >= 0` (`#4917`): every wake is strictly
+        // validated below through `is_owned_local_child` and recursive `FullAccess` provenance.
+        let allow_child_wakes = true;
         let provenance = tokio::task::spawn_blocking(move || match use_views {
             Some(views) => views
                 .with_events(store.as_ref(), &thread, |events| {
@@ -374,7 +459,27 @@ async fn is_full_access_cua_run_inner<H: CuaProvenanceHost>(
                 .filter(|(sender, _)| sender == &wake.child_thread_id)
                 .map(|(_, run_id)| run_id)
                 .or(wake.durable_child_run_id);
-            let Some(child_run_id) = resolved_child_run else {
+            let child_run_id = match resolved_child_run {
+                Some(run_id) => Some(run_id),
+                None => match wake.legacy_question_request_hash {
+                    Some(hash_hex) => {
+                        let store_fb = host.store();
+                        let child_tid = wake.child_thread_id.clone();
+                        tokio::task::spawn_blocking(move || {
+                            resolve_durable_question_child_run(
+                                store_fb.as_ref(),
+                                &child_tid,
+                                &hash_hex,
+                            )
+                        })
+                        .await
+                        .ok()
+                        .flatten()
+                    }
+                    None => None,
+                },
+            };
+            let Some(child_run_id) = child_run_id else {
                 return false;
             };
             if wake.is_steer
@@ -426,4 +531,51 @@ pub async fn is_full_access_cua_run_with_views<H: CuaProvenanceHost>(
         &mut verified_runs,
     )
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dispatched_input_runs_evicts_fifo_without_clearing_recent_bindings() {
+        let tracker = DispatchedInputRuns::with_capacity(4);
+        let target = ThreadId::new("thr_target");
+        let sender = ThreadId::new("thr_sender");
+
+        for i in 0..5 {
+            let key = format!("k_{i}");
+            let input_id = InputId::new(format!("in_{i}"));
+            let run_id = RunId::new(format!("run_{i}"));
+            tracker.record_pending(&target, &key, &sender, &run_id);
+            tracker.bind(&target, &key, &input_id, &sender);
+        }
+
+        // Oldest entry (`in_0`) was evicted FIFO, while active recent entries (`in_1..=in_4`)
+        // remain intact instead of being wiped by `.clear()`.
+        assert_eq!(tracker.lookup(&target, &InputId::new("in_0")), None);
+        for i in 1..5 {
+            assert_eq!(
+                tracker.lookup(&target, &InputId::new(format!("in_{i}"))),
+                Some((sender.clone(), RunId::new(format!("run_{i}"))))
+            );
+        }
+
+        // Pending map also evicts FIFO without wiping recent pending keys.
+        for i in 10..15 {
+            tracker.record_pending(
+                &target,
+                &format!("pk_{i}"),
+                &sender,
+                &RunId::new(format!("pr_{i}")),
+            );
+        }
+        tracker.bind(&target, "pk_10", &InputId::new("in_p10"), &sender);
+        assert_eq!(tracker.lookup(&target, &InputId::new("in_p10")), None);
+        tracker.bind(&target, "pk_14", &InputId::new("in_p14"), &sender);
+        assert_eq!(
+            tracker.lookup(&target, &InputId::new("in_p14")),
+            Some((sender.clone(), RunId::new("pr_14")))
+        );
+    }
 }
