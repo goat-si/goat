@@ -1,10 +1,121 @@
 //! Forgejo detail and timeline reads.
 use super::super::v1_bridge::{Call, ContentsInput, Failure, FailureReason, V1Result};
-use super::{ForgejoProvider, api, branch::encode_component, capabilities, json};
+use super::{ForgejoProvider, api, branch::encode_component, capabilities, json, required_checks};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 
 impl ForgejoProvider {
+    /// `getChangeRequest` and `readChecks`, `ForgejoPullRequestProvider.ts:249-285,364-394`.
+    pub(super) async fn detail_read(&self, call: &Call, number: u32) -> V1Result<Value> {
+        let pr = self.get_pull(call, number).await?;
+        let repo: json::Repository = api::read(&self.pool, call, &Self::repo_path(call)).await?;
+        let viewer = self.get_viewer(call).await?;
+        let checks = self.read_checks(call, &pr).await?;
+        let mut result = json::change_request(&pr);
+        result["headSha"] = json!(pr.head.sha);
+        result["body"] = json!(pr.body.as_deref().unwrap_or(""));
+        result["changedFiles"] = json!(pr.changed_files.unwrap_or(0));
+        result["reviewers"] = json!(
+            pr.requested_reviewers
+                .as_deref()
+                .unwrap_or_default()
+                .iter()
+                .map(|user| json::actor(Some(user)))
+                .filter(|actor| !actor.is_null())
+                .collect::<Vec<_>>()
+        );
+        result["checks"] = json!(checks);
+        result["baseComparison"] = json!(match pr.merge_base.as_deref() {
+            None | Some("") => "unknown",
+            Some(base) if base == pr.base.sha => "up-to-date",
+            _ => "behind",
+        });
+        result["viewerPermissions"] = capabilities::permissions(&repo, &pr, &viewer);
+        result["mergeCapabilities"] = json!({"merge":repo.allow_merge_commits.unwrap_or(true),"squash":repo.allow_squash_merge.unwrap_or(true),"rebase":repo.allow_rebase.unwrap_or(true),"fast-forward":repo.allow_fast_forward_only_merge.unwrap_or(false)});
+        Ok(result)
+    }
+
+    async fn read_checks(&self, call: &Call, pr: &json::PullRequest) -> V1Result<Vec<Value>> {
+        let path = format!(
+            "{}/statuses/{}?sort=recentupdate",
+            Self::repo_path(call),
+            encode_component(&pr.head.sha)
+        );
+        let (statuses, _): (Vec<json::Status>, _) = api::page(&self.pool, call, &path, 500).await?;
+        let branch = pr
+            .base
+            .reference
+            .split('/')
+            .map(encode_component)
+            .collect::<Vec<_>>()
+            .join("/");
+        let path = format!("{}/branches/{branch}", Self::repo_path(call));
+        let policy: Value = match api::read(&self.pool, call, &path).await {
+            Ok(value) => value,
+            Err(super::super::v1_bridge::V1Error::Provider(error))
+                if matches!(
+                    error.reason,
+                    FailureReason::Forbidden | FailureReason::NotFound
+                ) =>
+            {
+                json!({})
+            }
+            Err(error) => return Err(error),
+        };
+        let enabled = match policy.get("enable_status_check") {
+            None => false,
+            Some(value) => value
+                .as_bool()
+                .ok_or_else(|| Failure::new(FailureReason::Failed))?,
+        };
+        let contexts = match policy.get("status_check_contexts") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(value) => serde_json::from_value::<Vec<String>>(value.clone())
+                .map_err(|_| Failure::new(FailureReason::Failed))?,
+        };
+        let mut entries: Vec<(&json::Status, Value)> = Vec::new();
+        for status in &statuses {
+            let name = if status.context.is_empty() {
+                "check"
+            } else {
+                &status.context
+            };
+            let url = status
+                .target_url
+                .as_ref()
+                .and_then(|url| url::Url::parse(&pr.html_url).ok()?.join(url).ok())
+                .map(|url| url.to_string());
+            let check = json!({"name":name,"description":status.description.as_deref().filter(|v| !v.is_empty()),"url":url,"status":match status.status.as_str() { "success"=>"success","failure"|"error"=>"failure","skipped"=>"skipped","warning"=>"neutral",_=>"pending" }});
+            if let Some(index) = entries.iter().position(|(_, check)| check["name"] == name) {
+                let old = entries[index].0;
+                let compare = match (
+                    chrono::DateTime::parse_from_rfc3339(&status.updated_at),
+                    chrono::DateTime::parse_from_rfc3339(&old.updated_at),
+                ) {
+                    (Ok(a), Ok(b)) => a.cmp(&b),
+                    _ => status.updated_at.cmp(&old.updated_at),
+                };
+                if compare.is_gt()
+                    || (compare.is_eq()
+                        && (status.id.is_none() || old.id.is_none() || status.id >= old.id))
+                {
+                    entries[index] = (status, check);
+                }
+            } else {
+                entries.push((status, check));
+            }
+        }
+        entries.sort_by_key(|(_, check)| check["status"] != "failure");
+        Ok(required_checks::mark_required_checks(
+            &entries
+                .into_iter()
+                .map(|(_, check)| check)
+                .collect::<Vec<_>>(),
+            enabled,
+            &contexts,
+        ))
+    }
+
     /// `getDiffFileContents`, `ForgejoPullRequestProvider.ts:503-539`.
     pub(super) async fn contents_read(
         &self,
@@ -317,6 +428,35 @@ mod tests {
             provider.contents_read(&call, &input).await.unwrap(),
             json!({"oldContents":"old","newContents":"new"})
         );
+        server.finish().unwrap();
+    }
+
+    #[tokio::test]
+    async fn detail_reads_checks_and_protection() {
+        let pull = json!({"number":7,"title":"work","body":"text","html_url":"https://example.test/o/r/pulls/7","user":null,"state":"open","merged":false,"head":{"ref":"topic","sha":"head","repo":null},"base":{"ref":"main","sha":"base","repo":null},"merge_base":"base","created_at":"date","updated_at":"date","closed_at":null,"merged_at":null,"labels":null});
+        let server = ReplayServer::start(vec![
+            Exchange::new("GET", "/api/v1/repos/o/r/pulls/7", 200).json(pull),
+            Exchange::new("GET", "/api/v1/repos/o/r", 200).json(json!({"full_name":"o/r"})),
+            Exchange::new("GET", "/api/v1/user", 200).json(json!({"login":"alice"})),
+            Exchange::new("GET", "/api/v1/repos/o/r/statuses/head?sort=recentupdate&limit=50&page=1", 200).header("link", "<x>; rel=last").json(json!([{"id":1,"context":"ci","status":"success","description":null,"target_url":null,"updated_at":"2026-01-01T00:00:00Z"}])),
+            Exchange::new("GET", "/api/v1/repos/o/r/branches/main", 200).json(json!({"enable_status_check":true,"status_check_contexts":["ci"]})),
+        ], "fixture-token").await;
+        let provider = ForgejoProvider::new(
+            ClientPool::new(ForgeHttpConfig::default()).with_transport(server.origin()),
+        );
+        let call = Call {
+            cwd: "/".into(),
+            host: "example.test".into(),
+            repository: "o/r".into(),
+            origin: server.origin().into(),
+            token: SecretValue::new("fixture-token"),
+            identity: None,
+            fence: None,
+            clock: Clock::default(),
+        };
+        let detail = provider.detail_read(&call, 7).await.unwrap();
+        assert_eq!(detail["baseComparison"], "up-to-date");
+        assert_eq!(detail["checks"][0]["required"], true);
         server.finish().unwrap();
     }
 }
