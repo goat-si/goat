@@ -33,6 +33,12 @@ const originPull = { number: 7, title: "Change", state: "open", body: "Body",
 const forgejoDetail = [{ json: pull }, { json: { full_name: "acme/web", permissions: { push: true, admin: false } } },
   { json: { login: "me" } }, { json: [] }, { json: {} }];
 const forgejoActivity = [{ json: [] }, { json: [] }, { json: [] }, { json: [] }, { json: { login: "me" } }];
+const cafeDetail = [{ json: cafePull }, { json: { merge: { conflicts: "none", fastForward: null, strategies: [] }, checks: { pending: 0, failing: 0, total: 0 } } },
+  { json: { items: [], next: null } }, { json: { items: [], next: null } }];
+const cafeActivity = [{ json: cafePull }, { json: { items: [], next: null } }, { json: { items: [], next: null } }, { json: { items: [], next: null } }];
+const originNoHead = { ...originPull, head: { ref: "feature", sha: null } };
+const originDetail = [{ json: originNoHead }, { json: { name: "web" } }];
+const originActivity = [{ json: { comments: [] } }, { json: { reviews: [] } }, { json: { commits: [] } }, { json: originNoHead }];
 type Answer = { status?: number; json?: unknown; body?: string; headers?: Record<string, string> };
 type Scenario = { name: string; method: string; provider?: "gitcafe" | "cursor-origin"; extra?: Record<string, unknown>; answers: Answer[]; error?: string; list?: boolean };
 const scenarios: Scenario[] = [
@@ -83,6 +89,10 @@ const scenarios: Scenario[] = [
   { provider: "gitcafe", name: "pr-set-file-viewed-unavailable", method: "pr.set_file_viewed", extra: { path: "a.txt", viewed: true }, error: "result_unknown", answers: [] },
   { provider: "gitcafe", name: "pr-comment-success", method: "pr.comment", extra: { body: "Hello" }, answers: [{ json: { id: "comment_1" } }] },
   { provider: "gitcafe", name: "pr-comment-500", method: "pr.comment", extra: { body: "Hello" }, error: "result_unknown", answers: [{ status: 500, body: "error" }] },
+  { provider: "gitcafe", name: "pr-detail-success", method: "pr.detail", answers: cafeDetail },
+  { provider: "gitcafe", name: "pr-merge-hold-success", method: "pr.merge_hold", answers: cafeDetail },
+  { provider: "gitcafe", name: "pr-checkout-info-unsupported", method: "pr.checkout_info", error: "checkout_unsupported", answers: [] },
+  { provider: "gitcafe", name: "pr-timeline-empty", method: "pr.timeline", answers: cafeActivity },
   { provider: "cursor-origin", name: "pr-get-success", method: "pr.get", answers: [{ json: originPull }] },
   { provider: "cursor-origin", name: "pr-get-404", method: "pr.get", error: "not_found", answers: [{ status: 404, body: "missing" }] },
   { provider: "cursor-origin", name: "pr-get-401", method: "pr.get", error: "unavailable", answers: [{ status: 401, body: "unauthorized" }] },
@@ -96,6 +106,11 @@ const scenarios: Scenario[] = [
   { provider: "cursor-origin", name: "pr-update-success", method: "pr.update", extra: { title: "Updated" }, answers: [{ json: {} }] },
   { provider: "cursor-origin", name: "pr-submit-review-success", method: "pr.submit_review", extra: { verdict: "approve", body: "Looks good", comments: [] }, answers: [{ json: {} }] },
   { provider: "cursor-origin", name: "pr-reply-thread-success", method: "pr.reply_thread", extra: { threadId: "thread_1", body: "Reply" }, answers: [{ json: {} }] },
+  { provider: "cursor-origin", name: "pr-detail-success", method: "pr.detail", answers: originDetail },
+  { provider: "cursor-origin", name: "pr-merge-hold-success", method: "pr.merge_hold", answers: originDetail },
+  { provider: "cursor-origin", name: "pr-checkout-info-unsupported", method: "pr.checkout_info", error: "checkout_unsupported", answers: [] },
+  { provider: "cursor-origin", name: "pr-timeline-empty", method: "pr.timeline", answers: originActivity },
+  { provider: "cursor-origin", name: "pr-update-comment-outside-pr", method: "pr.update_comment", extra: { commentId: "missing", kind: "issue-comment", body: "Changed" }, error: "write_precondition", answers: originActivity },
 ];
 
 for (const scenario of scenarios) {
