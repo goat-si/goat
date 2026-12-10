@@ -427,6 +427,30 @@ impl CuaAppEngine {
         None
     }
 
+    /// A hard stop signalled after the capture began: the frame may show what the person did
+    /// after it, so the capture is refused (overlay hide reason, error) instead of returned.
+    /// Ordinary person input is not a hard stop; the window-yield board handles it.
+    pub(super) fn capture_stop_refusal(
+        &self,
+        emergency_stops_at_start: u64,
+    ) -> Option<(&'static str, AppError)> {
+        let emergency = {
+            let pause = self.pause();
+            pause.is_emergency_stopped() || pause.emergency_stop_count() != emergency_stops_at_start
+        };
+        if emergency {
+            Some(("ended", Self::emergency_stopped_error()))
+        } else if self.is_session_locked() {
+            Some(("screen_locked", Self::screen_locked_error()))
+        } else if !self.is_enabled() {
+            Some(("ended", Self::disabled_error()))
+        } else if self.is_stop_fenced() {
+            Some(("ended", Self::driver_stop_unconfirmed_error()))
+        } else {
+            None
+        }
+    }
+
     /// Updates multi-bot and waiting-for-user badge inputs and syncs to an active driver.
     pub async fn update_cursor_badge(&self, active_bots: usize, waiting_for_user: bool) {
         let changed = self.set_cursor_badge_fields(active_bots, waiting_for_user);

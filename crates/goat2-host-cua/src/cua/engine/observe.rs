@@ -203,6 +203,7 @@ impl CuaAppEngine {
         let mut deferred_driver_cursor_restore: Option<String> = None;
         let mut pre_capture_cursor_synced: Option<(u64, HostCursorConfig)> = None;
         let capture_safety_generation = self.pause().safety_generation();
+        let capture_emergency_stops = self.pause().emergency_stop_count();
         let observe_result = if capture {
             let target_id =
                 self.bind_overlay_target(ctx, overlay_window_id, overlay_pid, &app, Some(&*bound));
@@ -765,6 +766,14 @@ impl CuaAppEngine {
                 } else {
                     None
                 };
+                // Last synchronous check before the frame leaves: a stop, lock or turn-off that
+                // landed while the driver captured drops it (the gate only checked at entry).
+                if let Some((reason, error)) = self.capture_stop_refusal(capture_emergency_stops) {
+                    if let Some(guard) = capture_overlay.take() {
+                        guard.suppress(reason);
+                    }
+                    return Err(error);
+                }
                 let restore_blocker = self.capture_restore_blocker(capture_safety_generation);
                 if let Some(reason) = restore_blocker {
                     if let Some(guard) = capture_overlay.take() {

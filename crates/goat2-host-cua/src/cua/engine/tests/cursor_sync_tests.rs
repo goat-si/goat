@@ -1123,7 +1123,12 @@ async fn screenshot_safety_blocker_during_capture_keeps_driver_cursor_hidden() {
     stream.write_all(b"go\n").await.unwrap();
     drop(stream);
 
-    let _ = shot_task.await.unwrap().expect("screenshot settles");
+    // The stop landed while the driver captured: the frame is dropped (capture_stop_refusal).
+    let refused = shot_task
+        .await
+        .unwrap()
+        .expect_err("a frame captured across an emergency stop is never returned");
+    assert_eq!(refused.code(), "computer_use_emergency_stopped");
     let seq = &count_enabled()[before..];
     assert_eq!(
         seq,

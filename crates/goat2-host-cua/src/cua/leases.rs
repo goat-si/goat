@@ -659,6 +659,9 @@ pub struct ScreenPause {
     closed_calls: Vec<(i64, i64, Vec<InputKind>)>,
     paused_at: Option<i64>,
     safety_generation: u64,
+    /// Emergency stops ever triggered: a capture compares it across its driver call, so a stop
+    /// that was resumed before the frame came back still drops that frame.
+    emergency_stops: u64,
     /// When a person last resumed: events up to then never pause again.
     resumed_at: Option<i64>,
     /// Host-wide emergency stop (physical Esc / Stop all): requires explicit human resume and
@@ -802,6 +805,7 @@ impl ScreenPause {
     /// and refusing subsequent calls until an explicit human resume.
     pub fn emergency_stop(&mut self, now: i64, reason: impl Into<String>) {
         self.safety_generation = self.safety_generation.wrapping_add(1);
+        self.emergency_stops = self.emergency_stops.wrapping_add(1);
         let reason = reason.into();
         let reason = if reason.trim().is_empty() {
             EMERGENCY_STOP_ESC_REASON.to_owned()
@@ -835,6 +839,10 @@ impl ScreenPause {
 
     pub fn safety_generation(&self) -> u64 {
         self.safety_generation
+    }
+
+    pub fn emergency_stop_count(&self) -> u64 {
+        self.emergency_stops
     }
 
     pub fn is_emergency_stopped(&self) -> bool {

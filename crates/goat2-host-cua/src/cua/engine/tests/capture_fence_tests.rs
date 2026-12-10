@@ -231,11 +231,19 @@ async fn capture_cancellation_and_privacy_refusal_never_resurrect_overlay() {
             let result = task.await.unwrap();
             let expect_err = matches!(
                 mode,
-                "error" | "hide_fail" | "secure_input_mid_capture" | "private_browsing_title"
+                "error"
+                    | "hide_fail"
+                    | "secure_input_mid_capture"
+                    | "private_browsing_title"
+                    | "emergency"
+                    | "emergency_resume"
             );
             assert_eq!(result.is_err(), expect_err, "mode={mode} result={result:?}");
             if matches!(mode, "secure_input_mid_capture" | "private_browsing_title") {
                 assert_eq!(result.unwrap_err().code(), "secure_input_active");
+            } else if matches!(mode, "emergency" | "emergency_resume") {
+                // A stop signalled mid-capture drops the frame (capture_stop_refusal).
+                assert_eq!(result.unwrap_err().code(), "computer_use_emergency_stopped");
             }
         }
         // Acknowledged FIFO barrier proves all commands sent by the completed/cancelled call were read.
