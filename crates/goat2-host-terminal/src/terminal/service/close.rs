@@ -31,10 +31,13 @@ impl TerminalService {
             Ok(info) => info,
             // Already removed (a resent close, or another view closed it first): nothing is left to end.
             Err(TerminalError::Core(HcError::Rpc { kind, .. })) if kind == "not_found" => {
-                self.registry.lock().expect("registry").forget(address);
+                self.registry
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .forget(address);
                 self.generations
                     .lock()
-                    .expect("generations")
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .remove(address);
                 self.forget_persisted_sessions(|s| s.address == address);
                 return Ok(());
@@ -56,11 +59,11 @@ impl TerminalService {
                 Err(HcError::Rpc { kind, .. }) if kind == "not_found" => {
                     self.registry
                         .lock()
-                        .expect("registry")
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
                         .forget(&info.address);
                     self.generations
                         .lock()
-                        .expect("generations")
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
                         .remove(&info.address);
                     self.forget_persisted_sessions(|s| s.address == info.address);
                     return Ok(());
@@ -84,11 +87,11 @@ impl TerminalService {
         }
         self.registry
             .lock()
-            .expect("registry")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .forget(&info.address);
         self.generations
             .lock()
-            .expect("generations")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(&info.address);
         self.forget_persisted_sessions(|s| s.address == info.address);
         Ok(())
@@ -163,30 +166,36 @@ impl TerminalService {
         let forgotten = self
             .registry
             .lock()
-            .expect("registry")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .forget_thread(thread_id);
         if !forgotten.is_empty() {
-            let mut gens = self.generations.lock().expect("generations");
+            let mut gens = self
+                .generations
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             for address in &forgotten {
                 gens.remove(address);
             }
         }
-        self.opens.lock().expect("opens").retain(|(_, args, cell)| {
-            let matches_info = cell
-                .get()
-                .and_then(|r| r.as_ref().ok())
-                .is_some_and(|info| info.thread_id == thread_id);
-            let matches_open_args = serde_json::from_str::<Value>(args)
-                .ok()
-                .and_then(|v| {
-                    v.as_array()
-                        .and_then(|a| a.first())
-                        .and_then(Value::as_str)
-                        .map(str::to_owned)
-                })
-                .is_some_and(|first| first == thread_id);
-            !(matches_info || matches_open_args)
-        });
+        self.opens
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|(_, args, cell)| {
+                let matches_info = cell
+                    .get()
+                    .and_then(|r| r.as_ref().ok())
+                    .is_some_and(|info| info.thread_id == thread_id);
+                let matches_open_args = serde_json::from_str::<Value>(args)
+                    .ok()
+                    .and_then(|v| {
+                        v.as_array()
+                            .and_then(|a| a.first())
+                            .and_then(Value::as_str)
+                            .map(str::to_owned)
+                    })
+                    .is_some_and(|first| first == thread_id);
+                !(matches_info || matches_open_args)
+            });
         match first_error {
             Some(err) => Err(err),
             None => Ok(()),
@@ -345,34 +354,40 @@ impl TerminalService {
         let forgotten = self
             .registry
             .lock()
-            .expect("registry")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .forget_where(|attached| cwd_within_normalized(&attached.cwd, &norm_root));
         if !forgotten.is_empty() {
-            let mut gens = self.generations.lock().expect("generations");
+            let mut gens = self
+                .generations
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             for address in &forgotten {
                 gens.remove(address);
             }
         }
-        self.opens.lock().expect("opens").retain(|(_, args, cell)| {
-            let matches_info = cell
-                .get()
-                .and_then(|r| r.as_ref().ok())
-                .is_some_and(|info| cwd_within_normalized(&info.cwd, &norm_root));
-            let matches_open_args = serde_json::from_str::<Value>(args)
-                .ok()
-                .and_then(|v| {
-                    let arr = v.as_array()?;
-                    // `open_once` stores `[thread_id, cwd, argv, cols, rows]`, while `restart_once`
-                    // stores `["restart", address, cols, rows]`.
-                    if arr.len() == 5 {
-                        arr.get(1).and_then(Value::as_str).map(str::to_owned)
-                    } else {
-                        None
-                    }
-                })
-                .is_some_and(|cwd| cwd_within_normalized(&cwd, &norm_root));
-            !(matches_info || matches_open_args)
-        });
+        self.opens
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|(_, args, cell)| {
+                let matches_info = cell
+                    .get()
+                    .and_then(|r| r.as_ref().ok())
+                    .is_some_and(|info| cwd_within_normalized(&info.cwd, &norm_root));
+                let matches_open_args = serde_json::from_str::<Value>(args)
+                    .ok()
+                    .and_then(|v| {
+                        let arr = v.as_array()?;
+                        // `open_once` stores `[thread_id, cwd, argv, cols, rows]`, while `restart_once`
+                        // stores `["restart", address, cols, rows]`.
+                        if arr.len() == 5 {
+                            arr.get(1).and_then(Value::as_str).map(str::to_owned)
+                        } else {
+                            None
+                        }
+                    })
+                    .is_some_and(|cwd| cwd_within_normalized(&cwd, &norm_root));
+                !(matches_info || matches_open_args)
+            });
         match first_error {
             Some(err) => Err(err),
             None => Ok(closed),

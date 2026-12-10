@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { analyzePlaceholderSource, analyzeRustSource } from "./ratchet-source.ts";
 import {
   DEVICE_TYPES,
+  PHONE_ADAPTER_DIRS,
   PHONE_ADAPTER_FILES,
   PHONE_PORT,
   PHONE_PROTOCOL,
@@ -74,6 +75,17 @@ test("phone-command-wiring reports a PhoneCommand variant missing from each laye
     prelude: " const s = () => phoneCall('phone_shake', {});",
   });
   assert.deepEqual(auditPhoneCommandWiring(repoOf(wired)), []);
+});
+
+test("phone-command-wiring reads adapter and engine submodules, but not their test files", () => {
+  const wiredElsewhere = {
+    port: ", PhoneMethod::D => \"phone_shake\"",
+    prelude: " const s = () => phoneCall('phone_shake', {});",
+  };
+  const inTests = { ...phoneFiles(wiredElsewhere), [PHONE_ADAPTER_DIRS[0] + "tests.rs"]: "fn t(c: PhoneCommand) { if let PhoneCommand::Shake = c {} }" };
+  assert.deepEqual(auditPhoneCommandWiring(repoOf(inTests)), ["adapter:Shake"]);
+  const inSubmodule = { ...phoneFiles(wiredElsewhere), [PHONE_ADAPTER_DIRS[0] + "actions.rs"]: "fn a(c: PhoneCommand) { if let PhoneCommand::Shake = c {} }" };
+  assert.deepEqual(auditPhoneCommandWiring(repoOf(inSubmodule)), []);
 });
 
 // ---------- Seam B ----------

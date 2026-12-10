@@ -151,7 +151,9 @@ impl AttachmentUploads {
     /// List this caller's live, unsent claims.
     pub fn pending(&self, thread_id: &ThreadId, caller: &ThreadId) -> Vec<PendingUpload> {
         let lock = self.thread_lock(thread_id);
-        let _guard = lock.lock().expect("upload record");
+        let _guard = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(record) = self
             .thread_dir(thread_id)
             .and_then(|dir| Self::read_record(&dir).ok())
