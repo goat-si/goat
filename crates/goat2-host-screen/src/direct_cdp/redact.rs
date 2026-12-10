@@ -380,8 +380,21 @@ fn clean(s: &str, secrets: &[String], url: bool) -> String {
     sorted.sort_unstable_by_key(|s| std::cmp::Reverse(s.len()));
     for secret in sorted {
         for needle in secret_needles(secret) {
-            if s == needle || needle.len() >= 4 {
+            if needle.len() >= 4 {
                 s = s.replace(&needle, "[REDACTED]");
+            } else {
+                let mut result = String::new();
+                let mut end = 0;
+                for (start, _) in s.match_indices(&needle) {
+                    let next = start + needle.len();
+                    if super::dynamic_secrets::word_boundaries(&s, start, next) {
+                        result.push_str(&s[end..start]);
+                        result.push_str("[REDACTED]");
+                        end = next;
+                    }
+                }
+                result.push_str(&s[end..]);
+                s = result;
             }
         }
     }
@@ -743,7 +756,12 @@ fn matches_secret(text: &str, secrets: &[String]) -> bool {
         .iter()
         .filter(|s| !s.is_empty())
         .flat_map(|s| secret_needles(s))
-        .any(|s| text == s || (s.len() >= 4 && text.contains(&s)))
+        .any(|s| {
+            text.match_indices(&s).any(|(start, _)| {
+                s.len() >= 4
+                    || super::dynamic_secrets::word_boundaries(text, start, start + s.len())
+            })
+        })
 }
 fn unsafe_text(text: &str, secrets: &[String]) -> bool {
     redact_observed_text(text) != text
