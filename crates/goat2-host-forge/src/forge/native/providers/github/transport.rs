@@ -53,6 +53,10 @@ pub(crate) type GhVersionProbe = Arc<
         + Sync,
 >;
 
+/// `gh config get http_unix_socket`: whether gh routes GitHub HTTP through a Unix socket.
+pub(crate) type GhSocketProbe =
+    Arc<dyn Fn() -> futures_util::future::BoxFuture<'static, bool> + Send + Sync>;
+
 /// State shared by every call of one backend.
 pub(crate) struct Shared {
     pub policy: Policy,
@@ -61,6 +65,9 @@ pub(crate) struct Shared {
     pub origin_override: Option<String>,
     pub clock: Clock,
     pub gh_version: GhVersionProbe,
+    gh_socket: GhSocketProbe,
+    /// The socket probe's answer, read once per backend like the helper read it once per generation.
+    socket_configured: tokio::sync::OnceCell<bool>,
     clients: Mutex<HashMap<String, Arc<ForgeHttpClient>>>,
     /// Feature state that must outlive one call (caches), one value per type.
     extensions: Mutex<HashMap<TypeId, Arc<dyn Any + Send + Sync>>>,
@@ -80,6 +87,7 @@ impl Shared {
         origin_override: Option<String>,
         clock: Clock,
         gh_version: GhVersionProbe,
+        gh_socket: GhSocketProbe,
     ) -> Self {
         Self {
             policy: Policy::default(),
@@ -87,6 +95,8 @@ impl Shared {
             origin_override,
             clock,
             gh_version,
+            gh_socket,
+            socket_configured: tokio::sync::OnceCell::new(),
             clients: Mutex::new(HashMap::new()),
             extensions: Mutex::new(HashMap::new()),
         }
@@ -94,6 +104,16 @@ impl Shared {
 
     pub fn now(&self) -> u64 {
         (self.clock)()
+    }
+
+    /// The helper sent GitHub HTTP through gh's `http_unix_socket` when one is configured. The shared
+    /// [ForgeHttpClient] has no socket transport, so such a machine is refused rather than sent
+    /// around the socket (and whatever proxy it fronts).
+    async fn socket_configured(&self) -> bool {
+        *self
+            .socket_configured
+            .get_or_init(|| (self.gh_socket)())
+            .await
     }
 
     /// The process-wide value of `T` for this backend, created on first use.
@@ -179,6 +199,8 @@ pub(crate) enum GhError {
     Invalid,
     /// The credential snapshot changed before a request was sent.
     Fence(ForgeError),
+    /// gh routes GitHub HTTP through a Unix socket, which the native transport cannot use.
+    SocketUnsupported,
 }
 
 /// A v1 provider failure reason (`gitHubProviderFailure`).
@@ -209,14 +231,20 @@ impl GhError {
                 }
             }
             Self::NotFound { .. } => Reason::NotFound,
-            Self::Request | Self::UnknownOutcome | Self::Invalid | Self::Fence(_) => Reason::Failed,
+            Self::Request
+            | Self::UnknownOutcome
+            | Self::Invalid
+            | Self::Fence(_)
+            | Self::SocketUnsupported => Reason::Failed,
         }
     }
 
-    /// The fence's own error, when the credential changed under the call.
+    /// The error every operation passes through unchanged: the fence's own error when the
+    /// credential changed under the call, and `Unavailable` when gh's socket cannot be honored.
     pub fn fence(&self) -> Option<ForgeError> {
         match self {
             Self::Fence(error) => Some(*error),
+            Self::SocketUnsupported => Some(ForgeError::Unavailable),
             _ => None,
         }
     }
@@ -460,6 +488,9 @@ impl Ctx {
         timeout: Duration,
         mutation: bool,
     ) -> Result<(ForgeResponse, super::policy::Leases), GhError> {
+        if self.shared.socket_configured().await {
+            return Err(GhError::SocketUnsupported);
+        }
         let _slot = self
             .shared
             .policy

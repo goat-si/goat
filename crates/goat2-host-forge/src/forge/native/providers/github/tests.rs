@@ -402,6 +402,31 @@ mod dispatch {
     }
 
     #[tokio::test]
+    async fn a_gh_unix_socket_is_refused_instead_of_bypassed() {
+        let server = ReplayServer::start(Vec::new(), TOKEN).await;
+        let backend = testkit::backend_with_socket(server.origin(), None, true);
+        let snapshot = snapshot();
+        let error = backend
+            .dispatch_pr_write(
+                &pull_request(),
+                "pr.routing_identity",
+                &json!({}),
+                snapshot.identity(),
+                snapshot.value(),
+                fence(&snapshot, false),
+            )
+            .unwrap_or_else(|_| panic!("dispatch refused"))
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(
+            *error.downcast::<ForgeError>().unwrap(),
+            ForgeError::Unavailable
+        );
+        assert!(server.received().is_empty());
+    }
+
+    #[tokio::test]
     async fn an_invalidated_fence_sends_nothing() {
         let server = ReplayServer::start(Vec::new(), TOKEN).await;
         let backend = testkit::backend(server.origin(), None);

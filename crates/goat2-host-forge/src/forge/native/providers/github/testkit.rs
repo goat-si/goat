@@ -29,6 +29,15 @@ fn fixed_clock() -> u64 {
 /// A backend that sends everything to `origin` (the replay server), never retries, runs at
 /// [FIXED_NOW] and answers `gh --version` with `gh_version` (`None`: gh is missing).
 pub(crate) fn backend(origin: &str, gh_version: Option<&'static str>) -> GitHubBackend {
+    backend_with_socket(origin, gh_version, false)
+}
+
+/// [backend], with gh reporting an `http_unix_socket` when `socket` is set.
+pub(crate) fn backend_with_socket(
+    origin: &str,
+    gh_version: Option<&'static str>,
+    socket: bool,
+) -> GitHubBackend {
     let config = ForgeHttpConfig {
         read_retries: 0,
         system_proxy: false,
@@ -39,6 +48,7 @@ pub(crate) fn backend(origin: &str, gh_version: Option<&'static str>) -> GitHubB
         Some(origin.to_owned()),
         fixed_clock,
         Arc::new(move |_| async move { gh_version.map(str::to_owned) }.boxed()),
+        Arc::new(move || async move { socket }.boxed()),
     )
 }
 

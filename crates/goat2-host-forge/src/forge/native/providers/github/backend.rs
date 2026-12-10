@@ -15,7 +15,7 @@ use goat2_contracts::PullRequestSummary;
 use serde_json::Value;
 
 use super::api::{bind, normalize_destination};
-use super::transport::{Clock, Ctx, GhVersionProbe, Shared, system_clock};
+use super::transport::{Clock, Ctx, GhSocketProbe, GhVersionProbe, Shared, system_clock};
 use super::{rpc, wire};
 use crate::forge::credentials::CredentialIdentity;
 use crate::forge::helper::{QuotaBucket, QuotaReport, QuotaSeen, Refusal};
@@ -76,20 +76,58 @@ fn gh_version_probe() -> GhVersionProbe {
     })
 }
 
+/// `gh config get http_unix_socket` (helper `noReplayGitHubHttpLayer`): a missing gh, a failure or
+/// an empty answer means no socket.
+fn gh_socket_probe() -> GhSocketProbe {
+    Arc::new(|| {
+        async {
+            let mut command = tokio::process::Command::new("gh");
+            command
+                .args(["config", "get", "http_unix_socket"])
+                .env("GH_DEBUG", "")
+                .env("GH_PROMPT_DISABLED", "1")
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::null())
+                .kill_on_drop(true);
+            match tokio::time::timeout(Duration::from_secs(10), command.output()).await {
+                Ok(Ok(output)) if output.status.success() => {
+                    !String::from_utf8_lossy(&output.stdout).trim().is_empty()
+                }
+                _ => false,
+            }
+        }
+        .boxed()
+    })
+}
+
 impl GitHubBackend {
     pub fn new(context: &NativeContext) -> Self {
-        Self::with_parts(context.http.clone(), None, system_clock, gh_version_probe())
+        Self::with_parts(
+            context.http.clone(),
+            None,
+            system_clock,
+            gh_version_probe(),
+            gh_socket_probe(),
+        )
     }
 
-    /// Tests: every request to `origin`, a fixed clock and a scripted `gh --version`.
+    /// Tests: every request to `origin`, a fixed clock and scripted gh probes.
     pub fn with_parts(
         config: ForgeHttpConfig,
         origin_override: Option<String>,
         clock: Clock,
         gh_version: GhVersionProbe,
+        gh_socket: GhSocketProbe,
     ) -> Self {
         Self {
-            shared: Arc::new(Shared::new(config, origin_override, clock, gh_version)),
+            shared: Arc::new(Shared::new(
+                config,
+                origin_override,
+                clock,
+                gh_version,
+                gh_socket,
+            )),
             identities: std::sync::Mutex::new(Vec::new()),
         }
     }
