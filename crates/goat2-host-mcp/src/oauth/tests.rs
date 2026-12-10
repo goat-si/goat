@@ -814,9 +814,60 @@ fn nothing_secret_reaches_debug_output() {
     });
 }
 
+/// Set in the child process that runs `no_token_code_or_state_reaches_the_logs` alone.
+const LOG_CAPTURE_CHILD: &str = "MCP_OAUTH_LOG_CAPTURE_CHILD";
+
+/// The redaction proof must see every event of the OAuth flow, so it runs alone in a child process
+/// of this test binary. In-process capture can lose events: tracing-core caches each callsite's
+/// interest for the whole process when a thread first hits it, and a parallel test thread that
+/// only sees the no-op global dispatcher caches `Interest::never` (a thread-local `set_default`
+/// subscriber missed the "MCP OAuth" lines that way, and a global subscriber installed mid-run
+/// cannot fence a callsite registration already in flight). The child runs only this test on one
+/// thread and installs a global TRACE subscriber before anything logs, so no callsite is cached
+/// against another dispatcher and events from every thread of the flow are captured.
 #[test]
 fn no_token_code_or_state_reaches_the_logs() {
-    let capture = log_capture::start();
+    if std::env::var_os(LOG_CAPTURE_CHILD).is_none() {
+        let name = format!(
+            "{}::no_token_code_or_state_reaches_the_logs",
+            module_path!()
+                .split_once("::")
+                .map_or(module_path!(), |(_, rest)| rest)
+        );
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &name, "--test-threads=1", "--nocapture"])
+            .env(LOG_CAPTURE_CHILD, "1")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success() && stdout.contains("test result: ok. 1 passed"),
+            "the log-capture child failed or did not run the test\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        );
+        return;
+    }
+    use std::io::Write;
+    #[derive(Clone, Default)]
+    struct Buf(Arc<Mutex<Vec<u8>>>);
+    impl Write for Buf {
+        fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(data);
+            Ok(data.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let buf = Buf::default();
+    let writer = buf.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::TRACE)
+        .with_ansi(false)
+        .with_writer(move || writer.clone())
+        .finish();
+    tracing::subscriber::set_global_default(subscriber)
+        .expect("the log-capture child installs the only global subscriber");
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -838,7 +889,7 @@ fn no_token_code_or_state_reaches_the_logs() {
         assert_eq!(call(&g, &g.token, &[]).await.0, 200);
         e.broker.revoke("fake").await.unwrap();
     });
-    let logs = capture.finish();
+    let logs = String::from_utf8_lossy(&buf.0.lock().unwrap()).into_owned();
     assert!(
         logs.contains("MCP OAuth"),
         "the flow logged something: {logs}"
@@ -849,93 +900,6 @@ fn no_token_code_or_state_reaches_the_logs() {
         .chain(["at-1", "rt-1", "at-2", "rt-2"])
     {
         assert!(!logs.contains(secret), "{secret} reached the logs");
-    }
-}
-
-/// Captures every TRACE-level event emitted on the calling thread while a capture is open.
-///
-/// A thread-local subscriber (`tracing::subscriber::set_default`) loses events here: while it is
-/// the only scoped dispatcher alive, tracing-core registers a new callsite through whichever
-/// thread hits it first, and a parallel test thread that only sees the no-op global dispatcher
-/// caches that callsite as `Interest::never` for the whole process. One global subscriber whose
-/// filter asks per event whether this thread is capturing gives every callsite the same
-/// `sometimes` interest, whichever thread registers it. The filter must be a `dynamic_filter_fn`:
-/// a plain `filter_fn` runs once per callsite at registration and caches always/never, which
-/// brings back the same first-thread-wins race.
-mod log_capture {
-    use std::cell::RefCell;
-    use std::io::Write;
-    use std::sync::Once;
-
-    use tracing_subscriber::fmt::MakeWriter;
-    use tracing_subscriber::layer::SubscriberExt;
-
-    thread_local! {
-        static BUFFER: RefCell<Option<Vec<u8>>> = const { RefCell::new(None) };
-    }
-
-    fn capturing() -> bool {
-        BUFFER.with(|b| b.borrow().is_some())
-    }
-
-    struct ThreadSink;
-
-    impl Write for ThreadSink {
-        fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
-            BUFFER.with(|b| {
-                if let Some(buf) = b.borrow_mut().as_mut() {
-                    buf.extend_from_slice(data);
-                }
-            });
-            Ok(data.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
-    impl<'a> MakeWriter<'a> for ThreadSink {
-        type Writer = ThreadSink;
-        fn make_writer(&'a self) -> ThreadSink {
-            ThreadSink
-        }
-    }
-
-    /// Open capture on this thread; the guard closes it on drop.
-    pub(super) struct Capture(());
-
-    pub(super) fn start() -> Capture {
-        static INSTALL: Once = Once::new();
-        INSTALL.call_once(|| {
-            let subscriber = tracing_subscriber::registry()
-                .with(tracing_subscriber::filter::dynamic_filter_fn(|_, _| capturing()))
-                .with(
-                    tracing_subscriber::fmt::layer()
-                        .with_ansi(false)
-                        .with_writer(ThreadSink),
-                );
-            tracing::subscriber::set_global_default(subscriber)
-                .expect("no other global tracing subscriber in this test binary");
-        });
-        // A callsite that another thread was registering while the global subscriber went in
-        // may still hold the no-op dispatcher's `never`; recompute every cached interest.
-        tracing::callsite::rebuild_interest_cache();
-        BUFFER.with(|b| *b.borrow_mut() = Some(Vec::new()));
-        Capture(())
-    }
-
-    impl Capture {
-        /// Close capture and return what this thread logged.
-        pub(super) fn finish(self) -> String {
-            let bytes = BUFFER.with(|b| b.borrow_mut().take()).unwrap_or_default();
-            String::from_utf8_lossy(&bytes).into_owned()
-        }
-    }
-
-    impl Drop for Capture {
-        fn drop(&mut self) {
-            BUFFER.with(|b| b.borrow_mut().take());
-        }
     }
 }
 
