@@ -29,16 +29,31 @@ describe("botActivity", () => {
     expect(split.channels.map((c) => c.id)).toEqual(["thr_slack_a", "thr_slack_b"]);
   });
 
-  it("counts the four buckets: a failed thread needs the person, a live Slack conversation counts under Slack", () => {
+  it("counts each piece of work in one bucket: failed or waiting Slack work is Needs you, live Slack work is Slack", () => {
     const counts = botActivityCounts([
       card("ask", { status: "needs_you" }),
       card("broke", { status: "failed" }),
       card("run", { status: "running", activeRunId: "r1" }),
       card("ok"),
       slack("live", { status: "running", activeRunId: "r2" }),
+      slack("asks", { status: "needs_you" }),
       slack("quiet"),
     ]);
-    expect(counts).toEqual({ needsYou: 2, running: 1, slack: 1, done: 2 });
+    expect(counts).toEqual({ needsYou: 3, running: 1, slack: 1, done: 2 });
+    expect(counts.needsYou + counts.running + counts.slack + counts.done).toBe(7);
+  });
+
+  it("reads the work ledger as the Tasks list does: a running card it says waits for you, and queued work with no card", () => {
+    const since = "2026-12-10T00:00:00Z";
+    const counts = botActivityCounts(
+      [card("run", { status: "running", activeRunId: "r1" }), card("wait", { status: "running", activeRunId: "r2" })],
+      [
+        { workKey: "wait", threadId: "wait", title: "Wait", state: "waiting_for_you", since },
+        { workKey: "later", title: "Write the changelog", state: "queued", since },
+        { workKey: "gone", title: "Old", state: "done", since },
+      ],
+    );
+    expect(counts).toEqual({ needsYou: 1, running: 2, slack: 0, done: 0 });
   });
 });
 

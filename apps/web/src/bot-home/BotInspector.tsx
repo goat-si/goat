@@ -174,7 +174,7 @@ export function BotInspector({
       : [];
   const childTimes = new Map<string, string>();
   const activity = splitBotActivity(workers);
-  const counts = botActivityCounts(workers);
+  const counts = botActivityCounts(workers, ledgerOn ? work : undefined);
   for (const e of parent.entries) if (e.kind === "child" && e.reported) childTimes.set(e.childThreadId, duration(e.at, e.reported.at));
   const suggested = suggestions({ slack, routineCount, hidden: hiddenSuggestions });
   const runSuggestion: Readonly<Record<SuggestionId, () => void>> = {

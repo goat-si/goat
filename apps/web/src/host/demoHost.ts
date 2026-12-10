@@ -11,6 +11,7 @@ import { demoFleetUsageMachines, demoFleetUsageSnapshot } from "./demoFleetUsage
 import { demoForgePullRequests } from "./demoPullRequests.ts";
 import { withManyThreads } from "./demoManyThreads.ts";
 import { applyDemoPresets } from "./demoPresets.ts";
+import { withSlackConversations } from "./demoSlackActivity.ts";
 import { DEMO_NOW, demoWorld, withExploredReads, withInterruptedRun, withLongBotAnswer, withMinimapTurns, withHtmlRender, withLiveCommand, withLostHtmlRender, withNativeSubagents, withOmittedOutput, withPlanAndCompaction, withQueue, withRunningSubagents, withRichBlocks, withArtifactCalls, withRemoteProjectScripts, withSurfaceUseChips, withWorktreeCleanup, withWorktreeRestore } from "./demoWorld.ts";
 import type { HostContextValue } from "./HostProvider.tsx";
 
@@ -23,6 +24,7 @@ export function createDemoHost(params: URLSearchParams, fakeScene: string | null
     : scene === "artifacts" || scene === "remote-checkpoints" ? withArtifactCalls(withRichBlocks(demoWorld()))
     : scene === "agents-native" ? withNativeSubagents(demoWorld())
     : scene === "bot-long-answer" ? withLongBotAnswer(demoWorld())
+    : scene === "bot-slack-activity" ? withSlackConversations(demoWorld())
     : scene === "remote-project-scripts" ? withRemoteProjectScripts(demoWorld())
     : scene === "remote-project-scripts-outdated" ? withRemoteProjectScripts(demoWorld(), "outdated")
     : scene === "agents-running" ? withRunningSubagents(demoWorld()) : demoWorld();

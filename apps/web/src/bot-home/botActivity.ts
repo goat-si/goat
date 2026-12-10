@@ -4,6 +4,7 @@
 // parent the bot's session); it answers in Slack, so it lists under Slack and stays out of the bot's own Tasks.
 import { botTaskBucket } from "../host/cardSelectors.ts";
 import type { ThreadCard } from "../host/wire.ts";
+import type { BotWorkRow } from "@goat2/contracts-rs";
 
 const SLACK_THREAD_PREFIX = "thr_slack_";
 
@@ -29,26 +30,44 @@ export function splitBotActivity(workers: readonly ThreadCard[]): BotActivitySpl
 export interface BotActivityCounts {
   /** Waiting on the person: an ask, an approval, a secret, a failed start or run to look at. */
   readonly needsYou: number;
-  /** Workers running now (Slack conversations count under slack). */
+  /** Work running now, queued work the host's work ledger holds included (a Slack conversation counts under slack). */
   readonly running: number;
-  /** Slack conversations running or waiting on the person now. */
+  /** Slack conversations still answering; one waiting on the person counts under needsYou. */
   readonly slack: number;
   readonly done: number;
 }
 
-/** The four Activity buckets. A failed thread counts under Needs you: someone has to look at it. */
-export function botActivityCounts(workers: readonly ThreadCard[]): BotActivityCounts {
+/** The ledger row for a card as the Tasks list matches it: same thread id, and for a remote card the same machine. */
+function ledgerRowOf(card: ThreadCard, rows: ReadonlyArray<BotWorkRow>): BotWorkRow | undefined {
+  return rows.find((row) => row.threadId === card.id && (card.machine ? row.machine === card.machine.name : true));
+}
+
+/**
+ * The four Activity buckets, each piece of work in exactly one, read as the Tasks list reads it: a failed thread or one
+ * the work ledger says waits for the person is Needs you; queued ledger work with no card yet is Running. The ledger
+ * rows come only from a host that keeps the ledger.
+ */
+export function botActivityCounts(workers: readonly ThreadCard[], work?: ReadonlyArray<BotWorkRow>): BotActivityCounts {
+  const rows = work ?? [];
   let needsYou = 0;
   let running = 0;
   let slack = 0;
   let done = 0;
+  const matched = new Set<BotWorkRow>();
   for (const card of workers) {
-    const bucket = botTaskBucket(card);
+    const row = ledgerRowOf(card, rows);
+    if (row) matched.add(row);
+    const listed = botTaskBucket(card);
+    const bucket = listed === "running" && row?.state === "waiting_for_you" ? "needs_you" : listed;
     if (bucket === "needs_you" || bucket === "failed") needsYou++;
     else if (bucket === "done") done++;
-    if (isSlackConversation(card)) {
-      if (bucket !== "done") slack++;
-    } else if (bucket === "running") running++;
+    else if (isSlackConversation(card)) slack++;
+    else running++;
+  }
+  for (const row of rows) {
+    if (matched.has(row) || row.state === "done") continue;
+    if (row.state === "waiting_for_you") needsYou++;
+    else running++;
   }
   return { needsYou, running, slack, done };
 }
