@@ -9,7 +9,7 @@ import { hasRemoteThreadContextRecord } from "../composerContext.ts";
 import type { CommandBody, CommandResult, FrameOf } from "../wire.ts";
 import { sendSeenKey, withFirstSeen, type ClientFrame, type ComposerContextRecord, type HostFrame, type InputModeKnown, type MachineRef, type ThreadCard } from "@goat2/contracts-rs";
 import { commandTimeoutResult, failedCommandResult, notConnectedResult } from "../commandAnswer.ts";
-import { outboxSendTarget, panelThreadFields, planCommand, planThreadSubscribe, rememberUnfencedWatched, replayRuleRetryView, resolveOptionalThreadScope, resolveTerminalScope, resolveThreadTarget, workspaceScope, type OptionalThreadScope } from "../commandDispatch.ts";
+import { outboxSendTarget, panelThreadFields, planCommand, planThreadSubscribe, rememberUnfencedWatched, replayRuleRetryView, resolveOptionalThreadScope, resolveTerminalScope, resolveThreadTarget, terminalScopeKey, workspaceScope, type OptionalThreadScope } from "../commandDispatch.ts";
 import { remoteCommandCapabilityBlock, remotePanelsOutdatedError, type RemoteCommandGateErrors } from "../remoteCommandGates.ts";
 import { type RemoteHostCapabilities } from "../remoteCaps.ts";
 import { type WorkspaceFileScope, type CommandOptions, newId } from "../clientSharedTypes.ts";
@@ -198,8 +198,9 @@ export abstract class HostClientCommands extends HostClientSnapshot {
   }
 
   protected recordTerminalScope(terminalId: string, target: { readonly threadId: string; readonly machine?: MachineRef }) {
-    if (target.machine) this.terminalScopes.set(terminalId, target);
-    else this.terminalScopes.delete(terminalId);
+    const key = terminalScopeKey(terminalId, target.machine);
+    if (target.machine) this.terminalScopes.set(key, target);
+    else this.terminalScopes.delete(key);
   }
 
   protected resolveTerminalScope(terminalId: string, explicit?: WorkspaceFileScope): OptionalThreadScope {

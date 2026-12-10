@@ -269,10 +269,17 @@ const attachFamily = Atom.family((key: string) => {
           break;
         case "error":
           // A refusal of one write or resize (no subId) is shown but leaves a live terminal live, as v1
-          // prints a failed write: the drawer only types into a running terminal. Subscription errors end it.
-          buffer = frame.subId === undefined
-            ? { ...buffer, error: frame.message, version: buffer.version + 1 }
-            : { ...buffer, status: "error", error: frame.message, version: buffer.version + 1 };
+          // prints a failed write: the drawer only types into a running terminal. A remote link drop
+          // (`remote_unreachable`) stays recoverable (`starting` -> reconnecting / host_offline with
+          // frozen scrollback and Retry); other subscription errors end it.
+          if (frame.subId === undefined) {
+            buffer = { ...buffer, error: frame.message, version: buffer.version + 1 };
+          } else if (frame.code === "remote_unreachable") {
+            waitingForAttach = true;
+            buffer = { ...buffer, status: "starting", error: frame.message, version: buffer.version + 1 };
+          } else {
+            buffer = { ...buffer, status: "error", error: frame.message, version: buffer.version + 1 };
+          }
           break;
       }
       if (buffer.status !== "closed") terminalRuntime.status(threadId, terminalId, buffer.status, exit);

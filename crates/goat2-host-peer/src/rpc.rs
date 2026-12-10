@@ -850,6 +850,14 @@ fn deserialize_ui_thread_control<'de, D: serde::Deserializer<'de>>(
             "version",
             "expectedVersion",
         ],
+        Some("artifact_set_pinned") => &[
+            "type",
+            "reqId",
+            "clientRequestId",
+            "artifactId",
+            "version",
+            "pinned",
+        ],
         Some("send_input") => &[
             "type",
             "reqId",

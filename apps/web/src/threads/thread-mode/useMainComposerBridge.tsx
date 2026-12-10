@@ -3,6 +3,7 @@ import { useLatestRef } from "../../lib/useLatest.ts";
 import { useEffect, useState } from "react";
 import { useV1ThreadComposerState } from "@v1/surfaces";
 import type { ThreadCard } from "../../host/wire.ts";
+import { threadKey } from "../../host/threadIdentity.ts";
 import { remoteThreadContextUnsupportedError, useRemoteThreadContextSupported } from "../../host/remoteThreadContextCapability.ts";
 import { useComposerDock } from "../../requests/useDock.tsx";
 import { draftWithInsert, NEW_THREAD_COMPOSER, publishMainComposer, useMainComposer } from "../mainComposer.ts";
@@ -44,9 +45,10 @@ export function useMainComposerBridge({ card, pending = false, sideChatOf, dock,
   // The new-thread page publishes too (under NEW_THREAD_COMPOSER), so a Browser tab's Ask can start a thread about a page;
   // it has no thread to follow up yet, so its send never goes out (only a real thread's composer is asked to send).
   const publishes = card === null ? sideChatOf === undefined && !pending : !card.sideChatOf && sideChatOf === undefined;
+  const publishKey = card ? threadKey(card.id, card.machine) : NEW_THREAD_COMPOSER;
   useEffect(() => {
     if (!publishes) return;
-    return publishMainComposer(card?.id ?? NEW_THREAD_COMPOSER, {
+    return publishMainComposer(publishKey, {
       blocked: card ? followUpBlocked : webT("context.startFirst", undefined, locale),
       send: (text, options) =>
         cardRef.current
@@ -74,11 +76,11 @@ export function useMainComposerBridge({ card, pending = false, sideChatOf, dock,
         });
       },
     });
-  }, [publishes, card?.id, followUpBlocked]);
+  }, [publishes, publishKey, followUpBlocked]);
   // "Send to main thread" (owner, P3-T wp5b; v1 has none): the typed text goes to the main thread as one input, prefixed,
   // through the main thread's own composer path (mainComposer.ts): its dock first, then its follow-up rule, through the
   // same outbox. The button is disabled, with the main composer's reason, whenever that composer could not send.
-  const mainComposer = useMainComposer(sideChatOf?.id ?? null);
+  const mainComposer = useMainComposer(sideChatOf ? threadKey(sideChatOf.id, sideChatOf.machine) : null);
   const toMainBlocked = sideChatOf === undefined ? null : mainComposer === null ? "The main thread is not open." : mainComposer.blocked;
   const [sendingToMain, setSendingToMain] = useState(false);
   const canSendToMain = sideChatOf !== undefined && !editing && composer.hasContent && toMainBlocked === null && !sendingToMain;
