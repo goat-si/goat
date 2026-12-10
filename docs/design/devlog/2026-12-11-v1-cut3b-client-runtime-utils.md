@@ -50,8 +50,7 @@ Out of bounds: `work-log/`, `apps/web/src/v1/seam/**`, `packages/v1/shared`, `pa
 ## Implementation
 
 - Moved whole into `packages/goat2-client/src/shared/` behind one subpath each: `zipDirectory` (`/zip-directory`),
-  `imageAttachmentSize` (`/image-attachment-size`), `delayedStatus` (`/delayed-status`), `markdownImages`
-  (`/markdown-images`, now importing the `path`, `markdownLinks` and `fileLinks` modules Cut 2A moved) and `clock`
+  `imageAttachmentSize` (`/image-attachment-size`), `delayedStatus` (`/delayed-status`) and `clock`
   (`/clock`; the server-clock key is `string`, timers are declared per file). The v1 clock is a pure re-export, so
   the phone's old and new import paths share one `serverClockSamples` / `deadlines` instance.
 - Split: `filePreview` became `/workspace-file-read`; `formatWorkspaceFileReadError` takes
@@ -77,7 +76,7 @@ Out of bounds: `work-log/`, `apps/web/src/v1/seam/**`, `packages/v1/shared`, `pa
 
 ## Numbers
 
-8 modules moved or split: 726 production lines and 480 test lines (8 files) now live in `packages/goat2-client/src/shared`;
+Before the merge below: 8 modules moved or split, 726 production lines and 480 test lines (8 files) now live in `packages/goat2-client/src/shared`;
 `packages/v1/client-runtime/src` lost 1,105 lines and gained 23. `goat2-client-impure-imports` stays 0 / 0 and
 `ts-orphan-exports-and-stubs` stays 298 / 300.
 
@@ -98,6 +97,18 @@ Out of bounds: `work-log/`, `apps/web/src/v1/seam/**`, `packages/v1/shared`, `pa
 NOT RUN: GOAT Dev iPhone simulator boot and PR screenshot (this lane runs on Linux; AGENTS.md section 8 requires it for
 the `apps/mobile` change before landing); Metro bundle export; full cross-platform CI.
 
+## Merge of origin/goat2 after #5115, #5120 and #5121
+
+`origin/goat2` `95af614366` was merged into the branch (merge commit, no rebase). #5115 added its own GOAT 2 media
+classifier, `packages/goat2-client/src/mediaPath.ts` (exported from the package root), and pointed the phone's markdown
+media files at it. Its rules differ from v1's `markdownImages.ts` on purpose: it allows `~/` paths and blocks control
+characters and encoded separators. v1 `markdownImages.ts` stays on v1's rules for `mediaSource.ts` and
+`work-log/presentation.ts`. Keeping Cut 3B's copy would have left two different `classifyMarkdownImageSource` in
+`@goat2/client`, and re-exporting the new one from v1 would change v1 behavior. So the `markdownImages` move is
+withdrawn: the three mobile files take `goat2`'s imports, v1 `markdownImages.ts` and its test are `goat2`'s bytes,
+and its `adapted:` line and `/markdown-images` subpath are gone. Cut 3B now moves or splits 7 modules and repoints
+22 mobile files. `docs/v1-lift-inventory.md` was regenerated (1,525 lifted, 244 bridges after #5121).
+
 ## CI fix after push
 
 `Repo Hygiene` on #5118 failed in `scripts/test-v1-lift.sh` (`python3 scripts/v1-lift.py --check` itself passed): case 6
@@ -106,3 +117,4 @@ drifts `packages/v1/client-runtime/src/clock.ts` as its example of a plain lifte
 file differs from recorded SHA-256". The case now drifts `modelShortName.ts`, which is still a plain lift
 (`timeline.txt`). `GOAT_V1_LIFT_SOURCE=$PWD bash scripts/test-v1-lift.sh`: `test-v1-lift: ok`. `origin/goat2` had not
 moved past the base (`97315b2ae3`), so no merge was needed.
+
