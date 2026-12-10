@@ -270,7 +270,7 @@ impl Store {
                         request_id: pending.request_id.clone(),
                         outcome: TitleRegenerationOutcome::Failed,
                         message: Some("The host restarted before the title was generated.".into()),
-                        completed_at: now_rfc3339(),
+                        completed_at: now_rfc3339()?,
                     }),
                     ..Default::default()
                 })));

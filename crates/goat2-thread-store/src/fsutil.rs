@@ -5,11 +5,15 @@ use std::path::Path;
 use crate::error::{Result, StoreError};
 
 /// Current UTC time as RFC 3339.
-pub fn now_rfc3339() -> String {
+pub fn now_rfc3339() -> Result<String> {
+    format_rfc3339(time::OffsetDateTime::now_utc())
+}
+
+fn format_rfc3339(at: time::OffsetDateTime) -> Result<String> {
     use time::format_description::well_known::Rfc3339;
-    time::OffsetDateTime::now_utc()
+    Ok(at
         .format(&Rfc3339)
-        .expect("RFC 3339 formatting of the current UTC time")
+        .expect("RFC 3339 formatting of the current UTC time"))
 }
 
 pub fn new_uuid() -> String {
