@@ -4,7 +4,7 @@
 //! `overloaded` maps method names to a number of initial overloaded replies.
 //! `after` maps method names to arrays of arrays of frames, one array per occurrence;
 //! frames are JSON-RPC objects, or `{ "method": ..., "params": ... }` notifications.
-//! `{ "garbage": "..." }` emits a literal line. `{ "serverRequest": "method",
+//! `{ "garbage": "..." }` emits a literal line; `{ "exit": true }` exits immediately. `{ "serverRequest": "method",
 //! "params": ... }` emits a request with an incrementing positive integer id.
 //! `$sessionId` and `$turnId` string values in scripted frames are substituted with
 //! the current session and most recent turn IDs. GOAT2_FAKE_MUSE_LOG records every
@@ -152,6 +152,9 @@ fn main() {
             for frame in frames {
                 let mut frame = frame.clone();
                 substitute(&mut frame, &session, &turn);
+                if frame.get("exit").and_then(Value::as_bool) == Some(true) {
+                    std::process::exit(0);
+                }
                 if let Some(line) = frame.get("garbage").and_then(Value::as_str) {
                     println!("{line}");
                     continue;
