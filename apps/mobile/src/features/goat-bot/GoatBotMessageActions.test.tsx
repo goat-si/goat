@@ -420,6 +420,10 @@ it("in a reply split around a table, each prose card keeps the long press, and t
   const cards = [...container.querySelectorAll<A11yNode>('[data-testid="goat-bot-message"]')];
   expect(cards.map((card) => card.textContent)).toEqual(["Here are the numbers.", "That is all for today."]);
   expect(container.querySelector('[aria-label="Copy table"]')).not.toBeNull();
+  // The table card has no message menu, so its words keep the native selection; the prose cards don't.
+  expect(
+    [...container.querySelectorAll('[data-testid="markdown"]')].map((node) => node.getAttribute("data-native-selection")),
+  ).toEqual(["true"]);
   await longPress(cards[1] ?? null);
   await pick("copy");
   expect(clipboard.copy).toHaveBeenLastCalledWith("That is all for today.", { target: "message" });

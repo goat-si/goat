@@ -259,8 +259,8 @@ class GoatComposerEditorView(context: Context, appContext: AppContext) : ExpoVie
     } catch (_: Exception) {
       return
     }
-    val value = document.optString("value")
     val currentText = editor.text.toString()
+    val documentValue = document.optString("value")
     val replaceRevision = document.optInt("replaceRevision", lastAppliedReplaceRevision)
     val replacing = replaceRevision != lastAppliedReplaceRevision
     if (
@@ -269,16 +269,29 @@ class GoatComposerEditorView(context: Context, appContext: AppContext) : ExpoVie
         mostRecentEventCount = document.optInt("mostRecentEventCount", -1),
         nativeEventCount = nativeEventCount,
         isNativeEcho = document.optBoolean("isNativeEcho"),
-        echoMatchesText = currentText == value,
+        echoMatchesText = currentText == documentValue,
       )
     ) {
       return
     }
     lastAppliedReplaceRevision = replaceRevision
+    // Typing appended after the text JS last saw (it never saw these keystrokes) survives a Send clear.
+    val keptTyping =
+      if (replacing && document.has("replaceBase") && !document.isNull("replaceBase")) {
+        typingAfterReplaceBase(document.optString("replaceBase"), currentText)
+      } else {
+        null
+      }
+    val value = documentValue + (keptTyping ?: "")
 
     val nextTokensJson = document.optString("tokensJson", "[]")
     val nextTokens = if (nextTokensJson == tokensJson) tokens else parseTokens(nextTokensJson)
-    val requestedSelection = document.optJSONObject("selection")
+    val requestedSelection =
+      if (keptTyping != null) {
+        JSONObject(mapOf("start" to value.length, "end" to value.length))
+      } else {
+        document.optJSONObject("selection")
+      }
     val previousSelectionStart = editor.selectionStart.coerceAtLeast(0)
     val previousSelectionEnd = editor.selectionEnd.coerceAtLeast(0)
     val valueChanged = currentText != value
@@ -332,6 +345,18 @@ class GoatComposerEditorView(context: Context, appContext: AppContext) : ExpoVie
       }
     } finally {
       applyingNativeValue = false
+    }
+    if (keptTyping != null) {
+      // JS dropped the events that carried this typing (they predate the replacement); report it again.
+      nativeEventCount += 1
+      onComposerChange(
+        mapOf(
+          "value" to editor.text.toString(),
+          "selection" to currentSelectionPayload(),
+          "eventCount" to nativeEventCount,
+          "replaceRevision" to lastAppliedReplaceRevision,
+        ),
+      )
     }
     scheduleContentSizeEmit()
   }
@@ -709,6 +734,10 @@ internal fun shouldApplyControlledDocument(
   if (mostRecentEventCount < nativeEventCount) return false
   return !isNativeEcho || echoMatchesText
 }
+
+/** What was typed after [base] (the text JS last saw) while the box still starts with it. */
+internal fun typingAfterReplaceBase(base: String, current: String): String? =
+  if (current.length > base.length && current.startsWith(base)) current.substring(base.length) else null
 
 internal fun shouldEmitPureSelectionChange(currentText: String, lastEmittedValue: String): Boolean =
   currentText == lastEmittedValue

@@ -30,3 +30,8 @@ Select text / Share). Base `origin/goat2` f75b908dc5f.
 an inline Copy, Markdown without the menu), 12 GREEN on the fix.
 
 NOT RUN: device or Simulator check of the lifted-bubble menu over a Markdown reply.
+
+Review (Codex gpt-6.1-terra xhigh round 1), P2s: a table card has no message menu, so its Markdown
+keeps native selection (fixed: `isGoatBotTableText`). Fix forward: plain bot cards are not one
+screen reader element (their links stay separate), so VoiceOver/TalkBack users lost the Copy button
+route; give those cards a reachable copy action.

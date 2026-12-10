@@ -51,6 +51,13 @@ class ComposerImeTest {
   }
 
   @Test
+  fun keepsOnlyTypingAppendedAfterTheTextJsSent() {
+    assertEquals(" 다음", typingAfterReplaceBase("보냈다", "보냈다 다음"))
+    assertNull(typingAfterReplaceBase("보냈다", "보냈다"))
+    assertNull(typingAfterReplaceBase("보냈다", "X보냈다"))
+  }
+
+  @Test
   fun deferredImeSelectionYieldsToNewerUserCursorMoveAndAppliesOnComposingFinish() {
     // User cursor move after composition ends supersedes a stale deferred selection.
     assertNull(

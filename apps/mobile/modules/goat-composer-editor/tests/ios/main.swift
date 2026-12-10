@@ -30,8 +30,8 @@ private extension GoatComposerEditorView {
   }
 
   /// A payload as JS renders it, with an explicit revision stamp and replacement revision.
-  func apply(_ value: String, mostRecentEventCount: Int, replaceRevision: Int, echo: Bool = false) {
-    let payload: [String: Any] = [
+  func apply(_ value: String, mostRecentEventCount: Int, replaceRevision: Int, replaceBase: String? = nil, echo: Bool = false) {
+    var payload: [String: Any] = [
       "value": value,
       "selection": NSNull(),
       "tokensJson": "[]",
@@ -39,6 +39,7 @@ private extension GoatComposerEditorView {
       "isNativeEcho": echo,
       "replaceRevision": replaceRevision,
     ]
+    if let replaceBase { payload["replaceBase"] = replaceBase }
     let data = try! JSONSerialization.data(withJSONObject: payload)
     setControlledDocumentJson(String(decoding: data, as: UTF8.self))
   }
@@ -209,6 +210,30 @@ do {
   check(view.text == "", "A Send clear behind a composing syllable left text in the box: \(view.text)")
   check(view.editor.markedTextRange == nil, "The cleared box kept the composition")
   print("Controlled clear behind a composing syllable passed")
+}
+
+do {
+  // A word typed after Send, before the clear reached native: JS never saw it, so the clear keeps it.
+  let view = makeEditor("")
+  view.editor.insertText("보냈다")
+  let acknowledged = view.latestEventCount
+  view.editor.selectedRange = NSRange(location: view.editor.textStorage.length, length: 0)
+  view.editor.insertText(" 다음")
+  view.apply("", mostRecentEventCount: acknowledged, replaceRevision: 1, replaceBase: "보냈다")
+  check(view.text == " 다음", "A word typed after Send was lost or kept the sent text: \(view.text)")
+  check(view.editor.selectedRange == NSRange(location: 3, length: 0), "The kept word lost the caret at its end")
+  let reported = view.onComposerChange.payloads.last
+  check(reported?["value"] as? String == " 다음", "The kept word was not reported to JS")
+  check(reported?["replaceRevision"] as? Int == 1, "The kept word was reported before the replacement")
+  // Text that no longer starts with what JS sent is not an append: the clear wins.
+  let edited = makeEditor("")
+  edited.editor.insertText("보냈다")
+  let seen = edited.latestEventCount
+  edited.editor.selectedRange = NSRange(location: 0, length: 0)
+  edited.editor.insertText("X")
+  edited.apply("", mostRecentEventCount: seen, replaceRevision: 1, replaceBase: "보냈다")
+  check(edited.text == "", "A clear over a mid-text edit kept the sent text: \(edited.text)")
+  print("Typing after Send kept over the clear passed")
 }
 
 do {

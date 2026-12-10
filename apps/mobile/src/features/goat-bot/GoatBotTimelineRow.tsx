@@ -23,6 +23,7 @@ import { GoatBotDayStamp } from "./GoatBotDayStamp";
 import { GoatBotHtmlRenderRow } from "./GoatBotHtmlRender";
 import { GoatBotLinkedText } from "./GoatBotLinkedText";
 import { hasGoatBotLiveVisual } from "./goatBotLiveVisuals";
+import { splitGoatBotReply } from "./goatBotReplyParts";
 import { GoatBotMarkdown } from "./GoatBotMarkdown";
 import { GoatBotMessageActions } from "./GoatBotMessageActions";
 import {
@@ -48,6 +49,12 @@ const LazyGoatBotUserAttachments = lazy(() =>
     default: module.GoatBotUserAttachments,
   })),
 );
+
+/** Text the reply splits into one table card, which has no message menu of its own. */
+function isGoatBotTableText(text: string): boolean {
+  const parts = splitGoatBotReply(text);
+  return parts.length === 1 && parts[0]?.kind === "table";
+}
 
 function hasGoatBotMediaAttachment(
   attachments: ReadonlyArray<{ readonly type: string; readonly name: string }>,
@@ -117,7 +124,8 @@ export const GoatBotTimelineRow = memo(function GoatBotTimelineRow(props: {
           text={text}
           repository={repository}
           // The bubble's long press opens the message menu; Select text there picks part of it.
-          selectable={hasGoatBotLiveVisual(text)}
+          // A table card and a live visual have no message menu, so they keep native selection.
+          selectable={hasGoatBotLiveVisual(text) || isGoatBotTableText(text)}
           failed={rowTone === "failure"}
           environmentId={environmentId ?? null}
           onSelectThread={onSelectThread}

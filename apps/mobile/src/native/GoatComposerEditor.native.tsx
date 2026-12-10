@@ -264,6 +264,8 @@ export function ComposerEditor({
   // Native applies a payload with a new replace revision over its own unrendered events, and its
   // later events report the revision, so the ones raised before the replacement are dropped.
   const nativeReplaceRevision = replaceRevision ?? 0;
+  // The text JS last saw in the box: native keeps anything typed after it that JS never saw.
+  const replaceBase = replacedValue === null ? null : (nativeEventSnapshots.at(-1)?.value ?? null);
   const controlledDocumentJson = useMemo(
     () =>
       JSON.stringify({
@@ -273,8 +275,17 @@ export function ComposerEditor({
         mostRecentEventCount: controlledEventCount,
         isNativeEcho,
         replaceRevision: nativeReplaceRevision,
+        replaceBase,
       }),
-    [props.value, isNativeEcho, selection, tokensJson, controlledEventCount, nativeReplaceRevision],
+    [
+      props.value,
+      isNativeEcho,
+      selection,
+      tokensJson,
+      controlledEventCount,
+      nativeReplaceRevision,
+      replaceBase,
+    ],
   );
   useEffect(() => {
     if (!acknowledgesLatestNativeEvent) return;

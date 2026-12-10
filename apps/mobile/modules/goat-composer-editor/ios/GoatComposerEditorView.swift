@@ -35,6 +35,9 @@ private struct ComposerControlledDocumentPayload: Decodable {
   let isNativeEcho: Bool
   /// Bumped by JS each time its owner replaces the text itself (Send clears the box); 0 when none.
   let replaceRevision: Int?
+  /// With a replacement: the text JS last saw in the box. Typing native appended after it, which JS
+  /// never saw, is kept after the replaced value.
+  let replaceBase: String?
 }
 
 private struct ComposerThemePayload: Decodable {
@@ -685,20 +688,38 @@ public final class GoatComposerEditorView: ExpoView, UITextViewDelegate, UITextD
       }
     }
     lastAppliedReplaceRevision = replaceRevision
+    let keptTyping = isReplacement ? typingAfter(document.replaceBase) : nil
     if tokensJson != document.tokensJson {
       tokensJson = document.tokensJson
       tokens = decode([ComposerTokenPayload].self, from: document.tokensJson) ?? []
     }
     let previousSelection = sourceSelection()
-    value = document.value
+    value = document.value + (keptTyping ?? "")
     // Echoes carry no selection; a caret request still waiting on an IME composition survives them.
-    if let selection = document.selection {
+    if keptTyping != nil {
+      let end = (value as NSString).length
+      requestedSelection = ComposerSelectionPayload(start: end, end: end)
+      requestedSelectionValue = value
+    } else if let selection = document.selection {
       requestedSelection = selection
       requestedSelectionValue = document.value
     }
     applyControlledDocument(replacing: isReplacement)
     applyRequestedSelection()
     cancelFocusingTapRestoreIfSelectionMoved(from: previousSelection)
+    if keptTyping != nil {
+      // JS dropped the events that carried this typing (they predate the replacement); report it again.
+      onComposerChange(nativeEditPayload(value: textView.serializedText()))
+    }
+  }
+
+  /// What was typed after `base` (the text JS last saw) when the box still starts with it.
+  private func typingAfter(_ base: String?) -> String? {
+    guard let base else { return nil }
+    let current = textView.serializedText() as NSString
+    let baseLength = (base as NSString).length
+    guard current.length > baseLength, current.hasPrefix(base) else { return nil }
+    return current.substring(from: baseLength)
   }
 
   func setThemeJson(_ themeJson: String) {

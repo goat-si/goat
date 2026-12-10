@@ -92,5 +92,15 @@ JS it also ended the one-shot replacement, so nothing ever re-sent the clear.
 - `apps/mobile/src/native/composerEditorRevision.test.ts`: pre-replacement events are dropped.
 - `ComposerImeTest.kt`: `shouldApplyControlledDocument` lets a replacement through a lagging stamp.
 
+### Review
+
+Codex gpt-6.1-terra xhigh round 1: REQUEST_CHANGES, one P1. A keystroke typed after JS committed Send
+but before the clear reached native was dropped in JS (old revision) and then wiped by the forced
+clear. Fixed: with a replacement JS sends `replaceBase`, the text it last saw; native keeps what
+was appended after it, applies it after the replaced value, puts the caret at the end and reports it
+as a new event (iOS `typingAfter`, Android `typingAfterReplaceBase`). A box that no longer starts
+with the base is not an append, so the clear wins. Proof: `main.swift` "Typing after Send kept over
+the clear" and `GoatComposerEditor.ios.test.tsx` "keeps a word typed after Send", both RED before.
+
 NOT RUN: Android Robolectric unit tests (no Gradle Android project in this worktree); device and
 Simulator run of the bot chat.

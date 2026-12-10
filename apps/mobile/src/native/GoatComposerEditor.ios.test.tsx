@@ -22,6 +22,7 @@ interface Document {
   readonly mostRecentEventCount: number;
   readonly isNativeEcho: boolean;
   readonly replaceRevision?: number;
+  readonly replaceBase?: string | null;
 }
 
 // Mirrors how GoatComposerEditorView.swift accepts controlled payloads: it keeps its own text,
@@ -51,11 +52,22 @@ function FakeNativeComposer(props: {
     const document = JSON.parse(props.controlledDocumentJson) as Document;
     // A new replacement (Send clearing the box) wins over native events JS has not seen yet.
     const replaceRevision = document.replaceRevision ?? native.replaceRevision;
-    if (replaceRevision === native.replaceRevision) {
+    const replacing = replaceRevision !== native.replaceRevision;
+    if (!replacing) {
       if (document.mostRecentEventCount < native.eventCount) return;
       if (document.isNativeEcho && document.value !== native.value) return;
     }
     native.replaceRevision = replaceRevision;
+    // Typing appended after what JS last saw survives the replacement and is reported again.
+    const base = replacing ? document.replaceBase : null;
+    if (typeof base === "string" && native.value.length > base.length && native.value.startsWith(base)) {
+      const kept = document.value + native.value.slice(base.length);
+      native.writes.push("text:" + kept);
+      native.tokensJson = document.tokensJson;
+      const event = nativeEdit(kept, kept.length);
+      queueMicrotask(() => native.onChange?.({ nativeEvent: event }));
+      return;
+    }
     // Native rebuilds when a chip's presentation changes, not when typing only shifts its offsets.
     const tokensChanged =
       chipPresentation(document.tokensJson) !== chipPresentation(native.tokensJson);
@@ -642,6 +654,30 @@ it("clears the native box on Send while a native caret event is still on its way
     await act(async () => native.onChange?.({ nativeEvent: nativeEdit("네", 1) }));
     expect(textRef.current).toBe("네");
     expect(native.value).toBe("네");
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+it("keeps a word typed after Send that React never saw, and drops the sent text", async () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  native.value = "";
+  native.selection = { start: 0, end: 0 };
+  native.eventCount = 0;
+  native.replaceRevision = 0;
+  native.tokensJson = "[]";
+  native.writes = [];
+  const sendRef = { current: null as (() => void) | null };
+  const textRef = { current: "" };
+  const root = createRoot(document.createElement("div"));
+  await act(async () => root.render(<ObservedSentBox sendRef={sendRef} textRef={textRef} />));
+  try {
+    await act(async () => native.onChange?.({ nativeEvent: nativeEdit("보냈다", 3) }));
+    // Typed in native after Send was tapped; its event reaches React after the clear.
+    const inFlight = nativeEdit("보냈다 다음", 6);
+    await act(async () => sendRef.current?.());
+    await act(async () => native.onChange?.({ nativeEvent: inFlight }));
+    expect(native.value).toBe(" 다음");
+    expect(textRef.current).toBe(" 다음");
   } finally {
     await act(async () => root.unmount());
   }
