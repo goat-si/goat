@@ -602,4 +602,3 @@ export function htmlRenderThemeMessage(theme: HtmlRenderTheme) {
  */
 export const GOAT_VIZ_CSP =
   "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src blob: data:; worker-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
-
