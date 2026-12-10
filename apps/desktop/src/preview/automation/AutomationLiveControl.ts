@@ -15,6 +15,7 @@ import {
   type AutomationRefusal,
 } from "./AutomationPort.ts";
 import type { AutomationCdpSession, AutomationTabSource } from "./AutomationPorts.ts";
+import { canonicalLoopbackOrigin } from "./egressGuard.ts";
 
 /**
  * Editable-element hit-test at CSS coordinates `(x, y)` traversing open Shadow DOM roots
@@ -172,6 +173,8 @@ export interface LiveControlAgentTab {
   readonly generation: number;
   controller: AutomationController;
   remoteHumanTakeover?: boolean;
+  authorizedLoopbackOrigin: string | null;
+  inFlightAgentNavOrigin: string | null;
   closed: boolean;
 }
 
@@ -183,6 +186,7 @@ export interface AutomationLiveControlContext {
   readonly isDisposed: () => boolean;
   readonly emitState: (runtimeTabId: string, tab: LiveControlAgentTab, state: DesktopPreviewTabState) => void;
   readonly validateNavigationUrl?: (url: string) => Promise<{ readonly normalized: string } | AutomationRefusal>;
+  readonly onAfterNavigate?: (runtimeTabId: string) => Promise<void>;
 }
 
 interface HeldInputState {
@@ -501,11 +505,21 @@ export function createAutomationLiveControl(ctx: AutomationLiveControlContext) {
         if (state.controller === "human" || (tab.controller === "human" && tab.remoteHumanTakeover !== true)) {
           return refusal("user_in_control", "The person at the desktop has control of this tab.");
         }
+        let targetUrl = url;
         if (ctx.validateNavigationUrl) {
           const checked = await ctx.validateNavigationUrl(url);
           if ("kind" in checked) return checked;
+          targetUrl = checked.normalized;
         }
-        await ctx.tabs.navigate(ref.tabId, url, options?.deadlineAt);
+        const loopbackOrigin = canonicalLoopbackOrigin(targetUrl);
+        tab.authorizedLoopbackOrigin = loopbackOrigin;
+        tab.inFlightAgentNavOrigin = loopbackOrigin;
+        try {
+          await ctx.tabs.navigate(ref.tabId, targetUrl, options?.deadlineAt);
+        } finally {
+          if (tab.inFlightAgentNavOrigin === loopbackOrigin) tab.inFlightAgentNavOrigin = null;
+          if (ctx.onAfterNavigate) await ctx.onAfterNavigate(ref.tabId);
+        }
         const session = await ctx.getSession(ref.tabId).catch(() => null);
         return session ? readViewportCssSize(session) : {};
       });

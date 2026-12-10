@@ -374,4 +374,105 @@ describe("interactive RemoteBrowserLiveView (remote + hosted)", () => {
     expect(panel.surfaces.map((s) => s.id)).toEqual(["browser:tab-1", "browser:tab-new-2"]);
     expect(panel.activeSurfaceId).toBe("browser:tab-new-2");
   });
+
+  it("clears stale takeover state when remote browser:new transitions to a tabId and recovers on not_in_control input errors + IME commits", async () => {
+    const fake = createFakeClient();
+    let failInputNotInControl = false;
+    (fake.client as Record<string, unknown>).liveViewNavigate = async (input: Record<string, unknown>) => {
+      fake.navigateCalls.push(input);
+      const control: LiveViewControlState = {
+        threadId: String(input.threadId),
+        surface: "browser",
+        tabId: "tab-existing-1",
+        controller: "you",
+        canOperate: true,
+        generation: 10,
+      };
+      fake.emitControl(control);
+      return { ok: true, value: { liveViewControl: control } };
+    };
+    (fake.client as Record<string, unknown>).liveViewInput = async (input: {
+      readonly threadId: string;
+      readonly tabId?: string;
+      readonly event: LiveViewInputEvent;
+    }) => {
+      fake.inputCalls.push(input);
+      if (failInputNotInControl) {
+        return { ok: false, error: { reason: "not_in_control", message: "Take control first." } };
+      }
+      return { ok: true, value: { liveViewInput: {} } };
+    };
+
+    useRightPanelStore.getState().openBrowser(REMOTE_REF, null);
+    const { container, render } = await mount(
+      fake.client,
+      <V1BrowserTab threadRef={REMOTE_REF} tabId={null} visible surfaces={[]} />,
+    );
+    await act(async () => {
+      fake.previewSubs[0]?.cb({
+        type: "frame",
+        seq: 1,
+        width: 960,
+        height: 540,
+        viewportWidth: 1440,
+        viewportHeight: 810,
+        mime: "image/jpeg",
+        data: JPEG,
+      } as never);
+    });
+
+    // Take control while mounted as browser:new (tabId === null), then navigate -> server returns
+    // tab-existing-1 with controller:"you" while right-panel replaces browser:new -> browser:tab-existing-1.
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>("[data-remote-browser-take-control]")?.click();
+    });
+    expect(container.querySelector("[data-remote-browser-control-banner]")).not.toBeNull();
+
+    const addressInput = container.querySelector<HTMLInputElement>("[data-remote-browser-address-input]")!;
+    await act(async () => {
+      setNativeInputValue(addressInput, "https://example.org/next");
+    });
+    await act(async () => {
+      addressInput.form?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+
+    // Remount on the replaced tabId: stale remote controller:"you" was cleared so Take Control is shown!
+    await render(<V1BrowserTab threadRef={REMOTE_REF} tabId="tab-existing-1" visible surfaces={[]} />);
+    await act(async () => {
+      fake.previewSubs[fake.previewSubs.length - 1]?.cb({
+        type: "frame",
+        seq: 2,
+        width: 960,
+        height: 540,
+        viewportWidth: 1440,
+        viewportHeight: 810,
+        mime: "image/jpeg",
+        data: JPEG,
+      } as never);
+    });
+    expect(container.querySelector("[data-remote-browser-control-banner]")).toBeNull();
+    expect(container.querySelector("[data-remote-browser-take-control]")).not.toBeNull();
+
+    // Re-acquire control -> Korean IME compositionend on hidden textarea forwards text input!
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>("[data-remote-browser-take-control]")?.click();
+    });
+    expect(container.querySelector("[data-remote-browser-control-banner]")).not.toBeNull();
+    const ime = container.querySelector<HTMLTextAreaElement>("[data-remote-browser-ime]");
+    expect(ime).not.toBeNull();
+    await act(async () => {
+      ime!.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+      ime!.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "안녕하세요" }));
+    });
+    expect(fake.inputCalls.some((c) => c.event.type === "text" && c.event.text === "안녕하세요")).toBe(true);
+
+    // If a subsequent input returns { ok: false, error: { reason: "not_in_control" } }, the stale
+    // Controlling banner clears immediately and recovers to Take Control.
+    failInputNotInControl = true;
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>("[data-remote-browser-reload]")?.click();
+    });
+    expect(container.querySelector("[data-remote-browser-control-banner]")).toBeNull();
+    expect(container.querySelector("[data-remote-browser-take-control]")).not.toBeNull();
+  });
 });

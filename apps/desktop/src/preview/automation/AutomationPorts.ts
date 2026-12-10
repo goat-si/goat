@@ -392,6 +392,7 @@ export function createAutomationPorts(deps: {
         }
         return checkedUrl;
       },
+      onAfterNavigate: async (runtimeTabId) => { if (fence.hasTabFence(runtimeTabId)) await fence.learnCurrentDoc(runtimeTabId, readDoc); },
     });
     liveControls.add(liveControl);
     const actions = createAutomationActions({

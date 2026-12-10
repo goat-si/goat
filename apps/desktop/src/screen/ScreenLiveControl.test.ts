@@ -589,3 +589,110 @@ test("human_navigate navigates in-place without releasing remote takeover or hij
   assert.deepEqual(refusedOutcome, { kind: "refused", reason: "user_in_control" });
   ports.destroy();
 });
+
+test("human_navigate updates authorizedLoopbackOrigin and inFlightAgentNavOrigin for localhost and clears them when leaving localhost", async () => {
+  const states = new Map<string, DesktopPreviewTabState>();
+  const listeners = new Set<(id: string, state: DesktopPreviewTabState) => void>();
+  let activeRuntimeTabId = "";
+  const navSnapshots: Array<{ url: string; allowed: string | null; explicit: boolean }> = [];
+  const emit = (id: string, state: DesktopPreviewTabState) => {
+    states.set(id, state);
+    for (const l of listeners) l(id, state);
+  };
+  let portsRef: ReturnType<typeof createAutomationPorts> | null = null;
+  const ports = createAutomationPorts({
+    epoch: EPOCH,
+    tabs: {
+      state: (tabId) => states.get(tabId) ?? null,
+      subscribe: (listener) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+      navigate: async (tabId, url) => {
+        navSnapshots.push({
+          url,
+          allowed: portsRef?.authorizedLoopbackOrigin(tabId) ?? null,
+          explicit: portsRef?.isExplicitAgentLoopbackNav(tabId, url) ?? false,
+        });
+      },
+      goBack: async () => undefined,
+      goForward: async () => undefined,
+      cdp: async () => ({
+        send: async (method: string) => {
+          if (method === "DOM.getDocument") return { root: { nodeId: 1 } };
+          if (method === "Page.getLayoutMetrics") {
+            return { cssVisualViewport: { clientWidth: 1280, clientHeight: 800 } };
+          }
+          return {};
+        },
+        onEvent: () => () => undefined,
+        onDetach: () => () => undefined,
+        devtoolsOpen: () => false,
+      }),
+      observeSources: async () => "unavailable",
+    },
+    renderer: {
+      open: ({ threadKey, tabId, url }) => {
+        const runtimeId = runtimeTabIdFor(threadKey, tabId)!;
+        activeRuntimeTabId = runtimeId;
+        emit(runtimeId, {
+          tabId: runtimeId,
+          webContentsId: 902,
+          controller: "agent",
+          navStatus: { kind: "Success", url, title: "Init" },
+          canGoBack: false,
+          canGoForward: false,
+          zoomFactor: 1,
+          pictureInPicture: false,
+          colorScheme: "system",
+          audioMuted: false,
+          audible: false,
+          capturing: false,
+          updatedAt: "2026-12-10T00:00:00.000Z",
+        });
+        return true;
+      },
+      close: () => true,
+    },
+  });
+  portsRef = ports;
+  const port = ports.portFor(THREAD);
+  const openOutcome = await serveRequest(port, reqId(301), { op: "open", url: "https://example.com" }, 60_000, () => 0);
+  assert.equal(openOutcome.kind, "ok");
+  const tabRef = openOutcome.tabRef!;
+  assert.equal(ports.authorizedLoopbackOrigin(activeRuntimeTabId), null);
+
+  // Navigate existing external tab to localhost:3000 -> loopback origin authorized during & after nav, in-flight cleared after.
+  const toLocal = await serveRequest(
+    port,
+    reqId(302),
+    { op: "human_navigate", tabRef, url: "http://localhost:3000/app" },
+    60_000,
+    () => 0,
+  );
+  assert.equal(toLocal.kind, "ok");
+  assert.deepEqual(navSnapshots[0], {
+    url: "http://localhost:3000/app",
+    allowed: "http://localhost:3000",
+    explicit: true,
+  });
+  assert.equal(ports.authorizedLoopbackOrigin(activeRuntimeTabId), "http://localhost:3000");
+  assert.equal(ports.isExplicitAgentLoopbackNav(activeRuntimeTabId, "http://localhost:3000/app"), false);
+
+  // Navigate away from localhost to external URL -> authorizedLoopbackOrigin is cleared BEFORE tabs.navigate runs.
+  const toExternal = await serveRequest(
+    port,
+    reqId(303),
+    { op: "human_navigate", tabRef, url: "https://docs.example.com/" },
+    60_000,
+    () => 0,
+  );
+  assert.equal(toExternal.kind, "ok");
+  assert.deepEqual(navSnapshots[1], {
+    url: "https://docs.example.com/",
+    allowed: null,
+    explicit: false,
+  });
+  assert.equal(ports.authorizedLoopbackOrigin(activeRuntimeTabId), null);
+  ports.destroy();
+});

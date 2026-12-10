@@ -345,17 +345,15 @@ impl LiveControlTable {
                     let old_lock = self.tab_op_lock(&old_key);
                     let _old_guard = old_lock.lock_owned().await;
                     if let Some(removed) = self.remove_if_matching(&old_key, old_lease_id) {
-                        hub.set_human_takeover(
-                            &removed.thread_id,
-                            Some(removed.tab_ref.tab_id.as_str()),
-                            false,
-                        );
+                        let release_thread = removed.thread_id.clone();
+                        let release_tab_ref = removed.tab_ref.clone();
+                        self.notify_revoked_leases(hub, vec![removed]);
                         let _ = hub
                             .port()
                             .send_live_frame(
-                                &removed.thread_id,
+                                &release_thread,
                                 ScreenTabRequest::HumanReleaseControl {
-                                    tab_ref: removed.tab_ref,
+                                    tab_ref: release_tab_ref,
                                 },
                                 Instant::now() + CONTROL_OP_DEADLINE,
                             )

@@ -45,12 +45,14 @@ import { getClientSettings } from "../../../hooks/useSettings";
 import { useRightPanelStore } from "../../../rightPanelStore";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import {
+  clearLiveViewControl,
   useDocumentVisible,
   useHostConnectionEpoch,
   useLiveDesktopFrame,
   useLiveViewControl,
 } from "../preview-sessions/livePictureSource";
 import { BrowserEnginePill } from "./BrowserEnginePill";
+import { RemoteBrowserImeSink } from "./RemoteBrowserImeSink";
 import { latestBrowserEngineForTab } from "./browserEngineChoice";
 import { useLocalMachineName } from "./localMachineName";
 import {
@@ -318,9 +320,20 @@ export function RemoteBrowserLiveView({ threadRef, tabId, visible, thread }: Rem
   const addressInputRef = useRef<HTMLInputElement | null>(null);
   const takeControlBtnRef = useRef<HTMLButtonElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
+  const imeInputRef = useRef<HTMLTextAreaElement | null>(null);
   const imgRef = useRef<HTMLImageElement | null>(null);
+  const composingRef = useRef(false);
   const lastMoveAtRef = useRef(0);
   const draggingRef = useRef(false);
+
+  const focusInteractiveSink = () => {
+    const ime = imeInputRef.current;
+    if (ime) {
+      ime.focus({ preventScroll: true });
+      return;
+    }
+    stageRef.current?.focus();
+  };
 
   const displayedAddress = addressDraft ?? storedUrl ?? (label && !openNewTabNext ? label : "");
 
@@ -333,13 +346,22 @@ export function RemoteBrowserLiveView({ threadRef, tabId, visible, thread }: Rem
   const sendLiveInput = (inputEvent: LiveViewInputEvent) => {
     if (!client || !liveControlTarget || typeof client.liveViewInput !== "function") return;
     const effectiveTabId = liveControl?.tabId ?? liveControlTarget.tabId;
+    const inputTarget = {
+      ...liveControlTarget,
+      ...(effectiveTabId ? { tabId: effectiveTabId } : {}),
+    };
     void Promise.resolve(
       client.liveViewInput({
-        ...liveControlTarget,
-        ...(effectiveTabId ? { tabId: effectiveTabId } : {}),
+        ...inputTarget,
         event: inputEvent,
       }),
-    ).catch(() => undefined);
+    )
+      .then((res) => {
+        if (!res.ok && res.error?.reason === "not_in_control") {
+          clearLiveViewControl(client, inputTarget);
+        }
+      })
+      .catch(() => undefined);
   };
 
   const handleTakeControl = (): Promise<boolean> => {
@@ -364,7 +386,7 @@ export function RemoteBrowserLiveView({ threadRef, tabId, visible, thread }: Rem
             });
             return false;
           }
-          stageRef.current?.focus();
+          focusInteractiveSink();
           return ctrl?.controller === "you";
         },
         (error) => {
@@ -463,6 +485,20 @@ export function RemoteBrowserLiveView({ threadRef, tabId, visible, thread }: Rem
           setOpenNewTabNext(false);
           addressInputRef.current?.blur();
           if (returnedTabId && (openNewTab || tabId === null || returnedTabId !== tabId)) {
+            if (isRemote && !openNewTab && returnedTabId !== tabId) {
+              // Replacing the right-panel browser surface unmounts the old remote preview stream,
+              // which synchronously releases Host B's stream-bound takeover lease. Clear any
+              // cached `controller: "you"` state for this tab so the remounted view stays honest.
+              clearLiveViewControl(client, {
+                threadId: thread.threadId,
+                surface: "browser",
+                tabId: returnedTabId,
+              });
+              clearLiveViewControl(client, {
+                threadId: thread.threadId,
+                surface: "browser",
+              });
+            }
             if (openNewTab) {
               useRightPanelStore.getState().openBrowser(threadRef, returnedTabId);
             } else {
@@ -519,7 +555,7 @@ export function RemoteBrowserLiveView({ threadRef, tabId, visible, thread }: Rem
     const point = mapPointer(ev.clientX, ev.clientY, false);
     if (!point) return;
     ev.preventDefault();
-    ev.currentTarget.focus();
+    focusInteractiveSink();
     if (typeof ev.currentTarget.setPointerCapture === "function") {
       try {
         ev.currentTarget.setPointerCapture(ev.pointerId);
@@ -587,7 +623,8 @@ export function RemoteBrowserLiveView({ threadRef, tabId, visible, thread }: Rem
   };
 
   const handleKeyDown = (ev: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (!inControl) return;
+    if (!inControl || ev.target !== ev.currentTarget) return;
+    if (composingRef.current || ev.nativeEvent.isComposing || ev.key === "Process" || ev.keyCode === 229) return;
     const input = buildLiveKeyInputEvent("down", ev);
     if (!input) return;
     ev.preventDefault();
@@ -596,7 +633,8 @@ export function RemoteBrowserLiveView({ threadRef, tabId, visible, thread }: Rem
   };
 
   const handleKeyUp = (ev: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (!inControl) return;
+    if (!inControl || ev.target !== ev.currentTarget) return;
+    if (composingRef.current || ev.nativeEvent.isComposing || ev.key === "Process" || ev.keyCode === 229) return;
     const input = buildLiveKeyInputEvent("up", ev);
     if (!input) return;
     ev.preventDefault();
@@ -605,14 +643,14 @@ export function RemoteBrowserLiveView({ threadRef, tabId, visible, thread }: Rem
   };
 
   const handleCompositionEnd = (ev: ReactCompositionEvent<HTMLDivElement>) => {
-    if (!inControl) return;
+    if (!inControl || ev.target !== ev.currentTarget) return;
     const text = sanitizeLiveInputText(ev.data ?? "");
     if (!text) return;
     sendLiveInput({ type: "text", text });
   };
 
   const handlePaste = (ev: ReactClipboardEvent<HTMLDivElement>) => {
-    if (!inControl) return;
+    if (!inControl || ev.target !== ev.currentTarget) return;
     const raw = ev.clipboardData?.getData("text/plain") ?? "";
     const text = sanitizeLiveInputText(raw);
     if (!text) return;
@@ -880,6 +918,13 @@ export function RemoteBrowserLiveView({ threadRef, tabId, visible, thread }: Rem
               inControl ? "cursor-default" : "cursor-pointer"
             }`}
           >
+            <RemoteBrowserImeSink
+              inputRef={imeInputRef}
+              composingRef={composingRef}
+              inControl={inControl}
+              ariaLabel={t("browser.remote.frameAlt", { machine: machineName })}
+              onInput={sendLiveInput}
+            />
             <img
               ref={imgRef}
               data-remote-browser-frame=""

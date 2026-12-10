@@ -159,6 +159,8 @@ export abstract class HostClientWatches extends HostClientFeeds {
   async liveViewNavigate(input: LiveViewNavigateInput): Promise<CommandResult> {
     const result = await this.command(
       liveViewNavigateBody(this.resolveThreadTarget(input.threadId, input.machine ?? undefined), input),
+      undefined,
+      { timeoutMs: 25_000 },
     );
     const control = liveViewControlOf(result);
     if (control) this.notifyLiveViewControlListeners(control);

@@ -429,6 +429,34 @@ function notifyLiveViewBucket(bucket: LiveViewControlBucket): void {
 }
 
 /**
+ * Drops cached `live_view_control_changed` state for one `(threadId, surface, tabId)` target
+ * (for example when a remote preview stream unmounts on tab switch or `live_view_input` receives
+ * `not_in_control`) so stale `"Controlling"` banners recover immediately.
+ */
+export function clearLiveViewControl(
+  client: HostClient | null,
+  target: LiveViewControlTarget | null,
+): void {
+  if (!client || !target) return;
+  const bucket = liveViewBuckets.get(client);
+  if (!bucket) return;
+  let removed = false;
+  if (target.tabId) {
+    removed = bucket.states.delete(liveViewControlKey(target.threadId, target.surface, target.tabId)) || removed;
+  } else {
+    const prefix = `${target.threadId}\0${target.surface}\0`;
+    for (const entryKey of [...bucket.states.keys()]) {
+      if (entryKey.startsWith(prefix)) {
+        bucket.states.delete(entryKey);
+        removed = true;
+      }
+    }
+  }
+  removed = bucket.states.delete(liveViewControlKey(target.threadId, target.surface)) || removed;
+  if (removed) notifyLiveViewBucket(bucket);
+}
+
+/**
  * External-store subscription to authoritative `live_view_control_changed` updates for one
  * `(threadId, surface, tabId)` target (0 useEffect hooks; resets cleanly on WS disconnect).
  */
