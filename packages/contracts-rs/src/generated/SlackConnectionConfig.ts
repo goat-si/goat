@@ -21,8 +21,8 @@ lastError?: string, lastDeliveryError?: SlackDeliveryError, lease?: SlackLeaseSt
 /**
  * Slack tools turned on beyond the connected defaults ([crate::SlackToolOptIns]).
  */
-toolOptIns: SlackToolOptIns,
+toolOptIns?: SlackToolOptIns,
 /**
  * A user token (`xoxp-`) for the search opt-in is saved (write-only, never returned).
  */
-hasUserToken: boolean, };
+hasUserToken?: boolean, };

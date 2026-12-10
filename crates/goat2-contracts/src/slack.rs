@@ -187,9 +187,11 @@ pub struct SlackConnectionConfig {
     pub lease: Option<SlackLeaseState>,
     /// Slack tools turned on beyond the connected defaults ([crate::SlackToolOptIns]).
     #[serde(default)]
+    #[ts(optional, as = "Option<crate::SlackToolOptIns>")]
     pub tool_opt_ins: crate::SlackToolOptIns,
     /// A user token (`xoxp-`) for the search opt-in is saved (write-only, never returned).
     #[serde(default)]
+    #[ts(optional, as = "Option<bool>")]
     pub has_user_token: bool,
 }
 
@@ -266,6 +268,7 @@ pub struct SlackCredentialsInput {
     pub user_token: Option<crate::secret::SecretPlaintext>,
     /// Removes only the user token (search stops working; the bot keeps running).
     #[serde(default)]
+    #[ts(optional, as = "Option<bool>")]
     pub clear_user_token: bool,
     #[serde(default)]
     pub clear_credentials: bool,

@@ -13,4 +13,4 @@ userToken?: SecretPlaintext,
 /**
  * Removes only the user token (search stops working; the bot keeps running).
  */
-clearUserToken: boolean, clearCredentials: boolean, };
+clearUserToken?: boolean, clearCredentials: boolean, };
