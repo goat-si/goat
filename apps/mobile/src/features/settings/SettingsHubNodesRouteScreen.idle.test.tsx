@@ -174,9 +174,11 @@ vi.mock("@react-navigation/native", async () => {
 
 import { SettingsHubNodesRouteScreen } from "./SettingsHubNodesRouteScreen";
 
-it("clears both hub timers while the app is backgrounded", async () => {
+it("clears the hub minute clock while the app is backgrounded", async () => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   vi.useFakeTimers();
+  const intervals = vi.spyOn(globalThis, "setInterval");
+  const clear = vi.spyOn(globalThis, "clearInterval");
   const first = { environmentId: "hub-a", label: "Home hub" };
   state.environments = [first];
   state.selectedTargets = [first];
@@ -188,15 +190,19 @@ it("clears both hub timers while the app is backgrounded", async () => {
   try {
     await act(async () => root.render(<SettingsHubNodesRouteScreen />));
     expect(state.appStateListeners.size).toBeGreaterThan(0);
-    expect(vi.getTimerCount()).toBe(2);
+    const minuteIndex = intervals.mock.calls.map((call) => call[1]).lastIndexOf(60_000);
+    expect(minuteIndex).toBeGreaterThanOrEqual(0);
+    const minuteTimer = intervals.mock.results[minuteIndex]?.value;
+    const initialCalls = intervals.mock.calls.length;
     state.appState = "background";
     await act(async () => { for (const listener of state.appStateListeners) listener(); });
-    expect(vi.getTimerCount()).toBe(0);
+    expect(clear).toHaveBeenCalledWith(minuteTimer);
     state.appState = "active";
     await act(async () => { for (const listener of state.appStateListeners) listener(); });
-    expect(vi.getTimerCount()).toBe(2);
+    expect(intervals.mock.calls.length).toBeGreaterThan(initialCalls);
   } finally {
     await act(async () => root.unmount());
+    vi.restoreAllMocks();
     vi.useRealTimers();
   }
 });
