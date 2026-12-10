@@ -377,10 +377,13 @@ async fn screen_capable_multi_engine_parity() {
     use crate::engine::sdk::{NativeEngines, sdk_factories_native};
     let sdk = sdk_factories_native(dir.path(), helper(), NativeEngines::ALL);
     let helper_sdk = sdk_factories_native(dir.path(), helper(), NativeEngines::NONE);
+    // Native Cursor has no screen approval identity yet (the ACP flavor default, P2-B
+    // docs/gaps/acp-screen-identity.md), which is one reason a host keeps Cursor on the engine helper
+    // by default (goat2-host-engines engine::sdk::host_selection). Flip this with that checklist item.
+    assert!(!sdk["cursor"].screen_approval_identity());
     let factories: Vec<(&str, Arc<dyn EngineFactory>)> = vec![
         ("pi", sdk["pi"].clone()),
         ("omo", sdk["omo"].clone()),
-        ("cursor", sdk["cursor"].clone()),
         ("opencode", sdk["opencode"].clone()),
         ("muse", sdk["muse"].clone()),
         ("cursor (helper)", helper_sdk["cursor"].clone()),
