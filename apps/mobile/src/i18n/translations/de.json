@@ -3130,5 +3130,10 @@
   "a06eb47a82969918": "Subagent",
   "7298bce30398838c": "Frühere Schritte werden nicht angezeigt.",
   "c282f193449e3c91": "Noch kein Protokoll.",
-  "36ad9d62111a41c8": "Keine Dateien entsprechen „{query}“."
+  "36ad9d62111a41c8": "Keine Dateien entsprechen „{query}“.",
+  "7d6296e90657ac43": "Terminal öffnen ({count} aktiv)",
+  "85e47b54b33c4cce": "Einen Agenten in einem neuen Chat fragen",
+  "fa09be5560f30491": "Eine Shell auf einem deiner Rechner öffnen",
+  "1c02d2b831977b3e": "{script} ausführen",
+  "9bcc8ff15d20cba6": "Tippe auf + und wähle Neues Terminal oder tippe in einem Thread auf die Terminal-Taste."
 }

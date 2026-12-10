@@ -3130,5 +3130,10 @@
   "a06eb47a82969918": "Sous-agent",
   "7298bce30398838c": "Les étapes précédentes ne sont pas affichées.",
   "c282f193449e3c91": "Pas encore de journal.",
-  "36ad9d62111a41c8": "Aucun fichier ne correspond à « {query} »."
+  "36ad9d62111a41c8": "Aucun fichier ne correspond à « {query} ».",
+  "7d6296e90657ac43": "Ouvrir le terminal ({count} en cours)",
+  "85e47b54b33c4cce": "Demander à un agent dans une nouvelle conversation",
+  "fa09be5560f30491": "Ouvrir un shell sur l’une de vos machines",
+  "1c02d2b831977b3e": "Exécuter {script}",
+  "9bcc8ff15d20cba6": "Touchez + puis Nouveau terminal, ou touchez le bouton terminal dans un fil."
 }

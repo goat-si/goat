@@ -3130,5 +3130,10 @@
   "a06eb47a82969918": "Subagente",
   "7298bce30398838c": "No se muestran los pasos anteriores.",
   "c282f193449e3c91": "Aún no hay registro.",
-  "36ad9d62111a41c8": "Ningún archivo coincide con «{query}»."
+  "36ad9d62111a41c8": "Ningún archivo coincide con «{query}».",
+  "7d6296e90657ac43": "Abrir terminal ({count} en ejecución)",
+  "85e47b54b33c4cce": "Pregunta a un agente en una conversación nueva",
+  "fa09be5560f30491": "Abre una shell en una de tus máquinas",
+  "1c02d2b831977b3e": "Ejecutar {script}",
+  "9bcc8ff15d20cba6": "Toca + y elige Nuevo terminal, o toca el botón de terminal en un hilo."
 }

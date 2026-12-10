@@ -3130,5 +3130,10 @@
   "a06eb47a82969918": "Subagente",
   "7298bce30398838c": "As etapas anteriores não são exibidas.",
   "c282f193449e3c91": "Ainda não há registro.",
-  "36ad9d62111a41c8": "Nenhum arquivo corresponde a “{query}”."
+  "36ad9d62111a41c8": "Nenhum arquivo corresponde a “{query}”.",
+  "7d6296e90657ac43": "Abrir terminal ({count} em execução)",
+  "85e47b54b33c4cce": "Peça a um agente em uma nova conversa",
+  "fa09be5560f30491": "Abra um shell em uma das suas máquinas",
+  "1c02d2b831977b3e": "Executar {script}",
+  "9bcc8ff15d20cba6": "Toque em + e escolha Novo terminal, ou toque no botão de terminal em um tópico."
 }

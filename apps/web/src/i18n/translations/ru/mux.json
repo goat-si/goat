@@ -17,6 +17,7 @@
   "mux.pane.zoomed": "Развёрнуто ({index}/{total}) · {shortcut}",
   "mux.quickTerminal.failed": "Не удалось открыть терминал.",
   "mux.quickTerminal.label": "Новый терминал",
+  "mux.quickTerminal.newChat": "Новый терминал в этом новом чате",
   "mux.quickTerminal.unavailable": "Сначала откройте чат: терминалы работают в папке чата.",
   "mux.spaces.cap": "GOAT хранит не больше 8 Spaces.",
   "mux.spaces.capAction": "Распустить самый старый Space и разделить",

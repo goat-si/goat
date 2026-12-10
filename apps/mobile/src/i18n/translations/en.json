@@ -3130,5 +3130,10 @@
   "a06eb47a82969918": "Subagent",
   "7298bce30398838c": "Earlier steps are not shown.",
   "c282f193449e3c91": "No transcript yet.",
-  "36ad9d62111a41c8": "No files match “{query}”."
+  "36ad9d62111a41c8": "No files match “{query}”.",
+  "7d6296e90657ac43": "Open terminal ({count} running)",
+  "85e47b54b33c4cce": "Ask an agent in a new conversation",
+  "fa09be5560f30491": "Open a shell on one of your machines",
+  "1c02d2b831977b3e": "Run {script}",
+  "9bcc8ff15d20cba6": "Tap + and choose New terminal, or tap the terminal button in a thread."
 }

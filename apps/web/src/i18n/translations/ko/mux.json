@@ -17,6 +17,7 @@
   "mux.pane.zoomed": "확대됨 ({index}/{total}) · {shortcut}",
   "mux.quickTerminal.failed": "터미널을 열 수 없습니다.",
   "mux.quickTerminal.label": "새 터미널",
+  "mux.quickTerminal.newChat": "이 새 채팅에서 새 터미널",
   "mux.quickTerminal.unavailable": "먼저 채팅을 여세요. 터미널은 채팅 폴더에서 실행됩니다.",
   "mux.spaces.cap": "Space는 최대 8개까지 둘 수 있습니다.",
   "mux.spaces.capAction": "가장 오래된 Space를 해제하고 분할",
