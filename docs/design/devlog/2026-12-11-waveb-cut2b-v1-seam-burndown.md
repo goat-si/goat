@@ -85,4 +85,29 @@ GOAT 2 replacements for the thread shell and command result types rather than mo
 
 ## Verification (branch head)
 
-VERIFICATION_PLACEHOLDER
+Observed on the branch head (`a2425d4766` plus this devlog), on a Linux lane machine:
+
+- `python3 scripts/v1-lift.py --check`: 1571 lifted, 227 bridges, 69 externals, 0 problems.
+- `pnpm check:ratchets`: exit 0; `v1-seam-pkg-v1-imports` 103 / 201 (LOWERABLE; was 150), `goat2-client-impure-imports`
+  0, `web-v1-inward-imports` 0, `react-compiler-bailouts` 0, `non-null-assertions` 0, `file-lines-over-1000` 0,
+  `ts-orphan-exports-and-stubs` 298 / 300.
+- `node scripts/check-discipline.ts origin/goat2 HEAD`: 0 findings. `pnpm check:i18n`: 0 problems.
+- `pnpm --filter @goat2/client test` (`vitest run` in `packages/goat2-client`): 116 files, 1,153 tests passed.
+- `packages/v1` vitest over the touched modules: shared (htmlRender, keybindings, markdownPipeline, mcpApp,
+  paletteSearch, searchRanking, themePalettes) 10 files, 146 passed; client-runtime (connection/presentation, goatBot,
+  operations/projects, state/filesystem, fleet*, launchFold, threadListPriority, threadRequests, threadSort) 62 files,
+  913 passed.
+- `apps/web` `vitest related --project unit --project unit-compiled` over every changed web and client file: 661 files,
+  4,834 passed, 1 skipped, 2 failed; a second `--project unit` run over the cleared seam files and the touched bridges:
+  501 files, 3,725 passed, 1 skipped, 1 failed. The only failure in both is
+  `src/v1/components/chat/__tests__/visualizeSecurity.test.ts` "joins all visible assistant message segments ...",
+  which fails the same way on `origin/goat2` `e181d82dbc` (checked by running it there).
+- `NODE_OPTIONS=--max-old-space-size=8192 pnpm -r --workspace-concurrency=1 typecheck`: exit 0 (42 workspace
+  typechecks, `apps/web` `tsconfig.json` and `tsconfig.v1.json` and `apps/forge-helper`'s `check-v1` included).
+- Review: Codex gpt-6.1-terra, reasoning effort high, read-only, one round: no P0/P1; one P3 (blank line at the end of
+  `html-render`) fixed.
+
+NOT RUN: GOAT Dev iPhone simulator boot and `expo export` (no `apps/mobile` file changed; the phone keeps its
+`@goat/shared` and `@goat/client-runtime` paths through the re-exports, and the `apps/mobile` typecheck above passed);
+full `apps/web` unit suite beyond the related tests; Playwright e2e; cross-platform full CI. The `scripts/ratchets.json`
+ceiling for `v1-seam-pkg-v1-imports` stays at 201 (out of this lane's scope).
