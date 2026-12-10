@@ -8,6 +8,8 @@
 mod json_checks;
 #[allow(dead_code)]
 mod json_pr;
+#[allow(dead_code)]
+mod pull_requests;
 mod repo_ref;
 #[allow(dead_code)]
 mod rest;
@@ -29,6 +31,8 @@ pub(super) fn build(context: &NativeContext) -> Option<Arc<dyn NativeForgeBacken
 pub(super) struct AzureDevOps {
     #[allow(dead_code)]
     http: HttpPool,
+    #[allow(dead_code)]
+    rest: rest::Rest,
 }
 
 impl AzureDevOps {
@@ -38,6 +42,7 @@ impl AzureDevOps {
         config.max_body_bytes = 64 * 1024 * 1024;
         Self {
             http: HttpPool::new(config),
+            rest: rest::Rest::default(),
         }
     }
 }
