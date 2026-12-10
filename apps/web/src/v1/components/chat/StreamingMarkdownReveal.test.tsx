@@ -3,6 +3,7 @@ import { createElement, act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import ChatMarkdown from "../ChatMarkdown";
+import { StreamingWordReveal } from "../../../motion/StreamingWordReveal";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 const cleanups: Array<() => void> = [];
@@ -25,6 +26,27 @@ function mount(text: string, streaming = true) {
 const spans = (node: ParentNode) => node.querySelectorAll("[data-goat-reveal-word]");
 
 describe("streaming assistant markdown reveal", () => {
+  it("holds selected text when the shared reveal becomes inactive", () => {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    cleanups.push(() => { act(() => root.unmount()); container.remove(); });
+    const render = (text: string, active: boolean) => act(() => root.render(createElement(StreamingWordReveal, { text, active })));
+    render("Initial text", true);
+    const selected = container.querySelector("span")!.firstChild!;
+    const selection = window.getSelection()!;
+    const range = document.createRange();
+    range.setStart(selected, 0); range.setEnd(selected, 4);
+    selection.removeAllRanges(); selection.addRange(range);
+    act(() => document.dispatchEvent(new Event("selectionchange")));
+    render("Initial text complete", false);
+    expect(selected.isConnected).toBe(true);
+    expect(selection.toString()).toBe("Init");
+    selection.removeAllRanges();
+    act(() => document.dispatchEvent(new Event("selectionchange")));
+    expect(container.textContent).toBe("Initial text complete");
+    expect(spans(container)).toHaveLength(0);
+  });
   it("reveals only the tail and keeps settled paragraph identity", () => {
     const { container, render } = mount("Settled text.\n\nLive");
     const first = container.querySelector("p");
@@ -85,6 +107,26 @@ describe("streaming assistant markdown reveal", () => {
     selection.removeAllRanges();
     act(() => document.dispatchEvent(new Event("selectionchange")));
     expect(paragraph.textContent).toBe("Initial text next");
+  });
+  it.each(["new block", "stream ends"])("preserves selected nodes when the tail settles: %s", (transition) => {
+    const { container, render } = mount("Initial text");
+    render("Initial text more words");
+    const paragraph = container.querySelector("p")!;
+    const selected = document.createTreeWalker(paragraph, NodeFilter.SHOW_TEXT).nextNode()!;
+    const selection = window.getSelection()!;
+    const range = document.createRange();
+    range.setStart(selected, 0); range.setEnd(selected, 4);
+    selection.removeAllRanges(); selection.addRange(range);
+    act(() => document.dispatchEvent(new Event("selectionchange")));
+    const finalText = "Initial text more words";
+    render(transition === "new block" ? finalText + "\n\nNext paragraph" : finalText, transition !== "stream ends");
+    expect(container.querySelector("p")).toBe(paragraph);
+    expect(selected.isConnected).toBe(true);
+    expect(selection.toString()).toBe("Init");
+    selection.removeAllRanges();
+    act(() => document.dispatchEvent(new Event("selectionchange")));
+    expect(paragraph.textContent).toBe(finalText);
+    expect(spans(paragraph)).toHaveLength(0);
   });
   it("does not rewrite selected text while new chunks arrive", () => {
     vi.useFakeTimers();

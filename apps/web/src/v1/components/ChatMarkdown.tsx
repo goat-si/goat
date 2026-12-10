@@ -947,10 +947,11 @@ const CHAT_MARKDOWN_COMPONENTS = {
     const { skills, threadRef } = use(ChatMarkdownRendererContext);
     const source = use(ChatMarkdownTextContext);
     const reveal = use(StreamingTailContext);
+    const [selectionHeld, setSelectionHeld] = React.useState(false);
     const rendered = renderSkillInlineMarkdownChildren(children, skills, threadRef);
     const plain = node?.children.length === 1 && node.children[0]?.type === "text" &&
       typeof children === "string" && rendered === children && source.trim() === children;
-    return <p {...props}>{reveal && plain ? <StreamingWordReveal text={children} active /> : rendered}</p>;
+    return <p {...props}>{(reveal || selectionHeld) && plain ? <StreamingWordReveal text={children} active={reveal} onSelectionHoldChange={setSelectionHeld} /> : rendered}</p>;
   },
   blockquote: function MarkdownBlockquote({ node: _node, children, ...props }) {
     const alertKind = String((props as Record<string, unknown>)["data-alert"] ?? "");

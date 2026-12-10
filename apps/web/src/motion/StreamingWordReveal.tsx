@@ -12,6 +12,7 @@ export interface StreamingWordRevealProps {
   readonly text: string;
   readonly active?: boolean | undefined;
   readonly className?: string | undefined;
+  readonly onSelectionHoldChange?: ((held: boolean) => void) | undefined;
 }
 
 function readSelectionRangeWithin(root: HTMLElement | null): TextRevealRange | null {
@@ -37,6 +38,7 @@ export function StreamingWordReveal({
   text,
   active = false,
   className,
+  onSelectionHoldChange,
 }: StreamingWordRevealProps) {
   const containerRef = useRef<HTMLSpanElement | null>(null);
   const [controller] = useState(() => createStreamingTextReveal());
@@ -58,7 +60,7 @@ export function StreamingWordReveal({
 
   // oxlint-disable-next-line goat/react-effect-budget -- advances word-reveal offsets as streaming chunks arrive and collapses settled spans after the fade window
   useEffect(() => {
-    if (active && heldRef.current) return;
+    if (heldRef.current) return;
     const reduced = isDocumentReducedMotion();
     if (!active || reduced) {
       controller.reset();
@@ -105,12 +107,14 @@ export function StreamingWordReveal({
 
   // oxlint-disable-next-line goat/react-effect-budget -- holds active drag selection offsets while streaming so user text selection never collapses
   useEffect(() => {
-    if (!active || isDocumentReducedMotion()) return;
     const handleSelectionChange = () => {
       const nextHold = readSelectionRangeWithin(containerRef.current);
       const wasHeld = heldRef.current;
       heldRef.current = nextHold !== null;
-      if (wasHeld !== heldRef.current) setHeld(heldRef.current);
+      if (wasHeld !== heldRef.current) {
+        setHeld(heldRef.current);
+        onSelectionHoldChange?.(heldRef.current);
+      }
       controller.setHoldRange(nextHold);
       if (nextHold === null && wasHeld) {
         setSelectionEpoch((epoch) => epoch + 1);
@@ -122,17 +126,17 @@ export function StreamingWordReveal({
       controller.setHoldRange(null);
       heldRef.current = false;
     };
-  }, [active, controller]);
+  }, [controller, onSelectionHoldChange]);
 
   if (
-    !active ||
+    (!active && !held) ||
     (view.text !== text && !held) ||
     view.snapshot.drawsWhole ||
     view.snapshot.segments.length <= 1
   ) {
     return (
       <span ref={containerRef} className={className}>
-        {active && held ? view.text : text}
+        {held ? view.text : text}
       </span>
     );
   }

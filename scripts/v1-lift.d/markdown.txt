@@ -3,7 +3,7 @@
 # GOAT 2 adaptation (2026-12-06): a live-html visual without a streamingId is keyed by its document's visual scope (visualScopeKey prop or ChatMarkdownVisualScopeContext) and fence ordinal, so two previews keep separate WidgetViewportLru height slots and edits keep the frame mounted
 # GOAT 2 adaptation (2026-12-11): MarkdownTableCellContext for compact table-cell media, external doc relative media without hostOnly abort, and out-of-workspace media sidebar panelPath
 # GOAT 2 adaptation (2026-12-11): revealStreamingTail opt-in fades newly appended words of a plain-text tail paragraph while streaming (StreamingWordReveal via the motion seam)
-adapted:apps/web/src/components/ChatMarkdown.tsx a8992b5512dcaac4e1eb89d7573a0328b2ca9d89e4d9f4d4f3f041f2dc3fe496
+adapted:apps/web/src/components/ChatMarkdown.tsx 82627eb5b5dc25b99b31da5dd06419ea62f9fb1905f90105bf0d393f2c010674
 apps/web/src/components/chat/markdownRenderer.ts
 apps/web/src/components/chat/markdownStreamBlocks.ts
 # GOAT 2 adaptation (Perf #10): cap Shiki syntax-highlight LRU cache at 16 MB instead of 50 MB
