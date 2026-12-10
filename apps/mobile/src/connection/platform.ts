@@ -43,7 +43,7 @@ import type { MobileSocketGovernor } from "./mobile-socket-governor";
 import * as ConnectionStorage from "./storage";
 import { layerEnvironmentOwnedDataCleanup } from "./environment-owned-data-cleanup";
 import { evictNativePenTunnelSessions, resetPenHttpAfterResume } from "./penHttpTunnel";
-import { startMobileDirectReRace } from "./directReRace";
+import { startMobileDirectReRace, type MobileDirectReRace } from "./directReRace";
 
 export interface MobilePenSocketTarget {
   readonly nodeId: string;
@@ -149,17 +149,15 @@ function listenOn(set: Set<() => void>, listener: () => void): { remove(): void 
   return { remove: () => void set.delete(listener) };
 }
 
-export const layerConnectivity = Connectivity.layer({
-  status: Effect.tryPromise({
-    try: () => Network.getNetworkStateAsync(),
-    catch: () => undefined,
-  }).pipe(
-    Effect.match({
-      onFailure: () => "unknown" as const,
-      onSuccess: networkStatus,
-    }),
-  ),
-  changes: Stream.callback((queue) =>
+/**
+ * One native subscription for every subscriber. Each saved machine's supervisor and the registry subscribe the
+ * connectivity and wakeup streams; a cold stream ran its app-state, expo-network and native path listeners, and the
+ * work they start (tunnel eviction, the direct re-race, account room updates), once per subscriber. Shared, the
+ * listeners start with the first subscriber and stop after the last one leaves.
+ */
+const shareChanges = <A>(changes: Stream.Stream<A>) => Stream.share(changes, { capacity: "unbounded" });
+
+const connectivityChanges = Stream.callback<"unknown" | "offline" | "online">((queue) =>
     Effect.acquireRelease(
       Effect.sync(() => {
         let active = true;
@@ -192,8 +190,27 @@ export const layerConnectivity = Connectivity.layer({
       }),
       ({ close }) => Effect.sync(close),
     ).pipe(Effect.asVoid),
+);
+
+export const layerConnectivity = Layer.effect(
+  Connectivity.Connectivity,
+  shareChanges(connectivityChanges).pipe(
+    Effect.map((changes) =>
+      Connectivity.Connectivity.of({
+        status: Effect.tryPromise({
+          try: () => Network.getNetworkStateAsync(),
+          catch: () => undefined,
+        }).pipe(
+          Effect.match({
+            onFailure: () => "unknown" as const,
+            onSuccess: networkStatus,
+          }),
+        ),
+        changes,
+      }),
+    ),
   ),
-});
+);
 
 let accountRoomStateSyncQueue: Promise<void> = Promise.resolve();
 
@@ -227,12 +244,17 @@ function nativeCall<T>(call: () => Promise<T>, fallback: T): Promise<T> {
   }
 }
 
-/** Wake connections on network path changes, including offline -> same-type reconnects (e.g. WIFI -> offline -> WIFI). */
+/**
+ * Wake connections on network path changes, including offline -> same-type reconnects (e.g. WIFI -> offline -> WIFI).
+ * Every change goes out through the direct re-race, so each one forgets the relay winners before it sends one
+ * "network-changed": a type change runs it at once (urgent), a VPN or Tailscale change after its debounce.
+ */
 const networkPathChanges = Stream.callback<"network-changed">((queue) =>
   Effect.acquireRelease(
     Effect.sync(() => {
       let active = true;
       const tracker = createNetworkPathChangeTracker<Network.NetworkStateType>();
+      let reRace: MobileDirectReRace | null = null;
       const networkChanged = () => {
         resetPenSocketBackoffOnNetworkChange();
         // Tunnel streams opened on the old path are dead on the new one.
@@ -248,12 +270,13 @@ const networkPathChanges = Stream.callback<"network-changed">((queue) =>
           syncActiveAccountRoomsNetworkState(roomState);
         }
         if (tracker.record(state)) {
-          networkChanged();
+          // Before the native module loaded (or without it) nothing holds relay winners yet: wake at once.
+          if (reRace === null) networkChanged();
+          else reRace.urgent();
         }
       };
       // Part 8 TS-4: VPN and Tailscale changes (which leave expo-network's type as it was) re-race direct against relay,
-      // debounced, one at a time and within a budget (directReRace.ts); a type change still wakes at once above.
-      let reRace: { dispose(): void } | null = null;
+      // debounced, one at a time and within a budget (directReRace.ts); a type change runs it at once above.
       void loadPenNative()
         .then((Pen) => {
           if (!active) return;
@@ -297,8 +320,7 @@ const networkPathChanges = Stream.callback<"network-changed">((queue) =>
   ).pipe(Effect.asVoid),
 );
 
-export const layerWakeups = Wakeups.layer({
-  changes: Stream.mergeAll(
+const wakeupChanges = Stream.mergeAll(
     [
       Stream.callback<"application-active-probe" | "application-active-long">((queue) =>
         Effect.acquireRelease(
@@ -410,8 +432,12 @@ export const layerWakeups = Wakeups.layer({
       networkPathChanges,
     ],
     { concurrency: "unbounded" },
-  ),
-});
+);
+
+export const layerWakeups = Layer.effect(
+  Wakeups.ConnectionWakeups,
+  shareChanges(wakeupChanges).pipe(Effect.map((changes) => Wakeups.ConnectionWakeups.of({ changes }))),
+);
 
 const layerCapabilities = Layer.effectContext(
   Effect.gen(function* () {

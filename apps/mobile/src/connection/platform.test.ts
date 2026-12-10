@@ -361,7 +361,7 @@ describe("mobile connection platform wakeups and network transitions", () => {
     }
   });
 
-  it("reads the path once per re-race and the network once on one wake, however many wakeups subscribers watch", async () => {
+  it("reads the path and the network once on one wake, however many wakeups subscribers watch", async () => {
     vi.useFakeTimers();
     try {
       vi.setSystemTime(new Date("2026-12-10T11:00:00.000Z"));
@@ -382,18 +382,109 @@ describe("mobile connection platform wakeups and network transitions", () => {
         }).pipe(Effect.provide(Layer.mergeAll(layerConnectivity, layerWakeups))),
       );
       try {
-        await vi.waitFor(() => expect(native.localTailnet).toHaveBeenCalledTimes(2));
+        await vi.waitFor(() => expect(native.localTailnet).toHaveBeenCalledTimes(1));
         await vi.advanceTimersByTimeAsync(5_000);
         native.localTailnet.mockClear();
         platformHooks.initialNetworkState = { isConnected: true, type: "WIFI" };
 
         await wakeFromForegroundSleep();
-        // The second subscriber's wake-watch tick may land on the next interval.
         await vi.advanceTimersByTimeAsync(2_000);
 
-        // One path read per re-race (two subscribers, two re-races), not one per re-race per subscriber.
-        expect(native.localTailnet).toHaveBeenCalledTimes(2);
+        // Both subscribers share one re-race: one path read for the wake.
+        expect(native.localTailnet).toHaveBeenCalledTimes(1);
         expect(statuses).toEqual(["online"]);
+      } finally {
+        await Effect.runPromise(Fiber.interrupt(fiber));
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("watches app state, the network and the native path once however many supervisors subscribe", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-12-11T08:00:00.000Z"));
+      const received: Array<string> = [];
+      const fiber = Effect.runFork(
+        Effect.gen(function* () {
+          const connectivity = yield* Connectivity.Connectivity;
+          const wakeups = yield* Wakeups.ConnectionWakeups;
+          // Three saved machines and the discovery registry: every one subscribes both streams.
+          for (let index = 0; index < 3; index++) {
+            yield* Effect.forkChild(Stream.runDrain(wakeups.changes));
+            yield* Effect.forkChild(Stream.runDrain(connectivity.changes));
+          }
+          yield* Effect.forkChild(Stream.runDrain(connectivity.changes));
+          yield* Stream.runForEach(wakeups.changes, (event) =>
+            Effect.sync(() => {
+              received.push(event);
+            }),
+          );
+        }).pipe(Effect.provide(Layer.mergeAll(layerConnectivity, layerWakeups))),
+      );
+      try {
+        await vi.waitFor(() => expect(native.localTailnet).toHaveBeenCalled());
+        await vi.advanceTimersByTimeAsync(5_000);
+        // One app-state listener for wakeups and one for connectivity; one expo-network listener for connectivity,
+        // one for the path tracker and one for the direct re-race; one native path monitor subscription.
+        expect(platformHooks.appStateListeners.size).toBe(2);
+        expect(platformHooks.networkListeners.size).toBe(3);
+        expect(native.addNetworkPathListener).toHaveBeenCalledTimes(1);
+        expect(native.localTailnet).toHaveBeenCalledTimes(1);
+
+        // A short background: the idle tunnels are retired once, and every subscriber still gets the wakeup.
+        for (const listener of platformHooks.appStateListeners) listener("background");
+        await vi.advanceTimersByTimeAsync(2_000);
+        native.evictPenTunnelSessions.mockClear();
+        for (const listener of platformHooks.appStateListeners) listener("active");
+        await vi.advanceTimersByTimeAsync(0);
+        await vi.waitFor(() => expect(received).toContain("application-active-probe"));
+        expect(native.evictPenTunnelSessions).toHaveBeenCalledTimes(1);
+      } finally {
+        await Effect.runPromise(Fiber.interrupt(fiber));
+      }
+      // The last subscriber leaving removes every listener.
+      expect(platformHooks.appStateListeners.size).toBe(0);
+      expect(platformHooks.networkListeners.size).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("sends one network-changed on a Wi-Fi to cellular switch, after the relay winners are forgotten", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-12-11T09:00:00.000Z"));
+      const order: Array<string> = [];
+      native.forgetRelayWinners.mockImplementation(async () => {
+        order.push("forget-relay-winners");
+      });
+      const fiber = Effect.runFork(
+        Effect.gen(function* () {
+          const wakeups = yield* Wakeups.ConnectionWakeups;
+          yield* Stream.runForEach(wakeups.changes, (event) =>
+            Effect.sync(() => {
+              order.push(event);
+            }),
+          );
+        }).pipe(Effect.provide(layerWakeups)),
+      );
+      try {
+        await vi.waitFor(() => expect(native.localTailnet).toHaveBeenCalled());
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(order).toEqual([]);
+
+        platformHooks.initialNetworkState = { isConnected: true, type: "CELLULAR" };
+        native.networkPathSummary.mockResolvedValue("cellular");
+        for (const listener of platformHooks.networkListeners) listener({ isConnected: true, type: "CELLULAR" });
+        await vi.advanceTimersByTimeAsync(0);
+        // The switch wakes at once (no 1.5 s re-race debounce), and only after the relay winners are forgotten.
+        await vi.waitFor(() => expect(order).toEqual(["forget-relay-winners", "network-changed"]));
+
+        // The re-race does not send the same change a second time once its debounce settles.
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(order).toEqual(["forget-relay-winners", "network-changed"]);
       } finally {
         await Effect.runPromise(Fiber.interrupt(fiber));
       }
