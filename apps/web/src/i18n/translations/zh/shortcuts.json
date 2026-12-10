@@ -1,6 +1,7 @@
 {
   "shortcuts.command.settingsOpen": "设置：打开",
   "shortcuts.command.shortcutsHelp": "快捷键：显示速查表",
+  "shortcuts.help.builtin.browserHardReload": "硬重载浏览器页面",
   "shortcuts.help.builtin.forceReload": "强制重新加载",
   "shortcuts.help.builtin.newLine": "插入换行",
   "shortcuts.help.builtin.reload": "重新加载",

@@ -1,7 +1,7 @@
 # P3-B built-in browser, slice 1 (docs/lanes/PART3.md P3-B; devlog/_plan/261129_p3b-browser-slice1/010_plan.md D6-D8).
 # v1 @ 916b5ccc1b2, verbatim. The address row (Back/Forward/Refresh-Stop + address bar), the page slot in the panel and the
 # app-level <webview> hosting. Seams for what talks to v1's server/RPC live under apps/web/src/v1/seam/ (headers name them).
-apps/web/src/components/preview/PreviewChromeRow.tsx
+adapted:apps/web/src/components/preview/PreviewChromeRow.tsx aa0294692671b1d4f118db5ea3333b319c9d15ca1d069778d181cc208def3f06  # GOAT 2: Shift+Click on Refresh hard-reloads (optional onHardReload)
 apps/web/src/components/preview/PreviewAddressBar.tsx
 apps/web/src/components/preview/browserAddressDraftStore.ts
 apps/web/src/components/preview/browserAddressSuggestions.ts

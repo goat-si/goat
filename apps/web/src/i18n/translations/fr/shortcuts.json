@@ -1,6 +1,7 @@
 {
   "shortcuts.command.settingsOpen": "Paramètres : Ouvrir",
   "shortcuts.command.shortcutsHelp": "Raccourcis : Afficher l’aide-mémoire",
+  "shortcuts.help.builtin.browserHardReload": "Actualiser complètement la page du navigateur",
   "shortcuts.help.builtin.forceReload": "Forcer le rechargement",
   "shortcuts.help.builtin.newLine": "Insérer un saut de ligne",
   "shortcuts.help.builtin.reload": "Recharger",

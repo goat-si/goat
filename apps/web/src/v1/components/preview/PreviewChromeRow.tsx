@@ -24,6 +24,8 @@ interface Props extends Omit<PreviewAddressBarProps, "disabled" | "inputRef"> {
   onBack: () => void;
   onForward: () => void;
   onRefresh: () => void;
+  /** GOAT 2: Shift+Click on Refresh hard-reloads, as in a web browser; without it Shift+Click refreshes. */
+  onHardReload?: (() => void) | undefined;
   /** Present only where Stop reaches the page; otherwise the button refreshes while loading. */
   onStopLoading?: (() => void) | undefined;
   onSubmit: (url: string) => void;
@@ -62,6 +64,7 @@ export function PreviewChromeRow({
   onBack,
   onForward,
   onRefresh,
+  onHardReload,
   onStopLoading,
   onSubmit,
   onInvalidInput,
@@ -137,7 +140,13 @@ export function PreviewChromeRow({
                 <Button
                   variant="ghost"
                   size="icon-xs"
-                  onClick={refreshDisabled ? NOOP : stoppable ? onStopLoading : onRefresh}
+                  onClick={
+                    refreshDisabled
+                      ? NOOP
+                      : stoppable
+                        ? onStopLoading
+                        : (event) => (event.shiftKey && onHardReload ? onHardReload() : onRefresh())
+                  }
                   disabled={refreshDisabled}
                   aria-label={stoppable ? "Stop" : "Refresh"}
                   type="button"
