@@ -37,20 +37,17 @@ vi.mock("../../state/workspace", async () => {
   const { Atom, AtomRegistry } = await import("effect/reactivity");
   atoms.registry = AtomRegistry.make();
   atoms.environments = Atom.make<ReadonlyArray<{ environmentId: string; connectionState: string }>>([]).pipe(Atom.keepAlive);
+  atoms.hotShell = Atom.make<ReadonlyArray<unknown>>([]).pipe(Atom.keepAlive);
   atoms.ready = Atom.make(true).pipe(Atom.keepAlive);
   atoms.connection = Atom.make({ connectionState: "ready", connectionError: null }).pipe(Atom.keepAlive);
   const environmentsAtom = atoms.environments as Atom.Atom<ReadonlyArray<{ environmentId: string; connectionState: string }>>;
   return {
     workspaceConnections: { environmentsAtom },
+    hotShellEnvironmentsAtom: atoms.hotShell,
     useConnectionsReady: () => useAtomValue(atoms.ready as Atom.Atom<boolean>),
     useWorkspaceEnvironments: () => useAtomValue(environmentsAtom),
     useWorkspaceConnectionState: () => useAtomValue(atoms.connection as Atom.Atom<{ connectionState: string; connectionError: null }>),
   };
-});
-vi.mock("../../state/shell", async () => {
-  const { Atom } = await import("effect/reactivity");
-  atoms.hotShell = Atom.make<ReadonlyArray<unknown>>([]).pipe(Atom.keepAlive);
-  return { hotShellEnvironmentsAtom: atoms.hotShell };
 });
 vi.mock("../../components/ui/Dialog", () => ({ alert: vi.fn() }));
 vi.mock("@goat/shared/goatConnect", () => ({ isGoatConnectEnabled: () => false }));

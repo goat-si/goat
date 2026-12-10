@@ -170,9 +170,15 @@ describe("offline cache", () => {
     cache.writeText("art_a", "artv_1", "sha1", "text of art_a", 100);
     // A list cut at the page cap leaves out artifacts that still exist on the machine.
     cache.writeList([record("art_b", "B", 1)], 200, { complete: false });
-    expect(cache.readList()?.value).toEqual([record("art_b", "B", 1)]);
+    // They stay listed offline (after what the read returned), so their copies stay reachable and prunable.
+    expect(cache.readList()?.value).toEqual([record("art_b", "B", 1), record("art_a", "A", 1)]);
     expect(cache.readDetail("art_a")?.value).toEqual(detailOf("art_a"));
     expect(cache.readText("art_a", "artv_1", "sha1")?.value).toBe("text of art_a");
+    // A later complete read that still leaves art_a out removes its copies.
+    cache.writeList([record("art_b", "B", 1)], 300, { complete: true });
+    expect(cache.readList()?.value).toEqual([record("art_b", "B", 1)]);
+    expect(cache.readDetail("art_a")).toBeNull();
+    expect(cache.readText("art_a", "artv_1", "sha1")).toBeNull();
   });
 
   it("survives a store that throws", () => {

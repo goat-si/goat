@@ -9,12 +9,12 @@ import { useSafeGT } from "../i18n/safeGT";
 import { useConnectionController } from "../features/connection/useConnectionController";
 import { environmentPresentations } from "./presentation";
 import {
+  hotShellEnvironmentsAtom,
   useConnectionsReady,
   useWorkspaceConnectionState,
   useWorkspaceEnvironments,
   workspaceConnections,
 } from "./workspace";
-import { hotShellEnvironmentsAtom } from "./shell";
 import type { SavedRemoteConnection } from "../lib/connection";
 import { appAtomRegistry } from "./atom-registry";
 import type { ConnectedEnvironmentSummary, EnvironmentRuntimeState } from "./remote-runtime-types";

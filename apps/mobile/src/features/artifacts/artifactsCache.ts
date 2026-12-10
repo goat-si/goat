@@ -79,15 +79,16 @@ export function createArtifactCache(kv: HotShellKvStore, environmentId: string):
     writeList: (list, now, options) =>
       safe(() => {
         const listed = new Set(list.map((record) => record.artifactId));
-        // A list cut at the page cap leaves out artifacts that still exist: it removes nothing.
-        const gone = new Set(
-          options?.complete === true
-            ? (read<ReadonlyArray<ArtifactRecord>>(listKey)?.value ?? [])
-                .map((record) => record.artifactId)
-                .filter((id) => !listed.has(id))
-            : [],
+        const unlisted = (read<ReadonlyArray<ArtifactRecord>>(listKey)?.value ?? []).filter(
+          (record) => !listed.has(record.artifactId),
         );
-        kv.setStringSync(listKey, JSON.stringify({ value: list, savedAtMs: now }));
+        const complete = options?.complete === true;
+        // A list cut at the page cap leaves out artifacts that still exist: it removes nothing and keeps them listed
+        // after what it returned, so their copies stay reachable offline and a later complete read can still drop them.
+        const stored = complete ? list : [...list, ...unlisted];
+        kv.setStringSync(listKey, JSON.stringify({ value: stored, savedAtMs: now }));
+        if (!complete) return;
+        const gone = new Set(unlisted.map((record) => record.artifactId));
         if (gone.size === 0) return;
         for (const id of gone) kv.deleteKeySync(detailKey(id));
         const index = parse<TextIndex>(kv.getStringSync(indexKey))?.keys ?? [];
