@@ -46,7 +46,7 @@ async fn window_open_becomes_a_managed_popup_tab() {
         let body = if path == "/opener" {
             "<html><body><script>window.open('/child?code=s3cret#frag');document.title='opened'</script>opener</body></html>"
         } else if path.starts_with("/child") {
-            "<html><head><title>Child</title></head><body>child page<script>setTimeout(function () { window.open('/grandchild'); }, 0)</script></body></html>"
+            "<html><head><title>Child</title></head><body>child page<script>window.open('/grandchild')</script></body></html>"
         } else {
             "<html><head><title>Grand</title></head><body>grandchild page</body></html>"
         };
