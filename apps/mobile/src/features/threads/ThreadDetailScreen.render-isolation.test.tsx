@@ -458,3 +458,24 @@ it("measures feed and composer when the screen receives tool progress", async ()
     await act(async () => root.unmount());
   }
 });
+
+it("the stable composer callback invokes the latest committed handler", async () => {
+  const { useStableComposerEvent } = await import("./useStableComposerEvent");
+  const received: number[] = [];
+  function Harness({ value }: { value: number }) {
+    const onClick = useStableComposerEvent(() => received.push(value));
+    return createElement("button", { onClick }, "send");
+  }
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(createElement(Harness, { value: 1 })));
+    await act(async () => root.render(createElement(Harness, { value: 2 })));
+    const button = container.querySelector("button");
+    expect(button).not.toBeNull();
+    await act(async () => button?.click());
+    expect(received).toEqual([2]);
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
