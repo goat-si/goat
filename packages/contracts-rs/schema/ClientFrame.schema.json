@@ -13872,6 +13872,36 @@
     },
     {
       "additionalProperties": false,
+      "description": "Install the pinned, SHA-256 verified computer use driver on this host (Settings >\nComputer use > Install driver), the same step as `goat2 computer-use install-driver` there.\nOffered where `computerUsePermissions.driverState` is `not_installed`. Idempotent: an\ninstalled, verified driver is verified again and kept. It never turns computer use on and\nnever grants an OS permission. Answer: `command_result` with `computerUseDriverInstall`;\nrefused with `not_available` where this host cannot install one. A keyed write for UI\nclients only: never offered to agents, desktop-only for phones. With `machine` (only when\n`host_status.remoteComputerUse`) it installs on that Pen-linked machine, with the same\ntrust as starting a thread there. Closed, with one fixed error that never echoes input.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Settings > Computer use for another Pen-linked machine."
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "computer_use_install_driver",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
       "description": "Reserved read: identical repeats rerun, never replay. Other commands or arguments under\nthe key yield idempotency_conflict. Answer: computerUseApps, or not_available.",
       "properties": {
         "clientRequestId": {

@@ -216,6 +216,9 @@ impl ClientFrame {
             | Self::ComputerUsePermissions {
                 client_request_id, ..
             }
+            | Self::ComputerUseInstallDriver {
+                client_request_id, ..
+            }
             | Self::AnswerPhonePairing {
                 client_request_id, ..
             }

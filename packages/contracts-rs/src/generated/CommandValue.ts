@@ -23,6 +23,7 @@ import type { CodeJoinResult } from "./CodeJoinResult.ts";
 import type { CodeJoinStarted } from "./CodeJoinStarted.ts";
 import type { ComputerUseApps } from "./ComputerUseApps.ts";
 import type { ComputerUseControlState } from "./ComputerUseControlState.ts";
+import type { ComputerUseDriverInstall } from "./ComputerUseDriverInstall.ts";
 import type { ComputerUsePermissions } from "./ComputerUsePermissions.ts";
 import type { DesktopAppsListing } from "./DesktopAppsListing.ts";
 import type { DevImportReport } from "./DevImportReport.ts";
@@ -205,6 +206,11 @@ desktopApps?: DesktopAppsListing,
  * `computer_use_permissions` (C5-38). Absent-only; null is invalid.
  */
 computerUsePermissions?: ComputerUsePermissions,
+/**
+ * `computer_use_install_driver`: the verified driver now in place. Absent-only; null is
+ * invalid.
+ */
+computerUseDriverInstall?: ComputerUseDriverInstall,
 /**
  * Result of `stop_computer_use` and `resume_computer_use`. Absent-only; null is invalid.
  */
