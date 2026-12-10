@@ -7,6 +7,50 @@ use serde_json::Value;
 use super::{Call, Optional, V1Provider, V1Result};
 use crate::forge::ForgeError;
 
+/// `review-hunks.ts:7-26`: bound optional hunk metadata without dropping comments.
+pub(crate) fn bound_review_hunks(activity: &mut Value) -> Result<(), ForgeError> {
+    let Some(object) = activity.as_object_mut() else {
+        return Ok(());
+    };
+    let mut budget = 128 * 1024usize;
+    for key in ["reviewThreads", "overviewThreads"] {
+        let Some(threads) = object.get_mut(key).and_then(Value::as_array_mut) else {
+            continue;
+        };
+        for thread in threads {
+            let Some(comments) = thread.get_mut("comments").and_then(Value::as_array_mut) else {
+                continue;
+            };
+            for comment in comments {
+                let Some(comment) = comment.as_object_mut() else {
+                    continue;
+                };
+                let Some(hunk) = comment.get("diffHunk").and_then(Value::as_str) else {
+                    continue;
+                };
+                let size = if hunk.len() > 8192 {
+                    None
+                } else {
+                    Some(
+                        serde_json::to_string(hunk)
+                            .map_err(|_| ForgeError::Transport)?
+                            .len()
+                            + 96,
+                    )
+                };
+                if size.is_none_or(|size| size > budget) {
+                    comment.remove("diffHunk");
+                    comment.remove("originalStartLine");
+                    comment.remove("originalLine");
+                } else if let Some(size) = size {
+                    budget -= size;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Complete each review and overview thread, retaining the provider result's other fields.
 pub(crate) async fn timeline<P: V1Provider>(
     provider: &P,
@@ -302,5 +346,20 @@ mod tests {
             scoped_commit(&provider, &call(), 1, "abcdef0").await,
             Err(ForgeError::NotFound.into())
         );
+    }
+
+    #[test]
+    fn bound_hunks_keeps_comments_and_malformed_hunks() {
+        let mut activity = json!({"reviewThreads":[{"comments":[
+            {"id":"1", "diffHunk":"x".repeat(8193), "originalLine":3, "originalStartLine":2},
+            {"id":"2", "diffHunk":42}, {"id":"3", "diffHunk":"short"}
+        ]}]});
+        bound_review_hunks(&mut activity).unwrap();
+        let comments = activity["reviewThreads"][0]["comments"].as_array().unwrap();
+        assert_eq!(comments.len(), 3);
+        assert!(comments[0].get("diffHunk").is_none());
+        assert!(comments[0].get("originalLine").is_none());
+        assert_eq!(comments[1]["diffHunk"], 42);
+        assert_eq!(comments[2]["diffHunk"], "short");
     }
 }
