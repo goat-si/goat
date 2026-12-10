@@ -167,6 +167,10 @@
     "./testing/coreParity": {
       "types": "./src/testing/coreParityScenario.ts",
       "import": "./src/testing/coreParityScenario.ts"
+    },
+    "./provider-meta": {
+      "types": "./src/provider-meta/index.ts",
+      "import": "./src/provider-meta/index.ts"
     }
   },
   "scripts": {
