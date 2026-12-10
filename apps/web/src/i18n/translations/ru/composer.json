@@ -30,6 +30,7 @@
   "composer.fileSearch": "Поиск файлов",
   "composer.folderAddFailed": "Невозможно добавить папку",
   "composer.folderBusy": "Композитор занят; попробуйте еще раз, когда все будет готово.",
+  "composer.folderEphemeralHint": "Эта временная папка исчезнет. Выберите постоянную папку.",
   "composer.folderPathFailed": "Не удалось получить путь «{name}».",
   "composer.folderPathHint": "Вместо этого введите путь к папке с помощью @.",
   "composer.foldersLocalOnly": "Ссылки на папки доступны только на сервере, работающем на этом компьютере.",

@@ -30,6 +30,7 @@
   "composer.fileSearch": "ファイル検索",
   "composer.folderAddFailed": "フォルダーを追加できません",
   "composer.folderBusy": "作曲家は忙しいです。準備ができたらもう一度試してください。",
+  "composer.folderEphemeralHint": "この一時フォルダーは消去されます。代わりに保存先のフォルダーを選択してください。",
   "composer.folderPathFailed": "「{name}」のパスを取得できませんでした",
   "composer.folderPathHint": "代わりに @ を使用してフォルダー パスを入力します。",
   "composer.foldersLocalOnly": "フォルダーは、このコンピューター上で実行されているサーバー上でのみ参照できます",

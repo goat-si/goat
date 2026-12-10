@@ -30,6 +30,7 @@
   "composer.fileSearch": "Busca de arquivos",
   "composer.folderAddFailed": "Não foi possível adicionar a pasta",
   "composer.folderBusy": "O compositor está ocupado; tente novamente quando estiver pronto.",
+  "composer.folderEphemeralHint": "Esta pasta temporária desaparecerá. Escolha uma pasta permanente.",
   "composer.folderPathFailed": "Não foi possível obter o caminho de \"{name}\"",
   "composer.folderPathHint": "Digite o caminho da pasta com @.",
   "composer.foldersLocalOnly": "As pastas só podem ser referenciadas em um servidor em execução neste computador",

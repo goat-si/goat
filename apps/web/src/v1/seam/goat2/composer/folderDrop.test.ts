@@ -7,6 +7,16 @@ afterEach(() => vi.unstubAllGlobals());
 describe("droppedFolderChip", () => {
   const folder = new File([], "folder");
 
+  it("rejects ephemeral folders", () => {
+    vi.stubGlobal("window", { goat2Desktop: { getPathForFile: () => "/var/folders/ab/cd/T/TemporaryItems/NSIRD_x/folder" } });
+    expect(droppedFolderChip(folder)).toBeNull();
+  });
+
+  it("keeps network-share folders as directory mentions", () => {
+    vi.stubGlobal("window", { goat2Desktop: { getPathForFile: () => "\\\\server\\share\\folder" } });
+    expect(droppedFolderChip(folder)?.attrs.path).toBe("\\\\server\\share\\folder");
+  });
+
   it("uses the native path to construct a directory mention", () => {
     vi.stubGlobal("window", { goat2Desktop: { getPathForFile: () => "/work/My folder" } });
     expect(droppedFolderChip(folder)).toEqual({
@@ -42,5 +52,15 @@ it("reports remote, missing path, and busy editor errors", () => {
   vi.stubGlobal("window", { goat2Desktop: { getPathForFile: () => "/repo/folder" } });
   addComposerFolders({ folders: [folder], editor: null });
   expect(toast).toHaveBeenLastCalledWith(expect.objectContaining({ title: "Unable to add folder" }));
+  toast.mockRestore();
+});
+
+it("explains why a temporary folder cannot be added", () => {
+  const toast = vi.spyOn(toastManager, "add").mockImplementation(() => "test");
+  vi.stubGlobal("window", { goat2Desktop: { getPathForFile: () => "/var/folders/ab/cd/T/TemporaryItems/NSIRD_x/folder" } });
+  const editor = { focusAtEnd: vi.fn(), insertChips: vi.fn() };
+  addComposerFolders({ folders: [new File([], "folder")], editor });
+  expect(editor.insertChips).not.toHaveBeenCalled();
+  expect(toast).toHaveBeenCalledWith(expect.objectContaining({ description: "This temporary folder will disappear. Choose a permanent folder instead." }));
   toast.mockRestore();
 });

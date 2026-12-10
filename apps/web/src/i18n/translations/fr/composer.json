@@ -30,6 +30,7 @@
   "composer.fileSearch": "Recherche de fichiers",
   "composer.folderAddFailed": "Impossible d'ajouter un dossier",
   "composer.folderBusy": "Le compositeur est occupé ; réessayez une fois qu'il est prêt.",
+  "composer.folderEphemeralHint": "Ce dossier temporaire va disparaître. Choisissez plutôt un dossier permanent.",
   "composer.folderPathFailed": "Impossible d'obtenir le chemin de \"{name}\"",
   "composer.folderPathHint": "Tapez plutôt le chemin du dossier avec @.",
   "composer.foldersLocalOnly": "Les dossiers ne peuvent être référencés que sur un serveur exécuté sur cet ordinateur",

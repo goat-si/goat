@@ -88,6 +88,17 @@ afterEach(() => {
 });
 
 describe("ComposerPromptEditor + V1ThreadComposer (TipTap rich composer integration)", () => {
+  it("attaches a pasted file without inserting its ephemeral path", () => {
+    const files = vi.fn();
+    const changes = vi.fn();
+    act(() => root.render(createElement(ComposerPromptEditor, { value: "", placeholder: "Message", onChange: changes, onSubmit: () => {}, onPasteFiles: files })));
+    const file = new File(["x"], "file.png", {type: "image/png"});
+    const paste = createClipboardEvent({ plain: "/var/folders/ab/cd/T/TemporaryItems/NSIRD_x/file.png", files: [file] });
+    act(() => host.querySelector('[contenteditable="true"]')!.dispatchEvent(paste));
+    expect(paste.defaultPrevented).toBe(true);
+    expect(files).toHaveBeenCalledWith([file]);
+    expect(changes).not.toHaveBeenCalled();
+  });
   it("stacks pasted thread links as removable thread chips that send as thread references", async () => {
     let handle: ComposerEditorHandle | null = null;
     const records: unknown[] = [];

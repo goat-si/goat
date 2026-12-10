@@ -30,6 +30,7 @@
   "composer.fileSearch": "Búsqueda de archivos",
   "composer.folderAddFailed": "No se puede agregar la carpeta",
   "composer.folderBusy": "El compositor está ocupado; Inténtalo de nuevo una vez que esté listo.",
+  "composer.folderEphemeralHint": "Esta carpeta temporal desaparecerá. Elige una carpeta permanente.",
   "composer.folderPathFailed": "No se pudo obtener la ruta de \"{name}\"",
   "composer.folderPathHint": "Escriba la ruta de la carpeta con @ en su lugar.",
   "composer.foldersLocalOnly": "Solo se puede hacer referencia a las carpetas en un servidor que se ejecuta en esta computadora",

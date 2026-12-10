@@ -30,6 +30,7 @@
   "composer.fileSearch": "파일 검색",
   "composer.folderAddFailed": "폴더를 추가하지 못했어요",
   "composer.folderBusy": "입력창을 사용하는 중이에요. 준비가 되면 다시 시도해 주세요.",
+  "composer.folderEphemeralHint": "임시 폴더는 곧 사라져요. 영구 폴더를 선택해 주세요.",
   "composer.folderPathFailed": "\"{name}\"의 경로를 가져오지 못했어요",
   "composer.folderPathHint": "대신 @와 함께 폴더 경로를 입력해 주세요.",
   "composer.foldersLocalOnly": "이 컴퓨터에서 실행 중인 서버에서만 폴더를 참조할 수 있어요",

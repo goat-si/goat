@@ -191,7 +191,7 @@ pub enum UserInput {
     LocalImage {
         path: PathBuf,
     },
-    /// An image by URL; GOAT sends attachments as data URLs (v1 CodexAdapterV2.ts:2656-2659).
+    /// An image by URL.
     Image {
         url: String,
     },

@@ -30,6 +30,7 @@
   "composer.fileSearch": "Dateisuche",
   "composer.folderAddFailed": "Ordner konnte nicht hinzugefügt werden",
   "composer.folderBusy": "Der Komponist ist beschäftigt; Versuchen Sie es erneut, sobald es fertig ist.",
+  "composer.folderEphemeralHint": "Dieser temporäre Ordner wird gelöscht. Wählen Sie stattdessen einen dauerhaften Ordner.",
   "composer.folderPathFailed": "Der Pfad von „{name}“ konnte nicht ermittelt werden.",
   "composer.folderPathHint": "Geben Sie stattdessen den Ordnerpfad mit @ ein.",
   "composer.foldersLocalOnly": "Auf Ordner kann nur auf einem Server verwiesen werden, der auf diesem Computer ausgeführt wird",

@@ -6,6 +6,7 @@ import {
   cyrb53Bytes,
   deduplicateAttachmentBatch,
   isMacOsEphemeralDragTempPath,
+  isOnlyMacOsEphemeralTempPaths,
   isUncOrNetworkPath,
   summarizeComposerContextBudget,
 } from "./composerAttachmentPolicy.ts";
@@ -39,6 +40,17 @@ describe("cyrb53 and attachment deduplication", () => {
 });
 
 describe("classifyLocalDropPath (zero-copy workspace vs drag-temp / UNC / remote)", () => {
+  it("blocks ephemeral folders", () => {
+    expect(classifyLocalDropPath({filePath: "/var/folders/ab/cd/T/TemporaryItems/NSIRD_x/folder", workspaceCwd: null, isRemoteThread: false, isDirectory: true})).toEqual({kind: "blocked_ephemeral_folder", reason: "ephemeral_drag_temp"});
+  });
+
+  it("recognizes only absolute ephemeral paths and local file URLs", () => {
+    const path = "/var/folders/ab/cd/T/TemporaryItems/NSIRD_x/my file.png";
+    expect(isOnlyMacOsEphemeralTempPaths(` ${path} \nfile:///var/folders/ab/cd/T/TemporaryItems/NSIRD_x/my%20file.png`)).toBe(true);
+    for (const text of ["", " ", "/work/file.png", "/var/folders/ab/cd/T/TemporaryItems/other/file", `${path}\nhello`, "TemporaryItems/NSIRD_x/file", "file://remote/var/folders/ab/cd/T/TemporaryItems/NSIRD_x/file", "file:///var/folders/ab/cd/T/TemporaryItems/NSIRD_x/%ZZ"]) {
+      expect(isOnlyMacOsEphemeralTempPaths(text)).toBe(false);
+    }
+  });
   it("routes local workspace non-media files to zero-copy workspace references with strict boundary checks", () => {
     expect(
       classifyLocalDropPath({
