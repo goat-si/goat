@@ -141,16 +141,30 @@ it("collapses once on Send, straight to one line, when the editor reports its si
   expect(timingsPerSharedValue()).toEqual([1, 1, 1]);
 });
 
-it("keeps the rise in flight when a new line only changes the heights", async () => {
+it("retimes only the heights when a new line keeps the composer expanded", async () => {
   const hook = await mountRisenThreeLineDraft();
 
   await hook.reportContentSize(BODY.lineHeight * 4);
   await advanceFrames(2);
 
-  // The editor and the pill grow; the rise has the same destination and keeps going.
+  // The editor and the pill grow; the rise keeps its destination and is not started again.
   expect(timings.map((timing) => timing.target)).toEqual([
     BODY.lineHeight * 4 + 2 * INSET,
     BODY.lineHeight * 4 + 2 * INSET + 52,
   ]);
+});
+
+it("still finishes the rise when a collapse is undone before it starts", async () => {
+  const hook = await mountRisenThreeLineDraft();
+
+  // Clearing and restoring the draft inside the two-frame wait cancels the collapse.
+  await hook.rerender("");
+  expect(hook.current.isWide).toBe(false);
+  await hook.rerender("one\ntwo\nthree");
+  await advanceFrames(2);
+  await act(async () => finishers.splice(0).forEach((finish) => finish(true)));
+
+  expect(hook.current.isExpanded).toBe(true);
+  expect(hook.current.isWide).toBe(true);
 });
 

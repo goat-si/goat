@@ -32,8 +32,11 @@ or placeholder sliding in late. Reported on a real iPhone (IMG_3320): right afte
   control is absolutely positioned (`floating-working-control.tsx`) and the cards above the composer
   grow upward from a bottom-anchored overlay, so neither moves the pill. `useSettledComposerHeight`
   (`ComposerSlot.tsx`) commits one screen render 220 ms after the pill stops; with (2) fixed the
-  pill stops sooner and that render happens once. `KeyboardStickyView` translation and the bottom
-  inset are unchanged by Send.
+  pill stops sooner and that render happens once. Send does dismiss the keyboard
+  (`ThreadDetailScreen.tsx` `handleSendMessage`), and `KeyboardStickyView` carries the pill down
+  with it; that drop is intended and follows the keyboard curve. Its offset and the composer's bottom
+  inset do not change on Send. GOAT 1's `useCompactComposerEditor.ts` has the same stale size and
+  joint effect, so this is lifted behavior, not a GOAT 2 regression.
 
 ## Decisions
 
@@ -51,7 +54,10 @@ or placeholder sliding in late. Reported on a real iPhone (IMG_3320): right afte
 - RED on `079b148782`: `apps/mobile/src/features/threads/useCompactComposerEditor.send.test.tsx`
   (iOS path, manual animation frames) failed 2/2: the stale 80 target and the restarts above; a
   fourth-line growth also restarted the rise (`[102, 154, 1]`).
-- GREEN on the branch: same file 2/2, with the existing `useCompactComposerEditor.test.tsx`.
+- GREEN on the branch: same file 3/3 (the third covers a collapse undone inside the two-frame wait,
+  which must still finish the rise), with the existing `useCompactComposerEditor.test.tsx`.
+- Independent review: Codex `gpt-6.1-terra` xhigh, round 1 APPROVE at `4457f2a0bf`, no P0/P1; its
+  two P2s (a test name, the keyboard sentence above) are fixed in the next commit.
 - Gates on the final head are listed in the PR description.
 - NOT RUN: iOS Simulator / Android emulator run and the PR simulator screenshot (the lane host has
   neither; a maintainer boots the head for the PR Evidence check).
