@@ -1,0 +1,252 @@
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
+import { describe, expect, it } from "vite-plus/test";
+
+/**
+ * Freeze guard (mobile freeze audit, docs/design/devlog/2026-12-10-mobile-freeze-exhaustive-audit.md).
+ *
+ * The app froze on every foreground resume because one GoatPen AsyncFunction waited in Go on Expo's default
+ * AsyncFunction queue: one serial queue for every module on iOS (expo-modules-core AsyncFunctionDefinition.swift)
+ * and one thread on Android (AppContext.kt), shared with SQLite, SecureStore, expo-network and FileSystem. A sync
+ * Function runs on the JS thread and a view's AsyncFunction on the main thread. So:
+ *
+ * 1. Every native entry point in apps/mobile/modules records the thread it runs on and why it cannot stall it.
+ *    A new or moved entry fails here until it is reviewed. GoatPen has its own, stricter guard
+ *    (modules/goat-pen/native-queue.test.ts) and is left to it.
+ * 2. No module source blocks a thread on purpose (main-queue sync, runBlocking, sleeps, semaphores, latches).
+ * 3. Code highlighting expands every line into token objects on the JS thread: each caller is listed with the
+ *    bound that keeps it small.
+ */
+
+const MOBILE_ROOT = NodePath.resolve(__dirname, "..");
+const MODULES_ROOT = NodePath.join(MOBILE_ROOT, "modules");
+const SELF_GUARDED_MODULES = new Set(["goat-pen"]);
+
+const KNOWN_P2 = "known P2, mobile freeze audit 2026-12-10";
+const MAIN_UI = "UIKit or Android view work that must run on main, constant time";
+const VIEW_MAIN = "view function: runs on main";
+const SHOWCASE = "showcase capture builds only (launch arguments and the scene file the runner writes)";
+
+/** "<module>/<platform> <thread> <name>" for every native entry point, with why it cannot stall that thread. */
+const REVIEWED_NATIVE_ENTRIES: Readonly<Record<string, string>> = {
+  "goat-agent-notifications/android sync configure": `${KNOWN_P2}: NotificationManager binder calls and SharedPreferences under AgentNotifications' monitor on the JS thread, on push registration only`,
+  "goat-agent-notifications/android sync clear": `${KNOWN_P2}: cancels notifications and clears preferences on the JS thread, on sign-out only`,
+  "goat-agent-notifications/android sync showShowcaseActivity": SHOWCASE,
+  "goat-agent-notifications/android sync postLocalAlert": `${KNOWN_P2}: creates the channel and schedules one notification on the JS thread, per GOAT Bot alert`,
+  "goat-agent-notifications/android sync setThreadOnScreen": "writes one volatile field",
+  "goat-agent-notifications/android sync openLiveUpdateSettings": "startActivity from a Settings tap",
+  "goat-composer-editor/android async-shared-queue writeContextClipboard": `${KNOWN_P2}: parses the copied fragment and sets the clipboard on the shared queue, per copy action (owned by the composer lane)`,
+  "goat-composer-editor/android view-async-main focus": VIEW_MAIN,
+  "goat-composer-editor/android view-async-main blur": VIEW_MAIN,
+  "goat-composer-editor/android view-async-main setSelection": VIEW_MAIN,
+  "goat-composer-editor/ios async-main writeContextClipboard": "one UIPasteboard write per copy action",
+  "goat-composer-editor/ios view-async-main focus": VIEW_MAIN,
+  "goat-composer-editor/ios view-async-main blur": VIEW_MAIN,
+  "goat-composer-editor/ios view-async-main setSelection": VIEW_MAIN,
+  "goat-highlights/android sync tokenize": "the native lexer takes about 4 ms per MiB; what callers expand is bounded (HIGHLIGHT_CALLERS below)",
+  "goat-highlights/ios sync tokenize": "the native lexer takes about 4 ms per MiB; what callers expand is bounded (HIGHLIGHT_CALLERS below)",
+  "goat-native-controls/android async-main setNavigationBarStyle": MAIN_UI,
+  "goat-native-controls/android sync is24HourFormat": "reads one system setting",
+  "goat-native-controls/android async-shared-queue openFile": `${KNOWN_P2}: canonicalFile and isFile on the shared queue before startActivity, when the user opens a download`,
+  "goat-native-controls/android sync getShowcasePairingUrl": SHOWCASE,
+  "goat-native-controls/android sync getShowcaseScene": SHOWCASE,
+  "goat-native-controls/android sync getShowcaseTheme": SHOWCASE,
+  "goat-native-controls/android sync prepareShowcaseCapture": SHOWCASE,
+  "goat-native-controls/android sync markShowcaseReady": SHOWCASE,
+  "goat-native-controls/ios async-main presentVideo": MAIN_UI,
+  "goat-native-controls/ios async-main presentFile": MAIN_UI,
+  "goat-native-controls/ios async-main presentFiles": MAIN_UI,
+  "goat-native-controls/ios sync isFilePreviewFinished": "reads one field under a lock that is held only to read or write it",
+  "goat-native-controls/ios async-main updateFile": MAIN_UI,
+  "goat-native-controls/ios async-main shareFileFromSource": MAIN_UI,
+  "goat-native-controls/ios async-main dismissVideo": MAIN_UI,
+  "goat-native-controls/ios async-main releaseVideoAudioSession": "AVAudioSession deactivation, only when inline playback left it active",
+  "goat-native-controls/ios async-main dismissFile": MAIN_UI,
+  "goat-native-controls/ios async-main applyShowcaseOrientation": SHOWCASE,
+  "goat-native-controls/ios async-main getInterfaceOrientation": MAIN_UI,
+  "goat-native-controls/ios async-main isProtectedDataAvailable": MAIN_UI,
+  "goat-native-controls/ios sync getShowcasePairingUrl": SHOWCASE,
+  "goat-native-controls/ios sync getShowcaseScene": SHOWCASE,
+  "goat-native-controls/ios sync getShowcaseTheme": SHOWCASE,
+  "goat-native-controls/ios sync getShowcaseOrientation": SHOWCASE,
+  "goat-native-controls/ios sync prepareShowcaseCapture": SHOWCASE,
+  "goat-native-controls/ios async-concurrent markShowcaseReady": SHOWCASE,
+  "goat-review-diff/android view-async-main scrollToFile": VIEW_MAIN,
+  "goat-review-diff/android view-async-main scrollToTop": VIEW_MAIN,
+  "goat-review-diff/android view-async-main setRowsJson": "decodes on payloadDecodeExecutor, applies on main",
+  "goat-review-diff/android view-async-main setTokensJson": "decodes on payloadDecodeExecutor, applies on main",
+  "goat-review-diff/android view-async-main setTokensPatchJson": "decodes on payloadDecodeExecutor, applies on main",
+  "goat-review-diff/ios view-async-main scrollToFile": VIEW_MAIN,
+  "goat-review-diff/ios view-async-main scrollToTop": VIEW_MAIN,
+  "goat-review-diff/ios view-async-main setRowsJson": "decodes on payloadDecodeQueue, applies on main",
+  "goat-review-diff/ios view-async-main setTokensJson": "decodes on payloadDecodeQueue, applies on main",
+  "goat-review-diff/ios view-async-main setTokensPatchJson": "decodes on payloadDecodeQueue, applies on main",
+  "goat-terminal/android view-async-main writeOutput": `${KNOWN_P2}: feeds output to the terminal and redraws on main; a large burst is one pass`,
+  "goat-terminal/ios view-async-main writeOutput": `${KNOWN_P2}: feeds output to the terminal and redraws on main; a large burst is one pass`,
+  "goat-widget-expiry/android sync schedule": `${KNOWN_P2}: SharedPreferences.apply and AlarmManager binder calls on the JS thread, per usage snapshot`,
+};
+
+/** Calls that park a thread until something else happens. */
+const BLOCKING_PRIMITIVES = [
+  /DispatchQueue\.main\.sync\b/,
+  /\brunBlocking\b/,
+  /\bThread\.sleep\(/,
+  /\busleep\(/,
+  /\bDispatchSemaphore\b/,
+  /\.waitUntilFinished\b/,
+  /\bCountDownLatch\b/,
+  /\.await\(/,
+];
+
+/** Files that lex and expand code on the JS thread (lib/highlights.ts), and the bound each keeps to. */
+const HIGHLIGHT_CALLERS: Readonly<Record<string, { readonly bound: string | null; readonly why: string }>> = {
+  "src/lib/highlights.ts": { bound: null, why: "defines them" },
+  "src/features/files/sourceHighlightingState.ts": {
+    bound: "MAX_SOURCE_HIGHLIGHT_CHARACTERS",
+    why: "an opened file past the limit stays plain",
+  },
+  "src/features/threads/markdownCodeHighlightState.ts": {
+    bound: "MAX_CHAT_HIGHLIGHT_CHARACTERS",
+    why: "inline code in the feed past the limit stays plain",
+  },
+  "src/features/threads/ReplCodeText.tsx": {
+    bound: "MAX_CHAT_HIGHLIGHT_CHARACTERS",
+    why: "a tool command past the limit stays plain",
+  },
+  "src/features/diffs/nativeReviewDiffHighlighter.ts": {
+    bound: "NATIVE_REVIEW_DIFF_VISIBLE_MAX_ROWS",
+    why: "lexes the source natively and expands visible rows only",
+  },
+  "src/features/review/highlightReviewSelectedLines.ts": {
+    bound: null,
+    why: "the lines the user selected for one review comment",
+  },
+};
+const HIGHLIGHT_CALL = /\b(?:highlightCode|highlightCommand|tokenizeCode)\(/;
+interface NativeEntry {
+  readonly key: string;
+  readonly file: string;
+  readonly line: number;
+}
+
+const SOURCE = /\.(?:swift|kt|mm|m|cpp)$/;
+const SKIP_DIR = new Set(["Vendor", "tests", "test", "ios-tests", "node_modules", "build", "go"]);
+
+function nativeSources(root: string): string[] {
+  const out: string[] = [];
+  const walk = (dir: string) => {
+    for (const entry of NodeFS.readdirSync(dir, { withFileTypes: true })) {
+      if (entry.isDirectory()) {
+        if (!SKIP_DIR.has(entry.name)) walk(NodePath.join(dir, entry.name));
+      } else if (SOURCE.test(entry.name)) out.push(NodePath.join(dir, entry.name));
+    }
+  };
+  walk(root);
+  return out.sort();
+}
+
+/** [start, end) offsets of every View(...) { ... } definition block. */
+function viewBlocks(source: string): Array<readonly [number, number]> {
+  const blocks: Array<readonly [number, number]> = [];
+  for (const match of source.matchAll(/\bView\([A-Za-z0-9_.:]+\)\s*\{/g)) {
+    let depth = 0;
+    for (let at = match.index + match[0].length - 1; at < source.length; at++) {
+      const char = source[at];
+      if (char === "{") depth++;
+      else if (char === "}" && --depth === 0) {
+        blocks.push([match.index, at + 1]);
+        break;
+      }
+    }
+  }
+  return blocks;
+}
+
+const lineOf = (source: string, offset: number) => source.slice(0, offset).split("\n").length;
+
+function nativeEntries(file: string, label: string): NativeEntry[] {
+  const source = NodeFS.readFileSync(file, "utf8");
+  const views = viewBlocks(source);
+  const inView = (offset: number) => views.some(([start, end]) => offset > start && offset < end);
+  const starts = [...source.matchAll(/\b(AsyncFunction|Function)\("([A-Za-z0-9_]+)"\)|@JS(?:\([^)]*\))?\s+(?:@MainActor\s+)?func\s+([A-Za-z0-9_]+)\(([^)]*)\)([^{]*)\{/g)];
+  return starts.map((match, index) => {
+    const block = source.slice(match.index, starts[index + 1]?.index ?? source.length);
+    let kind: string;
+    let name: string;
+    if (match[3] !== undefined) {
+      name = match[3];
+      const isAsync = /\basync\b/.test(match[5] ?? "");
+      kind = !isAsync ? "sync" : /@MainActor/.test(match[0]) ? "async-main" : "async-concurrent";
+    } else {
+      name = match[2]!;
+      if (match[1] === "Function") kind = "sync";
+      else if (inView(match.index)) kind = "view-async-main";
+      else {
+        const queue = /\}\s*\.runOnQueue\(([^)]*)\)/.exec(block)?.[1]?.trim();
+        kind = queue === undefined ? "async-shared-queue" : /^(\.main|Queues\.MAIN)$/.test(queue) ? "async-main" : "async-own-queue";
+      }
+    }
+    return { key: `${label} ${kind} ${name}`, file, line: lineOf(source, match.index) };
+  });
+}
+
+function moduleSources() {
+  return nativeSources(MODULES_ROOT).map((file) => {
+    const relative = NodePath.relative(MODULES_ROOT, file);
+    const moduleName = relative.split(NodePath.sep)[0]!;
+    const platform = relative.split(NodePath.sep).includes("ios") ? "ios" : "android";
+    return { file, relative, moduleName, platform };
+  });
+}
+
+function appSources(dir: string): string[] {
+  const out: string[] = [];
+  for (const entry of NodeFS.readdirSync(dir, { withFileTypes: true })) {
+    const path = NodePath.join(dir, entry.name);
+    if (entry.isDirectory()) out.push(...appSources(path));
+    else if (/\.tsx?$/.test(entry.name) && !/\.test(?:-support)?\.tsx?$|\.testing\.tsx?$/.test(entry.name)) out.push(path);
+  }
+  return out;
+}
+
+describe("mobile freeze guard", () => {
+  it("every native entry point outside GoatPen is reviewed for the thread it runs on", () => {
+    const found = moduleSources()
+      .filter((source) => !SELF_GUARDED_MODULES.has(source.moduleName))
+      .flatMap((source) => nativeEntries(source.file, `${source.moduleName}/${source.platform}`));
+    expect(found.length).toBeGreaterThan(40);
+    const unreviewed = found
+      .filter((entry) => REVIEWED_NATIVE_ENTRIES[entry.key] === undefined)
+      .map((entry) => `${entry.key} (${NodePath.relative(MODULES_ROOT, entry.file)}:${entry.line})`);
+    expect(unreviewed, "Add each to REVIEWED_NATIVE_ENTRIES with why it cannot stall its thread; blocking work belongs on the module's own queue").toEqual([]);
+    const keys = new Set(found.map((entry) => entry.key));
+    expect(Object.keys(REVIEWED_NATIVE_ENTRIES).filter((key) => !keys.has(key))).toEqual([]);
+  });
+
+  it("a native entry on Expo's shared queue is a known, recorded exception", () => {
+    const shared = Object.entries(REVIEWED_NATIVE_ENTRIES).filter(([key]) => key.includes(" async-shared-queue "));
+    expect(shared.filter(([, why]) => !why.startsWith(KNOWN_P2)).map(([key]) => key)).toEqual([]);
+  });
+
+  it("no module source parks a thread on purpose", () => {
+    const hits = moduleSources().flatMap((source) =>
+      NodeFS.readFileSync(source.file, "utf8")
+        .split("\n")
+        .flatMap((line, index) =>
+          BLOCKING_PRIMITIVES.some((pattern) => pattern.test(line)) ? [`${source.relative}:${index + 1}`] : [],
+        ),
+    );
+    expect(hits).toEqual([]);
+  });
+
+  it("every caller that highlights code on the JS thread is listed with its bound", () => {
+    const callers = appSources(NodePath.join(MOBILE_ROOT, "src"))
+      .filter((file) => HIGHLIGHT_CALL.test(NodeFS.readFileSync(file, "utf8")))
+      .map((file) => NodePath.relative(MOBILE_ROOT, file).split(NodePath.sep).join("/"))
+      .sort();
+    expect(callers).toEqual(Object.keys(HIGHLIGHT_CALLERS).sort());
+    for (const [file, { bound }] of Object.entries(HIGHLIGHT_CALLERS)) {
+      if (bound !== null) expect(NodeFS.readFileSync(NodePath.join(MOBILE_ROOT, file), "utf8"), file).toContain(bound);
+    }
+  });
+});
