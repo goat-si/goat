@@ -729,4 +729,3 @@ export function makeSourceControlDefinitionRegistry<D extends SourceControlDefin
     },
   };
 }
-
