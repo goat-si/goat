@@ -71,19 +71,28 @@ export function usePoolBrain(client: Partial<BrainClient> | null | undefined): P
 // hides that failover only; the next one shows again.
 const DISMISSED_KEY = "goat2.poolFailoverDismissed.v1";
 const MAX_DISMISSED = 16;
-let dismissed: readonly string[] | null = null;
+// The parsed list is kept for the stored text it came from, so another window's dismissal (or a cleared store) is read.
+let dismissed: { readonly raw: string | null; readonly ids: readonly string[] } | null = null;
 const dismissListeners = new Set<() => void>();
 
 function readDismissed(): readonly string[] {
-  if (dismissed !== null) return dismissed;
+  let raw: string | null = null;
   try {
-    const raw = typeof localStorage === "undefined" ? null : localStorage.getItem(DISMISSED_KEY);
-    const parsed: unknown = raw ? JSON.parse(raw) : [];
-    dismissed = Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === "string").slice(-MAX_DISMISSED) : [];
+    raw = typeof localStorage === "undefined" ? null : localStorage.getItem(DISMISSED_KEY);
   } catch {
-    dismissed = [];
+    // Storage blocked: only this page's dismissals count.
+    return dismissed?.ids ?? [];
   }
-  return dismissed;
+  if (dismissed !== null && dismissed.raw === raw) return dismissed.ids;
+  let ids: readonly string[] = [];
+  try {
+    const parsed: unknown = raw ? JSON.parse(raw) : [];
+    ids = Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === "string").slice(-MAX_DISMISSED) : [];
+  } catch {
+    ids = [];
+  }
+  dismissed = { raw, ids };
+  return ids;
 }
 
 export function failoverDismissed(id: string): boolean {
@@ -94,9 +103,11 @@ export function failoverDismissed(id: string): boolean {
 export function dismissFailover(id: string): void {
   const current = readDismissed();
   if (current.includes(id)) return;
-  dismissed = [...current, id].slice(-MAX_DISMISSED);
+  const ids = [...current, id].slice(-MAX_DISMISSED);
+  const raw = JSON.stringify(ids);
+  dismissed = { raw, ids };
   try {
-    localStorage.setItem(DISMISSED_KEY, JSON.stringify(dismissed));
+    localStorage.setItem(DISMISSED_KEY, raw);
   } catch {
     // Private mode or a full store: the dismissal still holds for this page.
   }
@@ -106,11 +117,6 @@ export function dismissFailover(id: string): void {
 export function subscribeFailoverDismissals(listener: () => void): () => void {
   dismissListeners.add(listener);
   return () => dismissListeners.delete(listener);
-}
-
-/** Test seam: forget the cached dismissals so a test reads localStorage again. */
-export function resetFailoverDismissalsForTest(): void {
-  dismissed = null;
 }
 
 /** The failover notice to show: the status's notice unless it was dismissed. */

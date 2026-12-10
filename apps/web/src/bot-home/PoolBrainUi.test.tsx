@@ -11,14 +11,11 @@ import { memoryStorage } from "../host/outbox.ts";
 import { BotChatTestTransport, mountWithHost } from "./botChatTestHarness.tsx";
 import { HostPoolPrimaryCard } from "./PoolPrimaryCard.tsx";
 import { HostPoolFailoverBanner } from "./PoolFailoverBanner.tsx";
-import { resetFailoverDismissalsForTest } from "./poolBrain.ts";
-
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
 let teardown: Array<() => void> = [];
 beforeEach(() => {
   localStorage.clear();
-  resetFailoverDismissalsForTest();
 });
 afterEach(() => {
   for (const fn of teardown.reverse()) fn();
@@ -161,8 +158,7 @@ describe("PoolFailoverBanner", () => {
     click(host, "[data-pool-failover-dismiss]");
     expect(host.querySelector("[data-pool-failover]")).toBeNull();
     expect(JSON.parse(localStorage.getItem("goat2.poolFailoverDismissed.v1") ?? "[]")).toEqual(["m-home:4"]);
-    // The same failover stays dismissed after a reload.
-    resetFailoverDismissalsForTest();
+    // The same failover stays dismissed (the store keeps it).
     emitStatus(transport, { poolBrain: { ...BRAIN, answering: "m-travel", failover: { ...failover } } });
     expect(host.querySelector("[data-pool-failover]")).toBeNull();
 
