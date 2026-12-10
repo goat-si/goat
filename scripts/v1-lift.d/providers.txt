@@ -118,7 +118,6 @@ apps/web/src/components/ui/draft-input.tsx
 apps/web/src/components/ui/refresh-icon.tsx
 
 # small pure pieces lifted instead of bridged
-apps/web/src/components/AnimatedHeight.tsx
 apps/web/src/components/EnvironmentMachineIcon.tsx
 apps/web/src/components/ProviderUpdateLaunchNotification.logic.ts
 apps/web/src/components/settings/FoldedSettingsSection.tsx

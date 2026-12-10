@@ -16,7 +16,10 @@ const spy = vi.hoisted(() => ({
 }));
 
 vi.mock("react-native-reanimated", () => {
-  const transition = { duration: () => ({}) };
+  const transition: { duration: () => typeof transition; reduceMotion: () => typeof transition } = {
+    duration: () => transition,
+    reduceMotion: () => transition,
+  };
   return {
     default: { View: ({ children }: { children?: ReactNode }) => <div>{children}</div> },
     FadeIn: transition,
