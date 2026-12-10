@@ -3,7 +3,7 @@ import { createElement, act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import ChatMarkdown from "../ChatMarkdown";
-import { StreamingWordReveal } from "../../../motion/StreamingWordReveal";
+import { StreamingWordReveal } from "~/seam/goat2/motion/index";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 const cleanups: Array<() => void> = [];
