@@ -1,0 +1,58 @@
+{
+  "name": "stack update closed",
+  "provider": "github",
+  "rpc": {
+    "method": "pr.run_action",
+    "params": {
+      "cwd": "/synthetic",
+      "host": "github.com",
+      "repository": "acme/web",
+      "number": 7,
+      "action": "update-branch",
+      "stackNumber": 1,
+      "expectedStackHeads": [
+        {
+          "number": 7,
+          "headSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      ]
+    },
+    "error": "transport"
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "/repos/acme/web/stacks?pull_request=7",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "application/vnd.github+json",
+          "x-github-api-version": "2022-11-28"
+        },
+        "absentHeaders": [
+          "if-none-match"
+        ]
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "number": 1,
+            "url": "https://github.com/acme/web/stacks/1",
+            "base": "main",
+            "pull_requests": [
+              {
+                "number": 7,
+                "state": "closed",
+                "head": {
+                  "ref": "feature",
+                  "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

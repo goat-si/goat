@@ -5,6 +5,12 @@ use super::super::super::{
 use crate::forge::{ForgeError, native::http::ForgeMethod};
 use serde_json::{Map, Value, json};
 
+#[path = "actions_v1_stack_rebase.rs"]
+mod rebase;
+#[cfg(test)]
+#[path = "actions_v1_stack_tests.rs"]
+mod tests;
+
 pub(super) async fn run(
     cx: &Ctx,
     params: &Value,
@@ -14,6 +20,9 @@ pub(super) async fn run(
         .get("action")
         .and_then(Value::as_str)
         .unwrap_or_default();
+    if action == "update-branch" {
+        return rebase::run(cx, params, input).await;
+    }
     if action != "merge" {
         return Err(ForgeError::Unavailable);
     }
