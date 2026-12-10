@@ -33,6 +33,9 @@ mod session_tests;
 mod settle;
 pub(super) mod state;
 mod turns;
+#[cfg(test)]
+#[path = "wakes_tests.rs"]
+mod wakes_tests;
 
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex, MutexGuard};

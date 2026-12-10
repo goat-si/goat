@@ -315,7 +315,8 @@ impl Inner {
         let mut st = self.st();
         let turn = if st.is_active(turn_id) { st.active.take() } else { None };
         let rejected = error.rejected();
-        if !taken.is_empty() && !st.closed {
+        let took_wake = !taken.is_empty();
+        if took_wake && !st.closed {
             let queue: Vec<Value> = turn.map(|turn| turn.queue.into_iter().skip(taken_count).collect()).unwrap_or_default();
             if let Some(result) = self.restore_wakes(&mut st, &mut taken, queue, rejected) {
                 return result;
@@ -323,7 +324,7 @@ impl Inner {
         }
         if !rejected {
             st.uncertain = true;
-            if !taken.is_empty() && !st.closed {
+            if took_wake && !st.closed {
                 self.broken(&mut st, "OpenCode 2 background work could not be recovered after uncertain prompt admission");
             }
         }
