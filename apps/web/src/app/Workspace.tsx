@@ -205,10 +205,10 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
   useEffect(() => {
     if (splitThreadId && splitPanelOpen) openSplitOverlay();
   }, [splitThreadId, splitPanelOpen, openSplitOverlay]);
-  useEffect(() => {
-    if (ui.mode !== "bots") closeRightPanelOverlay();
-    if (!modeHasSidebar) closeSidebarOverlay();
-  }, [closeRightPanelOverlay, closeSidebarOverlay, modeHasSidebar, ui.mode]);
+  // The bot's right-panel sheet belongs to the bots mode and the sidebar drawer to modes with a sidebar: leaving one
+  // closes it in the same render.
+  if (ui.mode !== "bots" && responsiveRightPanel.overlayHeld) closeRightPanelOverlay();
+  if (!modeHasSidebar && responsiveSidebar.overlayHeld) closeSidebarOverlay();
   const sidebarActivity = useSidebarActivityToggle();
   const sidebarActivityShortcutLabel = useSidebarActivityShortcutLabel();
   const sidebarActivityRef = useLatestRef(sidebarActivity);

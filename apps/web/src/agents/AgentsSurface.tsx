@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useRef, useState } from 'react'
 import type { BotProfile, ServerProviderEntry } from '@goat2/contracts-rs'
 import { useWebT } from '../i18n/index.ts'
 import { AgentDetail, type LoadAgentDetail } from './AgentDetail'
@@ -42,8 +42,6 @@ export function AgentsSurface({ projection, providers, bot = null, visible, onOp
   const [pending, setPending] = useState<Set<string>>(() => new Set())
   const pendingRef = useRef(new Set<string>())
   const [outcomes, setOutcomes] = useState<Map<string, { runId: string | null; result: StopResult }>>(() => new Map())
-  const mounted = useRef(true)
-  useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
   const controller = stopAgents ? new StopAgentsController(stopAgents) : null
   const entries = projection.entries
   const orderedEntries = orderAgentsForList(entries)
@@ -63,7 +61,6 @@ export function AgentsSurface({ projection, providers, bot = null, visible, onOp
     setPending(new Set(pendingRef.current))
     const response = await controller.stop(snapshot)
     snapshot.forEach(entry => pendingRef.current.delete(entry.key))
-    if (!mounted.current) return
     setPending(new Set(pendingRef.current))
     setOutcomes(previous => {
       const next = new Map(previous)

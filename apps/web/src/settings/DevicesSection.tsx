@@ -184,15 +184,17 @@ export function DevicesSection({ unavailable }: { readonly unavailable: ReactNod
   }, [client, openInviteRef]);
   useEffect(() => cancelInvite, [cancelInvite]);
   // How a pairing this view showed ended (accepted needs no line: the phone joins the list); older endings stay quiet.
-  const shown = useRef(new Set<string>());
+  // The pairings this view has shown, and the ending it last looked at: both settled during render, before the note.
+  const [shown, setShown] = useState<ReadonlySet<string>>(() => new Set(feed.pairings.map((pairing) => pairing.pairingId)));
+  const unseen = feed.pairings.filter((pairing) => !shown.has(pairing.pairingId));
+  const shownNow = unseen.length === 0 ? shown : new Set([...shown, ...unseen.map((pairing) => pairing.pairingId)]);
+  if (shownNow !== shown) setShown(shownNow);
   const lastEnd = feed.ended.at(-1);
-  // ratchet-allow react-effect-hooks -- records each pairing this view showed before the ending check below reads the set
-  useEffect(() => {
-    for (const pairing of feed.pairings) shown.current.add(pairing.pairingId);
-  }, [feed.pairings]);
-  useEffect(() => {
-    if (lastEnd !== undefined && shown.current.has(lastEnd.pairingId)) setNote(OUTCOME[lastEnd.outcome] ?? null);
-  }, [lastEnd]);
+  const [seenEnd, setSeenEnd] = useState<typeof lastEnd>(undefined);
+  if (seenEnd !== lastEnd) {
+    setSeenEnd(lastEnd);
+    if (lastEnd !== undefined && shownNow.has(lastEnd.pairingId)) setNote(OUTCOME[lastEnd.outcome] ?? null);
+  }
   // oxlint-disable-next-line goat/react-effect-budget -- clears active QR invite when host stops serving phones
   useEffect(() => { if (feed.capacity === null) setInvite(null); }, [feed.capacity]);
 
