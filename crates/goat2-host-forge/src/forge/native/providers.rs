@@ -8,8 +8,8 @@ use super::{NativeContext, NativeForgeBackend, NativeProvider};
 
 mod azure_devops;
 mod bitbucket;
-mod cursor_origin;
-mod forgejo;
+pub(crate) mod cursor_origin;
+pub(crate) mod forgejo;
 pub(crate) mod gitcafe;
 mod github;
 mod gitlab;

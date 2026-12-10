@@ -207,11 +207,17 @@ mod tests {
     async fn regular_list_matches_recorded_helper_contract() {
         use crate::forge::native::replay::{ContractFixture, run_contract};
         for recorded in [
-            include_str!("fixture-list-all.json"),
-            include_str!("fixture-list-cursor.json"),
-            include_str!("fixture-pr-list-head.json"),
-            include_str!("fixture-pr-list-head-fallback.json"),
-            include_str!("fixture-pr-list-authored.json"),
+            include_str!("../../../../../tests/fixtures/forge-contract/forgejo/pr-list-all.json"),
+            include_str!(
+                "../../../../../tests/fixtures/forge-contract/forgejo/pr-list-cursor.json"
+            ),
+            include_str!("../../../../../tests/fixtures/forge-contract/forgejo/pr-list-head.json"),
+            include_str!(
+                "../../../../../tests/fixtures/forge-contract/forgejo/pr-list-head-fallback.json"
+            ),
+            include_str!(
+                "../../../../../tests/fixtures/forge-contract/forgejo/pr-list-authored.json"
+            ),
         ] {
             let fixture = ContractFixture::parse(recorded).unwrap();
             run_contract(&fixture, "fixture-token", |target| async move {

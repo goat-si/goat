@@ -71,15 +71,29 @@ pub(super) async fn page<T: DeserializeOwned>(
     path: &str,
     limit: usize,
 ) -> V1Result<(Vec<T>, bool)> {
-    let mut rows = Vec::new();
+    let first = read_page(pool, call, path, 1).await?;
+    continue_pages(pool, call, path, limit, first).await
+}
+
+/// The rest of a list whose first page (`rows`, whether more follow) was already read. The v1
+/// provider reads several lists at once, so every first page goes out before any second page;
+/// callers read the first pages, then continue each list, to send requests in that order.
+pub(super) async fn continue_pages<T: DeserializeOwned>(
+    pool: &ClientPool,
+    call: &Call,
+    path: &str,
+    limit: usize,
+    (mut rows, mut more): (Vec<T>, bool),
+) -> V1Result<(Vec<T>, bool)> {
     let mut index = 1;
     while rows.len() < limit {
-        let (next, more) = read_page(pool, call, path, index).await?;
-        rows.extend(next);
         if !more {
             return Ok((rows, false));
         }
         index += 1;
+        let (next, next_more) = read_page(pool, call, path, index).await?;
+        rows.extend(next);
+        more = next_more;
     }
     Ok((rows, true))
 }

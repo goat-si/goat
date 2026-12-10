@@ -233,26 +233,28 @@ impl ForgejoProvider {
 
     /// `getChangeRequestActivity`, `ForgejoPullRequestProvider.ts:396-478`.
     pub(super) async fn activity_read(&self, call: &Call, number: u32) -> V1Result<Value> {
-        // The v1 provider batches these reads concurrently; sequential dispatch preserves its
-        // returned shape while keeping each fenced request independently ordered.
+        // The v1 provider runs these reads concurrently (Effect.all), so its first pages leave in
+        // declaration order and later pages after them. Sending in that order keeps the requests
+        // the helper made, one fenced request at a time.
         let issue = Self::issue_path(call, number);
         let pull = Self::pull_path(call, number);
         let repo = Self::repo_path(call);
         let comments: Vec<json::Comment> =
             api::read_array(&self.pool, call, &format!("{issue}/comments")).await?;
         let comments_truncated = comments.len() > 500;
-        let (reviews, reviews_truncated): (Vec<json::Review>, _) =
-            api::page(&self.pool, call, &format!("{pull}/reviews"), 500).await?;
-        let (commits, _): (Vec<json::Commit>, _) = api::page(
-            &self.pool,
-            call,
-            &format!("{pull}/commits?files=false&verification=false"),
-            500,
-        )
-        .await?;
-        let (reactions, _): (Vec<json::Reaction>, _) =
-            api::page(&self.pool, call, &format!("{issue}/reactions"), 500).await?;
+        let reviews_path = format!("{pull}/reviews");
+        let commits_path = format!("{pull}/commits?files=false&verification=false");
+        let reactions_path = format!("{issue}/reactions");
+        let reviews_first = api::read_page(&self.pool, call, &reviews_path, 1).await?;
+        let commits_first = api::read_page(&self.pool, call, &commits_path, 1).await?;
+        let reactions_first = api::read_page(&self.pool, call, &reactions_path, 1).await?;
         let viewer = self.get_viewer(call).await?;
+        let (reviews, reviews_truncated): (Vec<json::Review>, _) =
+            api::continue_pages(&self.pool, call, &reviews_path, 500, reviews_first).await?;
+        let (commits, _): (Vec<json::Commit>, _) =
+            api::continue_pages(&self.pool, call, &commits_path, 500, commits_first).await?;
+        let (reactions, _): (Vec<json::Reaction>, _) =
+            api::continue_pages(&self.pool, call, &reactions_path, 500, reactions_first).await?;
         let mut inline = Vec::new();
         for review in reviews
             .iter()

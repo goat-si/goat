@@ -342,6 +342,10 @@ mod tests {
     use std::sync::Arc;
 
     use super::{pool, replay_dir};
+    use crate::forge::native::providers::cursor_origin::{
+        CursorOriginProvider, MAX_BODY_BYTES as ORIGIN,
+    };
+    use crate::forge::native::providers::forgejo::{ForgejoProvider, MAX_BODY_BYTES as FORGEJO};
     use crate::forge::native::providers::gitcafe::{GitCafeProvider, MAX_BODY_BYTES as GITCAFE};
 
     /// The recorder froze `Math.random`, so every `crypto.randomUUID()` it saw was this one.
@@ -354,6 +358,24 @@ mod tests {
                 pool(origin, GITCAFE),
                 Arc::new(|| RECORDED_UUID.to_owned()),
             )
+        })
+        .await;
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    #[tokio::test]
+    async fn forgejo_answers_every_recorded_helper_rpc_alike() {
+        let failures = replay_dir("forgejo", "forgejo", |origin| {
+            ForgejoProvider::new(pool(origin, FORGEJO))
+        })
+        .await;
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    #[tokio::test]
+    async fn cursor_origin_answers_every_recorded_helper_rpc_alike() {
+        let failures = replay_dir("cursor-origin", "cursor-origin", |origin| {
+            CursorOriginProvider::new(pool(origin, ORIGIN))
         })
         .await;
         assert!(failures.is_empty(), "{}", failures.join("\n"));

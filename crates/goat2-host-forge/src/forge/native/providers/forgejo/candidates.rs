@@ -130,8 +130,12 @@ mod tests {
             replay::{ContractFixture, run_contract},
         };
         for recorded in [
-            include_str!("fixture-pr-reviewer-candidates-success.json"),
-            include_str!("fixture-pr-label-candidates-success.json"),
+            include_str!(
+                "../../../../../tests/fixtures/forge-contract/forgejo/pr-reviewer-candidates-success.json"
+            ),
+            include_str!(
+                "../../../../../tests/fixtures/forge-contract/forgejo/pr-label-candidates-success.json"
+            ),
         ] {
             let fixture = ContractFixture::parse(recorded).unwrap();
             let reviewer = fixture.rpc.method == "pr.reviewer_candidates";

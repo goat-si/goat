@@ -365,14 +365,30 @@ mod tests {
             replay::{ContractFixture, run_contract},
         };
         for recorded in [
-            include_str!("fixture-pr-update-success.json"),
-            include_str!("fixture-pr-comment-success.json"),
-            include_str!("fixture-pr-submit-review-success.json"),
-            include_str!("fixture-pr-request-reviewers-success.json"),
-            include_str!("fixture-pr-set-reaction-success.json"),
-            include_str!("fixture-pr-set-labels-success.json"),
-            include_str!("fixture-pr-run-action-merge.json"),
-            include_str!("fixture-pr-run-action-update-branch.json"),
+            include_str!(
+                "../../../../../tests/fixtures/forge-contract/forgejo/pr-update-success.json"
+            ),
+            include_str!(
+                "../../../../../tests/fixtures/forge-contract/forgejo/pr-comment-success.json"
+            ),
+            include_str!(
+                "../../../../../tests/fixtures/forge-contract/forgejo/pr-submit-review-success.json"
+            ),
+            include_str!(
+                "../../../../../tests/fixtures/forge-contract/forgejo/pr-request-reviewers-success.json"
+            ),
+            include_str!(
+                "../../../../../tests/fixtures/forge-contract/forgejo/pr-set-reaction-success.json"
+            ),
+            include_str!(
+                "../../../../../tests/fixtures/forge-contract/forgejo/pr-set-labels-success.json"
+            ),
+            include_str!(
+                "../../../../../tests/fixtures/forge-contract/forgejo/pr-run-action-merge.json"
+            ),
+            include_str!(
+                "../../../../../tests/fixtures/forge-contract/forgejo/pr-run-action-update-branch.json"
+            ),
         ] {
             let fixture = ContractFixture::parse(recorded).unwrap();
             let method = fixture.rpc.method.clone();
