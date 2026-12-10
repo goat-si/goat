@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vite-plus/test";
 import { Effect, Fiber, Stream } from "effect";
 import type { HostFrame } from "./frames.ts";
-import { applyBrowserOwnerFrame, emptyBrowserOwners, subscribeBrowserOwners } from "./browserOwners.ts";
+import { applyBrowserOwnerFrame, emptyBrowserOwners } from "@goat2/client/browser-owners";
+import { subscribeBrowserOwners } from "./browserOwners.ts";
 import { makeHostDouble } from "./testing/hostDouble.ts";
 import { makeGoat2Wire } from "./wire.ts";
 import { encodeRemoteMachineThreadId } from "./remoteThreadIdentity.ts";

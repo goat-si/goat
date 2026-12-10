@@ -13,7 +13,6 @@ import Animated, { FadeIn, FadeOut, ReduceMotion } from "react-native-reanimated
 
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
-import { decodeRemoteMachineThreadId } from "../../../../../packages/v1/client-runtime/src/goat2/remoteThreadIdentity";
 import { useSafeGT } from "../../i18n/safeGT";
 import { useAppForeground } from "../../lib/appState";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
@@ -27,6 +26,7 @@ import {
 } from "../../state/session";
 import { useGoat2BrowserOwners } from "../../state/goat2PhoneCapabilities";
 import { useGoat2LiveView } from "./useGoat2LiveView";
+import { decodeRemoteMachineThreadId } from "@goat2/client";
 
 const PLAYER_LONG_SIDE = 184;
 const PLAYER_ENTERING = FadeIn.duration(180).reduceMotion(ReduceMotion.System);

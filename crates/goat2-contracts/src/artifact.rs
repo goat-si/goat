@@ -416,3 +416,151 @@ pub struct ArtifactWriteValue {
     pub version: ArtifactVersionRecord,
     pub replayed: bool,
 }
+
+// ---------------------------------------------------------------------------------------------
+// Artifacts P2-P4 (published snapshots, isolated text completion, owner-device offline
+// snapshots): the records the host cores in `goat2-host-assets` (`artifact_snapshot`,
+// `artifact_ai`) produce. Design: `docs/design/artifacts-p2-p4.md`. None of them is on the UI
+// socket yet, so none is a codegen root.
+// ---------------------------------------------------------------------------------------------
+
+/// Longest a published snapshot may live before it expires, in milliseconds (90 days).
+pub const ARTIFACT_PUBLISH_MAX_TTL_MS: u64 = 90 * 24 * 60 * 60 * 1000;
+/// Longest an owner-device offline snapshot may live before it expires, in milliseconds (30 days).
+pub const ARTIFACT_OFFLINE_SNAPSHOT_MAX_TTL_MS: u64 = 30 * 24 * 60 * 60 * 1000;
+/// Envelope format of an owner-device offline snapshot.
+pub const ARTIFACT_OFFLINE_SNAPSHOT_FORMAT: &str = "goat2.artifact.offline-snapshot/1";
+/// What a person reads next to a published link: the copy is protected in transit only.
+pub const ARTIFACT_PUBLISH_TRANSPORT_LABEL: &str =
+    "Encrypted in transit (TLS), not end-to-end encrypted: the publishing service can read it.";
+
+artifact_id!(
+    /// A published snapshot (`pub_<32 hex>`, 128 random bits): the unguessable part of its link.
+    PublishedSnapshotId,
+    "pub_"
+);
+artifact_id!(
+    /// An owner-device offline snapshot (`offs_<32 hex>`).
+    OfflineSnapshotId,
+    "offs_"
+);
+
+crate::open_enum! {
+    /// How a snapshot's bytes are protected on their way and at rest away from the owner's machine.
+    pub enum ArtifactSnapshotTransport => ArtifactSnapshotTransportKnown {
+        /// A published snapshot: TLS to the publishing service, which stores and serves plaintext.
+        TlsNotE2ee => "tls_not_e2ee",
+        /// An owner-device offline snapshot: sealed with a key only the owner's devices derive.
+        E2eeOwnerDevice => "e2ee_owner_device",
+    }
+}
+
+crate::open_enum! {
+    /// Stable refusal codes of the P2-P4 cores (published snapshots, isolated completion,
+    /// offline snapshots). Separate from [ArtifactErrorCode], which the store answers with.
+    pub enum ArtifactSnapshotErrorCode => ArtifactSnapshotErrorCodeKnown {
+        InvalidRequest => "invalid_request",
+        /// The owner has not reviewed this exact redaction scan.
+        RedactionReviewRequired => "redaction_review_required",
+        /// The artifact declares a capability a published copy cannot have.
+        CapabilityNotPublishable => "capability_not_publishable",
+        /// No publish endpoint is configured on this machine; nothing was sent.
+        PublishNotConfigured => "publish_not_configured",
+        NotFound => "not_found",
+        AlreadyExists => "already_exists",
+        Revoked => "revoked",
+        Expired => "expired",
+        /// The revocation list could not be read; the snapshot is refused (fail closed).
+        RevocationUnavailable => "revocation_unavailable",
+        /// Bytes do not match their recorded hash, or an envelope did not authenticate.
+        IntegrityFailed => "integrity_failed",
+        /// The snapshot was sealed for another device or key epoch.
+        WrongKey => "wrong_key",
+        /// The artifact did not declare `capabilities.ai`.
+        AiNotDeclared => "ai_not_declared",
+        /// The provider cannot prove its text completion runs with no tools.
+        ProviderNotIsolated => "provider_not_isolated",
+        /// A guest or offline viewer has no live channel to a model.
+        NoLiveChannel => "no_live_channel",
+        ProviderFailed => "provider_failed",
+        IoError => "io_error",
+    }
+}
+
+/// One immutable published snapshot (P2): the owner-reviewed, redacted text of one version.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PublishedSnapshotRecord {
+    pub snapshot_id: PublishedSnapshotId,
+    pub artifact_id: ArtifactId,
+    pub version: u32,
+    pub version_id: ArtifactVersionId,
+    pub kind: ArtifactKind,
+    pub title: String,
+    /// SHA-256 of the version's own text (`ArtifactVersionRecord::content_sha256`).
+    pub source_content_sha256: String,
+    /// SHA-256 of the published (redacted) text; differs from the source when anything was redacted.
+    pub published_content_sha256: String,
+    /// SHA-256 of the redaction scan the owner approved.
+    pub review_sha256: String,
+    /// How many findings the redaction replaced.
+    pub redactions: u32,
+    /// Always `tls_not_e2ee` for a published snapshot.
+    pub transport: ArtifactSnapshotTransport,
+    #[ts(type = "number")]
+    pub created_at_ms: u64,
+    #[ts(type = "number")]
+    pub expires_at_ms: u64,
+}
+
+/// The authenticated header of an owner-device offline snapshot (P4). The whole header is the
+/// AEAD's associated data, so changing any field makes the envelope fail to open.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OfflineSnapshotHeader {
+    /// [ARTIFACT_OFFLINE_SNAPSHOT_FORMAT].
+    pub format: String,
+    pub snapshot_id: OfflineSnapshotId,
+    pub artifact_id: ArtifactId,
+    pub version: u32,
+    pub version_id: ArtifactVersionId,
+    pub kind: ArtifactKind,
+    pub title: String,
+    /// SHA-256 of the plaintext, checked again after decryption.
+    pub content_sha256: String,
+    /// The owner device the snapshot was sealed for.
+    pub device_id: String,
+    /// The owner-device key epoch; a new epoch retires every older snapshot.
+    pub key_epoch: u32,
+    /// Always `e2ee_owner_device`.
+    pub transport: ArtifactSnapshotTransport,
+    #[ts(type = "number")]
+    pub created_at_ms: u64,
+    #[ts(type = "number")]
+    pub expires_at_ms: u64,
+}
+
+#[cfg(test)]
+mod snapshot_tests {
+    use super::*;
+
+    #[test]
+    fn snapshot_ids_and_codes_keep_their_wire_shape() {
+        assert!(PublishedSnapshotId::new(format!("pub_{}", "a".repeat(32))).is_well_formed());
+        assert!(!PublishedSnapshotId::new(format!("offs_{}", "a".repeat(32))).is_well_formed());
+        assert!(OfflineSnapshotId::new(format!("offs_{}", "0".repeat(32))).is_well_formed());
+        assert_eq!(
+            serde_json::to_value(ArtifactSnapshotTransport::TlsNotE2ee).unwrap(),
+            "tls_not_e2ee"
+        );
+        assert_eq!(
+            ArtifactSnapshotErrorCode::RevocationUnavailable.as_str(),
+            "revocation_unavailable"
+        );
+        let later: ArtifactSnapshotErrorCode = serde_json::from_str("\"quota_exceeded\"").unwrap();
+        assert_eq!(
+            later,
+            ArtifactSnapshotErrorCode::Unknown("quota_exceeded".into())
+        );
+    }
+}

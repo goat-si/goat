@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // Settings › Channels (Slack) on the phone: the honest desktop-only state with the manifest tools, the setup notice that
 // sends token entry to the desktop app, and the live panel's token-free ops (Test ping, Reconnect, link code, Unlink).
-import { slackManifestBundle } from "@goat/client-runtime/goat2/slack-channel";
+import { slackManifestBundle } from "@goat2/client/slack-channel";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";

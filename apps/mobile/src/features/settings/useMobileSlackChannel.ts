@@ -6,7 +6,7 @@ import {
   GOAT2_SLACK_CHANNEL_METHODS,
   type Goat2SlackAvailability,
   type Goat2SlackOpResult,
-} from "@goat/client-runtime/goat2/slack-channel";
+} from "@goat2/client/slack-channel";
 import { createEnvironmentCommand } from "@goat/client-runtime/state/runtime";
 import type { EnvironmentId } from "@goat/contracts";
 import * as Effect from "effect/Effect";

@@ -14,6 +14,7 @@ export {
   type SyntaxTokenLines,
 } from "../embeddedScriptTokens.ts";
 export { followUpModeOf, type FollowUpBehaviorSetting, type ResolveFollowUpModeOptions } from "../followUpMode.ts";
+export { parseLiveVisualFenceMeta, type LiveVisualFenceMeta, type LiveVisualFenceMode } from "../liveVisualFence.ts";
 export {
   decisionItemCommonFields,
   sanitizeDecisionOptions,
@@ -177,3 +178,6 @@ export {
   threadKeyNodeId,
   threadKeyParts,
 } from "../threadIdentity.ts";
+
+// The root of the No project folder (contracts-rs folderPlacement.ts), for clients that read card folders.
+export { GOAT2_NO_PROJECT_ROOT } from "@goat2/contracts-rs";

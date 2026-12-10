@@ -34,18 +34,3 @@ export class Goat2MachineIdentity extends Context.Service<
     readonly newId?: () => string;
   }
 >()("@goat/client-runtime/goat2/Goat2MachineIdentity") {}
-
-export {
-  remotePanelCapability,
-  subscribeRemotePanelCapability,
-  setRemotePanelCapability,
-  clearRemotePanelCapability,
-  remoteSideChatForkCapability,
-  subscribeRemoteSideChatForkCapability,
-  setRemoteSideChatForkCapability,
-  clearRemoteSideChatForkCapability,
-  remoteThreadCommandsCapability,
-  subscribeRemoteThreadCommandsCapability,
-  setRemoteThreadCommandsCapability,
-  clearRemoteThreadCommandsCapability,
-} from "./remotePanelCapability.ts";

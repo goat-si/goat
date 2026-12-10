@@ -11,7 +11,7 @@ import { secureStore } from "../persistence/namespaced-secure-store";
 import { appAtomRegistry } from "../state/atom-registry";
 import { connectionAtomRuntime } from "./runtime";
 import { requestMobilePeerConnection } from "./one-hop-demand-instance";
-import { readPhoneHello } from "@goat/client-runtime/goat2/phone-hello";
+import { readPhoneHello } from "@goat2/client/phone-hello";
 import { createPenPairing, PenPairingBusyError, type PairingView, type PenIdentityTarget } from "./penPairing";
 import { PenSocket } from "./penSocket";
 import type { Goat2PenConnectionTarget } from "@goat/client-runtime/connection";

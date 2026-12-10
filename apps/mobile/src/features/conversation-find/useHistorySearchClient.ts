@@ -1,6 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId } from "@goat/contracts";
-import type { Goat2HistorySearchClient } from "@goat/client-runtime/goat2/history-search";
+import type { Goat2HistorySearchClient } from "../../connection/goat2RuntimeBridge";
 import * as Option from "effect/Option";
 
 import { environmentSession } from "../../state/session";

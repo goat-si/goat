@@ -384,3 +384,53 @@ async fn ui_promote_uses_the_thread_workspace_boundary() {
     server.abort();
     host.shutdown().await;
 }
+
+#[tokio::test]
+async fn ui_artifact_version_pins_publish_and_enforce_cap() {
+    let (_dir, host) = open(true).await;
+    let (url, server) = serve(&host).await;
+    let mut ws = connect(&url).await;
+    let mut feed = connect(&url).await;
+    send(
+        &mut feed,
+        json!({"type":"subscribe_artifacts","subId":"pins"}),
+    )
+    .await;
+    host_status(&mut feed).await;
+    let made = command(&mut ws, json!({"type":"artifact_create","reqId":"create","clientRequestId":"create","title":"A","kind":"markdown","text":"one"})).await;
+    let id = made["value"]["artifactWrite"]["artifact"]["artifactId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    next_where(&mut feed, |f| f["type"] == "artifact_updated").await;
+    let pin = |version, pinned| json!({"type":"artifact_set_pinned","reqId":"pin","clientRequestId":"pin","artifactId":id,"version":version,"pinned":pinned});
+    let pinned = command(&mut ws, pin(1, true)).await;
+    assert_eq!(
+        pinned["value"]["artifactDetail"]["versions"][0]["pinned"], true,
+        "{pinned}"
+    );
+    next_where(&mut feed, |f| f["type"] == "artifact_updated").await;
+    let unpinned = command(&mut ws, pin(1, false)).await;
+    assert_eq!(
+        unpinned["value"]["artifactDetail"]["versions"][0]["pinned"], false,
+        "{unpinned}"
+    );
+    next_where(&mut feed, |f| f["type"] == "artifact_updated").await;
+    let missing = command(&mut ws, pin(999, true)).await;
+    assert_eq!(missing["error"]["reason"], "not_found", "{missing}");
+    for version in 1..=25 {
+        if version > 1 {
+            call(&host, "artifact.update", json!({"artifactId":id,"expectedVersion":version-1,"text":format!("version {version}"),"clientRequestId":format!("update-{version}")})).await;
+        }
+        let result = command(&mut ws, pin(version, true)).await;
+        assert_eq!(result["ok"], true, "{result}");
+    }
+    call(&host, "artifact.update", json!({"artifactId":id,"expectedVersion":25,"text":"version 26","clientRequestId":"update-26"})).await;
+    let refused = command(&mut ws, pin(26, true)).await;
+    assert_eq!(
+        refused["error"]["reason"], "pinned_version_limit_exceeded",
+        "{refused}"
+    );
+    server.abort();
+    host.shutdown().await;
+}

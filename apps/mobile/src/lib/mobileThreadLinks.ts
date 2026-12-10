@@ -1,11 +1,7 @@
 import { scopeThreadRef } from "@goat/client-runtime/environment";
 import { ThreadId, type EnvironmentId, type ScopedThreadRef } from "@goat/contracts";
 import { percentDecodedThreadLinkId } from "@goat/shared/threadLinks";
-
-import {
-  decodeRemoteMachineThreadId,
-  encodeRemoteMachineThreadId,
-} from "../../../../packages/v1/client-runtime/src/goat2/remoteThreadIdentity";
+import { decodeRemoteMachineThreadId, encodeRemoteMachineThreadId } from "@goat2/client";
 
 /** Where a `goat-thread://v1/<id>` link opens; `ambiguous` when two other machines hold the id (fail closed). */
 export type MobileThreadLinkTarget =

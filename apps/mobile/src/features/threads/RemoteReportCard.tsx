@@ -2,7 +2,6 @@
 // web card: the source thread's title (opens it, also on another machine), its machine, a status pill and a two-line
 // preview; the clean report body opens on tap. Parsing is shared (@goat/client-runtime/remote-reports).
 import { scopeThreadRef } from "@goat/client-runtime/environment";
-import { decodeRemoteMachineThreadId } from "../../../../../packages/v1/client-runtime/src/goat2/remoteThreadIdentity";
 import {
   findRemoteReportSource,
   remoteReportPreview,
@@ -25,6 +24,7 @@ import { resolveMobileThreadLink } from "../../lib/mobileThreadLinks";
 import { useQuietThreadShells } from "../../state/entities";
 import { ThreadDisclosureChevron } from "./thread-work-log";
 import { useOpenLinkedThread } from "./useOpenLinkedThread";
+import { decodeRemoteMachineThreadId } from "@goat2/client";
 
 /** Status accents in the thread list's own colors: a dot and the pill's text; the card itself stays neutral. */
 export const REMOTE_REPORT_TONE: Record<RemoteReportStatus, { readonly dot: string; readonly text: string }> = {

@@ -1,0 +1,522 @@
+import type { EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
+import type { EnvironmentId } from "@goat/contracts";
+import * as Cause from "effect/Cause";
+import { AsyncResult } from "effect/reactivity";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Pressable, View } from "react-native";
+
+import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
+import { SymbolView } from "../../components/ui/AppSymbol";
+import { AppText as Text } from "../../components/ui/AppText";
+import { useSafeGT, type SafeGTFn } from "../../i18n/safeGT";
+import { defaultHotShellKvStore } from "../../persistence/hot-shell-store";
+import { useAtomCommand } from "../../state/use-atom-command";
+import { GoatBotMarkdown } from "../goat-bot/GoatBotMarkdown";
+import { createArtifactCache } from "./artifactsCache";
+import {
+  artifactsErrorMessage,
+  getArtifactCommand,
+  isPinLimitError,
+  listArtifactsCommand,
+  readArtifactTextCommand,
+  setArtifactPinnedCommand,
+  type ArtifactDetail,
+  type ArtifactRecord,
+} from "./artifactsClient";
+import {
+  ARTIFACT_MAX_PINNED_VERSIONS,
+  artifactSource,
+  artifactSymbol,
+  groupArtifacts,
+  hasPinnedVersion,
+  pinToggle,
+  sandboxDocument,
+  selectVersion,
+  viewerFor,
+  type ArtifactSource,
+} from "./artifactsModel";
+
+// The sandboxed renderer is the mobile Visualize web view (about:blank, LIVE_VISUAL_CSP: no network, inline
+// only, every navigation away refused). Artifacts render from their text; the host render URL and the
+// window.goat.storage bridge are not used on a phone (the Pen media proxy does not carry the frame CSP).
+const LazyLiveVisualWebView = lazy(() =>
+  import("../threads/LiveVisualWebView").then((module) => ({ default: module.LiveVisualWebView })),
+);
+const LazyNativeChartCard = lazy(() =>
+  import("../threads/NativeChartCard").then((module) => ({ default: module.NativeChartCard })),
+);
+
+export interface ArtifactsBrowserProps {
+  readonly environmentId: EnvironmentId;
+  readonly machineLabel: string;
+  readonly connected: boolean;
+  readonly searchQuery: string;
+  readonly onSelectThread: (thread: Pick<EnvironmentThreadShell, "environmentId" | "id">) => void;
+}
+
+type ListState =
+  | { readonly phase: "loading" }
+  | { readonly phase: "error"; readonly message: string }
+  | { readonly phase: "ready"; readonly records: ReadonlyArray<ArtifactRecord>; readonly source: ArtifactSource };
+
+type TextState =
+  | { readonly phase: "loading" }
+  | { readonly phase: "ready"; readonly text: string; readonly source: ArtifactSource }
+  | { readonly phase: "unavailable"; readonly message: string | null };
+
+interface ViewerState {
+  readonly artifact: ArtifactRecord;
+  readonly detail: ArtifactDetail | null;
+  readonly detailSource: ArtifactSource;
+  readonly version: number | null;
+  readonly text: TextState;
+  readonly pinMessage: string | null;
+  readonly pinBusy: boolean;
+}
+
+function failureMessage(cause: Cause.Cause<unknown>): string | null {
+  return artifactsErrorMessage(Cause.squash(cause));
+}
+
+function SourceBadge(props: { readonly source: ArtifactSource; readonly gt: SafeGTFn }) {
+  const { source, gt } = props;
+  const label =
+    source.kind === "live"
+      ? gt("Live")
+      : source.kind === "cached"
+        ? gt("Cached copy · {time}", { time: new Date(source.savedAtMs).toLocaleString() })
+        : gt("Not available offline");
+  return (
+    <View
+      testID={"artifact-source-" + source.kind}
+      accessibilityLabel={label}
+      className="flex-row items-center gap-1 self-start rounded-full border border-border bg-grouped-card px-2 py-0.5"
+    >
+      <SymbolView
+        name={source.kind === "live" ? "wifi" : source.kind === "cached" ? "clock" : "wifi.slash"}
+        size={11}
+        tintColorClassName="accent-icon-muted"
+      />
+      <Text numberOfLines={1} className="text-[12px] text-foreground-muted">
+        {label}
+      </Text>
+    </View>
+  );
+}
+
+function ArtifactRow(props: { readonly record: ArtifactRecord; readonly onOpen: () => void; readonly gt: SafeGTFn }) {
+  const { record, gt } = props;
+  return (
+    <Pressable
+      testID={"artifact-row-" + record.artifactId}
+      accessibilityRole="button"
+      accessibilityLabel={gt("Open {title}", { title: record.title })}
+      onPress={props.onOpen}
+      className="min-h-[48px] flex-row items-center gap-3 rounded-2xl border border-border bg-card px-3.5 py-2.5 active:opacity-80"
+    >
+      <SymbolView name={artifactSymbol(record.kind)} size={17} tintColorClassName="accent-icon" />
+      <View className="min-w-0 flex-1">
+        <Text numberOfLines={1} className="font-goat-medium text-[15px] text-foreground">
+          {record.title}
+        </Text>
+        <Text numberOfLines={1} className="text-xs text-foreground-muted">
+          {gt("Version {version} · {date}", {
+            version: record.latestVersion,
+            date: new Date(record.updatedAtMs).toLocaleDateString(),
+          })}
+        </Text>
+      </View>
+      <SymbolView name="chevron.right" size={13} tintColorClassName="accent-icon-muted" />
+    </Pressable>
+  );
+}
+
+export function ArtifactsBrowser(props: ArtifactsBrowserProps) {
+  const gt = useSafeGT();
+  const listArtifacts = useAtomCommand(listArtifactsCommand, { reportFailure: false });
+  const getArtifact = useAtomCommand(getArtifactCommand, { reportFailure: false });
+  const readText = useAtomCommand(readArtifactTextCommand, { reportFailure: false });
+  const setPinned = useAtomCommand(setArtifactPinnedCommand, { reportFailure: false });
+  const commandsRef = useRef({ listArtifacts, getArtifact, readText, setPinned });
+  useLayoutEffect(() => {
+    commandsRef.current = { listArtifacts, getArtifact, readText, setPinned };
+  });
+
+  const cache = useMemo(
+    () => createArtifactCache(defaultHotShellKvStore, String(props.environmentId)),
+    [props.environmentId],
+  );
+  const [list, setList] = useState<ListState>({ phase: "loading" });
+  const [viewer, setViewer] = useState<ViewerState | null>(null);
+  // Artifacts known to have a pinned version: from the cache when the list loads, then from every
+  // version list read or pin change, so the Pinned group follows a pin made here.
+  const [pinnedIds, setPinnedIds] = useState<ReadonlySet<string>>(() => new Set());
+  const listSeq = useRef(0);
+  const readSeq = useRef(0);
+  // Bumped by every open and Back: an answer for an artifact no longer on screen is dropped.
+  const openSeq = useRef(0);
+
+  const notePinned = useCallback((detail: ArtifactDetail) => {
+    setPinnedIds((prev) => {
+      const next = new Set(prev);
+      if (hasPinnedVersion(detail)) next.add(detail.artifact.artifactId);
+      else next.delete(detail.artifact.artifactId);
+      return next;
+    });
+  }, []);
+
+  const loadList = useCallback(async () => {
+    const seq = ++listSeq.current;
+    const cached = cache.readList();
+    if (!props.connected) {
+      setList(
+        cached === null
+          ? { phase: "error", message: "" }
+          : { phase: "ready", records: cached.value, source: artifactSource(false, false, cached) },
+      );
+      if (cached !== null) setPinnedIds(cache.pinnedIds(cached.value));
+      return;
+    }
+    setList({ phase: "loading" });
+    const result = await commandsRef.current.listArtifacts({ environmentId: props.environmentId, input: {} });
+    if (listSeq.current !== seq) return;
+    if (AsyncResult.isSuccess(result)) {
+      cache.writeList(result.value, Date.now());
+      setPinnedIds(cache.pinnedIds(result.value));
+      setList({ phase: "ready", records: result.value, source: { kind: "live" } });
+    } else if (AsyncResult.isFailure(result)) {
+      setList(
+        cached === null
+          ? { phase: "error", message: failureMessage(result.cause) ?? "" }
+          : { phase: "ready", records: cached.value, source: artifactSource(false, false, cached) },
+      );
+      if (cached !== null) setPinnedIds(cache.pinnedIds(cached.value));
+    }
+  }, [cache, props.connected, props.environmentId]);
+
+  useEffect(() => {
+    openSeq.current++;
+    setViewer(null);
+    void loadList();
+  }, [loadList]);
+
+  const showVersion = useCallback(
+    async (artifact: ArtifactRecord, detail: ArtifactDetail | null, wanted: number | null) => {
+      const seq = ++readSeq.current;
+      const version = detail === null ? null : selectVersion(detail.versions, wanted);
+      const mine = (prev: ViewerState | null) => prev !== null && prev.artifact.artifactId === artifact.artifactId;
+      setViewer((prev) =>
+        mine(prev) && prev !== null
+          ? { ...prev, detail, version: version?.version ?? null, text: { phase: "loading" } }
+          : prev,
+      );
+      const cached = version === null ? null : cache.readText(artifact.artifactId, version.versionId, version.contentSha256);
+      let next: TextState = { phase: "unavailable", message: null };
+      if (props.connected && version !== null) {
+        const result = await commandsRef.current.readText({
+          environmentId: props.environmentId,
+          input: { artifactId: artifact.artifactId, version: version.version },
+        });
+        if (AsyncResult.isSuccess(result)) {
+          cache.writeText(artifact.artifactId, version.versionId, version.contentSha256, result.value.text, Date.now());
+          next = { phase: "ready", text: result.value.text, source: { kind: "live" } };
+        } else if (AsyncResult.isFailure(result)) {
+          next =
+            cached === null
+              ? { phase: "unavailable", message: failureMessage(result.cause) }
+              : { phase: "ready", text: cached.value, source: artifactSource(false, false, cached) };
+        }
+      } else if (cached !== null) {
+        next = { phase: "ready", text: cached.value, source: artifactSource(false, false, cached) };
+      }
+      if (readSeq.current !== seq) return;
+      setViewer((prev) => (mine(prev) && prev !== null ? { ...prev, text: next } : prev));
+    },
+    [cache, props.connected, props.environmentId],
+  );
+
+  const openArtifact = useCallback(
+    async (artifact: ArtifactRecord) => {
+      const seq = ++openSeq.current;
+      const cached = cache.readDetail(artifact.artifactId);
+      setViewer({
+        artifact,
+        detail: cached?.value ?? null,
+        detailSource: artifactSource(false, false, cached),
+        version: null,
+        text: { phase: "loading" },
+        pinMessage: null,
+        pinBusy: false,
+      });
+      let detail = cached?.value ?? null;
+      if (props.connected) {
+        const result = await commandsRef.current.getArtifact({
+          environmentId: props.environmentId,
+          input: { artifactId: artifact.artifactId },
+        });
+        if (openSeq.current !== seq) return;
+        if (AsyncResult.isSuccess(result)) {
+          detail = result.value;
+          cache.writeDetail(result.value, Date.now());
+          notePinned(result.value);
+          setViewer((prev) => (prev === null ? prev : { ...prev, detail: result.value, detailSource: { kind: "live" } }));
+        }
+      }
+      await showVersion(artifact, detail, null);
+    },
+    [cache, notePinned, props.connected, props.environmentId, showVersion],
+  );
+
+  const togglePin = useCallback(
+    async (state: ViewerState, version: number, pinned: boolean) => {
+      setViewer((prev) => (prev === null ? prev : { ...prev, pinBusy: true, pinMessage: null }));
+      const seq = openSeq.current;
+      const result = await commandsRef.current.setPinned({
+        environmentId: props.environmentId,
+        input: { artifactId: state.artifact.artifactId, version, pinned },
+      });
+      const id = state.artifact.artifactId;
+      if (AsyncResult.isSuccess(result)) {
+        // The pin happened on the machine whatever is on screen now: keep the cache and groups true.
+        cache.writeDetail(result.value, Date.now());
+        notePinned(result.value);
+        setViewer((prev) =>
+          prev === null || prev.artifact.artifactId !== id || openSeq.current !== seq
+            ? prev
+            : { ...prev, detail: result.value, detailSource: { kind: "live" }, pinBusy: false },
+        );
+      } else if (AsyncResult.isFailure(result)) {
+        const error = Cause.squash(result.cause);
+        const message = isPinLimitError(error)
+          ? gt("This artifact already has {max} pinned versions. Unpin one first.", { max: ARTIFACT_MAX_PINNED_VERSIONS })
+          : (artifactsErrorMessage(error) ?? gt("Could not change the pin."));
+        setViewer((prev) =>
+          prev === null || prev.artifact.artifactId !== id || openSeq.current !== seq
+            ? prev
+            : { ...prev, pinBusy: false, pinMessage: message },
+        );
+      }
+    },
+    [cache, gt, notePinned, props.environmentId],
+  );
+
+  const groups = useMemo(
+    () => (list.phase === "ready" ? groupArtifacts(list.records, pinnedIds, props.searchQuery) : null),
+    [list, pinnedIds, props.searchQuery],
+  );
+
+  if (viewer !== null) {
+    const versions = viewer.detail?.versions ?? [];
+    const current = viewer.version === null ? null : (versions.find((v) => v.version === viewer.version) ?? null);
+    const toggle = current === null ? null : pinToggle(versions, current.version, props.connected);
+    const mode = viewerFor(viewer.artifact.kind);
+    return (
+      <View testID="artifact-viewer" className="gap-3 rounded-[20px] border border-border bg-card p-4">
+        <View className="flex-row items-center justify-between gap-2 border-b border-border pb-2.5">
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={gt("Back to artifacts")}
+            onPress={() => {
+              openSeq.current++;
+              readSeq.current++;
+              setViewer(null);
+            }}
+            className="flex-row items-center gap-1.5 py-1 active:opacity-75"
+          >
+            <SymbolView name="chevron.left" size={14} tintColorClassName="accent-icon" />
+            <Text className="font-goat-medium text-sm text-foreground">{gt("Artifacts")}</Text>
+          </Pressable>
+          {viewer.text.phase === "ready" ? <SourceBadge source={viewer.text.source} gt={gt} /> : null}
+        </View>
+        <Text className="font-goat-semibold text-[17px] leading-[22px] text-foreground">{viewer.artifact.title}</Text>
+
+        {versions.length > 0 ? (
+          <View testID="artifact-versions" className="flex-row flex-wrap gap-1.5">
+            {versions.map((v) => {
+              const active = v.version === viewer.version;
+              return (
+                <Pressable
+                  key={v.versionId}
+                  testID={"artifact-version-" + v.version}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: active }}
+                  accessibilityLabel={gt("Version {version}", { version: v.version })}
+                  onPress={() => void showVersion(viewer.artifact, viewer.detail, v.version)}
+                  className={
+                    active
+                      ? "flex-row items-center gap-1 rounded-full bg-primary px-3 py-1"
+                      : "flex-row items-center gap-1 rounded-full border border-border bg-grouped-card px-3 py-1"
+                  }
+                >
+                  {v.pinned ? (
+                    <SymbolView name="pin" size={11} tintColorClassName={active ? "accent-icon-inverse" : "accent-icon-muted"} />
+                  ) : null}
+                  <Text tabular className={active ? "text-[12px] text-primary-foreground" : "text-[12px] text-foreground"}>
+                    {"v" + v.version}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+        ) : null}
+
+        {current !== null && toggle !== null ? (
+          <View className="gap-1">
+            <View className="flex-row items-center gap-2">
+              <Text className="min-w-0 flex-1 text-xs text-foreground-muted">
+                {gt("Version {version} · {change} · {date}", {
+                  version: current.version,
+                  change: current.change,
+                  date: new Date(current.createdAtMs).toLocaleString(),
+                })}
+              </Text>
+              <Pressable
+                testID="artifact-pin-toggle"
+                accessibilityRole="button"
+                accessibilityState={{ disabled: toggle.disabled || viewer.pinBusy }}
+                accessibilityLabel={toggle.action === "pin" ? gt("Pin this version") : gt("Unpin this version")}
+                disabled={toggle.disabled || viewer.pinBusy}
+                onPress={() => void togglePin(viewer, current.version, toggle.action === "pin")}
+                className="min-h-[36px] flex-row items-center gap-1.5 rounded-full border border-border bg-grouped-card px-3 py-1.5 active:opacity-80"
+              >
+                <SymbolView name={toggle.action === "pin" ? "pin" : "pin.slash"} size={13} tintColorClassName="accent-icon" />
+                <Text className="font-goat-medium text-[13px] text-foreground">
+                  {toggle.action === "pin" ? gt("Pin") : gt("Unpin")}
+                </Text>
+              </Pressable>
+            </View>
+            {toggle.disabled ? (
+              <Text testID="artifact-pin-note" className="text-xs text-foreground-muted">
+                {toggle.reason === "limit"
+                  ? gt("{max} versions are pinned, the most an artifact keeps. Unpin one to pin this one.", {
+                      max: ARTIFACT_MAX_PINNED_VERSIONS,
+                    })
+                  : gt("Connect to {machine} to change pins.", { machine: props.machineLabel })}
+              </Text>
+            ) : null}
+            {viewer.pinMessage !== null ? (
+              <Text testID="artifact-pin-error" className="text-xs text-foreground">
+                {viewer.pinMessage}
+              </Text>
+            ) : null}
+          </View>
+        ) : null}
+
+        {viewer.text.phase === "loading" ? (
+          <View className="flex-row items-center gap-2 py-6">
+            <AppActivityIndicator size="small" />
+            <Text className="text-sm text-foreground-muted">{gt("Opening artifact...")}</Text>
+          </View>
+        ) : viewer.text.phase === "unavailable" ? (
+          <View testID="artifact-unavailable" className="gap-2 py-2">
+            <SourceBadge source={{ kind: "unavailable" }} gt={gt} />
+            <Text className="text-sm text-foreground-muted">
+              {viewer.text.message ??
+                gt("This version was never opened on this phone. Connect to {machine} to read it.", {
+                  machine: props.machineLabel,
+                })}
+            </Text>
+          </View>
+        ) : mode === "sandboxed_html" ? (
+          <Suspense fallback={<AppActivityIndicator size="small" />}>
+            <LazyLiveVisualWebView
+              id={"artifact:" + (current?.versionId ?? viewer.artifact.artifactId)}
+              html={sandboxDocument(viewer.artifact.kind, viewer.text.text)}
+              isFinal
+              mode="wide"
+              title={viewer.artifact.title}
+            />
+          </Suspense>
+        ) : mode === "chart" ? (
+          <Suspense fallback={<AppActivityIndicator size="small" />}>
+            <LazyNativeChartCard rawJson={viewer.text.text} isFinal title={viewer.artifact.title} />
+          </Suspense>
+        ) : mode === "markdown" ? (
+          <GoatBotMarkdown
+            text={viewer.text.text}
+            environmentId={props.environmentId}
+            onSelectThread={props.onSelectThread}
+            visualScopeId={"artifact:" + (current?.versionId ?? viewer.artifact.artifactId)}
+          />
+        ) : (
+          <Text testID="artifact-source-text" selectable className="font-mono text-xs leading-[18px] text-foreground">
+            {viewer.text.text}
+          </Text>
+        )}
+      </View>
+    );
+  }
+
+  if (list.phase === "loading") {
+    return (
+      <View testID="artifacts-loading" className="flex-row items-center gap-3 rounded-[20px] border border-border bg-card p-5">
+        <AppActivityIndicator size="small" />
+        <Text className="text-sm text-foreground-muted">{gt("Loading artifacts...")}</Text>
+      </View>
+    );
+  }
+
+  if (list.phase === "error") {
+    return (
+      <View testID="artifacts-error" className="gap-3 rounded-[20px] border border-border bg-card p-5">
+        <Text className="font-goat-semibold text-[15px] text-foreground">
+          {props.connected
+            ? gt("Could not load artifacts")
+            : gt("Connect to {machine} to browse artifacts", { machine: props.machineLabel })}
+        </Text>
+        <Text className="text-sm text-foreground-muted">
+          {list.message.length > 0
+            ? list.message
+            : props.connected
+              ? gt("Try again in a moment.")
+              : gt("Artifacts you open while connected stay readable here offline.")}
+        </Text>
+        {props.connected ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={gt("Retry loading artifacts")}
+            onPress={() => void loadList()}
+            className="min-h-[40px] self-start rounded-full bg-primary px-4 py-2 active:opacity-80"
+          >
+            <Text className="font-goat-semibold text-sm text-primary-foreground">{gt("Retry")}</Text>
+          </Pressable>
+        ) : null}
+      </View>
+    );
+  }
+
+  return (
+    <View testID="artifacts-browser" className="gap-3">
+      <SourceBadge source={list.source} gt={gt} />
+      {groups !== null && groups.pinned.length + groups.recent.length === 0 ? (
+        <View testID="artifacts-empty" className="gap-2 rounded-[20px] border border-border bg-card p-5">
+          <Text className="font-goat-semibold text-[15px] text-foreground">
+            {props.searchQuery.trim().length > 0 ? gt("No matching artifacts") : gt("No artifacts yet")}
+          </Text>
+          <Text className="text-sm text-foreground-muted">
+            {gt("Pages, diagrams and reports your agents save on {machine} show up here.", {
+              machine: props.machineLabel,
+            })}
+          </Text>
+        </View>
+      ) : null}
+      {groups !== null && groups.pinned.length > 0 ? (
+        <View testID="artifacts-pinned" className="gap-2">
+          <Text className="font-goat-semibold text-[13px] text-foreground-muted">{gt("Pinned")}</Text>
+          {groups.pinned.map((record) => (
+            <ArtifactRow key={record.artifactId} record={record} gt={gt} onOpen={() => void openArtifact(record)} />
+          ))}
+        </View>
+      ) : null}
+      {groups !== null && groups.recent.length > 0 ? (
+        <View testID="artifacts-recent" className="gap-2">
+          <Text className="font-goat-semibold text-[13px] text-foreground-muted">{gt("Recent")}</Text>
+          {groups.recent.map((record) => (
+            <ArtifactRow key={record.artifactId} record={record} gt={gt} onOpen={() => void openArtifact(record)} />
+          ))}
+        </View>
+      ) : null}
+    </View>
+  );
+}
+

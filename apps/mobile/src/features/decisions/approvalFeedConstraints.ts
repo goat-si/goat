@@ -5,8 +5,8 @@ import type {
   ProviderApprovalOption,
 } from "@goat/contracts";
 
-import { decodeRemoteMachineThreadId } from "../../../../../packages/v1/client-runtime/src/goat2/remoteThreadIdentity";
 import type { PendingApproval } from "../../lib/threadActivity";
+import { decodeRemoteMachineThreadId } from "@goat2/client";
 
 const VALID_APPROVAL_DECISIONS = new Set<ProviderApprovalDecision>([
   "accept",

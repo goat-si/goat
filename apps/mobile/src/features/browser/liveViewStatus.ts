@@ -1,4 +1,4 @@
-import type { BrowserOwnersState } from "@goat/client-runtime/goat2/browser-owners";
+import type { BrowserOwnersState } from "@goat2/client/browser-owners";
 
 import type { SafeGTFn } from "../../i18n/safeGT";
 import type { Goat2PhoneCapability } from "../../state/goat2PhoneCapabilities";

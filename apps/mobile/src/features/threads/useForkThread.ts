@@ -2,10 +2,7 @@ import type { EnvironmentProject, EnvironmentThreadShell } from "@goat/client-ru
 import { isRemoteMachineThread } from "../fleet/threadMachine";
 import { useSafeGT } from "../../i18n/safeGT";
 import { scopeThreadRef } from "@goat/client-runtime/environment";
-import {
-  remoteSideChatForkCapability,
-  subscribeRemoteSideChatForkCapability,
-} from "@goat/client-runtime/goat2/machine-identity";
+import { remoteSideChatForkCapability, subscribeRemoteSideChatForkCapability } from "@goat2/client/remote-capabilities";
 import {
   threadForkAvailability,
   type ThreadForkAvailability,

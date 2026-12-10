@@ -4,10 +4,7 @@ import { act, createElement, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 
 import { EnvironmentId, ProviderInstanceId, type ProviderOptionSelection } from "@goat/contracts";
-import {
-  clearRemoteSideChatForkCapability,
-  setRemoteSideChatForkCapability,
-} from "@goat/client-runtime/goat2/machine-identity";
+import { clearRemoteSideChatForkCapability, setRemoteSideChatForkCapability } from "@goat2/client/remote-capabilities";
 
 import type { ModelOption } from "../../lib/modelOptions";
 import { appAtomRegistry } from "../../state/atom-registry";

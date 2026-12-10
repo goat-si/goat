@@ -82,6 +82,11 @@ export const SEED_THREADS: ReadonlyArray<SeedThread> = [
     title: "Watch PR #4875 checks",
     prompt: "[seed:pr] Watch PR #4875 until fast CI finishes and tell me what changed.",
   },
+  {
+    key: "visual",
+    title: "Pairing report visual",
+    prompt: "[seed:visual] Show this week's pairing success rate as a live visual named Report.",
+  },
 ];
 
 export const SEED_BOT_NAME = "GOAT Bot";
@@ -132,6 +137,13 @@ export function replayScript(screenshot: Buffer = mockScreenshotPng()): ReplaySc
         steps: [
           tool("p1", "pull_request.watch #4875", "fetch", { url: "https://github.com/goat-si/goat/pull/4875" }, "watching goat-si/goat#4875 head 3f9c2e1"),
           { text: "PR watch updates for #4875:\n\n1. Repo Hygiene ✅\n2. Fast TypeScript checks ✅ (typecheck, ratchets)\n3. Fast Rust check ✅ (goat2-mesh, goat2-host-device)\n4. PR Fast Gate ✅\n\nAll fast checks are green on head `3f9c2e1`. The change adds a bounded ready wait to the Pen dial test and a Replay (dev) provider for mobile E2E." },
+        ],
+      },
+      {
+        match: "[seed:visual]",
+        steps: [
+          // A bare title= in the fence info string (GOAT 1's grammar): the visual's header reads "Report" on web and phone.
+          { text: "Pairing succeeded on 49 of 50 tries this week.\n\n```live-html title=Report\n<div style=\"font:600 15px system-ui;padding:12px\">Pairing success <b>98%</b> (49 of 50)</div>\n```\n" },
         ],
       },
       {

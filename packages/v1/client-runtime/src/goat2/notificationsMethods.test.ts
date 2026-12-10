@@ -1,8 +1,8 @@
 import { it } from "@effect/vitest";
 import { Effect, Fiber, Stream } from "effect";
 import { describe, expect } from "vite-plus/test";
+import { GOAT2_NOTIFICATIONS_METHODS } from "@goat2/client/notifications";
 import {
-  GOAT2_NOTIFICATIONS_METHODS,
   readGoat2NotificationSettings,
   registerGoat2NotificationsMethods,
   sendGoat2ClientPresence,

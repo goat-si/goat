@@ -44,9 +44,45 @@
       "types": "./src/appState/planModeSwitch.ts",
       "import": "./src/appState/planModeSwitch.ts"
     },
+    "./remote-capabilities": {
+      "types": "./src/appState/remoteCapabilities.ts",
+      "import": "./src/appState/remoteCapabilities.ts"
+    },
+    "./remote-live-access": {
+      "types": "./src/appState/remoteLiveAccess.ts",
+      "import": "./src/appState/remoteLiveAccess.ts"
+    },
+    "./memory": {
+      "types": "./src/appState/memoryMethods.ts",
+      "import": "./src/appState/memoryMethods.ts"
+    },
+    "./slack-channel": {
+      "types": "./src/appState/slackChannel.ts",
+      "import": "./src/appState/slackChannel.ts"
+    },
+    "./history-search": {
+      "types": "./src/appState/historySearch.ts",
+      "import": "./src/appState/historySearch.ts"
+    },
+    "./notifications": {
+      "types": "./src/appState/notifications.ts",
+      "import": "./src/appState/notifications.ts"
+    },
+    "./browser-owners": {
+      "types": "./src/appState/browserOwners.ts",
+      "import": "./src/appState/browserOwners.ts"
+    },
+    "./phone-hello": {
+      "types": "./src/appState/phoneHello.ts",
+      "import": "./src/appState/phoneHello.ts"
+    },
     "./testing/embeddedScriptTokens": {
       "types": "./src/testing/embeddedScriptTokensScenario.ts",
       "import": "./src/testing/embeddedScriptTokensScenario.ts"
+    },
+    "./testing/coreParity": {
+      "types": "./src/testing/coreParityScenario.ts",
+      "import": "./src/testing/coreParityScenario.ts"
     }
   },
   "scripts": {

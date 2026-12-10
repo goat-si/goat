@@ -2,7 +2,7 @@ import { describe, expect, it } from "@effect/vitest";
 import { Effect } from "effect";
 import { utf8ByteLength } from "@goat2/client";
 import { makeGoat2Wire, Goat2WireError } from "./wire.ts";
-import { readPhoneHello } from "./phoneHello.ts";
+import { readPhoneHello } from "@goat2/client/phone-hello";
 import { makeHostDouble } from "./testing/hostDouble.ts";
 
 const MiB8 = 8 * 1024 * 1024;

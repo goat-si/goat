@@ -125,6 +125,7 @@ mod fallback;
 mod generation;
 mod inner;
 mod io;
+mod lazy_install;
 
 pub use self::client::BrowserHelperClient;
 use self::client::*;
@@ -135,9 +136,13 @@ pub(crate) use self::fallback::request_tab;
 use self::generation::*;
 use self::inner::*;
 use self::io::*;
+pub use self::lazy_install::BrowserInstallFn;
+use self::lazy_install::*;
 
 #[cfg(test)]
 mod discovery_tests;
+#[cfg(test)]
+mod lazy_install_tests;
 #[cfg(test)]
 mod protocol_tests;
 #[cfg(test)]

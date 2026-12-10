@@ -3,11 +3,11 @@ import { createEnvironmentProjectAtoms } from "@goat/client-runtime/state/projec
 import { createProjectEnvironmentAtoms } from "@goat/client-runtime/state/projects";
 import { Atom } from "effect/reactivity";
 
-import { GOAT2_NO_PROJECT_ROOT } from "../../../../packages/v1/client-runtime/src/goat2/folderPlacement";
 import { environmentCatalog } from "../connection/catalog";
 import { connectionAtomRuntime } from "../connection/runtime";
 import { environmentSnapshotAtom } from "./shell";
 import { serverEnvironment } from "./server";
+import { GOAT2_NO_PROJECT_ROOT } from "@goat2/client";
 
 // GOAT 2 (goat2_worktree_projects): a host's threads outside every repository sit in the folder project "No project"
 // (root "~", folderPlacement.ts). The project list reads it as GOAT 1's Scratch project (isScratch,

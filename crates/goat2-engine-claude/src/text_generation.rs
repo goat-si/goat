@@ -287,15 +287,15 @@ struct AttemptOutput {
     success: bool,
 }
 
-async fn run_attempt(
-    launch_opts: &LaunchOptions,
-    work_dir: &Path,
+/// The arguments of one `claude -p` text-generation attempt. [isolation_of_args] reads the same
+/// list back, so what the Artifacts AI bridge is told is what the CLI is given.
+fn attempt_args(
     settings_path: &Path,
     schema_json: &str,
     request: &TextGenerationRequest,
     no_session_persistence: bool,
     managed_mcp_config: bool,
-) -> Result<AttemptOutput, EngineError> {
+) -> Vec<OsString> {
     let mut args: Vec<OsString> = vec![
         "-p".into(),
         "--output-format".into(),
@@ -329,6 +329,97 @@ async fn run_attempt(
         args.push("--strict-mcp-config".into());
     }
     args.extend(["--permission-mode".into(), "dontAsk".into()]);
+    args
+}
+
+/// What a text-generation launch with `args` can reach (GOAT Artifacts P3). Tools come from the
+/// `--tools` value (comma or space separated; an empty value is none, a missing flag is Claude's
+/// full default set); MCP servers load unless `--strict-mcp-config` is present with no
+/// `--mcp-config`; files and commands are reachable only through tools. Hooks are off because
+/// [run] always writes `disableAllHooks: true` into the private settings it passes, and the
+/// working directory is [Scratch]'s new empty `work/` folder.
+pub(crate) fn isolation_of_args(args: &[OsString]) -> goat2_engine_api::TextCompletionIsolation {
+    let words: Vec<String> = args
+        .iter()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    let tools: Vec<String> = match words.iter().position(|w| w == "--tools") {
+        Some(i) => words
+            .get(i + 1)
+            .map(|value| {
+                value
+                    .split([',', ' '])
+                    .map(str::trim)
+                    .filter(|t| !t.is_empty())
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default(),
+        None => vec!["<default>".to_owned()],
+    };
+    let has = |flag: &str| {
+        words
+            .iter()
+            .any(|w| w == flag || w.starts_with(&format!("{flag}=")))
+    };
+    let tool_access = !tools.is_empty();
+    goat2_engine_api::TextCompletionIsolation {
+        mcp_servers: !has("--strict-mcp-config") || has("--mcp-config"),
+        file_access: tool_access || has("--add-dir"),
+        shell: tool_access,
+        hooks: false,
+        private_empty_cwd: true,
+        tools,
+    }
+}
+
+/// [goat2_engine_api::EngineFactory::text_completion_isolation] for Claude Code: the argument list
+/// [run]'s first attempt would use on this machine now (a managed MCP configuration that appears
+/// later turns the answer to `mcp_servers: true`).
+pub fn completion_isolation() -> goat2_engine_api::TextCompletionIsolation {
+    let request = TextGenerationRequest {
+        thread_id: None,
+        model: String::new(),
+        reasoning_effort: None,
+        prompt: String::new(),
+        output_schema: Value::Null,
+        cwd: PathBuf::new(),
+        timeout: Duration::ZERO,
+    };
+    isolation_of_args(&attempt_args(
+        Path::new("settings.json"),
+        "{}",
+        &request,
+        true,
+        has_managed_mcp_config(),
+    ))
+}
+
+/// How one attempt launches: [NO_SESSION_PERSISTENCE] or not, whether a managed MCP config
+/// exists, and whether the launch must prove it is tool-free ([admit_launch]).
+#[derive(Clone, Copy)]
+struct AttemptFlags {
+    no_session_persistence: bool,
+    managed_mcp_config: bool,
+    require_isolation: bool,
+}
+
+async fn run_attempt(
+    launch_opts: &LaunchOptions,
+    work_dir: &Path,
+    settings_path: &Path,
+    schema_json: &str,
+    request: &TextGenerationRequest,
+    flags: AttemptFlags,
+) -> Result<AttemptOutput, EngineError> {
+    let args = attempt_args(
+        settings_path,
+        schema_json,
+        request,
+        flags.no_session_persistence,
+        flags.managed_mcp_config,
+    );
+    admit_launch(&args, flags.require_isolation)?;
 
     let mut launch = Launch::new(&launch_opts.binary);
     launch.args = args;
@@ -388,8 +479,38 @@ pub async fn generate(
     target: &ProviderTarget,
     request: TextGenerationRequest,
 ) -> Result<Value, EngineError> {
+    generate_with(options, target, request, false).await
+}
+
+/// [goat2_engine_api::EngineFactory::generate_text_isolated] for Claude Code: every attempt's
+/// argument list is checked with [isolation_of_args] right before its process starts.
+pub async fn generate_isolated(
+    options: &ClaudeEngineOptions,
+    target: &ProviderTarget,
+    request: TextGenerationRequest,
+) -> Result<Value, EngineError> {
+    generate_with(options, target, request, true).await
+}
+
+/// Refuses an isolated attempt whose own arguments are not tool-free (a managed MCP config that
+/// appeared after admission, say), before anything starts.
+fn admit_launch(args: &[OsString], require_isolation: bool) -> Result<(), EngineError> {
+    if require_isolation && !isolation_of_args(args).is_tool_free() {
+        return Err(EngineError::Unsupported(
+            "Claude CLI cannot answer without tools on this machine.".into(),
+        ));
+    }
+    Ok(())
+}
+
+async fn generate_with(
+    options: &ClaudeEngineOptions,
+    target: &ProviderTarget,
+    request: TextGenerationRequest,
+    require_isolation: bool,
+) -> Result<Value, EngineError> {
     let timeout = request.timeout;
-    tokio::time::timeout(timeout, run(options, target, request))
+    tokio::time::timeout(timeout, run(options, target, request, require_isolation))
         .await
         .unwrap_or_else(|_| {
             Err(EngineError::Transport(
@@ -402,6 +523,7 @@ async fn run(
     options: &ClaudeEngineOptions,
     target: &ProviderTarget,
     request: TextGenerationRequest,
+    require_isolation: bool,
 ) -> Result<Value, EngineError> {
     let (launch_opts, _) = instance_launch(&options.launch, Some(target));
     let schema_json = serde_json::to_string(&request.output_schema).map_err(|_| {
@@ -429,8 +551,11 @@ async fn run(
         &settings_path,
         &schema_json,
         &request,
-        true,
-        managed_mcp_config,
+        AttemptFlags {
+            no_session_persistence: true,
+            managed_mcp_config,
+            require_isolation,
+        },
     )
     .await?;
 
@@ -446,8 +571,11 @@ async fn run(
             &settings_path,
             &schema_json,
             &request,
-            false,
-            managed_mcp_config,
+            AttemptFlags {
+                no_session_persistence: false,
+                managed_mcp_config,
+                require_isolation,
+            },
         )
         .await?
     } else {
@@ -470,6 +598,76 @@ async fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sample_request() -> TextGenerationRequest {
+        TextGenerationRequest {
+            thread_id: None,
+            model: "claude-sonnet".into(),
+            reasoning_effort: None,
+            prompt: "p".into(),
+            output_schema: json!({}),
+            cwd: PathBuf::new(),
+            timeout: Duration::from_secs(1),
+        }
+    }
+
+    #[test]
+    fn text_generation_launch_proves_it_is_tool_free_only_without_a_managed_mcp_config() {
+        let args = attempt_args(Path::new("s.json"), "{}", &sample_request(), true, false);
+        let isolation = isolation_of_args(&args);
+        assert!(isolation.is_tool_free(), "{isolation:?}");
+
+        // A managed MCP configuration (no --strict-mcp-config) may load servers: not tool-free.
+        let managed = attempt_args(Path::new("s.json"), "{}", &sample_request(), true, true);
+        let isolation = isolation_of_args(&managed);
+        assert!(isolation.mcp_servers);
+        assert!(!isolation.is_tool_free());
+    }
+
+    #[test]
+    fn isolation_reads_tools_and_mcp_flags_off_the_arguments() {
+        // The isolated path refuses at launch time when the launch it would make is not tool-free.
+        let managed = attempt_args(Path::new("s.json"), "{}", &sample_request(), true, true);
+        assert!(matches!(
+            admit_launch(&managed, true),
+            Err(EngineError::Unsupported(_))
+        ));
+        assert!(admit_launch(&managed, false).is_ok());
+        let strict = attempt_args(Path::new("s.json"), "{}", &sample_request(), false, false);
+        assert!(admit_launch(&strict, true).is_ok());
+        let words = |w: &[&str]| w.iter().map(OsString::from).collect::<Vec<_>>();
+        let with_tools = isolation_of_args(&words(&[
+            "-p",
+            "--tools",
+            "Bash,Read",
+            "--strict-mcp-config",
+        ]));
+        assert_eq!(with_tools.tools, vec!["Bash".to_owned(), "Read".to_owned()]);
+        assert!(with_tools.shell && with_tools.file_access && !with_tools.is_tool_free());
+        // No --tools flag at all is Claude's default tool set.
+        assert!(!isolation_of_args(&words(&["-p", "--strict-mcp-config"])).is_tool_free());
+        // An extra MCP config or added folder is refused even with no tools.
+        assert!(
+            !isolation_of_args(&words(&[
+                "--tools",
+                "",
+                "--strict-mcp-config",
+                "--mcp-config",
+                "x.json"
+            ]))
+            .is_tool_free()
+        );
+        assert!(
+            !isolation_of_args(&words(&[
+                "--tools",
+                "",
+                "--strict-mcp-config",
+                "--add-dir",
+                "/tmp"
+            ]))
+            .is_tool_free()
+        );
+    }
 
     #[test]
     fn parses_single_envelope_and_message_array() {

@@ -28,6 +28,7 @@ pub(crate) async fn ui_thread_control(
             | goat2_contracts::ClientFrame::ArtifactCreate { .. }
             | goat2_contracts::ClientFrame::ArtifactPromote { .. }
             | goat2_contracts::ClientFrame::ArtifactRestore { .. }
+            | goat2_contracts::ClientFrame::ArtifactSetPinned { .. }
     );
     let mut client =
         open_and_handshake_peer_rpc(host.inner.mesh.remote_dispatch(), &machine.node_id)

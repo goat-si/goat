@@ -6,7 +6,7 @@ const native = vi.hoisted(() => ({
   allowedRelays: vi.fn(async () => ["wss://relay.example"]),
 }));
 vi.mock("@goat/mobile-pen-native", () => native);
-import { readPhoneHello } from "@goat/client-runtime/goat2/phone-hello";
+import { readPhoneHello } from "@goat2/client/phone-hello";
 import { RECONNECT_HEALTHY_RESET_MS } from "@goat/client-runtime/connection";
 import { createMobileSocketGovernor } from "./mobile-socket-governor";
 import {

@@ -1807,6 +1807,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::ArtifactCreate { .. }
         | Command::ArtifactPromote { .. }
         | Command::ArtifactRestore { .. }
+        | Command::ArtifactSetPinned { .. }
         | Command::ArtifactRenderOpen { .. }
         | Command::NativeAppIconUrl { .. }
         | Command::SurfaceIconUrl { .. }

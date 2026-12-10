@@ -338,6 +338,10 @@ impl TabPort for RoutingTabPort {
         self.builtin.unavailable_reason()
     }
 
+    fn browser_install_note(&self) -> Option<crate::screen::relay::BrowserInstallNote> {
+        self.builtin.browser_install_note()
+    }
+
     fn thread_key(&self, thread: &ThreadId) -> Option<ScreenRelayThreadKey> {
         self.builtin.thread_key(thread)
     }

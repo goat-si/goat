@@ -15,7 +15,7 @@ import * as http from "node:http";
 import type { Duplex } from "node:stream";
 import { Goat2PenConnectionTarget } from "../connection/model.ts";
 import type { ClientFrame } from "./frames.ts";
-import { readPhoneHello } from "./phoneHello.ts";
+import { readPhoneHello } from "@goat2/client/phone-hello";
 import { makeGoat2RpcSession } from "./session.ts";
 
 const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";

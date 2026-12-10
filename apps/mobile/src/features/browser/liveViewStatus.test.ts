@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import type { BrowserOwnersState } from "@goat/client-runtime/goat2/browser-owners";
+import type { BrowserOwnersState } from "@goat2/client/browser-owners";
 
 import {
   classifyLiveViewError,

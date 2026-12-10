@@ -83,10 +83,10 @@ import { EMPTY_SHELL_STATE } from "../../../../packages/v1/client-runtime/src/st
 import { applyShellStreamEvents, type ShellStreamEvent } from "../../../../packages/v1/client-runtime/src/state/shellReducer.ts";
 import { createSteadyShellAtoms } from "../../../../packages/v1/client-runtime/src/state/steadyShells.ts";
 import { createEnvironmentThreadShellAtoms } from "../../../../packages/v1/client-runtime/src/state/threadShell.ts";
-import { encodeRemoteMachineThreadId } from "../../../../packages/v1/client-runtime/src/goat2/remoteThreadIdentity.ts";
 import { useFleetMachines } from "../features/fleet/useFleetMachines";
 import { createMemoryKvBackend } from "../persistence/hot-shell-store";
 import { createMobileGoat2CursorPersistence } from "./runtime";
+import { encodeRemoteMachineThreadId } from "@goat2/client";
 
 const ENV = EnvironmentId.make("machine");
 

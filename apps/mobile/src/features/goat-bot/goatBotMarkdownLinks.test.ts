@@ -1,8 +1,8 @@
 import { EnvironmentId, ThreadId } from "@goat/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import { encodeRemoteMachineThreadId } from "../../../../../packages/v1/client-runtime/src/goat2/remoteThreadIdentity";
 import { goatBotMarkdownLinkTarget } from "./goatBotMarkdownLinks";
+import { encodeRemoteMachineThreadId } from "@goat2/client";
 
 const home = EnvironmentId.make("bot-home");
 

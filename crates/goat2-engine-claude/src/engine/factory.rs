@@ -350,6 +350,28 @@ impl EngineFactory for ClaudeEngineFactory {
         crate::text_generation::generate(&self.options, target, request).await
     }
 
+    /// GOAT Artifacts P3: read off the `claude -p` launch [Self::generate_text] makes (`--tools ""`,
+    /// `--strict-mcp-config` unless a managed MCP config exists, hooks off, empty private folder).
+    fn text_completion_isolation(
+        &self,
+        _target: &ProviderTarget,
+    ) -> Option<goat2_engine_api::TextCompletionIsolation> {
+        Some(crate::text_generation::completion_isolation())
+    }
+
+    async fn generate_text_isolated(
+        &self,
+        target: &ProviderTarget,
+        mut request: goat2_engine_api::TextGenerationRequest,
+    ) -> Result<serde_json::Value, EngineError> {
+        request.model = resolve_instance_model_id(
+            &self.model_routes,
+            target.instance_id.as_str(),
+            &request.model,
+        );
+        crate::text_generation::generate_isolated(&self.options, target, request).await
+    }
+
     /// v1 Claude setup: GOAT signs in through the Claude CLI; it does not install it.
     fn setup(&self) -> goat2_contracts::ProviderSetup {
         goat2_contracts::ProviderSetup {

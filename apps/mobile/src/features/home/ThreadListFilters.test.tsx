@@ -136,9 +136,9 @@ import {
 } from "@goat/client-runtime/state/models";
 import { isScratchProject } from "@goat/client-runtime/state/projects";
 import { projectShellSnapshot } from "../../../../../packages/v1/client-runtime/src/goat2/shellProjection";
-import { GOAT2_NO_PROJECT_ROOT } from "../../../../../packages/v1/client-runtime/src/goat2/folderPlacement";
 import { buildHomeProjectScopes, homeProjectFilterOptions } from "./homeThreadList";
 import { labelProjectFilterOptions } from "./projectFilterLabels";
+import { GOAT2_NO_PROJECT_ROOT } from "@goat2/client";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 

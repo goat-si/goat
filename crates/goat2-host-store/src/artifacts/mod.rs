@@ -41,8 +41,9 @@ use goat2_contracts::{
     ARTIFACT_MAX_REQUEST_ENTRIES, ARTIFACT_MAX_ROLLING_VERSIONS, ARTIFACT_MAX_TEXT_BYTES,
     ARTIFACT_MAX_TITLE_CHARS, ARTIFACT_MIN_FREE_DISK_BYTES, ARTIFACT_REQUEST_RETENTION_MS,
     ARTIFACT_SCHEMA_VERSION, ARTIFACT_SOFT_STORED_BYTES, ArtifactCapabilities, ArtifactChange,
-    ArtifactErrorCode, ArtifactId, ArtifactKind, ArtifactOrigin, ArtifactRecord, ArtifactStatus,
-    ArtifactVersionId, ArtifactVersionRecord, ThreadId,
+    ArtifactDetailValue, ArtifactErrorCode, ArtifactId, ArtifactKind, ArtifactListValue,
+    ArtifactOrigin, ArtifactRecord, ArtifactStatus, ArtifactTextValue, ArtifactVersionId,
+    ArtifactVersionRecord, ArtifactWriteValue, ThreadId,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
@@ -309,6 +310,35 @@ pub struct ArtifactContent {
     pub artifact: ArtifactRecord,
     pub version: ArtifactVersionRecord,
     pub text: String,
+}
+
+impl From<ArtifactContent> for ArtifactTextValue {
+    fn from(c: ArtifactContent) -> Self {
+        Self {
+            artifact: c.artifact,
+            version: c.version,
+            text: c.text,
+        }
+    }
+}
+
+impl From<WriteOutcome> for ArtifactWriteValue {
+    fn from(o: WriteOutcome) -> Self {
+        Self {
+            artifact: o.artifact,
+            version: o.version,
+            replayed: o.replayed,
+        }
+    }
+}
+
+impl From<ArtifactPage> for ArtifactListValue {
+    fn from(p: ArtifactPage) -> Self {
+        Self {
+            artifacts: p.artifacts,
+            next_cursor: p.next_cursor,
+        }
+    }
 }
 
 /// Why [ArtifactStore::with_kv] refused before touching storage.
@@ -1764,6 +1794,29 @@ impl ArtifactStore {
         version: u32,
     ) -> Result<(), ArtifactStoreError> {
         self.set_pinned(artifact_id, version, false)
+    }
+
+    /// The record and its retained versions, newest first (the UI's `artifact_get` answer).
+    pub fn detail(
+        &self,
+        artifact_id: &ArtifactId,
+    ) -> Result<ArtifactDetailValue, ArtifactStoreError> {
+        let artifact = self.get(artifact_id)?;
+        let mut versions = self.versions(artifact_id)?;
+        versions.reverse();
+        Ok(ArtifactDetailValue { artifact, versions })
+    }
+
+    /// Pins or unpins one version (`artifact_set_pinned`, the 25-pin cap applies), then answers
+    /// [Self::detail].
+    pub fn set_pinned_detail(
+        &self,
+        artifact_id: &ArtifactId,
+        version: u32,
+        pinned: bool,
+    ) -> Result<ArtifactDetailValue, ArtifactStoreError> {
+        self.set_pinned(artifact_id, version, pinned)?;
+        self.detail(artifact_id)
     }
 
     fn set_pinned(
