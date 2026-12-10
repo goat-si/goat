@@ -200,7 +200,7 @@ async fn eventually(what: &str, mut check: impl FnMut() -> bool) {
             tokio::time::Instant::now() < deadline,
             "timed out waiting for {what}"
         );
-        tokio::time::sleep(Duration::from_millis(10)).await;
+        tokio::time::sleep(Duration::from_millis(10)).await; // discipline-allow: test-fixed-sleep poll interval of a bounded wait on the host task
     }
 }
 
@@ -229,13 +229,13 @@ fn both_producers_name_one_wait_per_thread_and_phone() {
     assert_eq!(key.thread_id, thread);
     assert_eq!(wait.reason, "Face ID");
     assert_eq!(wait.device_name.as_deref(), Some("Jun's iPhone"));
-    assert_eq!(wait.run_id, None);
+    assert_eq!(wait.generation, "service");
 
     // The engine's wait for the same phone (any case) replaces the service's and knows the run.
     let both = wanted(&devices, &sessions, &[engine_wait(&thread, "run-1", "c1")]);
     assert_eq!(both.len(), 1);
     let wait = both.values().next().unwrap();
-    assert_eq!(wait.run_id, Some(RunId::new("run-1")));
+    assert_eq!(wait.generation, "engine:c1");
     assert_eq!(wait.device_name.as_deref(), Some("Jun's iPhone"));
     assert_eq!(wait.reason, "Unlock with Face ID to open Settings");
 }
@@ -246,7 +246,7 @@ fn the_request_is_value_free_and_points_at_the_phone() {
         device_id: UDID.to_owned(),
         device_name: Some("Jun's iPhone".to_owned()),
         reason: "Open https://example.com after unlocking".to_owned(),
-        run_id: None,
+        generation: "service".to_owned(),
     };
     let opened = opened_request(RequestId::new("phauth_1"), &wait, 0).unwrap();
     assert_eq!(opened.kind, RequestKind::Handoff);
@@ -433,5 +433,71 @@ async fn the_host_task_follows_the_engine_waits() {
             .is_some_and(|r| r.request_id != request_id)
     })
     .await;
+    host.shutdown().await;
+}
+
+/// Review P1: the end of one challenge and the start of the next on the same run can reach the
+/// host in one update; the next challenge still gets a request of its own.
+#[tokio::test]
+async fn a_new_challenge_in_the_same_run_is_a_new_request() {
+    let (_dir, host, thread) = host_with(None);
+    let mut book = PhoneWaitRequests::default();
+    book.reconcile(
+        &host,
+        &wanted(&[], &[], &[engine_wait(&thread, "run-1", "c1")]),
+    );
+    let first = open_phone_requests(&host, &thread)[0].request_id.clone();
+    resolve(&host, &thread, &first, RequestOutcome::Cancel).await;
+    book.reconcile(
+        &host,
+        &wanted(&[], &[], &[engine_wait(&thread, "run-1", "c2")]),
+    );
+    let open = open_phone_requests(&host, &thread);
+    assert_eq!(open.len(), 1, "the second challenge is shown");
+    assert_ne!(open[0].request_id, first);
+    host.shutdown().await;
+}
+
+/// Review P1: Resume on a wait the engine still holds is refused before anything is written, so
+/// the only dock and Inbox entry stays until the engine sees the unlock (or Stop / Take over).
+#[tokio::test]
+async fn resume_is_refused_while_the_engine_still_waits_and_the_request_stays() {
+    let engine = Arc::new(BoardEngine::default());
+    let (_dir, host, thread) = host_with(Some(engine.clone()));
+    let slot = engine.board.open(engine_wait(&thread, "run-1", "c1"));
+    let mut book = PhoneWaitRequests::default();
+    let live = wanted(&[], &[], &engine.board.subscribe().borrow());
+    book.reconcile(&host, &live);
+    let request_id = open_phone_requests(&host, &thread)[0].request_id.clone();
+    let refused = host
+        .command(ClientFrame::ResolveRequest {
+            machine: None,
+            req_id: "r".into(),
+            client_request_id: "resume-early".into(),
+            thread_id: thread.clone(),
+            request_id: request_id.clone(),
+            outcome: RequestOutcome::Accept,
+            text: None,
+            answers: None,
+            option_id: None,
+        })
+        .await
+        .expect_err("resume cannot apply while the phone is still locked");
+    assert!(
+        refused.message.contains("still waits"),
+        "{}",
+        refused.message
+    );
+    assert_eq!(
+        open_phone_requests(&host, &thread).len(),
+        1,
+        "the request stays visible"
+    );
+    assert!(host.inner.store.card(&thread).unwrap().needs_you.is_some());
+    // Once the engine's wait ends (it saw the unlock), the request closes with no ghost.
+    drop(slot);
+    book.reconcile(&host, &wanted(&[], &[], &engine.board.subscribe().borrow()));
+    assert!(open_phone_requests(&host, &thread).is_empty());
+    assert!(host.inner.store.card(&thread).unwrap().needs_you.is_none());
     host.shutdown().await;
 }

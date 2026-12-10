@@ -184,6 +184,7 @@ pub(super) async fn execute_4(
                 answered_by: None,
             };
             // A phone authentication wait answered here acts on the phone as the Device panel does.
+            // Resume acts first and refuses while it cannot apply, so the request stays visible.
             let phone = store.fold(&thread_id).and_then(|fold| {
                 fold.open_requests
                     .iter()
@@ -192,7 +193,22 @@ pub(super) async fn execute_4(
                     .map(str::to_owned)
             });
             let answered = resolution.outcome.clone();
-            ask(host, &thread_id, |tx| Msg::Resolve(resolution, tx)).await?;
+            if let Some(device_id) = &phone {
+                crate::core::phone_wait_auth::before_person_resolves(
+                    host, &thread_id, device_id, &answered,
+                )
+                .await
+                .map_err(|message| command_error(Reason::NotAllowed, message))?;
+            }
+            match ask(host, &thread_id, |tx| Msg::Resolve(resolution, tx)).await {
+                Ok(()) => {}
+                // The resume just ended the wait and the host closed the request first: done.
+                Err(refusal)
+                    if phone.is_some()
+                        && answered == goat2_contracts::RequestOutcome::Accept
+                        && refusal.code == Reason::RequestNotFound => {}
+                Err(refusal) => return Err(refusal.into()),
+            }
             if let Some(device_id) = phone {
                 crate::core::phone_wait_auth::after_person_resolved(
                     host, &thread_id, &device_id, &answered,

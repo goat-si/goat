@@ -13,10 +13,12 @@
 //! for that wait; the next wait opens a new one. Requests left open by an earlier host process
 //! are withdrawn at start: no wait outlives its host.
 //!
-//! The person's answers ([after_person_resolved]) act like the Device panel's buttons: `accept`
-//! (Resume) resumes a physical iPhone waiting through the device service; `cancel` (Stop) ends
-//! the thread's screen cell and closes its session on that phone. Take over is
-//! `handoff_take_over`, which releases the thread's phones.
+//! The person's answers act like the Device panel's buttons. Resume (accept,
+//! [before_person_resolves]) resumes a physical iPhone waiting through the device service before
+//! the request closes, and is refused while the engine still waits for the unlock it must see
+//! itself (an agent never resumes its own handoff), so the request stays visible until the wait
+//! really ends. Stop (cancel, [after_person_resolved]) ends the thread's screen cell and closes
+//! its session on that phone. Take over is handoff_take_over, which releases the thread's phones.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -24,7 +26,7 @@ use goat2_contracts::text::clamp_chars;
 use goat2_contracts::{
     HandoffLocation, HandoffTarget, HandoffTargetId, HandoffTargetKnown, HandoffTitle, LogEvent,
     RequestHandoff, RequestId, RequestKind, RequestOpened, RequestOrigin, RequestOutcome,
-    RequestResolved, RunId, ThreadId,
+    RequestResolved, ThreadId,
     limits::{NEEDS_YOU_SUMMARY_MAX_CHARS, REQUEST_CONTEXT_MAX_CHARS},
 };
 use tokio::sync::{broadcast, watch};
@@ -53,7 +55,10 @@ pub(crate) struct Wanted {
     pub(crate) device_id: String,
     pub(crate) device_name: Option<String>,
     pub(crate) reason: String,
-    pub(crate) run_id: Option<RunId>,
+    /// Which wait this is: the engine's challenge id, or the device service's wait. A new value
+    /// on the same thread and phone is a new wait, even when the end of the last one and the
+    /// start of this one arrived in one update.
+    pub(crate) generation: String,
 }
 
 /// The waits both producers report right now, one per (thread, device). The engine's entry wins
@@ -96,7 +101,7 @@ pub(crate) fn wanted(
                 device_id: d.id.clone(),
                 device_name: Some(d.name.clone()),
                 reason: wait.reason.clone(),
-                run_id: None,
+                generation: "service".to_owned(),
             },
         );
     }
@@ -110,7 +115,7 @@ pub(crate) fn wanted(
                 device_id: e.device_id.clone(),
                 device_name: name_of(&e.device_id),
                 reason: e.reason.clone(),
-                run_id: Some(e.run_id.clone()),
+                generation: format!("engine:{}", e.challenge_id),
             },
         );
     }
@@ -223,7 +228,7 @@ fn withdraw(host: &Host, thread: &ThreadId, request_id: &RequestId, text: &str) 
 /// The requests this host opened for live waits.
 #[derive(Debug, Default)]
 pub(crate) struct PhoneWaitRequests {
-    opened: HashMap<WaitKey, (RequestId, RunId)>,
+    opened: HashMap<WaitKey, (RequestId, String)>,
 }
 
 impl PhoneWaitRequests {
@@ -241,9 +246,12 @@ impl PhoneWaitRequests {
             }
         }
         for (key, wait) in wanted {
-            // A new run on the same phone and thread is a new wait (a stale engine entry never is).
-            let marker = wait.run_id.clone().unwrap_or_else(|| RunId::new(""));
-            if self.opened.get(key).is_some_and(|(_, run)| *run == marker) {
+            let marker = wait.generation.clone();
+            if self
+                .opened
+                .get(key)
+                .is_some_and(|(_, seen)| *seen == marker)
+            {
                 continue;
             }
             if let Some((old, _)) = self.opened.remove(key) {
@@ -308,8 +316,9 @@ impl Host {
         let task = tokio::spawn(async move {
             withdraw_stale(&host);
             let mut book = PhoneWaitRequests::default();
-            let mut devices: Vec<DeviceSummary> = Vec::new();
-            let mut sessions: Vec<DeviceSession> = Vec::new();
+            // Subscribed before this read, so no change between the two is lost.
+            let state = host.inner.screen.devices().state().await;
+            let (mut devices, mut sessions) = (state.devices, state.sessions);
             loop {
                 let engine_now = engine_rx
                     .as_mut()
@@ -358,40 +367,77 @@ async fn engine_changed(
     }
 }
 
-/// Acts on the person's answer to a phone wait request, as the Device panel's buttons do.
+const STILL_LOCKED: &str = "The phone still waits for Face ID, Touch ID or its passcode. GOAT continues on its own once it sees the phone unlocked; use Stop or Take over to end the wait.";
+const RESUME_FAILED: &str = "GOAT could not resume the phone. Try again, or use the Device panel.";
+
+/// Resume (accept) acts before the request closes: a physical iPhone waiting through the device
+/// service is resumed (Err on failure, so the request stays open), and a wait the engine still
+/// holds is refused (it ends only when the engine sees the phone unlocked). Stop acts after the
+/// request closes ([after_person_resolved]).
+pub(crate) async fn before_person_resolves(
+    host: &Host,
+    thread_id: &ThreadId,
+    device_id: &str,
+    outcome: &RequestOutcome,
+) -> Result<(), String> {
+    if *outcome != RequestOutcome::Accept {
+        return Ok(());
+    }
+    let devices = host.inner.screen.devices();
+    let waits_on_service = devices.state().await.devices.iter().any(|d| {
+        d.host_id == LOCAL_DEVICE_HOST_ID
+            && d.physical
+            && d.id.eq_ignore_ascii_case(device_id)
+            && d.wait_auth.is_some()
+    });
+    if waits_on_service {
+        return devices
+            .resume_device(None, device_id)
+            .await
+            .map(|_| ())
+            .map_err(|err| {
+                tracing::warn!(target: "goat2_host_core::phone_wait_auth", %err, "resume for a phone wait answer failed");
+                RESUME_FAILED.to_owned()
+            });
+    }
+    let engine_waits = host
+        .inner
+        .opts
+        .phone_engine
+        .as_ref()
+        .and_then(|engine| engine.wait_auths())
+        .is_some_and(|rx| {
+            rx.borrow()
+                .iter()
+                .any(|e| e.thread_id == *thread_id && e.device_id.eq_ignore_ascii_case(device_id))
+        });
+    if engine_waits {
+        return Err(STILL_LOCKED.to_owned());
+    }
+    Ok(())
+}
+
+/// Acts on the person's Stop after the request closed, as the Device panel's Stop does.
 pub(crate) async fn after_person_resolved(
     host: &Host,
     thread_id: &ThreadId,
     device_id: &str,
     outcome: &RequestOutcome,
 ) {
+    if *outcome != RequestOutcome::Cancel {
+        return;
+    }
     let devices = host.inner.screen.devices();
-    match outcome {
-        RequestOutcome::Accept => {
-            let waits_on_service = devices.state().await.devices.iter().any(|d| {
-                d.host_id == LOCAL_DEVICE_HOST_ID
-                    && d.physical
-                    && d.id.eq_ignore_ascii_case(device_id)
-                    && d.wait_auth.is_some()
-            });
-            // The engine's own handoff needs no resume: it ends once it sees the phone unlocked.
-            if waits_on_service && let Err(err) = devices.resume_device(None, device_id).await {
-                tracing::warn!(target: "goat2_host_core::phone_wait_auth", %err, "resume after a phone wait answer failed");
-            }
-        }
-        RequestOutcome::Cancel => {
-            host.inner.screen.supervisor().cancel(thread_id.as_str());
-            let close = crate::device::DeviceCloseInput {
-                host_id: None,
-                thread_id: thread_id.as_str().to_owned(),
-                device_id: Some(device_id.to_owned()),
-                shutdown: Some(false),
-            };
-            if let Err(err) = devices.close(close).await {
-                tracing::debug!(target: "goat2_host_core::phone_wait_auth", %err, "no phone session to close after Stop");
-            }
-        }
-        _ => {}
+    host.inner.screen.supervisor().cancel(thread_id.as_str());
+    let close = crate::device::DeviceCloseInput {
+        host_id: None,
+        thread_id: thread_id.as_str().to_owned(),
+        device_id: Some(device_id.to_owned()),
+        shutdown: Some(false),
+    };
+    if let Err(err) = devices.close(close).await {
+        // The engine path holds no device session; the cancelled cell already ended its wait.
+        tracing::debug!(target: "goat2_host_core::phone_wait_auth", %err, "no phone session to close after Stop");
     }
 }
 

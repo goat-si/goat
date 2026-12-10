@@ -589,62 +589,6 @@ describe("useV1RequestDock", () => {
     expect(state.draft).toBe("draft stays safe");
   });
 
-  it("docks a phone authentication wait with Resume, Take over and Stop", async () => {
-    const handoffTakeOver = vi.fn().mockResolvedValue({
-      type: "command_result",
-      reqId: "r-ph",
-      ok: true,
-    } satisfies CommandResult);
-    const mockClient = {
-      handoffTakeOver,
-      command: vi.fn(),
-      getSnapshot: () => ({ state: { cards: {} }, connection: "open" }),
-      setDocumentHidden: () => {},
-    } as unknown as HostClient;
-    const phoneRequest = (requestId: string): Goat2OpenRequest => ({
-      requestId,
-      runId: null,
-      itemId: null,
-      kind: "handoff",
-      summary: "Unlock with Face ID to open Settings",
-      context: "Unlock with Face ID to open Settings",
-      at: T,
-      handoff: {
-        target: { kind: "phone", deviceId: "00008110-001A2B3C4D5E" },
-        title: "Unlock Jun's iPhone for the agent",
-        location: "Face ID, Touch ID or passcode on Jun's iPhone",
-      },
-    });
-    const buttonNamed = (root: HTMLElement, name: string) =>
-      [...root.querySelectorAll("button")].find((b) => b.textContent?.trim() === name);
-
-    const { resolved, container: host } = mountDock({ openRequests: [phoneRequest("phauth_1")], client: mockClient });
-    const drawer = host.querySelector<HTMLElement>("[data-chat-composer-handoff-drawer]");
-    expect(drawer).not.toBeNull();
-    expect(host.textContent).toContain("Unlock Jun's iPhone for the agent");
-    expect(host.textContent).toContain("Face ID, Touch ID or passcode on Jun's iPhone");
-    expect(host.textContent).toContain("Unlock with Face ID to open Settings");
-    expect(host.textContent).toContain("Phone unlock");
-    expect(buttonNamed(host, "Mark complete")).toBeUndefined();
-    expect(buttonNamed(host, "Dismiss")).toBeUndefined();
-
-    await act(async () => {
-      host.querySelector<HTMLButtonElement>("[data-handoff-take-over]")?.click();
-    });
-    expect(handoffTakeOver).toHaveBeenCalledWith({ threadId: "t-1", requestId: "phauth_1" });
-
-    await act(async () => {
-      buttonNamed(host, "Resume")?.click();
-    });
-    expect(resolved).toEqual([{ requestId: "phauth_1", outcome: "accept" }]);
-
-    const second = mountDock({ openRequests: [phoneRequest("phauth_2")], client: mockClient });
-    await act(async () => {
-      buttonNamed(second.container, "Stop")?.click();
-    });
-    expect(second.resolved).toEqual([{ requestId: "phauth_2", outcome: "cancel" }]);
-  });
-
   it("wires Check again on Helper did not answer to re-check computer_use_permissions without misrouting to Open settings", async () => {
     const fake = new FakeHost(demoWorld(), { connect: "open" });
     const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "test" });

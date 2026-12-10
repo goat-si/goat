@@ -6,7 +6,7 @@ import { isKnownHandoffTarget } from "../src/index.js";
 const browser: HandoffTarget = { kind: "browser" };
 // @ts-expect-error a desktop target requires controlId
 const desktop: HandoffTarget = { kind: "desktop" };
-// @ts-expect-error a phone target requires deviceId
+// @ts-expect-error -- a phone target requires deviceId
 const phoneless: HandoffTarget = { kind: "phone" };
 // @ts-expect-error a browser target takes tabId, not controlId
 const crossed: HandoffTarget = { kind: "browser", controlId: "control:1" };
