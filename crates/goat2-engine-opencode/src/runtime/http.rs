@@ -117,8 +117,9 @@ pub(crate) fn basic_auth_token(password: &str) -> String {
     base64::engine::general_purpose::STANDARD.encode(format!("opencode:{password}"))
 }
 
-/// One request. Build with [Request::get] / [Request::post] and the `with_*` methods.
-#[derive(Debug, Clone)]
+/// One request. Build with [Request::get] / [Request::post] and the builder methods. `Debug` prints
+/// the method, path and the names of query parameters and headers, never their values or the body.
+#[derive(Clone)]
 pub(crate) struct Request {
     method: reqwest::Method,
     path: String,
@@ -127,6 +128,21 @@ pub(crate) struct Request {
     body: Option<Value>,
     timeout: Option<Duration>,
     max_bytes: usize,
+}
+
+impl std::fmt::Debug for Request {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let query: Vec<&str> = self.query.iter().map(|(name, _)| name.as_str()).collect();
+        let headers: Vec<&str> = self.headers.iter().map(|(name, _)| name.as_str()).collect();
+        f.debug_struct("Request")
+            .field("method", &self.method)
+            .field("path", &self.path)
+            .field("query", &query)
+            .field("headers", &headers)
+            .field("body", &self.body.is_some())
+            .field("timeout", &self.timeout)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Request {
@@ -460,6 +476,22 @@ mod tests {
                 body: Value::Null
             }
             .is_auth()
+        );
+    }
+
+    #[test]
+    fn request_debug_prints_names_only() {
+        let request = Request::post("/session/s1/message")
+            .query("directory", "/home/someone/private")
+            .header("authorization", "Bearer secret-token")
+            .json(serde_json::json!({"text": "my prompt"}));
+        let debug = format!("{request:?}");
+        for hidden in ["someone", "secret-token", "my prompt"] {
+            assert!(!debug.contains(hidden), "{debug}");
+        }
+        assert!(
+            debug.contains("directory") && debug.contains("authorization"),
+            "{debug}"
         );
     }
 
