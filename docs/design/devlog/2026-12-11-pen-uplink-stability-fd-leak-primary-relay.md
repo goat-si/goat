@@ -101,6 +101,24 @@ RED before each fix, observed on this branch:
 
 Final checks on the PR head are listed in the PR description.
 
+Independent review (Codex `gpt-6.1-terra`, high), two rounds:
+
+- Round 1 (at `d06cdf5b0f`): P1, two overlapping renewals could hold fresh uplinks for the same slot and evict
+  each other. P1, the phone's fail-back monitor outlived a socket the app dropped after a receive error. P2, one
+  timeout covered both the direct and the primary-relay upgrade opens. P2, the probe's cost was described wrongly.
+  P2, the renewal skipped the usual state side effects. Fixed in `32bff28540`: renewals are serialized and a
+  superseded run stops between relays, never inside a renewal; the monitor ends on `writeCtx`; the two opens have
+  separate bounds; the probe's cost is documented. New tests:
+  `TestAnEntitlementRefreshDuringARenewalSupersedesItWithoutTakingARelayOffline` (RED 3/3 on the round-0 code,
+  where relay 1 went offline), `TestTheFailBackMonitorEndsWithItsSocket` and
+  `a_stalled_direct_open_still_lets_the_primary_relay_upgrade_run` (RED before).
+- Round 2 (at `32bff28540`): P1, a relay can authenticate a renewal uplink the node gave up at the timeout, which
+  evicts the live uplink and leaves it in its 4409 backoff. No local check can rule out that remote race, so the
+  node repairs it instead: a 4409 on a relay within 30 s of a given-up renewal there redials at once (used once).
+  P2, swap and failure state was published outside `relaysMu`. Fixed in `71f8c5f193`;
+  `TestARenewalUplinkTheRelayTakesAfterItWasGivenUpDoesNotStrandTheRelay` was RED before the fix (stranded about
+  13 s in the replaced backoff).
+
 ## Open Gaps
 
 1. Relayed sessions still end when an uplink is renewed (about every 25 minutes per relay, now one relay at a time
