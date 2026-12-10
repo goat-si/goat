@@ -11,7 +11,7 @@ import { THREAD, state, harness, flush, id, openTab, echoPage } from "./testing/
 const PERSISTENT = "persist:goat2-browser";
 
 /** partition "unset": the build cannot tell the guest's partition (no guestPartition). */
-function clocked(partition: string | null = PERSISTENT) {
+function clocked(partition: string | null | (() => string | null) = PERSISTENT) {
   const clock = { now: 1_000_000 };
   const h = harness(1000, 5_000, { now: () => clock.now, ...(partition === "unset" ? {} : { partition }) });
   return { h, clock, port: h.ports.portFor(THREAD) };
@@ -57,7 +57,7 @@ test("each agent hold keeps the tab awake: steps in flight, busy input, person c
   const holds = { busy: false, fenced: false };
   const sleep = createAgentTabSleep({
     agentTabs: new Map([["rt", tab]]), now: () => 10 * AGENT_TAB_IDLE_MS, state: () => null, guestPartition: () => PERSISTENT,
-    busy: () => holds.busy, fenced: () => holds.fenced, dropGuest: () => {},
+    busy: () => holds.busy, fenced: () => holds.fenced, dropGuest: () => {}, closeTab: () => {},
   });
   tab.emulation = null; // emulation set once and cleared again
   assert.equal(sleep.keepAwake("rt"), false);
@@ -98,9 +98,13 @@ test("a sleeping agent tab keeps its record and list entry, and its next step wa
   const waking = port.wakeAgentTab?.(ref, deadlineClock() + 10_000);
   await flush();
   assert.deepEqual(h.wakes, [{ threadKey: THREAD, tabId: "tab1" }]);
-  // The renderer hosts the tab again: a new guest loads the kept URL.
+  // The renderer hosts the tab again: a new guest loads the kept URL. Until the page has settled, steps are still refused
+  // as retryable (nothing acts on a blank or half-loaded document), even from a step that did not wait for the wake.
   h.set(runtime, state(runtime, { webContentsId: 77 }));
   await flush();
+  h.set(runtime, state(runtime, { webContentsId: 77, navStatus: { kind: "Loading", url: "https://example.com/", title: "" } }));
+  await flush();
+  assert.equal(refused(await port.observe(ref)), "unavailable");
   h.set(runtime, state(runtime, { webContentsId: 77, navStatus: { kind: "Success", url: "https://example.com/", title: "" } }));
   await waking;
   const woke = events.filter((event) => event.kind === "state").at(-1) as Extract<AutomationEvent, { kind: "state" }>;
@@ -127,6 +131,41 @@ test("a wake the renderer does not answer ends within the cell's deadline and th
   const awake = await openTab(h, port, 2);
   await port.wakeAgentTab?.(awake.ref, deadlineClock() + 1_000);
   assert.equal(h.wakes.length, 1);
+});
+
+test("a woken guest in another partition than the one the tab slept in closes the tab instead of serving the agent", async () => {
+  const partition = { value: PERSISTENT };
+  const { h, clock, port } = clocked(() => partition.value);
+  const events: AutomationEvent[] = [];
+  port.subscribe((event) => events.push(event));
+  const { ref, runtime } = await openTab(h, port);
+  clock.now += AGENT_TAB_IDLE_MS + 1;
+  h.idleClose(runtime);
+  // The default profile changed while the tab slept, and the renderer put the woken guest in the new one.
+  partition.value = "persist:goat2-browser-profile-0123456789abcdef0123";
+  const waking = port.wakeAgentTab?.(ref, deadlineClock() + 10_000);
+  await flush();
+  h.set(runtime, state(runtime, { webContentsId: 78, navStatus: { kind: "Success", url: "https://example.com/", title: "" } }));
+  await waking;
+  assert.ok(h.calls.includes("close tab1"), "the renderer closes the wrong-profile guest");
+  assert.ok(events.some((event) => event.kind === "state" && event.reset === "closed"));
+  assert.equal(refused(await port.observe(ref)), "tab_closed");
+});
+
+test("a wake that timed out asks the renderer again on the next step, and quitting ends a waiting step", async () => {
+  const { h, clock, port } = clocked();
+  const { ref, runtime } = await openTab(h, port);
+  clock.now += AGENT_TAB_IDLE_MS + 1;
+  h.idleClose(runtime);
+  await port.wakeAgentTab?.(ref, deadlineClock() + 600);
+  await port.wakeAgentTab?.(ref, deadlineClock() + 600);
+  assert.equal(h.wakes.length, 2);
+  const started = deadlineClock();
+  const waiting = port.wakeAgentTab?.(ref, started + 10_000);
+  await flush();
+  h.ports.destroy();
+  await waiting;
+  assert.ok(deadlineClock() - started < 1_000);
 });
 
 test("a sleeping agent tab closes without waking, whether the agent or the person closes it", async () => {

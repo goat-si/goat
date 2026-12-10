@@ -227,7 +227,9 @@ function handleAgentTab(request: Goat2AgentTabRequest): void {
   const existing = readGoat2ThreadBrowser(panelRef).tabs[request.tabId];
   // Browser 4.1: an agent profile tab (profileId, "incognito" for the in-memory profile) opens its guest in that profile;
   // the desktop reads the partition back before it loads the agent's page.
-  openGoat2BrowserTab(panelRef, request.tabId, request.url, runtimeTabId, request.profileId);
+  // An agent tab without a profile is pinned to the default profile of its open: a hibernated tab that wakes after the
+  // default changed must reload in the same session (the desktop also closes a woken guest in another partition).
+  openGoat2BrowserTab(panelRef, request.tabId, request.url, runtimeTabId, request.profileId ?? existing?.profileId ?? getBrowserDefaults().profileId);
   if (!existing) setGoat2BrowserTabViewport(panelRef, request.tabId, { _tag: "freeform", width: 1280, height: 800 });
   agentOwnedTabs.add(runtimeTabId);
   const stackState = usePreviewSessionStack.getState();

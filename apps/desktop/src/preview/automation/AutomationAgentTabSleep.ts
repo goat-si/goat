@@ -8,6 +8,10 @@
 // What keeps an agent tab awake (keepAwake): a step or open in flight, a live CDP lease or held input, a step within the
 // idle time, the person holding it (local or remote takeover), emulation or request routes set on its page, a secret-fill
 // fence, or a guest in an ephemeral (incognito) partition, whose cookies and storage end with its last guest.
+//
+// Until the woken page has settled (loaded or failed) the tab stays asleep for the agent: every step on it is refused as
+// retryable, so nothing acts on a blank or half-loaded document. A woken guest in another partition than the one the tab
+// slept in (the default profile changed meanwhile) is closed instead: the agent never acts with another profile's session.
 import type { DesktopPreviewTabState } from "../previewContracts.ts";
 import type { AgentTab } from "./AutomationAgentTab.ts";
 import { deadlineClock } from "./AutomationPort.ts";
@@ -31,6 +35,8 @@ export interface AgentTabSleepDeps {
   readonly wake?: (request: { readonly threadKey: string; readonly tabId: string; readonly deadlineAt?: number }) => boolean | void;
   /** Drops what belonged to the destroyed guest (log collector, emulation, live control, collaboration guards). */
   readonly dropGuest: (runtimeTabId: string, tab: AgentTab) => void;
+  /** Closes the tab for good (its woken guest runs in another partition than the one it slept in). */
+  readonly closeTab: (runtimeTabId: string, tab: AgentTab) => void;
 }
 
 const settled = (state: DesktopPreviewTabState | null): boolean =>
@@ -57,19 +63,26 @@ export function createAgentTabSleep(deps: AgentTabSleepDeps) {
       const tab = deps.agentTabs.get(runtimeTabId);
       const state = deps.state(runtimeTabId);
       if (tab === undefined || tab.closed || state === null) return;
-      tab.asleep = { state: { ...state, webContentsId: null } };
+      tab.asleep = { state: { ...state, webContentsId: null }, partition: deps.guestPartition?.(runtimeTabId) ?? null };
       deps.dropGuest(runtimeTabId, tab);
       tab.webContentsId = null;
     },
-    /** After each state event: a new guest of a sleeping tab ends the sleep; a settled page ends the wake wait. */
+    /** After each state event: the woken guest's page, once settled in the partition the tab slept in, ends the sleep. */
     afterState(runtimeTabId: string, tab: AgentTab, state: DesktopPreviewTabState): void {
-      if (tab.asleep && state.webContentsId !== null) tab.asleep = undefined;
-      if (!tab.asleep && settled(state)) waking.get(runtimeTabId)?.resolve();
+      if (!tab.asleep || state.webContentsId === null) return;
+      if ((deps.guestPartition?.(runtimeTabId) ?? null) !== tab.asleep.partition) {
+        deps.closeTab(runtimeTabId, tab);
+        return;
+      }
+      if (!settled(state)) return;
+      tab.asleep = undefined;
+      waking.get(runtimeTabId)?.resolve();
     },
     /** Wakes a sleeping agent tab and waits (bounded by the deadline) for its page; a no-op for an awake tab. */
     async wake(runtimeTabId: string, deadlineAt?: number): Promise<void> {
       const tab = deps.agentTabs.get(runtimeTabId);
       if (tab === undefined || tab.closed || !tab.asleep) return;
+      tab.lastTouchAt = deps.now(); // the agent is back on this tab
       const left = Math.min(AGENT_TAB_WAKE_WAIT_MS, deadlineAt === undefined ? AGENT_TAB_WAKE_WAIT_MS : Math.floor(deadlineAt - deadlineClock()) - WAKE_DEADLINE_MARGIN_MS);
       if (left <= 0) return;
       let entry = waking.get(runtimeTabId);
@@ -86,12 +99,18 @@ export function createAgentTabSleep(deps: AgentTabSleepDeps) {
         }
       }
       let timer: ReturnType<typeof setTimeout> | undefined;
-      await Promise.race([entry.done, new Promise<void>((r) => (timer = setTimeout(r, left)))]);
+      const timedOut = await Promise.race([entry.done.then(() => false), new Promise<boolean>((r) => (timer = setTimeout(() => r(true), left)))]);
       clearTimeout(timer);
+      // Not back in time: the next step asks the renderer again instead of joining a request it may have dropped.
+      if (timedOut && waking.get(runtimeTabId) === entry) entry.resolve();
     },
     /** The tab closed for good (or the port went away): end any wait on it. */
     forget(runtimeTabId: string): void {
       waking.get(runtimeTabId)?.resolve();
+    },
+    /** App quit: every waiting step goes on (and is answered disconnected by its port). */
+    dispose(): void {
+      for (const entry of [...waking.values()]) entry.resolve();
     },
   };
 }

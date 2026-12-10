@@ -25,7 +25,7 @@ export const state = (tabId: string, over: Partial<DesktopPreviewTabState> = {})
   }) as DesktopPreviewTabState;
 
 /** now: the ports' clock; partition: what guestPartition answers (left out: this build cannot tell). */
-export function harness(openWaitMs = 1000, openCommitWaitMs = 5_000, opts: { readonly now?: () => number; readonly partition?: string | null } = {}) {
+export function harness(openWaitMs = 1000, openCommitWaitMs = 5_000, opts: { readonly now?: () => number; readonly partition?: string | null | (() => string | null) } = {}) {
   const tabs = new Map<string, DesktopPreviewTabState>();
   const listeners = new Set<(id: string, s: DesktopPreviewTabState) => void>();
   const calls: string[] = [];
@@ -94,7 +94,7 @@ export function harness(openWaitMs = 1000, openCommitWaitMs = 5_000, opts: { rea
       },
       goBack: async (id) => void calls.push(`back ${id}`),
       goForward: async (id) => void calls.push(`forward ${id}`),
-      ...("partition" in opts ? { guestPartition: () => opts.partition ?? null } : {}),
+      ...("partition" in opts ? { guestPartition: () => (typeof opts.partition === "function" ? opts.partition() : opts.partition ?? null) } : {}),
     },
   });
   const set = (id: string, s: DesktopPreviewTabState) => {

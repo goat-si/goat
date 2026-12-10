@@ -158,7 +158,8 @@ export function createAutomationPorts(deps: {
   const heldInput = createHeldInputTracker();
   /** Idle agent tabs may hibernate; the agent's next step wakes them (AutomationAgentTabSleep.ts). */
   const sleep = createAgentTabSleep({ agentTabs, now, state: (id) => deps.tabs.state(id), ...(deps.tabs.guestPartition ? { guestPartition: (id: string) => deps.tabs.guestPartition?.(id) ?? null } : {}), busy: (id) => pendingOpens.has(id) || pendingInitialCommits.has(id) || heldInput.hasLiveLease(id) || heldInput.busy(id), fenced: (id) => fence.hasTabFence(id), ...(deps.renderer.wake ? { wake: deps.renderer.wake } : {}),
-    dropGuest: (id, tab) => { tab.logs?.stop(); tab.logs = undefined; tab.network = undefined; pendingLogs.delete(id); emulation.drop(tab); clearLiveControlTab(id); collabGuards.clearTab(id); } });
+    dropGuest: (id, tab) => { tab.logs?.stop(); tab.logs = undefined; tab.network = undefined; pendingLogs.delete(id); emulation.drop(tab); clearLiveControlTab(id); collabGuards.clearTab(id); },
+    closeTab: (id, tab) => { deps.renderer.close({ threadKey: tab.threadKey, tabId: tab.tabId }); finalizeClosedTab(id, tab, deps.tabs.state(id)); } });
   /** Per-popup navigation listener cleanups keyed by popup runtime tabId. */
   const popupCleanups = new Map<string, () => void>();
   const refOf = (runtimeTabId: string, tab: Pick<AgentTab, "threadKey" | "generation">): AgentTabRef => ({ threadId: tab.threadKey, tabId: runtimeTabId, generation: tab.generation });
@@ -968,7 +969,7 @@ export function createAutomationPorts(deps: {
     /** App quit: stop following tab state; every port answers disconnected and waiting opens settle. */
     destroy(): void {
       destroyed = true;
-      fence.clear();
+      fence.clear(); sleep.dispose();
       collabGuards.clearAll();
       for (const endLease of [...allLeases]) endLease("disconnected");
       for (const lc of [...liveControls]) { liveControls.delete(lc); void lc.disposeAll(); }

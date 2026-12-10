@@ -41,6 +41,8 @@ const { HostProvider } = await import("../../../../host/HostProvider.tsx");
 const { emptyState } = await import("../../../../host/store.ts");
 const { useShownBrowserTabs } = await import("./shownBrowserTabs.ts");
 const { useBrowserSurfaceStore } = await import("../../../browser/browserSurfaceStore.ts");
+const { readGoat2ThreadBrowser } = await import("../../previewStateStore.ts");
+const { getBrowserDefaults } = await import("../../../browser/browserDefaults.ts");
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -161,6 +163,11 @@ it("wakes a sleeping agent tab on the agent's next step, and closes it for the d
   expect(bridge.closeTab).not.toHaveBeenCalled();
   await agentTab({ action: "wake", threadKey, tabId: "tab-gone" });
   expect(bridge.closeTab).toHaveBeenCalledWith(goat2RuntimeTabId(threadRef, "tab-gone"));
+});
+
+it("pins an agent tab opened without a profile to the default profile of its open, so a wake reloads the same session", () => {
+  const panelRef = scopeThreadRef(GOAT2_ENVIRONMENT_ID, threadRef.threadId);
+  expect(readGoat2ThreadBrowser(panelRef).tabs["tab-1"]?.profileId).toBe(getBrowserDefaults().profileId);
 });
 
 it("closing a sleeping agent tab tells the desktop, which has no guest to close", async () => {

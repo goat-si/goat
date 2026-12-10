@@ -33,7 +33,7 @@ export interface AgentTab extends AgentScopeFields {
   adopted?: boolean;
   hidden?: boolean;
   /** Hibernated for idleness (AutomationAgentTabSleep.ts): no guest, its last state kept for list_tabs until a wake. */
-  asleep?: { readonly state: DesktopPreviewTabState } | undefined;
+  asleep?: { readonly state: DesktopPreviewTabState; readonly partition: string | null } | undefined;
   /** The agent's latest step on the tab (any op that resolved it), and its steps still running. */
   lastTouchAt?: number;
   stepsInFlight?: number;
