@@ -1,15 +1,14 @@
 //! Top-level `MediaGenService`: orchestrates BYOK validation, secret resolution,
 //! input admission, vendor calls, blob persistence, and optional workspace save-path writes.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use goat2_contracts::{
-    CompactMediaGenRef, MEDIA_GENERATED_IMAGE_MAX_BYTES, MEDIA_GENERATED_VIDEO_MAX_BYTES,
-    MediaCapabilitiesResponse, MediaEditImageArgs, MediaGenerateImageArgs, MediaGenerateVideoArgs,
-    MediaGenerationResult, MediaKind, MediaOperation, MediaSaveOutputResult, RuntimeMode,
-    SecretPlaintext, ThreadId,
+    MEDIA_GENERATED_IMAGE_MAX_BYTES, MEDIA_GENERATED_VIDEO_MAX_BYTES, MediaCapabilitiesResponse,
+    MediaEditImageArgs, MediaGenerateImageArgs, MediaGenerateVideoArgs, MediaGenerationResult,
+    MediaKind, MediaOperation, MediaSaveOutputResult, RuntimeMode, SecretPlaintext, ThreadId,
 };
 use goat2_host_assets::assets::AssetService;
 use goat2_host_secrets::{ManagedSecretsVault, system_clock};
@@ -23,12 +22,15 @@ use crate::capabilities::{
 use crate::error::MediaGenError;
 use crate::idempotency::{Begin, IdempotencyCache};
 use crate::imaging;
-use crate::inputs::{InputRoots, read_image_input, read_video_input, sha256_hex};
+use crate::inputs::{InputRoots, read_image_input, read_video_input};
 use crate::providers::{ProviderEndpoints, google, openai, xai};
 use crate::save_path::{SavePathPolicy, validate_output_path, write_output_atomic};
 use crate::validate::{
     ValidatedImageRequest, validate_edit_image, validate_generate_image, validate_generate_video,
 };
+
+#[path = "service_persist.rs"]
+mod persist;
 
 pub(crate) const MAX_CONCURRENT_IMAGE_JOBS: usize = 4;
 const MAX_CONCURRENT_VIDEO_JOBS: usize = 2;
@@ -77,7 +79,7 @@ fn shared_runtime_for(data_dir: &Path) -> SharedMediaRuntime {
 /// Caller context provided by `McpHost` or `WsHost` for each media operation.
 #[derive(Debug, Clone)]
 pub struct MediaExecutionContext {
-    pub thread_id: ThreadId,
+    pub thread_id: Option<ThreadId>,
     pub workspace_root: Option<PathBuf>,
     pub runtime_mode: RuntimeMode,
     pub is_plan_mode: bool,
@@ -139,7 +141,14 @@ impl MediaGenService {
         ctx: &MediaExecutionContext,
         args: &MediaGenerateImageArgs,
     ) -> Result<MediaGenerationResult, MediaGenError> {
-        validate_thread_id(&ctx.thread_id)?;
+        if let Some(thread_id) = &ctx.thread_id {
+            validate_thread_id(thread_id)?;
+        }
+        if ctx.thread_id.is_none() && args.output_path.is_some() {
+            return Err(MediaGenError::PathDenied(
+                "Studio cannot save to an arbitrary path.".into(),
+            ));
+        }
         let policy = self.save_policy(ctx);
         let validated =
             validate_generate_image(args, &policy, |name| self.has_allowlisted_secret(name))?;
@@ -159,7 +168,14 @@ impl MediaGenService {
         ctx: &MediaExecutionContext,
         args: &MediaEditImageArgs,
     ) -> Result<MediaGenerationResult, MediaGenError> {
-        validate_thread_id(&ctx.thread_id)?;
+        if let Some(thread_id) = &ctx.thread_id {
+            validate_thread_id(thread_id)?;
+        }
+        if ctx.thread_id.is_none() && args.output_path.is_some() {
+            return Err(MediaGenError::PathDenied(
+                "Studio cannot save to an arbitrary path.".into(),
+            ));
+        }
         let policy = self.save_policy(ctx);
         let validated =
             validate_edit_image(args, &policy, |name| self.has_allowlisted_secret(name))?;
@@ -179,7 +195,14 @@ impl MediaGenService {
         ctx: &MediaExecutionContext,
         args: &MediaGenerateVideoArgs,
     ) -> Result<MediaGenerationResult, MediaGenError> {
-        validate_thread_id(&ctx.thread_id)?;
+        if let Some(thread_id) = &ctx.thread_id {
+            validate_thread_id(thread_id)?;
+        }
+        if ctx.thread_id.is_none() && args.output_path.is_some() {
+            return Err(MediaGenError::PathDenied(
+                "Studio cannot save to an arbitrary path.".into(),
+            ));
+        }
         let policy = self.save_policy(ctx);
         let validated =
             validate_generate_video(args, &policy, |name| self.has_allowlisted_secret(name))?;
@@ -188,7 +211,16 @@ impl MediaGenService {
             .client_request_id
             .as_deref()
             .filter(|k| !k.trim().is_empty())
-            .map(|k| format!("{}:generate_video:{}", ctx.thread_id.as_str(), k.trim()));
+            .map(|k| {
+                format!(
+                    "{}:generate_video:{}",
+                    ctx.thread_id.as_ref().map_or_else(
+                        || "studio".to_owned(),
+                        |id| format!("thread:{}", id.as_str())
+                    ),
+                    k.trim()
+                )
+            });
         let fingerprint = IdempotencyCache::fingerprint(&json!(args));
         let reservation = if let Some(key) = &cache_key {
             match self.idempotency.begin(key, &fingerprint).await? {
@@ -316,6 +348,7 @@ impl MediaGenService {
             keyframes.len() as u32,
             None,
             validated.output_path.as_deref(),
+            validated.image_path.as_deref(),
             output,
         )?;
         if let Some(guard) = reservation {
@@ -331,12 +364,17 @@ impl MediaGenService {
         attachment_id: &str,
         raw_output_path: &str,
     ) -> Result<MediaSaveOutputResult, MediaGenError> {
-        validate_thread_id(&ctx.thread_id)?;
+        let thread_id = ctx.thread_id.as_ref().ok_or_else(|| {
+            MediaGenError::InvalidRequest(
+                "Studio outputs cannot be saved through this route.".into(),
+            )
+        })?;
+        validate_thread_id(thread_id)?;
         let policy = self.save_policy(ctx);
         let dest = validate_output_path(raw_output_path, &policy)?;
         let bytes = self
             .assets
-            .read_generated_media_blob(&ctx.thread_id, attachment_id)
+            .read_generated_media_blob(thread_id, attachment_id)
             .map_err(|_| MediaGenError::Storage("Generated media blob was not found.".into()))?;
         let (size_bytes, sha256) =
             write_output_atomic(&dest, &bytes, ctx.workspace_root.as_deref())?;
@@ -358,7 +396,10 @@ impl MediaGenService {
         let cache_key = client_request_id.filter(|k| !k.trim().is_empty()).map(|k| {
             format!(
                 "{}:{}:{}",
-                ctx.thread_id.as_str(),
+                ctx.thread_id.as_ref().map_or_else(
+                    || "studio".to_owned(),
+                    |id| format!("thread:{}", id.as_str())
+                ),
                 operation.as_str(),
                 k.trim()
             )
@@ -449,109 +490,17 @@ impl MediaGenService {
             0,
             verified_transparent,
             validated.output_path.as_deref(),
+            validated
+                .reference_images
+                .first()
+                .map(String::as_str)
+                .or(validated.mask_path.as_deref()),
             output,
         )?;
         if let Some(guard) = reservation {
             guard.complete(result.clone());
         }
         Ok(result)
-    }
-
-    // discipline-allow: suppression-reason private persistence helper packs validated result metadata fields
-    #[allow(clippy::too_many_arguments)]
-    fn persist_output(
-        &self,
-        ctx: &MediaExecutionContext,
-        kind: MediaKind,
-        operation: MediaOperation,
-        provider: &str,
-        model: &str,
-        prompt: &str,
-        aspect_ratio: Option<String>,
-        reference_count: u32,
-        keyframe_count: u32,
-        transparent_background: Option<bool>,
-        output_path: Option<&std::path::Path>,
-        output: crate::providers::ProviderMediaOutput,
-    ) -> Result<MediaGenerationResult, MediaGenError> {
-        let job_id = format!("mg_{}", uuid::Uuid::new_v4().simple());
-        let attachment_id = format!("media-{}", uuid::Uuid::new_v4().simple());
-        let (mime_type, blob) = self
-            .assets
-            .put_generated_media_blob(&ctx.thread_id, &attachment_id, &output.bytes)
-            .map_err(|e| MediaGenError::Storage(format!("Failed to persist media blob: {e}")))?;
-
-        let (width, height) = if kind == MediaKind::Image {
-            match imaging::image_dimensions(&output.bytes) {
-                Some((w, h)) => (Some(w), Some(h)),
-                None => (None, None),
-            }
-        } else {
-            (None, None)
-        };
-
-        let saved_path = match output_path {
-            Some(dest) => {
-                write_output_atomic(dest, &output.bytes, ctx.workspace_root.as_deref())?;
-                Some(dest.display().to_string())
-            }
-            None => None,
-        };
-
-        let sha256 = sha256_hex(&output.bytes);
-        let size_bytes = output.bytes.len() as u64;
-        let compact_prompt: String = prompt.chars().take(400).collect();
-        let compact_revised = output
-            .revised_prompt
-            .as_deref()
-            .map(|r| r.chars().take(400).collect::<String>());
-
-        let media_gen = CompactMediaGenRef {
-            job_id: Some(job_id.clone()),
-            kind: kind.clone(),
-            operation: Some(operation.clone()),
-            provider: Some(provider.to_owned()),
-            model: Some(model.to_owned()),
-            attachment_id: Some(attachment_id.clone()),
-            saved_path: saved_path.clone(),
-            mime_type: Some(mime_type.to_owned()),
-            width: width.map(Into::into),
-            height: height.map(Into::into),
-            duration_ms: output.duration_ms.map(Into::into),
-            sha256: Some(sha256.clone()),
-            prompt: Some(compact_prompt),
-            revised_prompt: compact_revised,
-            aspect_ratio: aspect_ratio.clone(),
-            reference_count: Some(reference_count.into()),
-            keyframe_count: Some(keyframe_count.into()),
-            status: Some("completed".to_owned()),
-            extra: BTreeMap::new(),
-        };
-
-        Ok(MediaGenerationResult {
-            job_id,
-            kind,
-            operation,
-            provider: provider.to_owned(),
-            model: model.to_owned(),
-            attachment_id,
-            blob_path: blob.path,
-            saved_path,
-            mime_type: mime_type.to_owned(),
-            size_bytes,
-            width,
-            height,
-            duration_ms: output.duration_ms,
-            sha256,
-            prompt: prompt.to_owned(),
-            revised_prompt: output.revised_prompt,
-            aspect_ratio,
-            reference_count,
-            keyframe_count,
-            has_audio: output.has_audio,
-            transparent_background,
-            media_gen,
-        })
     }
 
     fn save_policy(&self, ctx: &MediaExecutionContext) -> SavePathPolicy {
@@ -565,14 +514,16 @@ impl MediaGenService {
     }
 
     fn input_roots(&self, ctx: &MediaExecutionContext) -> InputRoots {
-        let thread_blobs_dir = validate_thread_id(&ctx.thread_id).ok().map(|_| {
-            self.data_dir
-                .join("threads")
-                .join(ctx.thread_id.as_str())
-                .join("blobs")
+        let thread_blobs_dir = ctx.thread_id.as_ref().and_then(|thread_id| {
+            validate_thread_id(thread_id).ok().map(|_| {
+                self.data_dir
+                    .join("threads")
+                    .join(thread_id.as_str())
+                    .join("blobs")
+            })
         });
         InputRoots {
-            workspace_root: ctx.workspace_root.clone(),
+            workspace_root: ctx.thread_id.as_ref().and(ctx.workspace_root.clone()),
             thread_blobs_dir,
             data_dir: Some(self.data_dir.clone()),
         }
