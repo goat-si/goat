@@ -11,9 +11,11 @@ use serde_json::json;
 
 /// Bounded readiness wait: the fake logged `method` (it is now holding its answer).
 async fn wait_for_frame(fixture: &Fixture, method: &str) {
+    // discipline-allow: test-wall-clock the readiness wait AGENTS.md asks for: bounded at 10 s before any short deadline
     let deadline = Instant::now() + Duration::from_secs(10);
     while fixture.frames(method).is_empty() {
         assert!(Instant::now() < deadline, "no {method} within 10 s");
+        // discipline-allow: test-fixed-sleep poll interval of that bounded readiness wait; nothing is read back after a sleep
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 }
