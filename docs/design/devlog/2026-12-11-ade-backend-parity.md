@@ -35,8 +35,9 @@ Close four backend gaps found when comparing GOAT 2 with other agent workbenches
   stop after that point ends the turn as usual. The host's stop during a start names no turn
   (`interrupt("")`, `crates/goat2-host-core/src/core/actor.rs` `await_start_with_stop_watch`): it marks
   the start in flight (`State::starting_stopped`), so a turn not yet registered is declined and a
-  prompt not yet written is withdrawn; the sign-in wrapper remembers it while the agent is still
-  starting. Goal-control resume opens a start gate for engines that report turn starts; ACP answers
+  prompt not yet written is withdrawn; the sign-in wrapper records it and passes that record to the live start, which reads it under its state lock when it marks
+  itself in flight (so a stop on either side of the hand-over stops the start); a new start clears the
+  record, so a late stop never stops the next turn. Goal-control resume opens a start gate for engines that report turn starts; ACP answers
   goal control `Unsupported` and the error closes that gate at once.
 - SDK: the helper driver learns its turn id only in its reply and Pi can reject a start after the
   prompt is written, so both keep `false` with the reason in a comment. `src/muse/` is untouched.
@@ -66,7 +67,7 @@ Close four backend gaps found when comparing GOAT 2 with other agent workbenches
 
 Observed on the branch head (macOS arm64):
 
-- Red before each fix: `eager_tools_carry_every_client_always_load_key` (Antigravity key missing);
+- Red before each fix: `eager_tools_carry_every_client_always_load_key` (second always-load key missing);
   `turn_started_precedes_immediate_output` (0 TurnStarted, expected 1);
   `a_stop_during_a_start_withdraws_the_prompt_when_its_permit_comes` (start `Accepted`, prompt written);
   `shortcut_shim_tests` quit and web app cases, then the `del` direct and batch cases;
@@ -81,9 +82,15 @@ Observed on the branch head (macOS arm64):
 - `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings` on the seven touched crates: clean.
 - `pnpm check:ratchets`, `pnpm check:parity`, `node scripts/check-discipline.ts origin/goat2 HEAD`,
   `git diff --check`: see the PR body for the head they ran on.
-- Independent review: Codex `gpt-6.1-terra` (high), round 1 -> two P1 (stop during an ACP start did not
-  withdraw the prompt; `del` bypassed the chord guard), both fixed with red-first tests; round 2 in the PR.
+- Independent review: `gpt-6.1-terra` (high). Round 1 -> two P1 (a stop during an ACP start did not
+  withdraw the prompt; `del` bypassed the chord guard), both fixed with red-first tests. Round 2 -> one P1
+  (a stop could fall between the sign-in session's check and the live session marking its start) and
+  one P2 (wording in this entry), both fixed: the sign-in session records the stop and the live start
+  reads that record under its state lock (`start_turn_stoppable`).
+  `a_signin_start_stopped_while_the_agent_starts_writes_no_prompt` covers a stop while the agent starts
+  and a late stop that must not stop the next turn; with the record not passed it fails (`Accepted`).
 - NOT RUN: goat2-host-device tests (not touched; not run on this machine by owner rule); a packaged-app
   run of the shortcut and web app refusals against a real Safari web app; full CI `lane=full`
-  (batch-only by policy); post-merge run on Linux/Windows. No deterministic test for a stop that lands
-  while the sign-in wrapper is still starting the agent (covered by reading).
+  (batch-only by policy); post-merge run on Linux/Windows. The instant between the sign-in session's
+  hand-over and the live start marking itself in flight is closed by the shared record (reasoned from the
+  lock order), not reproduced by a timed test.

@@ -78,10 +78,13 @@ impl SigninPending {
                 reason: "the agent process has ended".into(),
             };
         }
+        // A new start: a stop sent before it belongs to an earlier start.
         self.start_stopped.store(false, Ordering::SeqCst);
         if let Some(live) = self.live() {
             drop(starting);
-            return live.start_turn_with(inputs, settings, gate).await;
+            return live
+                .start_turn_stoppable(inputs, settings, gate, Some(&self.start_stopped))
+                .await;
         }
         if let Some(reason) = self.error.lock().expect("error").take() {
             return TurnStartResult::Declined { reason };
@@ -104,12 +107,8 @@ impl SigninPending {
                     }
                 });
                 drop(starting);
-                if self.start_stopped.swap(false, Ordering::SeqCst) {
-                    return TurnStartResult::Declined {
-                        reason: "GOAT stopped this turn before its prompt was sent".into(),
-                    };
-                }
-                live.start_turn_with(inputs, settings, gate).await
+                live.start_turn_stoppable(inputs, settings, gate, Some(&self.start_stopped))
+                    .await
             }
             Err(failure) if is_refusal(&failure.error) => TurnStartResult::Declined {
                 reason: SEND_REFUSED_MEMORY_WITHDRAWN.into(),
@@ -166,8 +165,9 @@ impl EngineSession for SigninPending {
     }
 
     async fn interrupt(&self, turn_id: &str) -> Result<(), EngineError> {
-        // The host's stop during a start names no turn: remembered for a start still waiting on
-        // the agent, and passed on to a live one ([AcpSession] stops its start in flight).
+        // The host's stop during a start names no turn. It is recorded here first and then passed
+        // to the live session: the live start reads this record when it marks itself in flight,
+        // under its state lock, so a stop on either side of the handoff stops it.
         if turn_id.is_empty() {
             self.start_stopped.store(true, Ordering::SeqCst);
         }

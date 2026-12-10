@@ -129,6 +129,21 @@ impl AcpSession {
         settings: &TurnSettings,
         gate: Option<Arc<dyn SendGate>>,
     ) -> TurnStartResult {
+        self.start_turn_stoppable(inputs, settings, gate, None)
+            .await
+    }
+
+    /// [AcpSession::start_turn_with] for a start handed over by a wrapper (the sign-in session)
+    /// that records the host's stop during the start in `stop`. It is read when this start marks
+    /// itself in flight, under the state lock: a stop recorded before then stops it here, and a
+    /// later one reaches it through [EngineSession::interrupt].
+    pub(super) async fn start_turn_stoppable(
+        &self,
+        inputs: Vec<EngineInput>,
+        settings: &TurnSettings,
+        gate: Option<Arc<dyn SendGate>>,
+        stop: Option<&AtomicBool>,
+    ) -> TurnStartResult {
         let shared = &self.shared;
         if shared.exited.load(Ordering::SeqCst) || shared.closing.load(Ordering::SeqCst) {
             return TurnStartResult::Declined {
@@ -143,7 +158,7 @@ impl AcpSession {
                 };
             }
             state.starting = true;
-            state.starting_stopped = false;
+            state.starting_stopped = stop.is_some_and(|stop| stop.load(Ordering::SeqCst));
         }
         let _starting = StartInFlight(shared);
         if let Err(reason) = shared.apply_settings(settings).await {

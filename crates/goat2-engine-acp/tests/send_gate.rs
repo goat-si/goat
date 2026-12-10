@@ -810,6 +810,84 @@ async fn a_signin_restart_goes_through_the_session_gate() {
     handle.session.shutdown().await;
 }
 
+/// The host's stop during a start reaches the sign-in session while it is still starting the
+/// agent (its session/new waits for a permit): once the agent is up the start is declined as
+/// stopped, with no prompt and no TurnStarted. A stop sent while no start is in flight belongs
+/// to no start: the next turn runs.
+#[tokio::test]
+async fn a_signin_start_stopped_while_the_agent_starts_writes_no_prompt() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("log.jsonl");
+    let signed_in = dir.path().join("signed-in");
+    let mut flavor = Flavor::new(&[
+        ("GOAT_ACP_REQUEST_LOG_PATH", log.to_str().unwrap()),
+        (
+            "GOAT_ACP_STDERR_LINE",
+            "LOGIN https://example.invalid/device",
+        ),
+        ("GOAT_ACP_AUTH_REQUIRED", "1"),
+        ("GOAT_ACP_AUTH_STATE_PATH", signed_in.to_str().unwrap()),
+    ]);
+    flavor.stderr_url = true;
+    let hold = Arc::new(Semaphore::new(0));
+    let session_gate = Arc::new(TestGate::scripted(vec![
+        Step::Allow,
+        Step::Hold(Arc::clone(&hold)),
+        Step::Allow,
+        Step::Allow,
+    ]));
+    let mut handle = factory(flavor)
+        .start_gated(memory_spec(dir.path()), gate(&session_gate))
+        .await
+        .expect("a start that needs sign-in hands back a pending session");
+    let first = handle
+        .session
+        .start_turn(input("hi"), &settings(RuntimeMode::FullAccess))
+        .await;
+    assert!(
+        matches!(first, TurnStartResult::Declined { .. }),
+        "{first:?}"
+    );
+    std::fs::write(&signed_in, "").unwrap();
+    let run = settings(RuntimeMode::FullAccess).with_run_id(Some(goat2_contracts::RunId::from(
+        "stopped-while-signing-in",
+    )));
+    let turn = handle.session.start_turn(input("hi"), &run);
+    let stop = async {
+        wait_for("the restarted agent to wait for its session permit", || {
+            session_gate.events().contains(&"acquire 2".to_string())
+        })
+        .await;
+        handle.session.interrupt("").await.expect("stop");
+        hold.add_permits(1);
+    };
+    let (stopped, ()) =
+        tokio::time::timeout(Duration::from_secs(20), async { tokio::join!(turn, stop) })
+            .await
+            .expect("the start ends once the agent is up");
+    assert!(
+        matches!(&stopped, TurnStartResult::Declined { reason } if reason.contains("stopped")),
+        "{stopped:?}"
+    );
+    assert!(prompt_texts(&log).is_empty(), "{:?}", read_log(&log));
+    while let Ok(event) = handle.events.try_recv() {
+        assert!(
+            !matches!(event, EngineEvent::TurnStarted { .. }),
+            "{event:?}"
+        );
+    }
+    // A late stop, with no start in flight, does not stop the next start.
+    handle.session.interrupt("").await.expect("late stop");
+    let next = settings(RuntimeMode::FullAccess)
+        .with_run_id(Some(goat2_contracts::RunId::from("after-a-late-stop")));
+    let started = handle.session.start_turn(input("again"), &next).await;
+    assert!(
+        matches!(started, TurnStartResult::Accepted { .. }),
+        "{started:?}"
+    );
+    handle.session.shutdown().await;
+}
+
 #[tokio::test]
 async fn pending_signin_exposes_capabilities_only_after_a_live_session_is_installed() {
     let dir = tempfile::tempdir().unwrap();
