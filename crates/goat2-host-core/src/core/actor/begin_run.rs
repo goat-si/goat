@@ -140,6 +140,7 @@ impl Actor {
             generation: self.host.inner.opts.host_generation,
             engine_ref,
         }));
+        start_events.extend(self.carry_cua_answers(&run_id, &input_ids));
         if self.write_durable(start_events).is_err() {
             self.phase = Phase::Idle;
             return;

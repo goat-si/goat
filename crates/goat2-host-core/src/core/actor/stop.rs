@@ -264,6 +264,8 @@ impl Actor {
         }
         if mark_person {
             crate::bot::guards::child_reports_answered_by_thread(&self.host, &self.id);
+            let active = active.cloned();
+            self.stop_person_cards(active.as_ref());
         }
         // A queued start not begun yet does not happen: its input stays queued.
         self.start_only = None;

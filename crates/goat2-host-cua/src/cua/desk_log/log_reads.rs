@@ -83,12 +83,41 @@ pub fn is_dispatched_agent_input(i: &goat2_contracts::InputAccepted) -> bool {
         && i.creation_source == Some(CreationSource::Mcp)
 }
 
+/// `client_request_id` prefixes of the System inputs the host itself writes to relay what it
+/// observed: a pull request watch update (`core/pr_watch`) and a background wait's result
+/// (`core/wait_promotion.rs`). A scheduled firing, an approved escalation or a merge receipt is
+/// a System input too, but none of these keys.
+pub const HOST_WAKE_SYSTEM_PREFIXES: [&str; 2] = ["pr-watch:", "background-wait:"];
+
+/// Whether an `InputAccepted` is a host wake: data the host relays into the thread (a local
+/// child's or remote peer's report, a pull request watch update, a background wait's result),
+/// never a command typed by a person or sent by an agent. A wake carries no author, sender or
+/// creation source: anything an agent or channel sent has one of them and is not a wake.
+pub fn is_host_wake_input(i: &goat2_contracts::InputAccepted) -> bool {
+    if i.kind.is_some()
+        || i.created_by.is_some()
+        || i.sender_thread_id.is_some()
+        || i.creation_source.is_some()
+    {
+        return false;
+    }
+    match &i.from {
+        InputSource::Child { .. } => true,
+        InputSource::System => HOST_WAKE_SYSTEM_PREFIXES
+            .iter()
+            .any(|prefix| i.client_request_id.starts_with(prefix)),
+        _ => false,
+    }
+}
+
 /// Whether `run` of the thread `card` was started by a person (owner 2026-12-01: only such runs
 /// inherit Always allow). Fails closed: the thread must be one a person talks to directly
 /// ([person_facing_thread]), and every input in the run's run.started (at least one) must be an
 /// input the person typed (InputSource::User, kind None, not created by an agent or the system,
-/// not through MCP or a provider). A mixed batch containing any non-person input, or a run the
-/// log does not show, is not person-started.
+/// not through MCP or a provider), or a host wake ([is_host_wake_input]) batched next to at
+/// least one such input (a report that arrived seconds after the person's message is data in
+/// the person's run). A batch with any other non-person input, a batch of wakes only, or a run
+/// the log does not show, is not person-started.
 pub fn person_started_in<'a>(
     card: &ThreadCard,
     events: impl IntoIterator<Item = &'a LogEvent>,
@@ -98,18 +127,25 @@ pub fn person_started_in<'a>(
         return false;
     }
     let mut person_inputs = std::collections::HashSet::new();
+    let mut wake_inputs = std::collections::HashSet::new();
     let mut started = None;
     for event in events {
         match event {
             LogEvent::InputAccepted(i) if is_person_authored_input(i) => {
                 person_inputs.insert(i.input_id.clone());
             }
+            LogEvent::InputAccepted(i) if is_host_wake_input(i) => {
+                wake_inputs.insert(i.input_id.clone());
+            }
             LogEvent::RunStarted(s) if s.run_id == *run => started = Some(s.input_ids.clone()),
             _ => {}
         }
     }
     started.is_some_and(|inputs| {
-        !inputs.is_empty() && inputs.iter().all(|id| person_inputs.contains(id))
+        inputs.iter().any(|id| person_inputs.contains(id))
+            && inputs
+                .iter()
+                .all(|id| person_inputs.contains(id) || wake_inputs.contains(id))
     })
 }
 
@@ -232,6 +268,15 @@ fn parse_legacy_local_question_hash(client_request_id: &str) -> Option<String> {
 /// Inspects every input that started or steered into `run` (`RunStarted`, in-flight
 /// `InputSteering`, and non-declined/non-refused `InputDelivered`). Fails closed if `run` is
 /// missing, has no starting inputs, or includes any input from an unauthorized source.
+///
+/// Host wakes ([is_host_wake_input]: a child's or remote peer's report, a pull request watch
+/// update, a background wait's result) are data the host relays. In a run that holds at least one
+/// person-authored input they never poison it: the person is driving that run, and a report
+/// that arrived seconds later (batched into its start or steered into it) is part of what the
+/// person's run reads (owner 2026-12-10, live coordinator bug). Their child-wake dependencies are
+/// then not needed. A run with no person input keeps the old rules: an owned local child's wake
+/// is a dependency to verify, any other wake fails closed (#4917: remote data alone never
+/// authorizes FullAccess computer use).
 pub fn inspect_run_inputs_in<'a>(
     events: impl IntoIterator<Item = &'a LogEvent>,
     run: &RunId,
@@ -240,12 +285,16 @@ pub fn inspect_run_inputs_in<'a>(
 ) -> RunInputProvenance {
     let mut trusted_inputs: std::collections::HashMap<goat2_contracts::InputId, TrustedInputKind> =
         std::collections::HashMap::new();
+    let mut wake_inputs = std::collections::HashSet::new();
     let mut started: Option<Vec<goat2_contracts::InputId>> = None;
     let mut in_flight_steers = std::collections::HashSet::new();
     let mut delivered_inputs = std::collections::HashSet::new();
     for event in events {
         match event {
             LogEvent::InputAccepted(i) => {
+                if is_host_wake_input(i) {
+                    wake_inputs.insert(i.input_id.clone());
+                }
                 if is_person_authored_input(i) {
                     trusted_inputs.insert(i.input_id.clone(), TrustedInputKind::Person);
                 } else if !allowed_senders.is_empty()
@@ -311,6 +360,8 @@ pub fn inspect_run_inputs_in<'a>(
     let mut seen_inputs = std::collections::HashSet::new();
     let mut agent_deps = Vec::new();
     let mut child_wake_deps = Vec::new();
+    let mut has_person = false;
+    let mut untrusted_wakes = false;
     for id in inputs
         .iter()
         .chain(in_flight_steers.iter())
@@ -320,7 +371,7 @@ pub fn inspect_run_inputs_in<'a>(
             continue;
         }
         match trusted_inputs.get(id) {
-            Some(TrustedInputKind::Person) => {}
+            Some(TrustedInputKind::Person) => has_person = true,
             Some(TrustedInputKind::Agent(dep)) => agent_deps.push(dep.clone()),
             Some(TrustedInputKind::ChildWake {
                 input_id,
@@ -336,8 +387,15 @@ pub fn inspect_run_inputs_in<'a>(
                     is_steer: !started_set.contains(id),
                 });
             }
+            None if wake_inputs.contains(id) => untrusted_wakes = true,
             None => return RunInputProvenance::Unauthorized,
         }
+    }
+    if has_person {
+        // The person's run: wakes in it are data, so none of them needs a provenance check.
+        child_wake_deps.clear();
+    } else if untrusted_wakes {
+        return RunInputProvenance::Unauthorized;
     }
     RunInputProvenance::Authorized {
         agent_deps,
@@ -669,5 +727,183 @@ mod tests {
             parse_legacy_local_question_hash(&format!("local-question:corr_1:run_7:{hash}")),
             None
         );
+    }
+
+    fn accepted(
+        id: &str,
+        from: serde_json::Value,
+        key: &str,
+        extra: serde_json::Value,
+    ) -> LogEvent {
+        let mut v = serde_json::json!({
+            "inputId": id,
+            "from": from,
+            "mode": "followup",
+            "text": "t",
+            "clientRequestId": key,
+        });
+        if let (Some(obj), Some(more)) = (v.as_object_mut(), extra.as_object()) {
+            for (k, val) in more {
+                obj.insert(k.clone(), val.clone());
+            }
+        }
+        LogEvent::InputAccepted(serde_json::from_value(v).unwrap())
+    }
+
+    fn person(id: &str) -> LogEvent {
+        accepted(
+            id,
+            serde_json::json!({"kind": "user"}),
+            &format!("c-{id}"),
+            serde_json::json!({}),
+        )
+    }
+
+    fn remote_report(id: &str) -> LogEvent {
+        accepted(
+            id,
+            serde_json::json!({"kind": "child", "threadId": "thr_remote_peer"}),
+            "remote-report:corr_live:seq:1",
+            serde_json::json!({}),
+        )
+    }
+
+    fn pr_watch(id: &str) -> LogEvent {
+        accepted(
+            id,
+            serde_json::json!({"kind": "system"}),
+            "pr-watch:progress:batch_1",
+            serde_json::json!({}),
+        )
+    }
+
+    fn scheduled(id: &str) -> LogEvent {
+        accepted(
+            id,
+            serde_json::json!({"kind": "system"}),
+            "firing_1",
+            serde_json::json!({}),
+        )
+    }
+
+    fn started(run: &str, inputs: &[&str]) -> LogEvent {
+        LogEvent::RunStarted(goat2_contracts::RunStarted {
+            run_id: RunId::new(run),
+            input_ids: inputs
+                .iter()
+                .map(|i| goat2_contracts::InputId::new(*i))
+                .collect(),
+            generation: 1,
+            engine_ref: None,
+        })
+    }
+
+    fn steered(run: &str, input: &str) -> LogEvent {
+        LogEvent::InputDelivered(goat2_contracts::InputDelivered {
+            input_id: goat2_contracts::InputId::new(input),
+            run_id: RunId::new(run),
+            delivered_as: goat2_contracts::DeliveredAs::Steer,
+            outcome: goat2_contracts::DeliveryOutcome::Accepted,
+        })
+    }
+
+    fn authorized(events: &[LogEvent], allow_child_wakes: bool) -> RunInputProvenance {
+        inspect_run_inputs_in(
+            events.iter(),
+            &RunId::new("run_1"),
+            &std::collections::HashSet::new(),
+            allow_child_wakes,
+        )
+    }
+
+    /// Live coordinator bug: a person's message and a remote report / PR watch update that
+    /// arrives seconds later land in the same run (batched start or steer). The wake is data the
+    /// host relays; it must not strip the person's run of its FullAccess provenance.
+    #[test]
+    fn person_run_with_concurrent_host_wakes_stays_authorized() {
+        let no_deps = RunInputProvenance::Authorized {
+            agent_deps: Vec::new(),
+            child_wake_deps: Vec::new(),
+        };
+        for allow_child_wakes in [false, true] {
+            // Remote report and PR watch update steered into the person's run.
+            let events = [
+                person("in_p"),
+                started("run_1", &["in_p"]),
+                remote_report("in_r"),
+                steered("run_1", "in_r"),
+                pr_watch("in_w"),
+                steered("run_1", "in_w"),
+            ];
+            assert_eq!(authorized(&events, allow_child_wakes), no_deps);
+            // Both batched into the run's start with the person's message.
+            let events = [
+                person("in_p"),
+                remote_report("in_r"),
+                pr_watch("in_w"),
+                started("run_1", &["in_p", "in_r", "in_w"]),
+            ];
+            assert_eq!(authorized(&events, allow_child_wakes), no_deps);
+        }
+    }
+
+    /// The boundary stays: a run with no person input fails closed on remote data, and a person
+    /// run still fails closed on inputs that are not host wakes (a scheduled firing, Slack).
+    #[test]
+    fn wake_only_runs_and_non_wake_untrusted_inputs_still_fail_closed() {
+        for allow_child_wakes in [false, true] {
+            let events = [remote_report("in_r"), started("run_1", &["in_r"])];
+            let result = authorized(&events, allow_child_wakes);
+            if allow_child_wakes {
+                // Classified as a child wake whose owner the caller must verify (it fails there).
+                assert!(matches!(
+                    result,
+                    RunInputProvenance::Authorized { ref child_wake_deps, .. } if child_wake_deps.len() == 1
+                ));
+            } else {
+                assert_eq!(result, RunInputProvenance::Unauthorized);
+            }
+            let events = [pr_watch("in_w"), started("run_1", &["in_w"])];
+            assert_eq!(
+                authorized(&events, allow_child_wakes),
+                RunInputProvenance::Unauthorized
+            );
+            let events = [
+                person("in_p"),
+                started("run_1", &["in_p"]),
+                scheduled("in_s"),
+                steered("run_1", "in_s"),
+            ];
+            assert_eq!(
+                authorized(&events, allow_child_wakes),
+                RunInputProvenance::Unauthorized
+            );
+            let slack = accepted(
+                "in_k",
+                serde_json::json!({
+                    "kind": "slack", "connectionId": "c", "teamId": "t", "channelId": "ch",
+                    "userId": "u", "messageTs": "1", "replyAddress": {"kind": "channel", "channelId": "ch"}
+                }),
+                "slack:c:1",
+                serde_json::json!({}),
+            );
+            let events = [person("in_p"), slack, started("run_1", &["in_p", "in_k"])];
+            assert_eq!(
+                authorized(&events, allow_child_wakes),
+                RunInputProvenance::Unauthorized
+            );
+            // An agent-created input that imitates a wake key is not a host wake.
+            let forged = accepted(
+                "in_f",
+                serde_json::json!({"kind": "system"}),
+                "pr-watch:progress:forged",
+                serde_json::json!({"createdBy": "agent", "creationSource": "mcp"}),
+            );
+            let events = [person("in_p"), forged, started("run_1", &["in_p", "in_f"])];
+            assert_eq!(
+                authorized(&events, allow_child_wakes),
+                RunInputProvenance::Unauthorized
+            );
+        }
     }
 }

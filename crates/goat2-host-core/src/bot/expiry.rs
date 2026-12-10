@@ -1,6 +1,7 @@
 //! Expiry of an agent's own asks (owner I-5; v1 `goatclaw/DecisionInbox.ts:220-233` expire):
 //! an open ask whose `expiresAt` passed is closed with outcome `expired`, and the asker is told
-//! (an expired item means no, v1 `RoleTemplates.ts:54`). Expiry never approves.
+//! (an expired item means no, v1 `RoleTemplates.ts:54`). Expiry never approves. A person's
+//! computer use card that outlived its run (`cua::desk::person_card_due`) expires the same way.
 
 use goat2_contracts::RequestOutcome;
 
@@ -18,9 +19,15 @@ pub(crate) async fn sweep(host: &Host) -> usize {
         .filter(|c| c.open_asks > 0)
         .filter_map(|c| host.store().fold(&c.id).map(|f| (c.id, f.open_requests)))
         .flat_map(|(thread, open)| {
+            let active = host.runtime_of(&thread).and_then(|rt| rt.active_run);
+            let now = goat2_engine_api::time::now_ms();
             open.into_iter()
-                .filter(|r| super::asks::is_agent_ask(r) && super::asks::expired(r))
-                .map(move |r| (thread.clone(), r.request_id))
+                .filter(|r| {
+                    (super::asks::is_agent_ask(r) && super::asks::expired(r))
+                        || crate::cua::desk::person_card_due(&thread, r, active.as_ref(), now)
+                })
+                .map(|r| (thread.clone(), r.request_id))
+                .collect::<Vec<_>>()
         })
         .collect();
     let mut sent = 0;

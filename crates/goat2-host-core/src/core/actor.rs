@@ -1666,6 +1666,11 @@ struct Actor {
     /// Queued input IDs accepted from non-terminal PR watch progress wakes (`pr-watch:progress:`),
     /// so `start_run` marks `Runtime.latest_run_background_wake` accurately.
     progress_wake_inputs: std::collections::HashSet<InputId>,
+    /// A person's late answers to computer use cards whose run had ended (resolve.rs): the answer
+    /// input, the card and the outcome. The run that input starts records the same decision for
+    /// itself (begin_run.rs). In memory only: after a host restart the answer still reaches the
+    /// agent and is in the log, and the agent asks again in its new run.
+    carried_cua_answers: Vec<(InputId, RequestOpened, RequestOutcome)>,
     /// Set when this actor held a pull request watch update because a turn ran: once the thread
     /// is idle it asks the watch to send its updates (`pr_watch::flush_soon`).
     watch_updates_held: bool,
@@ -1886,6 +1891,7 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
         forgotten: false,
         continuations: Vec::new(),
         progress_wake_inputs: std::collections::HashSet::new(),
+        carried_cua_answers: Vec::new(),
         watch_updates_held: false,
         steering_watch_wake: false,
         tx: tx.clone(),

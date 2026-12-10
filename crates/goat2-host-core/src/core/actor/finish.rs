@@ -249,7 +249,16 @@ impl Actor {
         // no concurrent `HostSecretLedger::record` can interleave and have its `Saved` overwritten.
         if let Some(fold) = self.host.inner.store.fold(&self.id) {
             for request in &fold.open_requests {
+                // A person's computer use card (computer_use.request foreground or app approval)
+                // outlives the normal end of its run: the agent ends its turn so the person can
+                // answer, and a report waking the thread right after must not dismiss it (owner
+                // 2026-12-10). It closes on the person's answer, the person's Stop (an
+                // interrupted run, closed here) or its expiry (bot::expiry); a late answer wakes
+                // the thread and carries to the run it starts (resolve.rs, begin_run.rs).
+                let keeps_person_card = outcome != RunOutcome::Interrupted
+                    && crate::cua::desk::is_person_cua_card(&self.id, request);
                 let close_desk = request.run_id.as_ref() == Some(&run.run_id)
+                    && !keeps_person_card
                     && (crate::cua::desk::is_desk_request(&request.request_id)
                         || crate::grants::is_grant_request(&request.request_id));
                 let close_secret = request.kind == RequestKind::Secret
