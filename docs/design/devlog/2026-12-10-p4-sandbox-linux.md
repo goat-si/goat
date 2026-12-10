@@ -31,6 +31,9 @@ with the memory controller, `busctl` installed, no systemd user session.
   (review R1 P1 and P2, fixed with RED launcher and unit tests).
 - Network and namespace tests prove the probe ran inside the sandbox and the kernel refused it, and
   count only namespaces the host allows unsandboxed (review R1 P2).
+- The worktree exception applies to GOAT data folders only; a key store symlinked into a worktree
+  stays protected (review R2 P1, RED unit test). On a host that refuses every unprivileged
+  namespace by itself, the unshare check prints `NOT PROVED here` instead of failing (review R2 P2).
 - An unusable memory setting is `Unavailable` (non-transient), with the reason; byte budgets below 64M
   are refused. Percentages are not floored (no RAM read at parse time).
 

@@ -409,15 +409,18 @@ fn reaches_protected_home(path: &str, home_str: &str) -> bool {
     } else {
         (lexical_and_canonical(&norm_home), norm_home.as_str())
     };
-    let mut stores = Vec::new();
+    let mut key_stores = Vec::new();
+    let mut data_dirs = Vec::new();
     let mut worktrees = Vec::new();
     for dir in HOME_KEY_STORES.iter().chain(GOAT_DATA_DIRS) {
         let forms = lexical_and_canonical(&format!("{base}/{dir}"));
+        above.extend(forms.iter().cloned());
         if GOAT_DATA_DIRS.contains(dir) {
             worktrees.extend(forms.iter().map(|f| format!("{f}/{GOAT_WORKTREES_DIR}")));
+            data_dirs.extend(forms);
+        } else {
+            key_stores.extend(forms);
         }
-        above.extend(forms.iter().cloned());
-        stores.extend(forms);
     }
     let variants = |paths: &[String]| -> Vec<String> {
         paths
@@ -425,14 +428,22 @@ fn reaches_protected_home(path: &str, home_str: &str) -> bool {
             .flat_map(|p| path_variants(p).into_iter().map(str::to_owned))
             .collect()
     };
-    let (above, stores, worktrees) = (variants(&above), variants(&stores), variants(&worktrees));
+    let (above, key_stores, data_dirs, worktrees) = (
+        variants(&above),
+        variants(&key_stores),
+        variants(&data_dirs),
+        variants(&worktrees),
+    );
     path_variants(path).into_iter().any(|candidate| {
         let contains_protected = above.iter().any(|g| is_same_or_ancestor(candidate, g));
-        let in_store = stores.iter().any(|s| is_same_or_ancestor(s, candidate));
+        // The worktree exception covers GOAT data folders only, never a key store (one that is a
+        // symlink into a worktree stays protected under its real path).
+        let in_key_store = key_stores.iter().any(|s| is_same_or_ancestor(s, candidate));
+        let in_data_dir = data_dirs.iter().any(|d| is_same_or_ancestor(d, candidate));
         let in_worktrees = worktrees
             .iter()
             .any(|w| candidate != w && is_same_or_ancestor(w, candidate));
-        contains_protected || (in_store && !in_worktrees)
+        contains_protected || in_key_store || (in_data_dir && !in_worktrees)
     })
 }
 
@@ -604,6 +615,26 @@ mod tests {
         assert!(!is_forbidden_write_root_for_homes(
             "/.goat2/worktrees/lane",
             &root_home
+        ));
+
+        // A key store moved into a GOAT worktree (`~/.ssh` a symlink to it) keeps its protection:
+        // the worktree exception never covers key stores.
+        let dir = tempfile::tempdir().unwrap();
+        let home = std::fs::canonicalize(dir.path()).unwrap().join("bob");
+        let keys = home.join(".goat2/worktrees/project/keys");
+        std::fs::create_dir_all(&keys).unwrap();
+        std::os::unix::fs::symlink(&keys, home.join(".ssh")).unwrap();
+        let homes = vec![home.to_str().unwrap().to_owned()];
+        for refused in [keys.clone(), keys.join("authorized_keys")] {
+            assert!(
+                is_forbidden_write_root_for_homes(refused.to_str().unwrap(), &homes),
+                "{} is the key store and must be refused",
+                refused.display()
+            );
+        }
+        assert!(!is_forbidden_write_root_for_homes(
+            home.join(".goat2/worktrees/project/src").to_str().unwrap(),
+            &homes
         ));
     }
 
