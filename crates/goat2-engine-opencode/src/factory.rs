@@ -105,11 +105,44 @@ fn launch_with_skills(
     Some(merged)
 }
 
-/// The helper's `externalProbeFailure` (index.ts:24-52): fixed texts, never the server's.
-pub(crate) fn external_probe_failure(
-    detail: &str,
+/// A probe result with status error, built field by field (no decode step that could fail).
+pub(crate) fn error_probe(
+    installed: bool,
     version: Option<String>,
-) -> Result<ProviderProbeResult, EngineError> {
+    auth: goat2_contracts::ServerProviderAuthStatus,
+    message: &str,
+    cli: Option<goat2_contracts::ServerProviderCli>,
+) -> ProviderProbeResult {
+    ProviderProbeResult {
+        installed,
+        version,
+        installed_version: None,
+        cli,
+        binary_path: None,
+        status: ServerProviderState::Error,
+        auth: goat2_contracts::ServerProviderAuth {
+            status: auth,
+            auth_type: None,
+            label: None,
+            email: None,
+            action: None,
+            can_logout: None,
+            subscription_sharing: None,
+            profile_id: None,
+            workspace_id: None,
+            endpoint: None,
+        },
+        models: Vec::new(),
+        slash_commands: None,
+        skills: None,
+        checked_at: iso_now(),
+        message: Some(message.to_owned()),
+    }
+}
+
+/// The helper's `externalProbeFailure` (index.ts:24-52): fixed texts, never the server's.
+pub(crate) fn external_probe_failure(detail: &str, version: Option<String>) -> ProviderProbeResult {
+    use goat2_contracts::ServerProviderAuthStatus;
     let lower = detail.to_lowercase();
     let auth = [
         "401",
@@ -119,30 +152,33 @@ pub(crate) fn external_probe_failure(
     ]
     .iter()
     .any(|needle| lower.contains(needle));
-    let message = if auth {
-        "OpenCode server rejected authentication. Check the server URL and password."
-    } else if [
+    if auth {
+        return error_probe(
+            true,
+            version,
+            ServerProviderAuthStatus::Unauthenticated,
+            "OpenCode server rejected authentication. Check the server URL and password.",
+            None,
+        );
+    }
+    let kept = [
         "The OpenCode server URL is not a valid http:// or https:// URL.",
         "The server did not identify itself as OpenCode.",
         "OpenCode 1.x server version could not be verified",
     ]
-    .contains(&detail)
-    {
+    .contains(&detail);
+    let message = if kept {
         detail
     } else {
         "Couldn't reach the configured OpenCode server. Check that the server is running and the URL is correct."
     };
-    let value = serde_json::json!({
-        "installed": true,
-        "version": version,
-        "status": "error",
-        "auth": {"status": if auth { "unauthenticated" } else { "unknown" }},
-        "models": [],
-        "checkedAt": iso_now(),
-        "message": message,
-    });
-    serde_json::from_value(value)
-        .map_err(|_| EngineError::Transport("invalid OpenCode probe result".into()))
+    error_probe(
+        true,
+        version,
+        ServerProviderAuthStatus::Unknown,
+        message,
+        None,
+    )
 }
 
 impl OpencodeFactory {
@@ -225,7 +261,7 @@ impl OpencodeFactory {
             }) => crate::v2::probe(params).await,
             Ok(_) => crate::v1::probe(params).await,
             Err(detail) if params.external.is_some() => Ok(ProbeReport {
-                probe: external_probe_failure(detail, None)?,
+                probe: external_probe_failure(detail, None),
                 capabilities: None,
                 usage: UsageReport::Unchanged,
                 catalog: ProbeCatalogUpdate::Unchanged,
