@@ -656,6 +656,16 @@ impl ClientTerminals {
             .map(|t| t.command_line.clone())
     }
 
+    /// True while an unreleased terminal's command has not exited (Part 4 P4-D: stopping the
+    /// session would end it).
+    pub fn has_running(&self) -> bool {
+        let inner = self.inner.lock().expect("terminals");
+        inner
+            .terminals
+            .values()
+            .any(|t| !t.released && t.exit_status.is_none())
+    }
+
     /// v1 `disposeAll` (:448-459): the session ends, so every command does.
     pub async fn dispose_all(&self) {
         let exits: Vec<watch::Receiver<Option<Value>>> = {
@@ -716,6 +726,41 @@ pub fn resolve_embedded_terminals(params: &Value, terminals: &ClientTerminals) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Part 4 P4-D: a command that still runs counts as background work until it exits or is
+    /// released; an exited one does not.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn has_running_follows_each_terminal_until_exit_or_release() {
+        let terminals = ClientTerminals::new(
+            ClientTerminalOptions::default(),
+            std::env::temp_dir().to_string_lossy().into_owned(),
+            TerminalEnvironment::default(),
+        );
+        assert!(!terminals.has_running());
+        let done = terminals
+            .create(&json!({"sessionId": "s", "command": "/bin/sh", "args": ["-c", "exit 0"]}))
+            .expect("terminal");
+        let done = json!({"sessionId": "s", "terminalId": done["terminalId"]});
+        terminals.wait_for_exit(&done).await.expect("exit");
+        assert!(!terminals.has_running(), "an exited command is not running");
+        let long = terminals
+            .create(
+                &json!({"sessionId": "s", "command": "/bin/sh", "args": ["-c", "exec sleep 30"]}),
+            )
+            .expect("terminal");
+        assert!(
+            terminals.has_running(),
+            "a command that has not exited runs"
+        );
+        let long = json!({"sessionId": "s", "terminalId": long["terminalId"]});
+        terminals.release(&long).await.expect("release");
+        assert!(
+            !terminals.has_running(),
+            "a released command is not running"
+        );
+        terminals.dispose_all().await;
+    }
 
     /// PERF-P1-07: once the session agent has a memory-limited scope, terminal commands join it,
     /// so they share its limit (checked from inside the command). Without a scope they start as

@@ -253,6 +253,45 @@ async fn devin_runs_shell_commands_in_client_terminals() {
     agent.handle.session.shutdown().await;
 }
 
+/// Part 4 P4-D (v1 ProviderSessionManager.ts:1839 checks background work before an unload, which
+/// would kill background terminals): a command still running in a client terminal after its turn
+/// is background work, so the host's idle reclaim keeps the session; a turn whose command exited
+/// and was released leaves none.
+#[tokio::test]
+async fn a_command_still_running_after_its_turn_is_background_work() {
+    let steps = [request(
+        "terminal/create",
+        json!({"sessionId": "$SESSION", "command": "sleep", "args": ["30"]}),
+    )];
+    let mut agent = start("devin", &steps, &[], RuntimeMode::FullAccess).await;
+    assert!(!agent.handle.session.has_pending_background_work());
+    let (_, text) = turn(&mut agent, RuntimeMode::FullAccess, RequestOutcome::Accept).await;
+    assert_eq!(
+        replies(&text)[0].1,
+        json!({"terminalId": "t3-term-1"}),
+        "{text}"
+    );
+    assert!(
+        agent.handle.session.has_pending_background_work(),
+        "the running command keeps the session"
+    );
+    agent.handle.session.shutdown().await;
+
+    let steps = [
+        request(
+            "terminal/create",
+            json!({"sessionId": "$SESSION", "command": "true", "args": []}),
+        ),
+        terminal("terminal/wait_for_exit", "t3-term-1"),
+        terminal("terminal/release", "t3-term-1"),
+    ];
+    let mut agent = start("devin", &steps, &[], RuntimeMode::FullAccess).await;
+    let (_, text) = turn(&mut agent, RuntimeMode::FullAccess, RequestOutcome::Accept).await;
+    assert_eq!(replies(&text).len(), 3, "{text}");
+    assert!(!agent.handle.session.has_pending_background_work());
+    agent.handle.session.shutdown().await;
+}
+
 /// v1 clientTerminals.ts:413-417, 343-346: kill ends a running command (TERM), whose signal is its
 /// exit status; executable plus args runs without a shell.
 #[tokio::test]

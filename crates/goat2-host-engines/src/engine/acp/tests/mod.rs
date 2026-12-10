@@ -117,6 +117,76 @@ async fn on_launch_forwards_the_send_gate() {
     );
 }
 
+/// Part 4 P4-D: a registry agent's wrapper reports what its ACP session reports. The idle
+/// reclaim asks `is_resumable` and `has_pending_background_work`; the trait defaults (false)
+/// would keep every registry agent's idle process for the life of its thread. The restart check
+/// asks `program_status`, the runningPrograms list `running_program`.
+#[tokio::test]
+async fn on_launch_forwards_idle_reclaim_and_program_state() {
+    struct Reporting;
+    #[async_trait]
+    impl EngineSession for Reporting {
+        async fn start_turn(&self, _: Vec<EngineInput>, _: &TurnSettings) -> TurnStartResult {
+            TurnStartResult::Declined {
+                reason: String::new(),
+            }
+        }
+        async fn steer(&self, _: &str, _: Vec<EngineInput>) -> SteerResult {
+            SteerResult::Declined {
+                reason: String::new(),
+            }
+        }
+        async fn interrupt(&self, _: &str) -> Result<(), EngineError> {
+            Ok(())
+        }
+        async fn answer_request(&self, _: &str, _: RequestAnswer) -> Result<(), EngineError> {
+            Ok(())
+        }
+        fn is_resumable(&self) -> bool {
+            true
+        }
+        fn has_pending_background_work(&self) -> bool {
+            true
+        }
+        fn program_status(&self) -> goat2_engine_api::ProgramStatus {
+            goat2_engine_api::ProgramStatus::Stale
+        }
+        fn running_program(&self) -> Option<goat2_engine_api::RunningProgram> {
+            Some(goat2_engine_api::RunningProgram {
+                path: "agent".into(),
+                version: Some("1.2.3".into()),
+            })
+        }
+        fn reports_turn_started(&self) -> bool {
+            true
+        }
+        async fn shutdown(&self) {}
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let session = OnLaunch {
+        session: Box::new(Reporting),
+        _launch: Arc::new(RegistryAgentFactory {
+            factory: grok_factory(dir.path(), None),
+            runtime_temp: None,
+        }),
+    };
+    assert!(session.is_resumable(), "resumable reaches the idle reclaim");
+    assert!(
+        session.has_pending_background_work(),
+        "background work keeps the process"
+    );
+    assert_eq!(
+        session.program_status(),
+        goat2_engine_api::ProgramStatus::Stale
+    );
+    let program = session.running_program().expect("running program");
+    assert_eq!(
+        (program.path.as_str(), program.version.as_deref()),
+        ("agent", Some("1.2.3"))
+    );
+    assert!(session.reports_turn_started());
+}
+
 fn attachment(path: &str) -> ChatAttachment {
     ChatAttachment {
         kind: ChatAttachmentType::Image,

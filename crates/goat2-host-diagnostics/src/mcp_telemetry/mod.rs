@@ -13,7 +13,8 @@
 //! (or an interpreter's script) and argument text both match the launch the host configured. A
 //! process started with the same executable and arguments under the same engine cannot be told
 //! apart from the server; two such children leave the server unattributed for that thread
-//! (`ambiguous`).
+//! (`ambiguous`). An opted-in server's direct child is the bridge's on-demand proxy; it is matched
+//! by the launch after its `--` and counted with its subtree (reaper and server) for that server.
 //!
 //! Privacy: launches are kept as keyed digests only ([procs::LaunchDigest]); the snapshot carries
 //! server names from settings, thread ids, pids, times, sizes, counts and fixed categories, never a
@@ -612,13 +613,20 @@ impl McpTelemetry {
             kinds.insert(child.pid, kind);
             let mut hit: Vec<&str> = Vec::new();
             if child.session == root.session {
-                if kind.acp_bridge && reg.config.builtin {
+                // An on-demand proxy is a bridge too, but runs an external server's launch.
+                let lazy = kind
+                    .acp_bridge
+                    .then(|| procs::lazy_stdio_launches(child.command()))
+                    .flatten();
+                if kind.acp_bridge && lazy.is_none() && reg.config.builtin {
                     hit.push(BUILTIN_SERVER);
                 }
+                let direct = [child.command()];
+                let launches: &[&str] = lazy.as_deref().unwrap_or(&direct);
                 for s in &reg.config.servers {
                     if s.launch
                         .as_ref()
-                        .is_some_and(|l| l.matches(&self.key, child.command()))
+                        .is_some_and(|l| launches.iter().any(|text| l.matches(&self.key, text)))
                     {
                         hit.push(s.provider_name.as_str());
                     }

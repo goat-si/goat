@@ -1795,6 +1795,62 @@ async fn setup_signin_link_survives_a_failed_start() {
     handle.session.shutdown().await;
 }
 
+/// Part 4 P4-D: a session that went through a sign-in at start reports the resumability of the
+/// agent it later started, so the host's idle reclaim can stop it (and resume it on the next
+/// turn) like any other ACP session. With no agent running it is not resumable, and an agent
+/// without session/load or session/resume is not either.
+#[tokio::test]
+async fn a_session_started_after_a_signin_reports_its_agent_s_resumability() {
+    for load_session in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let once = dir.path().join("asked");
+        let mut env = vec![
+            ("GOAT_ACP_URL_ELICITATION_ON_NEW", "1"),
+            ("GOAT_ACP_URL_ELICITATION_ONCE_PATH", once.to_str().unwrap()),
+        ];
+        if !load_session {
+            env.push(("GOAT_ACP_LOAD_SESSION", "0"));
+        }
+        let mut handle = factory(MockFlavor::new(&env))
+            .start(spec(dir.path(), RuntimeMode::FullAccess))
+            .await
+            .expect("a start that asked for a sign-in hands its link over");
+        assert!(matches!(
+            next(&mut handle).await,
+            EngineEvent::AuthRequired { .. }
+        ));
+        let first = handle
+            .session
+            .start_turn(input("hi"), &settings(RuntimeMode::FullAccess))
+            .await;
+        assert!(
+            matches!(first, TurnStartResult::Declined { .. }),
+            "{first:?}"
+        );
+        assert!(
+            !handle.session.is_resumable(),
+            "no agent runs yet (loadSession {load_session})"
+        );
+        let second = handle
+            .session
+            .start_turn(input("hi"), &settings(RuntimeMode::FullAccess))
+            .await;
+        assert!(
+            matches!(second, TurnStartResult::Accepted { .. }),
+            "{second:?}"
+        );
+        let (_, outcome) = until_finished(&mut handle).await;
+        assert_eq!(outcome, TurnOutcome::Done);
+        assert_eq!(
+            handle.session.is_resumable(),
+            load_session,
+            "the live agent's resumability (loadSession {load_session})"
+        );
+        assert!(!handle.session.has_pending_background_work());
+        handle.session.shutdown().await;
+    }
+}
+
 /// Final review finding 10 (v1 acpAppContext.ts:63-64): a slash command sent first does not
 /// consume the preamble; the next prompt carries it.
 #[tokio::test]

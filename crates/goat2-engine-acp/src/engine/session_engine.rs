@@ -729,6 +729,23 @@ impl EngineSession for AcpSession {
             .is_some_and(|init| init.load_session || init.session_resume)
     }
 
+    /// Part 4 P4-D (v1 ProviderSessionManager.ts:1839: an unload kills background terminals):
+    /// work that ends with this process and that the host cannot see. A client terminal whose
+    /// command still runs after its turn (stopping the session disposes it), a wake the agent
+    /// sent that is still buffered here, or a turn this driver still holds open.
+    fn has_pending_background_work(&self) -> bool {
+        if self
+            .shared
+            .terminals
+            .as_ref()
+            .is_some_and(|terminals| terminals.has_running())
+        {
+            return true;
+        }
+        let state = self.shared.state.lock().expect("state");
+        state.turn.is_some() || state.wake.is_some()
+    }
+
     async fn shutdown(&self) {
         self.shared.stop("shutdown".into()).await;
     }

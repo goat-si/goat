@@ -207,6 +207,17 @@ impl EngineSession for SigninPending {
         self.stopped.load(Ordering::SeqCst) || self.live().is_some_and(|live| live.is_exited())
     }
 
+    /// Part 4 P4-D: the agent started after the sign-in decides (session/load or session/resume);
+    /// with none running there is no process for the idle reclaim to stop.
+    fn is_resumable(&self) -> bool {
+        self.live().is_some_and(|live| live.is_resumable())
+    }
+
+    fn has_pending_background_work(&self) -> bool {
+        self.live()
+            .is_some_and(|live| live.has_pending_background_work())
+    }
+
     async fn shutdown(&self) {
         let _starting = self.starting.lock().await;
         if self.stopped.swap(true, Ordering::SeqCst) {
