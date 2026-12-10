@@ -7,7 +7,9 @@ use futures_util::future::BoxFuture;
 use goat2_contracts::PullRequestSummary;
 use serde_json::Value;
 
-use super::{ForgeHttpConfig, NativeConfigError, NativeProvider, NativeSelection, providers};
+use super::{
+    ForgeHttpConfig, NativeConfigError, NativeProvider, NativeSelection, fenced, providers,
+};
 use crate::forge::{
     DispatchFence, ExecutionContext, ForgeBackendError, ForgeError, ForgeRead, PrReadParams,
     PullRequestListRef, PullRequestRef, PullRequestSearchRef, RepositoryRef, ScopedForgeBackend,
@@ -320,8 +322,10 @@ impl ScopedForgeBackend for RouterForgeBackend {
         value: Option<&SecretValue>,
         fence: DispatchFence,
     ) -> Dispatched<ForgeRead> {
-        self.target(identity.provider())?
-            .dispatch_repository_parent(request, context, identity, value, fence)
+        let dispatched = self
+            .target(identity.provider())?
+            .dispatch_repository_parent(request, context, identity, value, fence.clone())?;
+        Ok(Box::pin(fenced(fence, dispatched)))
     }
     fn dispatch_pr_write(
         &self,
@@ -332,8 +336,15 @@ impl ScopedForgeBackend for RouterForgeBackend {
         value: Option<&SecretValue>,
         fence: DispatchFence,
     ) -> Dispatched<Value> {
-        self.target(identity.provider())?
-            .dispatch_pr_write(request, method, input, identity, value, fence)
+        let dispatched = self.target(identity.provider())?.dispatch_pr_write(
+            request,
+            method,
+            input,
+            identity,
+            value,
+            fence.clone(),
+        )?;
+        Ok(Box::pin(fenced(fence, dispatched)))
     }
     fn dispatch_quota_spend(
         &self,
@@ -341,8 +352,12 @@ impl ScopedForgeBackend for RouterForgeBackend {
         value: Option<&SecretValue>,
         fence: DispatchFence,
     ) -> Dispatched<Value> {
-        self.target(identity.provider())?
-            .dispatch_quota_spend(identity, value, fence)
+        let dispatched = self.target(identity.provider())?.dispatch_quota_spend(
+            identity,
+            value,
+            fence.clone(),
+        )?;
+        Ok(Box::pin(fenced(fence, dispatched)))
     }
     fn dispatch_pr_read(
         &self,
@@ -353,8 +368,15 @@ impl ScopedForgeBackend for RouterForgeBackend {
         value: Option<&SecretValue>,
         fence: DispatchFence,
     ) -> Dispatched<ForgeRead> {
-        self.target(identity.provider())?
-            .dispatch_pr_read(request, params, context, identity, value, fence)
+        let dispatched = self.target(identity.provider())?.dispatch_pr_read(
+            request,
+            params,
+            context,
+            identity,
+            value,
+            fence.clone(),
+        )?;
+        Ok(Box::pin(fenced(fence, dispatched)))
     }
     fn dispatch_list(
         &self,
@@ -364,8 +386,14 @@ impl ScopedForgeBackend for RouterForgeBackend {
         value: Option<&SecretValue>,
         fence: DispatchFence,
     ) -> Dispatched<ForgeRead> {
-        self.target(identity.provider())?
-            .dispatch_list(request, context, identity, value, fence)
+        let dispatched = self.target(identity.provider())?.dispatch_list(
+            request,
+            context,
+            identity,
+            value,
+            fence.clone(),
+        )?;
+        Ok(Box::pin(fenced(fence, dispatched)))
     }
     fn dispatch_search(
         &self,
@@ -375,8 +403,14 @@ impl ScopedForgeBackend for RouterForgeBackend {
         value: Option<&SecretValue>,
         fence: DispatchFence,
     ) -> Dispatched<ForgeRead> {
-        self.target(identity.provider())?
-            .dispatch_search(request, context, identity, value, fence)
+        let dispatched = self.target(identity.provider())?.dispatch_search(
+            request,
+            context,
+            identity,
+            value,
+            fence.clone(),
+        )?;
+        Ok(Box::pin(fenced(fence, dispatched)))
     }
     fn dispatch(
         &self,
@@ -396,7 +430,13 @@ impl ScopedForgeBackend for RouterForgeBackend {
         value: Option<&SecretValue>,
         fence: DispatchFence,
     ) -> Dispatched<ForgeRead> {
-        self.target(identity.provider())?
-            .dispatch_operation(request, context, identity, value, fence)
+        let dispatched = self.target(identity.provider())?.dispatch_operation(
+            request,
+            context,
+            identity,
+            value,
+            fence.clone(),
+        )?;
+        Ok(Box::pin(fenced(fence, dispatched)))
     }
 }

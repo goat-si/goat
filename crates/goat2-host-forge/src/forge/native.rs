@@ -21,6 +21,8 @@ mod selection;
 pub(crate) mod replay;
 
 #[cfg(test)]
+mod fence_tests;
+#[cfg(test)]
 mod http_tests;
 #[cfg(test)]
 mod quota_tests;
@@ -34,7 +36,7 @@ mod selection_tests;
 pub use http::{
     DEFAULT_UNVERIFIED_COOLDOWN_MS, ForgeAuth, ForgeHttpClient, ForgeHttpConfig, ForgeHttpError,
     ForgeMethod, ForgeRequest, ForgeResponse, MAX_READ_RETRIES, QuotaGuard, QuotaHeaders,
-    QuotaPermit, QuotaPriority, QuotaSnapshot, ResetKind, reserve_floor,
+    QuotaPermit, QuotaPriority, QuotaSnapshot, ResetKind, fenced, reserve_floor,
 };
 pub use router::{NativeContext, NativeForgeBackend, Route, RouterForgeBackend};
 pub use selection::{FORGE_NATIVE_ENV, NativeConfigError, NativeProvider, NativeSelection};

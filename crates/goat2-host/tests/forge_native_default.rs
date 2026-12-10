@@ -1,0 +1,189 @@
+//! Forge Track B Step 6A: a real host with `GOAT2_FORGE_NATIVE` unset serves forge natively and
+//! never starts the Node forge helper, at boot or on a forge RPC; `GOAT2_FORGE_NATIVE=0` is the
+//! escape hatch back to it. Its own test binary: it sets process environment variables, so it
+//! must not share a process with other tests. Unix only (the fake helper is a shell script).
+#![cfg(unix)]
+
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+use futures_util::{SinkExt, StreamExt};
+use goat2_host::core::{Host, HostOptions};
+use goat2_host::engine::fake::{FakeEngine, FakeScript};
+use goat2_host::stall::StallRecorder;
+use goat2_host::store::LaneAStore;
+use goat2_host::ws;
+use serde_json::{Value, json};
+use tokio::net::TcpListener;
+use tokio_tungstenite::tungstenite::Message;
+
+type Ws =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+/// Variables a forge login could come from on the machine running the test.
+const LOGIN_VARS: [&str; 8] = [
+    "GH_TOKEN",
+    "GITHUB_TOKEN",
+    "GH_ENTERPRISE_TOKEN",
+    "GITHUB_ENTERPRISE_TOKEN",
+    "GITLAB_TOKEN",
+    "GLAB_TOKEN",
+    "GITEA_TOKEN",
+    "AZURE_DEVOPS_EXT_PAT",
+];
+
+#[test]
+fn unset_never_starts_the_forge_helper_and_zero_falls_back_to_it() {
+    let scratch = tempfile::tempdir().unwrap();
+    let home = scratch.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let marker = scratch.path().join("forge-helper-started");
+    // A stand-in for Node: it records that it was started and exits, so a host that starts the
+    // forge helper leaves the marker behind whatever the call then answers.
+    let fake_node = scratch.path().join("fake-node");
+    std::fs::write(
+        &fake_node,
+        format!("#!/bin/sh\necho started >> '{}'\nexit 1\n", marker.display()),
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(&fake_node, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    // SAFETY: this binary holds this one test and no runtime or other thread exists yet.
+    unsafe {
+        std::env::set_var("GOAT2_FORGE_HELPER_NODE", &fake_node);
+        std::env::set_var("GOAT2_FORGE_HELPER_ENTRY", scratch.path().join("main.js"));
+        std::env::remove_var("GOAT2_FORGE_HELPER_RUN_AS_NODE");
+        std::env::remove_var("GOAT2_FORGE_NATIVE");
+        // No forge login of the machine running the test may be used.
+        std::env::set_var("HOME", &home);
+        std::env::set_var("XDG_CONFIG_HOME", home.join(".config"));
+        std::env::set_var("GH_CONFIG_DIR", home.join("gh"));
+        for name in LOGIN_VARS {
+            std::env::remove_var(name);
+        }
+    }
+
+    // 1. Default (unset): boot, forge.providers and a pull request read, all native.
+    run(async {
+        let data = tempfile::tempdir().unwrap();
+        let (host, mut ws, server) = start_host(data.path()).await;
+        assert!(host.forge().serves_forge(), "native forge serves by default");
+        exercise_forge(&mut ws, data.path()).await;
+        host.shutdown().await;
+        server.abort();
+    });
+    assert!(
+        !marker.exists(),
+        "GOAT2_FORGE_NATIVE unset must never start the forge helper"
+    );
+
+    // 2. Escape hatch: the same calls reach the forge helper, which proves the probe above works.
+    // SAFETY: the first runtime and its threads are shut down; no other thread reads the
+    // environment.
+    unsafe { std::env::set_var("GOAT2_FORGE_NATIVE", "0") };
+    run(async {
+        let data = tempfile::tempdir().unwrap();
+        let (host, mut ws, server) = start_host(data.path()).await;
+        assert!(
+            !marker.exists(),
+            "the forge helper starts lazily, never at boot"
+        );
+        exercise_forge(&mut ws, data.path()).await;
+        host.shutdown().await;
+        server.abort();
+    });
+    assert!(
+        marker.exists(),
+        "GOAT2_FORGE_NATIVE=0 must route forge calls to the forge helper"
+    );
+}
+
+fn run(fut: impl std::future::Future<Output = ()>) {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(fut);
+    runtime.shutdown_timeout(Duration::from_secs(10));
+}
+
+/// forge.providers and a pull request read on github.com, each answered (with whatever result).
+async fn exercise_forge(ws: &mut Ws, cwd: &Path) {
+    send_json(
+        ws,
+        json!({"type": "forge_providers", "reqId": "fp", "clientRequestId": "fp"}),
+    )
+    .await;
+    recv_until(ws, |v| v["reqId"] == "fp").await;
+    send_json(
+        ws,
+        json!({
+            "type": "pull_request_get",
+            "reqId": "pg",
+            "clientRequestId": "pg",
+            "cwd": cwd.to_string_lossy(),
+            "pullRequest": {"host": "github.com", "repository": "owner/repo", "number": 1},
+            "includeDetail": false,
+        }),
+    )
+    .await;
+    recv_until(ws, |v| v["reqId"] == "pg").await;
+}
+
+async fn start_host(data_dir: &Path) -> (Host, Ws, tokio::task::JoinHandle<()>) {
+    let (store, _) = LaneAStore::open(data_dir).unwrap();
+    let mut opts = HostOptions::new(
+        data_dir.to_path_buf(),
+        1,
+        "ui-secret".into(),
+        data_dir.to_string_lossy().into_owned(),
+    );
+    // Production forge wiring: no injected config, so the host reads GOAT2_FORGE_NATIVE and the
+    // GOAT2_FORGE_HELPER_* variables.
+    opts.forge = None;
+    let host = Host::open(
+        opts,
+        Arc::new(store),
+        Arc::new(FakeEngine::new(FakeScript::default())),
+        StallRecorder::open(data_dir).unwrap(),
+    )
+    .unwrap();
+    host.start(&[]).await.unwrap();
+    let app = ws::router(Arc::new(host.clone()));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let (ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws?token=ui-secret"))
+        .await
+        .unwrap();
+    (host, ws, server)
+}
+
+async fn send_json(ws: &mut Ws, value: Value) {
+    ws.send(Message::Text(value.to_string().into()))
+        .await
+        .unwrap();
+}
+
+async fn recv_until(ws: &mut Ws, pred: impl Fn(&Value) -> bool) -> Value {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+    loop {
+        let msg = tokio::time::timeout_at(deadline, ws.next())
+            .await
+            .expect("ws frame before timeout")
+            .expect("ws open")
+            .expect("ws ok");
+        if let Message::Text(text) = msg {
+            let v: Value = serde_json::from_str(&text).unwrap();
+            if pred(&v) {
+                return v;
+            }
+        }
+    }
+}
+

@@ -90,6 +90,7 @@ fn from_http(error: ForgeHttpError) -> GlError {
         ForgeHttpError::BodyTooLarge => GlError::TooLarge,
         ForgeHttpError::UnknownOutcome => GlError::UnknownOutcome,
         ForgeHttpError::Decode => GlError::Decode,
+        ForgeHttpError::Fenced(error) => GlError::Forge(error),
         ForgeHttpError::CrossOrigin
         | ForgeHttpError::InvalidRequest
         | ForgeHttpError::Redirected { .. }
@@ -238,6 +239,11 @@ impl GitLabApi {
             .interactive();
         if let Some(body) = body {
             request = request.json(body);
+        }
+        // The fence also rides on the request, so the client checks it again once connected,
+        // even from the spawned revert-branch cleanup that runs outside the dispatch's task.
+        if let Some(fence) = &self.fence {
+            request = request.fence(fence.clone());
         }
         if let Some(binding) = &self.binding {
             binding.check().await.map_err(GlError::Forge)?;
