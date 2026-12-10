@@ -33,11 +33,18 @@ pub(crate) async fn probe(launch: &MuseLaunch) -> ProviderProbeResult {
             profile_id: None,
             workspace_id: None,
             endpoint: None,
+            login_state: None,
+            source: None,
+            plan_tier: None,
+            plan_required: None,
+            expired: None,
         },
         models: Vec::new(),
         slash_commands: None,
         skills: None,
         checked_at: goat2_engine_api::now_rfc3339(),
+        catalog_freshness: None,
+        catalog_fetched_at: None,
         message: None,
     };
     let mut child = match ChildProcess::spawn(&launch.command(None, &["--version"])) {
@@ -297,7 +304,7 @@ fn models(catalog: &Value) -> Option<Vec<ServerProviderModel>> {
             supports_text_generation: None,
             capabilities: Some(ModelCapabilities {
                 option_descriptors: Some(descriptors),
-                video_input: None,
+                ..ModelCapabilities::default()
             }),
         });
     }

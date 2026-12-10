@@ -1,0 +1,367 @@
+//! Server-sent events (WHATWG HTML "event stream" format) over a [reqwest::Response].
+//!
+//! OpenCode 1.x serves its bus on `GET /event` and OpenCode 2.x on `GET /api/event` (official
+//! server docs, opencode.ai/docs/server; pinned SDKs `@opencode-ai/sdk@1.15.13` and
+//! `@opencode/client@2.0.28`): one JSON object per `data:` field. The parser follows the spec:
+//! lines end in LF, CRLF or CR; `:` starts a comment; `data` lines join with LF; a blank line
+//! dispatches; an event with no data is dropped; `id` with a NUL is ignored. One event may hold at
+//! most [MAX_EVENT_BYTES]; a larger one ends the stream with [HttpError::TooLarge].
+
+use super::http::HttpError;
+
+/// The most bytes one event (its pending line plus data) may hold.
+pub(crate) const MAX_EVENT_BYTES: usize = 16 * 1024 * 1024;
+
+/// One dispatched event.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SseEvent {
+    /// `event:` field; `"message"` when absent.
+    pub event: String,
+    pub data: String,
+    pub id: Option<String>,
+    pub retry: Option<u64>,
+}
+
+impl SseEvent {
+    /// The data as JSON.
+    pub(crate) fn json(&self) -> Option<serde_json::Value> {
+        serde_json::from_str(&self.data).ok()
+    }
+}
+
+/// Incremental parser; feed bytes, take events.
+#[derive(Debug, Default)]
+pub(crate) struct SseParser {
+    line: Vec<u8>,
+    /// The previous chunk ended in CR: a leading LF of the next chunk belongs to that line end.
+    after_cr: bool,
+    event: Option<String>,
+    data: String,
+    has_data: bool,
+    id: Option<String>,
+    retry: Option<u64>,
+    started: bool,
+}
+
+impl SseParser {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    /// Feed one chunk; returns the events it completed.
+    pub(crate) fn feed(&mut self, chunk: &[u8]) -> Result<Vec<SseEvent>, HttpError> {
+        let mut out = Vec::new();
+        for &byte in chunk {
+            if self.after_cr {
+                self.after_cr = false;
+                if byte == b'\n' {
+                    continue;
+                }
+            }
+            match byte {
+                b'\n' => self.end_line(&mut out),
+                b'\r' => {
+                    self.after_cr = true;
+                    self.end_line(&mut out);
+                }
+                other => {
+                    self.line.push(other);
+                    if self.line.len() + self.data.len() > MAX_EVENT_BYTES {
+                        return Err(HttpError::TooLarge);
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    fn end_line(&mut self, out: &mut Vec<SseEvent>) {
+        let mut line = std::mem::take(&mut self.line);
+        // A UTF-8 BOM may open the stream.
+        if !self.started {
+            self.started = true;
+            if line.starts_with(&[0xEF, 0xBB, 0xBF]) {
+                line.drain(..3);
+            }
+        }
+        if line.is_empty() {
+            self.dispatch(out);
+            return;
+        }
+        let text = String::from_utf8_lossy(&line);
+        if text.starts_with(':') {
+            return;
+        }
+        let (field, value) = match text.find(':') {
+            Some(at) => {
+                let value = &text[at + 1..];
+                (&text[..at], value.strip_prefix(' ').unwrap_or(value))
+            }
+            None => (text.as_ref(), ""),
+        };
+        match field {
+            "event" => self.event = Some(value.to_owned()),
+            "data" => {
+                if self.has_data {
+                    self.data.push('\n');
+                }
+                self.data.push_str(value);
+                self.has_data = true;
+            }
+            "id" if !value.contains('\0') => self.id = Some(value.to_owned()),
+            "retry" => {
+                if let Ok(ms) = value.parse::<u64>() {
+                    self.retry = Some(ms);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn dispatch(&mut self, out: &mut Vec<SseEvent>) {
+        let event = self.event.take();
+        let retry = self.retry.take();
+        if !self.has_data {
+            self.data.clear();
+            return;
+        }
+        self.has_data = false;
+        out.push(SseEvent {
+            event: event
+                .filter(|name| !name.is_empty())
+                .unwrap_or_else(|| "message".to_owned()),
+            data: std::mem::take(&mut self.data),
+            id: self.id.clone(),
+            retry,
+        });
+    }
+}
+
+/// An open event stream. [SseStream::next] yields events until the server ends the stream
+/// (`None`) or the connection fails (`Some(Err)`, then `None`).
+pub(crate) struct SseStream {
+    response: Option<reqwest::Response>,
+    status: u16,
+    content_type: Option<String>,
+    parser: SseParser,
+    ready: std::collections::VecDeque<SseEvent>,
+}
+
+impl std::fmt::Debug for SseStream {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SseStream")
+            .field("open", &self.response.is_some())
+            .field("ready", &self.ready.len())
+            .finish()
+    }
+}
+
+impl SseStream {
+    pub(crate) fn new(
+        response: reqwest::Response,
+        status: u16,
+        content_type: Option<String>,
+    ) -> Self {
+        Self {
+            response: Some(response),
+            status,
+            content_type,
+            parser: SseParser::new(),
+            ready: std::collections::VecDeque::new(),
+        }
+    }
+
+    /// The status the stream was opened with.
+    pub(crate) fn status(&self) -> u16 {
+        self.status
+    }
+
+    /// The answer's media type, lower-cased, without parameters.
+    pub(crate) fn content_type(&self) -> Option<&str> {
+        self.content_type.as_deref()
+    }
+
+    /// The next event. Cancel-safe at the event boundary: dropping the future between events
+    /// loses nothing already parsed.
+    pub(crate) async fn next(&mut self) -> Option<Result<SseEvent, HttpError>> {
+        loop {
+            if let Some(event) = self.ready.pop_front() {
+                return Some(Ok(event));
+            }
+            let response = self.response.as_mut()?;
+            match response.chunk().await {
+                Ok(Some(chunk)) => match self.parser.feed(&chunk) {
+                    Ok(events) => self.ready.extend(events),
+                    Err(error) => {
+                        self.response = None;
+                        return Some(Err(error));
+                    }
+                },
+                Ok(None) => {
+                    self.response = None;
+                    return None;
+                }
+                Err(error) => {
+                    self.response = None;
+                    return Some(Err(if error.is_timeout() {
+                        HttpError::Timeout
+                    } else {
+                        HttpError::Connect
+                    }));
+                }
+            }
+        }
+    }
+}
+
+/// Events read by a background task ([SseStream::pump]): the stream is drained continuously (as
+/// the TS SDK's subscription does) and a silence bound counts from the last bytes received,
+/// comments and keep-alives included (the helper's `onActivity` timer, opencode2/runtime.ts:322-327),
+/// whether or not the consumer is polling. Dropping it stops the task and closes the connection.
+pub(crate) struct PumpedEvents {
+    events: tokio::sync::mpsc::UnboundedReceiver<Result<SseEvent, HttpError>>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl std::fmt::Debug for PumpedEvents {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PumpedEvents").finish_non_exhaustive()
+    }
+}
+
+impl PumpedEvents {
+    /// The next event; `Some(Err(HttpError::Timeout))` when the server stayed silent past the
+    /// bound, `Some(Err(_))` on a failed connection, `None` when the server ended the stream.
+    /// Nothing follows an error.
+    pub(crate) async fn next(&mut self) -> Option<Result<SseEvent, HttpError>> {
+        self.events.recv().await
+    }
+}
+
+impl Drop for PumpedEvents {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+impl SseStream {
+    /// Read the next chunk, failing with [HttpError::Timeout] after `silence` without bytes.
+    async fn chunk_within(
+        &mut self,
+        silence: Option<std::time::Duration>,
+    ) -> Option<Result<(), HttpError>> {
+        let response = self.response.as_mut()?;
+        let read = match silence {
+            Some(bound) => match tokio::time::timeout(bound, response.chunk()).await {
+                Ok(read) => read,
+                Err(_) => {
+                    self.response = None;
+                    return Some(Err(HttpError::Timeout));
+                }
+            },
+            None => response.chunk().await,
+        };
+        match read {
+            Ok(Some(chunk)) => match self.parser.feed(&chunk) {
+                Ok(events) => {
+                    self.ready.extend(events);
+                    Some(Ok(()))
+                }
+                Err(error) => {
+                    self.response = None;
+                    Some(Err(error))
+                }
+            },
+            Ok(None) => {
+                self.response = None;
+                None
+            }
+            Err(error) => {
+                self.response = None;
+                Some(Err(if error.is_timeout() {
+                    HttpError::Timeout
+                } else {
+                    HttpError::Connect
+                }))
+            }
+        }
+    }
+
+    /// Drain this stream on a background task with a silence bound counted from the last bytes
+    /// received (None = no bound). See [PumpedEvents].
+    pub(crate) fn pump(mut self, silence: Option<std::time::Duration>) -> PumpedEvents {
+        let (tx, events) = tokio::sync::mpsc::unbounded_channel();
+        let task = tokio::spawn(async move {
+            loop {
+                while let Some(event) = self.ready.pop_front() {
+                    if tx.send(Ok(event)).is_err() {
+                        return;
+                    }
+                }
+                match self.chunk_within(silence).await {
+                    Some(Ok(())) => {}
+                    Some(Err(error)) => {
+                        let _ = tx.send(Err(error));
+                        return;
+                    }
+                    None => return,
+                }
+            }
+        });
+        PumpedEvents { events, task }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn all(chunks: &[&[u8]]) -> Vec<SseEvent> {
+        let mut parser = SseParser::new();
+        chunks
+            .iter()
+            .flat_map(|chunk| parser.feed(chunk).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn data_lines_join_and_blank_lines_dispatch() {
+        let events = all(&[b"data: {\"a\":1}\n\nevent: x\ndata: one\ndata: two\nid: 7\n\n"]);
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].event, "message");
+        assert_eq!(events[0].json(), Some(serde_json::json!({"a": 1})));
+        assert_eq!(events[1].event, "x");
+        assert_eq!(events[1].data, "one\ntwo");
+        assert_eq!(events[1].id.as_deref(), Some("7"));
+    }
+
+    #[test]
+    fn crlf_cr_and_split_chunks() {
+        let events = all(&[b"data: a\r", b"\n\r\ndata", b": b\r\r", b"data:c\n", b"\n"]);
+        let data: Vec<&str> = events.iter().map(|e| e.data.as_str()).collect();
+        assert_eq!(data, ["a", "b", "c"]);
+    }
+
+    #[test]
+    fn comments_bom_and_empty_events_are_skipped() {
+        let events = all(&[b"\xEF\xBB\xBF: hello\n\nevent: ping\n\nretry: 10\ndata: x\n\n"]);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].data, "x");
+        assert_eq!(events[0].retry, Some(10));
+    }
+
+    #[test]
+    fn utf8_split_across_chunks_survives() {
+        let text = "data: 한국어\n\n".as_bytes();
+        let (a, b) = text.split_at(9);
+        let events = all(&[a, b]);
+        assert_eq!(events[0].data, "한국어");
+    }
+
+    #[test]
+    fn an_oversized_event_fails() {
+        let mut parser = SseParser::new();
+        let big = vec![b'x'; MAX_EVENT_BYTES + 1];
+        assert!(matches!(parser.feed(&big), Err(HttpError::TooLarge)));
+    }
+}
