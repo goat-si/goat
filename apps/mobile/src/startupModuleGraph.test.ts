@@ -49,6 +49,14 @@ const babel = NodeModule.createRequire(NodePath.join(MOBILE_ROOT, "package.json"
   parseSync(code: string, options: Record<string, unknown>): AstNode | null;
   traverse(ast: AstNode, visitors: Record<string, (path: AstPath) => void>): void;
 };
+// Metro resolves these workspace files to mobile stand-ins (metro.config.js resolveRequest).
+const REDIRECTS = new Map(
+  Object.entries(
+    NodeModule.createRequire(NodePath.join(MOBILE_ROOT, "package.json"))(
+      "./startup-module-redirects.js",
+    ) as Record<string, string>,
+  ).map(([from, to]) => [NodePath.join(WORKSPACE_ROOT, from), NodePath.join(WORKSPACE_ROOT, to)]),
+);
 
 function workspacePackages(): ReadonlyArray<WorkspacePackage> {
   const out: Array<WorkspacePackage> = [];
@@ -201,7 +209,9 @@ function startupFiles(entries: ReadonlyArray<string>): ReadonlySet<string> {
           );
         if (pkg && exported) target = resolveFile(NodePath.resolve(pkg.dir, exported));
       }
-      if (target !== null) queue.push(target);
+      if (target === null) continue;
+      const redirect = REDIRECTS.get(target);
+      queue.push(redirect !== undefined && redirect !== file ? redirect : target);
     }
   }
   return new Set([...seen].map((file) => NodePath.relative(WORKSPACE_ROOT, file)));
@@ -220,6 +230,9 @@ const DEFERRED_FROM_STARTUP = [
   "apps/mobile/src/features/development/ComponentCatalogScreen.tsx",
   // The shell parser behind embedded-script highlighting loads with the first shell highlight.
   "packages/v1/client-runtime/src/work-log/embeddedScripts.ts",
+  // remark-math (and KaTeX behind it) loads with the first text that can hold math; Metro hands
+  // composer tokens the stand-in from startup-module-redirects.js.
+  "packages/v1/shared/src/markdownMath.ts",
   // Only the active locale's catalog is decoded.
   ...["de", "es", "fr", "ja", "ko", "pt-BR", "ru", "zh"].map(
     (locale) => "apps/mobile/src/i18n/translations/" + locale + ".json",
@@ -237,6 +250,8 @@ describe("mobile startup module graph", { timeout: 120_000 }, () => {
       "apps/mobile/src/i18n/I18nProvider.tsx",
       "apps/mobile/src/lib/highlights.ts",
       "apps/mobile/src/features/settings/SettingsMemoryEntryPoints.tsx",
+      "packages/v1/shared/src/composerInlineTokens.ts",
+      "apps/mobile/src/lib/markdownMathDeferred.ts",
     ]) {
       expect(files.has(reached), reached).toBe(true);
     }
