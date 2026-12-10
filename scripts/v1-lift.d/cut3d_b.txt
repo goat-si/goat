@@ -1,0 +1,3 @@
+# Cut 3D: shared client helpers with compatible v1 exports.
+adapted:packages/client-runtime/src/scheduledTaskRun.ts 10d8f05accdd4de055b606aeee678c32ea5e45fa494f22fb72164c8565274171
+adapted:packages/client-runtime/src/scheduledTaskWorktree.ts 0fd6500e6de6f5b3148e6c2ac102f04819159dda85b5cfefff1ec7a88a493b46

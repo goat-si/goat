@@ -5,7 +5,7 @@ import { AuthOrchestrationOperateScope, ScheduledTaskNotificationPolicy } from "
 import { FormField, SelectRow } from "./ScheduledTaskFormFields";
 import { ScheduledTaskContextSections } from "./ScheduledTaskContextSections";
 import { ScheduledTaskNotificationPolicySection } from "./ScheduledTaskNotificationPolicySection";
-import { scheduledTaskRunPresentation } from "@goat/client-runtime/scheduled-task-run";
+import { scheduledTaskRunPresentation } from "@goat2/client/scheduled-task-run";
 import { scheduledMemoryAccess } from "./scheduledTaskPresentation";
 import * as Dialog from "../../components/ui/Dialog";
 import { useAtomValue } from "@effect/atom-react";

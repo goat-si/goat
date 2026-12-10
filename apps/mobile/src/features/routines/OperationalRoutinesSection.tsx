@@ -1,5 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
-import { scheduledTaskRunPresentation } from "@goat/client-runtime/scheduled-task-run";
+import { scheduledTaskRunPresentation } from "@goat2/client/scheduled-task-run";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,

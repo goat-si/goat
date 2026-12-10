@@ -175,6 +175,14 @@
     "./testing/coreParity": {
       "types": "./src/testing/coreParityScenario.ts",
       "import": "./src/testing/coreParityScenario.ts"
+    },
+    "./scheduled-task-run": {
+      "types": "./src/shared/scheduledTaskRun.ts",
+      "import": "./src/shared/scheduledTaskRun.ts"
+    },
+    "./scheduled-task-worktree": {
+      "types": "./src/shared/scheduledTaskWorktree.ts",
+      "import": "./src/shared/scheduledTaskWorktree.ts"
     }
   },
   "scripts": {

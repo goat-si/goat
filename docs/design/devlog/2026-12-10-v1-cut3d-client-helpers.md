@@ -77,3 +77,11 @@ independent Terra (high) review, pushes and opens the PR.
 
 (filled in as slices land)
 
+
+### Worker B partial lift
+
+Moved scheduled task run and worktree presentation helpers to `packages/goat2-client/src/shared/`, with v1 re-exports and mobile imports updated. Base `8836d13031`. Structural parameters preserve v1 contract callers; no runtime contract constants copied. Disk preflight warned at 43 GB free (kache reported 40.6 GiB) after installation, close to its recovery reserve, so remaining modules and checks are handed back unfinished.
+
+Checks: `pnpm --filter @goat/client-runtime typecheck` passed after an exact optional property fix; `pnpm --filter @goat2/client test` passed 122 files / 1240 tests; `python3 scripts/v1-lift.py --check` reported 0 problems. Baseline ratchet: 298 orphans, 0 impure imports.
+
+NOT RUN: final client typecheck, v1 touched tests, mobile typecheck and related tests, final ratchets, v1-lift harness, discipline check, simulator proof.
