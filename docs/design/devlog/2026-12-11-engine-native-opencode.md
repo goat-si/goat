@@ -76,7 +76,7 @@ AGENTS.md allows when Terra cannot do the job. Each slice keeps its own devlog.
 
 | Branch | Owner | Scope | Tip |
 |---|---|---|---|
-| `goat2_opencode_native` | lead | integration, PR head | `2051890370` (2026-12-11) |
+| `goat2_opencode_native` | lead | integration, PR head | see the PR head (review fixes after `2051890370`) |
 | `goat2_opencode_native_{common,core,v1,v1io,v1session,v2,v2io,v2session}` | slices | merged into the PR head | merged |
 
 ## Verification Proofs (on `2051890370`, lidge, 2026-12-11)
@@ -99,13 +99,36 @@ AGENTS.md allows when Terra cannot do the job. Each slice keeps its own devlog.
 NOT RUN: Windows and macOS builds and tests (the fake-child tests are `cfg(unix)`; CI's cross-check covers the
 Windows build); a live external (`serverUrl`) server; a live approval/question round trip against a real model.
 
+## Review (Terra `gpt-6.1-terra` high, two rounds)
+
+- Round 1 on `2051890370`: P1 a late abandoned memory-bearing goat-entry write could restore memory after a
+  successful withdrawal; P1 a v1 session was handed out without a live event stream; P2 native goals advertised
+  without `goal_control`; P2 Debug printed whole server URLs. Fixed in `9f6bbe6b87`: the withdrawal rewrites and
+  then fails closed (the host stops the session, which closes an owned server); a failed first `/event` subscription
+  fails the start; `supportsNativeGoals` stays false until goal control exists (`v2/capabilities.rs`
+  `GOAL_CONTROL_IMPLEMENTED`); Debug prints URL origins only.
+- Round 2 on `9f6bbe6b87`: P1 a goat-entry write lost in transport was counted as answered; P1 a v1 stream dropped
+  mid-session reconnected blind (1.x sends no event ids, so events in the gap were lost). Fixed in `183eee9f92`:
+  only a server answer settles a write; a v1 stream that fails or ends after the start breaks the session and the
+  next start resumes and reconciles. Each fix has a regression test shown failing without it.
+- Round 2 also flagged the external-server case below; no further review round (AGENTS.md: at most two).
+
 ## Open Gaps
 
-1. The switch stays opt-in (`GOAT2_OPENCODE_NATIVE=1`) until a Dev-app run with real threads; then the helper
-   OpenCode engines can be retired in a follow-up.
-2. Parity differences the slices recorded (each devlog): one v1 admission scenario relies on JS event-loop
-   ordering and is covered differently; malformed 1.x bus events end the session at once; a 2.x web preview cut
-   inside a surrogate pair reports a fixed error instead of keeping an unpaired surrogate.
+1. Known limitation, external `serverUrl` only: OpenCode 2's instructions entry API (through 2.5.1, confirmed by the
+   coordinator's protocol check) is an unconditional upsert with no precondition or cancel, and DELETE is a soft delete
+   the next PUT undoes. A memory-bearing write the client abandoned can therefore land after a withdrawal. The driver
+   fails closed (rewrite, then an error that stops the GOAT session), but it cannot stop an external server, whose own
+   background work may read the restored entry until the next GOAT start rewrites it. The helper and GOAT 1 have the
+   same window. Owned servers are covered (closed with the session).
+2. Native goals for OpenCode >= 2.2.1: read `POST /api/rpc/opencode.goal/get`, project `rpc.opencode.goal.changed`
+   events, drive changes with `/goal` commands (GOAT 1 `provider-opencode/src/server/v2/adapter.ts:209-376`); then
+   set `GOAL_CONTROL_IMPLEMENTED`. The helper advertised the flag without implementing it.
+3. The switch stays opt-in (`GOAT2_OPENCODE_NATIVE=1`) until a Dev-app run with real threads; then the helper OpenCode
+   engines can be retired in a follow-up.
+4. Parity differences recorded by the slices: one v1 admission scenario relies on JS event-loop ordering and is
+   covered differently; malformed 1.x bus events end the session at once; a 2.x web preview cut inside a surrogate
+   pair reports a fixed error.
 
 ## v1-session slice (`goat2_opencode_native_v1session`)
 
