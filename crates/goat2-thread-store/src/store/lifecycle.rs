@@ -702,6 +702,7 @@ impl Store {
     /// before the rename. That last check narrows but does not close the window against a process
     /// of the same user swapping the file in the same instant (lane doc, "Narrowed guarantee").
     /// Returns the new length and the new file's identity (a rename keeps it).
+    // discipline-allow: suppression-reason The checked source identity and cut bounds are separate inputs to the write gate.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn rewrite_hot_checked(
         &self,
