@@ -21,8 +21,9 @@ use crate::forge::credentials::CredentialIdentity;
 use crate::forge::helper::{QuotaBucket, QuotaReport, QuotaSeen, Refusal};
 use crate::forge::native::{ForgeHttpConfig, NativeContext, NativeForgeBackend};
 use crate::forge::{
-    DispatchFence, ExecutionContext, ForgeBackendError, ForgeError, ForgeOperation, ForgeRead, PrReadParams,
-    PullRequestListRef, PullRequestRef, PullRequestSearchRef, RepositoryRef, ScopedForgeBackend,
+    DispatchFence, ExecutionContext, ForgeBackendError, ForgeError, ForgeOperation, ForgeRead,
+    PrReadParams, PullRequestListRef, PullRequestRef, PullRequestSearchRef, RepositoryRef,
+    ScopedForgeBackend,
 };
 use crate::secrets::SecretValue;
 
@@ -60,7 +61,10 @@ fn gh_version_probe() -> GhVersionProbe {
             if let Some(cwd) = cwd.filter(|cwd| cwd.is_dir()) {
                 command.current_dir(cwd);
             }
-            let output = tokio::time::timeout(Duration::from_secs(5), command.output()).await.ok()?.ok()?;
+            let output = tokio::time::timeout(Duration::from_secs(5), command.output())
+                .await
+                .ok()?
+                .ok()?;
             if !output.status.success() {
                 return None;
             }
@@ -78,46 +82,92 @@ impl GitHubBackend {
     }
 
     /// Tests: every request to `origin`, a fixed clock and a scripted `gh --version`.
-    pub fn with_parts(config: ForgeHttpConfig, origin_override: Option<String>, clock: Clock, gh_version: GhVersionProbe) -> Self {
-        Self { shared: Arc::new(Shared::new(config, origin_override, clock, gh_version)), identities: std::sync::Mutex::new(Vec::new()) }
+    pub fn with_parts(
+        config: ForgeHttpConfig,
+        origin_override: Option<String>,
+        clock: Clock,
+        gh_version: GhVersionProbe,
+    ) -> Self {
+        Self {
+            shared: Arc::new(Shared::new(config, origin_override, clock, gh_version)),
+            identities: std::sync::Mutex::new(Vec::new()),
+        }
     }
 
     /// Pin the credential to `host` and remember it for the quota report.
-    fn context(&self, identity: &CredentialIdentity, value: Option<&SecretValue>, host: &str, fence: Option<DispatchFence>, missing: ForgeError) -> Result<Ctx, ForgeError> {
+    fn context(
+        &self,
+        identity: &CredentialIdentity,
+        value: Option<&SecretValue>,
+        host: &str,
+        fence: Option<DispatchFence>,
+        missing: ForgeError,
+    ) -> Result<Ctx, ForgeError> {
         if identity.provider() != "github" || identity.is_gitlab_cli() {
             return Err(ForgeError::Unavailable);
         }
         let value = value.ok_or(missing)?;
         let pinned = bind(identity, value, host)?;
         {
-            let mut identities = self.identities.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            if !identities.iter().any(|(scope, _, _)| *scope == pinned.fingerprint) {
+            let mut identities = self
+                .identities
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !identities
+                .iter()
+                .any(|(scope, _, _)| *scope == pinned.fingerprint)
+            {
                 if identities.len() >= MAX_IDENTITIES {
                     identities.remove(0);
                 }
-                identities.push((pinned.fingerprint.clone(), pinned.host.clone(), identity.clone()));
+                identities.push((
+                    pinned.fingerprint.clone(),
+                    pinned.host.clone(),
+                    identity.clone(),
+                ));
             }
         }
-        Ok(Ctx::new(self.shared.clone(), identity.clone(), pinned, fence))
+        Ok(Ctx::new(
+            self.shared.clone(),
+            identity.clone(),
+            pinned,
+            fence,
+        ))
     }
 
     /// Run one helper method under a pinned credential (tests call this with fixture params).
-    pub(crate) async fn call(cx: Ctx, method: &'static str, params: Value) -> Result<Value, ForgeError> {
-        tokio::time::timeout(CALL_TIMEOUT, async move { rpc::call(&cx, method, &params).await })
-            .await
-            .unwrap_or(Err(ForgeError::Timeout))
+    pub(crate) async fn call(
+        cx: Ctx,
+        method: &'static str,
+        params: Value,
+    ) -> Result<Value, ForgeError> {
+        tokio::time::timeout(CALL_TIMEOUT, async move {
+            rpc::call(&cx, method, &params).await
+        })
+        .await
+        .unwrap_or(Err(ForgeError::Timeout))
     }
 
     /// Tests: a context for `identity` without a fence.
     #[cfg(test)]
-    pub(crate) fn test_context(&self, identity: &CredentialIdentity, value: &SecretValue, host: &str) -> Result<Ctx, ForgeError> {
+    pub(crate) fn test_context(
+        &self,
+        identity: &CredentialIdentity,
+        value: &SecretValue,
+        host: &str,
+    ) -> Result<Ctx, ForgeError> {
         self.context(identity, Some(value), host, None, ForgeError::Unavailable)
     }
 
     fn boxed<T: Send + 'static>(
         future: impl std::future::Future<Output = Result<T, ForgeError>> + Send + 'static,
     ) -> BoxFuture<'static, Result<T, ForgeBackendError>> {
-        async move { future.await.map_err(|error| Box::new(error) as ForgeBackendError) }.boxed()
+        async move {
+            future
+                .await
+                .map_err(|error| Box::new(error) as ForgeBackendError)
+        }
+        .boxed()
     }
 }
 
@@ -132,7 +182,11 @@ impl NativeForgeBackend for GitHubBackend {}
 impl ScopedForgeBackend for GitHubBackend {
     fn quota_report(&self) -> Vec<QuotaReport> {
         let now = self.shared.now();
-        let identities = self.identities.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+        let identities = self
+            .identities
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
         identities
             .into_iter()
             .filter_map(|(scope, host, identity)| {
@@ -141,7 +195,15 @@ impl ScopedForgeBackend for GitHubBackend {
                     .policy
                     .quota_buckets(&host, &scope)
                     .into_iter()
-                    .map(|(resource, limit, remaining, reset_at_ms, restored)| QuotaBucket { resource, limit, remaining, reset_at_ms, restored })
+                    .map(
+                        |(resource, limit, remaining, reset_at_ms, restored)| QuotaBucket {
+                            resource,
+                            limit,
+                            remaining,
+                            reset_at_ms,
+                            restored,
+                        },
+                    )
                     .collect();
                 let mut pauses = self.shared.policy.pauses(&host, &scope, now);
                 pauses.sort();
@@ -165,8 +227,16 @@ impl ScopedForgeBackend for GitHubBackend {
                 if buckets.is_empty() && pauses.is_empty() && refusals.is_empty() {
                     return None;
                 }
-                let quota = (!buckets.is_empty()).then_some(QuotaSeen { buckets, observed_at_ms: now });
-                Some(QuotaReport { identity, quota, pauses, refusals })
+                let quota = (!buckets.is_empty()).then_some(QuotaSeen {
+                    buckets,
+                    observed_at_ms: now,
+                });
+                Some(QuotaReport {
+                    identity,
+                    quota,
+                    pauses,
+                    refusals,
+                })
             })
             .collect()
     }
@@ -183,7 +253,13 @@ impl ScopedForgeBackend for GitHubBackend {
             return Err(Box::new(ForgeError::Unavailable));
         }
         let params = wire::repository_params(request)?;
-        let cx = self.context(identity, value, &request.host, Some(fence), ForgeError::Unauthenticated)?;
+        let cx = self.context(
+            identity,
+            value,
+            &request.host,
+            Some(fence),
+            ForgeError::Unauthenticated,
+        )?;
         let request = request.clone();
         Ok(Self::boxed(async move {
             let value = Self::call(cx, "repository.parent", params).await?;
@@ -200,16 +276,34 @@ impl ScopedForgeBackend for GitHubBackend {
         value: Option<&SecretValue>,
         fence: DispatchFence,
     ) -> Dispatched<Value> {
-        let method = wire::WRITE_METHODS.into_iter().find(|m| *m == method).ok_or(ForgeError::BadRequest)?;
+        let method = wire::WRITE_METHODS
+            .into_iter()
+            .find(|m| *m == method)
+            .ok_or(ForgeError::BadRequest)?;
         let params = wire::write_params(request, method, input)?;
-        let cx = self.context(identity, value, &request.host, Some(fence), ForgeError::Unavailable)?;
+        let cx = self.context(
+            identity,
+            value,
+            &request.host,
+            Some(fence),
+            ForgeError::Unavailable,
+        )?;
         Ok(Self::boxed(Self::call(cx, method, params)))
     }
 
-    fn dispatch_quota_spend(&self, identity: &CredentialIdentity, value: Option<&SecretValue>, fence: DispatchFence) -> Dispatched<Value> {
+    fn dispatch_quota_spend(
+        &self,
+        identity: &CredentialIdentity,
+        value: Option<&SecretValue>,
+        fence: DispatchFence,
+    ) -> Dispatched<Value> {
         let host = credential_host(identity)?;
         let cx = self.context(identity, value, &host, Some(fence), ForgeError::Unavailable)?;
-        Ok(Self::boxed(Self::call(cx, "quota.spend", Value::Object(serde_json::Map::new()))))
+        Ok(Self::boxed(Self::call(
+            cx,
+            "quota.spend",
+            Value::Object(serde_json::Map::new()),
+        )))
     }
 
     fn dispatch_pr_read(
@@ -225,7 +319,13 @@ impl ScopedForgeBackend for GitHubBackend {
             return Err(Box::new(ForgeError::Unavailable));
         }
         let (method, input) = wire::pr_read_input(request, params)?;
-        let cx = self.context(identity, value, &request.host, Some(fence), ForgeError::Unavailable)?;
+        let cx = self.context(
+            identity,
+            value,
+            &request.host,
+            Some(fence),
+            ForgeError::Unavailable,
+        )?;
         let params = params.clone();
         Ok(Self::boxed(async move {
             let value = Self::call(cx, method, input).await?;
@@ -243,7 +343,13 @@ impl ScopedForgeBackend for GitHubBackend {
     ) -> Dispatched<ForgeRead> {
         let (scope_id, scope_hash) = wire::list_scope(request, context, identity)?;
         let params = wire::list_params(request, &scope_id)?;
-        let cx = self.context(identity, value, &request.host, Some(fence), ForgeError::Unauthenticated)?;
+        let cx = self.context(
+            identity,
+            value,
+            &request.host,
+            Some(fence),
+            ForgeError::Unauthenticated,
+        )?;
         let request = request.clone();
         Ok(Self::boxed(async move {
             let value = Self::call(cx, "pr.list", params).await?;
@@ -264,7 +370,13 @@ impl ScopedForgeBackend for GitHubBackend {
         }
         let (scope_id, scope_hash) = wire::search_scope(request, context, identity)?;
         let params = wire::search_params(request, &scope_id)?;
-        let cx = self.context(identity, value, &request.host, Some(fence), ForgeError::Unauthenticated)?;
+        let cx = self.context(
+            identity,
+            value,
+            &request.host,
+            Some(fence),
+            ForgeError::Unauthenticated,
+        )?;
         let request = request.clone();
         Ok(Self::boxed(async move {
             let value = Self::call(cx, "pr.search", params).await?;
@@ -293,7 +405,11 @@ impl ScopedForgeBackend for GitHubBackend {
     ) -> Dispatched<ForgeRead> {
         let operation = context.operation;
         let (method, params) = wire::operation_input(request, operation)?;
-        let host = if operation == ForgeOperation::ProviderStatus { credential_host(identity)? } else { request.host.clone() };
+        let host = if operation == ForgeOperation::ProviderStatus {
+            credential_host(identity)?
+        } else {
+            request.host.clone()
+        };
         let cx = self.context(identity, value, &host, Some(fence), ForgeError::Unavailable)?;
         let request = request.clone();
         Ok(Self::boxed(async move {

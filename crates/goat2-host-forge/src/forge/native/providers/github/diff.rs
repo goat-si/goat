@@ -11,6 +11,9 @@ pub(crate) async fn rpc_diff(_cx: &Ctx, _params: &Value) -> Result<Value, ForgeE
     Err(ForgeError::Unavailable)
 }
 
-pub(crate) async fn rpc_diff_file_contents(_cx: &Ctx, _params: &Value) -> Result<Value, ForgeError> {
+pub(crate) async fn rpc_diff_file_contents(
+    _cx: &Ctx,
+    _params: &Value,
+) -> Result<Value, ForgeError> {
     Err(ForgeError::Unavailable)
 }

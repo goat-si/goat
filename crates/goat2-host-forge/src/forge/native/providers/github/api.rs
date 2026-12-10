@@ -26,12 +26,24 @@ impl ApiUrls {
     pub fn for_host(host: &str) -> Self {
         let host = host.trim().to_ascii_lowercase();
         if host == "github.com" {
-            return Self { origin: "https://api.github.com".into(), rest_prefix: "", graphql_path: "/graphql" };
+            return Self {
+                origin: "https://api.github.com".into(),
+                rest_prefix: "",
+                graphql_path: "/graphql",
+            };
         }
         if host.ends_with(".ghe.com") {
-            return Self { origin: format!("https://api.{host}"), rest_prefix: "", graphql_path: "/graphql" };
+            return Self {
+                origin: format!("https://api.{host}"),
+                rest_prefix: "",
+                graphql_path: "/graphql",
+            };
         }
-        Self { origin: format!("https://{host}"), rest_prefix: "/api/v3", graphql_path: "/api/graphql" }
+        Self {
+            origin: format!("https://{host}"),
+            rest_prefix: "/api/v3",
+            graphql_path: "/api/graphql",
+        }
     }
 
     /// The same paths on another origin (tests: the replay server).
@@ -89,7 +101,9 @@ pub(crate) struct Pinned {
 
 impl std::fmt::Debug for Pinned {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Pinned").field("host", &self.host).finish_non_exhaustive()
+        f.debug_struct("Pinned")
+            .field("host", &self.host)
+            .finish_non_exhaustive()
     }
 }
 
@@ -120,12 +134,21 @@ pub(crate) fn bind(
         value.expose(),
     ]);
     let bytes = serde_json::to_vec(&components).map_err(|_| ForgeError::Transport)?;
-    Ok(Pinned { host, token: value.clone(), fingerprint: format!("{:x}", Sha256::digest(bytes)) })
+    Ok(Pinned {
+        host,
+        token: value.clone(),
+        fingerprint: format!("{:x}", Sha256::digest(bytes)),
+    })
 }
 
 /// `verifyUrl`: GitHub names a pull request by its canonical https URL. Refuse (Transport) an
 /// answer for any other host, repository or number.
-pub(crate) fn verify_pr_url(host: &str, repository: &str, number: u64, url: &str) -> Result<(), ForgeError> {
+pub(crate) fn verify_pr_url(
+    host: &str,
+    repository: &str,
+    number: u64,
+    url: &str,
+) -> Result<(), ForgeError> {
     let fail = || ForgeError::Transport;
     let parsed = url::Url::parse(url).map_err(|_| fail())?;
     let expected_host = normalize_destination(host).ok_or_else(fail)?;
@@ -208,5 +231,9 @@ pub(crate) fn split_repository(repository: &str) -> Option<(&str, &str)> {
 /// `repos/<owner>/<name>` with both parts encoded, for REST routes.
 pub(crate) fn repo_route(repository: &str) -> Option<String> {
     let (owner, name) = split_repository(repository)?;
-    Some(format!("repos/{}/{}", encode_component(owner), encode_component(name)))
+    Some(format!(
+        "repos/{}/{}",
+        encode_component(owner),
+        encode_component(name)
+    ))
 }

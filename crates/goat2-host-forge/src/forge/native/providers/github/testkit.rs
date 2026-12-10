@@ -29,7 +29,11 @@ fn fixed_clock() -> u64 {
 /// A backend that sends everything to `origin` (the replay server), never retries, runs at
 /// [FIXED_NOW] and answers `gh --version` with `gh_version` (`None`: gh is missing).
 pub(crate) fn backend(origin: &str, gh_version: Option<&'static str>) -> GitHubBackend {
-    let config = ForgeHttpConfig { read_retries: 0, system_proxy: false, ..ForgeHttpConfig::default() };
+    let config = ForgeHttpConfig {
+        read_retries: 0,
+        system_proxy: false,
+        ..ForgeHttpConfig::default()
+    };
     GitHubBackend::with_parts(
         config,
         Some(origin.to_owned()),
@@ -41,7 +45,12 @@ pub(crate) fn backend(origin: &str, gh_version: Option<&'static str>) -> GitHubB
 /// The recorder's credential: GitHub at `https://<host>`, account `octocat`.
 pub(crate) fn identity(host: &str, account: &str) -> CredentialIdentity {
     CredentialSnapshot::external(
-        CredentialMetadata { provider: "github".into(), origin: format!("https://{host}"), account: Some(account.into()), secret_kind: None },
+        CredentialMetadata {
+            provider: "github".into(),
+            origin: format!("https://{host}"),
+            account: Some(account.into()),
+            secret_kind: None,
+        },
         SecretValue::new(TOKEN),
     )
     .map(|snapshot| snapshot.identity().clone())
@@ -53,7 +62,11 @@ pub(crate) async fn replay(relative: &str) -> Vec<ReceivedRequest> {
     replay_with(relative, "octocat", Some(GH_VERSION)).await
 }
 
-pub(crate) async fn replay_with(relative: &str, account: &str, gh_version: Option<&'static str>) -> Vec<ReceivedRequest> {
+pub(crate) async fn replay_with(
+    relative: &str,
+    account: &str,
+    gh_version: Option<&'static str>,
+) -> Vec<ReceivedRequest> {
     let fixture = ContractFixture::load(&format!("github/{relative}"));
     let method = super::rpc::METHODS
         .into_iter()
@@ -61,7 +74,12 @@ pub(crate) async fn replay_with(relative: &str, account: &str, gh_version: Optio
         .unwrap_or_else(|| panic!("{relative}: unknown method {}", fixture.rpc.method));
     let account = account.to_owned();
     let result = run_contract(&fixture, TOKEN, |target| async move {
-        let host = target.params.get("host").and_then(Value::as_str).unwrap_or("github.com").to_owned();
+        let host = target
+            .params
+            .get("host")
+            .and_then(Value::as_str)
+            .unwrap_or("github.com")
+            .to_owned();
         let backend = backend(&target.origin, gh_version);
         let cx = backend.test_context(&identity(&host, &account), &target.token, &host)?;
         GitHubBackend::call(cx, method, target.params).await
@@ -72,7 +90,9 @@ pub(crate) async fn replay_with(relative: &str, account: &str, gh_version: Optio
 
 /// Every fixture file under `github/<folder>` (sorted), for table-driven replays.
 pub(crate) fn fixtures(folder: &str) -> Vec<String> {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/forge-contract/github").join(folder);
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/forge-contract/github")
+        .join(folder);
     let mut files: Vec<String> = std::fs::read_dir(&root)
         .unwrap_or_else(|error| panic!("read {}: {error}", root.display()))
         .filter_map(|entry| entry.ok())

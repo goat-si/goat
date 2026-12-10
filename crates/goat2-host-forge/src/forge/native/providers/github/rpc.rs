@@ -6,8 +6,9 @@ use serde_json::Value;
 
 use super::transport::Ctx;
 use super::{
-    actions, activity, capabilities, checkout, ci, detail, diff, identity, issue_writes, issues, list, metadata,
-    people, quota, repository, review_writes, search, status, summary, timeline, viewed, watch,
+    actions, activity, capabilities, checkout, ci, detail, diff, identity, issue_writes, issues,
+    list, metadata, people, quota, repository, review_writes, search, status, summary, timeline,
+    viewed, watch,
 };
 use crate::forge::ForgeError;
 

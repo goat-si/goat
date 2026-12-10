@@ -27,7 +27,10 @@ pub(crate) async fn rpc_reply_thread(_cx: &Ctx, _params: &Value) -> Result<Value
     Err(ForgeError::Unavailable)
 }
 
-pub(crate) async fn rpc_set_thread_resolution(_cx: &Ctx, _params: &Value) -> Result<Value, ForgeError> {
+pub(crate) async fn rpc_set_thread_resolution(
+    _cx: &Ctx,
+    _params: &Value,
+) -> Result<Value, ForgeError> {
     Err(ForgeError::Unavailable)
 }
 

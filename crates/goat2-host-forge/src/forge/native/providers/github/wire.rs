@@ -12,34 +12,63 @@ use std::collections::HashSet;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use crate::forge::credentials::CredentialIdentity;
 use crate::forge::helper::validate_summary;
 use crate::forge::protocol::{validate_activity, validate_detail, validate_providers};
 use crate::forge::{
-    ExecutionContext, ForgeError, ForgeOperation, ForgeRead, PrReadParams, PullRequestListRef, PullRequestRef,
-    PullRequestSearchRef, RepositoryParent, RepositoryRef,
+    ExecutionContext, ForgeError, ForgeOperation, ForgeRead, PrReadParams, PullRequestListRef,
+    PullRequestRef, PullRequestSearchRef, RepositoryParent, RepositoryRef,
 };
-use crate::forge::credentials::CredentialIdentity;
 
 /// The write and candidate methods `HelperBackend::dispatch_pr_write` forwards.
 pub(crate) const WRITE_METHODS: [&str; 28] = [
-    "issue.capabilities", "issue.candidates", "issue.create", "issue.comment", "issue.update", "issue.state",
-    "pr.capabilities", "pr.routing_identity", "pr.merge_hold", "pr.run_action", "pr.update", "pr.comment",
-    "pr.update_comment", "pr.submit_review", "pr.reply_thread", "pr.set_thread_resolution", "pr.set_reaction",
-    "pr.set_file_viewed", "pr.reviewer_candidates", "pr.request_reviewers", "pr.label_candidates",
-    "pr.base_candidates", "pr.set_labels", "pr.assignee_candidates", "pr.set_assignees",
-    "pr.milestone_candidates", "pr.set_milestone", "pr.watch_fingerprints",
+    "issue.capabilities",
+    "issue.candidates",
+    "issue.create",
+    "issue.comment",
+    "issue.update",
+    "issue.state",
+    "pr.capabilities",
+    "pr.routing_identity",
+    "pr.merge_hold",
+    "pr.run_action",
+    "pr.update",
+    "pr.comment",
+    "pr.update_comment",
+    "pr.submit_review",
+    "pr.reply_thread",
+    "pr.set_thread_resolution",
+    "pr.set_reaction",
+    "pr.set_file_viewed",
+    "pr.reviewer_candidates",
+    "pr.request_reviewers",
+    "pr.label_candidates",
+    "pr.base_candidates",
+    "pr.set_labels",
+    "pr.assignee_candidates",
+    "pr.set_assignees",
+    "pr.milestone_candidates",
+    "pr.set_milestone",
+    "pr.watch_fingerprints",
 ];
 
 pub(crate) fn cwd(path: &std::path::Path) -> Result<&str, ForgeError> {
-    path.to_str().filter(|s| !s.is_empty()).ok_or(ForgeError::Transport)
+    path.to_str()
+        .filter(|s| !s.is_empty())
+        .ok_or(ForgeError::Transport)
 }
 
 fn base_params(request: &PullRequestRef) -> Result<Value, ForgeError> {
-    Ok(json!({"cwd": cwd(&request.cwd)?, "host": request.host, "repository": request.repository, "number": request.number.get()}))
+    Ok(
+        json!({"cwd": cwd(&request.cwd)?, "host": request.host, "repository": request.repository, "number": request.number.get()}),
+    )
 }
 
 /// `dispatch_operation`: the helper method and params for a summary/detail/activity/providers read.
-pub(crate) fn operation_input(request: &PullRequestRef, operation: ForgeOperation) -> Result<(&'static str, Value), ForgeError> {
+pub(crate) fn operation_input(
+    request: &PullRequestRef,
+    operation: ForgeOperation,
+) -> Result<(&'static str, Value), ForgeError> {
     Ok(match operation {
         ForgeOperation::PullRequestSummary => ("pr.get", base_params(request)?),
         ForgeOperation::PullRequestDetail => ("pr.detail", base_params(request)?),
@@ -50,9 +79,15 @@ pub(crate) fn operation_input(request: &PullRequestRef, operation: ForgeOperatio
 }
 
 /// `dispatch_operation`'s answer checks.
-pub(crate) fn decode_operation(operation: ForgeOperation, value: Value, request: &PullRequestRef) -> Result<ForgeRead, ForgeError> {
+pub(crate) fn decode_operation(
+    operation: ForgeOperation,
+    value: Value,
+    request: &PullRequestRef,
+) -> Result<ForgeRead, ForgeError> {
     match operation {
-        ForgeOperation::PullRequestSummary => validate_summary(value, request).map(ForgeRead::Summary),
+        ForgeOperation::PullRequestSummary => {
+            validate_summary(value, request).map(ForgeRead::Summary)
+        }
         ForgeOperation::PullRequestDetail => validate_detail(value, request).map(|detail| {
             if detail.assignees.is_some()
                 || detail.milestone.is_some()
@@ -71,7 +106,10 @@ pub(crate) fn decode_operation(operation: ForgeOperation, value: Value, request:
 }
 
 /// `input_for` (helper_pr_reads.rs).
-pub(crate) fn pr_read_input(request: &PullRequestRef, params: &PrReadParams) -> Result<(&'static str, Value), ForgeError> {
+pub(crate) fn pr_read_input(
+    request: &PullRequestRef,
+    params: &PrReadParams,
+) -> Result<(&'static str, Value), ForgeError> {
     let mut input = base_params(request)?;
     let method = match params {
         PrReadParams::Issue => "issue.get",
@@ -103,7 +141,10 @@ pub(crate) fn pr_read_input(request: &PullRequestRef, params: &PrReadParams) -> 
             input["checkUrl"] = json!(check_url);
             "pr.check_log"
         }
-        PrReadParams::WorkflowRuns { run_id, include_workflows } => {
+        PrReadParams::WorkflowRuns {
+            run_id,
+            include_workflows,
+        } => {
             if let Some(id) = run_id {
                 input["runId"] = json!(id);
             }
@@ -113,7 +154,12 @@ pub(crate) fn pr_read_input(request: &PullRequestRef, params: &PrReadParams) -> 
             "pr.workflow_runs"
         }
         PrReadParams::Deployments => "pr.deployments",
-        PrReadParams::Diff { cursor, commit, path, revision } => {
+        PrReadParams::Diff {
+            cursor,
+            commit,
+            path,
+            revision,
+        } => {
             if let Some(v) = cursor {
                 input["cursor"] = json!(v);
             }
@@ -128,7 +174,12 @@ pub(crate) fn pr_read_input(request: &PullRequestRef, params: &PrReadParams) -> 
             }
             "pr.diff"
         }
-        PrReadParams::Contents { commit, change_type, old_path, new_path } => {
+        PrReadParams::Contents {
+            commit,
+            change_type,
+            old_path,
+            new_path,
+        } => {
             if let Some(v) = commit {
                 input["commit"] = json!(v);
             }
@@ -146,23 +197,44 @@ fn utf16_len(s: &str) -> usize {
 }
 
 /// `decode` (helper_pr_reads.rs): typed answer plus the helper's bounds.
-pub(crate) fn decode_pr_read(operation: &PrReadParams, value: Value) -> Result<ForgeRead, ForgeError> {
+pub(crate) fn decode_pr_read(
+    operation: &PrReadParams,
+    value: Value,
+) -> Result<ForgeRead, ForgeError> {
     let decoded = match operation {
-        PrReadParams::Issue => serde_json::from_value(value).map(|issue| ForgeRead::Issue(Box::new(issue))),
-        PrReadParams::IssueComments { .. } => serde_json::from_value(value).map(|page| ForgeRead::IssueComments(Box::new(page))),
-        PrReadParams::IssueSearch { .. } => serde_json::from_value(value).map(|page| ForgeRead::IssueSearch(Box::new(page))),
+        PrReadParams::Issue => {
+            serde_json::from_value(value).map(|issue| ForgeRead::Issue(Box::new(issue)))
+        }
+        PrReadParams::IssueComments { .. } => {
+            serde_json::from_value(value).map(|page| ForgeRead::IssueComments(Box::new(page)))
+        }
+        PrReadParams::IssueSearch { .. } => {
+            serde_json::from_value(value).map(|page| ForgeRead::IssueSearch(Box::new(page)))
+        }
         PrReadParams::CheckoutInfo => serde_json::from_value(value).map(ForgeRead::CheckoutInfo),
         PrReadParams::Timeline => serde_json::from_value(value).map(ForgeRead::Timeline),
         PrReadParams::ViewedFiles => serde_json::from_value(value).map(ForgeRead::ViewedFiles),
         PrReadParams::CheckLog { .. } => serde_json::from_value(value).map(ForgeRead::CheckLog),
-        PrReadParams::WorkflowRuns { .. } => serde_json::from_value(value).map(ForgeRead::WorkflowRuns),
-        PrReadParams::Deployments => serde_json::from_value(value).map(|v| ForgeRead::Deployments(Box::new(v))),
+        PrReadParams::WorkflowRuns { .. } => {
+            serde_json::from_value(value).map(ForgeRead::WorkflowRuns)
+        }
+        PrReadParams::Deployments => {
+            serde_json::from_value(value).map(|v| ForgeRead::Deployments(Box::new(v)))
+        }
         PrReadParams::Diff { .. } => serde_json::from_value(value).map(ForgeRead::Diff),
-        PrReadParams::Contents { .. } => serde_json::from_value(value).map(ForgeRead::DiffFileContents),
+        PrReadParams::Contents { .. } => {
+            serde_json::from_value(value).map(ForgeRead::DiffFileContents)
+        }
     }
     .map_err(|_| ForgeError::Transport)?;
     if let ForgeRead::WorkflowRuns(result) = &decoded {
-        let allows = matches!(operation, PrReadParams::WorkflowRuns { include_workflows: true, run_id: None });
+        let allows = matches!(
+            operation,
+            PrReadParams::WorkflowRuns {
+                include_workflows: true,
+                run_id: None
+            }
+        );
         match &result.workflows {
             Some(workflows) => {
                 let bad = !allows
@@ -179,17 +251,27 @@ pub(crate) fn decode_pr_read(operation: &PrReadParams, value: Value) -> Result<F
                                 input.name.is_empty()
                                     || input.name.len() > 100
                                     || !input.name.bytes().enumerate().all(|(i, c)| {
-                                        c.is_ascii_alphabetic() || c == b'_' || (i > 0 && (c.is_ascii_digit() || c == b'-'))
+                                        c.is_ascii_alphabetic()
+                                            || c == b'_'
+                                            || (i > 0 && (c.is_ascii_digit() || c == b'-'))
                                     })
                                     || utf16_len(&input.description) > 512
                                     || input.description.chars().any(char::is_control)
                                     || match input.kind {
-                                        goat2_contracts::WorkflowDispatchInputKind::Choice => input.options.as_ref().is_none_or(Vec::is_empty),
+                                        goat2_contracts::WorkflowDispatchInputKind::Choice => {
+                                            input.options.as_ref().is_none_or(Vec::is_empty)
+                                        }
                                         _ => input.options.is_some(),
                                     }
-                                    || input.default_value.as_ref().is_some_and(|v| utf16_len(v) > 1024 || v.chars().any(char::is_control))
+                                    || input.default_value.as_ref().is_some_and(|v| {
+                                        utf16_len(v) > 1024 || v.chars().any(char::is_control)
+                                    })
                                     || input.options.as_ref().is_some_and(|v| {
-                                        v.len() > 50 || v.iter().any(|o| utf16_len(o) > 256 || o.chars().any(char::is_control))
+                                        v.len() > 50
+                                            || v.iter().any(|o| {
+                                                utf16_len(o) > 256
+                                                    || o.chars().any(char::is_control)
+                                            })
                                     })
                             })
                     });
@@ -203,8 +285,16 @@ pub(crate) fn decode_pr_read(operation: &PrReadParams, value: Value) -> Result<F
     }
     if let ForgeRead::Deployments(value) = &decoded {
         let valid_id = |id: u64| id > 0 && id <= 9_007_199_254_740_991;
-        let valid_text = |s: &str| !s.is_empty() && s.trim() == s && s.len() <= 256 && !s.chars().any(char::is_control);
-        let unique = value.deployments.iter().map(|d| d.id).collect::<HashSet<_>>().len() == value.deployments.len();
+        let valid_text = |s: &str| {
+            !s.is_empty() && s.trim() == s && s.len() <= 256 && !s.chars().any(char::is_control)
+        };
+        let unique = value
+            .deployments
+            .iter()
+            .map(|d| d.id)
+            .collect::<HashSet<_>>()
+            .len()
+            == value.deployments.len();
         let bad = !(40..=64).contains(&value.head_sha.len())
             || !value.head_sha.bytes().all(|b| b.is_ascii_hexdigit())
             || value.deployments.len() > 30
@@ -216,14 +306,21 @@ pub(crate) fn decode_pr_read(operation: &PrReadParams, value: Value) -> Result<F
                     && item.state.as_deref().is_none_or(valid_text)
                     && item.environment_url.as_deref().is_none_or(|s| {
                         s.len() <= 2048
-                            && url::Url::parse(s).ok().is_some_and(|u| u.scheme() == "https" && u.username().is_empty() && u.password().is_none())
+                            && url::Url::parse(s).ok().is_some_and(|u| {
+                                u.scheme() == "https"
+                                    && u.username().is_empty()
+                                    && u.password().is_none()
+                            })
                     })
             })
             || !value.pending_reviews.iter().all(|review| {
                 valid_id(review.run_id)
                     && !review.environments.is_empty()
                     && review.environments.len() <= 30
-                    && review.environments.iter().all(|env| valid_id(env.id) && valid_text(&env.name))
+                    && review
+                        .environments
+                        .iter()
+                        .all(|env| valid_id(env.id) && valid_text(&env.name))
             });
         if bad {
             return Err(ForgeError::Transport);
@@ -242,10 +339,18 @@ pub(crate) fn decode_pr_read(operation: &PrReadParams, value: Value) -> Result<F
             .review_threads
             .iter()
             .flat_map(|thread| &thread.comments)
-            .chain(activity.overview_threads.iter().flatten().flat_map(|thread| &thread.comments));
+            .chain(
+                activity
+                    .overview_threads
+                    .iter()
+                    .flatten()
+                    .flat_map(|thread| &thread.comments),
+            );
         let mut used = 0usize;
         for hunk in comments.filter_map(|comment| comment.diff_hunk.as_ref()) {
-            let bytes = serde_json::to_string(hunk).map_err(|_| ForgeError::Transport)?.len();
+            let bytes = serde_json::to_string(hunk)
+                .map_err(|_| ForgeError::Transport)?
+                .len();
             used = used.checked_add(bytes + 96).ok_or(ForgeError::Transport)?;
             if used > 128 * 1024 {
                 return Err(ForgeError::Transport);
@@ -257,7 +362,11 @@ pub(crate) fn decode_pr_read(operation: &PrReadParams, value: Value) -> Result<F
 
 /// The `pr.list` scope id and scope hash `dispatch_list` computes; a cursor for another scope is
 /// `BadRequest` before anything is sent.
-pub(crate) fn list_scope(request: &PullRequestListRef, context: &ExecutionContext, identity: &CredentialIdentity) -> Result<(String, String), ForgeError> {
+pub(crate) fn list_scope(
+    request: &PullRequestListRef,
+    context: &ExecutionContext,
+    identity: &CredentialIdentity,
+) -> Result<(String, String), ForgeError> {
     let scope_bytes = serde_json::to_vec(&json!([
         context.execution,
         request.host.to_ascii_lowercase(),
@@ -266,26 +375,52 @@ pub(crate) fn list_scope(request: &PullRequestListRef, context: &ExecutionContex
         identity.origin(),
         identity.account(),
         identity.source_fingerprint(),
-        identity.configured().map(|(id, generation)| (id.as_str(), generation))
+        identity
+            .configured()
+            .map(|(id, generation)| (id.as_str(), generation))
     ]))
     .map_err(|_| ForgeError::Transport)?;
     let scope_id = format!("{:x}", Sha256::digest(scope_bytes));
-    let mut scope = vec![json!(&scope_id), json!(request.query.as_deref().unwrap_or("")), json!(request.state), json!(request.involvement)];
-    if request.author.is_some() || request.draft.is_some() || request.review.is_some() || request.checks.is_some() || request.labels.is_some() {
+    let mut scope = vec![
+        json!(&scope_id),
+        json!(request.query.as_deref().unwrap_or("")),
+        json!(request.state),
+        json!(request.involvement),
+    ];
+    if request.author.is_some()
+        || request.draft.is_some()
+        || request.review.is_some()
+        || request.checks.is_some()
+        || request.labels.is_some()
+    {
         scope.extend([json!(request.author), json!(request.draft)]);
     }
     if request.review.is_some() || request.checks.is_some() || request.labels.is_some() {
-        scope.extend([json!(request.review), json!(request.checks), json!(request.labels)]);
+        scope.extend([
+            json!(request.review),
+            json!(request.checks),
+            json!(request.labels),
+        ]);
     }
-    let scope_hash = format!("{:x}", Sha256::digest(serde_json::to_vec(&scope).map_err(|_| ForgeError::Transport)?));
-    if request.cursor.as_ref().is_some_and(|cursor| cursor.scope_hash != scope_hash) {
+    let scope_hash = format!(
+        "{:x}",
+        Sha256::digest(serde_json::to_vec(&scope).map_err(|_| ForgeError::Transport)?)
+    );
+    if request
+        .cursor
+        .as_ref()
+        .is_some_and(|cursor| cursor.scope_hash != scope_hash)
+    {
         return Err(ForgeError::BadRequest);
     }
     Ok((scope_id, scope_hash))
 }
 
 /// `dispatch_list`'s params (without the credential).
-pub(crate) fn list_params(request: &PullRequestListRef, scope_id: &str) -> Result<Value, ForgeError> {
+pub(crate) fn list_params(
+    request: &PullRequestListRef,
+    scope_id: &str,
+) -> Result<Value, ForgeError> {
     let mut params = json!({"cwd": cwd(&request.cwd)?, "host": request.host, "repository": request.repository, "scopeId": scope_id,
         "state": request.state, "involvement": request.involvement, "limit": request.limit});
     if let Some(query) = &request.query {
@@ -313,8 +448,14 @@ pub(crate) fn list_params(request: &PullRequestListRef, scope_id: &str) -> Resul
 }
 
 /// `dispatch_list`'s answer checks (GitHub may name server-filtered fields).
-pub(crate) fn decode_list(value: Value, request: &PullRequestListRef, scope_id: &str, scope_hash: &str) -> Result<ForgeRead, ForgeError> {
-    let page: goat2_contracts::PullRequestListResult = serde_json::from_value(value.clone()).map_err(|_| ForgeError::Transport)?;
+pub(crate) fn decode_list(
+    value: Value,
+    request: &PullRequestListRef,
+    scope_id: &str,
+    scope_hash: &str,
+) -> Result<ForgeRead, ForgeError> {
+    let page: goat2_contracts::PullRequestListResult =
+        serde_json::from_value(value.clone()).map_err(|_| ForgeError::Transport)?;
     let bad = page.scope_id != scope_id
         || page.host != request.host
         || page.repository != request.repository
@@ -336,8 +477,12 @@ pub(crate) fn decode_list(value: Value, request: &PullRequestListRef, scope_id: 
         || page.next_cursor.as_ref().is_some_and(|c| {
             c.scope_hash != scope_hash
                 || !goat2_contracts::serde_util::is_rfc3339(&c.updated_before)
-                || c.seen_at.as_ref().is_some_and(|seen| seen.len() > 128 || seen.contains(&0))
-                || c.resume_after.as_ref().is_some_and(|s| s.is_empty() || s.len() > 4096)
+                || c.seen_at
+                    .as_ref()
+                    .is_some_and(|seen| seen.len() > 128 || seen.contains(&0))
+                || c.resume_after
+                    .as_ref()
+                    .is_some_and(|s| s.is_empty() || s.len() > 4096)
         });
     if bad {
         return Err(ForgeError::Transport);
@@ -348,20 +493,34 @@ pub(crate) fn decode_list(value: Value, request: &PullRequestListRef, scope_id: 
             .and_then(|n| u32::try_from(n).ok())
             .and_then(std::num::NonZeroU32::new)
             .ok_or(ForgeError::Transport)?;
-        validate_summary(item.clone(), &PullRequestRef { cwd: request.cwd.clone(), host: request.host.clone(), repository: request.repository.clone(), number })?;
+        validate_summary(
+            item.clone(),
+            &PullRequestRef {
+                cwd: request.cwd.clone(),
+                host: request.host.clone(),
+                repository: request.repository.clone(),
+                number,
+            },
+        )?;
     }
     Ok(ForgeRead::List(page))
 }
 
 fn lower_sorted(values: Option<&Vec<String>>) -> Vec<String> {
-    let mut out: Vec<String> = values.map(|values| values.iter().map(|v| v.to_ascii_lowercase()).collect()).unwrap_or_default();
+    let mut out: Vec<String> = values
+        .map(|values| values.iter().map(|v| v.to_ascii_lowercase()).collect())
+        .unwrap_or_default();
     out.sort();
     out.dedup();
     out
 }
 
 /// The `pr.search` scope id and hash (helper_pr_search.rs; `searchScopeHash` in github-search.ts).
-pub(crate) fn search_scope(request: &PullRequestSearchRef, context: &ExecutionContext, identity: &CredentialIdentity) -> Result<(String, String), ForgeError> {
+pub(crate) fn search_scope(
+    request: &PullRequestSearchRef,
+    context: &ExecutionContext,
+    identity: &CredentialIdentity,
+) -> Result<(String, String), ForgeError> {
     let scope_id = format!(
         "{:x}",
         Sha256::digest(
@@ -373,19 +532,28 @@ pub(crate) fn search_scope(request: &PullRequestSearchRef, context: &ExecutionCo
                 identity.origin(),
                 identity.account(),
                 identity.source_fingerprint(),
-                identity.configured().map(|(id, generation)| (id.as_str(), generation))
+                identity
+                    .configured()
+                    .map(|(id, generation)| (id.as_str(), generation))
             ]))
             .map_err(|_| ForgeError::Transport)?
         )
     );
     let scope_hash = search_scope_hash(&scope_id, request)?;
-    if request.cursor.as_ref().is_some_and(|cursor| cursor.scope_hash != scope_hash) {
+    if request
+        .cursor
+        .as_ref()
+        .is_some_and(|cursor| cursor.scope_hash != scope_hash)
+    {
         return Err(ForgeError::BadRequest);
     }
     Ok((scope_id, scope_hash))
 }
 
-pub(crate) fn search_scope_hash(scope_id: &str, request: &PullRequestSearchRef) -> Result<String, ForgeError> {
+pub(crate) fn search_scope_hash(
+    scope_id: &str,
+    request: &PullRequestSearchRef,
+) -> Result<String, ForgeError> {
     let bytes = serde_json::to_vec(&json!([
         scope_id,
         request.relation,
@@ -398,7 +566,10 @@ pub(crate) fn search_scope_hash(scope_id: &str, request: &PullRequestSearchRef) 
     Ok(format!("{:x}", Sha256::digest(bytes)))
 }
 
-pub(crate) fn search_params(request: &PullRequestSearchRef, scope_id: &str) -> Result<Value, ForgeError> {
+pub(crate) fn search_params(
+    request: &PullRequestSearchRef,
+    scope_id: &str,
+) -> Result<Value, ForgeError> {
     let mut params = json!({"cwd": cwd(&request.cwd)?, "host": request.host, "scopeId": scope_id, "relation": request.relation,
         "state": request.state, "limit": request.limit});
     if let Some(repositories) = &request.repositories {
@@ -416,23 +587,48 @@ pub(crate) fn search_params(request: &PullRequestSearchRef, scope_id: &str) -> R
     Ok(params)
 }
 
-pub(crate) fn decode_search(value: Value, request: &PullRequestSearchRef, scope_id: &str, scope_hash: &str) -> Result<ForgeRead, ForgeError> {
-    let page: goat2_contracts::PullRequestSearchResult = serde_json::from_value(value.clone()).map_err(|_| ForgeError::Transport)?;
+pub(crate) fn decode_search(
+    value: Value,
+    request: &PullRequestSearchRef,
+    scope_id: &str,
+    scope_hash: &str,
+) -> Result<ForgeRead, ForgeError> {
+    let page: goat2_contracts::PullRequestSearchResult =
+        serde_json::from_value(value.clone()).map_err(|_| ForgeError::Transport)?;
     let requested = lower_sorted(request.repositories.as_ref());
     let bad = page.scope_id != scope_id
         || page.host != request.host
         || page.query.len() > 4096
         || page.items.len() > usize::from(request.limit)
-        || page.unresolved.as_ref().is_some_and(|unresolved| unresolved.iter().any(|repo| !requested.contains(&repo.to_ascii_lowercase())))
-        || page.next_cursor.as_ref().is_some_and(|cursor| cursor.scope_hash != scope_hash || !goat2_contracts::valid_pull_request_search_cursor(cursor));
+        || page.unresolved.as_ref().is_some_and(|unresolved| {
+            unresolved
+                .iter()
+                .any(|repo| !requested.contains(&repo.to_ascii_lowercase()))
+        })
+        || page.next_cursor.as_ref().is_some_and(|cursor| {
+            cursor.scope_hash != scope_hash
+                || !goat2_contracts::valid_pull_request_search_cursor(cursor)
+        });
     if bad {
         return Err(ForgeError::Transport);
     }
-    for (item, raw) in page.items.iter().zip(value["items"].as_array().ok_or(ForgeError::Transport)?) {
+    for (item, raw) in page
+        .items
+        .iter()
+        .zip(value["items"].as_array().ok_or(ForgeError::Transport)?)
+    {
         if item.repository.split('/').count() != 2 {
             return Err(ForgeError::Transport);
         }
-        validate_summary(raw.clone(), &PullRequestRef { cwd: request.cwd.clone(), host: request.host.clone(), repository: item.repository.clone(), number: item.number })?;
+        validate_summary(
+            raw.clone(),
+            &PullRequestRef {
+                cwd: request.cwd.clone(),
+                host: request.host.clone(),
+                repository: item.repository.clone(),
+                number: item.number,
+            },
+        )?;
     }
     Ok(ForgeRead::Search(Box::new(page)))
 }
@@ -441,8 +637,13 @@ fn github_repository(value: &str) -> bool {
     let parts: Vec<_> = value.split('/').collect();
     parts.len() == 2
         && parts.iter().all(|part| {
-            !part.is_empty() && part.len() <= 100 && *part != "." && *part != ".."
-                && part.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.'))
+            !part.is_empty()
+                && part.len() <= 100
+                && *part != "."
+                && *part != ".."
+                && part
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.'))
         })
 }
 
@@ -451,11 +652,18 @@ pub(crate) fn repository_params(request: &RepositoryRef) -> Result<Value, ForgeE
 }
 
 /// helper_repository.rs `decode`.
-pub(crate) fn decode_repository(value: Value, request: &RepositoryRef) -> Result<ForgeRead, ForgeError> {
-    let result: RepositoryParent = serde_json::from_value(value).map_err(|_| ForgeError::Transport)?;
+pub(crate) fn decode_repository(
+    value: Value,
+    request: &RepositoryRef,
+) -> Result<ForgeRead, ForgeError> {
+    let result: RepositoryParent =
+        serde_json::from_value(value).map_err(|_| ForgeError::Transport)?;
     if !github_repository(&result.repository)
         || !result.repository.eq_ignore_ascii_case(&request.repository)
-        || result.parent.as_ref().is_some_and(|p| !github_repository(p) || p.eq_ignore_ascii_case(&request.repository))
+        || result
+            .parent
+            .as_ref()
+            .is_some_and(|p| !github_repository(p) || p.eq_ignore_ascii_case(&request.repository))
     {
         return Err(ForgeError::Transport);
     }
@@ -464,12 +672,23 @@ pub(crate) fn decode_repository(value: Value, request: &RepositoryRef) -> Result
 
 /// `dispatch_pr_write`'s params: the caller's input plus the request identity, which the input
 /// must not already name.
-pub(crate) fn write_params(request: &PullRequestRef, method: &str, input: &Value) -> Result<Value, ForgeError> {
+pub(crate) fn write_params(
+    request: &PullRequestRef,
+    method: &str,
+    input: &Value,
+) -> Result<Value, ForgeError> {
     if !WRITE_METHODS.contains(&method) {
         return Err(ForgeError::BadRequest);
     }
     let mut params = input.as_object().cloned().ok_or(ForgeError::BadRequest)?;
-    for key in ["cwd", "host", "repository", "number", "credential", "pauses"] {
+    for key in [
+        "cwd",
+        "host",
+        "repository",
+        "number",
+        "credential",
+        "pauses",
+    ] {
         if params.contains_key(key) {
             return Err(ForgeError::BadRequest);
         }

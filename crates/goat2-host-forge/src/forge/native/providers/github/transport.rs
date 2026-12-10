@@ -21,7 +21,10 @@ use super::policy::{
     rate_limit_kind, rest_route_template,
 };
 use crate::forge::credentials::CredentialIdentity;
-use crate::forge::native::{ForgeAuth, ForgeHttpClient, ForgeHttpConfig, ForgeHttpError, ForgeMethod, ForgeRequest, ForgeResponse};
+use crate::forge::native::{
+    ForgeAuth, ForgeHttpClient, ForgeHttpConfig, ForgeHttpError, ForgeMethod, ForgeRequest,
+    ForgeResponse,
+};
 use crate::forge::{DispatchFence, ForgeError};
 
 /// v1 default answer cap.
@@ -44,7 +47,11 @@ pub(crate) fn system_clock() -> u64 {
 }
 
 /// The `gh --version` probe for `forge.providers`: stdout, or `None` when gh is missing or failed.
-pub(crate) type GhVersionProbe = Arc<dyn Fn(Option<std::path::PathBuf>) -> futures_util::future::BoxFuture<'static, Option<String>> + Send + Sync>;
+pub(crate) type GhVersionProbe = Arc<
+    dyn Fn(Option<std::path::PathBuf>) -> futures_util::future::BoxFuture<'static, Option<String>>
+        + Send
+        + Sync,
+>;
 
 /// State shared by every call of one backend.
 pub(crate) struct Shared {
@@ -61,12 +68,19 @@ pub(crate) struct Shared {
 
 impl std::fmt::Debug for Shared {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Shared").field("origin_override", &self.origin_override).finish_non_exhaustive()
+        f.debug_struct("Shared")
+            .field("origin_override", &self.origin_override)
+            .finish_non_exhaustive()
     }
 }
 
 impl Shared {
-    pub fn new(config: ForgeHttpConfig, origin_override: Option<String>, clock: Clock, gh_version: GhVersionProbe) -> Self {
+    pub fn new(
+        config: ForgeHttpConfig,
+        origin_override: Option<String>,
+        clock: Clock,
+        gh_version: GhVersionProbe,
+    ) -> Self {
         Self {
             policy: Policy::default(),
             config,
@@ -84,8 +98,13 @@ impl Shared {
 
     /// The process-wide value of `T` for this backend, created on first use.
     pub fn extension<T: Default + Send + Sync + 'static>(&self) -> Arc<T> {
-        let mut map = self.extensions.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let entry = map.entry(TypeId::of::<T>()).or_insert_with(|| Arc::new(T::default()) as Arc<dyn Any + Send + Sync>);
+        let mut map = self
+            .extensions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let entry = map
+            .entry(TypeId::of::<T>())
+            .or_insert_with(|| Arc::new(T::default()) as Arc<dyn Any + Send + Sync>);
         match Arc::clone(entry).downcast::<T>() {
             Ok(value) => value,
             Err(_) => {
@@ -108,13 +127,19 @@ impl Shared {
     /// One client per origin and API (REST, GraphQL). GraphQL queries are POSTs, which the
     /// client treats as mutations that drop its ETag cache, so they never share REST's client.
     fn client(&self, api: Api, origin: &str) -> Result<Arc<ForgeHttpClient>, GhError> {
-        let mut clients = self.clients.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut clients = self
+            .clients
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let key = format!("{api:?}:{origin}");
         if let Some(client) = clients.get(&key) {
             return Ok(client.clone());
         }
         // Each request carries its own deadline (30 s by default, longer for whole patches).
-        let config = ForgeHttpConfig { timeout: self.config.timeout.max(Duration::from_secs(300)), ..self.config.clone() };
+        let config = ForgeHttpConfig {
+            timeout: self.config.timeout.max(Duration::from_secs(300)),
+            ..self.config.clone()
+        };
         let client = Arc::new(ForgeHttpClient::new(origin, config).map_err(|_| GhError::Request)?);
         if clients.len() >= 64 {
             clients.clear();
@@ -141,7 +166,11 @@ pub(crate) enum GhError {
     /// `GitHubApiNotFoundError`: HTTP 404, or GraphQL NOT_FOUND on a lookup only.
     NotFound { messages: Vec<String> },
     /// `GitHubApiResponseError`: any other refusal, GraphQL errors, or an answer over the cap.
-    Failed { status: u16, messages: Vec<String>, types: Vec<Option<String>> },
+    Failed {
+        status: u16,
+        messages: Vec<String>,
+        types: Vec<Option<String>>,
+    },
     /// `GitHubApiRequestError`: never answered (connect failure, timeout, cut connection).
     Request,
     /// A mutation that left and was not answered readably: it may have been applied.
@@ -170,8 +199,14 @@ impl GhError {
             Self::RateLimited { retry_at, .. } => Reason::RateLimited(*retry_at),
             Self::Failed { status, types, .. } => {
                 let forbidden_types = types.iter().any(|t| t.as_deref() == Some("FORBIDDEN"))
-                    && types.iter().all(|t| matches!(t.as_deref(), Some("FORBIDDEN" | "NOT_FOUND")));
-                if *status == 403 || forbidden_types { Reason::Forbidden } else { Reason::Failed }
+                    && types
+                        .iter()
+                        .all(|t| matches!(t.as_deref(), Some("FORBIDDEN" | "NOT_FOUND")));
+                if *status == 403 || forbidden_types {
+                    Reason::Forbidden
+                } else {
+                    Reason::Failed
+                }
             }
             Self::NotFound { .. } => Reason::NotFound,
             Self::Request | Self::UnknownOutcome | Self::Invalid | Self::Fence(_) => Reason::Failed,
@@ -218,7 +253,9 @@ pub(crate) fn tagged_failure(error: &GhError, unauthorized: ForgeError) -> Forge
     }
     match error {
         GhError::NotFound { .. } => ForgeError::NotFound,
-        GhError::RateLimited { retry_at, .. } => ForgeError::RateLimited { retry_at: *retry_at },
+        GhError::RateLimited { retry_at, .. } => ForgeError::RateLimited {
+            retry_at: *retry_at,
+        },
         GhError::Unauthorized => unauthorized,
         _ => ForgeError::Transport,
     }
@@ -294,7 +331,11 @@ pub(crate) struct RestReply {
 
 impl std::fmt::Debug for RestReply {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("RestReply").field("status", &self.status).field("bytes", &self.body.len()).field("truncated", &self.truncated).finish()
+        f.debug_struct("RestReply")
+            .field("status", &self.status)
+            .field("bytes", &self.body.len())
+            .field("truncated", &self.truncated)
+            .finish()
     }
 }
 
@@ -332,8 +373,20 @@ pub(crate) struct Graphql {
 }
 
 impl Graphql {
-    pub fn new(operation: &'static str, document: &'static str, operation_name: &'static str, variables: Value) -> Self {
-        Self { operation, document, operation_name: Some(operation_name), variables, max_bytes: DEFAULT_MAX_BYTES, allow_reserve: false }
+    pub fn new(
+        operation: &'static str,
+        document: &'static str,
+        operation_name: &'static str,
+        variables: Value,
+    ) -> Self {
+        Self {
+            operation,
+            document,
+            operation_name: Some(operation_name),
+            variables,
+            max_bytes: DEFAULT_MAX_BYTES,
+            allow_reserve: false,
+        }
     }
 }
 
@@ -349,14 +402,28 @@ pub(crate) struct Ctx {
 
 impl std::fmt::Debug for Ctx {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Ctx").field("host", &self.host).finish_non_exhaustive()
+        f.debug_struct("Ctx")
+            .field("host", &self.host)
+            .finish_non_exhaustive()
     }
 }
 
 impl Ctx {
-    pub fn new(shared: Arc<Shared>, identity: CredentialIdentity, pinned: Pinned, fence: Option<DispatchFence>) -> Self {
+    pub fn new(
+        shared: Arc<Shared>,
+        identity: CredentialIdentity,
+        pinned: Pinned,
+        fence: Option<DispatchFence>,
+    ) -> Self {
         let urls = shared.urls(&pinned.host);
-        Self { host: pinned.host.clone(), urls, identity, pinned, shared, fence }
+        Self {
+            host: pinned.host.clone(),
+            urls,
+            identity,
+            pinned,
+            shared,
+            fence,
+        }
     }
 
     /// The pinned credential's scope (rate limits, quota, spend, caches).
@@ -385,14 +452,30 @@ impl Ctx {
         }
     }
 
-    async fn send(&self, api: Api, key: &RequestKey, request: ForgeRequest, timeout: Duration, mutation: bool) -> Result<(ForgeResponse, super::policy::Leases), GhError> {
-        let _slot = self.shared.policy.slots.acquire().await.map_err(|_| GhError::Request)?;
+    async fn send(
+        &self,
+        api: Api,
+        key: &RequestKey,
+        request: ForgeRequest,
+        timeout: Duration,
+        mutation: bool,
+    ) -> Result<(ForgeResponse, super::policy::Leases), GhError> {
+        let _slot = self
+            .shared
+            .policy
+            .slots
+            .acquire()
+            .await
+            .map_err(|_| GhError::Request)?;
         let now = self.now();
         let leases = self
             .shared
             .policy
             .admit(key, now)
-            .map_err(|paused| GhError::RateLimited { retry_at: Some(paused.retry_at), held: true })?;
+            .map_err(|paused| GhError::RateLimited {
+                retry_at: Some(paused.retry_at),
+                held: true,
+            })?;
         self.check_fence()?;
         let client = self.shared.client(api, &self.urls.origin)?;
         let sent = tokio::time::timeout(timeout, client.send(request)).await;
@@ -403,14 +486,26 @@ impl Ctx {
                 Err(match error {
                     ForgeHttpError::UnknownOutcome if mutation => GhError::UnknownOutcome,
                     ForgeHttpError::Transport if mutation => GhError::Request,
-                    ForgeHttpError::BodyTooLarge => GhError::Failed { status: 200, messages: Vec::new(), types: Vec::new() },
-                    ForgeHttpError::Redirected { status } => GhError::Failed { status, messages: Vec::new(), types: Vec::new() },
+                    ForgeHttpError::BodyTooLarge => GhError::Failed {
+                        status: 200,
+                        messages: Vec::new(),
+                        types: Vec::new(),
+                    },
+                    ForgeHttpError::Redirected { status } => GhError::Failed {
+                        status,
+                        messages: Vec::new(),
+                        types: Vec::new(),
+                    },
                     _ => GhError::Request,
                 })
             }
             Err(_) => {
                 self.shared.policy.unanswered(key, self.now());
-                Err(if mutation { GhError::UnknownOutcome } else { GhError::Request })
+                Err(if mutation {
+                    GhError::UnknownOutcome
+                } else {
+                    GhError::Request
+                })
             }
         }
     }
@@ -437,7 +532,9 @@ impl Ctx {
             allow_reserve: input.allow_reserve,
             route: Some(rest_route_template(method_name, &pathname)),
         };
-        let mut request = self.request(Api::Rest, input.method, &path)?.header("accept", input.accept.unwrap_or(REST_ACCEPT));
+        let mut request = self
+            .request(Api::Rest, input.method, &path)?
+            .header("accept", input.accept.unwrap_or(REST_ACCEPT));
         if let Some(body) = &input.body {
             request = request.json(body);
         }
@@ -445,7 +542,9 @@ impl Ctx {
             request = request.conditional();
         }
         let mutation = !input.method.is_read();
-        let (response, leases) = self.send(Api::Rest, &key, request, input.timeout, mutation).await?;
+        let (response, leases) = self
+            .send(Api::Rest, &key, request, input.timeout, mutation)
+            .await?;
         let status = response.status();
         let headers = response.headers().clone();
         let not_modified = response.from_cache();
@@ -464,18 +563,40 @@ impl Ctx {
         } else {
             AnswerTag::Failed
         };
-        let messages = if tag == AnswerTag::Failed { rest_error_messages(&text) } else { Vec::new() };
+        let messages = if tag == AnswerTag::Failed {
+            rest_error_messages(&text)
+        } else {
+            Vec::new()
+        };
         let policy_status = if not_modified { 304 } else { status };
         self.shared
             .policy
             .settle(&key, leases, tag, policy_status, &headers, None, self.now())
-            .map_err(|paused| GhError::RateLimited { retry_at: Some(paused.retry_at), held: false })?;
+            .map_err(|paused| GhError::RateLimited {
+                retry_at: Some(paused.retry_at),
+                held: false,
+            })?;
         match tag {
-            AnswerTag::Ok => Ok(RestReply { status, headers, body, truncated, not_modified }),
+            AnswerTag::Ok => Ok(RestReply {
+                status,
+                headers,
+                body,
+                truncated,
+                not_modified,
+            }),
             AnswerTag::Unauthorized => Err(GhError::Unauthorized),
-            AnswerTag::NotFound => Err(GhError::NotFound { messages: Vec::new() }),
-            AnswerTag::RateLimited(_) => Err(GhError::RateLimited { retry_at: None, held: false }),
-            AnswerTag::Failed => Err(GhError::Failed { status, messages, types: Vec::new() }),
+            AnswerTag::NotFound => Err(GhError::NotFound {
+                messages: Vec::new(),
+            }),
+            AnswerTag::RateLimited(_) => Err(GhError::RateLimited {
+                retry_at: None,
+                held: false,
+            }),
+            AnswerTag::Failed => Err(GhError::Failed {
+                status,
+                messages,
+                types: Vec::new(),
+            }),
         }
     }
 
@@ -494,14 +615,24 @@ impl Ctx {
         if let Some(name) = input.operation_name {
             payload["operationName"] = json!(name);
         }
-        let request = self.request(Api::Graphql, ForgeMethod::Post, self.urls.graphql_path)?.header("accept", GRAPHQL_ACCEPT).json(&payload);
-        let mutation = !input.document.trim_start().starts_with("query") && !input.document.trim_start().starts_with('{');
-        let (response, leases) = self.send(Api::Graphql, &key, request, DEFAULT_TIMEOUT, mutation).await?;
+        let request = self
+            .request(Api::Graphql, ForgeMethod::Post, self.urls.graphql_path)?
+            .header("accept", GRAPHQL_ACCEPT)
+            .json(&payload);
+        let mutation = !input.document.trim_start().starts_with("query")
+            && !input.document.trim_start().starts_with('{');
+        let (response, leases) = self
+            .send(Api::Graphql, &key, request, DEFAULT_TIMEOUT, mutation)
+            .await?;
         let status = response.status();
         let headers = response.headers().clone();
         let body = response.into_body();
         let truncated = body.len() > input.max_bytes;
-        let parsed: Option<Value> = if truncated { None } else { serde_json::from_slice(&body).ok() };
+        let parsed: Option<Value> = if truncated {
+            None
+        } else {
+            serde_json::from_slice(&body).ok()
+        };
         let text = String::from_utf8_lossy(&body);
         let errors: Vec<Value> = parsed
             .as_ref()
@@ -509,15 +640,29 @@ impl Ctx {
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
-        let has_errors = parsed.as_ref().is_some_and(|v| v.get("errors").is_some_and(|e| !e.is_null()));
+        let has_errors = parsed
+            .as_ref()
+            .is_some_and(|v| v.get("errors").is_some_and(|e| !e.is_null()));
         let views: Vec<GraphqlErrorView<'_>> = errors
             .iter()
-            .map(|e| GraphqlErrorView { kind: e.get("type").and_then(Value::as_str), message: e.get("message").and_then(Value::as_str) })
+            .map(|e| GraphqlErrorView {
+                kind: e.get("type").and_then(Value::as_str),
+                message: e.get("message").and_then(Value::as_str),
+            })
             .collect();
         let error_views = has_errors.then_some(views.as_slice());
         let ok_status = (200..300).contains(&status);
-        let tag = if is_rate_limited(status, &headers, error_views, if ok_status { "" } else { &text }) {
-            AnswerTag::RateLimited(rate_limit_kind(&headers, if ok_status { "" } else { &text }, error_views))
+        let tag = if is_rate_limited(
+            status,
+            &headers,
+            error_views,
+            if ok_status { "" } else { &text },
+        ) {
+            AnswerTag::RateLimited(rate_limit_kind(
+                &headers,
+                if ok_status { "" } else { &text },
+                error_views,
+            ))
         } else if !ok_status && status == 401 {
             AnswerTag::Unauthorized
         } else if !ok_status && status == 404 {
@@ -527,26 +672,55 @@ impl Ctx {
         } else {
             AnswerTag::Ok
         };
-        let mut data = parsed.as_ref().and_then(|v| v.get("data")).cloned().unwrap_or(Value::Null);
+        let mut data = parsed
+            .as_ref()
+            .and_then(|v| v.get("data"))
+            .cloned()
+            .unwrap_or(Value::Null);
         let mut cost = None;
         if let Some(object) = data.as_object_mut()
             && let Some(rate) = object.remove(RATE_LIMIT_ALIAS)
         {
-            cost = rate.get("cost").and_then(Value::as_u64).filter(|c| *c <= 9_007_199_254_740_991);
+            cost = rate
+                .get("cost")
+                .and_then(Value::as_u64)
+                .filter(|c| *c <= 9_007_199_254_740_991);
         }
         self.shared
             .policy
             .settle(&key, leases, tag, status, &headers, cost, self.now())
-            .map_err(|paused| GhError::RateLimited { retry_at: Some(paused.retry_at), held: false })?;
+            .map_err(|paused| GhError::RateLimited {
+                retry_at: Some(paused.retry_at),
+                held: false,
+            })?;
         match tag {
-            AnswerTag::RateLimited(_) => return Err(GhError::RateLimited { retry_at: None, held: false }),
+            AnswerTag::RateLimited(_) => {
+                return Err(GhError::RateLimited {
+                    retry_at: None,
+                    held: false,
+                });
+            }
             AnswerTag::Unauthorized => return Err(GhError::Unauthorized),
-            AnswerTag::NotFound => return Err(GhError::NotFound { messages: Vec::new() }),
-            AnswerTag::Failed => return Err(GhError::Failed { status, messages: Vec::new(), types: Vec::new() }),
+            AnswerTag::NotFound => {
+                return Err(GhError::NotFound {
+                    messages: Vec::new(),
+                });
+            }
+            AnswerTag::Failed => {
+                return Err(GhError::Failed {
+                    status,
+                    messages: Vec::new(),
+                    types: Vec::new(),
+                });
+            }
             AnswerTag::Ok => {}
         }
         if truncated || parsed.is_none() {
-            return Err(GhError::Failed { status, messages: Vec::new(), types: Vec::new() });
+            return Err(GhError::Failed {
+                status,
+                messages: Vec::new(),
+                types: Vec::new(),
+            });
         }
         if has_errors {
             let messages = errors
@@ -556,7 +730,10 @@ impl Ctx {
                     match e.get("path").and_then(Value::as_array) {
                         Some(path) if !path.is_empty() => format!(
                             "{message} (at {})",
-                            path.iter().map(|p| p.as_str().map_or_else(|| p.to_string(), str::to_owned)).collect::<Vec<_>>().join(".")
+                            path.iter()
+                                .map(|p| p.as_str().map_or_else(|| p.to_string(), str::to_owned))
+                                .collect::<Vec<_>>()
+                                .join(".")
                         ),
                         _ => message.to_owned(),
                     }
@@ -568,7 +745,10 @@ impl Ctx {
             return Err(GhError::Failed {
                 status,
                 messages,
-                types: errors.iter().map(|e| e.get("type").and_then(Value::as_str).map(str::to_owned)).collect(),
+                types: errors
+                    .iter()
+                    .map(|e| e.get("type").and_then(Value::as_str).map(str::to_owned))
+                    .collect(),
             });
         }
         Ok(data)
@@ -599,12 +779,20 @@ fn rest_error_messages(body: &str) -> Vec<String> {
     if let Some(message) = value.get("message").and_then(Value::as_str) {
         messages.push(message.to_owned());
     }
-    for error in value.get("errors").and_then(Value::as_array).into_iter().flatten() {
+    for error in value
+        .get("errors")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
         if let Some(text) = error.as_str() {
             messages.push(text.to_owned());
         } else if let Some(message) = error.get("message").and_then(Value::as_str) {
             messages.push(message.to_owned());
-        } else if let (Some(field), Some(code)) = (error.get("field").and_then(Value::as_str), error.get("code").and_then(Value::as_str)) {
+        } else if let (Some(field), Some(code)) = (
+            error.get("field").and_then(Value::as_str),
+            error.get("code").and_then(Value::as_str),
+        ) {
             messages.push(format!("{field} {code}"));
         }
     }

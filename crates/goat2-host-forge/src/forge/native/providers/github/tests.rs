@@ -18,23 +18,45 @@ async fn routing_identity_replays_every_helper_recording() {
 
 #[tokio::test]
 async fn a_rate_limit_pauses_the_credential_without_sending_again() {
-    let fixture = crate::forge::native::replay::ContractFixture::load("github/identity/rate-limited.json");
-    let server = crate::forge::native::replay::ReplayServer::start(fixture.exchanges.clone(), TOKEN).await;
+    let fixture =
+        crate::forge::native::replay::ContractFixture::load("github/identity/rate-limited.json");
+    let server =
+        crate::forge::native::replay::ReplayServer::start(fixture.exchanges.clone(), TOKEN).await;
     let backend = testkit::backend(server.origin(), None);
     let identity = testkit::identity("github.com", "octocat");
     let token = SecretValue::new(TOKEN);
-    let params = json!({"cwd": "/synthetic", "host": "github.com", "repository": "acme/web", "number": 7});
+    let params =
+        json!({"cwd": "/synthetic", "host": "github.com", "repository": "acme/web", "number": 7});
     for _ in 0..2 {
-        let cx = backend.test_context(&identity, &token, "github.com").unwrap();
-        let error = super::backend::GitHubBackend::call(cx, "pr.routing_identity", params.clone()).await.unwrap_err();
+        let cx = backend
+            .test_context(&identity, &token, "github.com")
+            .unwrap();
+        let error = super::backend::GitHubBackend::call(cx, "pr.routing_identity", params.clone())
+            .await
+            .unwrap_err();
         // x-ratelimit-reset in the recording: 1796950800 s.
-        assert_eq!(error, ForgeError::RateLimited { retry_at: Some(1_796_950_800_000) });
+        assert_eq!(
+            error,
+            ForgeError::RateLimited {
+                retry_at: Some(1_796_950_800_000)
+            }
+        );
     }
     server.finish().unwrap();
-    assert_eq!(server.received().len(), 1, "the paused second call must not reach GitHub");
+    assert_eq!(
+        server.received().len(),
+        1,
+        "the paused second call must not reach GitHub"
+    );
     let report = crate::forge::ScopedForgeBackend::quota_report(&backend);
     assert_eq!(report.len(), 1);
-    assert_eq!(report[0].pauses, vec![("primary-core", 1_796_950_800_000), ("reserve-core", 1_796_950_800_000)]);
+    assert_eq!(
+        report[0].pauses,
+        vec![
+            ("primary-core", 1_796_950_800_000),
+            ("reserve-core", 1_796_950_800_000)
+        ]
+    );
     assert_eq!(report[0].refusals.len(), 1);
     assert_eq!(report[0].refusals[0].kind, "primary");
 }
@@ -42,12 +64,40 @@ async fn a_rate_limit_pauses_the_credential_without_sending_again() {
 #[test]
 fn api_origins_cover_github_dotcom_ghe_com_and_enterprise_server() {
     let dotcom = ApiUrls::for_host("GitHub.com");
-    assert_eq!((dotcom.origin.as_str(), dotcom.rest_path("repos/a/b"), dotcom.graphql_path), ("https://api.github.com", "/repos/a/b".into(), "/graphql"));
+    assert_eq!(
+        (
+            dotcom.origin.as_str(),
+            dotcom.rest_path("repos/a/b"),
+            dotcom.graphql_path
+        ),
+        ("https://api.github.com", "/repos/a/b".into(), "/graphql")
+    );
     let cloud = ApiUrls::for_host("acme.ghe.com");
-    assert_eq!((cloud.origin.as_str(), cloud.rest_path("/user"), cloud.graphql_path), ("https://api.acme.ghe.com", "/user".into(), "/graphql"));
+    assert_eq!(
+        (
+            cloud.origin.as_str(),
+            cloud.rest_path("/user"),
+            cloud.graphql_path
+        ),
+        ("https://api.acme.ghe.com", "/user".into(), "/graphql")
+    );
     let server = ApiUrls::for_host("git.example.com:8443");
-    assert_eq!((server.origin.as_str(), server.rest_path("user"), server.graphql_path), ("https://git.example.com:8443", "/api/v3/user".into(), "/api/graphql"));
-    assert_eq!(normalize_destination("https://GitHub.com/"), Some("github.com".into()));
+    assert_eq!(
+        (
+            server.origin.as_str(),
+            server.rest_path("user"),
+            server.graphql_path
+        ),
+        (
+            "https://git.example.com:8443",
+            "/api/v3/user".into(),
+            "/api/graphql"
+        )
+    );
+    assert_eq!(
+        normalize_destination("https://GitHub.com/"),
+        Some("github.com".into())
+    );
     assert_eq!(normalize_destination("https://u:p@github.com"), None);
     assert_eq!(normalize_destination("github.com/acme"), None);
 }
@@ -60,15 +110,32 @@ fn bind_pins_only_a_github_https_credential_for_the_same_host() {
     assert_eq!(pinned.host, "github.com");
     assert_eq!(pinned.fingerprint.len(), 64);
     assert!(!format!("{pinned:?}").contains(TOKEN));
-    assert_eq!(bind(&identity, &value, "ghe.example.com").unwrap_err(), ForgeError::Transport);
-    assert_eq!(bind(&identity, &SecretValue::new("  "), "github.com").unwrap_err(), ForgeError::Transport);
+    assert_eq!(
+        bind(&identity, &value, "ghe.example.com").unwrap_err(),
+        ForgeError::Transport
+    );
+    assert_eq!(
+        bind(&identity, &SecretValue::new("  "), "github.com").unwrap_err(),
+        ForgeError::Transport
+    );
     let other = SecretValue::new("another-token-value");
-    assert_ne!(bind(&identity, &other, "github.com").unwrap().fingerprint, pinned.fingerprint);
+    assert_ne!(
+        bind(&identity, &other, "github.com").unwrap().fingerprint,
+        pinned.fingerprint
+    );
 }
 
 #[test]
 fn pull_request_urls_must_name_the_requested_pull_request() {
-    assert!(verify_pr_url("github.com", "acme/web", 7, "https://github.com/Acme/Web/pull/7").is_ok());
+    assert!(
+        verify_pr_url(
+            "github.com",
+            "acme/web",
+            7,
+            "https://github.com/Acme/Web/pull/7"
+        )
+        .is_ok()
+    );
     for url in [
         "http://github.com/acme/web/pull/7",
         "https://github.com/acme/web/pull/8",
@@ -77,19 +144,32 @@ fn pull_request_urls_must_name_the_requested_pull_request() {
         "https://u@github.com/acme/web/pull/7",
         "https://github.com/acme/web/issues/7",
     ] {
-        assert!(verify_pr_url("github.com", "acme/web", 7, url).is_err(), "{url}");
+        assert!(
+            verify_pr_url("github.com", "acme/web", 7, url).is_err(),
+            "{url}"
+        );
     }
 }
 
 fn key(resource: Resource) -> RequestKey {
-    RequestKey { host: "github.com".into(), scope: "scope".into(), operation: "op".into(), resource, allow_reserve: false, route: None }
+    RequestKey {
+        host: "github.com".into(),
+        scope: "scope".into(),
+        operation: "op".into(),
+        resource,
+        allow_reserve: false,
+        route: None,
+    }
 }
 
 fn quota_headers(remaining: u64) -> HeaderMap {
     let mut headers = HeaderMap::new();
     headers.insert("x-ratelimit-resource", HeaderValue::from_static("core"));
     headers.insert("x-ratelimit-limit", HeaderValue::from_static("5000"));
-    headers.insert("x-ratelimit-remaining", HeaderValue::from_str(&remaining.to_string()).unwrap());
+    headers.insert(
+        "x-ratelimit-remaining",
+        HeaderValue::from_str(&remaining.to_string()).unwrap(),
+    );
     headers.insert("x-ratelimit-reset", HeaderValue::from_static("1796950800"));
     headers
 }
@@ -98,17 +178,50 @@ fn quota_headers(remaining: u64) -> HeaderMap {
 fn the_ten_percent_reserve_holds_unless_a_call_may_use_it() {
     let policy = Policy::default();
     let leases = policy.admit(&key(Resource::Core), FIXED_NOW).unwrap();
-    policy.settle(&key(Resource::Core), leases, AnswerTag::Ok, 200, &quota_headers(499), None, FIXED_NOW).unwrap();
-    assert_eq!(policy.admit(&key(Resource::Core), FIXED_NOW).unwrap_err().retry_at, 1_796_950_800_000);
-    assert!(policy.admit(&key(Resource::Graphql), FIXED_NOW).is_ok(), "other buckets are not held");
+    policy
+        .settle(
+            &key(Resource::Core),
+            leases,
+            AnswerTag::Ok,
+            200,
+            &quota_headers(499),
+            None,
+            FIXED_NOW,
+        )
+        .unwrap();
+    assert_eq!(
+        policy
+            .admit(&key(Resource::Core), FIXED_NOW)
+            .unwrap_err()
+            .retry_at,
+        1_796_950_800_000
+    );
+    assert!(
+        policy.admit(&key(Resource::Graphql), FIXED_NOW).is_ok(),
+        "other buckets are not held"
+    );
     let mut reserve = key(Resource::Core);
     reserve.allow_reserve = true;
     assert!(policy.admit(&reserve, FIXED_NOW).is_ok());
-    assert!(policy.admit(&key(Resource::Core), 1_796_950_800_000).is_ok(), "the window reset");
+    assert!(
+        policy
+            .admit(&key(Resource::Core), 1_796_950_800_000)
+            .is_ok(),
+        "the window reset"
+    );
     // GitHub Enterprise Server without rate limiting sends no quota headers: nothing is held.
     let open = Policy::default();
     let leases = open.admit(&key(Resource::Core), FIXED_NOW).unwrap();
-    open.settle(&key(Resource::Core), leases, AnswerTag::Ok, 200, &HeaderMap::new(), None, FIXED_NOW).unwrap();
+    open.settle(
+        &key(Resource::Core),
+        leases,
+        AnswerTag::Ok,
+        200,
+        &HeaderMap::new(),
+        None,
+        FIXED_NOW,
+    )
+    .unwrap();
     assert!(open.admit(&key(Resource::Core), FIXED_NOW).is_ok());
 }
 
@@ -117,12 +230,29 @@ fn a_secondary_limit_pauses_the_host_with_backoff() {
     let policy = Policy::default();
     let leases = policy.admit(&key(Resource::Core), FIXED_NOW).unwrap();
     let paused = policy
-        .settle(&key(Resource::Core), leases, AnswerTag::RateLimited(LimitKind::Secondary), 403, &HeaderMap::new(), None, FIXED_NOW)
+        .settle(
+            &key(Resource::Core),
+            leases,
+            AnswerTag::RateLimited(LimitKind::Secondary),
+            403,
+            &HeaderMap::new(),
+            None,
+            FIXED_NOW,
+        )
         .unwrap_err();
     // Secondary limits without retry-after wait at least 60 s.
     assert_eq!(paused.retry_at, FIXED_NOW + 60_000);
-    assert_eq!(policy.admit(&key(Resource::Graphql), FIXED_NOW + 1).unwrap_err().retry_at, FIXED_NOW + 60_000);
-    assert_eq!(policy.pauses("github.com", "scope", FIXED_NOW), vec![("rate-limit-backoff", FIXED_NOW + 60_000)]);
+    assert_eq!(
+        policy
+            .admit(&key(Resource::Graphql), FIXED_NOW + 1)
+            .unwrap_err()
+            .retry_at,
+        FIXED_NOW + 60_000
+    );
+    assert_eq!(
+        policy.pauses("github.com", "scope", FIXED_NOW),
+        vec![("rate-limit-backoff", FIXED_NOW + 60_000)]
+    );
 }
 
 #[test]
@@ -130,12 +260,219 @@ fn spend_counts_calls_routes_and_held_requests() {
     let policy = Policy::default();
     let mut rest = key(Resource::Core);
     rest.route = Some(rest_route_template("GET", "/api/v3/repos/acme/web/pulls/7"));
-    assert_eq!(rest.route.as_deref(), Some("GET /repos/{owner}/{repo}/pulls/{n}"));
+    assert_eq!(
+        rest.route.as_deref(),
+        Some("GET /repos/{owner}/{repo}/pulls/{n}")
+    );
     let leases = policy.admit(&rest, FIXED_NOW).unwrap();
-    policy.settle(&rest, leases, AnswerTag::Ok, 200, &quota_headers(0), None, FIXED_NOW).unwrap();
+    policy
+        .settle(
+            &rest,
+            leases,
+            AnswerTag::Ok,
+            200,
+            &quota_headers(0),
+            None,
+            FIXED_NOW,
+        )
+        .unwrap();
     assert!(policy.admit(&rest, FIXED_NOW).is_err());
     let spend = policy.spend("github.com", "scope", FIXED_NOW);
     let operation = &spend["windows"][0]["operations"][0];
-    assert_eq!((operation["calls"].as_u64(), operation["restCalls"].as_u64(), operation["held"].as_u64()), (Some(2), Some(1), Some(1)));
-    assert_eq!(operation["routes"][0]["route"], "GET /repos/{owner}/{repo}/pulls/{n}");
+    assert_eq!(
+        (
+            operation["calls"].as_u64(),
+            operation["restCalls"].as_u64(),
+            operation["held"].as_u64()
+        ),
+        (Some(2), Some(1), Some(1))
+    );
+    assert_eq!(
+        operation["routes"][0]["route"],
+        "GET /repos/{owner}/{repo}/pulls/{n}"
+    );
+}
+
+mod dispatch {
+    use std::num::NonZeroU32;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::{Arc, Mutex};
+
+    use serde_json::json;
+
+    use super::super::testkit::{self, TOKEN};
+    use crate::forge::credentials::{CredentialMetadata, CredentialSnapshot};
+    use crate::forge::native::replay::{ContractFixture, ReplayServer};
+    use crate::forge::native::{
+        NativeContext, NativeProvider, NativeSelection, Route, RouterForgeBackend,
+    };
+    use crate::forge::{DispatchFence, ForgeError, PullRequestRef, ScopedForgeBackend, State};
+    use crate::secrets::SecretValue;
+
+    fn snapshot() -> CredentialSnapshot {
+        CredentialSnapshot::external(
+            CredentialMetadata {
+                provider: "github".into(),
+                origin: "https://github.com".into(),
+                account: Some("octocat".into()),
+                secret_kind: None,
+            },
+            SecretValue::new(TOKEN),
+        )
+        .unwrap()
+    }
+
+    fn fence(snapshot: &CredentialSnapshot, invalidated: bool) -> DispatchFence {
+        DispatchFence {
+            snapshot: snapshot.clone(),
+            state: Arc::new(Mutex::new(State::default())),
+            invalidated: Arc::new(AtomicBool::new(invalidated)),
+        }
+    }
+
+    fn pull_request() -> PullRequestRef {
+        PullRequestRef {
+            cwd: "/synthetic".into(),
+            host: "github.com".into(),
+            repository: "acme/web".into(),
+            number: NonZeroU32::new(7).unwrap(),
+        }
+    }
+
+    #[test]
+    fn selecting_github_routes_github_credentials_to_the_native_backend() {
+        for value in ["github", "all", "GitHub , gitlab"] {
+            let router = RouterForgeBackend::from_selection(
+                None,
+                NativeSelection::parse(Some(value)),
+                &NativeContext::default(),
+            );
+            assert_eq!(
+                router.route("github"),
+                Route::Native(NativeProvider::Github),
+                "{value}"
+            );
+        }
+        let helper_only = RouterForgeBackend::from_selection(
+            None,
+            NativeSelection::parse(None),
+            &NativeContext::default(),
+        );
+        assert_eq!(helper_only.route("github"), Route::Helper);
+    }
+
+    #[tokio::test]
+    async fn a_fenced_write_dispatch_replays_the_helper_answer() {
+        let fixture = ContractFixture::load("github/identity/rest-user.json");
+        let server = ReplayServer::start(fixture.exchanges.clone(), TOKEN).await;
+        let backend = testkit::backend(server.origin(), None);
+        let snapshot = snapshot();
+        let answer = backend
+            .dispatch_pr_write(
+                &pull_request(),
+                "pr.routing_identity",
+                &json!({}),
+                snapshot.identity(),
+                snapshot.value(),
+                fence(&snapshot, false),
+            )
+            .unwrap_or_else(|_| panic!("dispatch refused"))
+            .await
+            .unwrap_or_else(|_| panic!("dispatch failed"));
+        assert_eq!(Some(answer), fixture.rpc.result);
+        server.finish().unwrap();
+        // A method the helper never forwarded, and an input naming the request identity, are refused.
+        for (method, input) in [
+            ("pr.create", json!({})),
+            ("pr.routing_identity", json!({"host": "evil.example"})),
+        ] {
+            let refused = backend.dispatch_pr_write(
+                &pull_request(),
+                method,
+                &input,
+                snapshot.identity(),
+                snapshot.value(),
+                fence(&snapshot, false),
+            );
+            assert_eq!(
+                *refused.err().unwrap().downcast::<ForgeError>().unwrap(),
+                ForgeError::BadRequest
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn an_invalidated_fence_sends_nothing() {
+        let server = ReplayServer::start(Vec::new(), TOKEN).await;
+        let backend = testkit::backend(server.origin(), None);
+        let snapshot = snapshot();
+        let error = backend
+            .dispatch_pr_write(
+                &pull_request(),
+                "pr.routing_identity",
+                &json!({}),
+                snapshot.identity(),
+                snapshot.value(),
+                fence(&snapshot, true),
+            )
+            .unwrap_or_else(|_| panic!("dispatch refused"))
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(
+            *error.downcast::<ForgeError>().unwrap(),
+            ForgeError::Invalidated
+        );
+        assert!(server.received().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_credential_for_another_host_or_provider_is_never_used() {
+        let server = ReplayServer::start(Vec::new(), TOKEN).await;
+        let backend = testkit::backend(server.origin(), None);
+        let snapshot = snapshot();
+        let mut other_host = pull_request();
+        other_host.host = "ghe.example.com".into();
+        let error = backend
+            .dispatch_pr_write(
+                &other_host,
+                "pr.routing_identity",
+                &json!({}),
+                snapshot.identity(),
+                snapshot.value(),
+                fence(&snapshot, false),
+            )
+            .err()
+            .unwrap();
+        assert_eq!(
+            *error.downcast::<ForgeError>().unwrap(),
+            ForgeError::Transport
+        );
+        let gitlab = CredentialSnapshot::external(
+            CredentialMetadata {
+                provider: "gitlab".into(),
+                origin: "https://github.com".into(),
+                account: Some("octocat".into()),
+                secret_kind: None,
+            },
+            SecretValue::new(TOKEN),
+        )
+        .unwrap();
+        let error = backend
+            .dispatch_pr_write(
+                &pull_request(),
+                "pr.routing_identity",
+                &json!({}),
+                gitlab.identity(),
+                gitlab.value(),
+                fence(&gitlab, false),
+            )
+            .err()
+            .unwrap();
+        assert_eq!(
+            *error.downcast::<ForgeError>().unwrap(),
+            ForgeError::Unavailable
+        );
+        assert!(server.received().is_empty());
+    }
 }

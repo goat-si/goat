@@ -7,6 +7,9 @@ use serde_json::Value;
 use super::transport::Ctx;
 use crate::forge::ForgeError;
 
-pub(crate) async fn rpc_watch_fingerprints(_cx: &Ctx, _params: &Value) -> Result<Value, ForgeError> {
+pub(crate) async fn rpc_watch_fingerprints(
+    _cx: &Ctx,
+    _params: &Value,
+) -> Result<Value, ForgeError> {
     Err(ForgeError::Unavailable)
 }

@@ -7,7 +7,10 @@ use serde_json::Value;
 use super::transport::Ctx;
 use crate::forge::ForgeError;
 
-pub(crate) async fn rpc_assignee_candidates(_cx: &Ctx, _params: &Value) -> Result<Value, ForgeError> {
+pub(crate) async fn rpc_assignee_candidates(
+    _cx: &Ctx,
+    _params: &Value,
+) -> Result<Value, ForgeError> {
     Err(ForgeError::Unavailable)
 }
 
@@ -15,7 +18,10 @@ pub(crate) async fn rpc_set_assignees(_cx: &Ctx, _params: &Value) -> Result<Valu
     Err(ForgeError::Unavailable)
 }
 
-pub(crate) async fn rpc_milestone_candidates(_cx: &Ctx, _params: &Value) -> Result<Value, ForgeError> {
+pub(crate) async fn rpc_milestone_candidates(
+    _cx: &Ctx,
+    _params: &Value,
+) -> Result<Value, ForgeError> {
     Err(ForgeError::Unavailable)
 }
 
