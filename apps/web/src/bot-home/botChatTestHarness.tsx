@@ -9,7 +9,8 @@ import { memoryStorage } from "../host/outbox.ts";
 import { item as makeItem, line as makeLine } from "../host/fakeHost.ts";
 import type { BotRowData } from "../host/store.ts";
 import type { ConnectionState, Transport } from "../host/transport.ts";
-import type { ClientFrame, HostFrame, MachineRef, ThreadCard } from "../host/wire.ts";
+import type { MachineRef } from "@goat2/contracts-rs";
+import type { ClientFrame, HostFrame, ThreadCard } from "../host/wire.ts";
 
 export class BotChatTestTransport implements Transport {
   state: ConnectionState = "open";
