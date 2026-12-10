@@ -39,6 +39,10 @@ next mint of any other asset turns that row's URL to `null` and nothing mints it
 
 - Restore `version` to the effect deps. Re-running the scan is cheap and `inFlightMints` prevents duplicate mints,
   which is what #5097 added the dedupe for (lead).
+- Hold the keys mounted consumers show (`useAssetUrls`, `useAssetUrlState`) and let LRU eviction skip them. Terra
+  review round 1 (BLOCK, P1) showed that with `version` restored, more than 256 distinct mounted assets make each mint
+  evict another mounted asset, which mints again, without end (the same exposure as before #5097). With the hold the
+  cache exceeds 256 by at most the number of assets on screen (lead).
 - The 20 s idle freeze (#5109) also pauses working spinners and the live tool shine while an agent streams and the user
   does not touch input. It is the documented intent of #5109, so it is left for an owner decision (lead).
 
@@ -50,9 +54,10 @@ next mint of any other asset turns that row's URL to `null` and nothing mints it
 
 ## Verification Proofs
 
-- `vitest --project unit --project unit-compiled src/v1/seam/assets/assetUrls.remint.test.tsx`: 2 failed on 98e8121096
-  (received `[null]`), 2 passed with the fix in both projects.
-- `vitest --project unit --project unit-compiled src/v1/seam/assets/`: 3 files, 6 tests passed.
+- `vitest --project unit --project unit-compiled src/v1/seam/assets/assetUrls.remint.test.tsx`: 3 of 3 fail in both
+  projects with the 98e8121096 `assetUrls.ts` (expiry: `[null]`; eviction: `[null]`; 257 mounted: `[null]`), and the
+  two eviction tests also fail with `version` restored but no hold; all pass with the fix.
+- `vitest --project unit --project unit-compiled src/v1/seam/assets/`: 4 files, 10 tests passed.
 - `pnpm -r typecheck` exit 0; `pnpm check:ratchets` exit 0; `pnpm check:i18n` 0 problems; `pnpm check:parity` 0 findings;
   `node scripts/check-discipline.ts origin/goat2 HEAD` 0 findings.
 - NOT RUN: `python scripts/v1-lift.py --check` (crashes on Windows: it passes backslash paths to `git show`; no lifted
@@ -66,6 +71,4 @@ next mint of any other asset turns that row's URL to `null` and nothing mints it
 - P2 (#5107 mobile): `apps/mobile/src/features/files/AttachmentFileScreen.tsx` paste-inline menu and error text are
   English only (needs a simulator run to change, per the mobile PR rule).
 - P2 (pre-existing): `composerDraftStore.ts` quota fallback keeps only the newest draft's text and drops paste chips.
-- P3 (pre-existing): with more than 256 distinct assets mounted at once, eviction and re-mint can cycle (same as before
-  #5097).
 - Owner decision: whether the #5109 idle freeze should exempt work indicators while a turn is running.

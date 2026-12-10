@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
-// useAssetUrls (timeline user-message previews, work-row images, screen-cell thumbnails, preview pictures) must mint a
-// mounted asset again when its cached URL goes stale or leaves the bounded cache: a row that stays on screen past the
-// host's one-hour asset token, or behind more than 256 newer assets, otherwise turns blank on the next cache write.
+// useAssetUrls (timeline user-message previews, work-row images, screen-cell thumbnails, preview pictures) must keep a
+// mounted asset shown: mint it again when its cached URL goes stale (the host's one-hour asset token), and never let
+// newer assets evict it from the bounded cache. Otherwise the row turns blank on the next cache write.
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type { AssetResource, EnvironmentId } from "@goat/contracts";
@@ -9,12 +9,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MintedAssetUrl } from "../goat2/timeline/assetUrl.ts";
 
 const clock = vi.hoisted(() => ({ now: 1_800_000_000_000 }));
-const mints = vi.hoisted(() => ({ count: new Map<string, number>() }));
+// total caps a mint cycle: past it the mock never answers, so a regression fails the test instead of hanging it.
+const mints = vi.hoisted(() => ({ count: new Map<string, number>(), total: 0 }));
 const client = vi.hoisted(() => ({ getSnapshot: () => ({ connection: "open" }), subscribe: () => () => {} }));
 
 vi.mock("../../../host/HostProvider.tsx", () => ({ useOptionalHostClient: () => client }));
 vi.mock("../goat2/timeline/assetUrl.ts", () => ({
   mintAssetResourceUrl: async (_client: unknown, resource: { attachmentId: string }) => {
+    mints.total += 1;
+    if (mints.total > 2_000) return new Promise<never>(() => {});
     const n = (mints.count.get(resource.attachmentId) ?? 0) + 1;
     mints.count.set(resource.attachmentId, n);
     return { url: `https://assets.test/${resource.attachmentId}/${n}`, expiresAt: clock.now + 3_600_000 } satisfies MintedAssetUrl;
@@ -68,6 +71,7 @@ afterEach(() => {
   document.body.innerHTML = "";
   clearAssetUrlCache();
   mints.count.clear();
+  mints.total = 0;
   latest = [];
   vi.restoreAllMocks();
 });
@@ -86,16 +90,27 @@ describe("useAssetUrls keeps a mounted asset shown", () => {
     expect(latest).toEqual(["https://assets.test/shown/2"]);
   });
 
-  it("mints a mounted asset again after newer assets evicted it from the cache", async () => {
+  it("keeps a mounted asset when more than the cache holds is minted after it", async () => {
     mount(<ShownRow />);
     await settle();
     expect(latest).toEqual(["https://assets.test/shown/1"]);
 
-    // 256 newer assets (rows that scrolled past) push the shown one out of the bounded cache.
+    // 256 newer assets (rows that scrolled past) fill the bounded cache; the shown one stays in it.
     const others = mount(<OtherRows resources={MANY} />);
     act(() => others.unmount());
     await settle();
 
-    expect(latest).toEqual(["https://assets.test/shown/2"]);
+    expect(latest).toEqual(["https://assets.test/shown/1"]);
+    expect(mints.count.get("shown")).toBe(1);
+  });
+
+  it("mints each asset once when more assets than the cache holds stay mounted", async () => {
+    mount(<ShownRow />);
+    mount(<OtherRows resources={MANY} />);
+    await settle();
+
+    // 257 assets on screen: evicting one of them would make it mint again and evict the next, without end.
+    expect(mints.total).toBe(257);
+    expect(latest).toEqual(["https://assets.test/shown/1"]);
   });
 });
