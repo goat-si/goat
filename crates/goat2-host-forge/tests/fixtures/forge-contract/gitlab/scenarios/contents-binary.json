@@ -62,7 +62,8 @@
       "response": {
         "status": 200,
         "body": "new"
-      }
+      },
+      "optional": true
     }
   ]
 }

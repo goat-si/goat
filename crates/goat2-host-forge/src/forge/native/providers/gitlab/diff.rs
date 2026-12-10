@@ -1,13 +1,14 @@
 //! GitLab diff pages (v1 `GitLabPullRequestCli.ts` `diffPage` and `getMergeRequestDiff`).
 use super::{Call, DiffParams, api::GlError, reads};
 use crate::forge::ForgeError;
-use serde_json::{Value, json};
+use serde_json::Value;
+#[path = "diff_frame.rs"]
+mod frame;
 
 pub(crate) struct Page {
     pub patch: String,
     pub truncated: bool,
     pub next: Option<String>,
-    pub files: Vec<(String, String)>,
 }
 
 /// `pr-reads.ts` `scopedCommit` resolves a unique prefix against the timeline.
@@ -39,11 +40,17 @@ pub(crate) async fn scoped_commit(
 
 /// `drivers/pr-reads.ts` `diff`: GitLab does not support path-specific diff reads.
 pub(crate) async fn diff(call: &Call, params: &DiffParams) -> Result<Value, GlError> {
+    let scope = frame::scope(call, params)?;
+    let resume = frame::resume(params.cursor.as_deref(), &scope)?;
     if params.path.is_some() {
         return Err(ForgeError::Unavailable.into());
     }
     let commit = scoped_commit(call, params.commit.as_deref()).await?;
-    let page = match params.cursor.as_deref() {
+    let cursor = resume
+        .as_ref()
+        .map(|r| r.source.as_deref())
+        .unwrap_or(params.cursor.as_deref());
+    let page = match cursor {
         None => 1,
         Some(s)
             if !s.is_empty()
@@ -56,7 +63,7 @@ pub(crate) async fn diff(call: &Call, params: &DiffParams) -> Result<Value, GlEr
         Some(_) => return Err(GlError::Transport),
     };
     let result = diff_page(call, commit.as_deref(), page).await?;
-    Ok(json!({"patch":result.patch,"truncated":result.truncated,"nextCursor":result.next}))
+    frame::frame(result, &scope, cursor, resume.as_ref())
 }
 
 /// `GitLabPullRequestCli.ts` `diffPage`, including the GitLab <15.7 fallback.
@@ -79,11 +86,10 @@ pub(crate) async fn diff_page(
                     "{}/changes?access_raw_diffs=true",
                     reads::mr_path(call)
                 ))
-                .await
-                .map_err(read_error)?,
+                .await?,
             true,
         ),
-        Err(error) => return Err(read_error(error)),
+        Err(error) => return Err(error),
     };
     let (entries, overflow) = if legacy {
         let object = value.as_object().ok_or(GlError::Decode)?;
@@ -106,13 +112,11 @@ pub(crate) async fn diff_page(
         (value.as_array().ok_or(GlError::Decode)?, false)
     };
     let mut sections = Vec::new();
-    let mut files = Vec::new();
     let mut truncated = overflow;
     for entry in entries {
         match file_patch(entry) {
-            Some((patch, pair, incomplete)) => {
+            Some((patch, _pair, incomplete)) => {
                 sections.push(patch);
-                files.push(pair);
                 truncated |= incomplete;
             }
             None => truncated = true,
@@ -126,7 +130,6 @@ pub(crate) async fn diff_page(
         patch,
         truncated,
         next: (!legacy && entries.len() >= size).then(|| (page + 1).to_string()),
-        files,
     })
 }
 
@@ -261,17 +264,10 @@ fn quote(path: &str) -> String {
     if quoted { format!("\"{out}\"") } else { out }
 }
 
-/// CLI read errors are wrapped by `gitLabProviderFailure` before helper mapping.
-pub(crate) fn read_error(error: GlError) -> GlError {
-    match error {
-        GlError::Http { status: 401 } => GlError::Transport,
-        other => other,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
     #[test]
     fn patch_quotes_paths_and_preserves_rename_and_truncation() {
         let input = json!({"old_path":"a\tb", "new_path":"new\nname", "renamed_file":true,"collapsed":true});
