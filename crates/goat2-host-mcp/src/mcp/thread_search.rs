@@ -11,7 +11,7 @@ use goat2_contracts::{
     ThreadSearchScope, ThreadSearchSource,
 };
 use goat2_host_search::rules::MATCH_SCAN_LIMIT;
-use goat2_host_search::scope::{subtree_thread_ids, time_bound};
+use goat2_host_search::scope::{ScopeRoot, subtree_thread_ids, time_bound};
 use goat2_host_search::{
     ContextMessage, MatchContext, MessageRole, SearchMatch, SearchRequest, SearchResults,
 };
@@ -166,20 +166,29 @@ pub fn plan_search(
                 .thread_id
                 .clone()
                 .unwrap_or_else(|| caller.thread_id.clone());
-            let cards = cards();
-            if !cards.iter().any(|c| c.id == start) {
+            let label = if remote.is_some() {
+                // A thread of that machine: it walks its own lineage (search_threads.scoped/1).
+                request.scope_root = Some(ScopeRoot {
+                    thread_id: start.clone(),
+                    subtree: scope == ThreadSearchScope::Subtree,
+                });
+                if scope == ThreadSearchScope::Thread {
+                    "thread"
+                } else {
+                    "subtree"
+                }
+            } else if !cards().iter().any(|c| c.id == start) {
                 return Err(SurfaceResult::err(
                     ErrorCode::NotFound,
                     "thread_not_found",
                     format!("No thread {start} on this machine"),
                     false,
                 ));
-            }
-            let label = if scope == ThreadSearchScope::Thread {
+            } else if scope == ThreadSearchScope::Thread {
                 request.thread_ids = Some(vec![start.clone()]);
                 "thread"
             } else {
-                let subtree = subtree_thread_ids(&cards, &start);
+                let subtree = subtree_thread_ids(&cards(), &start);
                 subtree_truncated = subtree.truncated;
                 request.thread_ids = Some(subtree.thread_ids);
                 "subtree"
@@ -258,10 +267,11 @@ fn check_scope(args: &ThreadSearchArgs) -> Result<(), SurfaceResult> {
 /// The extra rules of a `thread.search` with `host`. A project id names a project of one machine,
 /// so the caller's own project cannot be carried to another machine: a remote search names a
 /// project of that machine (`projectId`) or asks for all its projects (`allProjects: true`,
-/// `scope: "all"`, or a bot's default). Thread ids are this machine's, and `/mesh/search`
-/// (`search_threads/1`) carries no message filter, several hits or context, which an older peer
-/// would drop and answer a wider search. The peer also needs 2 or more characters and answers
-/// from its first 1,000 matches.
+/// `scope: "all"`, or a bot's default). For the same reason `thread` / `subtree` need
+/// `threadId`, a thread of that machine, which walks its own lineage. Those scopes, message
+/// filters, several hits and context travel as `search_threads.scoped/1`; a peer without it
+/// answers `remote_outdated` before anything is searched. The peer also needs 2 or more
+/// characters and answers from its first 1,000 matches.
 #[allow(clippy::result_large_err)] // reason: SurfaceResult is the MCP handlers' answer type
 fn remote_check(
     peer: &str,
@@ -273,24 +283,16 @@ fn remote_check(
     if matches!(
         args.scope,
         Some(ThreadSearchScope::Thread | ThreadSearchScope::Subtree)
-    ) {
-        return Err(invalid(format!(
-            "scope thread and subtree read this machine's threads; search {peer} with scope project or all"
-        )));
-    }
-    if args.since.is_some()
-        || args.until.is_some()
-        || args.role.is_some()
-        || args.hits_per_thread.is_some_and(|n| n > 1)
-        || args.context.is_some_and(|n| n > 0)
+    ) && args.thread_id.is_none()
     {
         return Err(invalid(format!(
-            "since, until, role, hitsPerThread and context search this machine only; {peer} answers one hit per thread"
+            "scope thread and subtree with host need threadId, a thread on {peer}"
         )));
     }
     let scoped = args.project_id.is_some()
         || args.all_projects == Some(true)
         || args.scope == Some(ThreadSearchScope::All)
+        || args.thread_id.is_some()
         || (args.all_projects.is_none() && args.scope.is_none() && is_bot);
     if !scoped {
         return Err(invalid(format!(
@@ -511,7 +513,7 @@ pub fn search_page(
         if results.local_only {
             value["localOnly"] = json!(true);
             value["hint"] = json!(
-                "Searched this machine only: scope thread/subtree, since, until, role, hitsPerThread and context do not reach other machines. Pass host with scope project or all to search one."
+                "Searched this machine only: scope thread/subtree, since, until, role, hitsPerThread and context do not fan out to other machines. Pass host to search one of them."
             );
         } else if plan.scope == "project" && results.total == 0 {
             value["hint"] = json!(

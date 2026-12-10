@@ -391,22 +391,31 @@ pub(super) async fn search_connection(
                     // concurrency gate (`SEARCHES_IN_FLIGHT`) so peers cannot flood blocking threads.
                     match app.search_gate.admit() {
                         Some(admitted) => match admitted.slot().await {
-                            Some(_permit) => {
-                                match crate::search::run_search(index, local_req).await {
-                                    Ok(results) => PeerSearchResponse::ok(machine.clone(), results),
-                                    Err(err) => {
-                                        tracing::warn!(target: "goat2_host_ws::ws::peer",
-                                            node = %peer.node_id,
-                                            %err,
-                                            "peer local search failed"
-                                        );
-                                        PeerSearchResponse::err(
-                                            Some(machine.clone()),
-                                            "local thread search failed",
-                                        )
+                            Some(_permit) => match resolve_peer_scope(&app, local_req).await {
+                                Err(reason) => {
+                                    PeerSearchResponse::err(Some(machine.clone()), reason)
+                                }
+                                Ok((local_req, subtree_cut)) => {
+                                    match crate::search::run_search(index, local_req).await {
+                                        // A subtree cut at its thread cap may miss older matches.
+                                        Ok(mut results) => {
+                                            results.truncated |= subtree_cut;
+                                            PeerSearchResponse::ok(machine.clone(), results)
+                                        }
+                                        Err(err) => {
+                                            tracing::warn!(target: "goat2_host_ws::ws::peer",
+                                                node = %peer.node_id,
+                                                %err,
+                                                "peer local search failed"
+                                            );
+                                            PeerSearchResponse::err(
+                                                Some(machine.clone()),
+                                                "local thread search failed",
+                                            )
+                                        }
                                     }
                                 }
-                            }
+                            },
                             None => PeerSearchResponse::err(
                                 Some(machine.clone()),
                                 "peer search unavailable",
@@ -451,4 +460,23 @@ pub(super) async fn search_connection(
             let _ = tokio::time::timeout(std::time::Duration::from_secs(1), socket.close()).await;
         }
     }
+}
+
+/// A `thread` / `subtree` root names a thread of this machine: walk this machine's cards for it (an
+/// unknown root is refused). Called with a search gate slot held, and only for a request that has a
+/// root, so a plain search reads no cards and a flood of scoped ones stays within the gate. The walk
+/// runs off the async executor. Ok carries whether the subtree was cut at its thread cap.
+async fn resolve_peer_scope(
+    app: &PeerApp,
+    mut req: crate::search::SearchRequest,
+) -> Result<(crate::search::SearchRequest, bool), &'static str> {
+    if req.scope_root.is_none() {
+        return Ok((req, false));
+    }
+    let store = app.host.store();
+    tokio::task::spawn_blocking(move || {
+        crate::search::scope::resolve_scope_root(&mut req, &store.cards()).map(|cut| (req, cut))
+    })
+    .await
+    .unwrap_or(Err("peer search unavailable"))
 }
