@@ -43,7 +43,11 @@ fn repo() -> (tempfile::TempDir, std::path::PathBuf) {
     std::fs::write(work.join("notes.txt"), lines(&[])).unwrap();
     git(&work, &["add", "notes.txt"]);
     git(&work, &["commit", "-m", "initial"]);
-    std::fs::write(work.join("notes.txt"), lines(&[(2, "LINE2"), (18, "LINE18")])).unwrap();
+    std::fs::write(
+        work.join("notes.txt"),
+        lines(&[(2, "LINE2"), (18, "LINE18")]),
+    )
+    .unwrap();
     (dir, work)
 }
 
@@ -53,18 +57,34 @@ const FIRST_HUNK: &str = "diff --git a/notes.txt b/notes.txt\n--- a/notes.txt\n+
 #[tokio::test]
 async fn staging_one_hunk_leaves_the_other_unstaged_and_unstage_restores() {
     let (_dir, work) = repo();
-    let result = apply_patch(&Git::default(), &work, FIRST_HUNK, GitApplyPatchAction::Stage)
-        .await
-        .expect("stage");
+    let result = apply_patch(
+        &Git::default(),
+        &work,
+        FIRST_HUNK,
+        GitApplyPatchAction::Stage,
+    )
+    .await
+    .expect("stage");
     assert_eq!(result.files, vec!["notes.txt".to_owned()]);
     let staged = git(&work, &["diff", "--cached"]);
-    assert!(staged.contains("+LINE2") && !staged.contains("+LINE18"), "{staged}");
+    assert!(
+        staged.contains("+LINE2") && !staged.contains("+LINE18"),
+        "{staged}"
+    );
     let unstaged = git(&work, &["diff"]);
-    assert!(unstaged.contains("+LINE18") && !unstaged.contains("+LINE2"), "{unstaged}");
+    assert!(
+        unstaged.contains("+LINE18") && !unstaged.contains("+LINE2"),
+        "{unstaged}"
+    );
 
-    apply_patch(&Git::default(), &work, FIRST_HUNK, GitApplyPatchAction::Unstage)
-        .await
-        .expect("unstage");
+    apply_patch(
+        &Git::default(),
+        &work,
+        FIRST_HUNK,
+        GitApplyPatchAction::Unstage,
+    )
+    .await
+    .expect("unstage");
     assert_eq!(git(&work, &["diff", "--cached"]), "");
     assert_eq!(
         std::fs::read_to_string(work.join("notes.txt")).unwrap(),
@@ -77,29 +97,49 @@ async fn staging_one_hunk_leaves_the_other_unstaged_and_unstage_restores() {
 async fn revert_drops_one_hunk_and_reapply_brings_it_back_byte_identical() {
     let (_dir, work) = repo();
     let before = std::fs::read(work.join("notes.txt")).unwrap();
-    apply_patch(&Git::default(), &work, FIRST_HUNK, GitApplyPatchAction::Revert)
-        .await
-        .expect("revert");
+    apply_patch(
+        &Git::default(),
+        &work,
+        FIRST_HUNK,
+        GitApplyPatchAction::Revert,
+    )
+    .await
+    .expect("revert");
     assert_eq!(
         std::fs::read_to_string(work.join("notes.txt")).unwrap(),
         lines(&[(18, "LINE18")])
     );
-    apply_patch(&Git::default(), &work, FIRST_HUNK, GitApplyPatchAction::Reapply)
-        .await
-        .expect("reapply");
+    apply_patch(
+        &Git::default(),
+        &work,
+        FIRST_HUNK,
+        GitApplyPatchAction::Reapply,
+    )
+    .await
+    .expect("reapply");
     assert_eq!(std::fs::read(work.join("notes.txt")).unwrap(), before);
 }
 
 #[tokio::test]
 async fn a_stale_patch_changes_nothing() {
     let (_dir, work) = repo();
-    apply_patch(&Git::default(), &work, FIRST_HUNK, GitApplyPatchAction::Revert)
-        .await
-        .expect("revert");
+    apply_patch(
+        &Git::default(),
+        &work,
+        FIRST_HUNK,
+        GitApplyPatchAction::Revert,
+    )
+    .await
+    .expect("revert");
     let after_revert = std::fs::read(work.join("notes.txt")).unwrap();
-    let err = apply_patch(&Git::default(), &work, FIRST_HUNK, GitApplyPatchAction::Revert)
-        .await
-        .unwrap_err();
+    let err = apply_patch(
+        &Git::default(),
+        &work,
+        FIRST_HUNK,
+        GitApplyPatchAction::Revert,
+    )
+    .await
+    .unwrap_err();
     assert!(matches!(err, ApplyPatchError::DoesNotApply(_)), "{err:?}");
     if let ApplyPatchError::DoesNotApply(message) = &err {
         assert!(!message.contains(&*work.to_string_lossy()), "{message}");
@@ -126,7 +166,10 @@ async fn unsafe_or_binary_patches_are_refused_before_git_runs() {
         let err = apply_patch(&Git::default(), &work, patch, GitApplyPatchAction::Revert)
             .await
             .unwrap_err();
-        assert!(matches!(err, ApplyPatchError::InvalidRequest(_)), "{patch:?}: {err:?}");
+        assert!(
+            matches!(err, ApplyPatchError::InvalidRequest(_)),
+            "{patch:?}: {err:?}"
+        );
     }
     assert_eq!(std::fs::read(work.join("notes.txt")).unwrap(), before);
 }
@@ -134,14 +177,22 @@ async fn unsafe_or_binary_patches_are_refused_before_git_runs() {
 #[tokio::test]
 async fn a_folder_outside_git_is_not_a_repository() {
     let dir = tempfile::tempdir().unwrap();
-    let err = apply_patch(&Git::default(), dir.path(), FIRST_HUNK, GitApplyPatchAction::Stage)
-        .await
-        .unwrap_err();
+    let err = apply_patch(
+        &Git::default(),
+        dir.path(),
+        FIRST_HUNK,
+        GitApplyPatchAction::Stage,
+    )
+    .await
+    .unwrap_err();
     assert_eq!(err, ApplyPatchError::NotRepository);
 }
 
 #[test]
 fn patch_paths_lists_new_side_then_deleted_old_side() {
     let patch = "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-a\n+b\ndiff --git a/gone.txt b/gone.txt\n--- a/gone.txt\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\n";
-    assert_eq!(patch_paths(patch).unwrap(), vec!["a.txt".to_owned(), "gone.txt".to_owned()]);
+    assert_eq!(
+        patch_paths(patch).unwrap(),
+        vec!["a.txt".to_owned(), "gone.txt".to_owned()]
+    );
 }

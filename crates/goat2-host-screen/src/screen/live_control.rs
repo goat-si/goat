@@ -295,7 +295,10 @@ impl LiveControlTable {
     }
 
     /// Republishes remote sessions from `leases` (held by the caller) and returns the new state.
-    fn publish_remote_locked(&self, leases: &HashMap<TabControlKey, ControlLease>) -> LiveViewRemoteState {
+    fn publish_remote_locked(
+        &self,
+        leases: &HashMap<TabControlKey, ControlLease>,
+    ) -> LiveViewRemoteState {
         let mut sessions: Vec<LiveViewRemoteSession> = leases
             .values()
             .filter(|lease| lease.ready)

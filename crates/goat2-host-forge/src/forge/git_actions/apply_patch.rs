@@ -9,8 +9,8 @@ use std::path::Path;
 use goat2_contracts::{GitApplyPatchAction, GitApplyPatchResult};
 
 use super::{
-    GitActionError, ensure_repo_root, map_git_error, non_interactive_env, Git, GitOptions,
-    QUICK_TIMEOUT,
+    Git, GitActionError, GitOptions, QUICK_TIMEOUT, ensure_repo_root, map_git_error,
+    non_interactive_env,
 };
 
 /// Why a patch was not applied.
@@ -42,7 +42,10 @@ fn checked_path(raw: &str) -> Result<String, ApplyPatchError> {
         return Err(invalid(format!("Unsupported path in patch: {raw}")));
     }
     let segments: Vec<&str> = raw.split('/').collect();
-    if segments.iter().any(|s| *s == ".." || *s == "." || s.is_empty()) {
+    if segments
+        .iter()
+        .any(|s| *s == ".." || *s == "." || s.is_empty())
+    {
         return Err(invalid(format!("Patch path leaves the repository: {raw}")));
     }
     if segments[0].eq_ignore_ascii_case(".git") {
@@ -132,7 +135,11 @@ fn refusal_message(stderr: &str, root: &Path) -> String {
         .find(|line| !line.is_empty())
         .unwrap_or("The patch no longer applies.");
     let line = line.replace(root.as_ref(), "");
-    let line = line.strip_prefix("error: ").unwrap_or(&line).trim().to_owned();
+    let line = line
+        .strip_prefix("error: ")
+        .unwrap_or(&line)
+        .trim()
+        .to_owned();
     if line.is_empty() {
         "The patch no longer applies.".to_owned()
     } else {
