@@ -312,6 +312,10 @@ async fn pause_returns_only_after_an_in_flight_remote_input_and_refuses_the_next
     }
     assert!(hub.remote_paused(), "the flag is set at once");
     assert!(
+        !hub.remote_state().paused,
+        "the person is not told 'paused' while a remote input is still landing"
+    );
+    assert!(
         !pause.is_finished(),
         "pause waits for the input already in the browser"
     );
@@ -319,6 +323,10 @@ async fn pause_returns_only_after_an_in_flight_remote_input_and_refuses_the_next
     release.notify_one();
     input.await.unwrap().expect("the in-flight input completes");
     assert!(pause.await.unwrap().paused);
+    assert!(
+        hub.remote_state().paused,
+        "announced once the pause is in force"
+    );
     let err = hub
         .send_input(
             phone,

@@ -153,6 +153,13 @@ pub(crate) struct LiveControlTable {
     /// The person at this machine paused remote viewers' control (`live_view_remote_guard`).
     /// Written only while `leases` is held; cleared when no remote lease is left.
     remote_paused: AtomicBool,
+    /// The pause is in force: every remote operation that passed its check before the pause has
+    /// finished. Only then is `paused` published, so the person never sees "paused" while one
+    /// is still landing. Written only while `leases` is held.
+    remote_pause_confirmed: AtomicBool,
+    /// Bumped by every pause, resume and clear, so a pause confirms only if nothing changed it
+    /// while it waited. Written only while `leases` is held.
+    remote_pause_epoch: AtomicU64,
     /// Remote viewers' sessions and the pause flag, republished under `leases` on every change.
     remote_state: watch::Sender<LiveViewRemoteState>,
     /// Remote takeovers, inputs and navigations hold this shared while they check the pause flag and
@@ -171,6 +178,8 @@ impl Default for LiveControlTable {
             tab_op_locks: Arc::new(Mutex::new(HashMap::new())),
             pending_releases: Mutex::new(HashMap::new()),
             remote_paused: AtomicBool::new(false),
+            remote_pause_confirmed: AtomicBool::new(false),
+            remote_pause_epoch: AtomicU64::new(0),
             remote_state: watch::channel(LiveViewRemoteState::default()).0,
             remote_gate: tokio::sync::RwLock::new(()),
         }
@@ -258,15 +267,36 @@ impl LiveControlTable {
     /// pause returns once every remote take, input or navigation that passed the check before it has
     /// finished, so nothing a remote viewer sent lands after the person saw "paused".
     pub(crate) async fn set_remote_paused(&self, paused: bool) -> LiveViewRemoteState {
-        {
+        let epoch = {
             let leases = self.leases.lock().unwrap_or_else(|e| e.into_inner());
-            self.remote_paused.store(paused, Ordering::SeqCst);
+            let epoch = self.remote_pause_epoch.fetch_add(1, Ordering::SeqCst) + 1;
+            if paused {
+                // Refuse new remote operations now; announce the pause once it is in force.
+                self.remote_paused.store(true, Ordering::SeqCst);
+            } else {
+                self.clear_remote_pause_locked();
+            }
             self.publish_remote_locked(&leases);
-        }
+            epoch
+        };
         if paused {
             drop(self.remote_gate.write().await);
+            let leases = self.leases.lock().unwrap_or_else(|e| e.into_inner());
+            if self.remote_paused.load(Ordering::SeqCst)
+                && self.remote_pause_epoch.load(Ordering::SeqCst) == epoch
+            {
+                self.remote_pause_confirmed.store(true, Ordering::SeqCst);
+                self.publish_remote_locked(&leases);
+            }
         }
         self.remote_state()
+    }
+
+    /// Ends any pause (resume, cut, or no remote lease left). Call with `leases` held.
+    fn clear_remote_pause_locked(&self) {
+        self.remote_paused.store(false, Ordering::SeqCst);
+        self.remote_pause_confirmed.store(false, Ordering::SeqCst);
+        self.remote_pause_epoch.fetch_add(1, Ordering::SeqCst);
     }
 
     /// Held by a remote viewer's take, input or navigation from its pause check to the end of its
@@ -310,7 +340,7 @@ impl LiveControlTable {
                     out.push(lease);
                 }
             }
-            self.remote_paused.store(false, Ordering::SeqCst);
+            self.clear_remote_pause_locked();
             let state = self.publish_remote_locked(&leases);
             (out, state)
         };
@@ -342,12 +372,15 @@ impl LiveControlTable {
                 .cmp(&(b.thread_id.as_str(), b.tab_id.as_ref().map(|t| t.as_str())))
         });
         // A pending remote takeover keeps the pause: it is refused when it completes.
-        if !leases.values().any(|lease| lease.remote.is_some()) {
-            self.remote_paused.store(false, Ordering::SeqCst);
+        if !leases.values().any(|lease| lease.remote.is_some())
+            && self.remote_paused.load(Ordering::SeqCst)
+        {
+            self.clear_remote_pause_locked();
         }
         let next = LiveViewRemoteState {
             sessions,
-            paused: self.remote_paused.load(Ordering::SeqCst),
+            paused: self.remote_paused.load(Ordering::SeqCst)
+                && self.remote_pause_confirmed.load(Ordering::SeqCst),
         };
         self.remote_state.send_if_modified(|current| {
             if *current == next {
