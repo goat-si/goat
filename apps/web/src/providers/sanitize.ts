@@ -6,9 +6,11 @@ import {
   droppedProviderFieldsWarning,
   formatProviderInstanceIdForLog,
   isProviderRecord as isRecord,
+  sanitizeCatalogFreshness,
   sanitizeNullableString,
   sanitizeOptionalString,
   sanitizeProviderAuthFields,
+  sanitizeProviderCapabilityManifest,
   sanitizeProviderCli,
   sanitizeProviderList,
   sanitizeProviderModel,
@@ -107,10 +109,13 @@ export function sanitizeProviderEntry(raw: unknown): ServerProviderEntry | null 
     : (dropped.push("models"), []);
   const slashCommands = optionalList(rawProbe.slashCommands, "slashCommands", sanitizeProviderSlashCommand, dropped);
   const skills = optionalList(rawProbe.skills, "skills", sanitizeProviderSkill, dropped);
+  const catalogFreshness = sanitizeCatalogFreshness(rawProbe.catalogFreshness, dropped);
+  const catalogFetchedAt = sanitizeOptionalString(rawProbe.catalogFetchedAt, "catalogFetchedAt", dropped);
   const displayName = sanitizeOptionalString(raw.displayName, "displayName", dropped);
   const acpAgentId = sanitizeOptionalString(raw.acpAgentId, "acpAgentId", dropped);
   const catalogDigest = sanitizeOptionalString(raw.catalogDigest, "catalogDigest", dropped);
   const setup = sanitizeProviderSetup(raw.setup, dropped);
+  const capabilityManifest = sanitizeProviderCapabilityManifest(raw.capabilityManifest, dropped);
   const workspaceSnapshots = optionalList(
     raw.workspaceSnapshots,
     "workspaceSnapshots",
@@ -127,6 +132,7 @@ export function sanitizeProviderEntry(raw: unknown): ServerProviderEntry | null 
     acpAgentId: _aid,
     catalogDigest: _cd,
     setup: _st,
+    capabilityManifest: _cm,
     workspaceSnapshots: _ws,
     probe: _pr,
     ...restEntry
@@ -141,6 +147,7 @@ export function sanitizeProviderEntry(raw: unknown): ServerProviderEntry | null 
     ...(acpAgentId !== undefined ? { acpAgentId } : {}),
     ...(catalogDigest !== undefined ? { catalogDigest } : {}),
     ...(setup !== undefined ? { setup } : {}),
+    ...(capabilityManifest !== undefined ? { capabilityManifest } : {}),
     ...(workspaceSnapshots !== undefined ? { workspaceSnapshots } : {}),
     probe: {
       installed: rawProbe.installed,
@@ -151,6 +158,8 @@ export function sanitizeProviderEntry(raw: unknown): ServerProviderEntry | null 
       status: rawProbe.status as ServerProviderEntry["probe"]["status"],
       auth,
       models,
+      ...(catalogFreshness !== undefined ? { catalogFreshness } : {}),
+      ...(catalogFetchedAt !== undefined ? { catalogFetchedAt } : {}),
       ...(slashCommands !== undefined ? { slashCommands } : {}),
       ...(skills !== undefined ? { skills } : {}),
       checkedAt,

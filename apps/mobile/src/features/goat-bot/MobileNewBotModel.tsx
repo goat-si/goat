@@ -17,6 +17,18 @@ import {
 } from "../../lib/providerOptions";
 import { useEnvironmentServerConfig } from "../../state/entities";
 
+const REASONING_OPTION_IDS = new Set([
+  "reasoningEffort",
+  "effort",
+  "reasoning",
+  "variant",
+  "reasoning_effort",
+  "thinking",
+  "thinking_level",
+  "thinkingLevel",
+  "thought_level",
+]);
+
 type SelectDescriptor = Extract<ProviderOptionDescriptor, { readonly type: "select" }>;
 
 interface ModelOptionEntry {
@@ -180,17 +192,16 @@ export function MobileNewBotModel(props: {
   const effortDescriptor = descriptors.find(
     (descriptor): descriptor is SelectDescriptor =>
       descriptor.type === "select" &&
-      (descriptor.role === "reasoning" ||
-        descriptor.id === "reasoningEffort" ||
-        descriptor.id === "effort" ||
-        descriptor.id === "thinkingLevel" ||
-        descriptor.id === "thought_level"),
+      (descriptor.role === "reasoning" || REASONING_OPTION_IDS.has(descriptor.id)),
   );
   const effortChoices = effortDescriptor?.options ?? [];
   const activeEffort =
     effortDescriptor?.currentValue ??
     effortChoices.find((option) => option.isDefault)?.id ??
     effortChoices[0]?.id;
+  const extraDescriptors = descriptors.filter(
+    (descriptor) => descriptor.id !== effortDescriptor?.id,
+  );
   return (
     <View className="gap-3.5">
       <View accessibilityRole="radiogroup" accessibilityLabel={gt("Model")} className="gap-2.5">
@@ -303,6 +314,109 @@ export function MobileNewBotModel(props: {
           </View>
         </View>
       ) : null}
+      {props.model !== null && extraDescriptors.length > 0
+        ? extraDescriptors.map((descriptor) => {
+            if (descriptor.type === "boolean") {
+              const isOn = descriptor.currentValue === true;
+              return (
+                <View key={descriptor.id} className="flex-row items-center justify-between gap-2">
+                  <Text className="text-sm font-goat-medium text-foreground">
+                    {descriptor.label}
+                  </Text>
+                  <Pressable
+                    accessibilityRole="switch"
+                    accessibilityLabel={descriptor.label}
+                    accessibilityState={{ checked: isOn }}
+                    onPress={() => {
+                      if (props.model === null) return;
+                      const nextOptions = applyProviderOptionSelection(descriptors, {
+                        id: descriptor.id,
+                        value: !isOn,
+                      });
+                      if (nextOptions === null) return;
+                      props.onChange({
+                        ...props.model,
+                        ...(nextOptions.length > 0 ? { options: nextOptions } : {}),
+                      });
+                    }}
+                    className={cn(
+                      "min-h-[44px] min-w-[64px] items-center justify-center rounded-lg border px-3.5 py-2 active:opacity-70",
+                      isOn
+                        ? "border-foreground bg-subtle"
+                        : "border-border-subtle bg-grouped-card",
+                    )}
+                  >
+                    <Text
+                      className={cn(
+                        "text-sm",
+                        isOn ? "font-goat-medium text-foreground" : "text-foreground-muted",
+                      )}
+                    >
+                      {isOn ? gt("On") : gt("Off")}
+                    </Text>
+                  </Pressable>
+                </View>
+              );
+            }
+            const choices = descriptor.options;
+            if (choices.length < 2) return null;
+            const active =
+              descriptor.currentValue ??
+              choices.find((option) => option.isDefault)?.id ??
+              choices[0]?.id;
+            return (
+              <View key={descriptor.id} className="gap-1.5">
+                <Text className="text-sm font-goat-medium text-foreground">
+                  {descriptor.label}
+                </Text>
+                <View
+                  accessibilityRole="radiogroup"
+                  accessibilityLabel={descriptor.label}
+                  className="flex-row flex-wrap gap-2"
+                >
+                  {choices.map((choice) => {
+                    const isSelected = choice.id === active;
+                    return (
+                      <Pressable
+                        key={choice.id}
+                        accessibilityRole="radio"
+                        accessibilityLabel={choice.label}
+                        accessibilityState={{ selected: isSelected, checked: isSelected }}
+                        onPress={() => {
+                          if (props.model === null || isSelected) return;
+                          const nextOptions = applyProviderOptionSelection(descriptors, {
+                            id: descriptor.id,
+                            value: choice.id,
+                          });
+                          if (nextOptions === null) return;
+                          props.onChange({
+                            ...props.model,
+                            ...(nextOptions.length > 0 ? { options: nextOptions } : {}),
+                          });
+                        }}
+                        className={cn(
+                          "min-h-[44px] justify-center rounded-lg border px-3.5 py-2 active:opacity-70",
+                          isSelected
+                            ? "border-foreground bg-subtle"
+                            : "border-border-subtle bg-grouped-card",
+                        )}
+                      >
+                        <Text
+                          className={cn(
+                            "text-sm",
+                            isSelected ? "font-goat-medium text-foreground" : "text-foreground-muted",
+                          )}
+                        >
+                          {choice.label}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              </View>
+            );
+          })
+        : null}
     </View>
   );
 }

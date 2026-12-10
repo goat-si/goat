@@ -412,18 +412,14 @@ fn checked_row_forwards_minimax_usage_to_sink_and_clears_on_sign_out() {
         binary_path: Some("/usr/local/bin/mcode".into()),
         status: ServerProviderState::Ready,
         auth: goat2_contracts::ServerProviderAuth {
-            status: ServerProviderAuthStatus::Authenticated,
-            auth_type: None,
-            label: None,
-            email: None,
-            action: None,
             can_logout: Some(false),
-            subscription_sharing: None,
-            profile_id: None,
-            workspace_id: None,
-            endpoint: None,
+            ..goat2_contracts::ServerProviderAuth::with_status(
+                ServerProviderAuthStatus::Authenticated,
+            )
         },
         models: Vec::new(),
+        catalog_freshness: None,
+        catalog_fetched_at: None,
         checked_at: "2026-11-30T00:00:00Z".into(),
         message: None,
     };

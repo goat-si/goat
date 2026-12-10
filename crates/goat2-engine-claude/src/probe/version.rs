@@ -164,11 +164,65 @@ pub fn manifest_models(version: Option<&str>) -> Vec<ServerProviderModel> {
         })
         .filter_map(|model| {
             let slug = model.get("slug")?.as_str()?.to_string();
-            let capabilities = model
-                .get("profile")
-                .and_then(Value::as_str)
+            let profile_name = model.get("profile").and_then(Value::as_str);
+            let mut capabilities = profile_name
                 .and_then(|profile| manifest.pointer(&format!("/profiles/{profile}/capabilities")))
-                .and_then(|value| serde_json::from_value::<ModelCapabilities>(value.clone()).ok());
+                .and_then(|value| serde_json::from_value::<ModelCapabilities>(value.clone()).ok())
+                .unwrap_or_default();
+            let fixed_window = profile_name
+                .and_then(|profile| {
+                    manifest.pointer(&format!(
+                        "/profiles/{profile}/adapter/claudeCode/fixedContextWindowTokens"
+                    ))
+                })
+                .or_else(|| model.pointer("/adapter/claudeCode/fixedContextWindowTokens"))
+                .and_then(Value::as_u64);
+            let descriptors = capabilities
+                .option_descriptors
+                .as_deref()
+                .unwrap_or_default();
+            let max_option_window = descriptors.iter().find_map(|d| match d {
+                goat2_contracts::ProviderOptionDescriptor::Select { id, options, .. }
+                    if id == "contextWindow" =>
+                {
+                    options
+                        .iter()
+                        .filter_map(|o| match o.id.as_str() {
+                            "1m" | "1000000" => Some(1_000_000_u64),
+                            "200k" | "200000" => Some(200_000_u64),
+                            _ => None,
+                        })
+                        .max()
+                }
+                _ => None,
+            });
+            capabilities.context_window_tokens = capabilities
+                .context_window_tokens
+                .or(fixed_window)
+                .or(max_option_window)
+                .or(Some(200_000));
+            if capabilities.input_modalities.is_none() {
+                capabilities.input_modalities = Some(goat2_contracts::ModelInputModalities {
+                    image: Some(true),
+                    audio: None,
+                    video: None,
+                    pdf: Some(true),
+                });
+            }
+            if descriptors.iter().any(|d| match d {
+                goat2_contracts::ProviderOptionDescriptor::Select { id, .. }
+                | goat2_contracts::ProviderOptionDescriptor::Boolean { id, .. } => {
+                    id == "effort" || id == "thinking"
+                }
+            }) {
+                capabilities.supports_reasoning = Some(true);
+            }
+            if descriptors.iter().any(|d| match d {
+                goat2_contracts::ProviderOptionDescriptor::Select { id, .. }
+                | goat2_contracts::ProviderOptionDescriptor::Boolean { id, .. } => id == "fastMode",
+            }) {
+                capabilities.supports_fast_mode = Some(true);
+            }
             Some(ServerProviderModel {
                 name: model
                     .get("name")
@@ -186,7 +240,7 @@ pub fn manifest_models(version: Option<&str>) -> Vec<ServerProviderModel> {
                 is_legacy: (model.get("status").and_then(Value::as_str) == Some("legacy"))
                     .then_some(true),
                 supports_text_generation: None,
-                capabilities,
+                capabilities: Some(capabilities),
                 slug,
             })
         })

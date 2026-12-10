@@ -441,6 +441,60 @@ pub fn model_from_codex(model: &Value) -> Option<ServerProviderModel> {
             Some(default_program.to_string()),
         ));
     }
+    let input_modalities = model
+        .get("inputModalities")
+        .and_then(Value::as_array)
+        .map(|items| {
+            let mut image = None;
+            let mut audio = None;
+            for item in items.iter().filter_map(Value::as_str) {
+                match item.to_ascii_lowercase().as_str() {
+                    "image" => image = Some(true),
+                    "audio" => audio = Some(true),
+                    _ => {}
+                }
+            }
+            goat2_contracts::ModelInputModalities {
+                image,
+                audio,
+                video: None,
+                pdf: None,
+            }
+        })
+        .filter(|m| m.image.is_some() || m.audio.is_some());
+    let context_window_tokens = model
+        .get("contextWindow")
+        .or_else(|| model.get("contextWindowTokens"))
+        .or_else(|| model.get("maxContextWindow"))
+        .and_then(Value::as_u64);
+    let max_output_tokens = model
+        .get("maxOutputTokens")
+        .or_else(|| model.get("maxCompletionTokens"))
+        .and_then(Value::as_u64);
+    let supports_multi_agent = model
+        .get("multiAgentVersion")
+        .and_then(Value::as_str)
+        .map(|v| !v.eq_ignore_ascii_case("disabled"));
+    let supports_reasoning = (!efforts.is_empty()).then_some(true);
+    let supports_fast_mode = tiers
+        .iter()
+        .any(|(id, _, _)| id.eq_ignore_ascii_case("fast") || id.eq_ignore_ascii_case("ultrafast"))
+        .then_some(true);
+    let upgrade_info = model.get("upgradeInfo");
+    let retirement_at = upgrade_info
+        .and_then(|u| u.get("retirementAt"))
+        .and_then(|v| {
+            v.as_str()
+                .map(str::to_owned)
+                .or_else(|| v.as_i64().map(|ts| ts.to_string()))
+        });
+    let upgrade_target_slug = upgrade_info
+        .and_then(|u| u.get("model"))
+        .and_then(Value::as_str)
+        .or_else(|| model.get("upgrade").and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
     Some(ServerProviderModel {
         slug,
         name: format_model_name(&display),
@@ -458,6 +512,17 @@ pub fn model_from_codex(model: &Value) -> Option<ServerProviderModel> {
         capabilities: Some(ModelCapabilities {
             option_descriptors: Some(descriptors),
             video_input: None,
+            context_window_tokens,
+            max_output_tokens,
+            input_modalities,
+            output_modalities: None,
+            supports_reasoning,
+            supports_adaptive_thinking: None,
+            supports_fast_mode,
+            supports_web_search: None,
+            supports_multi_agent,
+            retirement_at,
+            upgrade_target_slug,
         }),
     })
 }

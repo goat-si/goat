@@ -46,18 +46,7 @@ fn probe() -> ProviderProbeResult {
         cli: None,
         binary_path: None,
         status: ServerProviderState::Ready,
-        auth: ServerProviderAuth {
-            status: ServerProviderAuthStatus::Authenticated,
-            auth_type: None,
-            label: None,
-            email: None,
-            action: None,
-            can_logout: None,
-            subscription_sharing: None,
-            profile_id: None,
-            workspace_id: None,
-            endpoint: None,
-        },
+        auth: ServerProviderAuth::with_status(ServerProviderAuthStatus::Authenticated),
         models: vec![ServerProviderModel {
             slug: "gpt-6-astra".to_owned(),
             name: "gpt-6-astra".to_owned(),
@@ -71,6 +60,8 @@ fn probe() -> ProviderProbeResult {
             supports_text_generation: Some(true),
             capabilities: None,
         }],
+        catalog_freshness: None,
+        catalog_fetched_at: None,
         checked_at: "2026-12-01T00:00:00Z".to_owned(),
         message: None,
     }

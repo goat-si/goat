@@ -33,7 +33,7 @@
   "streaming": {
     "streamsAssistantText": true,
     "streamsReasoning": true,
-    "streamsToolOutput": false,
+    "streamsToolOutput": true,
     "streamsPlanText": false,
     "emitsMessageCompleted": true
   },
@@ -42,7 +42,7 @@
     "emitsToolStarted": true,
     "emitsToolCompleted": true,
     "emitsToolOutput": true,
-    "supportsMcpTools": false,
+    "supportsMcpTools": true,
     "supportsDynamicToolCallbacks": false
   },
   "approvals": {
@@ -73,7 +73,7 @@
     "acceptsSystemContext": false,
     "acceptsDeveloperContext": false,
     "acceptsSyntheticUserContext": true,
-    "canGenerateSummaries": false,
+    "canGenerateSummaries": true,
     "canConsumeHandoffSummaries": true,
     "supportsDeltaHandoff": true,
     "supportsFullThreadHandoff": true,

@@ -555,6 +555,8 @@ pub struct RegistryProbe {
     /// Shown on the entry when the agent reports modes and none runs without asking
     /// ([crate::registry::modes::full_access_note]).
     pub full_access_note: Option<String>,
+    /// Whether the probe session advertised a read-only Plan mode.
+    pub supports_plan_mode: bool,
 }
 
 /// Everything a registry status check found; [ProviderProbeResult] is what the contract carries.
@@ -790,6 +792,7 @@ async fn read_probe_session(
         crate::registry::modes::mode_choices(setup.modes.as_ref(), &setup.config_options);
     let full_access_note =
         crate::registry::modes::full_access_note(&mode_choices, current_mode.as_deref());
+    let supports_plan_mode = crate::registry::modes::plan_mode(&mode_choices).is_some();
     // Runs in the probe session before it is deleted, outside the setup deadline.
     let learned_model_options = if !discover.is_empty() {
         discover_model_options(session, live.current_model_id.as_deref(), discover).await
@@ -838,6 +841,7 @@ async fn read_probe_session(
         commands,
         learned_model_options,
         full_access_note,
+        supports_plan_mode,
     }
 }
 
@@ -893,6 +897,8 @@ fn base_snapshot(
         },
         auth,
         models,
+        catalog_freshness: None,
+        catalog_fetched_at: None,
         checked_at,
         message: trim_opt(message),
     }
@@ -1375,6 +1381,7 @@ mod tests {
             commands,
             learned_model_options: BTreeMap::new(),
             full_access_note: None,
+            supports_plan_mode: false,
         };
         let snapshot = base_snapshot(
             true,

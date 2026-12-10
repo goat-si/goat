@@ -352,7 +352,7 @@ impl Providers {
 }
 
 pub(super) fn plan_mode_support(
-    driver: &str,
+    _driver: &str,
     factory: &dyn goat2_engine_api::EngineFactory,
     probe: &goat2_contracts::ProviderProbeResult,
     enabled: bool,
@@ -362,8 +362,7 @@ pub(super) fn plan_mode_support(
         || is_timed_out_marker(probe)
         || probe.message.as_deref() == Some(CHECKING)
         || probe.message.as_deref() == Some("This driver cannot report its status yet.");
-    let supported =
-        enabled && !probe_error && driver == "codex" && factory.supports_plan_mode(probe);
+    let supported = enabled && !probe_error && factory.supports_plan_mode(probe);
     let reason = if supported {
         None
     } else if !enabled {

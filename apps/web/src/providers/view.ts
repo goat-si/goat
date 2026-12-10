@@ -40,7 +40,9 @@ export function providerState(e: ServerProviderEntry): ProviderState {
   }
   // Not signed in comes before a failure: a driver that cannot start without sign-in reports both (Claude:
   // status error + unauthenticated, "not signed in for GOAT"); signing in is the next step.
-  if (p.auth.status === "unauthenticated" || p.auth.action) return { dot: "blue", word: webT("providers.state.needsSignIn"), need: "sign-in", busy: null };
+  if (p.auth.status === "unauthenticated" || p.auth.expired === true || p.auth.planRequired === true || p.auth.action) {
+    return { dot: "blue", word: webT("providers.state.needsSignIn"), need: "sign-in", busy: null };
+  }
   if (p.status === "error") return { dot: "red", word: webT("providers.state.needsRepair"), need: "repair", busy: null };
   // Green is Ready and nothing else: callers test the dot, never the (translated) word.
   if (p.status === "ready") return { dot: "green", word: webT("providers.state.ready"), need: "none", busy: null };

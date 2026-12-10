@@ -355,3 +355,185 @@ async fn provider_list_masks_short_stored_secrets_and_redacts_before_truncating(
     assert!(!reason.contains("straddle"), "secret prefix left: {reason}");
     assert!(!all.to_string().contains("straddle"));
 }
+
+#[tokio::test]
+async fn provider_list_exposes_login_state_capabilities_and_disk_cached_catalog() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    std::fs::write(
+        path.join("provider-instances.json"),
+        json!([
+            {"instanceId": "claudeAgent", "driver": "claudeAgent", "enabled": true}
+        ])
+        .to_string(),
+    )
+    .unwrap();
+    let fake = FakeEngine::new(FakeScript::default());
+    fake.set_supports_plan_mode(true);
+    let ready_probe: ProviderProbeResult = serde_json::from_value(json!({
+        "installed": true,
+        "version": "2.1.0",
+        "status": "ready",
+        "auth": {
+            "status": "authenticated",
+            "source": "subscription_oauth",
+            "planTier": "max"
+        },
+        "models": [{
+            "slug": "claude-opus-5-5",
+            "name": "Claude Opus 5.5",
+            "isCustom": false,
+            "isDefault": true,
+            "capabilities": {
+                "contextWindowTokens": 1000000,
+                "inputModalities": { "image": true, "pdf": true },
+                "supportsReasoning": true,
+                "supportsFastMode": true
+            }
+        }],
+        "checkedAt": "2026-12-11T00:00:00Z"
+    }))
+    .unwrap();
+    fake.set_probe(Ok(ready_probe));
+    let (store, _) = LaneAStore::open(path).unwrap();
+    let store = Arc::new(store);
+    let mut card: ThreadCard = serde_json::from_str(include_str!(
+        "../../goat2-contracts/tests/fixtures/thread_card/example.json"
+    ))
+    .unwrap();
+    card.engine.model_selection.instance_id = "claudeAgent".into();
+    card.engine.model_selection.model = "claude-opus-5-5".into();
+    let id = ThreadId::new("caller-cache");
+    store
+        .create(
+            &id,
+            ThreadCreated {
+                capability_ceiling: None,
+                kind: ThreadKind::User,
+                title: "caller-cache".into(),
+                project_id: None,
+                bot_id: None,
+                parent: None,
+                launched_by: None,
+                side_chat_of: None,
+                forked_from: None,
+                engine_ref: None,
+                workspace: None,
+                client_request_id: None,
+                request_hash: None,
+                engine: card.engine,
+                follow_up_mode: FollowUpMode::Steer,
+                bot_work_kind: None,
+            },
+        )
+        .unwrap();
+    let caller = Caller {
+        process_generation: 1,
+        thread_id: id,
+        run_id: RunId::new("run-cache"),
+        kind: ThreadKind::User,
+    };
+
+    // Pass 1: Live ready probe populates disk ProviderCatalogCache and exposes full metadata.
+    {
+        let mut opts = HostOptions::new(
+            path.to_path_buf(),
+            1,
+            "token".into(),
+            path.display().to_string(),
+        );
+        opts.plan_mode_enabled = true;
+        let host = Host::open_with_factories(
+            opts,
+            store.clone(),
+            BTreeMap::from([(
+                "claudeAgent".to_owned(),
+                Arc::new(fake.clone()) as Arc<dyn EngineFactory>,
+            )]),
+            StallRecorder::open(path).unwrap(),
+        )
+        .unwrap();
+        host.start(&[]).await.unwrap();
+        let mut list = host.watch_providers();
+        tokio::time::timeout(Duration::from_secs(10), list.wait_for(Option::is_some))
+            .await
+            .unwrap()
+            .unwrap();
+        let live = value(
+            host.provider_list(
+                &caller,
+                ProviderListArgs {
+                    search: None,
+                    host: None,
+                },
+            )
+            .await,
+        );
+        let row = &live["providers"][0];
+        assert_eq!(row["loginState"], "signed_in");
+        assert_eq!(row["catalogFreshness"], "live");
+        assert_eq!(row["capabilityManifest"]["supportsPlanMode"], true);
+        assert_eq!(
+            row["models"][0]["capabilities"]["contextWindowTokens"],
+            1_000_000
+        );
+        assert_eq!(
+            row["models"][0]["capabilities"]["inputModalities"]["pdf"],
+            true
+        );
+        assert!(path.join("provider-catalog-cache.json").exists());
+    }
+
+    // Pass 2: Restart host with provider logged out & returning models: []; disk cache hydrates models.
+    let logged_out_probe: ProviderProbeResult = serde_json::from_value(json!({
+        "installed": true,
+        "version": "2.1.0",
+        "status": "error",
+        "auth": {
+            "status": "unauthenticated",
+            "expired": true
+        },
+        "models": [],
+        "checkedAt": "2026-12-11T01:00:00Z",
+        "message": "Sign in to Claude."
+    }))
+    .unwrap();
+    fake.set_probe(Ok(logged_out_probe));
+    let host2 = Host::open_with_factories(
+        HostOptions::new(
+            path.to_path_buf(),
+            2,
+            "token".into(),
+            path.display().to_string(),
+        ),
+        store,
+        BTreeMap::from([(
+            "claudeAgent".to_owned(),
+            Arc::new(fake.clone()) as Arc<dyn EngineFactory>,
+        )]),
+        StallRecorder::open(path).unwrap(),
+    )
+    .unwrap();
+    host2.start(&[]).await.unwrap();
+    let mut list2 = host2.watch_providers();
+    tokio::time::timeout(Duration::from_secs(10), list2.wait_for(Option::is_some))
+        .await
+        .unwrap()
+        .unwrap();
+    let cached = value(
+        host2
+            .provider_list(
+                &caller,
+                ProviderListArgs {
+                    search: None,
+                    host: None,
+                },
+            )
+            .await,
+    );
+    let row2 = &cached["providers"][0];
+    assert_eq!(row2["loginState"], "logged_out");
+    assert_eq!(row2["catalogFreshness"], "cached");
+    assert_eq!(row2["models"].as_array().unwrap().len(), 1);
+    assert_eq!(row2["models"][0]["id"], "claude-opus-5-5");
+}

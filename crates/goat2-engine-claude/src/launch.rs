@@ -22,7 +22,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use goat2_contracts::{ModelSelection, RuntimeMode};
+use goat2_contracts::{ModelSelection, ProviderInteractionMode, RuntimeMode};
 use serde_json::{Map, Value, json};
 
 use crate::process::Launch;
@@ -70,6 +70,15 @@ impl PermissionMode {
             RuntimeMode::Auto => Self::Auto,
             RuntimeMode::FullAccess => Self::BypassPermissions,
         }
+    }
+
+    /// Resolve the effective permission mode from `runtime_mode` and `interaction_mode`.
+    /// `ProviderInteractionMode::Plan` always enforces `PermissionMode::Plan` (read-only planning).
+    pub fn for_modes(mode: RuntimeMode, interaction_mode: Option<ProviderInteractionMode>) -> Self {
+        if matches!(interaction_mode, Some(ProviderInteractionMode::Plan)) {
+            return Self::Plan;
+        }
+        Self::for_runtime_mode(mode)
     }
 }
 
@@ -542,7 +551,13 @@ pub fn build_launch(
     }
     folds.append_system_prompt.retain(|text| !text.is_empty());
 
-    let permission_mode = folds.permission_mode.unwrap_or(request.permission_mode);
+    // Plan mode is always fail-closed: configured launchArgs (such as --dangerously-skip-permissions)
+    // must never widen a read-only Plan session or cause permission_mode mismatch relaunch loops.
+    let permission_mode = if request.permission_mode == PermissionMode::Plan {
+        PermissionMode::Plan
+    } else {
+        folds.permission_mode.unwrap_or(request.permission_mode)
+    };
     // When `CLAUDE_CODE_AUTO_COMPACT_WINDOW` is valid in the instance launch environment, fold
     // `{ autoCompactWindow: N, env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: "N" } }` into `--settings`
     // (preserving existing user `--settings` JSON keys), matching GOAT v1
@@ -1060,5 +1075,76 @@ mod host_identity_tests {
                 "expected {name} in HOST_RUNTIME_ENV_KEYS"
             );
         }
+    }
+
+    #[test]
+    fn plan_interaction_mode_overrides_full_access_runtime_mode() {
+        use super::PermissionMode;
+        use goat2_contracts::{ProviderInteractionMode, RuntimeMode};
+
+        assert_eq!(
+            PermissionMode::for_modes(RuntimeMode::FullAccess, Some(ProviderInteractionMode::Plan)),
+            PermissionMode::Plan
+        );
+        assert_eq!(
+            PermissionMode::for_modes(
+                RuntimeMode::FullAccess,
+                Some(ProviderInteractionMode::Default)
+            ),
+            PermissionMode::BypassPermissions
+        );
+        assert_eq!(
+            PermissionMode::for_modes(RuntimeMode::AutoAcceptEdits, None),
+            PermissionMode::AcceptEdits
+        );
+
+        let options = super::LaunchOptions {
+            launch_args: vec!["--dangerously-skip-permissions".into()],
+            ..super::LaunchOptions::default()
+        };
+        let model = super::CompiledModel::compile(&goat2_contracts::ModelSelection {
+            instance_id: "claudeAgent".into(),
+            model: "claude-opus-5-5".into(),
+            options: None,
+        });
+        let identity = super::SessionIdentity::New("sess-plan".into());
+        let (launch, _, effective) = super::build_launch(
+            &options,
+            &super::LaunchRequest {
+                cwd: "/tmp",
+                model: &model,
+                permission_mode: PermissionMode::Plan,
+                identity: &identity,
+                mcp_url: None,
+                subagents: super::SubagentPolicy::Default,
+            },
+        )
+        .expect("build_launch");
+        assert_eq!(effective, PermissionMode::Plan);
+        assert!(
+            launch
+                .args
+                .windows(2)
+                .any(|w| w[0] == "--permission-mode" && w[1] == "plan"),
+            "args must pass --permission-mode plan: {:?}",
+            launch.args
+        );
+    }
+
+    #[test]
+    fn claude_manifest_models_populate_context_window_and_modalities() {
+        let models = crate::probe::manifest_models(None);
+        assert!(!models.is_empty());
+        let opus = models
+            .iter()
+            .find(|m| m.slug == "claude-opus-5-5")
+            .expect("claude-opus-5-5 in manifest");
+        let caps = opus.capabilities.as_ref().expect("capabilities");
+        assert_eq!(caps.context_window_tokens, Some(1_000_000));
+        assert_eq!(caps.supports_reasoning, Some(true));
+        assert_eq!(caps.supports_fast_mode, Some(true));
+        let inputs = caps.input_modalities.as_ref().expect("input_modalities");
+        assert_eq!(inputs.image, Some(true));
+        assert_eq!(inputs.pdf, Some(true));
     }
 }

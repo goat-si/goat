@@ -36,6 +36,8 @@ pub struct RegistryAgentEngine {
     /// continuation tokens. Another instance, or this one under other settings or environment,
     /// never reads them.
     session_pages: Mutex<HashMap<String, BoundSessionPages>>,
+    /// Per-instance Plan mode support observed during the latest probe session.
+    plan_mode_supported: Mutex<HashMap<String, bool>>,
 }
 
 /// An instance's launch binding and the session pages listed under it.
@@ -63,6 +65,7 @@ impl RegistryAgentEngine {
             detached: Arc::default(),
             probing: Mutex::new(HashMap::new()),
             session_pages: Mutex::new(HashMap::new()),
+            plan_mode_supported: Mutex::new(HashMap::new()),
         })
     }
 
@@ -209,6 +212,7 @@ impl RegistryAgentEngine {
     /// Forget the instance's setup flags (it reads as not set up until its next probe).
     pub fn clear_instance_setup(&self, instance_id: &str) {
         lock(&self.setup).per_instance.remove(instance_id);
+        lock(&self.plan_mode_supported).remove(instance_id);
     }
 
     /// Forget all cached per-instance setup, advertised methods, active flows, and detached probes.
@@ -282,8 +286,11 @@ fn probe_inspection(inspection: Inspection) -> Option<ProbeInspection> {
 
 #[async_trait]
 impl EngineFactory for RegistryAgentEngine {
-    fn supports_plan_mode(&self, _: &ProviderProbeResult) -> bool {
-        true
+    fn supports_plan_mode(&self, probe: &ProviderProbeResult) -> bool {
+        if !probe.installed || probe.status != ServerProviderState::Ready {
+            return false;
+        }
+        lock(&self.plan_mode_supported).values().any(|&v| v)
     }
     async fn start(&self, spec: SessionSpec) -> Result<EngineHandle, EngineError> {
         self.start_gated(spec, None).await
@@ -744,6 +751,14 @@ impl RegistryAgentEngine {
         } else {
             !self.agent_id.is_empty()
         };
+        if let Some(probe) = &status.probe {
+            lock(&self.plan_mode_supported).insert(
+                target.instance_id.as_str().to_owned(),
+                probe.supports_plan_mode,
+            );
+        } else {
+            lock(&self.plan_mode_supported).remove(target.instance_id.as_str());
+        }
         self.note_setup(
             target.instance_id.as_str(),
             row.installed

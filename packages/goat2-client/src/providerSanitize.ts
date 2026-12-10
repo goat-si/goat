@@ -8,9 +8,16 @@
 // The phone used to keep any non-blank string there (javascript:, file:); the web never did.
 import type {
   AcpRegistryUrlAuthAction,
+  CatalogFreshness,
+  ModelInputModalities,
+  ModelOutputModalities,
+  ProviderAuthSource,
+  ProviderCapabilityManifest,
+  ProviderLoginState,
   ProviderOptionChoice,
   ProviderOptionDescriptor,
   ProviderSetup,
+  RuntimeMode,
   ServerProviderAuth,
   ServerProviderCli,
   ServerProviderModel,
@@ -171,6 +178,150 @@ function sanitizeAuthAction(raw: unknown, dropped: DroppedProviderFields): AcpRe
   };
 }
 
+const PROVIDER_LOGIN_STATES: ReadonlySet<string> = new Set<ProviderLoginState>([
+  "signed_in",
+  "api_key",
+  "logged_out",
+  "not_installed",
+  "error",
+]);
+
+const PROVIDER_AUTH_SOURCES: ReadonlySet<string> = new Set<ProviderAuthSource>([
+  "subscription_oauth",
+  "byok_api_key",
+  "cloud_iam",
+  "enterprise_gateway",
+  "local_offline",
+]);
+
+const RUNTIME_MODES: ReadonlySet<string> = new Set([
+  "approval-required",
+  "auto-accept-edits",
+  "auto",
+  "full-access",
+]);
+
+const CATALOG_FRESHNESS_STATES: ReadonlySet<string> = new Set<CatalogFreshness>([
+  "live",
+  "cached",
+  "curated_fallback",
+]);
+
+function sanitizeOptionalPositiveInt(
+  raw: unknown,
+  field: string,
+  dropped: DroppedProviderFields,
+): number | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw === "number" && Number.isSafeInteger(raw) && raw > 0) return raw;
+  dropped.push(field);
+  return undefined;
+}
+
+export function sanitizeCatalogFreshness(
+  raw: unknown,
+  dropped: DroppedProviderFields,
+): CatalogFreshness | undefined {
+  if (raw === undefined) return undefined;
+  if (typeof raw === "string" && CATALOG_FRESHNESS_STATES.has(raw)) {
+    return raw as CatalogFreshness;
+  }
+  dropped.push("catalogFreshness");
+  return undefined;
+}
+
+export function sanitizeProviderCapabilityManifest(
+  raw: unknown,
+  dropped: DroppedProviderFields,
+): ProviderCapabilityManifest | undefined {
+  if (raw === undefined) return undefined;
+  if (!isProviderRecord(raw)) {
+    dropped.push("capabilityManifest");
+    return undefined;
+  }
+  const loginState =
+    typeof raw.loginState === "string" && PROVIDER_LOGIN_STATES.has(raw.loginState)
+      ? (raw.loginState as ProviderLoginState)
+      : undefined;
+  let authSource: ProviderAuthSource | undefined;
+  if (raw.authSource !== undefined) {
+    if (typeof raw.authSource === "string" && PROVIDER_AUTH_SOURCES.has(raw.authSource)) {
+      authSource = raw.authSource as ProviderAuthSource;
+    } else {
+      dropped.push("capabilityManifest.authSource");
+    }
+  }
+  const planTier = sanitizeOptionalString(raw.planTier, "capabilityManifest.planTier", dropped);
+  const catalogFreshness =
+    typeof raw.catalogFreshness === "string" && CATALOG_FRESHNESS_STATES.has(raw.catalogFreshness)
+      ? (raw.catalogFreshness as CatalogFreshness)
+      : undefined;
+  const booleans = [
+    raw.planRequired,
+    raw.supportsPlanMode,
+    raw.supportsNativeCodeMode,
+    raw.supportsMcpTools,
+    raw.supportsSubagents,
+    raw.supportsModelSwitchInSession,
+    raw.supportsRuntimeModeSwitchInSession,
+    raw.supportsNativeResume,
+    raw.supportsActiveSteering,
+    raw.supportsFork,
+    raw.supportsImageInput,
+    raw.supportsAudioInput,
+    raw.supportsVideoInput,
+    raw.supportsPdfInput,
+    raw.supportsImageGeneration,
+    raw.supportsVideoGeneration,
+    raw.supportsWebSearch,
+  ];
+  if (
+    loginState === undefined ||
+    catalogFreshness === undefined ||
+    booleans.some((value) => typeof value !== "boolean") ||
+    !Array.isArray(raw.supportedRuntimeModes)
+  ) {
+    dropped.push("capabilityManifest");
+    return undefined;
+  }
+  const supportedRuntimeModes = raw.supportedRuntimeModes.filter(
+    (mode): mode is RuntimeMode => typeof mode === "string" && RUNTIME_MODES.has(mode),
+  );
+  if (supportedRuntimeModes.length !== raw.supportedRuntimeModes.length) {
+    dropped.push("capabilityManifest.supportedRuntimeModes");
+  }
+  const maxContextWindowTokens = sanitizeOptionalPositiveInt(
+    raw.maxContextWindowTokens,
+    "capabilityManifest.maxContextWindowTokens",
+    dropped,
+  );
+  return {
+    loginState,
+    ...(authSource !== undefined ? { authSource } : {}),
+    ...(planTier !== undefined ? { planTier } : {}),
+    planRequired: raw.planRequired as boolean,
+    catalogFreshness,
+    supportsPlanMode: raw.supportsPlanMode as boolean,
+    supportsNativeCodeMode: raw.supportsNativeCodeMode as boolean,
+    supportsMcpTools: raw.supportsMcpTools as boolean,
+    supportsSubagents: raw.supportsSubagents as boolean,
+    supportsModelSwitchInSession: raw.supportsModelSwitchInSession as boolean,
+    supportsRuntimeModeSwitchInSession: raw.supportsRuntimeModeSwitchInSession as boolean,
+    supportsNativeResume: raw.supportsNativeResume as boolean,
+    supportsActiveSteering: raw.supportsActiveSteering as boolean,
+    supportsFork: raw.supportsFork as boolean,
+    supportsImageInput: raw.supportsImageInput as boolean,
+    supportsAudioInput: raw.supportsAudioInput as boolean,
+    supportsVideoInput: raw.supportsVideoInput as boolean,
+    supportsPdfInput: raw.supportsPdfInput as boolean,
+    supportsImageGeneration: raw.supportsImageGeneration as boolean,
+    supportsVideoGeneration: raw.supportsVideoGeneration as boolean,
+    supportsWebSearch: raw.supportsWebSearch as boolean,
+    ...(maxContextWindowTokens !== undefined ? { maxContextWindowTokens } : {}),
+    supportedRuntimeModes,
+  };
+}
+
 /** probe.auth without its status (each caller validates or passes the status through itself). */
 export function sanitizeProviderAuthFields(
   raw: Record<string, unknown>,
@@ -185,6 +336,25 @@ export function sanitizeProviderAuthFields(
   const action = sanitizeAuthAction(raw.action, dropped);
   const canLogout = sanitizeOptionalBoolean(raw.canLogout, "auth.canLogout", dropped);
   const subscriptionSharing = sanitizeOptionalBoolean(raw.subscriptionSharing, "auth.subscriptionSharing", dropped);
+  let loginState: ProviderLoginState | undefined;
+  if (raw.loginState !== undefined) {
+    if (typeof raw.loginState === "string" && PROVIDER_LOGIN_STATES.has(raw.loginState)) {
+      loginState = raw.loginState as ProviderLoginState;
+    } else {
+      dropped.push("auth.loginState");
+    }
+  }
+  let source: ProviderAuthSource | undefined;
+  if (raw.source !== undefined) {
+    if (typeof raw.source === "string" && PROVIDER_AUTH_SOURCES.has(raw.source)) {
+      source = raw.source as ProviderAuthSource;
+    } else {
+      dropped.push("auth.source");
+    }
+  }
+  const planTier = sanitizeOptionalString(raw.planTier, "auth.planTier", dropped);
+  const planRequired = sanitizeOptionalBoolean(raw.planRequired, "auth.planRequired", dropped);
+  const expired = sanitizeOptionalBoolean(raw.expired, "auth.expired", dropped);
   return {
     ...(type !== undefined ? { type } : {}),
     ...(label !== undefined ? { label } : {}),
@@ -195,6 +365,11 @@ export function sanitizeProviderAuthFields(
     ...(profileId !== undefined ? { profileId } : {}),
     ...(workspaceId !== undefined ? { workspaceId } : {}),
     ...(endpoint !== undefined ? { endpoint } : {}),
+    ...(loginState !== undefined ? { loginState } : {}),
+    ...(source !== undefined ? { source } : {}),
+    ...(planTier !== undefined ? { planTier } : {}),
+    ...(planRequired !== undefined ? { planRequired } : {}),
+    ...(expired !== undefined ? { expired } : {}),
   };
 }
 
@@ -291,6 +466,69 @@ function sanitizeVideoInputCapabilities(
   return { maxBytes, maxTotalBytes, mimeTypes };
 }
 
+function sanitizeInputModalities(
+  raw: unknown,
+  dropped: DroppedProviderFields,
+): ModelInputModalities | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (!isProviderRecord(raw)) {
+    dropped.push("models.capabilities.inputModalities");
+    return undefined;
+  }
+  const image = sanitizeOptionalBoolean(raw.image, "models.capabilities.inputModalities.image", dropped);
+  const audio = sanitizeOptionalBoolean(raw.audio, "models.capabilities.inputModalities.audio", dropped);
+  const video = sanitizeOptionalBoolean(raw.video, "models.capabilities.inputModalities.video", dropped);
+  const pdf = sanitizeOptionalBoolean(raw.pdf, "models.capabilities.inputModalities.pdf", dropped);
+  if (image === undefined && audio === undefined && video === undefined && pdf === undefined) {
+    return undefined;
+  }
+  return {
+    ...(image !== undefined ? { image } : {}),
+    ...(audio !== undefined ? { audio } : {}),
+    ...(video !== undefined ? { video } : {}),
+    ...(pdf !== undefined ? { pdf } : {}),
+  };
+}
+
+function sanitizeOutputModalities(
+  raw: unknown,
+  dropped: DroppedProviderFields,
+): ModelOutputModalities | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (!isProviderRecord(raw)) {
+    dropped.push("models.capabilities.outputModalities");
+    return undefined;
+  }
+  const text = sanitizeOptionalBoolean(raw.text, "models.capabilities.outputModalities.text", dropped);
+  const imageGen = sanitizeOptionalBoolean(raw.imageGen, "models.capabilities.outputModalities.imageGen", dropped);
+  const imageEdit = sanitizeOptionalBoolean(raw.imageEdit, "models.capabilities.outputModalities.imageEdit", dropped);
+  const videoGen = sanitizeOptionalBoolean(raw.videoGen, "models.capabilities.outputModalities.videoGen", dropped);
+  const videoEdit = sanitizeOptionalBoolean(raw.videoEdit, "models.capabilities.outputModalities.videoEdit", dropped);
+  const audioRealtime = sanitizeOptionalBoolean(
+    raw.audioRealtime,
+    "models.capabilities.outputModalities.audioRealtime",
+    dropped,
+  );
+  if (
+    text === undefined &&
+    imageGen === undefined &&
+    imageEdit === undefined &&
+    videoGen === undefined &&
+    videoEdit === undefined &&
+    audioRealtime === undefined
+  ) {
+    return undefined;
+  }
+  return {
+    ...(text !== undefined ? { text } : {}),
+    ...(imageGen !== undefined ? { imageGen } : {}),
+    ...(imageEdit !== undefined ? { imageEdit } : {}),
+    ...(videoGen !== undefined ? { videoGen } : {}),
+    ...(videoEdit !== undefined ? { videoEdit } : {}),
+    ...(audioRealtime !== undefined ? { audioRealtime } : {}),
+  };
+}
+
 function sanitizeModelCapabilities(raw: unknown, dropped: DroppedProviderFields): ServerProviderModel["capabilities"] {
   if (raw === null || raw === undefined) return null;
   if (!isProviderRecord(raw)) {
@@ -298,15 +536,80 @@ function sanitizeModelCapabilities(raw: unknown, dropped: DroppedProviderFields)
     return null;
   }
   const videoInput = sanitizeVideoInputCapabilities(raw.videoInput, dropped);
-  if (raw.optionDescriptors === undefined) {
-    return videoInput !== undefined ? { videoInput } : {};
+  const contextWindowTokens = sanitizeOptionalPositiveInt(
+    raw.contextWindowTokens,
+    "models.capabilities.contextWindowTokens",
+    dropped,
+  );
+  const maxOutputTokens = sanitizeOptionalPositiveInt(
+    raw.maxOutputTokens,
+    "models.capabilities.maxOutputTokens",
+    dropped,
+  );
+  const inputModalities = sanitizeInputModalities(raw.inputModalities, dropped);
+  const outputModalities = sanitizeOutputModalities(raw.outputModalities, dropped);
+  const supportsReasoning = sanitizeOptionalBoolean(
+    raw.supportsReasoning,
+    "models.capabilities.supportsReasoning",
+    dropped,
+  );
+  const supportsAdaptiveThinking = sanitizeOptionalBoolean(
+    raw.supportsAdaptiveThinking,
+    "models.capabilities.supportsAdaptiveThinking",
+    dropped,
+  );
+  const supportsFastMode = sanitizeOptionalBoolean(
+    raw.supportsFastMode,
+    "models.capabilities.supportsFastMode",
+    dropped,
+  );
+  const supportsWebSearch = sanitizeOptionalBoolean(
+    raw.supportsWebSearch,
+    "models.capabilities.supportsWebSearch",
+    dropped,
+  );
+  const supportsMultiAgent = sanitizeOptionalBoolean(
+    raw.supportsMultiAgent,
+    "models.capabilities.supportsMultiAgent",
+    dropped,
+  );
+  const retirementAt = sanitizeOptionalString(
+    raw.retirementAt,
+    "models.capabilities.retirementAt",
+    dropped,
+  );
+  const upgradeTargetSlug = sanitizeOptionalString(
+    raw.upgradeTargetSlug,
+    "models.capabilities.upgradeTargetSlug",
+    dropped,
+  );
+  let optionDescriptors: ProviderOptionDescriptor[] | undefined;
+  if (raw.optionDescriptors !== undefined) {
+    if (Array.isArray(raw.optionDescriptors)) {
+      optionDescriptors = sanitizeProviderList(
+        raw.optionDescriptors,
+        sanitizeProviderOptionDescriptor,
+        dropped,
+      );
+    } else {
+      dropped.push(DESCRIPTOR);
+    }
   }
-  if (!Array.isArray(raw.optionDescriptors)) {
-    dropped.push(DESCRIPTOR);
-    return videoInput !== undefined ? { videoInput } : {};
-  }
-  const optionDescriptors = sanitizeProviderList(raw.optionDescriptors, sanitizeProviderOptionDescriptor, dropped);
-  return videoInput !== undefined ? { optionDescriptors, videoInput } : { optionDescriptors };
+  return {
+    ...(optionDescriptors !== undefined ? { optionDescriptors } : {}),
+    ...(videoInput !== undefined ? { videoInput } : {}),
+    ...(contextWindowTokens !== undefined ? { contextWindowTokens } : {}),
+    ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
+    ...(inputModalities !== undefined ? { inputModalities } : {}),
+    ...(outputModalities !== undefined ? { outputModalities } : {}),
+    ...(supportsReasoning !== undefined ? { supportsReasoning } : {}),
+    ...(supportsAdaptiveThinking !== undefined ? { supportsAdaptiveThinking } : {}),
+    ...(supportsFastMode !== undefined ? { supportsFastMode } : {}),
+    ...(supportsWebSearch !== undefined ? { supportsWebSearch } : {}),
+    ...(supportsMultiAgent !== undefined ? { supportsMultiAgent } : {}),
+    ...(retirementAt !== undefined ? { retirementAt } : {}),
+    ...(upgradeTargetSlug !== undefined ? { upgradeTargetSlug } : {}),
+  };
 }
 
 /** One model: slug and isCustom required; a blank name falls back to the slug. */

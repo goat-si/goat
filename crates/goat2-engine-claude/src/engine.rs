@@ -612,7 +612,10 @@ async fn start_session_parts(
         .unwrap_or_else(|| spec.engine.provider_instance_id.to_string());
     let mut model = CompiledModel::compile(&spec.engine.model_selection);
     apply_instance_model_route(&model_routes, &provider_instance_id, &mut model);
-    let permission_mode = PermissionMode::for_runtime_mode(spec.engine.runtime_mode);
+    let permission_mode = PermissionMode::for_modes(
+        spec.engine.runtime_mode,
+        spec.engine.interaction_mode.clone(),
+    );
     let (events, events_rx) = mpsc::unbounded_channel();
     let mut extra_secret_needles: Vec<String> = spec
         .external_mcp_servers

@@ -112,4 +112,49 @@ describe("images the agent viewed in the mobile feed", () => {
     expect(viewedImages(true)).toEqual([]);
     expect(viewedImages(true, new Set([runId]))).toEqual([{ after: "work-toggle", paths }]);
   });
+
+  it("promotes Cursor generateImage and Antigravity image-generator tool output images inline", () => {
+    const genItems: OrchestrationV2ProjectedTurnItem[] = [
+      {
+        ...base("prompt-gen", 0),
+        type: "user_message",
+        messageId: MessageId.make("prompt-gen"),
+        text: "Generate two images",
+        attachments: [],
+        inputIntent: "turn_start",
+        createdBy: "user",
+        creationSource: "mobile",
+      },
+      {
+        ...base("cursor-img", 1),
+        type: "dynamic_tool",
+        toolName: "generateImage",
+        title: "Cursor image",
+        outputOmitted: true,
+      },
+      {
+        ...base("agy-img", 2),
+        type: "dynamic_tool",
+        toolName: "image-generator",
+        title: "Antigravity image",
+        outputOmitted: true,
+      },
+    ].map((item, position) => projected(item as OrchestrationV2TurnItem, position));
+
+    const feed = deriveThreadFeedPresentation(
+      buildThreadFeed(genItems),
+      { runId, status: "running", startedAt: at(0), completedAt: null },
+      new Set(),
+      new Set(),
+      at(0),
+    );
+    const viewed = feed.find((entry) => entry.type === "viewed-images");
+    expect(viewed?.type).toBe("viewed-images");
+    if (viewed?.type === "viewed-images") {
+      expect(viewed.toolImages?.map((img) => img.label)).toEqual([
+        "Cursor image",
+        "Antigravity image",
+      ]);
+    }
+  });
 });

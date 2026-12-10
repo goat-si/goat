@@ -214,7 +214,7 @@ impl EngineFactory for ClaudeEngineFactory {
             &launch,
             &engine.cwd,
             &compiled,
-            PermissionMode::for_runtime_mode(engine.runtime_mode.clone()),
+            PermissionMode::for_modes(engine.runtime_mode.clone(), engine.interaction_mode.clone()),
             &session.id,
         )
         .map_err(EngineError::StartFailed)?;

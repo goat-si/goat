@@ -150,6 +150,8 @@ pub(super) fn failed(
         status: ServerProviderState::Error,
         auth: auth(ServerProviderAuthStatus::Unknown),
         models: Vec::new(),
+        catalog_freshness: None,
+        catalog_fetched_at: None,
         checked_at,
         message: Some(message),
     }

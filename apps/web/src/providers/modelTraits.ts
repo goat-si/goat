@@ -14,7 +14,9 @@ export const REASONING_EFFORT_OPTION_IDS: ReadonlyArray<string> = [
   "reasoning",
   "variant",
   "reasoning_effort",
+  "thinking",
   "thinking_level",
+  "thinkingLevel",
   "thought_level",
 ];
 const REASONING_SELECT_DESCRIPTOR_IDS = new Set(REASONING_EFFORT_OPTION_IDS);

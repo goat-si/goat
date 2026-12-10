@@ -142,6 +142,24 @@ impl Providers {
                 continue;
             };
             let mut probe = sanitize_probe(probe.clone());
+            // Hydrate last-known models from the disk catalog cache for settled non-live rows
+            // (unauthenticated, disabled, not-installed, or cold-start) without touching transient
+            // CHECKING / CHECK_TIMED_OUT markers.
+            if probe.models.is_empty()
+                && !refresh::holds_no_result(&probe)
+                && let Some(cached) = state.catalog_cache.get(&instance.instance_id)
+                && !cached.models.is_empty()
+            {
+                probe.models = cached.models.clone();
+                probe.catalog_freshness = Some(goat2_contracts::CatalogFreshness::Cached);
+                probe.catalog_fetched_at = Some(cached.fetched_at.clone());
+            } else if !probe.models.is_empty() && probe.catalog_freshness.is_none() {
+                probe.catalog_freshness = Some(if probe.status == ServerProviderState::Ready {
+                    goat2_contracts::CatalogFreshness::Live
+                } else {
+                    goat2_contracts::CatalogFreshness::CuratedFallback
+                });
+            }
             let own_skills = probe.skills.take();
             let machine_skills = state.host_skills.get(&instance.instance_id);
             probe.skills = row_skills(
@@ -179,6 +197,12 @@ impl Providers {
                     expires_at: None,
                 });
             }
+            probe.auth.source =
+                capability_manifest::derive_auth_source(&instance.driver, &probe.auth);
+            probe.auth.login_state = Some(capability_manifest::derive_login_state(
+                &probe,
+                &instance.driver,
+            ));
             let workspace_snapshots =
                 state
                     .workspaces
@@ -240,6 +264,13 @@ impl Providers {
                 &probe,
                 host.plan_mode_enabled(),
             );
+            let capabilities = factory.capabilities();
+            let capability_manifest = Some(capability_manifest::build_capability_manifest(
+                &instance.driver,
+                &capabilities,
+                &probe,
+                &plan_mode,
+            ));
             let usage = wire_usage_in(state, &instance.instance_id, &instance.driver, &probe);
             let install = (state.installs.get(&instance.driver).cloned())
                 .or_else(|| self.managed_install_state(instance, &probe));
@@ -254,7 +285,8 @@ impl Providers {
                 enabled: instance.enabled,
                 acp_agent_id: trim_non_empty_opt(instance.acp_agent_id.clone()),
                 setup: Some(self.setup_of(instance, factory.as_ref())),
-                capabilities: factory.capabilities(),
+                capabilities,
+                capability_manifest,
                 probe,
                 auth_flow: state.auth.get(&instance.instance_id).cloned(),
                 install,
@@ -306,10 +338,7 @@ impl Providers {
                 code_mode_note: {
                     let mode = settings::code_mode_of(&instance.config);
                     if mode == goat2_contracts::ProviderCodeMode::Auto {
-                        if matches!(
-                            instance.driver.as_str(),
-                            "codex" | "opencode" | "opencode2" | "pi"
-                        ) {
+                        if capability_manifest::supports_native_code_mode(&instance.driver) {
                             Some("Native Code Mode active".to_owned())
                         } else {
                             host.sandbox_gate_reason()

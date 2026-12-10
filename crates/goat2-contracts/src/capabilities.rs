@@ -282,3 +282,44 @@ pub struct IdentityCapabilities {
     pub native_item_ids: NativeRefStrength,
     pub native_request_ids: NativeRefStrength,
 }
+
+/// Unified capability & login-readiness manifest for a provider instance across Host, MCP, Web, and Mobile.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderCapabilityManifest {
+    pub login_state: crate::probe::ProviderLoginState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub auth_source: Option<crate::probe::ProviderAuthSource>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub plan_tier: Option<String>,
+    pub plan_required: bool,
+    pub catalog_freshness: crate::probe::CatalogFreshness,
+    pub supports_plan_mode: bool,
+    pub supports_native_code_mode: bool,
+    pub supports_mcp_tools: bool,
+    pub supports_subagents: bool,
+    pub supports_model_switch_in_session: bool,
+    pub supports_runtime_mode_switch_in_session: bool,
+    pub supports_native_resume: bool,
+    pub supports_active_steering: bool,
+    pub supports_fork: bool,
+    pub supports_image_input: bool,
+    pub supports_audio_input: bool,
+    pub supports_video_input: bool,
+    pub supports_pdf_input: bool,
+    pub supports_image_generation: bool,
+    pub supports_video_generation: bool,
+    pub supports_web_search: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::serde_util::safe_u64_opt"
+    )]
+    #[ts(optional, type = "number")]
+    #[schemars(with = "Option<u64>")]
+    pub max_context_window_tokens: Option<u64>,
+    #[serde(default)]
+    pub supported_runtime_modes: Vec<crate::model::RuntimeMode>,
+}

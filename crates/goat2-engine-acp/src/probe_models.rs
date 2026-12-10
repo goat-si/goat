@@ -921,6 +921,8 @@ mod tests {
                 goat2_contracts::ServerProviderAuthStatus::Unknown,
             ),
             models: vec![a, built_in_model("b", "B")],
+            catalog_freshness: None,
+            catalog_fetched_at: None,
             checked_at: "t".into(),
             message: Some("old".into()),
         };

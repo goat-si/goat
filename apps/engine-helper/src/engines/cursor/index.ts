@@ -194,6 +194,7 @@ function buildProbeAuth(
   if (resolved.source === "browser") {
     return {
       status: "authenticated",
+      source: "subscription_oauth",
       type: "browser",
       label: "Cursor account",
       ...(email ? { email } : {}),
@@ -203,6 +204,7 @@ function buildProbeAuth(
   if (resolved.source === "keychain") {
     return {
       status: "authenticated",
+      source: "subscription_oauth",
       type: "keychain",
       label: "Cursor account",
       ...(email ? { email } : {}),
@@ -211,6 +213,7 @@ function buildProbeAuth(
   }
   return {
     status: "authenticated",
+    source: "byok_api_key",
     type: "api-key",
     label: keyName ? `Cursor API key (${keyName})` : "Cursor API key",
     ...(email ? { email } : {}),
@@ -829,7 +832,7 @@ async function probeCursorStatus(params: ProbeParams, host: EngineHost): Promise
             installed: true,
             version: CURSOR_SDK_VERSION,
             status: "error",
-            auth: { status: "unauthenticated", canLogout: resolved.canLogout },
+            auth: { status: "unauthenticated", expired: true, canLogout: resolved.canLogout },
             models: [],
             checkedAt,
             message,
@@ -844,7 +847,7 @@ async function probeCursorStatus(params: ProbeParams, host: EngineHost): Promise
             installed: true,
             version: CURSOR_SDK_VERSION,
             status: "error",
-            auth: { status: "unknown", canLogout: resolved.canLogout },
+            auth: { status: "unknown", planRequired: true, canLogout: resolved.canLogout },
             models: [],
             checkedAt,
             message,

@@ -301,3 +301,87 @@ it("groups models by provider with a sign-in dot, and says why an enabled provid
   providersNow = allProviders;
   await act(async () => root.unmount());
 });
+
+it("renders Pi thinking reasoning selector and extra non-reasoning controls symmetrically", async () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  providersNow = allProviders.map((provider) =>
+    provider.instanceId === "pi"
+      ? {
+          ...provider,
+          models: [
+            {
+              slug: "default",
+              name: "Pi settings model",
+              isCustom: false,
+              isDefault: true,
+              capabilities: {
+                optionDescriptors: [
+                  {
+                    type: "select",
+                    id: "thinking",
+                    label: "Thinking",
+                    currentValue: "medium",
+                    options: [
+                      { id: "off", label: "Off" },
+                      { id: "medium", label: "Medium", isDefault: true },
+                      { id: "high", label: "High" },
+                    ],
+                  },
+                  {
+                    type: "boolean",
+                    id: "fastMode",
+                    label: "Fast Mode",
+                    currentValue: false,
+                  },
+                ],
+              },
+            },
+          ],
+        }
+      : provider,
+  );
+  const onChange = vi.fn();
+  const current: ModelSelection = {
+    instanceId: ProviderInstanceId.make("pi"),
+    model: "default",
+    options: [{ id: "thinking", value: "medium" }],
+  };
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  await act(async () =>
+    root.render(<MobileNewBotModel environmentId={envId} model={current} onChange={onChange} />),
+  );
+
+  const thinkingGroup = container.querySelector('[role="radiogroup"][aria-label="Thinking"]');
+  expect(thinkingGroup).not.toBeNull();
+  const highBtn = [...(thinkingGroup?.querySelectorAll('button[role="radio"]') ?? [])].find(
+    (b) => b.getAttribute("aria-label") === "High",
+  ) as HTMLButtonElement | undefined;
+  expect(highBtn).toBeDefined();
+  await act(async () => {
+    highBtn?.click();
+  });
+  expect(onChange).toHaveBeenCalledWith(
+    expect.objectContaining({
+      instanceId: "pi",
+      model: "default",
+      options: expect.arrayContaining([{ id: "thinking", value: "high" }]),
+    }),
+  );
+
+  const fastSwitch = container.querySelector(
+    'button[role="switch"][aria-label="Fast Mode"]',
+  ) as HTMLButtonElement | null;
+  expect(fastSwitch).not.toBeNull();
+  await act(async () => {
+    fastSwitch?.click();
+  });
+  expect(onChange).toHaveBeenCalledWith(
+    expect.objectContaining({
+      options: expect.arrayContaining([{ id: "fastMode", value: true }]),
+    }),
+  );
+
+  providersNow = allProviders;
+  await act(async () => root.unmount());
+});

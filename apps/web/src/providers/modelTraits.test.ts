@@ -1,7 +1,7 @@
 // v1 composer traits label (packages/client-runtime/src/modelTraits.ts buildTraitsTriggerDisplay @916b5ccc1b2) and
 // withImplicitFastModeDefault (packages/shared/src/model.ts), on the wire descriptors the providers frame carries.
 import { describe, expect, it } from "vitest";
-import { composerTraitsLabel, descriptorsWithSelection, modelSelectionsEqual, traitsTriggerLabel, withImplicitFastModeDefault, type ProviderOptionDescriptor } from "./modelTraits.ts";
+import { composerTraitsLabel, descriptorsWithSelection, findReasoningDescriptor, isReasoningSelect, modelSelectionsEqual, traitsTriggerLabel, withImplicitFastModeDefault, type ProviderOptionDescriptor } from "./modelTraits.ts";
 
 const effort: ProviderOptionDescriptor = { type: "select", id: "reasoningEffort", label: "Reasoning", currentValue: "high",
   options: [{ id: "low", label: "Low" }, { id: "high", label: "High", isDefault: true }] };
@@ -86,5 +86,23 @@ describe("modelSelectionsEqual (canonical order-insensitive equality)", () => {
         { instanceId: "codex", model: "m", options: [{ id: "a", value: "1" }, { id: "b", value: "2" }] },
       ),
     ).toBe(false);
+  });
+});
+
+describe("Pi thinking reasoning descriptor symmetry", () => {
+  it("recognizes Pi thinking select descriptor as a reasoning slider control", () => {
+    const piThinking: ProviderOptionDescriptor = {
+      type: "select",
+      id: "thinking",
+      label: "Thinking",
+      options: [
+        { id: "off", label: "Off" },
+        { id: "medium", label: "Medium", isDefault: true },
+        { id: "high", label: "High" },
+      ],
+    };
+    expect(isReasoningSelect(piThinking)).toBe(true);
+    expect(findReasoningDescriptor([piThinking])?.id).toBe("thinking");
+    expect(label([piThinking], [{ id: "thinking", value: "high" }])).toBe("High");
   });
 });

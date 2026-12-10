@@ -349,7 +349,8 @@ impl Shared {
                     .unread_tool_calls
                     .has(session.as_deref().unwrap_or_default(), id)
             });
-            let plan = is_plan_session_mode(state.modes.as_ref(), &state.config_options);
+            let plan = is_plan_session_mode(state.modes.as_ref(), &state.config_options)
+                || state.interaction_mode == Some(goat2_contracts::ProviderInteractionMode::Plan);
             (
                 auto_accept_policy_request(&params, kind.as_deref(), paths.as_ref(), unread),
                 plan,

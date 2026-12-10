@@ -636,7 +636,7 @@ pub fn safe_process_cwd() -> Option<PathBuf> {
 pub fn create_model_capabilities(descriptors: Vec<ProviderOptionDescriptor>) -> ModelCapabilities {
     ModelCapabilities {
         option_descriptors: Some(descriptors),
-        video_input: None,
+        ..Default::default()
     }
 }
 
@@ -664,18 +664,7 @@ pub fn built_in_model(slug: impl Into<String>, name: impl Into<String>) -> Serve
 
 /// `ServerProviderAuth` with only a status.
 pub fn auth_status(status: ServerProviderAuthStatus) -> ServerProviderAuth {
-    ServerProviderAuth {
-        status,
-        auth_type: None,
-        label: None,
-        email: None,
-        can_logout: None,
-        subscription_sharing: None,
-        profile_id: None,
-        workspace_id: None,
-        endpoint: None,
-        action: None,
-    }
+    ServerProviderAuth::with_status(status)
 }
 
 /// v1 `CustomModelDefinition`.
