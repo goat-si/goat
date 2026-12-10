@@ -52,3 +52,18 @@ One round, `gpt-6.1-terra` high, at `33f563ef0f`: PASS, no P0/P1. Fix-forward P2
 
 NOT RUN: mobile simulator proof (no production file under `apps/mobile/` changed; only the Hermes guard test).
 NOT RUN: full CI suite (`scripts/ci-full.sh`), batch-only by policy.
+
+## CI round on the PR (after #5110 and #5111 landed)
+
+- Merged origin/goat2 (`97315b2ae3`) once more; `python3 scripts/v1-lift.py --check` still reported 0 problems.
+- Repo Hygiene failed in `scripts/test-v1-lift.sh`, not in the check: its drift fixture was
+  `packages/v1/source-control-github/src/shared/icon.ts`, which this change turned into an adapted wrapper, so the harness got
+  "adapted file differs from recorded SHA-256" where it expects "lifted file differs from v1". The fixture is now the verbatim
+  `packages/v1/contracts/src/sourceControl.ts`, which outlives Step 6. `bash scripts/test-v1-lift.sh` reproduced the failure
+  before the fix and prints "test-v1-lift: ok" after it.
+- `apps/web/src/v1/seam/components/pullRequest/LinkPullRequestDialog.tsx` changed one import (registry from
+  `@goat2/client/forge-definitions`), so the PR carries UI evidence: the web prototype (`pnpm --filter @goat2/web dev`) with
+  the Link pull request dialog reading a pasted GitLab merge request URL as `gitlab.com/gitlab-org/gitlab #123456`
+  (`scripts/pr-evidence-upload.sh`).
+- Re-run on the merged head: `pnpm -r typecheck` 0, `pnpm check:ratchets` 0 (`goat2-client-impure-imports` 0 / 0),
+  `pnpm check:parity` 0 findings, `node scripts/check-discipline.ts origin/goat2 HEAD` 0 findings.
