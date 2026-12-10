@@ -8,36 +8,47 @@ fn text<'a>(value: &'a Value, keys: &[&str]) -> Option<&'a str> {
         .find_map(|key| value.get(*key).and_then(Value::as_str))
 }
 
-/// Build an answered envelope with `answers` keyed by question id and selected option ids.
-/// The precise Cursor payload is unverified locally. GOAT may return labels, so translate them
-/// back to the corresponding ids.
+/// Build Cursor's answered envelope: one `{questionId, selectedOptionIds, freeformText?}` entry per
+/// answered question, in question order (`AskQuestionResult.Answer` in `@cursor/sdk` 1.5.7:
+/// `question_id`, `selected_option_ids`, `freeform_text`). GOAT may return labels, so they are
+/// translated back to option ids; text that names no option is what the user typed and travels as
+/// `freeformText` instead of being dropped.
 fn answer(questions: &[UserInputQuestion], answers: Option<&Map<String, Value>>) -> Value {
     let Some(answers) = answers else {
         return json!({"outcome":{"outcome":"cancelled"}});
     };
-    let mut result = Map::new();
+    let mut result = Vec::new();
     for question in questions {
         let Some(value) = answers.get(&question.id) else {
             continue;
         };
         let values: Vec<&str> = match value {
             Value::Array(items) => items.iter().filter_map(Value::as_str).collect(),
-            Value::String(s) => vec![s],
+            Value::String(s) => vec![s.as_str()],
             _ => Vec::new(),
         };
-        let ids: Vec<String> = values
-            .iter()
-            .filter_map(|value| {
-                question
-                    .options
-                    .iter()
-                    .find(|option| {
-                        option.label == *value || option.value.as_deref() == Some(*value)
-                    })
-                    .map(|option| option.value.clone().unwrap_or_else(|| option.label.clone()))
-            })
-            .collect();
-        result.insert(question.id.clone(), json!(ids));
+        let mut ids: Vec<String> = Vec::new();
+        let mut typed: Vec<&str> = Vec::new();
+        for value in values {
+            let picked = question
+                .options
+                .iter()
+                .find(|option| option.label == value || option.value.as_deref() == Some(value));
+            match picked {
+                Some(option) => {
+                    ids.push(option.value.clone().unwrap_or_else(|| option.label.clone()));
+                }
+                None if !value.trim().is_empty() => typed.push(value),
+                None => {}
+            }
+        }
+        let mut entry = Map::new();
+        entry.insert("questionId".into(), json!(question.id));
+        entry.insert("selectedOptionIds".into(), json!(ids));
+        if !typed.is_empty() {
+            entry.insert("freeformText".into(), json!(typed.join("\n")));
+        }
+        result.push(Value::Object(entry));
     }
     json!({"outcome":{"outcome":"answered", "answers":result}})
 }

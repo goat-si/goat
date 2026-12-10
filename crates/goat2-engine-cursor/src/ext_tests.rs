@@ -15,12 +15,39 @@ fn asks_with_option_ids_and_supports_cancel() {
     let answers = json!({"q":["Alpha", "b"]});
     assert_eq!(
         answer(answers.as_object()),
-        json!({"outcome":{"outcome":"answered","answers":{"q":["a","b"]}}})
+        json!({"outcome":{"outcome":"answered","answers":[{"questionId":"q","selectedOptionIds":["a","b"]}]}})
     );
     let ExtRequest::AskUser { answer, .. } = request("cursor/ask_question", &params) else {
         panic!("not a question")
     };
     assert_eq!(answer(None), json!({"outcome":{"outcome":"cancelled"}}));
+}
+
+/// Cursor's `AskQuestionResult.Answer` (`@cursor/sdk` 1.5.7 proto: `question_id`,
+/// `selected_option_ids`, `freeform_text`) is a list entry per question, and typed text the user
+/// wrote instead of picking an option travels as `freeformText` rather than being dropped.
+#[test]
+fn answers_are_a_list_in_question_order_and_keep_free_text() {
+    let params = json!({"toolCallId":"t","questions":[
+        {"id":"scope","prompt":"Which scope?","options":[{"id":"workspace","label":"Workspace"},{"id":"session","label":"Session"}]},
+        {"id":"name","prompt":"Branch name?","options":[]},
+        {"id":"skipped","prompt":"Unanswered","options":[{"id":"x","label":"X"}]}
+    ]});
+    let ExtRequest::AskUser {
+        questions, answer, ..
+    } = request("cursor/ask_question", &params)
+    else {
+        panic!("not a question")
+    };
+    assert_ne!(questions[1].allow_custom_answer, Some(false));
+    let answers = json!({"name":"feature/wave4", "scope":["Session", "only this repo"]});
+    assert_eq!(
+        answer(answers.as_object()),
+        json!({"outcome":{"outcome":"answered","answers":[
+            {"questionId":"scope","selectedOptionIds":["session"],"freeformText":"only this repo"},
+            {"questionId":"name","selectedOptionIds":[],"freeformText":"feature/wave4"}
+        ]}})
+    );
 }
 
 #[test]
