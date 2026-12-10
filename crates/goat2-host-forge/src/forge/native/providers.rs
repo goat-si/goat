@@ -13,6 +13,7 @@ mod forgejo;
 mod gitcafe;
 mod github;
 mod gitlab;
+mod v1_bridge;
 
 pub(super) fn build(
     provider: NativeProvider,
