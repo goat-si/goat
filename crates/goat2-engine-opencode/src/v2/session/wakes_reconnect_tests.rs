@@ -185,6 +185,7 @@ async fn fake_reconnected(fake: &Fake) -> bool {
         if fake.count("reconnect") >= 1 {
             return true;
         }
+        // discipline-allow: test-fixed-sleep bounded poll (10 s) for the fake server's reconnect count
         tokio::time::sleep(std::time::Duration::from_millis(25)).await;
     }
     false

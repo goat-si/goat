@@ -366,6 +366,7 @@ pub(super) async fn fake_wait(fake: &Fake, method: &str, count: usize) -> bool {
         if fake.count(method) >= count {
             return true;
         }
+        // discipline-allow: test-fixed-sleep bounded poll (10 s) for the fake server's request count
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
     false

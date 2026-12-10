@@ -41,7 +41,17 @@ async fn bounded_returns_the_value_times_out_and_follows_its_parent() {
             .await
         }
     });
-    tokio::time::sleep(Duration::from_millis(10)).await;
+    // Bounded poll until the operation runs (it records its own signal), then abort the parent.
+    for _ in 0..400 {
+        if child_signal.lock().unwrap().is_some() {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert!(
+        child_signal.lock().unwrap().is_some(),
+        "the operation started"
+    );
     parent.abort();
     assert_eq!(running.await.unwrap(), Err(Cancelled));
     // The operation's own signal fires too, as the TS controller aborted.

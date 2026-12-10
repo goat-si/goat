@@ -20,6 +20,8 @@ struct Server {
     puts: Vec<(String, Signal)>,
     /// What the server keeps.
     value: String,
+    /// How many writes the server applied so far.
+    applied: usize,
 }
 
 type Shared = Arc<Mutex<Server>>;
@@ -41,7 +43,9 @@ async fn put_entry(
         let state = state.clone();
         async move {
             land.cancelled().await;
-            state.lock().unwrap().value = value;
+            let mut server = state.lock().unwrap();
+            server.value = value;
+            server.applied += 1;
         }
     });
     let _ = applied.await;
@@ -64,11 +68,24 @@ async fn serve() -> (String, Shared) {
     (format!("http://{address}"), state)
 }
 
+/// Bounded poll (4 s) until `done` holds; the case under test never depends on the pause.
+async fn until(what: &str, done: impl Fn() -> bool) {
+    for _ in 0..400 {
+        if done() {
+            return;
+        }
+        // discipline-allow: test-fixed-sleep bounded poll until a condition holds, never a read-back after a pause
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("{what} never happened");
+}
+
 async fn reached(state: &Shared, count: usize) {
     for _ in 0..400 {
         if state.lock().unwrap().puts.len() >= count {
             return;
         }
+        // discipline-allow: test-fixed-sleep bounded poll for the mock server's received writes
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     panic!("write {count} never arrived");
@@ -117,10 +134,24 @@ async fn an_aborted_earlier_write_that_lands_late_is_overwritten_again() {
     });
     reached(&state, 2).await;
     land(&state, 1);
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    until("the withdrawal write applied", || {
+        state.lock().unwrap().applied >= 1
+    })
+    .await;
     // The aborted turn-start write reaches the server only now.
     land(&state, 0);
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    until("the late write applied", || {
+        state.lock().unwrap().applied >= 2
+    })
+    .await;
+    until("the withdrawal waits to settle", || {
+        waits
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(d, _)| *d == GOAT_ENTRY_SETTLE)
+    })
+    .await;
     let settle = waits
         .lock()
         .unwrap()
