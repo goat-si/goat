@@ -1,0 +1,17 @@
+{
+  "name": "invalid label request is refused",
+  "provider": "github",
+  "rpc": {
+    "method": "pr.set_labels",
+    "params": {
+      "cwd": "/synthetic",
+      "host": "github.com",
+      "repository": "acme/web",
+      "number": 7,
+      "labels": [],
+      "applied": true
+    },
+    "error": "transport"
+  },
+  "exchanges": []
+}

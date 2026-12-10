@@ -1,0 +1,17 @@
+{
+  "name": "invalid reviewer request is refused",
+  "provider": "github",
+  "rpc": {
+    "method": "pr.request_reviewers",
+    "params": {
+      "cwd": "/synthetic",
+      "host": "github.com",
+      "repository": "acme/web",
+      "number": 7,
+      "reviewers": [],
+      "requested": true
+    },
+    "error": "transport"
+  },
+  "exchanges": []
+}
