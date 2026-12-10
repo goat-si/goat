@@ -30,3 +30,14 @@ fails if `planned/` or a planned shell returns. The badge contrast browser test 
   `node scripts/check-discipline.ts origin/goat2 HEAD`: 0 findings.
 - Targeted vitest (unit + unit-compiled): noPlannedShells, rail, shellPolish, MachinesSettingsPage, devDesignCompliance,
   narrowEntries, NewBot, BotOverviewTasks: 95 passed.
+- Full `apps/web` `pnpm test` (unit + unit-compiled) on `7be80a173e`: 990 files passed, 7008 tests passed, 1 failed:
+  `src/v1/seam/goat2/notificationSettings.test.tsx` "shows dock badge only for desktop-notification modes ...", which
+  fails the same way on base `a063a02e24` (pre-existing, unrelated).
+- `vitest --project browser NoFilePreview.browser.test.tsx`: 4 passed (light and dark, archive and office).
+- `python3 scripts/paper-parts.py --check-split` and `--check-overlay` on `apps/web/src/paper/parts.tsx`: pass.
+
+## Review
+
+Codex gpt-6.1-terra xhigh, round 1 on `7be80a173e`: no P0/P1. One P3 (no test for saved prefs naming `activity`)
+fixed forward: `shellPolish.test.tsx` now resolves, moves and toggles prefs saved with `activity` in order, shown and
+hidden, and checks `isGoat2RailCustomized`.

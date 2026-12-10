@@ -392,6 +392,23 @@ describe("G23 Item D: railPrefs + unified RailMorePopover", () => {
   });
 
   it("supports show/hide, reorder up/down, reset via UiStore, and bot pin/unpin", () => {
+    // Retired Activity destination (Part 10 builds the feed): prefs saved before 2026-12-10 that name it still resolve.
+    const legacy = { order: ["activity", "fleet", "decisions"], shown: ["activity"], hidden: ["activity"] };
+    const defaults = resolveGoat2RailDestinations(undefined);
+    const resolved = resolveGoat2RailDestinations(legacy);
+    expect(resolved.map((d) => d.id)).toEqual(["fleet", "decisions", "usage", "pullRequests", "memory", "scheduled", "artifacts"]);
+    expect(isGoat2RailCustomized(legacy)).toBe(true);
+    expect(isGoat2RailCustomized({ order: ["activity"], shown: ["activity"], hidden: [] })).toBe(false);
+    expect(resolveGoat2RailDestinations({ order: ["activity"], shown: [], hidden: ["activity"] })).toEqual(defaults);
+    const legacyStore = new UiStore({}, "goat2-test-rail-legacy-activity");
+    legacyStore.set((s) => ({ ...s, railPrefs: legacy }));
+    legacyStore.set((s) => moveRailItem(s, "decisions", -1));
+    legacyStore.set((s) => setRailItemShown(s, "scheduled", true));
+    const moved = resolveGoat2RailDestinations(legacyStore.get().railPrefs);
+    expect(moved.map((d) => d.id).slice(0, 2)).toEqual(["decisions", "fleet"]);
+    expect(moved.find((d) => d.id === "scheduled")?.shown).toBe(true);
+    expect(moved.some((d) => (d.id as string) === "activity")).toBe(false);
+
     const store = new UiStore({}, "goat2-test-rail-prefs");
     expect(resolveGoat2RailDestinations(store.get().railPrefs).map((d) => d.id)).toEqual([
       "decisions",
