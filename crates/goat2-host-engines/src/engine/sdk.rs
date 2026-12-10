@@ -64,16 +64,51 @@ impl NativeEngines {
     }
 }
 
-/// The engine helper launch for [sdk_factories], resolved only when an engine still runs on it.
-pub fn helper_launch_for(
-    native: NativeEngines,
-    resolve: impl FnOnce() -> Option<HelperLaunch>,
-) -> Option<HelperLaunch> {
-    if native.needs_helper() {
-        resolve()
+/// What a host runs: the switches ([NativeEngines::from_env]) and, with `GOAT2_CURSOR_NATIVE` unset
+/// (`cursor_unset`), Cursor kept on the engine helper when this host has one and no Cursor CLI
+/// (`cursor_cli`, [goat2_engine_cursor::cli_available]): the helper embeds Cursor's SDK and its
+/// sign-ins (API key, GOAT's browser sign-in, the Cursor app's macOS Keychain login) and needs no
+/// CLI, so an existing Cursor user keeps working through the soak. `resolve_helper`
+/// ([HelperLaunch::from_env] on a host) runs only when an engine may run on the helper, so a host
+/// whose engines are all native resolves no helper and starts no Node process for them.
+pub fn host_selection(
+    switches: NativeEngines,
+    cursor_unset: bool,
+    cursor_cli: impl FnOnce() -> bool,
+    resolve_helper: impl FnOnce() -> Option<HelperLaunch>,
+) -> (NativeEngines, Option<HelperLaunch>) {
+    let cursor_without_cli = switches.cursor && cursor_unset && !cursor_cli();
+    let helper = if switches.needs_helper() || cursor_without_cli {
+        resolve_helper()
     } else {
         None
+    };
+    let mut native = switches;
+    if cursor_without_cli && helper.is_some() {
+        native.cursor = false;
     }
+    (native, helper)
+}
+
+/// The SDK engines a host registers ([host_selection] over this process's environment), and which
+/// of them run natively.
+pub fn host_sdk_factories(
+    data_dir: &Path,
+    resolve_helper: impl FnOnce() -> Option<HelperLaunch>,
+) -> (NativeEngines, BTreeMap<String, Arc<dyn EngineFactory>>) {
+    let cursor_unset = goat2_engine_cursor::native_choice_from_env().is_none();
+    let (native, helper) = host_selection(
+        NativeEngines::from_env(),
+        cursor_unset,
+        goat2_engine_cursor::cli_available,
+        resolve_helper,
+    );
+    if cursor_unset && !native.cursor {
+        tracing::info!(
+            "Cursor CLI (cursor-agent) not found: Cursor stays on the engine helper (GOAT2_CURSOR_NATIVE=1 forces the native driver)"
+        );
+    }
+    (native, sdk_factories_native(data_dir, helper, native))
 }
 
 /// The SDK engines, keyed by driver kind (v1 ProviderDriverKind slug) for the host's factory
@@ -127,7 +162,7 @@ pub fn sdk_factories_native(
         }
     }
     if native.cursor {
-        let binary = std::env::var_os("GOAT2_CURSOR_BIN")
+        let binary = std::env::var_os(goat2_engine_cursor::BIN_ENV)
             .filter(|value| !value.is_empty())
             .map(Into::into);
         factories.insert(
@@ -394,5 +429,40 @@ mod tests {
                 .collect::<Vec<_>>(),
             helper_only.keys().collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn the_host_resolves_the_helper_only_for_an_engine_that_runs_on_it() {
+        let launch = || Some(HelperLaunch::new("node", "/x/main.js"));
+        let calls = std::cell::Cell::new(0);
+        let resolve = || {
+            calls.set(calls.get() + 1);
+            launch()
+        };
+        // Defaults with the Cursor CLI present: all native, no helper resolved.
+        let (native, helper) = host_selection(NativeEngines::ALL, true, || true, resolve);
+        assert_eq!(
+            (native, helper.is_some(), calls.get()),
+            (NativeEngines::ALL, false, 0)
+        );
+        // An explicit Cursor =1 never asks about the CLI or the helper.
+        let (native, helper) =
+            host_selection(NativeEngines::ALL, false, || panic!("asked"), resolve);
+        assert_eq!(
+            (native, helper.is_some(), calls.get()),
+            (NativeEngines::ALL, false, 0)
+        );
+        // Cursor unset without its CLI: on the helper when there is one, else native.
+        let (native, helper) = host_selection(NativeEngines::ALL, true, || false, resolve);
+        assert!(!native.cursor && native.muse && native.opencode && helper.is_some());
+        let (native, helper) = host_selection(NativeEngines::ALL, true, || false, || None);
+        assert_eq!((native, helper.is_some()), (NativeEngines::ALL, false));
+        // A switch at 0 resolves the helper; the CLI rule leaves an explicit Cursor choice alone.
+        let muse_off = NativeEngines {
+            muse: false,
+            ..NativeEngines::ALL
+        };
+        let (native, helper) = host_selection(muse_off, false, || false, launch);
+        assert_eq!((native, helper.is_some()), (muse_off, true));
     }
 }

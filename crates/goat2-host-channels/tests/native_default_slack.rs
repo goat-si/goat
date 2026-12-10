@@ -2,8 +2,9 @@
 //! runtime even when the engine helper is configured, and starting it spawns no Node process;
 //! `=0` (or `false`/`off`/`no`) goes back to the helper.
 //!
-//! "node" here is a shell script that records every start. One test in this binary: it changes
-//! the process environment.
+//! "node" here is a shell script that records every start. One test in this binary, on a
+//! current-thread runtime that runs only inside `block_on`, so no other thread is running while it
+//! changes the process environment.
 #![cfg(unix)]
 
 use std::path::{Path, PathBuf};
@@ -49,8 +50,7 @@ fn slack_runs_natively_by_default_and_the_helper_only_with_an_explicit_off() {
     let dir = tempfile::tempdir().unwrap();
     let (node, record) = recording_node(dir.path());
     let entry = dir.path().join("engine-helper/dist/main.js");
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
+    let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap();

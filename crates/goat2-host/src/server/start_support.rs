@@ -108,16 +108,13 @@ pub(super) fn built_in_factories(
             }
             // SDK engines (lane P2-S): Pi and OmO always; Cursor, OpenCode and Muse on their native
             // Rust drivers by default (Node Exit EH-1). The engine helper (GOAT2_ENGINE_HELPER_ENTRY,
-            // or the one shipped beside the host) is resolved only for an engine whose switch is `0`.
-            let native = crate::engine::sdk::NativeEngines::from_env();
-            factories.extend(crate::engine::sdk::sdk_factories_native(
+            // or the one shipped beside the host) is resolved only for an engine whose switch is `0`,
+            // or for Cursor with its switch unset and no Cursor CLI (engine::sdk::host_selection).
+            let (_, sdk) = crate::engine::sdk::host_sdk_factories(
                 data_dir,
-                crate::engine::sdk::helper_launch_for(
-                    native,
-                    goat2_engine_sdk::HelperLaunch::from_env,
-                ),
-                native,
-            ));
+                goat2_engine_sdk::HelperLaunch::from_env,
+            );
+            factories.extend(sdk);
         }
         EngineChoice::Fake => {
             factories.insert(

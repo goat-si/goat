@@ -34,10 +34,22 @@ the provider list started up to three Node helpers.
   `native_enabled`, OpenCode `native_switch_value`, Muse `muse_native_selected`, Slack `native_switch_on` (via the
   `goat2_engine_sdk::native_switch` re-export, so `goat2-host-channels` gets no new dependency and `Cargo.lock` is unchanged).
   An unknown value stays native because native is the default; only an explicit off leaves it.
-- **No helper resolution when nothing needs it.** `NativeEngines::needs_helper` and `helper_launch_for`
-  (`crates/goat2-host-engines/src/engine/sdk.rs`); `built_in_factories` (`crates/goat2-host/src/server/start_support.rs`)
-  calls `HelperLaunch::from_env` only when a switch is off. Slack's `helper_factory_from_env` already returned before
-  resolving the helper when native. The "engine helper not configured" log now fires only when an engine is switched off.
+- **No helper resolution when nothing needs it.** `host_selection` / `host_sdk_factories`
+  (`crates/goat2-host-engines/src/engine/sdk.rs`), called by `built_in_factories`
+  (`crates/goat2-host/src/server/start_support.rs`), runs `HelperLaunch::from_env` only when an engine may run on the
+  helper. Slack's `helper_factory_from_env` already returned before resolving the helper when native. The "engine helper
+  not configured" log now fires only when an engine is switched off.
+- **Cursor without its CLI stays on the helper (review round 1 P1).** The helper's Cursor embeds `@cursor/sdk` and finds
+  a credential by itself: `CURSOR_API_KEY`, GOAT's stored browser sign-in, or the Cursor app's macOS Keychain login
+  (`apps/engine-helper/src/engines/cursor/index.ts` `resolveCursorKey`). The native driver needs `cursor-agent` and its
+  own login. Muse and OpenCode were already CLI-backed under the helper (`muse serve` via `spawnMspConnection`,
+  `opencode serve` in `engines/opencode/runtime.ts`), so they have no such gap. Rule: with `GOAT2_CURSOR_NATIVE` unset,
+  a host that has a helper and no Cursor CLI (`goat2_engine_cursor::cli_available`: `GOAT2_CURSOR_BIN` set, or a
+  runnable `cursor-agent` on the host's hydrated PATH; Windows also `.exe/.cmd/.bat`) keeps Cursor on the helper.
+  `=1` forces native, `=0` forces the helper. A host with the CLI runs all three natively and never resolves the
+  helper. This deviates from "every real host natively" on machines without `cursor-agent` on purpose: switching those
+  users to a driver that reports "not installed" would lose Cursor for them and teach the soak nothing.
+  The switch parser is tri-state for this (`native_switch::explicit`).
 - **Native engines register with or without the helper** (unchanged from the opt-in drivers), so a host with no helper at
   all now offers Cursor, Muse and OpenCode, and a host with no helper serves Slack.
 - **Fake-engine hosts.** `EngineChoice::Fake` registers only the fake Codex engine (unchanged), so test hosts gain no SDK
@@ -61,6 +73,10 @@ the provider list started up to three Node helpers.
 
 - `6f32d66430` RED tests.
 - `56e551e3b6` default on, shared parser, lazy helper resolution, Cursor plan mode, explicit helper/native registry tests.
+- Review round 1 fixes: Cursor without its CLI stays on the helper; the Slack env test runs on a current-thread runtime;
+  one-line clippy fix in `crates/goat2-host-cua/src/gate_log.rs` (a `test-support` fixture's `unwrap` failed
+  `-D warnings` for every `--all-targets` lint of a crate that enables that feature; unrelated to the helper, it blocked
+  the clippy gate).
 
 ## RED first (observed on `6f32d66430` with only the additive `needs_helper`/`helper_launch_for` helpers, Linux)
 
@@ -73,10 +89,12 @@ the provider list started up to three Node helpers.
 - `goat2-host` `server::tests::the_real_engine_registers_codex_claude_and_the_acp_drivers` now expects Cursor, Muse and
   OpenCode with no helper configured (default env).
 
-The behavioral tests use a shell script as `node` that appends a line per start: with every switch unset and the helper
-configured, probing Cursor, Muse and OpenCode (PATH emptied so native probes end at "not installed") and starting the
-Slack transport leave the record empty; with one switch at `0`/`off`/`false` (Slack: `0/false/off/no`) only that engine
-starts the helper, and with that switch off and no helper the engine is not registered (Slack: unavailable).
+The behavioral tests use a shell script as `node` that appends a line per start: with every switch unset, the helper
+configured and a Cursor program named, `host_sdk_factories` never calls the helper resolver, and probing Cursor, Muse and
+OpenCode (PATH emptied so native probes end at "not installed") and starting the Slack transport leave the record empty;
+with one switch at `0`/`off`/`false` (Slack: `0/false/off/no`) only that engine starts the helper, and with that switch
+off and no helper the engine is not registered (Slack: unavailable). With no Cursor CLI and switches unset, only Cursor
+starts the helper; with no helper too, or with `GOAT2_CURSOR_NATIVE=1`, Cursor stays native.
 
 ## Remaining callers of apps/engine-helper (audit at `56e551e3b6`)
 
@@ -110,12 +128,14 @@ on the EH-2 base to regenerate it.
 
 ## Open (EH-2 deletion blockers and residuals)
 
-- B1: **Cursor needs the CLI now.** The helper embedded `@cursor/sdk`; the native driver needs `cursor-agent` (or `agent`) on
-  PATH or `GOAT2_CURSOR_BIN`, and its setup reports `can_install: false` like the helper's. A user with Cursor working through
-  the SDK and no CLI sees "not installed" on the default; `GOAT2_CURSOR_NATIVE=0` restores the helper. EH-2 needs an install
-  path or a clear onboarding message before the fallback goes.
-- B2: **Cursor sign-in source.** The helper read the Cursor app's macOS keychain login; native uses `cursor-agent login` and
-  `CURSOR_API_KEY` (usage limits with the API key only). Compare a keychain-only account on macOS during the soak.
+- B1: **Cursor needs the CLI.** The helper embedded `@cursor/sdk`; the native driver needs `cursor-agent` on PATH or
+  `GOAT2_CURSOR_BIN`, and its setup reports `can_install: false` like the helper's. EH-1 keeps CLI-less hosts on the
+  helper; EH-2 needs an install path or onboarding before that rule and the helper go.
+- B2: **Cursor sign-in source.** The helper used `CURSOR_API_KEY`, GOAT's stored browser sign-in
+  (`<data dir>/provider-auth/<instance>/cursor.json`) and the Cursor app's macOS Keychain login; native uses
+  `cursor-agent login` and `CURSOR_API_KEY`. A user with the CLI who signed in only through GOAT signs in once more on the
+  default. Native account usage limits need `CURSOR_API_KEY` (`crates/goat2-engine-cursor/src/usage.rs`); the helper also
+  read them with browser and Keychain credentials (`engines/cursor/usageLimits.ts`): review round 1 P2, fix forward.
 - B3: **Server archive compatibility.** `server_archive.rs` and the installers require `engine-helper/*` pieces; shipped updaters
   will refuse an archive without them unless the list changes a release ahead.
 - B4: Cross-OS: NOT RUN on macOS and Windows on this branch (see Verification).
@@ -128,3 +148,6 @@ on the EH-2 base to regenerate it.
 ## Verification
 
 Pending: filled in from the exact head.
+- Residual (review round 1 P2): Cursor answers `supports_plan_mode = true` without knowing the agent's modes, as the
+  helper did; an agent that advertises no `plan` mode refuses the Plan turn with "This ACP agent does not advertise a Plan
+  session mode." (`shared_prompt.rs`), failing closed.

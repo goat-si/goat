@@ -587,7 +587,7 @@ pub mod fixture {
             serde_json::from_value(serde_json::json!({
                 "inputId": id, "from": from, "mode": "followup", "text": "x", "clientRequestId": id,
             }))
-            .unwrap(),
+            .unwrap_or_else(|err| panic!("fixture input {id}: {err}")),
         )
     }
 
