@@ -166,6 +166,13 @@ impl Runtime {
         self.failed = false;
         self.server.close().await;
     }
+
+    /// The session found the stream unusable (an event that is not JSON: the SDK's decoder threw
+    /// `MalformedResponse`), so stop reading it; a reconnect is then allowed.
+    pub(super) fn abandon_stream(&mut self) {
+        self.stream = None;
+        self.failed = true;
+    }
 }
 
 #[cfg(test)]

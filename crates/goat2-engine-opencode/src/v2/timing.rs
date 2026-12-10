@@ -49,6 +49,11 @@ impl Signal {
         *self.0.borrow()
     }
 
+    /// Whether `other` is this same latch (the TS compared controllers by identity).
+    pub(super) fn same(&self, other: &Signal) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
     /// Resolves once the latch fired (at once when it already has).
     pub(super) async fn cancelled(&self) {
         let mut receiver = self.0.subscribe();
