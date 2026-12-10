@@ -113,7 +113,7 @@ export function parseElectronFuseEnv(env: NodeJS.ProcessEnv): ResolvedElectronFu
   }
   return {
     allowDevInspect: inspect === "1",
-    runAsNode: runAsNodeRaw === "1",
+    runAsNode: false,
   };
 }
 
