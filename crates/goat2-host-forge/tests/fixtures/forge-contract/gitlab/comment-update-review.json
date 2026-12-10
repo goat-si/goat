@@ -1,0 +1,33 @@
+{
+  "name": "comment-update-review",
+  "provider": "gitlab",
+  "rpc": {
+    "method": "pr.update_comment",
+    "params": {
+      "host": "{{host}}",
+      "repository": "team/repo",
+      "number": 7,
+      "commentId": "19",
+      "kind": "review-comment",
+      "body": "edited"
+    },
+    "result": {}
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "PUT",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/notes/19",
+        "json": {
+          "body": "edited"
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "id": 19
+        }
+      }
+    }
+  ]
+}

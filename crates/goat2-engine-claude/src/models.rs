@@ -360,7 +360,7 @@ pub fn merge_reported_models(
             supports_text_generation: None,
             capabilities: Some(ModelCapabilities {
                 option_descriptors: Some(option_descriptors),
-                video_input: None,
+                ..Default::default()
             }),
         });
     }

@@ -197,6 +197,7 @@ It is identical at the lift script pin `916b5ccc1b2`. The GOAT 2 provider adapte
 | `apps/web/src/v1/seam/goat2/composer/useComposerTriggerSources.ts` (`buildSlashMenuItems`), `composerMarkdown.ts` (`resolveComposerEnterSubmission`), `apps/web/src/host/followUpMode.ts`, `apps/web/src/threads/threadConfirmations.ts` | `apps/web/src/components/chat/useComposerMenuItems.ts:331-360`, `composerSlashCommandSearch.ts:27-38`, `composer-logic.ts:51-93`, `keybindings.ts:138-154`, `packages/client-runtime/src/state/composerDispatch.ts:4-51`, `apps/web/src/hooks/useThreadActions.ts:168-186,952-971`, `apps/web/src/components/Sidebar.tsx:2307-2312` @ `916b5ccc1b2` | Adapted `showSkillsInSlashMenu` slash-menu merging/dedupe, `followUpBehavior` + opposite-mode Enter/click modifiers (preserving card `collect` mode), and `confirmThreadUnpin`/`confirmThreadArchive`/`confirmThreadDelete` confirmation prompts for GOAT 2's composer and thread sidebar. |
 | `apps/web/src/v1/providerSkillSearch.ts` | `apps/web/src/providerSkillSearch.ts` @ `916b5ccc1b2` | Verbatim lift via `scripts/v1-lift.d/composer_skills.txt`. |
 | `apps/web/src/v1/seam/goat2/globalSkillsFeed.ts`, `apps/web/src/v1/seam/goat2/composer/composerTriggerSearch.ts`, `composerSkillSlashSources.ts`, `useComposerTriggerSources.ts`, `ComposerTriggerMenu.tsx` | `apps/web/src/components/chat/composerSlashCommandSearch.ts:16-109`, `useComposerMenuItems.ts:290-379`, `ComposerCommandMenu.tsx:308-390` @ `916b5ccc1b2` | New shared `HostClient`-scoped reactive global skills feed; adapted slash prompt-position filtering (`rangeStart === 0`), optional `/plan`/`/default` + `providerSkills`/`providerSlashCommands` merging & dedupe, multi-token + NFKD folding over lifted `scoreProviderSkill`/`scoreQueryMatch`, `/skill:<name>` formatting, and 8-kind `SkillSourceBadge` presentation. |
+| `crates/goat2-host-engines/src/providers/usage_ledger/provider_scanners.rs` (`parse_grok_turn_completed_events`, `parse_muse_line`) | `packages/v1/provider-grok/src/server/usage.ts:17-213`, `packages/v1/provider-muse/src/server/usage.ts:21-92` @ `916b5ccc1b2` | Rust port of Grok `updates.jsonl` `_x.ai/session/update` `turn_completed` multi-model `modelUsage` + `costUsdTicks` (`1e10`/USD) parsing and Muse `session.jsonl` `model_completed`/`automated_review_completed` parsing into the unified SQLite usage ledger. |
 
 All lifted code comes from `goat-si/goat` at origin/dev `437f5b9d38daac712b48ece6965b056be2345277` (2026-11-28), read with
 `git show origin/dev:<path>`. GOAT 2 is MIT-licensed and includes MIT-licensed code from T3 Code
@@ -580,15 +581,15 @@ breaks) are not exceptions: they are rows in the bridge table below.
 | packages/provider-opencode/src/ | packages/provider-opencode/src/ | 2 | verbatim |
 | packages/provider-pi/src/ | packages/provider-pi/src/ | 4 | verbatim |
 | packages/shared/src/ | packages/shared/src/ | 107 | verbatim |
-| packages/source-control-azure-devops/src/shared/ | packages/source-control-azure-devops/src/shared/ | 2 | verbatim |
-| packages/source-control-bitbucket/src/shared/ | packages/source-control-bitbucket/src/shared/ | 2 | verbatim |
-| packages/source-control-core/src/shared/ | packages/source-control-core/src/shared/ | 2 | verbatim |
-| packages/source-control-cursor-origin/src/shared/ | packages/source-control-cursor-origin/src/shared/ | 2 | verbatim |
-| packages/source-control-definitions/src/ | packages/source-control-definitions/src/ | 1 | verbatim |
-| packages/source-control-forgejo/src/shared/ | packages/source-control-forgejo/src/shared/ | 2 | verbatim |
-| packages/source-control-gitcafe/src/shared/ | packages/source-control-gitcafe/src/shared/ | 2 | verbatim |
-| packages/source-control-github/src/shared/ | packages/source-control-github/src/shared/ | 4 | verbatim |
-| packages/source-control-gitlab/src/shared/ | packages/source-control-gitlab/src/shared/ | 3 | verbatim |
+| packages/source-control-azure-devops/src/shared/ | packages/source-control-azure-devops/src/shared/ | 2 | adapted; see forge definitions extraction below |
+| packages/source-control-bitbucket/src/shared/ | packages/source-control-bitbucket/src/shared/ | 2 | adapted; see forge definitions extraction below |
+| packages/source-control-core/src/shared/ | packages/source-control-core/src/shared/ | 2 | adapted; see forge definitions extraction below |
+| packages/source-control-cursor-origin/src/shared/ | packages/source-control-cursor-origin/src/shared/ | 2 | adapted; see forge definitions extraction below |
+| packages/source-control-definitions/src/ | packages/source-control-definitions/src/ | 1 | adapted; see forge definitions extraction below |
+| packages/source-control-forgejo/src/shared/ | packages/source-control-forgejo/src/shared/ | 2 | adapted; see forge definitions extraction below |
+| packages/source-control-gitcafe/src/shared/ | packages/source-control-gitcafe/src/shared/ | 2 | adapted; see forge definitions extraction below |
+| packages/source-control-github/src/shared/ | packages/source-control-github/src/shared/ | 4 | adapted; see forge definitions extraction below |
+| packages/source-control-gitlab/src/shared/ | packages/source-control-gitlab/src/shared/ | 3 | adapted; see forge definitions extraction below |
 | rpc/ | apps/web/src/rpc/ | 1 | verbatim |
 | state/ | apps/web/src/state/ | 7 | verbatim |
 | terminal/ghostty/ | apps/web/src/terminal/ghostty/ | 20 | verbatim |
@@ -4805,4 +4806,10 @@ T3 Code and Orca have no agent-facing pull request write tool (Orca's bot guide 
 | `apps/web/src/v1/seam/goat2/pathLinkTarget.ts` (used by `rightPanel/V1ThreadRightPanel.tsx`, `forge/V1GitActionControlsParts.tsx`, `files/FileMarkdownWysiwyg.tsx`) | `packages/shared/src/fileLinks.ts:8-10,31-105`, `packages/shared/src/path.ts:1-7,23-25,218-220` @ `916b5ccc1b2` (in this repo `packages/v1/shared/src/{fileLinks,path}.ts`) | Copied without changing the rules: `resolvePathLinkTarget` with private copies of the position split/format helpers and the four path checks it uses. Lifted v1 files and other seam callers of `@goat/shared/path` keep the v1 modules. A parity test compares both modules over 2,600 path, suffix and cwd inputs. |
 | `apps/web/src/v1/seam/goat2/themeCssErrors.ts` (used by `themeCss.ts`, `themeFileImport.ts`) | `packages/shared/src/themeCssErrors.ts:8-10` @ `916b5ccc1b2` (in this repo `packages/v1/shared/src/themeCssErrors.ts`) | Copied unchanged. The check reads the error's name, so it still matches the `ThemeCssResourceError` thrown by the v1 sanitizer, which `themeFileImport.ts` keeps loading from packages/v1. |
 
+## Pure forge definitions extraction
+
+| GOAT 2 | Source | Treatment |
+|---|---|---|
+| `packages/goat2-client/src/forge-definitions/` | `packages/source-control-*/src/shared/`, `packages/shared/src/git.ts`, `packages/shared/src/sourceControl.ts` @ `916b5ccc1b2` | Moved pure forge metadata, git remote parsing and registry behavior to the client. V1 wrappers retain settings and branded kinds for the helper. GitHub media uses a try/catch URL parser for Hermes. |
+| `packages/v1/client-runtime/src/threadPullRequests.ts` | `packages/source-control-core/src/shared/threadPullRequests.ts` @ `916b5ccc1b2` | Inlined the v1 thread pull-request logic at its only client boundary. |
 Provider metadata data and ACP local presets in `packages/goat2-client/src/provider-meta/` come from the corresponding `packages/provider-*` client definitions and `packages/provider-acp-registry/src/localPresets.ts` at `916b5ccc1b2`. Annotated settings schemas in `apps/web/src/v1/seam/packages/` come from the corresponding v1 settings files at that revision; client seam code is newly written. The previously lifted provider packages and effect-acp were deleted.

@@ -1,3 +1,5 @@
+import type { UsageLimitRecovery } from "@goat2/client";
+import { localizeHostError } from "../../../../i18n/hostErrors";
 import { useWebT } from "../../../../i18n/index.ts";
 // GOAT 2 desktop adapter mounting GOAT 1's verbatim ComposerBannerStack, ThreadActivityBanners,
 // and ComposerTasksBadge/Content/Drawer above the unified two-row composer.
@@ -84,15 +86,44 @@ export interface ThreadComposerBannerStackProps {
   readonly onRestoreBranch: (branch: string) => void;
   /** The host gave up on the model (card.providerWait exhausted): send the run's messages again. */
   readonly onRetryProviderWait?: (runId: string) => void;
+  readonly usageLimit?: UsageLimitRecovery | null;
+  readonly onRetryUsageLimit?: (runId: string | null) => Promise<string | null>;
+  readonly onDismissUsageLimit?: (requestId: string | null) => Promise<string | null>;
   /** Opens the composer's model picker. */
   readonly onChangeModel?: () => void;
   readonly attachedAbove?: ReactNode;
 }
 
+const dismissedUsageForSession = new Set<string>();
+
 export function ThreadComposerBannerStack(props: ThreadComposerBannerStackProps) {
   const t = useWebT();
   // This machine's node id: a child another machine launched or delegated is never one of a same-id thread here.
   const localNodeId = useLocalNodeId();
+  const [usagePending, setUsagePending] = useState(false);
+  const [usageError, setUsageError] = useState<string | null>(null);
+  const [dismissedUsageTick, setDismissedUsageTick] = useState(0);
+  // A refused dismissal brings the banner back: the stack has already played the exit of the old item id, so the
+  // banner returns under a new id (the lifted ComposerBannerStack keeps no failure path of its own).
+  const [usageAttempt, setUsageAttempt] = useState(0);
+  const usage = props.usageLimit;
+  const usageKey = `${props.threadId}:${usage?.runId ?? ""}`;
+  void dismissedUsageTick;
+  const shownUsage = usage && (!usage.requestId && dismissedUsageForSession.has(usageKey) ? null : usage);
+  const usageAction = async (action: () => Promise<string | null>, dismissLocal = false) => {
+    if (usagePending) return;
+    setUsagePending(true);
+    setUsageError(null);
+    try {
+      const error = await action();
+      if (error) { setUsageError(localizeHostError(error)); setUsageAttempt((n) => n + 1); }
+      else if (dismissLocal) { dismissedUsageForSession.add(usageKey); setDismissedUsageTick((tick) => tick + 1); }
+    } catch (error) {
+      setUsageError(localizeHostError(error instanceof Error ? error.message : String(error)));
+      setUsageAttempt((n) => n + 1);
+    }
+    setUsagePending(false);
+  };
   const [tasksOpen, setTasksOpen] = useState(false);
   const [tasksThreadId, setTasksThreadId] = useState(props.threadId);
   const [branchMismatchDismissTick, setBranchMismatchDismissTick] = useState(0);
@@ -127,6 +158,26 @@ export function ThreadComposerBannerStack(props: ThreadComposerBannerStackProps)
   const v1ThreadId = ThreadId.make(props.threadId);
   const items: ComposerBannerStackItem[] = [];
 
+  if (shownUsage && !props.fenced) {
+    const dismiss = props.onDismissUsageLimit;
+    const retry = props.onRetryUsageLimit;
+    const parsed = shownUsage.resetAt ? Date.parse(shownUsage.resetAt) : NaN;
+    const reset = Number.isFinite(parsed) ? t(shownUsage.resetUnknown ? "composer.usageLimitCheck" : "composer.usageLimitReset", { time: new Date(parsed).toLocaleString() }) : null;
+    const onDismiss = dismiss ? () => usageAction(() => dismiss(shownUsage.requestId), shownUsage.requestId === null) : undefined;
+    items.push({
+      id: `usage-limit:${props.threadId}:${usageAttempt}`,
+      variant: "warning", priority: "urgent", icon: <TriangleAlertIcon />,
+      title: t("composer.usageLimitTitle"),
+      description: <>{shownUsage.summary}{reset ? <><br />{reset}</> : null}{usageError ? <><br /><span role="alert">{usageError}</span></> : null}</>,
+      actions: <>
+        {retry ? <Button size="xs" variant="default" disabled={usagePending} onClick={() => void usageAction(() => retry(shownUsage.runId))}>{t("composer.usageLimitRetry")}</Button> : null}
+        {props.onChangeModel ? <Button size="xs" variant="ghost" disabled={usagePending} onClick={props.onChangeModel}>{t("composer.changeModel")}</Button> : null}
+        {onDismiss ? <Button size="xs" variant="ghost" disabled={usagePending} onClick={() => void onDismiss()}>{t("composer.usageLimitNotNow")}</Button> : null}
+      </>,
+      ...(onDismiss && !usagePending ? { onDismiss, dismissLabel: t("composer.usageLimitDismiss") } : {}),
+    });
+  }
+
   // The run waits on its model (P0 "A turn waits forever when the model never answers"): the
   // cause, attempt and next try; Stop stays on the composer. Retry and Change model once the
   // host gave up.
@@ -139,7 +190,7 @@ export function ThreadComposerBannerStack(props: ThreadComposerBannerStackProps)
         lastActivityAt: latestActivityAt(props.lines),
       });
   const waitRunId = props.card.providerWait?.runId;
-  if (wait) {
+  if (wait && !shownUsage) {
     const { onRetryProviderWait, onChangeModel } = props;
     items.push({
       id: `provider-wait:${props.threadId}`,

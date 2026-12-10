@@ -10,7 +10,7 @@ import {
   type OrchestrationV2Subagent,
   type ServerProvider,
 } from "@goat/contracts";
-import { deriveSubagentElapsedMs, formatDuration } from "@goat/shared/orchestrationTiming";
+import { deriveSubagentElapsedMs, formatDuration } from "@goat2/client/orchestration-timing";
 import { useState, type ReactNode } from "react";
 import { ScrollView, View } from "react-native";
 

@@ -245,10 +245,9 @@ impl WebhookIngressGateway {
         }
 
         // === Authenticated caller proven below this line ===
-        let entry = state
-            .endpoints
-            .get_mut(&req.webhook_id)
-            .expect("endpoint presence checked above");
+        let Some(entry) = state.endpoints.get_mut(&req.webhook_id) else {
+            return Err(WebhookGatewayError::UnknownEndpoint);
+        };
 
         // 6. Post-HMAC Hold Rejection (never leaks hold state to unauthenticated callers, and
         //    never consumes authenticated rate budget or poisons the replay cache).
@@ -393,10 +392,11 @@ impl WebhookIngressGateway {
         }
 
         let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        let entry = state
-            .endpoints
-            .get_mut(&req.webhook_id)
-            .expect("endpoint serialized");
+        // The endpoint guard keeps the endpoint registered while the lock was released for the
+        // store write; fail closed like the lookup at the top if that ever stops holding.
+        let Some(entry) = state.endpoints.get_mut(&req.webhook_id) else {
+            return Err(WebhookGatewayError::UnknownEndpoint);
+        };
         entry.rate_window.push_back(now_ms);
         entry.record_replay_key(signed_key, expires_at_ms);
         if let Some(key) = delivery_key {
@@ -446,7 +446,7 @@ fn verify_hmac(
     body: &[u8],
     decoded_sig: &[u8; HMAC_SHA256_TAG_LEN],
 ) -> bool {
-    let mut mac = HmacSha256::new_from_slice(secret.as_bytes()).expect("HMAC accepts any key size");
+    let mut mac = crate::hmac_key::hmac_sha256(secret.as_bytes());
     match scheme {
         WebhookAuthScheme::Standard => {
             if timestamp_in_signed_payload {

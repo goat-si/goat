@@ -52,6 +52,7 @@ const LazyGoatBotMediaPreviewModal = lazy(() =>
   })),
 );
 import { GoatBotConnectionSweep } from "./GoatBotConnectionSweep";
+import { PoolFailoverBanner } from "./pool/PoolFailoverBanner";
 import { MobileBotChatSwitcher, useMobileBotChatTabs, type MobileBotChatTabRun } from "./MobileBotChatSwitcher";
 import { MobileBotTagBar } from "./MobileBotTagBar";
 import { GoatBotComposerPane, type GoatBotComposerPaneHandle } from "./GoatBotComposerPane";
@@ -756,6 +757,7 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
             }
           />
         </View>
+        {member === null && !taskId ? <PoolFailoverBanner environmentId={session.historyEnvironmentId} /> : null}
         {member?.state === "deleted" ? (
           <MobileDeletedBotBanner member={member} onRestore={props.onRestoreMember} />
         ) : null}

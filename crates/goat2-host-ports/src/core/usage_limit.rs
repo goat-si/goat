@@ -3,7 +3,10 @@
 //! unknown is looked at again (goat-si/goat#5084). The host actor applies them
 //! (goat2-host-core `core/actor/usage_limit.rs`).
 
-use goat2_contracts::{InputId, ProviderUsageWindow, RequestId, RequestKind, RequestOpened, RunId};
+use goat2_contracts::{
+    InputId, LogEvent, LogLine, ProviderUsageWindow, RequestId, RequestKind, RequestOpened,
+    RequestOutcome, RequestResolved, RunId, RunOutcome,
+};
 
 use crate::thread_rules::parse_ms;
 
@@ -63,6 +66,99 @@ pub fn parse_usage_limit_request_id(request_id: &RequestId) -> Option<(u32, RunI
 /// Originating run id encoded in a `RequestKind::UsageLimit` request id, if any.
 pub fn parse_usage_limit_run_id(request_id: &RequestId) -> Option<RunId> {
     parse_usage_limit_request_id(request_id).map(|(_, run_id)| run_id)
+}
+
+/// Latest run only, provided its recorded finish is failed.
+pub fn latest_failed_run(lines: &[LogLine]) -> Option<RunId> {
+    let run = lines.iter().rev().find_map(|line| match &line.event {
+        LogEvent::RunStarted(run) => Some(&run.run_id),
+        _ => None,
+    })?;
+    lines
+        .iter()
+        .rev()
+        .find_map(|line| match &line.event {
+            LogEvent::RunFinished(done) if &done.run_id == run => Some(done),
+            _ => None,
+        })
+        .filter(|done| done.outcome == RunOutcome::Failed)
+        .map(|_| run.clone())
+}
+
+/// Whether the log records a run-scoped usage limit for this run, even if it was closed.
+pub fn recorded_usage_limit_for(lines: &[LogLine], run: &RunId) -> bool {
+    lines.iter().any(|line| {
+        matches!(&line.event,
+        LogEvent::RequestOpened(request) if request.kind == RequestKind::UsageLimit
+            && parse_usage_limit_run_id(&request.request_id).as_ref() == Some(run))
+    })
+}
+
+/// Persist a run-scoped hold before replaying a session or already-closed limit. The new
+/// request precedes withdrawals so every log prefix still has a recovery trigger.
+pub fn retry_guard_events(
+    lines: &[LogLine],
+    open: &[RequestOpened],
+    run: &RunId,
+) -> Option<Vec<LogEvent>> {
+    if open.iter().any(|r| {
+        r.kind == RequestKind::UsageLimit
+            && parse_usage_limit_run_id(&r.request_id).as_ref() == Some(run)
+    }) {
+        return Some(vec![]);
+    }
+    let generation = lines
+        .iter()
+        .filter_map(|line| match &line.event {
+            LogEvent::RequestOpened(r) => {
+                parse_usage_limit_request_id(&r.request_id).map(|(g, _)| g)
+            }
+            _ => None,
+        })
+        .max()
+        .unwrap_or(0)
+        .checked_add(1)?;
+    let previous = active_usage_limit_request(open).or_else(|| {
+        lines.iter().rev().find_map(|line| match &line.event {
+            LogEvent::RequestOpened(r)
+                if r.kind == RequestKind::UsageLimit
+                    && parse_usage_limit_run_id(&r.request_id).as_ref() == Some(run) =>
+            {
+                Some(r)
+            }
+            _ => None,
+        })
+    });
+    let summary = previous.map_or_else(
+        || DEFAULT_USAGE_LIMIT_SUMMARY.to_owned(),
+        |r| r.summary.clone(),
+    );
+    let expiry = previous.and_then(|r| r.expires_at.clone());
+    let context = if active_usage_limit_request(open).is_some() {
+        previous.and_then(|r| r.context.clone())
+    } else {
+        Some(USAGE_LIMIT_RESET_UNKNOWN_CONTEXT.to_owned())
+    };
+    let mut events = vec![LogEvent::RequestOpened(usage_limit_request_opened(
+        RequestId::new(format!("{USAGE_LIMIT_REQ_PREFIX}{generation}:{run}")),
+        summary,
+        expiry,
+        context,
+    ))];
+    events.extend(
+        open.iter()
+            .filter(|r| r.kind == RequestKind::UsageLimit)
+            .map(|r| {
+                LogEvent::RequestResolved(RequestResolved {
+                    request_id: r.request_id.clone(),
+                    outcome: RequestOutcome::Withdrawn,
+                    option_id: None,
+                    text: Some("retry admission moved to originating run".to_owned()),
+                    answers: None,
+                })
+            }),
+    );
+    Some(events)
 }
 
 /// Deterministic retry input id persisted on `QueuedInput.input_id` (survives checkpoints and
@@ -161,4 +257,58 @@ pub fn exhausted_windows_reset_ms(windows: &[ProviderUsageWindow], now_ms: i64) 
         latest = Some(latest.map_or(ms, |best| best.max(ms)));
     }
     latest.filter(|ms| *ms > now_ms)
+}
+
+#[cfg(test)]
+mod retry_log_tests {
+    use super::*;
+    use goat2_contracts::{RunFinished, RunStarted};
+
+    fn line(event: LogEvent) -> LogLine {
+        LogLine {
+            v: 1,
+            seq: 1,
+            at: "2026-01-01T00:00:00Z".into(),
+            event,
+        }
+    }
+    fn start(run: &str) -> LogLine {
+        line(LogEvent::RunStarted(RunStarted {
+            run_id: RunId::new(run),
+            input_ids: vec![],
+            generation: 1,
+            engine_ref: None,
+        }))
+    }
+    fn finish(run: &str, outcome: RunOutcome) -> LogLine {
+        line(LogEvent::RunFinished(RunFinished {
+            run_id: RunId::new(run),
+            outcome,
+            stopped_by: None,
+            reason: None,
+            token_usage: None,
+            model_unavailable: None,
+        }))
+    }
+    #[test]
+    fn latest_failed_run_and_recorded_limit_use_log_evidence() {
+        let r1 = RunId::new("r1");
+        let mut lines = vec![
+            start("r1"),
+            line(LogEvent::RequestOpened(usage_limit_request_opened(
+                RequestId::new("usage_limit:1:r1"),
+                "limit".into(),
+                None,
+                None,
+            ))),
+            finish("r1", RunOutcome::Failed),
+        ];
+        assert_eq!(latest_failed_run(&lines), Some(r1.clone()));
+        assert!(recorded_usage_limit_for(&lines, &r1));
+        assert!(!recorded_usage_limit_for(&lines, &RunId::new("r2")));
+        lines.push(start("r2"));
+        assert_eq!(latest_failed_run(&lines), None);
+        lines.push(finish("r2", RunOutcome::Completed));
+        assert_eq!(latest_failed_run(&lines), None);
+    }
 }

@@ -1,0 +1,18 @@
+{
+  "name": "action-unsupported-approve-deployment",
+  "rpc": {
+    "method": "pr.run_action",
+    "params": {
+      "host": "gitlab.example.test",
+      "repository": "team/repo",
+      "number": 7,
+      "action": "approve-deployment",
+      "headSha": "abc123",
+      "runId": 1,
+      "environmentIds": [
+        1
+      ]
+    }
+  },
+  "exchanges": []
+}

@@ -289,25 +289,20 @@ impl Inner {
         model: Option<String>,
         prompt: Option<&str>,
     ) -> &'a mut SubagentTrace {
-        if !state.subagent_traces.contains_key(tool_use_id) {
-            if state.subagent_traces.len() >= MAX_SUBAGENT_TRACES
-                && let Some(oldest) = state
-                    .subagent_traces
-                    .iter()
-                    .min_by_key(|(_, trace)| trace.started_ms)
-                    .map(|(id, _)| id.clone())
-            {
-                state.subagent_traces.remove(&oldest);
-            }
-            state.subagent_traces.insert(
-                tool_use_id.to_owned(),
-                SubagentTrace::new(util::now_ms(), model.clone(), prompt),
-            );
+        if !state.subagent_traces.contains_key(tool_use_id)
+            && state.subagent_traces.len() >= MAX_SUBAGENT_TRACES
+            && let Some(oldest) = state
+                .subagent_traces
+                .iter()
+                .min_by_key(|(_, trace)| trace.started_ms)
+                .map(|(id, _)| id.clone())
+        {
+            state.subagent_traces.remove(&oldest);
         }
         let trace = state
             .subagent_traces
-            .get_mut(tool_use_id)
-            .expect("inserted trace");
+            .entry(tool_use_id.to_owned())
+            .or_insert_with(|| SubagentTrace::new(util::now_ms(), model.clone(), prompt));
         if trace.model.is_none() && model.is_some() {
             trace.model = model;
         }

@@ -181,3 +181,88 @@ it("does not promise automatic resume while a request is pending", () => {
   );
   expect(container.textContent).toContain("Usage limit resets ");
 });
+
+it("retries the limited run and dismisses its request", async () => {
+  const onRetry = vi.fn().mockResolvedValue(undefined);
+  const onDismiss = vi.fn().mockResolvedValue(undefined);
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  using _root = { [Symbol.dispose]: () => act(() => root.unmount()) };
+  act(() => root.render(<UsageLimitRecoveryCard thread={failedThread(null)} environmentId={"env-1" as EnvironmentId}
+    goat2Recovery={{ requestId: "usage_limit:1:run-1", runId: "run-1", summary: "429", resetAt: null, resetUnknown: true }}
+    onRetry={onRetry} onDismiss={onDismiss} />));
+  const button = (label: string) => [...container.querySelectorAll("button")].find((b) => b.textContent === label)!;
+  expect(button("Retry now")).toBeDefined();
+  await act(async () => button("Retry now").click());
+  expect(onRetry).toHaveBeenCalledWith("run-1");
+  await act(async () => button("Not now").click());
+  expect(onDismiss).toHaveBeenCalledWith("usage_limit:1:run-1");
+});
+
+it("shows a host refusal inline", async () => {
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  using _root = { [Symbol.dispose]: () => act(() => root.unmount()) };
+  act(() => root.render(<UsageLimitRecoveryCard thread={failedThread(null)} environmentId={"env-1" as EnvironmentId}
+    goat2Recovery={{ requestId: "usage_limit:1:run-1", runId: "run-1", summary: "429", resetAt: null, resetUnknown: true }}
+    onRetry={vi.fn().mockRejectedValue(new Error("Host refused retry"))} onDismiss={vi.fn()} />));
+  await act(async () => [...container.querySelectorAll("button")].find((b) => b.textContent === "Retry now")!.click());
+  expect(container.textContent).toContain("Host refused retry");
+});
+
+it("does not offer retry without a run", () => {
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  using _root = { [Symbol.dispose]: () => act(() => root.unmount()) };
+  act(() => root.render(<UsageLimitRecoveryCard thread={failedThread(null)} environmentId={"env-1" as EnvironmentId}
+    goat2Recovery={{ requestId: "usage_limit:session:1", runId: null, summary: "429", resetAt: null, resetUnknown: true }}
+    onRetry={vi.fn()} onDismiss={vi.fn()} />));
+  expect(container.textContent).not.toContain("Retry now");
+  expect(container.textContent).toContain("Not now");
+});
+
+it("disables both recovery actions while a retry is in flight", async () => {
+  const retry = Promise.withResolvers<void>();
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  using _root = { [Symbol.dispose]: () => act(() => root.unmount()) };
+  act(() => root.render(<UsageLimitRecoveryCard thread={failedThread(null)} environmentId={"env-1" as EnvironmentId}
+    goat2Recovery={{ requestId: "usage_limit:1:run-1", runId: "run-1", summary: "429", resetAt: null, resetUnknown: true }}
+    onRetry={() => retry.promise} onDismiss={vi.fn()} />));
+  const button = (label: string) => [...container.querySelectorAll("button")].find((b) => b.textContent === label)!;
+  act(() => button("Retry now").click());
+  expect(button("Retry now").disabled).toBe(true);
+  expect(button("Not now").disabled).toBe(true);
+  await act(async () => retry.resolve());
+});
+
+it("hides a withdrawn request locally for its run", async () => {
+  const dismiss = vi.fn();
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  using _root = { [Symbol.dispose]: () => act(() => root.unmount()) };
+  act(() => root.render(<UsageLimitRecoveryCard thread={failedThread(null)} environmentId={"env-1" as EnvironmentId}
+    goat2Recovery={{ requestId: null, runId: "run-1", summary: "429", resetAt: null, resetUnknown: true }}
+    onRetry={vi.fn()} onDismiss={dismiss} />));
+  await act(async () => [...container.querySelectorAll("button")].find((b) => b.textContent === "Not now")!.click());
+  expect(dismiss).not.toHaveBeenCalled();
+  expect(container.textContent).toBe("");
+});
+
+it("stays hidden after a GOAT 2 host closed the limit, whatever the failed run's runtime says", () => {
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  using _root = { [Symbol.dispose]: () => act(() => root.unmount()) };
+  act(() => root.render(<UsageLimitRecoveryCard thread={failedThread(null)} environmentId={"env-1" as EnvironmentId}
+    goat2Recovery={null} onRetry={vi.fn()} onDismiss={vi.fn()} />));
+  expect(container.textContent).toBe("");
+});
+
+it("keeps the ChatGPT plan guidance when the GOAT 2 host has no recovery", () => {
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  using _root = { [Symbol.dispose]: () => act(() => root.unmount()) };
+  act(() => root.render(<UsageLimitRecoveryCard thread={failedThread(null, CHATGPT_USAGE_LIMIT_CODE)} environmentId={"env-1" as EnvironmentId}
+    goat2Recovery={null} onRetry={vi.fn()} onDismiss={vi.fn()} />));
+  expect(container.textContent).toContain("Manage usage");
+});

@@ -159,7 +159,17 @@ impl CuaAppEngine {
                 &resolve,
             ) {
                 Ok(member) => {
-                    let b = bound.expect("inspect_batch_member requires bound");
+                    // inspect_batch_member refuses an unbound member, so this is the bound one.
+                    let Some(b) = bound else {
+                        prepared.push(Err((
+                            ctx.call_id,
+                            crate::cua::screen_error::fail(
+                                "stale_reference",
+                                crate::cua::screen_error::OBSERVE_AND_RETRY,
+                            ),
+                        )));
+                        continue;
+                    };
                     if !target_pids.iter().any(|(p, _)| *p == b.pid) {
                         target_pids.push((b.pid, deadline_ms(ctx.deadline)));
                     }

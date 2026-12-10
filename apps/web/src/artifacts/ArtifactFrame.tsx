@@ -8,6 +8,11 @@ import { useLatestRef } from "../lib/useLatest.ts";
 //    taken (a document it navigates to never gets the bridge), and its second load closes the port for good,
 //  - a new version opens in a hidden frame and crossfades in once it has loaded, so the old one never blanks.
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  ARTIFACT_IFRAME_PERMISSIONS_POLICY,
+  injectSandboxEgressLockdown,
+  scheduleDoubleRafReveal,
+} from "@goat2/client";
 import type { ArtifactRender } from "@goat2/contracts-rs";
 import type { HostClient } from "../host/client.ts";
 import { hostHttpBase } from "../host/hostHttpBase.ts";
@@ -106,7 +111,14 @@ export function attachHostedDocument(iframe: HTMLIFrameElement, document: Promis
     if (!data || data.type !== "goat.artifact.shell.ready") return;
     delivered = true;
     document.then(
-      (html) => { if (live) iframe.contentWindow?.postMessage({ type: "goat.artifact.document", html }, "*"); },
+      (html) => {
+        if (live) {
+          iframe.contentWindow?.postMessage(
+            { type: "goat.artifact.document", html: injectSandboxEgressLockdown(html) },
+            "*",
+          );
+        }
+      },
       (error: unknown) => { if (live) onError(error instanceof Error ? error.message : String(error)); },
     );
   };
@@ -195,15 +207,21 @@ function BridgedFrame(props: { readonly slot: FrameSlot; readonly title: string;
     const detachDocument = hosted
       ? attachHostedDocument(iframe, readHostedRender(hosted, slot.render), (message) => onErrorRef.current(message))
       : null;
-    // The frame is shown once its document has loaded: the route's first load, or on the hosted web the document the
-    // frame page wrote (its second load), so a new version never fades in over the blank frame page (review P2).
+    // The frame is shown once its document has loaded and settled across two animation frames:
+    // the route's first load, or on the hosted web the document the frame page wrote (its second load),
+    // so a new version never flashes blank or unstyled before first paint.
     let loads = 0;
+    let cancelReveal: (() => void) | null = null;
     const loaded = () => {
       loads += 1;
-      if (loads === (hosted ? HOSTED_DOCUMENT_LOADS : 1)) onLoadedRef.current(slot.key);
+      if (loads === (hosted ? HOSTED_DOCUMENT_LOADS : 1)) {
+        cancelReveal?.();
+        cancelReveal = scheduleDoubleRafReveal(() => onLoadedRef.current(slot.key));
+      }
     };
     iframe.addEventListener("load", loaded);
     return () => {
+      cancelReveal?.();
       iframe.removeEventListener("load", loaded);
       detachDocument?.();
       detach();
@@ -221,6 +239,7 @@ function BridgedFrame(props: { readonly slot: FrameSlot; readonly title: string;
       tabIndex={props.shown ? undefined : -1}
       title={props.title}
       sandbox="allow-scripts allow-forms"
+      allow={ARTIFACT_IFRAME_PERMISSIONS_POLICY}
       referrerPolicy="no-referrer"
       src={slot.src}
     />
@@ -244,6 +263,7 @@ export function ArtifactFrame(props: ArtifactFrameProps) {
   const [visibleKey, setVisibleKey] = useState<number | null>(null);
   const [error, setError] = useState<{ readonly message: string; readonly offline: boolean } | null>(null);
   const keyRef = useRef(0);
+  const crossfadeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const visibleKeyRef = useLatestRef(visibleKey);
   const artifactId = artifact.artifactId;
   const machine = artifact.machine;
@@ -273,10 +293,21 @@ export function ArtifactFrame(props: ArtifactFrameProps) {
     return () => { cancelled = true; };
   }, [client, artifactId, machineKey, version, storage, machineRef, visibleKeyRef]);
 
+  // oxlint-disable-next-line goat/react-effect-budget -- Clears any pending crossfade prune timer when ArtifactFrame unmounts.
+  useEffect(() => {
+    return () => {
+      if (crossfadeTimerRef.current !== null) clearTimeout(crossfadeTimerRef.current);
+    };
+  }, []);
+
   const onLoaded = (key: number) => {
     setVisibleKey(key);
     // The old frame stays under the new one until it has faded in, then goes (and its bridge with it).
-    setTimeout(() => setFrames((current) => current.filter((f) => f.key >= key)), ARTIFACT_CROSSFADE_MS);
+    if (crossfadeTimerRef.current !== null) clearTimeout(crossfadeTimerRef.current);
+    crossfadeTimerRef.current = setTimeout(() => {
+      crossfadeTimerRef.current = null;
+      setFrames((current) => current.filter((f) => f.key >= key));
+    }, ARTIFACT_CROSSFADE_MS);
   };
 
   if (error && frames.length === 0) {

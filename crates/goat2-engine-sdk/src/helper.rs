@@ -531,6 +531,6 @@ mod factory;
 #[cfg(test)]
 mod launch_tests;
 mod session;
-mod translator;
+pub(crate) mod translator;
 
 type Spawned = (ChildProcess, Client, mpsc::UnboundedReceiver<Inbound>);

@@ -81,18 +81,7 @@ pub(crate) async fn make_host_with(
         cli: None,
         binary_path: None,
         status: ServerProviderState::Ready,
-        auth: ServerProviderAuth {
-            status: ServerProviderAuthStatus::Authenticated,
-            auth_type: None,
-            label: None,
-            email: None,
-            action: None,
-            can_logout: None,
-            subscription_sharing: None,
-            profile_id: None,
-            workspace_id: None,
-            endpoint: None,
-        },
+        auth: ServerProviderAuth::with_status(ServerProviderAuthStatus::Authenticated),
         models: vec![
             serde_json::from_value::<ServerProviderModel>(serde_json::json!({
                 "slug": MODEL, "name": MODEL, "isCustom": false,
@@ -100,6 +89,8 @@ pub(crate) async fn make_host_with(
             }))
             .unwrap(),
         ],
+        catalog_freshness: None,
+        catalog_fetched_at: None,
         checked_at: "2026-12-01T00:00:00Z".into(),
         message: None,
     }));

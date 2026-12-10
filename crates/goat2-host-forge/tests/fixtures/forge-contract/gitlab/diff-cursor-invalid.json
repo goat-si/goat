@@ -1,0 +1,15 @@
+{
+  "name": "diff-cursor-invalid",
+  "provider": "gitlab",
+  "rpc": {
+    "method": "pr.diff",
+    "params": {
+      "host": "{{host}}",
+      "repository": "team/repo",
+      "number": 7,
+      "cursor": "invalid"
+    },
+    "error": "transport"
+  },
+  "exchanges": []
+}

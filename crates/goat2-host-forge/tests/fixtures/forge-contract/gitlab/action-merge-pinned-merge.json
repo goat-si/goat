@@ -1,0 +1,32 @@
+{
+  "name": "action-merge-pinned-merge",
+  "provider": "gitlab",
+  "rpc": {
+    "method": "pr.run_action",
+    "params": {
+      "host": "{{host}}",
+      "repository": "team/repo",
+      "number": 7,
+      "action": "merge",
+      "headSha": "abc123",
+      "mergeMethod": "merge"
+    },
+    "result": {}
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "PUT",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/merge",
+        "json": {
+          "sha": "abc123",
+          "auto_merge": false
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {}
+      }
+    }
+  ]
+}

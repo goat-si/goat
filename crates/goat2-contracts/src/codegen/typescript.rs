@@ -343,6 +343,19 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<GitPullResult>(&cfg)?;
         export::<WidgetDisplayMode>(&cfg)?;
         export::<ThreadCardPullRequest>(&cfg)?;
+        export::<MediaKind>(&cfg)?;
+        export::<MediaOperation>(&cfg)?;
+        export::<MediaProviderChoice>(&cfg)?;
+        export::<MediaVideoKeyframe>(&cfg)?;
+        export::<MediaGenerateImageArgs>(&cfg)?;
+        export::<MediaEditImageArgs>(&cfg)?;
+        export::<MediaGenerateVideoArgs>(&cfg)?;
+        export::<MediaSaveOutputArgs>(&cfg)?;
+        export::<MediaSaveOutputResult>(&cfg)?;
+        export::<CompactMediaGenRef>(&cfg)?;
+        export::<MediaGenerationResult>(&cfg)?;
+        export::<MediaModelCapability>(&cfg)?;
+        export::<MediaCapabilitiesResponse>(&cfg)?;
         let mut types = Files::new();
         read_tree(&dir, &dir, &mut types)?;
         Ok::<_, String>(types)

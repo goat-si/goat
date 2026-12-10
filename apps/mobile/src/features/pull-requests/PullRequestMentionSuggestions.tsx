@@ -3,7 +3,8 @@ import { Pressable, ScrollView, StyleSheet, View } from "react-native";
 import { AppText as Text } from "../../components/ui/AppText";
 import { GlassSurface } from "../../components/ui/GlassSurface";
 import { PullRequestAvatar } from "./PullRequestPresentation";
-import type { PullRequestCompletion } from "@goat/shared/pullRequestComposerTrigger";
+import type { PullRequestActor, PullRequestReferenceCandidate } from "@goat/contracts";
+import type { PullRequestCompletion } from "@goat2/client/pull-request-composer-trigger";
 import type { usePullRequestCompletions } from "./usePullRequestMentions";
 
 const COPY = {
@@ -23,7 +24,11 @@ const COPY = {
 
 const STATE_LABEL = { open: "Open", closed: "Closed", merged: "Merged" } as const;
 
-function CompletionRow({ completion }: { readonly completion: PullRequestCompletion }) {
+function CompletionRow({
+  completion,
+}: {
+  readonly completion: PullRequestCompletion<PullRequestActor, PullRequestReferenceCandidate>;
+}) {
   if (completion.kind === "mention") {
     const { actor } = completion;
     return (
