@@ -12,6 +12,7 @@ workspace = true
 
 [dependencies]
 async-trait.workspace = true
+chrono.workspace = true
 goat2-contracts.workspace = true
 goat2-engine-api.workspace = true
 goat2-engine-sdk.workspace = true

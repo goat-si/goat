@@ -15,17 +15,17 @@
 //! ([native_enabled]); the helper stays the default until the native driver is verified live.
 //!
 //! Module map:
-//! - [wire]: stdout record parser.
-//! - [items]: TurnItem JSON builders (the engine-helper item shapes) and their conversion.
-//! - [projection]: per-turn state machine from wire records to [goat2_engine_api::EngineEvent]s.
-//! - [failure]: classify a failed run (sign-in, usage limit, transport) from positive evidence.
-//! - [args]: the argv and environment of one turn's process.
-//! - [turn]: one turn's process: spawn, pump stdout, interrupt, exit.
-//! - [session]: [goat2_engine_api::EngineSession] over successive turn processes.
-//! - [probe]: version, sign-in state and models without a session.
-//! - [usage]: Cursor account usage limits (dashboard API) for the provider entry.
-//! - [auth]: sign-in through `cursor-agent login` / `logout`.
-//! - [factory]: [goat2_engine_api::EngineFactory].
+//! - [wire], stdout record parser.
+//! - [items], TurnItem JSON builders (the engine-helper item shapes) and their conversion.
+//! - [projection], per-turn state machine from wire records to [goat2_engine_api::EngineEvent]s.
+//! - [failure], classify a failed run (sign-in, usage limit, transport) from positive evidence.
+//! - [args], the argv and environment of one turn's process.
+//! - [turn], one turn's process: spawn, pump stdout, interrupt, exit.
+//! - [session], [goat2_engine_api::EngineSession] over successive turn processes.
+//! - [probe], version, sign-in state and models without a session.
+//! - [usage], Cursor account usage limits (dashboard API) for the provider entry.
+//! - [auth], sign-in through `cursor-agent login` / `logout`.
+//! - [factory], [goat2_engine_api::EngineFactory].
 
 pub mod args;
 pub mod auth;
