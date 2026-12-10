@@ -99,7 +99,7 @@ source hash is checked against `GOAT_V1_ROOT` when set. Update schemas with
 ACP streams (format addition of 2026-12-10, `src/fake_acp.rs`): a stream's `engine` is `"codex"` or
 `{"acp": {"flavor": "fx"}}`. An ACP transcript uses the same records with GOAT 1's ACP logical frames
 (`{"kind": "request"|"notification"|"response", "method", "params"?, "result"?, "error"?}`, as
-`packages/v1/provider-acp/test-support/server/scripts/acp-replay-agent.ts` replays them): entries replay
+`apps/server/scripts/acp-replay-agent.ts` at `916b5ccc1b2` replays them): entries replay
 strictly in order, `"<any>"` matches any value and `<any>` inside a string any text, and each
 `runtime_exit` ends the session one agent process serves. `textContains`/`textExcludes` on an
 `expect_outbound` name strings GOAT's frame must or must not carry in its text (codex recordings refuse

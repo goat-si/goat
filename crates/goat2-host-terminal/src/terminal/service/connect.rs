@@ -50,7 +50,9 @@ impl TerminalService {
                 return Ok(Some(client.clone()));
             }
             self.adoption_pending.store(false, Ordering::SeqCst);
-            let cached = connection.take().expect("an open cached connection");
+            let Some(cached) = connection.take() else {
+                return Err(HcError::Closed);
+            };
             match self.adopt_core(cached).await? {
                 (client, false) => {
                     *connection = Some(client.clone());

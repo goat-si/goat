@@ -26,9 +26,7 @@ fn optional_true<'de, D: serde::Deserializer<'de>>(
 }
 
 fn true_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
-    serde_json::json!({"const": true})
-        .try_into()
-        .expect("valid schema")
+    schemars::json_schema!({"const": true})
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]

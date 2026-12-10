@@ -2827,20 +2827,20 @@ Source: `goat-si/goat@916b5ccc1b2b6d4ecd991ab1573172bab8fb1cc4`.
 | `apps/mobile/src/widgets/` | `apps/mobile/src/widgets/` | verbatim |
 | `packages/v1/client-runtime/` | `packages/client-runtime/` | adapted: package toolchain manifest |
 | `packages/v1/contracts/` | `packages/contracts/` | adapted: package toolchain manifest |
-| `packages/v1/effect-acp/` | `packages/effect-acp/` | adapted: package toolchain manifest |
+| `packages/v1/effect-acp/` | `packages/effect-acp/` | deleted; metadata in `packages/goat2-client/src/provider-meta/` and web schemas in `apps/web/src/v1/seam/packages/` |
 | `packages/v1/pen-protocol/` | `packages/pen-protocol/` | adapted: package toolchain manifest |
-| `packages/v1/provider-acp/` | `packages/provider-acp/` | adapted: package toolchain manifest |
-| `packages/v1/provider-acp-registry/` | `packages/provider-acp-registry/` | adapted: package toolchain manifest |
-| `packages/v1/provider-claude-cloud/` | `packages/provider-claude-cloud/` | adapted: package toolchain manifest |
-| `packages/v1/provider-core/` | `packages/provider-core/` | adapted: package toolchain manifest |
-| `packages/v1/provider-cursor/` | `packages/provider-cursor/` | adapted: package toolchain manifest |
-| `packages/v1/provider-devin-cloud/` | `packages/provider-devin-cloud/` | adapted: package toolchain manifest |
-| `packages/v1/provider-fx/` | `packages/provider-fx/` | adapted: package toolchain manifest |
-| `packages/v1/provider-grok/` | `packages/provider-grok/` | adapted: package toolchain manifest |
-| `packages/v1/provider-muse/` | `packages/provider-muse/` | adapted: package toolchain manifest |
-| `packages/v1/provider-opencode/` | `packages/provider-opencode/` | adapted: package toolchain manifest |
-| `packages/v1/provider-pi/` | `packages/provider-pi/` | adapted: package toolchain manifest |
-| `packages/v1/provider-testing/` | `packages/provider-testing/` | adapted: package toolchain manifest |
+| `packages/v1/provider-acp/` | `packages/provider-acp/` | deleted; metadata in `packages/goat2-client/src/provider-meta/` and web schemas in `apps/web/src/v1/seam/packages/` |
+| `packages/v1/provider-acp-registry/` | `packages/provider-acp-registry/` | deleted; metadata in `packages/goat2-client/src/provider-meta/` and web schemas in `apps/web/src/v1/seam/packages/` |
+| `packages/v1/provider-claude-cloud/` | `packages/provider-claude-cloud/` | deleted; metadata in `packages/goat2-client/src/provider-meta/` and web schemas in `apps/web/src/v1/seam/packages/` |
+| `packages/v1/provider-core/` | `packages/provider-core/` | deleted; metadata in `packages/goat2-client/src/provider-meta/` and web schemas in `apps/web/src/v1/seam/packages/` |
+| `packages/v1/provider-cursor/` | `packages/provider-cursor/` | deleted; metadata in `packages/goat2-client/src/provider-meta/` and web schemas in `apps/web/src/v1/seam/packages/` |
+| `packages/v1/provider-devin-cloud/` | `packages/provider-devin-cloud/` | deleted; metadata in `packages/goat2-client/src/provider-meta/` and web schemas in `apps/web/src/v1/seam/packages/` |
+| `packages/v1/provider-fx/` | `packages/provider-fx/` | deleted; metadata in `packages/goat2-client/src/provider-meta/` and web schemas in `apps/web/src/v1/seam/packages/` |
+| `packages/v1/provider-grok/` | `packages/provider-grok/` | deleted; metadata in `packages/goat2-client/src/provider-meta/` and web schemas in `apps/web/src/v1/seam/packages/` |
+| `packages/v1/provider-muse/` | `packages/provider-muse/` | deleted; metadata in `packages/goat2-client/src/provider-meta/` and web schemas in `apps/web/src/v1/seam/packages/` |
+| `packages/v1/provider-opencode/` | `packages/provider-opencode/` | deleted; metadata in `packages/goat2-client/src/provider-meta/` and web schemas in `apps/web/src/v1/seam/packages/` |
+| `packages/v1/provider-pi/` | `packages/provider-pi/` | deleted; metadata in `packages/goat2-client/src/provider-meta/` and web schemas in `apps/web/src/v1/seam/packages/` |
+| `packages/v1/provider-testing/` | `packages/provider-testing/` | deleted; metadata in `packages/goat2-client/src/provider-meta/` and web schemas in `apps/web/src/v1/seam/packages/` |
 | `packages/v1/shared/` | `packages/shared/` | adapted: package toolchain manifest |
 | `packages/v1/source-control-azure-devops/` | `packages/source-control-azure-devops/` | adapted: package toolchain manifest |
 | `packages/v1/source-control-bitbucket/` | `packages/source-control-bitbucket/` | adapted: package toolchain manifest |
@@ -2862,7 +2862,6 @@ Additional v1 support files used by this lift:
 | `apps/mobile/src/testing/memorySuggestionsFixture.ts` | `apps/web/src/test/memorySuggestionsFixture.ts` | verbatim, relocated |
 | `packages/v1/client-runtime/src/testing/lifted/stallRelay.fixture.ts` | `packages/ssh/src/stallRelay.fixture.ts` | verbatim, relocated |
 | `packages/v1/client-runtime/src/testing/lifted/settledLaunchShelf.ts` | `apps/web/src/components/sidebar/settledLaunchShelf.ts` | verbatim, relocated |
-| `packages/v1/provider-acp/test-support/server/` | `apps/server/` matching paths | verbatim, relocated test fixtures and mock scripts |
 | `scripts/lib/brand-assets.ts` | same path | verbatim |
 | `scripts/lib/third-party-licenses.ts` | same path | adapted (M-B): first-party packages are `@goat/*` and `@goat2/*` (FIRST_PARTY_PACKAGE_PREFIXES), so the mobile bundle's `@goat2/contracts-rs` needs no third-party notice |
 | `scripts/lib/public-config.ts` | same path | adapted: contracts import points at lifted package |
@@ -2890,11 +2889,10 @@ Pin exception (docs/lanes/PART1.md:21, v1 PR #4028): these client-runtime files 
 
 The v1 `platform.ts`, `desktopWakeups.ts` and `RemoteLauncherReads.tsx` named by the pin exception are `apps/web` files; the mobile lift has none of them (mobile's own `src/connection/platform.ts` is unchanged between the two commits).
 
-- `packages/v1/provider-opencode/tsconfig.json`: adapted, excludes `src/server/driver.memory.test.ts` and `src/server/mcpRouting.test.ts` from typecheck; both import v1 `apps/server` (not lifted). NOT RUN, listed in docs/lanes/PART9.md.
 
 Adapted files in the mobile lift (all other original archive files remain byte-identical):
 
-- `packages/v1/vite.config.ts`: package test settings adapted from v1 `vite.config.ts:233-372` for relocated paths; resolves the pen-protocol runner identity; excludes the two provider-opencode tests that need unlifted v1 `apps/server` files; leaves out by name one provider-cursor and one provider-muse test that check v1's SDK patches, which goat2 does not apply.
+- `packages/v1/vite.config.ts`: package test settings adapted from v1 `vite.config.ts:233-372` for relocated paths; resolves the pen-protocol runner identity.
 - `packages/v1/client-runtime/vite.config.ts`: correct relocated node runtime setup path.
 
 - `apps/mobile/app.config.ts`: workspace location or relocated test support path.
@@ -2915,29 +2913,9 @@ Adapted files in the mobile lift (all other original archive files remain byte-i
 - `packages/v1/client-runtime/src/rpc/stalledTransport.test.ts`: workspace location or relocated test support path.
 - `packages/v1/client-runtime/src/state/threadFamilies.test.ts`: workspace location or relocated test support path.
 - `packages/v1/contracts/package.json`: package-local v1 TypeScript/Vite+ tooling and relocated test config path.
-- `packages/v1/effect-acp/package.json`: package-local v1 TypeScript/Vite+ tooling and relocated test config path.
 - `packages/v1/pen-protocol/package.json`: package-local v1 TypeScript/Vite+ tooling and relocated test config path.
-- `packages/v1/provider-acp-registry/package.json`: package-local v1 TypeScript/Vite+ tooling and relocated test config path.
-- `packages/v1/provider-acp-registry/src/server/adapter.environment.test.ts`: workspace location or relocated test support path.
-- `packages/v1/provider-acp-registry/src/server/driver.cache.test.ts`: workspace location or relocated test support path.
-- `packages/v1/provider-acp-registry/src/server/kimiAcp.integration.test.ts`: workspace location or relocated test support path.
-- `packages/v1/provider-acp-registry/src/server/omp.live.test.ts`: workspace location or relocated test support path.
-- `packages/v1/provider-acp/package.json`: package-local v1 TypeScript/Vite+ tooling, relocated test config path, and `@goat/provider-testing` (devDependency) for the relocated `test-support/server` testkits.
 - `packages/tsconfig.base.json` (new): shim so `packages/v1/*/tsconfig.json`'s `../../tsconfig.base.json` reaches goat2's root `tsconfig.base.json`. That file equals v1's except v1's `@effect/language-service` plugin block (about 640 lines of Effect diagnostics, editor/plugin only, `tsc` does not run it), so lanes editing `packages/v1` do not see v1's Effect diagnostics.
-- `pnpm-workspace.yaml`: v1 catalog entries, overrides and patches that act on the mobile tree. Not copied: v1's `@cursor/sdk@1.2.0` and `@muse-code/sdk@1.4.6` patches (pnpm would apply them to goat2's `apps/engine-helper` copies too; the two lifted tests that check them are left out by name, see PART9), the `@exodus/bytes>@noble/hashes` override, overrides for packages outside the mobile tree (alchemy, electron, Clerk web/backend, dbus-next, node-pty, Claude SDK binaries), overrides that force a catalog version workspace-wide (`vite`, `effect`, `@types/node`, ...), and `@pierre/diffs>@shikijs/transformers` (resolves nothing in either lock).
-- `packages/v1/provider-acp/src/server/adapter.environment.test.ts`: workspace location or relocated test support path.
-- `packages/v1/provider-claude-cloud/package.json`: package-local v1 TypeScript/Vite+ tooling and relocated test config path.
-- `packages/v1/provider-core/package.json`: package-local v1 TypeScript/Vite+ tooling and relocated test config path.
-- `packages/v1/provider-cursor/package.json`: package-local v1 TypeScript/Vite+ tooling and relocated test config path.
-- `packages/v1/provider-devin-cloud/package.json`: package-local v1 TypeScript/Vite+ tooling and relocated test config path.
-- `packages/v1/provider-fx/package.json`: package-local v1 TypeScript/Vite+ tooling and relocated test config path.
-- `packages/v1/provider-fx/src/server/adapter.environment.test.ts`: workspace location or relocated test support path.
-- `packages/v1/provider-grok/package.json`: package-local v1 TypeScript/Vite+ tooling and relocated test config path.
-- `packages/v1/provider-grok/src/server/adapter.environment.test.ts`: workspace location or relocated test support path.
-- `packages/v1/provider-muse/package.json`: package-local v1 TypeScript/Vite+ tooling and relocated test config path.
-- `packages/v1/provider-opencode/package.json`: package-local v1 TypeScript/Vite+ tooling and relocated test config path.
-- `packages/v1/provider-pi/package.json`: package-local v1 TypeScript/Vite+ tooling and relocated test config path.
-- `packages/v1/provider-testing/package.json`: package-local v1 TypeScript/Vite+ tooling.
+- `pnpm-workspace.yaml`: v1 catalog entries, overrides and patches that act on the mobile tree. Not copied: v1's `@cursor/sdk@1.2.0` and `@muse-code/sdk@1.4.6` patches (pnpm would apply them to goat2's `apps/engine-helper` copies too; the two lifted tests that checked them left with `packages/v1/provider-cursor` and `provider-muse`, deleted 2026-12-11, devlog `2026-12-11-v1-provider-meta-prune`), the `@exodus/bytes>@noble/hashes` override, overrides for packages outside the mobile tree (alchemy, electron, Clerk web/backend, dbus-next, node-pty, Claude SDK binaries), overrides that force a catalog version workspace-wide (`vite`, `effect`, `@types/node`, ...), and `@pierre/diffs>@shikijs/transformers` (resolves nothing in either lock).
 - `packages/v1/shared/package.json`: package-local v1 TypeScript/Vite+ tooling and relocated test config path.
 - `packages/v1/source-control-azure-devops/package.json`: package-local v1 TypeScript/Vite+ tooling and relocated test config path.
 - `packages/v1/source-control-bitbucket/package.json`: package-local v1 TypeScript/Vite+ tooling and relocated test config path.
@@ -4824,3 +4802,5 @@ T3 Code and Orca have no agent-facing pull request write tool (Orca's bot guide 
 | `apps/web/src/v1/seam/goat2/composer/modelShortName.ts` (used by `composer/composerUnifiedMentions.ts`, `composer/useComposerTriggerSources.ts`) | `packages/client-runtime/src/modelShortName.ts:1-96` @ `916b5ccc1b2` (in this repo `packages/v1/client-runtime/src/modelShortName.ts`) | Copied without changing the labels. Only `resolveModelShortName` is exported; `modelShortName` stays private and `stripModelQualifier` (`:98-111`), which the seam does not call, is left out. A parity test compares both modules. |
 | `apps/web/src/v1/seam/goat2/pathLinkTarget.ts` (used by `rightPanel/V1ThreadRightPanel.tsx`, `forge/V1GitActionControlsParts.tsx`, `files/FileMarkdownWysiwyg.tsx`) | `packages/shared/src/fileLinks.ts:8-10,31-105`, `packages/shared/src/path.ts:1-7,23-25,218-220` @ `916b5ccc1b2` (in this repo `packages/v1/shared/src/{fileLinks,path}.ts`) | Copied without changing the rules: `resolvePathLinkTarget` with private copies of the position split/format helpers and the four path checks it uses. Lifted v1 files and other seam callers of `@goat/shared/path` keep the v1 modules. A parity test compares both modules over 2,600 path, suffix and cwd inputs. |
 | `apps/web/src/v1/seam/goat2/themeCssErrors.ts` (used by `themeCss.ts`, `themeFileImport.ts`) | `packages/shared/src/themeCssErrors.ts:8-10` @ `916b5ccc1b2` (in this repo `packages/v1/shared/src/themeCssErrors.ts`) | Copied unchanged. The check reads the error's name, so it still matches the `ThemeCssResourceError` thrown by the v1 sanitizer, which `themeFileImport.ts` keeps loading from packages/v1. |
+
+Provider metadata data and ACP local presets in `packages/goat2-client/src/provider-meta/` come from the corresponding `packages/provider-*` client definitions and `packages/provider-acp-registry/src/localPresets.ts` at `916b5ccc1b2`. Annotated settings schemas in `apps/web/src/v1/seam/packages/` come from the corresponding v1 settings files at that revision; client seam code is newly written. The previously lifted provider packages and effect-acp were deleted.
