@@ -819,8 +819,15 @@ async function dispatchTabOpCore(
         checkFull: () => checkTabCondition(tab, condition),
         isSecretFenced: () => isTabSecretFenced(tab),
         knownSecrets: async () => {
-          const secrets = await readDynamicSecrets(tab);
-          return secrets ? [...secrets.sensitiveValues, ...secrets.cookies.map((cookie) => cookie.value)] : [];
+          // Fails closed: unreadable secrets keep the text wait on observe()'s masked path.
+          if (typeof tab.page.collectDynamicSecrets !== "function") return null;
+          try {
+            const collected = await tab.page.collectDynamicSecrets();
+            const filled = tab.guards?.secretsForThread(tab.ref.threadId) ?? [];
+            return [...collected.sensitiveValues, ...collected.cookies.map((cookie) => cookie.value), ...filled];
+          } catch {
+            return null;
+          }
         },
       });
     }

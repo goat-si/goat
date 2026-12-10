@@ -1,7 +1,7 @@
 // wait_for for headless tabs. A DOM condition (CSS selector of any element, or text) waits inside the page
 // (MutationObserver + animation frame, see @goat2/secret-redaction pageWitness.ts) instead of polling observe();
 // role selectors, element refs, points and value conditions keep the observe() poll.
-import { redactText, selectorReadsValueAttribute, textOverlapsSecret, type PageWaitArgs, type PageWaitResult } from "@goat2/secret-redaction";
+import { redactText, textOverlapsSecret, waitSelectorReadsAttributeText, type PageWaitArgs, type PageWaitResult } from "@goat2/secret-redaction";
 import { evaluateCondition, parseRoleSelector, type ScreenTabCondition, type ScreenTabOutcome, type TabNavPhase } from "./observation.ts";
 import { sleepWithAbort } from "./screenshotRedaction.ts";
 import type { LiveTabHandle } from "./tabActions.ts";
@@ -83,15 +83,15 @@ export async function executeWaitFor(input: {
   /** One full check (status + observe()), the poll step for conditions the page cannot check. */
   readonly checkFull: () => Promise<Checked>;
   readonly isSecretFenced: () => Promise<boolean>;
-  /** Values the masking knows for this tab (filled secrets, sensitive field values, cookies). */
-  readonly knownSecrets: () => Promise<ReadonlyArray<string>>;
+  /** Values the masking knows for this tab (filled secrets, sensitive field values, cookies); null when unreadable. */
+  readonly knownSecrets: () => Promise<ReadonlyArray<string> | null>;
 }): Promise<ScreenTabOutcome> {
   const { tab, condition, deadline, monotonicNow, signal, expired } = input;
   const started = monotonicNow();
   const waitBudget = Math.min(input.timeoutMs ?? DEFAULT_WAIT_FOR_MS, Math.max(0, deadline - started));
   const until = started + waitBudget;
   const left = () => Math.min(until, deadline) - monotonicNow();
-  if (condition.target?.kind === "selector" && selectorReadsValueAttribute(condition.target.selector)) return { kind: "refused", reason: "params_not_allowed" };
+  if (condition.target?.kind === "selector" && waitSelectorReadsAttributeText(condition.target.selector)) return { kind: "refused", reason: "params_not_allowed" };
   const args = inPageWaitArgs(condition);
   const page = tab.page;
   // A text wait answered in the page must not test it for a secret: after a fill, or for a needle that overlaps a

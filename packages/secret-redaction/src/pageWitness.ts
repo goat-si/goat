@@ -464,22 +464,38 @@ export function witnessActiveEvidence(op: string, before: PageActionWitness | nu
 const MIN_SECRET_CHARS = 4;
 
 /**
- * Whether a text wait's needle overlaps a known secret value (it is part of one or contains one) or matches a
- * redaction rule. Such a wait stays on the masked observe() path: answered in the page, a run of growing guesses
- * would read a secret the page shows one character at a time.
+ * Whether a text wait's needle overlaps a known secret value (it is any part of one, however short, or contains one)
+ * or matches a redaction rule. Such a wait stays on the masked observe() path: answered in the page, a run of growing
+ * guesses would read a secret the page shows one character at a time. null secrets (they could not be read) count as
+ * an overlap, so a failed read never opens the page to guesses. Values shorter than observe()'s masking minimum are
+ * left out: observe() shows them too.
  */
-export function textOverlapsSecret(needle: string, secrets: ReadonlyArray<string>, redact: (text: string) => string): boolean {
+export function textOverlapsSecret(needle: string, secrets: ReadonlyArray<string> | null, redact: (text: string) => string): boolean {
   const wanted = needle.replace(/\s+/g, " ").trim();
   if (wanted.length === 0) return false;
-  if (redact(wanted) !== wanted) return true;
+  if (secrets === null || redact(wanted) !== wanted) return true;
   return secrets.some((raw) => {
     const value = raw.replace(/\s+/g, " ").trim();
-    if (value.length < MIN_SECRET_CHARS) return false;
-    return wanted.includes(value) || (wanted.length >= MIN_SECRET_CHARS && value.includes(wanted));
+    return value.length >= MIN_SECRET_CHARS && (wanted.includes(value) || value.includes(wanted));
   });
 }
 
-/** A selector comparing an element's value attribute (input[value^="…"]) could read a field's value back; refused. */
-export function selectorReadsValueAttribute(selector: string): boolean {
-  return /\[\s*value\s*[~|^$*]?=/i.test(selector);
+/** The selector with CSS escapes (\76 alue, \v) decoded, as the selector engine reads it. */
+function decodeCssEscapes(selector: string): string {
+  return selector
+    .replace(/\\([0-9a-f]{1,6})\s?/gi, (_m, hex: string) => {
+      const code = Number.parseInt(hex, 16);
+      return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : "\uFFFD";
+    })
+    .replace(/\\([^\n])/g, "$1");
+}
+
+/**
+ * Wait selectors that could read an attribute's text back by repeated guesses are refused: partial attribute matches
+ * ([data-token^="a"], *=, $=, ~=, |=) and any match on a value attribute. Exact matches such as [data-testid="panel"]
+ * stay allowed: one guess at a whole value tells nothing about its parts.
+ */
+export function waitSelectorReadsAttributeText(selector: string): boolean {
+  const decoded = decodeCssEscapes(selector);
+  return /[~|^$*]\s*=/.test(decoded) || /\[\s*(?:(?:[\w-]*|\*)\|)?\s*value\s*[\]=~|^$*\s]/i.test(decoded);
 }

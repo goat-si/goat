@@ -130,8 +130,9 @@ export function createWitnessActions(ctx: ActionContext): {
         }
         const known = ctx.sessions.knownValues(ctx.threadKey);
         if ("kind" in known) return known;
-        const cookies = ctx.tabs.readCookies ? ((await ctx.tabs.readCookies(ref.tabId)) ?? []) : [];
-        const values = [...known, ...cookies.map((cookie) => cookie.value)];
+        // Fails closed: cookies that cannot be read keep the wait on the masked path.
+        const cookies = ctx.tabs.readCookies ? await ctx.tabs.readCookies(ref.tabId).catch(() => null) : null;
+        const values = cookies === null ? null : [...known, ...cookies.map((cookie) => cookie.value)];
         return textOverlapsSecret(args.text, values, redactText) ? refusal("redaction_refused", "This text overlaps a secret value, so it is checked on the masked page read.") : null;
       };
       const before = await textRefusal();

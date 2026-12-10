@@ -1,7 +1,7 @@
 // wait_for for Desktop browser tabs (S2-05). A DOM condition (CSS selector of any element, or text) waits inside
 // the page (port.waitInPage: MutationObserver + animation frame in an isolated world) instead of polling observe()
 // every 100 ms; role selectors, element refs, points and value conditions keep the observe() poll.
-import { selectorReadsValueAttribute, type PageWaitArgs, type PageWaitResult } from "@goat2/secret-redaction";
+import { waitSelectorReadsAttributeText, type PageWaitArgs, type PageWaitResult } from "@goat2/secret-redaction";
 import type { AgentTabRef, AutomationPort } from "../preview/automation/AutomationPort.ts";
 import {
   checkCondition,
@@ -152,7 +152,7 @@ export async function serveWaitForOp(input: {
   if (!condition || (timeoutMs !== undefined && (!Number.isSafeInteger(timeoutMs) || (timeoutMs as number) < 0))) {
     return refused("params_not_allowed");
   }
-  if (condition.target?.kind === "selector" && selectorReadsValueAttribute(condition.target.selector)) return refused("params_not_allowed");
+  if (condition.target?.kind === "selector" && waitSelectorReadsAttributeText(condition.target.selector)) return refused("params_not_allowed");
   const started = now();
   const waitBudget = Math.min(typeof timeoutMs === "number" ? timeoutMs : input.defaultTimeoutMs, Math.max(0, deadline - started));
   const until = started + waitBudget;

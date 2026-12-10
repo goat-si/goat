@@ -130,8 +130,12 @@ describe.skipIf(!browserAvailable)("headless in-page waitFor and action witness"
     // The cookie value shown on the page is masked by observe(), so a guess at it is never met.
     const cookieGuess = await call({ op: "wait_for", condition: { text: "tok3n-abcdef" }, timeoutMs: 150 });
     expect(cookieGuess).toMatchObject({ kind: "ok", value: { status: "timeout", met: false } });
-    const valueSelector = await call({ op: "wait_for", condition: { target: { kind: "selector", selector: 'input[value^="a"]' } }, timeoutMs: 150 });
-    expect(valueSelector).toEqual({ kind: "refused", reason: "params_not_allowed" });
+    const shortGuess = await call({ op: "wait_for", condition: { text: "tok" }, timeoutMs: 150 });
+    expect(shortGuess).toMatchObject({ kind: "ok", value: { status: "timeout", met: false } });
+    for (const selector of ['input[value^="a"]', '[data-token^="t"]', '[title*="x"]', 'input[\\76 alue="a"]', 'input[value]']) {
+      const refusedWait = await call({ op: "wait_for", condition: { target: { kind: "selector", selector } }, timeoutMs: 150 });
+      expect(refusedWait, selector).toEqual({ kind: "refused", reason: "params_not_allowed" });
+    }
   });
 
   it("checks once at timeoutMs 0 and matches any element of a selector", async () => {

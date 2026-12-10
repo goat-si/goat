@@ -175,10 +175,14 @@ describe("Desktop browser path on real Chrome: in-page waitFor and single-hop ve
     const tabRecord = { url: pageUrl, surfaceGeneration: 1, threadKey: "env:thread", tabId: REF.tabId, generation: 1, controller: "agent", closed: false, kept: false };
     const ctx = {
       threadKey: "env:thread",
-      tabs: { ...(runner ? { runInPage: runner.runInPage } : {}), probeElementState: dom.probeElementState, hasOpenDialog: () => false },
+      tabs: {
+        ...(runner ? { runInPage: runner.runInPage } : {}),
+        probeElementState: dom.probeElementState,
+        hasOpenDialog: () => false,
+        readCookies: async () => [{ name: "session", value: "tok3n-abcdef123456" }],
+      },
       fence: { isFenced: async () => false },
-      // The masking already knows this cookie value (DeliverySession learns cookies on every read).
-      sessions: { knownValues: () => ["tok3n-abcdef123456"] },
+      sessions: { knownValues: () => [] },
       live: () => ({ tab: tabRecord, state: { navStatus: { kind: "Idle" } } }),
     } as unknown as ActionContext;
     const actions = createAutomationActions(ctx);
@@ -225,6 +229,8 @@ describe("Desktop browser path on real Chrome: in-page waitFor and single-hop ve
   });
 
   it("waitFor resolves a generic [data-testid] div and split inline text in under 50 ms without observe()", async () => {
+    // One untimed wait creates the isolated world, as the first read of a session does.
+    await timedWait({ target: { kind: "selector", selector: "body" } });
     observes = 0;
     const panel = await timedWait({ target: { kind: "selector", selector: '[data-testid="panel"]' } });
     assert.equal(panel.outcome.kind, "ok");
@@ -254,8 +260,12 @@ describe("Desktop browser path on real Chrome: in-page waitFor and single-hop ve
     const guess = await timedWait({ text: "tok3n-abcdef" }, 150);
     assert.equal((guess.outcome as { value: { status: string } }).value.status, "timeout");
     assert.ok(observes > 0, "a secret-overlapping text wait goes to the masked observe() path");
-    const valueSelector = await run("wait_for", { condition: { target: { kind: "selector", selector: 'input[value^="a"]' } }, timeoutMs: 150 });
-    assert.deepEqual(valueSelector, { kind: "refused", reason: "params_not_allowed" });
+    const shortGuess = await timedWait({ text: "tok" }, 150);
+    assert.equal((shortGuess.outcome as { value: { status: string } }).value.status, "timeout");
+    for (const selector of ['input[value^="a"]', '[data-token^="t"]', '[title*="x"]', 'input[\\76 alue="a"]', 'input[value]']) {
+      const refusedWait = await run("wait_for", { condition: { target: { kind: "selector", selector } }, timeoutMs: 150 });
+      assert.deepEqual(refusedWait, { kind: "refused", reason: "params_not_allowed" }, selector);
+    }
   });
 
   it("confirms a CSS-selector click that adds a sibling, typing and a key press, and stays unverifiable on a no-op", async () => {
