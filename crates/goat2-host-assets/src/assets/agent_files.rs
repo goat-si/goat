@@ -374,14 +374,15 @@ impl Roots {
                 RootKind::Owned { parent } => {
                     real_of(parent).is_some_and(|parent| inside(&real, &parent) && real != parent)
                 }
-                // Its real location is `<real threads>/<its own name>`: a thread folder that is a
-                // link (even to a sibling thread's folder) is dropped.
+                // Its real location is `<real threads>/<its own name>`, byte for byte (the host
+                // creates it with the id's exact spelling): a thread folder that is a link, even to
+                // a sibling thread's folder spelled in another case, is dropped.
                 RootKind::ThreadFolder { threads } => {
                     let own = candidate.path.file_name();
                     real_of(threads)
                         .and_then(|threads| below(&real, &threads))
                         .is_some_and(|rest| match (rest.as_slice(), own) {
-                            ([name], Some(own)) => components_eq(name, own),
+                            ([name], Some(own)) => name.as_os_str() == own,
                             _ => false,
                         })
                 }

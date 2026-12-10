@@ -467,13 +467,16 @@ async fn promote_admits_a_file_copied_into_the_calling_threads_own_folder() {
         ));
     }
     for (n, (path, want)) in refused.iter().enumerate() {
-        let (_, reason) = r
+        let (code, reason) = r
             .refused(
                 "artifact.promote",
                 json!({"path": path, "clientRequestId": format!("tf-{n}")}),
             )
             .await;
         assert_eq!(reason, *want, "{path}");
+        if *want == "attachment_host_file" {
+            assert_eq!(code, ErrorCode::PermissionDenied, "{path}");
+        }
     }
     assert_eq!(
         r.ok("artifact.list", json!({})).await["artifacts"]
