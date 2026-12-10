@@ -1,3 +1,4 @@
+use super::restat_index;
 use super::*;
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
@@ -9,6 +10,23 @@ const MAX_IDLE_SLOTS: usize = 16;
 static READS: Semaphore = Semaphore::const_new(2);
 static WORKTREES: LazyLock<Mutex<HashMap<PathBuf, Arc<WorktreeSlot>>>> =
     LazyLock::new(Mutex::default);
+/// Roots whose reads refresh an index copy however fast they are (tests of PERF-P1-07).
+#[cfg(test)]
+pub(super) static EAGER_RESTAT: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+/// How slow a porcelain read through the real index has to be before its copy is refreshed.
+fn restat_threshold(_root: &Path) -> Duration {
+    #[cfg(test)]
+    if EAGER_RESTAT
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .any(|eager| _root.starts_with(eager))
+    {
+        return Duration::ZERO;
+    }
+    restat_index::RESTAT_AFTER
+}
 
 struct Snapshot {
     status: GitStatusResult,
@@ -64,6 +82,7 @@ impl WorktreeSlot {
         git: &Git,
         root: &Path,
         root_path: Option<String>,
+        index: Option<PathBuf>,
         requested: Instant,
         fresh: bool,
     ) -> Result<Arc<Snapshot>, GitActionError> {
@@ -93,15 +112,38 @@ impl WorktreeSlot {
         let slot = Arc::clone(self);
         tokio::spawn(async move {
             let started = Instant::now();
-            let snapshot = scan(&git, &root, root_path, Arc::clone(&permit))
-                .await
-                .map(Arc::new);
+            let mut slow_without_copy = None;
+            let snapshot = scan(
+                &git,
+                &root,
+                root_path,
+                index.as_deref(),
+                Arc::clone(&permit),
+                &mut slow_without_copy,
+            )
+            .await
+            .map(Arc::new);
             *slot.completed.lock().unwrap_or_else(|e| e.into_inner()) = Some(Completed {
                 started,
                 finished: Instant::now(),
                 snapshot: snapshot.clone(),
             });
             drop(permit);
+            if let (Some(elapsed), Some(index)) = (slow_without_copy, index)
+                && elapsed >= restat_threshold(&root)
+                && restat_index::wants_refresh(&index)
+            {
+                // In the background, under the same two-read limit as status scans.
+                tokio::spawn(async move {
+                    let _global = READS
+                        .acquire()
+                        .await
+                        .expect("static status semaphore stays open");
+                    if let Err(reason) = restat_index::refresh(&git, &root, &index).await {
+                        tracing::debug!(reason, "status index copy not refreshed");
+                    }
+                });
+            }
             snapshot
         })
         .await
@@ -204,9 +246,18 @@ pub(crate) async fn read_status_for_request(
     }
 
     let root = root_path.as_deref().map(Path::new).unwrap_or(cwd);
+    let index = (!index_rel.is_empty()).then(|| {
+        let index = if Path::new(index_rel).is_absolute() {
+            PathBuf::from(index_rel)
+        } else {
+            cwd.join(index_rel)
+        };
+        // One copy per index, whichever alias or subfolder the caller named.
+        std::fs::canonicalize(&index).unwrap_or(index)
+    });
     let slot = slot_for(root);
     let snapshot = slot
-        .read(git, root, root_path.clone(), requested, fresh)
+        .read(git, root, root_path.clone(), index, requested, fresh)
         .await?;
     let mut result = snapshot.status.clone();
     if options.include_branch_changes && result.is_repo {
@@ -232,38 +283,135 @@ pub(crate) async fn read_status_for_request(
     Ok(result)
 }
 
+/// `non_interactive_env` reading `copy` as the index when there is one.
+fn index_env(copy: Option<&Path>) -> Vec<(String, String)> {
+    let mut env = non_interactive_env();
+    if let Some(copy) = copy {
+        env.push(("GIT_INDEX_FILE".to_owned(), copy.display().to_string()));
+    }
+    env
+}
+
+async fn porcelain(
+    git: &Git,
+    cwd: &Path,
+    copy: Option<&Path>,
+    permit: &Arc<ReadPermit>,
+) -> Result<crate::worktree::git::GitOutput, GitActionError> {
+    git.run(
+        "git_actions.status.porcelain",
+        cwd,
+        &[
+            "status",
+            "--porcelain=2",
+            "--branch",
+            "-z",
+            "--untracked-files=normal",
+        ],
+        GitOptions {
+            hold_until_exit: Some(Arc::clone(permit) as Arc<dyn std::any::Any + Send + Sync>),
+            allow_non_zero_exit: true,
+            env: index_env(copy),
+            timeout: Some(QUICK_TIMEOUT),
+            ..Default::default()
+        },
+    )
+    .await
+    .map_err(map_git_error)
+}
+
+/// Numstat of the index against HEAD, scoped to the changed tracked paths when they are few.
+async fn diff_index(
+    git: &Git,
+    cwd: &Path,
+    root_path: Option<&str>,
+    tracked_paths: &BTreeSet<String>,
+    copy: Option<&Path>,
+) -> Result<crate::worktree::git::GitOutput, GitActionError> {
+    let options = || GitOptions {
+        allow_non_zero_exit: true,
+        env: index_env(copy),
+        timeout: Some(QUICK_TIMEOUT),
+        ..Default::default()
+    };
+    if should_scope_diff_index(tracked_paths)
+        && let Some(root) = root_path
+    {
+        let mut args: Vec<&str> = Vec::with_capacity(7 + tracked_paths.len());
+        args.extend([
+            "--literal-pathspecs",
+            "diff-index",
+            "-M",
+            "--numstat",
+            "-z",
+            "HEAD",
+            "--",
+        ]);
+        args.extend(tracked_paths.iter().map(String::as_str));
+        git.run(
+            "git_actions.status.numstat",
+            Path::new(root),
+            &args,
+            options(),
+        )
+        .await
+        .map_err(map_git_error)
+    } else {
+        git.run(
+            "git_actions.status.numstat",
+            cwd,
+            &["diff-index", "-M", "--numstat", "-z", "HEAD", "--"],
+            options(),
+        )
+        .await
+        .map_err(map_git_error)
+    }
+}
+
 async fn scan(
     git: &Git,
     cwd: &Path,
     root_path: Option<String>,
+    index: Option<&Path>,
     permit: Arc<ReadPermit>,
+    slow_without_copy: &mut Option<Duration>,
 ) -> Result<Snapshot, GitActionError> {
+    // A refreshed copy of the index while the real one is unchanged (restat_index.rs).
+    let copy = index.and_then(restat_index::current_copy);
     // Run independent local reads concurrently (v1 GitVcsDriverCore.ts:1535-1580).
     // Pass `--untracked-files=normal` explicitly so user gitconfig (`status.showUntrackedFiles=all`)
     // never forces recursive crawls through large untracked directories.
-    let (status_res, remotes_res, default_branch) = tokio::join!(
-        git.run(
-            "git_actions.status.porcelain",
-            cwd,
-            &[
-                "status",
-                "--porcelain=2",
-                "--branch",
-                "-z",
-                "--untracked-files=normal",
-            ],
-            GitOptions {
-                hold_until_exit: Some(permit),
-                allow_non_zero_exit: true,
-                env: non_interactive_env(),
-                timeout: Some(QUICK_TIMEOUT),
-                ..Default::default()
-            },
-        ),
+    let ((status_res, copy, elapsed), remotes_res, default_branch) = tokio::join!(
+        async {
+            let started = Instant::now();
+            let first = porcelain(git, cwd, copy.as_ref().map(|c| c.path()), &permit).await;
+            match (copy, index) {
+                // A copy git could not read, or that changed under the read (git takes a missing
+                // index for an empty one), is dropped and the real index read instead.
+                (Some(copy), Some(index))
+                    if !copy.intact()
+                        || first.as_ref().is_err()
+                        || first.as_ref().is_ok_and(|o| !o.success()) =>
+                {
+                    restat_index::forget(index);
+                    let started = Instant::now();
+                    (
+                        porcelain(git, cwd, None, &permit).await,
+                        None,
+                        started.elapsed(),
+                    )
+                }
+                (copy, _) => (first, copy, started.elapsed()),
+            }
+        },
         list_remotes(git, cwd),
         resolve_default_branch(git, cwd),
     );
-    let status_out = status_res.map_err(map_git_error)?;
+    drop(permit);
+    let status_out = status_res?;
+    if copy.is_none() && status_out.success() {
+        *slow_without_copy = Some(elapsed);
+    }
     if !status_out.success() {
         if is_non_repository_stderr(&status_out.stderr) {
             return Ok(Snapshot {
@@ -349,48 +497,26 @@ async fn scan(
     // repositories with stale stat caches never re-hash unchanged files twice.
     let mut numstat = BTreeMap::new();
     if !tracked_paths.is_empty() {
-        let diff_out = if should_scope_diff_index(&tracked_paths)
-            && let Some(root) = root_path.as_deref()
-        {
-            let mut args: Vec<&str> = Vec::with_capacity(7 + tracked_paths.len());
-            args.extend([
-                "--literal-pathspecs",
-                "diff-index",
-                "-M",
-                "--numstat",
-                "-z",
-                "HEAD",
-                "--",
-            ]);
-            args.extend(tracked_paths.iter().map(String::as_str));
-            git.run(
-                "git_actions.status.numstat",
-                Path::new(root),
-                &args,
-                GitOptions {
-                    allow_non_zero_exit: true,
-                    env: non_interactive_env(),
-                    timeout: Some(QUICK_TIMEOUT),
-                    ..Default::default()
-                },
-            )
-            .await
-            .map_err(map_git_error)?
-        } else {
-            git.run(
-                "git_actions.status.numstat",
-                cwd,
-                &["diff-index", "-M", "--numstat", "-z", "HEAD", "--"],
-                GitOptions {
-                    allow_non_zero_exit: true,
-                    env: non_interactive_env(),
-                    timeout: Some(QUICK_TIMEOUT),
-                    ..Default::default()
-                },
-            )
-            .await
-            .map_err(map_git_error)?
+        let first = diff_index(
+            git,
+            cwd,
+            root_path.as_deref(),
+            &tracked_paths,
+            copy.as_ref().map(|c| c.path()),
+        )
+        .await;
+        let diff_out = match (&copy, index) {
+            (Some(copy), Some(index))
+                if !copy.intact()
+                    || first.as_ref().is_ok_and(|o| !o.success())
+                    || first.is_err() =>
+            {
+                restat_index::forget(index);
+                diff_index(git, cwd, root_path.as_deref(), &tracked_paths, None).await?
+            }
+            _ => first?,
         };
+        drop(copy);
         if diff_out.success() {
             numstat = parse_numstat_z(&diff_out.stdout);
         } else if is_unborn_head_stderr(&diff_out.stderr) {
