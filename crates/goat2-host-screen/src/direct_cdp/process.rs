@@ -133,11 +133,24 @@ pub(crate) struct BrowserProcess {
 const PROFILE_REMOVAL_BUDGET: Duration = Duration::from_secs(10);
 const PROFILE_REMOVAL_TICK: Duration = Duration::from_millis(50);
 
-/// Whether `dir` is gone (removed now or already absent).
+/// Whether `dir` is gone (removed now or already absent). Blocking: never on an async worker.
 fn remove_profile_dir_once(dir: &Path) -> bool {
     match std::fs::remove_dir_all(dir) {
         Ok(()) => true,
         Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+    }
+}
+
+/// Retries removing `dir` until it is gone or the budget ends (blocking; a thread of its own).
+fn remove_profile_dir_blocking(dir: &Path) {
+    let removal_by = std::time::Instant::now() + PROFILE_REMOVAL_BUDGET;
+    while !remove_profile_dir_once(dir) {
+        if std::time::Instant::now() >= removal_by {
+            // The folder holds browsing data: say it stayed (never where, the path names the user).
+            tracing::warn!("direct CDP: a browser profile folder could not be removed");
+            return;
+        }
+        std::thread::sleep(PROFILE_REMOVAL_TICK);
     }
 }
 
@@ -263,37 +276,27 @@ impl BrowserProcess {
         {
             self.reaped = true;
         }
-        let dir = self.profile_dir.clone();
-        let removal_by = Instant::now() + PROFILE_REMOVAL_BUDGET;
-        loop {
-            let attempt = dir.clone();
-            let gone = tokio::task::spawn_blocking(move || remove_profile_dir_once(&attempt))
-                .await
-                .unwrap_or(false);
-            if gone || Instant::now() >= removal_by {
-                break;
-            }
-            tokio::time::sleep(PROFILE_REMOVAL_TICK).await;
-        }
+        // Taken, so the drop that follows has nothing left to remove.
+        let dir = std::mem::take(&mut self.profile_dir);
+        let _ = tokio::task::spawn_blocking(move || remove_profile_dir_blocking(&dir)).await;
     }
 }
 
 impl Drop for BrowserProcess {
     fn drop(&mut self) {
         self.kill_now();
-        if remove_profile_dir_once(&self.profile_dir) {
+        if self.profile_dir.as_os_str().is_empty() {
             return;
         }
-        // Still locked by processes that are ending (Windows): retry off the async runtime.
+        // Off the async runtime: Windows keeps the files locked until the killed tree has exited.
         let dir = std::mem::take(&mut self.profile_dir);
-        let _ = std::thread::Builder::new()
+        let fallback = dir.clone();
+        let spawned = std::thread::Builder::new()
             .name("goat2-cdp-profile-removal".to_owned())
-            .spawn(move || {
-                let removal_by = std::time::Instant::now() + PROFILE_REMOVAL_BUDGET;
-                while !remove_profile_dir_once(&dir) && std::time::Instant::now() < removal_by {
-                    std::thread::sleep(PROFILE_REMOVAL_TICK);
-                }
-            });
+            .spawn(move || remove_profile_dir_blocking(&dir));
+        if spawned.is_err() && !remove_profile_dir_once(&fallback) {
+            tracing::warn!("direct CDP: a browser profile folder could not be removed");
+        }
     }
 }
 
