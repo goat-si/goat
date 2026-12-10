@@ -390,12 +390,30 @@ fn the_real_engine_registers_codex_claude_and_the_acp_drivers() {
         owner_id: None,
     };
     let real = super::built_in_factories(&cfg(EngineChoice::Codex), dir.path());
-    // Codex, Claude, the ACP engines and the SDK engines always register. Cursor, OpenCode and Muse
-    // run on their native Rust drivers by default (Node Exit EH-1), so they register with no
-    // engine helper; only a switch set to `0` with no GOAT2_ENGINE_HELPER_ENTRY drops one
-    // (engine::sdk tests cover each case without reading this process's environment).
-    let native = crate::engine::sdk::NativeEngines::from_env();
-    let helper = std::env::var_os("GOAT2_ENGINE_HELPER_ENTRY").is_some();
+    // Codex, Claude, the ACP engines and the SDK engines register. Cursor, OpenCode and Muse
+    // register with or without an engine helper unless a switch is `0` (Node Exit EH-1); the SDK
+    // set is the host's own selection over this process's environment and helper
+    // (engine::sdk tests cover each case without reading the environment).
+    let (_, sdk) = crate::engine::sdk::host_sdk_factories(
+        dir.path(),
+        goat2_engine_sdk::HelperLaunch::from_env,
+    );
+    if ![
+        "GOAT2_CURSOR_NATIVE",
+        "GOAT2_MUSE_NATIVE",
+        "GOAT2_OPENCODE_NATIVE",
+    ]
+    .iter()
+    .any(|name| {
+        goat2_engine_api::native_switch::explicit(std::env::var_os(name).as_deref()) == Some(false)
+    }) {
+        for kind in ["cursor", "muse", "opencode"] {
+            assert!(
+                sdk.contains_key(kind),
+                "{kind} is not registered by default"
+            );
+        }
+    }
     let mut expected = vec![
         "antigravity",
         "claudeAgent",
@@ -405,15 +423,12 @@ fn the_real_engine_registers_codex_claude_and_the_acp_drivers() {
         "omo",
         "pi",
     ];
-    for (kind, on) in [
-        ("cursor", native.cursor),
-        ("muse", native.muse),
-        ("opencode", native.opencode),
-    ] {
-        if on || helper {
-            expected.push(kind);
-        }
-    }
+    let sdk_only: Vec<&str> = sdk
+        .keys()
+        .map(String::as_str)
+        .filter(|kind| !expected.contains(kind))
+        .collect();
+    expected.extend(sdk_only);
     expected.sort();
     assert_eq!(
         real.keys().map(String::as_str).collect::<Vec<_>>(),

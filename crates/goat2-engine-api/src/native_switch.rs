@@ -4,7 +4,8 @@
 //! Unset, empty or any other value selects the native driver. `0`, `false`, `no` or `off` (any case,
 //! surrounding whitespace ignored) is the escape hatch back to the engine helper for one soak cycle;
 //! it goes away with the helper (EH-2). [explicit] tells an explicit `1`/`true`/`yes`/`on` apart from
-//! the default, for a host that picks the default per machine (Cursor without its CLI).
+//! the default, for a switch whose default the host picks itself (Cursor stays on an available
+//! helper unless `GOAT2_CURSOR_NATIVE=1`).
 
 use std::ffi::OsStr;
 

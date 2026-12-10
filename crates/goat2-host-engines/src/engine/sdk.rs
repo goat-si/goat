@@ -1,10 +1,10 @@
 //! SDK and RPC engines (lane P2-S, `goat2-engine-sdk`). Pi and OmO are driven from Rust over
-//! `--mode rpc`. Cursor, OpenCode and Muse run on native Rust drivers by default (Node Exit EH-1),
-//! with or without the engine helper: Cursor over `cursor-agent acp` (`goat2_engine_cursor`), Muse
-//! over MSP and `muse serve` (`goat2_engine_sdk::MuseFactory`), OpenCode 1.x and 2.x over HTTP and SSE
-//! (`goat2_engine_opencode`). A switch set to `0` (`GOAT2_CURSOR_NATIVE`, [MUSE_NATIVE_ENV],
-//! `GOAT2_OPENCODE_NATIVE`; [goat2_engine_api::native_switch]) puts that engine back behind one
-//! `apps/engine-helper` Node process per thread for one soak cycle, until EH-2 deletes the helper.
+//! `--mode rpc`. Muse (MSP over `muse serve`, `goat2_engine_sdk::MuseFactory`) and OpenCode 1.x and
+//! 2.x (HTTP and SSE, `goat2_engine_opencode`) run on native Rust drivers by default (Node Exit EH-1),
+//! with or without the engine helper; Cursor (`cursor-agent acp`, `goat2_engine_cursor`) does so only
+//! with `GOAT2_CURSOR_NATIVE=1` or on a host without the helper ([host_selection]). A switch set to `0`
+//! (`GOAT2_CURSOR_NATIVE`, [MUSE_NATIVE_ENV], `GOAT2_OPENCODE_NATIVE`; [goat2_engine_api::native_switch])
+//! puts that engine behind one `apps/engine-helper` Node process per thread until EH-2 deletes it.
 //! The host supplies what the drivers cannot see: where an attachment's saved file is (the same
 //! rule as Codex) and where the Pi extension file lives under the data dir.
 
@@ -36,7 +36,8 @@ pub struct NativeEngines {
 }
 
 impl NativeEngines {
-    /// Every engine native: the default, and what a host with no switch set runs.
+    /// Every engine native: no switch at `0` (a host still keeps Cursor on its helper unless
+    /// `GOAT2_CURSOR_NATIVE=1`: [host_selection]).
     pub const ALL: Self = Self {
         cursor: true,
         muse: true,
