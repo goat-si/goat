@@ -34,8 +34,10 @@ const RECEIVER: &str = "m-b";
 
 async fn open_host(dir: &Path, machine: &str) -> Host {
     let (store, _) = crate::store::LaneAStore::open(dir).unwrap();
+    let mut opts = HostOptions::new(dir.to_path_buf(), 1, "t".into(), dir.display().to_string());
+    opts.bot_runtime = Some(crate::BotService::FACTORY);
     let host = Host::open(
-        HostOptions::new(dir.to_path_buf(), 1, "t".into(), dir.display().to_string()),
+        opts,
         Arc::new(store),
         Arc::new(FakeEngine::new(FakeScript {
             auto_finish: false,
