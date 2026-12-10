@@ -129,6 +129,13 @@ pub(super) async fn start_bridge_locked(
                 REQUEST_TIMEOUT,
             )
             .await;
+        // Its lease is released too: this bridge never registers, so shutdown would not see it.
+        let (manager, holder, id) = (
+            rt.manager.clone(),
+            rt.holder.clone(),
+            connection_id.to_owned(),
+        );
+        let _ = blocking(move || manager.stop_connection(&id, &holder, now_ms())).await;
         return Err("Slack is shutting down on this host".into());
     }
     rt.bridges.lock().expect("slack bridges").insert(
@@ -277,10 +284,11 @@ pub(crate) fn schedule_restart(host: &Host, rt: &Arc<SlackRuntime>, connection_i
     let id = connection_id.to_owned();
     let scheduled = rt.spawn_owned(async move {
         tokio::time::sleep(delay).await;
-        owner.restarting.lock().expect("slack restarts").remove(&id);
         if owner.refuses_bridges() {
+            // Left pending: shutdown takes the runtime, and no later schedule may start one.
             return;
         }
+        owner.restarting.lock().expect("slack restarts").remove(&id);
         if let Err(err) = Box::pin(start_bridge_if_idle(&host, &owner, &id, true)).await {
             tracing::warn!(connection = %id, %err, "Slack bridge did not restart");
         }
