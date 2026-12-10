@@ -107,4 +107,3 @@ pub fn decode_snapshot(bytes: &[u8]) -> std::io::Result<ControlState> {
     }
     serde_json::from_slice(&json).map_err(|e| bad(e.to_string()))
 }
-

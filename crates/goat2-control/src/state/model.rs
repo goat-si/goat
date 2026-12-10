@@ -433,4 +433,3 @@ pub struct InboxEntry {
     pub machine: MachineId,
     pub thread_id: Option<String>,
 }
-

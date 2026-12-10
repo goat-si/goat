@@ -455,23 +455,22 @@ impl SnapshotReceiver {
             {
                 inner.transfers.remove(&evict_key);
             }
-            inner.transfers.insert(
-                key,
-                PendingTransfer {
-                    vote,
-                    meta,
-                    total_chunks,
-                    total_bytes,
-                    chunks: vec![None; total_chunks as usize],
-                    received_chunks: 0,
-                    received_bytes: 0,
-                    last_touched: touched,
-                    updated_at: now,
-                },
-            );
         }
 
-        let entry = inner.transfers.get_mut(&key).expect("transfer inserted");
+        let entry = inner
+            .transfers
+            .entry(key)
+            .or_insert_with(|| PendingTransfer {
+                vote,
+                meta,
+                total_chunks,
+                total_bytes,
+                chunks: vec![None; total_chunks as usize],
+                received_chunks: 0,
+                received_bytes: 0,
+                last_touched: touched,
+                updated_at: now,
+            });
         entry.last_touched = touched;
         entry.updated_at = now;
         let idx = chunk_index as usize;
@@ -502,7 +501,11 @@ impl SnapshotReceiver {
             };
         }
 
-        let completed = inner.transfers.remove(&key).expect("transfer present");
+        let Some(completed) = inner.transfers.remove(&key) else {
+            return ChunkIngest::Rejected(
+                "snapshot transfer disappeared during assembly".to_owned(),
+            );
+        };
         if completed.received_bytes != completed.total_bytes as usize {
             return ChunkIngest::Rejected(format!(
                 "assembled snapshot size ({}) does not match declared total_bytes ({})",
