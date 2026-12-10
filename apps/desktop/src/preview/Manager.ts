@@ -9,7 +9,8 @@ import type { JavaScriptDialogPresentation } from "./BrowserJavaScriptDialogs.ts
 import { createControlSessions } from "./ControlSession.ts";
 import { dispatchGuestDirectInput, scrollAtPointViaCdp, scrollOffsetsAtPointViaCdp } from "./GuestDirectKeyInput.ts";
 import { createGuestInput } from "./Input.ts";
-import { createAutomationDomHelpers } from "./automation/AutomationDomHelpers.ts";
+import { createAutomationDomHelpers, type SessionLookup } from "./automation/AutomationDomHelpers.ts";
+import { createInPageRunner } from "./automation/AutomationPageWitness.ts";
 import { deadlineClock } from "./automation/AutomationPort.ts";
 import { createAutomationPorts } from "./automation/AutomationPorts.ts";
 import type { AgentEgressOptions } from "./automation/egressGuard.ts";
@@ -83,6 +84,9 @@ export type { PreviewNavStatus, PreviewTabState } from "./TabLife.ts";
 export * from "./ManagerErrors.ts";
 
 export type PreviewManager = ReturnType<typeof createPreviewManager>;
+
+/** How long full accessibility mode stays on after an observe, so the next observe reuses the tree. */
+const ACCESSIBILITY_WARM_MS = 2_000;
 
 export const createPreviewManager = (
   port: PreviewPort,
@@ -326,7 +330,7 @@ export const createPreviewManager = (
   const emitAgentTab = (request: DesktopPreviewAgentTabRequest): void => {
     for (const listener of [...agentTabListeners]) listener(request);
   };
-  const domHelpers = createAutomationDomHelpers(async (tabId, frameId) => {
+  const domSession: SessionLookup = async (tabId, frameId) => {
     const found = await sessionFor(tabId);
     if (found === null || typeof found === "string") return found;
     const flattened = found.session.debugger as unknown as FlattenedDebugger;
@@ -335,7 +339,11 @@ export const createPreviewManager = (
       isDevToolsOpened: () => found.wc.isDevToolsOpened(),
       send: (method, params) => oopifRouter.sendForFrame(tabId, flattened, method, params, frameId),
     };
-  });
+  };
+  const domHelpers = createAutomationDomHelpers(domSession);
+  const inPage = createInPageRunner(domSession);
+  // getFullAXTree turns full accessibility mode on until Accessibility.disable; back-to-back observes keep it warm.
+  const axWarm = new Map<string, ReturnType<typeof setTimeout>>();
   const automation = createAutomationPorts({
     egress,
     onAgentActivityChange: handleAgentActivityChange,
@@ -501,6 +509,7 @@ export const createPreviewManager = (
         }
       },
       ...domHelpers,
+      runInPage: inPage.runInPage,
       // The lease and observe() ride the tab's shared ControlSession (one debugger per guest); DevTools is a refusal.
       cdp: async (tabId) => {
         const found = await sessionFor(tabId);
@@ -536,6 +545,8 @@ export const createPreviewManager = (
         if (found === null || typeof found === "string") return found;
         const { wc, session } = found;
         const send = (method: string, params: Record<string, unknown> = {}) => session.debugger.sendCommand(method, params);
+        clearTimeout(axWarm.get(tabId));
+        axWarm.delete(tabId);
         try {
           // A page too large to snapshot is refused before any snapshot work (review P2 on 1058fc1).
           await send("Performance.enable");
@@ -580,8 +591,14 @@ export const createPreviewManager = (
         } catch {
           return wc.isDestroyed() ? null : "unavailable";
         } finally {
-          // getFullAXTree leaves full accessibility mode on for the page until disabled (review P2 on 1058fc1).
-          void send("Accessibility.disable").catch(() => undefined);
+          // getFullAXTree leaves full accessibility mode on for the page until disabled (review P2 on 1058fc1); the
+          // disable waits out a short warm window so an observe burst does not rebuild the tree on every call.
+          const timer = setTimeout(() => {
+            axWarm.delete(tabId);
+            if (!wc.isDestroyed()) void send("Accessibility.disable").catch(() => undefined);
+          }, ACCESSIBILITY_WARM_MS);
+          timer.unref?.();
+          axWarm.set(tabId, timer);
         }
       },
     },

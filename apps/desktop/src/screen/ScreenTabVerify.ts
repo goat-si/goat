@@ -10,6 +10,7 @@ import type {
   CdpProjected,
 } from "../preview/automation/AutomationPort.ts";
 import type { Observation, ObservedElement } from "../preview/automation/Observation.ts";
+import { witnessMutationEvidence, type PageActionWitness } from "@goat2/secret-redaction";
 
 export type ScreenTabOutcome =
   | {
@@ -66,6 +67,9 @@ export interface BrowserActionTargetSnapshot {
 export interface BrowserActionActiveElementSnapshot {
   readonly tagName?: string;
   readonly backendNodeId?: number;
+  /** The in-page witness's per-document id for the focused element (identity only). */
+  readonly focusId?: number;
+  readonly expanded?: boolean;
   readonly filled?: boolean;
   readonly valueHash?: string;
   readonly textHash?: string;
@@ -86,6 +90,7 @@ export interface BrowserActionSnapshot {
   readonly dialogOpen?: boolean;
   readonly target?: BrowserActionTargetSnapshot | null;
   readonly activeElement?: BrowserActionActiveElementSnapshot | null;
+  readonly witness?: Omit<PageActionWitness, "activeElement">;
 }
 
 /** Bounded post-action settle grace (ms) matching GOAT 1 clickEffect settle timing. */
@@ -190,6 +195,8 @@ export function parseActiveElementProbe(raw: unknown): BrowserActionActiveElemen
     selectionStart?: number;
     selectionEnd?: number;
     checked?: boolean;
+    focusId?: number;
+    expanded?: boolean;
   } = {};
   if (typeof obj["tagName"] === "string" && obj["tagName"].length > 0 && obj["tagName"].length <= 64) out.tagName = obj["tagName"];
   if (typeof obj["backendNodeId"] === "number" && Number.isSafeInteger(obj["backendNodeId"]) && obj["backendNodeId"] > 0) {
@@ -205,6 +212,8 @@ export function parseActiveElementProbe(raw: unknown): BrowserActionActiveElemen
     out.selectionEnd = obj["selectionEnd"];
   }
   if (typeof obj["checked"] === "boolean") out.checked = obj["checked"];
+  if (typeof obj["focusId"] === "number" && Number.isSafeInteger(obj["focusId"]) && obj["focusId"] > 0) out.focusId = obj["focusId"];
+  if (typeof obj["expanded"] === "boolean") out.expanded = obj["expanded"];
   return Object.keys(out).length > 0 ? out : null;
 }
 
@@ -481,7 +490,7 @@ export function findElementForTarget(
 
 // Note: Playwright's "load", "domContentLoaded", and "networkIdle" currently map to navPhase === "loaded"
 // on AutomationNavState (which exposes coarse idle/loading/loaded/failed phases).
-function loadStateMet(navPhase: string, expected: ScreenTabLoadState): boolean {
+export function loadStateMet(navPhase: string, expected: ScreenTabLoadState): boolean {
   if (expected === "load" || expected === "domContentLoaded" || expected === "networkIdle") {
     return navPhase === "loaded";
   }
@@ -702,13 +711,16 @@ export function classifyBrowserActionOutcome(
         (before.activeElement.backendNodeId !== undefined &&
           after.activeElement.backendNodeId !== undefined &&
           before.activeElement.backendNodeId !== after.activeElement.backendNodeId) ||
+        (before.activeElement.focusId !== undefined &&
+          after.activeElement.focusId !== undefined &&
+          before.activeElement.focusId !== after.activeElement.focusId) ||
         (before.activeElement.tagName !== undefined &&
           after.activeElement.tagName !== undefined &&
           before.activeElement.tagName !== after.activeElement.tagName);
       if (focusTargetChanged && (op === "click" || op === "press_key" || op === "evaluate")) {
         pushEvidence("observed:focus_changed");
       }
-      if (!isTypeText && before.activeElement.checked !== after.activeElement.checked) {
+      if (!isTypeText && !focusTargetChanged && (before.activeElement.checked !== after.activeElement.checked || before.activeElement.expanded !== after.activeElement.expanded)) {
         pushEvidence("observed:state_changed");
       }
       const activeFilledChanged =
@@ -741,6 +753,7 @@ export function classifyBrowserActionOutcome(
       }
     }
   }
+  for (const item of witnessMutationEvidence(op, before.witness, after.witness)) pushEvidence(item);
   return evidence.length > 0 ? { verdict: "confirmed", evidence } : { verdict: "unverifiable", evidence: [] };
 }
 
@@ -757,11 +770,13 @@ export interface CaptureActionSnapshotOptions {
   readonly sleep?: (ms: number) => Promise<void>;
   readonly deadline?: number;
   readonly now?: () => number;
+  /** The before snapshot's witness: the after read settles in the page (first change or settleMs) instead of sleeping. */
+  readonly witnessSince?: Omit<PageActionWitness, "activeElement">;
 }
 
 type ExtendedActionProbe = (
   ref: AgentTabRef,
-  options?: { readonly backendNodeId?: number; readonly frameId?: string; readonly readDialog?: boolean; readonly readActiveElement?: boolean },
+  options?: Parameters<NonNullable<AutomationPort["actionProbe"]>>[1],
 ) => Promise<(ActionProbeResult & { readonly activeElement?: unknown }) | AutomationRefusal>;
 
 /**
@@ -777,13 +792,17 @@ export async function captureActionSnapshot(
   const hasStatus = typeof port.tabStatus === "function";
   if (!hasProbe && !hasStatus && !options?.probeActiveElement) return null;
   if (options?.deadline !== undefined && options.now && options.now() >= options.deadline) return null;
-  if (options?.phase === "after" || (options?.settleMs !== undefined && options.settleMs > 0)) {
-    await waitForPostActionSettle({
-      ...(options.settleMs !== undefined ? { settleMs: options.settleMs } : {}),
-      ...(options.deadline !== undefined ? { deadline: options.deadline } : {}),
-      ...(options.now ? { now: options.now } : {}),
-      ...(options.sleep ? { sleep: options.sleep } : {}),
+  const settleInPage = hasProbe && options?.witnessSince !== undefined;
+  const settleOnHost = async () =>
+    waitForPostActionSettle({
+      ...(options?.settleMs !== undefined ? { settleMs: options.settleMs } : {}),
+      ...(options?.deadline !== undefined ? { deadline: options.deadline } : {}),
+      ...(options?.now ? { now: options.now } : {}),
+      ...(options?.sleep ? { sleep: options.sleep } : {}),
     });
+  const wantsSettle = options?.phase === "after" || (options?.settleMs !== undefined && options.settleMs > 0);
+  if (wantsSettle && !settleInPage) {
+    await settleOnHost();
     if (options?.deadline !== undefined && options.now && options.now() >= options.deadline) return null;
   }
   try {
@@ -794,16 +813,29 @@ export async function captureActionSnapshot(
     let dialogOpen: boolean | undefined;
     let target: BrowserActionTargetSnapshot | null | undefined;
     let activeElement: BrowserActionActiveElementSnapshot | null | undefined;
+    let witness: Omit<PageActionWitness, "activeElement"> | undefined;
     const shouldReadActive = options?.targetBackendNodeId === undefined && options?.readActiveElement !== false;
     if (hasProbe && port.actionProbe) {
       const probeFn = port.actionProbe as ExtendedActionProbe;
-      const probed = await probeFn(tabRef, {
-        ...(options?.targetBackendNodeId !== undefined ? { backendNodeId: options.targetBackendNodeId } : {}),
-        ...(options?.targetFrameId !== undefined ? { frameId: options.targetFrameId } : {}),
-        ...(options?.readDialog ? { readDialog: true } : {}),
-        ...(shouldReadActive ? { readActiveElement: true } : {}),
-      });
+      const since = options?.witnessSince;
+      const probeOnce = (inPageSettle: boolean) =>
+        probeFn(tabRef, {
+          ...(options?.targetBackendNodeId !== undefined ? { backendNodeId: options.targetBackendNodeId } : {}),
+          ...(options?.targetFrameId !== undefined ? { frameId: options.targetFrameId } : {}),
+          ...(options?.readDialog ? { readDialog: true } : {}),
+          ...(shouldReadActive ? { readActiveElement: true } : {}),
+          witness: inPageSettle && since
+            ? { sinceMutSeq: since.mutSeq, sinceEventSeq: since.eventSeq, settleMs: Math.min(POST_ACTION_SETTLE_MS, options?.settleMs ?? POST_ACTION_SETTLE_MS) }
+            : {},
+        });
+      let probed = await probeOnce(settleInPage && wantsSettle);
+      if (!isRefusal(probed) && settleInPage && wantsSettle && probed.witness === undefined) {
+        // The page could not run the witness (a blocked or replaced document): settle on the host and read again.
+        await settleOnHost();
+        probed = await probeOnce(false);
+      }
       if (isRefusal(probed)) return null;
+      witness = probed.witness;
       urlHash = probed.urlHash;
       surfaceGeneration = probed.surfaceGeneration;
       navPhase = probed.navPhase;
@@ -855,6 +887,7 @@ export async function captureActionSnapshot(
       ...(dialogOpen !== undefined ? { dialogOpen } : {}),
       ...(target !== undefined ? { target } : {}),
       ...(activeElement !== undefined ? { activeElement } : {}),
+      ...(witness !== undefined ? { witness } : {}),
     };
   } catch {
     return null;
@@ -932,6 +965,7 @@ export async function finalizeDialogGuardedInputOutcome(input: {
   if (!input.before) return input.outcome;
   const after = await captureActionSnapshot(input.port, input.tabRef, {
     ...input.verifyOpts,
+    ...(input.before.witness !== undefined ? { witnessSince: input.before.witness } : {}),
     phase: "after",
     settleMs: input.verifyOpts?.settleMs ?? POST_ACTION_SETTLE_MS,
   });

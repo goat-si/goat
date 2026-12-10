@@ -339,6 +339,7 @@ export async function serveRequest(
         };
         const observed = await port.observe(tabRef, Object.keys(observeOptions).length ? observeOptions : undefined);
         if (isRefusal(observed)) return refused(observed.reason);
+        port.primeWitness?.(tabRef);
         let value = readValue(observed as unknown as Record<string, unknown>);
         if (value === null) return refused("unavailable");
         const isStructuredObs =

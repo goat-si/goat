@@ -24,6 +24,7 @@ import {
 import { LEAPFROG_EFFECTING_OPS, LEAPFROG_READ_OPS, serveLeapfrogOp } from "./ScreenTabLeapfrog.ts";
 import { serveAnalyzeOp, serveNetworkOp, serveWsFramesOp } from "./ScreenTabInspect.ts";
 import { noteFieldWrite, refuseIfHumanEdited } from "./ScreenTabHumanEdits.ts";
+import { resolveVerifyNode, serveWaitForOp } from "./ScreenTabWait.ts";
 import { SCROLL_OFFSETS_READ_MS, SCROLL_SETTLE_MAX_MS, scrollOffsetsReader, waitForScrollToSettle, type ScrollFallbackPort } from "./ScreenTabScroll.ts";
 import {
   serveFetchOp,
@@ -317,6 +318,11 @@ async function clickAt(
   return primaryReceipt ? receiptToOutcome(primaryReceipt) : failStep(state, "unavailable");
 }
 
+/** The after read of an action whose before read carried the page witness settles in the page. */
+function afterWitness(before: Awaited<ReturnType<typeof captureActionSnapshot>>) {
+  return before?.witness !== undefined ? { witnessSince: before.witness, phase: "after" as const } : {};
+}
+
 function verifyTargetOpts(
   node: { readonly backendNodeId?: number; readonly frameId?: string } | undefined,
   deadline: number,
@@ -388,7 +394,7 @@ export async function serveExtendedTabOp(input: {
         if ("kind" in resolved) return resolved;
         preResolvedNode = resolved;
       }
-      const verifyTarget = preResolvedNode ?? (target.kind === "ref" ? target.elementRef : undefined);
+      const verifyTarget = preResolvedNode ?? (await resolveVerifyNode(port, tabRef, target));
       const hadDialogBefore = await hasPendingDialogBefore(port, tabRef);
       const before = hadDialogBefore ? null : await captureActionSnapshot(port, tabRef, verifyTargetOpts(verifyTarget, deadline, now));
       const steps = newSteps();
@@ -400,7 +406,7 @@ export async function serveExtendedTabOp(input: {
       if (typeof checked === "boolean" && outcome.kind === "ok") {
         const withDialog = await checkPendingDialogOutcome(port, tabRef, outcome, hadDialogBefore);
         if (withDialog) return withDialog;
-        const verifyOpts = { ...verifyTargetOpts(verifyTarget, deadline, now), phase: "after" as const, settleMs: POST_ACTION_SETTLE_MS };
+        const verifyOpts = { ...verifyTargetOpts(verifyTarget, deadline, now), ...afterWitness(before), phase: "after" as const, settleMs: POST_ACTION_SETTLE_MS };
         const afterFirst = await captureActionSnapshot(port, tabRef, verifyOpts);
         const hasAffirmativeWrongChecked =
           typeof afterFirst?.target?.checked === "boolean" && afterFirst.target.checked !== checked;
@@ -460,7 +466,7 @@ export async function serveExtendedTabOp(input: {
         return "kind" in moved ? moved : receiptToOutcome(moved.receipt);
       });
       if (outcome.kind !== "ok" || !before) return outcome;
-      const after = await captureActionSnapshot(port, tabRef, verifyTargetOpts(verifyTarget, deadline, now));
+      const after = await captureActionSnapshot(port, tabRef, { ...verifyTargetOpts(verifyTarget, deadline, now), ...afterWitness(before) });
       return attachVerification(outcome, classifyBrowserActionOutcome("hover", before, after));
     }
     case "type_text": {
@@ -469,8 +475,9 @@ export async function serveExtendedTabOp(input: {
       const rawTarget = request["target"];
       const target = rawTarget === undefined ? undefined : parseTarget(rawTarget);
       if (rawTarget !== undefined && !target) return refused("params_not_allowed");
-      const verifyTarget = target?.kind === "ref" ? target.elementRef : undefined;
-      const edited = await refuseIfHumanEdited(port, tabRef, verifyTarget, id); if (edited) return edited;
+      const editTarget = target?.kind === "ref" ? target.elementRef : undefined;
+      const edited = await refuseIfHumanEdited(port, tabRef, editTarget, id); if (edited) return edited;
+      const verifyTarget = editTarget ?? (await resolveVerifyNode(port, tabRef, target));
       const hadDialogBefore = await hasPendingDialogBefore(port, tabRef);
       const before = hadDialogBefore ? null : await captureActionSnapshot(port, tabRef, verifyTargetOpts(verifyTarget, deadline, now));
       const steps = newSteps();
@@ -484,7 +491,7 @@ export async function serveExtendedTabOp(input: {
         const inserted = await sendEffectStep(lease, "Input.insertText", { text }, id, steps);
         return "kind" in inserted ? inserted : receiptToOutcome(inserted.receipt);
       });
-      return noteFieldWrite(port, tabRef, verifyTarget, null, await finalizeDialogGuardedInputOutcome({ port, tabRef, op: "type_text", outcome, hadDialogBefore, before, verifyOpts: verifyTargetOpts(verifyTarget, deadline, now) }));
+      return noteFieldWrite(port, tabRef, editTarget, null, await finalizeDialogGuardedInputOutcome({ port, tabRef, op: "type_text", outcome, hadDialogBefore, before, verifyOpts: verifyTargetOpts(verifyTarget, deadline, now) }));
     }
     case "press_key": {
       const key = request["key"];
@@ -494,7 +501,7 @@ export async function serveExtendedTabOp(input: {
       if (typeof key !== "string" || key.length === 0 || key.length > 64 || modifiers === null || (rawTarget !== undefined && !target)) {
         return refused("params_not_allowed");
       }
-      const targetNodeForVerify = target?.kind === "ref" ? target.elementRef.backendNodeId : undefined;
+      const targetNodeForVerify = (await resolveVerifyNode(port, tabRef, target))?.backendNodeId;
       const hadDialogBefore = await hasPendingDialogBefore(port, tabRef);
       const before = hadDialogBefore ? null : await captureActionSnapshot(port, tabRef, { ...(targetNodeForVerify !== undefined ? { targetBackendNodeId: targetNodeForVerify } : {}), deadline, now });
       const desc = keyDescriptor(key, modifiers);
@@ -797,7 +804,7 @@ export async function serveExtendedTabOp(input: {
         }),
       ));
       if (outcome.kind !== "ok" || !before) return outcome;
-      const after = await captureActionSnapshot(port, tabRef, verifyTargetOpts(node, deadline, now));
+      const after = await captureActionSnapshot(port, tabRef, { ...verifyTargetOpts(node, deadline, now), ...afterWitness(before) });
       return attachVerification(outcome, classifyBrowserActionOutcome("select", before, after));
     }
     case "upload": {
@@ -816,7 +823,7 @@ export async function serveExtendedTabOp(input: {
         }),
       );
       if (outcome.kind !== "ok" || !before) return outcome;
-      const after = await captureActionSnapshot(port, tabRef, verifyTargetOpts(node, deadline, now));
+      const after = await captureActionSnapshot(port, tabRef, { ...verifyTargetOpts(node, deadline, now), ...afterWitness(before) });
       return attachVerification(outcome, classifyBrowserActionOutcome("upload", before, after));
     }
     case "reload": {
@@ -908,33 +915,8 @@ export async function serveExtendedTabOp(input: {
       if ("kind" in checked) return checked;
       return { kind: "ok", value: checked };
     }
-    case "wait_for": {
-      const condition = parseCondition(request["condition"]);
-      const timeoutMs = request["timeoutMs"];
-      if (!condition || (timeoutMs !== undefined && (!Number.isSafeInteger(timeoutMs) || (timeoutMs as number) < 0))) {
-        return refused("params_not_allowed");
-      }
-      const waitBudget = Math.min(typeof timeoutMs === "number" ? timeoutMs : DEFAULT_WAIT_FOR_TIMEOUT_MS, Math.max(0, deadline - now()));
-      const until = now() + waitBudget;
-      const maxPolls = Math.ceil(waitBudget / 100) + 2;
-      let polls = 0;
-      let last: { readonly met: boolean; readonly url: string; readonly title: string; readonly navPhase: string } | null = null;
-      while (true) {
-        if (now() >= deadline) return refused("expired");
-        const checked = await checkCondition(port, tabRef, condition);
-        if ("kind" in checked) return checked;
-        last = checked;
-        if (checked.met) {
-          return { kind: "ok", value: { status: "met", met: true, url: checked.url, title: checked.title, navPhase: checked.navPhase } };
-        }
-        polls += 1;
-        const left = Math.min(until, deadline) - now();
-        if (left <= 0 || polls >= maxPolls) {
-          return { kind: "ok", value: { status: "timeout", met: false, url: last.url, title: last.title, navPhase: last.navPhase } };
-        }
-        await new Promise((resolve) => setTimeout(resolve, Math.min(100, left)));
-      }
-    }
+    case "wait_for":
+      return serveWaitForOp({ port, tabRef, request, deadline, now, defaultTimeoutMs: DEFAULT_WAIT_FOR_TIMEOUT_MS });
     case "evaluate": {
       const expression = request["expression"];
       if (typeof expression !== "string" || expression.length === 0) return refused("params_not_allowed");
