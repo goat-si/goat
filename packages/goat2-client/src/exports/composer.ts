@@ -38,6 +38,7 @@ export {
   cyrb53Bytes,
   deduplicateAttachmentBatch,
   isMacOsEphemeralDragTempPath,
+  isOnlyMacOsEphemeralTempPaths,
   isUncOrNetworkPath,
   summarizeComposerContextBudget,
   type ComposerAttachmentFingerprint,

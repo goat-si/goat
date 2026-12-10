@@ -2666,18 +2666,7 @@ mod late_refresh_result_tests {
             cli: None,
             binary_path: None,
             status: ServerProviderState::Ready,
-            auth: ServerProviderAuth {
-                status: ServerProviderAuthStatus::Authenticated,
-                auth_type: None,
-                label: None,
-                email: None,
-                action: None,
-                can_logout: None,
-                subscription_sharing: None,
-                profile_id: None,
-                workspace_id: None,
-                endpoint: None,
-            },
+            auth: ServerProviderAuth::with_status(ServerProviderAuthStatus::Authenticated),
             models: vec![ServerProviderModel {
                 slug: slug.to_owned(),
                 name: slug.to_owned(),
@@ -2691,6 +2680,8 @@ mod late_refresh_result_tests {
                 supports_text_generation: Some(true),
                 capabilities: None,
             }],
+            catalog_freshness: None,
+            catalog_fetched_at: None,
             checked_at: "2026-12-04T00:00:00Z".to_owned(),
             message: None,
         }

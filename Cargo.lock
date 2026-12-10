@@ -1282,6 +1282,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "goat2-engine-cursor"
+version = "0.0.0"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "goat2-contracts",
+ "goat2-engine-acp",
+ "goat2-engine-api",
+ "goat2-engine-sdk",
+ "goat2-secret-redaction",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "goat2-engine-sdk"
 version = "0.0.0"
 dependencies = [
@@ -1294,6 +1315,7 @@ dependencies = [
  "serde_json",
  "thiserror",
  "tokio",
+ "uuid",
 ]
 
 [[package]]
@@ -1696,6 +1718,7 @@ dependencies = [
  "goat2-engine-api",
  "goat2-engine-claude",
  "goat2-engine-codex",
+ "goat2-engine-cursor",
  "goat2-engine-sdk",
  "goat2-host-kit",
  "goat2-host-skills",
@@ -1822,6 +1845,7 @@ dependencies = [
  "goat2-host-gateway",
  "goat2-host-kit",
  "goat2-host-mcp-catalog",
+ "goat2-host-media-gen",
  "goat2-host-peer",
  "goat2-host-ports",
  "goat2-host-screen",
@@ -1855,6 +1879,36 @@ version = "0.0.0"
 dependencies = [
  "goat2-contracts",
  "serde_json",
+]
+
+[[package]]
+name = "goat2-host-media-gen"
+version = "0.0.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "base64 0.22.1",
+ "futures-util",
+ "goat2-contracts",
+ "goat2-engine-api",
+ "goat2-host-assets",
+ "goat2-host-kit",
+ "goat2-host-secrets",
+ "goat2-host-store",
+ "goat2-secret-redaction",
+ "goat2-thread-store",
+ "image",
+ "libc",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "url",
+ "uuid",
 ]
 
 [[package]]
@@ -2271,6 +2325,7 @@ dependencies = [
  "goat2-host-diagnostics",
  "goat2-host-engines",
  "goat2-host-kit",
+ "goat2-host-media-gen",
  "goat2-host-memory",
  "goat2-host-mesh",
  "goat2-host-peer",
@@ -3223,6 +3278,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d5848f5a9e8117cf94f2f90faac24a87ff81600ff8628c1e3deaab572e76bfa1"
 
 [[package]]
+name = "mime_guess"
+version = "2.0.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f7c44f8e672c00fe5308fa235f821cb4198414e1c77935c1ab6948d3fd78550e"
+dependencies = [
+ "mime",
+ "unicase",
+]
+
+[[package]]
 name = "minimal-lexical"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4143,6 +4208,7 @@ dependencies = [
  "hyper-util",
  "js-sys",
  "log",
+ "mime_guess",
  "percent-encoding",
  "pin-project-lite",
  "quinn",
@@ -5399,6 +5465,12 @@ name = "ucd-trie"
 version = "0.1.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8f20bdbfc9915686faa18fb5bbe8b4552778505defbf9f12289beefbc44092a6"
+
+[[package]]
+name = "unicase"
+version = "2.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "357cc3acc6a036009fd6c973ed009037c732d60d0b4f6c673e9041497482a28f"
 
 [[package]]
 name = "unicode-general-category"

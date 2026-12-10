@@ -1,0 +1,15 @@
+{
+  "name": "action-unsupported-enqueue-merge-queue",
+  "provider": "gitlab",
+  "rpc": {
+    "method": "pr.run_action",
+    "params": {
+      "host": "{{host}}",
+      "repository": "team/repo",
+      "number": 7,
+      "action": "enqueue-merge-queue"
+    },
+    "error": "bad_request"
+  },
+  "exchanges": []
+}

@@ -1,0 +1,47 @@
+[package]
+name = "goat2-host-media-gen"
+version = "0.0.0"
+description = "GOAT 2 host: official BYOK image/video generation and editing engine (Layer 2)."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+# Layer check (docs/structure/41_host_crates.md, scripts/check-layers.py).
+[package.metadata.goat2]
+layer = 2
+same_layer_deps = ["goat2-host-assets", "goat2-host-secrets"]
+
+[dependencies]
+goat2-contracts.workspace = true
+goat2-engine-api.workspace = true
+goat2-host-assets.workspace = true
+goat2-host-kit.workspace = true
+goat2-host-secrets.workspace = true
+goat2-secret-redaction.workspace = true
+goat2-thread-store.workspace = true
+async-trait.workspace = true
+base64.workspace = true
+futures-util.workspace = true
+image.workspace = true
+reqwest = { workspace = true, features = ["multipart", "stream"] }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+url.workspace = true
+uuid.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[dev-dependencies]
+axum.workspace = true
+goat2-host-store.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }

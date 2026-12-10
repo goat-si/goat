@@ -31,6 +31,11 @@ pub fn for_driver(driver: &EngineDriver) -> Option<ProviderCapabilities> {
     Some(parse(json))
 }
 
+/// The v1 Muse flags (the native Muse driver, crate::muse).
+pub fn muse() -> ProviderCapabilities {
+    parse(MUSE)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

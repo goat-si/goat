@@ -640,6 +640,10 @@ pub struct ServerProviderEntry {
     #[ts(optional)]
     pub setup: Option<ProviderSetup>,
     pub capabilities: ProviderCapabilities,
+    /// Unified capability & login-readiness summary derived from capabilities and probe state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub capability_manifest: Option<crate::capabilities::ProviderCapabilityManifest>,
     pub probe: ProviderProbeResult,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]

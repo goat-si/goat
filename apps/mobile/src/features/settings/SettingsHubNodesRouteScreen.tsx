@@ -33,7 +33,7 @@ import {
 } from "@goat/client-runtime/state/runtime";
 import { WS_METHODS, type EnvironmentId, type HubNode } from "@goat/contracts";
 import { useFormattingLocale, useSafeGT, type SafeGTFn } from "../../i18n/safeGT";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Pressable, View } from "react-native";
 import { useFocusedForegroundInterval } from "../../lib/useForegroundInterval";
 import { useEnvironments, type EnvironmentPresentation } from "../../state/environments";
@@ -244,10 +244,8 @@ function HubDevicesList({
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [now, setNow] = useState(Date.now);
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 60_000);
-    return () => clearInterval(timer);
-  }, []);
+  const updateNow = useCallback(() => setNow(Date.now()), []);
+  useFocusedForegroundInterval(updateNow, 60_000, true, { runOnStart: true });
   const run = async (key: string, action: () => Promise<AtomCommandResult<unknown, unknown>>) => {
     if (busy !== null) return;
     setBusy(key);

@@ -10,7 +10,7 @@ import {
   type PreviewSessionSnapshot,
   type PreviewViewportSetting,
 } from "@goat/contracts";
-import { PREVIEW_VIEWPORT_PRESETS } from "@goat/shared/previewViewport";
+import { PREVIEW_VIEWPORT_PRESETS } from "@goat2/client/preview-viewport";
 import { Platform } from "react-native";
 
 import { AndroidAnchoredMenu } from "../../components/ui/AndroidAnchoredMenu";

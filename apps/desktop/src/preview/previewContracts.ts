@@ -309,26 +309,6 @@ export interface PreviewCaptureFailureEncoded {
   readonly stage: PreviewCaptureFailureStage;
 }
 
-/** v1 PreviewCaptureFailure.message. */
-export const previewCaptureFailureMessage = (failure: PreviewCaptureFailureEncoded): string => {
-  switch (failure.reason) {
-    case "renderer-unavailable":
-      return "The preview renderer is unavailable. Reopen the preview tab before retrying.";
-    case "capture-unavailable":
-      return "The preview capture surface is unavailable. Present the target tab and check that the preview host is unlocked, its display is on and its window is restored before retrying.";
-    case "capture-timeout":
-      return `Preview capture timed out during ${failure.stage}. Check the preview host's lock, display and window state before retrying.`;
-    case "recording-conflict":
-      return "A recording capture is already starting, stopping or active. Wait for it to settle, or stop the active recording before retrying.";
-    case "capture-failed":
-      return `Preview capture failed during ${failure.stage}. Check the preview host and target tab before retrying.`;
-    case "redaction-refused":
-      return failure.stage === "recording-start"
-        ? "The page could not be checked for passwords and other secrets, so the recording did not start. Close DevTools for this tab and retry."
-        : "The page could not be checked for passwords and other secrets, so no screenshot was taken. Close DevTools for this tab and retry.";
-  }
-};
-
 /** window.goat2Desktop.preview: the slice-1 and 2a subset of v1 DesktopPreviewBridge, same names and shapes. */
 export interface DesktopPreviewBridge {
   setForwardedShortcuts: (shortcuts: ReadonlyArray<PreviewForwardedShortcut>) => Promise<void>;

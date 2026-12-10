@@ -280,6 +280,12 @@ pub(super) fn validate_decoding(path: &str, args: Value, e: &Value) -> Option<Su
             }
             Ok(())
         }
+        _ if super::super::media_gen::handles(path) => {
+            if let Some(Err(message)) = super::super::media_gen::validate(path, &args) {
+                return Some(invalid_args(e, &args, message));
+            }
+            Ok(())
+        }
         _ => control_extended::validate(path, &args)
             .or_else(|| extra_dispatch::validate(path, &args))
             .unwrap_or(Ok(())),

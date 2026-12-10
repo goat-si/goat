@@ -200,6 +200,8 @@ pub async fn check_fx_provider_status(
         },
         auth,
         models: fx_models(&config.custom_models, default_model, listed),
+        catalog_freshness: None,
+        catalog_fetched_at: None,
         checked_at: checked_at.clone(),
         message,
     };

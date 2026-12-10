@@ -233,7 +233,18 @@ fn a_local_html_version_renders_and_other_kinds_do_not() {
         f.store.read(&id, None).unwrap().version.content_sha256
     );
     let (html, ancestor) = f.svc.serve(&token(&render), "index.html").unwrap();
-    assert_eq!(html, "<p>hello</p>", "no bootstrap without storage");
+    assert!(
+        html.starts_with(egress_lockdown_bootstrap()),
+        "every rendered artifact frame receives zero-exfil runtime lockdown ahead of author HTML"
+    );
+    assert!(
+        html.ends_with("<p>hello</p>"),
+        "author HTML is preserved after lockdown bootstrap"
+    );
+    assert!(
+        !html.contains("goat.bridge.hello"),
+        "no storage bootstrap without storage capability"
+    );
     assert_eq!(ancestor, FrameAncestor::Origin("goat2://app".into()));
     assert_eq!(
         f.svc.serve(&token(&render), "other.html"),
@@ -297,6 +308,10 @@ fn storage_round_trips_through_an_owner_handle_and_the_frame_gets_the_bootstrap(
     let handle = render.bridge_handle.clone().unwrap();
     let (html, _) = f.svc.serve(&token(&render), "index.html").unwrap();
     assert!(html.starts_with("<!doctype html><script>"), "{html}");
+    assert!(
+        html.contains("__goatSandboxEgressLocked") && html.contains("goat.bridge.hello"),
+        "storage-enabled artifact frames receive both egress lockdown and storage bootstrap"
+    );
     let g = render.frame_generation;
     let h = Some(handle.as_str());
     assert_eq!(
@@ -413,7 +428,14 @@ fn storage_the_artifact_did_not_declare_is_not_granted() {
         .clone()
         .expect("a handle naming no bridge");
     let (html, _) = f.svc.serve(&token(&render), "index.html").unwrap();
-    assert_eq!(html, "<p>x</p>", "no bootstrap for an ungranted bridge");
+    assert!(
+        html.starts_with(egress_lockdown_bootstrap()) && html.ends_with("<p>x</p>"),
+        "egress lockdown is injected even without storage"
+    );
+    assert!(
+        !html.contains("goat.bridge.hello"),
+        "no storage bootstrap for an ungranted bridge"
+    );
     assert_eq!(
         call(
             &f,
@@ -607,7 +629,7 @@ fn verified_remote_texts_stay_within_their_memory_budget() {
             .unwrap()
             .0
             .len(),
-        text.len()
+        egress_lockdown_bootstrap().len() + text.len()
     );
 }
 

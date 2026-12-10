@@ -1,0 +1,21 @@
+{
+  "name": "status-forbidden",
+  "rpc": {
+    "method": "forge.providers",
+    "params": {}
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "user"
+      },
+      "response": {
+        "status": 403,
+        "json": {
+          "message": "Forbidden"
+        }
+      }
+    }
+  ]
+}

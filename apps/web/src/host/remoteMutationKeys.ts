@@ -30,12 +30,6 @@ function keysOf(owner: object): Map<string, string> {
   return keys;
 }
 
-/** The key a call of this action on that machine sends (held from an unanswered try, or new). For tests and callers
- * that show a pending state. */
-export function heldRemoteKey(owner: object, machine: MachineRef, action: string): string | undefined {
-  return keysOf(owner).get(`${machine.nodeId}:${action}`);
-}
-
 /**
  * Sends one mutating command to another machine. The key is reserved before the command leaves and released only by an
  * answer from the target; an unknown outcome is asked once more with the same key. `action` names what is changed

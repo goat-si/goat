@@ -1,0 +1,1829 @@
+{
+  "name": "reaction-page-limit",
+  "provider": "gitlab",
+  "rpc": {
+    "method": "pr.set_reaction",
+    "params": {
+      "host": "{{host}}",
+      "repository": "team/repo",
+      "number": 7,
+      "content": "heart",
+      "reacted": false
+    },
+    "error": "result_unknown"
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/user"
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "username": "alice"
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=1"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 1,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=2"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 2,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=3"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 3,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=4"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 4,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=5"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 5,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=6"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 6,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=7"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 7,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=8"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 8,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=9"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 9,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=10"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 10,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=11"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 11,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=12"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 12,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=13"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 13,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=14"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 14,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=15"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 15,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=16"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 16,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=17"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 17,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=18"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 18,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=19"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 19,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=20"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 20,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=21"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 21,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=22"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 22,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=23"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 23,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=24"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 24,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=25"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 25,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=26"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 26,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=27"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 27,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=28"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 28,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=29"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 29,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=30"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 30,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=31"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 31,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=32"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 32,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=33"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 33,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=34"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 34,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=35"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 35,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=36"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 36,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=37"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 37,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=38"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 38,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=39"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 39,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=40"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 40,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=41"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 41,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=42"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 42,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=43"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 43,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=44"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 44,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=45"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 45,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=46"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 46,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=47"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 47,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=48"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 48,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=49"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 49,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=50"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 50,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=51"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 51,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=52"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 52,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=53"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 53,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=54"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 54,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=55"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 55,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=56"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 56,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=57"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 57,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=58"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 58,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=59"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 59,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=60"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 60,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=61"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 61,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=62"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 62,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=63"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 63,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=64"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 64,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=65"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 65,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=66"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 66,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=67"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 67,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=68"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 68,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=69"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 69,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=70"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 70,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=71"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 71,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=72"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 72,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=73"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 73,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=74"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 74,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=75"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 75,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=76"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 76,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=77"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 77,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=78"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 78,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=79"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 79,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=80"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 80,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=81"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 81,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=82"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 82,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=83"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 83,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=84"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 84,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=85"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 85,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=86"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 86,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=87"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 87,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=88"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 88,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=89"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 89,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=90"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 90,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=91"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 91,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=92"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 92,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=93"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 93,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=94"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 94,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=95"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 95,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=96"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 96,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=97"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 97,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=98"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 98,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=99"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 99,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=100"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": 100,
+            "name": "heart",
+            "user": {
+              "username": "bob"
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

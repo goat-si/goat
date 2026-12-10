@@ -76,6 +76,23 @@ export function shortQuotaWindowLabel(label: string): string {
   return raw.slice(0, 4);
 }
 
+/**
+ * Splits a composite quota window label (e.g. "Claude and GPT models · Weekly") so the
+ * model-group prefix truncates cleanly while the cadence suffix ("Weekly" / "5-hour")
+ * stays non-shrinking and visible.
+ */
+export function splitQuotaWindowLabel(label: string): {
+  readonly prefix: string;
+  readonly suffix: string | null;
+} {
+  const separatorIndex = label.lastIndexOf("·");
+  if (separatorIndex === -1) return { prefix: label, suffix: null };
+  const prefix = label.slice(0, separatorIndex).trim();
+  const suffix = label.slice(separatorIndex + 1).trim();
+  if (!prefix || !suffix) return { prefix: label, suffix: null };
+  return { prefix, suffix };
+}
+
 /** Clamps any finite percentage into [0, 100]; returns 0 for non-finite values. */
 export function clampPercent(value: number): number {
   if (!Number.isFinite(value)) return 0;
@@ -231,7 +248,7 @@ function BreakdownBar({ percent, tone }: { readonly percent: number; readonly to
 }
 
 const POPOVER_CLASS =
-  "block w-[256px] max-w-[calc(100vw-24px)] [&>[data-slot=tooltip-viewport]]:w-full [&>[data-slot=tooltip-viewport]]:min-w-0";
+  "block w-[280px] max-w-[calc(100vw-24px)] [&>[data-slot=tooltip-viewport]]:w-full [&>[data-slot=tooltip-viewport]]:min-w-0";
 
 export function QuotaTelemetryCapsule({
   windows,
@@ -276,10 +293,26 @@ export function QuotaTelemetryCapsule({
             const pct = clampPercent(window.remaining);
             const windowTone = quotaTone(pct);
             const resetLabel = window.resetsIn ?? formatLocalizedResetIn(window.resetsAt, now, locale, t);
+            const { prefix, suffix } = splitQuotaWindowLabel(window.label);
             return (
               <div key={window.id} className="w-full">
                 <div className="flex items-center justify-between gap-2 text-xs">
-                  <span className="min-w-0 truncate text-popover-foreground">{window.label}</span>
+                  {suffix ? (
+                    <span className="flex min-w-0 flex-1 items-baseline text-popover-foreground">
+                      <span className="min-w-0 truncate">{prefix}</span>
+                      <span className="shrink-0 whitespace-pre text-muted-foreground">{" · "}</span>
+                      <span
+                        className="shrink-0 whitespace-nowrap font-medium text-popover-foreground"
+                        data-telemetry-quota-window-suffix=""
+                      >
+                        {suffix}
+                      </span>
+                    </span>
+                  ) : (
+                    <span className="min-w-0 truncate text-popover-foreground">
+                      {prefix}
+                    </span>
+                  )}
                   <span className={cn("shrink-0 whitespace-nowrap font-mono font-medium tabular-nums", toneTextClass(windowTone))}>
                     {t("providers.usage.left", { percent: pct })}
                   </span>

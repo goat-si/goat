@@ -1,0 +1,28 @@
+{
+  "name": "action-revert-unmerged",
+  "rpc": {
+    "method": "pr.run_action",
+    "params": {
+      "host": "gitlab.example.test",
+      "repository": "team/repo",
+      "number": 7,
+      "action": "revert"
+    }
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "projects/team%2Frepo/merge_requests/7"
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "title": "T",
+          "state": "opened",
+          "target_branch": "main"
+        }
+      }
+    }
+  ]
+}

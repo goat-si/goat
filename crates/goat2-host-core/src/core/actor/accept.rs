@@ -889,7 +889,9 @@ impl Actor {
             self.not_before = Some(self.not_before.map_or(until, |t| t.max(until)));
             self.arm_tick();
         }
-        self.maybe_start();
+        if !is_retry_admission {
+            self.maybe_start();
+        }
         Ok(InputAck { input_id, run_id })
     }
 }

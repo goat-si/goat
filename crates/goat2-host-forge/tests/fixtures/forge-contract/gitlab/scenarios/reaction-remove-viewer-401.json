@@ -1,0 +1,27 @@
+{
+  "name": "reaction-remove-viewer-401",
+  "rpc": {
+    "method": "pr.set_reaction",
+    "params": {
+      "host": "gitlab.example.test",
+      "repository": "team/repo",
+      "number": 7,
+      "content": "heart",
+      "reacted": false
+    }
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "user"
+      },
+      "response": {
+        "status": 401,
+        "json": {
+          "message": "Unauthorized"
+        }
+      }
+    }
+  ]
+}

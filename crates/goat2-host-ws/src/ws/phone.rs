@@ -342,6 +342,14 @@ pub fn phone_router_with_services_and_mode(
                 require_owner_phone_account_access,
             ))
         });
+    let media_gen_routes = match (services.assets.clone(), services.account_data_dir.clone()) {
+        (Some(assets), Some(data_dir)) => Some(
+            crate::media_gen_http::phone_router(host.clone(), assets, data_dir).route_layer(
+                axum::middleware::from_fn_with_state(auth.clone(), require_phone_speech_scope),
+            ),
+        ),
+        _ => None,
+    };
     let app = PhoneApp {
         host,
         phones,
@@ -376,6 +384,9 @@ pub fn phone_router_with_services_and_mode(
         .route(PHONE_WS_PATH, axum::routing::get(upgrade))
         .with_state(app)
         .merge(speech_routes);
+    if let Some(media_gen) = media_gen_routes {
+        router = router.merge(media_gen);
+    }
     if let Some(assets) = assets_router {
         router = router.merge(assets);
     }

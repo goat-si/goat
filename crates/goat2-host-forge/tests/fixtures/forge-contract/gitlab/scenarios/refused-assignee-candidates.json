@@ -1,0 +1,12 @@
+{
+  "name": "refused-assignee-candidates",
+  "rpc": {
+    "method": "pr.assignee_candidates",
+    "params": {
+      "host": "gitlab.example.test",
+      "repository": "team/repo",
+      "number": 7
+    }
+  },
+  "exchanges": []
+}

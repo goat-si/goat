@@ -41,8 +41,9 @@ import { deriveStatusBanners, StatusBanners } from "../StatusBanners.tsx";
 import { useWebLocale, webT } from "../../i18n/index.ts";
 import { WorkspaceRestoreBanner } from "@v1/surfaces";
 import { WorktreeHandoff, WorktreeHandoffResult } from "../WorktreeHandoff";
-import { INITIAL_COMPUTER_USE_STATE } from "@goat2/client";
+import { INITIAL_COMPUTER_USE_STATE, usageLimitRecovery } from "@goat2/client";
 import { commandKeepingUncertainKey } from "../../host/uncertainWrites.ts";
+import { MediaGenStudioDock, MediaGenStudioTrigger } from "../../media-gen/MediaGenStudioPanel.tsx";
 import { shortcutActionToast } from "@v1/surfaces";
 import { useDesktopAgentCursor } from "../../host/useDesktopAgentCursor.ts";
 import { parseStandaloneComposerSlashCommand } from "@v1/surfaces";
@@ -235,6 +236,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
   const usage = useProviderUsage(displayedSelection);
   const contextUsage = view?.usage?.usage ?? card?.contextUsage ?? null;
   const locale = useWebLocale();
+  const usageLimit = usageLimitRecovery(thread.openRequests, view?.lines ?? []);
   const statusBanners = deriveStatusBanners({
     connection: snap.connection,
     everConnected: snap.everConnected,
@@ -245,6 +247,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
     // This host's quota is not another machine's (its own account and limits): none for a remote thread or draft.
     providerUsage: (card ? card.machine : newTarget.machine) ? null : usage,
     lines: view?.lines,
+    usageLimitRecovery: usageLimit !== null,
     cardStatus: card?.status ?? null,
     locale,
   });
@@ -550,7 +553,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
     providerDriver: activeProviderDriver,
     providerSlashCommands: workspaceCommands.commands,
     providerSkills: workspaceCommands.skills,
-    compactSlashCommandAvailable: Boolean(compaction.onCompact && !compaction.compactDisabled && thread.openRequests.length === 0 && uploads.items.length === 0 && composer.contextRecords.length === 0 && reviewComments.length === 0 && browserAnnotations.length === 0 && /^\/\S*$/.test(draft)),
+    compactSlashCommandAvailable: Boolean(compaction.onCompact && !compaction.compactDisabled && !thread.openRequests.some((request) => request.kind !== "usage_limit") && uploads.items.length === 0 && composer.contextRecords.length === 0 && reviewComments.length === 0 && browserAnnotations.length === 0 && /^\/\S*$/.test(draft)),
     sideChatAvailable,
     canFork,
     interactionModeEnabled: planModeEnabled,
@@ -681,6 +684,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
         {(error || editing) && <div role={error ? "alert" : undefined} style={{ boxSizing: "border-box", maxWidth: 672, margin: "0 auto 6px", paddingInline: "clamp(16px, 4.5cqi, 48px)", width: "100%", color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12 }}>
           {error ? localizeHostError(error, locale) : <>{webT("thread.editingQueued", undefined, locale)} · <button type="button" aria-label={webT("thread.cancelEditing", undefined, locale)} onClick={() => { setEditing(null); setEditingBlocks(""); setEditingDraft(""); }} className="cursor-pointer rounded-xs hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" style={{ background: "transparent", border: "none", color: "inherit", font: "inherit", padding: 0, textDecoration: "underline" }}>{webT("thread.cancel", undefined, locale)}</button></>}
         </div>}
+        <MediaGenStudioDock threadId={card?.id ?? null} />
         <V1ThreadComposer
           variant="thread"
           providerUsage={card?.machine ? null : undefined}
@@ -716,7 +720,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
                 agents={agents.entries}
                 isRunning={running}
                 fenced={fenced}
-                parentAwaitingUser={dock.active === "approval" || dock.active === "question" || thread.openRequests.length > 0}
+                parentAwaitingUser={dock.active === "approval" || dock.active === "question" || thread.openRequests.some((request) => request.kind !== "usage_limit")}
                 hasBlockingTopDrawer={dock.active !== null}
                 composerHasContent={composer.hasContent}
                 runStop={activeRunStop}
@@ -737,6 +741,18 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
                 goalControlPending={goalControlPending}
                 onGoalControl={handleGoalControl}
                 onRestoreBranch={handleRestoreBranch}
+                usageLimit={usageLimit}
+                {...(remoteLocked ? {} : {
+                  onRetryUsageLimit: async (runId: string | null) => {
+                    const result = await run({ type: "retry_thread", threadId: card.id, ...(runId ? { expectedRunId: runId } : {}), ...threadMachine });
+                    return result.ok ? null : result.error?.message ?? webT("worktree.setupRefusal.failed");
+                  },
+                  onDismissUsageLimit: async (requestId: string | null) => {
+                    if (!requestId) return null;
+                    const result = await run({ type: "resolve_request", threadId: card.id, requestId, outcome: "cancel", ...threadMachine });
+                    return result.ok ? null : result.error?.message ?? webT("worktree.setupRefusal.failed");
+                  },
+                })}
                 attachedAbove={queuedBanner}
                 {...(remoteLocked ? {} : { onRetryProviderWait: retryPreparation, onChangeModel: () => setModelPickerNonce((n) => n + 1) })}
               />
@@ -763,6 +779,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
           editorRef={canDropThreadContext ? inputRef : undefined} folderDropRemote={threadOnRemote} workspaceCwd={providerCwd}
           onDropThreadContext={canDropThreadContext ? handleDropThreadContext : null}
           attachments={editing === null && dock.active !== "question" ? uploads : null}
+          footerExtra={card ? <MediaGenStudioTrigger threadId={card.id} disabled={dock.inputDisabled || editing !== null} /> : undefined}
           {...(!card && !openingThread && sideChatOf === undefined ? { contextStrip: <NewThreadToolbar trailing={<NewChatOpenTerminal onStart={startForTerminal} />} /> } : {})}
           send={dock.primary ?? sendButton} />
       </div>

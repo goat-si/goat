@@ -1,4 +1,5 @@
 import type { ScopedThreadRef } from "@goat/contracts";
+import { ARTIFACT_IFRAME_PERMISSIONS_POLICY, scheduleDoubleRafReveal } from "@goat2/client";
 import {
   GOAT_VIZ_HANDSHAKE_TYPE,
   HTML_RENDER_COLUMN_WIDTH,
@@ -66,11 +67,17 @@ function LiveDialogDocument(props: {
   const portRef = useRef<MessagePort | null>(null);
   const loadCountRef = useRef(0);
   const seqRef = useRef(0);
+  const cancelRevealRef = useRef<(() => void) | null>(null);
+  const [revealed, setRevealed] = useState(false);
 
   const onPortMessage = useEffectEvent((event: MessageEvent) => {
     const resize = readGoatVizResize(event.data);
     if (resize !== undefined) {
       props.onContentHeight(resize.height);
+      if (!revealed) {
+        cancelRevealRef.current?.();
+        cancelRevealRef.current = scheduleDoubleRafReveal(() => setRevealed(true));
+      }
     }
   });
 
@@ -90,6 +97,8 @@ function LiveDialogDocument(props: {
   // oxlint-disable-next-line goat/react-effect-budget -- Closes fullscreen MessagePort when dialog unmounts.
   useEffect(() => {
     return () => {
+      cancelRevealRef.current?.();
+      cancelRevealRef.current = null;
       portRef.current?.close();
       portRef.current = null;
     };
@@ -102,9 +111,14 @@ function LiveDialogDocument(props: {
       title={props.title}
       // Strictly opaque origin: never grant allow-same-origin.
       sandbox="allow-scripts allow-forms"
+      allow={ARTIFACT_IFRAME_PERMISSIONS_POLICY}
       referrerPolicy="no-referrer"
       scrolling="no"
-      className="block size-full border-0 bg-transparent"
+      className={
+        revealed
+          ? "block size-full border-0 bg-transparent opacity-100 transition-opacity duration-150"
+          : "block size-full border-0 bg-transparent opacity-0"
+      }
       style={{ colorScheme: theme.appearance }}
       onLoad={() => {
         const frame = frameRef.current;

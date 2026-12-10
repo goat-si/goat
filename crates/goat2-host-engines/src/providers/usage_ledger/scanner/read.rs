@@ -14,7 +14,8 @@ use crate::providers::usage_ledger::cursor::{
     CursorStore, FileCursor, FileParserState, HEAD_HASH_MAX_BYTES, compute_head_hash,
 };
 use crate::providers::usage_ledger::provider_scanners::{
-    parse_antigravity_line, parse_cursor_line, parse_gemini_line, parse_grok_line, parse_pi_line,
+    parse_antigravity_line, parse_cursor_line, parse_gemini_line, parse_grok_line_events,
+    parse_muse_line, parse_pi_line,
 };
 use crate::providers::usage_ledger::types::{
     ScanStats, UsageEvent, UsageLedgerConfig, UsageProvider,
@@ -32,14 +33,7 @@ pub(super) fn scan_file(
     stats: &mut ScanStats,
     hooks: &mut dyn ScanHooks,
 ) {
-    let mut file = match File::open(path) {
-        Ok(file) => file,
-        Err(err) => {
-            tracing::debug!(error = %err, "failed to open usage log file; skipping");
-            return;
-        }
-    };
-    let metadata = match file.metadata() {
+    let metadata = match std::fs::metadata(path) {
         Ok(meta) => meta,
         Err(err) => {
             tracing::debug!(error = %err, "failed to stat usage log file; skipping");
@@ -48,7 +42,7 @@ pub(super) fn scan_file(
     };
 
     let file_len = metadata.len();
-    let (modified_secs, modified_nanos, fallback_mtime) = extract_mtime(&metadata);
+    let (modified_secs, modified_nanos, _) = extract_mtime(&metadata);
     let (current_inode, current_dev) = extract_file_identity(&metadata);
 
     let existed = store.files.contains_key(key);
@@ -66,6 +60,25 @@ pub(super) fn scan_file(
         stats.files_skipped_unchanged += 1;
         return;
     }
+
+    let mut file = match File::open(path) {
+        Ok(file) => file,
+        Err(err) => {
+            tracing::debug!(error = %err, "failed to open usage log file; skipping");
+            return;
+        }
+    };
+    let metadata = match file.metadata() {
+        Ok(meta) => meta,
+        Err(err) => {
+            tracing::debug!(error = %err, "failed to stat opened usage log file; skipping");
+            return;
+        }
+    };
+    let file_len = metadata.len();
+    let (modified_secs, modified_nanos, fallback_mtime) = extract_mtime(&metadata);
+    let (current_inode, current_dev) = extract_file_identity(&metadata);
+
     hooks.load(cursor);
 
     let mut needs_reset = false;
@@ -112,13 +125,15 @@ pub(super) fn scan_file(
     let mut bytes_read_this_scan: u64 = 0;
     let mut dedup_index = if matches!(
         provider,
-        UsageProvider::Claude
+        UsageProvider::Codex
+            | UsageProvider::Claude
             | UsageProvider::Gemini
             | UsageProvider::Antigravity
             | UsageProvider::Cursor
             | UsageProvider::Grok
             | UsageProvider::Pi
             | UsageProvider::Omo
+            | UsageProvider::Other
     ) {
         Some(cursor.build_dedup_index())
     } else {
@@ -170,38 +185,48 @@ pub(super) fn scan_file(
                     }
                 };
 
-                let maybe_event = match provider {
+                let parsed_events: Vec<UsageEvent> = match provider {
                     UsageProvider::Codex => parse_codex_line(
                         &value,
                         &mut cursor.parser,
                         &session_fallback,
                         fallback_mtime,
-                    ),
+                    )
+                    .into_iter()
+                    .collect(),
                     UsageProvider::Claude => parse_claude_line(
                         &value,
                         &mut cursor.parser,
                         &session_fallback,
                         fallback_mtime,
-                    ),
+                    )
+                    .into_iter()
+                    .collect(),
                     UsageProvider::Gemini => parse_gemini_line(
                         &value,
                         &mut cursor.parser,
                         &session_fallback,
                         fallback_mtime,
-                    ),
+                    )
+                    .into_iter()
+                    .collect(),
                     UsageProvider::Antigravity => parse_antigravity_line(
                         &value,
                         &mut cursor.parser,
                         &session_fallback,
                         fallback_mtime,
-                    ),
+                    )
+                    .into_iter()
+                    .collect(),
                     UsageProvider::Cursor => parse_cursor_line(
                         &value,
                         &mut cursor.parser,
                         &session_fallback,
                         fallback_mtime,
-                    ),
-                    UsageProvider::Grok => parse_grok_line(
+                    )
+                    .into_iter()
+                    .collect(),
+                    UsageProvider::Grok => parse_grok_line_events(
                         &value,
                         &mut cursor.parser,
                         &session_fallback,
@@ -209,11 +234,18 @@ pub(super) fn scan_file(
                     ),
                     UsageProvider::Pi | UsageProvider::Omo => {
                         parse_pi_line(&value, &mut cursor.parser, provider, &session_fallback)
+                            .into_iter()
+                            .collect()
                     }
-                    UsageProvider::OpenCode | UsageProvider::Other => None,
+                    UsageProvider::Other => {
+                        parse_muse_line(&value, &session_fallback, fallback_mtime)
+                            .into_iter()
+                            .collect()
+                    }
+                    UsageProvider::OpenCode => Vec::new(),
                 };
 
-                if let Some(event) = maybe_event {
+                for event in parsed_events {
                     let added = match dedup_index.as_mut() {
                         Some(index) => cursor.upsert_event_indexed(event, index),
                         None => cursor.upsert_event(event),
@@ -258,14 +290,7 @@ pub(super) fn scan_whole_json_file<F>(
         provider,
         parse: parse_fn,
     } = format;
-    let mut file = match File::open(path) {
-        Ok(file) => file,
-        Err(err) => {
-            tracing::debug!(error = %err, "failed to open usage JSON file; skipping");
-            return;
-        }
-    };
-    let metadata = match file.metadata() {
+    let metadata = match std::fs::metadata(path) {
         Ok(meta) => meta,
         Err(err) => {
             tracing::debug!(error = %err, "failed to stat usage JSON file; skipping");
@@ -274,7 +299,7 @@ pub(super) fn scan_whole_json_file<F>(
     };
 
     let file_len = metadata.len();
-    let (modified_secs, modified_nanos, fallback_mtime) = extract_mtime(&metadata);
+    let (modified_secs, modified_nanos, _) = extract_mtime(&metadata);
     let (current_inode, current_dev) = extract_file_identity(&metadata);
 
     let existed = store.files.contains_key(key);
@@ -292,6 +317,25 @@ pub(super) fn scan_whole_json_file<F>(
         stats.files_skipped_unchanged += 1;
         return;
     }
+
+    let mut file = match File::open(path) {
+        Ok(file) => file,
+        Err(err) => {
+            tracing::debug!(error = %err, "failed to open usage JSON file; skipping");
+            return;
+        }
+    };
+    let metadata = match file.metadata() {
+        Ok(meta) => meta,
+        Err(err) => {
+            tracing::debug!(error = %err, "failed to stat opened usage JSON file; skipping");
+            return;
+        }
+    };
+    let file_len = metadata.len();
+    let (modified_secs, modified_nanos, fallback_mtime) = extract_mtime(&metadata);
+    let (current_inode, current_dev) = extract_file_identity(&metadata);
+
     hooks.load(cursor);
 
     if file_len > config.max_bytes_per_file_per_scan {
@@ -362,11 +406,15 @@ pub(super) fn scan_sqlite_file<F>(
     let file_len = metadata.len();
     let (modified_secs, modified_nanos, fallback_mtime) = extract_mtime(&metadata);
     let (current_inode, current_dev) = extract_file_identity(&metadata);
-    let wal_stamp = sqlite_wal_stamp(path);
 
     let existed = store.files.contains_key(key);
     let cursor = store.files.entry(key.to_owned()).or_default();
     cursor.provider = Some(provider);
+
+    let wal_stamp = sqlite_wal_stamp_with_hint(
+        path,
+        existed.then_some(cursor.head_hash.as_deref()).flatten(),
+    );
 
     if existed
         && file_len == cursor.file_len
@@ -404,14 +452,23 @@ pub(super) fn scan_sqlite_file<F>(
     cursor.head_hash = Some(wal_stamp);
 }
 
-fn sqlite_wal_stamp(db_path: &Path) -> String {
+fn sqlite_wal_stamp_with_hint(db_path: &Path, prev_hint: Option<&str>) -> String {
     let mut wal_os = db_path.as_os_str().to_os_string();
     wal_os.push("-wal");
     let wal_path = PathBuf::from(wal_os);
     match std::fs::metadata(&wal_path) {
         Ok(meta) => {
             let wal_len = meta.len();
-            let (secs, nanos, _) = extract_mtime(&meta);
+            let (secs, nanos, wal_dt) = extract_mtime(&meta);
+            let prefix = format!("sqlite-wal:{wal_len}:{secs:?}:{nanos:?}:");
+            // Fast path: when a historical WAL file's size and nanosecond mtime are unchanged and
+            // it was not touched in the last 5 seconds, reuse the stored stamp without opening/hashing it.
+            if let Some(prev) = prev_hint
+                && prev.starts_with(&prefix)
+                && wal_dt.is_some_and(|dt| (Utc::now() - dt).num_seconds() >= 5)
+            {
+                return prev.to_owned();
+            }
             let mut hasher = Sha256::new();
             if wal_len > 0
                 && let Ok(mut file) = File::open(&wal_path)
@@ -436,7 +493,7 @@ fn sqlite_wal_stamp(db_path: &Path) -> String {
                 use std::fmt::Write as _;
                 let _ = write!(&mut hex, "{byte:02x}");
             }
-            format!("sqlite-wal:{wal_len}:{secs:?}:{nanos:?}:{hex}")
+            format!("{prefix}{hex}")
         }
         Err(_) => "sqlite-wal:none".to_owned(),
     }

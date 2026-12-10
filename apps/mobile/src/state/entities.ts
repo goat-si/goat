@@ -35,6 +35,7 @@ import { projectFaviconUrlAtom } from "./assets";
 import { environmentProjects } from "./projects";
 import { environmentServerConfigsAtom, serverEnvironment } from "./server";
 import { useThreadLinkLookup } from "./threadLinkLookup";
+import { useFrameAtomValue } from "./use-frame-atom-value";
 import {
   environmentThreadDetails,
   environmentThreadShells,
@@ -209,7 +210,7 @@ const EMPTY_QUIET_THREAD_SHELLS_ATOM = Atom.make<ReadonlyArray<EnvironmentThread
 
 /** Thread shells that hold identity across streaming timestamps, counts, and latest message ticks. */
 export function useQuietThreadShells(enabled = true): ReadonlyArray<EnvironmentThreadShell> {
-  return useAtomValue(
+  return useFrameAtomValue(
     enabled ? environmentThreadShells.quietThreadShellsAtom : EMPTY_QUIET_THREAD_SHELLS_ATOM,
   );
 }
@@ -219,7 +220,7 @@ export function useAssistantMessageText(
   ref: ScopedThreadRef | null,
   row: OrchestrationV2ProjectedTurnItem | undefined,
 ): string | null {
-  return useAtomValue(
+  return useFrameAtomValue(
     ref === null || row === undefined
       ? EMPTY_ASSISTANT_MESSAGE_TEXT_ATOM
       : environmentThreadDetails.assistantMessageTextAtom(ref, row.sourceThreadId, row.item.id),
@@ -231,7 +232,7 @@ export function useReasoningText(
   ref: ScopedThreadRef | null,
   row: OrchestrationV2ProjectedTurnItem | undefined,
 ): string | null {
-  return useAtomValue(
+  return useFrameAtomValue(
     ref === null || row === undefined
       ? EMPTY_REASONING_TEXT_ATOM
       : environmentThreadDetails.reasoningTextAtom(ref, row.sourceThreadId, row.item.id),
@@ -255,7 +256,7 @@ export function useThreadShell(ref: ScopedThreadRef | null): EnvironmentThreadSh
 
 /** Streaming timestamps, item counts, and the latest message can be stale during a run. */
 export function useQuietThreadShell(ref: ScopedThreadRef | null): EnvironmentThreadShell | null {
-  return useAtomValue(
+  return useFrameAtomValue(
     ref === null ? EMPTY_THREAD_SHELL_ATOM : environmentThreadShells.quietThreadShellAtom(ref),
   );
 }
