@@ -1,0 +1,5 @@
+# Cut 3E: typed shared modules moved to the pure client.
+# V1 shims retain the original import paths.
+adapted:packages/shared/src/changedFileKind.ts 6b287a405073af1c2ffc4d08e9f7e561a23079ea0583835a25bf53894fc4fc7b
+adapted:packages/shared/src/terminalLabels.ts f2d88dfc6a6ed723041ed1cb96549b3a1f4975a3e17d29c5adf4fa6fe9a273cb
+adapted:packages/shared/src/inlineSkills.ts dd7844c3d8d4fbaec5e5a30017cb3f9e619ca92f215848d64c9cd767795f18fd

@@ -187,6 +187,18 @@
     "./provider-meta": {
       "types": "./src/provider-meta/index.ts",
       "import": "./src/provider-meta/index.ts"
+    },
+    "./changed-file-kind": {
+      "types": "./src/shared/changedFileKind.ts",
+      "import": "./src/shared/changedFileKind.ts"
+    },
+    "./terminal-labels": {
+      "types": "./src/shared/terminalLabels.ts",
+      "import": "./src/shared/terminalLabels.ts"
+    },
+    "./inline-skills": {
+      "types": "./src/shared/inlineSkills.ts",
+      "import": "./src/shared/inlineSkills.ts"
     }
   },
   "scripts": {
