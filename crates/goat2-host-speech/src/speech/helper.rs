@@ -1,7 +1,14 @@
-//! Per-session supervisor for the speech worker (`goat2-host --speech-worker <engine dir>`, [super::worker]).
+//! Per-session supervisor for the speech worker (`goat2-host --speech-worker <engine dir>`,
+//! [super::worker]), backed by [`WarmWorkerPool`] for low-latency resident reuse across turns.
+
+use super::vad::{VadConfig, trim_silence_pcm16};
+use super::warm_pool::{
+    WarmPoolConfig, WarmPoolStats, WarmWorker, WarmWorkerPool, WorkerProcessRegistry,
+    WorkerRequestError,
+};
 use super::{
-    ActiveAccelerator, SpeechAcceleration, SpeechBackend, SpeechBackendError, SpeechService,
-    SpeechSessionConfig,
+    ActiveAccelerator, BackendOpGuard, SpeechAcceleration, SpeechBackend, SpeechBackendError,
+    SpeechService, SpeechSessionConfig,
 };
 use async_trait::async_trait;
 use base64::Engine;
@@ -9,22 +16,18 @@ use serde_json::{Value, json};
 use std::{
     collections::HashMap,
     ffi::OsString,
-    path::PathBuf,
-    process::Stdio,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, Weak},
     time::Duration,
 };
-use tokio::{
-    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
-    process::{Child, ChildStdin, ChildStdout},
-    sync::Mutex as AsyncMutex,
-};
+use tokio::sync::Mutex as AsyncMutex;
 
 fn max_audio(rate: u32) -> usize {
     rate as usize * 2 * 60 * 5
 }
-const MAX_REPLY: u64 = 1024 * 1024;
+
 const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
+const DEFAULT_LOAD_TIMEOUT: Duration = Duration::from_secs(15);
 type Slot = Arc<AsyncMutex<Option<Session>>>;
 
 pub struct HelperSpeechBackend {
@@ -32,93 +35,18 @@ pub struct HelperSpeechBackend {
     program: PathBuf,
     args: Vec<OsString>,
     request_timeout: Duration,
+    load_timeout: Duration,
     sessions: Mutex<HashMap<String, Slot>>,
-    procs: Arc<HelperProcs>,
-}
-
-/// Every live engine process, reachable without the session's lock (a session stuck in a
-/// request holds it), so shutdown can end them all.
-#[derive(Default)]
-struct HelperProcs {
-    next: std::sync::atomic::AtomicU64,
-    live: Mutex<HashMap<u64, HelperProc>>,
-}
-
-struct HelperProc {
-    tree: goat2_engine_api::spawn_guard::ProcessTree,
-    /// The engine's pid, which leads its Unix process group; Windows ends the job instead.
-    #[cfg(unix)]
-    pid: Option<u32>,
-    /// Records the engine's process group in host.json while it lives: on EOF the engine finishes
-    /// its queued requests first, so a stuck one would keep it alive after a SIGKILLed host (A9).
-    _group: Option<goat2_engine_api::owned_groups::OwnedGroup>,
-}
-
-impl HelperProc {
-    /// Ends the engine and everything it started: the Windows job, or the Unix process group.
-    /// Called with the registry lock held, while the owning [Session] (which reaps the leader
-    /// only when it drops, after leaving the registry) keeps the group id ours.
-    fn kill(&self) {
-        self.tree.close();
-        #[cfg(unix)]
-        if let Some(pgid) = self.pid.and_then(|pid| libc::pid_t::try_from(pid).ok())
-            && pgid > 1
-        {
-            // SAFETY: signals only the group led by our unreaped child (see above).
-            unsafe {
-                libc::killpg(pgid, libc::SIGKILL);
-            }
-        }
-    }
-}
-
-impl HelperProcs {
-    fn register(self: &Arc<Self>, proc: HelperProc) -> Registration {
-        let id = self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        self.live
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .insert(id, proc);
-        Registration {
-            procs: self.clone(),
-            id,
-        }
-    }
-
-    fn kill_all(&self) -> usize {
-        let live = self.live.lock().unwrap_or_else(|p| p.into_inner());
-        for proc in live.values() {
-            proc.kill();
-        }
-        live.len()
-    }
-}
-
-/// A session's entry in [HelperProcs]. It is the first field of [Session], so it drops before the
-/// child: the group is ended while its leader is still unreaped, then the child is killed and
-/// reaped (kill_on_drop).
-struct Registration {
-    procs: Arc<HelperProcs>,
-    id: u64,
-}
-
-impl Drop for Registration {
-    fn drop(&mut self) {
-        let mut live = self.procs.live.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(proc) = live.remove(&self.id) {
-            proc.kill();
-        }
-    }
+    procs: Arc<WorkerProcessRegistry>,
+    warm_pool: WarmWorkerPool,
+    vad_config: Option<VadConfig>,
 }
 
 struct Session {
-    _registration: Registration,
-    _child: Child,
-    stdin: ChildStdin,
-    stdout: BufReader<ChildStdout>,
-    next_id: u64,
+    worker: WarmWorker,
     streaming: bool,
     audio: Vec<u8>,
+    _op_guard: BackendOpGuard,
 }
 
 fn failed(message: &str) -> SpeechBackendError {
@@ -126,16 +54,59 @@ fn failed(message: &str) -> SpeechBackendError {
 }
 
 impl HelperSpeechBackend {
-    /// A backend that starts `program args...` per session (the worker command plus its engine folder).
+    /// A backend that supervises `program args...` (the worker command plus its engine folder),
+    /// retaining one healthy warm worker across dictation turns according to
+    /// [`WarmPoolConfig::from_env`].
     pub fn new(service: &Arc<SpeechService>, program: PathBuf, args: Vec<OsString>) -> Self {
+        let procs = Arc::new(WorkerProcessRegistry::default());
+        let warm_pool = WarmWorkerPool::new(
+            WarmPoolConfig::from_env(),
+            Arc::clone(&procs),
+            Some(service.subscribe_shutdown()),
+        );
         Self {
             service: Arc::downgrade(service),
             program,
             args,
             request_timeout: DEFAULT_REQUEST_TIMEOUT,
+            load_timeout: DEFAULT_LOAD_TIMEOUT,
             sessions: Mutex::new(HashMap::new()),
-            procs: Arc::default(),
+            procs,
+            warm_pool,
+            vad_config: None,
         }
+    }
+
+    /// Replaces the warm worker pool configuration (for example, to customize idle TTL or disable
+    /// warm reuse with `Duration::ZERO`).
+    #[must_use]
+    pub fn with_warm_pool_config(mut self, config: WarmPoolConfig) -> Self {
+        let shutdown_rx = self
+            .service
+            .upgrade()
+            .map(|service| service.subscribe_shutdown());
+        self.warm_pool = WarmWorkerPool::new(config, Arc::clone(&self.procs), shutdown_rx);
+        self
+    }
+
+    /// Enables pure-Rust energy/RMS VAD silence trimming on one-shot and non-streaming dictation
+    /// buffers before encoding and sending PCM16 to the worker.
+    #[must_use]
+    pub fn with_vad_config(mut self, config: VadConfig) -> Self {
+        self.vad_config = Some(config.normalized());
+        self
+    }
+
+    /// Returns a reference to the underlying [`WarmWorkerPool`].
+    #[must_use]
+    pub fn warm_pool(&self) -> &WarmWorkerPool {
+        &self.warm_pool
+    }
+
+    /// Returns observable warm worker pool statistics.
+    #[must_use]
+    pub fn warm_pool_stats(&self) -> WarmPoolStats {
+        self.warm_pool.stats()
     }
 
     #[cfg(test)]
@@ -163,18 +134,14 @@ impl HelperSpeechBackend {
         }
     }
 
-    async fn start(
+    fn resolve_target(
         &self,
-        config: &SpeechSessionConfig,
-        allow_streaming: bool,
-    ) -> Result<Session, SpeechBackendError> {
-        if !(8_000..=48_000).contains(&config.sample_rate_hz) {
-            return Err(failed("Speech sample rate must be between 8 and 48 kHz."));
-        }
+    ) -> Result<(PathBuf, &'static str, bool, BackendOpGuard), SpeechBackendError> {
         let service = self
             .service
             .upgrade()
             .ok_or_else(|| failed("Speech service stopped."))?;
+        let op_guard = service.try_begin_backend_op().map_err(failed)?;
         let settings = service.settings();
         let model = service
             .model(&settings.model_id)
@@ -189,91 +156,140 @@ impl HelperSpeechBackend {
         } else {
             "auto"
         };
-        let attempt = self.load(&path, preference).await;
-        let (mut session, supports_streaming) = match attempt {
-            Ok(value) => value,
-            Err(_) if preference == "auto" => self.load(&path, "cpu").await?,
-            Err(error) => return Err(error),
-        };
-        session.streaming = allow_streaming && model.supports_streaming && supports_streaming;
-        if session.streaming {
-            let mut request = json!({"kind":"begin"});
+        Ok((path, preference, model.supports_streaming, op_guard))
+    }
+
+    async fn spawn_with_fallback(
+        &self,
+        path: &Path,
+        preference: &str,
+    ) -> Result<WarmWorker, SpeechBackendError> {
+        let attempt = WarmWorker::spawn_and_load(
+            &self.procs,
+            &self.program,
+            &self.args,
+            path,
+            preference,
+            preference,
+            self.load_timeout,
+        )
+        .await;
+        match attempt {
+            Ok(worker) => Ok(worker),
+            Err(_) if preference == "auto" => {
+                match WarmWorker::spawn_and_load(
+                    &self.procs,
+                    &self.program,
+                    &self.args,
+                    path,
+                    preference,
+                    "cpu",
+                    self.load_timeout,
+                )
+                .await
+                {
+                    Ok(worker) => Ok(worker),
+                    Err(error) => {
+                        let _ = self.warm_pool.record_crash();
+                        Err(failed(error))
+                    }
+                }
+            }
+            Err(error) => {
+                let _ = self.warm_pool.record_crash();
+                Err(failed(error))
+            }
+        }
+    }
+
+    async fn acquire_worker(
+        &self,
+        path: &Path,
+        preference: &str,
+    ) -> Result<(WarmWorker, bool), SpeechBackendError> {
+        if let Some(worker) = self.warm_pool.checkout(path, preference).await {
+            return Ok((worker, true));
+        }
+        self.warm_pool.wait_for_respawn_backoff().await;
+        let worker = self.spawn_with_fallback(path, preference).await?;
+        Ok((worker, false))
+    }
+
+    async fn respawn_after_crash(
+        &self,
+        path: &Path,
+        preference: &str,
+    ) -> Result<WarmWorker, SpeechBackendError> {
+        let backoff = self.warm_pool.record_crash();
+        tracing::warn!(
+            backoff_ms = backoff.as_millis() as u64,
+            "warm speech worker crashed; respawning after bounded backoff"
+        );
+        self.warm_pool.wait_for_respawn_backoff().await;
+        self.spawn_with_fallback(path, preference).await
+    }
+
+    async fn start(
+        &self,
+        config: &SpeechSessionConfig,
+        allow_streaming: bool,
+    ) -> Result<Session, SpeechBackendError> {
+        if !(8_000..=48_000).contains(&config.sample_rate_hz) {
+            return Err(failed("Speech sample rate must be between 8 and 48 kHz."));
+        }
+        let (path, preference, model_supports_streaming, op_guard) = self.resolve_target()?;
+        let (mut worker, reused) = self.acquire_worker(&path, preference).await?;
+        let mut streaming =
+            allow_streaming && model_supports_streaming && worker.supports_streaming();
+        if streaming {
+            let mut request = json!({"kind": "begin"});
             if let Some(language) = language(config) {
                 request["language"] = json!(language);
             }
-            session.request(request, self.request_timeout).await?;
+            match worker.request(request.clone(), self.request_timeout).await {
+                Ok(_) => {}
+                Err(err) if reused && err.is_transport() => {
+                    drop(worker);
+                    let mut fresh = self.respawn_after_crash(&path, preference).await?;
+                    streaming =
+                        allow_streaming && model_supports_streaming && fresh.supports_streaming();
+                    if streaming {
+                        fresh
+                            .request(request, self.request_timeout)
+                            .await
+                            .map_err(|e| failed(e.message()))?;
+                    }
+                    worker = fresh;
+                }
+                Err(err) => return Err(failed(err.message())),
+            }
         }
-        Ok(session)
+        Ok(Session {
+            worker,
+            streaming,
+            audio: Vec::new(),
+            _op_guard: op_guard,
+        })
     }
 
-    async fn load(
-        &self,
-        path: &std::path::Path,
-        acceleration: &str,
-    ) -> Result<(Session, bool), SpeechBackendError> {
-        let mut command = std::process::Command::new(&self.program);
-        goat2_engine_api::spawn_guard::NoConsoleWindow::no_console_window(&mut command);
-        command
-            .args(&self.args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        goat2_engine_api::process::scrub_host_runtime_env(&mut command);
-        let mut command = tokio::process::Command::from(command);
-        // Its own process group (Unix) or job (Windows): ending the engine ends the native
-        // transcriber processes it starts too.
-        #[cfg(unix)]
-        command.process_group(0);
-        let (mut child, tree) =
-            goat2_engine_api::spawn_guard::ProcessTree::spawn(&mut command, |command| {
-                goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn())
+    async fn checkin_if_allowed(&self, worker: WarmWorker) {
+        self.warm_pool
+            .checkin_if(worker, || {
+                self.service.upgrade().is_some_and(|service| {
+                    !service.is_removing_model() && !service.is_shutting_down()
+                })
             })
-            .map_err(|_| failed("Could not start speech engine."))?;
-        let (group, not_recorded) = match goat2_engine_api::owned_groups::register_child(&child) {
-            Ok(group) => (group, None),
-            Err(e) => (None, Some(e)),
+            .await;
+    }
+
+    fn apply_optional_vad<'a>(&self, sample_rate_hz: u32, pcm16: &'a [u8]) -> Option<&'a [u8]> {
+        let Some(cfg) = &self.vad_config else {
+            return Some(pcm16);
         };
-        let registration = self.procs.register(HelperProc {
-            tree,
-            #[cfg(unix)]
-            pid: child.id(),
-            _group: group,
-        });
-        if let Some(e) = not_recorded {
-            // Unrecorded, it would outlive a SIGKILLed host (A9): end its group now (dropping the
-            // registration kills it; the child is reaped on drop).
-            tracing::warn!(error = %e, "speech engine stopped: process group not recorded");
-            drop(registration);
-            return Err(failed("Could not start speech engine."));
-        }
-        let stdin = child
-            .stdin
-            .take()
-            .ok_or_else(|| failed("Speech engine input unavailable."))?;
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| failed("Speech engine output unavailable."))?;
-        let mut session = Session {
-            _registration: registration,
-            _child: child,
-            stdin,
-            stdout: BufReader::new(stdout),
-            next_id: 1,
-            streaming: false,
-            audio: Vec::new(),
-        };
-        let reply = session
-            .request(
-                json!({"kind":"load", "path":path, "acceleration":acceleration}),
-                Duration::from_secs(15),
-            )
-            .await?;
-        let streaming = reply
-            .get("supportsStreaming")
-            .and_then(Value::as_bool)
-            .ok_or_else(|| failed("Invalid speech engine response."))?;
-        Ok((session, streaming))
+        let mut adjusted = cfg.clone();
+        adjusted.sample_rate_hz = sample_rate_hz;
+        let trimmed = trim_silence_pcm16(pcm16, &adjusted);
+        trimmed.speech_detected.then_some(trimmed.trimmed)
     }
 }
 
@@ -285,48 +301,24 @@ fn language(config: &SpeechSessionConfig) -> Option<&str> {
         .filter(|s| !s.is_empty())
 }
 
-impl Session {
-    async fn request(
-        &mut self,
-        mut request: Value,
-        timeout: Duration,
-    ) -> Result<Value, SpeechBackendError> {
-        let id = self.next_id;
-        self.next_id += 1;
-        request["id"] = json!(id);
-        let mut bytes =
-            serde_json::to_vec(&request).map_err(|_| failed("Could not encode speech request."))?;
-        bytes.push(b'\n');
-        tokio::time::timeout(timeout, async {
-            self.stdin
-                .write_all(&bytes)
-                .await
-                .map_err(|_| failed("Speech engine input failed."))?;
-            self.stdin
-                .flush()
-                .await
-                .map_err(|_| failed("Speech engine input failed."))?;
-            let mut line = Vec::new();
-            let n = (&mut self.stdout)
-                .take(MAX_REPLY + 1)
-                .read_until(b'\n', &mut line)
-                .await
-                .map_err(|_| failed("Speech engine output failed."))?;
-            if n == 0 || n as u64 > MAX_REPLY || line.last() != Some(&b'\n') {
-                return Err(failed("Invalid speech engine response."));
-            }
-            let reply: Value = serde_json::from_slice(&line)
-                .map_err(|_| failed("Invalid speech engine response."))?;
-            if reply.get("id").and_then(Value::as_u64) != Some(id)
-                || reply.get("ok").and_then(Value::as_bool) != Some(true)
-            {
-                return Err(failed("Speech engine request failed."));
-            }
-            Ok(reply)
-        })
-        .await
-        .map_err(|_| failed("Speech engine timed out."))?
+fn parse_transcribe_text(reply: &Value) -> Result<String, SpeechBackendError> {
+    reply
+        .get("text")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .ok_or_else(|| failed("Invalid speech engine response."))
+}
+
+fn build_transcribe_request(config: &SpeechSessionConfig, pcm16: &[u8]) -> Value {
+    let mut request = json!({
+        "kind": "transcribe",
+        "sampleRateHz": config.sample_rate_hz,
+        "pcm16": base64::engine::general_purpose::STANDARD.encode(pcm16),
+    });
+    if let Some(language) = language(config) {
+        request["language"] = json!(language);
     }
+    request
 }
 
 #[async_trait]
@@ -335,8 +327,20 @@ impl SpeechBackend for HelperSpeechBackend {
         true
     }
 
+    async fn shutdown_idle_workers(&self) {
+        let shutting_down = self
+            .service
+            .upgrade()
+            .is_none_or(|service| service.is_shutting_down());
+        if shutting_down {
+            self.warm_pool.shutdown().await;
+        } else {
+            self.warm_pool.evict_idle().await;
+        }
+    }
+
     fn kill_all_sessions(&self) {
-        let killed = self.procs.kill_all();
+        let killed = self.warm_pool.kill_all();
         if killed > 0 {
             tracing::warn!(
                 killed,
@@ -354,21 +358,42 @@ impl SpeechBackend for HelperSpeechBackend {
         config: &SpeechSessionConfig,
         pcm16: &[u8],
     ) -> Result<String, SpeechBackendError> {
+        if !(8_000..=48_000).contains(&config.sample_rate_hz) {
+            return Err(failed("Speech sample rate must be between 8 and 48 kHz."));
+        }
         if pcm16.len() > max_audio(config.sample_rate_hz) {
             return Err(failed("Speech audio exceeds five minutes."));
         }
-        let mut session = self.start(config, false).await?;
-        let mut request = json!({"kind":"transcribe", "sampleRateHz":config.sample_rate_hz, "pcm16":base64::engine::general_purpose::STANDARD.encode(pcm16)});
-        if let Some(language) = language(config) {
-            request["language"] = json!(language);
-        }
-        let reply = session.request(request, self.request_timeout).await?;
-        reply
-            .get("text")
-            .and_then(Value::as_str)
-            .map(str::to_owned)
-            .ok_or_else(|| failed("Invalid speech engine response."))
+        let Some(effective_pcm) = self.apply_optional_vad(config.sample_rate_hz, pcm16) else {
+            return Ok(String::new());
+        };
+        let (path, preference, _, _op_guard) = self.resolve_target()?;
+        let (mut worker, reused) = self.acquire_worker(&path, preference).await?;
+        let request = build_transcribe_request(config, effective_pcm);
+        let reply = match worker.request(request.clone(), self.request_timeout).await {
+            Ok(reply) => reply,
+            Err(err) if reused && err.is_transport() => {
+                drop(worker);
+                let mut fresh = self.respawn_after_crash(&path, preference).await?;
+                let reply = fresh
+                    .request(request, self.request_timeout)
+                    .await
+                    .map_err(|e| failed(e.message()))?;
+                worker = fresh;
+                reply
+            }
+            Err(err) => {
+                if err.is_transport() {
+                    let _ = self.warm_pool.record_crash();
+                }
+                return Err(failed(err.message()));
+            }
+        };
+        let text = parse_transcribe_text(&reply)?;
+        self.checkin_if_allowed(worker).await;
+        Ok(text)
     }
+
     async fn transcribe_chunk(
         &self,
         id: &str,
@@ -380,7 +405,7 @@ impl SpeechBackend for HelperSpeechBackend {
         let mut guard = slot.lock().await;
         // Take ownership out of the slot before any fallible/cancellable work so any error,
         // timeout, or future cancellation drops the Session (killing the wedged/desynced child
-        // via `kill_on_drop(true)`) instead of retaining a broken process for subsequent requests.
+        // via `WorkerRegistration::drop` + `kill_on_drop`) instead of retaining a broken process.
         let mut session = match guard.take() {
             Some(session) => session,
             None => match self.start(config, true).await {
@@ -402,17 +427,25 @@ impl SpeechBackend for HelperSpeechBackend {
             return Ok(None);
         }
         let reply = match session
+            .worker
             .request(
-                json!({"kind":"feed", "sampleRateHz":config.sample_rate_hz, "pcm16":base64::engine::general_purpose::STANDARD.encode(pcm16)}),
+                json!({
+                    "kind": "feed",
+                    "sampleRateHz": config.sample_rate_hz,
+                    "pcm16": base64::engine::general_purpose::STANDARD.encode(pcm16),
+                }),
                 self.request_timeout,
             )
             .await
         {
             Ok(reply) => reply,
             Err(err) => {
+                if matches!(err, WorkerRequestError::Transport(_)) {
+                    let _ = self.warm_pool.record_crash();
+                }
                 drop(session);
                 self.remove_slot_if_same(id, &slot);
-                return Err(err);
+                return Err(failed(err.message()));
             }
         };
         let preview = match reply.get("preview") {
@@ -459,20 +492,28 @@ impl SpeechBackend for HelperSpeechBackend {
             None => self.start(config, true).await?,
         };
         let request = if session.streaming {
-            json!({"kind":"finish"})
+            json!({"kind": "finish"})
         } else {
-            let mut request = json!({"kind":"transcribe", "sampleRateHz":config.sample_rate_hz, "pcm16":base64::engine::general_purpose::STANDARD.encode(&session.audio)});
-            if let Some(language) = language(config) {
-                request["language"] = json!(language);
-            }
-            request
+            let Some(effective_pcm) =
+                self.apply_optional_vad(config.sample_rate_hz, &session.audio)
+            else {
+                self.checkin_if_allowed(session.worker).await;
+                return Ok(String::new());
+            };
+            build_transcribe_request(config, effective_pcm)
         };
-        let reply = session.request(request, self.request_timeout).await?;
-        reply
-            .get("text")
-            .and_then(Value::as_str)
-            .map(str::to_owned)
-            .ok_or_else(|| failed("Invalid speech engine response."))
+        let reply = match session.worker.request(request, self.request_timeout).await {
+            Ok(reply) => reply,
+            Err(err) => {
+                if err.is_transport() {
+                    let _ = self.warm_pool.record_crash();
+                }
+                return Err(failed(err.message()));
+            }
+        };
+        let text = parse_transcribe_text(&reply)?;
+        self.checkin_if_allowed(session.worker).await;
+        Ok(text)
     }
 
     async fn cancel_session(&self, id: &str) {

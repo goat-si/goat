@@ -172,10 +172,13 @@ async fn transcribe_http_inner(
         .trim()
         .to_ascii_lowercase();
 
-    let (raw_audio, sample_rate_opt, locale_raw) = match content_type.as_str() {
-        "audio/wav" | "audio/x-wav" | "audio/pcm" | "application/octet-stream" => {
-            (raw_body, query.sample_rate_hz, query.locale)
-        }
+    let (raw_audio, sample_rate_opt, locale_raw, trim_silence) = match content_type.as_str() {
+        "audio/wav" | "audio/x-wav" | "audio/pcm" | "application/octet-stream" => (
+            raw_body,
+            query.sample_rate_hz,
+            query.locale,
+            query.trim_silence.unwrap_or(false),
+        ),
         "application/json" | "" => {
             let parsed = match serde_json::from_slice::<HttpTranscribeJsonRequest>(&raw_body) {
                 Ok(req) => req,
@@ -203,6 +206,7 @@ async fn transcribe_http_inner(
                 axum::body::Bytes::from(decoded),
                 parsed.sample_rate_hz,
                 parsed.locale,
+                parsed.trim_silence.or(query.trim_silence).unwrap_or(false),
             )
         }
         other => {
@@ -230,10 +234,26 @@ async fn transcribe_http_inner(
         Err(msg) => return json_error(StatusCode::BAD_REQUEST, "invalid_request", msg),
     };
 
-    let (pcm16, sample_rate_hz) = match extract_pcm16_audio(&raw_audio, sample_rate_opt) {
+    let (mut pcm16, sample_rate_hz) = match extract_pcm16_audio(&raw_audio, sample_rate_opt) {
         Ok(val) => val,
         Err(msg) => return json_error(StatusCode::BAD_REQUEST, "invalid_audio", msg),
     };
+
+    if trim_silence {
+        let vad_cfg = crate::speech::VadConfig::for_sample_rate(sample_rate_hz);
+        let trimmed = crate::speech::trim_silence_pcm16(pcm16, &vad_cfg);
+        if !trimmed.speech_detected {
+            return Json(HttpTranscribeSuccessBody {
+                ok: true,
+                text: String::new(),
+                accelerator: service.fallback().active_backend().label().to_owned(),
+                fallback_active: service.fallback().snapshot().fallback_active,
+                total_bytes: 0,
+            })
+            .into_response();
+        }
+        pcm16 = trimmed.trimmed;
+    }
 
     let session_id = format!("http-{}", uuid::Uuid::new_v4());
     let Some(_session_guard) = service.try_register_session(session_id.clone()) else {

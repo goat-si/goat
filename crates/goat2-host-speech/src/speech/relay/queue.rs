@@ -137,6 +137,18 @@ impl PcmBackpressureQueue {
         self.notify.notify_waiters();
     }
 
+    /// Signals an immediate finish (e.g. on VAD end-of-speech), discarding any unread later audio
+    /// already buffered in the queue so the next work item is `QueueWork::Finish`.
+    pub fn request_finish_now(&self) {
+        let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        inner.finish_requested = true;
+        let queued_bytes: usize = inner.chunks.iter().map(Vec::len).sum();
+        inner.chunks.clear();
+        inner.buffered_bytes = inner.buffered_bytes.saturating_sub(queued_bytes);
+        drop(inner);
+        self.notify.notify_waiters();
+    }
+
     /// Cancels the session immediately, discarding all unread queued chunks.
     pub fn cancel(&self) {
         let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());

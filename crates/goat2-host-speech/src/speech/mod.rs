@@ -1,5 +1,6 @@
 //! Voice PCM16 WebSocket relay, resumable model download verification, and GPU-to-CPU fallback.
 
+pub mod audio_lock;
 pub mod catalog;
 pub mod fallback;
 pub mod helper;
@@ -7,6 +8,8 @@ pub mod management;
 pub mod models;
 pub mod relay;
 pub mod settings;
+pub mod vad;
+pub mod warm_pool;
 pub mod worker;
 
 #[cfg(test)]
@@ -15,7 +18,7 @@ mod tests;
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
@@ -24,6 +27,10 @@ use axum::Router;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, watch};
 
+pub use audio_lock::{
+    AUDIO_CAPTURE_LOCK_RELATIVE_PATH, AudioCaptureKind, AudioCaptureLock, AudioLockError,
+    AudioLockOwner,
+};
 pub use fallback::{
     AccelerationPreference, AccelerationSnapshot, AccelerationStateMachine, ActiveAccelerator,
     CrashKind, FallbackConfig, FallbackDecision,
@@ -34,6 +41,14 @@ pub use models::{
 };
 pub use relay::{EnqueueOutcome, PcmBackpressureQueue, SpeechServerEvent, is_valid_session_id};
 pub use settings::{SpeechAcceleration, SpeechSettings};
+pub use vad::{
+    EnergyVad, SilenceTrimResult, VadChunkSummary, VadConfig, VadEventKind, VadSessionOptions,
+    VadState, frame_rms_f32, frame_rms_i16, frame_rms_pcm16_le, rms_to_dbfs, trim_silence_f32,
+    trim_silence_pcm16,
+};
+pub use warm_pool::{
+    DEFAULT_WARM_IDLE_TTL, RespawnBackoff, WarmPoolConfig, WarmPoolStats, WarmWorkerPool, WorkerKey,
+};
 
 /// Hard per-session PCM16 backpressure bound (128 KiB = 131,072 bytes).
 pub const SPEECH_PCM_BACKPRESSURE_MAX_BYTES: usize = 128 * 1024;
@@ -168,6 +183,10 @@ pub trait SpeechBackend: Send + Sync {
 
     async fn cancel_session(&self, _session_id: &str) {}
 
+    /// Gracefully shuts down any idle resident workers (e.g. during host shutdown or before
+    /// deleting a downloaded model file).
+    async fn shutdown_idle_workers(&self) {}
+
     /// Host shutdown, after the session drain timed out: end every engine process (and what it
     /// started) now, so a session stuck in a request cannot keep one alive past the host.
     fn kill_all_sessions(&self) {}
@@ -254,6 +273,9 @@ pub struct SpeechService {
     ws_session_semaphore: Arc<Semaphore>,
     shutdown_tx: watch::Sender<bool>,
     high_water_bytes: AtomicUsize,
+    /// Serializes model removal against session admission, downloads, and standalone backend ops.
+    model_removal_active: AtomicBool,
+    active_backend_ops: AtomicUsize,
 }
 
 /// How to start a speech worker process: normally `<goat2-host> --speech-worker`, the engine folder appended.
@@ -497,6 +519,8 @@ impl SpeechService {
             ws_session_semaphore: Arc::new(Semaphore::new(SPEECH_WS_MAX_CONCURRENT)),
             shutdown_tx,
             high_water_bytes: AtomicUsize::new(0),
+            model_removal_active: AtomicBool::new(false),
+            active_backend_ops: AtomicUsize::new(0),
         })
     }
 
@@ -587,6 +611,19 @@ impl SpeechService {
         &self.data_dir
     }
 
+    /// Returns the cooperative audio capture lock path under this service's `data_dir`.
+    pub fn audio_capture_lock_path(&self) -> PathBuf {
+        audio_lock::default_lock_path(&self.data_dir)
+    }
+
+    /// Attempts a non-blocking acquire of the host's cooperative audio capture lock.
+    pub fn try_acquire_audio_capture_lock(
+        &self,
+        owner: AudioLockOwner,
+    ) -> Result<AudioCaptureLock, AudioLockError> {
+        AudioCaptureLock::try_acquire_in_data_dir(&self.data_dir, owner)
+    }
+
     pub fn ui_token(&self) -> &str {
         &self.ui_token
     }
@@ -645,6 +682,51 @@ impl SpeechService {
         *self.shutdown_tx.borrow()
     }
 
+    pub(crate) fn is_removing_model(&self) -> bool {
+        self.model_removal_active.load(Ordering::SeqCst)
+    }
+
+    /// Tracks an in-flight backend operation (including standalone direct `SpeechBackend` calls
+    /// without an `ActiveSessionGuard`) so model removal cannot race any live worker or check-in.
+    pub(crate) fn try_begin_backend_op(self: &Arc<Self>) -> Result<BackendOpGuard, &'static str> {
+        let _sessions = self
+            .active_sessions
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if self.is_removing_model() {
+            return Err("Speech model is currently being removed.");
+        }
+        self.active_backend_ops.fetch_add(1, Ordering::SeqCst);
+        Ok(BackendOpGuard {
+            service: Arc::clone(self),
+        })
+    }
+
+    /// Acquires an exclusive removal gate when no sessions, standalone backend ops, or downloads
+    /// are active, blocking new admissions and check-ins until the returned guard drops.
+    pub(crate) fn try_begin_model_removal(
+        self: &Arc<Self>,
+    ) -> Result<ModelRemovalGuard, &'static str> {
+        let sessions = self
+            .active_sessions
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let downloads = self
+            .download_state
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if !sessions.is_empty()
+            || self.active_backend_ops.load(Ordering::SeqCst) > 0
+            || downloads.cancel.is_some()
+            || self.model_removal_active.swap(true, Ordering::SeqCst)
+        {
+            return Err("speech_busy");
+        }
+        Ok(ModelRemovalGuard {
+            service: Arc::clone(self),
+        })
+    }
+
     /// Returns a watch receiver notified when host shutdown begins (used for sessions & downloads).
     pub fn subscribe_shutdown(&self) -> watch::Receiver<bool> {
         self.shutdown_tx.subscribe()
@@ -658,7 +740,10 @@ impl SpeechService {
             .active_sessions
             .lock()
             .unwrap_or_else(|p| p.into_inner());
-        if self.is_shutting_down() || !sessions.insert(session_id.clone()) {
+        if self.is_shutting_down()
+            || self.is_removing_model()
+            || !sessions.insert(session_id.clone())
+        {
             return None;
         }
         Some(ActiveSessionGuard {
@@ -679,6 +764,9 @@ impl SpeechService {
             .unwrap_or_else(|p| p.into_inner());
         if self.is_shutting_down() {
             return Err(SessionRegisterError::ShuttingDown);
+        }
+        if self.is_removing_model() {
+            return Err(SessionRegisterError::Busy);
         }
         if sessions.contains(&session_id) {
             return Err(SessionRegisterError::Duplicate);
@@ -730,15 +818,47 @@ impl SpeechService {
             );
             // A session stuck in an engine request never sees the shutdown signal: end the
             // engines so the stuck reads fail and the sessions unwind (#4771).
-            let backend = self
-                .backend
-                .read()
-                .unwrap_or_else(|p| p.into_inner())
-                .clone();
-            if let Some(backend) = backend {
+            if let Some(backend) = self.current_backend() {
                 backend.kill_all_sessions();
             }
         }
+        // Gracefully shut down any resident idle warm workers so zero child processes outlive
+        // host shutdown even when no dictation session was active.
+        if let Some(backend) = self.current_backend() {
+            backend.shutdown_idle_workers().await;
+        }
+    }
+}
+
+/// RAII guard decrementing [`SpeechService::active_backend_ops`] when an in-flight backend
+/// operation (and any worker check-in/retirement) finishes.
+pub(crate) struct BackendOpGuard {
+    service: Arc<SpeechService>,
+}
+
+impl Drop for BackendOpGuard {
+    fn drop(&mut self) {
+        let _sessions = self
+            .service
+            .active_sessions
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        self.service
+            .active_backend_ops
+            .fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// RAII guard clearing [`SpeechService::model_removal_active`] on drop.
+pub(crate) struct ModelRemovalGuard {
+    service: Arc<SpeechService>,
+}
+
+impl Drop for ModelRemovalGuard {
+    fn drop(&mut self) {
+        self.service
+            .model_removal_active
+            .store(false, Ordering::SeqCst);
     }
 }
 
