@@ -226,12 +226,13 @@ async fn windows_real_browser_leaves_no_orphans_or_profile() {
         let profile = process.profile_dir.clone();
         let mut started = 0;
         // Each count is one CIM query (about a second), so these polls stay short.
+        let mut tick = tokio::time::interval(Duration::from_millis(100));
         for _ in 0..30 {
             started = processes_using_profile(&profile);
             if started >= 2 {
                 break;
             }
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            tick.tick().await;
         }
         assert!(started >= 2, "browser tree did not start: {started}");
         if graceful {
@@ -247,7 +248,7 @@ async fn windows_real_browser_leaves_no_orphans_or_profile() {
             if left == 0 && !profile_left {
                 break;
             }
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            tick.tick().await;
         }
         assert_eq!(
             left,
