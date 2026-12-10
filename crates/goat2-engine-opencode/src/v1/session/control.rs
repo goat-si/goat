@@ -1,9 +1,9 @@
 //! Session lifetime: the event stream, server exit, interrupt, configuration and shutdown.
 //!
-//! Ports `broken›, `consume›, `withdrawMemory›, `setConfig›, `interrupt› and `shutdown› of
-//! `apps/engine-helper/src/engines/opencode/session.ts:205-224,767-831,850›, and the reconnect rule
-//! of the pinned SDK's SSE client (`@opencode-ai/sdk@1.15.13› `dist/v2/gen/core/serverSentEvents.gen.js›:
-//! a failed or dropped connection is retried with `Last-Event-ID› after a doubling delay from 3
+//! Ports `broken`, `consume`, `withdrawMemory`, `setConfig`, `interrupt` and `shutdown` of
+//! `apps/engine-helper/src/engines/opencode/session.ts:205-224,767-831,850`, and the reconnect rule
+//! of the pinned SDK's SSE client (`@opencode-ai/sdk@1.15.13` `dist/v2/gen/core/serverSentEvents.gen.js`:
+//! a failed or dropped connection is retried with `Last-Event-ID` after a doubling delay from 3
 //! seconds, capped at 30; only a clean end of the stream ends it).
 
 use std::{collections::VecDeque, sync::Arc, time::Duration};
@@ -23,15 +23,15 @@ const DEFAULT_RETRY: Duration = Duration::from_secs(3);
 const MAX_RETRY: Duration = Duration::from_secs(30);
 const MAX_DESCENDANTS: usize = 2048;
 
-/// The SDK's reconnect delay for connection attempt `attempt› (1-based).
+/// The SDK's reconnect delay for connection attempt `attempt` (1-based).
 pub(super) fn backoff(retry: Duration, attempt: u32) -> Duration {
     let factor = 2u32.saturating_pow(attempt.saturating_sub(1).min(16));
     retry.saturating_mul(factor).min(MAX_RETRY)
 }
 
 impl Inner {
-    /// `session.ts:205-216› `broken›: the session is gone for good. Offers are withdrawn, an admitted
-    /// turn fails with `reason› (accepted steers settle first), the stream stops and the host is
+    /// `session.ts:205-216` `broken`: the session is gone for good. Offers are withdrawn, an admitted
+    /// turn fails with `reason` (accepted steers settle first), the stream stops and the host is
     /// told once.
     pub(super) fn broken(self: &Arc<Self>, reason: &str) {
         let mut guard = self.lock();
@@ -70,13 +70,13 @@ impl Inner {
         self.sink.exited(reason);
     }
 
-    /// Resolves once the session stopped listening (`abortEvents›).
+    /// Resolves once the session stopped listening (`abortEvents`).
     pub(super) async fn stopped(&self) {
         let mut stop = self.stop.subscribe();
         let _ = stop.wait_for(|stopped| *stopped).await;
     }
 
-    /// `server.onExit›: an owned server that exits on its own breaks the session.
+    /// `server.onExit`: an owned server that exits on its own breaks the session.
     pub(super) async fn watch_exit(self: Arc<Self>) {
         tokio::select! {
             () = self.stopped() => {}
@@ -88,7 +88,7 @@ impl Inner {
         }
     }
 
-    /// `session.ts:220-224› `consume›: route each bus event in order until the session closes.
+    /// `session.ts:220-224` `consume`: route each bus event in order until the session closes.
     pub(super) async fn consume(self: Arc<Self>, mut stream: Option<SseStream>) {
         let mut last_event_id: Option<String> = None;
         let mut retry = DEFAULT_RETRY;
@@ -153,13 +153,13 @@ impl Inner {
         }
     }
 
-    /// `session.ts:768› `withdrawMemory›: every later prompt (a racing steer too) carries the
+    /// `session.ts:768` `withdrawMemory`: every later prompt (a racing steer too) carries the
     /// replacement; nothing to call.
     pub(super) fn withdraw_memory(&self, instructions: Option<Instructions>) {
         self.lock().s.instructions = instructions;
     }
 
-    /// `session.ts:769-775› `setConfig›: a model switch within the instance; never a mode switch.
+    /// `session.ts:769-775` `setConfig`: a model switch within the instance; never a mode switch.
     pub(super) fn set_config(&self, settings: Settings) -> Result<(), EngineError> {
         let mut st = self.lock();
         if settings.runtime_mode != st.s.config.runtime_mode {
@@ -178,7 +178,7 @@ impl Inner {
         Ok(())
     }
 
-    /// `session.ts:804-831› `interrupt›: abort the session and every native descendant (within 10
+    /// `session.ts:804-831` `interrupt`: abort the session and every native descendant (within 10
     /// seconds); the turn ends interrupted once OpenCode reports idle. A failed stop breaks the
     /// session rather than claim an interruption.
     pub(super) async fn interrupt(self: &Arc<Self>, turn_id: &str) -> Result<(), EngineError> {
@@ -218,7 +218,7 @@ impl Inner {
         Ok(())
     }
 
-    /// `session.ts:813-827›: abort each descendant, breadth first, at most 2048.
+    /// `session.ts:813-827`: abort each descendant, breadth first, at most 2048.
     async fn abort_descendants(&self, deadline: tokio::time::Instant) -> Result<(), ()> {
         let mut seen = std::collections::HashSet::from([self.engine_ref.clone()]);
         let mut pending = VecDeque::from([self.engine_ref.clone()]);
@@ -242,7 +242,7 @@ impl Inner {
         Ok(())
     }
 
-    /// `session.ts:850› `shutdown›: withdraw offers, end an admitted turn interrupted (failed when
+    /// `session.ts:850` `shutdown`: withdraw offers, end an admitted turn interrupted (failed when
     /// its text could not be reconciled), stop listening and close an owned server.
     pub(super) async fn shutdown(self: &Arc<Self>) {
         {

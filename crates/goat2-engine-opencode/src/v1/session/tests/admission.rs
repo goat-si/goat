@@ -1,10 +1,10 @@
-//! Prompt admission: definite and uncertain submissions, `/compact›, shutdown during admission,
-//! and steers that fail (`opencode-admission.test.ts›).
+//! Prompt admission: definite and uncertain submissions, `/compact`, shutdown during admission,
+//! and steers that fail (`opencode-admission.test.ts`).
 //!
-//! Not ported: `busy supersedes an uncertain steer's deferred idle callback›. It relies on a bus
-//! event routed in JavaScript microtasks always running before a `setImmediate› callback; a Rust
+//! Not ported: `busy supersedes an uncertain steer's deferred idle callback`. It relies on a bus
+//! event routed in JavaScript microtasks always running before a `setImmediate` callback; a Rust
 //! test cannot place an SSE event between the steer's reply and its spawned re-check. The re-check
-//! itself (`turn.admission.idle› read again when the callback runs) is covered by
+//! itself (`turn.admission.idle` read again when the callback runs) is covered by
 //! [native_activity_after_an_early_idle_supersedes_it_before_an_uncertain_steer_reply].
 
 use serde_json::json;
@@ -73,7 +73,7 @@ async fn shutdown_releases_a_stalled_compaction_admission_without_a_late_accepta
     );
     let count = h.sink.events().len();
     gate.release();
-    tokio::time::sleep(Duration::from_millis(40)).await;
+    h.settle().await;
     assert_eq!(h.sink.events().len(), count);
     assert_eq!(h.sink.count(is_finished), 0);
 }

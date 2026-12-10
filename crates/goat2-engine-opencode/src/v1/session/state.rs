@@ -1,8 +1,8 @@
 //! Session and turn state of one OpenCode 1.x session.
 //!
-//! Ports the fields of `OpenCodeSession› and the `Turn›, `Admission›, `SteerReceipt›, `Background›
-//! and `Pending› types of `apps/engine-helper/src/engines/opencode/session.ts:16-24,74-96›. The TS
-//! session compared objects by identity (`this.active === turn›, `a.statusCheck === check›); here
+//! Ports the fields of `OpenCodeSession` and the `Turn`, `Admission`, `SteerReceipt`, `Background`
+//! and `Pending` types of `apps/engine-helper/src/engines/opencode/session.ts:16-24,74-96`. The TS
+//! session compared objects by identity (`this.active === turn`, `a.statusCheck === check`); here
 //! every turn, admission, steer receipt, background and lookup carries a serial number instead.
 
 use std::{
@@ -17,7 +17,7 @@ use tokio::sync::watch;
 
 use crate::seam::Settings;
 
-/// A string-keyed map that iterates in insertion order (the JS `Map› the TS used; replacing a
+/// A string-keyed map that iterates in insertion order (the JS `Map` the TS used; replacing a
 /// value keeps its position).
 #[derive(Debug)]
 pub(super) struct Ordered<V> {
@@ -60,7 +60,7 @@ impl<V> Ordered<V> {
         Some(self.entries.remove(index).1)
     }
 
-    /// Keep only the values `keep› accepts, in order.
+    /// Keep only the values `keep` accepts, in order.
     pub(super) fn retain(&mut self, mut keep: impl FnMut(&V) -> bool) {
         self.entries.retain(|(_, value)| keep(value));
     }
@@ -78,22 +78,22 @@ impl<V> Ordered<V> {
     }
 }
 
-/// `session.ts:18› `Admission›: whether the latest prompt (turn start or steer) is known to have
+/// `session.ts:18` `Admission`: whether the latest prompt (turn start or steer) is known to have
 /// reached OpenCode.
 #[derive(Debug, Clone)]
 pub(super) struct Admission {
     pub serial: u64,
-    /// The `messageID› GOAT gave the prompt.
+    /// The `messageID` GOAT gave the prompt.
     pub id: String,
     pub accepted: bool,
     pub observed: bool,
     pub idle: bool,
     pub pending: bool,
-    /// The idle status read in flight (`statusCheck›).
+    /// The idle status read in flight (`statusCheck`).
     pub status_check: Option<u64>,
 }
 
-/// `session.ts:19› `SteerReceipt›.
+/// `session.ts:19` `SteerReceipt`.
 #[derive(Debug, Clone)]
 pub(super) struct SteerReceipt {
     pub serial: u64,
@@ -103,14 +103,14 @@ pub(super) struct SteerReceipt {
     pub observed: bool,
 }
 
-/// `session.ts:20› `OrderedUsage›: a step's usage and its native order.
+/// `session.ts:20` `OrderedUsage`: a step's usage and its native order.
 #[derive(Debug, Clone)]
 pub(super) struct OrderedUsage {
     pub usage: Value,
     pub order: u64,
 }
 
-/// A text delta that arrived before its part (`earlyDeltas› entries).
+/// A text delta that arrived before its part (`earlyDeltas` entries).
 #[derive(Debug, Clone)]
 pub(super) struct EarlyDelta {
     pub message_id: String,
@@ -121,7 +121,7 @@ pub(super) struct EarlyDelta {
 /// after it finished.
 pub(super) type Emitted = Arc<Mutex<HashSet<String>>>;
 
-/// Mark `id› emitted; false when it already was.
+/// Mark `id` emitted; false when it already was.
 pub(super) fn first_emit(emitted: &Emitted, id: &str) -> bool {
     emitted
         .lock()
@@ -129,7 +129,7 @@ pub(super) fn first_emit(emitted: &Emitted, id: &str) -> bool {
         .insert(id.to_owned())
 }
 
-/// `session.ts:23› `Background›: native work GOAT did not start (a prompt from another client, a
+/// `session.ts:23` `Background`: native work GOAT did not start (a prompt from another client, a
 /// detached child's wake), held until a turn or continuation takes it.
 #[derive(Debug, Clone)]
 pub(super) struct Background {
@@ -144,7 +144,7 @@ pub(super) struct Background {
     pub settled: bool,
 }
 
-/// `session.ts:21› `Turn›.
+/// `session.ts:21` `Turn`.
 #[derive(Debug)]
 pub(super) struct Turn {
     pub serial: u64,
@@ -166,7 +166,7 @@ pub(super) struct Turn {
     pub usage_lookup: Option<u64>,
     pub usage_lookup_done: bool,
     pub max_tokens: Option<u64>,
-    /// The turn's `AbortController›: true once aborted, never reset.
+    /// The turn's `AbortController`: true once aborted, never reset.
     pub cancel: watch::Sender<bool>,
     pub admission: Admission,
     pub parts: Ordered<Value>,
@@ -183,7 +183,7 @@ pub(super) struct Turn {
 }
 
 impl Turn {
-    /// `session.ts:622-624› `newTurn›.
+    /// `session.ts:622-624` `newTurn`.
     pub(super) fn new(
         serial: u64,
         admission_serial: u64,
@@ -235,13 +235,13 @@ impl Turn {
         }
     }
 
-    /// `turn.controller.abort()›.
+    /// `turn.controller.abort()`.
     pub(super) fn abort(&self) {
         self.cancel.send_replace(true);
     }
 }
 
-/// An open request (`session.ts:22› `Pending›).
+/// An open request (`session.ts:22` `Pending`).
 #[derive(Debug, Clone)]
 pub(super) enum Pending {
     Permission {
@@ -254,7 +254,7 @@ pub(super) enum Pending {
     },
 }
 
-/// A completed `task› part whose child runs on after its turn (`detachedChildren› entries).
+/// A completed `task` part whose child runs on after its turn (`detachedChildren` entries).
 #[derive(Debug, Clone)]
 pub(super) struct Detached {
     pub part: Value,
@@ -263,7 +263,7 @@ pub(super) struct Detached {
     pub emitted: Emitted,
 }
 
-/// Events waiting for a turn's admission or replay (`turn.queued›). Kept by turn serial so a
+/// Events waiting for a turn's admission or replay (`turn.queued`). Kept by turn serial so a
 /// continuation's replay can run on after its turn finished, as the TS loop did.
 #[derive(Debug, Default)]
 pub(super) struct Queue {
@@ -271,7 +271,7 @@ pub(super) struct Queue {
     pub bytes: usize,
 }
 
-/// The session-wide fields of `OpenCodeSession›.
+/// The session-wide fields of `OpenCodeSession`.
 #[derive(Debug)]
 pub(super) struct Shared {
     pub closed: bool,
@@ -285,7 +285,7 @@ pub(super) struct Shared {
     pub owned_messages: HashSet<String>,
     pub background: Option<Background>,
     pub session_requests: HashSet<String>,
-    /// GOAT's instructions sent with every prompt; `withdraw_memory› replaces them.
+    /// GOAT's instructions sent with every prompt; `withdraw_memory` replaces them.
     pub instructions: Option<Instructions>,
     pub config: Settings,
     pub queues: HashMap<u64, Queue>,
@@ -320,7 +320,7 @@ impl Shared {
     }
 }
 
-/// Everything behind the session's lock. `active› is apart from the rest so a turn and the
+/// Everything behind the session's lock. `active` is apart from the rest so a turn and the
 /// session fields can be borrowed together.
 #[derive(Debug)]
 pub(super) struct State {
@@ -329,7 +329,7 @@ pub(super) struct State {
 }
 
 impl State {
-    /// The active turn when it is the one with `serial› (`this.active === turn›).
+    /// The active turn when it is the one with `serial` (`this.active === turn`).
     pub(super) fn turn(&mut self, serial: u64) -> Option<&mut Turn> {
         self.active.as_mut().filter(|turn| turn.serial == serial)
     }
@@ -341,8 +341,8 @@ impl State {
     }
 }
 
-/// `session.ts:26-31› `messageId›: an OpenCode-ordered message id
-/// (`msg_› + 12 hex digits of milliseconds and a counter + 28 random base62 characters).
+/// `session.ts:26-31` `messageId`: an OpenCode-ordered message id
+/// (`msg_` + 12 hex digits of milliseconds and a counter + 28 random base62 characters).
 pub(super) fn message_id() -> String {
     use rand::RngCore as _;
     static CLOCK: Mutex<(u64, u64)> = Mutex::new((0, 0));
@@ -368,24 +368,24 @@ pub(super) fn message_id() -> String {
     format!("msg_{time:012x}{tail}")
 }
 
-/// `session.ts:32-35› `parsedModel›: `provider/model› with both sides non-empty.
+/// `session.ts:32-35` `parsedModel`: `provider/model` with both sides non-empty.
 pub(super) fn parsed_model(model: &str) -> Option<(String, String)> {
     let split = model.find('/')?;
     (split > 0 && split < model.len() - 1)
         .then(|| (model[..split].to_owned(), model[split + 1..].to_owned()))
 }
 
-/// A bus event's `type›.
+/// A bus event's `type`.
 pub(super) fn kind(event: &Value) -> &str {
     event.get("type").and_then(Value::as_str).unwrap_or("")
 }
 
-/// A bus event's `properties›.
+/// A bus event's `properties`.
 pub(super) fn props(event: &Value) -> &Value {
     event.get("properties").unwrap_or(&Value::Null)
 }
 
-/// `value[key]› as a string.
+/// `value[key]` as a string.
 pub(super) fn text<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
     value.get(key).and_then(Value::as_str)
 }
@@ -401,12 +401,12 @@ pub(super) fn truthy(value: Option<&Value>) -> bool {
     }
 }
 
-/// `Buffer.byteLength(JSON.stringify(event))›.
+/// `Buffer.byteLength(JSON.stringify(event))`.
 pub(super) fn json_bytes(event: &Value) -> usize {
     serde_json::to_string(event).map_or(0, |encoded| encoded.len())
 }
 
-/// The child session a `task› tool part names (`state.metadata.sessionId›).
+/// The child session a `task` tool part names (`state.metadata.sessionId`).
 pub(super) fn task_child(part: &Value) -> Option<&str> {
     part.get("state")
         .and_then(|state| state.get("metadata"))
@@ -414,7 +414,7 @@ pub(super) fn task_child(part: &Value) -> Option<&str> {
         .and_then(Value::as_str)
 }
 
-/// A `tool› part whose tool is `task› (any case).
+/// A `tool` part whose tool is `task` (any case).
 pub(super) fn is_task_tool(part: &Value) -> bool {
     text(part, "type") == Some("tool")
         && text(part, "tool").is_some_and(|tool| tool.to_lowercase() == "task")

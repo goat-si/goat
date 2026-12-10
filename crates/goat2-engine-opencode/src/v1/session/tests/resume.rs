@@ -1,9 +1,9 @@
 //! Creating and resuming sessions: permission bases, native children, ownership checks and
-//! GOAT's MCP server (`opencode-admission-lifecycle.test.ts›).
+//! GOAT's MCP server (`opencode-admission-lifecycle.test.ts`).
 //!
 //! Not ported here: the generation, probe and owned-server launch scenarios of that file
-//! (`a different running server generation is rejected›, `probe ...›, `owned OpenCode server ...›)
-//! belong to `v1::server› / `v1::probe› / `runtime::server› and are covered by their own tests.
+//! (`a different running server generation is rejected`, `probe ...`, `owned OpenCode server ...`)
+//! belong to `v1::server` / `v1::probe` / `runtime::server` and are covered by their own tests.
 
 use serde_json::{Value, json};
 

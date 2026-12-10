@@ -1,5 +1,5 @@
 //! Streaming and role reconciliation, interrupts across native descendants, and child policies
-//! (`opencode-admission-lifecycle.test.ts›).
+//! (`opencode-admission-lifecycle.test.ts`).
 
 use serde_json::json;
 
@@ -29,7 +29,7 @@ impl Harness {
         json!([{"info": {"id": "assistant-early", "role": "assistant"}, "parts": [{"id": "part-early", "sessionID": self.engine_ref(), "messageID": "assistant-early", "type": "text", "text": text}]}])
     }
 
-    /// An early `delta›, then the part's snapshot `text› and its assistant role, all while the
+    /// An early `delta`, then the part's snapshot `text` and its assistant role, all while the
     /// turn's prompt is held; the turn is admitted afterwards. The turn id.
     async fn early_delta_turn(&self, delta: &str, text: &str) -> String {
         let gate = self.fake.hold_prompt();

@@ -1,8 +1,8 @@
 //! OpenCode permission and question requests, and detached child results.
 //!
-//! Ports `formatOpenCodeApproval›, `findTrackedTool›, `openRequest›, `settleChild›,
-//! `openSessionRequest›, `withdrawBackground› and `answerRequest› of
-//! `apps/engine-helper/src/engines/opencode/session.ts:44-72,217-219,575-621,832-849›.
+//! Ports `formatOpenCodeApproval`, `findTrackedTool`, `openRequest`, `settleChild`,
+//! `openSessionRequest`, `withdrawBackground` and `answerRequest` of
+//! `apps/engine-helper/src/engines/opencode/session.ts:44-72,217-219,575-621,832-849`.
 
 use std::sync::Arc;
 
@@ -25,7 +25,7 @@ use crate::{
     v1::{permissions::question_id, project::project_tool},
 };
 
-/// An approval's copy (`FormattedApproval›, `screenApproval.ts›).
+/// An approval's copy (`FormattedApproval`, `screenApproval.ts`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Approval {
     pub summary: String,
@@ -35,8 +35,8 @@ pub(super) struct Approval {
     pub non_cacheable: bool,
 }
 
-/// `session.ts:44-72› `formatOpenCodeApproval›: fixed screen-tool copy for GOAT's screen runners,
-/// else `OpenCode <permission> approval› with the tool and call id (sanitized, never the input).
+/// `session.ts:44-72` `formatOpenCodeApproval`: fixed screen-tool copy for GOAT's screen runners,
+/// else `OpenCode <permission> approval` with the tool and call id (sanitized, never the input).
 pub(super) fn format_approval(request: &Value, tracked: Option<&Value>) -> Approval {
     let empty = Map::new();
     let metadata = request
@@ -103,7 +103,7 @@ pub(super) fn format_approval(request: &Value, tracked: Option<&Value>) -> Appro
     }
 }
 
-/// The approval kind a permission name maps to (`session.ts:592,616›).
+/// The approval kind a permission name maps to (`session.ts:592,616`).
 fn request_kind(permission: &str) -> &'static str {
     match permission.to_lowercase().as_str() {
         "edit" | "write" | "patch" | "apply_patch" => "file-change",
@@ -112,7 +112,7 @@ fn request_kind(permission: &str) -> &'static str {
     }
 }
 
-/// The questions of a `question.asked› request as `user_input_request› questions.
+/// The questions of a `question.asked` request as `user_input_request` questions.
 fn questions(request: &Value) -> Vec<Value> {
     let Some(list) = request.get("questions").and_then(Value::as_array) else {
         return Vec::new();
@@ -158,7 +158,7 @@ fn questions(request: &Value) -> Vec<Value> {
         .collect()
 }
 
-/// The approval item body (`requestId›, `requestKind›, `prompt›, `reason›).
+/// The approval item body (`requestId`, `requestKind`, `prompt`, `reason`).
 fn approval_body(key: &str, request: &Value, approval: &Approval) -> Map<String, Value> {
     let mut body = Map::new();
     body.insert("requestId".into(), json!(key));
@@ -174,7 +174,7 @@ fn approval_body(key: &str, request: &Value, approval: &Approval) -> Map<String,
 }
 
 impl Inner {
-    /// `session.ts:575-582› `findTrackedTool›: the turn's tool part with the request's call id.
+    /// `session.ts:575-582` `findTrackedTool`: the turn's tool part with the request's call id.
     fn tracked_tool<'a>(turn: &'a Turn, request: &Value) -> Option<&'a Value> {
         let call = request.get("tool").and_then(|tool| text(tool, "callID"))?;
         turn.parts
@@ -182,7 +182,7 @@ impl Inner {
             .find(|part| text(part, "type") == Some("tool") && text(part, "callID") == Some(call))
     }
 
-    /// `session.ts:583-597› `openRequest›: a request of the active turn (or one of its children).
+    /// `session.ts:583-597` `openRequest`: a request of the active turn (or one of its children).
     pub(super) fn open_request(&self, turn: &Turn, s: &mut Shared, request: Pending) {
         let value = match &request {
             Pending::Permission { value, .. } | Pending::Question { value } => value.clone(),
@@ -240,7 +240,7 @@ impl Inner {
         }
     }
 
-    /// `session.ts:606-621› `openSessionRequest›: a request while no turn runs (no `providerTurnId›).
+    /// `session.ts:606-621` `openSessionRequest`: a request while no turn runs (no `providerTurnId`).
     pub(super) fn open_session_request(&self, s: &mut Shared, request: Pending) {
         let value = match &request {
             Pending::Permission { value, .. } | Pending::Question { value } => value.clone(),
@@ -303,7 +303,7 @@ impl Inner {
         }
     }
 
-    /// `session.ts:598-605› `settleChild›: a detached child ended; its task completes on the turn
+    /// `session.ts:598-605` `settleChild`: a detached child ended; its task completes on the turn
     /// that spawned it (even one that already finished).
     pub(super) fn settle_child(&self, s: &mut Shared, id: &str, status: TurnItemStatus) {
         let Some(child) = s.detached_children.remove(id) else {
@@ -334,7 +334,7 @@ impl Inner {
         }
     }
 
-    /// `session.ts:217-219› `withdrawBackground›: withdraw an offered continuation once.
+    /// `session.ts:217-219` `withdrawBackground`: withdraw an offered continuation once.
     pub(super) fn withdraw_background(&self, background: &mut Background) {
         if background.offered && !background.withdrawn {
             background.withdrawn = true;
@@ -342,8 +342,8 @@ impl Inner {
         }
     }
 
-    /// `session.ts:832-849› `answerRequest›: reply to a permission (`once›, `always› unless a screen or
-    /// non-cacheable GOAT tool, else `reject›) or answer or reject a question; then it is closed.
+    /// `session.ts:832-849` `answerRequest`: reply to a permission (`once`, `always` unless a screen or
+    /// non-cacheable GOAT tool, else `reject`) or answer or reject a question; then it is closed.
     pub(super) async fn answer_request(
         self: &Arc<Self>,
         key: &str,

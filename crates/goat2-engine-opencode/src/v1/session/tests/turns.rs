@@ -1,6 +1,6 @@
 //! Turns, requests, MCP registration, instructions and failures
-//! (`opencode.test.ts›, the turn scenarios of `opencode-admission-lifecycle.test.ts›,
-//! `opencode-mcp-prefix.test.ts› OpenCode 1 and `withdraw-memory.test.ts› OpenCode 1).
+//! (`opencode.test.ts`, the turn scenarios of `opencode-admission-lifecycle.test.ts`,
+//! `opencode-mcp-prefix.test.ts` OpenCode 1 and `withdraw-memory.test.ts` OpenCode 1).
 
 use std::collections::BTreeMap;
 
@@ -15,7 +15,7 @@ use crate::runtime::http::basic_auth_token;
 
 const BEARER: &str = "6f1b8f7e-3c1d-4f7e-9a59-mcp-bearer-token";
 
-/// `opencode.test.ts› params: GOAT's MCP endpoint and instructions.
+/// `opencode.test.ts` params: GOAT's MCP endpoint and instructions.
 fn mcp_params() -> StartParams {
     StartParams {
         thread_id: ThreadId::new("thread"),
@@ -228,7 +228,7 @@ async fn shutdown_during_admission_never_reports_a_late_accepted_turn() {
     assert_eq!(h.sink.count(is_finished), 0);
 }
 
-/// `redact.ts› `safeHost›: the server's password and Basic token are registered for redaction.
+/// `redact.ts` `safeHost`: the server's password and Basic token are registered for redaction.
 #[tokio::test]
 async fn the_server_password_is_registered_for_redaction() {
     let fake = Fake::start().await;
@@ -677,7 +677,7 @@ async fn only_the_latest_todo_snapshot_is_emitted_once_before_every_outcome() {
     }
 }
 
-/// `JSONL turn response precedes events received during native submission›: the start answer is
+/// `JSONL turn response precedes events received during native submission`: the start answer is
 /// returned before any of the turn's events reach the sink.
 #[tokio::test]
 async fn the_turn_answer_precedes_events_received_during_submission() {
@@ -689,7 +689,7 @@ async fn the_turn_answer_precedes_events_received_during_submission() {
     h.shutdown().await;
 }
 
-/// `JSONL steer response precedes its settlement and the turn terminal›.
+/// `JSONL steer response precedes its settlement and the turn terminal`.
 #[tokio::test]
 async fn the_steer_answer_precedes_its_settlement_and_the_terminal() {
     let h = start().await;
@@ -714,7 +714,7 @@ async fn the_steer_answer_precedes_its_settlement_and_the_terminal() {
     h.shutdown().await;
 }
 
-/// `1.x generated server password is redacted across reasoning deltas›, through the core's
+/// `1.x generated server password is redacted across reasoning deltas`, through the core's
 /// [crate::sink::EventSink]: the session registers the password ([crate::v1::redact]) and a secret
 /// split across a part and its delta never reaches the host.
 #[tokio::test]

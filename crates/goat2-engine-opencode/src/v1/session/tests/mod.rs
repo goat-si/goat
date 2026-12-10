@@ -1,5 +1,5 @@
 //! Session scenarios against a mock OpenCode 1.x server ([mock]), ported from the helper's
-//! `apps/engine-helper/test/opencode*.test.ts› and the OpenCode 1 part of `withdraw-memory.test.ts›.
+//! `apps/engine-helper/test/opencode*.test.ts` and the OpenCode 1 part of `withdraw-memory.test.ts`.
 //! A [RecordingSink] stands in for the core; tests wait for routed events and recorded output
 //! (bounded), never for a fixed time, except to let spawned work run before a negative check.
 
@@ -137,7 +137,7 @@ impl RecordingSink {
         self.events().iter().position(matches)
     }
 
-    /// Wait until `done› holds for the recorded events.
+    /// Wait until `done` holds for the recorded events.
     async fn wait(&self, done: impl Fn(&[Ev]) -> bool) {
         let mut changed = self.changed.subscribe();
         let wait = async {
@@ -153,7 +153,7 @@ impl RecordingSink {
             .unwrap_or_else(|_| panic!("timed out; events: {:#?}", self.events()));
     }
 
-    /// Wait for the first `turn_finished› and return its outcome.
+    /// Wait for the first `turn_finished` and return its outcome.
     async fn finished(&self) -> TurnOutcome {
         self.wait(|events| {
             events
@@ -174,7 +174,7 @@ impl RecordingSink {
             .collect()
     }
 
-    /// Completed items of `kind›.
+    /// Completed items of `kind`.
     fn items(&self, kind: &str) -> Vec<Value> {
         self.events()
             .into_iter()
@@ -331,7 +331,7 @@ impl Sink for RecordingSink {
     }
 }
 
-/// A server handle whose exit the test controls (the TS fake's `crashServer›).
+/// A server handle whose exit the test controls (the TS fake's `crashServer`).
 struct TestServer {
     url: String,
     password: String,
@@ -428,7 +428,7 @@ struct Harness {
     session: Arc<Session>,
 }
 
-/// Start a session on `fake› (owned, empty password unless given).
+/// Start a session on `fake` (owned, empty password unless given).
 async fn try_start(
     fake: &Fake,
     params: StartParams,
@@ -472,7 +472,7 @@ impl Harness {
         self.session.engine_ref()
     }
 
-    /// Wait until the session routed every event the fake pushed (the TS `sendEvent› promise).
+    /// Wait until the session routed every event the fake pushed (the TS `sendEvent` promise).
     async fn routed(&self) {
         let mut routed = self.session.inner.routed.subscribe();
         let pushed = self.fake.pushed();
@@ -488,18 +488,18 @@ impl Harness {
         self.routed().await;
     }
 
-    /// Let spawned work (the TS `setImmediate› callbacks) run.
+    /// Let spawned work (the TS `setImmediate` callbacks) run.
     async fn settle(&self) {
         self.routed().await;
-        tokio::time::sleep(Duration::from_millis(40)).await;
+        tokio::time::sleep(Duration::from_millis(40)).await; // discipline-allow: test-fixed-sleep only precedes checks that nothing more arrived; positive results use eventually
         self.routed().await;
     }
 
-    /// Wait (bounded) until ‹done› holds: for results of spawned work.
+    /// Wait (bounded) until `done` holds: for results of spawned work.
     async fn eventually(&self, done: impl Fn(&Harness) -> bool) {
         let wait = async {
             while !done(self) {
-                tokio::time::sleep(Duration::from_millis(5)).await;
+                tokio::time::sleep(Duration::from_millis(5)).await; // discipline-allow: test-fixed-sleep poll interval inside the bounded WAIT timeout
             }
         };
         tokio::time::timeout(WAIT, wait)
@@ -554,7 +554,7 @@ impl Harness {
             .await;
     }
 
-    /// The `messageID› of the latest prompt.
+    /// The `messageID` of the latest prompt.
     fn last_prompt_id(&self) -> String {
         self.fake
             .calls_of("prompt")

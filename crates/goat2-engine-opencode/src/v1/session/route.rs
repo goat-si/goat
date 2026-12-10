@@ -1,8 +1,8 @@
 //! Routing OpenCode 1.x bus events.
 //!
-//! Port of `route› (`apps/engine-helper/src/engines/opencode/session.ts:395-574›). The child policy
+//! Port of `route` (`apps/engine-helper/src/engines/opencode/session.ts:395-574`). The child policy
 //! write is awaited before the event is routed further, as the TS did; everything else runs under
-//! the session lock, and what the TS started with `void› (an admission status read, a role or
+//! the session lock, and what the TS started with `void` (an admission status read, a role or
 //! usage lookup) is spawned after its synchronous part ran here.
 
 use std::sync::Arc;
@@ -49,7 +49,7 @@ fn status_type(properties: &Value) -> Option<&str> {
         .and_then(|status| text(status, "type"))
 }
 
-/// The terminal outcome of a native idle (`session.ts:533,544›).
+/// The terminal outcome of a native idle (`session.ts:533,544`).
 pub(super) fn idle_outcome(overflow: bool) -> TurnOutcome {
     if overflow {
         TurnOutcome::Failed {
@@ -61,7 +61,7 @@ pub(super) fn idle_outcome(overflow: bool) -> TurnOutcome {
 }
 
 impl Inner {
-    /// `session.ts:395› `route›: one bus event; `replay› for queued events of an admitted turn.
+    /// `session.ts:395` `route`: one bus event; `replay` for queued events of an admitted turn.
     pub(super) async fn route(self: &Arc<Self>, event: Value, replay: bool) {
         let event_kind = kind(&event).to_owned();
         let properties = props(&event);
@@ -124,7 +124,7 @@ impl Inner {
         }
     }
 
-    /// `session.ts:407-437›: no active turn. A prompt GOAT did not send starts held background
+    /// `session.ts:407-437`: no active turn. A prompt GOAT did not send starts held background
     /// work, offered once the root goes busy; requests open as session requests; a detached child's
     /// end settles it on the turn that spawned it.
     fn route_without_turn(self: &Arc<Self>, st: &mut State, event_kind: &str, event: Value) {
@@ -276,7 +276,7 @@ impl Inner {
         }
     }
 
-    /// `session.ts:439-574›: an event while a turn is active.
+    /// `session.ts:439-574`: an event while a turn is active.
     fn route_turn(self: &Arc<Self>, st: &mut State, event_kind: &str, event: Value, replay: bool) {
         let engine_ref = self.engine_ref.as_str();
         let Some(turn) = st.active.as_mut() else {
@@ -427,7 +427,7 @@ impl Inner {
         }
     }
 
-    /// `permission.replied› / `question.replied› / `question.rejected›: the request is answered.
+    /// `permission.replied` / `question.replied` / `question.rejected`: the request is answered.
     fn close_request(&self, s: &mut super::state::Shared, properties: &Value) {
         let Some(key) = text(properties, "requestID") else {
             return;
@@ -438,7 +438,7 @@ impl Inner {
         }
     }
 
-    /// `session.ts:469-485›: roles, usage ownership, steer reads, streaming and admission.
+    /// `session.ts:469-485`: roles, usage ownership, steer reads, streaming and admission.
     fn message_updated(self: &Arc<Self>, st: &mut State, serial: u64, info: &Value) {
         let State { active, s } = st;
         let Some(turn) = active.as_mut() else { return };
@@ -512,7 +512,7 @@ impl Inner {
         }
     }
 
-    /// `session.ts:486-514›: usage steps, text and reasoning parts, task children and tools.
+    /// `session.ts:486-514`: usage steps, text and reasoning parts, task children and tools.
     fn part_updated(self: &Arc<Self>, st: &mut State, serial: u64, part: Value) {
         let State { active, s } = st;
         let Some(turn) = active.as_mut() else { return };
@@ -605,7 +605,7 @@ impl Inner {
         let _ = serial;
     }
 
-    /// `session.ts:515-531›: a text delta; before its part arrives it is held as an early delta.
+    /// `session.ts:515-531`: a text delta; before its part arrives it is held as an early delta.
     fn part_delta(self: &Arc<Self>, st: &mut State, serial: u64, properties: &Value) {
         let Some(turn) = st.turn(serial) else { return };
         let part_id = text(properties, "partID").unwrap_or("").to_owned();
@@ -649,7 +649,7 @@ impl Inner {
         }
     }
 
-    /// `session.ts:551-564›: a provider failure ends the turn with a fixed, classified message (the
+    /// `session.ts:551-564`: a provider failure ends the turn with a fixed, classified message (the
     /// provider's own text is only classified, never shown); context overflow waits for idle.
     fn session_error(self: &Arc<Self>, st: &mut State, serial: u64, properties: &Value) {
         let Some(turn) = st.turn(serial) else { return };

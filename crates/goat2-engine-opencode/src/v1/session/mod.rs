@@ -1,12 +1,12 @@
-//! One OpenCode 1.x session: the port of `OpenCodeSession›
-//! (`apps/engine-helper/src/engines/opencode/session.ts›).
+//! One OpenCode 1.x session: the port of `OpenCodeSession`
+//! (`apps/engine-helper/src/engines/opencode/session.ts`).
 //!
 //! The TS class ran on one JavaScript thread; here its fields sit behind one lock ([state::State])
-//! that is never held across an await. Every TS `await› is a point where the state may have moved
-//! on, so each continuation re-checks its turn by serial (`this.active === turn›). Dropping the lock
-//! wakes waiters ([Inner::wait_until]), which stands in for the TS `idle› promises. Bus events are
-//! routed one at a time in stream order ([control]); spawned tasks replace `void› promises and
-//! `setImmediate›.
+//! that is never held across an await. Every TS `await` is a point where the state may have moved
+//! on, so each continuation re-checks its turn by serial (`this.active === turn`). Dropping the lock
+//! wakes waiters ([Inner::wait_until]), which stands in for the TS `idle` promises. Bus events are
+//! routed one at a time in stream order ([control]); spawned tasks replace `void` promises and
+//! `setImmediate`.
 //!
 //! Files: [start] (create and resume), [route] (bus events), [turns] (admission, steering,
 //! continuations), [finish] (turn ends), [requests] (approvals, questions, detached children),
@@ -44,21 +44,21 @@ pub(crate) struct Session {
 
 /// What the session's tasks share.
 struct Inner {
-    /// The native session id (`engineRef›).
+    /// The native session id (`engineRef`).
     engine_ref: String,
     api: Api,
     server: SharedServer,
     sink: Arc<dyn Sink>,
-    /// The provider instance the session was started for (`params.modelSelection.instanceId›).
+    /// The provider instance the session was started for (`params.modelSelection.instanceId`).
     instance_id: String,
-    /// GOAT appended the trailing subagent deny (`subagentsDenied›).
+    /// GOAT appended the trailing subagent deny (`subagentsDenied`).
     subagents_denied: bool,
     state: Mutex<State>,
     /// Bumped whenever the state lock is released.
     changed: watch::Sender<u64>,
-    /// `abortEvents›: true once the session stops listening.
+    /// `abortEvents`: true once the session stops listening.
     stop: watch::Sender<bool>,
-    /// Bus events routed so far (tests wait on it the way the TS fake's `sendEvent› did).
+    /// Bus events routed so far (tests wait on it the way the TS fake's `sendEvent` did).
     routed: watch::Sender<u64>,
 }
 
@@ -96,7 +96,7 @@ impl Inner {
         }
     }
 
-    /// Wait until `done› holds (re-checked after every state change).
+    /// Wait until `done` holds (re-checked after every state change).
     async fn wait_until(&self, mut done: impl FnMut(&State) -> bool) {
         let mut changed = self.changed.subscribe();
         loop {
@@ -111,7 +111,7 @@ impl Inner {
 }
 
 impl Drop for Session {
-    /// A session dropped without `shutdown› stops its tasks; the owned server goes with the last
+    /// A session dropped without `shutdown` stops its tasks; the owned server goes with the last
     /// reference ([crate::runtime::server::OwnedServer] kills its group on drop).
     fn drop(&mut self) {
         self.inner.stop.send_replace(true);

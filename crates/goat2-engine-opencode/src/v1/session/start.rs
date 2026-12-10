@@ -1,7 +1,7 @@
 //! Creating or resuming an OpenCode 1.x session.
 //!
-//! Port of `OpenCodeSession.create›, `scanChildren›, `requireIdle› and `restoreChildren›
-//! (`apps/engine-helper/src/engines/opencode/session.ts:102-204›).
+//! Port of `OpenCodeSession.create`, `scanChildren`, `requireIdle` and `restoreChildren`
+//! (`apps/engine-helper/src/engines/opencode/session.ts:102-204`).
 
 use std::{
     collections::{HashSet, VecDeque},
@@ -34,7 +34,7 @@ use crate::{
 const MAX_CHILDREN: usize = 1024;
 const INITIALIZATION_FAILED: &str = "OpenCode session initialization failed";
 
-/// Why a start failed: a fixed message the TS threw as `HelperError('start_failed')›, or anything
+/// Why a start failed: a fixed message the TS threw as `HelperError('start_failed')`, or anything
 /// else (shown as [INITIALIZATION_FAILED]).
 enum StartError {
     Shown(&'static str),
@@ -53,7 +53,7 @@ impl From<StartError> for EngineError {
     }
 }
 
-/// A native child found on resume (`ChildSnapshot›).
+/// A native child found on resume (`ChildSnapshot`).
 struct Child {
     id: String,
     permission: Vec<Rule>,
@@ -66,7 +66,7 @@ fn metadata_of(value: &Value) -> Option<Map<String, Value>> {
 }
 
 impl Session {
-    /// `session.ts:102-172› `create›: on an opened server, verify a resumed session and its children
+    /// `session.ts:102-172` `create`: on an opened server, verify a resumed session and its children
     /// are idle, register external MCP servers (owned servers only) and GOAT's MCP server last,
     /// create the session with GOAT's permission base (or rewrite a resumed one's), restore child
     /// policies and start routing bus events. Any failure closes the server.
@@ -252,7 +252,7 @@ async fn open(
     Ok(inner)
 }
 
-/// `session.ts:173-191› `scanChildren›: every native descendant (breadth first, at most 1024,
+/// `session.ts:173-191` `scanChildren`: every native descendant (breadth first, at most 1024,
 /// within 10 seconds) with its rules and its parent's recorded bases.
 async fn scan_children(
     api: &Api,
@@ -294,7 +294,7 @@ async fn scan_children(
     Ok(found)
 }
 
-/// `session.ts:192-196› `requireIdle›: a resumed session or descendant busy with work GOAT does not
+/// `session.ts:192-196` `requireIdle`: a resumed session or descendant busy with work GOAT does not
 /// own refuses the start.
 async fn require_idle(api: &Api, ids: &[String]) -> Result<(), StartError> {
     let statuses = tokio::time::timeout(READ_TIMEOUT, api.status())
@@ -319,7 +319,7 @@ async fn require_idle(api: &Api, ids: &[String]) -> Result<(), StartError> {
     Ok(())
 }
 
-/// `session.ts:197-204› `restoreChildren›: give resumed children the current parent policy
+/// `session.ts:197-204` `restoreChildren`: give resumed children the current parent policy
 /// (within 10 seconds), rewriting only those whose rules differ.
 async fn restore_children(
     inner: &Arc<Inner>,

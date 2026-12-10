@@ -1,8 +1,8 @@
 //! Ending a turn: held outcomes, role reconciliation, usage and the terminal emissions.
 //!
-//! Ports `finish›, `contextLimit›, `settleSteer›, `prepareTerminalSteers›, `releaseSteer›,
-//! `stopOutcome›, `hasUnknownRoles›, `reconcileRoles›, `finishPart›, `emitText›, `emitCompaction›,
-//! `completed› and `base› of `apps/engine-helper/src/engines/opencode/session.ts:225-372›.
+//! Ports `finish`, `contextLimit`, `settleSteer`, `prepareTerminalSteers`, `releaseSteer`,
+//! `stopOutcome`, `hasUnknownRoles`, `reconcileRoles`, `finishPart`, `emitText`, `emitCompaction`,
+//! `completed` and `base` of `apps/engine-helper/src/engines/opencode/session.ts:225-372`.
 
 use std::sync::Arc;
 
@@ -27,7 +27,7 @@ fn failed(outcome: &TurnOutcome) -> bool {
     matches!(outcome, TurnOutcome::Failed { .. })
 }
 
-/// `session.ts:317-320› `stopOutcome›.
+/// `session.ts:317-320` `stopOutcome`.
 pub(super) fn stop_outcome(turn: &Turn) -> TurnOutcome {
     if let Some(reason) = &turn.reconciliation_failure {
         return TurnOutcome::Failed {
@@ -40,7 +40,7 @@ pub(super) fn stop_outcome(turn: &Turn) -> TurnOutcome {
     }
 }
 
-/// `session.ts:321-323› `hasUnknownRoles›: a text or reasoning part whose message role is unknown.
+/// `session.ts:321-323` `hasUnknownRoles`: a text or reasoning part whose message role is unknown.
 pub(super) fn has_unknown_roles(turn: &Turn) -> bool {
     turn.parts.values().any(|part| {
         matches!(text(part, "type"), Some("text" | "reasoning"))
@@ -50,7 +50,7 @@ pub(super) fn has_unknown_roles(turn: &Turn) -> bool {
     })
 }
 
-/// `session.ts:303-305› `prepareTerminalSteers›: drop unaccepted steers, mark the rest ready.
+/// `session.ts:303-305` `prepareTerminalSteers`: drop unaccepted steers, mark the rest ready.
 pub(super) fn prepare_terminal_steers(turn: &mut Turn) {
     turn.steers.retain(|receipt| receipt.accepted);
     for key in turn.steers.keys() {
@@ -61,7 +61,7 @@ pub(super) fn prepare_terminal_steers(turn: &mut Turn) {
 }
 
 impl Inner {
-    /// `session.ts:225› `base›.
+    /// `session.ts:225` `base`.
     pub(super) fn base<'a>(&self, id: &'a str, turn_id: &'a str, now: &'a str) -> ItemBase<'a> {
         ItemBase {
             id,
@@ -78,7 +78,7 @@ impl Inner {
         }
     }
 
-    /// `session.ts:226-229› `completed›: each item id once per turn.
+    /// `session.ts:226-229` `completed`: each item id once per turn.
     pub(super) fn completed(&self, turn_id: &str, emitted: &Emitted, id: &str, value: Value) {
         if first_emit(emitted, id) {
             self.sink
@@ -86,7 +86,7 @@ impl Inner {
         }
     }
 
-    /// `session.ts:230-236› `emitCompaction›: one weak compaction item; usage before it is void.
+    /// `session.ts:230-236` `emitCompaction`: one weak compaction item; usage before it is void.
     pub(super) fn emit_compaction(&self, turn: &mut Turn) {
         let id = format!("{}:compaction", turn.id);
         turn.last_usage = None;
@@ -109,7 +109,7 @@ impl Inner {
         self.completed(&turn.id, &turn.emitted, &id, value);
     }
 
-    /// `session.ts:363-372› `emitText›: stream the new suffix of an assistant text or reasoning part.
+    /// `session.ts:363-372` `emitText`: stream the new suffix of an assistant text or reasoning part.
     pub(super) fn emit_text(&self, turn: &mut Turn, part: &Value) {
         let Some(id) = text(part, "id") else { return };
         let kind = text(part, "type");
@@ -138,7 +138,7 @@ impl Inner {
         }
     }
 
-    /// `session.ts:355-362› `finishPart›: complete an assistant text, a reasoning part or a finished
+    /// `session.ts:355-362` `finishPart`: complete an assistant text, a reasoning part or a finished
     /// tool (never a question tool or a detached child's task).
     pub(super) fn finish_part(&self, turn: &Turn, detached: &Ordered<Detached>, part: &Value) {
         let Some(id) = text(part, "id") else { return };
@@ -186,7 +186,7 @@ impl Inner {
         self.completed(&turn.id, &turn.emitted, id, value);
     }
 
-    /// `session.ts:298-302› `settleSteer›: an accepted, ready steer reports completed or cancelled.
+    /// `session.ts:298-302` `settleSteer`: an accepted, ready steer reports completed or cancelled.
     pub(super) fn settle_steer(&self, turn: &mut Turn, id: &str, observed: bool) {
         if !turn
             .steers
@@ -208,7 +208,7 @@ impl Inner {
         self.sink.steer_updated(&turn.id, receipt.input_ids, status);
     }
 
-    /// `session.ts:306-316› `releaseSteer›: a steer's reply arrived; a held outcome may finish now.
+    /// `session.ts:306-316` `releaseSteer`: a steer's reply arrived; a held outcome may finish now.
     pub(super) fn release_steer(self: &Arc<Self>, st: &mut State, serial: u64, id: &str) {
         let Some(turn) = st.turn(serial) else { return };
         if let Some(receipt) = turn.steers.get_mut(id) {
@@ -234,7 +234,7 @@ impl Inner {
         }
     }
 
-    /// `session.ts:237-285› `finish›: end the active turn `serial› with `outcome›, unless a stop, an
+    /// `session.ts:237-285` `finish`: end the active turn `serial` with `outcome`, unless a stop, an
     /// unsettled steer, unknown roles or a usage lookup must come first (then the outcome is held
     /// and the turn finishes when they settle).
     pub(super) fn finish(self: &Arc<Self>, st: &mut State, serial: u64, outcome: TurnOutcome) {
@@ -357,7 +357,7 @@ impl Inner {
         self.sink.turn_finished(&turn_id, outcome);
     }
 
-    /// `session.ts:261-271›: read the model's context limit, then finish with the held outcome
+    /// `session.ts:261-271`: read the model's context limit, then finish with the held outcome
     /// unless the turn moved on.
     async fn usage_lookup(
         self: Arc<Self>,
@@ -381,8 +381,8 @@ impl Inner {
         self.finish(st, serial, last);
     }
 
-    /// `session.ts:286-297› `contextLimit›: the model's input (else context) limit from
-    /// `provider.list›, within 10 seconds; nothing on any failure.
+    /// `session.ts:286-297` `contextLimit`: the model's input (else context) limit from
+    /// `provider.list`, within 10 seconds; nothing on any failure.
     async fn context_limit(&self, model: &str) -> Option<u64> {
         let (provider, model) = parsed_model(model)?;
         let catalog = tokio::time::timeout(READ_TIMEOUT, self.api.providers())
@@ -405,7 +405,7 @@ impl Inner {
         (number > 0 && number <= 9_007_199_254_740_991).then_some(number)
     }
 
-    /// `session.ts:324-354› `reconcileRoles›: read the native history for message roles and the
+    /// `session.ts:324-354` `reconcileRoles`: read the native history for message roles and the
     /// text of parts that only arrived as early deltas, then finish; a part that stays unresolved
     /// fails the turn visibly.
     async fn reconcile_roles(self: Arc<Self>, serial: u64, outcome: TurnOutcome) {
@@ -445,7 +445,7 @@ impl Inner {
         }
     }
 
-    /// The body of `reconcileRoles›' `try›: roles for this turn's messages, early deltas replaced by
+    /// The body of `reconcileRoles`' `try`: roles for this turn's messages, early deltas replaced by
     /// their history parts, text streamed; an inconsistent or unresolved part is an error.
     fn apply_history(&self, turn: &mut Turn, entries: &[Value]) -> Result<(), ()> {
         for entry in entries {

@@ -1,7 +1,7 @@
 //! OpenCode 1.x tool parts as TurnItems.
 //!
-//! Port of `apps/engine-helper/src/engines/opencode/project.ts› (adapted there from v1
-//! `packages/provider-opencode/src/server/toolItems.ts›).
+//! Port of `apps/engine-helper/src/engines/opencode/project.ts` (adapted there from v1
+//! `packages/provider-opencode/src/server/toolItems.ts`).
 
 use serde_json::{Map, Value, json};
 
@@ -10,7 +10,7 @@ use crate::common::{
     tool_images::{bounded_image_blocks, with_tool_images},
 };
 
-/// The driver slug every OpenCode item carries in `nativeItemRef.driver›.
+/// The driver slug every OpenCode item carries in `nativeItemRef.driver`.
 pub(super) const DRIVER: &str = "opencode";
 
 fn state(part: &Value) -> &Value {
@@ -24,7 +24,7 @@ fn status(part: &Value) -> &str {
         .unwrap_or("")
 }
 
-/// Port of `project.ts:8-12› (`toolOutput›): a completed tool's output, a failed tool's error text.
+/// Port of `project.ts:8-12` (`toolOutput`): a completed tool's output, a failed tool's error text.
 fn tool_output(part: &Value) -> Option<&str> {
     let key = match status(part) {
         "completed" => "output",
@@ -37,7 +37,7 @@ fn tool_output(part: &Value) -> Option<&str> {
         .filter(|text| !text.is_empty())
 }
 
-/// Port of `project.ts:19-27› (`attachmentImages›): base64 data-URL attachments of a completed tool,
+/// Port of `project.ts:19-27` (`attachmentImages`): base64 data-URL attachments of a completed tool,
 /// within the room the text output leaves under the output bound (64 KiB kept for the block
 /// wrappers). A path or remote URL is never fetched.
 fn attachment_images(
@@ -69,7 +69,7 @@ fn attachment_images(
     bounded_image_blocks(urls, room)
 }
 
-/// Port of `project.ts:30-71› (`projectTool›): a finished tool part as the TurnItem its kind maps to.
+/// Port of `project.ts:30-71` (`projectTool`): a finished tool part as the TurnItem its kind maps to.
 /// Inputs may hold credentials, so a generic tool keeps its name and title but not its input.
 pub(super) fn project_tool(part: &Value, turn_id: &str, now: &str, instance_id: &str) -> Value {
     let id = part.get("id").and_then(Value::as_str).unwrap_or("");

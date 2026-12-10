@@ -1,6 +1,6 @@
 //! Native work GOAT did not start: held background prompts, deferred user turns,
-//! continuations, out-of-turn requests and detached children (`opencode-admission.test.ts› and
-//! the detached-child scenarios of `opencode-admission-lifecycle.test.ts›).
+//! continuations, out-of-turn requests and detached children (`opencode-admission.test.ts` and
+//! the detached-child scenarios of `opencode-admission-lifecycle.test.ts`).
 
 use goat2_contracts::RequestOutcome;
 use goat2_engine_api::RequestAnswer;
@@ -43,7 +43,7 @@ impl Harness {
             .await
     }
 
-    /// A completed background `task› part naming `child›.
+    /// A completed background `task` part naming `child`.
     async fn task(&self, id: &str, child: &str, output: &str) {
         let session = self.engine_ref();
         self.send("message.part.updated", json!({"sessionID": session, "part": {"id": id, "sessionID": session, "messageID": "assistant", "type": "tool", "tool": "task", "callID": format!("{id}-call"), "state": {"status": "completed", "input": {"prompt": "research"}, "output": output, "title": "Child", "metadata": {"sessionId": child, "background": true}, "time": {"start": 1, "end": 2}}}})).await;

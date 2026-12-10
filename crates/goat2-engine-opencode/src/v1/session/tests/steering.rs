@@ -1,4 +1,4 @@
-//! Steer settlement, idle reconciliation and turn usage (`opencode-admission.test.ts›).
+//! Steer settlement, idle reconciliation and turn usage (`opencode-admission.test.ts`).
 
 use serde_json::{Value, json};
 

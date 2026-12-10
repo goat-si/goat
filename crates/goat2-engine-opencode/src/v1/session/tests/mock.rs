@@ -1,8 +1,8 @@
 //! A scripted OpenCode 1.x server on loopback: the Rust counterpart of the helper's SDK double
-//! (`apps/engine-helper/test/fakes/opencode-sdk.ts›), serving the routes the session calls and the
-//! `/event› bus. Prompts are scripted by their text (`hold›, `reject-prompt›, `fail-prompt›,
-//! `unread-steer›, `inline-steer›, `inline-events›, `approve›, `question›, `hold-for-steer›,
-//! `compact-turn›, `echo-attachment›, `reasoning-turn›, anything else streams a finished answer).
+//! (`apps/engine-helper/test/fakes/opencode-sdk.ts`), serving the routes the session calls and the
+//! `/event` bus. Prompts are scripted by their text (`hold`, `reject-prompt`, `fail-prompt`,
+//! `unread-steer`, `inline-steer`, `inline-events`, `approve`, `question`, `hold-for-steer`,
+//! `compact-turn`, `echo-attachment`, `reasoning-turn`, anything else streams a finished answer).
 //! Events the fake pushes are counted so a test can wait until the session routed them.
 
 use std::{
@@ -174,7 +174,7 @@ impl Fake {
         self.calls_of(method).len()
     }
 
-    /// The `update› calls for session `id›.
+    /// The `update` calls for session `id`.
     pub(super) fn updates_of(&self, id: &str) -> Vec<Value> {
         self.calls_of("update")
             .into_iter()
@@ -230,7 +230,7 @@ impl Fake {
         gate
     }
 
-    /// Hold `/session/status›; with `capture› the answer is the snapshot taken before waiting.
+    /// Hold `/session/status`; with `capture` the answer is the snapshot taken before waiting.
     pub(super) fn hold_status(&self, capture: bool) -> Gate {
         let gate = Gate::new();
         self.with(|state| {
@@ -259,12 +259,12 @@ impl Fake {
         gate
     }
 
-    /// Events pushed on the current `/event› connection.
+    /// Events pushed on the current `/event` connection.
     pub(super) fn pushed(&self) -> u64 {
         self.shared.pushed.load(Ordering::SeqCst)
     }
 
-    /// End the ‹/event› stream cleanly.
+    /// End the `/event` stream cleanly.
     pub(super) fn end_events(&self) {
         self.shared.sse.lock().unwrap().take();
     }
@@ -300,7 +300,7 @@ fn with_session(id: &str, body: Value) -> Value {
     Value::Object(args)
 }
 
-/// `emitFinish›: an assistant answer with text, a command tool and a usage step, then idle.
+/// `emitFinish`: an assistant answer with text, a command tool and a usage step, then idle.
 fn emit_finish(
     shared: &Shared,
     session: &str,

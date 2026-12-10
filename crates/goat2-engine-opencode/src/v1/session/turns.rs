@@ -1,7 +1,7 @@
 //! Turn admission: starting turns and continuations, steering, and the queues they replay.
 //!
-//! Ports `admission›, `startContinuation›, `submit›, `startTurn›, `routeQueued› and `steer› of
-//! `apps/engine-helper/src/engines/opencode/session.ts:373-394,625-803›. Each TS `setImmediate› is a
+//! Ports `admission`, `startContinuation`, `submit`, `startTurn`, `routeQueued` and `steer` of
+//! `apps/engine-helper/src/engines/opencode/session.ts:373-394,625-803`. Each TS `setImmediate` is a
 //! spawned task that first yields, so a start or steer answer is returned before what follows it.
 
 use std::sync::Arc;
@@ -25,13 +25,13 @@ use crate::{
     v1::attachments::prompt_parts,
 };
 
-/// The text a continuation carries (`continuation_requested›).
+/// The text a continuation carries (`continuation_requested`).
 pub(super) const BACKGROUND_WORK: &str = "OpenCode background work";
 const PLAN_UNSUPPORTED: &str = "OpenCode 1.x does not support Plan mode";
 const MODE_SWITCH: &str = "OpenCode cannot switch runtime mode in a session";
 const STEER_UNCONFIRMED: &str = "OpenCode steering admission could not be confirmed";
 
-/// What an admission learned (`session.ts:373› `signal›).
+/// What an admission learned (`session.ts:373` `signal`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Signal {
     Accepted,
@@ -52,7 +52,7 @@ fn unknown(reason: &str) -> TurnStartResult {
     }
 }
 
-/// A bare `/compact› (no attachments): OpenCode's own summarize request.
+/// A bare `/compact` (no attachments): OpenCode's own summarize request.
 fn is_compact(inputs: &[Input]) -> bool {
     inputs.iter().all(|input| input.attachments.is_empty())
         && inputs
@@ -65,14 +65,14 @@ fn is_compact(inputs: &[Input]) -> bool {
             == "/compact"
 }
 
-/// Resolves once `cancel› is set; never when its turn is gone (a dropped turn was not aborted).
+/// Resolves once `cancel` is set; never when its turn is gone (a dropped turn was not aborted).
 async fn aborted(mut cancel: watch::Receiver<bool>) {
     if cancel.wait_for(|aborted| *aborted).await.is_err() {
         std::future::pending::<()>().await;
     }
 }
 
-/// An idle, a status-only or an error event of the root session (`session.ts:712›): not replayed
+/// An idle, a status-only or an error event of the root session (`session.ts:712`): not replayed
 /// when a user turn takes held background work.
 fn root_terminal(event: &Value, engine_ref: &str) -> bool {
     let properties = props(event);
@@ -95,7 +95,7 @@ impl Inner {
         Turn::new(serial, admission, &self.engine_ref, settings, prompt_id)
     }
 
-    /// `session.ts:373-394› `admission›, synchronous part: record what was learned about the
+    /// `session.ts:373-394` `admission`, synchronous part: record what was learned about the
     /// latest prompt; when it is accepted, observed and the session went idle, read the native
     /// status (spawned) to tell a finished turn from a busy one.
     pub(super) fn admission(self: &Arc<Self>, st: &mut State, serial: u64, signal: Signal) {
@@ -153,7 +153,7 @@ impl Inner {
         });
     }
 
-    /// `session.ts:385-393›: the native status read of an idle admission.
+    /// `session.ts:385-393`: the native status read of an idle admission.
     async fn admission_status(self: Arc<Self>, serial: u64, admission_serial: u64, check: u64) {
         let result = tokio::time::timeout(READ_TIMEOUT, self.api.status()).await;
         let mut guard = self.lock();
@@ -187,7 +187,7 @@ impl Inner {
         }
     }
 
-    /// `session.ts:640-656› `submit›: send the turn's admission prompt with GOAT's instructions,
+    /// `session.ts:640-656` `submit`: send the turn's admission prompt with GOAT's instructions,
     /// the model, agent and reasoning variant; then the prompt is accepted.
     pub(super) async fn submit(
         self: &Arc<Self>,
@@ -260,7 +260,7 @@ impl Inner {
         Ok(())
     }
 
-    /// `session.ts:657-761› `startTurn›.
+    /// `session.ts:657-761` `startTurn`.
     pub(super) async fn start_turn(
         self: &Arc<Self>,
         inputs: Vec<Input>,
@@ -295,7 +295,7 @@ impl Inner {
         result
     }
 
-    /// `session.ts:663-691›: a user turn takes unsettled held background work. Its prompt waits
+    /// `session.ts:663-691`: a user turn takes unsettled held background work. Its prompt waits
     /// (deferred) until the native session settles; held events replay on the new turn.
     fn take_held_work(
         self: &Arc<Self>,
@@ -331,8 +331,8 @@ impl Inner {
         TurnStartResult::Accepted { turn_id }
     }
 
-    /// `session.ts:672-689›: withdraw the offer, replay the held events, wait for the native session
-    /// to settle, then send the deferred prompt (or summarize for `/compact›).
+    /// `session.ts:672-689`: withdraw the offer, replay the held events, wait for the native session
+    /// to settle, then send the deferred prompt (or summarize for `/compact`).
     async fn run_deferred(self: Arc<Self>, serial: u64, inputs: Vec<Input>) {
         tokio::task::yield_now().await;
         {
@@ -442,7 +442,7 @@ impl Inner {
         }
     }
 
-    /// `session.ts:692-760›: wait for settled held work, refuse a busy native session GOAT does not
+    /// `session.ts:692-760`: wait for settled held work, refuse a busy native session GOAT does not
     /// own, then submit the prompt (or summarize) racing the turn's abort.
     async fn start_owned_turn(
         self: &Arc<Self>,
@@ -573,7 +573,7 @@ impl Inner {
         TurnStartResult::Accepted { turn_id }
     }
 
-    /// The admission request of `start_owned_turn›: summarize for `/compact›, else the prompt.
+    /// The admission request of `start_owned_turn`: summarize for `/compact`, else the prompt.
     async fn admit(
         self: &Arc<Self>,
         serial: u64,
@@ -599,7 +599,7 @@ impl Inner {
             .map_err(|error| Submission::of(&error))
     }
 
-    /// `session.ts:752-758›: replay what arrived before admission, then stream live; a `/compact›
+    /// `session.ts:752-758`: replay what arrived before admission, then stream live; a `/compact`
     /// turn completes once replayed.
     async fn drain_admitted(self: Arc<Self>, serial: u64, compact: bool) {
         tokio::task::yield_now().await;
@@ -631,7 +631,7 @@ impl Inner {
         }
     }
 
-    /// `session.ts:762-766› `routeQueued›: replay the oldest queued event of turn `serial›.
+    /// `session.ts:762-766` `routeQueued`: replay the oldest queued event of turn `serial`.
     async fn route_queued(self: &Arc<Self>, serial: u64) {
         let entry = {
             let mut st = self.lock();
@@ -648,7 +648,7 @@ impl Inner {
         }
     }
 
-    /// `session.ts:625-639› `startContinuation›: run the background work this session offered.
+    /// `session.ts:625-639` `startContinuation`: run the background work this session offered.
     pub(super) async fn start_continuation(
         self: &Arc<Self>,
         key: &str,
@@ -714,7 +714,7 @@ impl Inner {
         TurnStartResult::Accepted { turn_id }
     }
 
-    /// `session.ts:637›: replay every held event (on after the turn finished, as the TS loop did),
+    /// `session.ts:637`: replay every held event (on after the turn finished, as the TS loop did),
     /// then stream live.
     async fn drain_continuation(self: Arc<Self>, serial: u64) {
         tokio::task::yield_now().await;
@@ -738,7 +738,7 @@ impl Inner {
         }
     }
 
-    /// `session.ts:776-803› `steer›: send more input into the running turn as a new prompt.
+    /// `session.ts:776-803` `steer`: send more input into the running turn as a new prompt.
     pub(super) async fn steer(self: &Arc<Self>, turn_id: &str, inputs: Vec<Input>) -> SteerResult {
         let (serial, id, receipt_serial, previous) = {
             let mut guard = self.lock();
@@ -865,7 +865,7 @@ impl Inner {
     }
 }
 
-/// `state.data[ref]› truthiness: a present, non-null entry.
+/// `state.data[ref]` truthiness: a present, non-null entry.
 fn truthy_entry(entry: &Value) -> bool {
     !entry.is_null()
 }
