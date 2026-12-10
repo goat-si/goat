@@ -865,11 +865,18 @@ impl Ctx {
     /// on the first never holds the others. They are then sent one after another in the given
     /// order, which keeps the upstream order deterministic. Answers come back in the same order.
     pub async fn graphql_all(&self, inputs: Vec<Graphql>) -> Vec<Result<Value, GhError>> {
+        let mut ticket = self
+            .ticket
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
         let admitted: Vec<_> = inputs
             .into_iter()
             .map(|input| {
                 let key = self.graphql_key(&input);
-                let leases = self.admit(&key);
+                let leases = ticket
+                    .take()
+                    .map_or_else(|| self.admit(&key), |Ticket(result)| result);
                 (input, key, leases)
             })
             .collect();
