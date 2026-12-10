@@ -63,14 +63,46 @@ fn an_option_id_wins_over_another_options_equal_label() {
 }
 
 #[test]
-fn plan_and_unknown_requests_are_answered() {
-    for params in [json!({"plan":"# Plan"}), json!({})] {
-        let ExtRequest::CapturePlan { response, .. } = request("cursor/create_plan", &params)
-        else {
-            panic!("not a plan")
+fn plan_requires_explicit_approval_and_cancels_invalid_answers() {
+    let params = json!({"id":"plan-1", "plan":"# Plan\nDo the work"});
+    let ExtRequest::ReviewPlan {
+        native_id,
+        summary,
+        questions,
+        answer,
+        ..
+    } = request("cursor/create_plan", &params)
+    else {
+        panic!("plan must wait for user approval");
+    };
+    assert_eq!(native_id, "plan-1");
+    assert!(summary.contains("# Plan"));
+    assert!(questions[0].question.contains("# Plan"));
+    assert_eq!(
+        answer(json!({"plan-approval":"accept"}).as_object()),
+        json!({"outcome":{"outcome":"accepted"}})
+    );
+    for (input, outcome) in [
+        (json!({"plan-approval":"reject"}), "rejected"),
+        (json!({}), "cancelled"),
+        (json!({"plan-approval":"anything"}), "cancelled"),
+    ] {
+        let ExtRequest::ReviewPlan { answer, .. } = request("cursor/create_plan", &params) else {
+            panic!("not a question")
         };
-        assert_eq!(response, json!({"outcome":{"outcome":"accepted"}}));
+        assert_eq!(
+            answer(input.as_object()),
+            json!({"outcome":{"outcome":outcome}})
+        );
     }
+    let ExtRequest::ReviewPlan { answer, .. } = request("cursor/create_plan", &params) else {
+        panic!("not a question")
+    };
+    assert_eq!(answer(None), json!({"outcome":{"outcome":"cancelled"}}));
+}
+
+#[test]
+fn unknown_requests_are_answered() {
     assert!(
         matches!(request("cursor/generate_image", &json!({})), ExtRequest::Respond(value) if value == json!({}))
     );
