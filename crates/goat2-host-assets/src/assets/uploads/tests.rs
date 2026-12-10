@@ -736,3 +736,31 @@ fn poisoned_copy_rendezvous_remains_usable() {
         2
     );
 }
+
+#[tokio::test]
+async fn poisoned_in_flight_bind_returns_storage_error() {
+    let (_dir, service, thread, _) = fixture();
+    let url = service.create(None, "draft", request()).unwrap();
+    let token = url.relative_url.rsplit('/').next().unwrap().to_owned();
+    let attachment = service
+        .clone()
+        .put(token, Some(3), axum::body::Body::from("abc"))
+        .await
+        .unwrap();
+    std::thread::scope(|scope| {
+        let in_flight = &service.in_flight;
+        assert!(
+            scope
+                .spawn(move || {
+                    let _guard = in_flight.lock().unwrap();
+                    panic!("poison in flight");
+                })
+                .join()
+                .is_err()
+        );
+    });
+    assert!(matches!(
+        service.resolve_for_send(Some(&thread), &[attachment], true, Some("send")),
+        Err(ResolveError::Storage)
+    ));
+}
