@@ -1,16 +1,16 @@
-//! The goat-cu driver GOAT 2 runs, pinned by the owner (2026-12-09, docs/lanes/PART3.md
-//! P3-U): release `cua-driver-rs-v0.73.1-goat.9`. `scripts/fetch-cua-driver.sh` downloads the
+//! The goat-cu driver GOAT 2 runs, pinned by the owner (2026-12-10, docs/lanes/PART3.md
+//! P3-U): release `cua-driver-rs-v0.73.1-goat.12`. `scripts/fetch-cua-driver.sh` downloads the
 //! release assets and checks them against SHA256SUMS, these hashes and the SLSA attestation
 //! (`gh attestation verify`: built by goat-ci from this commit and tag).
 
 /// goat-cu commit of both the driver binary and the `cua-driver-contract` crate (Cargo.toml).
-pub const GOAT_CU_COMMIT: &str = "f03270e10f3668acc1d148281f6a202a6e21289b";
+pub const GOAT_CU_COMMIT: &str = "db24d9be468c0eaa6fbcc3c44bb56674a682b422";
 /// The release tag at [GOAT_CU_COMMIT].
-pub const RELEASE_TAG: &str = "cua-driver-rs-v0.73.1-goat.9";
+pub const RELEASE_TAG: &str = "cua-driver-rs-v0.73.1-goat.12";
 /// goat-ci release run that built and attested the assets (5 platforms attested).
-pub const GOAT_CI_RUN_ID: u64 = 48_297_673_682;
+pub const GOAT_CI_RUN_ID: u64 = 48_547_903_215;
 /// The version the driver reports in MCP serverInfo and `--version`.
-pub const DRIVER_VERSION: &str = "0.73.1-goat.9";
+pub const DRIVER_VERSION: &str = "0.73.1-goat.12";
 
 /// One release archive and its sha256 (the release's SHA256SUMS).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -20,24 +20,24 @@ pub struct Archive {
 }
 
 pub const DARWIN_UNIVERSAL: Archive = Archive {
-    name: "cua-driver-rs-0.73.1-goat.9-darwin-universal-binary.tar.gz",
-    sha256: "095ebbf80b2f171330c2a1627d4d6365002e122d1c974d8e491d6b5344c3ebbe",
+    name: "cua-driver-rs-0.73.1-goat.12-darwin-universal-binary.tar.gz",
+    sha256: "cf0a5b1c6d21870a72a99e3778c7ac43afe48a869301773359b34e4f6bb20ad4",
 };
 pub const LINUX_ARM64: Archive = Archive {
-    name: "cua-driver-rs-0.73.1-goat.9-linux-arm64-binary.tar.gz",
-    sha256: "01e82eff3d447458ad58aa62a5bab285b6c2485bc2133235259130de94fc3ee1",
+    name: "cua-driver-rs-0.73.1-goat.12-linux-arm64-binary.tar.gz",
+    sha256: "9c69efc02a005fd400c6f86e898f65877405d5fc8191d3f8cb6094af2cdb0130",
 };
 pub const LINUX_X86_64: Archive = Archive {
-    name: "cua-driver-rs-0.73.1-goat.9-linux-x86_64-binary.tar.gz",
-    sha256: "9a72669740beca4ad40dcd66c201e920ad7d1f2fbbbf0c90b021168c879e23cb",
+    name: "cua-driver-rs-0.73.1-goat.12-linux-x86_64-binary.tar.gz",
+    sha256: "1a58ecf08745f91e2423651cacf27fbf5f1e48f3f7b4527ff39945f4044c24ff",
 };
 pub const WINDOWS_ARM64: Archive = Archive {
-    name: "cua-driver-rs-0.73.1-goat.9-windows-arm64-binary.zip",
-    sha256: "4afece634cf9c1619bc845360fe9845577faa035b7c47d12fb8b4c0afb9823b1",
+    name: "cua-driver-rs-0.73.1-goat.12-windows-arm64-binary.zip",
+    sha256: "777d3618e2e42ea78b7146042e1d1a7fecd18dde47e5b63d145f5fc3d3dbfe48",
 };
 pub const WINDOWS_X86_64: Archive = Archive {
-    name: "cua-driver-rs-0.73.1-goat.9-windows-x86_64-binary.zip",
-    sha256: "e1a218476012b9a41176f62ae33a9003db74544f0acad7ee2b0de54db0e681dd",
+    name: "cua-driver-rs-0.73.1-goat.12-windows-x86_64-binary.zip",
+    sha256: "f3e767ed5c8ca86a057e89724b211eafaaee87494db0f672f3ea3bc81fcf2c65",
 };
 
 /// The archive for an OS / arch pair (Rust `std::env::consts` spelling); None where goat-cu

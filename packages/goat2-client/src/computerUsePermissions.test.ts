@@ -151,11 +151,11 @@ describe("installComputerUseDriver", () => {
   };
 
   it("asks this host, or the named machine, and returns the installed driver", async () => {
-    const local = send(ok({ computerUseDriverInstall: { driverVersion: "0.73.1-goat.9", source: "installed" } }));
-    await expect(installComputerUseDriver(local.command)).resolves.toEqual({ driverVersion: "0.73.1-goat.9", source: "installed" });
+    const local = send(ok({ computerUseDriverInstall: { driverVersion: "0.73.1-goat.12", source: "installed" } }));
+    await expect(installComputerUseDriver(local.command)).resolves.toEqual({ driverVersion: "0.73.1-goat.12", source: "installed" });
     expect(local.sent).toEqual([[{ type: "computer_use_install_driver" }, undefined]]);
 
-    const remote = send(ok({ computerUseDriverInstall: { driverVersion: "0.73.1-goat.9", source: "verified_cache" } }));
+    const remote = send(ok({ computerUseDriverInstall: { driverVersion: "0.73.1-goat.12", source: "verified_cache" } }));
     const machine = { nodeId: "node-b", name: "lidge" };
     await installComputerUseDriver(remote.command, { machine, clientRequestId: "k1" });
     expect(remote.sent).toEqual([[{ type: "computer_use_install_driver", machine }, "k1"]]);

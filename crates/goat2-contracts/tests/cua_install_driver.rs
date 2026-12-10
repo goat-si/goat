@@ -41,25 +41,25 @@ fn install_command_is_closed_keyed_and_takes_an_optional_machine() {
 fn install_answer_round_trips_and_rejects_null_and_extras() {
     let answer = |value: serde_json::Value| json!({"type":"command_result","reqId":"r","ok":true,"value":{"computerUseDriverInstall":value}});
     let ok: HostFrame = serde_json::from_value(answer(
-        json!({"driverVersion":"0.73.1-goat.9","source":"installed"}),
+        json!({"driverVersion":"0.73.1-goat.12","source":"installed"}),
     ))
     .unwrap();
     let back = serde_json::to_value(&ok).unwrap();
     assert_eq!(
         back["value"]["computerUseDriverInstall"],
-        json!({"driverVersion":"0.73.1-goat.9","source":"installed"})
+        json!({"driverVersion":"0.73.1-goat.12","source":"installed"})
     );
     assert!(serde_json::from_value::<HostFrame>(answer(json!(null))).is_err());
     assert!(
         serde_json::from_value::<HostFrame>(answer(
-            json!({"driverVersion":"0.73.1-goat.9","source":"installed","path":"/x"})
+            json!({"driverVersion":"0.73.1-goat.12","source":"installed","path":"/x"})
         ))
         .is_err()
     );
     // A newer source still reads (open enum).
     assert!(
         serde_json::from_value::<HostFrame>(answer(
-            json!({"driverVersion":"0.73.1-goat.9","source":"from_the_future"})
+            json!({"driverVersion":"0.73.1-goat.12","source":"from_the_future"})
         ))
         .is_ok()
     );

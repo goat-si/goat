@@ -94,11 +94,28 @@ async fn app_fill_secret_and_fill_login_never_leak_canary_and_refund_on_pre_type
     let extra = format!(
         r#"
         if name == "type_secret":
+            # Mirror cua-driver 0.73.1-goat.12: the capability manifest gates every call before
+            # the host key is checked, so a manifest without type_secret refuses the host's fill.
+            manifest_text = ""
+            manifest_path = None
+            if "--capability-manifest" in sys.argv:
+                idx = sys.argv.index("--capability-manifest")
+                manifest_path = sys.argv[idx + 1] if idx + 1 < len(sys.argv) else None
+            elif "--socket" in sys.argv:
+                # Embedded daemon: the host writes the manifest beside the socket in its state dir.
+                idx = sys.argv.index("--socket")
+                if idx + 1 < len(sys.argv):
+                    manifest_path = os.path.join(os.path.dirname(sys.argv[idx + 1]), "capability-manifest.yaml")
+            if manifest_path and os.path.exists(manifest_path):
+                with open(manifest_path) as mf:
+                    manifest_text = mf.read()
+            outside_manifest = '    - "type_secret"' not in manifest_text.split("\n")
             expected_key = os.environ.get("CUA_DRIVER_SECRET_FILL_HOST_KEY", "")
             got_key = args.get("host_authority", "")
             with open({captured:?}, "a") as cf:
                 cf.write(json.dumps({{
                     "tool": "type_secret",
+                    "outside_manifest": outside_manifest,
                     "key_len": len(expected_key),
                     "key_match": bool(expected_key) and len(expected_key) >= 32 and expected_key == got_key,
                     "text": args.get("text", ""),
@@ -106,7 +123,9 @@ async fn app_fill_secret_and_fill_login_never_leak_canary_and_refund_on_pre_type
                     "window_id": args.get("window_id"),
                 }}) + "\n")
             mode = open({mode:?}).read().strip() if os.path.exists({mode:?}) else "ok"
-            if not expected_key or expected_key != got_key:
+            if outside_manifest:
+                send({{"jsonrpc": "2.0", "id": req_id, "result": err_result({{"dispatched": False, "effect": "refused", "code": "tool_outside_manifest"}})}})
+            elif not expected_key or expected_key != got_key:
                 send({{"jsonrpc": "2.0", "id": req_id, "result": err_result({{"dispatched": False, "effect": "refused", "code": "type_secret_host_only"}})}})
             elif mode == "refuse_once":
                 open({mode:?}, "w").write("ok")
@@ -376,6 +395,7 @@ async fn app_fill_secret_and_fill_login_never_leak_canary_and_refund_on_pre_type
         .collect();
     assert!(type_secret_calls.len() >= 6);
     for call in &type_secret_calls {
+        assert_eq!(call["outside_manifest"], json!(false), "manifest lacks type_secret: {call}");
         assert_eq!(call["key_match"], json!(true), "host_authority mismatch: {call}");
         assert!(call["key_len"].as_u64().unwrap() >= 32);
     }
