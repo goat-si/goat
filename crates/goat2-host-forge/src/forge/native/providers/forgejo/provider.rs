@@ -242,3 +242,86 @@ impl V1Provider for ForgejoProvider {
         self.list_reads(call, request, scope_id).await
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::forge::native::{
+        ForgeHttpConfig,
+        providers::v1_bridge::Clock,
+        replay::{Exchange, ReplayServer},
+    };
+
+    #[test]
+    fn optional_members_match_forgejo_v1_surface() {
+        let provider = ForgejoProvider::new(ClientPool::new(ForgeHttpConfig::default()));
+        for member in [
+            Optional::Summary,
+            Optional::DiffFileContents,
+            Optional::UpdateChangeRequest,
+            Optional::UpdateComment,
+            Optional::LabelCandidates,
+            Optional::SetLabels,
+        ] {
+            assert!(provider.supports(member));
+        }
+        for member in [
+            Optional::ReviewThreadComments,
+            Optional::DiffFilePaths,
+            Optional::RoutingIdentity,
+        ] {
+            assert!(!provider.supports(member));
+        }
+        assert_eq!(provider.kind(), ProviderKind::Forgejo);
+        assert_eq!(provider.capabilities()["review"]["reply"], false);
+    }
+
+    #[tokio::test]
+    async fn trait_viewer_summary_and_diff_use_recorded_requests() {
+        let pull = json!({"number":7,"title":"work","body":null,"html_url":"https://example.test/o/r/pulls/7","user":null,"state":"open","merged":false,"head":{"ref":"topic","sha":"head","repo":null},"base":{"ref":"main","sha":"base","repo":null},"created_at":"date","updated_at":"date","closed_at":null,"merged_at":null,"labels":null});
+        let server = ReplayServer::start(
+            vec![
+                Exchange::new("GET", "/api/v1/user", 200)
+                    .expect_header("authorization", "token fixture-token")
+                    .json(json!({"login":"alice"})),
+                Exchange::new("GET", "/api/v1/repos/o/r/pulls/7", 200)
+                    .expect_header("authorization", "token fixture-token")
+                    .json(pull),
+                Exchange::new("GET", "/api/v1/repos/o/r/pulls/7.diff", 200)
+                    .expect_header("authorization", "token fixture-token")
+                    .body_text("patch"),
+            ],
+            "fixture-token",
+        )
+        .await;
+        let provider = ForgejoProvider::new(
+            ClientPool::new(ForgeHttpConfig::default()).with_transport(server.origin()),
+        );
+        let call = Call {
+            cwd: "/".into(),
+            host: "example.test".into(),
+            repository: "o/r".into(),
+            origin: server.origin().into(),
+            token: SecretValue::new("fixture-token"),
+            identity: None,
+            fence: None,
+            clock: Clock::default(),
+        };
+        assert_eq!(provider.viewer(&call).await.unwrap(), "alice");
+        assert_eq!(provider.summary(&call, 7).await.unwrap()["number"], 7);
+        assert_eq!(
+            provider
+                .diff(
+                    &call,
+                    &DiffInput {
+                        number: 7,
+                        ..Default::default()
+                    }
+                )
+                .await
+                .unwrap()["patch"],
+            "patch"
+        );
+        server.finish().unwrap();
+    }
+}
