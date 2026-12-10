@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
-import type { FleetConnection } from "@goat/client-runtime/state/fleet-connection";
+import type { FleetConnection } from "@goat2/client/fleet-connection";
 import type { FleetMachine, FleetSnapshot } from "@goat/client-runtime/state/fleet";
 import {
   fleetMachineSubtitle,
   fleetMachineWork,
-} from "@goat/client-runtime/state/fleet-machine-description";
+} from "@goat2/client/fleet-machine-description";
 import { EnvironmentId } from "@goat/contracts";
 import { formatMessage } from "generaltranslation";
 import { hashSource } from "generaltranslation/id";

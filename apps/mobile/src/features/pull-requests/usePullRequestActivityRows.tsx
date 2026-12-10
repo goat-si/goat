@@ -1,5 +1,5 @@
 import { byTimestamp } from "../../lib/time";
-import { isUnknownRequestTagError } from "@goat/client-runtime/hub-nodes";
+import { isUnknownRequestTagError } from "@goat2/client/hub-nodes";
 import { useNavigation } from "@react-navigation/native";
 import { AppText as Text } from "../../components/ui/AppText";
 import { useEnvironmentQuery } from "../../state/query";
