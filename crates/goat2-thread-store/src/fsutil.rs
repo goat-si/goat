@@ -11,9 +11,8 @@ pub fn now_rfc3339() -> Result<String> {
 
 fn format_rfc3339(at: time::OffsetDateTime) -> Result<String> {
     use time::format_description::well_known::Rfc3339;
-    Ok(at
-        .format(&Rfc3339)
-        .expect("RFC 3339 formatting of the current UTC time"))
+    at.format(&Rfc3339)
+        .map_err(|error| std::io::Error::other(error).into())
 }
 
 pub fn new_uuid() -> String {

@@ -39,13 +39,13 @@ impl Writers {
     pub fn insert(&mut self, key: (u64, u64), file: Arc<File>) {
         self.tick += 1;
         self.open.insert(key, (file, self.tick));
-        while self.open.len() > self.cap {
-            let oldest = self
+        while self.open.len() > self.cap
+            && let Some(oldest) = self
                 .open
                 .iter()
                 .min_by_key(|(_, (_, used))| *used)
                 .map(|(k, _)| *k)
-                .expect("over the cap, so not empty");
+        {
             self.open.remove(&oldest);
         }
     }

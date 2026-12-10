@@ -480,7 +480,7 @@ fn json_start(value: &Value, limit: usize) -> String {
             let valid = e.utf8_error().valid_up_to();
             let mut bytes = e.into_bytes();
             bytes.truncate(valid);
-            String::from_utf8(bytes).expect("valid up to here")
+            String::from_utf8_lossy(&bytes).into_owned()
         }
     }
 }
@@ -731,9 +731,9 @@ pub fn seal_tool_output(body: &mut TurnItemBody) {
             output_omitted,
             ..
         } if output.as_ref().is_some_and(|o| !o.is_empty()) => {
-            let original = output.take().expect("checked above");
-            *output = seal_command_output(&original);
-            drop(original);
+            *output = output
+                .take()
+                .and_then(|original| seal_command_output(&original));
             if output.is_none() {
                 *output_omitted = Some(true);
             }
@@ -753,9 +753,9 @@ pub fn seal_tool_output(body: &mut TurnItemBody) {
             patch_omitted,
             ..
         } if patch.as_ref().is_some_and(|p| !p.is_empty()) => {
-            let original = patch.take().expect("checked above");
-            *patch = seal_file_change_patch(&original);
-            drop(original);
+            *patch = patch
+                .take()
+                .and_then(|original| seal_file_change_patch(&original));
             if patch.is_none() {
                 *patch_omitted = Some(true);
             }
@@ -811,10 +811,14 @@ fn redacted_copy(value: &Value) -> Value {
 /// Two keys redacted alike stay two entries (as the Codex driver's insert_apart).
 fn insert_apart(map: &mut serde_json::Map<String, Value>, key: String, value: Value) {
     let key = if map.contains_key(&key) {
-        (2..)
-            .map(|n| format!("{key} {n}"))
-            .find(|k| !map.contains_key(k))
-            .expect("a free key")
+        let mut n = 2;
+        loop {
+            let candidate = format!("{key} {n}");
+            if !map.contains_key(&candidate) {
+                break candidate;
+            }
+            n += 1;
+        }
     } else {
         key
     };
