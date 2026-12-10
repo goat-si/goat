@@ -39,6 +39,8 @@ mod peer_scope_tests;
 #[cfg(test)]
 mod scope_tests;
 #[cfg(test)]
+mod substring_tests;
+#[cfg(test)]
 mod tests;
 
 use std::collections::{HashMap, HashSet};
@@ -367,16 +369,27 @@ struct Tickets {
 }
 
 const SQLITE_BUSY_TIMEOUT_MS: u64 = 5000;
-/// Bytes of the index SQLite reads through a memory map instead of read() into each connection's
-/// page cache; the write and read connections share the mapped pages. The index is a cache the
-/// catch-up rebuilds, so a file damaged under the map costs a rebuild.
-const SQLITE_MMAP_SIZE_BYTES: i64 = 64 * 1024 * 1024;
 
 /// Per-connection settings for both connections: ranking sorts and temporary b-trees stay in
-/// memory, and reads come through the map.
+/// memory, and a damaged file fails as an error the open path can recreate the cache from.
+///
+/// - `cell_size_check`: every b-tree page's cell sizes are checked as it is read, so a corrupt
+///   page reports SQLITE_CORRUPT instead of reading past the cell.
+/// - `mmap_size = 0`: reads go through read() and the page cache. With a memory map, an I/O error
+///   or a file truncated under the map arrives as SIGBUS and takes the whole host down, where
+///   read() returns an error.
+/// - No `hard_heap_limit`: it is one limit for the whole process, shared with every other SQLite
+///   database the host opens (thread store, memory, artifacts), so this cache cannot set it alone.
 fn configure_connection(conn: &Connection) -> rusqlite::Result<()> {
     conn.pragma_update(None, "temp_store", "MEMORY")?;
-    conn.pragma_update(None, "mmap_size", SQLITE_MMAP_SIZE_BYTES)
+    conn.pragma_update(None, "cell_size_check", true)?;
+    conn.pragma_update(None, "mmap_size", 0)
+}
+
+/// True when an FTS5 table's `CREATE VIRTUAL TABLE` statement uses the trigram tokenizer.
+fn is_trigram_table(sql: &str) -> bool {
+    let sql = sql.to_ascii_lowercase();
+    sql.contains("tokenize") && sql.contains("trigram")
 }
 const SQLITE_WAL_AUTOCHECKPOINT_PAGES: u32 = 1000;
 const SQLITE_INCREMENTAL_VACUUM_PAGES: u32 = 256;
@@ -584,6 +597,22 @@ impl SearchIndex {
                 .any(|t| !tables.contains(*t))
         {
             return Err(SearchError::Schema("a table is missing".into()));
+        }
+        // Substring and Korean / Chinese / Japanese search rely on the trigram tokenizer; a
+        // message table written with another one (an older index, a hand-made file) answers
+        // whole words only, so it is recreated whatever its schema label says.
+        let message_search_sql: Option<String> = write
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE name = 'message_search'",
+                [],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .optional()?
+            .flatten();
+        if message_search_sql.is_some_and(|sql| !is_trigram_table(&sql)) {
+            return Err(SearchError::Schema(
+                "message_search is not a trigram table".into(),
+            ));
         }
         let existing = tables.contains("meta");
         let pair_table_exists = tables.contains("pair_search");
