@@ -217,6 +217,8 @@ const ANDROID_ICON_BY_SF_SYMBOL = {
   camera: IconCamera,
   car: IconCar,
   "character.cursor.ibeam": IconCursorText,
+  // "Paste inline" in the attached text file's menu (AttachmentFileScreen).
+  "text.insert": IconCursorText,
   "chart.bar.xaxis": IconChartBar,
   checkmark: IconCheck,
   "checkmark.circle": IconCircleCheck,
