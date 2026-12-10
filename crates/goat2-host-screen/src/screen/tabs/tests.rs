@@ -1657,13 +1657,13 @@ async fn browser_cursor_high_dpi_normalizes_point_by_screenshot_and_ref_by_css_a
         "const t = await screen.openTab({url:'http://localhost:3000'}); \
              const obs = await t.observe({ screenshot: true }); \
              await t.hover(obs.ref(1)); \
-             await t.click({ x: 1280, y: 800 }); \
+             await t.click({ x: 1280, y: 800, coordinateSpace: 'screenshot' }); \
              await t.screenshot({ region: { x: 100, y: 100, width: 200, height: 100 } }); \
-             await t.click({ x: 1280, y: 800 }); \
+             await t.click({ x: 1280, y: 800, coordinateSpace: 'screenshot' }); \
              const obs2 = await t.observe(); \
              await t.hover(obs2.ref(1)); \
              await t.navigate('http://localhost:3000/next'); \
-             await t.click({ x: 640, y: 400 }); \
+             await t.click({ x: 640, y: 400, coordinateSpace: 'screenshot' }); \
              return true;",
     )
     .await;
@@ -4773,7 +4773,9 @@ async fn post_evaluate_unknown_preserves_evaluation_failed_and_redaction_codes_w
 
 #[tokio::test]
 async fn tab_observe_selector_diff_scroll_coords_drag_path_and_over_16_calls_in_one_cell() {
-    use goat2_contracts::screen_relay::{ScreenTabPoint, ScreenTabTarget};
+    use goat2_contracts::screen_relay::{
+        ScreenTabCoordinateSpace, ScreenTabPoint, ScreenTabTarget,
+    };
     let relay = relay();
     let captured_observe = Arc::new(std::sync::Mutex::new(Vec::<Option<String>>::new()));
     let captured_scroll = Arc::new(std::sync::Mutex::new(Vec::<(
@@ -4909,14 +4911,14 @@ async fn tab_observe_selector_diff_scroll_coords_drag_path_and_over_16_calls_in_
                 point: ScreenTabPoint {
                     x: 311,
                     y: 263,
-                    coordinate_space: None,
+                    coordinate_space: Some(ScreenTabCoordinateSpace::Css),
                 },
             },
             ScreenTabTarget::Point {
                 point: ScreenTabPoint {
                     x: 524,
                     y: 263,
-                    coordinate_space: None,
+                    coordinate_space: Some(ScreenTabCoordinateSpace::Css),
                 },
             },
         )]

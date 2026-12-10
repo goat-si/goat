@@ -19,6 +19,7 @@ fn set_timeout_runs_function_callbacks_in_due_order() {
     let out = run_cell(
         &mut engine,
         "t1",
+        // discipline-allow: test-fixed-sleep the in-cell timers are the behavior under test; no child process is involved
         "const order = []; setTimeout(() => order.push('late'), 40); setTimeout(() => order.push('early'), 5); setTimeout(() => order.push('zero')); await sleep(120); return order;",
         5_000,
     );
@@ -32,6 +33,7 @@ fn clear_timeout_cancels_and_ignores_unknown_ids() {
     let out = run_cell(
         &mut engine,
         "t2",
+        // discipline-allow: test-fixed-sleep the in-cell timers are the behavior under test; no child process is involved
         "let hit = false; const id = setTimeout(() => { hit = true; }, 10); clearTimeout(id); clearTimeout(id); clearTimeout(987654); clearTimeout('x'); await sleep(60); return { hit, type: typeof id };",
         5_000,
     );
@@ -45,6 +47,7 @@ fn set_timeout_refuses_strings_and_bad_delays_without_evaluating() {
     let out = run_cell(
         &mut engine,
         "t3",
+        // discipline-allow: test-fixed-sleep the in-cell timers are the behavior under test; no child process is involved
         "const codes = []; for (const [fn, ms] of [['screen.state.ran = 1', 0], [() => {}, -1], [() => {}, Infinity], [() => {}, '5']]) { try { setTimeout(fn, ms); codes.push('scheduled'); } catch (e) { codes.push(e.code); } } await sleep(20); return { codes, ran: screen.state.ran ?? null };",
         5_000,
     );
@@ -62,6 +65,7 @@ fn set_timeout_shares_the_pending_timer_cap() {
     let out = run_cell(
         &mut engine,
         "t4",
+        // discipline-allow: test-fixed-sleep the in-cell timers are the behavior under test; no child process is involved
         "let n = 0; try { for (; n < 100; n++) setTimeout(() => {}, 1000); return 'no cap'; } catch (e) { return { code: e.code, n }; }",
         5_000,
     );
@@ -72,6 +76,7 @@ fn set_timeout_shares_the_pending_timer_cap() {
     let next = run_cell(
         &mut engine,
         "t4b",
+        // discipline-allow: test-fixed-sleep the in-cell timers are the behavior under test; no child process is involved
         "let ran = 0; setTimeout(() => { ran++; }, 1); await sleep(30); return ran;",
         5_000,
     );
@@ -84,6 +89,7 @@ fn a_throwing_timer_callback_fails_the_cell() {
     let out = run_cell(
         &mut engine,
         "t5",
+        // discipline-allow: test-fixed-sleep the in-cell timers are the behavior under test; no child process is involved
         "setTimeout(() => { throw new Error('timer boom'); }, 5); await sleep(80); return 'survived';",
         5_000,
     );
@@ -98,6 +104,7 @@ fn a_long_timer_never_outlives_the_cell_deadline() {
     let out = run_cell(
         &mut engine,
         "t6",
+        // discipline-allow: test-fixed-sleep the in-cell timers are the behavior under test; no child process is involved
         "await new Promise((resolve) => setTimeout(() => resolve('woke'), 600000)); return 'done';",
         1_500,
     );

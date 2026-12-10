@@ -676,7 +676,7 @@ async fn fallback_refuses_a_profile_tab_on_the_helper_before_spawning_it() {
     let helper = Arc::new(BrowserHelperClient::new(cfg));
     let port = FallbackTabPort::new(make_relay(false), Some(helper));
     let profile: goat2_contracts::screen_relay::ScreenTabProfile =
-        serde_json::from_value(json!({"incognito": true})).unwrap();
+        serde_json::from_value(json!({"profileId": "work"})).unwrap();
     let sent = port
         .send(
             &ThreadId::new("t1"),
@@ -696,7 +696,7 @@ async fn fallback_refuses_a_profile_tab_on_the_helper_before_spawning_it() {
                 receipt: None,
             })
         ),
-        "a profile tab never falls back to the helper's default profile: {sent:?}"
+        "a named profile tab never falls back to the helper's default profile: {sent:?}"
     );
     assert!(!marker.exists(), "refused before touching the helper");
     port.shutdown().await;

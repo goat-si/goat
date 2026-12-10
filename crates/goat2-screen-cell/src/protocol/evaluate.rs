@@ -485,12 +485,15 @@ pub(super) fn evaluate(
                 let due_timers: Vec<u64> = {
                     let now = Instant::now();
                     let mut b = engine.bridge.borrow_mut();
-                    let ready: Vec<u64> = b
+                    // Due timers fire in wake order (then creation order), like a browser's timer queue.
+                    let mut due: Vec<(Instant, u64)> = b
                         .timers
                         .iter()
                         .filter(|(_, wake)| **wake <= now)
-                        .map(|(tid, _)| *tid)
+                        .map(|(tid, wake)| (*wake, *tid))
                         .collect();
+                    due.sort_unstable();
+                    let ready: Vec<u64> = due.into_iter().map(|(_, tid)| tid).collect();
                     for tid in &ready {
                         b.timers.remove(tid);
                     }
