@@ -97,6 +97,30 @@ mod tests {
     use std::os::unix::process::CommandExt;
     use std::time::{Duration, Instant};
 
+    #[test]
+    fn poisoned_feed_refuses_owned_group_publication() {
+        let dir = tempfile::tempdir().unwrap();
+        let snapshots = Arc::new(HostJsonSnapshots::new(
+            dir.path().join("host.json"),
+            HostJson::default(),
+        ));
+        let feed = GroupFeed {
+            snapshots,
+            state: Mutex::new((0, Vec::new())),
+        };
+        std::thread::scope(|scope| {
+            let result = scope
+                .spawn(|| {
+                    let _guard = feed.state.lock().unwrap();
+                    panic!("poison group feed");
+                })
+                .join();
+            assert!(result.is_err());
+        });
+        assert!(!feed.publish());
+        assert!(!dir.path().join("host.json").exists());
+    }
+
     fn entry(path: &std::path::Path, pgid: i32) -> Option<GroupRecord> {
         read_host_json(path)?
             .engine_groups
