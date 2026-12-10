@@ -35,9 +35,36 @@ pub type TransportFactory = Arc<
         + Sync,
 >;
 
-/// The production factory: the engine-helper the host runs Cursor/OpenCode/Muse with. [None] =
-/// this host has no engine helper, so Slack is unavailable on it.
+/// Environment switch for the native Rust Slack runtime ([crate::slack_native]).
+pub const SLACK_NATIVE_ENV: &str = "GOAT2_SLACK_NATIVE";
+
+/// True when `GOAT2_SLACK_NATIVE` is `1` or `true`.
+pub fn native_slack_enabled() -> bool {
+    native_switch_on(std::env::var(SLACK_NATIVE_ENV).ok().as_deref())
+}
+
+fn native_switch_on(value: Option<&str>) -> bool {
+    matches!(value.map(str::trim), Some("1" | "true" | "TRUE" | "True"))
+}
+
+/// The native runtime as a transport factory: Slack in this process, no Node helper.
+pub fn native_factory() -> TransportFactory {
+    Arc::new(|events| {
+        crate::slack_native::NativeSlackTransport::new(
+            events,
+            crate::slack_native::NativeSlackOptions::default(),
+        )
+        .map(|t| t as Arc<dyn SlackTransport>)
+    })
+}
+
+/// The production factory. With `GOAT2_SLACK_NATIVE=1` the native Rust runtime serves Slack
+/// (it needs no engine helper); otherwise the engine-helper the host runs Cursor/OpenCode/Muse
+/// with. [None] = neither is available, so Slack is unavailable on this host.
 pub fn helper_factory_from_env() -> Option<TransportFactory> {
+    if native_slack_enabled() {
+        return Some(native_factory());
+    }
     let launch = goat2_engine_sdk::HelperLaunch::from_env()?;
     Some(Arc::new(move |events| {
         SlackHelperProcess::spawn(&launch, events).map(|p| p as Arc<dyn SlackTransport>)
@@ -369,4 +396,54 @@ pub fn rfc3339(ms: u64) -> String {
     chrono::DateTime::<chrono::Utc>::from_timestamp_millis(ms as i64)
         .map(|dt| dt.to_rfc3339())
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_native_switch_is_opt_in() {
+        assert!(native_switch_on(Some("1")));
+        assert!(native_switch_on(Some(" true ")));
+        for off in [None, Some(""), Some("0"), Some("false"), Some("yes")] {
+            assert!(!native_switch_on(off), "{off:?}");
+        }
+    }
+
+    /// The native factory serves `slack/*` in-process: no engine helper is needed.
+    #[tokio::test]
+    async fn the_native_factory_serves_slack_without_an_engine_helper() {
+        let (events, mut rx) = mpsc::unbounded_channel();
+        let slot = TransportSlot::new(Some(native_factory()), events);
+        assert!(slot.serves());
+        let stopped = slot
+            .request(
+                "slack/stop",
+                json!({ "connectionId": "x" }),
+                REQUEST_TIMEOUT,
+            )
+            .await
+            .expect("answer");
+        assert_eq!(stopped, json!({ "stopped": false }));
+        let missing = slot
+            .request(
+                "slack/status",
+                json!({ "connectionId": "x" }),
+                REQUEST_TIMEOUT,
+            )
+            .await
+            .expect_err("not running");
+        assert!(
+            matches!(missing, SlackTransportError::Unavailable(_)),
+            "{missing:?}"
+        );
+        if let Some(transport) = slot.close().await {
+            transport.close().await;
+        }
+        assert!(matches!(
+            rx.recv().await,
+            Some(SlackBridgeEvent::Exited { .. })
+        ));
+    }
 }

@@ -230,7 +230,6 @@
   "@goat/source-control-core/server/mergeMessage": "packages/v1/source-control-core/src/server/mergeMessage.ts",
   "@goat/source-control-core/server/pullRequestChecks": "packages/v1/source-control-core/src/server/pullRequestChecks.ts",
   "@goat/source-control-core/shared/definition": "packages/v1/source-control-core/src/shared/definition.ts",
-  "@goat/source-control-core/shared/threadPullRequests": "packages/v1/source-control-core/src/shared/threadPullRequests.ts",
   "@goat/source-control-cursor-origin/shared/definition": "packages/v1/source-control-cursor-origin/src/shared/definition.ts",
   "@goat/source-control-definitions/registry": "packages/v1/source-control-definitions/src/registry.ts",
   "@goat/source-control-forgejo/shared/definition": "packages/v1/source-control-forgejo/src/shared/definition.ts",

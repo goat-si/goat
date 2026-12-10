@@ -17,6 +17,11 @@ pub(super) fn is_remote(host: &dyn WsHost, machine: Option<&MachineRef>) -> bool
     })
 }
 
+/// `machine` when it names a machine other than this one ([is_remote]): the machine to forward to.
+pub(super) fn remote_machine(host: &dyn WsHost, machine: Option<MachineRef>) -> Option<MachineRef> {
+    machine.filter(|m| is_remote(host, Some(m)))
+}
+
 async fn write(socket: &mut WebSocketStream<crate::ws::peer::PeerIo>, text: String) -> bool {
     matches!(
         tokio::time::timeout(
@@ -256,7 +261,9 @@ async fn relay(
             // them for the fresh stream.
             requested = async { match resync { Some(rx) => rx.recv().await, None => std::future::pending().await } }, if answered && resync.is_some() => {
                 let Some(item_id) = requested else { *resync = None; continue };
-                let message = ClientFrame::ResyncItem { sub_id: want.sub.expect("subscription").to_owned(), item_id };
+                // Only a subscription has a resync channel; a request stream has nothing to resync.
+                let Some(sub_id) = want.sub else { continue };
+                let message = ClientFrame::ResyncItem { sub_id: sub_id.to_owned(), item_id };
                 let Ok(text) = serde_json::to_string(&message) else { continue };
                 if !write(&mut socket, text).await { return lost(answered); }
             }

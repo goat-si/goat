@@ -686,9 +686,6 @@
       "@goat/source-control-core/shared/definition": [
         "../../packages/v1/source-control-core/src/shared/definition.ts"
       ],
-      "@goat/source-control-core/shared/threadPullRequests": [
-        "../../packages/v1/source-control-core/src/shared/threadPullRequests.ts"
-      ],
       "@goat/source-control-cursor-origin/server/driver": [
         "../../packages/v1/source-control-cursor-origin/src/server/driver.ts"
       ],

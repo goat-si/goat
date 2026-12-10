@@ -205,7 +205,13 @@ impl PinnedFolder {
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::piped());
         let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn())?;
-        let stderr = child.stderr.take().expect("stderr is piped");
+        let Some(stderr) = child.stderr.take() else {
+            // Piped above, so always there; without it git's progress and errors could not be read, so
+            // git is stopped and reaped rather than left running unwatched.
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(std::io::Error::other("git started without its stderr pipe"));
+        };
         Ok((child, stderr))
     }
 }

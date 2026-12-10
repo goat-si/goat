@@ -113,17 +113,18 @@ for gen in apps/web/src/v1/aliases.json apps/web/src/v1/workspace-bridges.json d
   cmp -s "$tree/$gen" "$keep" || fail "write mode restores $gen"
 done
 
-ws="packages/v1/source-control-github/src/shared/icon.ts"
+# A verbatim (never adapted) lifted file of a workspace package that outlives the forge packages.
+ws="packages/v1/contracts/src/sourceControl.ts"
 [ -f "$tree/$ws" ] || fail "fixture: workspace package file $ws exists"
 cp "$tree/$ws" "$keep"
 printf '// drift\n' >>"$tree/$ws"
 if lift --check; then fail "--check passes with a drifted workspace package file"; else
-  grep -qF "lifted file differs from v1: packages/source-control-github/src/shared/icon.ts (used in place at $ws" "$out" ||
+  grep -qF "lifted file differs from v1: packages/contracts/src/sourceControl.ts (used in place at $ws" "$out" ||
     fail "--check names the drifted workspace package file"; fi
 if lift; then fail "write mode exits 0 with a drifted workspace package file"; fi
 grep -q '^// drift$' "$tree/$ws" || fail "write mode rewrote a workspace package file"
 cp "$keep" "$tree/$ws"
-[ ! -e "$tree/apps/web/src/v1/packages/source-control-github" ] || fail "write mode copied a workspace package under apps/web/src/v1/packages/"
+[ ! -e "$tree/apps/web/src/v1/packages/contracts" ] || fail "write mode copied a workspace package under apps/web/src/v1/packages/"
 lift --check || fail "--check after restoring the workspace package file"
 
 ws="packages/v1/contracts/src/acpRegistry.ts"

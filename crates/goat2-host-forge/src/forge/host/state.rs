@@ -74,10 +74,11 @@ impl ForgeHost {
         next
     }
 
-    /// Cleanly drain and retire the lazy forge-helper child process (if ever started).
+    /// Cleanly drain and retire the lazy forge-helper child process (if ever started) and every
+    /// native forge backend.
     pub async fn shutdown(&self) {
-        if let Some(helper) = &self.helper {
-            let _ = helper.shutdown().await;
+        if let Some(router) = &self.router {
+            router.shutdown().await;
         }
     }
 
@@ -206,18 +207,18 @@ impl ForgeHost {
                     Some(normalized),
                 ));
             }
-            // The glab login through the forge helper, which proves the glab binary refuses cross-origin
-            // redirects and checks the account before any token is used (apps/forge-helper/src/drivers/gitlab.ts).
-            if let Some(helper) = &self.helper {
-                let source = Arc::new(GitLabCliCredentialSource::new(
-                    helper.clone(),
+            // The glab login through the side that serves GitLab (the forge helper by default, which
+            // proves the glab binary refuses cross-origin redirects and checks the account before any
+            // token is used: apps/forge-helper/src/drivers/gitlab.ts).
+            if let Some(source) = self.router.as_ref().and_then(|router| {
+                router.gitlab_cli_source(
                     self.data_dir.clone(),
                     format!("https://{normalized}"),
                     None,
-                ));
-                if source.snapshot().await.is_ok() {
-                    return Ok((source, Some(normalized)));
-                }
+                )
+            }) && source.snapshot().await.is_ok()
+            {
+                return Ok((source, Some(normalized)));
             }
             return Err(ForgeHostError::Unavailable(format!(
                 "No forge credential is configured for {normalized}. Run `glab auth login --hostname {normalized}`, then retry."

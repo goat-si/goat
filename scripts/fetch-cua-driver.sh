@@ -28,6 +28,9 @@ SOURCE_REPO="goat-si/goat-cu"
 TAG="cua-driver-rs-v0.73.1-goat.12"
 VERSION="0.73.1-goat.12"
 COMMIT="db24d9be468c0eaa6fbcc3c44bb56674a682b422"
+# The provenance must name the release tag as the source ref, so a build of the pinned commit from any other
+# ref (a branch, a workflow_dispatch run, another tag) is refused even though its digest matches.
+SOURCE_REF="refs/tags/$TAG"
 
 PLATFORM_OVERRIDE="${GOAT2_DRIVER_PLATFORM:-}"
 DEST_ARG=""
@@ -127,13 +130,13 @@ fi
 actual="$(sha256_of "$ARCHIVE")"
 [[ "$actual" == "$SHA256" ]] || {
   echo "fetch-cua-driver: $ARCHIVE is $actual, pinned $SHA256" >&2; exit 1; }
-# Built by goat-cu's own workflow from the pinned commit (SLSA provenance, Sigstore). Checked from the
-# mirrored bundle, so gh asks no GitHub API (the attestation API answers 404 for a private repo); the
-# tokens are dropped to prove the check needs none.
+# Built by goat-cu's own workflow from the pinned commit at the release tag (SLSA provenance, Sigstore).
+# Checked from the mirrored bundle, so gh asks no GitHub API (the attestation API answers 404 for a private
+# repo); the tokens are dropped to prove the check needs none.
 fetch "$BUNDLE"
 env -u GH_TOKEN -u GITHUB_TOKEN -u GH_ENTERPRISE_TOKEN -u GITHUB_ENTERPRISE_TOKEN \
   "$GH" attestation verify "$ARCHIVE" --bundle "$BUNDLE" -R "$SOURCE_REPO" --source-digest "$COMMIT" \
-  --signer-workflow "$SOURCE_REPO/.github/workflows/goat-ci.yml" >/dev/null
+  --source-ref "$SOURCE_REF" --signer-workflow "$SOURCE_REPO/.github/workflows/goat-ci.yml" >/dev/null
 if [[ "$EXT" == zip ]]; then
   # No unzip on Windows runners' Git Bash: goat2_extract_zip (ensure-gh.sh) falls back to Windows' tar.exe.
   goat2_extract_zip "$ARCHIVE" "$PWD"

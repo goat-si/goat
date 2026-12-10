@@ -5,7 +5,7 @@ import {
   type OrchestrationV2ProjectedTurnItem,
   type OrchestrationV2TurnItem,
 } from "@goat/contracts";
-import type { ComputerUseRun } from "@goat/client-runtime/work-log/computer-use";
+import type { ComputerUseRun } from "@goat2/client/work-log";
 import * as Schema from "effect/Schema";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";

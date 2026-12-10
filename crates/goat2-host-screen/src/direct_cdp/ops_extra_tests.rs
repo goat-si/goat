@@ -23,13 +23,12 @@ async fn clear_storage_in_real_browser() {
     use goat2_contracts::screen_relay::{ScreenRelayThreadKey, ScreenTabRequest};
     use std::time::Duration;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::net::TcpListener;
     use tokio::time::Instant;
     if process::resolve_browser(None, None).is_none() {
         eprintln!("NOT RUN: no Chromium on this machine");
         return;
     }
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = crate::direct_cdp::test_support::page_listener().await;
     let port_number = listener.local_addr().unwrap().port();
     let server = tokio::spawn(async move {
         while let Ok((mut stream, _)) = listener.accept().await {

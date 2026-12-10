@@ -1,9 +1,6 @@
 import { useMemo } from "react";
 import { Text as RNText } from "react-native";
-import {
-  commandHighlightLanguage,
-  withVisibleControlCharacters,
-} from "@goat/client-runtime/work-log/command-label";
+import { commandHighlightLanguage, withVisibleControlCharacters } from "@goat2/client/work-log";
 
 import { AppText as Text } from "../../components/ui/AppText";
 import { highlightCommand, type HighlightedLines } from "../../lib/highlights";
