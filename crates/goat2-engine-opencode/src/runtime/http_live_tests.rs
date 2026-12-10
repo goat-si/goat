@@ -106,3 +106,35 @@ async fn event_streams_keep_their_head_and_strict_streams_refuse_other_media() {
         Err(HttpError::Status { status: 503, .. })
     ));
 }
+
+/// A refused connection never reached the server (definite, [HttpError::Connect]); a connection
+/// the server dropped after accepting the request may have been acted on ([HttpError::Interrupted]).
+#[tokio::test]
+async fn refused_and_dropped_connections_are_told_apart() {
+    let refused = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = refused.local_addr().unwrap().port();
+    drop(refused);
+    let http = Http::new(&format!("http://127.0.0.1:{port}"), None).unwrap();
+    assert!(matches!(
+        http.call(Request::post("/x")).await,
+        Err(HttpError::Connect)
+    ));
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        if let Ok((mut socket, _)) = listener.accept().await {
+            use tokio::io::AsyncReadExt;
+            let mut buffer = [0u8; 1024];
+            let _ = socket.read(&mut buffer).await;
+            drop(socket);
+        }
+    });
+    let http = Http::new(&format!("http://{address}"), None).unwrap();
+    let error = http.call(Request::post("/x")).await.unwrap_err();
+    assert!(matches!(error, HttpError::Interrupted), "{error:?}");
+    assert_eq!(
+        error.to_string(),
+        "The connection to the OpenCode server was interrupted."
+    );
+}

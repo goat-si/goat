@@ -30,6 +30,10 @@ pub(crate) enum HttpError {
     InvalidUrl,
     #[error("Couldn't reach the OpenCode server.")]
     Connect,
+    /// The connection failed after the request may have reached the server (reset, closed before
+    /// the answer): unlike [HttpError::Connect], the server may have acted on it.
+    #[error("The connection to the OpenCode server was interrupted.")]
+    Interrupted,
     #[error("The OpenCode server did not answer in time.")]
     Timeout,
     #[error("The OpenCode server answered HTTP {status}.")]
@@ -51,6 +55,7 @@ impl HttpError {
         match self {
             Self::InvalidUrl => "InvalidUrl",
             Self::Connect => "Connect",
+            Self::Interrupted => "Interrupted",
             Self::Timeout => "Timeout",
             Self::Status { .. } => "Status",
             Self::TooLarge => "TooLarge",
@@ -79,8 +84,10 @@ impl HttpError {
             Self::Redirect
         } else if error.is_decode() || error.is_body() {
             Self::Decode
-        } else {
+        } else if error.is_connect() {
             Self::Connect
+        } else {
+            Self::Interrupted
         }
     }
 }
