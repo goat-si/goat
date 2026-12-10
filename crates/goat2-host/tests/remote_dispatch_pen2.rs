@@ -4733,7 +4733,7 @@ async fn mixed_version_peer_without_lineage_capability_receives_strict_v1_launch
     *captured.lock().unwrap() = None;
     let bot_caller = create_bot_thread(&peer_a.host, &peer_a.fake, "bot-legacy").await;
     let bot_launch: ThreadLaunchArgs = serde_json::from_value(serde_json::json!({
-        "title":"Legacy Target Launch", "host":"peer-legacy", "botWorkKind":"coding"
+        "title":"Legacy Target Launch", "host":"peer-legacy", "botWorkKind":"coding", "scratch":true
     }))
     .unwrap();
     let denied = peer_a.host.thread_launch(&bot_caller, bot_launch).await;
