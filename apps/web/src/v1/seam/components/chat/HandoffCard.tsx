@@ -22,7 +22,6 @@ import {
 import { Badge } from "../../../components/ui/badge";
 import { Button } from "../../../components/ui/button";
 import { cn } from "../../../lib/utils";
-import { ProtectedSecretValue } from "./ProtectedSecretValue.tsx";
 
 export type HandoffResolveAction = "accept" | "cancel";
 
@@ -36,9 +35,6 @@ export interface HandoffCardProps {
   readonly layout?: "dock";
   readonly offline?: boolean;
   readonly location?: string | null;
-  /** Optional sensitive token/device code displayed behind the 4-layer protected reveal & copy guard. */
-  readonly sensitiveValue?: string | null;
-  readonly sensitiveLabel?: string | null;
   readonly onTakeOver?: () => Promise<void> | void;
   readonly onResolve?: (outcome: HandoffResolveAction) => Promise<void> | void;
 }
@@ -176,8 +172,6 @@ function HandoffCardContent({
   layout,
   offline = false,
   location,
-  sensitiveValue,
-  sensitiveLabel,
   onTakeOver,
   onResolve,
 }: HandoffCardProps) {
@@ -219,7 +213,6 @@ function HandoffCardContent({
   const apps = handoff.apps ?? [];
   const reasonText = handoff.reason.trim();
   const locationText = location?.trim() ?? "";
-  const sensitiveText = sensitiveValue?.trim() ?? "";
   const resultNote = feedback ?? (handoff.resultMessage?.trim() || null);
 
   return (
@@ -274,15 +267,6 @@ function HandoffCardContent({
             <p className="text-xs leading-relaxed text-muted-foreground">
               {reasonText}
             </p>
-          ) : null}
-
-          {isPending && sensitiveText.length > 0 ? (
-            <ProtectedSecretValue
-              value={sensitiveText}
-              label={sensitiveLabel ?? kindLabel}
-              allowCopy
-              disabled={offline || pendingAction !== null}
-            />
           ) : null}
 
           {handoff.computerUseForeground?.purpose ? (

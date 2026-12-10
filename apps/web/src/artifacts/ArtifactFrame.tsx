@@ -8,7 +8,11 @@ import { useLatestRef } from "../lib/useLatest.ts";
 //    taken (a document it navigates to never gets the bridge), and its second load closes the port for good,
 //  - a new version opens in a hidden frame and crossfades in once it has loaded, so the old one never blanks.
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ARTIFACT_IFRAME_PERMISSIONS_POLICY, scheduleDoubleRafReveal } from "@goat2/client";
+import {
+  ARTIFACT_IFRAME_PERMISSIONS_POLICY,
+  injectSandboxEgressLockdown,
+  scheduleDoubleRafReveal,
+} from "@goat2/client";
 import type { ArtifactRender } from "@goat2/contracts-rs";
 import type { HostClient } from "../host/client.ts";
 import { hostHttpBase } from "../host/hostHttpBase.ts";
@@ -107,7 +111,14 @@ export function attachHostedDocument(iframe: HTMLIFrameElement, document: Promis
     if (!data || data.type !== "goat.artifact.shell.ready") return;
     delivered = true;
     document.then(
-      (html) => { if (live) iframe.contentWindow?.postMessage({ type: "goat.artifact.document", html }, "*"); },
+      (html) => {
+        if (live) {
+          iframe.contentWindow?.postMessage(
+            { type: "goat.artifact.document", html: injectSandboxEgressLockdown(html) },
+            "*",
+          );
+        }
+      },
       (error: unknown) => { if (live) onError(error instanceof Error ? error.message : String(error)); },
     );
   };

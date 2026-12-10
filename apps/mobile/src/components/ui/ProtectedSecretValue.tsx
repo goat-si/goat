@@ -6,6 +6,7 @@ import { SymbolView } from "./AppSymbol";
 import { AppText as Text } from "./AppText";
 import { SecretRevealButton } from "./SecretRevealButton";
 import { useSecretReveal } from "./useSecretReveal";
+import { useSafeGT } from "../../i18n/safeGT";
 
 const MASKED_DISPLAY = "••••••••••••";
 const COPY_FEEDBACK_MS = 1800;
@@ -25,6 +26,7 @@ export interface ProtectedSecretValueProps {
  *   and `importantForAccessibility="no-hide-descendants"`), never interpolated into labels.
  */
 export function ProtectedSecretValue(props: ProtectedSecretValueProps) {
+  const gt = useSafeGT();
   const active = props.editable !== false && props.value.length > 0;
   const [revealed, toggleRevealed, revealMeta] = useSecretReveal(
     active,
@@ -32,34 +34,44 @@ export function ProtectedSecretValue(props: ProtectedSecretValueProps) {
   );
   const [copied, setCopied] = useState(false);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const copyInFlightRef = useRef(false);
+  const mountedRef = useRef(true);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
     };
   }, []);
 
-  const safeLabel = sanitizeAccessibleSecretLabel(props.label, "Sensitive value", props.value);
+  const safeLabel = sanitizeAccessibleSecretLabel(props.label, gt("Sensitive value"), props.value);
   const concealFromAx = shouldConcealFromAssistiveTree(revealed, props.value.length > 0);
   const copyDisabled = !active || !revealMeta.armed;
 
   const handleCopy = async () => {
-    if (copyDisabled) return;
+    if (copyDisabled || copyInFlightRef.current) return;
+    const snapshot = props.value;
+    copyInFlightRef.current = true;
     try {
       const [Clipboard, Haptics] = await Promise.all([
         import("expo-clipboard"),
         import("expo-haptics"),
       ]);
-      await Clipboard.setStringAsync(props.value);
+      if (!mountedRef.current) return;
+      await Clipboard.setStringAsync(snapshot);
+      if (!mountedRef.current) return;
       void Haptics.selectionAsync().catch(() => {});
       setCopied(true);
       if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
       copyTimerRef.current = setTimeout(() => {
-        setCopied(false);
+        if (mountedRef.current) setCopied(false);
         copyTimerRef.current = null;
       }, COPY_FEEDBACK_MS);
     } catch {
       // Clipboard write unavailable or refused.
+    } finally {
+      copyInFlightRef.current = false;
     }
   };
 
@@ -84,7 +96,7 @@ export function ProtectedSecretValue(props: ProtectedSecretValueProps) {
         </Text>
         {revealed ? (
           <Text tabular className="font-sans text-xs text-foreground-muted">
-            {`Hides in ${revealMeta.remainingAutoHideSeconds}s`}
+            {gt("Hides in {seconds}s", { seconds: revealMeta.remainingAutoHideSeconds })}
           </Text>
         ) : null}
       </View>
@@ -102,7 +114,7 @@ export function ProtectedSecretValue(props: ProtectedSecretValueProps) {
             hitSlop={6}
             accessibilityRole="button"
             accessibilityState={{ disabled: copyDisabled, busy: !revealMeta.armed }}
-            accessibilityLabel={copied ? "Copied" : "Copy sensitive value"}
+            accessibilityLabel={copied ? gt("Copied") : gt("Copy sensitive value")}
             className={
               copyDisabled
                 ? "size-10 items-center justify-center opacity-45"

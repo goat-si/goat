@@ -327,6 +327,11 @@ function SecretRequestCardContent({
       data-secret-request-status="pending"
       data-protected-secret={protectedSecret.phase}
       data-v2-item-type="secret_request"
+      onBlur={(event) => {
+        if (showSecret && !event.currentTarget.contains(event.relatedTarget as Node | null)) {
+          protectedSecret.mask();
+        }
+      }}
       onSubmit={handleFormSubmit}
       className={cn(
         "min-w-0 space-y-2.5 text-foreground",

@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 const harness = vi.hoisted(() => ({
   appState: [] as Array<(next: string) => void>,
   blur: [] as Array<() => void>,
+  focus: [] as Array<() => void>,
   copied: [] as string[],
 }));
 
@@ -44,8 +45,10 @@ vi.mock("react-native", () => ({
     </button>
   ),
   AppState: {
+    currentState: "active",
     addEventListener: (event: string, listener: (next: string) => void) => {
-      const list = event === "blur" ? harness.blur : harness.appState;
+      const list =
+        event === "blur" ? harness.blur : event === "focus" ? harness.focus : harness.appState;
       list.push(listener as never);
       return { remove: () => list.splice(list.indexOf(listener as never), 1) };
     },
@@ -105,6 +108,7 @@ import { ProtectedSecretValue } from "./ProtectedSecretValue";
 afterEach(() => {
   harness.appState.length = 0;
   harness.blur.length = 0;
+  harness.focus.length = 0;
   harness.copied.length = 0;
   vi.useRealTimers();
   vi.clearAllMocks();
@@ -169,7 +173,7 @@ describe("Mobile 4-layer protected secret controls", () => {
       });
       expect(input().type).toBe("password");
 
-      // Reveal again, then AppState background -> immediate mask + fresh 500ms re-arm.
+      // Reveal again, then AppState background -> immediate mask & arming suspended while backgrounded.
       await act(async () => {
         toggle().click();
       });
@@ -179,6 +183,46 @@ describe("Mobile 4-layer protected secret controls", () => {
       });
       expect(input().type).toBe("password");
       expect(toggle().disabled).toBe(true);
+
+      // Long backgrounding (5s) must NOT arm the control before returning to active foreground.
+      await act(async () => {
+        vi.advanceTimersByTime(5_000);
+      });
+      expect(toggle().disabled).toBe(true);
+
+      // Returning to active foreground starts a fresh 500ms settle (unarmed at 499ms, armed at 500ms).
+      await act(async () => {
+        harness.appState.forEach((listener) => listener("active"));
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(PROTECTED_SECRET_ARM_DELAY_MS - 1);
+      });
+      expect(toggle().disabled).toBe(true);
+      await act(async () => {
+        vi.advanceTimersByTime(1);
+      });
+      expect(toggle().disabled).toBe(false);
+
+      // Even while masked, Android window blur suspends arming until focus returns + 500ms.
+      await act(async () => {
+        harness.blur.forEach((listener) => listener());
+      });
+      expect(toggle().disabled).toBe(true);
+      await act(async () => {
+        vi.advanceTimersByTime(5_000);
+      });
+      expect(toggle().disabled).toBe(true);
+      await act(async () => {
+        harness.focus.forEach((listener) => listener());
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(PROTECTED_SECRET_ARM_DELAY_MS - 1);
+      });
+      expect(toggle().disabled).toBe(true);
+      await act(async () => {
+        vi.advanceTimersByTime(1);
+      });
+      expect(toggle().disabled).toBe(false);
     } finally {
       await act(async () => root.unmount());
     }

@@ -66,8 +66,10 @@ export function isBlockedSandboxEgressUrl(rawUrl: string): boolean {
  */
 export const SANDBOX_EGRESS_LOCKDOWN_SNIPPET = [
   '(function(){"use strict";',
+  'if(window.__goatSandboxEgressLocked)return;',
   'var def=Object.defineProperty,refApply=Reflect.apply;',
   'function lock(obj,key,val){if(!obj)return;try{delete obj[key];}catch(_e){}try{def(obj,key,{value:val,writable:false,configurable:false,enumerable:false});}catch(_e){}}',
+  'lock(window,"__goatSandboxEgressLocked",true);',
   'function isBlockedUrl(raw){var s=String(raw==null?"":raw).replace(/[\\u0000-\\u0020]+/g,"").toLowerCase();return s.indexOf("//")===0||/^(?:https?:|wss?:)/.test(s);}',
   'var blockedGlobals=["RTCPeerConnection","webkitRTCPeerConnection","mozRTCPeerConnection","RTCDataChannel","Worker","SharedWorker","WebSocket","EventSource"];',
   'for(var i=0;i<blockedGlobals.length;i++){lock(window,blockedGlobals[i],undefined);}',
@@ -77,6 +79,30 @@ export const SANDBOX_EGRESS_LOCKDOWN_SNIPPET = [
   'if(typeof window.XMLHttpRequest==="function"&&window.XMLHttpRequest.prototype&&typeof window.XMLHttpRequest.prototype.open==="function"){var origOpen=window.XMLHttpRequest.prototype.open;lock(window.XMLHttpRequest.prototype,"open",function(method,url){if(isBlockedUrl(url)){throw new TypeError("Sandbox network egress blocked");}return refApply(origOpen,this,arguments);});}',
   '})();',
 ].join("");
+
+/**
+ * Prepends the runtime-idempotent zero-exfil lockdown script right after any leading
+ * `<!doctype ...>` (preserving standards mode) so author scripts inside untrusted artifact
+ * documents cannot invoke WebRTC, Workers, WebSocket, EventSource, sendBeacon, or network fetch/XHR.
+ * Always injects unconditionally (never trusts substring markers in untrusted HTML); repeated
+ * execution is a safe runtime no-op via the non-configurable `__goatSandboxEgressLocked` guard.
+ */
+export function injectSandboxEgressLockdown(html: string): string {
+  if (typeof html !== "string") {
+    return html;
+  }
+  const scriptTag = `<script>${SANDBOX_EGRESS_LOCKDOWN_SNIPPET}</script>`;
+  const trimmed = html.replace(/^[\uFEFF \t\r\n]+/, "");
+  const lead = html.length - trimmed.length;
+  if (trimmed.slice(0, 9).toLowerCase() === "<!doctype") {
+    const end = trimmed.indexOf(">");
+    if (end !== -1) {
+      const at = lead + end + 1;
+      return html.slice(0, at) + scriptTag + html.slice(at);
+    }
+  }
+  return scriptTag + html;
+}
 
 export type AnimationFrameCallback = (timestamp: number) => void;
 

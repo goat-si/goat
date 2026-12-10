@@ -168,6 +168,28 @@ pub fn frame_headers(ancestor: &FrameAncestor) -> Vec<(&'static str, String)> {
     ]
 }
 
+/// Zero-exfil runtime lockdown script prepended to every rendered artifact HTML document ahead of
+/// author code. Neutralizes WebRTC, Workers, WebSocket, EventSource, sendBeacon, serviceWorker,
+/// mediaDevices, window.open, and network fetch/XHR egress while keeping inline data:/blob: and
+/// MessageChannel/postMessage storage bridges intact. Idempotent via `__goatSandboxEgressLocked`.
+pub fn egress_lockdown_bootstrap() -> &'static str {
+    concat!(
+        "<script>(function(){\"use strict\";",
+        "if(window.__goatSandboxEgressLocked)return;",
+        "var def=Object.defineProperty,refApply=Reflect.apply;",
+        "function lock(obj,key,val){if(!obj)return;try{delete obj[key];}catch(_e){}try{def(obj,key,{value:val,writable:false,configurable:false,enumerable:false});}catch(_e){}}",
+        "lock(window,\"__goatSandboxEgressLocked\",true);",
+        "function isBlockedUrl(raw){var s=String(raw==null?\"\":raw).replace(/[\\u0000-\\u0020]+/g,\"\").toLowerCase();return s.indexOf(\"//\")===0||/^(?:https?:|wss?:)/.test(s);}",
+        "var blockedGlobals=[\"RTCPeerConnection\",\"webkitRTCPeerConnection\",\"mozRTCPeerConnection\",\"RTCDataChannel\",\"Worker\",\"SharedWorker\",\"WebSocket\",\"EventSource\"];",
+        "for(var i=0;i<blockedGlobals.length;i++){lock(window,blockedGlobals[i],undefined);}",
+        "lock(window,\"open\",function(){return null;});",
+        "if(typeof navigator!==\"undefined\"&&navigator){lock(navigator,\"serviceWorker\",undefined);lock(navigator,\"mediaDevices\",undefined);lock(navigator,\"sendBeacon\",function(){return false;});}",
+        "if(typeof window.fetch===\"function\"){var origFetch=window.fetch;lock(window,\"fetch\",function(input,init){var u=typeof input===\"string\"?input:(input&&typeof input===\"object\"&&\"url\" in input?input.url:String(input));if(isBlockedUrl(u)){return Promise.reject(new TypeError(\"Sandbox network egress blocked\"));}return refApply(origFetch,this,[input,init]);});}",
+        "if(typeof window.XMLHttpRequest===\"function\"&&window.XMLHttpRequest.prototype&&typeof window.XMLHttpRequest.prototype.open===\"function\"){var origOpen=window.XMLHttpRequest.prototype.open;lock(window.XMLHttpRequest.prototype,\"open\",function(method,url){if(isBlockedUrl(url)){throw new TypeError(\"Sandbox network egress blocked\");}return refApply(origOpen,this,arguments);});}",
+        "})();</script>"
+    )
+}
+
 /// The `window.goat.storage` bootstrap put at the start of a frame whose handle grants storage.
 /// It runs before any of the artifact's own script: it makes one `MessageChannel`, keeps one end
 /// and sends the other to its parent at the exact shell origin with its hello, so the port belongs
@@ -589,9 +611,15 @@ impl ArtifactRenderService {
             }
             Source::Verified { text } => text.to_string(),
         };
+        let lockdown = egress_lockdown_bootstrap();
         let html = match &claim.bootstrap {
-            Some(origin) => with_bootstrap(&text, &storage_bootstrap(origin)),
-            None => text,
+            Some(origin) => {
+                let mut combined = String::with_capacity(lockdown.len() + 1024);
+                combined.push_str(lockdown);
+                combined.push_str(&storage_bootstrap(origin));
+                with_bootstrap(&text, &combined)
+            }
+            None => with_bootstrap(&text, lockdown),
         };
         Ok((html, claim.ancestor))
     }

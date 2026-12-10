@@ -7,7 +7,7 @@ import { EnvironmentId, ThreadId, TurnItemId, type Handoff } from "@goat/contrac
 import { PROTECTED_SECRET_ARM_DELAY_MS, PROTECTED_SECRET_AUTO_HIDE_MS } from "@goat2/client";
 import { setWebLocaleForTest } from "../../../../i18n/index.ts";
 import { HandoffCard } from "./HandoffCard.tsx";
-import { ProtectedSecretValue } from "./ProtectedSecretValue.tsx";
+import { ProtectedSecretValue } from "../../../../components/ProtectedSecretValue.tsx";
 import { SecretRequestCard, type SecretRequestTurnItem } from "./SecretRequestCard.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -153,7 +153,7 @@ describe("4-layer protected secret & handoff UI (Web)", () => {
     });
     expect(input.type).toBe("password");
 
-    // Reveal again, then blur window -> immediate re-mask AND fresh 500ms re-arm.
+    // Reveal again, then blur window -> immediate re-mask AND suspended arming while blurred!
     act(() => {
       container.querySelector<HTMLButtonElement>('button[aria-label="Show secret"]')!.click();
     });
@@ -163,19 +163,65 @@ describe("4-layer protected secret & handoff UI (Web)", () => {
       window.dispatchEvent(new Event("blur"));
     });
     expect(input.type).toBe("password");
-    const showAfterBlur = container.querySelector<HTMLButtonElement>('button[aria-label="Show secret"]')!;
-    expect(showAfterBlur.disabled).toBe(true);
-    expect(showAfterBlur.getAttribute("data-protected-arming")).toBe("true");
+    const showAfterBlur = () =>
+      container.querySelector<HTMLButtonElement>('button[aria-label="Show secret"]')!;
+    expect(showAfterBlur().disabled).toBe(true);
+    expect(showAfterBlur().getAttribute("data-protected-arming")).toBe("true");
 
-    // After 500ms settle, reveal again and trigger document visibilitychange -> hidden.
+    // Staying blurred for 5s must NOT arm the button in the background.
     act(() => {
-      vi.advanceTimersByTime(PROTECTED_SECRET_ARM_DELAY_MS);
+      vi.advanceTimersByTime(5_000);
+    });
+    expect(showAfterBlur().disabled).toBe(true);
+    expect(showAfterBlur().getAttribute("data-protected-arming")).toBe("true");
+
+    // Returning focus starts a fresh 500ms settle (still unarmed at 499ms, armed at 500ms).
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
     });
     act(() => {
-      container.querySelector<HTMLButtonElement>('button[aria-label="Show secret"]')!.click();
+      vi.advanceTimersByTime(PROTECTED_SECRET_ARM_DELAY_MS - 1);
+    });
+    expect(showAfterBlur().disabled).toBe(true);
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(showAfterBlur().disabled).toBe(false);
+
+    // Even when already masked, backgrounding via visibilitychange and returning requires a fresh 500ms settle.
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      value: "hidden",
+    });
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(showAfterBlur().disabled).toBe(true);
+    act(() => {
+      vi.advanceTimersByTime(5_000);
+    });
+    expect(showAfterBlur().disabled).toBe(true);
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      value: "visible",
+    });
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    act(() => {
+      vi.advanceTimersByTime(PROTECTED_SECRET_ARM_DELAY_MS - 1);
+    });
+    expect(showAfterBlur().disabled).toBe(true);
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(showAfterBlur().disabled).toBe(false);
+
+    // Reveal again and trigger document visibilitychange -> hidden to verify instant re-mask.
+    act(() => {
+      showAfterBlur().click();
     });
     expect(input.type).toBe("text");
-
     Object.defineProperty(document, "visibilityState", {
       configurable: true,
       value: "hidden",
@@ -232,7 +278,6 @@ describe("4-layer protected secret & handoff UI (Web)", () => {
           environmentId={ENV_ID}
           handoff={makeSensitiveHandoff()}
           inherited={false}
-          sensitiveValue={tokenValue}
           onResolve={onResolve}
         />
       </div>,

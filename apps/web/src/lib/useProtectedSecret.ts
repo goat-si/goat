@@ -62,6 +62,9 @@ export function useProtectedSecret(
   const [state, setState] = useState<ProtectedSecretState>(() =>
     createProtectedSecretState(Date.now(), { armDelayMs, autoHideMs }),
   );
+  const [surfaceFocused, setSurfaceFocused] = useState<boolean>(() =>
+    typeof document === "undefined" ? true : document.visibilityState !== "hidden",
+  );
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
   // oxlint-disable-next-line goat/react-effect-budget -- Re-arms the 500ms clickjacking guard when a protected secret surface becomes active or deactivates.
@@ -71,9 +74,9 @@ export function useProtectedSecret(
     setState(createProtectedSecretState(now, { armDelayMs, autoHideMs }));
   }, [active, armDelayMs, autoHideMs]);
 
-  // oxlint-disable-next-line goat/react-effect-budget -- Schedules the 500ms clickjacking-defense arming timer whenever the guard is in the arming phase.
+  // oxlint-disable-next-line goat/react-effect-budget -- Schedules the 500ms clickjacking-defense arming timer only while the surface is actively visible and focused.
   useEffect(() => {
-    if (!active || state.phase !== "arming") return;
+    if (!active || !surfaceFocused || state.phase !== "arming") return;
     const delay = remainingArmDelayMs(state, Date.now());
     const timer = setTimeout(() => {
       const now = Date.now();
@@ -81,7 +84,7 @@ export function useProtectedSecret(
       setState((prev) => armProtectedSecret(prev, now));
     }, delay);
     return () => clearTimeout(timer);
-  }, [active, state.phase, state.armedAtMs]);
+  }, [active, surfaceFocused, state.phase, state.armedAtMs]);
 
   // oxlint-disable-next-line goat/react-effect-budget -- Runs the 60s auto-hide timeout and 1s countdown ticker only while a secret is actively revealed.
   useEffect(() => {
@@ -107,10 +110,23 @@ export function useProtectedSecret(
     };
   }, [active, state.revealed, state.autoHideAtMs]);
 
-  // oxlint-disable-next-line goat/react-effect-budget -- Immediately masks and re-arms revealed secrets on window blur or backgrounding (visibilitychange).
+  // oxlint-disable-next-line goat/react-effect-budget -- Immediately masks and suspends arming on window blur/hide, and starts a fresh 500ms arming settle only after active visible focus returns.
   useEffect(() => {
     if (!active || typeof window === "undefined") return;
+    let focused = typeof document === "undefined" ? true : document.visibilityState !== "hidden";
+    setSurfaceFocused(focused);
     const handleConceal = () => {
+      focused = false;
+      setSurfaceFocused(false);
+      const now = Date.now();
+      setNowMs(now);
+      setState((prev) => maskProtectedSecret(prev, now, { rearm: true }));
+    };
+    const handleReturn = () => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      if (focused) return;
+      focused = true;
+      setSurfaceFocused(true);
       const now = Date.now();
       setNowMs(now);
       setState((prev) => maskProtectedSecret(prev, now, { rearm: true }));
@@ -118,28 +134,32 @@ export function useProtectedSecret(
     const handleVisibility = () => {
       if (typeof document !== "undefined" && document.visibilityState === "hidden") {
         handleConceal();
+      } else {
+        handleReturn();
       }
     };
     window.addEventListener("blur", handleConceal);
+    window.addEventListener("focus", handleReturn);
     if (typeof document !== "undefined") {
       document.addEventListener("visibilitychange", handleVisibility);
     }
     return () => {
       window.removeEventListener("blur", handleConceal);
+      window.removeEventListener("focus", handleReturn);
       if (typeof document !== "undefined") {
         document.removeEventListener("visibilitychange", handleVisibility);
       }
     };
   }, [active]);
 
-  const armed = active && state.phase !== "arming";
-  const revealed = active && state.revealed;
+  const armed = active && surfaceFocused && state.phase !== "arming";
+  const revealed = active && surfaceFocused && state.revealed;
   const remainingAutoHideSeconds = revealed
     ? Math.max(1, Math.ceil(remainingAutoHideMs(state, nowMs) / 1000))
     : 0;
 
   const toggleReveal = () => {
-    if (!active) return;
+    if (!active || !surfaceFocused) return;
     const now = Date.now();
     setNowMs(now);
     setState((prev) => {
@@ -156,14 +176,14 @@ export function useProtectedSecret(
   };
 
   const copyProtectedValue = (value: string): Promise<boolean> => {
-    if (!active || !isProtectedActionArmed(state, Date.now())) {
+    if (!active || !surfaceFocused || !isProtectedActionArmed(state, Date.now())) {
       return Promise.resolve(false);
     }
     return writeProtectedClipboard(value);
   };
 
   return {
-    phase: active ? state.phase : "masked",
+    phase: !active ? "masked" : !surfaceFocused ? "arming" : state.phase,
     armed,
     revealed,
     remainingAutoHideSeconds,

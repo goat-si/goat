@@ -3,6 +3,7 @@ import {
   ARTIFACT_IFRAME_PERMISSIONS_POLICY,
   SANDBOX_BLOCKED_EGRESS_SCHEMES,
   SANDBOX_EGRESS_LOCKDOWN_SNIPPET,
+  injectSandboxEgressLockdown,
   isBlockedSandboxEgressUrl,
   scheduleDoubleRafReveal,
   type AnimationFrameCallback,
@@ -111,6 +112,24 @@ describe("sandboxHardening (@goat2/client)", () => {
     xhr.open("GET", "data:text/plain,ok");
     xhr.open("GET", "blob:null/xyz");
     expect(xhrCalls).toEqual(["data:text/plain,ok", "blob:null/xyz"]);
+    expect(windowObj.__goatSandboxEgressLocked).toBe(true);
+    // Re-running the snippet is idempotent and does not throw.
+    expect(() => runSnippet(windowObj, windowObj.navigator)).not.toThrow();
+  });
+
+  it("injects the lockdown script after <!doctype> unconditionally so untrusted HTML markers cannot bypass it", () => {
+    const withDoctype = injectSandboxEgressLockdown("\n<!DOCTYPE html><html><body>hi</body></html>");
+    expect(withDoctype.startsWith("\n<!DOCTYPE html><script>")).toBe(true);
+    expect(withDoctype).toContain("__goatSandboxEgressLocked");
+    expect(withDoctype.endsWith("<html><body>hi</body></html>")).toBe(true);
+    // An adversarial HTML comment mentioning the runtime marker MUST NOT bypass injection.
+    const adversarial = "<!doctype html><!-- __goatSandboxEgressLocked --><script>evil()</script>";
+    const hardened = injectSandboxEgressLockdown(adversarial);
+    expect(hardened.startsWith(`<!doctype html><script>${SANDBOX_EGRESS_LOCKDOWN_SNIPPET}</script>`)).toBe(true);
+
+    const fragment = injectSandboxEgressLockdown("<p>hi</p>");
+    expect(fragment.startsWith("<script>")).toBe(true);
+    expect(fragment.endsWith("<p>hi</p>")).toBe(true);
   });
 
   it("defers reveal across two animation frames and cancels cleanly when unmounted early", () => {
