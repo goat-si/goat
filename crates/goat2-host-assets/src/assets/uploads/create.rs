@@ -551,7 +551,12 @@ impl AttachmentUploads {
                 })?;
         }
         #[cfg(test)]
-        if let Some(hold) = self.publish_hold.lock().expect("hold").clone() {
+        if let Some(hold) = self
+            .publish_hold
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+        {
             hold.wait();
         }
         let lock = self.thread_lock(thread_id);

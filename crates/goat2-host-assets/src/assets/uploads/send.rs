@@ -303,7 +303,11 @@ impl AttachmentUploads {
 
     /// Steps of a binding, for [Self::fail_binding_for_tests].
     fn failpoint(&self, step: BindStep) -> Result<(), BindFailed> {
-        match *self.bind_failpoint.lock().expect("failpoint") {
+        match *self
+            .bind_failpoint
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        {
             Some((at, crash)) if at == step => Err(if crash {
                 BindFailed::Crashed
             } else {
@@ -464,7 +468,11 @@ impl AttachmentUploads {
             return;
         }
         let draft = draft_id();
-        let hold = self.settle_hold.lock().expect("hold")[usize::from(written)].clone();
+        let hold = self
+            .settle_hold
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)[usize::from(written)]
+        .clone();
         if let Some(hold) = &hold {
             hold.wait();
         }
@@ -601,7 +609,10 @@ impl AttachmentUploads {
     #[doc(hidden)]
     pub fn hold_settles_for_tests(&self, written: bool) -> SettleHold {
         let hold = SettleHold::default();
-        self.settle_hold.lock().expect("hold")[usize::from(written)] = Some(hold.clone());
+        self.settle_hold
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)[usize::from(written)] =
+            Some(hold.clone());
         hold
     }
 
@@ -623,11 +634,18 @@ impl AttachmentUploads {
     /// the input's write fail).
     #[doc(hidden)]
     pub fn after_next_mark_for_tests(&self, f: impl FnOnce() + Send + 'static) {
-        *self.after_mark.lock().expect("after mark") = Some(Box::new(f));
+        *self
+            .after_mark
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Box::new(f));
     }
 
     pub fn run_after_mark_for_tests(&self) {
-        let f = self.after_mark.lock().expect("after mark").take();
+        let f = self
+            .after_mark
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
         if let Some(f) = f {
             f();
         }
@@ -637,7 +655,10 @@ impl AttachmentUploads {
     /// undone, as if the process died) or as a storage error would (undone at once).
     #[doc(hidden)]
     pub fn fail_binding_for_tests(&self, step: Option<(BindStep, bool)>) {
-        *self.bind_failpoint.lock().expect("failpoint") = step;
+        *self
+            .bind_failpoint
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = step;
     }
 
     /// A draft's bytes into a thread's blobs under the same name, without replacing anything: a

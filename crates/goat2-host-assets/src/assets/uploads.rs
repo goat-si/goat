@@ -419,30 +419,54 @@ type HoldState = (bool, usize, usize);
 impl SettleHold {
     /// Settles waiting at the gate now.
     pub fn waiting(&self) -> usize {
-        self.0.0.lock().expect("hold").1
+        self.0
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .1
     }
 
     /// Settles that passed the gate and finished.
     pub fn done(&self) -> usize {
-        self.0.0.lock().expect("hold").2
+        self.0
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .2
     }
 
     pub fn release(&self) {
-        self.0.0.lock().expect("hold").0 = true;
+        self.0
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .0 = true;
         self.0.1.notify_all();
     }
 
     fn wait(&self) {
-        let mut state = self.0.0.lock().expect("hold");
+        let mut state = self
+            .0
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         state.1 += 1;
         while !state.0 {
-            state = self.0.1.wait(state).expect("hold");
+            state = self
+                .0
+                .1
+                .wait(state)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
         }
         state.1 -= 1;
     }
 
     fn finished(&self) {
-        self.0.0.lock().expect("hold").2 += 1;
+        self.0
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .2 += 1;
     }
 }
 
