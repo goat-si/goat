@@ -87,3 +87,22 @@ Cut 2C block), `docs/v1-lift-inventory.md` (regenerated). After the merge `pnpm 
 `check-ratchets` (298/300, 0/0, 0/0), `check:parity`, `check-discipline` and `v1-lift.py --check` pass again.
 `src/lib/markdownMedia.test.ts` (from #5115) fails 5 cases on this Windows machine on untouched `origin/goat2` too.
 
+## Repo Hygiene fix and merge with goat2 95af614366 (#5121)
+
+Repo Hygiene runs `node --test scripts/mobile-paired-e2e.test.ts` with bare Node and no `node_modules`. The script
+imported `packages/v1/shared/src/mobileAppIdentity.ts` by path, which now re-exports `@goat2/client`, so it threw
+`ERR_MODULE_NOT_FOUND: Cannot find package '@goat2/client'`. `apps/mobile/app.config.ts` had the same exposure: Expo
+loads it with `require()`, which cannot resolve `@goat2/client`'s import-only export condition. The four path imports
+(`scripts/mobile-paired-e2e.ts`, `scripts/mobile-testflight.ts` and its test, `apps/mobile/app.config.ts`) now point at
+`packages/goat2-client/src/shared/<module>.ts`, whose files import only relative paths.
+
+Proof: a `git archive` of `scripts` and `packages/goat2-client` into a folder with no `node_modules` runs
+`node --test scripts/mobile-paired-e2e.test.ts` (24 tests; the same 3 Windows-only failures as untouched
+`origin/goat2`: symlink, SIGTERM and path tests), where the previous head fails with `ERR_MODULE_NOT_FOUND`.
+`pnpm exec expo config --type public` loads the config (GOAT 2, scheme goat2, `si.goat.goat2.mobile`). A static
+import-closure scan of the Repo Hygiene node suites finds no bare specifier besides `node:`.
+
+`origin/goat2` then moved 5 commits (#5121 deleted 13 v1 packages); the merge conflicted only in
+`docs/v1-lift-inventory.md` (regenerated, `v1-lift.py --check` 0 problems). `check-ratchets` passes
+(`ts-orphan-exports-and-stubs` 302/302 under the ceiling #5121 set, 0/0 impure imports, 0/0 non-null).
+
