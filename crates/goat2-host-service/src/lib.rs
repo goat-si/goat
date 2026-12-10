@@ -10,6 +10,7 @@
 
 pub mod config;
 pub mod decommission;
+pub mod group_feed;
 pub mod host_process;
 pub(crate) mod lock_retry;
 #[cfg(any(target_os = "macos", target_os = "linux"))]

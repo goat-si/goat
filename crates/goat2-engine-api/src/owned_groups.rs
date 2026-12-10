@@ -14,7 +14,8 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
-type Listener = Arc<dyn Fn() + Send + Sync>;
+/// Called after every change; returns whether it recorded the groups now registered.
+type Listener = Arc<dyn Fn() -> bool + Send + Sync>;
 type IdentityReader = fn(i32) -> Option<String>;
 
 #[derive(Default)]
@@ -39,7 +40,8 @@ pub fn set_identity_reader(reader: IdentityReader) {
     let _ = identity_reader().set(reader);
 }
 
-fn notify() {
+/// Runs every listener; false when any of them could not record the change.
+fn notify() -> bool {
     // Listeners run outside the lock: they read snapshot() again. They run before register()
     // returns, so a listener that writes the record makes it durable before the caller goes on.
     let listeners: Vec<Listener> = registry()
@@ -49,9 +51,11 @@ fn notify() {
         .values()
         .cloned()
         .collect();
+    let mut recorded = true;
     for listener in listeners {
-        listener();
+        recorded &= listener();
     }
+    recorded
 }
 
 /// A registered process group; dropping it removes the group from the record.
@@ -75,17 +79,43 @@ impl Drop for OwnedGroup {
             .expect("owned groups")
             .groups
             .remove(&self.id);
-        notify();
+        let _ = notify();
+    }
+}
+
+/// Why a group could not be put on record. The caller must end the child it started: running
+/// unrecorded, it would outlive a host that is SIGKILLed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NotRecorded {
+    /// The pgid names no real group (0, 1, negative) or the child has no pid any more.
+    NoGroup,
+    /// The identity reader is installed and found no live leader for the group.
+    NoIdentity,
+    /// A listener (the host's `host.json` writer) could not record it.
+    NotWritten,
+}
+
+impl std::fmt::Display for NotRecorded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::NoGroup => "no process group to record",
+            Self::NoIdentity => "the process group leader is gone",
+            Self::NotWritten => "the process group could not be written to host.json",
+        })
     }
 }
 
 /// Records the process group `pgid` (the pid of a child started with `process_group(0)`) for as
-/// long as the returned guard lives. `None` for a pgid that names no real group (0, 1, negative).
-pub fn register(pgid: i32) -> Option<OwnedGroup> {
+/// long as the returned guard lives. Every listener has recorded it when this returns `Ok`; on
+/// `Err` nothing stays registered.
+pub fn register(pgid: i32) -> Result<OwnedGroup, NotRecorded> {
     if pgid <= 1 {
-        return None;
+        return Err(NotRecorded::NoGroup);
     }
-    let identity = identity_reader().get().and_then(|read| read(pgid));
+    let identity = match identity_reader().get() {
+        Some(read) => Some(read(pgid).ok_or(NotRecorded::NoIdentity)?),
+        None => None,
+    };
     let id = {
         let mut reg = registry().lock().expect("owned groups");
         reg.next += 1;
@@ -93,19 +123,23 @@ pub fn register(pgid: i32) -> Option<OwnedGroup> {
         reg.groups.insert(id, (pgid, identity));
         id
     };
-    notify();
-    Some(OwnedGroup { id, pgid })
+    let group = OwnedGroup { id, pgid };
+    if notify() {
+        Ok(group)
+    } else {
+        drop(group);
+        Err(NotRecorded::NotWritten)
+    }
 }
 
-/// Records the group a just-spawned `child` leads (Unix; elsewhere there are no groups to record).
-pub fn register_child(child: &tokio::process::Child) -> Option<OwnedGroup> {
+/// Records the group a just-spawned `child` leads. `Ok(None)` off Unix, where there are no groups
+/// to record (a job object ends the tree there).
+pub fn register_child(child: &tokio::process::Child) -> Result<Option<OwnedGroup>, NotRecorded> {
     if cfg!(unix) {
-        child
-            .id()
-            .and_then(|pid| i32::try_from(pid).ok())
-            .and_then(register)
+        let pid = child.id().and_then(|pid| i32::try_from(pid).ok());
+        register(pid.ok_or(NotRecorded::NoGroup)?).map(Some)
     } else {
-        None
+        Ok(None)
     }
 }
 
@@ -127,7 +161,8 @@ pub fn pgids() -> Vec<i32> {
     snapshot().into_iter().map(|(pgid, _)| pgid).collect()
 }
 
-/// Calls `listener` after every change; dropping the subscription stops it.
+/// Calls `listener` after every change (it returns whether it recorded it); dropping the
+/// subscription stops it.
 #[must_use = "the listener is removed when this subscription is dropped"]
 pub struct Subscription(u64);
 
@@ -141,7 +176,7 @@ impl Drop for Subscription {
     }
 }
 
-pub fn subscribe(listener: impl Fn() + Send + Sync + 'static) -> Subscription {
+pub fn subscribe(listener: impl Fn() -> bool + Send + Sync + 'static) -> Subscription {
     let mut reg = registry().lock().expect("owned groups");
     reg.next += 1;
     let id = reg.next;
@@ -155,6 +190,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     // Other tests in this binary may hold groups too: assertions look at this test's own pgids.
+    // One test: a refusing listener is process-wide and would fail registrations elsewhere.
     #[test]
     fn a_group_is_recorded_while_its_guard_lives_and_listeners_hear_each_change() {
         let heard = Arc::new(AtomicUsize::new(0));
@@ -162,9 +198,12 @@ mod tests {
             let heard = heard.clone();
             move || {
                 heard.fetch_add(1, Ordering::SeqCst);
+                true
             }
         });
-        assert!(register(0).is_none() && register(1).is_none() && register(-5).is_none());
+        for bad in [0, 1, -5] {
+            assert_eq!(register(bad).err(), Some(NotRecorded::NoGroup));
+        }
         let a = register(910_001).expect("group a");
         let b = register(910_002).expect("group b");
         let again = register(910_001).expect("same group twice");
@@ -194,5 +233,14 @@ mod tests {
             before,
             "no calls after unsubscribing"
         );
+
+        // A listener that could not record the group fails the registration, and nothing stays
+        // registered: the caller ends the child instead of running it unrecorded.
+        let refuse = subscribe(|| false);
+        assert_eq!(register(910_004).err(), Some(NotRecorded::NotWritten));
+        assert!(!pgids().contains(&910_004));
+        drop(refuse);
+        let d = register(910_004).expect("recorded once the writer works again");
+        drop(d);
     }
 }

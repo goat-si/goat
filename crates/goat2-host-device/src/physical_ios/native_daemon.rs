@@ -480,10 +480,18 @@ impl NativeDaemon {
                 goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())
             })
             .map_err(|e| unavailable(format!("failed to start agent-iphone: {e}")))?;
-        let group = goat2_engine_api::owned_groups::register_child(&child);
-
-        match self.await_ready(&mut child).await {
-            Ok((endpoint, drain)) => Ok(Running {
+        // On record before it is used; if it cannot be, it does not run (A9).
+        let ready = match goat2_engine_api::owned_groups::register_child(&child) {
+            Ok(group) => self
+                .await_ready(&mut child)
+                .await
+                .map(|ready| (ready, group)),
+            Err(e) => Err(unavailable(format!(
+                "agent-iphone stopped: its process group could not be recorded for cleanup ({e})"
+            ))),
+        };
+        match ready {
+            Ok(((endpoint, drain), group)) => Ok(Running {
                 child,
                 tree,
                 endpoint,

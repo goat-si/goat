@@ -539,7 +539,9 @@ async fn start_inner(
     };
     write_host_json(&host_json, &base).map_err(|e| format!("host.json: {e}"))?;
     let snapshots = Arc::new(HostJsonSnapshots::new(host_json.clone(), base));
-    let owned_groups = group_feed::start(&host, snapshots.clone());
+    let (group_feed, owned_groups) =
+        goat2_host_service::group_feed::GroupFeed::start(snapshots.clone());
+    host.on_engine_groups(move |_seq, groups| group_feed.engines(groups));
 
     let (gateway_router, gateway_store) =
         crate::gateway::production(&host, ui_token.clone()).map_err(|e| format!("gateway: {e}"))?;
@@ -833,7 +835,6 @@ pub fn with_tcp_nodelay(
     listener.tap_io(enable_tcp_nodelay as fn(&mut tokio::net::TcpStream))
 }
 
-mod group_feed;
 mod open_files;
 mod start_support;
 pub use open_files::*;

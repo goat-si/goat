@@ -41,10 +41,20 @@ Baseline `origin/goat2` `f48419252fd` (2026-12-10).
   start (header hash) and on every read (per-file blocks); `scripts/prove-electron-fuses.ts` shows both refusals. The
   helper folders beside it are covered by the macOS code signature's sealed resources.
 - **A9:** children with no way to notice a dead host register their process group in
-  `crates/goat2-engine-api/src/owned_groups.rs`. `crates/goat2-host/src/server/group_feed.rs` writes them into
+  `crates/goat2-engine-api/src/owned_groups.rs`. `crates/goat2-host-service/src/group_feed.rs` writes them into
   `host.json` `engineGroups` beside the engine sessions, so the app SIGKILLs them right after a host it had to SIGKILL
   (identity checked) and the next host start kills leftovers (`kill_leftovers`). Registered: the shared phone daemon
-  and the speech engine. Host-core is unchanged (ratchet headroom 12 lines).
+  and the speech engine. The feed lives in `goat2-host-service` beside `HostJsonSnapshots`: `goat2-host-core` is
+  unchanged (12 lines of ratchet headroom) and the `goat2-host` facade shrinks (its line ratchet only goes down).
+- **Review R1 (Terra xhigh, REQUEST CHANGES, 2 P1 + 1 P2), fixed in the same branch:** an owned group carries the
+  identity read at registration, while its leader is still the caller's unreaped child, and the feed never reads it
+  again (a pid reused after the leader is reaped is never recorded under a stranger's identity). An owned-group change
+  is written to `host.json` before `register()` returns, so a helper is on record before it is used. The proof
+  script never counts a failed spawn as a refusal and has unfused controls for every refusal case.
+- **Review R2 (Terra xhigh, REQUEST CHANGES):** a record that cannot be written (disk full, permissions, a host
+  already shutting down) or a leader with no readable identity now fails `register()`; the phone daemon and the speech
+  engine are then ended at once and their start fails, instead of running unrecorded. Not fixed: a host SIGKILLed in
+  the moment between the spawn and that write (see Open Gaps).
 
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
@@ -52,11 +62,11 @@ Baseline `origin/goat2` `f48419252fd` (2026-12-10).
 | `goat2_p4-f2-fuses-asar-orphan-quit` | P4-F2-B1-Fuses | B1 proof, macOS fuse/ASAR verification, build gates, A9 groups | see PR (2026-12-10) |
 
 ## Verification Proofs
-- Observed now, `node scripts/prove-electron-fuses.ts --electron-app <Electron 45.5.0.app> --work <scratch>`: 11/11
+- Observed now, `node scripts/prove-electron-fuses.ts --electron-app <Electron 45.5.0.app> --work <scratch>`: 13/13
   cases pass. Release policy: the app starts from `app.asar`; helper launch runs as Node; `NODE_OPTIONS=--require`
   and `--inspect=0` are ignored; a swapped `app.asar` (SIGTRAP), a changed payload (exit 1) and a loose
   `Resources/app` (exit 1) are refused. RunAsNode off: the helper launch starts the app. Controls on an unfused copy:
-  the injection runs, the inspector opens, the swapped archive runs.
+  the injection runs, the inspector opens, the swapped archive, the changed payload and the loose folder run.
 - Red before, green after (observed now): the macOS verifier accepted a DMG/ZIP app with stock fuses and a stale
   integrity hash (`scripts/release/verify-release-artifacts.test.ts`, "Missing expected rejection"); the build harness
   went on to `pnpm install` for Nightly/Stable with the inspector and for RunAsNode=0
@@ -67,7 +77,14 @@ Baseline `origin/goat2` `f48419252fd` (2026-12-10).
   (platform cases).
 - `scripts/test-dev-app-signing-preflight.sh`: every new case passes; the 2 failures there (gh on PATH, key source
   line) fail the same way on the baseline on this Mac.
-- `cargo test -p goat2-engine-api`, `-p goat2-host-speech`: all pass. `-p goat2-host-device`: 293 pass, 3 fail, the
+- `crates/goat2-host-service/src/group_feed.rs` test: an owned group is in `host.json` as soon as `register()`
+  returns, beside the engines, with the leader's kernel identity, which it keeps after the leader is reaped; a reaped
+  leader is refused (`NoIdentity`) and a closed record fails the registration (`NotWritten`).
+- `cargo test -p goat2-engine-api`, `-p goat2-host-speech`, `-p goat2-host --lib` (112): all pass.
+  `cargo fmt --check` ok; `cargo clippy --all-targets --keep-going -D warnings` clean for the four crates except
+  existing dead code in `crates/goat2-host/tests/remote_computer_use.rs` (untouched here). `pnpm -r typecheck` 0,
+  `tsc` over the changed root `scripts/` files 0, `node scripts/check-discipline.ts` 0 findings.
+  `-p goat2-host-device`: 293 pass, 3 fail, the
   same 3 fail alone on the baseline on this Mac (`erase_and_shutdown_reject_bulk_simctl_selectors_and_undiscovered_uuids`,
   `physical_tap_uses_contact_id_1_dwells_and_lifts_even_on_caller_cancel`, `native_mutations_wait_for_an_unsettled_begin`).
 
@@ -80,3 +97,7 @@ Baseline `origin/goat2` `f48419252fd` (2026-12-10).
   Children now recorded are ended after a SIGKILL; forge and browser helpers and the screen cell still rely on their
   own stdin EOF exit (bounded), and grandchildren that leave their group are not covered.
 - Windows: job objects already end the trees there; the new record is Unix only.
+- A9: the moment between a helper's spawn and its `host.json` write is not covered (review R2 P1, kept open): a host
+  SIGKILLed exactly then leaves that helper unrecorded. Engine sessions have the same window. Closing it needs a
+  death signal the child itself honours (the phone daemon is a third-party binary with no parent watch) or a small
+  launcher that records itself first.
