@@ -1,6 +1,6 @@
 # 2026-12-11 V1 provider metadata extraction and dead provider package pruning
 
-Status: C (check; remaining failures below) · base `origin/goat2` bba00f340e · branch `goat2_v1-provider-meta-prune` · class C3 (crosses web, mobile,
+Status: D (built, checked, reviewed: 0 P0/P1; simulator evidence pending) · base `origin/goat2` bba00f340e · branch `goat2_v1-provider-meta-prune` · class C3 (crosses web, mobile,
 `@goat2/client`, the v1 lift tool and the workspace manifest; no wire contract changes).
 
 ## Problem
