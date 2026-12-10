@@ -126,7 +126,9 @@ impl CuaDriver {
         }
         #[cfg(windows)]
         if let Some(win_lifecycle) = self.win_lifecycle.as_ref() {
-            return win_lifecycle.is_alive();
+            // The driver process itself, as `is_running` on macOS; stop confirmation counts
+            // the whole Job Object through `DriverKillHandle::is_alive`.
+            return win_lifecycle.is_leader_running();
         }
         #[cfg(unix)]
         {

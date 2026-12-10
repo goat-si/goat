@@ -1,4 +1,4 @@
-//! The Windows AppContainer sandbox for the screen cell: handles, Job Objects, profiles and the first-run probe.
+﻿//! The Windows AppContainer sandbox for the screen cell: handles, Job Objects, profiles and the first-run probe.
 use super::*;
 use std::ffi::OsStr;
 use std::io;
@@ -437,7 +437,9 @@ pub use self::profiles::{
 };
 use self::profiles::{delete_profile, profile_registry};
 use self::spawn::to_wide_nul;
-pub use self::spawn::{SandboxedWinChild, spawn_sandboxed, verify_child_sandbox};
+pub use self::spawn::{
+    SandboxedWinChild, process_alive_from_wait, spawn_sandboxed, verify_child_sandbox,
+};
 
 /// The Windows first-run probe body (no deadline of its own; [run_first_run_probe] and
 /// [start_time_probe] bound it): the AppContainer read/execute ACE on the helper (on the

@@ -2221,7 +2221,8 @@ async fn tab_secret_fills_resolve_live_origin_never_leak_values_and_block_idp() 
         }
     }
 
-    let scratch = std::path::PathBuf::from(std::env::var_os("HOME").unwrap())
+    let scratch = std::env::home_dir()
+        .expect("home dir")
         .join(".cache/goat2/scratch/w2c");
     std::fs::create_dir_all(&scratch).unwrap();
     let dir = tempfile::tempdir_in(&scratch).unwrap();
@@ -3263,7 +3264,8 @@ async fn tab_fill_secret_validation_failure_does_not_burn_one_use_ref() {
         }
     }
 
-    let scratch = std::path::PathBuf::from(std::env::var_os("HOME").unwrap())
+    let scratch = std::env::home_dir()
+        .expect("home dir")
         .join(".cache/goat2/scratch/w2c");
     std::fs::create_dir_all(&scratch).unwrap();
     let dir = tempfile::tempdir_in(&scratch).unwrap();
@@ -3427,7 +3429,8 @@ async fn fill_secret_thrice(
         }
     }
 
-    let scratch = std::path::PathBuf::from(std::env::var_os("HOME").unwrap())
+    let scratch = std::env::home_dir()
+        .expect("home dir")
         .join(".cache/goat2/scratch/w2c");
     std::fs::create_dir_all(&scratch).unwrap();
     let dir = tempfile::tempdir_in(&scratch).unwrap();
@@ -3672,7 +3675,8 @@ async fn tab_fill_login_answered_none_spends_the_ref() {
         }
     }
 
-    let scratch = std::path::PathBuf::from(std::env::var_os("HOME").unwrap())
+    let scratch = std::env::home_dir()
+        .expect("home dir")
         .join(".cache/goat2/scratch/w2c");
     std::fs::create_dir_all(&scratch).unwrap();
     let dir = tempfile::tempdir_in(&scratch).unwrap();

@@ -1,3 +1,9 @@
+//! On Windows the cell runs only inside the AppContainer and Job Object that goat2-host-screen
+//! creates for it, and a bare binary refuses at boot (`TokenIsAppContainer`); see
+//! `windows_bare_cell_refuses_to_run_outside_the_host_sandbox` in tests/isolation.rs. On Windows
+//! the sandboxed cell is driven end to end by goat2-host-screen's win_sandbox tests.
+#![cfg(not(windows))]
+
 use std::{
     io::{BufRead, BufReader, Write},
     process::{Child, ChildStdin, Command, Stdio},

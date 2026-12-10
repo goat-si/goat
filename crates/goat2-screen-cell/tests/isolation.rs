@@ -45,6 +45,75 @@ fn windows_isolation_clears_env_closes_handles_and_keeps_quickjs_running() {
     );
 }
 
+/// The containment boundary on Windows: a cell started outside the host's AppContainer and Job
+/// Object (as any process could start it) says hello, then refuses at boot with a fatal frame,
+/// never reports ready, never runs a cell and exits unsuccessfully.
+#[cfg(target_os = "windows")]
+#[test]
+fn windows_bare_cell_refuses_to_run_outside_the_host_sandbox() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::Stdio;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_goat2-screen-cell"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let (tx, frames) = std::sync::mpsc::channel::<serde_json::Value>();
+    let reader = std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines() {
+            let Ok(line) = line else { break };
+            let Ok(frame) = serde_json::from_str(&line) else {
+                break;
+            };
+            if tx.send(frame).is_err() {
+                break;
+            }
+        }
+    });
+    let next = || frames.recv_timeout(std::time::Duration::from_secs(10));
+    let hello = next().expect("hello frame");
+    assert_eq!(hello["t"], "hello", "{hello}");
+    writeln!(input, "{}", serde_json::json!({"t": "boot", "version": 1})).unwrap();
+    // A cell sent right behind the boot frame must never run.
+    let _ = writeln!(
+        input,
+        "{}",
+        serde_json::json!({"t": "cell", "runId": "r", "turnId": "t", "cellId": "c",
+            "code": "return 1 + 1;", "reset": true, "limits": {}, "deadlineMs": u64::MAX})
+    );
+    let _ = input.flush();
+    let fatal = next().expect("fatal frame");
+    assert_eq!(fatal["t"], "fatal", "{fatal}");
+    assert!(
+        fatal["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("TokenIsAppContainer")),
+        "{fatal}"
+    );
+    drop(input);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            panic!("the refused cell did not exit");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    assert!(!status.success(), "a refused cell exits unsuccessfully");
+    reader.join().unwrap();
+    let rest: Vec<_> = frames.try_iter().collect();
+    assert!(
+        rest.iter().all(|f| f["t"] != "ready" && f["t"] != "result"),
+        "the refused cell reported ready or ran a cell: {rest:?}"
+    );
+}
+
 #[cfg(target_os = "windows")]
 #[test]
 fn windows_isolation_probe_child() {
