@@ -40,9 +40,13 @@ const cafeActivity = [{ json: cafePull }, { json: { items: [], next: null } }, {
 const originNoHead = { ...originPull, head: { ref: "feature", sha: null } };
 const originDetail = [{ json: originNoHead }, { json: { name: "web" } }];
 const originActivity = [{ json: { comments: [] } }, { json: { reviews: [] } }, { json: { commits: [] } }, { json: originNoHead }];
+const originComment = { id: "comment_1", body: "Hello", createdAt: "2026-01-01T00:00:00Z", thread: { id: "thread_1", path: "a.txt", side: "right", endLine: 1 } };
+const originActivityWithComment = [{ json: { comments: [originComment] } }, ...originActivity.slice(1)];
+const forgejoActivityWithComment = [{ json: [{ id: 42, body: "Hello", user: { login: "alice" }, created_at: "2026-01-01T00:00:00Z" }] }, ...forgejoActivity.slice(1)];
 const diff = "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\n";
 const commitSha = "0123456789abcdef0123456789abcdef01234567";
 const cafeWithHead = { ...cafePull, headOid: commitSha, observedBaseOid: "89abcdef0123456789abcdef0123456789abcdef" };
+const cafeSnapshot = { version: 4, headOid: commitSha, comparisonBaseOid: "89abcdef0123456789abcdef0123456789abcdef" };
 type Answer = { status?: number; json?: unknown; body?: string; headers?: Record<string, string> };
 type Scenario = { name: string; method: string; provider?: "gitcafe" | "cursor-origin"; extra?: Record<string, unknown>; answers: Answer[]; error?: string; list?: boolean; fixedRandom?: boolean };
 const scenarios: Scenario[] = [
@@ -61,6 +65,7 @@ const scenarios: Scenario[] = [
   { name: "pr-checkout-info-success", method: "pr.checkout_info", answers: forgejoDetail },
   { name: "pr-timeline-empty", method: "pr.timeline", answers: forgejoActivity },
   { name: "pr-update-comment-outside-pr", method: "pr.update_comment", extra: { commentId: "999", kind: "issue-comment", body: "Changed" }, error: "write_precondition", answers: forgejoActivity },
+  { name: "pr-update-comment-success", method: "pr.update_comment", extra: { commentId: "42", kind: "issue-comment", body: "Changed" }, answers: [...forgejoActivityWithComment, { json: [] }, { json: {} }] },
   { name: "pr-merge-hold-success", method: "pr.merge_hold", answers: forgejoDetail },
   { name: "pr-routing-identity-unavailable", method: "pr.routing_identity", error: "unavailable", answers: [] },
   { name: "pr-capabilities-success", method: "pr.capabilities", answers: [
@@ -104,6 +109,12 @@ const scenarios: Scenario[] = [
   { provider: "gitcafe", name: "pr-checkout-info-unsupported", method: "pr.checkout_info", error: "checkout_unsupported", answers: [] },
   { provider: "gitcafe", name: "pr-timeline-empty", method: "pr.timeline", answers: cafeActivity },
   { provider: "gitcafe", name: "pr-diff-empty", method: "pr.diff", answers: [{ json: cafePull }, { json: { version: 4, headOid: "0123456789abcdef0123456789abcdef01234567", comparisonBaseOid: "89abcdef0123456789abcdef0123456789abcdef", items: [], next: null } }] },
+  { provider: "gitcafe", name: "pr-diff-file-contents-success", method: "pr.diff_file_contents", extra: { changeType: "change", oldPath: "a.txt", newPath: "a.txt" }, answers: [
+    { json: cafeWithHead }, { json: { ...cafeSnapshot, items: [{ path: "a.txt", status: "modified" }], next: null } },
+    { json: cafeWithHead }, { json: cafeSnapshot },
+    { json: { commit: cafeSnapshot.comparisonBaseOid, path: "a.txt", size: 4, binary: false, content: "old\n" } },
+    { json: { commit: commitSha, path: "a.txt", size: 4, binary: false, content: "new\n" } },
+  ] },
   { provider: "gitcafe", name: "pr-capabilities-success", method: "pr.capabilities", answers: [{ json: cafePull }, ...cafeDetail] },
   { provider: "gitcafe", name: "pr-routing-identity-unavailable", method: "pr.routing_identity", error: "unavailable", answers: [] },
   ...(["close", "reopen", "ready", "draft"] as const).map((action): Scenario => ({ provider: "gitcafe", name: `pr-run-action-${action}`, method: "pr.run_action", extra: { action }, answers: [{ json: cafePull }, { json: {} }] })),
@@ -137,12 +148,18 @@ const scenarios: Scenario[] = [
   { provider: "cursor-origin", name: "pr-merge-hold-success", method: "pr.merge_hold", answers: originDetail },
   { provider: "cursor-origin", name: "pr-checkout-info-unsupported", method: "pr.checkout_info", error: "checkout_unsupported", answers: [] },
   { provider: "cursor-origin", name: "pr-timeline-empty", method: "pr.timeline", answers: originActivity },
+  { provider: "cursor-origin", name: "pr-timeline-comments-paginated", method: "pr.timeline", answers: [
+    { json: { comments: [originComment], nextPageToken: "page-2" } }, { json: { reviews: [] } }, { json: { commits: [] } }, { json: originNoHead },
+    { json: { comments: [{ ...originComment, id: "comment_2", body: "Reply" }] } },
+  ] },
   { provider: "cursor-origin", name: "pr-diff-empty", method: "pr.diff", answers: [{ json: originNoHead }, { json: { files: [] } }] },
   { provider: "cursor-origin", name: "pr-diff-commit", method: "pr.diff", extra: { commit: "0123456789ab" }, answers: [
     { json: { comments: [] } }, { json: { reviews: [] } }, { json: { commits: [{ sha: commitSha, commit: { message: "Change" } }] } }, { json: originNoHead }, { json: { files: [] } },
   ] },
   { provider: "cursor-origin", name: "pr-diff-file-contents-unavailable", method: "pr.diff_file_contents", extra: { changeType: "change", oldPath: "a.txt", newPath: "a.txt" }, error: "unavailable", answers: [] },
   { provider: "cursor-origin", name: "pr-update-comment-outside-pr", method: "pr.update_comment", extra: { commentId: "missing", kind: "issue-comment", body: "Changed" }, error: "write_precondition", answers: originActivity },
+  { provider: "cursor-origin", name: "pr-update-comment-success", method: "pr.update_comment", extra: { commentId: "comment_1", kind: "review-comment", body: "Changed" }, answers: [...originActivityWithComment, { json: {} }] },
+  { provider: "cursor-origin", name: "pr-set-thread-resolution-success", method: "pr.set_thread_resolution", extra: { threadId: "thread_1", resolved: true }, answers: [...originActivityWithComment, { json: {} }] },
   { provider: "cursor-origin", name: "pr-capabilities-success", method: "pr.capabilities", answers: originDetail },
   { provider: "cursor-origin", name: "pr-routing-identity-unavailable", method: "pr.routing_identity", error: "unavailable", answers: [] },
   { provider: "cursor-origin", name: "pr-run-action-merge", method: "pr.run_action", extra: { action: "merge", mergeMethod: "squash" }, answers: [{ json: originPull }, { json: {} }] },
@@ -206,7 +223,7 @@ for (const scenario of scenarios) {
       const frame = await send(2, scenario.method, { ...params, credential: { ...credential, value: token } });
       assert.equal(next, scenario.answers.length, "all scripted exchanges used");
       if (scenario.error) assert.equal(frame.error?.code, scenario.error);
-      else assert.ok(frame.result !== undefined, `expected success; got ${frame.error?.code}`);
+      else assert.ok(frame.result !== undefined, `expected success; got ${frame.error?.code}; ${JSON.stringify(exchanges)}`);
       const result = frame.error ? { error: frame.error.code === "result_unknown" ? "transport" : frame.error.code } : { result: frame.result };
       const fixture = { name: scenario.name, provider, rpc: { method: scenario.method, params, ...result }, exchanges };
       const serialized = `${JSON.stringify(fixture, null, 2)}\n`;
