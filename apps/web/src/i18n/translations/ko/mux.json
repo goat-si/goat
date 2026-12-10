@@ -45,6 +45,8 @@
   "mux.terminal.newOutput": "↓ 새 출력",
   "mux.terminal.noChat": "텍스트를 보내려면 이 터미널 옆에 채팅을 여세요.",
   "mux.terminal.omitted": "[… {count}줄 생략 …]",
+  "mux.terminal.pasteBlocked": "이 터미널은 지금 입력을 받지 않아요.",
+  "mux.terminal.pasteMultiline": "이 터미널은 여러 줄 붙여넣기를 안전하게 받을 수 없어요 (브래킷 붙여넣기 꺼짐). 블록을 복사해 주세요.",
   "mux.terminal.pasted": "터미널에 붙여 넣었어요. 실행하려면 Enter를 누르세요.",
   "mux.terminal.reconnecting": "다시 연결하는 중… 입력은 멈췄지만 스크롤과 복사는 할 수 있어요.",
   "mux.terminal.rename": "터미널 이름 바꾸기",

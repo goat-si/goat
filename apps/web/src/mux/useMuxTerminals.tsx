@@ -44,7 +44,7 @@ import { stageMaxPanes } from "./dropGeometry.ts";
 import type { FleetMachines } from "./fleetGuard.ts";
 import { muxShortcutLabel } from "./muxShortcuts.ts";
 import { newChatStarter, registerNewChatTerminalRunner } from "./newChatTerminal.ts";
-import { activeSpace, contentOf, entityOfContent, paneForEntity, spacePanes, type MuxEntity, type MuxSpace } from "./spaces.ts";
+import { activeSpace, contentOf, entityOfContent, paneForEntity, spacePanes, type MuxEntity, type MuxSpace, type SpacesState } from "./spaces.ts";
 import type { SpacesStore } from "./spacesStore.ts";
 import { terminalChatInsert } from "./terminalChatInsert.ts";
 import { terminalHostReach } from "./terminalHostReach.ts";
@@ -81,6 +81,13 @@ function terminalOfPane(space: MuxSpace, paneId: string): TerminalEntity | null 
   const pane = spacePanes(space).find((p) => p.id === paneId);
   const entity = pane ? entityOfContent(pane.content) : null;
   return entity?.kind === "terminal" ? entity : null;
+}
+
+/** The pane of that Space still shows that terminal (an async close or restart re-checks before it touches the pane). */
+export function paneStillHolds(spaces: SpacesState, spaceId: string, paneId: string, entity: TerminalEntity): boolean {
+  const space = spaces.spaces.find((s) => s.id === spaceId);
+  const shown = space ? terminalOfPane(space, paneId) : null;
+  return shown !== null && shown.threadKey === entity.threadKey && shown.terminalId === entity.terminalId;
 }
 
 /** The Space's terminal pane for a chat: its own thread's (focused last) first, else any (focused last). */
@@ -331,14 +338,17 @@ export function useMuxTerminals(input: {
 
   const renderTerminal = (entity: TerminalEntity, paneId: string, hidden: boolean): ReactNode => {
     const key = terminalKey(entity.threadKey, entity.terminalId);
-    const spaceId = () => activeSpace(store.getSnapshot().spaces)?.id ?? null;
-    const detach = () => {
-      const id = spaceId();
-      if (id === null) return;
-      const result = store.detach(id, paneId);
-      if (result.dissolvedTo) latest.current.onShowSingle(result.dissolvedTo);
+    // Taken when the person acts: the Space or the pane may change while the host answers.
+    const actionSpace = () => activeSpace(store.getSnapshot().spaces)?.id ?? null;
+    const holds = (spaceId: string) => paneStillHolds(store.getSnapshot().spaces, spaceId, paneId, entity);
+    const close = () => {
+      const spaceId = actionSpace();
+      void closeMuxTerminal(client, entity.threadKey, entity.terminalId).then((closed) => {
+        if (!closed || spaceId === null || !holds(spaceId)) return;
+        const result = store.detach(spaceId, paneId);
+        if (result.dissolvedTo) latest.current.onShowSingle(result.dissolvedTo);
+      });
     };
-    const close = () => { void closeMuxTerminal(client, entity.threadKey, entity.terminalId).then((closed) => { if (closed) detach(); }); };
     return (
       <TerminalPaneChrome
         threadId={entity.threadKey}
@@ -354,13 +364,14 @@ export function useMuxTerminals(input: {
           onAttachLastLines: () => { insertTerminalText(entity.threadKey, entity.terminalId, lastTerminalLines(terminalOutputTail(entity.threadKey, entity.terminalId), 50)); },
           onDismissNotice: () => setNotices((all) => Object.fromEntries(Object.entries(all).filter(([k]) => k !== key))),
           onRestart: () => {
+            const spaceId = actionSpace();
             const folder = splitCwd(terminalRuntimeOf(entity.threadKey, entity.terminalId).cwd, entity.cwd);
             void launchMuxTerminalDetailed(client, entity.threadKey, folder === "~" ? null : folder).then((opened) => {
-              const id = spaceId();
               if (!opened.ok) { shortcutActionToast("error", t("mux.quickTerminal.failed"), opened.error ?? undefined); return; }
-              if (id === null) return;
+              // The pane moved on meanwhile: the new terminal opens in its thread's drawer, the old one stays as it is.
+              if (spaceId === null || !holds(spaceId)) { openTerminalInDrawer(entity.threadKey, opened.terminalId); return; }
               const next: TerminalEntity = { ...entity, terminalId: opened.terminalId, cwd: opened.cwd || folder };
-              store.updateLayout(id, (layout) => setPaneContent(layout, paneId, contentOf(next)).state);
+              store.updateLayout(spaceId, (layout) => setPaneContent(layout, paneId, contentOf(next)).state);
               void closeMuxTerminal(client, entity.threadKey, entity.terminalId);
               focusMuxTerminal(next.threadKey, next.terminalId);
             });

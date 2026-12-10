@@ -31,8 +31,8 @@ const actions = { onCancel: vi.fn(), onRetry: vi.fn(), onRestart: vi.fn(), onClo
 
 function render(reach: "online" | "reconnecting" | "offline" = "online", notice: { step: "project" | "home"; missing: string } | null = null) {
   act(() => {
-    root.render(createElement(TerminalPaneChrome, { threadId: "t", terminalId: "1", reach, machineName: "studio", closeShortcut: "Ctrl+W", notice, actions },
-      createElement("textarea", { "data-testid": "pty" })));
+    root.render(createElement(TerminalPaneChrome, { threadId: "t", terminalId: "1", reach, machineName: "studio", closeShortcut: "Ctrl+W", notice, actions,
+      children: createElement("textarea", { "data-testid": "pty" }) }));
   });
 }
 const ux = () => host.querySelector<HTMLElement>("[data-terminal-ux]")?.dataset.terminalUx;

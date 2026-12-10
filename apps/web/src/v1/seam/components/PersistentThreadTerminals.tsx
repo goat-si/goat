@@ -63,8 +63,9 @@ function useTerminalChords(owner: TerminalFocusOwner, enabled: boolean, keybindi
 }) {
   const handle = useEffectEvent((event: KeyboardEvent) => {
     if (event.repeat || isImeComposingEvent(event) || getTerminalFocusOwner() !== owner) return;
-    // A Space pane's terminal (MUX-3): the multiplexer splits it into a new pane and Cmd+W detaches the pane.
-    if (document.activeElement?.closest("[data-mux-pane-id]")) return;
+    // A Space terminal pane (MUX-3): the multiplexer splits it into a new pane and Cmd+W detaches the pane. A chat
+    // pane's own drawer keeps v1's chords.
+    if (document.activeElement?.closest("[data-mux-pane-kind]")?.getAttribute("data-mux-pane-kind") === "terminal") return;
     const options = { context: { terminalOpen: true, terminalFocus: true } };
     if (isTerminalSplitShortcut(event, keybindings, options)) actions.split("horizontal");
     else if (isTerminalSplitVerticalShortcut(event, keybindings, options)) actions.split("vertical");

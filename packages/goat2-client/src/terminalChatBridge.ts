@@ -120,3 +120,20 @@ export function bracketedPaste(text: string): string {
   const body = stripAnsi(text.replace(/\x1b\[20[01]~/g, "").replace(/\r\n?/g, "\n")).replace(/\n+$/, "");
   return body.trim().length === 0 ? "" : PASTE_START + body + PASTE_END;
 }
+
+export type TerminalPaste =
+  | { readonly ok: true; readonly data: string }
+  | { readonly ok: false; readonly reason: "empty" | "multiline_unbracketed" };
+
+/**
+ * What a chat code block sends to a terminal, given whether the program enabled bracketed paste (DEC mode 2004). With
+ * it on: one bracketed paste. With it off, a newline would run each line as it arrives, so only a single line goes
+ * (bare, no CR) and several lines are refused.
+ */
+export function terminalPasteData(text: string, bracketedMode: boolean): TerminalPaste {
+  const pasted = bracketedPaste(text);
+  if (pasted === "") return { ok: false, reason: "empty" };
+  if (bracketedMode) return { ok: true, data: pasted };
+  const body = pasted.slice(PASTE_START.length, -PASTE_END.length);
+  return body.includes("\n") ? { ok: false, reason: "multiline_unbracketed" } : { ok: true, data: body };
+}

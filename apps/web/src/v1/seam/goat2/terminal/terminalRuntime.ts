@@ -181,6 +181,9 @@ export function createTerminalRuntimeStore(deps: TerminalRuntimeDeps) {
       if (replay) {
         target.scanner.reset();
         target.tail = "";
+        // An older prompt check must not fire against replayed history.
+        clearTimeout(target.quietTimer);
+        target.quietTimer = undefined;
       }
       target.tail = (target.tail + data).slice(-TERMINAL_TAIL_CHARS);
       const now = deps.now();

@@ -54,6 +54,7 @@ export interface TerminalSurfaceHandle {
   getSelection(): string;
   sendInput(data: string): boolean;
   setInputBlocked(blocked: boolean): void;
+  isBracketedPaste(): boolean;
   focus(): void;
   onOutput(listener: () => void): () => void;
 }

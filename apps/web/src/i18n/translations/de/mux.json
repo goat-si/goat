@@ -45,6 +45,8 @@
   "mux.terminal.newOutput": "↓ Neue Ausgabe",
   "mux.terminal.noChat": "Öffne einen Chat neben diesem Terminal, um Text dorthin zu senden.",
   "mux.terminal.omitted": "[… {count} Zeilen ausgelassen …]",
+  "mux.terminal.pasteBlocked": "Dieses Terminal nimmt gerade keine Eingabe an.",
+  "mux.terminal.pasteMultiline": "Dieses Terminal kann mehrzeiliges Einfügen nicht sicher annehmen (Bracketed Paste ist aus). Kopiere den Block stattdessen.",
   "mux.terminal.pasted": "In das Terminal eingefügt. Drücke Enter zum Ausführen.",
   "mux.terminal.reconnecting": "Verbindung wird wiederhergestellt… Eingabe pausiert; Scrollen und Kopieren gehen weiter.",
   "mux.terminal.rename": "Terminal umbenennen",

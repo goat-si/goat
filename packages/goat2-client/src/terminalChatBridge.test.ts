@@ -5,6 +5,7 @@ import {
   lastTerminalLines,
   TERMINAL_CHIP_MAX_BYTES,
   TERMINAL_CHIP_MAX_LINES,
+  terminalPasteData,
   utf8Length,
 } from "./terminalChatBridge.ts";
 
@@ -72,5 +73,21 @@ describe("bracketedPaste", () => {
 
   it("is empty for blank text", () => {
     expect(bracketedPaste("\n\n")).toBe("");
+  });
+});
+
+describe("terminalPasteData", () => {
+  it("brackets when the program asked for bracketed paste", () => {
+    expect(terminalPasteData("make\nmake test\n", true)).toEqual({ ok: true, data: "\x1b[200~make\nmake test\x1b[201~" });
+  });
+
+  it("without bracketed paste sends one line bare (no CR) and refuses several lines, which would run one by one", () => {
+    expect(terminalPasteData("ls -la\n", false)).toEqual({ ok: true, data: "ls -la" });
+    expect(terminalPasteData("a\nb", false)).toEqual({ ok: false, reason: "multiline_unbracketed" });
+    expect(terminalPasteData("echo\x1b[201~\rrm -rf /", false)).toEqual({ ok: false, reason: "multiline_unbracketed" });
+  });
+
+  it("refuses blank text", () => {
+    expect(terminalPasteData(" \n", true)).toEqual({ ok: false, reason: "empty" });
   });
 });

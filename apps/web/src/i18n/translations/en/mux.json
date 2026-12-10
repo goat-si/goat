@@ -45,6 +45,8 @@
   "mux.terminal.newOutput": "↓ New output",
   "mux.terminal.noChat": "Open a chat beside this terminal to send text to it.",
   "mux.terminal.omitted": "[… {count} lines omitted …]",
+  "mux.terminal.pasteBlocked": "This terminal takes no input right now.",
+  "mux.terminal.pasteMultiline": "This terminal can't take a multi-line paste safely (bracketed paste is off). Copy the block instead.",
   "mux.terminal.pasted": "Pasted into the terminal. Press Enter to run it.",
   "mux.terminal.reconnecting": "Reconnecting… Input is paused; you can still scroll and copy.",
   "mux.terminal.rename": "Rename terminal",

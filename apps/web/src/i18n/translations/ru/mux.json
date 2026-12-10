@@ -45,6 +45,8 @@
   "mux.terminal.newOutput": "↓ Новый вывод",
   "mux.terminal.noChat": "Откройте чат рядом с этим терминалом, чтобы отправить в него текст.",
   "mux.terminal.omitted": "[… пропущено строк: {count} …]",
+  "mux.terminal.pasteBlocked": "Этот терминал сейчас не принимает ввод.",
+  "mux.terminal.pasteMultiline": "Этот терминал не может безопасно принять многострочную вставку (bracketed paste выключен). Скопируйте блок вручную.",
   "mux.terminal.pasted": "Вставлено в терминал. Нажмите Enter, чтобы выполнить.",
   "mux.terminal.reconnecting": "Переподключение… Ввод приостановлен; прокрутка и копирование работают.",
   "mux.terminal.rename": "Переименовать терминал",

@@ -45,6 +45,8 @@
   "mux.terminal.newOutput": "↓ 新输出",
   "mux.terminal.noChat": "在此终端旁边打开一个聊天,才能把文本发送过去。",
   "mux.terminal.omitted": "[… 已省略 {count} 行 …]",
+  "mux.terminal.pasteBlocked": "此终端现在不接受输入。",
+  "mux.terminal.pasteMultiline": "此终端无法安全接收多行粘贴(括号粘贴未开启)。请改为复制代码块。",
   "mux.terminal.pasted": "已粘贴到终端。按 Enter 运行。",
   "mux.terminal.reconnecting": "正在重新连接… 输入已暂停,仍可滚动和复制。",
   "mux.terminal.rename": "重命名终端",

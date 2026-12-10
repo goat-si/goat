@@ -24,11 +24,15 @@ describe("applyOsc7", () => {
     expect(applyOsc7(nested, { host: "box", path: "/home/me" })).toEqual({ originHost: "box", liveCwd: "/home/me", foreign: false });
   });
 
-  it("checks against a known host before any report, and treats localhost aliases as this terminal", () => {
+  it("checks against a known host before any report; a localhost report matches only a localhost origin", () => {
     expect(applyOsc7(EMPTY_TERMINAL_CWD, { host: "other", path: "/x" }, "box")).toEqual({ originHost: "box", liveCwd: null, foreign: true });
     const local = applyOsc7(EMPTY_TERMINAL_CWD, { host: "box", path: "/x" });
-    expect(applyOsc7(local, { host: "", path: "/y" }).liveCwd).toBe("/y");
-    expect(applyOsc7(local, { host: "localhost", path: "/z" }).liveCwd).toBe("/z");
+    // A nested ssh shell that reports file://localhost/... is on another machine: it never moves liveCwd.
+    expect(applyOsc7(local, { host: "localhost", path: "/z" })).toEqual({ originHost: "box", liveCwd: "/x", foreign: true });
+    const loopback = applyOsc7(EMPTY_TERMINAL_CWD, { host: "", path: "/a" });
+    expect(loopback.originHost).toBe("localhost");
+    expect(applyOsc7(loopback, { host: "127.0.0.1", path: "/b" }).liveCwd).toBe("/b");
+    expect(applyOsc7(loopback, { host: "box", path: "/c" }).foreign).toBe(true);
   });
 });
 

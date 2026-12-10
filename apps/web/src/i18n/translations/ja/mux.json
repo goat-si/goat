@@ -45,6 +45,8 @@
   "mux.terminal.newOutput": "↓ 新しい出力",
   "mux.terminal.noChat": "テキストを送るには、このターミナルの横にチャットを開いてください。",
   "mux.terminal.omitted": "[… {count} 行を省略 …]",
+  "mux.terminal.pasteBlocked": "このターミナルは今は入力を受け付けません。",
+  "mux.terminal.pasteMultiline": "このターミナルは複数行の貼り付けを安全に受け取れません (ブラケットペーストがオフ)。ブロックをコピーしてください。",
   "mux.terminal.pasted": "ターミナルに貼り付けました。Enter で実行します。",
   "mux.terminal.reconnecting": "再接続中… 入力は一時停止中です。スクロールとコピーはできます。",
   "mux.terminal.rename": "ターミナル名を変更",

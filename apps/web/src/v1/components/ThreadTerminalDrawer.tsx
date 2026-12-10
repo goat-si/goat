@@ -656,6 +656,7 @@ function TerminalSessionViewport({
           writableSessionGeneration(readTerminalSession(), hasTerminalWriteAccess()) !== null &&
           terminal.sendEncodedInput(data),
         setInputBlocked: (blocked) => terminal.setInputBlocked(blocked),
+        isBracketedPaste: () => terminal.isBracketedPaste(),
         focus: () => terminal.focus(),
         onOutput: (listener) => terminal.onOutput(listener),
       }));
@@ -845,7 +846,8 @@ function TerminalSessionViewport({
           return;
         }
         const activeTerminal = terminalRef.current;
-        if (!activeTerminal) return;
+        // GOAT 2 (MUX-3): paused input (reconnecting, machine offline) drops shortcut writes too.
+        if (!activeTerminal || activeTerminal.isInputBlocked()) return;
         const result = await writeTerminal(data);
         if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
           const error = squashAtomCommandFailure(result);

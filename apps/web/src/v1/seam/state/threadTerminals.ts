@@ -18,6 +18,7 @@ import { resolveTerminalSessionLabel } from "../goat2/terminal/terminalLabels";
 import type { HostClient } from "../../../host/client.ts";
 import type { CommandResult, TerminalSummary } from "../../../host/wire.ts";
 import { initialTerminalGrid, retainTerminalWatch, setTerminalMetadata, terminalCommandValue } from "./terminal";
+import { terminalRuntime } from "../goat2/terminal/terminalRuntime";
 
 /** Where an open or close was asked from: each place shows only its own failures. */
 export type TerminalPlace = "drawer" | "panel";
@@ -291,6 +292,7 @@ export class ThreadTerminals {
     try {
       terminalCommandValue(await this.client.terminalClose(terminalId, { threadId: this.threadId }));
       this.closedHere.add(terminalId);
+      terminalRuntime.forget(this.threadId, terminalId);
       this.openedDuringList.delete(terminalId);
       const current = this.state.summaries;
       if (current) this.replace(current.filter((entry) => entry.terminalId !== terminalId), false);

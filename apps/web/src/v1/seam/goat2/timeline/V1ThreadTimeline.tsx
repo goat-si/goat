@@ -360,7 +360,7 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
   const canRunShell = onRunShellCommand !== undefined || (client !== null && Boolean(cwd) && !stopped);
   const runShellCommand = (command: string) => {
       if (onRunShellCommand) return onRunShellCommand(command);
-      if (pasteCodeBlockBesideChat(threadId, command)) return; // MUX-3: a shown terminal beside the chat takes a paste
+      if (pasteCodeBlockBesideChat(threadId, command) !== "no_terminal") return; // MUX-3: a shown terminal takes a paste
       if (!client || !cwd) return;
       setProjectScriptRunError(threadId, null);
       void runProjectScriptInDrawer({

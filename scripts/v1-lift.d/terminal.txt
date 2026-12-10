@@ -3,7 +3,7 @@ dir:apps/web/src/terminal/ghostty
 # P3-T large paste adaptation (owner decision 2026-11-29, docs/PROVENANCE.md); surface.ts also the TUI hand-off grid lookup
 # and (W4-4) the IME composition overlay drawn over the cursor cell until the composition commits.
 adapted:apps/web/src/terminal/ghostty/core.ts 18cb6334b4fb6f2f0140638c2001fedc118a99fc86d93267a635cfa33703080a
-adapted:apps/web/src/terminal/ghostty/surface.ts e71956be51ea6f23a488c12fb1798777fe9308ee258117a13bc776333704899e
+adapted:apps/web/src/terminal/ghostty/surface.ts 89da524a8827b425cc006635454f863e4033642211cb1d069d48a915083227b7
 adapted:apps/web/src/terminal/ghostty/surface.test.ts 431c77421070e083bc3f6c16ee3d86366861d429ca1dbfdd853e56ec244ae0b2
 apps/web/src/terminal/ghostty/core.test.ts
 apps/web/src/terminal/ghostty/keyCodes.test.ts
@@ -31,7 +31,7 @@ native/libghostty-vt/VERSION
 native/libghostty-vt/include/ghostty/vt/key/event.h
 
 # P3-T wp3: the real drawer, state, shortcuts, and unit tests.
-adapted:apps/web/src/components/ThreadTerminalDrawer.tsx 596398eb87c92f3a3c0e0ef0b6b43dea0df34d0d408137cb27b95e1dd68f7854  # GOAT 2 desktop redesign adaptation
+adapted:apps/web/src/components/ThreadTerminalDrawer.tsx cc6ae294e4c00ee632cb57974e2a3f47afbe9c3a4ea370c39eaac96d1cc34928  # GOAT 2 desktop redesign adaptation
 apps/web/src/components/ThreadTerminalDrawer.test.ts
 # GOAT 2 adaptation (100-machine scale perf): server thread keys come from useExistingServerThreadKeys(open keys) instead of
 # mapping every thread ref, so the drawer does not re-render on unrelated thread churn; one import + one line.

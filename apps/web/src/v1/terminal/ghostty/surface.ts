@@ -896,6 +896,16 @@ export class GhosttyTerminalSurface {
     return true;
   }
 
+  /** MUX-3: input is paused (reconnecting or machine offline): every write path checks this. */
+  isInputBlocked(): boolean {
+    return this.inputBlocked;
+  }
+
+  /** MUX-3: the program enabled bracketed paste (DEC mode 2004). */
+  isBracketedPaste(): boolean {
+    return this.core.isBracketedPaste();
+  }
+
   /** MUX-3: runs after each output write is applied (the smart scroll lock reads isAtBottom then). */
   onOutput(listener: () => void): () => void {
     this.outputListeners.add(listener);

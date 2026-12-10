@@ -25,8 +25,10 @@ export function normalizeOscHost(host: string): string {
 export function applyOsc7(state: TerminalCwdState, report: { readonly host: string; readonly path: string }, expectedHost?: string | null): TerminalCwdState {
   const host = normalizeOscHost(report.host);
   const origin = state.originHost ?? (expectedHost ? normalizeOscHost(expectedHost) : null);
-  if (origin === null) return { originHost: host === "localhost" ? null : host, liveCwd: report.path, foreign: false };
-  if (host === "localhost" || host === origin) {
+  if (origin === null) return { originHost: host, liveCwd: report.path, foreign: false };
+  // Only the terminal's own host moves liveCwd; a loopback spelling matches only a loopback origin (a nested ssh shell
+  // reporting file://localhost/... is on another machine).
+  if (host === origin) {
     if (state.originHost === origin && state.liveCwd === report.path && !state.foreign) return state;
     return { originHost: origin, liveCwd: report.path, foreign: false };
   }

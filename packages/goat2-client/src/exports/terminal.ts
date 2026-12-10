@@ -68,7 +68,9 @@ export {
   lastTerminalLines,
   TERMINAL_CHIP_MAX_BYTES,
   TERMINAL_CHIP_MAX_LINES,
+  terminalPasteData,
   utf8Length,
   type TerminalChipSource,
   type TerminalContextChip,
+  type TerminalPaste,
 } from "../terminalChatBridge.ts";

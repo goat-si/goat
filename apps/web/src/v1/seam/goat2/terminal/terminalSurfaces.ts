@@ -13,6 +13,8 @@ export interface TerminalSurfaceHandle {
   sendInput(data: string): boolean;
   /** Blocks keystrokes and draws a hollow cursor (reconnecting: the buffer stays readable and copyable). */
   setInputBlocked(blocked: boolean): void;
+  /** The program enabled bracketed paste (DEC mode 2004). */
+  isBracketedPaste(): boolean;
   focus(): void;
   /** Fires after new output is drawn; returns the unsubscribe. */
   onOutput(listener: () => void): () => void;

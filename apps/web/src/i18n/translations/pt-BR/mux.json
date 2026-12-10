@@ -45,6 +45,8 @@
   "mux.terminal.newOutput": "↓ Nova saída",
   "mux.terminal.noChat": "Abra um chat ao lado deste terminal para enviar texto a ele.",
   "mux.terminal.omitted": "[… {count} linhas omitidas …]",
+  "mux.terminal.pasteBlocked": "Este terminal não aceita entrada agora.",
+  "mux.terminal.pasteMultiline": "Este terminal não aceita colar várias linhas com segurança (a colagem entre colchetes está desligada). Copie o bloco.",
   "mux.terminal.pasted": "Colado no terminal. Pressione Enter para executar.",
   "mux.terminal.reconnecting": "Reconectando… A entrada está pausada; você ainda pode rolar e copiar.",
   "mux.terminal.rename": "Renomear terminal",
