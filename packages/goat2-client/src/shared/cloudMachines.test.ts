@@ -1,13 +1,13 @@
-import type { CloudMachine } from "@goat/contracts";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it } from "vitest";
 
 import {
   BOAT_MACHINE_STATUS_LABEL,
   boatMachineStatus,
+  type CloudMachineStatusInput,
   identifyBoatMachine,
 } from "./cloudMachines.ts";
 
-type Record = Pick<CloudMachine, "provider" | "deletePending" | "presence" | "state">;
+type Record = CloudMachineStatusInput & { readonly provider: "boat" };
 const record = (overrides: Partial<Record> = {}): Record => ({
   provider: "boat",
   deletePending: false,

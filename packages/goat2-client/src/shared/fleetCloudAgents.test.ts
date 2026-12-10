@@ -1,17 +1,14 @@
-import { EnvironmentId, ThreadId, type CloudRunSummary } from "@goat/contracts";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it } from "vitest";
 
-import { groupCloudAgentRuns } from "./fleetCloudAgents.ts";
+import { groupCloudAgentRuns, type CloudRunSummary } from "./fleetCloudAgents.ts";
 
 const run = (overrides: Partial<CloudRunSummary>): CloudRunSummary => ({
-  threadId: ThreadId.make("thread:a"),
+  threadId: "thread:a",
   provider: "cursorCloud",
-  instanceId: "cursorCloud" as CloudRunSummary["instanceId"],
   title: "Run",
   status: "running",
   tracking: "polled",
   repository: "https://github.com/goat-si/goat",
-  registered: false,
   updatedAt: "2026-10-20T00:00:00.000Z",
   ...overrides,
 });
@@ -21,30 +18,29 @@ describe("groupCloudAgentRuns", () => {
     const groups = groupCloudAgentRuns(
       [
         {
-          environmentId: EnvironmentId.make("macmini"),
+          environmentId: "macmini",
           label: "macmini",
           runs: [
             run({
-              threadId: ThreadId.make("thread:done"),
+              threadId: "thread:done",
               status: "succeeded",
               updatedAt: "2026-10-20T02:00:00.000Z",
             }),
             run({
-              threadId: ThreadId.make("thread:live"),
+              threadId: "thread:live",
               launchedBy: "Grok Bot",
-              registered: true,
             }),
             run({
-              threadId: ThreadId.make("thread:link"),
+              threadId: "thread:link",
               tracking: "link-only",
               provider: "devinCloud",
             }),
           ],
         },
         {
-          environmentId: EnvironmentId.make("studio"),
+          environmentId: "studio",
           label: "mac-studio",
-          runs: [run({ threadId: ThreadId.make("thread:claude"), provider: "claudeCloud" })],
+          runs: [run({ threadId: "thread:claude", provider: "claudeCloud" })],
         },
       ],
       Date.parse("2026-10-20T00:10:00.000Z"),
@@ -71,7 +67,7 @@ describe("groupCloudAgentRuns", () => {
 
   it("draws nothing without cloud runs", () => {
     expect(
-      groupCloudAgentRuns([{ environmentId: EnvironmentId.make("x"), label: "x", runs: [] }], 0),
+      groupCloudAgentRuns([{ environmentId: "x", label: "x", runs: [] }], 0),
     ).toEqual([]);
   });
 });

@@ -1,18 +1,31 @@
-import { EnvironmentId, ThreadId, type RemoteLaunch } from "@goat/contracts";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it } from "vitest";
 
-import { scopeThreadRef } from "../environment/scoped.ts";
-import { presentRemoteLaunches, type RemoteLaunchShell } from "./remoteLaunches.ts";
+import {
+  presentRemoteLaunches,
+  type RemoteLaunchInput,
+  type RemoteLaunchShell,
+} from "./remoteLaunches.ts";
+import { scopeThreadRef } from "./scopedRefs.ts";
 
-const dispatcher = EnvironmentId.make("dispatcher");
-const builder = EnvironmentId.make("builder-env");
-const copy = EnvironmentId.make("copied-env");
+const dispatcher = "dispatcher";
+const builder = "builder-env";
+const copy = "copied-env";
+
+/** A launch record as a host lists it: presentRemoteLaunches passes the whole record through. */
+type RemoteLaunch = RemoteLaunchInput & {
+  readonly launcherThreadId: string;
+  readonly source: "thread" | "task" | "watch";
+  readonly state: string | null;
+  readonly latest: null;
+  readonly hostUnavailableSince: string | null;
+  readonly updatedAt: string;
+};
 
 const launch = (overrides: Partial<RemoteLaunch> = {}): RemoteLaunch => ({
   host: "builder",
-  threadId: ThreadId.make("remote-thread"),
+  threadId: "remote-thread",
   title: "Stored title",
-  launcherThreadId: ThreadId.make("launcher"),
+  launcherThreadId: "launcher",
   source: "thread",
   state: "running",
   latest: null,
@@ -22,38 +35,27 @@ const launch = (overrides: Partial<RemoteLaunch> = {}): RemoteLaunch => ({
 });
 
 const shell = (
-  environmentId: EnvironmentId,
+  environmentId: string,
   id: string,
-  launchedFrom: EnvironmentId | null = null,
+  launchedFrom: string | null = null,
 ): RemoteLaunchShell => ({
   environmentId,
-  id: ThreadId.make(id),
+  id,
   title: `Live ${id}`,
-  source:
-    launchedFrom === null
-      ? {}
-      : {
-          launchedBy: {
-            kind: "launch",
-            threadId: ThreadId.make("launcher"),
-            environmentId: launchedFrom,
-            environmentLabel: "Dispatcher",
-            threadTitle: "Launcher",
-          },
-        },
+  source: launchedFrom === null ? {} : { launchedBy: { environmentId: launchedFrom } },
 });
 
 describe("presentRemoteLaunches", () => {
   it("opens a remote thread the client has loaded and learns the host's environment", () => {
     const [group] = presentRemoteLaunches({
       dispatcherEnvironmentId: dispatcher,
-      launches: [launch(), launch({ threadId: ThreadId.make("archived"), title: "Archived" })],
+      launches: [launch(), launch({ threadId: "archived", title: "Archived" })],
       shells: [shell(builder, "remote-thread", dispatcher)],
     });
     expect(group?.host).toBe("builder");
     expect(group?.environmentId).toBe(builder);
     expect(group?.launches.map((entry) => [entry.ref, entry.title])).toEqual([
-      [scopeThreadRef(builder, ThreadId.make("remote-thread")), "Live remote-thread"],
+      [scopeThreadRef(builder, "remote-thread"), "Live remote-thread"],
       [null, "Archived"],
     ]);
   });
@@ -81,7 +83,7 @@ describe("presentRemoteLaunches", () => {
       shells: [shell(copy, "remote-thread"), shell(builder, "remote-thread", dispatcher)],
     });
     expect(resolved[0]?.launches[0]?.ref).toEqual(
-      scopeThreadRef(builder, ThreadId.make("remote-thread")),
+      scopeThreadRef(builder, "remote-thread"),
     );
 
     const ambiguous = presentRemoteLaunches({

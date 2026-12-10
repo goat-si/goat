@@ -1,4 +1,4 @@
-import type { FleetConnection } from "@goat/client-runtime/state/fleet-connection";
+import type { FleetConnection } from "@goat2/client/fleet-connection";
 import type {
   FleetAgent,
   FleetMachine,
@@ -11,8 +11,8 @@ import {
   compactGraphHeight,
   layoutFleet,
   type FleetAggregate,
-} from "@goat/client-runtime/state/fleet-layout";
-import { fleetMachineWork } from "@goat/client-runtime/state/fleet-machine-description";
+} from "@goat2/client/fleet-layout";
+import { fleetMachineWork } from "@goat2/client/fleet-machine-description";
 import type { ScopedThreadRef } from "@goat/contracts";
 import { useState } from "react";
 import { Pressable, useWindowDimensions, View } from "react-native";

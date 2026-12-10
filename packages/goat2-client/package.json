@@ -8,6 +8,54 @@
       "types": "./src/index.ts",
       "import": "./src/index.ts"
     },
+    "./fleet-text": {
+      "types": "./src/shared/fleetText.ts",
+      "import": "./src/shared/fleetText.ts"
+    },
+    "./fleet-layout": {
+      "types": "./src/shared/fleetLayout.ts",
+      "import": "./src/shared/fleetLayout.ts"
+    },
+    "./host-metrics": {
+      "types": "./src/shared/hostMetrics.ts",
+      "import": "./src/shared/hostMetrics.ts"
+    },
+    "./cloud-machines": {
+      "types": "./src/shared/cloudMachines.ts",
+      "import": "./src/shared/cloudMachines.ts"
+    },
+    "./fleet-connection": {
+      "types": "./src/shared/fleetConnection.ts",
+      "import": "./src/shared/fleetConnection.ts"
+    },
+    "./fleet-machine-description": {
+      "types": "./src/shared/fleetMachineDescription.ts",
+      "import": "./src/shared/fleetMachineDescription.ts"
+    },
+    "./fleet-host-health": {
+      "types": "./src/shared/fleetHostHealth.ts",
+      "import": "./src/shared/fleetHostHealth.ts"
+    },
+    "./fleet-cloud-agents": {
+      "types": "./src/shared/fleetCloudAgents.ts",
+      "import": "./src/shared/fleetCloudAgents.ts"
+    },
+    "./remote-launches": {
+      "types": "./src/shared/remoteLaunches.ts",
+      "import": "./src/shared/remoteLaunches.ts"
+    },
+    "./hub-nodes": {
+      "types": "./src/shared/hubNodes.ts",
+      "import": "./src/shared/hubNodes.ts"
+    },
+    "./hub-devices": {
+      "types": "./src/shared/hubDevices.ts",
+      "import": "./src/shared/hubDevices.ts"
+    },
+    "./hub-link-traffic": {
+      "types": "./src/shared/hubLinkTraffic.ts",
+      "import": "./src/shared/hubLinkTraffic.ts"
+    },
     "./testing": {
       "types": "./src/testing/queueTraces.ts",
       "import": "./src/testing/queueTraces.ts"
