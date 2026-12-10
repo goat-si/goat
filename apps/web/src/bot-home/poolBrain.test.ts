@@ -2,7 +2,8 @@
 import { describe, expect, it } from "vitest";
 import type { FleetSnapshot, PoolBrainStatus } from "@goat2/contracts-rs";
 import type { HostStatus } from "../host/hostStatus.ts";
-import { createPoolBrainReader, poolPrimaryChoices, setPoolPrimary } from "./poolBrain.ts";
+import { poolMachinesFromFleet, poolPrimaryChoices } from "@goat2/client/pool-brain";
+import { createPoolBrainReader, setPoolPrimary } from "./poolBrain.ts";
 
 function feed() {
   let emit: (status: HostStatus | null) => void = () => {};
@@ -44,13 +45,13 @@ describe("createPoolBrainReader", () => {
 describe("poolPrimaryChoices", () => {
   it("lists this machine and online desktops, keeps a sleeping primary, and leaves out off machines", () => {
     const brain: PoolBrainStatus = { machine: "m-b", primarySet: "m-home", primary: "m-home" };
-    const choices = poolPrimaryChoices(brain, snapshot([
+    const choices = poolPrimaryChoices(brain, poolMachinesFromFleet(snapshot([
       machine("m-home", "Home Mac", "offline"),
       machine("m-b", "Travel", "online"),
       machine("m-c", "Studio", "online"),
       machine("m-d", "Old", "offline"),
       machine("m-e", "Off here", "online", false),
-    ]));
+    ])));
     expect(choices.map((c) => [c.nodeId, c.name, c.online, c.local])).toEqual([
       ["m-b", "Travel", true, true],
       ["m-c", "Studio", true, false],

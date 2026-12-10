@@ -9,7 +9,7 @@ import { inboxCountReaderFor } from '../requests/inboxCountFeed.ts';
 import { botRows, cardsSettled, type ThreadView } from '../host/store.ts';
 import { threadKey } from '../host/threadIdentity.ts';
 import { poolMainCard, poolMainReaderFor, poolMainRows, type PoolMain } from '../bot-home/poolMainBot.ts';
-import { poolBrainReaderFor, subscribeFailoverDismissals, visibleFailover } from '../bot-home/poolBrain.ts';
+import { poolBrainReaderFor, subscribeFailoverDismissals, visibleFailoverHere } from '../bot-home/poolBrain.ts';
 import { t } from '../i18n/index.ts';
 import type { PoolFailoverNotice } from '@goat2/contracts-rs';
 import type { DesktopTrayBot, DesktopTrayComputerUse, Goat2DesktopBridge } from '../env.d.ts';
@@ -400,7 +400,7 @@ export function startTrayMenuFeed(client: HostClient, ui: UiStore, bridge: Goat2
         : {}),
       computerUseEmergencyStopped,
       ...(ready && poolMain ? { poolMain } : {}),
-      ...(ready ? { poolNotice: trayPoolNotice(visibleFailover(poolBrainReader.get()), cards) } : {}),
+      ...(ready ? { poolNotice: trayPoolNotice(visibleFailoverHere(poolBrainReader.get()), cards) } : {}),
     });
     const key = JSON.stringify(menu);
     if (key !== sent) {
