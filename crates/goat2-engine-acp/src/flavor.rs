@@ -859,6 +859,13 @@ pub trait AcpFlavor: Send + Sync + 'static {
     fn extract_subagent_session_event(&self, _params: &Value) -> Option<SubagentSessionEvent> {
         None
     }
+    /// The agent reports its child sessions in its own `session/update` frames on ACP v1 too
+    /// (cursor-agent's `subagent_spawned` / `subagent_state_update`), so
+    /// [Self::extract_subagent_session_event] is read whatever protocol version was negotiated.
+    /// Off: only a negotiated ACP v2 agent's child-session events are read.
+    fn reports_subagent_sessions(&self) -> bool {
+        false
+    }
     /// v1 `subagentsIdleOnTurnCompletion` (`AntigravityAdapterV2.ts:257`, `adapter.ts:6394-6407`):
     /// when a turn completes, any remaining non-terminal subagent belonging to that turn
     /// transitions to `TurnItemStatus::Completed` and writes its completed item instead of

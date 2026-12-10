@@ -138,6 +138,45 @@ fn finish(id: &Value) -> io::Result<()> {
     update(json!({"sessionUpdate":"usage_update","used":123,"size":1000}))?;
     reply(id, json!({"stopReason":"end_turn"}))
 }
+fn child(update_value: Value) -> io::Result<()> {
+    emit(
+        json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"agent-1","update":update_value}}),
+    )
+}
+/// A subagent in cursor-agent 2026.09.18's shapes: the parent's task tool call, `subagent_spawned`
+/// (before or after the call with `FAKE_CURSOR_SPAWN_FIRST=1`), the child's own updates on its
+/// session, `subagent_state_update`, then the task call's completion.
+fn subagent(id: &Value) -> io::Result<()> {
+    let spawned = json!({"sessionUpdate":"subagent_spawned","subagentSessionId":"agent-1","name":"explore","task":"Find the entry point","capabilities":{},"_meta":{"cursor":{"toolCallId":"task-1","agentId":"agent-1"}}});
+    let task = json!({"sessionUpdate":"tool_call","toolCallId":"task-1","title":"Task: Explore the repo","kind":"other","status":"pending","rawInput":{"_toolName":"task","prompt":"Find the entry point","description":"Explore the repo","subagentType":"explore"}});
+    if env("FAKE_CURSOR_SPAWN_FIRST").is_some() {
+        update(spawned.clone())?;
+        update(task)?;
+    } else {
+        update(task)?;
+        update(spawned)?;
+    }
+    update(
+        json!({"sessionUpdate":"tool_call_update","toolCallId":"task-1","status":"in_progress"}),
+    )?;
+    child(
+        json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"child found main.rs"}}),
+    )?;
+    child(
+        json!({"sessionUpdate":"tool_call","toolCallId":"tool-1","title":"Read main.rs","kind":"read","status":"pending","rawInput":{"path":"main.rs"}}),
+    )?;
+    child(json!({"sessionUpdate":"tool_call_update","toolCallId":"tool-1","status":"completed"}))?;
+    update(
+        json!({"sessionUpdate":"subagent_state_update","subagentSessionId":"agent-1","state":"completed","_meta":{"cursor":{"toolCallId":"task-1","agentId":"agent-1"}}}),
+    )?;
+    update(
+        json!({"sessionUpdate":"tool_call_update","toolCallId":"task-1","status":"completed","rawOutput":{"durationMs":5,"isBackground":false}}),
+    )?;
+    update(
+        json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"parent done"}}),
+    )?;
+    reply(id, json!({"stopReason":"end_turn"}))
+}
 fn main() -> io::Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let scenario = std::env::var("FAKE_CURSOR_SCENARIO").unwrap_or_default();
@@ -203,10 +242,24 @@ other-model - Other model"
         let id = msg.get("id").cloned().unwrap_or(Value::Null);
         let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
         match method {
-            "initialize" => reply(
-                &id,
-                json!({"protocolVersion":1,"agentInfo":{"name":if grok {"grok"} else {"cursor-agent"},"version":"2026.12.01"},"agentCapabilities":{"loadSession":true,"promptCapabilities":{"image":true},"mcpCapabilities":{"http":true}}}),
-            )?,
+            "initialize" => {
+                // cursor-agent offers subagents only to a client that asks for them.
+                let caps = &msg["params"]["clientCapabilities"];
+                let subagents = caps
+                    .get("subagents")
+                    .is_some_and(|v| v.is_object() || v == true)
+                    || caps["_meta"]
+                        .get("subagents")
+                        .is_some_and(|v| v.is_object() || v == true);
+                let mut session_caps = json!({"list":{}});
+                if subagents {
+                    session_caps["subagents"] = json!({});
+                }
+                reply(
+                    &id,
+                    json!({"protocolVersion":1,"agentInfo":{"name":if grok {"grok"} else {"cursor-agent"},"version":"2026.12.01"},"agentCapabilities":{"loadSession":true,"promptCapabilities":{"image":true},"mcpCapabilities":{"http":true},"sessionCapabilities":session_caps}}),
+                )?
+            }
             "authenticate" => reply(&id, json!({}))?,
             "session/new" | "session/load" => {
                 *MCP_SERVERS.lock().unwrap() = msg["params"].get("mcpServers").cloned();
@@ -244,6 +297,7 @@ other-model - Other model"
                     pending = Some(id);
                     mcp_call()?;
                 }
+                "subagent" => subagent(&id)?,
                 "permission" | "question" | "plan" => {
                     let (method, params) = match scenario.as_str() {
                         "permission" => (

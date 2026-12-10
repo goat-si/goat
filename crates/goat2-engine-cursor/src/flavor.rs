@@ -3,7 +3,9 @@ use goat2_contracts::{EngineDriver, ProviderCapabilities, RuntimeMode};
 use goat2_engine_acp::flavor::{ExtRequest, TerminalResume};
 use goat2_engine_acp::items::ToolState;
 use goat2_engine_acp::wire::{InitializeInfo, ModeState};
-use goat2_engine_acp::{AcpFlavor, FlavorEvent, LaunchCommand, PromptError};
+use goat2_engine_acp::{
+    AcpFlavor, FlavorEvent, LaunchCommand, PromptError, SubagentSessionEvent, SubagentUpdate,
+};
 use goat2_engine_api::{EngineError, SessionSpec};
 use serde_json::{Map, Value, json};
 use std::path::PathBuf;
@@ -87,9 +89,11 @@ impl AcpFlavor for Cursor {
             .into_iter().flatten().any(|s| s.to_ascii_lowercase().contains("grok"))
             .then(|| "This program is Grok Build, not the Cursor CLI. Point the Cursor provider at cursor-agent.".into())
     }
-    /// Request the parameterized Cursor model picker; no unserved fs or terminal capabilities.
+    /// Request the parameterized Cursor model picker and the child-session stream of subagents
+    /// (cursor-agent turns subagents on only when the client asks: `_meta.subagents`); no unserved
+    /// fs or terminal capabilities.
     fn client_capabilities_meta(&self) -> Option<Map<String, Value>> {
-        json!({"parameterizedModelPicker": true})
+        json!({"parameterizedModelPicker": true, "subagents": {}})
             .as_object()
             .cloned()
     }
@@ -137,6 +141,17 @@ impl AcpFlavor for Cursor {
     /// wrapper, so approvals for GOAT's tools name their tool (crate::mcp_identity).
     fn normalize_tool_call(&self, tool: ToolState) -> ToolState {
         crate::mcp_identity::normalize(tool)
+    }
+    /// Cursor's task tool call (crate::subagents).
+    fn extract_subagent(&self, tool: &ToolState) -> Option<SubagentUpdate> {
+        crate::subagents::extract(tool)
+    }
+    /// cursor-agent reports subagent child sessions on ACP v1 (`subagent_spawned`).
+    fn reports_subagent_sessions(&self) -> bool {
+        true
+    }
+    fn extract_subagent_session_event(&self, params: &Value) -> Option<SubagentSessionEvent> {
+        crate::subagents::session_event(params)
     }
 }
 

@@ -33,6 +33,7 @@ pub mod factory;
 pub mod flavor;
 pub mod mcp_identity;
 pub mod probe;
+pub mod subagents;
 pub mod usage;
 
 /// The environment switch that selects this driver for Cursor.
