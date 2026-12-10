@@ -95,7 +95,7 @@ pub fn precheck_thread_launch(
 /// threads in a remote `$HOME` (2026-12-10). A new worktree also needs a repository, and
 /// `scratch` drops `projectId` on the peer, so with `scratch` only `cwd` places one. Checked by
 /// the origin before sending and again by the peer, for origins that predate the check.
-#[allow(clippy::result_large_err)]
+#[allow(clippy::result_large_err)] // reason: SurfaceResult is the MCP handlers' answer type
 pub fn require_remote_launch_folder(
     project_id: Option<&ProjectId>,
     cwd: Option<&str>,
