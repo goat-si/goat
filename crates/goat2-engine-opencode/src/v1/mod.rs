@@ -4,9 +4,14 @@
 //! backend port replaces their bodies. They refuse until then, so nothing half-built runs.
 
 mod attachments;
+mod catalog;
 mod config;
 mod goat_mcp;
+mod probe;
+pub(crate) mod server;
+mod text_generation;
 mod turn_usage;
+mod usage_limits;
 
 use std::sync::Arc;
 
@@ -25,13 +30,9 @@ pub(crate) async fn start(
 }
 
 pub(crate) async fn probe(params: ProbeParams) -> Result<ProbeReport, EngineError> {
-    let _ = params;
-    Err(EngineError::Unsupported("OpenCode 1.x native probe".into()))
+    probe::probe(params).await
 }
 
 pub(crate) async fn generate_text(params: TextParams) -> Result<serde_json::Value, EngineError> {
-    let _ = params;
-    Err(EngineError::Unsupported(
-        "OpenCode 1.x native text generation".into(),
-    ))
+    text_generation::generate(params).await
 }
