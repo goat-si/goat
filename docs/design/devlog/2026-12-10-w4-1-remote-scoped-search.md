@@ -50,7 +50,28 @@ Red first:
 - `historySearch.test.ts` with the base `historySearch.ts`: 2 failed (`historyFiltersValid is not a function`).
 - `HistorySearchDialog.test.tsx` with the base dialog: 1 failed (`missing [data-history-role="user"]`).
 
-Green: see the PR body for the exact commands and counts.
-
 Known: `goat2-host-mesh` `pen_dial_tests::a_short_write_can_be_followed_by_shutdown_at_once` hangs on this Mac
 alone too (Unix socket framing, untouched by this slice); skipped by name in the local run.
+
+Green (local, macbookpro2):
+
+- `cargo test -p goat2-host-search`: 83 passed (4 new in `peer_scope_tests.rs`).
+- `cargo test -p goat2-host-mcp -p goat2-host-mcp-catalog -p goat2-host-skills -p goat2-host-mesh -p goat2-host-peer`
+  (mesh with `--skip a_short_write_can_be_followed_by_shutdown_at_once`): 236 / 10 / 219 / 59 / 57 passed.
+- `cargo test -p goat2-host-ws --lib`: 291 passed (new `peer_search_resolves_a_scoped_root_on_its_own_cards`).
+- `cargo test -p goat2-host --test remote_dispatch_pen2 --test thread_search_scopes`: 120 / 3 passed.
+- `cargo clippy --workspace --all-targets --locked -- -D warnings`: exit 0; `cargo fmt --all -- --check`: exit 0.
+- Web: `historySearch.test.ts`, `HistorySearchDialog.test.tsx`, `fakeSearch.test.ts`: 9 passed; `pnpm -r typecheck`:
+  exit 0; `pnpm check:i18n`: 0 problems; `pnpm check:ratchets`: exit 0; `scripts/v1-lift.py --check`: 0 problems;
+  `check-discipline origin/goat2 HEAD`: 0 findings.
+
+## Review (Codex gpt-6.1-terra xhigh, read-only): APPROVE, no P0/P1
+- P2 fixed: the `/mesh/search` handler read every card for each request (plain ones too) before taking a search
+  gate slot. Now the root is resolved only when the request has one, with the slot held, off the async executor
+  (`resolve_peer_scope` in `crates/goat2-host-ws/src/ws/peer/feeds.rs`).
+- GOAT 1 difference noted: v1 `ThreadSearchMcpService.ts` fans `hosts` / `allHosts` out with a cursor per host; here
+  `host` names one machine and a scoped search without `host` stays on this machine.
+
+NOT RUN: macOS/Windows/Linux CI and `scripts/ci-full.sh`; full workspace `cargo test`; a live two-machine Pen mesh;
+Playwright e2e and a rendered screenshot of the dialog; mobile (unchanged); 50-run load proof (no fake child with a
+deadline here).
