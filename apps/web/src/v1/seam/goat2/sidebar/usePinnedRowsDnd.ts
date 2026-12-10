@@ -11,7 +11,8 @@ const noop = () => {};
 
 /**
  * pinnedSortableKeys: the shown pinned rows' keys joined with "\n" ("" when none). onFinishDrag: called when a press on
- * a row ends, with whether it became a drag; the first render's function is kept (it must not change).
+ * a row ends, with whether it became a drag. The sensor keeps the first render's function for the list's lifetime, so
+ * it must stay valid that long (ThreadSidebarList's finishPinDrag reads its motion through a ref).
  */
 export function usePinnedRowsDnd(pinnedSortableKeys: string, onFinishDrag: (started: boolean) => void) {
   // v1 Sidebar.tsx:1479-1492 (pointerSensorOptions without the context drag). One options object: useSensor memoizes on
