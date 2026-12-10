@@ -104,7 +104,7 @@ vi.mock("./GoatBotTaskRow", () => ({
     </button>
   ),
 }));
-import { minuteTick } from "@goat/client-runtime/clock";
+import { minuteTick } from "@goat2/client/clock";
 import { mobileBotTaskListItems } from "./MobileBotTaskList";
 import { taskChip } from "./mobileTaskChipFixture";
 

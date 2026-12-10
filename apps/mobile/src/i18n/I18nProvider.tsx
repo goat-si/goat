@@ -1,5 +1,5 @@
 import "./intl-polyfills";
-import { resolveLocaleSelection } from "@goat/client-runtime/locales";
+import { resolveLocaleSelection } from "@goat2/client/locales";
 import { useAtomValue } from "@effect/atom-react";
 import { AsyncResult } from "effect/reactivity";
 import { GTProvider, initializeGT, useGT as useGTBase, useLocale } from "gt-react-native";

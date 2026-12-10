@@ -1,5 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
-import { secondTick } from "@goat/client-runtime/clock";
+import { secondTick } from "@goat2/client/clock";
 import { type VcsActionState, type VcsActionTarget } from "@goat/client-runtime/state/vcs";
 import { Atom } from "effect/reactivity";
 import { useSyncExternalStore } from "react";

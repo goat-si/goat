@@ -1,4 +1,4 @@
-import { classifyMarkdownImageSource } from "@goat/client-runtime/markdown-images";
+import { classifyMarkdownImageSource } from "@goat2/client/markdown-images";
 import {
   resolveMediaSource,
   type ResolveMediaSourceInput,

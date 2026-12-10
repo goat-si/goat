@@ -135,7 +135,7 @@ vi.mock("../../i18n/I18nProvider", () => ({
   useGT: () => mocks.gt,
   useLanguagePreference: () => "en",
 }));
-vi.mock("@goat/client-runtime/locales", () => ({ nativeLanguageName: () => "English" }));
+vi.mock("@goat2/client/locales", () => ({ nativeLanguageName: () => "English" }));
 vi.mock("../../i18n/locales", () => ({ SUPPORTED_LOCALES: ["en", "ko"] }));
 
 import { SettingsRouteScreen } from "./SettingsRouteScreen";

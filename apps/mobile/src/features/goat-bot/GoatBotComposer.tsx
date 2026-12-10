@@ -1,5 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
-import { replaceTextSelection } from "@goat/client-runtime/text-paste";
+import { replaceTextSelection } from "@goat2/client/text-paste";
 import type { EnvironmentId } from "@goat/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { useLayoutEffect, useRef, useState, type ComponentProps, type ReactNode, type RefObject } from "react";

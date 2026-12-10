@@ -1,4 +1,4 @@
-import { toServerClock } from "@goat/client-runtime/clock";
+import { toServerClock } from "@goat2/client/clock";
 import type { EnvironmentId } from "@goat/contracts";
 import { formatWorkingDurationLabel } from "@goat/client-runtime/state/models";
 import { createContext, use } from "react";

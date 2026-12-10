@@ -1,8 +1,6 @@
 import { type StaticScreenProps, useNavigation } from "@react-navigation/native";
-import {
-  makeQueuedRunsAtom,
-  queuedRunEditBlockedReason,
-} from "@goat/client-runtime/queued-run-edit";
+import { queuedRunEditBlockedReason } from "@goat2/client/queued-run-edit";
+import { makeQueuedRunsAtom } from "@goat/client-runtime/queued-run-edit";
 import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@goat/client-runtime/environment";
 import {

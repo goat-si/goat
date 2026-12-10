@@ -2,7 +2,7 @@ import {
   delayedStatusDeadline,
   shownDelayedStatus,
   stepDelayedStatus,
-} from "@goat/client-runtime/delayed-status";
+} from "@goat2/client/delayed-status";
 import { useState } from "react";
 
 import { useDeadlinePassed } from "./clock";

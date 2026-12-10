@@ -7,7 +7,7 @@ import {
   pickWorkspaceLinkMatch,
   WORKSPACE_BASENAME_LOOKUP_LIMIT,
   workspaceLinkLookupQuery,
-} from "@goat/client-runtime/workspace-basename-lookup";
+} from "@goat2/client/workspace-basename-lookup";
 
 import { appAtomRegistry } from "../../state/atom-registry";
 import { environmentProjects, projectEnvironment } from "../../state/projects";

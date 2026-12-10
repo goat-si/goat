@@ -3,7 +3,7 @@ import {
   isAbsoluteWorkspacePath,
   joinWorkspaceDirectoryPath,
   stripWorkspaceDirectoryPrefix,
-} from "@goat/client-runtime/file-preview";
+} from "@goat2/client/workspace-file-read";
 import { executeAtomQuery } from "@goat/client-runtime/state/runtime";
 import { ProjectListEntriesError, type EnvironmentId, type ProjectEntry } from "@goat/contracts";
 import * as Cause from "effect/Cause";

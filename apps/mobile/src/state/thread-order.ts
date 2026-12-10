@@ -1,5 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
-import { deadlineStore, minuteTick } from "@goat/client-runtime/clock";
+import { deadlineStore, minuteTick } from "@goat2/client/clock";
 import { Atom } from "effect/reactivity";
 
 import { hiddenGoatBotThreadKeysAtom } from "../features/threads/goatBotThreadVisibility";

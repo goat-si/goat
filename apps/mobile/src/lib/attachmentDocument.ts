@@ -3,7 +3,7 @@ import { settlePromise, squashAtomCommandFailure } from "@goat/client-runtime/st
 import * as Dialog from "../components/ui/Dialog";
 import { filePreviewDelimiter, parseDelimitedPreview } from "@goat/shared/delimitedPreview";
 import type { EnvironmentId } from "@goat/contracts";
-import { readFilePreviewResponse } from "@goat/client-runtime/file-preview";
+import { readFilePreviewResponse } from "@goat2/client/workspace-file-read";
 import { filePreviewKind, FILE_TEXT_PREVIEW_MAX_BYTES } from "@goat/shared/filePreview";
 import { fetch } from "expo/fetch";
 import { File } from "expo-file-system";

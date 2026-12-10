@@ -8,11 +8,8 @@ import type {
 } from "@goat/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import { stripAttachmentOnlyBootstrapPrompt } from "@goat/shared/composerContextReferences";
-import {
-  makeQueuedRunEditStore,
-  resolveQueuedEditExit,
-  type QueuedRunsAtom,
-} from "@goat/client-runtime/queued-run-edit";
+import { resolveQueuedEditExit } from "@goat2/client/queued-run-edit";
+import { makeQueuedRunEditStore, type QueuedRunsAtom } from "@goat/client-runtime/queued-run-edit";
 
 import { uploadedComposerContext } from "../lib/composerContext";
 import { appAtomRegistry } from "./atom-registry";
