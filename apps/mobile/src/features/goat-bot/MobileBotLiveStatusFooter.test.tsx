@@ -87,6 +87,10 @@ vi.mock("../../lib/appState", () => ({
 vi.mock("../settings/appearance/useScaledTextRole", () => ({
   useScaledTextRole: () => ({ fontSize: 13, lineHeight: 18 }),
 }));
+// The footer's Active Work pill draws the Slack logo through react-native-svg.
+vi.mock("./MobileBotSvgChips", () => ({
+  MobileSlackLogo: (props: { testID?: string }) => <i data-testid={props.testID} data-slack-logo="" />,
+}));
 
 import * as DateTime from "effect/DateTime";
 

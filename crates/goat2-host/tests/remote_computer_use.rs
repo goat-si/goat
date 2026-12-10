@@ -223,12 +223,15 @@ async fn computer_use_on_peer_without_capability_is_remote_outdated() {
 }
 
 /// Fails every download (offline) and counts the attempts, so a test sees which machine ran the
-/// verified installer without touching the network.
+/// verified installer without touching the network. Linux only, like the install test below: the
+/// platform with a downloadable driver and no bundled one.
+#[cfg(target_os = "linux")]
 #[derive(Default)]
 struct OfflineOps {
     downloads: std::sync::atomic::AtomicUsize,
 }
 
+#[cfg(target_os = "linux")]
 #[async_trait::async_trait]
 impl goat2_host::cua::provision::ProvisionOps for OfflineOps {
     async fn download_to_file(

@@ -121,12 +121,18 @@ fn a_handoff_target_of_a_newer_kind_is_never_written() {
     store
         .create_thread(Some(t.clone()), created("s", "/w"))
         .unwrap();
+    // `phone` became a known kind (`HandoffTargetKnown::Phone`); this kind stays unknown to this build.
     let unknown: RequestHandoff = serde_json::from_value(serde_json::json!({
-        "target": {"kind": "phone", "deviceId": "phone-1"},
-        "title": "Finish a step on your phone",
-        "location": "The phone paired with this environment.",
+        "target": {"kind": "watch", "watchId": "watch-1"},
+        "title": "Finish a step on your watch",
+        "location": "The watch paired with this environment.",
     }))
     .unwrap();
+    assert!(
+        matches!(unknown.target, HandoffTarget::Unknown(_)),
+        "the test needs a kind this build does not know: {:?}",
+        unknown.target
+    );
     let error = store
         .append(
             &t,
