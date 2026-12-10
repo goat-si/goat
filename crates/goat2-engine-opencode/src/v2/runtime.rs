@@ -85,9 +85,15 @@ pub(super) async fn connect(
             Http::new(server.url(), Some(server.password())).map_err(|error| error.to_string())?;
         let started = async {
             let info = http
-                .call(Request::get("/api/info"))
+                .send(Request::get("/api/info"))
                 .await
                 .map_err(|error| error.to_string())?;
+            if info.status != 200 || info.content_type.as_deref() != Some("application/json") {
+                return Err("OpenCode 2 server version could not be verified".into());
+            }
+            let info = info
+                .json()
+                .map_err(|_| "OpenCode 2 server version could not be verified".to_owned())?;
             let version = info
                 .get("version")
                 .and_then(Value::as_str)
