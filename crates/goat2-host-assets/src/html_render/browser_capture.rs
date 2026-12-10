@@ -30,7 +30,7 @@ use super::preview::Appearance;
 
 #[cfg(any(unix, test))]
 mod cdp;
-#[cfg(any(unix, test))]
+#[cfg(unix)]
 use cdp::required_str;
 #[cfg(test)]
 use cdp::{RequestAction, console_message, request_action};
