@@ -58,27 +58,26 @@ pub(super) async fn load_or_fetch_target_file<'a>(
     cache: &'a mut BTreeMap<String, CachedTargetFile>,
     path: &str,
 ) -> Result<&'a mut CachedTargetFile, MemoryError> {
-    if !cache.contains_key(path) {
-        let fetched = match service.read_file(path.to_owned(), false).await {
-            Ok(doc) => CachedTargetFile {
-                path: path.to_owned(),
-                revision: Some(doc.revision),
-                bullets: extract_bullets(&doc.content),
-                content: doc.content,
-            },
-            Err(MemoryError::NotFound { .. }) => CachedTargetFile {
-                path: path.to_owned(),
-                revision: None,
-                content: String::new(),
-                bullets: Vec::new(),
-            },
-            Err(err) => return Err(err),
-        };
-        cache.insert(path.to_owned(), fetched);
-    }
-    Ok(cache
-        .get_mut(path)
-        .expect("target file was inserted into cache"))
+    let slot = match cache.entry(path.to_owned()) {
+        std::collections::btree_map::Entry::Occupied(cached) => return Ok(cached.into_mut()),
+        std::collections::btree_map::Entry::Vacant(slot) => slot,
+    };
+    let fetched = match service.read_file(path.to_owned(), false).await {
+        Ok(doc) => CachedTargetFile {
+            path: path.to_owned(),
+            revision: Some(doc.revision),
+            bullets: extract_bullets(&doc.content),
+            content: doc.content,
+        },
+        Err(MemoryError::NotFound { .. }) => CachedTargetFile {
+            path: path.to_owned(),
+            revision: None,
+            content: String::new(),
+            bullets: Vec::new(),
+        },
+        Err(err) => return Err(err),
+    };
+    Ok(slot.insert(fetched))
 }
 
 pub(super) fn classify_against_existing(
