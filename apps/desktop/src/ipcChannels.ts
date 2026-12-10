@@ -31,6 +31,7 @@ export const IPC_CHANNELS = Object.freeze({
   PICK_FOLDER: "goat2:pick-folder",
   REVEAL_IN_FINDER: "goat2:reveal-in-finder",
   REVEAL_WINDOW: "goat2:reveal-window",
+  REQUEST_COMPUTER_USE_PERMISSION: "goat2:request-computer-use-permission",
   SET_NOTIFICATION_BADGE: "goat2:set-notification-badge",
   SET_POWER_SAVE_BLOCK: "goat2:set-power-save-block",
   START_FILE_DRAG: "goat2:start-file-drag",

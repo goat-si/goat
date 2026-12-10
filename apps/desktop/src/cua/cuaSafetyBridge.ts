@@ -77,6 +77,7 @@ export interface CuaSafetyBridge {
   invalidateReadiness(): Promise<void>;
   emergencyStop(reason?: string): Promise<boolean>;
   checkPermissionGrant(permission: "accessibility" | "screen-recording"): Promise<boolean>;
+  requestPermissionPrompt(): Promise<unknown>;
   snapshot(): {
     readonly activity: CuaActivityState;
     readonly lock: SessionLockSnapshot;
@@ -97,6 +98,7 @@ const RECONNECT_BACKOFF_MS = [500, 1_000, 2_000, 5_000] as const;
 const MAX_LINE_BUFFER_CHARS = 65_536;
 const POST_TIMEOUT_MS = 5_000;
 const PERMISSION_CHECK_TIMEOUT_MS = 10_000;
+const PERMISSION_REQUEST_TIMEOUT_MS = 15_000;
 const UNAVAILABLE_PERMISSION_STATES = new Set([
   "helper_unreachable",
   "driver_unavailable",
@@ -735,6 +737,25 @@ export function createCuaSafetyBridge(deps: CuaSafetyBridgeDeps): CuaSafetyBridg
         if (grant === "granted") return true;
         if (grant === "missing") return false;
         throw new Error(`Helper permission state unknown: ${grant}`);
+      } finally {
+        clearTimer(timer);
+      }
+    },
+
+    /** Settings Allow: the host has its computer use helper raise macOS's prompts (JSON body). */
+    async requestPermissionPrompt(): Promise<unknown> {
+      const target = host;
+      if (disposed || target === null) throw new Error("Host unavailable for permission request");
+      const controller = new AbortController();
+      const timer = setTimer(() => controller.abort(), PERMISSION_REQUEST_TIMEOUT_MS);
+      try {
+        const res = await fetchFn(`http://127.0.0.1:${target.port}/lifecycle/cua/permissions/request`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${target.token}` },
+          signal: controller.signal,
+        });
+        if (!res.ok) throw new Error(`Host permission request returned ${res.status}`);
+        return await res.json();
       } finally {
         clearTimer(timer);
       }
