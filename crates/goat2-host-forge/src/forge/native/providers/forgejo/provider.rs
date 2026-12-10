@@ -427,6 +427,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn unsupported_review_thread_mutations_fail_without_a_request() {
+        let provider = ForgejoProvider::new(ClientPool::new(ForgeHttpConfig::default()));
+        let call = Call {
+            cwd: "/".into(),
+            host: "example.test".into(),
+            repository: "o/r".into(),
+            origin: "https://example.test".into(),
+            token: SecretValue::new("fixture-token"),
+            identity: None,
+            fence: None,
+            clock: Clock::default(),
+        };
+        let expected =
+            super::super::super::v1_bridge::V1Error::Provider(Failure::new(FailureReason::Failed));
+        assert_eq!(
+            provider.reply_to_thread(&call, 7, "thread", "text").await,
+            Err(expected)
+        );
+        assert_eq!(
+            provider
+                .set_thread_resolution(&call, 7, "thread", true)
+                .await,
+            Err(expected)
+        );
+    }
+
+    #[tokio::test]
     async fn trait_viewer_summary_and_diff_use_recorded_requests() {
         let pull = json!({"number":7,"title":"work","body":null,"html_url":"https://example.test/o/r/pulls/7","user":null,"state":"open","merged":false,"head":{"ref":"topic","sha":"head","repo":null},"base":{"ref":"main","sha":"base","repo":null},"created_at":"date","updated_at":"date","closed_at":null,"merged_at":null,"labels":null});
         let server = ReplayServer::start(
