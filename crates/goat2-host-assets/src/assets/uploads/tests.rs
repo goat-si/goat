@@ -568,3 +568,27 @@ async fn upload_dirs_records_parts_and_blobs_enforce_owner_only_unix_modes() {
     assert_eq!(mode_of(&parts_dir), 0o700);
     assert_eq!(mode_of(&stale_part), 0o600);
 }
+
+#[test]
+fn poisoned_active_parts_does_not_panic_on_cleanup() {
+    let path = std::path::PathBuf::from("test-part");
+    let active = std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashSet::from([
+        path.clone(),
+    ])));
+    let poisoned = active.clone();
+    assert!(
+        std::thread::spawn(move || {
+            let _guard = poisoned.lock().unwrap();
+            panic!("poison active parts");
+        })
+        .join()
+        .is_err()
+    );
+    drop(super::PartFile(path.clone(), active.clone()));
+    assert!(
+        !active
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains(&path)
+    );
+}
