@@ -99,8 +99,8 @@ async fn open(
     // The TS subscribed before anything else, lazily (the SDK connected on first read). Here the
     // first subscription must be live before the session exists: a turn accepted while no stream
     // is open could lose its terminal and approval events, so a failed first connect fails the
-    // start (review R1 P1-2). Later drops reconnect with `Last-Event-ID` (control.rs).
-    let events = api.subscribe(None).await.map_err(|_| StartError::Other)?;
+    // start (review R1 P1-2). A later failure breaks the session (control.rs `consume`).
+    let events = api.subscribe().await.map_err(|_| StartError::Other)?;
     let mode = params.settings.runtime_mode.clone();
     let resumed = match &params.resume {
         Some(id) => {
@@ -251,7 +251,7 @@ async fn open(
             })?;
     }
     tokio::spawn(Arc::clone(&inner).watch_exit());
-    tokio::spawn(Arc::clone(&inner).consume(Some(events)));
+    tokio::spawn(Arc::clone(&inner).consume(events));
     Ok(inner)
 }
 

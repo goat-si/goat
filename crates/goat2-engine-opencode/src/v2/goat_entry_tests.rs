@@ -16,6 +16,9 @@ use crate::v2::timing::{Cancelled, Signal};
 
 #[derive(Default)]
 struct Server {
+    /// The next write is received, then its connection is dropped before any answer; it is still
+    /// applied when it lands (a reset after the request went out).
+    reset_next: bool,
     /// Each write: its value and the latch that applies it.
     puts: Vec<(String, Signal)>,
     /// What the server keeps.
@@ -48,6 +51,12 @@ async fn put_entry(
             server.applied += 1;
         }
     });
+    let reset = std::mem::take(&mut state.lock().unwrap().reset_next);
+    if reset {
+        // Drop the connection without an answer; the write still lands later. resume_unwind ends
+        // the handler (and its connection) without running the panic hook.
+        std::panic::resume_unwind(Box::new("connection reset"));
+    }
     let _ = applied.await;
     StatusCode::NO_CONTENT
 }
@@ -200,4 +209,59 @@ async fn a_withdrawal_without_an_abandoned_write_writes_once() {
         .unwrap();
     waiter.await.unwrap();
     assert_eq!(state.lock().unwrap().puts.len(), 1);
+}
+
+/// Review R2 P1: a write whose connection drops after the request went out may still be applied,
+/// so it counts as abandoned; the next withdrawal rewrites and then fails closed.
+#[tokio::test]
+async fn a_write_lost_in_transport_counts_as_abandoned() {
+    let (url, state) = serve().await;
+    state.lock().unwrap().reset_next = true;
+    let entry = GoatEntry::new(Api::new(Http::new(&url, None).unwrap()), "native-1".into());
+    let lost = entry
+        .write(
+            "GOAT rules
+<goat_memory>x</goat_memory>",
+            &Signal::new(),
+        )
+        .await;
+    assert!(
+        matches!(lost, Err(WriteError::Api(ApiError::Transport))),
+        "{lost:?}"
+    );
+    assert!(
+        entry.abandoned.load(Ordering::SeqCst),
+        "an unanswered write is uncertain"
+    );
+    // The settle passes at once; the 10 s bound never fires in this test.
+    let wait: Delay = Arc::new(|duration, signal: Signal| {
+        Box::pin(async move {
+            if duration == GOAT_ENTRY_SETTLE {
+                Ok(())
+            } else {
+                signal.cancelled().await;
+                Err(Cancelled)
+            }
+        })
+    });
+    let replaced = tokio::spawn({
+        let state = state.clone();
+        async move {
+            reached(&state, 2).await;
+            land(&state, 1);
+            reached(&state, 3).await;
+            land(&state, 2);
+        }
+    });
+    let error = entry
+        .replace("GOAT rules", &wait, &Signal::new())
+        .await
+        .unwrap_err();
+    replaced.await.unwrap();
+    assert_eq!(
+        error,
+        EngineError::Transport(
+            "OpenCode 2 replaced GOAT's instructions, but an earlier write may still land".into()
+        )
+    );
 }

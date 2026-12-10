@@ -26,6 +26,8 @@ use serde_json::{Value, json};
 use tokio::sync::{mpsc, watch};
 
 pub(super) const SESSION: &str = "session-fake";
+/// A chunk the `/event` body turns into a failed connection.
+const FAIL_STREAM: &str = "\u{0}fail-stream";
 const WAIT: Duration = Duration::from_secs(5);
 
 /// A barrier a route waits on until the test releases it.
@@ -271,6 +273,13 @@ impl Fake {
         self.with(|state| state.refuse_events = true);
     }
 
+    /// Break the `/event` connection mid-stream (the body fails, the client sees a transport error).
+    pub(super) fn fail_events(&self) {
+        if let Some(sender) = self.shared.sse.lock().unwrap().as_ref() {
+            let _ = sender.send(FAIL_STREAM.to_owned());
+        }
+    }
+
     /// End the `/event` stream cleanly.
     pub(super) fn end_events(&self) {
         self.shared.sse.lock().unwrap().take();
@@ -368,6 +377,7 @@ fn emit_finish(
 }
 
 async fn events(State(shared): App) -> Response {
+    record(&shared, "subscribe", Value::Null);
     if shared.state.lock().unwrap().refuse_events {
         return Response::builder().status(503).body(Body::empty()).unwrap();
     }
@@ -375,10 +385,14 @@ async fn events(State(shared): App) -> Response {
     *shared.sse.lock().unwrap() = Some(sender);
     shared.pushed.store(0, Ordering::SeqCst);
     let stream = futures_util::stream::unfold(receiver, |mut receiver| async move {
-        receiver
-            .recv()
-            .await
-            .map(|chunk| (Ok::<_, std::io::Error>(chunk), receiver))
+        receiver.recv().await.map(|chunk| {
+            let item = if chunk == FAIL_STREAM {
+                Err(std::io::Error::other("connection reset"))
+            } else {
+                Ok(chunk)
+            };
+            (item, receiver)
+        })
     });
     Response::builder()
         .header("content-type", "text/event-stream")

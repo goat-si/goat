@@ -189,14 +189,7 @@ impl Api {
     }
 
     /// `event.subscribe`: `GET /event`, resuming after `last_event_id` as the SDK's SSE client did.
-    pub(super) async fn subscribe(
-        &self,
-        last_event_id: Option<&str>,
-    ) -> Result<crate::runtime::sse::SseStream, HttpError> {
-        let mut request = Request::get("/event");
-        if let Some(id) = last_event_id {
-            request = request.header("Last-Event-ID", id);
-        }
-        self.http.sse(request).await
+    pub(super) async fn subscribe(&self) -> Result<crate::runtime::sse::SseStream, HttpError> {
+        self.http.sse(Request::get("/event")).await
     }
 }

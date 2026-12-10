@@ -441,18 +441,35 @@ async fn an_ended_event_stream_ends_the_session() {
     h.shutdown().await;
 }
 
-#[test]
-fn the_event_stream_reconnects_after_the_sdk_backoff() {
-    use super::super::control::backoff;
-    let retry = Duration::from_secs(3);
-    let delays: Vec<u64> = (1..=6)
-        .map(|attempt| backoff(retry, attempt).as_secs())
-        .collect();
-    assert_eq!(delays, [3, 6, 12, 24, 30, 30]);
+/// Review R2 P1: OpenCode 1.x replays nothing after a dropped stream, so an approval or idle sent
+/// in the gap would be lost. A stream that fails mid-turn breaks the session (the turn fails, the
+/// host is told once) instead of reconnecting silently; the next start resumes and reconciles.
+#[tokio::test]
+async fn a_stream_that_fails_mid_turn_breaks_the_session() {
+    let h = start().await;
+    let turn = h.turn("hello").await;
+    h.fake.fail_events();
+    let outcome = h.sink.finished().await;
     assert_eq!(
-        backoff(Duration::from_millis(500), 2),
-        Duration::from_secs(1)
+        outcome,
+        TurnOutcome::Failed {
+            reason: "OpenCode event stream failed".into()
+        },
+        "turn {turn}"
     );
+    h.sink
+        .wait(|events| {
+            events.iter().any(|event| {
+                matches!(event, Ev::Exited { reason } if reason == "OpenCode event stream failed")
+            })
+        })
+        .await;
+    assert_eq!(
+        h.fake.count("subscribe"),
+        1,
+        "subscribed once, no silent resubscription"
+    );
+    h.shutdown().await;
 }
 
 /// Review R1 P1-2: a session whose first event subscription fails is never handed out (a turn

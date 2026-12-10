@@ -87,7 +87,11 @@ impl GoatEntry {
         let put = self.api.instructions_put(&self.session_id, "goat", value);
         match signal.guard(put).await {
             Ok(answer) => {
-                in_flight.answered = true;
+                // Only a reply from the server settles the write. A transport failure (a reset
+                // after the request went out) or a timeout leaves it uncertain: the server may still
+                // apply it later, so it counts as abandoned (review R2 P1).
+                in_flight.answered =
+                    !matches!(answer, Err(ApiError::Transport | ApiError::Cancelled));
                 answer.map_err(WriteError::Api)
             }
             Err(_) => Err(WriteError::Cancelled),

@@ -1,12 +1,15 @@
 //! Session lifetime: the event stream, server exit, interrupt, configuration and shutdown.
 //!
 //! Ports `broken`, `consume`, `withdrawMemory`, `setConfig`, `interrupt` and `shutdown` of
-//! `apps/engine-helper/src/engines/opencode/session.ts:205-224,767-831,850`, and the reconnect rule
-//! of the pinned SDK's SSE client (`@opencode-ai/sdk@1.15.13` `dist/v2/gen/core/serverSentEvents.gen.js`:
-//! a failed or dropped connection is retried with `Last-Event-ID` after a doubling delay from 3
-//! seconds, capped at 30; only a clean end of the stream ends it).
+//! `apps/engine-helper/src/engines/opencode/session.ts:205-224,767-831,850`.
+//!
+//! Fail-closed beyond the TS (review R2 P1): the pinned SDK's SSE client silently reconnected a
+//! dropped stream with `Last-Event-ID`, but OpenCode 1.x sends no event ids and replays nothing,
+//! so an approval or `session.idle` sent during the gap was lost and the turn could hang. A stream
+//! that fails or ends after the start breaks the session instead; the host's next start resumes it
+//! (idle check, child scan, history reconciliation in `start.rs`).
 
-use std::{collections::VecDeque, sync::Arc, time::Duration};
+use std::{collections::VecDeque, sync::Arc};
 
 use goat2_engine_api::{EngineError, Instructions, TurnOutcome};
 use serde_json::Value;
@@ -19,15 +22,7 @@ use super::{
 };
 use crate::{runtime::sse::SseStream, seam::Settings};
 
-const DEFAULT_RETRY: Duration = Duration::from_secs(3);
-const MAX_RETRY: Duration = Duration::from_secs(30);
 const MAX_DESCENDANTS: usize = 2048;
-
-/// The SDK's reconnect delay for connection attempt `attempt` (1-based).
-pub(super) fn backoff(retry: Duration, attempt: u32) -> Duration {
-    let factor = 2u32.saturating_pow(attempt.saturating_sub(1).min(16));
-    retry.saturating_mul(factor).min(MAX_RETRY)
-}
 
 impl Inner {
     /// `session.ts:205-216` `broken`: the session is gone for good. Offers are withdrawn, an admitted
@@ -89,40 +84,14 @@ impl Inner {
     }
 
     /// `session.ts:220-224` `consume`: route each bus event in order until the session closes.
-    pub(super) async fn consume(self: Arc<Self>, mut stream: Option<SseStream>) {
-        let mut last_event_id: Option<String> = None;
-        let mut retry = DEFAULT_RETRY;
-        let mut attempt: u32 = u32::from(stream.is_some());
+    pub(super) async fn consume(self: Arc<Self>, mut stream: SseStream) {
         loop {
-            let Some(current) = stream.as_mut() else {
-                attempt = attempt.saturating_add(1);
-                let opened = tokio::select! {
-                    () = self.stopped() => return,
-                    opened = self.api.subscribe(last_event_id.as_deref()) => opened,
-                };
-                match opened {
-                    Ok(opened) => stream = Some(opened),
-                    Err(_) => {
-                        tokio::select! {
-                            () = self.stopped() => return,
-                            () = tokio::time::sleep(backoff(retry, attempt)) => {}
-                        }
-                    }
-                }
-                continue;
-            };
             let next = tokio::select! {
                 () = self.stopped() => return,
-                next = current.next() => next,
+                next = stream.next() => next,
             };
             match next {
                 Some(Ok(event)) => {
-                    if let Some(id) = event.id.clone() {
-                        last_event_id = Some(id);
-                    }
-                    if let Some(millis) = event.retry {
-                        retry = Duration::from_millis(millis);
-                    }
                     if self.lock().s.closed {
                         return;
                     }
@@ -137,11 +106,10 @@ impl Inner {
                     self.routed.send_modify(|count| *count += 1);
                 }
                 Some(Err(_)) => {
-                    stream = None;
-                    tokio::select! {
-                        () = self.stopped() => return,
-                        () = tokio::time::sleep(backoff(retry, attempt)) => {}
+                    if !self.lock().s.closed {
+                        self.broken("OpenCode event stream failed");
                     }
+                    return;
                 }
                 None => {
                     if !self.lock().s.closed {
