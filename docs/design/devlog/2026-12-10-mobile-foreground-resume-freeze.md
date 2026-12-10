@@ -81,3 +81,32 @@ Baseline `origin/goat2` at `079b1487826` (2026-12-10).
 2. `internal/daemon` backpressure test failure on this build machine: separate from this lane, needs its own look.
 3. Review P2 (fix forward): the guard test accepts a dispatch anywhere in a function body, so a Go call added before
    the dispatch would pass; the Android destroy path still closes sockets on Expo's queue.
+
+## 2026-12-10 follow-up: coordinator audit A1-A3 (same PR)
+A six-layer mobile freeze audit on another lane (three Terra xhigh audits) found three more P1 blockers in the same
+area; the coordinator asked for them on this PR.
+
+- A1 (Android module lock). Observed in code: `pair`, `openSocket`, `createSleepIngress` and `restoreSleepIngress`
+  closed or stopped their Go handle inside `synchronized(lock)` when they raced `OnDestroy`, and `OnDestroy` cancelled
+  every open under the lock. Fix: decide under the lock, close/stop/cancel after it. The guard now fails when a Kotlin
+  `synchronized(lock)` block or a Swift `lock.lock()`..`lock.unlock()` region calls `.close(`, `.stop(` or `.cancel(`;
+  RED against the previous Kotlin listed exactly those five regions. Swift already did all of them outside the lock.
+- A2 (dial waits for idle closes). Observed in code: `closeIdleForNode` (`apps/mobile/modules/goat-pen/go/session_pool.go`)
+  closed the node's idle HTTP sessions one by one and waited for each before the WebSocket, pairing or media dial
+  (`socket.go`, `pairing.go`, `media_proxy.go`); a relay socket's close handshake can take 5 s + 5 s on a dead path.
+  Fix: close them all at once and wait at most 500 ms (`tunnelPoolCloseIdleWait`); a close still running goes on
+  behind the dial, and a node still counting that slot answers 4429, which the dial retries. RED:
+  `TestCloseIdleForNodeDoesNotWaitForAStuckClose` (blocked 2 s+ before). Checked, no change: `Op.run` releases the
+  caller on cancel while the worker dial runs on inside its own `timeoutMs` context and closes its result
+  (`open.go`); it holds no lock or queue.
+- A3 (direct-address cache file I/O). Observed in code: `DirectAddrCache` (`pen/mobile/direct_addrs.go`) wrote its file
+  under `c.mu`, the lock every dial's `Hints`/`RelayHints` takes, and `SetDirectAddrCacheFile` read the file under
+  penbridge's global lock while the native module was being created (Swift and Kotlin `OnCreate`). Fix: writes take a
+  numbered snapshot under the lock and write it after (one writer, an older snapshot never overwrites a newer one);
+  `NewDirectAddrCacheLoading` reads the file in the background, dial reads wait for it at most 300 ms
+  (`directLoadWait`), Forget and Clear wait for it so they apply to the file, and writes wait for it so they never
+  replace a file not yet read. RED: `TestDirectAddrCacheReadsDoNotWaitForAFileWrite` and
+  `TestSetDirectAddrCacheFileDoesNotWaitForTheFile` (a FIFO stands for slow storage). A first version without the
+  bounded wait failed the existing `direct_test.go` cases (the first dial missed the relays the node told the phone),
+  which is why reads wait up to 300 ms.
+- iOS `ioQueue` is `attributes: .concurrent` (`GoatPenModule.swift:82`); the guard asserts it.

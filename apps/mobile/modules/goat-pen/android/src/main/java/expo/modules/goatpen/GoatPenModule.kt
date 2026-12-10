@@ -82,6 +82,7 @@ class GoatPenModule : Module() {
     if (secret.size == 64) Penbridge.makeIdentityFromSecret(secret) else Penbridge.makeIdentity(secret)
   private data class Target(val id: mobile.Identity, val node: mobile.Node, val service: String, val timeout: Long)
   private data class DestroyTargets(
+    val opens: List<Op>,
     val sockets: List<Socket>,
     val pairings: List<Pairing>,
     val rooms: List<AccountRoom>,
@@ -228,7 +229,9 @@ class GoatPenModule : Module() {
           val hash = stream.handshakeHash()
           if (hash == null || hash.size != 32) { stream.close(); error("invalid Pen handshake hash") }
           val id = UUID.randomUUID().toString()
-          synchronized(lock) { if (destroyed) { stream.close(); error("module destroyed") }; pairings[id] = stream }
+          // Closing waits on the network: never under the module lock (OnDestroy and every call on Expo's queue take it).
+          val dead = synchronized(lock) { if (!destroyed) pairings[id] = stream; destroyed }
+          if (dead) { runCatching { stream.close() }; error("module destroyed") }
           synchronized(lock) { if (opens[requestId] === op) opens.remove(requestId) }
           promise.resolve(mapOf("pairingId" to id, "code" to stream.code(), "sas" to stream.sas(), "handshakeHash" to encode(hash)))
         } catch (e: Exception) {
@@ -345,11 +348,14 @@ class GoatPenModule : Module() {
           val target = target(options)
           val socket = op.openSocket(target.id, target.node, target.service, options["path"] as String, target.timeout)
           val id = UUID.randomUUID().toString()
-          synchronized(lock) {
-            if (destroyed) { socket.close(1000, "destroyed"); error("module destroyed") }
-            sockets[id] = socket
-            sendExecutors[id] = SerialExecutor(ioExecutor)
+          val dead = synchronized(lock) {
+            if (!destroyed) {
+              sockets[id] = socket
+              sendExecutors[id] = SerialExecutor(ioExecutor)
+            }
+            destroyed
           }
+          if (dead) { runCatching { socket.close(1000, "destroyed") }; error("module destroyed") }
           readers.execute { read(socket, id) }
           synchronized(lock) { if (opens[requestId] === op) opens.remove(requestId) }
           promise.resolve(id)
@@ -622,12 +628,10 @@ class GoatPenModule : Module() {
       }
       val publicKey = ingress.publicKeyBase64()
       val handleId = UUID.randomUUID().toString()
-      synchronized(lock) {
-        if (destroyed) {
-          ingress.stop()
-          error("module destroyed")
-        }
-        sleepIngresses[handleId] = ingress
+      val dead = synchronized(lock) { if (!destroyed) sleepIngresses[handleId] = ingress; destroyed }
+      if (dead) {
+        ingress.stop()
+        error("module destroyed")
       }
       mapOf("handleId" to handleId, "publicKey" to publicKey, "privateKey" to encode(privKey))
     }
@@ -635,12 +639,10 @@ class GoatPenModule : Module() {
       val ingress = Penbridge.restoreSleepIngress(decode(privateKey), maxDepth.toLong(), maxPayload.toLong())
       val publicKey = ingress.publicKeyBase64()
       val handleId = UUID.randomUUID().toString()
-      synchronized(lock) {
-        if (destroyed) {
-          ingress.stop()
-          error("module destroyed")
-        }
-        sleepIngresses[handleId] = ingress
+      val dead = synchronized(lock) { if (!destroyed) sleepIngresses[handleId] = ingress; destroyed }
+      if (dead) {
+        ingress.stop()
+        error("module destroyed")
       }
       mapOf("handleId" to handleId, "publicKey" to publicKey)
     }
@@ -759,10 +761,10 @@ class GoatPenModule : Module() {
       networkPath?.stop()
       val all = synchronized(lock) {
         destroyed = true
-        opens.values.forEach { it.cancel() }
+        val pending = opens.values.toList()
         opens.clear()
         sendExecutors.clear()
-        val result = DestroyTargets(sockets.values.toList(), pairings.values.toList(), accountRooms.values.toList(), sleepIngresses.values.toList(), mediaProxy)
+        val result = DestroyTargets(pending, sockets.values.toList(), pairings.values.toList(), accountRooms.values.toList(), sleepIngresses.values.toList(), mediaProxy)
         sockets.clear()
         pairings.clear()
         accountRooms.clear()
@@ -770,6 +772,7 @@ class GoatPenModule : Module() {
         mediaProxy = null
         result
       }
+      all.opens.forEach { runCatching { it.cancel() } }
       runCatching {
         batchScheduler.execute { batcher.reset() }
       }

@@ -962,3 +962,63 @@ func TestTheDefaultPoolKeepsOneIdleSessionPerNode(t *testing.T) {
 		t.Fatalf("dials = %d for three requests one after another, want 1 (the idle session reused)", got)
 	}
 }
+
+// stuckStream is an idle session whose Close does not return until released (a relay socket's close handshake on a
+// path that died while the app was in the background); its reads end when it is released.
+type stuckStream struct {
+	release chan struct{}
+	closing chan struct{}
+	once    sync.Once
+}
+
+func (s *stuckStream) Read([]byte) (int, error)    { <-s.release; return 0, io.EOF }
+func (s *stuckStream) Write(p []byte) (int, error) { return len(p), nil }
+func (s *stuckStream) Close() error {
+	s.once.Do(func() { close(s.closing) })
+	<-s.release
+	return nil
+}
+
+// A WebSocket, pairing or media dial frees the node's idle HTTP sessions first; one whose close never answers must not
+// hold that dial (the phone reconnecting after a background stay) for the close handshake's timeouts.
+func TestCloseIdleForNodeDoesNotWaitForAStuckClose(t *testing.T) {
+	p := newSessionPool(nil)
+	id, node := testPeers(t)
+	stuck := &stuckStream{release: make(chan struct{}), closing: make(chan struct{})}
+	key := tunnelPoolKey(id, node, "goat2")
+	c := newTunnelConn(stuck)
+	np := &nodePool{key: key, live: 1, idle: []*tunnelConn{c}}
+	c.np = np
+	p.mu.Lock()
+	p.nodes[key] = np
+	p.mu.Unlock()
+
+	returned := make(chan struct{})
+	go func() { p.closeIdleForNode(id, node); close(returned) }()
+	select {
+	case <-returned:
+	case <-time.After(2 * time.Second):
+		close(stuck.release)
+		<-returned
+		t.Fatal("closeIdleForNode waited for an idle session's close that never answers")
+	}
+	select {
+	case <-stuck.closing:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the idle session was never closed")
+	}
+	close(stuck.release)
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		p.mu.Lock()
+		_, held := p.nodes[key]
+		p.mu.Unlock()
+		if !held {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the stuck session was never uncounted after its close returned")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}

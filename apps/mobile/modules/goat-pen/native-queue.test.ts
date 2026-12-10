@@ -84,15 +84,54 @@ function kotlinRunsOffExpoQueue(block: string): boolean {
   );
 }
 
+// Closing a socket or pairing stream, stopping an account room or sleep ingress and cancelling an open wait on Go
+// (network, goroutines). Under the module lock they hold every call that takes it, on Expo's queue too, and OnDestroy.
+const WAITS_ON_GO = /\.(close|stop|cancel)\(/;
+
+/** The bodies of Kotlin's `synchronized(lock) { ... }` blocks (braces matched). */
+function kotlinLockedRegions(source: string): string[] {
+  const out: string[] = [];
+  for (const match of source.matchAll(/synchronized\(lock\)\s*\{/g)) {
+    let depth = 1;
+    let at = (match.index ?? 0) + match[0].length;
+    const from = at;
+    while (depth > 0 && at < source.length) {
+      if (source[at] === "{") depth += 1;
+      else if (source[at] === "}") depth -= 1;
+      at += 1;
+    }
+    out.push(source.slice(from, at - 1));
+  }
+  return out;
+}
+
+/** What Swift runs between each `lock.lock()` and the next `lock.unlock()`. */
+function swiftLockedRegions(source: string): string[] {
+  const out: string[] = [];
+  for (const match of source.matchAll(/lock\.lock\(\)/g)) {
+    const from = (match.index ?? 0) + match[0].length;
+    const to = source.indexOf("lock.unlock()", from);
+    out.push(source.slice(from, to < 0 ? source.length : to));
+  }
+  return out;
+}
+
 describe("GoatPen native calls stay off Expo's shared AsyncFunction queue", () => {
+  const swift = read("./ios/GoatPenModule.swift");
+  const kotlin = read("./android/src/main/java/expo/modules/goatpen/GoatPenModule.kt");
   const platforms = [
-    { name: "iOS", functions: asyncFunctions(read("./ios/GoatPenModule.swift")), offQueue: swiftRunsOffExpoQueue },
+    { name: "iOS", functions: asyncFunctions(swift), offQueue: swiftRunsOffExpoQueue, locked: swiftLockedRegions(swift) },
     {
       name: "Android",
-      functions: asyncFunctions(read("./android/src/main/java/expo/modules/goatpen/GoatPenModule.kt")),
+      functions: asyncFunctions(kotlin),
       offQueue: kotlinRunsOffExpoQueue,
+      locked: kotlinLockedRegions(kotlin),
     },
   ];
+
+  it("iOS: the module's I/O queue is concurrent, so one waiting Go call does not hold the others", () => {
+    expect(swift).toMatch(/private let ioQueue = DispatchQueue\([^)]*attributes: \.concurrent\)/);
+  });
 
   for (const platform of platforms) {
     it(`${platform.name}: every function that can wait runs on the module's I/O queue`, () => {
@@ -109,6 +148,11 @@ describe("GoatPen native calls stay off Expo's shared AsyncFunction queue", () =
         expect(MAY_RUN_ON_EXPO_QUEUE.has(name), name).toBe(false);
         expect(platform.offQueue(platform.functions.get(name)!), name).toBe(true);
       }
+    });
+
+    it(`${platform.name}: nothing closes, stops or cancels while holding the module lock`, () => {
+      expect(platform.locked.length).toBeGreaterThan(20);
+      expect(platform.locked.filter((region) => WAITS_ON_GO.test(region)).map((region) => region.trim())).toEqual([]);
     });
   }
 });

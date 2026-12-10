@@ -743,3 +743,37 @@ func TestAskTimesWithinTheGapSurviveChurnPastTheBound(t *testing.T) {
 		t.Fatalf("first node asked %d times within the gap", asked[first.nodeID])
 	}
 }
+
+// A write of the cache file (Forget, Clear, an answer stored, an expired entry dropped) may meet slow storage; the
+// reads every dial makes (Hints, RelayHints) must not wait for it.
+func TestDirectAddrCacheReadsDoNotWaitForAFileWrite(t *testing.T) {
+	c := NewDirectAddrCache(filepath.Join(t.TempDir(), "direct.json"))
+	entered, release := make(chan struct{}), make(chan struct{})
+	c.writeFile = func(path string, data []byte) error {
+		select {
+		case <-entered:
+		default:
+			close(entered)
+		}
+		<-release
+		return writeDirectFile(path, data)
+	}
+	cleared := make(chan struct{})
+	go func() { c.Clear(); close(cleared) }()
+	select {
+	case <-entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("Clear never wrote the cache file")
+	}
+	read := make(chan struct{})
+	go func() { c.Hints("node", "key"); c.RelayHints("node", "key"); close(read) }()
+	select {
+	case <-read:
+	case <-time.After(time.Second):
+		close(release)
+		<-cleared
+		t.Fatal("Hints waited for a cache file write in progress")
+	}
+	close(release)
+	<-cleared
+}

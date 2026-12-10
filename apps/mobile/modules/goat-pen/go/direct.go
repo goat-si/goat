@@ -20,15 +20,16 @@ func directCache() *mobile.DirectAddrCache {
 	return direct.cache
 }
 
-// SetDirectAddrCacheFile keeps the cache in the file at path (the app's no-backup storage) and loads what it holds. The
-// native module calls it when it starts; calling it again with the same path keeps the cache it has.
+// SetDirectAddrCacheFile keeps the cache in the file at path (the app's no-backup storage) and loads what it holds in
+// the background: the native module calls it while it is created and every dial reads the cache, so neither waits for
+// storage. Calling it again with the same path keeps the cache it has.
 func SetDirectAddrCacheFile(path string) {
 	direct.Lock()
 	defer direct.Unlock()
 	if path == direct.path {
 		return
 	}
-	direct.path, direct.cache = path, mobile.NewDirectAddrCache(path)
+	direct.path, direct.cache = path, mobile.NewDirectAddrCacheLoading(path)
 }
 
 // NodeWithDirectHints describes a node for a dial: the relays the node itself told this phone earlier, then its saved
