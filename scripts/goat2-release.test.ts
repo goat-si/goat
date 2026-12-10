@@ -851,7 +851,7 @@ function evalWorkflowExpression(
     .replace(/\bneeds\.prepare\.result\b/g, "'success'")
     .replace(/\bvars\.([A-Z0-9_]+)/g, (_, name: string) => JSON.stringify((context.vars as Record<string, string>)[name] ?? ""))
     .replace(/\bmatrix\.([a-z_]+)/g, (_, name: string) => JSON.stringify(context.matrix?.[name] ?? ""));
-  NodeAssert.doesNotMatch(js, /\b(github|secrets|steps|env|runner|inputs)\./, "unsupported context in " + source);
+  NodeAssert.doesNotMatch(js, /\b(?:env|github|secrets|steps|runner|inputs)\./, "unsupported context in " + source);
   return new Function("return (" + js + ");")();
 }
 
