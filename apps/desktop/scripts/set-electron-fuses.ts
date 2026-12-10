@@ -1,5 +1,4 @@
-// Electron fuses for GOAT 2 (Wave 7-2): locks all 6 security fuses and keeps Decision B1 (RunAsNode) on for the
-// helpers the host runs as the app's binary in Node mode (see electron-fuses-config.ts).
+// Electron fuses for GOAT 2: seven security locks, including RunAsNode off.
 //
 // Security locks applied before signing (flipping fuses modifies Electron Framework):
 //   1. EnableCookieEncryption                = true
@@ -8,8 +7,7 @@
 //   4. EnableEmbeddedAsarIntegrityValidation = true
 //   5. OnlyLoadAppFromAsar                   = true
 //   6. GrantFileProtocolExtraPrivileges      = false
-// Decision B1:
-//   - RunAsNode = true (scripts/build-dev-app.sh refuses GOAT2_ELECTRON_RUN_AS_NODE=0: the helpers would not start)
+//   7. RunAsNode                            = false
 //
 // Usage: node apps/desktop/scripts/set-electron-fuses.ts "<path to .app>"
 import { resolve } from "node:path";
@@ -31,7 +29,7 @@ export interface ApplyElectronFusesResult {
   readonly states: ReadonlyArray<{ readonly name: string; readonly state: string }>;
 }
 
-/** Flips the 6 security locks + Decision B1 RunAsNode and reads back the wire to prove every state. */
+/** Flips the security locks and reads back the wire to prove every state. */
 export async function applyElectronFuses(
   appPath: string,
   options: ElectronFusePolicyOptions = {},

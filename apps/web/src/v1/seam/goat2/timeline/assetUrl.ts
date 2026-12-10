@@ -4,6 +4,10 @@
 // v1: AssetAccess createUrl through the environment (state/assets.ts @916b5ccc1b2) and resolveAssetUrl.
 import type { AssetResource } from "@goat/contracts";
 import type { NativeAppIconRef } from "@goat2/contracts-rs";
+import {
+  resolveSafeAbsoluteMediaPath as resolveSharedSafeAbsoluteMediaPath,
+  resolveSafeWorkspaceRelativePath as resolveSharedSafeWorkspaceRelativePath,
+} from "@goat2/client";
 import type { HostClient, WorkspaceFileScope } from "../../../../host/client.ts";
 import { hostHttpBase } from "../../../../host/hostHttpBase.ts";
 import { fetchHostedAssetBlobUrl, isHostedWeb } from "../../../../hosted/hostedHttp.ts";
@@ -61,7 +65,6 @@ const SAFE_DATA_IMAGE_RE = /^data:image\/(?:png|jpeg|jpg|gif|webp|avif)(?:;[^,]*
 const SAFE_DATA_VIDEO_RE = /^data:video\/(?:mp4|webm|ogg)(?:;[^,]*)?,/i;
 const SAFE_DATA_AUDIO_RE = /^data:audio\/(?:mpeg|mp3|wav|x-wav|ogg|webm|aac|flac|mp4|m4a|opus)(?:;[^,]*)?,/i;
 const HAS_SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
-const ENCODED_UNSAFE_PATH_RE = /%(?:00|2f|5c)/i;
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
 
 /** The host's HTTP origin from its WebSocket URL (desktop preload or ?host=); null for the in-page fake host. */
@@ -112,28 +115,8 @@ export function sanitizeMediaUrl(
   }
 }
 
-function hasUnsafeScheme(value: string): boolean {
-  return HAS_SCHEME_RE.test(value) && !/^[a-zA-Z]:[\\/]/.test(value);
-}
-
 export function resolveSafeAbsoluteMediaPath(rawPath: string | null | undefined): string | null {
-  if (typeof rawPath !== "string") return null;
-  const trimmed = rawPath.trim();
-  if (!trimmed || CONTROL_CHAR_RE.test(trimmed)) return null;
-  const path = trimmed.split(/[?#]/, 1)[0] ?? "";
-  const invalid = (s: string) => !s || CONTROL_CHAR_RE.test(s) || ENCODED_UNSAFE_PATH_RE.test(s) ||
-    hasUnsafeScheme(s) || /^[\\/]{2}/.test(s) || s.replaceAll("\\", "/").split("/").includes("..");
-  if (invalid(path)) return null;
-  let decoded: string;
-  try { decoded = decodeURIComponent(path); } catch { return null; }
-  if (invalid(decoded)) return null;
-  const normalized = decoded.replaceAll("\\", "/");
-  const root = normalized.startsWith("/") ? "/" : normalized.match(/^[a-zA-Z]:\//)?.[0];
-  if (!root) return null;
-  const segments = normalized.slice(root.length).split("/").filter((s) => s && s !== ".");
-  if (!segments.length) return null;
-  const result = root + segments.join("/");
-  return result.length <= 512 ? result : null;
+  return resolveSharedSafeAbsoluteMediaPath(rawPath);
 }
 
 /**
@@ -145,46 +128,18 @@ export function resolveSafeWorkspaceRelativePath(
   rawPath: string | null | undefined,
   workspaceRoot: string | null | undefined,
 ): string | null {
-  if (typeof rawPath !== "string") return null;
-  const trimmed = rawPath.trim();
-  if (!trimmed || CONTROL_CHAR_RE.test(trimmed)) return null;
-  // Strip query/hash fragments before validating path segments.
-  const withoutFragment = trimmed.split(/[?#]/, 1)[0] ?? "";
-  if (!withoutFragment) return null;
-  if (ENCODED_UNSAFE_PATH_RE.test(withoutFragment) || hasUnsafeScheme(withoutFragment)) {
-    return null;
-  }
-  // Reject raw traversal segments before percent-decoding.
-  if (withoutFragment.replaceAll("\\", "/").split("/").includes("..")) {
-    return null;
-  }
-  let decoded: string;
-  try {
-    decoded = decodeURIComponent(withoutFragment);
-  } catch {
-    return null;
-  }
-  if (!decoded || CONTROL_CHAR_RE.test(decoded) || ENCODED_UNSAFE_PATH_RE.test(decoded) || hasUnsafeScheme(decoded)) {
-    return null;
-  }
-  const normalized = decoded.replaceAll("\\", "/");
-  let relative = normalized;
-  const isAbsolute = normalized.startsWith("/") || /^[a-zA-Z]:\//.test(normalized);
-  if (isAbsolute) {
-    if (!workspaceRoot) return null;
-    const normRoot = workspaceRoot.trim().replaceAll("\\", "/").replace(/\/+$/, "");
-    if (!normRoot) return null;
-    if (!normalized.startsWith(`${normRoot}/`)) return null;
-    relative = normalized.slice(normRoot.length + 1);
-  }
-  const segments: string[] = [];
-  for (const part of relative.split("/")) {
-    if (!part || part === ".") continue;
-    if (part === "..") return null;
-    segments.push(part);
-  }
-  if (segments.length === 0) return null;
-  return segments.join("/");
+  return resolveSharedSafeWorkspaceRelativePath(rawPath, workspaceRoot);
+}
+
+/**
+ * True when running on a non-HTTP desktop shell scheme (e.g. `goat2://` or `file://`) whose
+ * host HTTP endpoint is not yet available; callers treat this as transient instead of caching failure.
+ */
+export function isWaitingForDesktopHostHttpBase(): boolean {
+  if (isHostedWeb() || hostHttpBase() !== null) return false;
+  if (typeof window === "undefined") return false;
+  const protocol = window.location?.protocol;
+  return protocol !== "http:" && protocol !== "https:";
 }
 
 function resolveMintedUrl(relativeUrl: string, allowHtmlDataUrl: boolean): string | null {

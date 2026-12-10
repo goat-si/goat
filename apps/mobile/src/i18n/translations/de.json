@@ -3149,5 +3149,10 @@
   "3414b088dde8621b": "Wird gespeichert...",
   "3d3bda5079efdd6b": "Werkzeuge speichern",
   "bb0220b04e4ae46f": "Slack-App-Manifest ausblenden",
-  "f4e977391f2afffc": "Slack-App-Manifest mit diesen Berechtigungen anzeigen"
+  "f4e977391f2afffc": "Slack-App-Manifest mit diesen Berechtigungen anzeigen",
+  "7d6296e90657ac43": "Terminal öffnen ({count} aktiv)",
+  "85e47b54b33c4cce": "Einen Agenten in einem neuen Chat fragen",
+  "fa09be5560f30491": "Eine Shell auf einem deiner Rechner öffnen",
+  "1c02d2b831977b3e": "{script} ausführen",
+  "9bcc8ff15d20cba6": "Tippe auf + und wähle Neues Terminal oder tippe in einem Thread auf die Terminal-Taste."
 }
