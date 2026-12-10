@@ -5,6 +5,7 @@
 //
 // Signing improves a release and must never cost one. plan, apply and rebuild-installer always exit 0; stage and
 // verify exit 1 on a problem (the workflow's stage step continues on error, and a failed stage skips that signing):
+//   result             Report signed parts and enforcement.
 //   plan               Decide once per leg whether to sign (mode=sign|skip, policy, trust) into GITHUB_OUTPUT.
 //   apply              Swap SignPath-signed files over the unsigned ones, all or nothing, only after each signed
 //                      file passed the Authenticode check; any failure keeps every unsigned original
@@ -438,8 +439,28 @@ function parseCliArgs(
   return { values, lists };
 }
 
+export function signingResult(env: Readonly<Record<string, string | undefined>>) {
+  const binaries = env.SIGNED_BIN === "true";
+  const desktopExe = env.SIGNED_EXE === "true" && env.REBUILT_INSTALLER === "true";
+  const installer = env.SIGNED_SETUP === "true";
+  const signedCount = [binaries, desktopExe, installer].filter(Boolean).length;
+  const enforced = env.GOAT2_SIGNPATH_ENABLED?.trim() === "on" && (env.DRY_RUN !== "false" || env.GOAT2_SIGNPATH_REQUIRED?.trim() === "on");
+  return { binaries, desktopExe, installer, signedCount, total: 3, enforced, blocking: enforced && signedCount < 3 };
+}
+
 export async function runCli(argv: readonly string[], io: CliIo): Promise<number> {
   const [command, ...rest] = argv;
+  if (command === "result") {
+    const result = signingResult(io.env);
+    const key = /^win-(x64|arm64)$/.test(io.env.MATRIX_KEY ?? "") ? io.env.MATRIX_KEY : "unknown";
+    const unsigned = (["binaries", "desktopExe", "installer"] as const).filter((part) => !result[part]);
+    const line = `signpath_signed_count=${result.signedCount}/3 (${key}); unsigned: ${unsigned.join(", ") || "none"}`;
+    await writeOutputs(io, `signed_count=${result.signedCount}\nsigned_total=3\nblocking=${result.blocking}\n`);
+    await writeSummary(io, line);
+    if (result.blocking) io.write(`::error::${line}\n`);
+    else if (io.env.GOAT2_SIGNPATH_ENABLED?.trim() === "on" && unsigned.length) io.write(`::warning::${line}\n`);
+    return 0;
+  }
   if (command === "plan") {
     let plan: SigningPlan;
     try {
