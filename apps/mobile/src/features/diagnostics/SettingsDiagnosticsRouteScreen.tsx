@@ -18,9 +18,12 @@ import { SettingsScreen } from "../settings/components/SettingsScreen";
 import { SettingsSection } from "../settings/components/SettingsSection";
 import {
   formatStartupCrashReport,
+  mergeCrashRecords,
   parseStartupCrashRecords,
   type StartupCrashRecord,
 } from "./crash-log-model";
+import { fatalErrorCrashRecords, readRecordedFatalErrors, redactCrashRecord } from "./fatal-error-log";
+import { appFatalErrorLogFile } from "./fatal-error-log-file";
 import { ThreadStreamsSection, useThreadStreamDiagnostics } from "./ThreadStreamsSection";
 import { formatThreadStreamReport } from "@goat/client-runtime/state/thread-stream-diagnostics";
 
@@ -29,31 +32,53 @@ const LOG_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 
 type CrashLogState =
   | { readonly status: "loading" }
-  | { readonly status: "unavailable" }
-  | { readonly status: "ready"; readonly records: ReadonlyArray<StartupCrashRecord> };
+  | {
+      readonly status: "ready";
+      readonly records: ReadonlyArray<StartupCrashRecord>;
+      /** expo-updates keeps launch crashes only in store and TestFlight builds; its log can fail to read. */
+      readonly startupLog: "kept" | "disabled" | "unreadable";
+      /** False when the app's own fatal error log could not be read. */
+      readonly recordedLog: boolean;
+    };
 
-// Not kept alive: each visit to the screen re-reads the log.
+type StartupCrashLog =
+  | { readonly status: "kept"; readonly records: ReadonlyArray<StartupCrashRecord> }
+  | { readonly status: "disabled" | "unreadable" };
+
+const startupCrashLog: Effect.Effect<StartupCrashLog> = Updates.isEnabled
+  ? Effect.tryPromise(() => Updates.readLogEntriesAsync(LOG_WINDOW_MS)).pipe(
+      Effect.map((entries): StartupCrashLog => ({ status: "kept", records: parseStartupCrashRecords(entries) })),
+      Effect.catch((error) =>
+        Effect.sync((): StartupCrashLog => {
+          console.warn("[diagnostics] could not read the expo-updates log", error);
+          return { status: "unreadable" };
+        }),
+      ),
+    )
+  : Effect.succeed({ status: "disabled" });
+
+// Not kept alive: each visit to the screen re-reads both logs.
 const crashLogAtom = Atom.make(
-  Effect.tryPromise(() => Updates.readLogEntriesAsync(LOG_WINDOW_MS)).pipe(
-    Effect.map((entries): CrashLogState => ({
-      status: "ready",
-      records: parseStartupCrashRecords(entries),
-    })),
-    Effect.catch((error) =>
-      Effect.sync((): CrashLogState => {
-        console.warn("[diagnostics] could not read the expo-updates log", error);
-        return { status: "unavailable" };
-      }),
-    ),
+  Effect.map(
+    startupCrashLog,
+    (startup): CrashLogState => {
+      const recorded = readRecordedFatalErrors(appFatalErrorLogFile(), Date.now());
+      const startupRecords = startup.status === "kept" ? startup.records : [];
+      return {
+        status: "ready",
+        // Redacted for the screen and the copied report, expo-updates records included.
+        records: mergeCrashRecords(startupRecords, fatalErrorCrashRecords(recorded ?? [])).map(
+          redactCrashRecord,
+        ),
+        startupLog: startup.status,
+        recordedLog: recorded !== null,
+      };
+    },
   ),
 ).pipe(Atom.withLabel("mobile:diagnostics-crash-log"));
 
-const UNAVAILABLE_CRASH_LOG_ATOM = Atom.make(
-  AsyncResult.success<CrashLogState>({ status: "unavailable" }),
-);
-
 function useCrashLogState(): CrashLogState {
-  const result = useAtomValue(Updates.isEnabled ? crashLogAtom : UNAVAILABLE_CRASH_LOG_ATOM);
+  const result = useAtomValue(crashLogAtom);
   return AsyncResult.isSuccess(result) ? result.value : { status: "loading" };
 }
 
@@ -95,23 +120,23 @@ export function SettingsDiagnosticsRouteScreen() {
         className="flex-1"
         contentContainerClassName="gap-6 px-5 pt-4"
       >
-        <SettingsSection title="Startup crashes">
+        <SettingsSection title="Crashes">
           {state.status === "loading" ? (
             <View className="items-center gap-3 px-6 py-8">
               <AppActivityIndicator />
               <Text className="text-center text-sm text-foreground-muted">Reading crash log…</Text>
             </View>
-          ) : state.status === "unavailable" ? (
+          ) : records.length === 0 && !state.recordedLog ? (
             <EmptyState
               icon="exclamationmark.triangle"
               title="Crash log unavailable"
-              detail="Startup crash records are only kept in store and TestFlight builds."
+              detail="The app's crash log could not be read."
             />
           ) : records.length === 0 ? (
             <EmptyState
               icon="checkmark.circle"
-              title="No startup crashes"
-              detail="Nothing has taken the app down during launch in the last 7 days."
+              title="No crashes recorded"
+              detail={emptyCrashLogDetail(state.startupLog)}
             />
           ) : (
             records.map((record, index) => (
@@ -146,6 +171,15 @@ export function SettingsDiagnosticsRouteScreen() {
       </ScrollView>
     </SettingsScreen>
   );
+}
+
+function emptyCrashLogDetail(startupLog: "kept" | "disabled" | "unreadable"): string {
+  const recorded = "No JavaScript error has closed the app in the last 7 days.";
+  if (startupLog === "disabled") {
+    return `${recorded} Errors during launch are kept only in store and TestFlight builds.`;
+  }
+  if (startupLog === "unreadable") return `${recorded} The launch crash log could not be read.`;
+  return recorded;
 }
 
 function EmptyState(props: {

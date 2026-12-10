@@ -5722,6 +5722,65 @@ async fn goat_call_aliases_validation_meta_hop_blocking_and_no_dead_core_signatu
     assert_eq!(host.routes.lock().unwrap().len(), before);
 }
 
+/// Antigravity (gemini) read goat_call's listed schema, saw every target field optional and called
+/// it with only {args}; the ACP approval guard then refused the unresolvable call. tools/list now
+/// advertises only the canonical {path, args} with path required, and the server still resolves
+/// the legacy aliases for callers that already send them.
+#[tokio::test]
+async fn goat_call_lists_only_required_path_and_args_and_still_resolves_legacy_aliases() {
+    let (url, host) = serve().await;
+    let list = rpc(&url, "good", "tools/list", json!({})).await;
+    let tools = list["result"]["tools"].as_array().unwrap();
+    let goat_call = tools
+        .iter()
+        .find(|t| t["name"] == "goat_call")
+        .expect("goat_call listed");
+    let schema = &goat_call["inputSchema"];
+    let mut properties: Vec<&str> = schema["properties"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    properties.sort_unstable();
+    assert_eq!(properties, ["args", "path"], "{schema}");
+    assert_eq!(schema["required"], json!(["path"]), "{schema}");
+    let validator = jsonschema::validator_for(schema).unwrap();
+    assert!(validator.is_valid(&json!({"path": "thread.list", "args": {}})));
+    for missing_path in [
+        json!({"args": {"threadId": "child"}}),
+        json!({"args": {}, "toolSummary": "read a thread"}),
+        json!({"name": "thread.read", "arguments": {"threadId": "child"}}),
+    ] {
+        assert!(!validator.is_valid(&missing_path), "{missing_path}");
+    }
+
+    // Unlisted aliases stay accepted server side, so callers that already send them keep working.
+    for payload in [
+        json!({"name": "thread.read", "arguments": {"threadId": "child"}}),
+        json!({"tool": "goat_thread_read", "input": {"threadId": "child"}}),
+        json!({"resource": "thread", "verb": "read", "args": {"threadId": "child"}}),
+    ] {
+        let res = call(&url, "good", "goat_call", payload.clone()).await;
+        assert_eq!(res["status"], "ok", "{payload}: {res}");
+    }
+    assert_eq!(
+        host.routes.lock().unwrap().as_slice(),
+        &["thread.read", "thread.read", "thread.read"]
+    );
+
+    // A call with no target is still refused before dispatch.
+    let res = call(
+        &url,
+        "good",
+        "goat_call",
+        json!({"args": {"threadId": "child"}}),
+    )
+    .await;
+    assert_eq!(res["error"]["reason"], "invalid_params", "{res}");
+    assert_eq!(host.routes.lock().unwrap().len(), 3);
+}
+
 #[tokio::test]
 async fn goat_screen_run_metadata_and_screen_target_api_parity() {
     let (url, _) = serve().await;

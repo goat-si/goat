@@ -814,8 +814,40 @@ fn nothing_secret_reaches_debug_output() {
     });
 }
 
+/// Set in the child process that runs `no_token_code_or_state_reaches_the_logs` alone.
+const LOG_CAPTURE_CHILD: &str = "MCP_OAUTH_LOG_CAPTURE_CHILD";
+
+/// The redaction proof must see every event of the OAuth flow, so it runs alone in a child process
+/// of this test binary. In-process capture can lose events: tracing-core caches each callsite's
+/// interest for the whole process when a thread first hits it, and a parallel test thread that
+/// only sees the no-op global dispatcher caches `Interest::never` (a thread-local `set_default`
+/// subscriber missed the "MCP OAuth" lines that way, and a global subscriber installed mid-run
+/// cannot fence a callsite registration already in flight). The child runs only this test on one
+/// thread and installs a global TRACE subscriber before anything logs, so no callsite is cached
+/// against another dispatcher and events from every thread of the flow are captured.
 #[test]
 fn no_token_code_or_state_reaches_the_logs() {
+    if std::env::var_os(LOG_CAPTURE_CHILD).is_none() {
+        let name = format!(
+            "{}::no_token_code_or_state_reaches_the_logs",
+            module_path!()
+                .split_once("::")
+                .map_or(module_path!(), |(_, rest)| rest)
+        );
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child
+            .args(["--exact", &name, "--test-threads=1", "--nocapture"])
+            .env(LOG_CAPTURE_CHILD, "1");
+        goat2_engine_api::process::scrub_host_runtime_env(&mut child);
+        let out = child.output().unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success() && stdout.contains("test result: ok. 1 passed"),
+            "the log-capture child failed or did not run the test\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        );
+        return;
+    }
     use std::io::Write;
     #[derive(Clone, Default)]
     struct Buf(Arc<Mutex<Vec<u8>>>);
@@ -835,7 +867,8 @@ fn no_token_code_or_state_reaches_the_logs() {
         .with_ansi(false)
         .with_writer(move || writer.clone())
         .finish();
-    let _guard = tracing::subscriber::set_default(subscriber);
+    tracing::subscriber::set_global_default(subscriber)
+        .expect("the log-capture child installs the only global subscriber");
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

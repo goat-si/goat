@@ -17,9 +17,15 @@ const playwrightProvider = playwright(
 );
 
 const COMPILED_UNIT_TESTS = [
+  "src/agents/AgentsSurface.test.ts",
+  "src/agents/useProviderUsage.test.tsx",
+  "src/app/modeOverlays.test.tsx",
   "src/host/machineInterest.test.tsx",
   "src/lib/renderPhase.test.tsx",
+  "src/providers/ModelChip.deferred.test.tsx",
+  "src/providers/ModelChip.resets.test.tsx",
   "src/settings/StorageSettingsPage.test.tsx",
+  "src/settings/pairPhoneOutcome.test.tsx",
   "src/threads/useSidebarCards.test.tsx",
   "src/ui-state/shellPolish.test.tsx",
   "src/v1/components/chat/__tests__/visualizeSecurity.test.ts",
@@ -57,6 +63,7 @@ const COMPILED_UNIT_TESTS = [
   "src/v1/seam/goat2/timeline/uxClosures.test.tsx",
   "src/v1/seam/goat2/updates/ProviderUpdatesAction.desktop.test.tsx",
   "src/v1/seam/goat2/usage/usage.test.tsx",
+  "src/v1/seam/goat2/useComposerAttachmentUploads.transport.test.tsx",
   "src/v1/seam/goat2/worktree/SetupRefusalCard.test.tsx",
   "src/v1/seam/state/queries.test.tsx",
 ];

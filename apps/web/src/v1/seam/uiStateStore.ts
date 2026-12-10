@@ -1,7 +1,7 @@
 // Seam (lane F, wp7 / message markdown): replaces v1 apps/web/src/uiStateStore.ts @916b5cc. Only the changed-files expansion the lifted rows read, and (wp8) the last-visited times the thread sidebar rows read (filled from GOAT 2's read marks by the sidebar seam); kept in memory (GOAT 2 ui-state is apps/web/src/ui-state).
 // Listed in docs/PROVENANCE.md (v1 bridge table).
 import { create } from "zustand";
-import { normalizeProjectPathForComparison } from "@goat/shared/path";
+import { normalizeProjectPathForComparison } from "./goat2/projectPathKey";
 
 /** v1 uiStateStore.ts:76-81, verbatim (CommandPaletteLookups keys a project's manual order by it too). */
 const LEGACY_PROJECT_CWD_PREFERENCE_PREFIX = "legacy-project-cwd:";

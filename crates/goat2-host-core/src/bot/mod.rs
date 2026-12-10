@@ -79,6 +79,10 @@ pub struct BotState {
     pub(crate) pool_on: std::sync::atomic::AtomicBool,
     /// Where the Pool's main bot lives when it is not on this machine ([pool_view]).
     pub(crate) pool_main_view: Mutex<Option<goat2_contracts::PoolMainBot>>,
+    /// The Pool's brain for clients: who answers, the primary computer, failover ([pool_view]).
+    pub(crate) pool_brain_view: Mutex<Option<goat2_contracts::PoolBrainStatus>>,
+    /// The failover notice id the brain keeper's last read saw ([pool_view::confirm_failover]).
+    pub(crate) pool_failover_seen: Mutex<Option<String>>,
     /// The bot model policy switch, read once when the host is made ([model_policy::SWITCH_ENV]).
     pub(crate) model_policy_on: std::sync::atomic::AtomicBool,
     /// The brain lease this machine holds ([pool_brain]).
@@ -117,6 +121,8 @@ impl Default for BotState {
             pool_join: tokio::sync::Mutex::new(()),
             pool_on: std::sync::atomic::AtomicBool::new(false),
             pool_main_view: Mutex::default(),
+            pool_brain_view: Mutex::default(),
+            pool_failover_seen: Mutex::default(),
             model_policy_on: std::sync::atomic::AtomicBool::new(false),
             brain: Mutex::default(),
             brain_takeover: Mutex::default(),

@@ -56,29 +56,24 @@ function useQueuedModelChange(
   current: Selection | undefined,
   send: ((selection: Selection) => Promise<{ readonly ok: boolean; readonly applied?: Selection | undefined; readonly error?: { readonly message?: string } }>) | null,
 ) {
-  const [error, setError] = useState<string | null>(null);
-  const [pending, setPending] = useState<Selection | null>(null);
+  // The pick and its error belong to one queue. Another queueKey starts a new epoch during render, so the new queue shows
+  // neither, and an answer that arrives for an earlier epoch (even after switching back to the same key) is dropped.
+  const [queued, setQueued] = useState<{ readonly key: string | null; readonly epoch: number; readonly pending: Selection | null; readonly error: string | null }>(
+    () => ({ key: queueKey, epoch: 0, pending: null, error: null }),
+  );
+  const fresh = queued.key === queueKey ? queued : { key: queueKey, epoch: queued.epoch + 1, pending: null, error: null };
+  if (fresh !== queued) setQueued(fresh);
+  const { epoch, pending, error } = fresh;
   const latest = useRef(0);
-  useEffect(() => {
-    latest.current += 1;
-    setPending(null);
-    setError(null);
-  }, [queueKey]);
   const change = queueKey === null || send === null ? null : (selection: Selection) => {
-    setError(null);
-    setPending(selection);
+    setQueued((s) => (s.epoch === epoch ? { ...s, pending: selection, error: null } : s));
     const mine = ++latest.current;
+    const settle = (patch: { readonly pending?: Selection; readonly error: string | null } | { readonly pending: null; readonly error: string }) =>
+      setQueued((s) => (s.epoch === epoch && mine === latest.current ? { ...s, ...patch } : s));
     const next = (inflight.get(queueKey) ?? Promise.resolve(true)).then(async (tookSoFar) => {
       const r = await send(selection);
-      if (!r.ok) {
-        if (mine === latest.current) {
-          setError(r.error?.message ?? webT("modelChip.error.changeFailed"));
-          setPending(null);
-        }
-      } else if (mine === latest.current) {
-        setError(null);
-        if (r.applied) setPending(r.applied);
-      }
+      if (!r.ok) settle({ pending: null, error: r.error?.message ?? webT("modelChip.error.changeFailed") });
+      else settle(r.applied ? { pending: r.applied, error: null } : { error: null });
       return tookSoFar && r.ok;
     });
     inflight.set(queueKey, next);
@@ -89,7 +84,7 @@ function useQueuedModelChange(
   const applying = useModelChangePending(queueKey);
   // The queued pick matches the card and nothing is still in flight: drop it during render (the pending hook above
   // re-renders when inflight changes). Same committed state as the effect that used to clear it after paint.
-  if (pending && current && modelSelectionsEqual(pending, current) && !(queueKey && inflight.has(queueKey))) setPending(null);
+  if (pending && current && modelSelectionsEqual(pending, current) && !(queueKey && inflight.has(queueKey))) setQueued((s) => (s.epoch === epoch ? { ...s, pending: null } : s));
   return { change, error, selection: pending ?? current ?? null, applying };
 }
 
@@ -275,12 +270,8 @@ export function ModelChip({ selection: selected, onChange, onSwitchNow = null, l
       onChange(next);
     }
   }, [scopeKey, switchingStopsTurn, deferredSelection, onChange, disabled]);
-  useEffect(() => {
-    if (!deferredSelection) return;
-    if (off || selection.instanceId === deferredSelection.instanceId) {
-      setDeferredSelection(null);
-    }
-  }, [deferredSelection, off, selection.instanceId]);
+  // A deferred provider switch is dropped once the chip turns off or the selection already shows that provider.
+  if (deferredSelection && (off || selection.instanceId === deferredSelection.instanceId)) setDeferredSelection(null);
   const handlePick = (next: Selection) => {
     if (off || !onChange) return;
     if (deferredSelection && next.instanceId === selection.instanceId && next.model === selection.model) {
@@ -307,14 +298,13 @@ export function ModelChip({ selection: selected, onChange, onSwitchNow = null, l
   const handleCancelDeferred = () => {
     setDeferredSelection(null);
   };
-  const prevOpenNonceRef = useRef(openRequestNonce ?? 0);
-  useEffect(() => {
-    const next = openRequestNonce ?? 0;
-    if (next !== prevOpenNonceRef.current) {
-      prevOpenNonceRef.current = next;
-      if (next > 0 && !off) setOpen(true);
-    }
-  }, [openRequestNonce, off]);
+  // Each new openRequestNonce (the modelPicker.toggle shortcut) opens the picker once, unless the chip is off then.
+  const openNonce = openRequestNonce ?? 0;
+  const [seenOpenNonce, setSeenOpenNonce] = useState(openNonce);
+  if (openNonce !== seenOpenNonce) {
+    setSeenOpenNonce(openNonce);
+    if (openNonce > 0 && !off) setOpen(true);
+  }
   useEffect(() => {
     if (!applying && restoreEffortFocus.current) {
       restoreEffortFocus.current = false;

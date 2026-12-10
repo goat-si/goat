@@ -201,6 +201,9 @@ impl ClientFrame {
             | Self::ListBots {
                 client_request_id, ..
             }
+            | Self::PoolPrimarySet {
+                client_request_id, ..
+            }
             | Self::ListDesktopApps {
                 client_request_id, ..
             }

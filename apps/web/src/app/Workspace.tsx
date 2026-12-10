@@ -65,6 +65,7 @@ import { btn, railTrigger, railCount, useRailDestinationMeta } from "./rail.tsx"
 import { hostedAuthGateSnapshot, hostedFullScreenOverlayFor } from "./hostedGate.tsx";
 import { WorkspaceCardSync, WithHostCards, botRowsEqual, Disconnected } from "./workspaceParts.tsx";
 import { BotChat } from "./BotChat.tsx";
+import { useModeOverlays } from "./modeOverlays.ts";
 import { HelpDocsDialog } from "../help/HelpDocsDialog.tsx";
 import { ReportProblemDialog } from "../help/ReportProblemDialog.tsx";
 import { openHelpDocs, openReportProblem, useHelpDialogsState } from "../help/helpDialogsStore.ts";
@@ -184,7 +185,6 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
   const toggleDesktopSidebar = () => setUi((s) => ({ sidebarOpen: !s.sidebarOpen }));
   const responsiveSidebar = useResponsiveSidebar(ui.sidebarOpen, toggleDesktopSidebar);
   const toggleSidebar = responsiveSidebar.toggle;
-  const closeSidebarOverlay = responsiveSidebar.closeOverlay;
   const globalNeedsYouCount = useHostSelector((s) => needsYouCount(Object.values(s.state.cards)), Object.is);
   const sharedSidebarWidth = useThreadSidebarWidth({
     insetLeft: TITLEBAR_INSET_LEFT,
@@ -199,16 +199,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
   const toggleBotRightPanel = responsiveRightPanel.toggle;
   const closeRightPanelOverlay = responsiveRightPanel.closeOverlay;
   const splitThreadId = ui.splitThreadId;
-  const splitPanelOpen = ui.panelOpen;
-  const openSplitOverlay = responsiveRightPanel.openOverlay;
-  // ratchet-allow react-effect-hooks -- restores/opens the narrow split overlay only when selection, openness or viewport changes.
-  useEffect(() => {
-    if (splitThreadId && splitPanelOpen) openSplitOverlay();
-  }, [splitThreadId, splitPanelOpen, openSplitOverlay]);
-  useEffect(() => {
-    if (ui.mode !== "bots") closeRightPanelOverlay();
-    if (!modeHasSidebar) closeSidebarOverlay();
-  }, [closeRightPanelOverlay, closeSidebarOverlay, modeHasSidebar, ui.mode]);
+  useModeOverlays({ botsMode: ui.mode === "bots", modeHasSidebar, splitThreadId, panelOpen: ui.panelOpen, rightPanel: responsiveRightPanel, sidebar: responsiveSidebar });
   const sidebarActivity = useSidebarActivityToggle();
   const sidebarActivityShortcutLabel = useSidebarActivityShortcutLabel();
   const sidebarActivityRef = useLatestRef(sidebarActivity);

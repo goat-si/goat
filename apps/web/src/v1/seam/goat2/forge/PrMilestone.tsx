@@ -1,6 +1,5 @@
 import { useLatestRef } from "../../../../lib/useLatest";
 import { raise } from "../../../../lib/raise.ts";
-import { useRenderPhase } from "../../../../lib/renderPhase.ts";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { newId } from "../../../../host/client.ts";
 import { useWebT } from "../../../../i18n/index.ts";
@@ -42,8 +41,9 @@ function permitted(value: Awaited<ReturnType<NonNullable<ForgePort["getPrCapabil
 
 export function PrMilestone({ port, scope, scopeKey, allowed, blocked, current, detail }: { port: ForgePort; scope: PrActionScope; scopeKey: string; allowed: boolean; blocked: boolean; current: Milestone | null | undefined; detail: object }) {
   const t = useWebT();
-  // The per-port entry cache evicts idle entries outside React: look it up on every render, as before this compiled.
-  const entry = useRenderPhase(() => getEntry(port, scopeKey));
+  // Cached on (port, scopeKey): the cache only evicts entries with no listener, and a mounted reader keeps its
+  // subscription below, so the entry it holds stays the one in the cache; its state is read through that subscription.
+  const entry = getEntry(port, scopeKey);
   const state = useSyncExternalStore((listener) => { entry.listeners.add(listener); return () => { entry.listeners.delete(listener); }; }, () => entry.state, () => entry.state);
   const latestDetail = useLatestRef(detail);
   const [open, setOpen] = useState(false), [query, setQuery] = useState(""), [debounced, setDebounced] = useState("");

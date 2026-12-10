@@ -209,6 +209,7 @@
   "desktop.trayBots": "Bots",
   "desktop.trayEscapeUnavailableWayland": "El atajo global de detención no está disponible en Wayland: usa Detener en la bandeja",
   "desktop.trayMainBot": "Bot principal",
+  "desktop.trayMainBotOn": "Bot principal · {machine}",
   "desktop.trayMore": "Más",
   "desktop.trayNeedsYouOne": "Te necesitan {count}",
   "desktop.trayNeedsYouOther": "Te necesitan {count}",

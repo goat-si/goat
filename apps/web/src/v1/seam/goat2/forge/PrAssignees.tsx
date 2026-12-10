@@ -8,7 +8,6 @@ import type { ForgePort } from "./forgePort.ts";
 import type { AssigneeCandidate, AssigneeCandidates, PrActionScope } from "./forgePrActionsPort.ts";
 import type { PullRequestActor } from "@goat2/contracts-rs";
 import { raise } from "../../../../lib/raise.ts";
-import { useRenderPhase } from "../../../../lib/renderPhase.ts";
 
 type Snapshot = { list: AssigneeCandidates | null; search: AssigneeCandidates | null; query: string; loading: boolean; pending: boolean; uncertain: boolean; unavailable: boolean; error: string | null };
 type Entry = { snapshot: Snapshot; listeners: Set<() => void>; read: number; searchRead: number };
@@ -45,8 +44,9 @@ function CandidateActor({ person }: { person: AssigneeCandidate }) {
 
 export function PrAssignees({ port, scope, scopeKey, version, allowed, blocked, assignees }: { port: ForgePort; scope: PrActionScope; scopeKey: string; version: number; allowed: boolean; blocked: boolean; assignees?: ReadonlyArray<PullRequestActor> | undefined }) {
   const t = useWebT();
-  // The per-port entry cache evicts idle entries outside React: look it up on every render, as before this compiled.
-  const entry = useRenderPhase(() => entryFor(port, scopeKey));
+  // Cached on (port, scopeKey): the cache only evicts entries with no listener, and a mounted reader keeps its
+  // subscription below, so the entry it holds stays the one in the cache; its state is read through that subscription.
+  const entry = entryFor(port, scopeKey);
   const state = useSyncExternalStore((listener) => { entry.listeners.add(listener); return () => { entry.listeners.delete(listener); }; }, () => entry.snapshot, () => entry.snapshot);
   const [open, setOpen] = useState(false), [query, setQuery] = useState(""), [debounced, setDebounced] = useState("");
   const permitted = allowed && !state.unavailable;

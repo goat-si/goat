@@ -35,11 +35,16 @@ export function trayMenuTemplate(menu: TrayMenuPayload, actions: TrayMenuActions
     click: () => actions.openThread(thread),
   });
   const botItem = (bot: TrayBot): TrayMenuItem => {
+    // The Pool's main bot on another desktop says where it runs (macOS sublabel, else in the label).
+    const elsewhere = bot.machine !== undefined && bot.machine.length > 0 ? bot.machine : null;
     const sublabel = platform === 'darwin'
-      ? (bot.role === 'main' ? t("trayMainBot") : bot.pinned ? t("trayPinned") : undefined)
+      ? (bot.role === 'main'
+          ? (elsewhere !== null ? t("trayMainBotOn", { machine: elsewhere }) : t("trayMainBot"))
+          : bot.pinned ? t("trayPinned") : undefined)
       : undefined;
+    const name = platform !== 'darwin' && elsewhere !== null ? `${bot.name} · ${elsewhere}` : bot.name;
     return {
-      label: trayLabel(bot.name, 40, t("trayUntitledBot")),
+      label: trayLabel(name, 40, t("trayUntitledBot")),
       ...(sublabel !== undefined ? { sublabel } : {}),
       click: () => actions.openBot(bot),
     };
@@ -51,6 +56,7 @@ export function trayMenuTemplate(menu: TrayMenuPayload, actions: TrayMenuActions
       ? menu.computerUse.statusText.trim()
       : '';
   const bots = menu.bots && menu.bots.length > 0 ? orderTrayBots(menu.bots).slice(0, 5) : [];
+  const poolNotice = typeof menu.poolNotice === 'string' ? menu.poolNotice.trim() : '';
   const threads = menu.recentThreads;
   return [
     ...(activeComputerUseCount > 0 ? [
@@ -59,9 +65,10 @@ export function trayMenuTemplate(menu: TrayMenuPayload, actions: TrayMenuActions
       { type: 'separator' as const },
     ] : []),
     { label: t(desktopPluralId("trayNeedsYou", menu.needsYou), { count: menu.needsYou }), click: actions.inbox },
-    ...(bots.length ? [
+    ...(bots.length || poolNotice.length ? [
       { type: 'separator' as const },
       { label: t("trayBots"), enabled: false },
+      ...(poolNotice.length ? [{ label: trayLabel(poolNotice, 64), enabled: false }] : []),
       ...bots.map(botItem),
     ] : []),
     ...(threads.length ? [
