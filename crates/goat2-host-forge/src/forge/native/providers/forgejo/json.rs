@@ -39,7 +39,9 @@ pub(super) struct Label {
 #[derive(Clone, Debug, Deserialize)]
 pub(super) struct Permissions {
     pub push: bool,
-    pub admin: bool,
+    // These fields are decoded to preserve the v1 schema's validation even when mapping does not use them.
+    #[serde(rename = "admin")]
+    pub _admin: bool,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -106,8 +108,8 @@ pub(super) struct PullRequest {
     pub additions: Option<i64>,
     pub deletions: Option<i64>,
     pub changed_files: Option<i64>,
-    #[serde(default, deserialize_with = "optional_non_null")]
-    pub comments: Option<i64>,
+    #[serde(default, rename = "comments", deserialize_with = "optional_non_null")]
+    pub _comments: Option<i64>,
     #[serde(deserialize_with = "required_nullable")]
     pub labels: Option<Vec<Label>>,
     pub requested_reviewers: Option<Vec<User>>,
@@ -147,8 +149,10 @@ pub(super) struct ReviewComment {
     pub path: String,
     pub position: i64,
     pub original_position: i64,
-    pub commit_id: String,
-    pub original_commit_id: String,
+    #[serde(rename = "commit_id")]
+    pub _commit_id: String,
+    #[serde(rename = "original_commit_id")]
+    pub _original_commit_id: String,
     #[serde(deserialize_with = "required_nullable")]
     pub resolver: Option<User>,
 }
