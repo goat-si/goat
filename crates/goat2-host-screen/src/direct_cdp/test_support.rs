@@ -15,6 +15,31 @@ use tokio::time::Instant;
 pub(crate) type Hits = Arc<StdMutex<Vec<(String, Option<String>)>>>;
 pub(crate) type Route = Arc<dyn Fn(&str) -> (String, Vec<(String, String)>, String) + Send + Sync>;
 
+/// The highest port Chromium refuses with `ERR_UNSAFE_PORT` (`kRestrictedPorts` in
+/// net/base/port_util.cc ends with 10080).
+pub(crate) const HIGHEST_RESTRICTED_PORT: u16 = 10080;
+
+/// A loopback listener for a test page on a port Chromium will load. A host whose ephemeral range
+/// starts low (Windows with Hyper-V, WSL or Docker often hands out 1024-15000) gives out ports such
+/// as 6000 or 6666 that Chromium refuses; an open there fails as `unknown lost_channel`.
+pub(crate) async fn page_listener() -> TcpListener {
+    for _ in 0..256 {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        if listener.local_addr().unwrap().port() > HIGHEST_RESTRICTED_PORT {
+            return listener;
+        }
+    }
+    // An ephemeral range wholly at or below the restricted ports: pick high ports directly.
+    use rand::Rng;
+    for _ in 0..256 {
+        let port: u16 = rand::rng().random_range(20_000..=60_000);
+        if let Ok(listener) = TcpListener::bind(("127.0.0.1", port)).await {
+            return listener;
+        }
+    }
+    panic!("no free loopback port above {HIGHEST_RESTRICTED_PORT}");
+}
+
 /// A tiny HTTP/1.0 server recording (path, cookie header) per request.
 pub(crate) struct Server {
     pub(crate) port: u16,
@@ -23,7 +48,7 @@ pub(crate) struct Server {
 
 impl Server {
     pub(crate) async fn start(route: Route) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = page_listener().await;
         let port = listener.local_addr().unwrap().port();
         let hits: Hits = Arc::default();
         let recorded = hits.clone();
