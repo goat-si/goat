@@ -330,7 +330,6 @@ fn trust_follows_the_build_channel_and_the_requested_policy() {
 #[test]
 fn the_policy_variable_fails_closed_on_anything_unexpected() {
     use std::ffi::OsStr;
-    use std::os::unix::ffi::OsStrExt;
     assert_eq!(policy_from_value(None).unwrap(), None);
     for blank in ["", "  ", "\n"] {
         assert_eq!(policy_from_value(Some(OsStr::new(blank))).unwrap(), None);
@@ -355,8 +354,20 @@ fn the_policy_variable_fails_closed_on_anything_unexpected() {
         let err = policy_from_value(Some(OsStr::new(bad))).unwrap_err();
         assert!(err.contains(POLICY_ENV), "{bad:?}: {err}");
     }
-    let not_unicode = OsStr::from_bytes(b"requir\xff");
-    assert!(policy_from_value(Some(not_unicode)).is_err());
+    #[cfg(unix)]
+    let not_unicode = {
+        use std::os::unix::ffi::OsStrExt;
+        OsStr::from_bytes(b"requir\xff").to_owned()
+    };
+    #[cfg(windows)]
+    let not_unicode = {
+        use std::os::windows::ffi::OsStringExt;
+        // An unpaired surrogate after "require".
+        let mut wide: Vec<u16> = "require".encode_utf16().collect();
+        wide.push(0xd800);
+        std::ffi::OsString::from_wide(&wide)
+    };
+    assert!(policy_from_value(Some(&not_unicode)).is_err());
 }
 
 /// The phase table: Ed25519 has already passed; this is the ML-DSA-65 half for every input.

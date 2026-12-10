@@ -20,15 +20,17 @@ that does not verify, and it is refused like a corrupt one.
 ## Updater: rules the tests pin
 
 Ed25519 must verify on every update. ML-DSA-65 adds to it according to the policy (`GOAT2_RELEASE_MLDSA65_POLICY` or
-`--mldsa65-policy`; stable builds always require and refuse `prefer`; any other value refuses the update).
+`--mldsa65-policy`; stable builds always require and refuse `prefer`; any other value refuses the update). The
+rows below assume the build trusts an ML-DSA-65 key; the last two rows cover a build without one, which never fetches
+or reads `SHA256SUMS.mldsa65.sig` (`Trust::wants_signature`).
 
-| Case | prefer (nightly, local default) | require (stable, or opted in) |
+| Case (build trusts an ML-DSA-65 key) | prefer (nightly, local default) | require (stable, or opted in) |
 |---|---|---|
 | both signatures valid | staged | staged |
 | ML-DSA-65 file absent | Ed25519 alone | refused |
 | ML-DSA-65 present but corrupt, truncated, oversized, padded with extra data, made for other bytes or by another key | refused | refused |
 | Ed25519 corrupt, truncated, empty, oversized or missing, ML-DSA-65 valid | refused | refused |
-| no ML-DSA-65 key compiled in | Ed25519 alone | refused before any download |
+| no ML-DSA-65 key compiled in, whatever the ML-DSA-65 file holds | Ed25519 alone | refused before any download |
 | policy variable set to anything but `prefer`, `require` or blank | refused | refused |
 
 Tests: `crates/goat2-host-service/src/update/pq_tests.rs` and `update/tests/pq_stage_tests.rs` (every refused case
@@ -56,7 +58,10 @@ Updater (phase 2 is already the stable default; what remains is turning it on):
 
 1. Commit the ML-DSA-65 public key and set the constant (RELEASE.md section 6, steps 1 to 4). Until then every stable
    update is refused, by design.
-2. Ship at least one nightly signed with both keys and confirm hosts report the ML-DSA-65 signature as verified.
+2. Ship at least one nightly signed with both keys and check it the way hosts do: the release workflow's `assemble`
+   step and `scripts/release/mldsa65-publish-guard.ts` verify the published signature, and a host set to `require`
+   (`GOAT2_RELEASE_MLDSA65_POLICY=require goat2-host update`) must update from it. Hosts do not report which
+   signatures an update rested on yet (`pq::Outcome` is not surfaced).
 3. Before any key rotation: land ML-DSA-65 ring support (R4-PQ-2), ship the new key in the ring for one release, then
    sign with it. The Ed25519 ring already works this way.
 4. Never remove the key file or the secret once a channel shipped the signature (RELEASE.md section 6, step 5).
@@ -73,4 +78,3 @@ setting `prefer` and restarting):
 4. Phones can be set to `require` (a `pen/mobile` setter mapped to `session.ConfigurePQ`). Not built yet; phones
    run `prefer`.
 5. Flip the default in one change that bumps the contract version and its changelog row, after items 1 to 4 hold.
-

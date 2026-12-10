@@ -46,4 +46,3 @@ Baseline `origin/goat2` @ `f48419252f` (observed, read).
 2. ML-DSA-65 key ring for rotation (R4-PQ-2).
 3. Pen per-link hybrid visibility, phone `require` setter and browser client offer: prerequisites for
    `GOAT2_PEN_PQ=require` by default ([OD-3](../pq-key-inventory-od3.md)).
-
