@@ -18,7 +18,8 @@ Every fix starts from a failing test on the real behaviour:
 
 ## Baseline & Audit Evidence
 
-Baseline `origin/goat2` at `669d0d4ec0` (2026-12-11). Findings read from code at that commit:
+Baseline `origin/goat2` at `669d0d4ec0` (2026-12-11); the branch was replayed onto `338698197c`
+before the pull request opened. Findings read from code at `669d0d4ec0`:
 
 - `crates/goat2-host-forge/src/forge/git_actions/apply_patch.rs`: `checked_path` refused `.git` only
   as the first segment, `:` only as a drive letter, and no mode lines were inspected.
@@ -43,8 +44,9 @@ Observed on the baseline (command run on `669d0d4ec0` with no bundle change):
 `cargo test -p goat2-host-forge --lib cursor_origin` fails
 `cursor_origin_answers_every_recorded_helper_rpc_alike` and
 `activity::tests::empty_activity_matches_recorded_requests` (concurrent reads arrive at the
-replay server in a different order than recorded). Fixed in this bundle because it blocks the
-forge test gate.
+replay server in a different order than recorded). Upstream `66632c54ec` fixed it before this
+pull request opened (the reads now leave one at a time in recorded order), so the bundle carries
+no change for it.
 
 ## Decisions
 
@@ -79,18 +81,16 @@ forge test gate.
 - The system-to-profile token sync keeps the profile copy when both carry the same non-empty
   `refresh_token` and the profile's `expiry_date` is later. A different refresh token (a possible
   account switch) still wins. A rotated refresh token for the same account is not recognised.
-- The forge replay server matches each request to the earliest unused exchange with its method,
-  path and query; repeats of one request keep recorded order and every exchange stays required.
 
 ## Active Branches/SHAs
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| bundle branch (this PR) | bundle 1 lane | items 1-4 + replay fix + devlog | see PR head (2026-12-11) |
+| bundle branch (this PR) | bundle 1 lane | items 1-4 + devlog | see PR head (2026-12-11) |
 
-Commits on the bundle branch, in order: `42dc72f2b1` (item 1), `824dffcdea` (item 2),
-`8d38cff8a5` (item 3), `e7d2cb75e1` (4a), `3c73cef3f8` (4b), `81d9cca8c3` (4c), `babc12d2f2`
-(4e), `479effbf54` (4d), `28913c90a7` (replay fix), then this entry.
+Commits on the bundle branch over `338698197c`, in order: `0b90306308` (item 1), `e5506fab70`
+(item 2), `7838fbcd4e` (item 3), `5254912c88` (4a), `08179ddab2` (4b), `1f74c2b002` (4c),
+`238c8b7b8d` (4e), `dc6f5ab3f2` (4d), then this entry and its review-round note.
 
 ## Verification Proofs
 
