@@ -1,0 +1,83 @@
+{
+  "name": "bitbucket pr-request-reviewers",
+  "provider": "bitbucket",
+  "rpc": {
+    "method": "pr.request_reviewers",
+    "params": {
+      "cwd": "/",
+      "host": "{{host}}",
+      "repository": "acme/web",
+      "number": 7,
+      "credential": {
+        "provider": "bitbucket",
+        "origin": "{{origin}}",
+        "account": "person@example.test",
+        "sourceFingerprint": "fixture",
+        "value": "{{token}}",
+        "secretKind": "accessToken"
+      },
+      "reviewers": [
+        {
+          "id": "{c}",
+          "kind": "user"
+        }
+      ],
+      "requested": true
+    },
+    "result": {}
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "/2.0/repositories/acme/web/pullrequests/7",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "*/*"
+        },
+        "body": ""
+      },
+      "response": {
+        "status": 200,
+        "headers": [
+          [
+            "content-type",
+            "application/json"
+          ]
+        ],
+        "body": "{\"id\":7,\"title\":\"Change 7\",\"description\":\"Body\",\"state\":\"OPEN\",\"created_on\":\"2026-01-01T00:00:00.123456+00:00\",\"updated_on\":\"2026-01-02T00:00:00+00:00\",\"author\":{\"nickname\":\"ann\",\"display_name\":\"Ann\",\"uuid\":\"{a}\",\"links\":{\"avatar\":{\"href\":\"https://avatars.example/ann.png\"}}},\"source\":{\"branch\":{\"name\":\"feature\"},\"commit\":{\"hash\":\"abcdef0\"},\"repository\":{\"full_name\":\"acme/web\"}},\"destination\":{\"branch\":{\"name\":\"main\"}},\"reviewers\":[{\"display_name\":\"Bo\",\"nickname\":\"bo\",\"uuid\":\"{b}\"}],\"participants\":[{\"user\":{\"nickname\":\"bo\",\"display_name\":\"Bo\"},\"role\":\"REVIEWER\",\"approved\":true,\"state\":\"approved\",\"participated_on\":\"2026-01-03T00:00:00+00:00\"}],\"links\":{\"html\":{\"href\":\"{{origin}}/acme/web/pull-requests/7\"}}}"
+      }
+    },
+    {
+      "request": {
+        "method": "PUT",
+        "path": "/2.0/repositories/acme/web/pullrequests/7",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "*/*",
+          "content-type": "application/json"
+        },
+        "json": {
+          "reviewers": [
+            {
+              "uuid": "{b}"
+            },
+            {
+              "uuid": "{c}"
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": [
+          [
+            "content-type",
+            "application/json"
+          ]
+        ],
+        "body": "{\"id\":7,\"title\":\"Change 7\",\"description\":\"Body\",\"state\":\"OPEN\",\"created_on\":\"2026-01-01T00:00:00.123456+00:00\",\"updated_on\":\"2026-01-02T00:00:00+00:00\",\"author\":{\"nickname\":\"ann\",\"display_name\":\"Ann\",\"uuid\":\"{a}\",\"links\":{\"avatar\":{\"href\":\"https://avatars.example/ann.png\"}}},\"source\":{\"branch\":{\"name\":\"feature\"},\"commit\":{\"hash\":\"abcdef0\"},\"repository\":{\"full_name\":\"acme/web\"}},\"destination\":{\"branch\":{\"name\":\"main\"}},\"reviewers\":[{\"display_name\":\"Bo\",\"nickname\":\"bo\",\"uuid\":\"{b}\"}],\"participants\":[{\"user\":{\"nickname\":\"bo\",\"display_name\":\"Bo\"},\"role\":\"REVIEWER\",\"approved\":true,\"state\":\"approved\",\"participated_on\":\"2026-01-03T00:00:00+00:00\"}],\"links\":{\"html\":{\"href\":\"{{origin}}/acme/web/pull-requests/7\"}}}"
+      }
+    }
+  ]
+}

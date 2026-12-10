@@ -1,0 +1,24 @@
+{
+  "name": "bitbucket pr-run-action-reopen-unavailable",
+  "provider": "bitbucket",
+  "rpc": {
+    "method": "pr.run_action",
+    "params": {
+      "cwd": "/",
+      "host": "{{host}}",
+      "repository": "acme/web",
+      "number": 7,
+      "credential": {
+        "provider": "bitbucket",
+        "origin": "{{origin}}",
+        "account": "person@example.test",
+        "sourceFingerprint": "fixture",
+        "value": "{{token}}",
+        "secretKind": "accessToken"
+      },
+      "action": "reopen"
+    },
+    "error": "transport"
+  },
+  "exchanges": []
+}
