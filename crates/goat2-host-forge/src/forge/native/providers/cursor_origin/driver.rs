@@ -202,4 +202,47 @@ mod tests {
         assert_eq!(status("true", ".").await["status"], "available");
         assert_eq!(status("false", ".").await["status"], "missing");
     }
+    #[test]
+    fn admit_requires_matching_provider_host_and_nonblank_token() {
+        use crate::forge::credentials::{CredentialMetadata, CredentialSnapshot};
+        let identity = |provider: &str, origin: &str| {
+            CredentialSnapshot::external(
+                CredentialMetadata {
+                    provider: provider.into(),
+                    origin: origin.into(),
+                    account: Some("user".into()),
+                    secret_kind: None,
+                },
+                SecretValue::new("test-token"),
+            )
+            .unwrap()
+        };
+        let good = identity("cursor-origin", "https://origin.cursor.com");
+        let token = SecretValue::new("test-token");
+        assert!(admit(good.identity(), &token, "ORIGIN.CURSOR.COM:443").is_ok());
+        assert_eq!(
+            admit(good.identity(), &SecretValue::new(" "), "origin.cursor.com"),
+            Err(ForgeError::Unavailable)
+        );
+        assert_eq!(
+            admit(good.identity(), &token, "evil.example"),
+            Err(ForgeError::Unavailable)
+        );
+        assert_eq!(
+            admit(
+                identity("forgejo", "https://origin.cursor.com").identity(),
+                &token,
+                "origin.cursor.com"
+            ),
+            Err(ForgeError::Unavailable)
+        );
+        assert_eq!(
+            admit(
+                identity("cursor-origin", "http://origin.cursor.com").identity(),
+                &token,
+                "origin.cursor.com"
+            ),
+            Err(ForgeError::Unavailable)
+        );
+    }
 }

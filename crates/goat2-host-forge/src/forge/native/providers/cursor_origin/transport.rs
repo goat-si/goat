@@ -224,4 +224,43 @@ mod tests {
         ));
         server.finish().unwrap();
     }
+    #[tokio::test]
+    async fn oversized_and_redirected_replies_fail_closed() {
+        let server = ReplayServer::start(
+            vec![
+                Exchange::new("GET", "/oversized", 200).body_text("12345678901234567"),
+                Exchange::new("GET", "/redirect", 302)
+                    .header("location", "https://example.invalid/"),
+            ],
+            "test-token",
+        )
+        .await;
+        let config = ForgeHttpConfig {
+            max_body_bytes: 16,
+            read_retries: 0,
+            ..Default::default()
+        };
+        let pool = ClientPool::new(config).with_transport(server.origin());
+        let call = Call {
+            cwd: ".".into(),
+            host: "origin.cursor.com".into(),
+            repository: "a/b".into(),
+            origin: "https://origin.cursor.com".into(),
+            token: SecretValue::new("test-token"),
+            identity: None,
+            fence: None,
+            clock: Clock::default(),
+        };
+        for path in ["/oversized", "/redirect"] {
+            let result: V1Result<Value> = api(&pool, &call, ForgeMethod::Get, path, None).await;
+            assert!(matches!(
+                result,
+                Err(super::super::super::v1_bridge::V1Error::Provider(Failure {
+                    reason: FailureReason::Failed,
+                    ..
+                }))
+            ));
+        }
+        server.finish().unwrap();
+    }
 }
