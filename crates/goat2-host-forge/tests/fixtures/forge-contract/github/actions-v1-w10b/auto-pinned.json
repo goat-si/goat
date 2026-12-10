@@ -1,0 +1,17 @@
+{
+  "name": "pinned auto merge refusal",
+  "provider": "github",
+  "rpc": {
+    "method": "pr.run_action",
+    "params": {
+      "cwd": "/synthetic",
+      "host": "github.com",
+      "repository": "acme/web",
+      "number": 7,
+      "action": "enable-auto-merge",
+      "headSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "error": "transport"
+  },
+  "exchanges": []
+}

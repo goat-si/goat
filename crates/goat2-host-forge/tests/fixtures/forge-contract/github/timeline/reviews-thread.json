@@ -1,0 +1,219 @@
+{
+  "name": "timeline with a review thread",
+  "provider": "github",
+  "rpc": {
+    "method": "pr.timeline",
+    "params": {
+      "cwd": "/synthetic",
+      "host": "github.com",
+      "repository": "acme/web",
+      "number": 7
+    },
+    "result": {
+      "author": null,
+      "reviewers": [],
+      "reactions": [],
+      "commits": [],
+      "comments": [
+        {
+          "id": "TC1",
+          "kind": "review-comment",
+          "author": null,
+          "body": "thread",
+          "createdAt": "2026-12-10T00:00:00Z",
+          "editedAt": null,
+          "url": "https://github.com/acme/web/pull/7#discussion_1",
+          "path": "src/a.ts",
+          "reviewState": null,
+          "reactions": []
+        }
+      ],
+      "commentCount": 1,
+      "commentsTruncated": false,
+      "reviewThreadsTruncated": false,
+      "reviewThreads": [
+        {
+          "id": "T1",
+          "path": "src/a.ts",
+          "line": 1,
+          "side": "right",
+          "isResolved": false,
+          "isOutdated": false,
+          "comments": [
+            {
+              "diffHunk": "@@ -1 +1 @@",
+              "originalLine": 1,
+              "id": "TC1",
+              "author": null,
+              "body": "thread",
+              "createdAt": "2026-12-10T00:00:00Z",
+              "editedAt": null,
+              "url": "https://github.com/acme/web/pull/7#discussion_1",
+              "reactions": []
+            }
+          ],
+          "commentCount": 1
+        }
+      ]
+    }
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "POST",
+        "path": "/graphql",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "application/graphql-response+json, application/json",
+          "x-github-api-version": "2022-11-28",
+          "content-type": "application/json"
+        },
+        "json": {
+          "query": "query PullRequestActivity($owner:String!$name:String!$number:Int!$head:Boolean!$withComments:Boolean!$commentsAfter:String$withReviews:Boolean!$reviewsAfter:String){goatRateLimit:rateLimit{cost} repository(owner:$owner name:$name){pullRequest(number:$number){author@include(if:$head){__typename login avatarUrl...on User{name}}commits(last:100)@include(if:$head){nodes{commit{id oid messageHeadline committedDate parents(first:1){totalCount}authors(first:10){nodes{name email user{login}}}}}}comments(first:100 after:$commentsAfter)@include(if:$withComments){pageInfo{hasNextPage endCursor}nodes{id body createdAt lastEditedAt url isMinimized author{__typename login avatarUrl...on User{name}}}}reviews(first:100 after:$reviewsAfter)@include(if:$withReviews){pageInfo{hasNextPage endCursor}nodes{id body state submittedAt lastEditedAt url isMinimized author{__typename login avatarUrl...on User{name}}}}}}}",
+          "operationName": "PullRequestActivity",
+          "variables": {
+            "owner": "acme",
+            "name": "web",
+            "number": 7,
+            "head": true,
+            "withComments": true,
+            "commentsAfter": null,
+            "withReviews": true,
+            "reviewsAfter": null
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "data": {
+            "repository": {
+              "pullRequest": {
+                "author": null,
+                "commits": {
+                  "nodes": []
+                },
+                "comments": {
+                  "nodes": [],
+                  "pageInfo": {
+                    "hasNextPage": false,
+                    "endCursor": null
+                  }
+                },
+                "reviews": {
+                  "nodes": [],
+                  "pageInfo": {
+                    "hasNextPage": false,
+                    "endCursor": null
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/graphql",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "application/graphql-response+json, application/json",
+          "x-github-api-version": "2022-11-28",
+          "content-type": "application/json"
+        },
+        "json": {
+          "query": "query ReviewThreads($owner:String!$name:String!$number:Int!$requestedReviewers:Int!){goatRateLimit:rateLimit{cost} viewer{login}repository(owner:$owner name:$name){pullRequest(number:$number){reviewThreads(first:100){...ReviewThreadPage}viewerCanUpdate viewerDidAuthor author{__typename login avatarUrl}...Reactions comments(first:100){nodes{id lastEditedAt author{__typename login avatarUrl}...Reactions}}reviews(first:100){nodes{id lastEditedAt author{__typename login avatarUrl}...Reactions}}reviewRequests(first:$requestedReviewers){nodes{requestedReviewer{__typename...on User{login name avatarUrl}...on Bot{login avatarUrl}...on Team{combinedSlug teamName:name teamAvatarUrl:avatarUrl}}}}latestReviews(first:50){nodes{state isMinimized author{__typename login avatarUrl}}}reviewDismissals:timelineItems(itemTypes:[REVIEW_DISMISSED_EVENT]first:100){pageInfo{hasNextPage endCursor}nodes{__typename...on ReviewDismissedEvent{dismissalMessage review{id}}}}commits(last:100){nodes{commit{oid messageHeadline committedDate authors(first:3){nodes{name avatarUrl user{login}}}}}}}}}fragment ReviewThreadPage on PullRequestReviewThreadConnection{totalCount pageInfo{hasNextPage endCursor}nodes{id isResolved isOutdated path line diffSide comments(first:10){totalCount pageInfo{hasNextPage endCursor}nodes{...ThreadComment}}}}fragment Reactions on Reactable{__typename reactionGroups{content viewerHasReacted reactors(first:10){totalCount nodes{__typename...on User{login}...on Bot{login}...on Organization{login}...on Mannequin{login}}}}}fragment ThreadComment on PullRequestReviewComment{diffHunk originalStartLine originalLine id author{__typename login avatarUrl}body createdAt lastEditedAt url isMinimized pullRequestReview{url}...Reactions}",
+          "operationName": "ReviewThreads",
+          "variables": {
+            "owner": "acme",
+            "name": "web",
+            "number": 7,
+            "requestedReviewers": 50
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "data": {
+            "viewer": {
+              "login": "viewer"
+            },
+            "repository": {
+              "pullRequest": {
+                "reviewThreads": {
+                  "totalCount": 1,
+                  "pageInfo": {
+                    "hasNextPage": false,
+                    "endCursor": null
+                  },
+                  "nodes": [
+                    {
+                      "id": "T1",
+                      "path": "src/a.ts",
+                      "line": 1,
+                      "diffSide": "RIGHT",
+                      "isResolved": false,
+                      "isOutdated": false,
+                      "comments": {
+                        "totalCount": 1,
+                        "pageInfo": {
+                          "hasNextPage": false,
+                          "endCursor": null
+                        },
+                        "nodes": [
+                          {
+                            "id": "TC1",
+                            "body": "thread",
+                            "createdAt": "2026-12-10T00:00:00Z",
+                            "lastEditedAt": null,
+                            "url": "https://github.com/acme/web/pull/7#discussion_1",
+                            "isMinimized": false,
+                            "author": null,
+                            "pullRequestReview": null,
+                            "reactionGroups": [],
+                            "diffHunk": "@@ -1 +1 @@",
+                            "originalStartLine": null,
+                            "originalLine": 1
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                },
+                "viewerCanUpdate": true,
+                "viewerDidAuthor": false,
+                "author": null,
+                "reactionGroups": [],
+                "comments": {
+                  "nodes": []
+                },
+                "reviews": {
+                  "nodes": []
+                },
+                "reviewRequests": {
+                  "nodes": []
+                },
+                "latestReviews": {
+                  "nodes": []
+                },
+                "reviewDismissals": {
+                  "pageInfo": {
+                    "hasNextPage": false,
+                    "endCursor": null
+                  },
+                  "nodes": []
+                },
+                "commits": {
+                  "nodes": []
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

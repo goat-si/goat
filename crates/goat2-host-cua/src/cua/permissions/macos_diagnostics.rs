@@ -75,10 +75,13 @@ impl GatekeeperAssessment {
     pub fn classify_for_policy(self, info: &CodeSignatureInfo, policy: GatekeeperPolicy) -> Self {
         match self {
             Self::Rejected { reason }
-                if info.team_id.as_deref() == Some(GOAT_DEVELOPER_ID_TEAM)
+                if (info.team_id.as_deref() == Some(GOAT_DEVELOPER_ID_TEAM)
                     && reason.to_ascii_lowercase().contains("unnotarized")
                     && (policy == GatekeeperPolicy::Advisory
-                        || is_dev_goat_bundle_id(&info.bundle_id)) =>
+                        || is_dev_goat_bundle_id(&info.bundle_id)))
+                    // A maintainer's own Dev build (Apple Development or an unnotarized Developer
+                    // ID) is never notarized; Gatekeeper's verdict on it is only a diagnostic.
+                    || (is_dev_goat_bundle_id(&info.bundle_id) && info.team_id.is_some()) =>
             {
                 Self::Advisory { reason }
             }

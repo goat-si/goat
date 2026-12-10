@@ -33,6 +33,24 @@ impl std::fmt::Debug for SigninLink {
     }
 }
 
+/// Auth-transition control mode for live thread actors bound to a provider instance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuthStopMode {
+    /// Hold turn admission and stop all active/idle sessions without altering user queue holds.
+    Hold,
+    /// Release the auth-transition hold and wake queued work whose thread is not user-held.
+    Release,
+    /// Stop all active/idle sessions without altering user queue holds, then resume eligible work.
+    Recycle,
+}
+
+/// Outcome of stopping live engine sessions bound to a provider instance during an auth transition.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AuthSessionStopReport {
+    pub stopped: usize,
+    pub timed_out: usize,
+}
+
 /// The host as `Providers` sees it: every non-test use `providers/mod.rs` made of `Host`.
 #[async_trait::async_trait]
 pub trait ProvidersHost: Send + Sync {
@@ -57,6 +75,19 @@ pub trait ProvidersHost: Send + Sync {
         driver: &str,
         cwd: Option<&str>,
     ) -> Vec<goat2_contracts::ServerProviderSkill>;
+    /// Apply an auth-transition action (`Hold`, `Release`, or `Recycle`) to sessions bound to
+    /// `instance_id`.
+    async fn auth_transition_sessions(
+        &self,
+        _instance_id: &str,
+        _mode: AuthStopMode,
+    ) -> AuthSessionStopReport {
+        AuthSessionStopReport::default()
+    }
+    /// Recycle idle engine sessions bound to `instance_id` whose `program_status()` is `Stale`.
+    async fn restart_stale_sessions(&self, _instance_id: &str) -> usize {
+        0
+    }
     /// A handle on the same host for a spawned task.
     fn clone_host(&self) -> Arc<dyn ProvidersHost>;
 }

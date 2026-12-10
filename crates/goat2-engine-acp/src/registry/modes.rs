@@ -113,6 +113,63 @@ pub fn widest_mode(choices: &[(String, String)]) -> Option<(&str, &str, ModeReac
     best
 }
 
+fn is_plan_token(text: &str) -> bool {
+    let last = text.rsplit(['#', '/']).next().unwrap_or_default();
+    let lower = last.to_ascii_lowercase();
+    if matches!(
+        lower.as_str(),
+        "plan" | "planmode" | "plan-mode" | "plan_mode" | "architect"
+    ) {
+        return true;
+    }
+    lower
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|part| matches!(part, "plan" | "architect"))
+}
+
+/// The first offered mode that represents read-only planning (`plan`, `plan-mode`, `architect`).
+pub fn plan_mode(choices: &[(String, String)]) -> Option<&str> {
+    choices
+        .iter()
+        .find_map(|(id, name)| (is_plan_token(id) || is_plan_token(name)).then_some(id.as_str()))
+}
+
+/// Restore the session mode when exiting Plan mode back to `mode`, clamping against the runtime
+/// mode's allowed reach (and failing closed for `RuntimeMode::Unknown`) so leaving Plan mode can
+/// never escalate back into `FullAccess` under a more restrictive runtime mode.
+pub fn restore_after_plan(prior: &str, mode: RuntimeMode, context: &ModeContext<'_>) -> ModeWrite {
+    let (choices, _) = mode_choices(context.modes, context.config_options);
+    if mode == RuntimeMode::FullAccess {
+        return match widest_mode(&choices) {
+            Some((id, _, _)) => runtime_set_mode(id, context),
+            None => runtime_set_mode(prior, context),
+        };
+    }
+    let reach_of = |mode_id: &str| {
+        let name = choices
+            .iter()
+            .find(|(id, _)| id == mode_id)
+            .map_or(mode_id, |(_, name)| name.as_str());
+        mode_reach(mode_id, name)
+    };
+    let allowed = match mode {
+        RuntimeMode::Auto => ModeReach::Auto,
+        RuntimeMode::AutoAcceptEdits => ModeReach::Edits,
+        _ => ModeReach::Asks,
+    };
+    if reach_of(prior) <= allowed {
+        runtime_set_mode(prior, context)
+    } else if let Some(id) = widest_mode_within(&choices, allowed) {
+        runtime_set_mode(id, context)
+    } else if let RuntimeMode::Unknown(name) = &mode {
+        ModeWrite::Unavailable(format!(
+            "GOAT does not know the runtime mode \"{name}\", and this agent's \"{prior}\" mode acts without asking while it offers no mode that asks other than planning; the turn does not run."
+        ))
+    } else {
+        ModeWrite::Keep
+    }
+}
+
 /// The widest offered mode within `allowed` that is not a plan mode (a plan mode never carries out
 /// the turn), the first one on a tie.
 fn widest_mode_within(choices: &[(String, String)], allowed: ModeReach) -> Option<&str> {
@@ -472,5 +529,61 @@ mod tests {
             ),
             set("auto")
         );
+    }
+
+    #[test]
+    fn default_flavor_plan_selection_does_not_treat_ask_as_plan() {
+        use crate::AcpFlavor;
+        let flavor = crate::agents::fx::Fx::default();
+        let choices = vec![
+            ("agent".into(), "Agent".into()),
+            ("ask".into(), "Ask".into()),
+        ];
+        assert_eq!(flavor.plan_session_mode(&choices), None);
+    }
+
+    #[test]
+    fn plan_mode_finds_plan_or_architect_and_returns_none_when_absent() {
+        let with_plan = vec![
+            ("default".into(), "Default".into()),
+            ("plan".into(), "Plan".into()),
+        ];
+        assert_eq!(plan_mode(&with_plan), Some("plan"));
+
+        let with_architect = vec![
+            ("code".into(), "Code".into()),
+            ("architect".into(), "Architect".into()),
+        ];
+        assert_eq!(plan_mode(&with_architect), Some("architect"));
+
+        let without_plan = vec![
+            ("default".into(), "Default".into()),
+            ("explanation".into(), "Explanation".into()),
+            ("yolo".into(), "YOLO".into()),
+        ];
+        assert_eq!(plan_mode(&without_plan), None);
+
+        // Exiting Plan mode when runtime_mode dropped to ApprovalRequired must not restore yolo.
+        let state = modes(
+            "plan",
+            &[("default", "Default"), ("plan", "Plan"), ("yolo", "YOLO")],
+        );
+        assert_eq!(
+            restore_after_plan(
+                "yolo",
+                RuntimeMode::ApprovalRequired,
+                &context(Some(&state), &[])
+            ),
+            ModeWrite::SetMode("default".into())
+        );
+        let only_yolo = modes("plan", &[("plan", "Plan"), ("yolo", "YOLO")]);
+        assert!(matches!(
+            restore_after_plan(
+                "yolo",
+                RuntimeMode::Unknown("strict".into()),
+                &context(Some(&only_yolo), &[])
+            ),
+            ModeWrite::Unavailable(_)
+        ));
     }
 }

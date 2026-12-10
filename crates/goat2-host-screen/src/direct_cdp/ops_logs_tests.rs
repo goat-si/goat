@@ -1,0 +1,214 @@
+//! logs: console messages, uncaught exceptions and failed requests of a headless tab
+//! (tabHandle.ts wireManagedTabPageEvents + observation.ts finalizeLogs parity).
+
+use super::test_support::*;
+use serde_json::{Value, json};
+
+const LOG_PAGE: &str = r#"<html><body>
+<input type="password" id="pw" value="hunter2secret">
+<script>
+console.log("hello", 42);
+console.warn("careful");
+console.log("see https://user:pass@example.com/cb?code=abc123&state=x#frag:12:3 now");
+console.log("pw:" + document.getElementById("pw").value);
+fetch("/missing").catch(() => {});
+queueMicrotask(() => { throw new Error("boom"); });
+</script></body></html>"#;
+
+fn entries(logs: &Value) -> Vec<Value> {
+    logs["entries"].as_array().cloned().unwrap_or_default()
+}
+
+const CLEARED_PAGE: &str = r#"<html><body>
+<input type="password" id="pw" value="hunter2secret">
+<button id="b" style="position:absolute;left:10px;top:60px;width:100px;height:30px">go</button>
+<script>
+console.log("ready");
+document.getElementById("b").onclick = function () {
+  var pw = document.getElementById("pw");
+  console.log("late:" + pw.value);
+  pw.value = "";
+};
+</script></body></html>"#;
+
+#[tokio::test]
+async fn a_secret_cleared_after_it_was_logged_stays_masked() {
+    let Some(port) = port_or_skip() else { return };
+    let server = Server::start(html(CLEARED_PAGE)).await;
+    let tab = open(&port, &server.url("/")).await;
+    assert!(read_until(&port, &tab, "go").await);
+    ok_parts(send(&port, json!({"op": "observe", "tabRef": tab})).await);
+    ok_parts(
+        send(
+            &port,
+            json!({"op": "click", "tabRef": tab, "target": {"kind": "selector", "selector": "#b"}}),
+        )
+        .await,
+    );
+    let mut tick = tokio::time::interval(std::time::Duration::from_millis(50));
+    let mut logs = Value::Null;
+    for _ in 0..200 {
+        tick.tick().await;
+        let (_, read) = ok_parts(send(&port, json!({"op": "logs", "tabRef": tab})).await);
+        logs = read.unwrap();
+        if entries(&logs)
+            .iter()
+            .any(|e| e["text"].as_str().is_some_and(|t| t.starts_with("late:")))
+        {
+            break;
+        }
+    }
+    let late = entries(&logs)
+        .into_iter()
+        .find(|e| e["text"].as_str().is_some_and(|t| t.starts_with("late:")))
+        .unwrap_or_else(|| panic!("{logs}"));
+    // The field is empty now, but the value the page held when it logged it is still masked.
+    assert!(
+        !late["text"].as_str().unwrap().contains("hunter2secret"),
+        "{late}"
+    );
+    port.shutdown().await;
+}
+
+#[test]
+fn log_text_is_scrubbed_like_the_helper() {
+    use super::ops_logs::{scrub_log_url, scrub_text};
+    assert_eq!(
+        scrub_text("at https://a.example/app.js:10:5 then", None),
+        "at https://a.example/app.js:10:5 then"
+    );
+    assert_eq!(
+        scrub_text("img data:image/png;base64,AAAABBBB end", None),
+        "img data:image/png,… end"
+    );
+    assert_eq!(scrub_text("raw data:,hello", None), "raw data:,…");
+    assert_eq!(
+        scrub_log_url("https://u:p@h.example/p?a=1&b=2#x", None),
+        "https://h.example/p?a=&b="
+    );
+    assert_eq!(scrub_log_url("not a url", None), "");
+    assert_eq!(scrub_text("go ftp:// now", None), "go ftp:// now");
+}
+
+#[test]
+fn the_ring_drops_old_entries_and_reads_page_by_page() {
+    use super::ops_logs::{LOG_BUFFER_LIMIT, LogBuffer, finalize_buffer};
+    let mut buffer = LogBuffer::default();
+    for i in 0..LOG_BUFFER_LIMIT + 5 {
+        buffer.record(
+            "Runtime.consoleAPICalled",
+            &json!({"type": "log", "args": [{"type": "string", "value": format!("line {i}")}]}),
+        );
+    }
+    let logs = finalize_buffer(&buffer, 0);
+    assert_eq!(logs["dropped"], 5);
+    assert_eq!(entries(&logs).len(), 100);
+    assert_eq!(logs["omitted"], LOG_BUFFER_LIMIT - 100);
+    assert_eq!(logs["truncated"], true);
+    assert_eq!(entries(&logs)[0]["text"], "line 5");
+    assert_eq!(logs["next"], 105);
+    let rest = finalize_buffer(&buffer, (LOG_BUFFER_LIMIT + 5 - 2) as u64);
+    assert_eq!(entries(&rest).len(), 2);
+    assert_eq!(rest["truncated"], false);
+}
+
+#[tokio::test]
+async fn logs_carry_console_exceptions_and_failed_requests_redacted() {
+    let Some(port) = port_or_skip() else { return };
+    let server = Server::start(std::sync::Arc::new(|path: &str| {
+        if path == "/missing" {
+            (
+                "text/plain".to_owned(),
+                vec![(":status".to_owned(), "404 Not Found".to_owned())],
+                String::new(),
+            )
+        } else {
+            ("text/html".to_owned(), Vec::new(), LOG_PAGE.to_owned())
+        }
+    }))
+    .await;
+    let tab = open(&port, &server.url("/")).await;
+    let read = || async {
+        let (_, logs) = ok_parts(send(&port, json!({"op": "logs", "tabRef": tab})).await);
+        logs.unwrap()
+    };
+    let complete = |logs: &Value| {
+        let all = entries(logs);
+        all.iter().any(|e| e["kind"] == "exception")
+            && all.iter().any(|e| e["kind"] == "network_failed")
+    };
+    // Bounded poll (10 s) until the asynchronous entries (exception, failed request) arrived.
+    let mut tick = tokio::time::interval(std::time::Duration::from_millis(50));
+    let mut logs = Value::Null;
+    for _ in 0..200 {
+        tick.tick().await;
+        logs = read().await;
+        if complete(&logs) {
+            break;
+        }
+    }
+    assert!(complete(&logs), "{logs}");
+    assert_eq!(logs["version"], 1);
+    assert_eq!(logs["ref"], tab);
+    let all = entries(&logs);
+    let text_of = |kind: &str, needle: &str| {
+        all.iter()
+            .find(|e| e["kind"] == kind && e["text"].as_str().unwrap().contains(needle))
+            .unwrap_or_else(|| panic!("no {kind} with {needle}: {logs}"))
+            .clone()
+    };
+    assert_eq!(text_of("console.log", "hello")["text"], "hello 42");
+    text_of("console.warn", "careful");
+    // URLs keep their query keys only, never credentials or fragments (a line:col after a query or
+    // fragment goes with it, as in the helper).
+    let url = text_of("console.log", "see ")["text"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(url, "see https://example.com/cb?code=&state= now");
+    assert!(
+        !url.contains("abc123") && !url.contains("pass") && !url.contains("frag"),
+        "{url}"
+    );
+    // The page's own password value never comes back, even when the page logs it.
+    let pw = text_of("console.log", "pw:")["text"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(!pw.contains("hunter2secret"), "{pw}");
+    assert!(
+        text_of("exception", "boom")["text"]
+            .as_str()
+            .unwrap()
+            .contains("boom")
+    );
+    let failed = all.iter().find(|e| e["kind"] == "network_failed").unwrap();
+    assert_eq!(failed["network"]["method"], "GET");
+    assert_eq!(failed["network"]["status"], 404);
+    assert!(
+        failed["network"]["url"]
+            .as_str()
+            .unwrap()
+            .ends_with("/missing")
+    );
+    assert_eq!(failed["text"], "HTTP 404");
+    // Sequence numbers rise; since=next answers nothing new.
+    let seqs: Vec<u64> = all.iter().map(|e| e["seq"].as_u64().unwrap()).collect();
+    assert!(seqs.windows(2).all(|w| w[0] < w[1]), "{seqs:?}");
+    assert_eq!(logs["next"].as_u64(), seqs.last().copied());
+    let (_, later) = ok_parts(
+        send(
+            &port,
+            json!({"op": "logs", "tabRef": tab, "since": logs["next"]}),
+        )
+        .await,
+    );
+    let later = later.unwrap();
+    assert!(entries(&later).is_empty(), "{later}");
+    assert_eq!(later["next"], logs["next"]);
+    assert_eq!(
+        (later["dropped"].as_u64(), later["truncated"].as_bool()),
+        (Some(0), Some(false))
+    );
+    port.shutdown().await;
+}

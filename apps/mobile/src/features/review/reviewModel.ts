@@ -5,10 +5,12 @@ import {
   type ThreadCheckpointSummary,
 } from "@goat/client-runtime/state/thread-checkpoints";
 import type { ReviewDiffPreviewSource, ReviewDiffPreviewSourceKind } from "@goat/contracts";
-import { quoteGitPatchPath } from "@goat/shared/gitPatchPath";
+import { quoteGitPatchPath } from "@goat2/client/git-patch-path";
 import * as Arr from "effect/Array";
 import { pipe } from "effect/Function";
 import * as Order from "effect/Order";
+
+import { BoundedLruCache } from "../../lib/boundedLruCache";
 
 export type ReviewSectionKind = "turn" | ReviewDiffPreviewSourceKind;
 
@@ -243,14 +245,21 @@ function buildPatchCacheKey(patch: string, scope: string): string {
   return `${scope}:${patch.length}:${primary}:${secondary}`;
 }
 
-// Re-parsing an unchanged page must preserve selection/collapse state. Intern only
-// its cache key (never patch contents), keeping scoped Pierre keys off every UI row.
-const reviewPatchIds = new Map<string, string>();
+// Eight parsed sections are cached; lazy truncated reviews can also hold a page per
+// requested file and comment cards parse their own patches. 256 provides headroom,
+// not a guarantee for arbitrarily large reviews. Eviction resets UI state on reparse.
+export const MAX_REVIEW_PATCH_IDS = 256;
+const reviewPatchIds = new BoundedLruCache<string, string>(MAX_REVIEW_PATCH_IDS);
+let nextReviewPatchId = 0;
+
+export function getReviewPatchIdCacheSizeForTest(): number {
+  return reviewPatchIds.size;
+}
 
 function getReviewPatchId(cacheKey: string): string {
   let id = reviewPatchIds.get(cacheKey);
   if (id === undefined) {
-    id = `p${reviewPatchIds.size.toString(36)}`;
+    id = `p${(nextReviewPatchId++).toString(36)}`;
     reviewPatchIds.set(cacheKey, id);
   }
   return id;

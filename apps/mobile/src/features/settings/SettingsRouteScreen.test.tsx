@@ -31,7 +31,7 @@ vi.mock("@react-navigation/native", () => ({
 vi.mock("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }),
 }));
-vi.mock("@goat/shared/goatConnect", () => ({
+vi.mock("@goat2/client/goat-connect", () => ({
   GOAT_CONNECT_COMING_SOON: {
     title: "GOAT Connect",
     status: "Unavailable",
@@ -93,7 +93,7 @@ vi.mock("../../components/ui/EmptyState", () => ({
 }));
 vi.mock("../../components/ui/Dialog", () => ({ alert: vi.fn() }));
 // The real entry hides itself when the host cannot open Memory; here it always shows.
-vi.mock("./SettingsMemoryRouteScreen", () => ({
+vi.mock("./SettingsMemoryEntryPoints", () => ({
   MemoryEnvironmentEntry: (props: { environmentId: string }) => (
     <button type="button">
       <span data-role="label">{`Memory · ${props.environmentId}`}</span>

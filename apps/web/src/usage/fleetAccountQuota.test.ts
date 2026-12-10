@@ -571,3 +571,173 @@ describe("likely the same account: review round 1 bounds", () => {
     expect(view.quiet).toHaveLength(0);
   });
 });
+
+describe("Antigravity 0% left unattributed fleet deduplication (ToS-safe rolling reset matching)", () => {
+  const WEEKLY_RESET = "2026-12-13T08:17:43.000Z";
+
+  function makeAntigravityEntry(input: {
+    readonly instanceId?: string;
+    readonly checkedAt: string;
+    readonly route?: "native" | "custom";
+    readonly label?: string;
+    readonly endpoint?: string;
+    readonly weeklyUsedPercent?: number;
+    readonly weeklyResetsAt?: string;
+    readonly fiveHourWindow?: "untouched-null" | "untouched-epoch" | "omitted" | { usedPercent: number; resetsAt: string };
+  }): ServerProviderEntry {
+    const windows: NonNullable<ServerProviderEntry["usage"]>["windows"] = [];
+    if (input.fiveHourWindow === "untouched-null" || input.fiveHourWindow === undefined) {
+      windows.push({
+        id: "gemini-5h",
+        kind: "session",
+        label: "Gemini Models · 5-hour",
+        usedPercent: 0,
+        windowDurationMins: 300,
+      });
+    } else if (input.fiveHourWindow === "untouched-epoch") {
+      windows.push({
+        id: "gemini-5h",
+        kind: "session",
+        label: "Gemini Models · 5-hour",
+        usedPercent: 0,
+        resetsAt: "1970-01-01T00:00:00.000Z",
+        windowDurationMins: 300,
+      });
+    } else if (input.fiveHourWindow !== "omitted") {
+      windows.push({
+        id: "gemini-5h",
+        kind: "session",
+        label: "Gemini Models · 5-hour",
+        usedPercent: input.fiveHourWindow.usedPercent,
+        resetsAt: input.fiveHourWindow.resetsAt,
+        windowDurationMins: 300,
+      });
+    }
+    windows.push({
+      id: "gemini-weekly",
+      kind: "weekly",
+      label: "Gemini Models · Weekly",
+      usedPercent: input.weeklyUsedPercent ?? 100,
+      resetsAt: input.weeklyResetsAt ?? WEEKLY_RESET,
+      windowDurationMins: 10080,
+    });
+    return {
+      instanceId: input.instanceId ?? "antigravity",
+      driver: "antigravity",
+      enabled: true,
+      capabilities: EMPTY_CAPS,
+      probe: {
+        installed: true,
+        version: "1.0.0",
+        status: "ready",
+        auth: {
+          status: input.route !== undefined ? "unknown" : "authenticated",
+          ...(input.label ? { label: input.label } : {}),
+          ...(input.endpoint ? { endpoint: input.endpoint } : {}),
+        },
+        models: [],
+        checkedAt: input.checkedAt,
+      },
+      usage: {
+        providerInstanceId: input.instanceId ?? "antigravity",
+        checkedAt: input.checkedAt,
+        ...(input.route !== undefined ? { route: input.route } : {}),
+        windows,
+      },
+    };
+  }
+
+  it("folds 9 machines signed into the same Antigravity account at 0% weekly left (untouched 5h, ±2s rolling jitter) into 1 inferred card", () => {
+    const sources: FleetMachineProviderSource[] = [
+      {
+        machine: { nodeId: "node-local", name: "MacBook Pro" },
+        isLocal: true,
+        state: "online",
+        lastSeenAt: null,
+        feedStatus: "live",
+        entries: [
+          makeAntigravityEntry({
+            checkedAt: "2026-12-07T11:59:00.000Z",
+            label: "Google Sign-In",
+            weeklyResetsAt: "2026-12-13T08:17:43.000Z",
+            fiveHourWindow: "untouched-null",
+          }),
+        ],
+      },
+      ...Array.from({ length: 8 }, (_, idx): FleetMachineProviderSource => ({
+        machine: { nodeId: `node-cc-${idx + 1}`, name: `cc-0${idx + 1}` },
+        isLocal: false,
+        state: "online",
+        lastSeenAt: "2026-12-07T11:58:00.000Z",
+        feedStatus: "live",
+        entriesFrom: "fleetUsage",
+        entries: [
+          makeAntigravityEntry({
+            checkedAt: `2026-12-07T11:5${idx}:00.000Z`,
+            route: "native",
+            // Slight ±1s timestamp jitter across machines and mixed untouched 5h representations.
+            weeklyResetsAt: idx % 3 === 0 ? "2026-12-13T08:17:43.000Z" : idx % 3 === 1 ? "2026-12-13T08:17:44.000Z" : "2026-12-13T08:17:45.000Z",
+            fiveHourWindow: idx % 3 === 0 ? "untouched-null" : idx % 3 === 1 ? "untouched-epoch" : "omitted",
+          }),
+        ],
+      })),
+    ];
+
+    const view = buildFleetAccountQuotaView({ sources, now: NOW });
+    const ag = view.providers.find((p) => p.driver === "antigravity");
+    expect(ag?.accounts).toHaveLength(1);
+    const card = ag?.accounts[0];
+    expect(card?.attribution).toBe("inferred");
+    expect(card?.status).toBe("exhausted");
+    expect(card?.machines).toHaveLength(9);
+    expect(card?.freshestMachineName).toBe("MacBook Pro");
+    expect(ag?.machineCount).toBe(9);
+    expect(view.totalAccountCount).toBe(1);
+  });
+
+  it("keeps distinct Antigravity accounts apart when rolling weekly resets differ beyond 2s, and never mixes native with custom or route-less", () => {
+    const sources: FleetMachineProviderSource[] = [
+      {
+        machine: { nodeId: "m1", name: "cc-01" },
+        isLocal: false,
+        state: "online",
+        lastSeenAt: "2026-12-07T11:59:00.000Z",
+        feedStatus: "live",
+        entriesFrom: "fleetUsage",
+        entries: [makeAntigravityEntry({ checkedAt: "2026-12-07T11:59:00.000Z", route: "native", weeklyResetsAt: "2026-12-13T08:17:43.000Z" })],
+      },
+      {
+        machine: { nodeId: "m2", name: "cc-02" },
+        isLocal: false,
+        state: "online",
+        lastSeenAt: "2026-12-07T11:58:00.000Z",
+        feedStatus: "live",
+        entriesFrom: "fleetUsage",
+        entries: [makeAntigravityEntry({ checkedAt: "2026-12-07T11:58:00.000Z", route: "native", weeklyResetsAt: "2026-12-13T08:17:55.000Z" })],
+      },
+      {
+        machine: { nodeId: "m3", name: "cc-03" },
+        isLocal: false,
+        state: "online",
+        lastSeenAt: "2026-12-07T11:58:00.000Z",
+        feedStatus: "live",
+        entriesFrom: "fleetUsage",
+        entries: [makeAntigravityEntry({ checkedAt: "2026-12-07T11:58:00.000Z", route: "custom", weeklyResetsAt: "2026-12-13T08:17:43.000Z" })],
+      },
+      {
+        machine: { nodeId: "m4", name: "cc-04" },
+        isLocal: false,
+        state: "online",
+        lastSeenAt: "2026-12-07T11:58:00.000Z",
+        feedStatus: "live",
+        entriesFrom: "fleetUsage",
+        entries: [makeAntigravityEntry({ checkedAt: "2026-12-07T11:58:00.000Z", weeklyResetsAt: "2026-12-13T08:17:43.000Z" })],
+      },
+    ];
+
+    const view = buildFleetAccountQuotaView({ sources, now: NOW });
+    const ag = view.providers.find((p) => p.driver === "antigravity");
+    expect(ag?.accounts).toHaveLength(4);
+    expect(ag?.accounts.every((a) => a.attribution === "unattributed")).toBe(true);
+  });
+});

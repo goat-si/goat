@@ -30,6 +30,7 @@ vi.mock("expo-splash-screen", () => ({
   hide: mocks.splashHide,
 }));
 vi.mock("react-native", () => ({
+  AppState: { addEventListener: () => ({ remove: () => {} }) },
   Platform: { OS: "ios" },
   StatusBar: () => null,
 }));
@@ -105,6 +106,7 @@ vi.mock("../../state/composerCameraRecovery", () => ({
   recoverPendingComposerCameraPhoto: async () => {},
 }));
 vi.mock("../../state/use-composer-drafts", () => ({
+  installComposerDraftBackgroundFlush: () => () => {},
   subscribeComposerDraftModelReconciliation: () => () => {},
 }));
 vi.mock("../../state/threads", () => ({
@@ -132,7 +134,7 @@ vi.mock("../../lib/appLinking", () => ({
   withoutPairingTarget: (state: unknown) => state,
   pairingFormLinkAction: () => undefined,
 }));
-vi.mock("@goat/shared/mobileAppIdentity", () => ({
+vi.mock("@goat2/client/mobile-app-identity", () => ({
   APP_SCHEMES: ["goat2"],
 }));
 vi.mock("../cloud/publicConfig", () => ({

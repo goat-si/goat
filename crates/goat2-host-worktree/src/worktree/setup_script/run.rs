@@ -412,7 +412,11 @@ pub(super) async fn read_lines(
         // v1 `stripTerminalControl` (`ProjectSetupScriptRunner.ts:154-160`) happens in the redactor, before
         // it looks for credentials: complete CSI/OSC sequences and control characters are dropped,
         // a leftover escape hides the rest. The line is redacted whole, then cut for display.
-        let mut state = state.lock().unwrap();
+        // A holder that panicked may have torn the redaction state, which can no longer be trusted
+        // to hide a secret: from then on nothing more is shown (fail closed).
+        let Ok(mut state) = state.lock() else {
+            return;
+        };
         let line = crate::worktree::redact::redact_log_line(raw, &mut state);
         if cut {
             // The dropped rest of the line is unseen: hide what may continue it.
@@ -428,7 +432,11 @@ pub(super) async fn read_lines(
             Ok(0) => break,
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(e) => {
-                let state = state.lock().unwrap();
+                // Held only to order this notice against the run stopping the log; the notice is
+                // GOAT's own text, so a poisoned redaction state does not matter here.
+                let state = state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 if forward.load(std::sync::atomic::Ordering::SeqCst) {
                     on_line(&format!(
                         "GOAT could not read the rest of the setup script's output ({}).",
@@ -443,10 +451,17 @@ pub(super) async fn read_lines(
                 // A line not finished yet that names a credential (a prompt waiting for its
                 // value) hides what follows at once.
                 if lines.partial_names_credential() {
-                    state.lock().unwrap().hide_rest();
+                    // A poisoned state already hides everything (see `sink`).
+                    if let Ok(mut state) = state.lock() {
+                        state.hide_rest();
+                    }
                 }
             }
         }
     }
     lines.emit(&mut sink);
 }
+
+#[cfg(all(test, unix))]
+#[path = "run_poison_tests.rs"]
+mod poison_tests;

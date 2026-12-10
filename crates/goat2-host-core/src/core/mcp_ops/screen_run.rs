@@ -461,7 +461,7 @@ impl Host {
             truncated.push("context_reset");
         }
         // Tabs are ready when a desktop adapter is attached to the relay OR the headless
-        // `@goat2/browser-helper` fallback is ready (S2-16).
+        // browser fallback is ready (S2-16).
         let settings = self.inner.settings.get();
         let off = disabled_screen_surfaces(&settings);
         let tab_availability = if self.is_computer_use_emergency_stopped() {
@@ -827,26 +827,4 @@ pub(super) fn image_size(
         std::num::NonZeroU32::new(width)?,
         std::num::NonZeroU32::new(height)?,
     ))
-}
-
-pub(super) fn provider_redact(text: &str, secrets: &[String]) -> String {
-    let mut result = text.to_owned();
-    // Longer values first prevent a shorter value from exposing a suffix of another secret.
-    for secret in secrets {
-        result = result.replace(secret, crate::secrets::redact::replacement());
-    }
-    crate::secrets::redact::redact_text(&result)
-}
-
-pub(super) fn redact_provider_value(value: &mut serde_json::Value, secrets: &[String]) {
-    match value {
-        serde_json::Value::String(text) => *text = provider_redact(text, secrets),
-        serde_json::Value::Array(values) => values
-            .iter_mut()
-            .for_each(|v| redact_provider_value(v, secrets)),
-        serde_json::Value::Object(values) => values
-            .values_mut()
-            .for_each(|v| redact_provider_value(v, secrets)),
-        _ => {}
-    }
 }

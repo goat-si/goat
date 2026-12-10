@@ -1,16 +1,16 @@
 //! [DirectCdpTabPort]: the headless tab backend that drives Chromium over CDP from Rust.
 //!
-//! It answers the same requests, in the same outcome shapes, as the Node `apps/browser-helper`
-//! behind [crate::screen::browser_helper::BrowserHelperClient], so the fallback port can route to
-//! either. Requests are serialized per tab; a lost browser answers `unknown lost_channel` for an
-//! effecting request (it may have landed) and `refused disconnected` otherwise.
+//! It serves [crate::screen::headless_browser::HeadlessBrowser] with the same requests and outcome
+//! shapes as the desktop relay, so the fallback port can route to either. Requests are serialized
+//! per tab; a lost browser answers `unknown lost_channel` for an effecting request (it may have
+//! landed) and `refused disconnected` otherwise.
 
 use super::browser::{Browser, BrowserOptions, OpenError, PolicyFn};
 use super::egress::AgentPolicy;
 use super::outcome::{self, refused};
 use super::process::{self, LaunchError};
 use super::tab::{Controller, TabHandle};
-use crate::screen::browser_helper::BrowserHelperReadiness;
+use crate::screen::headless_browser::HeadlessReadiness;
 use crate::screen::relay::TabSend;
 use goat2_contracts::screen_relay::{ScreenBrowserPolicy, ScreenRelayThreadKey, ScreenTabRequest};
 use serde_json::{Value, json};
@@ -21,7 +21,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::time::Instant;
 
-/// Defaults of the Node helper (tabManager.ts).
+/// Tab limits (the retired Node helper's tabManager.ts defaults).
 const DEFAULT_MAX_TABS_PER_THREAD: usize = 8;
 const DEFAULT_MAX_TABS_TOTAL: usize = 32;
 /// Receipts kept per thread for receipt lookups after a lost reply.
@@ -40,7 +40,7 @@ pub struct DirectCdpConfig {
 }
 
 impl DirectCdpConfig {
-    /// The configuration a host uses: the helper's executable and cache settings and its sandbox
+    /// The configuration a host uses: its executable and cache settings and the sandbox
     /// switches.
     pub fn for_host(executable: Option<PathBuf>, cache_dir: Option<PathBuf>) -> Self {
         Self {
@@ -147,13 +147,13 @@ impl DirectCdpTabPort {
     }
 
     /// Whether a browser is installed (and the port is open).
-    pub fn readiness(&self) -> BrowserHelperReadiness {
+    pub fn readiness(&self) -> HeadlessReadiness {
         if self.is_closed() {
-            BrowserHelperReadiness::HelperUnavailable
+            HeadlessReadiness::Unavailable
         } else if self.executable().is_some() {
-            BrowserHelperReadiness::Ready
+            HeadlessReadiness::Ready
         } else {
-            BrowserHelperReadiness::BrowserNotInstalled
+            HeadlessReadiness::BrowserNotInstalled
         }
     }
 
@@ -232,6 +232,8 @@ impl DirectCdpTabPort {
             sandbox: self.inner.config.sandbox,
             allow_loopback: self.inner.config.allow_loopback,
             policy,
+            max_tabs_per_thread: self.inner.config.max_tabs_per_thread,
+            max_tabs_total: self.inner.config.max_tabs_total,
         };
         let launch_by = deadline.min(Instant::now() + self.inner.config.launch_timeout);
         match Browser::launch(&options, self.inner.epoch[..8].to_owned(), launch_by).await {
@@ -249,7 +251,7 @@ impl DirectCdpTabPort {
         format!("{}.host{}-1:{}", self.inner.epoch, self.inner.start, seq)
     }
 
-    /// Serves one tab request (the BrowserHelperClient::send_with_upload_roots contract).
+    /// Serves one tab request (the HeadlessBrowser::send_with_upload_roots contract).
     pub async fn send(
         &self,
         thread_key: &ScreenRelayThreadKey,
@@ -373,12 +375,8 @@ impl DirectCdpTabPort {
         }
         {
             let state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
-            let per_thread = state
-                .tabs
-                .values()
-                .filter(|t| t.thread_key == thread)
-                .count();
-            if state.tabs.len() >= self.inner.config.max_tabs_total
+            let (per_thread, total) = state.tab_counts(thread);
+            if total >= self.inner.config.max_tabs_total
                 || per_thread >= self.inner.config.max_tabs_per_thread
             {
                 return refused("tab_limit");
@@ -454,11 +452,21 @@ impl DirectCdpTabPort {
         let Ok(_guard) = tokio::time::timeout_at(deadline, op_lock.lock()).await else {
             return refused("expired");
         };
-        let Some((controller, unknown_effect, needs_fresh)) = browser.with_tab(tab_id, |t| {
-            (t.controller, t.unknown_effect, t.needs_fresh_observe)
+        let Some((controller, unknown_effect, needs_fresh, held)) = browser.with_tab(tab_id, |t| {
+            (
+                t.controller,
+                t.unknown_effect,
+                t.needs_fresh_observe,
+                t.live.active,
+            )
         }) else {
             return refused("tab_closed");
         };
+        // While a paired person holds the tab, every agent op waits, the close included
+        // (tabActions.ts takeover gate, tabManager.ts close).
+        if held && !super::ops_live::allowed_during_takeover(op, request) {
+            return refused("user_in_control");
+        }
         if op == "close" {
             if controller == Controller::Human {
                 return refused("user_in_control");

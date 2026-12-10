@@ -11,13 +11,13 @@ import {
   type EnvironmentId,
   type GoatBotEventSubject,
 } from "@goat/contracts";
-import { mediaMimeTypeFromExtension } from "@goat/shared/mediaPreview";
+import { mediaMimeTypeFromExtension } from "@goat2/client/media-preview";
 import { lazy, memo, Suspense, useCallback, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 
 import type { FilePreviewSource } from "../../components/FilePreviewModal.types";
 import { useScaledTextRole } from "../settings/appearance/useScaledTextRole";
-import { MemoryReportLink } from "../settings/SettingsMemoryRouteScreen";
+import { MemoryReportLink } from "../settings/SettingsMemoryEntryPoints";
 import type { GoatBotAnswerTarget } from "./GoatBotAnsweringChip";
 import { GoatBotDayStamp } from "./GoatBotDayStamp";
 import { GoatBotHtmlRenderRow } from "./GoatBotHtmlRender";

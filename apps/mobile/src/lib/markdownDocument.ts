@@ -5,12 +5,12 @@ import remarkGfm from "remark-gfm";
 import { markdownWithCommonMarkCjkEmphasis } from "@goat/shared/markdownCjkEmphasis";
 import { markdownWithLeadingWhitespace } from "@goat/shared/markdownLeadingWhitespace";
 import { remarkKeepWindowsProsePaths } from "@goat/shared/markdownWindowsPaths";
-import { isWindowsAbsolutePath } from "@goat/shared/path";
+import { isWindowsAbsolutePath } from "@goat2/client/path";
 import {
   absoluteFilePathMatches,
   inlineCodeFilePathCandidate,
   parseMarkdownFileLink,
-} from "@goat/shared/markdownLinks";
+} from "@goat2/client/markdown-links";
 
 const parser = unified().use(remarkParse).use(remarkGfm).use(remarkKeepWindowsProsePaths);
 export type MarkdownNode = Root | RootContent;

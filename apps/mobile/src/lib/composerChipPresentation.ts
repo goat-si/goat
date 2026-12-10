@@ -1,7 +1,8 @@
 import { formatAttachmentSize } from "@goat/client-runtime/state/attachments";
-import { imageMimeType } from "@goat/shared/image";
-import { videoMimeType } from "@goat/shared/video";
+import { imageMimeType } from "@goat2/client/image-mime";
+import { videoMimeType } from "@goat2/client/video-mime";
 
+import { BoundedLruCache } from "./boundedLruCache";
 import type { CONTEXT_CHIP_ICON_SOURCES } from "./contextChipIcons.generated";
 import { resolveMarkdownFileIcon, type MarkdownFileIcon } from "./markdownLinks";
 import {
@@ -53,7 +54,8 @@ const CONTEXT_CHIP_PRESENTATIONS = {
 
 const CHIP_CONTRAST = 5;
 
-const readableChipAccents = new Map<string, string>();
+// 256 combinations cover the built-in chip palette across several themes.
+export const readableChipAccents = new BoundedLruCache<string, string>(256);
 
 /**
  * A chip keeps one color per theme so it looks the same in a message, a reply and the composer,

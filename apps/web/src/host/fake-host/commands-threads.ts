@@ -22,7 +22,7 @@ export type ThreadCommandType =
   | "remove_worktree" | "clean_worktree_build_artifacts" | "get_thread_workspace_status" | "restore_thread_workspace" | "run_storage_cleanup"
   | "create_phone_invite" | "answer_phone_pairing" | "create_attachment_upload_url" | "list_computer_use_apps"
   | "list_desktop_apps" | "revoke_computer_use_app" | "device_settings" | "list_bots" | "fleet_routing"
-  | "computer_use_permissions" | "computer_use_install_driver" | "live_view_take_control" | "live_view_release_control" | "live_view_navigate" | "cancel_phone_invite"
+  | "computer_use_permissions" | "computer_use_install_driver" | "live_view_take_control" | "live_view_release_control" | "live_view_navigate" | "live_view_remote_guard" | "cancel_phone_invite"
   | "remove_phones" | "browse_directory" | "open_machine" | "set_machine_interest" | "set_machine_enabled"
   | "retry_machine" | "terminal_open_tui" | "terminal_list" | "terminal_close" | "terminal_clear" | "terminal_restart"
   | "list_refs" | "search_threads" | "locate_thread" | "send_input" | "resolve_request" | "work_stall_stop"
@@ -208,6 +208,9 @@ export abstract class FakeHostThreadCommands extends FakeHostStartCommands {
       case "live_view_release_control":
       case "live_view_navigate":
         return this.fail("not_available", "Live view control is not available in this demo.");
+      // No phone or other machine ever controls this demo's live views: nothing to pause or cut.
+      case "live_view_remote_guard":
+        return this.ok({ liveViewRemote: { sessions: [], paused: false } });
       case "cancel_phone_invite":
         if (!this.phonesServed) return this.fail("not_available", "Phones are not available in this demo.");
         if (this.phoneInvite?.inviteId === frame.inviteId) {
@@ -305,6 +308,10 @@ export abstract class FakeHostThreadCommands extends FakeHostStartCommands {
           if (resolved) t.card.effectiveCwd = resolved;
           else delete t.card.effectiveCwd;
         }
+        const open = this.openRequestIds(t);
+        for (const entry of t.lines.filter((entry) => entry.type === "request.opened" && entry.kind === "usage_limit" && open.has(entry.requestId))) {
+          if (entry.type === "request.opened") this.append(t, { type: "request.resolved", requestId: entry.requestId, outcome: "withdrawn" });
+        }
         const inputId = `in-${frame.clientRequestId}`;
         // As the host: with no active run and nothing older waiting the input is admitted to start the next run
         // (startsRun); a person's input runs alone, so behind a run or a start in flight it waits in the queue.
@@ -324,6 +331,16 @@ export abstract class FakeHostThreadCommands extends FakeHostStartCommands {
         if (!t) return this.fail("thread_not_found", "No such thread.");
         const open = this.openRequestIds(t);
         if (!open.has(frame.requestId)) return this.fail("request_not_found", "That request is no longer open.");
+        const limit = t.lines.find((entry) => entry.type === "request.opened" && entry.requestId === frame.requestId && entry.kind === "usage_limit");
+        if (limit) {
+          if (frame.outcome !== "cancel") return this.fail("invalid_request", "Usage limit requests can only be dismissed.");
+          for (const entry of t.lines.filter((entry) => entry.type === "request.opened" && entry.kind === "usage_limit" && open.has(entry.requestId))) {
+            if (entry.type === "request.opened") this.append(t, { type: "request.resolved", requestId: entry.requestId, outcome: "cancel", text: "dismissed" });
+          }
+          const stillOpen = this.openRequestIds(t).size > 0;
+          this.touch(t, { status: stillOpen ? "needs_you" : this.activeRun(t) ? "running" : "idle", needsYou: stillOpen ? t.card.needsYou : null });
+          return this.ok({ threadId: t.card.id, requestId: frame.requestId });
+        }
         // Check the answer against the waiting item's choices, as the engine would.
         const waiting = t.lines.flatMap((l) => (l.type === "item.completed" && isKnownTurnItem(l.item) && (l.item.type === "approval_request" || l.item.type === "user_input_request") && l.item.requestId === frame.requestId ? [l.item] : []))[0];
         if (waiting?.type === "approval_request") {

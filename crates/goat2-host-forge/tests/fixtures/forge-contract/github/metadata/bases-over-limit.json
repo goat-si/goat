@@ -1,0 +1,338 @@
+{
+  "name": "more than 100 branches refused",
+  "provider": "github",
+  "rpc": {
+    "method": "pr.base_candidates",
+    "params": {
+      "cwd": "/synthetic",
+      "host": "github.com",
+      "repository": "acme/web",
+      "number": 7
+    },
+    "error": "transport"
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "/repos/acme/web/branches?per_page=100",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "application/vnd.github+json",
+          "x-github-api-version": "2022-11-28"
+        },
+        "absentHeaders": [
+          "if-none-match"
+        ]
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "name": "branch-0"
+          },
+          {
+            "name": "branch-1"
+          },
+          {
+            "name": "branch-2"
+          },
+          {
+            "name": "branch-3"
+          },
+          {
+            "name": "branch-4"
+          },
+          {
+            "name": "branch-5"
+          },
+          {
+            "name": "branch-6"
+          },
+          {
+            "name": "branch-7"
+          },
+          {
+            "name": "branch-8"
+          },
+          {
+            "name": "branch-9"
+          },
+          {
+            "name": "branch-10"
+          },
+          {
+            "name": "branch-11"
+          },
+          {
+            "name": "branch-12"
+          },
+          {
+            "name": "branch-13"
+          },
+          {
+            "name": "branch-14"
+          },
+          {
+            "name": "branch-15"
+          },
+          {
+            "name": "branch-16"
+          },
+          {
+            "name": "branch-17"
+          },
+          {
+            "name": "branch-18"
+          },
+          {
+            "name": "branch-19"
+          },
+          {
+            "name": "branch-20"
+          },
+          {
+            "name": "branch-21"
+          },
+          {
+            "name": "branch-22"
+          },
+          {
+            "name": "branch-23"
+          },
+          {
+            "name": "branch-24"
+          },
+          {
+            "name": "branch-25"
+          },
+          {
+            "name": "branch-26"
+          },
+          {
+            "name": "branch-27"
+          },
+          {
+            "name": "branch-28"
+          },
+          {
+            "name": "branch-29"
+          },
+          {
+            "name": "branch-30"
+          },
+          {
+            "name": "branch-31"
+          },
+          {
+            "name": "branch-32"
+          },
+          {
+            "name": "branch-33"
+          },
+          {
+            "name": "branch-34"
+          },
+          {
+            "name": "branch-35"
+          },
+          {
+            "name": "branch-36"
+          },
+          {
+            "name": "branch-37"
+          },
+          {
+            "name": "branch-38"
+          },
+          {
+            "name": "branch-39"
+          },
+          {
+            "name": "branch-40"
+          },
+          {
+            "name": "branch-41"
+          },
+          {
+            "name": "branch-42"
+          },
+          {
+            "name": "branch-43"
+          },
+          {
+            "name": "branch-44"
+          },
+          {
+            "name": "branch-45"
+          },
+          {
+            "name": "branch-46"
+          },
+          {
+            "name": "branch-47"
+          },
+          {
+            "name": "branch-48"
+          },
+          {
+            "name": "branch-49"
+          },
+          {
+            "name": "branch-50"
+          },
+          {
+            "name": "branch-51"
+          },
+          {
+            "name": "branch-52"
+          },
+          {
+            "name": "branch-53"
+          },
+          {
+            "name": "branch-54"
+          },
+          {
+            "name": "branch-55"
+          },
+          {
+            "name": "branch-56"
+          },
+          {
+            "name": "branch-57"
+          },
+          {
+            "name": "branch-58"
+          },
+          {
+            "name": "branch-59"
+          },
+          {
+            "name": "branch-60"
+          },
+          {
+            "name": "branch-61"
+          },
+          {
+            "name": "branch-62"
+          },
+          {
+            "name": "branch-63"
+          },
+          {
+            "name": "branch-64"
+          },
+          {
+            "name": "branch-65"
+          },
+          {
+            "name": "branch-66"
+          },
+          {
+            "name": "branch-67"
+          },
+          {
+            "name": "branch-68"
+          },
+          {
+            "name": "branch-69"
+          },
+          {
+            "name": "branch-70"
+          },
+          {
+            "name": "branch-71"
+          },
+          {
+            "name": "branch-72"
+          },
+          {
+            "name": "branch-73"
+          },
+          {
+            "name": "branch-74"
+          },
+          {
+            "name": "branch-75"
+          },
+          {
+            "name": "branch-76"
+          },
+          {
+            "name": "branch-77"
+          },
+          {
+            "name": "branch-78"
+          },
+          {
+            "name": "branch-79"
+          },
+          {
+            "name": "branch-80"
+          },
+          {
+            "name": "branch-81"
+          },
+          {
+            "name": "branch-82"
+          },
+          {
+            "name": "branch-83"
+          },
+          {
+            "name": "branch-84"
+          },
+          {
+            "name": "branch-85"
+          },
+          {
+            "name": "branch-86"
+          },
+          {
+            "name": "branch-87"
+          },
+          {
+            "name": "branch-88"
+          },
+          {
+            "name": "branch-89"
+          },
+          {
+            "name": "branch-90"
+          },
+          {
+            "name": "branch-91"
+          },
+          {
+            "name": "branch-92"
+          },
+          {
+            "name": "branch-93"
+          },
+          {
+            "name": "branch-94"
+          },
+          {
+            "name": "branch-95"
+          },
+          {
+            "name": "branch-96"
+          },
+          {
+            "name": "branch-97"
+          },
+          {
+            "name": "branch-98"
+          },
+          {
+            "name": "branch-99"
+          },
+          {
+            "name": "branch-100"
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -16,6 +16,7 @@ import {
 } from "./thread-detail-meta";
 import { createdThreadStateAtom, environmentThreadDetails, useEnvironmentThread } from "./threads";
 import { useThreadSelection } from "./use-thread-selection";
+import { useFrameAtomValue } from "./use-frame-atom-value";
 
 export type { ThreadDetailMeta } from "./thread-detail-meta";
 
@@ -97,7 +98,7 @@ export function useSelectedThreadProjection(): EnvironmentThreadStructure | null
 export function useThreadVisibleTurnItems(
   target: ThreadDetailTarget,
 ): OrchestrationV2ThreadProjection["visibleTurnItems"] {
-  return useAtomValue(
+  return useFrameAtomValue(
     target.environmentId === null || target.threadId === null
       ? EMPTY_VISIBLE_TURN_ITEMS_ATOM
       : environmentThreadDetails.visibleTurnItemsAtom({
@@ -110,7 +111,7 @@ export function useThreadVisibleTurnItems(
 /** Visible turn items held through streamed assistant text; ThreadFeed reads live text per row. */
 export function useSelectedThreadVisibleTurnItems(): OrchestrationV2ThreadProjection["visibleTurnItems"] {
   const { selectedThreadDetailRef } = useThreadSelection();
-  return useAtomValue(
+  return useFrameAtomValue(
     selectedThreadDetailRef === null
       ? EMPTY_VISIBLE_TURN_ITEMS_ATOM
       : environmentThreadDetails.timelineVisibleTurnItemsAtom(selectedThreadDetailRef),

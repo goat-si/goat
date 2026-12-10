@@ -41,7 +41,8 @@ use super::git_actions::{
 };
 use super::gitea_credentials::{GiteaCredentialConfig, GiteaCredentials};
 use super::github_app::{GithubAppCredentials, GithubAppOptions};
-use super::helper::{GitLabCliCredentialSource, HelperBackend, HelperConfig};
+use super::helper::{HelperBackend, HelperConfig};
+use super::native::{NativeContext, RouterForgeBackend};
 use super::vcs_broadcaster::{
     VcsBranchSubscription, VcsStatusBroadcaster, VcsStatusSubscription, VcsWatcherEventCounts,
 };
@@ -102,7 +103,9 @@ pub struct VerifiedRepositoryParent {
 pub struct ForgeHost {
     data_dir: PathBuf,
     service: Option<ForgeService>,
-    helper: Option<Arc<HelperBackend>>,
+    /// Every credential-scoped forge call goes through this router (native providers by default,
+    /// the forge helper only when `GOAT2_FORGE_NATIVE` keeps a provider on it; `native.rs`).
+    router: Option<Arc<RouterForgeBackend>>,
     credentials: Option<Arc<CredentialStore>>,
     credential_source: Option<Arc<dyn CredentialSource>>,
     cli_credentials: Option<Arc<CliCredentials>>,
@@ -191,33 +194,57 @@ impl ForgeHost {
             cfg.azure_credentials.clone()
         }
         .map(AzureCredentials::new);
-        let (service, helper) = match (cfg.service, cfg.helper) {
-            (Some(svc), helper) => (Some(svc), helper),
-            (None, Some(helper)) => (
-                Some(ForgeService::with_credentials(helper.clone())),
-                Some(helper),
+        // Test configs inject a helper (or a whole service) and never read GOAT2_FORGE_NATIVE, so an
+        // isolated test host never inherits the running app's native selection.
+        let (service, router) = match (cfg.service, cfg.helper) {
+            (Some(svc), helper) => (
+                Some(svc),
+                helper.map(|helper| Arc::new(RouterForgeBackend::helper_only(helper))),
             ),
-            (None, None) if allow_env_helper => match default_helper_config()
-                .map(|cfg| helper_config_with_credential_context(cfg, &data_dir))
-            {
-                Some(helper_cfg) => {
-                    let helper = Arc::new(HelperBackend::new(helper_cfg));
-                    let service = ForgeService::with_credentials(helper.clone());
-                    (Some(service), Some(helper))
+            (None, Some(helper)) => {
+                let router = Arc::new(RouterForgeBackend::helper_only(helper));
+                (
+                    Some(ForgeService::with_credentials(router.clone())),
+                    Some(router),
+                )
+            }
+            (None, None) if allow_env_helper => {
+                let context = NativeContext {
+                    credential_context: Some(data_dir.clone()),
+                    ..NativeContext::default()
+                };
+                // The helper is configured only when GOAT2_FORGE_NATIVE leaves a provider on it;
+                // by default every provider is native and the host holds no forge helper at all.
+                let router = RouterForgeBackend::from_env(
+                    || {
+                        default_helper_config()
+                            .map(|cfg| helper_config_with_credential_context(cfg, &data_dir))
+                            .map(|helper_cfg| Arc::new(HelperBackend::new(helper_cfg)))
+                    },
+                    &context,
+                );
+                if router.is_inert() {
+                    (None, None)
+                } else {
+                    let router = Arc::new(router);
+                    (
+                        Some(ForgeService::with_credentials(router.clone())),
+                        Some(router),
+                    )
                 }
-                None => (None, None),
-            },
+            }
             (None, None) => (None, None),
         };
         let has_explicit_pr_driver = cfg.pr_driver.is_some();
-        // The tea / Gitea environment login verifies its account through the helper, so it exists
-        // only beside one (production) or when a test injects it.
+        // The tea / Gitea environment login verifies its account through the router (the helper, or
+        // the native Forgejo backend), so it exists only beside one (production) or when a test
+        // injects it.
         let gitea_credentials = cfg.gitea_credentials.clone().or_else(|| {
             allow_env_helper
-                .then_some(helper.as_ref())
+                .then_some(router.as_ref())
                 .flatten()
-                .map(|helper| {
-                    GiteaCredentials::new(GiteaCredentialConfig::default(), helper.clone())
+                .map(|router| {
+                    GiteaCredentials::new(GiteaCredentialConfig::default(), router.clone())
                 })
         });
         let pr_driver = cfg.pr_driver.unwrap_or_else(|| {
@@ -244,7 +271,7 @@ impl ForgeHost {
         Arc::new(Self {
             data_dir,
             service,
-            helper,
+            router,
             credentials,
             credential_source: cfg.credential_source,
             cli_credentials,

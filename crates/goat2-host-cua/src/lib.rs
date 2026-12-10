@@ -5,6 +5,7 @@
 //! (`desktop_apps`) and the approval gates' log view (`gate_log`) moved here in PART_HOT W4 lane B1b.
 //!
 //! The module keeps its folder (`src/cua/`) so every moved file is a git rename.
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
 mod cua;
 pub mod gate_log;

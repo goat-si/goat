@@ -17,9 +17,9 @@ import {
   ScreenScrollViewBottomInset,
 } from "../../components/ui/ScreenScrollView";
 import { EmptyState } from "../../components/ui/EmptyState";
-import { GOAT_CONNECT_COMING_SOON, isGoatConnectEnabled } from "@goat/shared/goatConnect";
+import { GOAT_CONNECT_COMING_SOON, isGoatConnectEnabled } from "@goat2/client/goat-connect";
 import * as Dialog from "../../components/ui/Dialog";
-import { MemoryEnvironmentEntry } from "./SettingsMemoryRouteScreen";
+import { MemoryEnvironmentEntry } from "./SettingsMemoryEntryPoints";
 import { useMobileGoatBotHomeSettings } from "../goat-bot/useMobileGoatBotHomeSettings";
 import type { GoatSettingsPageTarget } from "./components/goat-settings-page-targets";
 import { useNavigationState } from "@react-navigation/native";

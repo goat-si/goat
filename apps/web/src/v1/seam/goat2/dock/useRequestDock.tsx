@@ -33,7 +33,7 @@ import {
   togglePendingUserInputOptionSelection,
   type PendingUserInputDraftAnswer,
 } from "@goat2/client/user-input-draft";
-import { seedUserInputDraftAnswers } from "@goat/client-runtime/state/thread-requests";
+import { seedUserInputDraftAnswers } from "@goat2/client/user-input-draft";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { threadKey, threadKeyParts } from "../../../../host/threadIdentity.ts";
 import { useWebT, webT } from "../../../../i18n/index.ts";

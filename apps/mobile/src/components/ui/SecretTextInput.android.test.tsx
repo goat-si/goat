@@ -94,17 +94,25 @@ it("masks the native field when it stops being editable and when the window lose
   const show = () =>
     container.querySelector<HTMLButtonElement>('button[aria-label="Show secret"]')!.click();
   try {
+    vi.useFakeTimers();
     await act(async () => root.render(<SecretTextInput {...props} />));
+    await act(async () => {
+      vi.advanceTimersByTime(500);
+    });
     await act(async () => show());
     expect(revealed()).toBe(true);
     await act(async () => root.render(<SecretTextInput {...props} editable={false} />));
     expect(revealed()).toBe(false);
     await act(async () => root.render(<SecretTextInput {...props} />));
+    await act(async () => {
+      vi.advanceTimersByTime(500);
+    });
     await act(async () => show());
     expect(revealed()).toBe(true);
     await act(async () => blur.forEach((listener) => listener()));
     expect(revealed()).toBe(false);
   } finally {
+    vi.useRealTimers();
     await act(async () => root.unmount());
     vi.unstubAllGlobals();
     vi.doUnmock("react-native");

@@ -1,0 +1,42 @@
+{
+  "name": "action-ready-brackets",
+  "provider": "gitlab",
+  "rpc": {
+    "method": "pr.run_action",
+    "params": {
+      "host": "{{host}}",
+      "repository": "team/repo",
+      "number": 7,
+      "action": "ready"
+    },
+    "result": {}
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7"
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "iid": 7,
+          "title": "[Draft] Test"
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "PUT",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7",
+        "json": {
+          "title": "Test"
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {}
+      }
+    }
+  ]
+}

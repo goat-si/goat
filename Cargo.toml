@@ -23,7 +23,9 @@ goat2-engine-acp = { path = "crates/goat2-engine-acp" }
 goat2-engine-api = { path = "crates/goat2-engine-api" }
 goat2-engine-claude = { path = "crates/goat2-engine-claude" }
 goat2-engine-codex = { path = "crates/goat2-engine-codex" }
+goat2-engine-cursor = { path = "crates/goat2-engine-cursor" }
 goat2-engine-sdk = { path = "crates/goat2-engine-sdk" }
+goat2-engine-opencode = { path = "crates/goat2-engine-opencode" }
 goat2-fleet = { path = "crates/goat2-fleet" }
 goat2-host = { path = "crates/goat2-host" }
 goat2-memory = { path = "crates/goat2-memory" }
@@ -45,6 +47,7 @@ goat2-host-checkpoint = { path = "crates/goat2-host-checkpoint" }
 goat2-host-skills = { path = "crates/goat2-host-skills" }
 goat2-host-channels = { path = "crates/goat2-host-channels" }
 goat2-host-speech = { path = "crates/goat2-host-speech" }
+goat2-host-media-gen = { path = "crates/goat2-host-media-gen" }
 goat2-host-diagnostics = { path = "crates/goat2-host-diagnostics" }
 goat2-host-screen = { path = "crates/goat2-host-screen" }
 goat2-host-assets = { path = "crates/goat2-host-assets" }
@@ -112,6 +115,8 @@ tokio = { version = "1", features = ["full"] }
 # Client side of the remote card links (R-D S10; owner 2026-11-30, docs/structure/40_deps); default features: no TLS.
 tokio-tungstenite = "0.28"
 toml = { version = "1", default-features = false, features = ["parse", "serde"] }
+tower-layer = "0.3"
+tower-service = "0.3"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 unicode-general-category = "1"
@@ -121,6 +126,9 @@ url = "2"
 uuid = { version = "1", features = ["v4"] }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Networking_WinSock", "Win32_System_Threading", "Win32_System_JobObjects", "Win32_Security", "Win32_System_SystemInformation", "Win32_System_Registry"] }
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
+# Native forge HTTP client (crates/goat2-host-forge/src/forge/native/http.rs) and native Slack runtime
+# (crates/goat2-host-channels): secret buffers wiped on drop. Already in the lockfile through rustls.
+zeroize = "1.9"
 
 # Code moved out of goat2-host turns pub(crate) items pub (PART_HOT section 6); these lints would then flag
 # signatures that were fine inside one crate. Crates opt in with [lints] workspace = true.

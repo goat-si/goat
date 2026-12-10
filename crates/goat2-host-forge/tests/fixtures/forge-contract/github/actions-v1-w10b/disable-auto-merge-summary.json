@@ -1,0 +1,108 @@
+{
+  "name": "disable-auto-merge summary",
+  "provider": "github",
+  "rpc": {
+    "method": "pr.run_action",
+    "params": {
+      "cwd": "/synthetic",
+      "host": "github.com",
+      "repository": "acme/web",
+      "number": 7,
+      "action": "disable-auto-merge",
+      "replyWithSummary": true
+    },
+    "result": {
+      "summary": {
+        "host": "github.com",
+        "repository": "acme/web",
+        "number": 7,
+        "url": "https://github.com/acme/web/pull/7",
+        "state": "open",
+        "title": "Example",
+        "headBranch": "feature",
+        "baseBranch": "main",
+        "isDraft": false,
+        "updatedAt": "2026-12-10T00:00:00Z",
+        "syncedAt": "2026-12-11T00:00:00.000Z"
+      }
+    }
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "POST",
+        "path": "/graphql",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "application/graphql-response+json, application/json",
+          "x-github-api-version": "2022-11-28",
+          "content-type": "application/json"
+        },
+        "json": {
+          "query": "query PullRequestNodeId($owner:String!$name:String!$number:Int!){goatRateLimit:rateLimit{cost} repository(owner:$owner name:$name){pullRequest(number:$number){id}}}",
+          "operationName": "PullRequestNodeId",
+          "variables": {
+            "owner": "acme",
+            "name": "web",
+            "number": 7
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "data": {
+            "repository": {
+              "pullRequest": {
+                "id": "PR_1"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/graphql",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "application/graphql-response+json, application/json",
+          "x-github-api-version": "2022-11-28",
+          "content-type": "application/json"
+        },
+        "json": {
+          "query": "mutation DisablePullRequestAutoMerge($pullRequestId:ID!){disablePullRequestAutoMerge(input:{pullRequestId:$pullRequestId}){pullRequest{...PullRequestActionSummary}}}fragment PullRequestActionSummary on PullRequest{number title url headRefName baseRefName state isDraft updatedAt mergedAt closedAt headRefOid author{__typename login avatarUrl...on User{name}}autoMergeRequest{mergeMethod}}",
+          "operationName": "DisablePullRequestAutoMerge",
+          "variables": {
+            "pullRequestId": "PR_1"
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "data": {
+            "disablePullRequestAutoMerge": {
+              "pullRequest": {
+                "number": 7,
+                "title": "Example",
+                "url": "https://github.com/acme/web/pull/7",
+                "headRefName": "feature",
+                "baseRefName": "main",
+                "state": "OPEN",
+                "isDraft": false,
+                "updatedAt": "2026-12-10T00:00:00Z",
+                "mergedAt": null,
+                "closedAt": null,
+                "headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "author": null,
+                "autoMergeRequest": null
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

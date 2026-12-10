@@ -157,7 +157,7 @@ jobs:
         # GOAT2_BROWSER_HELPER_SANDBOX=0: the lidge box (Ubuntu, kernel.apparmor_restrict_unprivileged_userns=1)
         # refuses Chromium's sandbox for the Playwright headless shell in the slot's ~/.cache/ms-playwright
         # ("No usable sandbox!", exit 133), so the direct_cdp real-browser tests take the operator opt-out
-        # documented in apps/browser-helper/PROTOCOL.md, as Playwright's own launches there already do.
+        # documented beside the DirectCDP process configuration.
         # Hosted runners keep the sandbox on.
         run: |
           find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
@@ -538,23 +538,12 @@ jobs:
       - name: Typecheck desktop
         run: pnpm --filter @goat2/desktop typecheck
 
-      - name: Typecheck browser-helper
-        run: pnpm --filter @goat2/browser-helper typecheck
-
       - name: Test web
         run: pnpm --filter @goat2/web test
 
       - name: Test desktop
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: pnpm --filter @goat2/desktop test
-
-      - name: Build browser-helper
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        run: pnpm --filter @goat2/browser-helper build
-
-      - name: Test browser-helper
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        run: pnpm --filter @goat2/browser-helper test
 
       - name: Build web
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
@@ -791,6 +780,13 @@ jobs:
       - name: Test the browser and mobile e2e harnesses
         shell: bash
         run: node --test scripts/goat-browser-e2e.test.ts scripts/mobile-paired-e2e.test.ts
+
+      # Maintainer-portable Dev signing and the computer use bench (docs/operations/computer-use-dev.md; bash and Node
+      # built-ins only): the signing identity picker and build-computer-use-helper.sh --dry-run against a fake
+      # keychain, and the bench harness against a fake helper app. Neither needs a certificate or macOS grants.
+      - name: Test the Dev helper signing choice and the computer use bench
+        shell: bash
+        run: bash scripts/test-mac-sign-identity.sh && node --test scripts/bench-cua-dev.test.ts
 
       # Surface parity gates across the Rust host, Go Pen 2, Web/Desktop and Mobile (Node built-ins only, about 1 s;
       # docs/design/devlog/2026-12-11-surface-parity-gates.md): shared-core forks, the ClientFrame/HostFrame capability
@@ -1048,7 +1044,7 @@ jobs:
         id: install
         run: pnpm install --frozen-lockfile
 
-      # Every workspace package (web, desktop, browser-helper, mobile, packages/*), as lane-merge.sh gates TS.
+      # Every workspace package (web, desktop, mobile, packages/*), as lane-merge.sh gates TS.
       - name: Typecheck every package
         run: pnpm -r --workspace-concurrency 4 typecheck
 
@@ -1413,19 +1409,16 @@ jobs:
         id: install
         run: pnpm install --frozen-lockfile
 
-      - name: Typecheck web, desktop, browser-helper
+      - name: Typecheck web, desktop
         run: |
           pnpm --filter @goat2/web typecheck
           pnpm --filter @goat2/desktop typecheck
-          pnpm --filter @goat2/browser-helper typecheck
 
-      - name: Test web, desktop, browser-helper
+      - name: Test web, desktop
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: |
           pnpm --filter @goat2/web test
           pnpm --filter @goat2/desktop test
-          pnpm --filter @goat2/browser-helper build
-          pnpm --filter @goat2/browser-helper test
 
       - name: Build web and check ratchets
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}

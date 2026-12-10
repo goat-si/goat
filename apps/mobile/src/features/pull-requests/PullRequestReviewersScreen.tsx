@@ -2,7 +2,7 @@ import {
   hostReviewerQuery,
   reviewerCandidateView,
   type ReviewerTruncation,
-} from "@goat/client-runtime/pull-request-reviewers";
+} from "@goat2/client/pull-request-reviewers";
 import { SheetHeader } from "../../components/ui/SheetHeader";
 import { AsyncResult } from "effect/reactivity";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";

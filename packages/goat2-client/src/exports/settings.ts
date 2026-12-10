@@ -63,9 +63,11 @@ export {
   formatProviderInstanceIdForLog,
   isProviderRecord,
   providerSchemaErrorField,
+  sanitizeCatalogFreshness,
   sanitizeNullableString,
   sanitizeOptionalString,
   sanitizeProviderAuthFields,
+  sanitizeProviderCapabilityManifest,
   sanitizeProviderCli,
   sanitizeProviderList,
   sanitizeProviderModel,
@@ -77,6 +79,17 @@ export {
   trimNonEmpty,
   type DroppedProviderFields,
 } from "../providerSanitize.ts";
+export {
+  PROVIDER_REASONING_OPTION_IDS,
+  formatContextWindowTokens,
+  isProviderReadyForSelection,
+  resolveCatalogFreshness,
+  resolveProviderAuthSource,
+  resolveProviderLoginState,
+  summarizeModelCapabilities,
+  summarizeProviderManifest,
+  type ModelCapabilitySummary,
+} from "../providerManifest.ts";
 export { PullRequestRefreshesFeedController, type PullRequestRefreshesFeed } from "../pullRequestRefreshes.ts";
 export {
   normalizePullRequestCheckStatus,

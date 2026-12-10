@@ -71,6 +71,10 @@ const BODY_RESERVE_CAP_BYTES: usize = 64 * 1024;
 struct AuthQuery {
     token: Option<String>,
     ticket: Option<String>,
+    /// Marks a remote-mic stream (e.g. paired phone) that does not contend for this host's local
+    /// microphone cooperative lock. Local sessions acquire the host lock by default.
+    #[serde(default, rename = "remoteAudio")]
+    remote_audio: bool,
 }
 
 impl axum::extract::FromRef<SpeechRouteState> for Arc<SpeechService> {
@@ -92,6 +96,8 @@ struct TranscribeQuery {
     #[serde(rename = "sampleRateHz")]
     sample_rate_hz: Option<u32>,
     locale: Option<String>,
+    #[serde(default, rename = "trimSilence")]
+    trim_silence: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -101,6 +107,8 @@ struct HttpTranscribeJsonRequest {
     #[serde(rename = "sampleRateHz")]
     sample_rate_hz: Option<u32>,
     locale: Option<String>,
+    #[serde(default, rename = "trimSilence")]
+    trim_silence: Option<bool>,
 }
 
 #[derive(Serialize)]
@@ -271,6 +279,15 @@ enum ClientControlFrame {
         #[serde(rename = "sampleRateHz")]
         sample_rate_hz: Option<u32>,
         locale: Option<String>,
+        #[serde(default)]
+        vad: Option<crate::speech::VadSessionOptions>,
+        /// Requests host cooperative audio capture locking on remote streams (`?remoteAudio=true`
+        /// or paired-phone proxy sessions). Local host `/ws/speech/{id}` connections always enforce
+        /// the host audio lock and cannot disable it via `acquireAudioLock: false`.
+        #[serde(default, rename = "acquireAudioLock")]
+        acquire_audio_lock: Option<bool>,
+        #[serde(default, rename = "captureKind")]
+        capture_kind: Option<crate::speech::AudioCaptureKind>,
     },
     Finish,
     Cancel,
@@ -323,6 +340,13 @@ pub enum SpeechServerEvent {
         #[serde(rename = "activeBackend")]
         active_backend: String,
         reason: String,
+    },
+    Vad {
+        #[serde(rename = "sessionId")]
+        session_id: String,
+        event: crate::speech::VadEventKind,
+        #[serde(rename = "rmsDbfs")]
+        rms_dbfs: i32,
     },
     Error {
         code: String,

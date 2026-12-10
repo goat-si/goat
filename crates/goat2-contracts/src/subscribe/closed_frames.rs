@@ -2,6 +2,22 @@
 
 use super::*;
 
+pub(super) fn closed_live_view_remote_guard<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<(String, String, crate::LiveViewRemoteGuardAction), D::Error> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Raw {
+        #[serde(deserialize_with = "client_frame_id")]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        client_request_id: String,
+        action: crate::LiveViewRemoteGuardAction,
+    }
+    let r = Raw::deserialize(d).map_err(|_| serde::de::Error::custom("invalid client frame"))?;
+    Ok((r.req_id, r.client_request_id, r.action))
+}
+
 pub(super) fn cleanup_patch_present<'de, D: serde::Deserializer<'de>>(
     d: D,
 ) -> Result<Option<crate::storage_cleanup::StorageCleanupSettingsPatch>, D::Error> {

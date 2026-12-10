@@ -1,0 +1,23 @@
+{
+  "name": "pr-set-file-viewed-unavailable",
+  "provider": "forgejo",
+  "rpc": {
+    "method": "pr.set_file_viewed",
+    "params": {
+      "cwd": "/repo",
+      "host": "forgejo.example",
+      "repository": "acme/web",
+      "number": 7,
+      "credential": {
+        "provider": "forgejo",
+        "origin": "https://forgejo.example",
+        "account": "me",
+        "sourceFingerprint": "fixture"
+      },
+      "path": "a.txt",
+      "viewed": true
+    },
+    "error": "transport"
+  },
+  "exchanges": []
+}

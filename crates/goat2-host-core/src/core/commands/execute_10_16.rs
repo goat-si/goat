@@ -416,6 +416,12 @@ pub(super) async fn execute_10(
             })
             .await
         }
+        frame @ Command::GitApplyPatch { .. } => {
+            let forge = host.inner.forge.host();
+            crate::forge::ws::apply_patch::answer(host, forge, frame)
+                .await
+                .map_err(Refused::passing_error)
+        }
         Command::GitInit {
             cwd,
             thread_id,

@@ -45,7 +45,6 @@ import type { StopComputerUseOutcome } from "./tray/stopComputerUse.ts";
 import { quitButtons, quitDialogText, quitPrompt } from "./quitPrompt.ts";
 import { applyEngineHelperEnv, engineHelperRuntime } from "./backend/engineHelperEnv.ts";
 import { applyForgeHelperEnv } from "./backend/forgeHelperEnv.ts";
-import { applyBrowserHelperEnv } from "./backend/browserHelperEnv.ts";
 import { applyHostMallocEnv } from "./backend/hostMallocEnv.ts";
 import { hostLaunch } from "./backend/hostLaunch.ts";
 import {
@@ -111,7 +110,7 @@ import {
   inspectorAllowed,
   installInspectorGuard,
   publishInspectorDecision,
-  stripInspectOptions,
+  scrubNodeOptions,
 } from "./inspectorGuard.ts";
 import type { InstallChoice } from "./updates/DesktopUpdates.ts";
 import { backgroundRelaunch } from "./updates/updatePresence.ts";
@@ -256,7 +255,10 @@ if (droppedSshSessionNames.length > 0) {
   const inspectorOk = inspectorAllowed(process.env, build, app.isPackaged);
   installInspectorGuard(process, inspectorOk, log);
   publishInspectorDecision(process.env, inspectorOk);
-  if (stripInspectOptions(process.env, inspectorOk))
+  const scrubbed = scrubNodeOptions(process.env, inspectorOk, app.isPackaged);
+  if (scrubbed === "all")
+    log("NODE_OPTIONS is not honoured by a packaged build: removed for the host and its helpers");
+  else if (scrubbed === "inspector")
     log("NODE_OPTIONS asked for a Node inspector: removed for the host and its helpers (no inspector)");
 }
 
@@ -304,7 +306,6 @@ const helperLocation = { packaged: app.isPackaged, resourcesPath: process.resour
 const engineHelperEntry = applyEngineHelperEnv(hostEnv, helperLocation);
 const engineHelperRuntimeKind = engineHelperRuntime(hostEnv);
 const forgeHelperEntry = applyForgeHelperEnv(hostEnv, helperLocation);
-const browserHelperEntry = applyBrowserHelperEnv(hostEnv, helperLocation);
 const powerGuard = new DesktopPowerGuard({ powerSaveBlocker, log });
 let syncTrayComputerUseFromSafety: (() => void) | undefined;
 
@@ -843,7 +844,7 @@ const boot = () => {
     cuaSafetyBridge.start();
     logDesktopStartup({
       log, DISPLAY_NAME, versionLabel, hostBinary, HOST_PORT, DATA_DIR, hostStart,
-      engineHelperEntry, engineHelperRuntime: engineHelperRuntimeKind, forgeHelperEntry, browserHelperEntry,
+      engineHelperEntry, engineHelperRuntime: engineHelperRuntimeKind, forgeHelperEntry,
     });
     registerDesktopProtocol(scheme, webRoot);
     // Making this app the OS default for its schemes (LaunchServices / registry writes) does not route this run's links

@@ -18,7 +18,7 @@ export const GENERATED_PATTERN =
 export const IGNORED_DIRS_PATTERN =
   /(?:^|\/)(?:dist|dist-electron|node_modules|build|coverage|\.vite-plus)\//u;
 const AUTHORED_ROOT_PATTERN =
-  /^(?:apps\/(?:web|desktop|engine-helper|forge-helper|browser-helper)|packages|scripts)\//u;
+  /^(?:apps\/(?:web|desktop|engine-helper|forge-helper)|packages|scripts)\//u;
 
 export function normalizeRepoPath(filePath: string): string {
   return filePath.replaceAll("\\", "/").replace(/^\.\//u, "");
@@ -239,7 +239,7 @@ export const PLACEHOLDER_WAIT_STATES: Readonly<Record<string, readonly { readonl
     sentence: "Its thread is not available yet",
     reason: "accessibility hint while a workflow member's child thread has no id or loaded shell yet; the row opens once it has",
   }],
-  "crates/goat2-host-cua/src/cua/live_control.rs": [{
+  "crates/goat2-host-cua/src/cua/live_control/plan.rs": [{
     sentence: "Window bounds are not available yet for pointer input.",
     reason: "stale_reference refusal while the admitted window has not reported usable bounds; the next observe supplies them",
   }],
@@ -444,11 +444,11 @@ export const PRE_EXEC_ALLOWLIST: Readonly<Record<string, { readonly maxMatches: 
     maxMatches: 1,
     reason: "setsid + TIOCSCTTY for the sign-in terminal, only while a person signs in",
   },
-  "crates/goat2-engine-claude/src/auth.rs": {
+  "crates/goat2-engine-claude/src/auth/pty_unix.rs": {
     maxMatches: 1,
     reason: "setsid + TIOCSCTTY for the sign-in terminal, only while a person signs in",
   },
-  "crates/goat2-host-cua/src/cua/driver.rs": {
+  "crates/goat2-host-cua/src/cua/driver/stdio_start.rs": {
     maxMatches: 1,
     reason: "overlay socket onto fd 3 off macOS: only a test helper runs there; macOS helpers use posix_spawn",
   },

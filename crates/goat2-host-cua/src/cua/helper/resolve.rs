@@ -307,7 +307,9 @@ pub(crate) async fn resolve_packaged_helper_with_preverified(
                     {
                         notes.push(format!(
                             "{} in GOAT 2 is not signed by team {} as {} with the pinned driver.",
-                            verified.app_name, GOAT_DEVELOPER_ID_TEAM, install_input.bundle_id
+                            verified.app_name,
+                            verified.app_sig.team_id.as_deref().unwrap_or("none"),
+                            install_input.bundle_id
                         ));
                     } else {
                         let _ =

@@ -93,7 +93,7 @@ vi.mock("../../components/ui/OnboardingDiagnosticsBanner", () => ({
     <div data-testid="onboarding-diagnostics-banner">{String(props.error ?? "")}</div>
   ),
 }));
-vi.mock("@goat/shared/goatConnect", () => ({
+vi.mock("@goat2/client/goat-connect", () => ({
   isGoatConnectEnabled: () => true,
 }));
 vi.mock("../../lib/useUniwindTheme", () => ({

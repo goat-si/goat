@@ -3,7 +3,7 @@ import {
   LEGACY_MOBILE_INSPECTOR_APP_PREFIX,
   LEGACY_MOBILE_DEVELOPMENT_SCHEME,
 } from "@goat/contracts/legacyT3Names";
-import { MOBILE_APP_IDENTITY } from "@goat/shared/mobileAppIdentity";
+import { MOBILE_APP_IDENTITY } from "@goat2/client/mobile-app-identity";
 
 export const RENDER_COUNTER_GLOBALS = {
   open: "__goatRenderCounterOpen",

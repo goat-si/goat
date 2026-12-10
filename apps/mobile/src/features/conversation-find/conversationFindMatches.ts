@@ -1,5 +1,6 @@
-import { findThreadSearchOccurrences } from "@goat/shared/threadSearch";
+import { findThreadSearchOccurrences } from "@goat2/client/thread-search";
 
+import { BoundedLruCache } from "../../lib/boundedLruCache";
 import type { ThreadFeedEntry } from "../../lib/threadActivityTypes";
 
 /** One searchable message: its id (the jump target) and the text the reader sees. */
@@ -21,7 +22,10 @@ export interface FindMatch {
 // The plain text of a message is computed once per distinct text, not per keystroke: a long
 // conversation is folded only when it changes. Kept bounded so old threads do not pile up.
 const PLAIN_CACHE_LIMIT = 2000;
-const plainCache = new Map<string, string>();
+// Preserve the existing 2,000-message working set while limiting retained text to 8 MiB.
+export const plainCache = new BoundedLruCache<string, string>(
+  PLAIN_CACHE_LIMIT, 8 * 1024 * 1024, (key, value) => 2 * (key.length + value.length),
+);
 
 /**
  * What a reader sees of a markdown message, closely enough for find: link and image targets,
@@ -38,7 +42,6 @@ export function plainFindText(markdown: string): string {
     .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
     .replace(/^[ \t]{0,3}(?:#{1,6}[ \t]+|>[ \t]?)/gm, "")
     .replace(/\*\*|__|~~|`/g, "");
-  if (plainCache.size >= PLAIN_CACHE_LIMIT) plainCache.clear();
   plainCache.set(markdown, plain);
   return plain;
 }

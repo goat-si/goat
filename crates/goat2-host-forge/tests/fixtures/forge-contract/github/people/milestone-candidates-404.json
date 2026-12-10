@@ -1,0 +1,36 @@
+{
+  "name": "pr.milestone_candidates 404",
+  "provider": "github",
+  "rpc": {
+    "method": "pr.milestone_candidates",
+    "params": {
+      "cwd": "/synthetic",
+      "host": "github.com",
+      "repository": "acme/web",
+      "number": 7
+    },
+    "error": "transport"
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "/repos/acme/web/milestones?state=open&per_page=50&page=1",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "application/vnd.github+json",
+          "x-github-api-version": "2022-11-28"
+        },
+        "absentHeaders": [
+          "if-none-match"
+        ]
+      },
+      "response": {
+        "status": 404,
+        "json": {
+          "message": "refused"
+        }
+      }
+    }
+  ]
+}

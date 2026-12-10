@@ -1,9 +1,17 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { lstat, mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { writeLegacyBrowserHelperStandIns } from "./package-platform-release.ts";
+import { requiredServerArchiveEntries } from "./release-types.ts";
 import path from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
+  LEGACY_BROWSER_HELPER_ENTRIES,
+  legacyUpdateCompatEntries,
   CUA_DRIVER_BUNDLE_PLATFORMS,
   GOAT2_LINUX_CUA_BINARIES,
   GOAT2_LINUX_CUA_ENTRIES,
@@ -69,5 +77,25 @@ describe("build-goat2-server-archive.sh release parity", () => {
       /--features\s+goat2-host\/semantic-onnx-dynamic\b/,
       `expected --features goat2-host/semantic-onnx-dynamic in: ${cargoBuildLine}`,
     );
+  });
+});
+
+describe("NE-3 legacy browser archive compatibility", () => {
+  it("keeps the retired browser helper for old updaters on every supported target", async () => {
+    for (const [platform, arch] of [["linux", "x64"], ["linux", "arm64"], ["darwin", "arm64"], ["windows", "x64"], ["windows", "arm64"]] as const) {
+      for (const entry of LEGACY_BROWSER_HELPER_ENTRIES) {
+        assert.ok(legacyUpdateCompatEntries(platform, arch).includes(entry));
+        assert.ok(!requiredServerArchiveEntries(platform, arch).includes(entry));
+      }
+    }
+    const dir = await mkdtemp(join(tmpdir(), "retired-browser-"));
+    try {
+      await writeLegacyBrowserHelperStandIns(dir);
+      assert.deepEqual(JSON.parse(await readFile(join(dir, "browser-helper/package.json"), "utf8")), { name: "@goat2/browser-helper-retired", private: true });
+      assert.ok((await lstat(join(dir, "browser-helper/node_modules/.retired"))).isFile());
+      const child = spawnSync(process.execPath, [join(dir, "browser-helper/dist/main.js")], { encoding: "utf8" });
+      assert.equal(child.status, 1);
+      assert.equal(child.stderr, "the browser helper is retired\n");
+    } finally { await rm(dir, { recursive: true, force: true }); }
   });
 });

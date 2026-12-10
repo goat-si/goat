@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { PROTECTED_SECRET_ARM_DELAY_MS } from "@goat2/client";
 import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -25,6 +26,7 @@ let root: Root | null = null;
 let container: HTMLDivElement | null = null;
 
 afterEach(() => {
+  vi.useRealTimers();
   setWebLocaleForTest(null);
   resetKeptRequestDocksForTests();
   if (root) {
@@ -127,7 +129,24 @@ function mountDock(props: {
   return { state, resolved, container, rerender: renderWith };
 }
 
+/** A sensitive handoff's actions stay disabled for the clickjacking arming delay (#5152). */
+function armProtectedActions(button: HTMLButtonElement) {
+  expect(button.disabled).toBe(true);
+  act(() => {
+    vi.advanceTimersByTime(PROTECTED_SECRET_ARM_DELAY_MS);
+  });
+  expect(button.disabled).toBe(false);
+}
+
 describe("useV1RequestDock", () => {
+  it("leaves the composer unlocked for a usage limit", () => {
+    const { state, container: host } = mountDock({ openRequests: [{ requestId: "usage_limit:1:r1", runId: null, itemId: null, kind: "usage_limit", summary: "Rate limited", at: T }] });
+    expect(state.dock?.active).toBeNull();
+    expect(state.dock?.inputDisabled).toBe(false);
+    expect(state.dock?.placeholder).toBeNull();
+    expect(host.textContent).not.toContain("Submit answer");
+  });
+
   it("renders a sign-in confirmation drawer, opens safe https links, sends accept with no answers, and preserves composer draft", async () => {
     const { state, resolved, container: host } = mountDock({
       initialDraft: "unsent user message",
@@ -531,6 +550,7 @@ describe("useV1RequestDock", () => {
   });
 
   it("renders a handoff card in the composer dock with Take over, Mark complete, and Dismiss while preserving draft", async () => {
+    vi.useFakeTimers();
     const handoffTakeOver = vi.fn().mockResolvedValue({
       type: "command_result",
       reqId: "r-ho",
@@ -572,6 +592,7 @@ describe("useV1RequestDock", () => {
 
     const takeOverBtn = host.querySelector<HTMLButtonElement>("[data-handoff-take-over]");
     expect(takeOverBtn).not.toBeNull();
+    armProtectedActions(takeOverBtn!);
 
     await act(async () => {
       takeOverBtn?.click();

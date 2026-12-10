@@ -50,6 +50,10 @@ fn a_prompt_whose_answer_fails_before_the_verdict_is_unknown_unless_never_writte
         Some(PromptNotSent::Refused)
     ));
     assert!(matches!(
+        failed_before_verdict(Ok(Sent::Withdrawn)),
+        Some(PromptNotSent::Stopped)
+    ));
+    assert!(matches!(
         failed_before_verdict(Err(TryRecvError::Closed)),
         Some(PromptNotSent::NotWritten)
     ));
@@ -1374,5 +1378,36 @@ fn usage_update_does_not_bump_deferred_finalize_generation() {
     assert_eq!(
         gen_after_usage, 7,
         "non-activity usage_update must not invalidate pending deferred finalize timer"
+    );
+}
+
+#[tokio::test]
+async fn usage_notification_does_not_rearm_deferred_finalize() {
+    let (shared, _rx) = test_shared();
+    let mut turn = active_turn(1, "hello");
+    turn.prompt_settled = Some(Ok(json!({"stopReason": "end_turn"})));
+    shared.state.lock().expect("state").turn = Some(turn);
+    shared.rearm_deferred_finalize();
+    let generation = shared
+        .state
+        .lock()
+        .expect("state")
+        .turn
+        .as_ref()
+        .unwrap()
+        .finalize_generation;
+    shared.on_notification(
+        "session/update",
+        json!({
+            "sessionId": "sess-1",
+            "update": {"sessionUpdate": "usage_update", "used": 1200, "size": 1000000}
+        }),
+    );
+    let state = shared.state.lock().expect("state");
+    assert_eq!(state.context_size, Some(1000000));
+    assert_eq!(
+        state.turn.as_ref().unwrap().finalize_generation,
+        generation,
+        "usage must not postpone a settled turn"
     );
 }

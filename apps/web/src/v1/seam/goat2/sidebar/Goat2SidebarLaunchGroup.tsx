@@ -11,7 +11,7 @@ import {
   type LaunchChildState,
   type LaunchFoldThread,
 } from "@goat/client-runtime/state/launch-fold";
-import { threadLastPromptAt } from "@goat/client-runtime/state/thread-sort";
+import { threadLastPromptAt } from "@goat2/client/thread-sort";
 import { ChevronRightIcon } from "../../../components/solar";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../../components/ui/tooltip";
 import { cn } from "../../../lib/utils";

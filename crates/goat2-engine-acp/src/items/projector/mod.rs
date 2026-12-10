@@ -680,8 +680,16 @@ impl TurnProjector {
             } = &body
             && !output.as_ref().is_some_and(tool_media::has_inline_images)
         {
+            let workspace_ref = self
+                .workspace
+                .as_ref()
+                .map(|(written, root)| (written.as_path(), root));
             let mut images = match &self.hooks {
-                Some(hooks) => hooks.0.tool_result_images(&self.session_id, &state),
+                Some(hooks) => {
+                    hooks
+                        .0
+                        .tool_result_images_in_workspace(&self.session_id, workspace_ref, &state)
+                }
                 None => Vec::new(),
             };
             if images.is_empty() {

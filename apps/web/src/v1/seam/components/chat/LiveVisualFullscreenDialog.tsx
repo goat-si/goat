@@ -1,12 +1,12 @@
 import { useLatestRef } from "../../../../lib/useLatest.ts";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { HTML_RENDER_COLUMN_WIDTH, htmlRenderFrameHeight } from "@goat/shared/htmlRender";
+import { ARTIFACT_IFRAME_PERMISSIONS_POLICY, scheduleDoubleRafReveal } from "@goat2/client";
 import {
   GOAT_VIZ_HANDSHAKE_TYPE,
-  HTML_RENDER_COLUMN_WIDTH,
   WIDGET_STREAM_MAX_BYTES,
   goatVizPatchMessage,
   goatVizThemeMessage,
-  htmlRenderFrameHeight,
   readGoatVizError,
   readGoatVizFollowUp,
   readGoatVizOpenLink,
@@ -16,7 +16,7 @@ import {
   type GoatVizErrorKind,
   type HtmlRenderReference,
   type WidgetDisplayMode,
-} from "@goat/shared/htmlRender";
+} from "@goat2/client/html-render";
 import { MinusIcon, PlusIcon, TriangleAlertIcon, WrenchIcon, XIcon } from "~/components/solar";
 import { Button } from "~/components/ui/button";
 import { Dialog, DialogPopup, DialogTitle } from "~/components/ui/dialog";
@@ -72,8 +72,10 @@ export function LiveVisualFullscreenDialog(props: LiveVisualFullscreenDialogProp
   const closeButtonRef = useRef<HTMLButtonElement>(null);
   const [width, setWidth] = useState(HTML_RENDER_COLUMN_WIDTH);
   const [contentHeight, setContentHeight] = useState<number>();
+  const [frameRevealed, setFrameRevealed] = useState(false);
   const [runtimeError, setRuntimeError] = useState<DialogVisualError | null>(null);
   const [errorDismissed, setErrorDismissed] = useState(false);
+  const cancelRevealRef = useRef<(() => void) | null>(null);
 
   const [initialTheme] = useState(theme);
   const useShellRoute = canLoadLiveVisualShellRoute();
@@ -157,11 +159,19 @@ export function LiveVisualFullscreenDialog(props: LiveVisualFullscreenDialogProp
     const readyMsg = readGoatVizReady(event.data);
     if (readyMsg !== undefined) {
       if (readyMsg.height > 0) setContentHeight(Math.ceil(readyMsg.height));
+      if (!frameRevealed) {
+        cancelRevealRef.current?.();
+        cancelRevealRef.current = scheduleDoubleRafReveal(() => setFrameRevealed(true));
+      }
       return;
     }
     const resize = readGoatVizResize(event.data);
     if (resize !== undefined) {
       setContentHeight(resize.height);
+      if (!frameRevealed) {
+        cancelRevealRef.current?.();
+        cancelRevealRef.current = scheduleDoubleRafReveal(() => setFrameRevealed(true));
+      }
       return;
     }
     const errMsg = readGoatVizError(event.data);
@@ -209,7 +219,10 @@ export function LiveVisualFullscreenDialog(props: LiveVisualFullscreenDialogProp
     setRuntimeError(null);
     setErrorDismissed(false);
     setContentHeight(undefined);
+    setFrameRevealed(false);
     return () => {
+      cancelRevealRef.current?.();
+      cancelRevealRef.current = null;
       portRef.current?.close();
       portRef.current = null;
       chartRuntimeLoadingPortRef.current = null;
@@ -270,9 +283,14 @@ export function LiveVisualFullscreenDialog(props: LiveVisualFullscreenDialogProp
                   title={props.htmlRender.title}
                   // Strictly opaque origin: never grant allow-same-origin.
                   sandbox="allow-scripts allow-forms"
+                  allow={ARTIFACT_IFRAME_PERMISSIONS_POLICY}
                   referrerPolicy="no-referrer"
                   scrolling="no"
-                  className="block size-full border-0 bg-transparent"
+                  className={
+                    frameRevealed
+                      ? "block size-full border-0 bg-transparent opacity-100 transition-opacity duration-150"
+                      : "block size-full border-0 bg-transparent opacity-0"
+                  }
                   style={{ colorScheme: theme.appearance }}
                   onLoad={() => {
                     const frame = frameRef.current;

@@ -400,28 +400,17 @@ async fn start_inner(
         opts.app_engine = Some(engine);
         opts.cua_desk = Some(cua_desk.clone());
     }
-    // S2-16: headless server browser fallback (`apps/browser-helper`) when no Electron desktop
-    // screen relay is attached. Real hosts auto-discover bundled or checkout helpers; fake-engine
-    // test hosts only opt in when `GOAT2_BROWSER_HELPER_ENTRY` is explicitly set. Real hosts with no browser
-    // download the pinned chrome-headless-shell once on the first openTab; fake-engine hosts never do.
-    // GOAT2_HEADLESS_CDP_DIRECT=1 serves the same fallback from Rust over CDP (goat2_host_screen::direct_cdp)
-    // instead of the Node helper; the Node helper stays the default until the direct backend reaches parity.
-    let direct_cdp = goat2_host_screen::direct_cdp::direct_enabled(
-        std::env::var_os(goat2_host_screen::direct_cdp::ENV_HEADLESS_CDP_DIRECT).as_deref(),
-    );
-    let browser_helper_cfg = if direct_cdp {
-        crate::screen::browser_helper::BrowserHelperConfig::for_direct_cdp(&data_dir)
-    } else {
-        crate::screen::browser_helper::BrowserHelperConfig::for_host(real_engine, &data_dir)
-    };
-    if let Some(browser_cfg) = browser_helper_cfg {
-        let install = real_engine.then(|| browser_install::helper_installer(data_dir.clone()));
-        let helper = if direct_cdp {
-            crate::screen::browser_helper::BrowserHelperClient::new_direct(browser_cfg)
-        } else {
-            crate::screen::browser_helper::BrowserHelperClient::new(browser_cfg)
-        };
-        opts.browser_helper = Some(Arc::new(helper.with_browser_installer(install)));
+    // S2-16: headless server browser fallback when no Electron desktop screen relay is attached.
+    // Real hosts serve it from Rust over CDP (goat2_host_screen::direct_cdp) unless GOAT2_BROWSER_HELPER=0, and
+    // download the pinned chrome-headless-shell once on the first openTab when no browser is installed.
+    // Fake-engine test hosts get no headless browser, so no test host starts a browser it did not ask for.
+    if real_engine
+        && let Some(browser_cfg) =
+            crate::screen::headless_browser::HeadlessBrowserConfig::for_host(&data_dir)
+    {
+        let install = browser_install::helper_installer(data_dir.clone());
+        let headless = crate::screen::headless_browser::HeadlessBrowser::new(browser_cfg);
+        opts.headless_browser = Some(Arc::new(headless.with_browser_installer(Some(install))));
     }
     if real_engine {
         let shared_daemon = crate::device::shared_native_phone_daemon(&data_dir);

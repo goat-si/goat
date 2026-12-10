@@ -2,13 +2,13 @@
 pub mod app_port;
 pub mod audit_error;
 pub mod binding_hints;
-pub mod browser_helper;
 pub mod browser_policy;
 pub mod cell_images;
 pub mod child;
 pub mod collab;
 pub mod engines;
 pub mod goat_port;
+pub mod headless_browser;
 pub mod journal;
 pub mod live_control;
 pub mod live_frames;
@@ -20,7 +20,7 @@ pub mod supervisor;
 mod tabs;
 #[doc(hidden)]
 pub mod test_support;
-mod upload_guard;
+pub(crate) mod upload_guard;
 pub mod win_sandbox;
 
 pub use binding_hints::{

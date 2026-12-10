@@ -4,7 +4,7 @@ import {
   fleetMachineSubtitle,
   fleetMachineWork,
   isFleetMachineBusy,
-} from "@goat/client-runtime/state/fleet-machine-description";
+} from "@goat2/client/fleet-machine-description";
 import type { ScopedThreadRef } from "@goat/contracts";
 import { useIsFocused, useNavigation } from "@react-navigation/native";
 import { use, useState } from "react";

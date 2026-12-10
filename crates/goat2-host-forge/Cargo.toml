@@ -42,14 +42,24 @@ serde_json.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+# The connector-level dispatch fence (native/http/fence.rs) is a reqwest connector layer.
+tower-layer.workspace = true
+tower-service.workspace = true
 tracing.workspace = true
 url.workspace = true
 uuid.workspace = true
+# Native forge HTTP client: credential header values live in zeroizing buffers (forge/native/http.rs).
+zeroize.workspace = true
+# The Azure DevOps blobs batch answers a deflate zip (forge/native/providers/azure_devops/blobs.rs): raw
+# inflate with flate2's default rust_backend, already in the lockfile (as goat2-host-assets does).
+flate2 = "1"
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
 
 [dev-dependencies]
+# Test archives for the Azure DevOps blobs reader.
+zip.workspace = true
 tracing-subscriber.workspace = true
 goat2-host-testkit.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

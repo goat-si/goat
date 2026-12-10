@@ -1,0 +1,23 @@
+{
+  "name": "unknown write field refused",
+  "provider": "github",
+  "rpc": {
+    "method": "pr.request_reviewers",
+    "params": {
+      "cwd": "/synthetic",
+      "host": "github.com",
+      "repository": "acme/web",
+      "number": 7,
+      "reviewers": [
+        {
+          "id": "alice",
+          "kind": "user"
+        }
+      ],
+      "requested": true,
+      "unexpected": 1
+    },
+    "error": "transport"
+  },
+  "exchanges": []
+}

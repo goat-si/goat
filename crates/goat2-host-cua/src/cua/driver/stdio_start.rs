@@ -1,0 +1,355 @@
+use super::*;
+
+impl CuaDriver {
+    pub(super) async fn start_mcp_stdio(
+        launch: &DriverLaunch,
+        manifest_text: &str,
+        callbacks: DriverCallbacks,
+        extra_env: &[(String, String)],
+        phase: Option<&StartupPhaseTracker>,
+    ) -> Result<Self, CuaError> {
+        write_private(&launch.state_dir, MANIFEST_FILE, manifest_text)
+            .map_err(|e| CuaError::Start(format!("writing the capability manifest: {e}")))?;
+        #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
+        let mut env = launch.environment_with_extra(std::env::vars(), extra_env);
+        #[cfg(target_os = "linux")]
+        {
+            hydrate_linux_display_env_if_needed(&mut env).await;
+            let gnome_major = super::super::permissions::probe_gnome_shell_major_for_env(&env);
+            apply_linux_wayland_env(&mut env, gnome_major);
+        }
+        let _active_helper = launch
+            .helper
+            .as_ref()
+            .map(|h| ActiveHelperGuard::acquire(Some(h)));
+        let hello: std::sync::Arc<std::sync::Mutex<Option<HelperHello>>> = Default::default();
+        let overlay_acks: PendingOverlayAcks = Default::default();
+
+        #[cfg(target_os = "macos")]
+        let (pid, child_lifecycle, overlay_tx, overlay_tasks, client) = if launch.helper.is_some() {
+            let manifest_path = launch.manifest_path();
+            let fd_arg = OVERLAY_CHILD_FD.to_string();
+            let args: Vec<&std::ffi::OsStr> = vec![
+                std::ffi::OsStr::new("--mcp"),
+                std::ffi::OsStr::new("--capability-manifest"),
+                manifest_path.as_os_str(),
+                std::ffi::OsStr::new(OVERLAY_FD_ARG),
+                std::ffi::OsStr::new(&fd_arg),
+            ];
+            let spawned =
+                macos_spawn::spawn_helper(&launch.executable, &args, &env, &launch.state_dir)
+                    .map_err(|e| {
+                        CuaError::Start(format!("{}: {e}", launch.executable.display()))
+                    })?;
+            let pid = spawned.transport.id();
+            let lifecycle = spawned.transport.lifecycle();
+            let (overlay_tx, overlay_tasks) =
+                attach_overlay_channel(spawned.overlay_host, callbacks, &overlay_acks);
+            spawn_stderr_reader(spawned.stderr, hello.clone());
+            if let Some(tracker) = phase {
+                tracker.set(DriverStartupPhase::Metadata);
+            }
+            let client = ().serve(spawned.transport).await.map_err(|e| {
+                CuaError::Start(format!(
+                    "startup_phase=metadata: MCP initialize failed: {e}"
+                ))
+            })?;
+            (pid, Some(lifecycle), overlay_tx, overlay_tasks, client)
+        } else {
+            #[cfg(test)]
+            let mut command =
+                crate::cua::test_script::tokio_command_for_test_executable(&launch.executable);
+            #[cfg(not(test))]
+            let mut command = tokio::process::Command::new(&launch.executable);
+            goat2_engine_api::spawn_guard::NoConsoleWindow::no_console_window(&mut command);
+            command
+                .args(["mcp", "--direct", "--embedded"])
+                .env_clear()
+                .envs(env)
+                .current_dir(&launch.state_dir)
+                .kill_on_drop(true)
+                .process_group(0);
+            let builder = TokioChildProcess::builder(command).stderr(Stdio::piped());
+            let (transport, stderr) = spawn_locked(|| builder.spawn()).map_err(|e| {
+                CuaError::Start(format!(
+                    "startup_phase=spawn: {}: {e}",
+                    launch.executable.display()
+                ))
+            })?;
+            let pid = transport.id();
+            if let Some(stderr) = stderr {
+                spawn_stderr_reader(stderr, hello.clone());
+            }
+            if let Some(tracker) = phase {
+                tracker.set(DriverStartupPhase::Metadata);
+            }
+            let client = ().serve(transport).await.map_err(|e| {
+                CuaError::Start(format!(
+                    "startup_phase=metadata: MCP initialize failed: {e}"
+                ))
+            })?;
+            (pid, None, None, OverlayTaskGuard(Vec::new()), client)
+        };
+
+        #[cfg(all(not(target_os = "macos"), windows))]
+        let (pid, overlay_tx, overlay_tasks, client, transport_eof, win_lifecycle) = {
+            let mut command = tokio::process::Command::new(&launch.executable);
+            goat2_engine_api::spawn_guard::NoConsoleWindow::no_console_window(&mut command);
+            if launch.helper.is_some() {
+                command
+                    .arg("--mcp")
+                    .arg("--capability-manifest")
+                    .arg(launch.manifest_path());
+            } else {
+                command.args(["mcp", "--direct", "--embedded"]);
+            }
+            command
+                .env_clear()
+                .envs(env)
+                .current_dir(&launch.state_dir)
+                .kill_on_drop(true);
+            let builder = TokioChildProcess::builder(command).stderr(Stdio::piped());
+            let (transport, stderr) = spawn_locked(|| builder.spawn()).map_err(|e| {
+                CuaError::Start(format!(
+                    "startup_phase=spawn: {}: {e}",
+                    launch.executable.display()
+                ))
+            })?;
+            let pid = transport.id();
+            // WL-107: Attach the Windows Job Object immediately after spawn (BEFORE MCP
+            // initialize) so a handshake timeout or failure never leaks an orphaned process tree.
+            let win_lifecycle = match pid {
+                Some(child_pid) => match win_process::WinChildLifecycle::attach_pid(
+                    child_pid,
+                    std::sync::Arc::new(std::sync::Mutex::new(None)),
+                    None,
+                ) {
+                    Ok(lc) => Some(lc),
+                    Err(e) => {
+                        drop(transport);
+                        return Err(CuaError::Start(format!(
+                            "assigning Windows driver to Job Object: {e}"
+                        )));
+                    }
+                },
+                None => None,
+            };
+            let _ = callbacks;
+            let (overlay_tx, overlay_tasks) = (None, OverlayTaskGuard(Vec::new()));
+            if let Some(stderr) = stderr {
+                spawn_stderr_reader(stderr, hello.clone());
+            }
+            let (eof, transport_eof) = tokio::sync::watch::channel(false);
+            if let Some(tracker) = phase {
+                tracker.set(DriverStartupPhase::Metadata);
+            }
+            let client = ()
+                .serve(EofTransport {
+                    inner: transport,
+                    eof,
+                })
+                .await
+                .map_err(|e| {
+                    if let Some(lc) = win_lifecycle.as_ref() {
+                        lc.terminate_job();
+                    }
+                    CuaError::Start(format!(
+                        "startup_phase=metadata: MCP initialize failed: {e}"
+                    ))
+                })?;
+            (
+                pid,
+                overlay_tx,
+                overlay_tasks,
+                client,
+                transport_eof,
+                win_lifecycle,
+            )
+        };
+
+        #[cfg(all(not(target_os = "macos"), not(windows)))]
+        let (pid, overlay_tx, overlay_tasks, client, transport_eof) = {
+            let mut command = tokio::process::Command::new(&launch.executable);
+            goat2_engine_api::spawn_guard::NoConsoleWindow::no_console_window(&mut command);
+            if launch.helper.is_some() {
+                command
+                    .arg("--mcp")
+                    .arg("--capability-manifest")
+                    .arg(launch.manifest_path());
+                #[cfg(unix)]
+                command
+                    .arg(OVERLAY_FD_ARG)
+                    .arg(OVERLAY_CHILD_FD.to_string());
+            } else {
+                command.args(["mcp", "--direct", "--embedded"]);
+            }
+            command
+                .env_clear()
+                .envs(env)
+                .current_dir(&launch.state_dir)
+                .kill_on_drop(true);
+            #[cfg(unix)]
+            command.process_group(0);
+
+            #[cfg(unix)]
+            let mut overlay_host: Option<std::os::unix::net::UnixStream> = None;
+            #[cfg(unix)]
+            let mut overlay_child: Option<std::os::unix::net::UnixStream> = None;
+            #[cfg(unix)]
+            if launch.helper.is_some() {
+                let (host_stream, child_stream) = overlay_channel_pair()
+                    .map_err(|e| CuaError::Start(format!("overlay channel socketpair: {e}")))?;
+                host_stream
+                    .set_nonblocking(true)
+                    .map_err(|e| CuaError::Start(format!("overlay channel nonblocking: {e}")))?;
+                let child_fd = std::os::unix::io::AsRawFd::as_raw_fd(&child_stream);
+                // Non-macOS Unix (test-only helper path; real macOS helpers use `macos_spawn`
+                // above without `pre_exec`): bind `child_fd` onto fd 3 in the child only so
+                // `FD_CLOEXEC` is never cleared in the parent process.
+                // SAFETY: pre_exec runs in the forked child before exec; only async-signal-safe
+                // libc functions (dup2, fcntl) are invoked.
+                unsafe {
+                    command.pre_exec(move || {
+                        if child_fd != OVERLAY_CHILD_FD
+                            && libc::dup2(child_fd, OVERLAY_CHILD_FD) < 0
+                        {
+                            return Err(std::io::Error::last_os_error());
+                        }
+                        let flags = libc::fcntl(OVERLAY_CHILD_FD, libc::F_GETFD);
+                        if flags < 0 {
+                            return Err(std::io::Error::last_os_error());
+                        }
+                        if libc::fcntl(OVERLAY_CHILD_FD, libc::F_SETFD, flags & !libc::FD_CLOEXEC)
+                            < 0
+                        {
+                            return Err(std::io::Error::last_os_error());
+                        }
+                        Ok(())
+                    });
+                }
+                overlay_host = Some(host_stream);
+                overlay_child = Some(child_stream);
+            }
+
+            let builder = TokioChildProcess::builder(command).stderr(Stdio::piped());
+            let spawned = spawn_locked(|| builder.spawn());
+            #[cfg(unix)]
+            drop(overlay_child);
+            let (transport, stderr) = spawned.map_err(|e| {
+                CuaError::Start(format!(
+                    "startup_phase=spawn: {}: {e}",
+                    launch.executable.display()
+                ))
+            })?;
+            let pid = transport.id();
+            #[cfg(unix)]
+            let (overlay_tx, overlay_tasks) = match overlay_host {
+                Some(host_stream) => attach_overlay_channel(host_stream, callbacks, &overlay_acks),
+                None => (None, OverlayTaskGuard(Vec::new())),
+            };
+            #[cfg(not(unix))]
+            let (overlay_tx, overlay_tasks) = {
+                let _ = callbacks;
+                (None, OverlayTaskGuard(Vec::new()))
+            };
+            if let Some(stderr) = stderr {
+                spawn_stderr_reader(stderr, hello.clone());
+            }
+            let (eof, transport_eof) = tokio::sync::watch::channel(false);
+            if let Some(tracker) = phase {
+                tracker.set(DriverStartupPhase::Metadata);
+            }
+            let client = ()
+                .serve(EofTransport {
+                    inner: transport,
+                    eof,
+                })
+                .await
+                .map_err(|e| {
+                    CuaError::Start(format!(
+                        "startup_phase=metadata: MCP initialize failed: {e}"
+                    ))
+                })?;
+            (pid, overlay_tx, overlay_tasks, client, transport_eof)
+        };
+
+        #[cfg(target_os = "macos")]
+        let group = if child_lifecycle.is_some() {
+            None
+        } else {
+            pid.map(ProcessGroup)
+        };
+        #[cfg(all(unix, not(target_os = "macos")))]
+        let group = pid.map(ProcessGroup);
+        #[cfg(not(unix))]
+        let group: Option<ProcessGroup> = None;
+
+        let version = client
+            .peer_info()
+            .and_then(|info| info.server_info.as_ref().map(|i| i.version.clone()))
+            .unwrap_or_default();
+        let helper = match &launch.helper {
+            None => None,
+            Some(app) => {
+                let waited = tokio::time::Instant::now() + HELLO_WAIT;
+                let seen = loop {
+                    let seen = hello.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                    if seen.is_some() || tokio::time::Instant::now() >= waited {
+                        break seen;
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                };
+                match seen {
+                    Some(h) if h.bundle_id == app.bundle_id => {
+                        // GOAT 2 never runs an older helper generation (owner 2026-12-05): its
+                        // overlay acks lack `ok` (every screenshot fails closed) and it cannot
+                        // serve private live frames.
+                        if let Err(why) = super::super::helper::require_goat2_helper_features(&h) {
+                            drop(overlay_tasks);
+                            let _ = client.cancel().await;
+                            return Err(CuaError::Start(why));
+                        }
+                        Some(h)
+                    }
+                    other => {
+                        drop(overlay_tasks);
+                        let _ = client.cancel().await;
+                        return Err(CuaError::Start(format!(
+                            "the computer use helper did not identify itself as {} ({other:?})",
+                            app.bundle_id
+                        )));
+                    }
+                }
+            }
+        };
+        let (abort_tx, abort_rx) = tokio::sync::watch::channel(false);
+        let driver = Self {
+            backend: DriverBackend::McpStdio(client),
+            manifest: manifest_text.to_owned(),
+            pid,
+            version,
+            helper,
+            abort_tx,
+            abort_rx,
+            #[cfg(not(target_os = "macos"))]
+            transport_eof: Some(transport_eof),
+            overlay_tx,
+            overlay_seq: std::sync::atomic::AtomicU64::new(0),
+            overlay_acks,
+            _overlay_tasks: overlay_tasks,
+            _group: group,
+            #[cfg(target_os = "macos")]
+            child_lifecycle,
+            #[cfg(windows)]
+            win_lifecycle,
+            _active_helper,
+            shared_session: None,
+        };
+        if driver.version != pin::DRIVER_VERSION {
+            let got = driver.version.clone();
+            driver.shutdown().await;
+            return Err(CuaError::Version { got });
+        }
+        Ok(driver)
+    }
+}

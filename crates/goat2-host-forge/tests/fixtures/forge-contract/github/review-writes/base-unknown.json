@@ -1,0 +1,41 @@
+{
+  "name": "update base unusable answer",
+  "provider": "github",
+  "rpc": {
+    "method": "pr.update",
+    "params": {
+      "cwd": "/synthetic",
+      "host": "github.com",
+      "repository": "acme/web",
+      "number": 7,
+      "baseRefName": "develop"
+    },
+    "error": "transport"
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "PATCH",
+        "path": "/repos/acme/web/pulls/7",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "application/vnd.github+json",
+          "x-github-api-version": "2022-11-28",
+          "content-type": "application/json"
+        },
+        "json": {
+          "base": "develop"
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "number": 8,
+          "base": {
+            "ref": "develop"
+          }
+        }
+      }
+    }
+  ]
+}

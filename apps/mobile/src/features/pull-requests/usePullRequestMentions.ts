@@ -8,7 +8,7 @@ import {
   pullRequestCompletions,
   type PullRequestCompletion,
   type PullRequestCompletionSupport,
-} from "@goat/shared/pullRequestComposerTrigger";
+} from "@goat2/client/pull-request-composer-trigger";
 import { useState } from "react";
 import type { TextInputSelectionChangeEvent } from "react-native";
 

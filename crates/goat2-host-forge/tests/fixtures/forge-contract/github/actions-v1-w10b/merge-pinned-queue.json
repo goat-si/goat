@@ -1,0 +1,60 @@
+{
+  "name": "merge pinned queue refusal",
+  "provider": "github",
+  "rpc": {
+    "method": "pr.run_action",
+    "params": {
+      "cwd": "/synthetic",
+      "host": "github.com",
+      "repository": "acme/web",
+      "number": 7,
+      "action": "merge",
+      "headSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "error": "transport"
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "POST",
+        "path": "/graphql",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "application/graphql-response+json, application/json",
+          "x-github-api-version": "2022-11-28",
+          "content-type": "application/json"
+        },
+        "json": {
+          "query": "query PullRequestActionState($owner:String!$name:String!$number:Int!$headRef:String!){goatRateLimit:rateLimit{cost} repository(owner:$owner name:$name){pullRequest(number:$number){id headRefOid isMergeQueueEnabled mergeStateStatus baseRef{compare(headRef:$headRef){behindBy}}}}}",
+          "operationName": "PullRequestActionState",
+          "variables": {
+            "owner": "acme",
+            "name": "web",
+            "number": 7,
+            "headRef": "refs/pull/7/head"
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "data": {
+            "repository": {
+              "pullRequest": {
+                "id": "PR_1",
+                "headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "isMergeQueueEnabled": true,
+                "mergeStateStatus": "BLOCKED",
+                "baseRef": {
+                  "compare": {
+                    "behindBy": 1
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

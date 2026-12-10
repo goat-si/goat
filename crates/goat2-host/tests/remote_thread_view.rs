@@ -4782,7 +4782,18 @@ async fn an_artifact_another_machine_owns_renders_after_its_sha256_matches() {
             .ends_with("; frame-ancestors goat2://app")
     );
     assert!(page.headers().get("access-control-allow-origin").is_none());
-    assert_eq!(page.text().await.unwrap(), text);
+    // A's frame is B's verified text with A's egress lockdown right after the doctype.
+    assert_eq!(
+        page.text().await.unwrap(),
+        text.replacen(
+            "<!doctype html>",
+            &format!(
+                "<!doctype html>{}",
+                goat2_host_assets::artifact_render::egress_lockdown_bootstrap()
+            ),
+            1
+        )
+    );
     assert_eq!(
         reqwest::get(format!("http://{b_http}{url}"))
             .await

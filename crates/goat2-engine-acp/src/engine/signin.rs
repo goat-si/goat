@@ -19,6 +19,9 @@ pub(super) struct SigninPending {
     /// The agent once a later start worked.
     live: Mutex<Option<Arc<AcpSession>>>,
     stopped: AtomicBool,
+    /// The host stopped the start in flight before its turn was known (`interrupt("")`) while
+    /// the agent was still starting: the start is declined once the agent is up.
+    start_stopped: AtomicBool,
     /// One start at a time.
     starting: tokio::sync::Mutex<()>,
 }
@@ -49,6 +52,7 @@ impl SigninPending {
                 error: Mutex::new(Some(error.to_string())),
                 live: Mutex::new(None),
                 stopped: AtomicBool::new(false),
+                start_stopped: AtomicBool::new(false),
                 starting: tokio::sync::Mutex::new(()),
             }),
             events: rx,
@@ -74,9 +78,13 @@ impl SigninPending {
                 reason: "the agent process has ended".into(),
             };
         }
+        // A new start: a stop sent before it belongs to an earlier start.
+        self.start_stopped.store(false, Ordering::SeqCst);
         if let Some(live) = self.live() {
             drop(starting);
-            return live.start_turn_with(inputs, settings, gate).await;
+            return live
+                .start_turn_stoppable(inputs, settings, gate, Some(&self.start_stopped))
+                .await;
         }
         if let Some(reason) = self.error.lock().expect("error").take() {
             return TurnStartResult::Declined { reason };
@@ -99,7 +107,8 @@ impl SigninPending {
                     }
                 });
                 drop(starting);
-                live.start_turn_with(inputs, settings, gate).await
+                live.start_turn_stoppable(inputs, settings, gate, Some(&self.start_stopped))
+                    .await
             }
             Err(failure) if is_refusal(&failure.error) => TurnStartResult::Declined {
                 reason: SEND_REFUSED_MEMORY_WITHDRAWN.into(),
@@ -118,6 +127,9 @@ impl SigninPending {
 
 #[async_trait]
 impl EngineSession for SigninPending {
+    fn reports_turn_started(&self) -> bool {
+        true
+    }
     fn live_capabilities(&self) -> Option<ProviderCapabilities> {
         self.live()?.live_capabilities()
     }
@@ -153,6 +165,12 @@ impl EngineSession for SigninPending {
     }
 
     async fn interrupt(&self, turn_id: &str) -> Result<(), EngineError> {
+        // The host's stop during a start names no turn. It is recorded here first and then passed
+        // to the live session: the live start reads this record when it marks itself in flight,
+        // under its state lock, so a stop on either side of the handoff stops it.
+        if turn_id.is_empty() {
+            self.start_stopped.store(true, Ordering::SeqCst);
+        }
         match self.live() {
             Some(live) => live.interrupt(turn_id).await,
             None => Ok(()),

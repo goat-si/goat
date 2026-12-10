@@ -15,6 +15,31 @@ use tokio::time::Instant;
 pub(crate) type Hits = Arc<StdMutex<Vec<(String, Option<String>)>>>;
 pub(crate) type Route = Arc<dyn Fn(&str) -> (String, Vec<(String, String)>, String) + Send + Sync>;
 
+/// The highest port Chromium refuses with `ERR_UNSAFE_PORT` (`kRestrictedPorts` in
+/// net/base/port_util.cc ends with 10080).
+pub(crate) const HIGHEST_RESTRICTED_PORT: u16 = 10080;
+
+/// A loopback listener for a test page on a port Chromium will load. A host whose ephemeral range
+/// starts low (Windows with Hyper-V, WSL or Docker often hands out 1024-15000) gives out ports such
+/// as 6000 or 6666 that Chromium refuses; an open there fails as `unknown lost_channel`.
+pub(crate) async fn page_listener() -> TcpListener {
+    for _ in 0..256 {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        if listener.local_addr().unwrap().port() > HIGHEST_RESTRICTED_PORT {
+            return listener;
+        }
+    }
+    // An ephemeral range wholly at or below the restricted ports: pick high ports directly.
+    use rand::Rng;
+    for _ in 0..256 {
+        let port: u16 = rand::rng().random_range(20_000..=60_000);
+        if let Ok(listener) = TcpListener::bind(("127.0.0.1", port)).await {
+            return listener;
+        }
+    }
+    panic!("no free loopback port above {HIGHEST_RESTRICTED_PORT}");
+}
+
 /// A tiny HTTP/1.0 server recording (path, cookie header) per request.
 pub(crate) struct Server {
     pub(crate) port: u16,
@@ -23,7 +48,7 @@ pub(crate) struct Server {
 
 impl Server {
     pub(crate) async fn start(route: Route) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = page_listener().await;
         let port = listener.local_addr().unwrap().port();
         let hits: Hits = Arc::default();
         let recorded = hits.clone();
@@ -57,11 +82,16 @@ impl Server {
                         .map(str::to_owned);
                     recorded.lock().unwrap().push((path.clone(), cookie));
                     let (content_type, headers, body) = route(&path);
+                    // A ":status" pseudo-header sets the status line (default 200 OK).
+                    let status = headers
+                        .iter()
+                        .find(|(name, _)| name == ":status")
+                        .map_or_else(|| "200 OK".to_owned(), |(_, value)| value.clone());
                     let mut response = format!(
-                        "HTTP/1.0 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n",
+                        "HTTP/1.0 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n",
                         body.len()
                     );
-                    for (name, value) in headers {
+                    for (name, value) in headers.into_iter().filter(|(name, _)| name != ":status") {
                         response.push_str(&format!("{name}: {value}\r\n"));
                     }
                     response.push_str("\r\n");
@@ -100,11 +130,16 @@ pub(crate) fn request(value: Value) -> ScreenTabRequest {
 }
 
 pub(crate) fn port_or_skip() -> Option<DirectCdpTabPort> {
-    if process::resolve_browser(None, None).is_none() {
+    // GOAT2_DIRECT_CDP_TEST_BROWSER runs the suite against one explicit browser (for example a
+    // chrome-headless-shell next to an installed Chrome).
+    let explicit = std::env::var_os("GOAT2_DIRECT_CDP_TEST_BROWSER").map(std::path::PathBuf::from);
+    if process::resolve_browser(explicit.as_deref(), None).is_none() {
         eprintln!("NOT RUN: no Chromium on this machine");
         return None;
     }
-    Some(DirectCdpTabPort::new(DirectCdpConfig::for_host(None, None)))
+    Some(DirectCdpTabPort::new(DirectCdpConfig::for_host(
+        explicit, None,
+    )))
 }
 
 pub(crate) async fn send(port: &DirectCdpTabPort, value: Value) -> ScreenTabOutcome {

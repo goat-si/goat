@@ -811,12 +811,12 @@ fn release_and_nightly_goat2_bundles_always_pin_developer_id_team_and_reject_leg
 }
 
 #[test]
-fn dev_bundles_allow_ad_hoc_only_in_dev_mode_and_always_reject_wrong_team() {
+fn dev_bundles_take_any_maintainer_team_pinned_and_ad_hoc_only_in_dev_mode() {
     for id in ["si.goat.goat2.dev", "si.goat.goat2.dev.computer-use"] {
         assert!(is_dev_goat_bundle_id(id), "{id}");
         assert!(!is_release_or_nightly_goat_bundle_id(id), "{id}");
 
-        // Dev signed with U9ATA49N28 passes in BOTH modes and emits the -R= requirement.
+        // Dev signed with GOAT's team passes in BOTH modes and emits the -R= requirement.
         let dev_signed = CodeSignatureInfo {
             bundle_id: id.into(),
             cdhash: "deadbeef01".into(),
@@ -833,21 +833,29 @@ fn dev_bundles_allow_ad_hoc_only_in_dev_mode_and_always_reject_wrong_team() {
             );
         }
 
-        // Dev signed with an arbitrary third-party team is REFUSED in BOTH modes!
-        let wrong_team = CodeSignatureInfo {
+        // Dev signed with any other maintainer's team passes in BOTH modes, pinned to THAT team.
+        let maintainer = CodeSignatureInfo {
             bundle_id: id.into(),
             cdhash: "deadbeef01".into(),
-            team_id: Some("EVIL123456".into()),
+            team_id: Some("MAINT12345".into()),
         };
         for mode in [
             BundleTrustMode::StrictTeamPin,
             BundleTrustMode::AllowAdHocDevOnly,
         ] {
             assert_eq!(
-                evaluate_goat_signature(&wrong_team, Some(id), mode),
-                Err(SignatureRefusal::TeamIdMismatch {
-                    expected: GOAT_DEVELOPER_ID_TEAM.into(),
-                    actual: "EVIL123456".into(),
+                required_goat_requirement(&maintainer, Some(id), mode),
+                Ok(Some(team_requirement("MAINT12345", id).unwrap()))
+            );
+            assert_eq!(
+                evaluate_goat_identity(id, Some("MAINT12345"), mode),
+                Ok(Some(team_requirement("MAINT12345", id).unwrap()))
+            );
+            // A team that would not interpolate into -R= safely is refused, never passed through.
+            assert_eq!(
+                evaluate_goat_identity(id, Some("MAINT\" or true"), mode),
+                Err(SignatureRefusal::InvalidRequirement {
+                    team_id: "MAINT\" or true".into(),
                     bundle_id: id.into(),
                 })
             );
@@ -870,6 +878,42 @@ fn dev_bundles_allow_ad_hoc_only_in_dev_mode_and_always_reject_wrong_team() {
             Ok(None)
         );
     }
+}
+
+#[test]
+fn team_signed_app_runs_only_its_own_teams_helper() {
+    let sig = |bundle_id: &str, team: Option<&str>| CodeSignatureInfo {
+        bundle_id: bundle_id.into(),
+        cdhash: "abc123".into(),
+        team_id: team.map(str::to_owned),
+    };
+    let dev_app = sig("si.goat.goat2.dev", Some("MAINT12345"));
+    let same = sig("si.goat.goat2.dev.computer-use", Some("MAINT12345"));
+    let other = sig("si.goat.goat2.dev.computer-use", Some("OTHER67890"));
+    let ad_hoc = sig("si.goat.goat2.dev.computer-use", None);
+    assert_eq!(helper_team_matches_app(&dev_app, &same), Ok(()));
+    assert_eq!(
+        helper_team_matches_app(&dev_app, &other),
+        Err(SignatureRefusal::TeamIdMismatch {
+            expected: "MAINT12345".into(),
+            actual: "OTHER67890".into(),
+            bundle_id: "si.goat.goat2.dev.computer-use".into(),
+        })
+    );
+    assert_eq!(
+        helper_team_matches_app(&dev_app, &ad_hoc),
+        Err(SignatureRefusal::MissingTeamId {
+            bundle_id: "si.goat.goat2.dev.computer-use".into(),
+        })
+    );
+    // An ad-hoc Dev app takes an ad-hoc or a team-signed Dev helper (its own -R= pin still applies).
+    let adhoc_app = sig("si.goat.goat2.dev", None);
+    assert_eq!(helper_team_matches_app(&adhoc_app, &other), Ok(()));
+    assert_eq!(helper_team_matches_app(&adhoc_app, &ad_hoc), Ok(()));
+    // Release apps keep GOAT's team on both sides.
+    let release_app = sig("si.goat.goat2", Some(GOAT_DEVELOPER_ID_TEAM));
+    let release_helper = sig("si.goat.goat2.computer-use", Some("MAINT12345"));
+    assert!(helper_team_matches_app(&release_app, &release_helper).is_err());
 }
 
 #[test]
@@ -941,10 +985,11 @@ fn host_tcc_and_attribution_enforce_team_pin_for_release_nightly_and_strict_mode
         team_id: Some(GOAT_DEVELOPER_ID_TEAM.into()),
     };
     let dev_adhoc = app();
-    let dev_wrong_team = HostTcc::Responsible {
+    // A Dev app signed by another maintainer's team is a GOAT app like GOAT's own signed Dev app.
+    let dev_maintainer_team = HostTcc::Responsible {
         pid: 500,
         bundle_id: Some("si.goat.goat2.dev".into()),
-        team_id: Some("EVIL123456".into()),
+        team_id: Some("MAINT12345".into()),
     };
 
     assert!(prod_signed.is_team_signed());
@@ -961,10 +1006,15 @@ fn host_tcc_and_attribution_enforce_team_pin_for_release_nightly_and_strict_mode
     assert!(direct.host_attributed(&dev_signed));
     assert!(direct.host_attributed_with_mode(&dev_signed, BundleTrustMode::StrictTeamPin));
 
-    // Ad-hoc prod, wrong-team nightly, and wrong-team dev are ALWAYS refused.
+    // Ad-hoc prod and wrong-team nightly are ALWAYS refused; a maintainer-signed dev app passes.
     assert!(!direct.host_attributed(&prod_adhoc));
     assert!(!direct.host_attributed(&nightly_wrong_team));
-    assert!(!direct.host_attributed(&dev_wrong_team));
+    assert!(direct.host_attributed(&dev_maintainer_team));
+    assert!(direct.host_attributed_with_mode(&dev_maintainer_team, BundleTrustMode::StrictTeamPin));
+    assert_eq!(
+        dev_maintainer_team.trust_mode(),
+        BundleTrustMode::StrictTeamPin
+    );
 
     // Ad-hoc dev passes default local dev mode, but is REFUSED in StrictTeamPin mode.
     assert!(direct.host_attributed(&dev_adhoc));
@@ -980,7 +1030,7 @@ fn host_tcc_and_attribution_enforce_team_pin_for_release_nightly_and_strict_mode
     });
     assert!(via_helper.host_attributed_with_mode(&prod_signed, BundleTrustMode::StrictTeamPin));
     assert!(!via_helper.host_attributed(&prod_adhoc));
-    assert!(!via_helper.host_attributed(&dev_wrong_team));
+    assert!(!via_helper.host_attributed(&nightly_wrong_team));
 }
 
 #[test]

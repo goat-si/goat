@@ -17,6 +17,7 @@ vi.mock("../../goat2/hostLoad", async (importOriginal) => ({
 import { V1I18n } from "../../goat2/i18n.tsx";
 import {
   shortQuotaWindowLabel,
+  splitQuotaWindowLabel,
   quotaTone,
   pickTightestQuotaWindow,
   ThreadDetailsTelemetryStrip,
@@ -88,6 +89,21 @@ describe("ThreadDetailsTelemetry Option D helpers", () => {
     expect(shortQuotaWindowLabel("Monthly")).toBe("1mo");
     expect(shortQuotaWindowLabel("Burst · 15-min")).toBe("15m");
     expect(shortQuotaWindowLabel("30-minute")).toBe("30m");
+  });
+
+  it("splits composite quota window labels so Weekly and 5-hour suffixes stay visible", () => {
+    expect(splitQuotaWindowLabel("Claude and GPT models · Weekly")).toEqual({
+      prefix: "Claude and GPT models",
+      suffix: "Weekly",
+    });
+    expect(splitQuotaWindowLabel("Claude and GPT models · 5-hour")).toEqual({
+      prefix: "Claude and GPT models",
+      suffix: "5-hour",
+    });
+    expect(splitQuotaWindowLabel("5-hour")).toEqual({
+      prefix: "5-hour",
+      suffix: null,
+    });
   });
 
   it("maps remaining quota percentages to restrained semantic tones and clamps NaN", () => {

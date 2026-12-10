@@ -4,6 +4,7 @@ const { pathToFileURL } = require("node:url");
 const { getDefaultConfig } = require("expo/metro-config");
 const { withUniwindConfig } = require("uniwind/metro");
 const extraThemes = require("./generated-uniwind-theme-names.json");
+const startupModuleRedirects = require("./startup-module-redirects.js");
 
 /** @type {import("expo/metro-config").MetroConfig} */
 const config = getDefaultConfig(__dirname);
@@ -19,6 +20,13 @@ const escapedWorkspaceRoot = workspaceRoot.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"
 const generatedDeviceStreamRoot = path.join(__dirname, ".generated", "device-stream");
 const generatedPreviewStreamRoot = path.join(__dirname, ".generated", "preview-stream");
 const generatedNoteEditorRoot = path.join(__dirname, ".generated", "note-editor");
+const redirectByFile = new Map(
+  Object.entries(startupModuleRedirects).map(([from, to]) => [
+    path.join(workspaceRoot, from),
+    path.join(workspaceRoot, to),
+  ]),
+);
+const upstreamResolveRequest = config.resolver?.resolveRequest;
 
 config.watchFolders = [...new Set([...(config.watchFolders ?? []), workspaceRoot])];
 config.resolver = {
@@ -39,6 +47,19 @@ config.resolver = {
     "@goat/mobile-device-stream": generatedDeviceStreamRoot,
     "@goat/mobile-preview-stream": generatedPreviewStreamRoot,
     "@goat/mobile-note-editor": generatedNoteEditorRoot,
+  },
+  // A redirected module resolves to its stand-in everywhere except inside the stand-in itself.
+  resolveRequest(context, moduleName, platform) {
+    const resolved = (upstreamResolveRequest ?? context.resolveRequest)(
+      context,
+      moduleName,
+      platform,
+    );
+    const redirect =
+      resolved.type === "sourceFile" ? redirectByFile.get(resolved.filePath) : undefined;
+    return redirect === undefined || context.originModulePath === redirect
+      ? resolved
+      : { type: "sourceFile", filePath: redirect };
   },
 };
 

@@ -429,25 +429,6 @@ importers:
         specifier: 'catalog:'
         version: 5.9.3
 
-  apps/browser-helper:
-    dependencies:
-      '@goat2/secret-redaction':
-        specifier: workspace:*
-        version: link:../../packages/secret-redaction
-      playwright-core:
-        specifier: 1.65.1
-        version: 1.65.1
-    devDependencies:
-      '@types/node':
-        specifier: 'catalog:'
-        version: 24.12.4
-      typescript:
-        specifier: 'catalog:'
-        version: 5.9.3
-      vitest:
-        specifier: 'catalog:'
-        version: 5.1.2(@types/node@24.12.4)(@vitest/browser-playwright@5.1.2)(@vitest/ui@5.1.2)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.4.0))(vite@8.4.0(@types/node@24.12.4)(jiti@2.7.0)(terser@5.51.4)(yaml@2.9.1))
-
   apps/desktop:
     dependencies:
       '@goat2/secret-redaction':
@@ -580,6 +561,9 @@ importers:
       '@goat/source-control-testing':
         specifier: workspace:*
         version: link:../../packages/v1/source-control-testing
+      '@goat2/client':
+        specifier: workspace:*
+        version: link:../../packages/goat2-client
       '@goat2/contracts-rs':
         specifier: workspace:*
         version: link:../../packages/contracts-rs
@@ -1344,12 +1328,6 @@ importers:
       '@goat/shared':
         specifier: workspace:*
         version: link:../shared
-      '@goat/source-control-core':
-        specifier: workspace:*
-        version: link:../source-control-core
-      '@goat/source-control-definitions':
-        specifier: workspace:*
-        version: link:../source-control-definitions
       '@goat2/client':
         specifier: workspace:*
         version: link:../../goat2-client
@@ -1564,6 +1542,9 @@ importers:
       '@goat/source-control-core':
         specifier: workspace:*
         version: link:../source-control-core
+      '@goat2/client':
+        specifier: workspace:*
+        version: link:../../goat2-client
       diff:
         specifier: 8.0.3
         version: 8.0.3
@@ -1601,6 +1582,9 @@ importers:
       '@goat/source-control-core':
         specifier: workspace:*
         version: link:../source-control-core
+      '@goat2/client':
+        specifier: workspace:*
+        version: link:../../goat2-client
       effect:
         specifier: 'catalog:'
         version: 4.1.3
@@ -1632,6 +1616,9 @@ importers:
       '@goat/shared':
         specifier: workspace:*
         version: link:../shared
+      '@goat2/client':
+        specifier: workspace:*
+        version: link:../../goat2-client
       effect:
         specifier: 'catalog:'
         version: 4.1.3
@@ -1663,6 +1650,9 @@ importers:
       '@goat/source-control-core':
         specifier: workspace:*
         version: link:../source-control-core
+      '@goat2/client':
+        specifier: workspace:*
+        version: link:../../goat2-client
       effect:
         specifier: 'catalog:'
         version: 4.1.3
@@ -1706,6 +1696,9 @@ importers:
       '@goat/source-control-gitlab':
         specifier: workspace:*
         version: link:../source-control-gitlab
+      '@goat2/client':
+        specifier: workspace:*
+        version: link:../../goat2-client
     devDependencies:
       typescript:
         specifier: npm:@tsc-rs/typescript@0.8.0
@@ -1722,6 +1715,9 @@ importers:
       '@goat/source-control-core':
         specifier: workspace:*
         version: link:../source-control-core
+      '@goat2/client':
+        specifier: workspace:*
+        version: link:../../goat2-client
       effect:
         specifier: 'catalog:'
         version: 4.1.3
@@ -1756,6 +1752,9 @@ importers:
       '@goat/source-control-core':
         specifier: workspace:*
         version: link:../source-control-core
+      '@goat2/client':
+        specifier: workspace:*
+        version: link:../../goat2-client
       effect:
         specifier: 'catalog:'
         version: 4.1.3
@@ -1790,6 +1789,9 @@ importers:
       '@goat/source-control-core':
         specifier: workspace:*
         version: link:../source-control-core
+      '@goat2/client':
+        specifier: workspace:*
+        version: link:../../goat2-client
       effect:
         specifier: 'catalog:'
         version: 4.1.3
@@ -1824,6 +1826,9 @@ importers:
       '@goat/source-control-core':
         specifier: workspace:*
         version: link:../source-control-core
+      '@goat2/client':
+        specifier: workspace:*
+        version: link:../../goat2-client
       effect:
         specifier: 'catalog:'
         version: 4.1.3

@@ -1,0 +1,382 @@
+[
+  {
+    "input": "",
+    "lines": []
+  },
+  {
+    "input": "HOLD",
+    "lines": [
+      "HOLD"
+    ]
+  },
+  {
+    "input": "HOLD now",
+    "lines": [
+      "HOLD now"
+    ]
+  },
+  {
+    "input": "HOLDING",
+    "lines": [
+      "HOLDING"
+    ]
+  },
+  {
+    "input": "hold",
+    "lines": [
+      "hold"
+    ]
+  },
+  {
+    "input": "# HOLD",
+    "lines": [
+      "HOLD"
+    ]
+  },
+  {
+    "input": "### **HOLD** please",
+    "lines": [
+      "HOLD please"
+    ]
+  },
+  {
+    "input": "title\n=====",
+    "lines": [
+      "title"
+    ]
+  },
+  {
+    "input": "HOLD\n-----",
+    "lines": [
+      "HOLD"
+    ]
+  },
+  {
+    "input": "> HOLD",
+    "lines": [
+      "HOLD"
+    ]
+  },
+  {
+    "input": "> > **HOLD**",
+    "lines": [
+      "HOLD"
+    ]
+  },
+  {
+    "input": "- HOLD",
+    "lines": [
+      "HOLD"
+    ]
+  },
+  {
+    "input": "1. HOLD",
+    "lines": [
+      "HOLD"
+    ]
+  },
+  {
+    "input": "- one\n  - HOLD",
+    "lines": [
+      "one",
+      "HOLD"
+    ]
+  },
+  {
+    "input": "before\nHOLD",
+    "lines": [
+      "before",
+      "HOLD"
+    ]
+  },
+  {
+    "input": "before  \nHOLD",
+    "lines": [
+      "before",
+      "HOLD"
+    ]
+  },
+  {
+    "input": "before\\\nHOLD",
+    "lines": [
+      "before",
+      "HOLD"
+    ]
+  },
+  {
+    "input": "`HOLD` now",
+    "lines": [
+      "HOLD now"
+    ]
+  },
+  {
+    "input": "`` HOLD ``",
+    "lines": [
+      "HOLD"
+    ]
+  },
+  {
+    "input": "[HOLD](https://example.test)",
+    "lines": [
+      "HOLD"
+    ]
+  },
+  {
+    "input": "![HOLD](x)",
+    "lines": [
+      ""
+    ]
+  },
+  {
+    "input": "<span>HOLD</span>",
+    "lines": [
+      "HOLD"
+    ]
+  },
+  {
+    "input": "<!-- HOLD -->",
+    "lines": []
+  },
+  {
+    "input": "<div>\nHOLD\n</div>",
+    "lines": []
+  },
+  {
+    "input": "```\nHOLD\n```",
+    "lines": []
+  },
+  {
+    "input": "~~~js\nHOLD\n~~~",
+    "lines": []
+  },
+  {
+    "input": "    HOLD",
+    "lines": []
+  },
+  {
+    "input": "[^a]: HOLD\n\n[^a]",
+    "lines": [
+      "HOLD",
+      ""
+    ]
+  },
+  {
+    "input": "HOLD [^a]",
+    "lines": [
+      "HOLD [^a]"
+    ]
+  },
+  {
+    "input": "*HOLD*",
+    "lines": [
+      "HOLD"
+    ]
+  },
+  {
+    "input": "__HOLD__",
+    "lines": [
+      "HOLD"
+    ]
+  },
+  {
+    "input": "~~HOLD~~",
+    "lines": [
+      "HOLD"
+    ]
+  },
+  {
+    "input": "a | b\n--- | ---\nHOLD | no",
+    "lines": []
+  },
+  {
+    "input": "a | b\n--- | ---\nno | HOLD",
+    "lines": []
+  },
+  {
+    "input": "> ```\n> HOLD\n> ```",
+    "lines": []
+  },
+  {
+    "input": "- ```\n  HOLD\n  ```",
+    "lines": []
+  },
+  {
+    "input": "***\nHOLD",
+    "lines": [
+      "HOLD"
+    ]
+  },
+  {
+    "input": "[HOLD][ref]\n\n[ref]: https://example.test",
+    "lines": [
+      "HOLD"
+    ]
+  },
+  {
+    "input": "<https://example.test/HOLD>",
+    "lines": [
+      "https://example.test/HOLD"
+    ]
+  },
+  {
+    "input": "&HOLD;",
+    "lines": [
+      "&HOLD;"
+    ]
+  },
+  {
+    "input": "HOLD&nbsp;please",
+    "lines": [
+      "HOLD please"
+    ]
+  },
+  {
+    "input": "\\HOLD",
+    "lines": [
+      "\\HOLD"
+    ]
+  },
+  {
+    "input": "# HOLD #",
+    "lines": [
+      "HOLD"
+    ]
+  },
+  {
+    "input": "HOLD\n\nrest",
+    "lines": [
+      "HOLD",
+      "rest"
+    ]
+  },
+  {
+    "input": "    - HOLD",
+    "lines": []
+  },
+  {
+    "input": ">     HOLD",
+    "lines": []
+  },
+  {
+    "input": "paragraph\n    HOLD",
+    "lines": [
+      "paragraph",
+      "HOLD"
+    ]
+  },
+  {
+    "input": "- item\n    HOLD",
+    "lines": [
+      "item",
+      "HOLD"
+    ]
+  },
+  {
+    "input": "- item\n\n      HOLD",
+    "lines": [
+      "item"
+    ]
+  },
+  {
+    "input": "![x](a_(b))HOLD",
+    "lines": [
+      "HOLD"
+    ]
+  },
+  {
+    "input": "<!-- comment -->HOLD",
+    "lines": []
+  },
+  {
+    "input": "HOLD",
+    "lines": [
+      "HOLD"
+    ]
+  },
+  {
+    "input": "**H**OLD",
+    "lines": [
+      "HOLD"
+    ]
+  },
+  {
+    "input": "H&#x4F;LD",
+    "lines": [
+      "HOLD"
+    ]
+  },
+  {
+    "input": "# Hello\n    HOLD",
+    "lines": [
+      "Hello"
+    ]
+  },
+  {
+    "input": "---\n    HOLD",
+    "lines": []
+  },
+  {
+    "input": "> text\n>     HOLD",
+    "lines": [
+      "text",
+      "HOLD"
+    ]
+  },
+  {
+    "input": "> - item\n>   - HOLD",
+    "lines": [
+      "item",
+      "HOLD"
+    ]
+  },
+  {
+    "input": "![x][ref]HOLD\n\n[ref]: https://example.test",
+    "lines": [
+      "HOLD"
+    ]
+  },
+  {
+    "input": "[^a]HOLD\n\n[^a]: note",
+    "lines": [
+      "HOLD",
+      "note"
+    ]
+  },
+  {
+    "input": "H&#79;LD",
+    "lines": [
+      "HOLD"
+    ]
+  },
+  {
+    "input": "H&#x4f;LD",
+    "lines": [
+      "HOLD"
+    ]
+  },
+  {
+    "input": "![x](img)HOLD",
+    "lines": [
+      "HOLD"
+    ]
+  },
+  {
+    "input": "~~HOLD~~!",
+    "lines": [
+      "HOLD!"
+    ]
+  },
+  {
+    "input": "<b></b>HOLD",
+    "lines": [
+      "HOLD"
+    ]
+  },
+  {
+    "input": "HOLD\nnext",
+    "lines": [
+      "HOLD",
+      "next"
+    ]
+  }
+]

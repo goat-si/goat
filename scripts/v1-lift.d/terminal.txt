@@ -12,8 +12,6 @@ apps/web/src/terminal/ghostty/renderer.browser.test.ts
 apps/web/src/terminal/ghostty/runtimeAbi.test.ts
 apps/web/src/terminal/ghostty/surfaceLinks.test.ts
 apps/web/src/components/terminalDrawerLayout.ts
-apps/web/src/components/terminal/closingTerminals.ts
-apps/web/src/components/terminal/closingTerminals.test.ts
 apps/web/src/components/terminal/terminalFontOptions.ts
 apps/web/src/components/terminal/terminalThemeColors.ts
 apps/web/src/components/terminal/terminalViewportUtils.ts

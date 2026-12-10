@@ -484,6 +484,15 @@ pub enum ExtRequest {
         questions: Vec<goat2_contracts::UserInputQuestion>,
         answer: ExtAnswer,
     },
+    /// Show a proposed plan and keep its review request open for the person.
+    ReviewPlan {
+        markdown: Option<String>,
+        fallback: String,
+        native_id: String,
+        summary: String,
+        questions: Vec<goat2_contracts::UserInputQuestion>,
+        answer: ExtAnswer,
+    },
     /// Record a proposed plan for the turn, then answer with `response` (xAI `exit_plan_mode`,
     /// v1 grok `adapter.ts:171-197`). Without `markdown` the plan is the last one captured in this
     /// turn (v1 `lastProposedPlanMarkdown`), else `fallback`.
@@ -704,6 +713,10 @@ pub trait AcpFlavor: Send + Sync + 'static {
     fn session_mode_for(&self, _mode: RuntimeMode, _modes: Option<&ModeState>) -> Option<String> {
         None
     }
+    /// Select an advertised session mode for Plan interaction.
+    fn plan_session_mode(&self, choices: &[(String, String)]) -> Option<String> {
+        crate::registry::modes::plan_mode(choices).map(str::to_owned)
+    }
     /// How the session mode for `mode` is written. The default writes [Self::session_mode_for]
     /// with `session/set_mode` when the agent offers it and it is not current.
     fn mode_write(&self, mode: RuntimeMode, context: &ModeContext<'_>) -> ModeWrite {
@@ -809,6 +822,16 @@ pub trait AcpFlavor: Send + Sync + 'static {
     /// finished `tool`'s result. The projector appends them to the row's output beside its text.
     fn tool_result_images(&self, _session_id: &str, _tool: &ToolState) -> Vec<Value> {
         Vec::new()
+    }
+    /// Workspace-aware variant of [Self::tool_result_images] for flavors whose native media tools
+    /// save files inside the thread's pinned workspace root (so reads stay strictly workspace-bound).
+    fn tool_result_images_in_workspace(
+        &self,
+        session_id: &str,
+        _workspace: Option<(&std::path::Path, &goat2_engine_api::tool_media::PinnedRoot)>,
+        tool: &ToolState,
+    ) -> Vec<Value> {
+        self.tool_result_images(session_id, tool)
     }
     /// v1 `extractSubagentUpdate`: a tool call that starts or reports an agent-native subagent.
     /// The driver projects it as a subagent instead of a tool.
@@ -1094,6 +1117,16 @@ pub trait AcpFlavor: Send + Sync + 'static {
     ) -> Option<crate::agents::antigravity_auth::AntigravityAuthConfig> {
         None
     }
+    /// Antigravity: effective credential storage (`SystemCli` vs `IsolatedProfile`).
+    fn antigravity_credential_storage(
+        &self,
+    ) -> crate::agents::antigravity_auth::AntigravityCredentialStorage {
+        crate::agents::antigravity_auth::AntigravityCredentialStorage::IsolatedProfile
+    }
+    /// Antigravity: the user's home directory when known (for syncing system CLI file tokens).
+    fn antigravity_user_home(&self) -> Option<PathBuf> {
+        None
+    }
     /// Grok: per-instance stored xAI API key store and in-app sign-in controller.
     fn grok_auth(&self) -> Option<Arc<crate::agents::grok_auth::GrokAuth>> {
         None
@@ -1165,6 +1198,8 @@ pub enum ObservedAccount {
         models: Vec<ServerProviderModel>,
         version: Option<String>,
         can_logout: bool,
+        email: Option<String>,
+        plan: Option<String>,
     },
     /// A session asked for sign-in.
     SignedOut,

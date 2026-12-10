@@ -1,0 +1,38 @@
+{
+  "name": "diff-invalid-entry",
+  "provider": "gitlab",
+  "rpc": {
+    "method": "pr.diff",
+    "params": {
+      "host": "{{host}}",
+      "repository": "team/repo",
+      "number": 7
+    },
+    "result": {
+      "patch": "diff --git a/a b/b\n--- a/a\n+++ b/b\n",
+      "truncated": true,
+      "nextCursor": null
+    }
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/diffs?per_page=30&page=1"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "old_path": 2
+          },
+          {
+            "old_path": "a",
+            "new_path": "b",
+            "too_large": true
+          }
+        ]
+      }
+    }
+  ]
+}

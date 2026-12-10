@@ -1,4 +1,4 @@
-//! emulate (parity with apps/browser-helper/src/tabExtraActions.ts) and pdf (the desktop's printPdf
+//! emulate (parity with the retired Node helper's tabExtraActions.ts) and pdf (the desktop's printPdf
 //! contract: refused when the page shows a secret or embeds a frame from another origin).
 
 use super::outcome::{dispatched_ok, lost_channel, ok_value, refused};
@@ -18,6 +18,25 @@ const PDF_MAX_BYTES: usize = 4 * 1024 * 1024;
 const FORCE_LAYOUT_FN: &str = "(function () { void document.documentElement.getBoundingClientRect(); void getComputedStyle(document.documentElement).content; return true; })";
 
 type State = Map<String, Value>;
+
+/// The `Emulation.setEmulatedMedia` params for `emulation` (None: no emulate change in force).
+/// Unset features take the Node helper's `DEFAULT_MEDIA` (tabExtraActions.ts), which are also
+/// Playwright's page defaults: light and no reduced motion. Every agent tab starts with them, so a
+/// page never follows the host desktop's theme (a dark Windows or macOS desktop otherwise serves
+/// `prefers-color-scheme: dark` to every headless page).
+pub(crate) fn media_params(emulation: Option<&State>) -> Value {
+    let pick = |key: &str, default: &str| {
+        emulation
+            .and_then(|e| e.get(key))
+            .and_then(Value::as_str)
+            .unwrap_or(default)
+            .to_owned()
+    };
+    json!({"media": "", "features": [
+        {"name": "prefers-color-scheme", "value": pick("colorScheme", "light")},
+        {"name": "prefers-reduced-motion", "value": pick("reducedMotion", "no-preference")},
+    ]})
+}
 
 /// The checked emulate request: Ok(None) for a reset, Ok(Some(state)) for a change.
 pub(crate) fn parse_emulation(raw: Option<&Value>) -> Result<Option<State>, ()> {
@@ -136,13 +155,7 @@ pub(crate) fn emulation_steps(
     if before.get("colorScheme") != after.get("colorScheme")
         || before.get("reducedMotion") != after.get("reducedMotion")
     {
-        steps.push((
-            "Emulation.setEmulatedMedia",
-            json!({"media": "", "features": [
-                {"name": "prefers-color-scheme", "value": after.get("colorScheme").cloned().unwrap_or(json!("light"))},
-                {"name": "prefers-reduced-motion", "value": after.get("reducedMotion").cloned().unwrap_or(json!("no-preference"))},
-            ]}),
-        ));
+        steps.push(("Emulation.setEmulatedMedia", media_params(Some(after))));
     }
     let offline = |s: &State| s.get("offline") == Some(&json!(true));
     let latency = |s: &State| s.get("latencyMs").and_then(Value::as_u64).unwrap_or(0);
@@ -269,29 +282,9 @@ async fn pdf(handle: &TabHandle, request: &Map<String, Value>) -> Value {
     printed
 }
 
-/// Puts back the media the tab emulates (or none) after the print-media check.
+/// Puts back the media the tab emulates (or the defaults) after the print-media check.
 async fn restore_media(handle: &TabHandle) -> Result<(), OpError> {
     let emulation = handle.with_tab(|t| t.emulation.clone()).flatten();
-    let feature = |name: &str, key: &str, default: &str| {
-        let value = emulation
-            .as_ref()
-            .and_then(|e| e.get(key))
-            .and_then(Value::as_str)
-            .unwrap_or(default)
-            .to_owned();
-        json!({"name": name, "value": value})
-    };
-    let features = if emulation
-        .as_ref()
-        .is_some_and(|e| e.contains_key("colorScheme") || e.contains_key("reducedMotion"))
-    {
-        json!([
-            feature("prefers-color-scheme", "colorScheme", "light"),
-            feature("prefers-reduced-motion", "reducedMotion", "no-preference")
-        ])
-    } else {
-        json!([])
-    };
     let deadline = Instant::now() + std::time::Duration::from_secs(5);
     handle
         .browser
@@ -299,7 +292,7 @@ async fn restore_media(handle: &TabHandle) -> Result<(), OpError> {
         .call(
             Some(&handle.session_id),
             "Emulation.setEmulatedMedia",
-            json!({"media": "", "features": features}),
+            media_params(emulation.as_ref()),
             deadline,
         )
         .await

@@ -53,6 +53,18 @@ pub(super) fn account_status(
             .map(str::trim)
             .filter(|k| !k.is_empty());
         auth.auth_type = kind.map(str::to_string);
+        auth.source = match kind {
+            Some("apiKey") => Some(goat2_contracts::ProviderAuthSource::ByokApiKey),
+            Some("amazonBedrock") => Some(goat2_contracts::ProviderAuthSource::CloudIam),
+            Some("chatgpt") => Some(goat2_contracts::ProviderAuthSource::SubscriptionOauth),
+            _ => None,
+        };
+        auth.plan_tier = a
+            .get("planType")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
         auth.label = match kind {
             Some("apiKey") => Some("OpenAI API Key".into()),
             Some("amazonBedrock") => Some("Amazon Bedrock".into()),
@@ -82,18 +94,7 @@ pub(super) fn account_status(
 }
 
 pub(super) fn auth(status: ServerProviderAuthStatus) -> ServerProviderAuth {
-    ServerProviderAuth {
-        status,
-        auth_type: None,
-        label: None,
-        email: None,
-        action: None,
-        can_logout: None,
-        subscription_sharing: None,
-        profile_id: None,
-        workspace_id: None,
-        endpoint: None,
-    }
+    ServerProviderAuth::with_status(status)
 }
 
 /// v1 `codexPlanLabel`.

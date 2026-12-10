@@ -1,0 +1,175 @@
+//! The public [HeadlessBrowser]: readiness, first-use install, policy and calls, served by the direct CDP
+//! backend.
+
+use super::*;
+use crate::direct_cdp::{DirectCdpConfig, DirectCdpTabPort};
+use goat2_contracts::screen_relay::ScreenBrowserPolicy;
+
+/// The host's headless agent browser: Chromium driven over CDP from Rust ([DirectCdpTabPort]). No browser
+/// process starts until the first tab is opened.
+pub struct HeadlessBrowser {
+    pub(super) inner: Arc<Inner>,
+}
+
+impl std::fmt::Debug for HeadlessBrowser {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HeadlessBrowser")
+            .field("readiness", &self.readiness())
+            .finish_non_exhaustive()
+    }
+}
+
+/// What serves the calls.
+pub(super) enum Backend {
+    Direct(DirectCdpTabPort),
+    /// In-process answers for the routing and install tests (scripted.rs).
+    #[cfg(test)]
+    Scripted(super::scripted::Scripted),
+}
+
+pub(super) struct Inner {
+    pub(super) config: HeadlessBrowserConfig,
+    pub(super) closed: AtomicBool,
+    /// The one-time headless browser install on first use (lazy_install.rs).
+    pub(super) lazy_install: LazyInstall,
+    pub(super) backend: Backend,
+}
+
+impl HeadlessBrowser {
+    /// The headless browser of `config`; the browser is found (or installed once) on the first open.
+    pub fn new(config: HeadlessBrowserConfig) -> Self {
+        let direct = DirectCdpTabPort::new(DirectCdpConfig::for_host(
+            config.executable_path.clone(),
+            config.chrome_headless_shell_dir.clone(),
+        ));
+        Self::build(config, Backend::Direct(direct))
+    }
+
+    #[cfg(test)]
+    pub(super) fn scripted(config: HeadlessBrowserConfig) -> Self {
+        Self::build(
+            config,
+            Backend::Scripted(super::scripted::Scripted::default()),
+        )
+    }
+
+    fn build(config: HeadlessBrowserConfig, backend: Backend) -> Self {
+        Self {
+            inner: Arc::new(Inner {
+                config,
+                closed: AtomicBool::new(false),
+                lazy_install: LazyInstall::new(),
+                backend,
+            }),
+        }
+    }
+
+    /// Installs a new agent browser policy (Track 6A-2): every request, connection and redirect reads it from
+    /// then on, and open tabs it no longer allows are closed at once.
+    pub async fn set_browser_policy(&self, policy: ScreenBrowserPolicy) {
+        match &self.inner.backend {
+            Backend::Direct(direct) => direct.set_browser_policy(policy).await,
+            #[cfg(test)]
+            Backend::Scripted(scripted) => scripted.set_browser_policy(policy),
+        }
+    }
+
+    /// Returns whether [Self::shutdown] has permanently closed this browser.
+    pub fn is_closed(&self) -> bool {
+        self.inner.closed.load(Ordering::SeqCst)
+    }
+
+    /// Fast synchronous readiness check for truthful `tabs_ready` reporting: `Unavailable` once shut down,
+    /// otherwise whether a browser is installed (checked on disk each time, so a browser installed later is
+    /// picked up without restarting the host).
+    pub fn readiness(&self) -> HeadlessReadiness {
+        if self.is_closed() {
+            return HeadlessReadiness::Unavailable;
+        }
+        match &self.inner.backend {
+            Backend::Direct(direct) => direct.readiness(),
+            #[cfg(test)]
+            Backend::Scripted(_) => {
+                if self.inner.browser_present() {
+                    HeadlessReadiness::Ready
+                } else {
+                    HeadlessReadiness::BrowserNotInstalled
+                }
+            }
+        }
+    }
+
+    /// Sends one tab request to the headless browser.
+    pub async fn send(
+        &self,
+        thread_key: &ScreenRelayThreadKey,
+        request: ScreenTabRequest,
+        deadline: Instant,
+    ) -> TabSend {
+        self.send_with_upload_roots(thread_key, request, deadline, &[])
+            .await
+    }
+
+    /// Sends one tab request with the authorized local upload roots (re-verified by the backend).
+    pub async fn send_with_upload_roots(
+        &self,
+        thread_key: &ScreenRelayThreadKey,
+        request: ScreenTabRequest,
+        deadline: Instant,
+        upload_roots: &[PathBuf],
+    ) -> TabSend {
+        if self.is_closed() {
+            return TabSend::Unavailable;
+        }
+        if Instant::now() >= deadline {
+            return TabSend::NotSent;
+        }
+        // First use on a host without a browser: install GOAT's headless browser once, then open.
+        if matches!(request, ScreenTabRequest::Open { .. })
+            && matches!(
+                self.inner.ensure_browser(deadline).await,
+                EnsureBrowser::Missing
+            )
+        {
+            return TabSend::Unavailable;
+        }
+        match &self.inner.backend {
+            Backend::Direct(direct) => {
+                direct
+                    .send(thread_key, request, deadline, upload_roots)
+                    .await
+            }
+            #[cfg(test)]
+            Backend::Scripted(scripted) => scripted.send(&self.inner.config, thread_key, request),
+        }
+    }
+
+    /// Closes every tab and the browser, and permanently closes this client so no later request starts
+    /// a browser again.
+    pub async fn shutdown(&self) {
+        self.inner.closed.store(true, Ordering::SeqCst);
+        match &self.inner.backend {
+            Backend::Direct(direct) => direct.shutdown().await,
+            #[cfg(test)]
+            Backend::Scripted(_) => {}
+        }
+    }
+
+    /// The scripted backend's call count (tests prove a request never reached the headless browser).
+    #[cfg(test)]
+    pub(super) fn scripted_calls(&self) -> usize {
+        match &self.inner.backend {
+            Backend::Scripted(scripted) => scripted.calls(),
+            Backend::Direct(_) => 0,
+        }
+    }
+
+    /// The policy the scripted backend last received.
+    #[cfg(test)]
+    pub(super) fn scripted_policy(&self) -> Option<ScreenBrowserPolicy> {
+        match &self.inner.backend {
+            Backend::Scripted(scripted) => scripted.policy(),
+            Backend::Direct(_) => None,
+        }
+    }
+}

@@ -6,9 +6,10 @@ import {
   recentFolderChips,
   resolveTerminalSheetFolder,
 } from "@goat2/client";
-import { AuthTerminalOperateScope, type EnvironmentId } from "@goat/contracts";
+import { AuthTerminalOperateScope, DEFAULT_RUNTIME_MODE, DEFAULT_PROVIDER_INTERACTION_MODE, ProjectId, ThreadId, type EnvironmentId } from "@goat/contracts";
+import { squashAtomCommandFailure } from "@goat/client-runtime/state/runtime";
 import { useNavigation } from "@react-navigation/native";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Pressable, ScrollView, TextInput, View } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
@@ -17,7 +18,11 @@ import { Button } from "../../components/ui/Button";
 import { Sheet } from "../../components/ui/Sheet";
 import { useSafeGT } from "../../i18n/safeGT";
 import { readEnvironmentScope } from "../../state/session";
-import { useProjects, useThreadShells } from "../../state/entities";
+import { useEnvironmentServerConfig, useProjects, useThreadShells } from "../../state/entities";
+import { useAtomCommand } from "../../state/use-atom-command";
+import { threadEnvironment } from "../../state/threads";
+import { buildModelOptions, resolveNewTaskModelSelection } from "../../lib/modelOptions";
+import { uuidv4 } from "../../lib/uuid";
 import { useWorkspaceEnvironments } from "../../state/workspace";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { openTerminalInThread } from "../terminal/openThreadTerminal";
@@ -27,7 +32,7 @@ import { useTerminalSummariesAcross } from "../terminal/useTerminalSummariesAcro
  * The phone's unified "+" sheet (Part 7 MUX-4): two named choices. New chat starts the usual new chat in one tap. New
  * terminal unfolds its machine (online first; offline ones are disabled) and folder (up to six recent ones, home, or a
  * typed path), both already filled in, so Open terminal is one more tap. Terminals run inside a chat on the host, so the
- * terminal joins the machine's most recent chat in that folder, else its most recent chat.
+ * terminal joins the machine's most recent chat in that folder, else its most recent chat, or creates an empty chat.
  */
 export function NewChatOrTerminalSheet(props: { readonly onNewChat: () => void; readonly onClose: () => void }) {
   const gt = useSafeGT();
@@ -38,6 +43,10 @@ export function NewChatOrTerminalSheet(props: { readonly onNewChat: () => void; 
   const border = themeVariables["--color-border"];
   const muted = themeVariables["--color-foreground-muted"];
   const [terminalOpen, setTerminalOpen] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const creatingRef = useRef(false);
+  const [creationError, setCreationError] = useState<string | null>(null);
+  const createThread = useAtomCommand(threadEnvironment.create, { reportFailure: false });
   const environments = useWorkspaceEnvironments();
   const chips = machineChips(
     environments.map((environment) => ({
@@ -48,6 +57,7 @@ export function NewChatOrTerminalSheet(props: { readonly onNewChat: () => void; 
   );
   const [pickedMachine, setPickedMachine] = useState<string | null>(null);
   const machineId = defaultMachineId(chips, pickedMachine);
+  const serverConfig = useEnvironmentServerConfig(machineId as EnvironmentId | null);
   const shells = useThreadShells();
   const projects = useProjects();
   const terminals = useTerminalSummariesAcross(machineId === null ? [] : [machineId as EnvironmentId]);
@@ -85,13 +95,11 @@ export function NewChatOrTerminalSheet(props: { readonly onNewChat: () => void; 
       ? gt("No machine is online.")
       : !canOperate
         ? gt("This connection cannot open terminals on this machine.")
-        : hostThread === null
-          ? gt("Start a chat on this machine first: terminals run inside a chat.")
-          : custom !== null && !custom.ok
+        : custom !== null && !custom.ok
             ? gt("Type a full folder path, starting with / or ~.")
             : homeRelative && cdCommand === null
-              ? gt("Folders under ~ can use letters, numbers, dots, dashes and slashes. Type a full path for others.")
-              : cwd === null
+              ? gt("Type a full folder path, starting with / or ~.")
+              : cwd === null && hostThread !== null
                 ? gt("This chat has no folder yet. Pick a recent folder or type a full path.")
                 : null;
 
@@ -215,21 +223,47 @@ export function NewChatOrTerminalSheet(props: { readonly onNewChat: () => void; 
               onChangeText={setCustomFolder}
               style={{ height: 44, borderRadius: 10, borderWidth: 1, borderColor: border, paddingHorizontal: 12, color: ink }}
             />
-            {blocked !== null ? <Text style={{ color: muted, fontSize: 13 }}>{blocked}</Text> : null}
+            {blocked !== null || creationError !== null ? <Text style={{ color: muted, fontSize: 13 }}>{blocked ?? creationError}</Text> : null}
             <Button
               tone="primary"
-              label={gt("Open terminal")}
-              disabled={blocked !== null}
-              onPress={() => {
-                if (blocked !== null || hostThread === null || cwd === null) return;
+              label={creating ? gt("Opening terminal…") : gt("Open terminal")}
+              disabled={blocked !== null || creating}
+              onPress={async () => {
+                if (blocked !== null || creatingRef.current || machineId === null) return;
+                let targetId = hostThread?.id;
+                const targetCwd = cwd ?? (homeRelative ? "/" : folder);
+                if (targetId === undefined) {
+                  creatingRef.current = true;
+                  setCreating(true);
+                  setCreationError(null);
+                  const createFolderThread = async () => {
+                    const modelSelection = resolveNewTaskModelSelection({ draftSelection: null, projectDefaultSelection: null, stickySelection: null, modelOptions: buildModelOptions(serverConfig, null, undefined, null) });
+                    if (modelSelection === null) throw new Error(gt("No models available"));
+                    const result = await createThread({ environmentId: machineId as EnvironmentId, input: { threadId: ThreadId.make(uuidv4()), projectId: ProjectId.make(`goat2-folder:${targetCwd}`), title: gt("New chat"), modelSelection, runtimeMode: DEFAULT_RUNTIME_MODE, interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE, branch: null, worktreePath: null, creationSource: "mobile" } });
+                    if (result._tag === "Failure") throw squashAtomCommandFailure(result);
+                    if (!result.value.threadId) throw new Error(gt("An error occurred."));
+                    return result.value.threadId;
+                  };
+                  const created = await createFolderThread().then(
+                    (threadId) => ({ ok: true as const, threadId }),
+                    (error: unknown) => ({ ok: false as const, error }),
+                  );
+                  creatingRef.current = false;
+                  setCreating(false);
+                  if (!created.ok) {
+                    setCreationError(created.error instanceof Error ? created.error.message : gt("An error occurred."));
+                    return;
+                  }
+                  targetId = created.threadId;
+                }
                 props.onClose();
                 openTerminalInThread(navigation as never, {
-                  environmentId: hostThread.environmentId,
-                  threadId: hostThread.id,
-                  cwd,
+                  environmentId: machineId as EnvironmentId,
+                  threadId: targetId,
+                  cwd: targetCwd,
                   ...(cdCommand === null ? {} : { initialInput: cdCommand }),
                   listedTerminalIds: terminals
-                    .filter((entry) => entry.summary.threadId === hostThread.id)
+                    .filter((entry) => entry.summary.threadId === targetId)
                     .map((entry) => entry.summary.terminalId),
                 });
               }}

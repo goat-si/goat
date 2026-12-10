@@ -1,9 +1,10 @@
+// Moved to @goat2/client (Cut 2C): apps/mobile imports it from there; v1 callers keep this path.
+export * from "@goat2/client/mobile-pairing-link";
+import { MOBILE_PAIRING_URL_PARAM } from "@goat2/client/mobile-pairing-link";
+import { PRODUCTION_SCHEME } from "@goat2/client/mobile-app-identity";
 import { parseUrl } from "./parseUrl.ts";
-import { PRODUCTION_SCHEME } from "./mobileAppIdentity.ts";
 
-/** Query parameter of a `goat2://pair` link that carries the server's pairing URL. */
-export const MOBILE_PAIRING_URL_PARAM = "pairingUrl";
-
+// Only v1 tests call these, so they stay with v1 instead of shipping in @goat2/client without a caller.
 /** Every GOAT 2 channel scheme, plus legacy GOAT 1 and T3 Code schemes that older servers printed. */
 const PAIRING_APP_LINK_PROTOCOL = /^(?:goat2?|t3code)(?:-[a-z]+)?:$/; // goat-rename: legacy
 

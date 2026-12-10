@@ -1,4 +1,4 @@
-import type { StandingInstructionsBlock } from "@goat/shared/standingInstructions";
+import type { StandingInstructionsBlock } from "@goat2/client/standing-instructions";
 import { useState } from "react";
 import { Pressable, View } from "react-native";
 

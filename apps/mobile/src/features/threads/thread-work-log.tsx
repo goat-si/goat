@@ -66,13 +66,10 @@ import { useReasoningText } from "../../state/entities";
 import { environmentThreadDetails, threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useFormattingLocale } from "../../i18n/I18nProvider";
-import { toolActivityFaviconUrl } from "@goat/shared/favicon";
+import { toolActivityFaviconUrl } from "@goat2/client/favicon";
 import { isJavaScriptReplTool } from "@goat/shared/toolActivity";
 import {
-  computerUseAppName,
-  computerUseAppToolIcon,
   computerUseDisplayInput,
-  computerUseObservedApp,
   computerUseRun,
   hasComputerUseHistory,
 } from "@goat/client-runtime/work-log/computer-use";
@@ -106,18 +103,21 @@ import {
   type ThreadWorkGroupScrollPosition,
 } from "./thread-feed-live-follow";
 import {
-  liveThoughtLine,
   resolveWorkEntryToolPresentation,
   toolGroupAction,
-  type ToolGroupSummaryKind,
   workEntryViewedImagePath,
 } from "@goat/client-runtime/work-log/presentation";
-import { resolveWorkGroupScrollAnchor } from "@goat/client-runtime/work-log/scroll-anchor";
-import { workEntryToolSummary } from "@goat/client-runtime/work-log/tool-presentation";
 import {
+  computerUseAppName,
+  computerUseAppToolIcon,
+  computerUseObservedApp,
   fileChangeLineCounts,
+  liveThoughtLine,
+  resolveWorkGroupScrollAnchor,
+  type ToolGroupSummaryKind,
+  workEntryToolSummary,
   type WorkLogLineCounts,
-} from "@goat/client-runtime/work-log/line-counts";
+} from "@goat2/client/work-log";
 import { PullRequestDiffStats } from "../pull-requests/PullRequestPresentation";
 import { notificationChildThreadId } from "@goat/client-runtime/state/thread-execution";
 import type { MarkdownImageRenderer } from "../../native/SelectableMarkdownText";

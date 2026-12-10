@@ -201,7 +201,14 @@ async fn a_rendered_frame_carries_the_frame_policy_for_its_exact_shell_and_no_co
         h.get("access-control-allow-origin").is_none(),
         "no CORS on a frame"
     );
-    assert_eq!(page.text().await.unwrap(), "<!doctype html><p>hi</p>");
+    // The frame carries the egress lockdown right after the doctype, then the artifact body.
+    assert_eq!(
+        page.text().await.unwrap(),
+        format!(
+            "<!doctype html>{}<p>hi</p>",
+            goat2_host_assets::artifact_render::egress_lockdown_bootstrap()
+        )
+    );
     // Even a cross-origin read of the frame gets no CORS grant.
     let read = live
         .http

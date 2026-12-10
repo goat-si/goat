@@ -1,5 +1,7 @@
 import {
+  BUILTIN_SKILL_SCOPE,
   EnvironmentId,
+  GOAT_SKILL_SCOPE,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -254,6 +256,12 @@ describe("GOAT skills", () => {
       }),
     ).toBe("goat");
     expect(resolveProviderSkillSourceKind({ ...goatSkill, scope: "user" })).toBe("personal");
+  });
+
+  it("reads the contract's GOAT and built-in skill scopes (@goat2/client keeps its own copies)", () => {
+    const path = "/home/me/skills/x/SKILL.md";
+    expect(resolveProviderSkillSourceKind({ path, scope: GOAT_SKILL_SCOPE })).toBe("goat");
+    expect(resolveProviderSkillSourceKind({ path, scope: BUILTIN_SKILL_SCOPE })).toBe("builtin");
   });
 
   it("drops a provider's own skill in the goat: namespace and keeps GOAT's", () => {

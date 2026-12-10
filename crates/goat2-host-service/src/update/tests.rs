@@ -172,6 +172,49 @@ fn update_stages_the_whole_server_archive_folder() {
     assert_eq!(stage.version().unwrap(), "7");
 }
 
+/// An older archive may contain the retired helper; switching to a new version without it
+/// leaves the old version intact and does not carry its files into the active version.
+#[test]
+fn update_accepts_old_and_new_archives_across_browser_helper_retirement() {
+    let dir = tempfile::tempdir().unwrap();
+    let versions = dir.path().join("versions");
+    let bin = dir.path().join("bin");
+    let old_archive = dir.path().join("old.tar.gz");
+    server_archive_with(&old_archive, "7", &[], |stem| {
+        let helper = stem.join("browser-helper/dist/main.js");
+        fs::create_dir_all(helper.parent().unwrap()).unwrap();
+        fs::write(helper, b"old helper").unwrap();
+    });
+    let old = stage_archive(
+        &versions,
+        &old_archive,
+        Some(&digest(&old_archive).unwrap()),
+    )
+    .unwrap();
+    let old_target = publish_version(&old, &versions, "7").unwrap();
+    assert!(old_target.join("browser-helper/dist/main.js").is_file());
+    switch_launchers(dir.path(), &bin, &old_target).unwrap();
+
+    let new = stage_server_archive(
+        dir.path(),
+        "8",
+        &[
+            "browser-helper/package.json",
+            "browser-helper/dist/main.js",
+            "browser-helper/node_modules/",
+        ],
+    )
+    .unwrap();
+    let new_target = publish_version(&new, &versions, "8").unwrap();
+    switch_launchers(dir.path(), &bin, &new_target).unwrap();
+    assert!(!new_target.join("browser-helper").exists());
+    assert_eq!(
+        fs::canonicalize(bin.join("goat2-host")).unwrap(),
+        fs::canonicalize(new_target.join("goat2-host")).unwrap()
+    );
+    assert!(old_target.join("browser-helper/dist/main.js").is_file());
+}
+
 /// The bundled Node must run here before the version is used (install-goat2-server.sh runs
 /// `node/bin/node --version`): a Node that does not run on this machine is refused, naming it.
 #[cfg(target_os = "linux")]

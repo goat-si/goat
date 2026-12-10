@@ -7,8 +7,6 @@
  * its key in the same commit.
  */
 export const OS_SIDE_EFFECT_ALLOWLIST: Readonly<Record<string, { readonly maxMatches: number; readonly rules: string; readonly reason: string }>> = {
-  "apps/browser-helper/src/contextEgressGuard.ts": { maxMatches: 1, rules: "OS-LISTEN", reason: "host classification in the egress guard (blocks 0.0.0.0 as a destination), not a bind" },
-  "apps/browser-helper/src/egressPolicy.ts": { maxMatches: 1, rules: "OS-LISTEN", reason: "CIDR table of blocked egress ranges, not a bind; the SOCKS proxy listens on 127.0.0.1 only" },
   "apps/desktop/native/computer-use-helper/main.swift": { maxMatches: 2, rules: "OS-TCC", reason: "AXIsProcessTrustedWithOptions / CGRequestScreenCaptureAccess run only for an explicit request with prompt=true (the person's Settings permission button); every probe passes prompt=false" },
   "apps/desktop/native/passkey-helper/main.swift": { maxMatches: 1, rules: "OS-FOCUS", reason: "OPEN (docs/backlog/P2.md 'Passkey helper takes focus'): activates to show the system passkey sheet for a WebAuthn ceremony a page started; not yet tied to a person's gesture" },
   "apps/desktop/scripts/sign-macos-ad-hoc.ts": { maxMatches: 1, rules: "OS-KEYCHAIN", reason: "developer build script (security find-identity lists signing identities), never shipped or run by the app" },
@@ -45,6 +43,7 @@ export const OS_SIDE_EFFECT_ALLOWLIST: Readonly<Record<string, { readonly maxMat
   "crates/goat2-host-cua/src/cua/manifest.rs": { maxMatches: 3, rules: "OS-ELEVATE", reason: "computer-use denylist of credential and elevation prompts (sudo, pkexec, runas.exe), not calls" },
   "crates/goat2-host-cua/src/cua/permissions/macos_diagnostics.rs": { maxMatches: 2, rules: "OS-TCC", reason: "AEDeterminePermissionToAutomateTarget with askUserIfNeeded=false: a non-prompting Automation preflight" },
   "crates/goat2-host-device/src/device/actions.rs": { maxMatches: 5, rules: "OS-DEVTOOLS", reason: "xcrun simctl for a device action the person or an allowed agent tool started" },
+  "crates/goat2-host-device/src/device/emulator_idle.rs": { maxMatches: 1, rules: "OS-DEVTOOLS", reason: "xcrun simctl shutdown of an idle simulator GOAT itself booted (booted_by record, still listed by simctl discovery, so the developer tools are installed), only while the device hub is stopped" },
   "crates/goat2-host-device/src/device/operations.rs": { maxMatches: 3, rules: "OS-DEVTOOLS", reason: "xcrun simctl for a device action the person or an allowed agent tool started" },
   "crates/goat2-host-device/src/device/toolchain.rs": { maxMatches: 2, rules: "OS-DEVTOOLS", reason: "PATH lookup of xcrun for diagnostics; never runs it" },
   "crates/goat2-host-kit/src/keep_awake.rs": { maxMatches: 4, rules: "OS-SLEEP", reason: "keep-awake inhibitor only while the person's keep-awake setting is on and work runs; bound to the host's pid, released 60 s after work ends, on disable and on shutdown" },

@@ -1,9 +1,9 @@
-//! The flag's wiring: `GOAT2_HEADLESS_CDP_DIRECT=1` hosts build `BrowserHelperClient::new_direct`, and the
-//! fallback port routes headless tab calls through it to the direct backend (no Node child).
+//! The host's headless browser is the direct backend: it starts no browser until a tab opens, and the fallback
+//! port routes headless tab calls, live frames and policy pushes through it.
 
 use super::test_support::Server;
-use crate::screen::browser_helper::{
-    BrowserHelperClient, BrowserHelperConfig, BrowserHelperReadiness, FallbackTabPort,
+use crate::screen::headless_browser::{
+    FallbackTabPort, HeadlessBrowser, HeadlessBrowserConfig, HeadlessReadiness,
 };
 use crate::screen::relay::{TabPort, TabRelay, TabSend};
 use goat2_contracts::ThreadId;
@@ -13,25 +13,24 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::time::Instant;
 
-#[test]
-fn the_flag_is_on_only_for_one() {
-    use std::ffi::OsStr;
-    assert!(super::direct_enabled(Some(OsStr::new("1"))));
-    for off in ["0", "", "true", "yes"] {
-        assert!(!super::direct_enabled(Some(OsStr::new(off))), "{off}");
-    }
-    assert!(!super::direct_enabled(None));
-}
-
-#[test]
-fn the_direct_config_starts_no_helper_child() {
+#[tokio::test]
+async fn a_host_browser_starts_nothing_until_a_tab_opens_and_closes_for_good() {
     let data = std::env::temp_dir().join("goat2-direct-cdp-config-test");
-    let config = BrowserHelperConfig::for_direct_cdp(&data).unwrap();
-    assert!(config.program.as_os_str().is_empty());
-    assert!(config.args.is_empty());
+    let config = HeadlessBrowserConfig::from_vars(None, None, None, &data).expect("on");
     assert!(config.chrome_headless_shell_dir.is_some());
-    let client = BrowserHelperClient::new_direct(config);
-    assert!(client.is_direct());
+    let client = HeadlessBrowser::new(config);
+    assert!(!client.is_closed());
+    client.shutdown().await;
+    assert!(client.is_closed());
+    assert_eq!(client.readiness(), HeadlessReadiness::Unavailable);
+    let thread = goat2_contracts::screen_relay::ScreenRelayThreadKey::new("env:t1").unwrap();
+    let open: ScreenTabRequest =
+        serde_json::from_value(json!({"op": "open", "url": "https://example.com/"})).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    assert!(matches!(
+        client.send(&thread, open, deadline).await,
+        TabSend::Unavailable
+    ));
 }
 
 #[tokio::test]
@@ -41,14 +40,14 @@ async fn the_fallback_port_routes_headless_calls_to_the_direct_backend() {
         return;
     }
     let data = std::env::temp_dir().join("goat2-direct-cdp-wiring-test");
-    let client = Arc::new(BrowserHelperClient::new_direct(
-        BrowserHelperConfig::for_direct_cdp(&data).unwrap(),
+    let client = Arc::new(HeadlessBrowser::new(
+        HeadlessBrowserConfig::from_vars(None, None, None, &data).expect("on"),
     ));
     let relay = TabRelay::new().disabled();
     relay.set_environment("env".to_owned());
     let port = FallbackTabPort::new(Arc::new(relay), Some(client.clone()));
     assert!(port.enabled());
-    assert_eq!(client.readiness(), BrowserHelperReadiness::Ready);
+    assert_eq!(client.readiness(), HeadlessReadiness::Ready);
     let server = Server::start(Arc::new(|_| {
         (
             "text/html".to_owned(),
@@ -71,6 +70,18 @@ async fn the_fallback_port_routes_headless_calls_to_the_direct_backend() {
     };
     assert_eq!(value.unwrap().as_value()["title"], "Wired");
     assert_eq!(tab.thread_id.as_str(), "env:t1");
+    // The host's live view reaches the direct backend through the fallback port too.
+    let frame: ScreenTabRequest =
+        serde_json::from_value(json!({"op": "live_frame", "tabRef": tab, "maxWidth": 320}))
+            .unwrap();
+    let TabSend::Answered(ScreenTabOutcome::Ok {
+        value: Some(frame), ..
+    }) = port.send(&thread, frame, deadline).await
+    else {
+        panic!("live_frame was not served");
+    };
+    assert_eq!(frame.as_value()["mimeType"], "image/jpeg");
+    assert_eq!(frame.as_value()["width"], 320);
     // A named-profile open and secret fills never reach the headless backend (the fallback refuses them).
     let named: ScreenTabRequest = serde_json::from_value(json!({"op": "open_with_profile", "url": server.url("/"), "profile": {"profileId": "work"}})).unwrap();
     assert!(matches!(
@@ -94,8 +105,5 @@ async fn the_fallback_port_routes_headless_calls_to_the_direct_backend() {
     );
     port.shutdown().await;
     assert!(client.is_closed());
-    assert_eq!(
-        client.readiness(),
-        BrowserHelperReadiness::HelperUnavailable
-    );
+    assert_eq!(client.readiness(), HeadlessReadiness::Unavailable);
 }

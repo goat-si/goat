@@ -75,6 +75,8 @@ fn sanitize_probe(mut probe: ProviderProbeResult) -> ProviderProbeResult {
     probe.auth.profile_id = trim_non_empty_opt(probe.auth.profile_id);
     probe.auth.workspace_id = trim_non_empty_opt(probe.auth.workspace_id);
     probe.auth.endpoint = trim_non_empty_opt(probe.auth.endpoint);
+    probe.auth.plan_tier = trim_non_empty_opt(probe.auth.plan_tier);
+    probe.catalog_fetched_at = trim_non_empty_opt(probe.catalog_fetched_at);
     for model in &mut probe.models {
         model.short_name = trim_non_empty_opt(model.short_name.take());
         model.sub_provider = trim_non_empty_opt(model.sub_provider.take());
@@ -85,33 +87,37 @@ fn sanitize_probe(mut probe: ProviderProbeResult) -> ProviderProbeResult {
                 .collect();
             model.aliases = (!cleaned.is_empty()).then_some(cleaned);
         }
-        if let Some(caps) = model.capabilities.as_mut()
-            && let Some(descriptors) = caps.option_descriptors.as_mut()
-        {
-            for descriptor in descriptors {
-                match descriptor {
-                    goat2_contracts::ProviderOptionDescriptor::Select {
-                        description,
-                        options,
-                        current_value,
-                        prompt_injected_values,
-                        ..
-                    } => {
-                        *description = trim_non_empty_opt(description.take());
-                        *current_value = trim_non_empty_opt(current_value.take());
-                        for choice in options {
-                            choice.description = trim_non_empty_opt(choice.description.take());
+        if let Some(caps) = model.capabilities.as_mut() {
+            caps.retirement_at = trim_non_empty_opt(caps.retirement_at.take());
+            caps.upgrade_target_slug = trim_non_empty_opt(caps.upgrade_target_slug.take());
+            if let Some(descriptors) = caps.option_descriptors.as_mut() {
+                for descriptor in descriptors {
+                    match descriptor {
+                        goat2_contracts::ProviderOptionDescriptor::Select {
+                            description,
+                            options,
+                            current_value,
+                            prompt_injected_values,
+                            ..
+                        } => {
+                            *description = trim_non_empty_opt(description.take());
+                            *current_value = trim_non_empty_opt(current_value.take());
+                            for choice in options {
+                                choice.description = trim_non_empty_opt(choice.description.take());
+                            }
+                            if let Some(values) = prompt_injected_values.take() {
+                                let cleaned: Vec<String> = values
+                                    .into_iter()
+                                    .filter_map(|value| trim_non_empty_opt(Some(value)))
+                                    .collect();
+                                *prompt_injected_values = (!cleaned.is_empty()).then_some(cleaned);
+                            }
                         }
-                        if let Some(values) = prompt_injected_values.take() {
-                            let cleaned: Vec<String> = values
-                                .into_iter()
-                                .filter_map(|value| trim_non_empty_opt(Some(value)))
-                                .collect();
-                            *prompt_injected_values = (!cleaned.is_empty()).then_some(cleaned);
+                        goat2_contracts::ProviderOptionDescriptor::Boolean {
+                            description, ..
+                        } => {
+                            *description = trim_non_empty_opt(description.take());
                         }
-                    }
-                    goat2_contracts::ProviderOptionDescriptor::Boolean { description, .. } => {
-                        *description = trim_non_empty_opt(description.take());
                     }
                 }
             }
@@ -148,11 +154,15 @@ fn short_secret(name: &str, value: &str) -> Option<String> {
 }
 
 mod auth;
+pub mod binary_identity;
+pub mod capability_manifest;
+pub mod catalog_cache;
 mod entries;
 pub mod install_recipes;
 mod instances;
 mod launch;
 mod lifecycle;
+pub mod mcp_list;
 mod refresh;
 pub mod routes;
 pub mod settings;
@@ -359,6 +369,7 @@ fn install_known(probe: &ProviderProbeResult) -> Option<bool> {
 /// The row of a GOAT-decided slot switched off because the provider is not installed here:
 /// off (`disabled`), and known missing (`installed: false`, `cli: missing`), unlike the
 /// placeholder of a slot the person switched off, whose install state is unknown.
+/// Keeps any driver fallback models as non-selectable catalog metadata instead of wiping them.
 fn not_installed_row(mut probe: ProviderProbeResult) -> ProviderProbeResult {
     probe.status = ServerProviderState::Disabled;
     probe.installed = false;
@@ -366,8 +377,11 @@ fn not_installed_row(mut probe: ProviderProbeResult) -> ProviderProbeResult {
     probe.version = None;
     probe.installed_version = None;
     probe.binary_path = None;
-    probe.models.clear();
+    if !probe.models.is_empty() && probe.catalog_freshness.is_none() {
+        probe.catalog_freshness = Some(goat2_contracts::CatalogFreshness::CuratedFallback);
+    }
     probe.auth = unknown_auth();
+    probe.auth.login_state = Some(goat2_contracts::ProviderLoginState::NotInstalled);
     if probe.message.as_deref().is_none_or(str::is_empty) {
         probe.message = Some(NOT_INSTALLED.to_owned());
     }
@@ -452,6 +466,16 @@ pub struct State {
     /// Per instance, the host's machine-wide skill scan, kept apart from the driver's own list so
     /// a cwd snapshot inheriting the machine list never revives an older scan.
     host_skills: HashMap<String, Vec<goat2_contracts::ServerProviderSkill>>,
+    /// Active auth-transition barrier counts per provider instance: while > 0, new and queued
+    /// turns for that instance wait before starting a session.
+    auth_barriers: HashMap<String, usize>,
+    /// Sign-in flows `(instance_id, flow_id)` currently holding an auth-transition barrier.
+    auth_flow_barriers: std::collections::HashSet<(String, String)>,
+    /// Instances whose external account switch/sign-out still has sessions that failed to stop
+    /// before deadline: keeps admission blocked and retries session recycling on subsequent probes.
+    pending_session_recycle: std::collections::HashSet<String>,
+    /// Durable per-instance model catalog cache on disk (`provider-catalog-cache.json`).
+    catalog_cache: catalog_cache::ProviderCatalogCache,
 }
 
 #[derive(Clone)]
@@ -488,12 +512,17 @@ pub struct Providers {
     /// Installs this host runs with a vendor's installer for drivers that do not install
     /// themselves ([install_recipes]).
     recipe_installs: Arc<install_recipes::RecipeInstalls>,
+    /// Serializes per-flow auth-barrier acquisition and release so concurrent responses cannot
+    /// bypass an in-progress session stop.
+    auth_barrier_gate: tokio::sync::Mutex<()>,
     /// Recipes are used only when the host enabled them (real engines; never with stand-ins).
     install_recipes_enabled: std::sync::atomic::AtomicBool,
     /// Driver -> npm prefix of a CLI this host installed itself ([lifecycle::MANAGED_FILE]), and
     /// where that record is kept.
     managed: Mutex<BTreeMap<String, PathBuf>>,
     managed_path: PathBuf,
+    /// Serializes writes to `<dataDir>/provider-catalog-cache.json` across concurrent probe tasks.
+    catalog_cache_writer: tokio::sync::Mutex<()>,
     /// Per driver: admission of an install or a removal, one at a time ([lifecycle]), and the
     /// drivers whose CLI is being removed (an install waits for none and is refused meanwhile).
     lifecycle_gates: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
@@ -591,6 +620,7 @@ impl Providers {
                 &data_dir.join(lifecycle::MANAGED_FILE),
             )),
             managed_path: data_dir.join(lifecycle::MANAGED_FILE),
+            catalog_cache_writer: tokio::sync::Mutex::new(()),
             lifecycle_gates: Mutex::default(),
             removing: Mutex::default(),
             homes: data_dir.join(HOMES),
@@ -618,6 +648,10 @@ impl Providers {
                 secrets,
                 settings_version: 0,
                 host_skills: HashMap::new(),
+                auth_barriers: HashMap::new(),
+                auth_flow_barriers: std::collections::HashSet::new(),
+                pending_session_recycle: std::collections::HashSet::new(),
+                catalog_cache: catalog_cache::ProviderCatalogCache::open(data_dir),
             }),
             writer: Mutex::new(()),
             list: watch::channel(None).0,
@@ -625,6 +659,7 @@ impl Providers {
             routes: Mutex::new(routes::RouteTable::default()),
             routes_version: watch::channel(0).0,
             recipe_installs: Arc::default(),
+            auth_barrier_gate: tokio::sync::Mutex::new(()),
             install_recipes_enabled: std::sync::atomic::AtomicBool::new(false),
         }
     }
@@ -805,7 +840,13 @@ impl Providers {
             return None;
         }
         list.iter()
-            .find(|e| !same(e, own) && catalogs(e))
+            .find(|e| {
+                !same(e, own)
+                    && e.enabled
+                    && e.probe.installed
+                    && e.probe.status == ServerProviderState::Ready
+                    && catalogs(e)
+            })
             .map(|e| e.instance_id.to_string())
     }
 

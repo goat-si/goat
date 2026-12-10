@@ -3,7 +3,7 @@ import {
   downscalableImageMimeType,
   fitImageAttachmentSize,
 } from "@goat2/client/image-attachment-size";
-import { IMAGE_DIMENSIONS_HEADER_BYTES, readImageDimensions } from "@goat/shared/imageDimensions";
+import { IMAGE_DIMENSIONS_HEADER_BYTES, readImageDimensions } from "@goat2/client/image-dimensions";
 import { estimateBase64ByteSize } from "./base64";
 
 const PHOTO_JPEG_QUALITY = 0.85;

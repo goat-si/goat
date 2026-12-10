@@ -1,0 +1,67 @@
+{
+  "name": "review-inline",
+  "provider": "gitlab",
+  "rpc": {
+    "method": "pr.submit_review",
+    "params": {
+      "host": "{{host}}",
+      "repository": "team/repo",
+      "number": 7,
+      "verdict": "comment",
+      "body": "",
+      "comments": [
+        {
+          "path": "a.rs",
+          "position": {
+            "kind": "added",
+            "newLine": 5
+          },
+          "body": "line comment"
+        }
+      ]
+    },
+    "result": {}
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7"
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "diff_refs": {
+            "base_sha": "base",
+            "head_sha": "head",
+            "start_sha": "start"
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/discussions",
+        "json": {
+          "body": "line comment",
+          "position": {
+            "base_sha": "base",
+            "head_sha": "head",
+            "start_sha": "start",
+            "position_type": "text",
+            "old_path": "a.rs",
+            "new_path": "a.rs",
+            "new_line": 5
+          }
+        }
+      },
+      "response": {
+        "status": 201,
+        "json": {
+          "id": "discuss"
+        }
+      }
+    }
+  ]
+}

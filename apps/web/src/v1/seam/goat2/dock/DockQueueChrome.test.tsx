@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { PROTECTED_SECRET_ARM_DELAY_MS } from "@goat2/client";
 import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -20,6 +21,7 @@ let root: Root | null = null;
 let container: HTMLDivElement | null = null;
 
 afterEach(() => {
+  vi.useRealTimers();
   setWebLocaleForTest(null);
   resetKeptRequestDocksForTests();
   if (root) {
@@ -102,6 +104,15 @@ function mountDock(props: {
   return { state, resolved, container, rerender: renderWith };
 }
 
+/** A sensitive handoff's actions stay disabled for the clickjacking arming delay (#5152). */
+function armProtectedActions(button: HTMLButtonElement) {
+  expect(button.disabled).toBe(true);
+  act(() => {
+    vi.advanceTimersByTime(PROTECTED_SECRET_ARM_DELAY_MS);
+  });
+  expect(button.disabled).toBe(false);
+}
+
 describe("DockQueueChrome pager expand-all, deferral, and remote machine routing", () => {
   it("toggles between 1/N pager and Show all stack, and supports Not now + typing deferral without stealing focus", async () => {
     const approvalA = item("t-1", "r1", "it-a", T, {
@@ -169,6 +180,7 @@ describe("DockQueueChrome pager expand-all, deferral, and remote machine routing
   });
 
   it("forwards explicit machine on remote answerSecretRequest and handoffTakeOver commands", async () => {
+    vi.useFakeTimers();
     const answerSecretRequest = vi.fn<HostClient["answerSecretRequest"]>().mockResolvedValue({ ok: true, value: {} } as CommandResult);
     const handoffTakeOver = vi.fn<HostClient["handoffTakeOver"]>().mockResolvedValue({ ok: true, value: {} } as CommandResult);
     const remoteMachine = { nodeId: "peer-remote", name: "Mac Studio" };
@@ -235,6 +247,7 @@ describe("DockQueueChrome pager expand-all, deferral, and remote machine routing
       (b) => /take over/i.test(b.textContent ?? ""),
     );
     expect(takeOverBtn).toBeDefined();
+    armProtectedActions(takeOverBtn!);
     await act(async () => {
       takeOverBtn?.click();
     });
@@ -246,6 +259,7 @@ describe("DockQueueChrome pager expand-all, deferral, and remote machine routing
   });
 
   it("surfaces real host errors from handoffTakeOver without swallowing (X-P0-1)", async () => {
+    vi.useFakeTimers();
     const handoffTakeOver = vi.fn<HostClient["handoffTakeOver"]>().mockResolvedValue({
       ok: false,
       error: { code: "request_not_found", message: "Handoff request already closed" },
@@ -276,6 +290,7 @@ describe("DockQueueChrome pager expand-all, deferral, and remote machine routing
     });
     const takeOverBtn = host.querySelector<HTMLButtonElement>("[data-handoff-take-over]");
     expect(takeOverBtn).not.toBeNull();
+    armProtectedActions(takeOverBtn!);
     await act(async () => {
       takeOverBtn?.click();
     });

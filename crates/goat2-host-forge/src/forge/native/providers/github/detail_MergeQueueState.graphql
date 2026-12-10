@@ -1,0 +1,1 @@
+query MergeQueueState($owner:String!$name:String!$number:Int!){goatRateLimit:rateLimit{cost} repository(owner:$owner name:$name){autoMergeAllowed pullRequest(number:$number){id headRefOid isMergeQueueEnabled mergeQueueEntry{state}}}}
