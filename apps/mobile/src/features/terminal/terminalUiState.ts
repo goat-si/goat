@@ -11,6 +11,9 @@ export interface TerminalUiStateTarget {
   readonly terminalId: string;
 }
 
+/** Terminals whose last grid is remembered for the next spawn or reopen; the least recently sized go first. */
+export const MAX_CACHED_TERMINAL_GRID_SIZES = 64;
+
 const terminalGridSizeCache = new Map<string, TerminalGridSize>();
 
 function terminalUiStateKey(target: TerminalUiStateTarget): string {
@@ -29,7 +32,15 @@ export function cacheTerminalGridSize(
     cols: Math.max(1, Math.floor(size.cols)),
     rows: Math.max(1, Math.floor(size.rows)),
   };
-  terminalGridSizeCache.set(terminalUiStateKey(target), normalized);
+  const key = terminalUiStateKey(target);
+  // Map order is insertion order: re-inserting makes this terminal the most recently sized.
+  terminalGridSizeCache.delete(key);
+  terminalGridSizeCache.set(key, normalized);
+  while (terminalGridSizeCache.size > MAX_CACHED_TERMINAL_GRID_SIZES) {
+    const oldest = terminalGridSizeCache.keys().next();
+    if (oldest.done === true) break;
+    terminalGridSizeCache.delete(oldest.value);
+  }
   return normalized;
 }
 

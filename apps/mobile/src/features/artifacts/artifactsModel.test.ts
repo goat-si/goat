@@ -134,6 +134,33 @@ describe("offline cache", () => {
     expect(cache.readText("art_a", "artv_" + ARTIFACT_CACHE_MAX_TEXTS, "sha")?.value).toBe("t" + ARTIFACT_CACHE_MAX_TEXTS);
   });
 
+  it("drops the cached versions and texts of an artifact the machine no longer lists", () => {
+    const kv = createMemoryKvBackend();
+    const cache = createArtifactCache(kv, "env");
+    const other = createArtifactCache(kv, "env-2");
+    const detailOf = (id: string): ArtifactDetail => ({ artifact: record(id, id, 1), versions: [version(1, true)] });
+    cache.writeList([record("art_a", "A", 1), record("art_b", "B", 1)], 100);
+    for (const id of ["art_a", "art_b"]) {
+      cache.writeDetail(detailOf(id), 100);
+      cache.writeText(id, "artv_1", "sha1", "text of " + id, 100);
+    }
+    other.writeList([record("art_a", "A", 1)], 100);
+    other.writeDetail(detailOf("art_a"), 100);
+
+    // art_a was deleted on the machine: the next live list leaves it out.
+    cache.writeList([record("art_b", "B", 1)], 200);
+    expect(cache.readDetail("art_a")).toBeNull();
+    expect(cache.readText("art_a", "artv_1", "sha1")).toBeNull();
+    expect(cache.readDetail("art_b")?.value).toEqual(detailOf("art_b"));
+    expect(cache.readText("art_b", "artv_1", "sha1")?.value).toBe("text of art_b");
+    expect(cache.pinnedIds([record("art_b", "B", 1)])).toEqual(new Set(["art_b"]));
+    // Another machine's copies are its own.
+    expect(other.readDetail("art_a")?.value).toEqual(detailOf("art_a"));
+    // The freed text slot is not counted against the cap any more.
+    for (let i = 2; i <= ARTIFACT_CACHE_MAX_TEXTS; i++) cache.writeText("art_b", "artv_" + i, "sha", "t" + i, 300 + i);
+    expect(cache.readText("art_b", "artv_1", "sha1")?.value).toBe("text of art_b");
+  });
+
   it("survives a store that throws", () => {
     const broken = {
       getStringSync: () => {
