@@ -160,7 +160,18 @@ do {
   pasteboard.strings = [halfA, halfB]
   check(editor.interceptTextPaste(from: pasteboard), "Combined items over the threshold must fold")
   check(intercepted == halfA + halfB, "The attachment lost text or changed pasteboard order")
-  print("Multi-item text paste threshold passed")
+
+  editor.textPasteThresholdBytes = 5 * 1024
+  editor.textPasteThresholdLines = 25
+  intercepted = nil
+  let lines24 = (1...24).map { "l\($0)" }.joined(separator: "\n") + "\n"
+  pasteboard.strings = [lines24]
+  check(!editor.interceptTextPaste(from: pasteboard), "24 lines with trailing newline under 5 KiB must stay inline")
+  let lines25 = (1...25).map { "l\($0)" }.joined(separator: "\n")
+  pasteboard.strings = [lines25]
+  check(editor.interceptTextPaste(from: pasteboard), "25 lines under 5 KiB must fold via line threshold")
+  check(intercepted == lines25, "Line-threshold interception lost text")
+  print("Multi-item and line-threshold text paste passed")
 }
 
 // Two frames: compare original data so a still image cannot satisfy this check.

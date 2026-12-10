@@ -32,9 +32,12 @@ import {
   collapseCapabilityContextForDraft,
   expandCapabilityChipsForSend,
 } from "./composerCapabilityContext.ts";
+import { webT } from "../../../../i18n/index.ts";
+import { toastManager } from "../../../components/ui/toast";
 import {
   createLargePasteChip,
   expandComposerPayload,
+  unwrapLargePasteIntoText,
   type LargePasteChip,
 } from "./largePaste.ts";
 import {
@@ -61,7 +64,10 @@ export interface ThreadComposerState {
   readonly handleLargePaste: (pastedText: string) => void;
   readonly removeLargePaste: (chipId: string) => void;
   readonly expandLargePaste: (chipId: string) => void;
-  readonly buildSubmitPayload: (textOverride?: string) => string;
+  readonly buildSubmitPayload: (
+    textOverride?: string,
+    uploadedPasteChipIds?: ReadonlySet<string>,
+  ) => string;
   readonly snapshotForSend: () => {
     readonly text: string;
     readonly largePastes: ReadonlyArray<LargePasteChip>;
@@ -95,6 +101,10 @@ export function useThreadComposerState(input: {
   readonly editorRef: { readonly current: ComposerEditorHandle | null };
   /** When true (e.g. editing a queued message or answering a dock question), disable history & stash replacement. */
   readonly suspended?: boolean;
+  /** Optional upload hook for main/bot threads: uploads collapsed `.txt` pastes eagerly to the host. */
+  readonly onPasteUpload?: ((chip: LargePasteChip) => void) | undefined;
+  /** Optional cleanup hook for unsent paste discards (remove, inline unwrap, stash, swap-restore). */
+  readonly onReleasePasteUpload?: ((chipId: string) => void) | undefined;
 }): ThreadComposerState {
   const {
     threadId,
@@ -103,6 +113,8 @@ export function useThreadComposerState(input: {
     timelinePrompts = [],
     editorRef,
     suspended = false,
+    onPasteUpload,
+    onReleasePasteUpload,
   } = input;
   const draftKey = sideChatDraft ? null : (explicitDraftKey ?? composerDraftKeyForThread(threadId));
   const historyScopeKey = explicitDraftKey ?? threadId;
@@ -130,6 +142,8 @@ export function useThreadComposerState(input: {
   const contextRecordsRef = useRef(contextRecords);
   const suspendedRef = useRef(suspended);
   const timelineRef = useRef(timelinePrompts);
+  const onPasteUploadRef = useRef(onPasteUpload);
+  const onReleasePasteUploadRef = useRef(onReleasePasteUpload);
   // ratchet-allow react-effect-hooks -- useLatestRef's commit-time write for refs the handlers below also write ahead of a render
   useInsertionEffect(() => {
     draftRef.current = draft;
@@ -137,6 +151,8 @@ export function useThreadComposerState(input: {
     contextRecordsRef.current = contextRecords;
     suspendedRef.current = suspended;
     timelineRef.current = timelinePrompts;
+    onPasteUploadRef.current = onPasteUpload;
+    onReleasePasteUploadRef.current = onReleasePasteUpload;
   });
   // Locals for the persisted draft's functions, so React Compiler keys the callbacks below on the same values as
   // their dependency lists (it cannot preserve memoization keyed on member expressions).
@@ -205,17 +221,35 @@ export function useThreadComposerState(input: {
   // Prompt history cursor, tagged with the thread/bot scope it browses. Leaving that scope, or editing the text away
   // from the recalled entry, ends history browsing for good: the render that sees it lets the cursor go.
   const [historyCursor, setHistoryCursor] = useState<{ readonly scopeKey: string | null; readonly cursor: PromptHistoryCursor } | null>(null);
-  if (historyCursor !== null && (historyCursor.scopeKey !== historyScopeKey || historyCursor.cursor.recalledText !== draft)) {
+  if (
+    historyCursor !== null &&
+    (historyCursor.scopeKey !== historyScopeKey ||
+      historyCursor.cursor.recalledText !== draft ||
+      largePastes.length > 0)
+  ) {
     setHistoryCursor(null);
   }
 
   const handleLargePaste = useCallback(
     (pastedText: string) => {
-      const chip = createLargePasteChip(pastedText);
+      const existingNames = pastesRef.current.map((item) => item.fileName);
+      const chip = createLargePasteChip(pastedText, { existingNames });
+      const duplicate = pastesRef.current.find(
+        (item) => item.contentHash === chip.contentHash && item.byteLength === chip.byteLength,
+      );
+      if (duplicate) {
+        toastManager.add({
+          type: "info",
+          title: webT("composer.pastedTextDuplicate", { name: duplicate.fileName }),
+        });
+        return;
+      }
+      setHistoryCursor(null);
       if (sideChatDraft) {
         setSidePastes((prev) => [...prev, chip]);
       } else {
         addPersistedLargePaste(chip);
+        onPasteUploadRef.current?.(chip);
       }
     },
     [sideChatDraft, addPersistedLargePaste],
@@ -223,6 +257,7 @@ export function useThreadComposerState(input: {
 
   const removeLargePaste = useCallback(
     (chipId: string) => {
+      onReleasePasteUploadRef.current?.(chipId);
       if (sideChatDraft) {
         setSidePastes((prev) => prev.filter((item) => item.id !== chipId));
       } else {
@@ -237,25 +272,29 @@ export function useThreadComposerState(input: {
       if (sideChatDraft) {
         const chip = pastesRef.current.find((item) => item.id === chipId);
         if (!chip) return;
-        const current = draftRef.current;
-        const nextText =
-          current.length === 0
-            ? chip.text
-            : current.endsWith("\n")
-              ? `${current}${chip.text}`
-              : `${current}\n\n${chip.text}`;
-        sideChatDraft.setDraft(nextText);
+        const unwrapped = unwrapLargePasteIntoText(draftRef.current, chip);
+        if (!unwrapped.ok) return;
+        onReleasePasteUploadRef.current?.(chipId);
+        sideChatDraft.setDraft(unwrapped.text);
         setSidePastes((prev) => prev.filter((item) => item.id !== chipId));
         return;
       }
-      expandPersistedLargePaste(chipId);
+      const expanded = expandPersistedLargePaste(chipId);
+      if (expanded !== null) {
+        onReleasePasteUploadRef.current?.(chipId);
+      }
     },
     [sideChatDraft, expandPersistedLargePaste],
   );
 
-  const buildSubmitPayload = (textOverride?: string) => {
+  const buildSubmitPayload = (
+    textOverride?: string,
+    uploadedPasteChipIds?: ReadonlySet<string>,
+  ) => {
     const base = textOverride ?? draftRef.current;
-    return expandCapabilityChipsForSend(expandComposerPayload(base, pastesRef.current));
+    return expandCapabilityChipsForSend(
+      expandComposerPayload(base, pastesRef.current, uploadedPasteChipIds),
+    );
   };
 
   const snapshotForSend = () => {
@@ -437,6 +476,9 @@ export function useThreadComposerState(input: {
     }
     const result = stashPromptAction({ prompt: text, largePastes: pastes });
     if (!result.written) return false;
+    for (const paste of pastes) {
+      onReleasePasteUploadRef.current?.(paste.id);
+    }
     setHistoryCursor(null);
     setDraftWithPastes("", []);
     return true;
@@ -452,8 +494,16 @@ export function useThreadComposerState(input: {
       hasCurrentDraft ? { prompt: currentText, largePastes: currentPastes } : null,
     );
     if (!result.written || !result.entry) return;
+    for (const paste of currentPastes) {
+      onReleasePasteUploadRef.current?.(paste.id);
+    }
     setHistoryCursor(null);
     setDraftWithPastes(result.entry.prompt, result.entry.largePastes);
+    if (!sideChatDraft) {
+      for (const restoredPaste of result.entry.largePastes) {
+        onPasteUploadRef.current?.(restoredPaste);
+      }
+    }
     setStashMenuOpen(false);
     requestAnimationFrame(() => {
       editorRef.current?.focusAtEnd();

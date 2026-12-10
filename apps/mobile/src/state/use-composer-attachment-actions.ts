@@ -2,7 +2,7 @@ import * as Dialog from "../components/ui/Dialog";
 import { useRef } from "react";
 import { PROVIDER_SEND_TURN_MAX_ATTACHMENTS, type ServerConfig } from "@goat/contracts";
 import { clampFileAttachmentUploadBytes } from "@goat/client-runtime/state/attachments";
-import { nextPastedTextFileName } from "@goat/client-runtime/text-paste";
+import { nextPastedTextFileName, sanitizePastedText } from "@goat2/client";
 import type { ComposerTextPaste } from "../components/ComposerEditor";
 import { showComposerCameraRefusal } from "../features/threads/composerCameraRefusal";
 import { useSafeGT } from "../i18n/safeGT";
@@ -151,8 +151,9 @@ export function useComposerAttachmentActions(props: {
     names.add(name);
     await withDraftOperation(key, async (signal) => {
       try {
+        const sanitized = sanitizePastedText(paste.text).text;
         const attachment = await createPastedTextComposerAttachment({
-          text: paste.text,
+          text: sanitized,
           name,
           maxBytes: clampFileAttachmentUploadBytes(maxBytes),
         });
