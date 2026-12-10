@@ -161,25 +161,17 @@ pub(crate) fn find_bundled_helper_with_sigs(app: &Path) -> Option<VerifiedBundle
 /// Whether a bundled helper may serve the GOAT app it sits in, given that app's verified
 /// signature: the same channel ([crate::cua::permissions::helper_matches_app_channel]) and, for a
 /// team-signed app (any maintainer's Dev certificate included), the app's own team
-/// ([crate::cua::permissions::helper_team_matches_app]). An app whose signature did not verify
-/// vouches for nothing: only a helper signed by the release team
-/// ([crate::cua::permissions::GOAT_DEVELOPER_ID_TEAM]) passes then, as before maintainer teams were
-/// accepted. A helper that does not fit is skipped, so a later one that does is still found.
+/// ([crate::cua::permissions::helper_team_matches_app]). An app whose own signature did not verify
+/// (an altered bundle, or none) vouches for nothing, so no helper fits it and computer use fails
+/// closed there. A helper that does not fit is skipped, so a later one that does is still found.
 pub(crate) fn bundled_helper_fits_app(
     app_sig: Option<&crate::cua::permissions::CodeSignatureInfo>,
     helper_sig: &crate::cua::permissions::CodeSignatureInfo,
 ) -> bool {
-    match app_sig {
-        Some(app) => {
-            crate::cua::permissions::helper_matches_app_channel(
-                &app.bundle_id,
-                &helper_sig.bundle_id,
-            ) && crate::cua::permissions::helper_team_matches_app(app, helper_sig).is_ok()
-        }
-        None => {
-            helper_sig.team_id.as_deref() == Some(crate::cua::permissions::GOAT_DEVELOPER_ID_TEAM)
-        }
-    }
+    app_sig.is_some_and(|app| {
+        crate::cua::permissions::helper_matches_app_channel(&app.bundle_id, &helper_sig.bundle_id)
+            && crate::cua::permissions::helper_team_matches_app(app, helper_sig).is_ok()
+    })
 }
 
 /// Finds a verified GOAT 2 helper bundle inside `<app>/Contents/Helpers/`.

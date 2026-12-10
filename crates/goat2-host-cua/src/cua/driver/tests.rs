@@ -3677,14 +3677,17 @@ fn bundled_helper_fits_only_its_apps_channel_and_team() {
         Some(&adhoc_app),
         &dev_helper(Some("MAINT12345"))
     ));
-    // An app whose own signature did not verify vouches only for a release-team helper.
+    // An app whose own signature did not verify (altered or unsigned) vouches for no helper at all.
     assert!(!super::bundled_helper_fits_app(
         None,
         &dev_helper(Some("MAINT12345"))
     ));
     assert!(!super::bundled_helper_fits_app(None, &dev_helper(None)));
+    let release_helper = sig("si.goat.goat2.computer-use", Some(GOAT_DEVELOPER_ID_TEAM));
+    assert!(!super::bundled_helper_fits_app(None, &release_helper));
+    let release_app = sig("si.goat.goat2", Some(GOAT_DEVELOPER_ID_TEAM));
     assert!(super::bundled_helper_fits_app(
-        None,
-        &dev_helper(Some(GOAT_DEVELOPER_ID_TEAM))
+        Some(&release_app),
+        &release_helper
     ));
 }

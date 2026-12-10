@@ -74,6 +74,11 @@ On 3206e8db452 (macOS 27 arm64, no codesigning identity on this machine):
 - Gates on the fix-up tree: pnpm -r typecheck, check:ratchets, check:parity, check:i18n, check-discipline (0 findings),
   cargo fmt --check, cargo clippy -p goat2-host-cua --all-targets -D warnings, cargo test -p goat2-host-cua (799
   passed), scripts/test-computer-use-helper.sh (all Swift checks ok), node --test scripts/bench-cua-dev.test.ts (8 pass).
+- Review round 2: P1 the unverifiable-host fallback still let a release-team helper through, and the installer's own
+  signature reader read fields without verifying. Fixed: no verified host app means no bundled helper (fail closed), and
+  MacInstallerOps::signature now returns only verified signatures (signed_bundle_info). Re-run after the fix: cargo
+  clippy -D warnings clean, cargo test -p goat2-host-cua 799 passed. Bench P2 follow-up: the build step is killed with
+  SIGKILL at its timeout. Two rounds is the review cap; no further round.
 
 NOT RUN: MCP metrics with Accessibility and Screen Recording granted; a full GOAT 2 (Dev) app build signed with a
 maintainer certificate; a live tampered-host-app test of the discovery fix (covered by unit tests of the fit rule).

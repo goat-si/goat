@@ -687,6 +687,7 @@ function buildHelper(options: BenchOptions): string {
     env,
     stdio: ["ignore", "pipe", "inherit"],
     timeout: BUILD_TIMEOUT_MS,
+    killSignal: "SIGKILL",
   });
   if (out.error !== undefined) {
     throw new Error("scripts/build-computer-use-helper.sh did not finish: " + out.error.message);
