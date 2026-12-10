@@ -3980,6 +3980,39 @@ fn open_request(host: &Host, thread: &ThreadId, id: &str, kind: RequestKind) {
         .unwrap();
 }
 
+/// A thread-level usage-limit request with the given expiry and context.
+fn open_usage_limit(
+    host: &Host,
+    thread: &ThreadId,
+    id: &str,
+    expires_at: Option<&str>,
+    context: Option<&str>,
+) {
+    let request = RequestOpened {
+        response_mode: None,
+        restart_questions: None,
+        resumed_after_restart: None,
+        computer_use_app: None,
+        code_cell_approval: None,
+        opened_at: None,
+        request_id: RequestId::new(id),
+        run_id: None,
+        item_id: None,
+        kind: RequestKind::UsageLimit,
+        summary: "Usage limit reached.".into(),
+        context: context.map(str::to_owned),
+        options: None,
+        recommended: None,
+        item: None,
+        origin: None,
+        expires_at: expires_at.map(str::to_owned),
+        secret: None,
+        handoff: None,
+    };
+    host.append(thread, vec![LogEvent::RequestOpened(request)])
+        .unwrap();
+}
+
 fn close_request(host: &Host, thread: &ThreadId, id: &str) {
     host.append(
         thread,
@@ -4032,9 +4065,31 @@ async fn work_rows_follow_the_ledger_and_the_workers_card() {
     open_request(&host, &card.id, "req-q", RequestKind::Question);
     assert_eq!(row_state(&host, &b, &card.id), BotWorkState::WaitingForYou);
     close_request(&host, &card.id, "req-q");
-    open_request(&host, &card.id, "req-limit", RequestKind::UsageLimit);
+    open_usage_limit(
+        &host,
+        &card.id,
+        "req-limit",
+        Some("2027-01-15T13:00:00.000Z"),
+        None,
+    );
     assert_eq!(row_state(&host, &b, &card.id), BotWorkState::WaitingReset);
     close_request(&host, &card.id, "req-limit");
+    // goat-si/goat#5084: a usage limit whose reset is unknown needs a person, with no resumeAt:
+    // GOAT's own next look (marked context) or one an older build wrote without an expiry.
+    open_usage_limit(
+        &host,
+        &card.id,
+        "req-limit-guess",
+        Some("2027-01-15T08:25:00.000Z"),
+        Some(crate::core::actor::usage_limit::USAGE_LIMIT_RESET_UNKNOWN_CONTEXT),
+    );
+    let row = watchdog::work_rows(&host, &b).remove(0);
+    assert_eq!(row.state, BotWorkState::WaitingForYou, "{row:?}");
+    assert_eq!(row.resume_at, None);
+    close_request(&host, &card.id, "req-limit-guess");
+    open_request(&host, &card.id, "req-limit-legacy", RequestKind::UsageLimit);
+    assert_eq!(row_state(&host, &b, &card.id), BotWorkState::WaitingForYou);
+    close_request(&host, &card.id, "req-limit-legacy");
 
     watchdog::observe(&host, &ended(&card, LatestRunOutcome::Completed), T0 + HOUR);
     assert_eq!(row_state(&host, &b, &card.id), BotWorkState::Done);

@@ -83,6 +83,10 @@ pub struct HostOptions {
     /// 10-minute retry budget and 15 minutes of silence after a connection retry; tests shorten
     /// them).
     pub provider_wait: provider_wait::WaitBudgets,
+    /// The first look at a usage limit whose reset the provider did not name: its request
+    /// expires this long after it opened, doubling per further limited run up to twelve times as
+    /// long (goat-si/goat#5084; five minutes, tests shorten it).
+    pub usage_limit_recheck: Duration,
     /// How long a title job may take (v1 OwnedEffectDeadline.generateTitle: 120 s; tests shorten
     /// it).
     pub title_deadline: Duration,
@@ -370,6 +374,7 @@ impl HostOptions {
             idle_stop_unfocused: goat2_host_kit::idle_reclaim::unfocused_ttl_from_env(),
             actor_idle_retention: Some(goat2_host_kit::idle_reclaim::ACTOR_IDLE_RETENTION),
             provider_wait: provider_wait::WaitBudgets::default(),
+            usage_limit_recheck: Duration::from_secs(5 * 60),
             title_deadline: crate::thread_actions::title::TITLE_DEADLINE,
             collect_window: Duration::from_millis(COLLECT_WINDOW_MS),
             child_coalesce: Duration::from_millis(CHILD_WAKE_COALESCE_MS),

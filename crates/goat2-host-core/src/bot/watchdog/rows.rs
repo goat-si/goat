@@ -8,7 +8,8 @@ use super::*;
 /// "screens"). `no_progress` comes from the watchdog's stall (and leaves on Wait); `waiting_reset`
 /// from an open usage-limit request or from the run waiting on a provider usage-limit retry (the
 /// in-memory `providerWait`, with `resumeAt` when the provider named its reset time);
-/// `waiting_for_you` from any other open request or ask.
+/// `waiting_for_you` from any other open request or ask, and from an open usage-limit request
+/// whose reset is unknown (goat-si/goat#5084): nothing says when it clears, so a person looks.
 pub fn work_rows(host: &Host, bot_id: &BotId) -> Vec<goat2_contracts::BotWorkRow> {
     use goat2_contracts::{BotWorkRow, BotWorkState, RequestKind};
     let entries: Vec<work_ledger::WorkEntry> = work_ledger::with(host, |l| {
@@ -44,18 +45,24 @@ pub fn work_rows(host: &Host, bot_id: &BotId) -> Vec<goat2_contracts::BotWorkRow
                                 .thread_id
                                 .as_ref()
                                 .and_then(|t| usage_limit_request_info(host, t));
+                            let unknown = wait.is_none()
+                                && req_info.as_ref().is_some_and(|info| info.reset_unknown);
                             let since = wait
                                 .as_ref()
                                 .map(|w| w.since.0.clone())
                                 .or_else(|| {
-                                    req_info.as_ref().and_then(|(opened, _)| opened.clone())
+                                    req_info.as_ref().and_then(|info| info.opened_at.clone())
                                 })
                                 .or_else(|| card.as_ref().and_then(|c| c.needs_you_at.clone()));
-                            let resume_at = wait
-                                .and_then(|w| w.failure)
-                                .and_then(|f| f.reset_at.flatten())
-                                .or_else(|| req_info.and_then(|(_, expires)| expires));
-                            (BotWorkState::WaitingReset, started, since, resume_at)
+                            if unknown {
+                                (BotWorkState::WaitingForYou, started, since, None)
+                            } else {
+                                let resume_at = wait
+                                    .and_then(|w| w.failure)
+                                    .and_then(|f| f.reset_at.flatten())
+                                    .or_else(|| req_info.and_then(|info| info.expires_at));
+                                (BotWorkState::WaitingReset, started, since, resume_at)
+                            }
                         }
                         Some(_) => (
                             BotWorkState::WaitingForYou,
@@ -85,12 +92,19 @@ pub fn work_rows(host: &Host, bot_id: &BotId) -> Vec<goat2_contracts::BotWorkRow
                                         .thread_id
                                         .as_ref()
                                         .and_then(|t| usage_limit_request_info(host, t));
-                                    (
-                                        BotWorkState::WaitingReset,
-                                        started,
-                                        req_info.as_ref().and_then(|(opened, _)| opened.clone()),
-                                        req_info.and_then(|(_, expires)| expires),
-                                    )
+                                    let since =
+                                        req_info.as_ref().and_then(|info| info.opened_at.clone());
+                                    match req_info {
+                                        Some(info) if info.reset_unknown => {
+                                            (BotWorkState::WaitingForYou, started, since, None)
+                                        }
+                                        info => (
+                                            BotWorkState::WaitingReset,
+                                            started,
+                                            since,
+                                            info.and_then(|info| info.expires_at),
+                                        ),
+                                    }
                                 }
                                 None => (BotWorkState::Working, started, None, None),
                             }
@@ -136,14 +150,22 @@ pub(super) fn has_open_usage_limit(host: &Host, card: &ThreadCard) -> bool {
     })
 }
 
-/// `(opened_at, expires_at)` of the active `RequestKind::UsageLimit` request on `thread`, if any.
-fn usage_limit_request_info(
-    host: &Host,
-    thread: &ThreadId,
-) -> Option<(Option<String>, Option<String>)> {
+/// The active `RequestKind::UsageLimit` request on `thread`, as a work row reads it.
+struct UsageLimitInfo {
+    opened_at: Option<String>,
+    expires_at: Option<String>,
+    /// No reset is known: its expiry is GOAT's next look, or it has none.
+    reset_unknown: bool,
+}
+
+fn usage_limit_request_info(host: &Host, thread: &ThreadId) -> Option<UsageLimitInfo> {
     let fold = host.store().fold(thread)?;
     let req = crate::core::actor::usage_limit::active_usage_limit_request(&fold.open_requests)?;
-    Some((req.opened_at.clone(), req.expires_at.clone()))
+    Some(UsageLimitInfo {
+        opened_at: req.opened_at.clone(),
+        expires_at: req.expires_at.clone(),
+        reset_unknown: crate::core::actor::usage_limit::usage_limit_reset_unknown(req),
+    })
 }
 
 /// The worker's run waits on a provider usage limit the engine is retrying (or the host gave up
