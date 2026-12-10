@@ -6,6 +6,7 @@ import type { SlackChannelScope } from "./SlackChannelScope.ts";
 import type { SlackConnectionStatus } from "./SlackConnectionStatus.ts";
 import type { SlackDeliveryError } from "./SlackDeliveryError.ts";
 import type { SlackLeaseState } from "./SlackLeaseState.ts";
+import type { SlackToolOptIns } from "./SlackToolOptIns.ts";
 
 /**
  * Public configuration and status snapshot for a Slack connection.
@@ -16,4 +17,12 @@ export type SlackConnectionConfig = { connectionId: string, enabled: boolean, ha
 /**
  * Redacted error summary; never contains raw credentials.
  */
-lastError?: string, lastDeliveryError?: SlackDeliveryError, lease?: SlackLeaseState, };
+lastError?: string, lastDeliveryError?: SlackDeliveryError, lease?: SlackLeaseState,
+/**
+ * Slack tools turned on beyond the connected defaults ([crate::SlackToolOptIns]).
+ */
+toolOptIns?: SlackToolOptIns,
+/**
+ * A user token (`xoxp-`) for the search opt-in is saved (write-only, never returned).
+ */
+hasUserToken?: boolean, };

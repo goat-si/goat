@@ -405,6 +405,53 @@ pub(super) async fn panel_stream_connection(
                                 event,
                             );
                         }
+                        Ok(ClientFrame::LiveViewNavigate { req_id, client_request_id: _, thread_id, machine: None, tab_id, url, open_new_tab }) => {
+                            if !panel_peer_allowed(&app, &peer, &device_id) {
+                                peer_live_view_queue.revoke_all_thread_tokens();
+                                live_control_guard.revoke_and_rotate();
+                                send(&tx, HostFrame::command_err(req_id, crate::ws::live_view_control_err("not_allowed", "Peer is not permitted to control live views on this machine")));
+                                continue;
+                            }
+                            if !preview_subs.watches(&thread_id, goat2_contracts::PreviewFrameSurface::Browser) {
+                                send(&tx, HostFrame::command_err(req_id, crate::ws::live_view_control_err("not_available", "Open remote browser live view before navigating.")));
+                                continue;
+                            }
+                            let ticket = match crate::ws::live_access::admit(&*app.host, goat2_contracts::PreviewFrameSurface::Browser, goat2_contracts::LiveAccessMode::Control) {
+                                Ok(ticket) => ticket,
+                                Err(denied) => {
+                                    send(&tx, HostFrame::command_err(req_id, crate::ws::live_access::denied_error(denied)));
+                                    continue;
+                                }
+                            };
+                            if let Err(err) = crate::ws::remote_panel::validate_peer_thread_cwd(
+                                &*app.host,
+                                &thread_id,
+                                None,
+                                crate::ws::remote_panel::WorkspaceAccess::Write,
+                            )
+                            .await
+                            {
+                                send(&tx, HostFrame::command_err(req_id, err));
+                                continue;
+                            }
+                            if !panel_peer_allowed(&app, &peer, &device_id) {
+                                peer_live_view_queue.revoke_all_thread_tokens();
+                                live_control_guard.revoke_and_rotate();
+                                send(&tx, HostFrame::command_err(req_id, crate::ws::live_view_control_err("not_allowed", "Peer is not permitted to control live views on this machine")));
+                                continue;
+                            }
+                            peer_live_view_queue.spawn_navigate(
+                                crate::ws::live_view_control::SpawnNavigateRequest {
+                                    req_id,
+                                    ticket,
+                                    conn_alive: live_control_guard.current_alive(),
+                                    thread_id,
+                                    tab_id,
+                                    url,
+                                    open_new_tab: open_new_tab.unwrap_or(false),
+                                },
+                            );
+                        }
                         Ok(ClientFrame::SubscribeWorkspace { sub_id, cwd, directories, thread_id: Some(tid), machine: None }) => {
                             if !panel_peer_allowed(&app, &peer, &device_id) {
                                 error(&tx, Some(sub_id), None, "not_allowed", "Peer is not permitted to access thread panels on this machine");

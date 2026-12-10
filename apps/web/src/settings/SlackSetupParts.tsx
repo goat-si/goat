@@ -12,6 +12,7 @@ import {
   SLACK_APP_NAME_MAX_LENGTH,
   SLACK_MANIFEST_PRESETS,
   type SlackManifestPreset,
+  type SlackManifestToolOptIns,
   type SlackTokenField,
 } from "./slackManifest.ts";
 import {
@@ -182,13 +183,14 @@ const PRESET_COPY: Readonly<Record<SlackManifestPreset, { readonly label: "setti
 };
 
 /** Preset, app name, Create Slack App (Slack's prefilled create link) with Copy YAML / Copy JSON beside it, and the YAML. */
-export function SlackManifestPanel({ idPrefix }: { readonly idPrefix: string }) {
+/** `toolOptIns`: the Slack tool opt-ins whose scopes the manifest asks for (Agent tools). */
+export function SlackManifestPanel({ idPrefix, toolOptIns }: { readonly idPrefix: string; readonly toolOptIns?: SlackManifestToolOptIns | null | undefined }) {
   const t = useWebT();
   const [preset, setPreset] = useState<SlackManifestPreset>("recommended");
   const [appName, setAppName] = useState("");
   const [previewOpen, setPreviewOpen] = useState(false);
   const { feedback, copy } = useSlackCopy();
-  const bundle = slackManifestBundle(preset, appName);
+  const bundle = slackManifestBundle(preset, appName, toolOptIns);
   return (
     <div data-slack-manifest="" style={colGap(10)}>
       <div style={colGap(6)}>
@@ -251,7 +253,7 @@ export function SlackManifestPanel({ idPrefix }: { readonly idPrefix: string }) 
 
 /** Searchable #channel pills from the host's channel list; the caller keeps the manual ID input beside it. */
 export function SlackChannelPicker({ kind, channels, excludeIds, disabled, onPick }: {
-  readonly kind: "allowlist" | "binding";
+  readonly kind: "allowlist" | "binding" | "history";
   readonly channels: ReadonlyArray<SlackChannelOption>;
   readonly excludeIds: ReadonlyArray<string>;
   readonly disabled: boolean;

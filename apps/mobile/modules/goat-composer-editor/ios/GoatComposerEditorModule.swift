@@ -104,6 +104,9 @@ public class GoatComposerEditorModule: Module {
       Prop("textPasteThresholdBytes") { (view: GoatComposerEditorView, threshold: Int) in
         view.setTextPasteThresholdBytes(threshold)
       }
+      Prop("textPasteThresholdLines") { (view: GoatComposerEditorView, threshold: Int) in
+        view.setTextPasteThresholdLines(threshold)
+      }
       Prop("maxInputChars") { (view: GoatComposerEditorView, maxInputChars: Int) in
         view.setMaxInputChars(maxInputChars)
       }

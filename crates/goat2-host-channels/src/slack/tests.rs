@@ -443,6 +443,8 @@ fn auth_guard_linked_default_workspace_ceiling_scope_and_bindings() {
 
     // Linked-default config denies unlinked users.
     let mut cfg = goat2_contracts::SlackConnectionConfig {
+        tool_opt_ins: Default::default(),
+        has_user_token: false,
         connection_id: "conn-1".into(),
         enabled: true,
         has_app_token: true,
@@ -608,6 +610,7 @@ fn manager_lifecycle_ingest_outbox_and_secret_redaction() {
     // Missing credentials fails start cleanly.
     mgr.configure_connection(
         SlackConfigureRequest {
+            tool_opt_ins: None,
             connection_id: "slack-nocreds".into(),
             enabled: true,
             credentials: None,
@@ -856,6 +859,8 @@ fn listed_channel_scope_admits_explicit_dm_and_denies_unlisted_channels() {
         .unwrap();
 
     let cfg = goat2_contracts::SlackConnectionConfig {
+        tool_opt_ins: Default::default(),
+        has_user_token: false,
         connection_id: "conn-dm".into(),
         enabled: true,
         has_app_token: true,
@@ -1249,6 +1254,8 @@ fn auth_guard_fails_closed_when_workspace_unverified_or_empty() {
         .unwrap();
 
     let mut cfg = goat2_contracts::SlackConnectionConfig {
+        tool_opt_ins: Default::default(),
+        has_user_token: false,
         connection_id: "conn-unverified".into(),
         enabled: true,
         has_app_token: true,
@@ -1351,9 +1358,12 @@ fn token_verifier_populates_identity_rejects_mismatch_and_redacts_invalid_tokens
     let configured = valid_mgr
         .configure_connection(
             SlackConfigureRequest {
+                tool_opt_ins: None,
                 connection_id: "slack-verify".into(),
                 enabled: true,
                 credentials: Some(SlackCredentialsUpdate {
+                    user_token: None,
+                    clear_user_token: false,
                     app_token: Some(fake_token("xapp", "1-A999-1111-validapptoken123")),
                     bot_token: Some(fake_token("xoxb", "1111-2222-validbottoken456")),
                     signing_secret: None,
@@ -1377,6 +1387,7 @@ fn token_verifier_populates_identity_rejects_mismatch_and_redacts_invalid_tokens
     let mismatch = valid_mgr
         .configure_connection(
             SlackConfigureRequest {
+                tool_opt_ins: None,
                 connection_id: "slack-verify".into(),
                 enabled: true,
                 credentials: None,
@@ -1421,9 +1432,12 @@ fn token_verifier_populates_identity_rejects_mismatch_and_redacts_invalid_tokens
     let bad_cfg_err = bad_mgr
         .configure_connection(
             SlackConfigureRequest {
+                tool_opt_ins: None,
                 connection_id: "slack-bad".into(),
                 enabled: true,
                 credentials: Some(SlackCredentialsUpdate {
+                    user_token: None,
+                    clear_user_token: false,
                     app_token: Some(fake_token("xapp", "1-A888-2222-SuperSecretAppTok")),
                     bot_token: Some(fake_token("xoxb", "3333-4444-SuperSecretBotTok")),
                     signing_secret: None,
@@ -1486,9 +1500,12 @@ fn connection_config_persists_across_reopen_with_live_secret_flags() {
     .unwrap();
     mgr1.configure_connection(
         SlackConfigureRequest {
+            tool_opt_ins: None,
             connection_id: "slack-persist".into(),
             enabled: true,
             credentials: Some(SlackCredentialsUpdate {
+                user_token: None,
+                clear_user_token: false,
                 app_token: Some(fake_token("xapp", "1-A123-999-persistapp0001")),
                 bot_token: Some(fake_token("xoxb", "123-456-persistbot0002")),
                 signing_secret: Some("signing-persist-0003".into()),
@@ -1510,6 +1527,7 @@ fn connection_config_persists_across_reopen_with_live_secret_flags() {
     .unwrap();
     mgr1.configure_connection(
         SlackConfigureRequest {
+            tool_opt_ins: None,
             connection_id: "slack-disabled".into(),
             enabled: false,
             credentials: None,

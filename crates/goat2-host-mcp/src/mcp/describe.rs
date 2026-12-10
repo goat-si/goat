@@ -40,6 +40,8 @@ const NONE_NEXT_HINT: &str = "No path shares a word with this query, which does 
 /// Host switches that turn whole groups of paths on or off for every caller.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Switches {
+    /// The Slack tool tiers this host's Slack connection turns on (none when it is not connected).
+    pub slack: goat2_contracts::SlackToolGate,
     /// `bot.propose` / `bot.proposals`.
     pub proposals: bool,
     /// `artifact.{create,update,read,list,delete,promote}` (GOAT Artifacts P1-B; the store switch).
@@ -49,12 +51,19 @@ pub(crate) struct Switches {
 impl Switches {
     #[cfg(test)]
     pub(crate) const ALL: Self = Self {
+        slack: goat2_contracts::SlackToolGate {
+            connected: true,
+            members: true,
+            history: true,
+            search: true,
+        },
         proposals: true,
         artifacts: true,
     };
 
     pub(crate) fn of(host: &dyn crate::api::McpHost) -> Self {
         Self {
+            slack: host.slack_tool_gate(),
             proposals: host.bot_proposals_enabled(),
             artifacts: host.artifacts_enabled(),
         }
@@ -62,6 +71,13 @@ impl Switches {
 }
 
 fn availability(entry: &Value, caller: &api::Caller, switches: Switches) -> Value {
+    if let Some(refusal) = entry["path"]
+        .as_str()
+        .and_then(goat2_contracts::SlackToolTier::of_path)
+        .and_then(|tier| switches.slack.refusal(tier))
+    {
+        return json!({"now": false, "reason": refusal.message});
+    }
     if !switches.artifacts
         && entry["path"]
             .as_str()
@@ -132,16 +148,27 @@ pub(super) fn listed_in_full(
         Some(caller) => is_available_to_caller(entry, caller, switches),
         None => {
             let path = entry["path"].as_str().unwrap_or("");
-            (switches.artifacts || !super::artifacts::handles(path))
+            !switches.slack.hides(path)
+                && (switches.artifacts || !super::artifacts::handles(path))
                 && (switches.proposals || !matches!(path, "bot.propose" | "bot.proposals"))
                 && path != "thread.report_result"
         }
     }
 }
 
-fn visible_in_describe(e: &Value, screen_capable: bool, code_mode_exposed: bool) -> bool {
+/// Whether goat_describe shows `e` at all. A Slack tool the host's Slack gate holds back is left
+/// out entirely (no entry, resource, nearest or search hit), so an unconnected host carries no
+/// Slack tool text.
+fn visible_in_describe(
+    e: &Value,
+    screen_capable: bool,
+    code_mode_exposed: bool,
+    slack: goat2_contracts::SlackToolGate,
+) -> bool {
     let p = e["path"].as_str().unwrap_or("");
-    (screen_capable || p != "screen.run") && (code_mode_exposed || p != "code.run")
+    (screen_capable || p != "screen.run")
+        && (code_mode_exposed || p != "code.run")
+        && !slack.hides(p)
 }
 
 fn described(
@@ -251,7 +278,12 @@ fn entry_spellings(e: &Value) -> Vec<String> {
 
 /// Top 3 nearest visible registry paths by Levenshtein edit distance across `path`, `name`,
 /// generated `goat_<resource>_<verb>`, and `aliases`.
-fn nearest(query: &str, screen_capable: bool, code_mode_exposed: bool) -> Vec<&'static str> {
+fn nearest(
+    query: &str,
+    screen_capable: bool,
+    code_mode_exposed: bool,
+    switches: Switches,
+) -> Vec<&'static str> {
     let needle: String = query
         .trim()
         .to_lowercase()
@@ -264,7 +296,7 @@ fn nearest(query: &str, screen_capable: bool, code_mode_exposed: bool) -> Vec<&'
     let needle_prefix = needle.split(['.', '_']).next().unwrap_or("");
     let mut scored: Vec<(usize, bool, bool, &'static str)> = registry()
         .iter()
-        .filter(|e| visible_in_describe(e, screen_capable, code_mode_exposed))
+        .filter(|e| visible_in_describe(e, screen_capable, code_mode_exposed, switches.slack))
         .filter_map(|e| {
             let path = e["path"].as_str()?;
             let spellings = entry_spellings(e);
@@ -659,9 +691,9 @@ pub(super) fn describe_with_proposals(
                     "each item in paths must be a non-empty string".into(),
                 );
             };
-            if let Some(e) =
-                entry(s).filter(|e| visible_in_describe(e, screen_capable, code_mode_exposed))
-            {
+            if let Some(e) = entry(s).filter(|e| {
+                visible_in_describe(e, screen_capable, code_mode_exposed, switches.slack)
+            }) {
                 if let Some(t) = topic {
                     if e["path"] != "screen.run" {
                         return invalid(
@@ -695,7 +727,7 @@ pub(super) fn describe_with_proposals(
                 }
             } else {
                 missing.push(
-                    json!({"path": s, "nearest": nearest(s, screen_capable, code_mode_exposed)}),
+                    json!({"path": s, "nearest": nearest(s, screen_capable, code_mode_exposed, switches)}),
                 );
             }
         }
@@ -737,7 +769,9 @@ pub(super) fn describe_with_proposals(
             {
                 continue;
             }
-            if !code_mode_exposed && e["path"] == "code.run" {
+            if (!code_mode_exposed && e["path"] == "code.run")
+                || switches.slack.hides(e["path"].as_str().unwrap_or(""))
+            {
                 continue;
             }
             if !screen_capable && e["path"] == "screen.run" {
@@ -893,7 +927,12 @@ pub(super) fn describe_with_proposals(
             }
         });
         if mode == "none" {
-            result["nearest"] = json!(nearest(q_trimmed, screen_capable, code_mode_exposed));
+            result["nearest"] = json!(nearest(
+                q_trimmed,
+                screen_capable,
+                code_mode_exposed,
+                switches
+            ));
             result["next"] = json!(NONE_NEXT_HINT);
         }
         if next < total {
@@ -912,8 +951,8 @@ pub(super) fn describe_with_proposals(
     }
 
     if let Some(path) = resolved_path.as_deref() {
-        if let Some(e) =
-            entry(path).filter(|e| visible_in_describe(e, screen_capable, code_mode_exposed))
+        if let Some(e) = entry(path)
+            .filter(|e| visible_in_describe(e, screen_capable, code_mode_exposed, switches.slack))
         {
             if let Some(t) = topic {
                 if e["path"] != "screen.run" {
@@ -947,7 +986,7 @@ pub(super) fn describe_with_proposals(
         let selected: Vec<_> = entries
             .iter()
             .filter(|e| {
-                if !visible_in_describe(e, screen_capable, code_mode_exposed) {
+                if !visible_in_describe(e, screen_capable, code_mode_exposed, switches.slack) {
                     return false;
                 }
                 e["path"]
@@ -977,7 +1016,7 @@ pub(super) fn describe_with_proposals(
 
     let mut resources: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for e in entries {
-        if !visible_in_describe(e, screen_capable, code_mode_exposed) {
+        if !visible_in_describe(e, screen_capable, code_mode_exposed, switches.slack) {
             continue;
         }
         if let Some((r, v)) = e["path"].as_str().and_then(|s| s.split_once('.')) {
@@ -1094,13 +1133,13 @@ mod tests {
 
     #[test]
     fn levenshtein_nearest_suggests_typos_and_hides_screen_when_incapable() {
-        let send_near = nearest("thred.send", true, false);
+        let send_near = nearest("thred.send", true, false, Switches::ALL);
         assert_eq!(send_near.first().copied(), Some("thread.send"));
-        let launch_near = nearest("thread.launc", true, false);
+        let launch_near = nearest("thread.launc", true, false, Switches::ALL);
         assert_eq!(launch_near.first().copied(), Some("thread.launch"));
-        let screen_ok = nearest("screen.ru", true, false);
+        let screen_ok = nearest("screen.ru", true, false, Switches::ALL);
         assert_eq!(screen_ok.first().copied(), Some("screen.run"));
-        let screen_hidden = nearest("screen.ru", false, false);
+        let screen_hidden = nearest("screen.ru", false, false, Switches::ALL);
         assert!(!screen_hidden.contains(&"screen.run"));
     }
 
@@ -1180,6 +1219,7 @@ mod tests {
                         true,
                         false,
                         Switches {
+                            slack: Default::default(),
                             proposals: enabled,
                             artifacts: true,
                         },
@@ -1202,6 +1242,7 @@ mod tests {
             true,
             false,
             Switches {
+                slack: Default::default(),
                 proposals: false,
                 artifacts: true,
             },

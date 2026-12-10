@@ -88,6 +88,7 @@ pub fn command_label(frame: &crate::api::Command) -> &'static str {
         crate::api::Command::LiveViewTakeControl { .. } => "LiveViewTakeControl",
         crate::api::Command::LiveViewReleaseControl { .. } => "LiveViewReleaseControl",
         crate::api::Command::LiveViewInput { .. } => "LiveViewInput",
+        crate::api::Command::LiveViewNavigate { .. } => "LiveViewNavigate",
         crate::api::Command::QueryUsage { .. } => "QueryUsage",
         crate::api::Command::ClientSettingsGet { .. } => "ClientSettingsGet",
         crate::api::Command::ClientSettingsUpdate { .. } => "ClientSettingsUpdate",

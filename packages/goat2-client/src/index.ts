@@ -5,6 +5,7 @@
 // (TS2308).
 export * from "./exports/cards.ts";
 export * from "./exports/commands.ts";
+export * from "./exports/composer.ts";
 export * from "./exports/computerUse.ts";
 export * from "./exports/connection.ts";
 export * from "./exports/fleet.ts";

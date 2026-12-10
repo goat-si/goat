@@ -4,9 +4,7 @@ import { create } from "zustand";
 import { resolveShortcutCommand } from "../../../keybindings";
 import { getResolvedKeybindings } from "../keybindingsStore.ts";
 import {
-  countLines,
-  formatLargePasteLabel,
-  utf8ByteLength,
+  hydrateLargePasteChip,
   type LargePasteChip,
 } from "./largePaste.ts";
 
@@ -41,23 +39,21 @@ function sanitizeLargePaste(raw: unknown): LargePasteChip | null {
   const candidate = raw as Record<string, unknown>;
   if (typeof candidate.id !== "string" || candidate.id.length === 0) return null;
   if (typeof candidate.text !== "string" || candidate.text.length === 0) return null;
-  const byteLength =
-    typeof candidate.byteLength === "number" && Number.isFinite(candidate.byteLength) && candidate.byteLength > 0
-      ? Math.floor(candidate.byteLength)
-      : utf8ByteLength(candidate.text);
-  const lineCount =
-    typeof candidate.lineCount === "number" && Number.isFinite(candidate.lineCount) && candidate.lineCount > 0
-      ? Math.floor(candidate.lineCount)
-      : countLines(candidate.text);
-  const createdAt =
-    typeof candidate.createdAt === "string" && candidate.createdAt.length > 0
-      ? candidate.createdAt
-      : new Date(0).toISOString();
-  const label =
-    typeof candidate.label === "string" && candidate.label.length > 0
-      ? candidate.label
-      : formatLargePasteLabel(byteLength, lineCount);
-  return { id: candidate.id, text: candidate.text, byteLength, lineCount, createdAt, label };
+  return hydrateLargePasteChip({
+    id: candidate.id,
+    text: candidate.text,
+    byteLength: typeof candidate.byteLength === "number" ? candidate.byteLength : undefined,
+    lineCount: typeof candidate.lineCount === "number" ? candidate.lineCount : undefined,
+    createdAt: typeof candidate.createdAt === "string" ? candidate.createdAt : undefined,
+    label: typeof candidate.label === "string" ? candidate.label : undefined,
+    fileName: typeof candidate.fileName === "string" ? candidate.fileName : undefined,
+    preview: typeof candidate.preview === "string" ? candidate.preview : undefined,
+    estimatedTokens:
+      typeof candidate.estimatedTokens === "number" ? candidate.estimatedTokens : undefined,
+    contentHash: typeof candidate.contentHash === "string" ? candidate.contentHash : undefined,
+    canInlineUnwrap:
+      typeof candidate.canInlineUnwrap === "boolean" ? candidate.canInlineUnwrap : undefined,
+  });
 }
 
 function sanitizeEntry(raw: unknown): PromptStashEntry | null {

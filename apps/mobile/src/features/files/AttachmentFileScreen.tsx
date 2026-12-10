@@ -3,7 +3,8 @@ import * as Dialog from "../../components/ui/Dialog";
 import { NativeStackScreenOptions } from "../../native/StackHeader";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import type { MenuAction } from "@react-native-menu/menu";
-import { EnvironmentId, ThreadId } from "@goat/contracts";
+import { canUnwrapPastedTextInline } from "@goat2/client";
+import { EnvironmentId, PROVIDER_SEND_TURN_MAX_INPUT_CHARS, ThreadId } from "@goat/contracts";
 import {
   clampFileAttachmentUploadBytes,
   formatAttachmentSize,
@@ -22,7 +23,11 @@ import { nativeViewerErrorMessage } from "../../lib/attachmentDownload";
 import { isFileBackedComposerAttachment } from "../../lib/composerImages";
 import { copyTextWithHaptic } from "../../lib/copyTextWithHaptic";
 import { useUniwindTheme } from "../../lib/useUniwindTheme";
-import { removeComposerDraftAttachment, useComposerDraft } from "../../state/use-composer-drafts";
+import {
+  removeComposerDraftAttachment,
+  unwrapComposerDraftPastedText,
+  useComposerDraft,
+} from "../../state/use-composer-drafts";
 import { useEnvironmentServerConfig } from "../../state/entities";
 import { useRefreshAssetUrl } from "../../state/assets";
 import { scopedThreadKey } from "../../lib/scopedEntities";
@@ -118,7 +123,42 @@ export function AttachmentFileScreen(props: AttachmentFileScreenProps) {
   };
 
   const { content, renderedMode, activeMode, setRendered, share, sharing } = document;
+  const canPasteInline =
+    draftKey !== null &&
+    localAttachment?.type === "file" &&
+    localAttachment.source?._tag === "pasted-text" &&
+    content !== null &&
+    !content.truncated &&
+    canUnwrapPastedTextInline(content.text);
+  const pasteInlineIntoDraft = () => {
+    if (!draftKey || !content || content.truncated) return;
+    const result = unwrapComposerDraftPastedText(
+      draftKey,
+      params.attachmentId,
+      content.text,
+      PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
+    );
+    if (result.ok) {
+      handleBack();
+      return;
+    }
+    if (result.reason === "exceeds_input_limit") {
+      Dialog.alert(
+        "Cannot paste inline",
+        "Unwrapping this pasted text would exceed the message character limit.",
+      );
+    }
+  };
   const menuActions = [
+    canPasteInline
+      ? ({
+          id: "paste-inline",
+          title: "Paste inline",
+          icon: "text.insert",
+          inline: false,
+          onPress: pasteInlineIntoDraft,
+        } as const)
+      : null,
     renderedMode
       ? ({
           id: "preview",

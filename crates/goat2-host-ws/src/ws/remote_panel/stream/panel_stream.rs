@@ -129,7 +129,8 @@ pub(super) fn extract_live_view_req_id(frame: &ClientFrame) -> Option<&str> {
     match frame {
         ClientFrame::LiveViewTakeControl { req_id, .. }
         | ClientFrame::LiveViewReleaseControl { req_id, .. }
-        | ClientFrame::LiveViewInput { req_id, .. } => Some(req_id.as_str()),
+        | ClientFrame::LiveViewInput { req_id, .. }
+        | ClientFrame::LiveViewNavigate { req_id, .. } => Some(req_id.as_str()),
         _ => None,
     }
 }
@@ -365,7 +366,7 @@ pub(super) async fn forward_panel_stream(
         _ => MESH_CAP_UI_REMOTE_PANELS,
     };
     let setup = open_capable(&*dialer, &machine, PEER_PANEL_STREAM_PATH, capability);
-    let (mut socket, panel_hello, peer_supports_live_control) =
+    let (mut socket, panel_hello, peer_supports_live_control, peer_supports_browser_navigate) =
         match tokio::time::timeout(Duration::from_secs(10), setup).await {
             Ok(Ok(opened))
                 if matches!(kind, StreamKind::Preview | StreamKind::BrowserPreview)
@@ -382,7 +383,13 @@ pub(super) async fn forward_panel_stream(
                     .capabilities
                     .iter()
                     .any(|c| c == MESH_CAP_UI_REMOTE_LIVE_VIEW_CONTROL);
-                (opened.socket, opened.hello, supports_ctrl)
+                let supports_nav = opened
+                    .hello
+                    .hello
+                    .capabilities
+                    .iter()
+                    .any(|c| c == MESH_CAP_UI_REMOTE_BROWSER_NAVIGATE);
+                (opened.socket, opened.hello, supports_ctrl, supports_nav)
             }
             Ok(Ok(_)) | Ok(Err(OpenRefusal::Outdated)) => {
                 let what = match kind {
@@ -450,7 +457,18 @@ pub(super) async fn forward_panel_stream(
                 if matches!(kind, StreamKind::Preview | StreamKind::BrowserPreview)
                     && let Some(req_id) = extract_live_view_req_id(&cmd)
                 {
-                    if !peer_supports_live_control {
+                    let is_navigate = matches!(cmd, ClientFrame::LiveViewNavigate { .. });
+                    let supported = if is_navigate {
+                        peer_supports_browser_navigate
+                    } else {
+                        peer_supports_live_control
+                    };
+                    if !supported {
+                        let what = if is_navigate {
+                            "open or navigate its remote browser"
+                        } else {
+                            "control its live view"
+                        };
                         send(
                             &tx.unbounded(),
                             HostFrame::command_err(
@@ -459,7 +477,7 @@ pub(super) async fn forward_panel_stream(
                                     code: AgentSurfaceErrorCode::Unavailable,
                                     reason: "remote_outdated".into(),
                                     message: format!(
-                                        "{} runs an older GOAT 2; update it to control its live view",
+                                        "{} runs an older GOAT 2; update it to {what}",
                                         machine_label(&machine)
                                     ),
                                     retryable: false,

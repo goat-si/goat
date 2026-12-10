@@ -11,9 +11,11 @@ import {
   __resetComposerDraftStoreForTests,
   addComposerLargePaste,
   clearComposerDraft,
+  COMPOSER_DRAFT_PERSIST_DEBOUNCE_MS,
   COMPOSER_DRAFTS_STORAGE_KEY,
   composerDraftKeyForThread,
   expandComposerLargePaste,
+  flushComposerDraftPersistence,
   getComposerDraft,
   MAX_PERSISTED_DRAFTS,
   NEW_THREAD_DRAFT_KEY,
@@ -38,14 +40,19 @@ import {
   usePromptStashStore,
 } from "./promptStashStore.ts";
 import {
+  COMPOSER_PASTE_COLLAPSE_MIN_BYTES,
+  COMPOSER_PASTE_COLLAPSE_MIN_LINES,
+  COMPOSER_PASTE_INLINE_UNWRAP_MAX_CHARS,
+} from "@goat2/client";
+import {
   createLargePasteChip,
   createPasteAsTextArm,
+  evaluateLargePaste,
   expandComposerPayload,
   isPasteAsPlainTextShortcut,
-  LARGE_PASTE_THRESHOLD_BYTES,
-  shouldCollapseLargePaste,
   utf8ByteLength,
 } from "./largePaste.ts";
+import { splitDroppedComposerFiles } from "./folderDrop.ts";
 
 class MemoryStorage implements Storage {
   private readonly map = new Map<string, string>();
@@ -202,9 +209,10 @@ describe("composerDraftStore (per-thread & new-thread persistence, quota & malfo
     expect(newKey).toBe(NEW_THREAD_DRAFT_KEY);
 
     setComposerDraftText("t-1", "Draft for thread 1");
-    const chip = createLargePasteChip("x".repeat(LARGE_PASTE_THRESHOLD_BYTES), { id: "p-1" });
+    const chip = createLargePasteChip("x".repeat(COMPOSER_PASTE_COLLAPSE_MIN_BYTES), { id: "p-1" });
     addComposerLargePaste("t-1", chip);
     setComposerDraftText(newKey, "New thread thought");
+    flushComposerDraftPersistence();
 
     // Simulate reload by resetting in-memory state while keeping localStorage intact.
     __resetComposerDraftStoreForTests();
@@ -243,19 +251,29 @@ describe("composerDraftStore (per-thread & new-thread persistence, quota & malfo
     expect(getComposerDraft("t-quota").text).toBe("Still in memory");
   });
 
-  it("bounds persisted draft count to MAX_PERSISTED_DRAFTS", () => {
-    for (let i = 0; i < MAX_PERSISTED_DRAFTS + 10; i += 1) {
-      setComposerDraftText(`thread-${i}`, `draft ${i}`);
+  it("bounds persisted draft count to MAX_PERSISTED_DRAFTS and debounces high-frequency typing writes", () => {
+    vi.useFakeTimers();
+    try {
+      const setItemSpy = vi.spyOn(storage, "setItem");
+      for (let i = 0; i < MAX_PERSISTED_DRAFTS + 10; i += 1) {
+        setComposerDraftText(`thread-${i}`, `draft ${i}`);
+      }
+      // High-frequency typing must not synchronously hammer localStorage on every keystroke.
+      expect(setItemSpy).toHaveBeenCalledTimes(0);
+      vi.advanceTimersByTime(COMPOSER_DRAFT_PERSIST_DEBOUNCE_MS);
+      expect(setItemSpy).toHaveBeenCalledTimes(1);
+      const raw = JSON.parse(storage.getItem(COMPOSER_DRAFTS_STORAGE_KEY)!) as { byKey: Record<string, unknown> };
+      expect(Object.keys(raw.byKey).length).toBeLessThanOrEqual(MAX_PERSISTED_DRAFTS);
+    } finally {
+      vi.useRealTimers();
     }
-    const raw = JSON.parse(storage.getItem(COMPOSER_DRAFTS_STORAGE_KEY)!) as { byKey: Record<string, unknown> };
-    expect(Object.keys(raw.byKey).length).toBeLessThanOrEqual(MAX_PERSISTED_DRAFTS);
   });
 });
 
 describe("composerPromptHistory (ArrowUp/ArrowDown stepping from empty composer)", () => {
   it("refuses to hijack ArrowUp on a non-empty draft, and steps backward/forward from an empty composer", () => {
     const entries = ["first prompt", "second prompt", "third prompt"];
-    const draftChip = createLargePasteChip("a".repeat(LARGE_PASTE_THRESHOLD_BYTES), { id: "p-hist" });
+    const draftChip = createLargePasteChip("a".repeat(COMPOSER_PASTE_COLLAPSE_MIN_BYTES), { id: "p-hist" });
 
     // P2-8: ArrowUp on a non-empty draft (text or largePastes) must NOT overwrite what the user is typing.
     expect(
@@ -342,7 +360,7 @@ describe("composerPromptHistory (ArrowUp/ArrowDown stepping from empty composer)
 
 describe("promptStashStore (persistent bounded stash, pop/restore, delete, shortcuts)", () => {
   it("stashes, persists across reload, pops on restore, and deletes cleanly", () => {
-    const chip = createLargePasteChip("z".repeat(LARGE_PASTE_THRESHOLD_BYTES), { id: "p-stash" });
+    const chip = createLargePasteChip("z".repeat(COMPOSER_PASTE_COLLAPSE_MIN_BYTES), { id: "p-stash" });
     const res = usePromptStashStore.getState().stashPrompt({
       prompt: "Investigate TipTap migration",
       largePastes: [chip],
@@ -417,28 +435,82 @@ describe("promptStashStore (persistent bounded stash, pop/restore, delete, short
   });
 });
 
-describe("largePaste (32KB UTF-8 threshold, payload expansion, Cmd/Ctrl+Shift+V)", () => {
-  it("triggers collapse at exact 32KB UTF-8 byte boundary including multibyte characters", () => {
-    expect(shouldCollapseLargePaste("a".repeat(LARGE_PASTE_THRESHOLD_BYTES - 1))).toBe(false);
-    expect(shouldCollapseLargePaste("a".repeat(LARGE_PASTE_THRESHOLD_BYTES))).toBe(true);
-    expect(shouldCollapseLargePaste("a".repeat(LARGE_PASTE_THRESHOLD_BYTES), { bypass: true })).toBe(false);
+describe("largePaste (5 KiB UTF-8 / 25-line threshold, smart bypasses, reverse unwrap, Cmd/Ctrl+Shift+V)", () => {
+  it("triggers collapse at exact 5 KiB UTF-8 byte boundary and 25-line threshold including multibyte Korean text", () => {
+    expect(evaluateLargePaste({ text: "a".repeat(COMPOSER_PASTE_COLLAPSE_MIN_BYTES - 1) }).disposition).toBe("inline");
+    expect(evaluateLargePaste({ text: "a".repeat(COMPOSER_PASTE_COLLAPSE_MIN_BYTES) }).disposition).toBe("attachment");
+    expect(evaluateLargePaste({ text: "a".repeat(COMPOSER_PASTE_COLLAPSE_MIN_BYTES), bypass: true }).disposition).toBe("inline");
 
-    // 11,000 Korean chars = 33,000 UTF-8 bytes >= 32,768 even though .length is 11,000
-    const multibyte = "가".repeat(11_000);
-    expect(multibyte.length).toBeLessThan(LARGE_PASTE_THRESHOLD_BYTES);
-    expect(utf8ByteLength(multibyte)).toBeGreaterThanOrEqual(LARGE_PASTE_THRESHOLD_BYTES);
-    expect(shouldCollapseLargePaste(multibyte)).toBe(true);
+    // 1,707 Korean chars = 5,121 UTF-8 bytes >= 5,120 even though .length is 1,707
+    const multibyte = "가".repeat(1_707);
+    expect(multibyte.length).toBeLessThan(COMPOSER_PASTE_COLLAPSE_MIN_BYTES);
+    expect(utf8ByteLength(multibyte)).toBeGreaterThanOrEqual(COMPOSER_PASTE_COLLAPSE_MIN_BYTES);
+    expect(evaluateLargePaste({ text: multibyte }).disposition).toBe("attachment");
+
+    // 24 lines stays inline; 25 lines collapses even when < 5 KiB
+    const lines24 = Array.from({ length: COMPOSER_PASTE_COLLAPSE_MIN_LINES - 1 }, (_, i) => `l${i}`).join("\n");
+    const lines25 = Array.from({ length: COMPOSER_PASTE_COLLAPSE_MIN_LINES }, (_, i) => `l${i}`).join("\n");
+    expect(evaluateLargePaste({ text: lines24 }).disposition).toBe("inline");
+    expect(evaluateLargePaste({ text: lines25 }).disposition).toBe("attachment");
+
+    // Smart bypasses: single URL and inside code block stay inline unless exceeding 120K limit
+    const longUrl = `https://example.com/${"x".repeat(COMPOSER_PASTE_COLLAPSE_MIN_BYTES)}`;
+    expect(evaluateLargePaste({ text: longUrl }).disposition).toBe("inline");
+    expect(evaluateLargePaste({ text: "a".repeat(COMPOSER_PASTE_COLLAPSE_MIN_BYTES), inCodeBlock: true }).disposition).toBe("inline");
+    expect(evaluateLargePaste({ text: longUrl, wouldExceedInputLimit: true }).disposition).toBe("attachment");
   });
 
-  it("expands multiple collapsed large-paste pills in exact insertion order", () => {
-    const p1 = createLargePasteChip("FIRST_BLOCK\nline 2", { id: "p1" });
-    const p2 = createLargePasteChip("SECOND_BLOCK", { id: "p2" });
+  it("expands only non-uploaded collapsed large-paste pills in exact insertion order and guards 25K inline unwrap", () => {
+    const p1 = createLargePasteChip("FIRST_BLOCK\nline 2", { id: "p1", existingNames: [] });
+    const p2 = createLargePasteChip("SECOND_BLOCK", { id: "p2", existingNames: [p1.fileName] });
+    expect(p1.fileName).toBe("pasted-text.txt");
+    expect(p2.fileName).toBe("pasted-text-2.txt");
     expect(p1.label).toContain("2 lines");
     expect(expandComposerPayload("Please review:", [p1, p2])).toBe(
       "Please review:\n\nFIRST_BLOCK\nline 2\n\nSECOND_BLOCK",
     );
+    // Chips backed by live ready .txt uploads are omitted from inline text expansion.
+    expect(expandComposerPayload("Please review:", [p1, p2], new Set(["p1"]))).toBe(
+      "Please review:\n\nSECOND_BLOCK",
+    );
     expect(expandComposerPayload("", [p1, p2])).toBe("FIRST_BLOCK\nline 2\n\nSECOND_BLOCK");
     expect(expandComposerPayload("plain only", [])).toBe("plain only");
+
+    // 25K inline unwrap safety guard refuses oversized chips without mutating draft
+    const huge = createLargePasteChip("z".repeat(COMPOSER_PASTE_INLINE_UNWRAP_MAX_CHARS + 1), { id: "p-huge" });
+    expect(huge.canInlineUnwrap).toBe(false);
+    addComposerLargePaste("t-unwrap-cap", huge);
+    expect(expandComposerLargePaste("t-unwrap-cap", "p-huge")).toBeNull();
+    expect(getComposerDraft("t-unwrap-cap").largePastes).toHaveLength(1);
+  });
+
+  it("splits local workspace non-media drops into zero-copy @ chips while uploading NSIRD_*, media, and remote drops", () => {
+    const srcFile = new File(["const x = 1;"], "index.ts", { type: "text/plain" });
+    const imgFile = new File(["png"], "shot.png", { type: "image/png" });
+    const dragTempFile = new File(["temp"], "preview.txt", { type: "text/plain" });
+    const paths = new Map<File, string>([
+      [srcFile, "/Users/dev/repo/src/index.ts"],
+      [imgFile, "/Users/dev/repo/shot.png"],
+      [dragTempFile, "/var/folders/ab/cd/T/TemporaryItems/NSIRD_Preview/preview.txt"],
+    ]);
+    const local = splitDroppedComposerFiles({
+      files: [srcFile, imgFile, dragTempFile],
+      workspaceCwd: "/Users/dev/repo",
+      remote: false,
+      resolveFilePath: (f) => paths.get(f) ?? null,
+    });
+    expect(local.workspaceChips).toHaveLength(1);
+    expect(local.workspaceChips[0]?.attrs.source).toContain("src/index.ts");
+    expect(local.uploadFiles).toEqual([imgFile, dragTempFile]);
+
+    const remote = splitDroppedComposerFiles({
+      files: [srcFile],
+      workspaceCwd: "/Users/dev/repo",
+      remote: true,
+      resolveFilePath: (f) => paths.get(f) ?? null,
+    });
+    expect(remote.workspaceChips).toHaveLength(0);
+    expect(remote.uploadFiles).toEqual([srcFile]);
   });
 
   it("detects Cmd+Shift+V (mac) / Ctrl+Shift+V (non-mac) and arms one-shot paste window", () => {

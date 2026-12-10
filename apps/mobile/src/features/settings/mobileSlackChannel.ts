@@ -39,6 +39,7 @@ const PHONE_OPS: ReadonlySet<SlackChannelOp["op"]> = new Set<MobileSlackPhoneOp[
   "reconnect",
   "issue_link_code",
   "unlink_user",
+  "set_tool_opt_ins",
 ]);
 
 export function isMobileSlackPhoneOp(op: SlackChannelOp): op is MobileSlackPhoneOp {

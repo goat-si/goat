@@ -15,6 +15,7 @@ import type {
   SlackPingResult,
   SlackSettingsSavePayload,
 } from "./slackSettingsModel.ts";
+import type { SlackToolOptIns } from "@goat2/contracts-rs";
 
 export type SlackHostState =
   | { readonly kind: "ready"; readonly config: SlackConnectionConfig | null; readonly linkedUsers: readonly SlackLinkedUser[] }
@@ -102,6 +103,10 @@ export interface SlackHostPort {
   disconnect(connectionId: string): Promise<SlackHostSnapshot>;
   generateLinkCode(connectionId: string): Promise<{ readonly code: SlackLinkCodeResult; readonly snapshot: SlackHostSnapshot }>;
   unlinkUser(connectionId: string, slackUserId: string): Promise<SlackHostSnapshot>;
+  /** The token-free `set_tool_opt_ins` op: only the Slack tool opt-ins change, nothing restarts. */
+  saveToolOptIns(connectionId: string, toolOptIns: SlackToolOptIns): Promise<SlackHostSnapshot>;
+  /** Saves (a token) or removes (null) the search user token through `configure`, keeping `config`'s settings. */
+  saveUserToken(config: SlackConnectionConfig, token: string | null): Promise<SlackHostSnapshot>;
   /** The `list_channels` op. Never rejects: any failure answers `unavailable`, so the page keeps manual entry. */
   listChannels(connectionId?: string): Promise<SlackChannelList>;
 }
@@ -145,6 +150,24 @@ export function createSlackHostPort(client: HostClient): SlackHostPort {
                 },
               }
             : {}),
+        }),
+      );
+    },
+    async saveToolOptIns(connectionId, toolOptIns) {
+      return snapshotOf(await send({ op: "set_tool_opt_ins", connectionId, toolOptIns }));
+    },
+    async saveUserToken(config, token) {
+      return snapshotOf(
+        await send({
+          op: "configure",
+          connectionId: config.connectionId,
+          enabled: config.enabled,
+          authMode: config.authMode,
+          unlinkedRuntimeModeCeiling: config.unlinkedRuntimeModeCeiling,
+          channelScope: config.channelScope,
+          allowedChannelIds: [...config.allowedChannelIds],
+          botBindings: config.botBindings.map((binding) => ({ ...binding })),
+          credentials: token === null ? { clearUserToken: true, clearCredentials: false } : { userToken: token, clearUserToken: false, clearCredentials: false },
         }),
       );
     },

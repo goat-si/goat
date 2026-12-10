@@ -1,5 +1,20 @@
 import { extractDraftChips, pruneDraftChips, type ComposerDraftChips } from "./composerDraftChips.ts";
-import { useWebT } from "../../../../i18n/index.ts";
+import { COMPOSER_DRAFT_NEAR_LIMIT_CHARS } from "@goat2/client";
+import { webT, useWebT } from "../../../../i18n/index.ts";
+import { toastManager } from "../../../components/ui/toast";
+import type { ComposerUploadItem } from "../useComposerAttachmentUploads.ts";
+import {
+  clipboardHtmlImageContent,
+  dispatchPlainTextPaste,
+  extractComposerDocCached,
+  isDngOrSvgFile,
+  isOnlyFileNames,
+  isPastedImageFile,
+  isPastedVideoFile,
+  isSelectionInCodeBlock,
+  tryDispatchPastedThreadLinks,
+  UnkernedLongRunsExtension,
+} from "./composerEditorPerf.ts";
 // TipTap rich composer editor for GOAT 2 threads (W5-S1).
 // Adapted from GOAT v1 apps/web/src/components/ComposerPromptEditorTiptap.tsx (@916b5ccc1b2, MIT; docs/PROVENANCE.md).
 // Replaces the plain <textarea> in ThreadMode while staying cleanly extensible for W5-S2 inline mention/skill/slash chips.
@@ -7,12 +22,11 @@ import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef } from "rea
 import { useRenderPhase } from "../../../../lib/renderPhase.ts";
 import { useLatestRef } from "../../../../lib/useLatest.ts";
 import type { AnyExtension } from "@tiptap/core";
-import { Fragment, Slice, type Node as ProseMirrorNode } from "@tiptap/pm/model";
+import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { TextSelection } from "@tiptap/pm/state";
 import { EditorContent, useEditor } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import type { ComposerContextRecord } from "@goat2/contracts-rs";
-import { videoMimeType } from "./videoMime";
 import { cn, isMacPlatform } from "../../../lib/utils";
 import { useClientSettings } from "../../hooks/useSettings.ts";
 import {
@@ -41,16 +55,14 @@ import {
 import {
   createPasteAsTextArm,
   DESKTOP_PASTE_AS_TEXT_EVENT,
+  evaluateLargePaste,
   isPasteAsPlainTextShortcut,
-  shouldCollapseLargePaste,
   type LargePasteChip,
 } from "./largePaste.ts";
 import { isPromptStashShortcut } from "./promptStashStore.ts";
 import { LargePasteStrip } from "./LargePasteStrip.tsx";
 import { splitTransferredFiles } from "../../../components/chat/workspaceFileDrop.ts";
-import { splitPastedThreadLinks } from "@goat2/client/thread-link-paste";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
-import { pastedThreadChipAttrs } from "./pastedThreadChips.ts";
 
 // One frame, like GOAT 1's select lock (ChatComposer.tsx:1838-1842): it only stops one Enter from both picking a menu
 // item and sending. A deliberate second Enter right after a pick sends (a 500 ms guard made it need a third press).
@@ -96,8 +108,11 @@ export interface ComposerPromptEditorProps {
   readonly enableInlineChips?: boolean;
   /** Extra TipTap extensions (extensibility hook for additional inline nodes). */
   readonly extraExtensions?: ReadonlyArray<AnyExtension>;
-  /** Collapsed >= 32KB pasted text chips rendered above the editor surface. */
+  /** Collapsed pasted-text `.txt` chips rendered above the editor surface. */
   readonly largePastes?: ReadonlyArray<LargePasteChip>;
+  /** Upload items backing collapsed pasted-text `.txt` chips (for progress/retry UI in LargePasteStrip). */
+  readonly pasteUploadItems?: ReadonlyArray<ComposerUploadItem> | undefined;
+  readonly onRetryPasteUpload?: ((uploadId: string) => void) | undefined;
   /** Saved structured context records (e.g. `@tab` sidecars) used to rehydrate chips across draft restores. */
   readonly contextRecords?: ReadonlyArray<ComposerContextRecord>;
   readonly className?: string;
@@ -119,43 +134,6 @@ export interface ComposerPromptEditorProps {
   readonly onTriggerEvent?: (event: ComposerTriggerEditorEvent) => void;
   /** W5-S2 pre-keydown hook (runs after IME check, BEFORE Enter-to-send & ArrowUp/Down history). */
   readonly onEditorKeyDown?: (event: KeyboardEvent) => boolean;
-}
-
-function isOnlyFileNames(text: string, files: ReadonlyArray<File>): boolean {
-  const names = new Set(files.map((file) => file.name));
-  const lines = text.split(/\r?\n/).filter((line) => line.length > 0);
-  return lines.length > 0 && lines.every((line) => names.has(line));
-}
-
-function clipboardHtmlImageContent(html: string): "only-image" | "image-and-text" | "none" {
-  if (!html) return "none";
-  if (typeof DOMParser === "undefined") return "none";
-  const body = new DOMParser().parseFromString(html, "text/html").body;
-  if (!body.querySelector("img")) return "none";
-  return (body.textContent ?? "").trim().length === 0 ? "only-image" : "image-and-text";
-}
-
-function isDngOrSvgFile(file: Pick<File, "name" | "type">): boolean {
-  const mime = file.type.split(";", 1)[0]?.trim().toLowerCase() ?? "";
-  const lower = file.name.toLowerCase();
-  return (
-    mime === "image/svg+xml" ||
-    lower.endsWith(".svg") ||
-    lower.endsWith(".dng") ||
-    mime === "image/dng" ||
-    mime === "image/x-dng" ||
-    mime === "image/x-adobe-dng"
-  );
-}
-
-function isPastedImageFile(file: Pick<File, "name" | "type">): boolean {
-  if (isDngOrSvgFile(file)) return false;
-  const mime = file.type.toLowerCase();
-  return mime.startsWith("image/") || /\.(?:png|jpe?g|gif|webp|heic|heif)$/i.test(file.name);
-}
-
-function isPastedVideoFile(file: Pick<File, "name" | "type">): boolean {
-  return videoMimeType({ name: file.name, mimeType: file.type }) !== null;
 }
 
 function buildExtensions(
@@ -188,6 +166,7 @@ function buildExtensions(
           }),
     }),
     ...(enableInlineChips ? COMPOSER_CHIP_EXTENSIONS : []),
+    UnkernedLongRunsExtension,
     ...(extraExtensions ?? []),
   ];
 }
@@ -216,6 +195,8 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
       enableInlineChips = true,
       extraExtensions,
       largePastes = [],
+      pasteUploadItems,
+      onRetryPasteUpload,
       contextRecords,
       draftChips,
       draftIdentity,
@@ -249,6 +230,7 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
     const lastContextRecordsRef = useRef<ReadonlyArray<ComposerContextRecord>>(contextRecords ?? []);
     const syncingExternalRef = useRef(false);
     const lastDraftIdentityRef = useRef(draftIdentity);
+    const deferredImeUpdateRef = useRef(false);
     const lastMenuEnterPickAtRef = useRef(0);
 
     const extensions = useMemo(
@@ -257,6 +239,11 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
     );
 
     const hasChipExtensions = extensions.some((ext) => ext.name === "composer-mention");
+    const lastSyncedConfigRef = useRef<{
+      editor: unknown;
+      richText: boolean;
+      hasChipExtensions: boolean;
+    }>({ editor: null, richText, hasChipExtensions });
 
     // Latest props for the editor's handlers, written at commit (useLatestRef) before any handler or effect reads them.
     const callbacksRef = useLatestRef({
@@ -476,91 +463,104 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
             }
 
             if (plainText.length > 0) {
-              // Normal paste >= 32KB UTF-8 auto-collapses into a compact pill instead of dumping into DOM.
-              // Cmd/Ctrl+Shift+V bypasses HTML formatting AND auto-collapse (v1 desktopPasteAsText semantics).
-              if (
-                !pasteAsPlainText &&
-                cb.onLargePaste &&
-                shouldCollapseLargePaste(plainText, { bypass: false })
-              ) {
+              const classification = evaluateLargePaste({
+                text: plainText,
+                canAttach: Boolean(cb.onLargePaste),
+                bypass: pasteAsPlainText,
+                inCodeBlock: isSelectionInCodeBlock(view.state),
+                currentDraftChars: view.state.doc.textContent.length,
+                selectionChars: Math.max(0, view.state.selection.to - view.state.selection.from),
+              });
+              if (classification.strippedHiddenChars > 0) {
+                toastManager.add({
+                  type: "info",
+                  title: webT(
+                    classification.strippedHiddenChars === 1
+                      ? "composer.pastedTextHiddenCharsOne"
+                      : "composer.pastedTextHiddenCharsOther",
+                    { count: classification.strippedHiddenChars },
+                  ),
+                });
+              }
+              const sanitizedPlain = classification.sanitizedText;
+              if (classification.disposition === "attachment" && cb.onLargePaste) {
                 event.preventDefault();
-                cb.onLargePaste(plainText);
+                cb.onLargePaste(sanitizedPlain);
                 return true;
               }
 
               // Thread links ("Copy thread", an agent's goat-thread:// link) become thread chips; several stack in one
               // row. Cmd/Ctrl+Shift+V keeps them as text.
-              const threadNode = view.state.schema.nodes["composer-thread"];
-              const paragraphNode = view.state.schema.nodes.paragraph;
-              if (!pasteAsPlainText && cb.hasChipExtensions && threadNode && paragraphNode) {
-                const segments = splitPastedThreadLinks(plainText);
-                if (segments.some((segment) => segment.kind === "thread")) {
-                  event.preventDefault();
-                  const cards = cb.hostClient?.getSnapshot().state.cards ?? {};
-                  const lines: ProseMirrorNode[][] = [[]];
-                  for (const segment of segments) {
-                    if (segment.kind === "thread") {
-                      const attrs = pastedThreadChipAttrs(segment.link, cards);
-                      if (attrs) {
-                        lines[lines.length - 1]?.push(threadNode.create(attrs));
-                        continue;
-                      }
-                    }
-                    const text = segment.kind === "thread" ? plainText.slice(segment.link.start, segment.link.end) : segment.text;
-                    text.replace(/\r\n?/g, "\n").split("\n").forEach((line, index) => {
-                      if (index > 0) lines.push([]);
-                      if (line.length > 0) lines[lines.length - 1]?.push(view.state.schema.text(line));
-                    });
-                  }
-                  const slice =
-                    lines.length === 1
-                      ? new Slice(Fragment.fromArray(lines[0] ?? []), 0, 0)
-                      : new Slice(Fragment.fromArray(lines.map((line) => paragraphNode.create(null, line))), 1, 1);
-                  view.dispatch(view.state.tr.replaceSelection(slice).scrollIntoView());
-                  return true;
-                }
+              if (
+                !pasteAsPlainText &&
+                cb.hasChipExtensions &&
+                tryDispatchPastedThreadLinks(
+                  view,
+                  sanitizedPlain,
+                  cb.hostClient?.getSnapshot().state.cards ?? {},
+                )
+              ) {
+                event.preventDefault();
+                return true;
               }
 
-              if (pasteAsPlainText) {
+              if (pasteAsPlainText || classification.strippedHiddenChars > 0) {
                 event.preventDefault();
-                const normalized = plainText.replace(/\r\n?/g, "\n");
-                const lines = normalized.split("\n");
-                const paragraphType = view.state.schema.nodes.paragraph;
-                if (lines.length > 1 && paragraphType) {
-                  const nodes = lines.map((line) =>
-                    line.length > 0
-                      ? paragraphType.create(null, view.state.schema.text(line))
-                      : paragraphType.create(),
-                  );
-                  view.dispatch(view.state.tr.replaceSelection(new Slice(Fragment.fromArray(nodes), 1, 1)));
-                } else {
-                  const { from, to } = view.state.selection;
-                  view.dispatch(view.state.tr.insertText(normalized, from, to));
-                }
+                dispatchPlainTextPaste(view, sanitizedPlain);
                 return true;
               }
             }
 
             return false;
           },
+          handleDOMEvents: {
+            compositionend(view) {
+              if (!deferredImeUpdateRef.current || syncingExternalRef.current) return false;
+              deferredImeUpdateRef.current = false;
+              const cb = callbacksRef.current;
+              const extracted = extractComposerDocCached(view.state.doc, cb.richText);
+              cb.onTriggerEvent?.({
+                type: "edit",
+                trigger: detectTriggerInEditorState(view.state),
+              });
+              if (extracted.serialized !== lastSerializedRef.current) {
+                lastSerializedRef.current = extracted.serialized;
+                cb.onChange(extracted.serialized);
+              }
+              cb.onDraftChipsChange?.(extracted.draftChips);
+              if (!areContextRecordsEqual(extracted.contextRecords, lastContextRecordsRef.current)) {
+                lastContextRecordsRef.current = extracted.contextRecords;
+                cb.onContextRecordsChange?.(extracted.contextRecords);
+              }
+              return false;
+            },
+          },
         },
         onUpdate({ editor: updated }) {
           if (syncingExternalRef.current) return;
           const cb = callbacksRef.current;
+          const wasEmpty = lastSerializedRef.current.length === 0;
+          const isNowEmpty = updated.state.doc.textContent.length === 0 && updated.state.doc.childCount <= 1;
+          // Defer intermediate IME composition updates for non-empty editors, but never defer
+          // empty<->non-empty transitions so the placeholder never overlaps active CJK text.
+          if (updated.view.composing && !wasEmpty && !isNowEmpty) {
+            deferredImeUpdateRef.current = true;
+            return;
+          }
+          deferredImeUpdateRef.current = false;
           cb.onTriggerEvent?.({
             type: "edit",
             trigger: detectTriggerInEditorState(updated.state),
           });
-          const serialized = serializeComposerDoc(updated.state.doc, cb.richText);
-          if (serialized !== lastSerializedRef.current) {
-            lastSerializedRef.current = serialized;
-            cb.onChange(serialized);
+          const extracted = extractComposerDocCached(updated.state.doc, cb.richText);
+          if (extracted.serialized !== lastSerializedRef.current) {
+            lastSerializedRef.current = extracted.serialized;
+            cb.onChange(extracted.serialized);
           }
-          cb.onDraftChipsChange?.(extractDraftChips(updated.state.doc));
-          const liveRecords = extractContextRecordsFromTipTapDoc(updated.state.doc);
-          if (!areContextRecordsEqual(liveRecords, lastContextRecordsRef.current)) {
-            lastContextRecordsRef.current = liveRecords;
-            cb.onContextRecordsChange?.(liveRecords);
+          cb.onDraftChipsChange?.(extracted.draftChips);
+          if (!areContextRecordsEqual(extracted.contextRecords, lastContextRecordsRef.current)) {
+            lastContextRecordsRef.current = extracted.contextRecords;
+            cb.onContextRecordsChange?.(extracted.contextRecords);
           }
         },
         onSelectionUpdate({ editor: updated, transaction }) {
@@ -615,12 +615,34 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
       if (!editor || editor.isDestroyed) return;
       const identityChanged = lastDraftIdentityRef.current !== draftIdentity;
       lastDraftIdentityRef.current = draftIdentity;
-      const currentSerialized = serializeComposerDoc(editor.state.doc, richText);
+      const prevConfig = lastSyncedConfigRef.current;
+      const configChanged =
+        prevConfig.editor !== editor ||
+        prevConfig.richText !== richText ||
+        prevConfig.hasChipExtensions !== hasChipExtensions;
+      lastSyncedConfigRef.current = { editor, richText, hasChipExtensions };
+
+      // Never wipe active IME composition on unrelated prop updates unless switching drafts.
+      if (editor.view.composing && !identityChanged) return;
+
       const savedRecords =
         contextRecords && contextRecords.length > 0
           ? pruneStaleTabContextRecords(value, contextRecords)
           : undefined;
-      const liveRecords = extractContextRecordsFromTipTapDoc(editor.state.doc);
+      // Fast-path short-circuit: when typing echoed back the exact serialized value and no record
+      // rehydration is possible, skip re-walking the ProseMirror document completely.
+      if (
+        !identityChanged &&
+        !configChanged &&
+        value === lastSerializedRef.current &&
+        (!hasChipExtensions || savedRecords === undefined)
+      ) {
+        return;
+      }
+
+      const extracted = extractComposerDocCached(editor.state.doc, richText);
+      const currentSerialized = extracted.serialized;
+      const liveRecords = extracted.contextRecords;
       const needsRecordRehydration =
         hasChipExtensions &&
         savedRecords !== undefined &&
@@ -647,12 +669,12 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
       whileSyncingExternal(syncingExternalRef, () => {
         const nextDoc = parseMarkdownToTiptapContent(value, richText, {
           parseChips: hasChipExtensions,
-          ...pruneDraftChips(value, !identityChanged && value === currentSerialized ? extractDraftChips(editor.state.doc) : draftChips),
+          ...pruneDraftChips(value, !identityChanged && value === currentSerialized ? extracted.draftChips : draftChips),
           ...(savedRecords && savedRecords.length > 0 ? { tabRecords: savedRecords } : {}),
         });
         editor.commands.setContent(nextDoc, { emitUpdate: false });
         lastSerializedRef.current = value;
-        lastContextRecordsRef.current = extractContextRecordsFromTipTapDoc(editor.state.doc);
+        lastContextRecordsRef.current = extractComposerDocCached(editor.state.doc, richText).contextRecords;
       });
       callbacksRef.current.onTriggerEvent?.({ type: "reset", trigger: null });
     }, [editor, value, richText, hasChipExtensions, contextRecords, draftChips, draftIdentity]);
@@ -884,12 +906,15 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
         className="relative w-full"
         style={{ fontFamily: '"SF Pro", system-ui, sans-serif' }}
       >
-        {largePastes.length > 0 && onRemoveLargePaste ? (
+        {(largePastes.length > 0 || value.length >= COMPOSER_DRAFT_NEAR_LIMIT_CHARS) && onRemoveLargePaste ? (
           <LargePasteStrip
             pastes={largePastes}
+            uploadItems={pasteUploadItems}
+            draftChars={value.length}
             disabled={disabled}
             onRemove={onRemoveLargePaste}
             {...(onExpandLargePaste ? { onExpandInline: onExpandLargePaste } : {})}
+            {...(onRetryPasteUpload ? { onRetryUpload: onRetryPasteUpload } : {})}
           />
         ) : null}
         <div className="relative w-full">

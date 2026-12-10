@@ -16,6 +16,7 @@
   "hasAppToken": true,
   "hasBotToken": true,
   "hasSigningSecret": true,
+  "hasUserToken": false,
   "lease": {
     "acquiredAtMs": 1700000000000,
     "active": true,
@@ -27,5 +28,11 @@
   },
   "status": "connected",
   "teamId": "T01234567",
+  "toolOptIns": {
+    "history": false,
+    "historyChannelIds": [],
+    "members": false,
+    "search": false
+  },
   "unlinkedRuntimeModeCeiling": "approval-required"
 }
