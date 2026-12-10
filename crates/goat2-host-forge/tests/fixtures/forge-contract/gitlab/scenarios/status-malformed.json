@@ -1,0 +1,19 @@
+{
+  "name": "status-malformed",
+  "rpc": {
+    "method": "forge.providers",
+    "params": {}
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "user"
+      },
+      "response": {
+        "status": 200,
+        "body": "not json"
+      }
+    }
+  ]
+}
