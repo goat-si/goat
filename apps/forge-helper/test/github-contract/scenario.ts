@@ -1,4 +1,7 @@
 // Scenario shape for the GitHub contract recorder (record.ts).
+import type { SourceControlProcessInput, SourceControlProcessOutput } from "../../../../packages/v1/source-control-core/src/server/SourceControlHost.ts";
+import type { VcsError } from "../../../../packages/v1/contracts/src/vcs.ts";
+import type * as Effect from "effect/Effect";
 
 /** One upstream request the helper sent. `path` is path and query; `url` is absolute. */
 export interface Incoming {
@@ -34,4 +37,6 @@ export interface Scenario {
   readonly answer: (request: Incoming) => Reply;
   /** Answers for direct fetch() calls (check-log location/storage); answer on the API origin. */
   readonly fetch?: (request: Incoming) => Reply;
+  /** Optional real-process runner for a scenario exercising git. */
+  readonly process?: (input: SourceControlProcessInput, run: (input: SourceControlProcessInput) => Effect.Effect<SourceControlProcessOutput, VcsError>) => Effect.Effect<SourceControlProcessOutput, VcsError>;
 }

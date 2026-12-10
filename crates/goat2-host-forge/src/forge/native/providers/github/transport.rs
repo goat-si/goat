@@ -402,7 +402,7 @@ impl RestReply {
 #[derive(Clone, Debug)]
 pub(crate) struct Graphql {
     pub operation: &'static str,
-    pub document: &'static str,
+    pub document: std::borrow::Cow<'static, str>,
     pub operation_name: Option<&'static str>,
     pub variables: Value,
     pub max_bytes: usize,
@@ -420,7 +420,7 @@ impl Graphql {
     ) -> Self {
         Self {
             operation,
-            document,
+            document: document.into(),
             operation_name: Some(operation_name),
             variables,
             max_bytes: DEFAULT_MAX_BYTES,

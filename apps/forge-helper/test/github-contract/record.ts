@@ -74,6 +74,7 @@ function harness(scenario: Scenario, recorded: Recorded[], processes: string[][]
     const args = input.args.join(" ");
     if (input.command === "gh" && args === "config get http_unix_socket") return processSucceeded("");
     if (input.command === "gh" && args === "--version") return processSucceeded(scenario.ghVersion ?? "gh version 2.80.0 (2026-01-01)\n");
+    if (scenario.process) return scenario.process(input, baseHost.process.run);
     throw new Error(`recorder: unexpected process ${input.command} ${args}`);
   } } });
   const layers = Layer.mergeAll(Layer.succeed(SourceControlHost, host), Layer.succeed(HttpClient.HttpClient, client),
