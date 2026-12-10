@@ -824,11 +824,15 @@ async fn a_conversation_cut_by_restart_is_recorded_on_the_bot_without_a_wake() {
         .await;
         assert_eq!(child_wakes(&t, &bot, child), 0, "{child} woke the bot");
     }
+    // The plain worker's wake ran a bot turn; it ends before the next restart.
+    eventually("bot turn for the worker", || running(&t, &bot)).await;
+    t.fake.finish_turn(&bot, "noted");
+    eventually("bot idle", || !running(&t, &bot)).await;
     t.host.shutdown().await;
     drop(t);
-    // A later start does not wake it for the recorded result either.
+    // A later start does not wake it for the recorded result either. Host::start returns after
+    // settlement wrote every rewake, so the count is final here.
     let t = open_at(keep.path(), None, FakeEngine::new(manual()), 3).await;
-    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
     assert_eq!(child_wakes(&t, &bot, &quiet), 0);
     assert_eq!(child_wakes(&t, &bot, &legacy), 0);
 }
@@ -917,4 +921,42 @@ async fn a_completed_bot_is_not_rewoken_for_a_recorded_conversation_result() {
     })
     .await;
     assert_eq!(child_wakes(&t, &bot, &quiet), 0);
+}
+
+#[tokio::test]
+async fn a_conversation_result_taken_by_a_wait_that_died_is_rewoken() {
+    let keep = tempfile::tempdir().unwrap();
+    let (bot, quiet) = first_generation(keep.path().to_path_buf(), |t| {
+        Box::pin(async move {
+            let bot = main_bot(&t);
+            let (quiet, _) = conversation_child(
+                &t,
+                &bot,
+                "thr_conversation_waited",
+                goat2_contracts::ParentWakePolicy::EscalationOnly,
+            )
+            .await;
+            // The bot's run waited on the conversation and took its result in the wait (no
+            // wake input), then the host died before the run ended.
+            let result = LogEvent::ChildReported(goat2_contracts::ChildReported {
+                child_thread_id: quiet.clone(),
+                child_run_id: Some("waited-run".into()),
+                status: ChildResultStatus::Completed,
+                summary: "answered in Slack".into(),
+                child_cursor: child_cursor(&t, &quiet),
+            });
+            t.host
+                .store()
+                .append(&bot, vec![run_started("bot-waiting", ""), result])
+                .unwrap();
+            t.host.shutdown().await;
+            (bot, quiet)
+        })
+    });
+    let t = open_at(keep.path(), None, FakeEngine::new(manual()), 2).await;
+    assert!(
+        events(&t, &bot).iter().any(|event| matches!(event,
+            LogEvent::InputAccepted(input) if input.client_request_id == format!("child:{quiet}:waited-run"))),
+        "a result a dead wait took is never lost"
+    );
 }

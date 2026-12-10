@@ -68,7 +68,7 @@ impl SlackChannelManager {
     /// Creates or updates a Slack connection's configuration and write-only credentials.
     ///
     /// New connections default to [`SlackAuthMode::Linked`] and
-    /// `unlinked_runtime_mode_ceiling = RuntimeMode::FullAccess` (see
+    /// `unlinked_runtime_mode_ceiling = RuntimeMode::ApprovalRequired` (see
     /// [goat2_contracts::default_unlinked_runtime_mode_ceiling]).
     /// When a [`SlackTokenVerifier`] is installed and credentials are updated or `enabled` is
     /// true, tokens are verified before being persisted.

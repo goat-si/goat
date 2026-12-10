@@ -4,10 +4,10 @@
 
 Two owner-visible fixes on the Slack and bot surface:
 
-1. A Slack conversation runs at full access by default: a new owner link, a new link code, a
-   request that names no mode, and the unlinked-sender ceiling of a new connection. The fences
-   that hold in every mode stay as they are (person-only steps, the capability fence on unlinked
-   senders, the once-only ledger for sends under the owner's name).
+1. A linked owner's Slack conversation runs at full access by default: a new owner link, a new
+   link code and a request that names no mode. The fences that hold in every mode stay as they
+   are (person-only steps, the capability fence on unlinked senders, the once-only ledger for
+   sends under the owner's name).
 2. A routine end of a Slack conversation never wakes the main bot's model, so the main DM gets no
    "the Slack thread finished, nothing to do" bubble. A restart that cut a Slack conversation
    wakes nothing either. A failure, a blocked report or an outcome the host cannot tell still
@@ -42,9 +42,18 @@ Baseline `origin/goat2` at `f48419252fd` (2026-12-10). Inferred from reading cod
 - Slack conversation threads created before this change carry no policy. Their ids start with
   `thr_slack_` (minted only by `flow.rs`), so they count as `escalation_only` too.
 - Stored links and unredeemed codes holding the old default move to `full-access` once per
-  registry (`slack_auth_migrations` marker). A ceiling lowered afterwards stays lowered. Saved
-  connection configs keep their stored unlinked ceiling; only new connections get the new default.
-- The web settings default constant follows the host default.
+  registry (`slack_auth_migrations` marker). A ceiling lowered afterwards stays lowered.
+  Provenance (observed with `git log -S` on both explicit-ceiling functions): they changed only
+  in `78599831b4e` (added) and `e84ca768670` (moved), and neither commit had a caller outside
+  tests, so every stored `approval-required` row came from the old default.
+- Unlinked workspace senders keep the `approval-required` default (review round 1, P1). The spec
+  asked for full access there too, but the capability fence keeps an unlinked sender out of
+  personal data, not out of the engine's shell and files. Raising it stays the person's
+  per-connection choice in Settings. Owner decision recorded as open below.
+- Lost-wait recovery after a restart skips a quiet result only when no parent run was open at
+  that line (review round 1, P1). A quiet result recorded during an open run may have been taken
+  by a wait that died with the process, so it is rewoken; the cost is one extra wake for a
+  conversation that ended while the bot ran and the host then crashed.
 
 ## Active Branches/SHAs
 
@@ -62,11 +71,16 @@ Red first, on the baseline implementation with the new tests:
   `cargo test -p goat2-host-core --lib quiet_parent` with `finish.rs` and `settle.rs` reverted:
   the restart, rewake and three-conversation tests failed on their wake asserts; the failure
   escalation test passed (it is the control).
+- After review round 1: `a_conversation_result_taken_by_a_wait_that_died_is_rewoken` with the
+  round 0 `settle.rs`: failed at its rewake assert.
 
 Green results are in the PR description.
 
 ## Open Gaps
 
+- Owner decision: should unlinked workspace senders default to full access (spec section 3.2)?
+  It needs an engine sandbox for unlinked runs first; until then the default stays
+  `approval-required`.
 - Slack live progress message (one edited line for turns over 8 s, deleted on the final answer):
   not built here. It needs new helper operations and changes to
   `slack_runtime/agent/stream.rs`, which the spec assigns to the web and activity lane, and the

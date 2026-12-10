@@ -1,5 +1,7 @@
-//! Slack runs at full access by default (owner rule): new links, link codes, requests that
-//! name no mode, and links written under the old `approval-required` default.
+//! A linked owner's Slack runs at full access by default (owner rule): new links, link codes,
+//! requests that name no mode, and links written under the old `approval-required` default.
+//! Unlinked workspace senders stay at the connection's ceiling, `approval-required` unless the
+//! person raises it.
 
 use goat2_contracts::{RuntimeMode, SlackAuthMode, SlackConnectionConfig};
 use serde_json::json;
@@ -79,17 +81,17 @@ fn an_owner_linked_by_code_runs_at_full_access_when_no_mode_is_named() {
 }
 
 #[test]
-fn unlinked_workspace_senders_default_to_full_access_and_a_lowered_ceiling_still_caps_them() {
+fn unlinked_workspace_senders_stay_approval_required_unless_the_person_raises_the_ceiling() {
     let guard = SlackAuthGuard::open_in_memory().unwrap();
     let mut workspace = config(SlackAuthMode::Workspace);
     assert_eq!(
         effective_mode(&guard, &workspace, "U0STRANGER"),
-        RuntimeMode::FullAccess
+        RuntimeMode::ApprovalRequired
     );
-    workspace.unlinked_runtime_mode_ceiling = RuntimeMode::ApprovalRequired;
+    workspace.unlinked_runtime_mode_ceiling = RuntimeMode::FullAccess;
     assert_eq!(
         effective_mode(&guard, &workspace, "U0STRANGER"),
-        RuntimeMode::ApprovalRequired
+        RuntimeMode::FullAccess
     );
 }
 

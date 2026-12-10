@@ -138,11 +138,12 @@ pub struct SlackLeaseState {
     pub active: bool,
 }
 
-/// Default ceiling for unlinked workspace users when [`SlackAuthMode::Workspace`] is enabled:
-/// full access, like a linked owner. The person can lower it per connection; personal memory,
-/// secrets and sends under the owner's name stay fenced off whatever the mode.
+/// Default ceiling for unlinked workspace users when [`SlackAuthMode::Workspace`] is enabled.
+/// Stays `approval-required`: the capability fence keeps an unlinked sender out of personal data,
+/// but not out of the engine's shell and files, so full access for anyone in the workspace is
+/// the person's explicit choice per connection, never a default.
 pub fn default_unlinked_runtime_mode_ceiling() -> RuntimeMode {
-    RuntimeMode::FullAccess
+    RuntimeMode::ApprovalRequired
 }
 
 /// Public configuration and status snapshot for a Slack connection.
@@ -422,7 +423,10 @@ mod tests {
         });
         let cfg: SlackConnectionConfig = serde_json::from_value(raw).unwrap();
         assert_eq!(cfg.auth_mode, SlackAuthMode::Linked);
-        assert_eq!(cfg.unlinked_runtime_mode_ceiling, RuntimeMode::FullAccess);
+        assert_eq!(
+            cfg.unlinked_runtime_mode_ceiling,
+            RuntimeMode::ApprovalRequired
+        );
         assert_eq!(cfg.channel_scope, SlackChannelScope::All);
         assert_eq!(cfg.status, SlackConnectionStatus::Disabled);
         assert!(cfg.allowed_channel_ids.is_empty());
@@ -434,7 +438,10 @@ mod tests {
         assert!(!obj.contains_key("botToken"));
         assert!(!obj.contains_key("signingSecret"));
         assert_eq!(obj["authMode"], json!("linked"));
-        assert_eq!(obj["unlinkedRuntimeModeCeiling"], json!("full-access"));
+        assert_eq!(
+            obj["unlinkedRuntimeModeCeiling"],
+            json!("approval-required")
+        );
     }
 
     #[test]

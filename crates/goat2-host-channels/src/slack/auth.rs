@@ -5,8 +5,8 @@
 //!   [`SlackAuthDenyReason::AccountNotLinked`]; linked users are capped by their per-link
 //!   `runtime_mode_ceiling` (default `full-access`, clamped by the issuer's ceiling).
 //! - [`SlackAuthMode::Workspace`]: unlinked Slack users are permitted only up to
-//!   `unlinked_runtime_mode_ceiling` (default `full-access`, lowered per connection by the
-//!   person); linked users are capped by their per-link `runtime_mode_ceiling`.
+//!   `unlinked_runtime_mode_ceiling` (default `approval-required`, raised per connection only by
+//!   the person); linked users are capped by their per-link `runtime_mode_ceiling`.
 //!
 //! A request that names no mode asks for full access. No mode lifts the fences that hold in
 //! every mode: person-only steps (secrets, sign-in, payment), the capability fence on unlinked
@@ -750,9 +750,12 @@ fn init_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
 const FULL_ACCESS_LINKS_MIGRATION: &str = "default-link-ceiling-full-access";
 
 /// Once per registry: links and unredeemed codes written while the default ceiling was
-/// `approval-required` move to the new default, `full-access`. Link codes were only ever issued
-/// with that default, so no such row holds a person's own choice. A ceiling lowered after this
-/// ran is never raised again.
+/// `approval-required` move to the new default, `full-access`. No such row holds a person's own
+/// choice: until this change the only product issuer (`slack_runtime` `IssueLinkCode`, the
+/// settings and phone `issue_link_code` op) called [SlackAuthGuard::issue_link_code] with the
+/// default, and the explicit-ceiling calls ([SlackAuthGuard::issue_link_code_with_ceiling],
+/// [SlackAuthGuard::link_user_with_ceiling]) never had a caller outside tests. A ceiling lowered
+/// after this ran is never raised again.
 fn promote_default_link_ceilings(conn: &Connection) -> Result<(), rusqlite::Error> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS slack_auth_migrations (name TEXT PRIMARY KEY NOT NULL);",
