@@ -7,6 +7,53 @@ use serde_json::{Value, json};
 /// `originPullRequests.ts:22`: Origin int64 values may be numbers or numeric strings.
 #[derive(Clone)]
 pub(super) struct Int64(f64);
+// `Schema.NumberFromString` uses JavaScript `Number`, which returns NaN for malformed
+// strings and accepts empty strings, radix-prefixed integers, and infinities.
+fn js_number(value: &str) -> f64 {
+    let value = value.trim_matches(|c: char| {
+        matches!(c,
+        '\u{0009}'..='\u{000d}' | '\u{0020}' | '\u{00a0}' | '\u{1680}' |
+        '\u{2000}'..='\u{200a}' | '\u{2028}' | '\u{2029}' | '\u{202f}' |
+        '\u{205f}' | '\u{3000}' | '\u{feff}')
+    });
+    if value.is_empty() {
+        return 0.0;
+    }
+    match value {
+        "Infinity" | "+Infinity" => return f64::INFINITY,
+        "-Infinity" => return f64::NEG_INFINITY,
+        _ => {}
+    }
+    let radix = if value.starts_with("0x") || value.starts_with("0X") {
+        Some(16)
+    } else if value.starts_with("0b") || value.starts_with("0B") {
+        Some(2)
+    } else if value.starts_with("0o") || value.starts_with("0O") {
+        Some(8)
+    } else {
+        None
+    };
+    if let Some(radix) = radix {
+        let digits = &value[2..];
+        if digits.is_empty() {
+            return f64::NAN;
+        }
+        return digits
+            .chars()
+            .try_fold(0.0, |acc, ch| {
+                ch.to_digit(radix)
+                    .map(|digit| acc * f64::from(radix) + f64::from(digit))
+            })
+            .unwrap_or(f64::NAN);
+    }
+    if value
+        .chars()
+        .any(|c| c.is_ascii_alphabetic() && !matches!(c, 'e' | 'E'))
+    {
+        return f64::NAN;
+    }
+    value.parse::<f64>().unwrap_or(f64::NAN)
+}
 impl<'de> Deserialize<'de> for Int64 {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         #[derive(Deserialize)]
@@ -15,19 +62,13 @@ impl<'de> Deserialize<'de> for Int64 {
             Number(f64),
             String(String),
         }
-        let value = match Raw::deserialize(deserializer)? {
+        Ok(Self(match Raw::deserialize(deserializer)? {
             Raw::Number(value) => value,
-            Raw::String(value) => value
-                .trim()
-                .parse::<f64>()
-                .map_err(serde::de::Error::custom)?,
-        };
-        if !value.is_finite() {
-            return Err(serde::de::Error::custom("invalid number"));
-        }
-        Ok(Self(value))
+            Raw::String(value) => js_number(&value),
+        }))
     }
 }
+
 impl Int64 {
     pub(super) fn number(&self) -> f64 {
         self.0
@@ -314,5 +355,28 @@ mod tests {
         );
         assert!(serde_json::from_value::<Actor>(json!({"user":{"email":42}})).is_err());
         assert!(serde_json::from_value::<Actor>(json!({"app":{"id":42}})).is_err());
+    }
+    #[test]
+    fn int64_uses_javascript_number_string_coercion() {
+        for (input, expected) in [
+            ("", 0.0),
+            ("  ", 0.0),
+            ("0x10", 16.0),
+            ("0b11", 3.0),
+            ("0o10", 8.0),
+            ("1.25e2", 125.0),
+        ] {
+            let number: Int64 = serde_json::from_value(json!(input)).unwrap();
+            assert_eq!(number.number(), expected);
+        }
+        for input in ["bad", "inf", "0x", "\u{0085}1"] {
+            let number: Int64 = serde_json::from_value(json!(input)).unwrap();
+            assert!(number.number().is_nan());
+            assert_eq!(number.value(), Value::Null);
+        }
+        let infinite: Int64 = serde_json::from_value(json!("Infinity")).unwrap();
+        assert!(infinite.number().is_infinite());
+        assert_eq!(infinite.value(), Value::Null);
+        assert!(serde_json::from_value::<Int64>(json!({})).is_err());
     }
 }

@@ -35,6 +35,15 @@ pub(super) async fn action(
                 transport::api(pool, call, ForgeMethod::Get, &path, None).await?;
             if let Some(parent) = pull.stack.and_then(|s| s.parent_pull_request) {
                 let parent_number = parent.number.number();
+                let parent_number = if parent_number == f64::INFINITY {
+                    "Infinity".to_owned()
+                } else if parent_number == f64::NEG_INFINITY {
+                    "-Infinity".to_owned()
+                } else if parent_number == 0.0 {
+                    "0".to_owned()
+                } else {
+                    parent_number.to_string()
+                };
                 // v1 converts the numeric parent to a URL segment; avoid silently truncating it.
                 let parent_path = format!(
                     "{}/pulls/{parent_number}",
