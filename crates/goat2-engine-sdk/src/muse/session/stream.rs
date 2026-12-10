@@ -75,6 +75,26 @@ fn bearer_holdback_start(prefix: &str) -> usize {
     prefix.len()
 }
 
+/// redact.ts `secretPrefixHoldback`: the byte length of the longest tail of `text` that is a proper prefix of a
+/// secret.
+fn secret_prefix_holdback(text: &str, secrets: &[String]) -> usize {
+    let mut hold = 0;
+    for secret in secrets {
+        let max = text.len().min(secret.len().saturating_sub(1));
+        for len in (hold + 1..=max).rev() {
+            let start = text.len() - len;
+            if text.is_char_boundary(start)
+                && secret.is_char_boundary(len)
+                && text[start..] == secret[..len]
+            {
+                hold = len;
+                break;
+            }
+        }
+    }
+    hold
+}
+
 struct Entry {
     turn_id: String,
     stream_kind: Option<String>,
@@ -85,6 +105,8 @@ struct Entry {
 /// Per-item pending delta text, as `createSafeHost` keeps it.
 pub(super) struct DeltaStage {
     pending: HashMap<String, Entry>,
+    /// The session's exact secrets, longest first (redact.ts `orderedSecrets`).
+    secrets: Vec<String>,
     /// `Math.max(BEARER_HOLDBACK_MAX, keep)`: an open token at least this long is redacted in place.
     open_bearer_threshold: usize,
 }
@@ -97,8 +119,12 @@ impl DeltaStage {
             .map(|s| js_len(s).saturating_sub(1))
             .max()
             .unwrap_or(0);
+        let mut ordered: Vec<String> = secrets.iter().filter(|s| !s.is_empty()).cloned().collect();
+        ordered.sort_by_key(|s| std::cmp::Reverse(js_len(s)));
+        ordered.dedup();
         Self {
             pending: HashMap::new(),
+            secrets: ordered,
             open_bearer_threshold: BEARER_HOLDBACK_MAX.max(keep),
         }
     }
@@ -138,12 +164,32 @@ impl DeltaStage {
         }
         let mut limit = entry.text.len();
         if !last {
+            // "prefix" holdback: keep the longest tail that starts a known secret, then pull the cut back
+            // before any secret or Bearer that would straddle it.
+            limit -= secret_prefix_holdback(&entry.text, &self.secrets);
             loop {
+                let mut adjusted = false;
+                for secret in &self.secrets {
+                    let mut from = limit.saturating_sub(secret.len().saturating_sub(1));
+                    while !entry.text.is_char_boundary(from) {
+                        from -= 1;
+                    }
+                    if let Some(found) = entry.text[from..].find(secret.as_str()) {
+                        let index = from + found;
+                        if index < limit && index + secret.len() > limit {
+                            limit = index;
+                            adjusted = true;
+                        }
+                    }
+                }
                 let start = bearer_holdback_start(&entry.text[..limit]);
-                if start >= limit {
+                if start < limit {
+                    limit = start;
+                    adjusted = true;
+                }
+                if !adjusted {
                     break;
                 }
-                limit = start;
             }
         }
         let rest = entry.text.split_off(limit);
@@ -307,6 +353,15 @@ mod tests {
         assert_eq!(texts(&out), ["Bear"]);
         stage.apply(delta("Be"));
         assert_eq!(texts(&stage.flush_item("t:m")), ["Be"]);
+    }
+
+    #[test]
+    fn known_secret_prefixes_wait_and_overlapping_secrets_go_out_whole() {
+        let mut stage = DeltaStage::new(&["abcdefgh".into(), "abcdefghSECRET".into()]);
+        assert_eq!(texts(&stage.apply(delta("x abcdefgh"))), ["x "]);
+        assert_eq!(texts(&stage.apply(delta("SECRET y"))), ["abcdefghSECRET y"]);
+        assert_eq!(texts(&stage.apply(delta("q abcd"))), ["q "]);
+        assert_eq!(texts(&stage.apply(delta("efgh!"))), ["abcdefgh!"]);
     }
 
     #[test]

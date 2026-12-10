@@ -121,6 +121,23 @@ fn environment_secrets(launch: &MuseLaunch) -> Vec<String> {
         .collect()
 }
 
+/// redact.ts `BEARER_HEADER_VALUE` (/^Bearer\s+(\S+)$/i on the trimmed value): a header's token on its own, when
+/// it is at least `MIN_REDACTABLE_SECRET_LEN` long.
+fn bearer_header_token(value: &str) -> Option<&str> {
+    let value = value.trim();
+    let head = value.get(..6)?;
+    if !head.eq_ignore_ascii_case("bearer") {
+        return None;
+    }
+    let rest = &value[6..];
+    let token = rest.trim_start_matches(char::is_whitespace);
+    let token_ok = token.len() < rest.len()
+        && !token.is_empty()
+        && !token.contains(char::is_whitespace)
+        && token.encode_utf16().count() >= MIN_SECRET_LEN;
+    token_ok.then_some(token)
+}
+
 /// redact.ts `collectOrderedSecrets`: the secrets whose length sets the streaming stage's inline threshold.
 fn stage_secrets(spec: &SessionSpec, mut secrets: Vec<String>) -> Vec<String> {
     if !spec.mcp.bearer_token.trim().is_empty() {
@@ -129,13 +146,7 @@ fn stage_secrets(spec: &SessionSpec, mut secrets: Vec<String>) -> Vec<String> {
     for server in &spec.external_mcp_servers {
         for value in server.redactable_secret_values() {
             secrets.push(value.to_string());
-            // redact.ts BEARER_HEADER_VALUE: a "Bearer <token>" header's token on its own.
-            let trimmed = value.trim();
-            if trimmed.len() > 7
-                && trimmed[..7].eq_ignore_ascii_case("bearer ")
-                && let Some(token) = trimmed[7..].split_whitespace().next()
-                && token.chars().count() >= MIN_SECRET_LEN
-            {
+            if let Some(token) = bearer_header_token(value) {
                 secrets.push(token.to_string());
             }
         }
@@ -201,9 +212,8 @@ pub(crate) async fn start_session(
         .as_ref()
         .map(|target| target.instance_id.clone())
         .unwrap_or_else(|| spec.engine.provider_instance_id.clone());
-    let env_secrets = environment_secrets(&launch);
-    let redaction = Arc::new(HelperRedaction::from_spec_with(&spec, &env_secrets));
-    let secrets = stage_secrets(&spec, env_secrets);
+    let secrets = stage_secrets(&spec, environment_secrets(&launch));
+    let redaction = Arc::new(HelperRedaction::from_spec_with(&spec, &secrets));
     let stage = DeltaStage::new(&secrets);
     let translator = Translator::new(
         spec.thread_id.clone(),
@@ -359,4 +369,22 @@ async fn open_session(
             .map_err(|error| error.looks_like_auth())?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::bearer_header_token;
+
+    #[test]
+    fn bearer_header_tokens_follow_the_helper_pattern() {
+        assert_eq!(bearer_header_token("Bearer abcdefgh"), Some("abcdefgh"));
+        assert_eq!(
+            bearer_header_token(" bearer	abcdefghij "),
+            Some("abcdefghij")
+        );
+        assert_eq!(bearer_header_token("Bearer short"), None);
+        assert_eq!(bearer_header_token("Bearer two words!"), None);
+        assert_eq!(bearer_header_token("Bearerabcdefgh"), None);
+        assert_eq!(bearer_header_token("Basic abcdefghij"), None);
+    }
 }
