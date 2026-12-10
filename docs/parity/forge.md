@@ -15,7 +15,7 @@ so the refs resolve against either export.
 accepted). When a GET list page (`per_page=N&page=P`, N from 2 to 100) goes over the cap, the helper reads
 the same item range again as aligned smaller pages (N/k items each, pages (P-1)k+1 to Pk, splitting again
 while a sub-page still overflows) and gives v1 the joined page, so v1's cursors and "more pages" checks are
-unchanged (P3G-PAGING, `apps/forge-helper/src/drivers/gitlab-paging.ts`). Every sub-page child passes the same
+unchanged (P3G-PAGING, `apps/forge-helper/src/drivers/gitlab-paging.ts` @ `82fda87602`). Every sub-page child passes the same
 command check, binary proof and CLI-token re-read as the original call. Each child's timeout is cut to what is
 left of one budget of twice the original read's timeout (measured when it launches, so queueing for a process
 slot can add to it), and no child starts once the budget is spent. Like v1's own page-by-page reads, an item added or removed on GitLab between

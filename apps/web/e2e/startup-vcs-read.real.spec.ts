@@ -168,8 +168,6 @@ exec "${realGit}" "$@"
       GOAT2_HOST_PORT: "0",
       GOAT2_HOST_TOKEN: token,
       GOAT2_DEV_ALLOWED_ORIGINS: webOrigin,
-      GOAT2_FORGE_HELPER_NODE: process.execPath,
-      GOAT2_FORGE_HELPER_ENTRY: resolve(repo, "apps/forge-helper/src/index.ts"),
     },
   });
 
@@ -306,8 +304,6 @@ JSON
       GOAT2_HOST_PORT: "0",
       GOAT2_HOST_TOKEN: token,
       GOAT2_DEV_ALLOWED_ORIGINS: webOrigin,
-      GOAT2_FORGE_HELPER_NODE: process.execPath,
-      GOAT2_FORGE_HELPER_ENTRY: resolve(repo, "apps/forge-helper/src/index.ts"),
     },
   });
 
@@ -410,8 +406,6 @@ exit 1
       GOAT2_HOST_PORT: "0",
       GOAT2_HOST_TOKEN: token,
       GOAT2_DEV_ALLOWED_ORIGINS: webOrigin,
-      GOAT2_FORGE_HELPER_NODE: process.execPath,
-      GOAT2_FORGE_HELPER_ENTRY: resolve(repo, "apps/forge-helper/src/index.ts"),
     },
   });
 

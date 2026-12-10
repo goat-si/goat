@@ -51,8 +51,6 @@ export const OS_SIDE_EFFECT_ALLOWLIST: Readonly<Record<string, { readonly maxMat
   "crates/goat2-host-mesh/src/pen_node.rs": { maxMatches: 1, rules: "OS-BACKGROUND", reason: "finds the Pen LaunchAgent goat2-pen up installed; when the node it runs is behind the bundled goat2-pen, points that existing job at it and restarts it (never adds a job)" },
   "crates/goat2-host-service/src/service/launchd.rs": { maxMatches: 2, rules: "OS-BACKGROUND", reason: "writes the host LaunchAgent only from the explicit service install command" },
   "crates/goat2-screen-cell/src/notes.js": { maxMatches: 2, rules: "OS-LAUNCH", reason: "app-name table for computer-use notes, not a call" },
-  "packages/v1/shared/src/macosGit.ts": { maxMatches: 1, rules: "OS-DEVTOOLS", reason: "OPEN (docs/backlog/P2.md 'Background git can raise the Command Line Tools dialog'): xcrun resolves Apple's git shim without an xcode-select preflight (verbatim v1 lift, bundled by apps/forge-helper; packages/v1 is outside isOsSideEffectSource, so the cap records the item without enforcing it)" },
-  "packages/v1/shared/src/shell.ts": { maxMatches: 1, rules: "OS-DEVTOOLS", reason: "OPEN (same backlog item): /usr/bin/git is Apple's shim when the Command Line Tools are missing (verbatim v1 lift, bundled by apps/forge-helper; not scanned, as above)" },
   "pen/internal/cli/browser_darwin.go": { maxMatches: 1, rules: "OS-LAUNCH", reason: "goat2-pen dashboard, a command the person typed" },
   "pen/internal/cli/browser_other.go": { maxMatches: 1, rules: "OS-LAUNCH", reason: "goat2-pen dashboard, a command the person typed" },
   "pen/internal/cli/browser_windows.go": { maxMatches: 1, rules: "OS-LAUNCH", reason: "goat2-pen dashboard, a command the person typed" },

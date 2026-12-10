@@ -242,7 +242,7 @@ RL=refs/locks/goat2-merge; [ -n "$DRY" ] && RL=refs/locks/goat2-merge-dry
 RLV=""
 # The shared manifests fall in two classes (Desk B 2026-12-05): the fast path is refused only when both sides touch
 # the same class. The Node manifests that Rust tests read count in both: pnpm-lock.yaml, pnpm-workspace.yaml and the
-# helpers' package.json (goat2-engine-sdk tests/support and goat2-host tests/forge_helper run a filtered frozen pnpm
+# helpers' package.json (goat2-engine-sdk tests/support run a filtered frozen pnpm
 # install from them; goat2-contracts tests/generated.rs checks the workspace file; goat2-host-service packs the
 # helpers), and packages/secret-redaction/package.json (goat2-secret-redaction asserts its name). Any other
 # package.json moving during a Rust train (or the reverse) changes nothing the other side
