@@ -48,6 +48,18 @@ impl ProvidersHost for Host {
         host_skills(self, driver, cwd).await
     }
 
+    async fn auth_transition_sessions(
+        &self,
+        instance_id: &str,
+        mode: goat2_host_engines::AuthStopMode,
+    ) -> goat2_host_engines::AuthSessionStopReport {
+        Host::auth_transition_sessions(self, instance_id, mode).await
+    }
+
+    async fn restart_stale_sessions(&self, instance_id: &str) -> usize {
+        Host::restart_stale_sessions(self, instance_id).await
+    }
+
     fn clone_host(&self) -> Arc<dyn ProvidersHost> {
         Arc::new(self.clone())
     }

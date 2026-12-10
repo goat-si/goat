@@ -27,13 +27,15 @@ use tokio::sync::mpsc;
 
 use super::antigravity::AntigravityInstallation;
 use super::antigravity_auth::{
-    AntigravityAuthConfig, AntigravityAuthMethod, AuthorizationUrlKind, login_response,
-    parse_authorization_url,
+    AntigravityAuthConfig, AntigravityAuthMethod, AntigravityCredentialStorage,
+    AuthorizationUrlKind, clear_stale_override_auth_state, cli_scope_args, login_response,
+    parse_authorization_url, sync_system_login_file_into_profile,
 };
 use crate::engine::AcpEngineFactory;
 use crate::flavor::ObservedAccount;
 use crate::probe::antigravity::{
-    RuntimeError, catalog_check, hold_catalog, instance_of, runtime_and_command,
+    LOGIN_STATUS_TIMEOUT, RuntimeError, catalog_check, hold_catalog, instance_of,
+    probe_antigravity_login_status, runtime_and_command,
 };
 use crate::sign_in::{SIGN_OUT_TIMEOUT, SignInAction, SignInOutcome, SignInRun, run_on_agent};
 
@@ -197,6 +199,8 @@ pub fn start(
     {
         return Err(EngineError::Unavailable(NO_CODE_LOGIN.to_owned()));
     }
+    let storage = factory.flavor().antigravity_credential_storage();
+    let user_home = factory.flavor().antigravity_user_home();
     let flows = accounts.sign_ins();
     Ok(flows.start_with_owner(
         &target.instance_id,
@@ -206,8 +210,15 @@ pub fn start(
         move |flow| async move {
             let profile = factory.flavor().account_profile();
             if uses_browser {
-                let login = code_login(&flow, &runtime.executable, &command, &profile).await;
+                clear_stale_override_auth_state(&profile.join("antigravity-acp"));
+                let login =
+                    code_login(&flow, &runtime.executable, &command, &profile, storage).await;
                 login?;
+                if storage == AntigravityCredentialStorage::SystemCli
+                    && let Some(home) = user_home.as_deref()
+                {
+                    sync_system_login_file_into_profile(&profile.join("antigravity-acp"), home);
+                }
             }
             // v1 onAuthenticated -> publishCatalog: a session confirms the account and its models.
             flow.verifying_with(CHECKING);
@@ -216,6 +227,10 @@ pub fn start(
             let mut hold = accounts
                 .recheck(&profile)
                 .and_then(|claim| hold_catalog(&factory, &config, &runtime.executable, claim));
+            if uses_browser {
+                let _ =
+                    probe_antigravity_login_status(&factory, &config, LOGIN_STATUS_TIMEOUT).await;
+            }
             // Waits until a run it took over has stopped; a newer sign-in's run may hold it now.
             let current = match hold.as_mut() {
                 Some(hold) => hold.start_run().await,
@@ -257,7 +272,7 @@ pub async fn logout(
         .antigravity_auth_config()
         .unwrap_or_default();
     let config = factory.probe_config().clone();
-    let (runtime, _command) = match runtime_and_command(&factory, &config) {
+    let (runtime, command) = match runtime_and_command(&factory, &config) {
         Ok(found) => found,
         Err(RuntimeError::Launch(error)) => return Err(error),
         Err(RuntimeError::Resolve(detail)) => {
@@ -265,6 +280,7 @@ pub async fn logout(
         }
     };
     let profile = factory.flavor().account_profile();
+    let storage = factory.flavor().antigravity_credential_storage();
     let cwd = if profile.as_os_str().is_empty() {
         crate::probe::support::safe_process_cwd().unwrap_or_else(|| PathBuf::from("."))
     } else {
@@ -273,6 +289,52 @@ pub async fn logout(
             .map_err(|_| EngineError::Unavailable(LOGOUT_FAILED.to_owned()))?;
         dir
     };
+    // In `SystemCli` mode, run the official `agy logout` subcommand first (without isolated
+    // profile flags) so OS keyring / `~/.gemini/antigravity-cli` OAuth credentials clear cleanly
+    // in sync with the terminal CLI. Older CLIs without `logout` fall through to ACP `logout`.
+    // In `IsolatedProfile` mode, use the ACP `logout` capability directly against the isolated
+    // profile and clear local profile token files below.
+    if storage == AntigravityCredentialStorage::SystemCli
+        && !runtime.managed
+        && AntigravityInstallation::external(runtime.executable.clone())
+            .harness_path
+            .is_none()
+    {
+        let (_, mut cli_env) = crate::probe::support::command_environments(&command);
+        if storage == AntigravityCredentialStorage::SystemCli {
+            cli_env.remove("GEMINI_HOME");
+        }
+        let mut args = cli_scope_args(
+            (!profile.as_os_str().is_empty()).then_some(profile.as_path()),
+            storage,
+        );
+        args.push("logout".to_owned());
+        if let Ok(Some(result)) = crate::probe::support::spawn_and_collect(
+            &runtime.executable,
+            &args,
+            &cli_env,
+            Some(&cwd),
+            SIGN_OUT_TIMEOUT,
+        )
+        .await
+            && result.code == 0
+        {
+            let _ = super::antigravity_auth::clear_profile_sign_in_files(&profile);
+            accounts.sign_in_required(&profile);
+            accounts.notify(&instance_of(&factory, &config));
+            return Ok(ProviderAuthState {
+                instance_id: target.instance_id.clone(),
+                phase: ProviderAuthPhase::Idle,
+                flow_id: None,
+                authorization_url: None,
+                expires_at: None,
+                message: Some(SIGNED_OUT.to_owned()),
+                methods: Some(methods_for(&auth)),
+                interaction: None,
+                credential_owner: Some(CredentialOwner::Provider),
+            });
+        }
+    }
     let mut logout_target = target.clone();
     let launch = logout_target.launch.get_or_insert_with(Default::default);
     launch.binary = Some(runtime.executable);
@@ -376,12 +438,14 @@ async fn code_login(
     runtime: &std::path::Path,
     command: &crate::flavor::LaunchCommand,
     profile: &std::path::Path,
+    storage: AntigravityCredentialStorage,
 ) -> Result<(), String> {
     code_login_with_timeouts(
         flow,
         runtime,
         command,
         profile,
+        storage,
         CODE_LOGIN_URL_TIMEOUT,
         CODE_LOGIN_EXIT_TIMEOUT,
     )
@@ -393,22 +457,34 @@ async fn code_login_with_timeouts(
     runtime: &std::path::Path,
     command: &crate::flavor::LaunchCommand,
     profile: &std::path::Path,
+    storage: AntigravityCredentialStorage,
     url_timeout: Duration,
     exit_timeout: Duration,
 ) -> Result<(), String> {
     let mut launch = crate::process::Launch::new(runtime).without_host_identity();
-    launch.args = command
-        .args
-        .iter()
-        .map(Into::into)
-        .chain([std::ffi::OsString::from("--login")])
-        .collect();
+    launch.args = if storage == AntigravityCredentialStorage::SystemCli {
+        vec![
+            std::ffi::OsString::from("acp"),
+            std::ffi::OsString::from("--login"),
+        ]
+    } else {
+        command
+            .args
+            .iter()
+            .map(Into::into)
+            .chain([std::ffi::OsString::from("--login")])
+            .collect()
+    };
     launch.remove_env(command.env_remove.iter().cloned());
     launch.remove_env(["DISPLAY".to_owned(), "WAYLAND_DISPLAY".to_owned()]);
     launch.env_set = command
         .env
         .iter()
-        .filter(|(name, _)| name != "DISPLAY" && name != "WAYLAND_DISPLAY")
+        .filter(|(name, _)| {
+            name != "DISPLAY"
+                && name != "WAYLAND_DISPLAY"
+                && !(storage == AntigravityCredentialStorage::SystemCli && name == "GEMINI_HOME")
+        })
         .map(|(k, v)| (k.into(), v.into()))
         .collect();
     let cwd: PathBuf = profile.join("antigravity-acp").join("catalog-check");
@@ -533,7 +609,14 @@ mod tests {
         let (tx, mut rx) = mpsc::unbounded_channel();
         let instance = goat2_contracts::ProviderInstanceId::new("antigravity");
         let started = flows.start(&instance, methods(), tx, move |flow| async move {
-            code_login(&flow, &agy, &command, &profile).await
+            code_login(
+                &flow,
+                &agy,
+                &command,
+                &profile,
+                AntigravityCredentialStorage::IsolatedProfile,
+            )
+            .await
         });
         let reader = {
             let held = held.clone();
@@ -590,7 +673,14 @@ mod tests {
         let (tx, mut rx) = mpsc::unbounded_channel();
         let instance = goat2_contracts::ProviderInstanceId::new("antigravity");
         let _ = flows.start(&instance, methods(), tx, move |flow| async move {
-            code_login(&flow, &agy, &command, &profile).await
+            code_login(
+                &flow,
+                &agy,
+                &command,
+                &profile,
+                AntigravityCredentialStorage::IsolatedProfile,
+            )
+            .await
         });
         let final_state = tokio::time::timeout(std::time::Duration::from_secs(3), async {
             while let Some(state) = rx.recv().await {
@@ -659,6 +749,7 @@ mod tests {
                 &agy,
                 &command,
                 &profile,
+                AntigravityCredentialStorage::IsolatedProfile,
                 Duration::from_millis(400),
                 Duration::from_secs(5),
             )
@@ -752,6 +843,7 @@ mod tests {
                 &agy,
                 &command,
                 &profile,
+                AntigravityCredentialStorage::IsolatedProfile,
                 Duration::from_secs(5),
                 Duration::from_millis(400),
             )
@@ -847,6 +939,203 @@ mod tests {
         assert_eq!(
             read_capped_line(&mut reader, MAX_LINE).await.unwrap(),
             CappedLine::TooLong
+        );
+    }
+
+    /// SystemCli code_login runs `agy acp --login` without `--gemini-dir`, `GEMINI_HOME`, or
+    /// `AGY_CLI_FORCE_FILE_TOKEN_STORAGE`; official `agy logout` clears system credentials and
+    /// profile files; `probe_antigravity_login_status` detects external account switches and marks
+    /// existing sessions `ProgramStatus::Stale`.
+    #[tokio::test]
+    async fn system_cli_login_logout_status_and_session_staleness_stay_consistent() {
+        use crate::agents::antigravity::{Antigravity, AntigravityInstallation, AntigravityLaunch};
+        use crate::agents::antigravity_auth::{AntigravityProfile, antigravity_environment};
+        use crate::flavor::AcpFlavor;
+        use goat2_engine_api::ProgramStatus;
+
+        let dir = tempfile::tempdir().unwrap();
+        let profile_dir = dir.path().join("profile");
+        let user_home = dir.path().join("home");
+        std::fs::create_dir_all(user_home.join(".gemini/antigravity-cli")).unwrap();
+        let log_file = dir.path().join("agy-calls.log");
+        let status_file = dir.path().join("status.txt");
+        std::fs::write(
+            &status_file,
+            "Signed in as first@example.com (Google AI Pro).\n",
+        )
+        .unwrap();
+
+        let agy = dir.path().join("agy");
+        let auth_url = "https://accounts.google.com/o/oauth2/auth?response_type=code&state=sys1&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback";
+        crate::test_script::write_script(
+            &agy,
+            &format!(
+                r#"#!/bin/sh
+echo "ARGS=$* | FORCE=${{AGY_CLI_FORCE_FILE_TOKEN_STORAGE:-}} | GEMINI_HOME=${{GEMINI_HOME:-}}" >> "{}"
+case "$*" in
+  *"--login"*)
+    echo "{}"
+    read code
+    exit 0
+    ;;
+  *"login --status"*)
+    if [ -f "{}" ]; then
+      cat "{}"
+      exit 0
+    else
+      echo "Error: not signed in; run 'agy login' to sign in" >&2
+      exit 1
+    fi
+    ;;
+  *"logout"*)
+    rm -f "{}"
+    echo "Signed out."
+    exit 0
+    ;;
+esac
+exit 1
+"#,
+                log_file.display(),
+                auth_url,
+                status_file.display(),
+                status_file.display(),
+                status_file.display(),
+            ),
+        );
+
+        let mut profile = AntigravityProfile::new(&profile_dir, String::new());
+        profile.user_home = Some(user_home);
+        let auth = AntigravityAuthConfig {
+            credential_storage: AntigravityCredentialStorage::SystemCli,
+            ..Default::default()
+        };
+        profile.prepare(&auth).unwrap();
+
+        let flavor = Arc::new(Antigravity {
+            auth: auth.clone(),
+            launch: Some(AntigravityLaunch {
+                installation: AntigravityInstallation::external(agy.clone()),
+                profile: profile.clone(),
+                runtime_temp_directory: None,
+                base_env: Some(std::collections::HashMap::new()),
+            }),
+            ..Antigravity::default()
+        });
+        let factory = AcpEngineFactory::new(flavor.clone());
+        let config = factory.probe_config().clone();
+
+        // 1. Verify session staleness check tracks account_generation.
+        let spec = crate::probe::probe_spec(dir.path(), None);
+        let status_check = flavor
+            .session_program_status_check(&spec)
+            .expect("antigravity flavor reports staleness");
+        assert_eq!(status_check(), ProgramStatus::Current);
+
+        // 2. Verify code_login in SystemCli omits --gemini-dir, GEMINI_HOME, and FORCE_FILE.
+        let env_cfg =
+            antigravity_environment(&profile, &std::collections::HashMap::new(), &auth, None);
+        let launch_cmd = crate::flavor::LaunchCommand {
+            program: agy.clone(),
+            args: vec![
+                "acp".into(),
+                "--gemini-dir".into(),
+                profile_dir.display().to_string(),
+                "--app-data-dir".into(),
+                "antigravity-acp".into(),
+            ],
+            env: env_cfg.set,
+            env_remove: env_cfg.remove,
+        };
+        let flows = Arc::new(crate::sign_in::SignInFlows::default());
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let instance = goat2_contracts::ProviderInstanceId::new("antigravity");
+        let started = flows.start(&instance, methods(), tx, {
+            let agy = agy.clone();
+            let profile_dir = profile_dir.clone();
+            move |flow| async move {
+                code_login(
+                    &flow,
+                    &agy,
+                    &launch_cmd,
+                    &profile_dir,
+                    AntigravityCredentialStorage::SystemCli,
+                )
+                .await
+            }
+        });
+        let interaction_id = loop {
+            let state = rx.recv().await.expect("flow open");
+            if state.phase == ProviderAuthPhase::Waiting
+                && let Some(Some(goat2_contracts::ProviderAuthInteraction::Credentials {
+                    id, ..
+                })) = state.interaction
+            {
+                break id;
+            }
+        };
+        flows
+            .respond(
+                "antigravity",
+                started.flow_id.as_deref().unwrap(),
+                &interaction_id,
+                ProviderAuthResponse::Credentials {
+                    values: BTreeMap::from([(LOGIN_CODE_FIELD.to_owned(), "4/code-ok".to_owned())]),
+                },
+            )
+            .unwrap();
+        while let Some(state) = rx.recv().await {
+            if state.phase == ProviderAuthPhase::Succeeded {
+                break;
+            }
+        }
+
+        // 3. Probe login status -> observes first@example.com, then external switch to second@example.com
+        // bumps generation so the session status check immediately reports ProgramStatus::Stale.
+        assert!(!probe_antigravity_login_status(&factory, &config, Duration::from_secs(5)).await);
+        assert_eq!(status_check(), ProgramStatus::Current);
+
+        std::fs::write(
+            &status_file,
+            "Signed in as second@example.com (Google AI Ultra).\n",
+        )
+        .unwrap();
+        assert!(probe_antigravity_login_status(&factory, &config, Duration::from_secs(5)).await);
+        assert_eq!(status_check(), ProgramStatus::Stale);
+
+        // 4. Logout calls official `agy logout` (no --gemini_dir in SystemCli) and marks SignedOut.
+        let target = ProviderTarget {
+            instance_id: goat2_contracts::ProviderInstanceId::new("antigravity"),
+            home: None,
+            shared_home: None,
+            launch: None,
+            server_url: None,
+            server_password: None,
+        };
+        let out = logout(&factory, &target)
+            .await
+            .expect("agy logout succeeds");
+        assert_eq!(out.phase, ProviderAuthPhase::Idle);
+        assert_eq!(flavor.observed_account(), Some(ObservedAccount::SignedOut));
+
+        let logged = std::fs::read_to_string(&log_file).unwrap();
+        let lines: Vec<&str> = logged.lines().collect();
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.starts_with("ARGS=acp --login | FORCE= | GEMINI_HOME=")),
+            "SystemCli code_login must omit --gemini-dir, FORCE_FILE, and GEMINI_HOME: {logged}"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.starts_with("ARGS=login --status | FORCE= | GEMINI_HOME=")),
+            "SystemCli login --status must omit --gemini_dir, FORCE_FILE, and GEMINI_HOME: {logged}"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.starts_with("ARGS=logout | FORCE= | GEMINI_HOME=")),
+            "SystemCli logout must omit --gemini_dir, FORCE_FILE, and GEMINI_HOME: {logged}"
         );
     }
 }

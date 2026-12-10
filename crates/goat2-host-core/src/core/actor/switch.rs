@@ -442,6 +442,13 @@ impl Actor {
         }
         if !matches!(self.phase, Phase::Idle)
             || (self.held && self.start_only.is_none())
+            || self.auth_held
+            || self.host.inner.store.card(&self.id).is_some_and(|c| {
+                self.host
+                    .inner
+                    .providers
+                    .is_auth_transition_active(c.engine.provider_instance_id.as_str())
+            })
             || !self.fork_holds.is_empty()
             || self.resend_blocked()
             || self.usage_limit_retry_pending()

@@ -256,7 +256,7 @@ impl Providers {
                 // The result is written and published as soon as it is in; sign-in methods
                 // come after (a slow methods call must not keep a finished check hidden: item 3
                 // review r5 P2).
-                let (applied, renewed_epoch) = {
+                let (applied, renewed_epoch, account_scope_changed) = {
                     let mut state = self.state.lock().expect("providers");
                     if let Some(pending) = pending {
                         pending.lock().expect("pending").remove(&id);
@@ -324,17 +324,34 @@ impl Providers {
                             state.probe_catalog_epochs.insert(id.clone(), epoch);
                         }
                         let probe = sanitize_probe(probe);
-                        if usage_account::note_scope(&mut state.usage_scopes, &id, &probe) {
-                            // Signed in as someone else outside GOAT (a CLI sign-in): the limits
-                            // held are the previous account's, and so are a running session's
-                            // reports. A new epoch drops them; this probe read the new login, so
-                            // its own reading lands in the new epoch (when no other change raced).
+                        let external_signed_out = state.probes.get(&id).is_some_and(|prev| {
+                            prev.auth.status == ServerProviderAuthStatus::Authenticated
+                        }) && probe.auth.status
+                            == ServerProviderAuthStatus::Unauthenticated;
+                        let is_antigravity = i.driver == crate::engine::acp::ANTIGRAVITY;
+                        let mut account_scope_changed = false;
+                        if usage_account::note_scope(&mut state.usage_scopes, &id, &probe)
+                            || external_signed_out
+                        {
+                            // Signed in as someone else or signed out outside GOAT (a CLI switch
+                            // or `agy logout`): the limits held are the previous account's, and
+                            // so are a running session's credentials. A new epoch drops them; this
+                            // probe read the new state, so its own reading lands in the new epoch
+                            // (when no other change raced).
+                            account_scope_changed = true;
+                            if is_antigravity {
+                                state.pending_session_recycle.insert(id.clone());
+                            }
                             let before = state.usage_epochs.get(&id).copied().unwrap_or(0);
                             forget_usage(&mut state, &id);
                             let _ = usage_account::note_scope(&mut state.usage_scopes, &id, &probe);
                             if before == usage_epoch {
                                 renewed_epoch = state.usage_epochs.get(&id).copied();
                             }
+                        } else if is_antigravity && state.pending_session_recycle.contains(&id) {
+                            // A prior external account switch/logout recycle timed out: retry on
+                            // subsequent probes even when the account state no longer changes.
+                            account_scope_changed = true;
                         }
                         state.probes.insert(id.clone(), probe);
                         state.host_skills.insert(id.clone(), machine_skills);
@@ -342,12 +359,31 @@ impl Providers {
                         if turned_off {
                             self.forget_registry_sign_in(&mut state, i);
                         }
+                        self.update_ready(&mut state);
+                        (applied, renewed_epoch, account_scope_changed)
+                    } else {
+                        self.update_ready(&mut state);
+                        (false, None, false)
                     }
-                    self.update_ready(&mut state);
-                    (applied, renewed_epoch)
                 };
                 let usage_epoch = renewed_epoch.unwrap_or(usage_epoch);
                 if applied {
+                    if account_scope_changed {
+                        let recycler = host.clone_host();
+                        let instance = id.clone();
+                        let is_antigravity = i.driver == crate::engine::acp::ANTIGRAVITY;
+                        let task = tokio::spawn(async move {
+                            if is_antigravity {
+                                recycler
+                                    .providers()
+                                    .recycle_with_auth_barrier(&*recycler, &instance)
+                                    .await;
+                            } else {
+                                let _ = recycler.restart_stale_sessions(&instance).await;
+                            }
+                        });
+                        host.track(&task);
+                    }
                     match usage_update {
                         ProbeUsageUpdate::Snapshot(mut snap) => {
                             snap.provider_instance_id = ProviderInstanceId::new(id.clone());

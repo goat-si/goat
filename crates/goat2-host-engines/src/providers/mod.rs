@@ -452,6 +452,14 @@ pub struct State {
     /// Per instance, the host's machine-wide skill scan, kept apart from the driver's own list so
     /// a cwd snapshot inheriting the machine list never revives an older scan.
     host_skills: HashMap<String, Vec<goat2_contracts::ServerProviderSkill>>,
+    /// Active auth-transition barrier counts per provider instance: while > 0, new and queued
+    /// turns for that instance wait before starting a session.
+    auth_barriers: HashMap<String, usize>,
+    /// Sign-in flows `(instance_id, flow_id)` currently holding an auth-transition barrier.
+    auth_flow_barriers: std::collections::HashSet<(String, String)>,
+    /// Instances whose external account switch/sign-out still has sessions that failed to stop
+    /// before deadline: keeps admission blocked and retries session recycling on subsequent probes.
+    pending_session_recycle: std::collections::HashSet<String>,
 }
 
 #[derive(Clone)]
@@ -488,6 +496,9 @@ pub struct Providers {
     /// Installs this host runs with a vendor's installer for drivers that do not install
     /// themselves ([install_recipes]).
     recipe_installs: Arc<install_recipes::RecipeInstalls>,
+    /// Serializes per-flow auth-barrier acquisition and release so concurrent responses cannot
+    /// bypass an in-progress session stop.
+    auth_barrier_gate: tokio::sync::Mutex<()>,
     /// Recipes are used only when the host enabled them (real engines; never with stand-ins).
     install_recipes_enabled: std::sync::atomic::AtomicBool,
     /// Driver -> npm prefix of a CLI this host installed itself ([lifecycle::MANAGED_FILE]), and
@@ -618,6 +629,9 @@ impl Providers {
                 secrets,
                 settings_version: 0,
                 host_skills: HashMap::new(),
+                auth_barriers: HashMap::new(),
+                auth_flow_barriers: std::collections::HashSet::new(),
+                pending_session_recycle: std::collections::HashSet::new(),
             }),
             writer: Mutex::new(()),
             list: watch::channel(None).0,
@@ -625,6 +639,7 @@ impl Providers {
             routes: Mutex::new(routes::RouteTable::default()),
             routes_version: watch::channel(0).0,
             recipe_installs: Arc::default(),
+            auth_barrier_gate: tokio::sync::Mutex::new(()),
             install_recipes_enabled: std::sync::atomic::AtomicBool::new(false),
         }
     }

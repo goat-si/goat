@@ -102,6 +102,7 @@ async fn antigravity_factory_wires_all_four_auth_modes_and_dynamic_updates() {
         api_key: String::new(),
         gcp_project: "corp-proj".into(),
         gcp_location: "us-central1".into(),
+        ..Default::default()
     };
     let _explicit =
         antigravity_factory_with_auth(dir.path(), Some(Path::new("/goat2-no/agy")), auth);
@@ -633,4 +634,190 @@ fn grok_factory_dual_slot_toggle_persists_both_slots_and_marks_idle_stale() {
     assert!(dual.unified.signed_in);
     assert!(dual.legacy_sub.signed_in);
     remove_grok_config(dir.path(), "grok");
+}
+
+#[test]
+fn antigravity_system_login_toggle_updates_launch_env_and_marks_live_sessions_stale() {
+    use goat2_engine_acp::agents::antigravity_auth::AntigravityCredentialStorage;
+    use goat2_engine_api::ProgramStatus;
+
+    let dir = tempfile::tempdir().unwrap();
+    let user_home = dir.path().join("home");
+    let real_data_dir = user_home.join(".goat2");
+    std::fs::create_dir_all(&real_data_dir).unwrap();
+
+    // Fresh ~/.goat2 defaults to SystemCli; scratch tempdirs default to IsolatedProfile.
+    assert!(default_antigravity_uses_system_login(
+        &real_data_dir,
+        Some(&user_home)
+    ));
+    assert!(!default_antigravity_uses_system_login(
+        dir.path(),
+        Some(&user_home)
+    ));
+
+    // Existing isolated GOAT OAuth token preserves IsolatedProfile on upgrade unless opted in.
+    let legacy_data_dir = user_home.join(".goat2-legacy");
+    let isolated_tok = instance_directories(&legacy_data_dir, ANTIGRAVITY)
+        .profile
+        .join("antigravity-acp")
+        .join("antigravity-oauth-token");
+    std::fs::create_dir_all(isolated_tok.parent().unwrap()).unwrap();
+    std::fs::write(&isolated_tok, r#"{"access_token":"existing"}"#).unwrap();
+    assert!(!default_antigravity_uses_system_login(
+        &legacy_data_dir,
+        Some(&user_home)
+    ));
+    let explicit_on = BTreeMap::from([(
+        crate::providers::settings::USE_SYSTEM_LOGIN.to_owned(),
+        "true".to_owned(),
+    )]);
+    assert!(antigravity_uses_system_login_with_home(
+        &legacy_data_dir,
+        Some(&user_home),
+        &explicit_on
+    ));
+
+    // Toggle useSystemLogin live on a factory: existing session monitor flips Stale and next
+    // launch drops AGY_CLI_FORCE_FILE_TOKEN_STORAGE.
+    let factory = antigravity_factory(dir.path(), Some(Path::new("/usr/local/bin/agy")));
+    let target = ProviderTarget {
+        instance_id: "antigravity".into(),
+        launch: None,
+        home: None,
+        shared_home: None,
+        server_url: None,
+        server_password: None,
+    };
+    let spec = SessionSpec {
+        host_generation: 0,
+        process_generation: 0,
+        instance: Some(target.clone()),
+        ..SessionSpec::new(
+            "thr-agy-host".into(),
+            goat2_contracts::EngineConfig {
+                interaction_mode: None,
+                provider_instance_id: "antigravity".into(),
+                model_selection: goat2_contracts::ModelSelection {
+                    instance_id: "antigravity".into(),
+                    model: "antigravity-default".into(),
+                    options: None,
+                },
+                runtime_mode: goat2_contracts::RuntimeMode::FullAccess,
+                cwd: dir.path().display().to_string(),
+            },
+            goat2_engine_api::McpEndpoint {
+                url: String::new(),
+                bearer_token: String::new(),
+            },
+        )
+    };
+    let scoped_isolated = factory.for_target(Some(&target)).unwrap();
+    assert_eq!(
+        scoped_isolated.flavor().antigravity_credential_storage(),
+        AntigravityCredentialStorage::IsolatedProfile
+    );
+    let cmd_isolated = scoped_isolated.flavor().launch(&spec).unwrap();
+    assert!(
+        cmd_isolated
+            .env
+            .iter()
+            .any(|(k, v)| k == "AGY_CLI_FORCE_FILE_TOKEN_STORAGE" && v == "1")
+    );
+    let monitor = scoped_isolated
+        .flavor()
+        .session_program_status_check(&spec)
+        .expect("antigravity staleness monitor");
+    assert_eq!(monitor(), ProgramStatus::Current);
+
+    update_antigravity_auth(dir.path(), "antigravity", &explicit_on);
+    assert_eq!(monitor(), ProgramStatus::Stale);
+
+    let scoped_system = factory.for_target(Some(&target)).unwrap();
+    assert_eq!(
+        scoped_system.flavor().antigravity_credential_storage(),
+        AntigravityCredentialStorage::SystemCli
+    );
+    let cmd_system = scoped_system.flavor().launch(&spec).unwrap();
+    assert!(
+        !cmd_system
+            .env
+            .iter()
+            .any(|(k, _)| k == "AGY_CLI_FORCE_FILE_TOKEN_STORAGE")
+    );
+    assert!(!cmd_system.env.iter().any(|(k, _)| k == "SSH_CONNECTION"));
+
+    // Added instance always stays IsolatedProfile even if global default is SystemCli.
+    let extra_home = dir.path().join("extra-home");
+    let extra_target = ProviderTarget {
+        instance_id: "antigravity-2".into(),
+        launch: None,
+        home: Some(extra_home),
+        shared_home: None,
+        server_url: None,
+        server_password: None,
+    };
+    let scoped_extra = factory.for_target(Some(&extra_target)).unwrap();
+    assert_eq!(
+        scoped_extra.flavor().antigravity_credential_storage(),
+        AntigravityCredentialStorage::IsolatedProfile
+    );
+    remove_antigravity_auth(dir.path(), "antigravity", None);
+}
+
+#[test]
+fn default_antigravity_storage_choice_persists_across_system_token_sync_and_restart() {
+    let root = tempfile::tempdir().unwrap();
+    let user_home = root.path().join("home");
+    let fresh_data_dir = user_home.join(".goat2-dev");
+    std::fs::create_dir_all(&fresh_data_dir).unwrap();
+
+    // Fresh home install selects SystemCli and persists the one-time choice.
+    assert!(default_antigravity_uses_system_login(
+        &fresh_data_dir,
+        Some(&user_home)
+    ));
+    // Copying a file-backed system CLI token into the profile must NOT flip it back to Isolated.
+    let profile_acp = antigravity_profile(&fresh_data_dir).join("antigravity-acp");
+    std::fs::create_dir_all(&profile_acp).unwrap();
+    let system_cli_dir = user_home.join(".gemini").join("antigravity-cli");
+    std::fs::create_dir_all(&system_cli_dir).unwrap();
+    std::fs::write(
+        system_cli_dir.join("antigravity-oauth-token"),
+        r#"{"access_token":"sys-tok"}"#,
+    )
+    .unwrap();
+    assert!(
+        goat2_engine_acp::agents::antigravity_auth::sync_system_login_file_into_profile(
+            &profile_acp,
+            &user_home,
+        )
+    );
+    assert!(profile_acp.join("antigravity-oauth-token").is_file());
+    // Repeated resolution & simulated restart still choose SystemCli.
+    assert!(default_antigravity_uses_system_login(
+        &fresh_data_dir,
+        Some(&user_home)
+    ));
+    assert!(antigravity_uses_system_login_with_home(
+        &fresh_data_dir,
+        Some(&user_home),
+        &BTreeMap::new(),
+    ));
+
+    // Existing isolated install persists IsolatedProfile even if the token is later removed on sign-out.
+    let legacy_data_dir = user_home.join(".goat2");
+    let legacy_acp = antigravity_profile(&legacy_data_dir).join("antigravity-acp");
+    std::fs::create_dir_all(&legacy_acp).unwrap();
+    let legacy_token = legacy_acp.join("antigravity-oauth-token");
+    std::fs::write(&legacy_token, r#"{"access_token":"legacy-tok"}"#).unwrap();
+    assert!(!default_antigravity_uses_system_login(
+        &legacy_data_dir,
+        Some(&user_home)
+    ));
+    std::fs::remove_file(&legacy_token).unwrap();
+    assert!(!default_antigravity_uses_system_login(
+        &legacy_data_dir,
+        Some(&user_home)
+    ));
 }
