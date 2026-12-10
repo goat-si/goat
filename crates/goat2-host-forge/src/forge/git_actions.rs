@@ -44,6 +44,7 @@ mod stacked;
 pub use stacked::{
     run_stacked_action, run_stacked_action_with_text, run_stacked_action_with_text_options,
 };
+mod restat_index;
 mod status;
 pub use status::{GitStatusOptions, read_git_status, read_git_status_with_options};
 pub(super) use status::{read_fresh_git_status_with_options, read_status_for_request};
@@ -55,6 +56,8 @@ pub mod provider;
 mod push;
 #[cfg(test)]
 mod push_tests;
+#[cfg(all(test, unix))]
+mod restat_index_tests;
 #[cfg(all(test, unix))]
 mod status_singleflight_tests;
 #[cfg(test)]
