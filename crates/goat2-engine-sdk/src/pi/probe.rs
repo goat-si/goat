@@ -5,9 +5,9 @@ use crate::catalog::{
 };
 use crate::process::{ChildProcess, Launch};
 use goat2_contracts::{
-    ModelCapabilities, ProviderOptionChoice, ProviderOptionDescriptor, ProviderProbeResult,
-    ServerProviderAuth, ServerProviderAuthStatus, ServerProviderCli, ServerProviderModel,
-    ServerProviderState,
+    ModelCapabilities, ModelInputModalities, ProviderOptionChoice, ProviderOptionDescriptor,
+    ProviderOptionRole, ProviderProbeResult, ServerProviderAuth, ServerProviderAuthStatus,
+    ServerProviderCli, ServerProviderModel, ServerProviderState,
 };
 use goat2_engine_api::EngineError;
 use serde_json::{Value, json};
@@ -256,18 +256,7 @@ pub(super) async fn probe(
     env: &std::collections::BTreeMap<String, String>,
 ) -> Result<(ProviderProbeResult, ProbeCatalogUpdate), EngineError> {
     let checked_at = super::events::now();
-    let auth_unknown = || ServerProviderAuth {
-        status: ServerProviderAuthStatus::Unknown,
-        auth_type: None,
-        label: None,
-        email: None,
-        can_logout: None,
-        subscription_sharing: None,
-        profile_id: None,
-        workspace_id: None,
-        endpoint: None,
-        action: None,
-    };
+    let auth_unknown = || ServerProviderAuth::with_status(ServerProviderAuthStatus::Unknown);
     let (status, stdout, stderr) =
         match run_version_probe(binary, env, Duration::from_secs(10)).await? {
             VersionProbeOutput::Missing => {
@@ -282,6 +271,8 @@ pub(super) async fn probe(
                     status: ServerProviderState::Error,
                     auth: auth_unknown(),
                     models: vec![default_model(profile)],
+                    catalog_freshness: None,
+                    catalog_fetched_at: None,
                     checked_at,
                     message: Some(format!("{} executable not found", profile.binary())),
                 };
@@ -336,6 +327,8 @@ pub(super) async fn probe(
         },
         auth,
         models,
+        catalog_freshness: None,
+        catalog_fetched_at: None,
         checked_at,
         message: None,
     };
@@ -588,6 +581,7 @@ fn select(
     label: &str,
     options: Vec<ProviderOptionChoice>,
     current: Option<&str>,
+    role: Option<ProviderOptionRole>,
 ) -> ProviderOptionDescriptor {
     ProviderOptionDescriptor::Select {
         id: id.into(),
@@ -596,7 +590,7 @@ fn select(
         options,
         current_value: current.map(str::to_owned),
         prompt_injected_values: None,
-        role: None,
+        role,
     }
 }
 
@@ -650,6 +644,7 @@ fn model_capabilities(model: &Value, default_level: Option<&str>) -> ModelCapabi
                 .map(|(index, (id, label))| choice(id, label, None, Some(*index) == default_index))
                 .collect(),
             None,
+            Some(ProviderOptionRole::Reasoning),
         ));
     }
     if let Some(tiers) = model.get("serviceTiers").and_then(Value::as_array) {
@@ -689,12 +684,66 @@ fn model_capabilities(model: &Value, default_level: Option<&str>) -> ModelCapabi
                 "Service Tier",
                 options,
                 Some("default"),
+                None,
             ));
         }
     }
+    let context_window_tokens = model
+        .get("contextWindow")
+        .or_else(|| model.get("context"))
+        .and_then(Value::as_u64);
+    let max_output_tokens = model
+        .get("maxTokens")
+        .or_else(|| model.get("maxOutputTokens"))
+        .and_then(Value::as_u64);
+    let input_modalities = {
+        let mut image = model.get("images").and_then(Value::as_bool).filter(|v| *v);
+        let mut audio = None;
+        let mut video = None;
+        let mut pdf = None;
+        if let Some(inputs) = model.get("input").and_then(Value::as_array) {
+            for item in inputs.iter().filter_map(Value::as_str) {
+                match item.to_ascii_lowercase().as_str() {
+                    "image" | "images" => image = Some(true),
+                    "audio" => audio = Some(true),
+                    "video" => video = Some(true),
+                    "pdf" | "document" => pdf = Some(true),
+                    _ => {}
+                }
+            }
+        }
+        if image.is_some() || audio.is_some() || video.is_some() || pdf.is_some() {
+            Some(ModelInputModalities {
+                image,
+                audio,
+                video,
+                pdf,
+            })
+        } else {
+            None
+        }
+    };
+    let supports_reasoning = (!levels.is_empty()
+        || model.get("reasoning").and_then(Value::as_bool) == Some(true))
+    .then_some(true);
+    let supports_fast_mode = descriptors
+        .iter()
+        .any(|d| matches!(d, ProviderOptionDescriptor::Select { id, .. } if id == "serviceTier"))
+        .then_some(true);
     ModelCapabilities {
         option_descriptors: Some(descriptors),
         video_input: None,
+        context_window_tokens,
+        max_output_tokens,
+        input_modalities,
+        output_modalities: None,
+        supports_reasoning,
+        supports_adaptive_thinking: None,
+        supports_fast_mode,
+        supports_web_search: None,
+        supports_multi_agent: None,
+        retirement_at: None,
+        upgrade_target_slug: None,
     }
 }
 
@@ -761,14 +810,21 @@ mod tests {
         ]}), &json!({"model":{"provider":"p","id":"a"},"thinkingLevel":"low"})).unwrap();
         assert_eq!(
             serde_json::to_value(&models[0].capabilities).unwrap(),
-            json!({"optionDescriptors":[
-                {"id":"thinking","label":"Thinking","type":"select","options":[{"id":"off","label":"Off"},{"id":"minimal","label":"Minimal"},{"id":"medium","label":"Medium","isDefault":true},{"id":"high","label":"High"},{"id":"xhigh","label":"Extra High"}]},
-                {"id":"serviceTier","label":"Service Tier","type":"select","options":[{"id":"default","label":"Standard","isDefault":true},{"id":"fast","label":"Fast"}],"currentValue":"default"}
-            ]})
+            json!({
+                "optionDescriptors":[
+                    {"id":"thinking","label":"Thinking","type":"select","role":"reasoning","options":[{"id":"off","label":"Off"},{"id":"minimal","label":"Minimal"},{"id":"medium","label":"Medium","isDefault":true},{"id":"high","label":"High"},{"id":"xhigh","label":"Extra High"}]},
+                    {"id":"serviceTier","label":"Service Tier","type":"select","options":[{"id":"default","label":"Standard","isDefault":true},{"id":"fast","label":"Fast"}],"currentValue":"default"}
+                ],
+                "supportsReasoning": true,
+                "supportsFastMode": true
+            })
         );
         assert_eq!(
             serde_json::to_value(&models[1].capabilities).unwrap(),
-            json!({"optionDescriptors":[{"id":"thinking","label":"Thinking","type":"select","options":[{"id":"low","label":"Low"},{"id":"high","label":"High"}]}]})
+            json!({
+                "optionDescriptors":[{"id":"thinking","label":"Thinking","type":"select","role":"reasoning","options":[{"id":"low","label":"Low"},{"id":"high","label":"High"}]}],
+                "supportsReasoning": true
+            })
         );
     }
 
@@ -779,9 +835,13 @@ mod tests {
             "serviceTiers":[null, {"id":""}, {"id":"default"}, {"id":"fast", "name":" ", "description":"desc"}, {"id":"fast", "name":"duplicate"}]});
         assert_eq!(
             serde_json::to_value(model_capabilities(&model, Some("high"))).unwrap(),
-            json!({"optionDescriptors":[
-                {"id":"serviceTier","label":"Service Tier","type":"select","currentValue":"default", "options":[{"id":"default","label":"Standard","isDefault":true},{"id":"fast","label":"fast","description":"desc"}]}
-            ]})
+            json!({
+                "optionDescriptors":[
+                    {"id":"serviceTier","label":"Service Tier","type":"select","currentValue":"default", "options":[{"id":"default","label":"Standard","isDefault":true},{"id":"fast","label":"fast","description":"desc"}]}
+                ],
+                "supportsReasoning": true,
+                "supportsFastMode": true
+            })
         );
         assert_eq!(
             serde_json::to_value(model_capabilities(&json!({}), None)).unwrap(),
@@ -922,5 +982,41 @@ mod tests {
             "descendant pid {desc_pid} must be killed on probe timeout"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pi_model_capabilities_sets_reasoning_role_and_metadata() {
+        let model = json!({
+            "provider": "anthropic",
+            "id": "claude-opus-5-5",
+            "reasoning": true,
+            "supportedThinkingLevels": ["off", "low", "medium", "high"],
+            "contextWindow": 1_000_000,
+            "maxTokens": 64_000,
+            "input": ["text", "image", "pdf"],
+            "serviceTiers": [{ "id": "fast", "name": "Fast" }]
+        });
+        let caps = model_capabilities(&model, Some("medium"));
+        assert_eq!(caps.context_window_tokens, Some(1_000_000));
+        assert_eq!(caps.max_output_tokens, Some(64_000));
+        assert_eq!(caps.supports_reasoning, Some(true));
+        assert_eq!(caps.supports_fast_mode, Some(true));
+        let inputs = caps.input_modalities.as_ref().expect("input_modalities");
+        assert_eq!(inputs.image, Some(true));
+        assert_eq!(inputs.pdf, Some(true));
+        let thinking = caps
+            .option_descriptors
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .find(|d| matches!(d, ProviderOptionDescriptor::Select { id, .. } if id == "thinking"))
+            .expect("thinking descriptor");
+        assert!(matches!(
+            thinking,
+            ProviderOptionDescriptor::Select {
+                role: Some(ProviderOptionRole::Reasoning),
+                ..
+            }
+        ));
     }
 }

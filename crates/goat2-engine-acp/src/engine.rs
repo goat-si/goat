@@ -437,10 +437,14 @@ struct State {
     /// Text that goes in front of the next prompt (preamble, instructions without a system channel).
     preamble: Option<String>,
     runtime_mode: Option<goat2_contracts::RuntimeMode>,
+    interaction_mode: Option<goat2_contracts::ProviderInteractionMode>,
     /// GOAT's last full-access mode write: (the mode the session was in before, the mode written).
     /// Leaving full access while the session is still in the written mode takes it back
     /// ([ModeContext::before_full_access]).
     full_access_write: Option<(String, String)>,
+    /// GOAT's last plan-mode write: (the mode the session was in before, the plan mode written).
+    /// Leaving plan mode while the session is still in the written plan mode restores the prior mode.
+    before_plan_write: Option<(String, String)>,
     /// The whole selection last written (model options such as reasoning effort included); any
     /// change (model or options) is written again.
     model_selection: Option<ModelSelection>,

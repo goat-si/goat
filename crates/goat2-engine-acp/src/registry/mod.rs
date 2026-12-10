@@ -240,11 +240,7 @@ impl AcpFlavor for RegistryAgentFlavor {
             && agents::claude::is_claude_provisional_subagent_tool(tool)
     }
     fn extract_subagent_session_event(&self, params: &Value) -> Option<SubagentSessionEvent> {
-        if self.kind() == AgentKind::Claude {
-            agents::claude::extract_claude_subagent_session_event(params)
-        } else {
-            None
-        }
+        agents::claude::extract_claude_subagent_session_event(params)
     }
     fn extract_elicitation_form(&self, params: &Value) -> Option<NativeElicitationForm> {
         // v1 adapter.ts:299-305.

@@ -22,7 +22,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use goat2_contracts::{ModelSelection, RuntimeMode};
+use goat2_contracts::{ModelSelection, ProviderInteractionMode, RuntimeMode};
 use serde_json::{Map, Value, json};
 
 use crate::process::Launch;
@@ -83,6 +83,15 @@ impl PermissionMode {
             RuntimeMode::Auto => Self::Auto,
             RuntimeMode::FullAccess => Self::BypassPermissions,
         }
+    }
+
+    /// Resolve the effective permission mode from `runtime_mode` and `interaction_mode`.
+    /// `ProviderInteractionMode::Plan` always enforces `PermissionMode::Plan` (read-only planning).
+    pub fn for_modes(mode: RuntimeMode, interaction_mode: Option<ProviderInteractionMode>) -> Self {
+        if matches!(interaction_mode, Some(ProviderInteractionMode::Plan)) {
+            return Self::Plan;
+        }
+        Self::for_runtime_mode(mode)
     }
 }
 

@@ -64,7 +64,8 @@ mod workspace_files;
 pub(crate) use self::child_start::*;
 #[cfg(test)]
 use self::inbox_watch::*;
-use self::screen_run::*;
+#[cfg(test)]
+use self::screen_run::image_size;
 use self::summaries::*;
 use self::thread_list::*;
 use self::workspace::*;

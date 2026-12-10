@@ -508,12 +508,15 @@ impl Shared {
             }
         }
         let native_children = self.native_children();
+        let negotiated_v2 = self.init.get().is_some_and(|i| i.protocol_version == 2);
         let flavor = self.flavor.as_ref();
         let kind = update
             .get("sessionUpdate")
             .and_then(Value::as_str)
             .unwrap_or_default();
-        let subagent_event = native_children
+        // Extract standard ACP v2 subagent_update / session_message frames for any ACP v2 agent,
+        // decoupled from follows_agent_work_state() (which stays scoped to provisional tool rows).
+        let subagent_event = negotiated_v2
             .then(|| flavor.extract_subagent_session_event(params))
             .flatten();
         let mut counts_as_activity = true;
@@ -540,6 +543,11 @@ impl Shared {
             let mut user_wake_text: Option<String> = None;
             let mut substantive_turn_output = false;
             let mut assistant_message_output = false;
+            let mut pending_usage_update: Option<(
+                u64,
+                Option<u64>,
+                Option<goat2_contracts::TokenUsageCost>,
+            )> = None;
             {
                 let mut turn = state.turn.as_mut().map(|t| TurnRef {
                     turn_id: &t.turn_id,
@@ -608,13 +616,23 @@ impl Shared {
                         }
                         "usage_update" | "session_info_update" => {
                             counts_as_activity = false;
-                            if kind == "usage_update"
-                                && let Some(size) = update
+                            if kind == "usage_update" {
+                                let size = update
                                     .get("size")
                                     .and_then(Value::as_u64)
-                                    .filter(|s| *s > 0)
-                            {
-                                state.context_size = Some(size);
+                                    .filter(|s| *s > 0);
+                                if let Some(size) = size {
+                                    state.context_size = Some(size);
+                                }
+                                if let Some(used) = update.get("used").and_then(Value::as_u64) {
+                                    let cost = update.get("cost").and_then(|c| {
+                                        serde_json::from_value::<goat2_contracts::TokenUsageCost>(
+                                            c.clone(),
+                                        )
+                                        .ok()
+                                    });
+                                    pending_usage_update = Some((used, size, cost));
+                                }
                             }
                             if let Some(turn) = turn.as_mut() {
                                 turn.projector.apply(update, &mut out);
@@ -671,6 +689,41 @@ impl Shared {
                 }
             }
             if let Some(active) = state.turn.as_mut() {
+                if let Some((used, size, cost)) = pending_usage_update
+                    && !active.token_usage_emitted
+                {
+                    let existing = active.pending_token_usage.take();
+                    let max_tokens = size
+                        .or(state.context_size)
+                        .or_else(|| existing.as_ref().and_then(|u| u.max_tokens));
+                    let mut snapshot = existing.unwrap_or(ThreadTokenUsageSnapshot {
+                        used_tokens: used,
+                        total_processed_tokens: None,
+                        max_tokens,
+                        input_tokens: None,
+                        cached_input_tokens: None,
+                        output_tokens: None,
+                        reasoning_output_tokens: None,
+                        last_used_tokens: None,
+                        last_input_tokens: None,
+                        last_cached_input_tokens: None,
+                        last_output_tokens: None,
+                        last_reasoning_output_tokens: None,
+                        tool_uses: None,
+                        duration_ms: None,
+                        auto_compact_threshold: None,
+                        compacts_automatically: None,
+                        cost: None,
+                    });
+                    snapshot.used_tokens = used;
+                    if max_tokens.is_some() {
+                        snapshot.max_tokens = max_tokens;
+                    }
+                    if cost.is_some() {
+                        snapshot.cost = cost;
+                    }
+                    active.pending_token_usage = Some(snapshot);
+                }
                 if substantive_turn_output {
                     if !active.has_earlier_in_flight_prompt() {
                         active.transcript_settle_armed = true;

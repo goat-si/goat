@@ -1690,6 +1690,15 @@
       ],
       "type": "object"
     },
+    "CatalogFreshness": {
+      "description": "Provenance of a probe's model catalog.",
+      "enum": [
+        "live",
+        "cached",
+        "curated_fallback"
+      ],
+      "type": "string"
+    },
     "ChannelAttentionEvent": {
       "description": "v1 `ChannelAttentionEvent`: one attention event for a bot's thread.",
       "properties": {
@@ -13772,14 +13781,96 @@
       "type": "string"
     },
     "ModelCapabilities": {
-      "description": "v1 `ModelCapabilities`.",
+      "description": "v1 `ModelCapabilities`, extended additively with context, multimodal, reasoning, and lifecycle metadata.",
       "properties": {
+        "contextWindowTokens": {
+          "description": "Maximum context window in tokens, when known.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "inputModalities": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModelInputModalities"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "maxOutputTokens": {
+          "description": "Maximum output tokens per turn, when known.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "optionDescriptors": {
           "items": {
             "$ref": "#/$defs/ProviderOptionDescriptor"
           },
           "type": [
             "array",
+            "null"
+          ]
+        },
+        "outputModalities": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModelOutputModalities"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "retirementAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "supportsAdaptiveThinking": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "supportsFastMode": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "supportsMultiAgent": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "supportsReasoning": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "supportsWebSearch": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "upgradeTargetSlug": {
+          "type": [
+            "string",
             "null"
           ]
         },
@@ -13791,6 +13882,78 @@
             {
               "type": "null"
             }
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "ModelInputModalities": {
+      "description": "Multimodal inputs supported by a model.",
+      "properties": {
+        "audio": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "image": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "pdf": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "video": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "ModelOutputModalities": {
+      "description": "Output modalities supported by a model.",
+      "properties": {
+        "audioRealtime": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "imageEdit": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "imageGen": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "text": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "videoEdit": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "videoGen": {
+          "type": [
+            "boolean",
+            "null"
           ]
         }
       },
@@ -15959,6 +16122,17 @@
       ],
       "type": "string"
     },
+    "ProviderAuthSource": {
+      "description": "How an authenticated provider obtains credentials.",
+      "enum": [
+        "subscription_oauth",
+        "byok_api_key",
+        "cloud_iam",
+        "enterprise_gateway",
+        "local_offline"
+      ],
+      "type": "string"
+    },
     "ProviderAuthState": {
       "description": "v1 `ProviderAuthState` (`provider_auth_*` results). `authorizationUrl` carries an engine `AuthRequired` URL.",
       "properties": {
@@ -16129,6 +16303,122 @@
         "context",
         "checkpointing",
         "identity"
+      ],
+      "type": "object"
+    },
+    "ProviderCapabilityManifest": {
+      "description": "Unified capability & login-readiness manifest for a provider instance across Host, MCP, Web, and Mobile.",
+      "properties": {
+        "authSource": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProviderAuthSource"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "catalogFreshness": {
+          "$ref": "#/$defs/CatalogFreshness"
+        },
+        "loginState": {
+          "$ref": "#/$defs/ProviderLoginState"
+        },
+        "maxContextWindowTokens": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "planRequired": {
+          "type": "boolean"
+        },
+        "planTier": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "supportedRuntimeModes": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/RuntimeMode"
+          },
+          "type": "array"
+        },
+        "supportsActiveSteering": {
+          "type": "boolean"
+        },
+        "supportsAudioInput": {
+          "type": "boolean"
+        },
+        "supportsFork": {
+          "type": "boolean"
+        },
+        "supportsImageGeneration": {
+          "type": "boolean"
+        },
+        "supportsImageInput": {
+          "type": "boolean"
+        },
+        "supportsMcpTools": {
+          "type": "boolean"
+        },
+        "supportsModelSwitchInSession": {
+          "type": "boolean"
+        },
+        "supportsNativeCodeMode": {
+          "type": "boolean"
+        },
+        "supportsNativeResume": {
+          "type": "boolean"
+        },
+        "supportsPdfInput": {
+          "type": "boolean"
+        },
+        "supportsPlanMode": {
+          "type": "boolean"
+        },
+        "supportsRuntimeModeSwitchInSession": {
+          "type": "boolean"
+        },
+        "supportsSubagents": {
+          "type": "boolean"
+        },
+        "supportsVideoGeneration": {
+          "type": "boolean"
+        },
+        "supportsVideoInput": {
+          "type": "boolean"
+        },
+        "supportsWebSearch": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "loginState",
+        "planRequired",
+        "catalogFreshness",
+        "supportsPlanMode",
+        "supportsNativeCodeMode",
+        "supportsMcpTools",
+        "supportsSubagents",
+        "supportsModelSwitchInSession",
+        "supportsRuntimeModeSwitchInSession",
+        "supportsNativeResume",
+        "supportsActiveSteering",
+        "supportsFork",
+        "supportsImageInput",
+        "supportsAudioInput",
+        "supportsVideoInput",
+        "supportsPdfInput",
+        "supportsImageGeneration",
+        "supportsVideoGeneration",
+        "supportsWebSearch"
       ],
       "type": "object"
     },
@@ -16444,6 +16734,17 @@
         }
       ]
     },
+    "ProviderLoginState": {
+      "description": "Explicit 5-state login/availability classification for UI & MCP consumers.",
+      "enum": [
+        "signed_in",
+        "api_key",
+        "logged_out",
+        "not_installed",
+        "error"
+      ],
+      "type": "string"
+    },
     "ProviderOptionChoice": {
       "description": "v1 `ProviderOptionChoice`.",
       "properties": {
@@ -16631,6 +16932,24 @@
             "string",
             "null"
           ]
+        },
+        "catalogFetchedAt": {
+          "description": "RFC 3339 UTC timestamp when `models` were last fetched live.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "catalogFreshness": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CatalogFreshness"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Provenance of `models` (live probe, disk cache, or bundled fallback)."
         },
         "checkedAt": {
           "description": "RFC 3339 UTC timestamp of this probe.",
@@ -23314,7 +23633,39 @@
             "null"
           ]
         },
+        "expired": {
+          "description": "True when stored credentials expired and require re-authentication.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "label": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "loginState": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProviderLoginState"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Explicit 5-state login/availability classification."
+        },
+        "planRequired": {
+          "description": "True when the account is signed in but requires a paid or higher plan tier.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "planTier": {
+          "description": "Subscription or billing tier label (e.g. \"Pro\", \"Max\", \"Ultra\", \"API Key\").",
           "type": [
             "string",
             "null"
@@ -23325,6 +23676,17 @@
             "string",
             "null"
           ]
+        },
+        "source": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProviderAuthSource"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Credential source when authenticated."
         },
         "status": {
           "$ref": "#/$defs/ServerProviderAuthStatus"
@@ -23391,6 +23753,17 @@
         },
         "capabilities": {
           "$ref": "#/$defs/ProviderCapabilities"
+        },
+        "capabilityManifest": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProviderCapabilityManifest"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Unified capability & login-readiness summary derived from capabilities and probe state."
         },
         "catalogDigest": {
           "type": [
