@@ -1,8 +1,36 @@
+/** A turn item's status (v1 OrchestrationV2TurnItemStatus). */
+export type ProviderErrorItemStatus =
+  | "idle"
+  | "pending"
+  | "running"
+  | "waiting"
+  | "completed"
+  | "failed"
+  | "cancelled"
+  | "interrupted";
+
+/** Why a provider call failed (v1 OrchestrationV2ProviderFailureClass). */
+export type ProviderFailureClass =
+  | "usage_limit"
+  | "provider_error"
+  | "transport_error"
+  | "permission_error"
+  | "validation_error"
+  | "unknown";
+
+/** The fields of a provider error turn item this presentation reads. */
 export interface ProviderErrorItem {
-  readonly retry?: { readonly attempt: number; readonly maxAttempts: number | null; readonly retryDelayMs: number | null } | undefined;
-  readonly status: string;
+  readonly type: "error";
+  readonly status: ProviderErrorItemStatus;
   readonly title?: string | null | undefined;
-  readonly failure: { readonly class: string; readonly message: string };
+  readonly failure: { readonly class: ProviderFailureClass; readonly message: string };
+  readonly retry?:
+    | {
+        readonly attempt: number;
+        readonly maxAttempts: number | null;
+        readonly retryDelayMs: number | null;
+      }
+    | undefined;
 }
 
 /** One provider error row: a retry shows its chain state, a plain failure its message. */
