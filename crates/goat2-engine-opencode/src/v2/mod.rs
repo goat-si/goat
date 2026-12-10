@@ -1,8 +1,9 @@
 //! OpenCode 2.x: ported from `apps/engine-helper/src/engines/opencode2/`.
 //!
-//! The three entry points below are the seam the core calls ([crate::seam]). `start` is the
-//! session port's; `probe` and `generate_text` run the standalone probe ([probe], probe.ts) and the
-//! one-shot generation ([text_generation], textGeneration.ts) over [runtime].
+//! The three entry points below are the seam the core calls ([crate::seam]). [start] opens the
+//! runtime ([runtime]) and drives one native session ([session], session.ts); `probe` and
+//! `generate_text` run the standalone probe ([probe], probe.ts) and the one-shot generation
+//! ([text_generation], textGeneration.ts) over [runtime].
 
 use std::sync::Arc;
 
@@ -23,20 +24,39 @@ mod probe;
 mod project;
 mod runtime;
 mod sdk_call;
+mod session;
 #[cfg(test)]
 mod test_support;
 mod text_generation;
+mod timing;
 mod usage;
 mod usage_limits;
 
+/// Start (or resume) one thread's OpenCode 2 session: an owned server in the session's memory
+/// scope (or the configured external one), its credentials registered for redaction, then the
+/// native session (`session.ts:102-111` `create`).
 pub(crate) async fn start(
     params: StartParams,
     sink: Arc<dyn Sink>,
 ) -> Result<Box<dyn Backend>, EngineError> {
-    let _ = (params, sink);
-    Err(EngineError::Unsupported(
-        "OpenCode 2.x native backend".into(),
-    ))
+    let options = runtime::Options {
+        cwd: params.cwd.clone(),
+        launch: params.launch.clone(),
+        external: params.external.clone(),
+        skill_dirs: params
+            .skills
+            .skill_dirs
+            .iter()
+            .map(|dir| dir.to_string_lossy().into_owned())
+            .collect(),
+        session: true,
+    };
+    let runtime = runtime::connect(options, runtime::classify)
+        .await
+        .map_err(EngineError::StartFailed)?;
+    sink.add_secrets(&runtime.redaction_secrets());
+    let session = session::Session::from_runtime(runtime, params, sink, timing::delay()).await?;
+    Ok(Box::new(session))
 }
 
 /// probe.ts `probeOpenCode2` as the index.ts dispatch calls it (index.ts:191-198): with the

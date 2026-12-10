@@ -1,4 +1,4 @@
-use super::supports_native_goals;
+use super::{for_version, supports_native_goals};
 
 #[test]
 fn goals_begin_at_stable_2_2_5() {
@@ -16,4 +16,18 @@ fn goals_begin_at_stable_2_2_5() {
     ] {
         assert!(!supports_native_goals(version), "{version}");
     }
+}
+
+#[test]
+fn the_flags_parse_into_the_contract_with_the_goal_switch() {
+    let on = for_version("2.2.5").expect("capabilities parse");
+    assert_eq!(on.turns.supports_native_goals, Some(true));
+    let off = for_version("2.0.28").expect("capabilities parse");
+    assert_eq!(off.turns.supports_native_goals, Some(false));
+    let round = serde_json::to_value(&off).unwrap();
+    assert_eq!(
+        round["approvals"]["approvalsCanOriginateFromSubagents"],
+        true
+    );
+    assert_eq!(round["sessions"]["ownsProcess"], false);
 }

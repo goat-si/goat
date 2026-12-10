@@ -1,8 +1,35 @@
-//! Version-dependent OpenCode 2 capabilities.
+//! OpenCode 2 capability flags.
+//!
+//! Ported from `apps/engine-helper/src/engines/opencode2/capabilities.ts:1-108` (adapted there from
+//! `provider-opencode/src/server/v2/capabilities.ts` at 916b5ccc1b): the static 2.x set, with
+//! native goals switched on from OpenCode 2.2.5 (`driver.ts:197-209`).
 
 use std::cmp::Ordering;
 
-/// Port of `apps/engine-helper/src/engines/opencode2/capabilities.ts:102-107`.
+use goat2_contracts::ProviderCapabilities;
+use serde_json::{Value, json};
+
+/// `capabilities.ts:4-101` `openCode2Capabilities`.
+fn base() -> Value {
+    json!({
+        "sessions": {"sourceRestriction": "published-ref", "executionLocation": "local", "followUp": {"supported": true}, "ownsProcess": false, "supportsMultipleProviderThreadsPerSession": true, "supportsModelSwitchInSession": true, "supportsProviderSwitchingViaHandoff": true, "supportsRuntimeModeSwitchInSession": true, "pendingRequestsSurviveRestart": false},
+        "threads": {"canCreateEmptyThread": true, "canReadThreadSnapshot": true, "canRollbackThread": true, "canForkThread": true, "canForkFromTurn": true, "canForkFromSubagentThread": false, "exposesNativeThreadId": true},
+        "turns": {"exposesNativeTurnId": false, "emitsTurnStarted": true, "emitsTurnCompleted": true, "supportsInterrupt": true, "supportsNativeResume": true, "supportsActiveSteering": true, "supportsSteeringByInterruptRestart": true, "supportsQueuedMessages": true, "terminalStatusQuality": "strong"},
+        "streaming": {"streamsAssistantText": true, "streamsReasoning": true, "streamsToolOutput": false, "streamsPlanText": false, "emitsMessageCompleted": true},
+        "tools": {"exposesToolItemIds": true, "emitsToolStarted": true, "emitsToolCompleted": true, "emitsToolOutput": true, "supportsMcpTools": false, "supportsDynamicToolCallbacks": false},
+        "approvals": {"supportsCommandApproval": true, "supportsFileReadApproval": true, "supportsFileChangeApproval": true, "supportsApplyPatchApproval": true, "approvalsHaveNativeRequestIds": true, "approvalCallbacksAreLiveOnly": true, "approvalsCanOriginateFromSubagents": true},
+        "planning": {"emitsPlanUpdated": true, "emitsTodoList": true, "emitsProposedPlan": false, "supportsStructuredQuestions": true, "planDeltasHaveItemIds": false},
+        "subagents": {"supportsSubagents": true, "exposesSubagentThreadIds": true, "emitsSubagentLifecycle": true, "canWaitForSubagents": true, "canCloseSubagents": false, "canForkSubagentThread": false},
+        "context": {"acceptsSystemContext": false, "acceptsDeveloperContext": false, "acceptsSyntheticUserContext": true, "canGenerateSummaries": false, "canConsumeHandoffSummaries": true, "supportsDeltaHandoff": true, "supportsFullThreadHandoff": true, "maxRecommendedHandoffChars": null},
+        "checkpointing": {"appCanCheckpointFilesystem": true, "supportsNestedCheckpointScopes": true, "providerCanRollbackConversation": true, "providerRollbackReturnsSnapshot": true, "providerCanReadConversationSnapshot": true},
+        "identity": {"nativeThreadIds": "strong", "nativeTurnIds": "weak", "nativeItemIds": "strong", "nativeRequestIds": "strong"},
+        "runtimePolicy": {"enforcement": "native"}
+    })
+}
+
+/// `capabilities.ts:105-106`: whether `version` is OpenCode 2.2.5 or newer (a 2.2.5 pre-release is
+/// not). The TS regex is matched by hand: only ASCII digits count (JS `\d`), and a build suffix may
+/// not hold a line break (JS `.`); numbers of any length compare without overflow.
 pub(super) fn supports_native_goals(version: &str) -> bool {
     let value = version.trim().strip_prefix('v').unwrap_or(version.trim());
     if value.split_once('+').is_some_and(|(_, build)| {
@@ -46,6 +73,13 @@ pub(super) fn supports_native_goals(version: &str) -> bool {
             },
         },
     }
+}
+
+/// `capabilities.ts:104-108` `capabilitiesForOpenCode2`.
+pub(super) fn for_version(version: &str) -> Option<ProviderCapabilities> {
+    let mut value = base();
+    value["turns"]["supportsNativeGoals"] = json!(supports_native_goals(version));
+    serde_json::from_value(value).ok()
 }
 
 #[cfg(test)]
