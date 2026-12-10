@@ -11,7 +11,9 @@
 mod backend;
 mod frames;
 mod mapping;
+mod markdown_inline;
 mod markdown_lines;
+mod markdown_syntax;
 mod patch_paths;
 pub(super) mod schema;
 mod statuses;

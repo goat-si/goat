@@ -196,6 +196,8 @@ fn contains_secret_str(value: &Value, secret: &str) -> bool {
 /// A native provider behind the router.
 pub(in super::super) struct WireBackend<P: WireProvider> {
     provider: Arc<P>,
+    /// Runs the other providers' CLI version probes for `forge.providers`.
+    prober: Arc<dyn statuses::Prober>,
 }
 
 impl<P: WireProvider> std::fmt::Debug for WireBackend<P> {
@@ -210,7 +212,16 @@ type Dispatched<T> = Result<BoxFuture<'static, Result<T, ForgeBackendError>>, Fo
 
 impl<P: WireProvider> WireBackend<P> {
     pub(super) fn new(provider: Arc<P>) -> Self {
-        Self { provider }
+        Self {
+            provider,
+            prober: Arc::new(statuses::SystemProber),
+        }
+    }
+
+    /// The same backend with another probe runner (tests: no CLI installed).
+    #[cfg(test)]
+    pub(super) fn with_prober(provider: Arc<P>, prober: Arc<dyn statuses::Prober>) -> Self {
+        Self { provider, prober }
     }
 
     #[allow(dead_code)]
@@ -218,6 +229,7 @@ impl<P: WireProvider> WireBackend<P> {
         &self.provider
     }
 
+    #[cfg(test)]
     /// One helper RPC with the helper server's rules: write-result checks and the mutation
     /// outcome rule, the diff and list frame bounds, the timeline hunk budget and the credential
     /// echo check. Errors are the host-side codes the helper's answer would have become.
@@ -227,7 +239,14 @@ impl<P: WireProvider> WireBackend<P> {
         params: Value,
         credential: &Admitted,
     ) -> Result<Value, ForgeError> {
-        rpc(self.provider.as_ref(), method, params, credential).await
+        rpc(
+            self.provider.as_ref(),
+            self.prober.as_ref(),
+            method,
+            params,
+            credential,
+        )
+        .await
     }
 
     fn spawn<T: Send + 'static>(
@@ -240,12 +259,20 @@ impl<P: WireProvider> WireBackend<P> {
         decode: impl FnOnce(Value) -> Result<T, ForgeError> + Send + 'static,
     ) -> Dispatched<T> {
         let provider = self.provider.clone();
+        let prober = self.prober.clone();
         let credential = Admitted::new(identity.clone(), value.clone());
         Ok(async move {
             let run = async {
                 // The snapshot must still be current when the first upstream request goes out.
                 fence.run(|| ())?;
-                let value = rpc(provider.as_ref(), method, params, &credential).await?;
+                let value = rpc(
+                    provider.as_ref(),
+                    prober.as_ref(),
+                    method,
+                    params,
+                    &credential,
+                )
+                .await?;
                 decode(value)
             };
             tokio::time::timeout(CALL_TIMEOUT, run)
@@ -301,12 +328,13 @@ pub(super) fn pull_request_of(params: &Value) -> Result<PullRequestRef, ForgeErr
 
 async fn rpc<P: WireProvider + ?Sized>(
     provider: &P,
+    prober: &dyn statuses::Prober,
     method: &str,
     params: Value,
     credential: &Admitted,
 ) -> Result<Value, ForgeError> {
     // The helper's `bad_request` reaches the host as Transport (helper/receive.rs).
-    answer(provider, method, params, credential)
+    answer(provider, prober, method, params, credential)
         .await
         .map_err(|error| match error {
             ForgeError::BadRequest => ForgeError::Transport,
@@ -316,6 +344,7 @@ async fn rpc<P: WireProvider + ?Sized>(
 
 async fn answer<P: WireProvider + ?Sized>(
     provider: &P,
+    prober: &dyn statuses::Prober,
     method: &str,
     params: Value,
     credential: &Admitted,
@@ -359,9 +388,11 @@ async fn answer<P: WireProvider + ?Sized>(
         "forge.providers" => {
             let cwd = params.get("cwd").and_then(Value::as_str);
             let own = provider.status(cwd, credential).await?;
-            let list = statuses::provider_list(provider.kind(), own, cwd).await?;
+            let list = statuses::list_with(prober, provider.kind(), own, cwd).await?;
             // The helper server checks every entry (`isProviderStatus`) as the host does.
-            if contains_secret(&list, credential.value()) || validate_providers(list.clone()).is_err() {
+            if contains_secret(&list, credential.value())
+                || validate_providers(list.clone()).is_err()
+            {
                 return Err(ForgeError::Transport);
             }
             Ok(list)

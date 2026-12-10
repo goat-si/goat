@@ -179,7 +179,12 @@ impl Api {
     }
 
     /// One diffstat page added to `totals`; the next page's link, if any.
-    async fn diff_stat_page(&self, bound: &Bound<'_>, url: &str, totals: &mut DiffStat) -> ApiResult<Option<String>> {
+    async fn diff_stat_page(
+        &self,
+        bound: &Bound<'_>,
+        url: &str,
+        totals: &mut DiffStat,
+    ) -> ApiResult<Option<String>> {
         let raw = self.get(bound, url).await?;
         let (page, next) = json::diffstat(&raw).map_err(|_| ApiError::Failed)?;
         totals.additions += page.additions;
@@ -188,13 +193,28 @@ impl Api {
         Ok(next)
     }
 
-    async fn mergeability(&self, bound: &Bound<'_>, repo: &Repo, number: i64) -> ApiResult<&'static str> {
-        let raw = self.get(bound, &format!("{}/pullrequests/{number}/conflicts", repo.path)).await?;
+    async fn mergeability(
+        &self,
+        bound: &Bound<'_>,
+        repo: &Repo,
+        number: i64,
+    ) -> ApiResult<&'static str> {
+        let raw = self
+            .get(
+                bound,
+                &format!("{}/pullrequests/{number}/conflicts", repo.path),
+            )
+            .await?;
         json::conflicts(&raw).map_err(|_| ApiError::Failed)
     }
 
     /// One statuses page appended to `checks`; the next page's link, if any.
-    async fn checks_page(&self, bound: &Bound<'_>, url: &str, checks: &mut Vec<Check>) -> ApiResult<Option<String>> {
+    async fn checks_page(
+        &self,
+        bound: &Bound<'_>,
+        url: &str,
+        checks: &mut Vec<Check>,
+    ) -> ApiResult<Option<String>> {
         let raw = self.get(bound, url).await?;
         let page = json::statuses(&raw).map_err(|_| ApiError::Failed)?;
         checks.extend(page.items);
@@ -274,16 +294,39 @@ impl Api {
     /// v1 provider `getChangeRequest`. v1 read its five parts concurrently: every first page went
     /// out in this order, and continuation pages followed their own first page's answer. Reading
     /// the first pages in order and the continuations after keeps that request order.
-    pub(super) async fn detail(&self, bound: &Bound<'_>, repo: &Repo, number: i64) -> ApiResult<ChangeRequest> {
+    pub(super) async fn detail(
+        &self,
+        bound: &Bound<'_>,
+        repo: &Repo,
+        number: i64,
+    ) -> ApiResult<ChangeRequest> {
         let pull_request = self.pull_request(bound, repo, number).await?;
-        let mut stat = DiffStat { additions: 0, deletions: 0, changed_files: 0 };
+        let mut stat = DiffStat {
+            additions: 0,
+            deletions: 0,
+            changed_files: 0,
+        };
         let mut stat_next = self
-            .diff_stat_page(bound, &format!("{}/pullrequests/{number}/diffstat?pagelen={MAX_PAGE_SIZE}", repo.path), &mut stat)
+            .diff_stat_page(
+                bound,
+                &format!(
+                    "{}/pullrequests/{number}/diffstat?pagelen={MAX_PAGE_SIZE}",
+                    repo.path
+                ),
+                &mut stat,
+            )
             .await?;
         let mergeability = self.mergeability(bound, repo, number).await?;
         let mut checks = Vec::new();
         let mut checks_next = self
-            .checks_page(bound, &format!("{}/pullrequests/{number}/statuses?pagelen={CONVERSATION_PAGE_SIZE}", repo.path), &mut checks)
+            .checks_page(
+                bound,
+                &format!(
+                    "{}/pullrequests/{number}/statuses?pagelen={CONVERSATION_PAGE_SIZE}",
+                    repo.path
+                ),
+                &mut checks,
+            )
             .await?;
         self.repository_permission(bound, repo).await?;
         while let Some(next) = stat_next {
@@ -301,7 +344,12 @@ impl Api {
         detail.reviewers = pull_request.reviewers.clone();
         detail.checks = json::sort_checks(checks);
         // Bitbucket exposes no strategy permissions; unsupported strategies fail at merge.
-        detail.merge_capabilities = MergeCapabilities { merge: true, squash: true, rebase: true, fast_forward: None };
+        detail.merge_capabilities = MergeCapabilities {
+            merge: true,
+            squash: true,
+            rebase: true,
+            fast_forward: None,
+        };
         Ok(detail)
     }
 

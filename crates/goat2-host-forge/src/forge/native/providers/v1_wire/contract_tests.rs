@@ -1,6 +1,29 @@
 use super::super::super::{ForgeHttpConfig, NativeContext, replay::ContractFixture};
 use super::super::{azure_devops::AzureDevOps, bitbucket::Bitbucket};
-use super::{backend, replay_support::run_wire_fixture};
+use super::replay_support::{replay_backend as backend, run_wire_fixture};
+
+/// Where the native backend deliberately answers differently from the helper it replaces. Each
+/// entry keeps the helper's recorded upstream exchanges and states the native answer instead.
+fn divergence(provider: &str, path: &std::path::Path, fixture: &mut ContractFixture) {
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("");
+    if provider == "azure-devops" && name == "pr-diff-file-contents.json" {
+        // The helper answers transport: v1's getDiffFileContents returns the file texts with an
+        // extra `binary` key, which the helper server's own `isContents` check then refuses, so
+        // Azure DevOps file contents never loaded. The native backend answers the contents.
+        assert_eq!(
+            fixture.rpc.error.as_deref(),
+            Some("transport"),
+            "{name}: the helper's answer changed"
+        );
+        fixture.rpc.error = None;
+        fixture.rpc.result = Some(serde_json::json!({"oldContents": "old
+", "newContents": "new
+"}));
+    }
+}
 
 #[tokio::test]
 async fn recorded_helper_contracts() {
@@ -23,9 +46,10 @@ async fn recorded_helper_contracts() {
         paths.sort();
         assert!(!paths.is_empty(), "no fixtures for {provider}");
         for path in paths {
-            let fixture =
+            let mut fixture =
                 ContractFixture::parse(&std::fs::read_to_string(&path).expect("read fixture"))
                     .expect("parse fixture");
+            divergence(provider, &path, &mut fixture);
             assert_eq!(fixture.provider, provider);
             let result = if provider == "azure-devops" {
                 run_wire_fixture(&fixture, |_| backend(AzureDevOps::new(&context))).await

@@ -108,6 +108,14 @@ pub(in super::super) fn normalize_synced_at(value: &mut Value) {
     }
 }
 
+/// A backend for replays: other providers' CLIs absent, as when the fixtures were recorded.
+pub(in super::super) fn replay_backend<P: WireProvider>(provider: P) -> Arc<WireBackend<P>> {
+    Arc::new(WireBackend::with_prober(
+        Arc::new(provider),
+        Arc::new(super::statuses::NoCli),
+    ))
+}
+
 /// Run one fixture against `make(origin)`'s backend through [WireBackend::rpc].
 pub(in super::super) async fn run_wire_fixture<P, F>(
     fixture: &ContractFixture,
