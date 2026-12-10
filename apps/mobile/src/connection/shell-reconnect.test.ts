@@ -1,4 +1,4 @@
-// PERF-P0-08: a phone whose shell baseline is over MAX_SHELL_BASELINE_BYTES must still resume its card
+// PERF-P0-08: a phone whose shell baseline is over the legacy 512 KiB cap must still resume its card
 // subscription on every reconnect: the governor closes sockets with code 1000 (penSocket.ts "governor-evicted"),
 // and the phone's shell state subscribes again without afterSequence (no shell identity on GOAT 2).
 import { describe, expect, it } from "@effect/vitest";
@@ -65,7 +65,7 @@ import {
 import { makeHostDouble } from "../../../../packages/v1/client-runtime/src/goat2/testing/hostDouble.ts";
 import { makeGoat2Wire } from "../../../../packages/v1/client-runtime/src/goat2/wire.ts";
 import { createMemoryKvBackend } from "../persistence/hot-shell-store";
-import { MAX_SHELL_BASELINE_BYTES, createMobileGoat2CursorPersistence } from "./runtime";
+import { LEGACY_MAX_SHELL_BASELINE_BYTES, createMobileGoat2CursorPersistence } from "./runtime";
 
 const CARD_COUNT = 900;
 const EPOCH = "ep-host";
@@ -195,16 +195,15 @@ describe("PERF-P0-08 phone shell reconnect over the 512 KiB baseline", () => {
     expect(first.synchronized.kind).toBe("synchronized");
     expect(first.snapshot.kind === "snapshot" ? first.snapshot.snapshot.threads.length : -1).toBe(CARD_COUNT);
     expect(stats[0]).toMatchObject({ after: null, cardsReset: 0, cardFrames: CARD_COUNT });
-    // The defect's precondition: the encoded baseline is over the phone's persistence cap.
+    // The defect's precondition: the encoded baseline is over the legacy 512 KiB persistence cap.
     const encodedBaseline = JSON.stringify({
       cursor: { epoch: EPOCH, cardSeq: CARD_COUNT },
       cards: [...store.values()],
       inbox: [],
     });
-    expect(utf8Bytes(encodedBaseline)).toBeGreaterThan(MAX_SHELL_BASELINE_BYTES);
-    // ...and the phone's persistence dropped it, so only the in-memory cards can make the next subscribe resume.
-    expect(persistence.loadBaseline("machine")).toBeNull();
-    expect(persistence.loadCursor("machine")).toBeNull();
+    expect(utf8Bytes(encodedBaseline)).toBeGreaterThan(LEGACY_MAX_SHELL_BASELINE_BYTES);
+    // The compact cold-start index now keeps it (shell-cold-start.test.ts); reconnects still resume from memory.
+    expect(persistence.loadBaseline("machine")?.cards).toHaveLength(CARD_COUNT);
 
     for (let round = 1; round <= 3; round++) {
       // One thread changes while the phone is away.

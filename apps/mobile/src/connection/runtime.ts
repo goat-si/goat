@@ -31,6 +31,13 @@ import {
   utf8ByteLength,
   type HotShellKvStore,
 } from "../persistence/hot-shell-store";
+import {
+  MAX_SHELL_COLD_INDEX_BYTES,
+  createShellColdIndexMemo,
+  deleteShellColdIndex,
+  readShellColdIndex,
+  writeShellColdIndex,
+} from "../persistence/shell-cold-index";
 import { appAtomRegistry } from "../state/atom-registry";
 import * as BackgroundActivity from "./background-activity";
 import {
@@ -91,7 +98,9 @@ const THREAD_CURSOR_KEY_PREFIX = "goat2:thread-cursor:";
 const THREAD_BASELINE_KEY_PREFIX = "goat2:thread-baseline:";
 const THREAD_BASELINE_INDEX_KEY = "goat2:thread-baseline-index";
 
-export const MAX_SHELL_BASELINE_BYTES = 512 * 1024;
+/** Cap of the compact shell index (header plus chunks); the legacy single-string baseline was capped at 512 KiB. */
+export const MAX_SHELL_BASELINE_BYTES = MAX_SHELL_COLD_INDEX_BYTES;
+export const LEGACY_MAX_SHELL_BASELINE_BYTES = 512 * 1024;
 export const MAX_THREAD_BASELINE_BYTES = 256 * 1024;
 export const MAX_PERSISTED_THREAD_BASELINES = 20;
 
@@ -382,6 +391,10 @@ export function createMobileGoat2CursorPersistence(kv: HotShellKvStore = default
     writeThreadBaselineLruIndex(kv, next);
   };
 
+  // Last written or read compact shell chunks per environment (checked against the stored header before reuse).
+  const coldIndexMemo = createShellColdIndexMemo();
+  const legacyCleared = new Set<string>();
+
   const shell: MobileGoat2ShellCursorPersistence = {
     loadCursor: (environmentId) =>
       parsePersistedCardCursor(kv.getStringSync(`${SHELL_CURSOR_KEY_PREFIX}${environmentId}`)),
@@ -393,36 +406,65 @@ export function createMobileGoat2CursorPersistence(kv: HotShellKvStore = default
         kv.setStringSync(key, JSON.stringify(cursor));
       }
     },
-    loadBaseline: (environmentId) =>
-      parsePersistedShellBaseline(
+    // Compact index first; a missing or invalid one falls back to the legacy single-string baseline (older app
+    // versions, or one left behind), which the shell still checks against the stored cursor.
+    loadBaseline: (environmentId) => {
+      const compact = readShellColdIndex(kv, environmentId, coldIndexMemo);
+      if (compact.status === "ok") {
+        const cursor = validatePersistedCardCursor(compact.baseline.cursor);
+        if (cursor !== null) {
+          return {
+            cursor,
+            cards: compact.baseline.cards as unknown as PersistedShellBaseline["cards"],
+            ...(compact.baseline.inbox !== undefined
+              ? {
+                  inbox: compact.baseline.inbox as unknown as NonNullable<
+                    PersistedShellBaseline["inbox"]
+                  >,
+                }
+              : {}),
+          };
+        }
+      }
+      return parsePersistedShellBaseline(
         kv.getStringSync(`${SHELL_BASELINE_KEY_PREFIX}${environmentId}`),
-      ),
+      );
+    },
     saveBaseline: (environmentId, baseline) => {
-      const baselineKey = `${SHELL_BASELINE_KEY_PREFIX}${environmentId}`;
+      const legacyKey = `${SHELL_BASELINE_KEY_PREFIX}${environmentId}`;
       const cursorKey = `${SHELL_CURSOR_KEY_PREFIX}${environmentId}`;
       if (baseline === null) {
-        kv.deleteKeySync(baselineKey);
+        deleteShellColdIndex(kv, environmentId, coldIndexMemo);
+        kv.deleteKeySync(legacyKey);
+        legacyCleared.add(environmentId);
         return;
       }
       const cards = Array.isArray(baseline.cards)
         ? baseline.cards
         : [...(baseline.cards as ReadonlyMap<string, unknown>).values()];
-      const payload = {
-        cursor: baseline.cursor,
-        cards,
-        ...(baseline.inbox !== undefined ? { inbox: [...baseline.inbox] } : {}),
-      };
-      const encoded = JSON.stringify(payload);
-      const exceeds =
-        encoded.length * 3 > MAX_SHELL_BASELINE_BYTES &&
-        (encoded.length > MAX_SHELL_BASELINE_BYTES ||
-          utf8ByteLength(encoded) > MAX_SHELL_BASELINE_BYTES);
-      if (exceeds) {
-        kv.deleteKeySync(baselineKey);
+      const written = writeShellColdIndex(
+        kv,
+        environmentId,
+        {
+          cursor: baseline.cursor,
+          cards,
+          ...(baseline.inbox !== undefined ? { inbox: baseline.inbox } : {}),
+        },
+        coldIndexMemo,
+      );
+      if (written.status === "over-cap") {
+        // Baseline and cursor go together, so a cold start subscribes without a cursor instead of losing cards.
+        deleteShellColdIndex(kv, environmentId, coldIndexMemo);
+        kv.deleteKeySync(legacyKey);
         kv.deleteKeySync(cursorKey);
+        legacyCleared.add(environmentId);
         return;
       }
-      kv.setStringSync(baselineKey, encoded);
+      // The compact index supersedes the legacy string: remove it once per process.
+      if (!legacyCleared.has(environmentId)) {
+        kv.deleteKeySync(legacyKey);
+        legacyCleared.add(environmentId);
+      }
     },
   };
 
