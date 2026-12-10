@@ -1,6 +1,7 @@
 {
   "shortcuts.command.settingsOpen": "Settings: Open",
   "shortcuts.command.shortcutsHelp": "Shortcuts: Show Cheatsheet",
+  "shortcuts.help.builtin.browserHardReload": "Hard reload browser page",
   "shortcuts.help.builtin.forceReload": "Force reload",
   "shortcuts.help.builtin.newLine": "Insert new line",
   "shortcuts.help.builtin.reload": "Reload",

@@ -1,6 +1,26 @@
-import type { ConsoleMessage } from "playwright-core";
+import type { CDPSession, ConsoleMessage, Page } from "playwright-core";
 import type { LogKind } from "./observation.ts";
 import type { PageDialogHandle } from "./pageAdapter.ts";
+
+/**
+ * Reloads past the HTTP cache (Chromium sends Cache-Control: no-cache). Playwright's page.reload has no cache bypass,
+ * so this sends CDP Page.reload { ignoreCache: true } and waits for the new document's DOMContentLoaded, the
+ * milestone the plain reload waits for.
+ */
+export async function reloadIgnoringCache(
+  page: Pick<Page, "waitForEvent">,
+  session: () => Promise<Pick<CDPSession, "send">>,
+  timeoutMs: number,
+): Promise<void> {
+  const loaded = page.waitForEvent("domcontentloaded", { timeout: timeoutMs });
+  try {
+    await (await session()).send("Page.reload", { ignoreCache: true });
+  } catch (err) {
+    void loaded.catch(() => undefined);
+    throw err;
+  }
+  await loaded;
+}
 
 export function mapConsoleKind(msg: ConsoleMessage): LogKind {
   const type = msg.type();

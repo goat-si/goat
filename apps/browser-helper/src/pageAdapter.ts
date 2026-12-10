@@ -9,6 +9,7 @@ import {
   normalizePlaywrightKey,
   parseJpegDimensions,
   parsePngDimensions,
+  reloadIgnoringCache,
 } from "./pageAdapterUtils.ts";
 export { evaluateExpressionWithTermination, parseJpegDimensions, parsePngDimensions };
 import {
@@ -51,7 +52,7 @@ export interface PageLike {
   goto(url: string, timeoutMs: number, signal?: AbortSignal): Promise<void>;
   goBack(timeoutMs: number, signal?: AbortSignal): Promise<boolean>;
   goForward(timeoutMs: number, signal?: AbortSignal): Promise<boolean>;
-  reload(timeoutMs: number, signal?: AbortSignal): Promise<void>;
+  reload(timeoutMs: number, signal?: AbortSignal, options?: { readonly ignoreCache?: boolean }): Promise<void>;
   close(): Promise<void>;
   isClosed(): boolean;
   viewportSize(): { readonly width: number; readonly height: number };
@@ -367,11 +368,12 @@ function wrapPlaywrightPage(
         endNav();
       }
     },
-    async reload(timeoutMs, signal) {
+    async reload(timeoutMs, signal, options) {
       const endNav = guarded.beginAgentNavigation(page, page.url());
+      const timeout = Math.max(100, timeoutMs);
       try {
-        await runNavigationWithAbort(
-          () => page.reload({ waitUntil: "domcontentloaded", timeout: Math.max(100, timeoutMs) }),
+        await runNavigationWithAbort<unknown>(
+          () => (options?.ignoreCache === true ? reloadIgnoringCache(page, ensureCdpSession, timeout) : page.reload({ waitUntil: "domcontentloaded", timeout })),
           signal,
         );
       } finally {

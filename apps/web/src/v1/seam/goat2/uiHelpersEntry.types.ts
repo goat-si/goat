@@ -12,7 +12,7 @@ export declare function observeResize(elements: Element | readonly Element[], ca
  * Returns the cleanup, or undefined for a null element or without IntersectionObserver. */
 export declare function observeVisibleAnimation(element: HTMLElement | SVGElement | null): (() => void) | undefined;
 
-export type PreviewAction = "toggle-panel" | "refresh" | "back" | "forward" | "focus-url" | "find" | "zoom-in" | "zoom-out" | "reset-zoom";
+export type PreviewAction = "toggle-panel" | "refresh" | "hard-reload" | "back" | "forward" | "focus-url" | "find" | "zoom-in" | "zoom-out" | "reset-zoom";
 /** Sends an action to the open preview panel. */
 export declare function dispatchPreviewAction(action: PreviewAction): void;
 

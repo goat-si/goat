@@ -19,6 +19,7 @@ import {
   type HostSettingsWithCursor,
 } from "../../../../host/computerUseViewModel";
 import { handlePreviewFindShortcut, hasActiveBrowserPreview } from "../../../../ui-state/shortcuts";
+import { handleBrowserReloadShortcut } from "../../../../ui-state/browserReloadShortcut";
 import { HostedBrowserWebview } from "../../../browser/HostedBrowserWebview";
 import { forgetHibernatedTabDefaults } from "../../../browser/desktopTabLifetime";
 import { forgetBrowserTabPoster } from "./browserTabPosters";
@@ -27,6 +28,7 @@ import { readActiveBrowserRecordingTabIds, useActiveBrowserRecordingTabIds } fro
 import { getBrowserDefaults, useBrowserDefaults } from "../../../browser/browserDefaults";
 import { useBrowserSurfaceStore } from "../../../browser/browserSurfaceStore";
 import { type Goat2AgentTabRequest, previewBridge } from "../../../components/preview/previewBridge";
+import { dispatchPreviewAction } from "../../../components/preview/previewActionBus";
 import { createCaptureActivity, projectDesktopState } from "../../../components/preview/usePreviewBridge";
 import { isBrowserSurfaceFocused } from "../../../lib/previewFocus";
 import { randomUUID } from "../../../lib/utils";
@@ -64,7 +66,7 @@ import { useAgentBrowserSessions } from "../preview-sessions/agentBrowserSession
 import { usePreviewSessionStack } from "../preview-sessions/previewSessionStackStore";
 import { closeWithoutReopenRecord, rememberClosedBrowserTabs } from "../rightPanel/reopenClosedTab";
 import { useClosedViewStore } from "../../../closedViewStore";
-import { getResolvedKeybindings, subscribeResolvedKeybindings } from "../keybindingsStore";
+import { getResolvedKeybindings, resolveCommandForKeyboardEvent, subscribeResolvedKeybindings } from "../keybindingsStore";
 import { forwardedPreviewShortcuts } from "./forwardedShortcuts";
 import { BrowserDownloadsTracker } from "./BrowserDownloadPill";
 import { BrowserPermissionDock } from "./BrowserPermissionDock";
@@ -400,6 +402,19 @@ function useBrowserHostLifetime(): void {
         hasActivePreview:
           (hasVisibleSurface || hasActiveBrowserPreview(document)) && isBrowserSurfaceFocused(),
       });
+      // Cmd/Ctrl+R and Cmd/Ctrl+Shift+R with focus in the Browser panel's chrome reload its page, never the GOAT
+      // window; a chord the person bound to a command stays theirs. Without the desktop bridge (hosted web) there is no
+      // page here to reload, and the web browser keeps its own reload keys.
+      if (previewBridge) {
+        handleBrowserReloadShortcut(event, {
+          browserFocused: isBrowserSurfaceFocused(),
+          claimedByKeybinding: (keys) => {
+            const command = resolveCommandForKeyboardEvent(keys, { platform: navigator.platform, terminalFocus: false });
+            return command !== null && command !== "preview.refresh";
+          },
+          dispatch: dispatchPreviewAction,
+        });
+      }
     };
     window.addEventListener("keydown", onWindowKeyDown);
     const unsubscribeCursorSettings = client ? subscribeHostAgentCursorSettings(client) : undefined;

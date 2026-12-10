@@ -360,7 +360,8 @@ describe("V1BrowserTab controls, actions, recovery, and history", () => {
         trigger!.click();
       });
       const labels = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].map((el) => el.textContent?.trim());
-      expect(labels).toContain("Hard reload");
+      // The Hard reload item also shows its chord (Cmd+Shift+R / Ctrl+Shift+R).
+      expect(labels.some((label) => label?.startsWith("Hard reload"))).toBe(true);
       expect(labels).toContain("Open DevTools");
       expect(labels.some((label) => label?.includes("device toolbar"))).toBe(false);
     } finally {

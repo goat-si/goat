@@ -165,3 +165,26 @@ popup opened by a popup counts against the same top-level opener. It shows up in
 drives every tab op. There are no separate popup list or adopt ops. The headless server browser
 (`apps/browser-helper`, Playwright) names, lists and adopts its popups the same way, without `hidden` since it has no
 windows to show (`apps/browser-helper/PROTOCOL.md`).
+
+### Reload chords (2026-12-10, GOAT 2 addition)
+
+v1 reloaded a focused page on Cmd/Ctrl+R (`previewRefresh.ts`) and offered Hard reload only in the More menu
+(`apps/web/src/components/preview/PreviewMoreMenu.tsx:94`): Cmd/Ctrl+Shift+R in a page did nothing, and with focus on
+the address bar or toolbar the desktop's View > Reload and Force Reload accelerators reloaded the whole app window.
+GOAT 2:
+
+- In a focused page, Cmd+Shift+R (macOS) or Ctrl+Shift+R (Windows, Linux) hard-reloads it (`reloadIgnoringCache`,
+  `apps/desktop/src/preview/Input.ts`, `previewHardReload.ts`). A held chord reloads once. A layout keybinding the person
+  put on that chord, forwarded out of the page, still wins.
+- With focus in the Browser panel's own chrome (address bar, toolbar, find bar, tab strip), Cmd/Ctrl+R refreshes and
+  Cmd/Ctrl+Shift+R hard-reloads the panel's page (`apps/web/src/ui-state/browserReloadShortcut.ts`, run by
+  `Goat2BrowserHost.tsx`), unless the person bound that chord to a command. Outside the panel both chords still reload
+  the app. Hosted web (no desktop bridge) leaves them to the web browser.
+- Shift+Click on Refresh hard-reloads (`PreviewChromeRow.tsx`, adapted). The More menu's Hard reload item and the
+  shortcuts cheatsheet show the chord.
+- A person holding live control of a browser session reloads it with the same chords (`live_view_input`
+  `{ type: "reload" }`, with `ignoreCache: true` for the hard reload); a desktop app window still gets them as keys.
+- The headless server browser honours `tab.reload({ ignoreCache: true })` (`apps/browser-helper/src/tabNavActions.ts`,
+  `pageAdapterUtils.ts reloadIgnoringCache`); before, it validated the flag and did a plain reload. The Aside engine
+  still reloads plainly: its tab API names no cache bypass (`crates/goat2-host-screen/src/screen/engines/aside.rs`).
+
