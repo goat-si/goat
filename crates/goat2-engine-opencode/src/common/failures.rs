@@ -18,8 +18,9 @@ pub(crate) struct FailureSignal<'a> {
     pub kind: Option<&'a str>,
     pub text: Option<&'a str>,
 }
-fn patterns() -> &'static [Regex; 4] {
-    static PATTERNS: OnceLock<[Regex; 4]> = OnceLock::new();
+/// The four classifiers; a pattern that does not compile (never, they are fixed) matches nothing.
+fn patterns() -> &'static [Option<Regex>; 4] {
+    static PATTERNS: OnceLock<[Option<Regex>; 4]> = OnceLock::new();
     PATTERNS.get_or_init(|| {
         let p = [
             r"unauthori[sz]ed|unauthenticated|authenticat\w{0,6}:? +(?:required|failed)|not (?:signed|logged) in|(?:sign|log)[- ]?in (?:required|again)|invalid api key|incorrect api key|(?:api key|token|credentials?) (?:(?:has|have) )?(?:expired|been revoked)|expired (?:api key|token|credentials?)",
@@ -27,9 +28,13 @@ fn patterns() -> &'static [Regex; 4] {
             r"(?:no|insufficient|not enough|out of)(?: usage)? credits?|credit balance|spend(?:ing)? limit|billing (?:issue|problem|required|error)|payment (?:required|failed|method)|upgrade (?:your|to a) plan",
             r"model(?: \S{1,120})? (?:not found|does not exist|is not available|not supported)|(?:unknown|no such) model|model not found",
         ];
-        p.map(|p| Regex::new(&format!(r"(?i)(?:^|[\s,;:!?(])(?:{p})(?:$|[\s,;:!?)]|\.(?:\s|$))")).unwrap_or_else(|_| unreachable!("fixed regex")))
+        p.map(|p| Regex::new(&format!(r"(?i)(?:^|[\s,;:!?(])(?:{p})(?:$|[\s,;:!?)]|\.(?:\s|$))")).ok())
     })
 }
+fn matches(pattern: &Option<Regex>, text: &str) -> bool {
+    pattern.as_ref().is_some_and(|re| re.is_match(text))
+}
+
 /// apps/engine-helper/src/failures.ts:53: classify bounded text without returning it.
 pub(crate) fn failure_category(signal: &FailureSignal<'_>) -> Option<FailureCategory> {
     let text: String = String::from_utf16_lossy(
@@ -47,11 +52,11 @@ pub(crate) fn failure_category(signal: &FailureSignal<'_>) -> Option<FailureCate
             Some("ProviderAuthError" | "AuthenticationError")
         )
         || signal.kind == Some("provider.auth")
-        || p[0].is_match(&text)
+        || matches(&p[0], &text)
     {
         return Some(FailureCategory::Auth);
     }
-    if signal.status == Some(402) || p[2].is_match(&text) {
+    if signal.status == Some(402) || matches(&p[2], &text) {
         return Some(FailureCategory::Billing);
     }
     let claude = text
@@ -62,11 +67,11 @@ pub(crate) fn failure_category(signal: &FailureSignal<'_>) -> Option<FailureCate
         || signal.name == Some("RateLimitError")
         || matches!(signal.kind, Some("provider.quota" | "provider.rate-limit"))
         || claude
-        || p[1].is_match(&text)
+        || matches(&p[1], &text)
     {
         return Some(FailureCategory::UsageLimit);
     }
-    if p[3].is_match(&text) {
+    if matches(&p[3], &text) {
         return Some(FailureCategory::ModelNotFound);
     }
     None

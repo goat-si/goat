@@ -132,7 +132,7 @@ fn static_answers_match_the_helper_factory() {
     assert!(factory.screen_approval_identity());
     assert!(!factory.setup().can_authenticate && !factory.setup().can_install);
     let probe = |version: &str| {
-        let mut probe = external_probe_failure("x", Some(version.into())).unwrap();
+        let mut probe = external_probe_failure("x", Some(version.into()));
         probe.version = Some(version.into());
         probe
     };
@@ -157,20 +157,18 @@ fn external_probe_failures_use_fixed_texts() {
     let auth = external_probe_failure(
         "401 Unauthorized: the OpenCode server rejected the password.",
         None,
-    )
-    .unwrap();
+    );
     assert_eq!(
         auth.message.as_deref(),
         Some("OpenCode server rejected authentication. Check the server URL and password.")
     );
     assert_eq!(auth.status, ServerProviderState::Error);
-    let kept =
-        external_probe_failure("The server did not identify itself as OpenCode.", None).unwrap();
+    let kept = external_probe_failure("The server did not identify itself as OpenCode.", None);
     assert_eq!(
         kept.message.as_deref(),
         Some("The server did not identify itself as OpenCode.")
     );
-    let hidden = external_probe_failure("connect ECONNREFUSED secret-host:1", None).unwrap();
+    let hidden = external_probe_failure("connect ECONNREFUSED secret-host:1", None);
     assert_eq!(
         hidden.message.as_deref(),
         Some(

@@ -184,14 +184,12 @@ async fn attachments_resolve_to_saved_files_and_unknown_kinds_are_declined() {
         )
         .await;
     assert!(matches!(accepted, TurnStartResult::Accepted { .. }));
-    let inputs = script.inputs.lock().unwrap();
-    let paths: Vec<Option<String>> = inputs[0]
+    let paths: Vec<Option<String>> = script.inputs.lock().unwrap()[0]
         .attachments
         .iter()
         .map(|(_, path)| path.as_ref().map(|p| p.to_string_lossy().into_owned()))
         .collect();
     assert_eq!(paths, [Some("/saved/a.png".to_owned()), None]);
-    drop(inputs);
     let declined = session
         .start_turn(
             vec![input("i2", vec![attachment("x", "hologram")])],
