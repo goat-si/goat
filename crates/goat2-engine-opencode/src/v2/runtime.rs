@@ -126,7 +126,8 @@ pub(super) async fn connect(
 }
 
 impl Runtime {
-    /// Wait for the next event, failing the stream on EOF, process exit or 45 seconds of silence.
+    /// Wait for the next event, failing on EOF, process exit or a 45-second wait. This is not yet
+    /// the helper's continuously armed raw-activity timer; the session must not wire it as parity.
     pub(super) async fn next(&mut self) -> Result<SseEvent, String> {
         let Some(stream) = self.stream.as_mut() else {
             return Err("OpenCode 2 event stream is not active".into());
@@ -135,8 +136,8 @@ impl Runtime {
             _ = self.server.exited() => Err("OpenCode 2 server exited unexpectedly".to_owned()),
             next = tokio::time::timeout(SILENCE, stream.next()) => match next {
                 Ok(Some(Ok(event))) => Ok(event),
-                Ok(Some(Err(_))) | Ok(None) => Err("OpenCode 2 event stream failed".into()),
-                Err(_) => Err("OpenCode 2 event stream was silent for 45 s".into()),
+                Ok(Some(Err(_))) | Err(_) => Err("OpenCode 2 event stream failed".into()),
+                Ok(None) => Err("OpenCode 2 event stream ended unexpectedly".into()),
             },
         };
         if result.is_err() {
