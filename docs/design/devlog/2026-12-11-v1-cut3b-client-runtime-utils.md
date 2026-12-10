@@ -97,3 +97,12 @@ Out of bounds: `work-log/`, `apps/web/src/v1/seam/**`, `packages/v1/shared`, `pa
 
 NOT RUN: GOAT Dev iPhone simulator boot and PR screenshot (this lane runs on Linux; AGENTS.md section 8 requires it for
 the `apps/mobile` change before landing); Metro bundle export; full cross-platform CI.
+
+## CI fix after push
+
+`Repo Hygiene` on #5118 failed in `scripts/test-v1-lift.sh` (`python3 scripts/v1-lift.py --check` itself passed): case 6
+drifts `packages/v1/client-runtime/src/clock.ts` as its example of a plain lifted client-runtime file and expects
+"lifted file differs from v1", but Cut 3B pins `clock.ts` with an `adapted:` line, so the script reported "adapted
+file differs from recorded SHA-256". The case now drifts `modelShortName.ts`, which is still a plain lift
+(`timeline.txt`). `GOAT_V1_LIFT_SOURCE=$PWD bash scripts/test-v1-lift.sh`: `test-v1-lift: ok`. `origin/goat2` had not
+moved past the base (`97315b2ae3`), so no merge was needed.
