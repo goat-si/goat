@@ -351,8 +351,10 @@ export function useAssetUrls(
         });
       inFlightMints.set(key, promise);
     }
-    // Deps on purpose: keyed by the serialized resource signature and connection; inFlightMints deduplicates across sibling completions.
-  }, [signature, client, open, timelineThreadId, timelineCwd]);
+    // Deps on purpose: keyed by the serialized resource signature, the connection and the cache version. The version
+    // re-runs this scan when a mounted key's entry went stale (the host's one-hour token) or was evicted by newer assets,
+    // so the row mints it again instead of turning blank; inFlightMints keeps sibling completions from minting twice.
+  }, [signature, client, open, timelineThreadId, timelineCwd, version]);
 
   // Recomputed when the keys or the cache version change (the cache and the clock live outside React): React Compiler
   // caches this call on its arguments, the same inputs the hand-kept ref cache compared before.
