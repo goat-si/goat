@@ -178,6 +178,9 @@ fn install_root(roots: Vec<PathBuf>) -> Result<PathBuf, String> {
 /// download. Refuses without touching the network when `GOAT2_BROWSER_AUTO_INSTALL=0`.
 pub async fn ensure_headless_shell(data_dir: &Path) -> Result<PathBuf, String> {
     let (release, roots) = pinned_release_and_roots(data_dir)?;
+    // Only the first root counts: it is the one root the helper is told about (GOAT2_CHROME_HEADLESS_SHELL_DIR), so a
+    // shell in the data directory's root behind an override would be invisible to it.
+    let roots = helper_roots(roots);
     ensure_in(
         roots,
         release,
@@ -185,6 +188,11 @@ pub async fn ensure_headless_shell(data_dir: &Path) -> Result<PathBuf, String> {
         chromium::auto_install_enabled(),
     )
     .await
+}
+
+fn helper_roots(mut roots: Vec<PathBuf>) -> Vec<PathBuf> {
+    roots.truncate(1);
+    roots
 }
 
 /// Installs the headless browser for the browser helper; the shape of goat2-host-screen's `BrowserInstallFn`.
@@ -389,7 +397,11 @@ async fn install(cache_root: &Path, release: Release, url: &str) -> Result<PathB
         let removed = staging.0.clone();
         // Disarm the drop fallback: this removal is awaited.
         std::mem::forget(staging);
-        let _ = tokio::task::spawn_blocking(move || std::fs::remove_dir_all(removed)).await;
+        let cleanup = tokio::task::spawn_blocking(move || std::fs::remove_dir_all(removed)).await;
+        if !matches!(cleanup, Ok(Ok(()))) {
+            // The next install removes staging folders older than an hour (remove_stale_dirs).
+            tracing::warn!("browser install: could not remove its staging folder");
+        }
     }
     result
 }
@@ -973,6 +985,36 @@ mod tests {
 
     #[tokio::test]
     async fn ensure_refuses_without_a_download_when_auto_install_is_off() {
+        ensure_refuses_without_a_download_when_auto_install_is_off_body().await;
+    }
+
+    /// The helper sees only the first root, so a shell in the data directory's root behind an empty override does
+    /// not count: the install goes into the override.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn ensure_for_the_helper_installs_into_the_override_root_only() {
+        use std::sync::atomic::Ordering;
+        let zip = fixture_zip();
+        let (url, hits) = serve(zip.clone()).await;
+        let release = fixture_release(&zip, None);
+        let tmp = tempfile::tempdir().unwrap();
+        let roots = chromium::cache_roots(
+            &tmp.path().join("data"),
+            Some(tmp.path().join("override").as_os_str()),
+        );
+        let in_default = release.executable(&roots[1]);
+        std::fs::create_dir_all(in_default.parent().unwrap()).unwrap();
+        std::fs::write(&in_default, b"#!/bin/sh\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&in_default, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let installed = ensure_in(helper_roots(roots.clone()), release, url, true)
+            .await
+            .unwrap();
+        assert_eq!(installed, release.executable(&roots[0]));
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+    }
+
+    async fn ensure_refuses_without_a_download_when_auto_install_is_off_body() {
         use std::sync::atomic::Ordering;
         let zip = fixture_zip();
         let (url, hits) = serve(zip.clone()).await;

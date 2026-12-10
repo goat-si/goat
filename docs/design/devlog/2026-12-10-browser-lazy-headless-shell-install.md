@@ -56,3 +56,14 @@ Baseline `origin/goat2` a063a02e24.
 NOT RUN: `cargo test --workspace` and the goat2-host test suite (disk-preflight refused heavy builds on the lane VM at
 37 GB free); a live download of the real 128 MB release on a browserless host (the pinned-download test runs only with
 `GOAT2_TEST_INSTALL_DIR`); Windows/macOS runs.
+
+## Review (Terra xhigh, round 1 on e5f9ef27bd): no P0/P1
+- P2 fixed: `ensure_headless_shell` looked in every cache root, so with `GOAT2_CHROME_HEADLESS_SHELL_DIR` set to an empty
+  folder it returned a shell from the data directory's root that the helper (told only the first root) never sees.
+  It now checks and installs into the first root only (`helper_roots`; test
+  `ensure_for_the_helper_installs_into_the_override_root_only`, browser_install 11 passed).
+- P2 fixed: a failed staging cleanup is logged (no path); `remove_stale_dirs` removes it on the next install.
+- P2 open (fix forward): an html.preview background failure can be replaced by a new helper install before preview
+  reads it, so preview retries instead of showing the saved failure. GOAT 1 reported install readiness states
+  (`packages/contracts/src/previewAutomation.ts` installs_on_open/installing/install_failed); GOAT 2 surface status
+  still says `browser_not_installed` while the install runs.
