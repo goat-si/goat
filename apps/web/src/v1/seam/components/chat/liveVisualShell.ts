@@ -17,6 +17,7 @@ import {
   type WidgetDisplayMode,
 } from "@goat/shared/htmlRender";
 import { EVENT_CODE_SHORTCUT_KEYS } from "@goat/shared/keybindings";
+import { parseLiveVisualFenceMeta } from "@goat2/client";
 import { GOAT_DARK_THEME_COLORS, GOAT_LIGHT_THEME_COLORS } from "@goat/shared/themePalettes";
 
 const HOST_CONTEXT_CHANGED_METHOD = "ui/notifications/host-context-changed";
@@ -74,17 +75,9 @@ export interface ParsedLiveHtmlFenceMeta {
   readonly compact: boolean;
 }
 
+/** The fence info string after live-html: the one @goat2/client reader the phone's Markdown uses too. */
 export function parseLiveHtmlFenceMeta(meta: string | undefined): ParsedLiveHtmlFenceMeta {
-  if (!meta) return { mode: "inline", title: null, compact: false };
-  const trimmed = meta.trim();
-  if (!trimmed) return { mode: "inline", title: null, compact: false };
-  const mode: WidgetDisplayMode = /(?:^|\s)(?:mode=)?wide(?:\s|$)/i.test(trimmed)
-    ? "wide"
-    : "inline";
-  const compact = /(?:^|\s)(?:density=)?compact(?:\s|$)/i.test(trimmed);
-  const titleMatch = /(?:^|\s)title=(?:"([^"]+)"|'([^']+)'|(\S+))/i.exec(trimmed);
-  const title = titleMatch?.[1] ?? titleMatch?.[2] ?? titleMatch?.[3] ?? null;
-  return { mode, title, compact };
+  return parseLiveVisualFenceMeta(meta);
 }
 
 /**
