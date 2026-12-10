@@ -1,0 +1,99 @@
+// Register the same lifted v1 aliases used by the helper's other node:test suites.
+import "./support/v1Hooks.ts";
+import assert from "node:assert/strict";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { createServer } from "../src/server.ts";
+import { createV1Driver, parseV1Settings } from "../src/drivers/registry.ts";
+
+const token = "fixture-canary";
+const root = new URL("../../../crates/goat2-host-forge/tests/fixtures/forge-contract/", import.meta.url);
+const origin = "https://forgejo.example";
+const pull = {
+  number: 7, title: "Example", body: "Body", html_url: `${origin}/acme/web/pulls/7`,
+  user: { login: "author" }, state: "open", merged: false,
+  head: { ref: "feature", sha: "head", repo: { full_name: "acme/web" } },
+  base: { ref: "main", sha: "base", repo: { full_name: "acme/web" } },
+  created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z",
+  closed_at: null, merged_at: null, labels: [],
+};
+type Answer = { status?: number; json?: unknown; body?: string; headers?: Record<string, string> };
+type Scenario = { name: string; method: string; extra?: Record<string, unknown>; answers: Answer[]; error?: string; list?: boolean };
+const scenarios: Scenario[] = [
+  { name: "pr-get-success", method: "pr.get", answers: [{ json: pull }] },
+  { name: "pr-get-404", method: "pr.get", error: "not_found", answers: [{ status: 404, body: "missing" }] },
+  { name: "pr-get-401", method: "pr.get", error: "unavailable", answers: [{ status: 401, body: "unauthorized" }] },
+  { name: "pr-get-429", method: "pr.get", error: "rate_limited", answers: [{ status: 429, headers: { "retry-after": "60" }, body: "limited" }] },
+  { name: "pr-get-500", method: "pr.get", error: "transport", answers: [{ status: 500, body: "error" }] },
+  { name: "pr-get-malformed", method: "pr.get", error: "transport", answers: [{ body: "{broken" }] },
+  { name: "redirect-pr-get", method: "pr.get", answers: [{ status: 302, headers: { location: "/renamed" } }, { json: pull }] },
+  { name: "pr-diff-success", method: "pr.diff", answers: [{ body: "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\n" }] },
+  { name: "pr-comment-success", method: "pr.comment", extra: { body: "Hello" }, answers: [{ json: {} }] },
+  { name: "pr-comment-500", method: "pr.comment", extra: { body: "Hello" }, error: "result_unknown", answers: [{ status: 500, body: "error" }] },
+  { name: "pr-update-success", method: "pr.update", extra: { title: "Updated" }, answers: [{ json: {} }] },
+  { name: "pr-set-file-viewed-unavailable", method: "pr.set_file_viewed", extra: { path: "a.txt", viewed: true }, error: "result_unknown", answers: [] },
+  { name: "pr-list-all", method: "pr.list", list: true, answers: [{ json: [pull] }, { json: [] }] },
+  { name: "pr-list-authored", method: "pr.list", list: true, extra: { involvement: "authored" }, answers: [{ json: { login: "me" } }, { json: [pull] }, { json: [] }] },
+  { name: "pr-list-head", method: "pr.list", list: true, extra: { query: "head:feature" }, answers: [{ json: [pull] }] },
+];
+
+for (const scenario of scenarios) {
+  test(`forgejo ${scenario.name}`, async (t) => {
+    t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-01-01T00:00:00.000Z") });
+    const previousFetch = globalThis.fetch;
+    const exchanges: unknown[] = [];
+    let next = 0;
+    globalThis.fetch = async (input, init) => {
+      const request = new Request(input, init);
+      const url = new URL(request.url);
+      assert.equal(url.origin, origin);
+      const answer = scenario.answers[next++];
+      assert.ok(answer, `unexpected request ${request.method} ${url.pathname}`);
+      const headers: Record<string, string> = {};
+      for (const name of ["authorization", "content-type"]) {
+        const value = request.headers.get(name);
+        if (value !== null) headers[name] = value.replaceAll(token, "{{token}}");
+      }
+      const body = await request.text();
+      const recordedRequest: Record<string, unknown> = { method: request.method, path: url.pathname + url.search, headers };
+      if (body) {
+        try { recordedRequest.json = JSON.parse(body); } catch { recordedRequest.body = body; }
+      }
+      const response = { status: answer.status ?? 200, headers: Object.entries(answer.headers ?? {}),
+        ...(answer.json === undefined ? {} : { json: answer.json }), ...(answer.body === undefined ? {} : { body: answer.body }) };
+      exchanges.push({ request: recordedRequest, response });
+      const responseBody = answer.json === undefined ? (answer.body ?? null) : JSON.stringify(answer.json);
+      return new Response(responseBody, { status: response.status, ...(answer.headers ? { headers: answer.headers } : {}) });
+    };
+    const pending = new Map<number, (frame: Record<string, any>) => void>();
+    const server = createServer({
+      makeDriver: (name, _seed, settings) => name === "v1" ? createV1Driver(parseV1Settings(settings)) : undefined,
+      write: (line, done) => { const frame = JSON.parse(line); pending.get(frame.id)?.(frame); done(); },
+      diagnostic: (message) => { throw new Error(message); },
+      exit: (code) => { assert.equal(code, 0); },
+    });
+    const send = (id: number, method: string, params: unknown) => new Promise<Record<string, any>>((resolve) => {
+      pending.set(id, resolve); server.handleLine(JSON.stringify({ id, method, params }));
+    });
+    try {
+      const init = await send(1, "initialize", { protocol: 1, driver: "v1" });
+      assert.deepEqual(init.result, { protocol: 1, driver: "v1" });
+      const credential = { provider: "forgejo", origin, account: "me", sourceFingerprint: "fixture" };
+      const params = { cwd: "/repo", host: "forgejo.example", repository: "acme/web",
+        ...(scenario.list ? { scopeId: "fixture-scope", state: "open", involvement: "all", limit: 50 } : { number: 7 }), credential, ...scenario.extra };
+      const frame = await send(2, scenario.method, { ...params, credential: { ...credential, value: token } });
+      assert.equal(next, scenario.answers.length, "all scripted exchanges used");
+      if (scenario.error) assert.equal(frame.error?.code, scenario.error);
+      else assert.ok(frame.result !== undefined, `expected success; got ${frame.error?.code}`);
+      const result = frame.error ? { error: frame.error.code === "result_unknown" ? "transport" : frame.error.code } : { result: frame.result };
+      const fixture = { name: scenario.name, provider: "forgejo", rpc: { method: scenario.method, params, ...result }, exchanges };
+      const serialized = `${JSON.stringify(fixture, null, 2)}\n`;
+      assert.ok(!serialized.includes(token));
+      assert.doesNotMatch(serialized, /gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{20,}|ATBB[A-Za-z0-9]{20,}|(?:bearer|token|basic) +[A-Za-z0-9+/=_-]{16,}/i);
+      const path = fileURLToPath(new URL(`forgejo/${scenario.name}.json`, root));
+      if (process.env.GOAT2_RECORD_FORGE_FIXTURES === "1") { await mkdir(fileURLToPath(new URL("forgejo/", root)), { recursive: true }); await writeFile(path, serialized); }
+      else assert.equal(await readFile(path, "utf8"), serialized);
+    } finally { await server.close(); globalThis.fetch = previousFetch; }
+  });
+}
