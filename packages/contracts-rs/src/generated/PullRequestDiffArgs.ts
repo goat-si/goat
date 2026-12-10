@@ -2,4 +2,9 @@
 import type { PullRequestDiffRevision } from "./PullRequestDiffRevision.ts";
 import type { PullRequestRef } from "./PullRequestRef.ts";
 
-export type PullRequestDiffArgs = { reference: PullRequestRef, cursor?: string, commit?: string, path?: string, revision?: PullRequestDiffRevision, };
+export type PullRequestDiffArgs = { reference: PullRequestRef, cursor?: string, commit?: string, path?: string, revision?: PullRequestDiffRevision,
+/**
+ * Also scan this page's patch for merge hazards (conflict markers, secrets, debug
+ * artifacts, binary or generated files) and return the report as `mergeProof`.
+ */
+mergeProof?: boolean, };

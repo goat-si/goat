@@ -496,6 +496,16 @@ pub struct PullRequestDiffArgs {
     #[schemars(with = "PullRequestDiffRevision")]
     #[ts(optional)]
     pub revision: Option<PullRequestDiffRevision>,
+    /// Also scan this page's patch for merge hazards (conflict markers, secrets, debug
+    /// artifacts, binary or generated files) and return the report as `mergeProof`.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "bool")]
+    #[ts(optional)]
+    pub merge_proof: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
@@ -540,6 +550,74 @@ pub struct PullRequestDiffResult {
     #[schemars(with = "bool")]
     #[ts(optional)]
     pub withheld_files_readable: Option<bool>,
+    /// The merge hazard report for this page, when the read asked for it (`mergeProof`).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "PullRequestMergeProof")]
+    #[ts(optional)]
+    pub merge_proof: Option<PullRequestMergeProof>,
+}
+
+/// The worst merge-proof finding: `block` (conflict markers, credentials), `warn` (debug
+/// leftovers, binary or generated files) or `clean`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum PullRequestMergeProofVerdict {
+    Clean,
+    Warn,
+    Block,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum PullRequestMergeProofSeverity {
+    Warn,
+    Block,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum PullRequestMergeProofCategory {
+    ConflictMarker,
+    Secret,
+    DebugArtifact,
+    BinaryOrGenerated,
+}
+
+/// One hazard on an added line (`line` is the new-side line number) or on a whole file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PullRequestMergeProofFinding {
+    /// Stable rule id, e.g. `conflict-marker`, `private-key`, `focused-test`.
+    pub rule: String,
+    pub category: PullRequestMergeProofCategory,
+    pub severity: PullRequestMergeProofSeverity,
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "u32")]
+    #[ts(optional)]
+    pub line: Option<u32>,
+    /// A short excerpt with every credential masked; never the secret itself.
+    pub excerpt: String,
+}
+
+/// A deterministic merge hazard report over one diff page.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PullRequestMergeProof {
+    pub verdict: PullRequestMergeProofVerdict,
+    /// Sorted by path, line and rule.
+    pub findings: Vec<PullRequestMergeProofFinding>,
+    pub files_scanned: u32,
+    pub added_lines_scanned: u32,
+    /// False when the scan did not see the whole change: the diff page was truncated or has a
+    /// next page, or the scanner hit its byte bound. A `clean` verdict then proves nothing.
+    pub complete: bool,
+    /// True when more findings existed than the report keeps.
+    pub findings_truncated: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]

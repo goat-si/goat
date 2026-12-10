@@ -370,30 +370,45 @@ pub fn listed_contract_schema(schema: Value) -> Value {
     drop_format(&mut schema);
     schema
 }
-/// A generated root schema with its `$defs` copied into each `$ref` (non-recursive types only)
-/// and `$schema` dropped, so the top-level properties carry their own shapes.
+/// A generated root schema with its `$defs` copied into each `$ref` and `$schema` dropped, so
+/// the top-level properties carry their own shapes. A recursive reference (or one past
+/// [MAX_INLINE_REF_DEPTH]) becomes its definition's bare `type`, so expansion ends and no
+/// `$ref` is left pointing at the dropped `$defs`.
 fn inline_schema_defs(mut schema: Value) -> Value {
-    fn walk(value: &mut Value, defs: &Value) {
+    fn walk(value: &mut Value, defs: &Value, active: &mut Vec<String>) {
         match value {
             Value::Object(object) => {
-                if let Some(name) = object
+                let name = object
                     .get("$ref")
                     .and_then(Value::as_str)
                     .and_then(|r| r.strip_prefix("#/$defs/"))
-                    .map(str::to_owned)
-                {
-                    object.remove("$ref");
+                    .map(str::to_owned);
+                let mut expanded = false;
+                if let Some(name) = name {
+                    if active.contains(&name) || active.len() >= MAX_INLINE_REF_DEPTH {
+                        object.remove("$ref");
+                        if let Some(kind) = defs.get(&name).and_then(|def| def.get("type")) {
+                            object.insert("type".into(), kind.clone());
+                        }
+                        return;
+                    }
                     if let Some(def) = defs.get(&name).and_then(Value::as_object) {
+                        object.remove("$ref");
+                        active.push(name);
+                        expanded = true;
                         for (key, item) in def {
                             object.entry(key.clone()).or_insert_with(|| item.clone());
                         }
                     }
                 }
                 for item in object.values_mut() {
-                    walk(item, defs);
+                    walk(item, defs, active);
+                }
+                if expanded {
+                    active.pop();
                 }
             }
-            Value::Array(items) => items.iter_mut().for_each(|item| walk(item, defs)),
+            Value::Array(items) => items.iter_mut().for_each(|item| walk(item, defs, active)),
             _ => {}
         }
     }
@@ -404,8 +419,31 @@ fn inline_schema_defs(mut schema: Value) -> Value {
             object.remove("$defs")
         })
         .unwrap_or_default();
-    walk(&mut schema, &defs);
+    walk(&mut schema, &defs, &mut Vec::new());
     schema
+}
+
+/// How many nested `$ref` expansions [inline_schema_defs] follows.
+const MAX_INLINE_REF_DEPTH: usize = 32;
+
+#[cfg(test)]
+mod inline_tests {
+    use super::*;
+
+    #[test]
+    fn recursive_schema_expansion_is_bounded_and_leaves_no_dangling_ref() {
+        let schema = serde_json::json!({
+            "$defs": {"Node": {"type": "object", "properties": {"next": {"$ref": "#/$defs/Node"}}}},
+            "$ref": "#/$defs/Node"
+        });
+        let expanded = inline_schema_defs(schema);
+        assert_eq!(expanded["type"], "object");
+        assert_eq!(
+            expanded["properties"]["next"],
+            serde_json::json!({"type": "object"})
+        );
+        assert!(!expanded.to_string().contains("$ref"), "{expanded}");
+    }
 }
 
 pub fn entry(name: &str) -> Option<&'static Value> {

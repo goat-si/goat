@@ -1783,6 +1783,7 @@ dependencies = [
  "goat2-host-secrets",
  "goat2-host-testkit",
  "goat2-host-worktree",
+ "goat2-secret-redaction",
  "hmac",
  "libc",
  "notify",
