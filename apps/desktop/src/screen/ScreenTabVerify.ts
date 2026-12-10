@@ -411,7 +411,10 @@ export function toCssPoint(
   tabRef: AgentTabRef,
   point: { readonly x: number; readonly y: number; readonly observationId?: string; readonly regionId?: string; readonly coordinateSpace?: "css" | "screenshot" },
 ): { readonly x: number; readonly y: number } {
-  if (point.coordinateSpace === "css") return { x: point.x, y: point.y };
+  const isScreenshotPixel =
+    point.coordinateSpace === "screenshot" ||
+    (point.observationId !== undefined && point.regionId !== undefined);
+  if (!isScreenshotPixel) return { x: point.x, y: point.y };
   const entry = screenshotScales.get(port)?.get(tabRef.tabId);
   if (!entry || entry.generation !== tabRef.generation || (entry.scaleX === 1 && entry.scaleY === 1)) return { x: point.x, y: point.y };
   return { x: Math.round(point.x / entry.scaleX), y: Math.round(point.y / entry.scaleY) };

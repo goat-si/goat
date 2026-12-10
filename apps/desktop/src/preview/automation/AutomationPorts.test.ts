@@ -651,4 +651,111 @@ test("B029/B031: immediate_query_selector_after_open_tab_succeeds_without_observ
   const badSyntax = await helpers.querySelector("tab-1", "[[invalid");
   assert.equal(badSyntax, "unavailable");
   assert.equal(queryCalls, 1, "invalid CSS selector must not retry");
+
+  // 3. Non-transient non-selector CDP error must NOT retry
+  let internalAttempts = 0;
+  const strictHelpers = createAutomationDomHelpers(async () => ({
+    isDestroyed: () => false,
+    isDevToolsOpened: () => false,
+    send: async (method) => {
+      if (method === "DOM.getDocument") {
+        internalAttempts += 1;
+        throw new Error("Internal protocol error: invalid state");
+      }
+      return {};
+    },
+  }));
+  const internalRes = await strictHelpers.querySelector("tab-1", "#submit");
+  assert.equal(internalRes, "unavailable");
+  assert.equal(internalAttempts, 1, "non-transient non-selector error must not retry");
+});
+
+test("B029/B031 review regressions: hung CDP or missing DOM root is bounded and returns unknown lost_channel", async () => {
+  const { createAutomationPorts } = await import("./AutomationPorts.ts");
+  const { newAutomationEpoch } = await import("./AutomationPort.ts");
+  const EPOCH = newAutomationEpoch();
+
+  const runReadinessCase = async (cdpImpl: () => Promise<never> | Promise<{
+    send: (method: string, params: Record<string, unknown>) => Promise<unknown>;
+    onEvent: () => () => void;
+    onDetach: () => () => void;
+    devtoolsOpen: () => boolean;
+  }>) => {
+    const states = new Map<string, DesktopPreviewTabState>();
+    const subs = new Set<(id: string, state: DesktopPreviewTabState) => void>();
+    const ports = createAutomationPorts({
+      epoch: EPOCH,
+      newTabId: () => "t-bound",
+      openWaitMs: 500,
+      openCommitWaitMs: 60,
+      renderer: {
+        open({ threadKey, tabId, url }) {
+          const runtimeTabId = runtimeTabIdFor(threadKey, tabId)!;
+          queueMicrotask(() => {
+            const st: DesktopPreviewTabState = {
+              tabId: runtimeTabId,
+              webContentsId: 902,
+              navStatus: { kind: "Success", url, title: "Loaded" },
+              canGoBack: false,
+              canGoForward: false,
+              zoomFactor: 1,
+              pictureInPicture: false,
+              colorScheme: "system",
+              audioMuted: false,
+              audible: false,
+              controller: "none",
+              capturing: false,
+              updatedAt: "2026-12-10T00:00:00.000Z",
+            };
+            states.set(runtimeTabId, st);
+            for (const listener of subs) listener(runtimeTabId, st);
+          });
+          return true;
+        },
+        close: () => true,
+      },
+      tabs: {
+        state: (id) => states.get(id) ?? null,
+        subscribe: (listener) => {
+          subs.add(listener);
+          return () => subs.delete(listener);
+        },
+        navigate: async () => undefined,
+        goBack: async () => undefined,
+        goForward: async () => undefined,
+        observeSources: async () => "unavailable",
+        cdp: cdpImpl,
+      },
+    });
+    const t0 = Date.now();
+    const res = await ports.portFor(THREAD).openAgentTab({ requestId: `${EPOCH}.b029:91`, url: "https://example.com/" });
+    const elapsed = Date.now() - t0;
+    ports.destroy();
+    return { res, elapsed };
+  };
+
+  // Case A: hung tabs.cdp() is strictly bounded by budget and returns unknown lost_channel
+  const hungCdp = await runReadinessCase(() => new Promise<never>(() => undefined));
+  assert.ok("kind" in hungCdp.res && hungCdp.res.kind === "unknown" && hungCdp.res.reason === "lost_channel");
+  assert.ok(hungCdp.elapsed < 400, `hung tabs.cdp must be bounded by readyBudget, took ${hungCdp.elapsed}ms`);
+
+  // Case B: hung DOM.getDocument is strictly bounded by budget and returns unknown lost_channel
+  const hungSend = await runReadinessCase(async () => ({
+    devtoolsOpen: () => false,
+    onEvent: () => () => undefined,
+    onDetach: () => () => undefined,
+    send: () => new Promise<never>(() => undefined),
+  }));
+  assert.ok("kind" in hungSend.res && hungSend.res.kind === "unknown" && hungSend.res.reason === "lost_channel");
+  assert.ok(hungSend.elapsed < 400, `hung DOM.getDocument must be bounded by readyBudget, took ${hungSend.elapsed}ms`);
+
+  // Case C: missing root ({ root: undefined }) times out cleanly and returns unknown lost_channel
+  const missingRoot = await runReadinessCase(async () => ({
+    devtoolsOpen: () => false,
+    onEvent: () => () => undefined,
+    onDetach: () => () => undefined,
+    send: async () => ({ root: undefined }),
+  }));
+  assert.ok("kind" in missingRoot.res && missingRoot.res.kind === "unknown" && missingRoot.res.reason === "lost_channel");
+  assert.ok(missingRoot.elapsed < 400, `missing DOM root must be bounded by readyBudget, took ${missingRoot.elapsed}ms`);
 });

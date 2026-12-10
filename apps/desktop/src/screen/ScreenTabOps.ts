@@ -205,40 +205,34 @@ async function resolveTargetPoint(
     backendNodeId: node.backendNodeId,
     ...(node.frameId !== undefined ? { frameId: node.frameId } : {}),
   };
-  const readLayoutScroll = async (): Promise<{ readonly x: number; readonly y: number } | null> => {
-    const metrics = await lease.send("Page.getLayoutMetrics", {});
-    if (isRefusal(metrics)) return null;
-    const vp = (metrics.result["cssLayoutViewport"] ?? metrics.result["layoutViewport"]) as Record<string, CdpProjected> | undefined;
-    const x = vp?.["pageX"];
-    const y = vp?.["pageY"];
-    return typeof x === "number" && typeof y === "number" ? { x, y } : null;
+  const readQuadCenter = async (): Promise<{ readonly x: number; readonly y: number } | null> => {
+    const quadsRes = await lease.send("DOM.getContentQuads", nodeTarget);
+    if (isRefusal(quadsRes)) return null;
+    const quads = quadsRes.result["quads"];
+    return Array.isArray(quads) && quads.length > 0 ? quadCenter(quads[0]) : null;
   };
-  const scrollBefore = await readLayoutScroll();
+  const quadBefore = await readQuadCenter();
   const scrolled = await sendEffectStep(lease, "DOM.scrollIntoViewIfNeeded", nodeTarget, scrollStepId, state);
   if ("kind" in scrolled) return scrolled;
   if (state.now() >= state.deadline) return failStep(state, "expired");
-  if (scrollBefore !== null) {
-    const scrollAfter = await readLayoutScroll();
-    if (scrollAfter !== null && (scrollAfter.x !== scrollBefore.x || scrollAfter.y !== scrollBefore.y)) {
-      const remaining = Math.max(0, state.deadline - state.now());
-      if (remaining > 0) {
-        const settlePort = port as AutomationPort & { settleFrame?(ref: AgentTabRef, frameId?: string): Promise<void> };
-        if (typeof settlePort.settleFrame === "function") {
-          await raceWithTimeout(settlePort.settleFrame(tabRef, node.frameId), Math.min(100, remaining));
-        } else {
-          await new Promise((resolve) => setTimeout(resolve, Math.min(16, remaining)));
-        }
+  const quadAfter = await readQuadCenter();
+  const elementMoved =
+    quadAfter !== null && (quadBefore === null || quadAfter.x !== quadBefore.x || quadAfter.y !== quadBefore.y);
+  if (elementMoved) {
+    const remaining = Math.max(0, state.deadline - state.now());
+    if (remaining > 0) {
+      const settlePort = port as AutomationPort & { settleFrame?(ref: AgentTabRef, frameId?: string): Promise<void> };
+      if (typeof settlePort.settleFrame === "function") {
+        await raceWithTimeout(settlePort.settleFrame(tabRef, node.frameId), Math.min(100, remaining));
+      } else {
+        await new Promise((resolve) => setTimeout(resolve, Math.min(16, remaining)));
       }
     }
-  }
-  if (state.now() >= state.deadline) return failStep(state, "expired");
-  const quadsRes = await lease.send("DOM.getContentQuads", nodeTarget);
-  if (!isRefusal(quadsRes)) {
-    const quads = quadsRes.result["quads"];
-    if (Array.isArray(quads) && quads.length > 0) {
-      const center = quadCenter(quads[0]);
-      if (center) return { ...center, ...nodeTarget };
-    }
+    if (state.now() >= state.deadline) return failStep(state, "expired");
+    const settledCenter = await readQuadCenter();
+    if (settledCenter) return { ...settledCenter, ...nodeTarget };
+  } else if (quadAfter) {
+    return { ...quadAfter, ...nodeTarget };
   }
   if (state.now() >= state.deadline) return failStep(state, "expired");
   const boxRes = await lease.send("DOM.getBoxModel", nodeTarget);
@@ -408,20 +402,21 @@ export async function serveExtendedTabOp(input: {
         if (withDialog) return withDialog;
         const verifyOpts = { ...verifyTargetOpts(verifyTarget, deadline, now), phase: "after" as const, settleMs: POST_ACTION_SETTLE_MS };
         const afterFirst = await captureActionSnapshot(port, tabRef, verifyOpts);
-        const unchangedSurface =
-          before?.surfaceGeneration === undefined ||
-          afterFirst?.surfaceGeneration === undefined ||
+        const hasAffirmativeWrongChecked =
+          typeof afterFirst?.target?.checked === "boolean" && afterFirst.target.checked !== checked;
+        const hasPositiveSameSurface =
+          before?.surfaceGeneration !== undefined &&
+          afterFirst?.surfaceGeneration !== undefined &&
           afterFirst.surfaceGeneration === before.surfaceGeneration;
-        if (afterFirst?.target?.checked !== checked && unchangedSurface && now() < deadline) {
+        if (hasAffirmativeWrongChecked && hasPositiveSameSurface && now() < deadline) {
           const status = typeof port.tabStatus === "function" ? await port.tabStatus(tabRef) : null;
-          const humanTookControl = status !== null && (isRefusal(status) || status.controller === "human");
-          const statusSameSurface =
-            status === null ||
-            isRefusal(status) ||
-            before?.surfaceGeneration === undefined ||
+          const positiveAgentControl =
+            status !== null &&
+            !isRefusal(status) &&
+            status.controller === "agent" &&
             status.surfaceGeneration === before.surfaceGeneration;
           const dialogOpened = await hasPendingDialogBefore(port, tabRef);
-          if (!humanTookControl && statusSameSurface && !dialogOpened && now() < deadline) {
+          if (positiveAgentControl && !dialogOpened && now() < deadline) {
             const retryOutcome = await withLease(port, tabRef, async (lease) => {
               const pt = await resolveTargetPoint(port, lease, tabRef, target, stepRequestId(id, "rs0"), steps, preResolvedNode);
               if ("kind" in pt) return pt;

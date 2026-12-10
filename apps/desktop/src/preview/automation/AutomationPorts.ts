@@ -479,8 +479,9 @@ export function createAutomationPorts(deps: {
             pendingInitialCommits.delete(runtimeTabId);
           }
         }
-        await waitForDomDocumentReady({ tabs: deps.tabs, runtimeTabId, startedAt, openWaitMs, openCommitWaitMs, ...(deadlineAt !== undefined ? { deadlineAt } : {}), isCancelled: () => waited.closed || destroyed || disposed });
+        const domReady = await waitForDomDocumentReady({ tabs: deps.tabs, runtimeTabId, startedAt, openWaitMs, openCommitWaitMs, ...(deadlineAt !== undefined ? { deadlineAt } : {}), isCancelled: () => waited.closed || destroyed || disposed });
         const ref = refOf(runtimeTabId, waited);
+        if (domReady === "not_ready" && !waited.closed) return { kind: "unknown", requestId, ref, at: now(), reason: "lost_channel" };
         const landed = profile && !waited.closed ? await landAgentTabInProfile({ tabs: deps.tabs, runtimeTabId, threadKey, profile, url, deadlineAt, close: () => { deps.renderer.close({ threadKey, tabId }); finalizeClosedTab(runtimeTabId, waited, deps.tabs.state(runtimeTabId)); } }) : null;
         if (landed) return landed;
         return waited.closed ? { kind: "unknown", requestId, ref, at: now(), reason: "not_in_ledger" } : ref;

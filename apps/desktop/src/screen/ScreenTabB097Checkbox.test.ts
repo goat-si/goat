@@ -101,7 +101,8 @@ test("B097: checkbox_click_settles_and_verifies_checked_state_on_first_attempt a
             scrollMoved = false;
           }
           if (method === "DOM.getContentQuads") {
-            return { quads: [[10, 10, 30, 10, 30, 30, 10, 30]] };
+            const top = 210 - scrollY;
+            return { quads: [[10, top, 30, top, 30, top + 20, 10, top + 20]] };
           }
           if (method === "Input.dispatchMouseEvent" && params["type"] === "mousePressed") {
             clicks += 1;
@@ -183,6 +184,124 @@ test("B097: checkbox_click_settles_and_verifies_checked_state_on_first_attempt a
   });
   assert.equal(noRetryHuman.kind, "ok");
   assert.equal(clicks, 1, "must NOT retry clickAt when human took control");
+
+  ports.destroy();
+});
+
+test("B097 review regressions: no retry without affirmative wrong checked state; inner-container scroll still settles frame", async () => {
+  const store = createTabStore(makeTestPort("darwin").port);
+  let clicks = 0;
+  let settleCalls = 0;
+  let quadY = 600;
+  let failPostClickProbes = true;
+
+  const checkboxSources = {
+    title: "B097 Reg",
+    snapshot: {
+      strings: ["", "INPUT", "type", "checkbox", "aria-label", "Accept terms"],
+      documents: [
+        {
+          frameId: 0,
+          documentURL: 0,
+          nodes: {
+            parentIndex: [-1],
+            nodeType: [1],
+            nodeName: [1],
+            backendNodeId: [44],
+            attributes: [[2, 3, 4, 5]],
+            inputChecked: { index: [] },
+          },
+          layout: { nodeIndex: [0], bounds: [[10, 10, 20, 20]], styles: [[]], text: [0] },
+        },
+      ],
+    },
+    ax: [{ nodeId: "1", backendDOMNodeId: 44, role: { value: "checkbox" }, name: { value: "Accept terms" }, properties: [{ name: "checked", value: { value: false } }] }],
+    frameTree: { frame: { id: "root", url: "https://example.com/" } },
+    cookies: [],
+  };
+
+  const ports = createAutomationPorts({
+    epoch: EPOCH,
+    newTabId: () => "t-b097-reg",
+    renderer: {
+      open({ threadKey, tabId, url }) {
+        const runtimeTabId = runtimeTabIdFor(threadKey, tabId) ?? "";
+        const initial = makeBaseState(runtimeTabId, 602, url);
+        store.set(runtimeTabId, initial);
+        store.emitIfCurrent(runtimeTabId, initial);
+        return true;
+      },
+      close: () => true,
+    },
+    tabs: {
+      state: (id) => store.get().get(id) ?? null,
+      subscribe: (listener) => store.subscribe(listener),
+      navigate: async () => undefined,
+      goBack: async () => undefined,
+      goForward: async () => undefined,
+      settleAfterScroll: async () => {
+        settleCalls += 1;
+      },
+      observeSources: async () => (failPostClickProbes && clicks >= 1 ? "unavailable" : checkboxSources),
+      probeElementState: async () => (failPostClickProbes && clicks >= 1 ? "unavailable" : { exists: true, states: [] }),
+      cdp: async () => ({
+        devtoolsOpen: () => false,
+        onEvent: () => () => undefined,
+        onDetach: () => () => undefined,
+        send: async (method, params) => {
+          // Root scroll NEVER moves (always 0, 0), simulating an inner scrollable container.
+          if (method === "Page.getLayoutMetrics") {
+            return { cssLayoutViewport: { pageX: 0, pageY: 0, clientWidth: 1000, clientHeight: 800 } };
+          }
+          if (method === "DOM.scrollIntoViewIfNeeded") {
+            quadY = 200;
+          }
+          if (method === "DOM.getContentQuads") {
+            return { quads: [[10, quadY, 30, quadY, 30, quadY + 20, 10, quadY + 20]] };
+          }
+          if (method === "Input.dispatchMouseEvent" && params["type"] === "mousePressed") {
+            clicks += 1;
+          }
+          return {};
+        },
+      }),
+    },
+  });
+
+  const port = ports.portFor(THREAD);
+  const ref = (await port.openAgentTab({ requestId: reqId(410), url: "https://example.com/" })) as AgentTabRef;
+
+  // 1. Unavailable post-click probe -> checked state unknown -> MUST NOT retry clickAt (clicks === 1).
+  //    Inner-container scroll moved quadY from 600 -> 200 with root scrollY === 0 -> MUST still settle frame!
+  const res1 = await serveExtendedTabOp({
+    port,
+    op: "click",
+    id: reqId(411),
+    tabRef: ref,
+    request: { op: "click", tabRef: ref, target: { kind: "ref", elementRef: { backendNodeId: 44 } }, checked: true },
+    deadline: Date.now() + 60_000,
+    now: () => Date.now(),
+    maxReplyBytes: 65_536,
+  });
+  assert.equal(res1.kind, "ok");
+  assert.equal(clicks, 1, "must NOT retry when post-click probe is unavailable");
+  assert.equal(settleCalls, 1, "must settle frame when inner-container scroll moved element quad even if root scrollY stayed 0");
+
+  // 2. Unobservable point target (no matching element / no boolean checked) -> MUST NOT retry.
+  failPostClickProbes = false;
+  clicks = 0;
+  const res2 = await serveExtendedTabOp({
+    port,
+    op: "click",
+    id: reqId(412),
+    tabRef: ref,
+    request: { op: "click", tabRef: ref, target: { kind: "point", point: { x: 400, y: 400 } }, checked: true },
+    deadline: Date.now() + 60_000,
+    now: () => Date.now(),
+    maxReplyBytes: 65_536,
+  });
+  assert.equal(res2.kind, "ok");
+  assert.equal(clicks, 1, "must NOT retry when checked state is absent (unobservable point target)");
 
   ports.destroy();
 });

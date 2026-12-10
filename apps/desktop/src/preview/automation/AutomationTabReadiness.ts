@@ -11,9 +11,26 @@ const SCROLL_SETTLE_FRAME_TIMEOUT_MS = 100;
 const SETTLE_RAF_AND_MESSAGE_CHANNEL =
   "new Promise((resolve) => { const done = () => { const ch = new MessageChannel(); ch.port1.onmessage = () => resolve(0); ch.port2.postMessage(0); }; if (typeof requestAnimationFrame === 'function') requestAnimationFrame(done); else done(); })";
 
+const TRANSIENT_DOM_NOT_READY_RE =
+  /document is not available|cannot find context|execution context was destroyed|could not find node|no node with given id|node with given id does not belong|inspected target navigated or closed|frame was detached|dom agent hasn't been enabled/i;
+
 function isTransientDomNotReadyError(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error ?? "");
-  return !/not a valid selector|syntax\s*error/i.test(message);
+  return TRANSIENT_DOM_NOT_READY_RE.test(message);
+}
+
+async function raceTimeout<T>(work: Promise<T>, ms: number): Promise<{ readonly timedOut: false; readonly value: T } | { readonly timedOut: true }> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      work.then((value) => ({ timedOut: false as const, value })),
+      new Promise<{ readonly timedOut: true }>((resolve) => {
+        timer = setTimeout(() => resolve({ timedOut: true }), Math.max(1, ms));
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
 }
 
 function mapSessionError(session: LiveSession): "devtools_open" | "unavailable" | null {
@@ -81,30 +98,40 @@ export async function waitForDomDocumentReady(input: {
   readonly openCommitWaitMs: number;
   readonly deadlineAt?: number;
   readonly isCancelled: () => boolean;
-}): Promise<void> {
-  if (input.isCancelled() || input.tabs.state(input.runtimeTabId)?.navStatus.kind === "LoadFailed") return;
-  const readyBudget = Math.min(
-    DOM_READY_MAX_WAIT_MS,
-    input.openCommitWaitMs,
-    Math.max(0, input.openWaitMs - Math.max(0, deadlineClock() - input.startedAt)),
-    input.deadlineAt === undefined ? input.openCommitWaitMs : Math.max(0, Math.floor(input.deadlineAt - deadlineClock()) - 500),
-  );
-  if (readyBudget <= 0) return;
+}): Promise<"ready" | "not_ready"> {
+  if (input.isCancelled() || input.tabs.state(input.runtimeTabId)?.navStatus.kind === "LoadFailed") return "ready";
+  const remainingOpen = Math.max(0, input.openWaitMs - Math.max(0, deadlineClock() - input.startedAt));
+  const remainingDeadline =
+    input.deadlineAt === undefined ? input.openCommitWaitMs : Math.max(0, Math.floor(input.deadlineAt - deadlineClock()));
+  if (input.deadlineAt !== undefined && remainingDeadline <= 0) return "not_ready";
+  const readyBudget = Math.min(DOM_READY_MAX_WAIT_MS, input.openCommitWaitMs, remainingOpen, remainingDeadline);
+  if (readyBudget <= 0) return "ready";
   const readyUntil = deadlineClock() + readyBudget;
-  const session = await input.tabs.cdp(input.runtimeTabId);
-  if (session === null || typeof session !== "object" || session.devtoolsOpen()) return;
+  const cdpRes = await raceTimeout(input.tabs.cdp(input.runtimeTabId), readyBudget).catch(() => null);
+  if (cdpRes === null || cdpRes.timedOut) return "not_ready";
+  const session = cdpRes.value;
+  if (session === null || typeof session !== "object" || session.devtoolsOpen()) return "ready";
   while (!input.isCancelled() && !session.devtoolsOpen()) {
+    const remaining = Math.floor(readyUntil - deadlineClock());
+    if (remaining <= 0) return "not_ready";
     try {
-      const doc = (await session.send("DOM.getDocument", { depth: 0 })) as { root?: { nodeId?: unknown } } | null | undefined;
-      if (!doc || typeof doc !== "object" || !("root" in doc)) return;
-      if (typeof doc.root?.nodeId === "number" && doc.root.nodeId > 0) return;
+      const sendRes = await raceTimeout(session.send("DOM.getDocument", { depth: 0 }), remaining);
+      if (sendRes.timedOut) return "not_ready";
+      const doc = sendRes.value as { root?: { nodeId?: unknown; backendNodeId?: unknown } } | null | undefined;
+      if (doc && typeof doc === "object" && !("root" in doc) && Object.keys(doc).length === 0) return "ready";
+      const rootNodeId = doc?.root?.nodeId;
+      const rootBackendId = doc?.root?.backendNodeId;
+      if ((typeof rootNodeId === "number" && rootNodeId > 0) || (typeof rootBackendId === "number" && rootBackendId > 0)) {
+        return "ready";
+      }
     } catch {
       // Transient document-not-ready error; retry within remaining readiness budget.
     }
     const left = Math.floor(readyUntil - deadlineClock());
-    if (left <= 0) return;
+    if (left <= 0) return "not_ready";
     await new Promise((resolve) => setTimeout(resolve, Math.min(DOM_READY_RETRY_DELAY_MS, left)));
   }
+  return "ready";
 }
 
 /** Tracks per-tab active CDP leases and stepsInFlight transitions for 60 Hz renderingActive + throttling holds. */

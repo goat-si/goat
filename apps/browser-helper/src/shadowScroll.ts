@@ -113,7 +113,10 @@ export function parseShadowScrollOffsets(
   return { windowX, windowY, innerLeft, innerTop };
 }
 
-/** Dispatches mouseWheel and falls back to Shadow-DOM-piercing scrollBy when offsets did not move. */
+const WHEEL_SETTLE_POLL_MS = 30;
+const WHEEL_SETTLE_MAX_MS = 150;
+
+/** Dispatches mouseWheel, waits briefly for async wheel scroll to settle, and falls back only on positively observed 0px movement. */
 export async function dispatchWheelWithShadowFallback(
   page: PageLike,
   pt: { readonly x: number; readonly y: number },
@@ -125,14 +128,25 @@ export async function dispatchWheelWithShadowFallback(
   await page.mouseWheel(pt.x, pt.y, deltaX, deltaY);
   if ((deltaX === 0 && deltaY === 0) || beforeOffsets === null || expired()) return;
   if (typeof page.scrollOffsetsAtPoint !== "function" || typeof page.scrollAtPoint !== "function") return;
-  const afterOffsets = await page.scrollOffsetsAtPoint(pt.x, pt.y).catch(() => null);
-  const moved =
-    afterOffsets !== null &&
-    (afterOffsets.windowX !== beforeOffsets.windowX ||
-      afterOffsets.windowY !== beforeOffsets.windowY ||
-      afterOffsets.innerLeft !== beforeOffsets.innerLeft ||
-      afterOffsets.innerTop !== beforeOffsets.innerTop);
-  if (!moved && !expired()) {
+  const startedAt = Date.now();
+  let lastValidAfter: { readonly windowX: number; readonly windowY: number; readonly innerLeft: number; readonly innerTop: number } | null = null;
+  for (;;) {
+    const afterOffsets = await page.scrollOffsetsAtPoint(pt.x, pt.y).catch(() => null);
+    if (afterOffsets !== null) {
+      lastValidAfter = afterOffsets;
+      const moved =
+        afterOffsets.windowX !== beforeOffsets.windowX ||
+        afterOffsets.windowY !== beforeOffsets.windowY ||
+        afterOffsets.innerLeft !== beforeOffsets.innerLeft ||
+        afterOffsets.innerTop !== beforeOffsets.innerTop;
+      if (moved) return;
+    }
+    const elapsed = Date.now() - startedAt;
+    if (elapsed >= WHEEL_SETTLE_MAX_MS || expired()) break;
+    await new Promise((resolve) => setTimeout(resolve, Math.min(WHEEL_SETTLE_POLL_MS, WHEEL_SETTLE_MAX_MS - elapsed)));
+  }
+  // Never fall back when the post-wheel probe failed (lastValidAfter === null); only fall back on positively observed 0px movement.
+  if (lastValidAfter !== null && !expired()) {
     await page.scrollAtPoint(pt.x, pt.y, deltaX, deltaY).catch(() => false);
   }
 }
