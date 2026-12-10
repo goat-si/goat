@@ -152,6 +152,10 @@
       "types": "./src/shared/mediaPreview.ts",
       "import": "./src/shared/mediaPreview.ts"
     },
+    "./media-path": {
+      "types": "./src/mediaPath.ts",
+      "import": "./src/mediaPath.ts"
+    },
     "./image-mime": {
       "types": "./src/shared/image.ts",
       "import": "./src/shared/image.ts"
@@ -188,10 +192,6 @@
       "types": "./src/shared/textPaste.ts",
       "import": "./src/shared/textPaste.ts"
     },
-    "./markdown-images": {
-      "types": "./src/shared/markdownImages.ts",
-      "import": "./src/shared/markdownImages.ts"
-    },
     "./clock": {
       "types": "./src/shared/clock.ts",
       "import": "./src/shared/clock.ts"
@@ -203,6 +203,10 @@
     "./queued-run-edit": {
       "types": "./src/shared/queuedRunEdit.ts",
       "import": "./src/shared/queuedRunEdit.ts"
+    },
+    "./provider-meta": {
+      "types": "./src/provider-meta/index.ts",
+      "import": "./src/provider-meta/index.ts"
     }
   },
   "scripts": {

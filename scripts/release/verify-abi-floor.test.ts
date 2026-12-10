@@ -60,15 +60,15 @@ function buildStaticElfWithNobitsPastEof(): Buffer {
 }
 
 describe("ABI floor constants and version helpers", () => {
-  it("exports single-source floor constants matching RHEL 8, macOS 13.0, and Windows CRT/DirectML policy", () => {
+  it("exports single-source floor constants matching RHEL 8, macOS 13.5, and Windows CRT/DirectML policy", () => {
     assert.deepEqual(LINUX_MAX_GLIBC_VERSION, [2, 28]);
     assert.equal(LINUX_MAX_GLIBC_VERSION_STRING, "2.28");
     assert.deepEqual(LINUX_MAX_GLIBCXX_VERSION, [3, 4, 25]);
     assert.equal(LINUX_MAX_GLIBCXX_VERSION_STRING, "3.4.25");
     assert.deepEqual(LINUX_MAX_CXXABI_VERSION, [1, 3, 11]);
     assert.equal(LINUX_MAX_CXXABI_VERSION_STRING, "1.3.11");
-    assert.deepEqual(MACOS_MAX_MINOS_VERSION, [13, 0]);
-    assert.equal(MACOS_MAX_MINOS_VERSION_STRING, "13.0");
+    assert.deepEqual(MACOS_MAX_MINOS_VERSION, [13, 5]);
+    assert.equal(MACOS_MAX_MINOS_VERSION_STRING, "13.5");
     assert.ok(WINDOWS_RUST_FORBIDDEN_HARD_IMPORTS.includes("vcruntime140.dll"));
     assert.ok(WINDOWS_RUST_FORBIDDEN_HARD_IMPORTS.includes("directml.dll"));
     assert.deepEqual(WINDOWS_ORT_FORBIDDEN_HARD_IMPORTS, ["directml.dll", "d3d12.dll"]);
@@ -302,7 +302,7 @@ describe("Linux ELF64 ABI floor inspection and audit", () => {
 });
 
 describe("macOS Mach-O ABI floor and dylib path audit", () => {
-  it("passes GREEN on minos 11.0/13.0 thin & fat binaries and ignores Java .class files", async () => {
+  it("passes GREEN on minos 11.0/13.5 thin & fat binaries and ignores Java .class files", async () => {
     await withTempDir(async (dir) => {
       const appDir = join(dir, "App.app", "Contents");
       await mkdir(join(appDir, "MacOS"), { recursive: true });
@@ -312,7 +312,7 @@ describe("macOS Mach-O ABI floor and dylib path audit", () => {
         join(appDir, "MacOS", "App"),
         buildSyntheticMachOWithBuildVersion({
           arch: "arm64",
-          minos: "13.0",
+          minos: "13.5",
           dylibs: ["/usr/lib/libSystem.B.dylib", "@rpath/Electron Framework"],
         }),
       );
@@ -352,9 +352,10 @@ describe("macOS Mach-O ABI floor and dylib path audit", () => {
       assert.match(emptyProblems[0] ?? "", /no Mach-O binaries found/u);
 
       const cases: Array<{ readonly name: string; readonly buf: Buffer; readonly expected: RegExp }> = [
-        { name: "minos-14", buf: buildSyntheticMachOWithBuildVersion({ arch: "arm64", minos: "14.0" }), expected: /minos 14\.0 exceeds max 13\.0/u },
-        { name: "minos-27", buf: buildSyntheticMachOWithBuildVersion({ arch: "universal", minos: "27.0" }), expected: /minos 27\.0 exceeds max 13\.0/u },
-        { name: "legacy-14", buf: buildSyntheticMachOWithBuildVersion({ arch: "arm64", minos: "14.0", useLegacyVersionMin: true }), expected: /minos 14\.0 exceeds max 13\.0/u },
+        { name: "minos-13-6", buf: buildSyntheticMachOWithBuildVersion({ arch: "arm64", minos: "13.6" }), expected: /minos 13\.6 exceeds max 13\.5/u },
+        { name: "minos-14", buf: buildSyntheticMachOWithBuildVersion({ arch: "arm64", minos: "14.0" }), expected: /minos 14\.0 exceeds max 13\.5/u },
+        { name: "minos-27", buf: buildSyntheticMachOWithBuildVersion({ arch: "universal", minos: "27.0" }), expected: /minos 27\.0 exceeds max 13\.5/u },
+        { name: "legacy-14", buf: buildSyntheticMachOWithBuildVersion({ arch: "arm64", minos: "14.0", useLegacyVersionMin: true }), expected: /minos 14\.0 exceeds max 13\.5/u },
         { name: "homebrew-dylib", buf: buildSyntheticMachOWithBuildVersion({ arch: "arm64", minos: "13.0", dylibs: ["/opt/homebrew/opt/openssl/lib/libssl.3.dylib"] }), expected: /disallowed non-system dylib load path/u },
       ];
 
@@ -388,6 +389,7 @@ describe("macOS Mach-O ABI floor and dylib path audit", () => {
       await auditMacTreeMachOFloors({
         rootDir: dir,
         label: "mac-server",
+        maxMinos: [13, 0],
         perPathMaxMinos: { "node/bin/node": MACOS_SERVER_NODE_MAX_MINOS_VERSION },
         problems: passProblems,
         checks: [],
@@ -400,6 +402,7 @@ describe("macOS Mach-O ABI floor and dylib path audit", () => {
       await auditMacTreeMachOFloors({
         rootDir: dir,
         label: "mac-server",
+        maxMinos: [13, 0],
         perPathMaxMinos: { "node/bin/node": MACOS_SERVER_NODE_MAX_MINOS_VERSION },
         problems: hostProblems,
         checks: [],
@@ -414,6 +417,7 @@ describe("macOS Mach-O ABI floor and dylib path audit", () => {
       await auditMacTreeMachOFloors({
         rootDir: dir,
         label: "mac-server",
+        maxMinos: [13, 0],
         perPathMaxMinos: { "node/bin/node": MACOS_SERVER_NODE_MAX_MINOS_VERSION },
         problems: nodeProblems,
         checks: [],

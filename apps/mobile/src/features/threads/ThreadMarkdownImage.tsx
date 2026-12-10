@@ -48,6 +48,8 @@ export const MarkdownImageAvailableWidthContext = createContext(0);
 
 type ImageSize = { readonly width: number; readonly height: number };
 
+const MAX_SVG_XML_BYTES = 2 * 1024 * 1024;
+
 class SvgLoadError extends Data.TaggedError("SvgLoadError")<{ readonly cause: unknown }> {}
 
 async function readSvgXml(uri: string, signal: AbortSignal): Promise<string> {
@@ -55,17 +57,29 @@ async function readSvgXml(uri: string, signal: AbortSignal): Promise<string> {
     const comma = uri.indexOf(",");
     if (comma < 0) throw new Error("SVG data URI has no content");
     const content = decodeURIComponent(uri.slice(comma + 1));
-    return uri.slice(0, comma).includes(";base64")
+    const xml = uri.slice(0, comma).includes(";base64")
       ? new TextDecoder().decode(
           Uint8Array.from(atob(content), (character) => character.charCodeAt(0)),
         )
       : content;
+    if (xml.length > MAX_SVG_XML_BYTES) {
+      throw new Error("SVG exceeds inline preview size limit");
+    }
+    return xml;
   }
   // expo/fetch, not the runtime HttpClient: it is the one that reads file:// URIs.
   const response = await fetch(uri, { signal });
   if (!response.ok && !(response.status === 0 && uri.startsWith("file://")))
     throw new Error(`SVG request failed: ${response.status}`);
-  return response.text();
+  const contentLength = Number(response.headers?.get?.("content-length") ?? "0");
+  if (Number.isFinite(contentLength) && contentLength > MAX_SVG_XML_BYTES) {
+    throw new Error("SVG exceeds inline preview size limit");
+  }
+  const xml = await response.text();
+  if (xml.length > MAX_SVG_XML_BYTES) {
+    throw new Error("SVG exceeds inline preview size limit");
+  }
+  return xml;
 }
 
 type SvgDocument = { readonly ast: JsxAST; readonly size: ImageSize | null };
@@ -162,9 +176,11 @@ export function ThreadMarkdownImageView(props: {
           const hash = renewed.indexOf("#");
           const base = hash < 0 ? renewed : renewed.slice(0, hash);
           const fragment = hash < 0 ? "" : renewed.slice(hash);
-          const retryUri = /^https?:/i.test(base)
-            ? `${base}${base.includes("?") ? "&" : "?"}retry=${Date.now()}-${nextRevision}${fragment}`
-            : renewed;
+          const isPenSynthetic = /^https?:\/\/pen\.invalid(?:\/|$)/i.test(base);
+          const retryUri =
+            /^https?:/i.test(base) && !isPenSynthetic
+              ? `${base}${base.includes("?") ? "&" : "?"}retry=${Date.now()}-${nextRevision}${fragment}`
+              : renewed;
           setRetry({
             source: props.uri,
             sourceKey: props.sourceKey,
@@ -216,7 +232,7 @@ export function ThreadMarkdownImageView(props: {
             accessibilityHint={
               mediaActions.actions.length > 0 ? "Touch and hold for media actions" : undefined
             }
-            className="items-center justify-center rounded-[10px] bg-md-code-bg"
+            className="items-center justify-center rounded-[10px] border border-border bg-md-code-bg"
             style={frameStyle}
           >
             {failed ? (
@@ -253,13 +269,17 @@ export function ThreadMarkdownImageView(props: {
               style={{ alignSelf: "flex-start" }}
             >
               <View
-                className="items-center justify-center overflow-hidden rounded-[10px] bg-md-code-bg"
+                className="items-center justify-center overflow-hidden rounded-[10px] border border-border bg-md-code-bg"
                 style={frameStyle}
               >
                 <ThreadMarkdownImageRequest
                   key={`${props.sourceKey}:${retry?.revision ?? 0}`}
                   uri={uri}
-                  cacheKey={props.cacheKey}
+                  cacheKey={
+                    props.cacheKey && hasRetriedUri
+                      ? `${props.cacheKey}:r${retry.revision}`
+                      : props.cacheKey
+                  }
                   format={props.format}
                   onLoad={(size) =>
                     setDecoded((current) =>

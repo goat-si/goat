@@ -9,12 +9,12 @@ import { useThreadShells } from "../../state/entities";
 import { useWorkspaceEnvironments } from "../../state/workspace";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { basename } from "../terminal/terminalMenu";
-import { openTerminalInThread } from "../terminal/lens/openTerminalInThread";
-import { useTerminalSummariesAcross } from "../terminal/lens/useTerminalSummariesAcross";
+import { openTerminalInThread } from "../terminal/openThreadTerminal";
+import { useTerminalSummariesAcross } from "../terminal/useTerminalSummariesAcross";
 
 /**
  * The Threads tab's Terminals view (Part 7 MUX-4): every terminal on the connected machines, grouped by machine. A row
- * opens its thread on the terminal side of the lens.
+ * opens that terminal on its own screen.
  */
 export function ThreadsTerminalsView() {
   const gt = useSafeGT();
@@ -31,7 +31,7 @@ export function ThreadsTerminalsView() {
     return (
       <EmptyState
         title={gt("No terminals")}
-        detail={gt("Open a thread and tap the terminal side of its header switch to start one.")}
+        detail={gt("Tap + and choose New terminal, or tap the terminal button in a thread.")}
       />
     );
   }

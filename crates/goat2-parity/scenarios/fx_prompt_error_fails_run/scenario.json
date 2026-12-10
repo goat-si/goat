@@ -26,7 +26,7 @@
         "authored": {
           "date": "2026-12-10",
           "follows": [
-            "packages/v1/provider-acp/test-support/server/scripts/acp-replay-agent.ts:1",
+            "apps/server/scripts/acp-replay-agent.ts:1 @ 916b5ccc1b2",
             "crates/goat2-engine-acp/src/agents/fx.rs:233",
             "crates/goat2-engine-acp/src/mcp.rs:202",
             "crates/goat2-engine-acp/src/engine/launch.rs:26"

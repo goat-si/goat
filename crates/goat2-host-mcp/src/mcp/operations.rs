@@ -260,7 +260,10 @@ impl OperationRegistry {
         }
         let now = keys::now_ms();
         if now.saturating_sub(payload.t) > RETENTION_MS {
-            let mut records = self.records.lock().expect("operation registry");
+            let mut records = self
+                .records
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             Self::prune_records(&mut records, now);
             return Err(expired());
         }
@@ -287,7 +290,10 @@ impl OperationRegistry {
         answer
     }
     fn subscribe(&self, payload: &Payload) -> Result<Option<watch::Receiver<Snapshot>>, ()> {
-        let mut records = self.records.lock().expect("operation registry");
+        let mut records = self
+            .records
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let now = keys::now_ms();
         Self::prune_records(&mut records, now);
         let id = Uuid::parse_str(&payload.n).map_err(|_| ())?;
@@ -339,7 +345,10 @@ impl OperationRegistry {
         };
         let (tx, rx) = watch::channel(queued.clone());
         {
-            let mut records = self.records.lock().expect("operation registry");
+            let mut records = self
+                .records
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             Self::prune_records(&mut records, keys::now_ms());
             records.insert(
                 id,
@@ -358,7 +367,9 @@ impl OperationRegistry {
                 let remaining = expires_at.saturating_sub(keys::now_ms());
                 if remaining <= 0 {
                     if let Some(records) = records.upgrade() {
-                        let mut records = records.lock().expect("operation registry");
+                        let mut records = records
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
                         Self::prune_records(&mut records, keys::now_ms());
                     }
                     break;

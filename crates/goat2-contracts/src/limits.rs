@@ -232,9 +232,8 @@ pub const TERMINAL_INPUT_MAX_UTF16: usize = 65_536;
 /// Each costs one OS watch (inotify, FSEvents path, ReadDirectoryChangesW handle).
 pub const WORKSPACE_WATCH_DIRS_MAX: usize = 1024;
 /// `workspace_read_file` / `workspace_write_file` / `workspace_asset_url` `relativePath`: at most
-/// this many UTF-16 code units (v1 `PROJECT_READ_FILE_PATH_MAX_LENGTH` and
-/// `PROJECT_WRITE_FILE_PATH_MAX_LENGTH`, project.ts:22-23 @916b5ccc1b2).
-pub const WORKSPACE_FILE_PATH_MAX_UTF16: usize = 512;
+/// this many UTF-16 code units (raised from 512 to 4096 to accommodate deep absolute/worktree paths).
+pub const WORKSPACE_FILE_PATH_MAX_UTF16: usize = 4096;
 /// Most UTF-8 bytes of file text one frame carries (lane P3-F): `workspace_write_file.contents`, a
 /// read's returned `contents` and a read range's `length`; also v1's whole-file read cap
 /// (`PROJECT_READ_FILE_MAX_BYTES`, WorkspaceFileSystem.ts:70). Worst case on the wire every byte is
