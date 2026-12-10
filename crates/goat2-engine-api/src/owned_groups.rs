@@ -12,6 +12,7 @@
 //! the caller's unreaped child. It is never read again, so a pid the kernel reuses after the leader
 //! is reaped is never recorded under a stranger's identity (the killers compare it first).
 use std::collections::BTreeMap;
+use std::sync::PoisonError;
 use std::sync::{Arc, Mutex, OnceLock};
 
 /// Called after every change; returns whether it recorded the groups now registered.
@@ -46,7 +47,7 @@ fn notify() -> bool {
     // returns, so a listener that writes the record makes it durable before the caller goes on.
     let listeners: Vec<Listener> = registry()
         .lock()
-        .expect("owned groups")
+        .unwrap_or_else(PoisonError::into_inner)
         .listeners
         .values()
         .cloned()
@@ -76,7 +77,7 @@ impl Drop for OwnedGroup {
     fn drop(&mut self) {
         registry()
             .lock()
-            .expect("owned groups")
+            .unwrap_or_else(PoisonError::into_inner)
             .groups
             .remove(&self.id);
         let _ = notify();
@@ -117,7 +118,7 @@ pub fn register(pgid: i32) -> Result<OwnedGroup, NotRecorded> {
         None => None,
     };
     let id = {
-        let mut reg = registry().lock().expect("owned groups");
+        let mut reg = registry().lock().unwrap_or_else(PoisonError::into_inner);
         reg.next += 1;
         let id = reg.next;
         reg.groups.insert(id, (pgid, identity));
@@ -146,7 +147,7 @@ pub fn register_child(child: &tokio::process::Child) -> Result<Option<OwnedGroup
 /// The groups recorded now with the identity read at registration (`None`: no reader installed,
 /// or the leader was already gone), in registration order, one entry per group.
 pub fn snapshot() -> Vec<(i32, Option<String>)> {
-    let reg = registry().lock().expect("owned groups");
+    let reg = registry().lock().unwrap_or_else(PoisonError::into_inner);
     let mut out: Vec<(i32, Option<String>)> = Vec::with_capacity(reg.groups.len());
     for (pgid, identity) in reg.groups.values() {
         if !out.iter().any(|(seen, _)| seen == pgid) {
@@ -170,14 +171,14 @@ impl Drop for Subscription {
     fn drop(&mut self) {
         registry()
             .lock()
-            .expect("owned groups")
+            .unwrap_or_else(PoisonError::into_inner)
             .listeners
             .remove(&self.0);
     }
 }
 
 pub fn subscribe(listener: impl Fn() -> bool + Send + Sync + 'static) -> Subscription {
-    let mut reg = registry().lock().expect("owned groups");
+    let mut reg = registry().lock().unwrap_or_else(PoisonError::into_inner);
     reg.next += 1;
     let id = reg.next;
     reg.listeners.insert(id, Arc::new(listener));

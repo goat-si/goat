@@ -204,22 +204,20 @@ fn read_settings(o: &DiscoveryOptions) -> Settings {
         }
         // Schema rejects the entire file if any override has an invalid value.
         if let Some(map) = v.get("skillOverrides") {
-            let valid = map.as_object().is_some_and(|m| {
-                m.values().all(|v| {
-                    matches!(
-                        v.as_str(),
-                        Some("on" | "off" | "name-only" | "user-invocable-only")
-                    )
-                })
+            let overrides: Option<Vec<(String, String)>> = map.as_object().and_then(|m| {
+                m.iter()
+                    .map(|(name, v)| match v.as_str() {
+                        Some(mode @ ("on" | "off" | "name-only" | "user-invocable-only")) => {
+                            Some((name.clone(), mode.to_owned()))
+                        }
+                        _ => None,
+                    })
+                    .collect()
             });
-            if !valid {
+            let Some(overrides) = overrides else {
                 continue;
-            }
-            for (name, value) in map.as_object().unwrap() {
-                result
-                    .overrides
-                    .insert(name.clone(), value.as_str().unwrap().to_owned());
-            }
+            };
+            result.overrides.extend(overrides);
         }
         if let Some(map) = v.get("enabledPlugins").and_then(Value::as_object) {
             for (name, value) in map {
@@ -304,7 +302,7 @@ fn frontmatter(text: &str) -> Result<Frontmatter, ()> {
                             value.split_once(" #").map_or((value, ""), |(a, b)| {
                                 (a, &value[a.len()..a.len() + 2 + b.len()])
                             });
-                        format!("{k}: {}{comment}", serde_json::to_string(scalar).unwrap())
+                        format!("{k}: {}{comment}", serde_json::Value::from(scalar))
                     } else {
                         line.to_owned()
                     }
