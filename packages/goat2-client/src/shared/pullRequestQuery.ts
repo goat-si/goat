@@ -204,19 +204,3 @@ export function applyPullRequestFilterChange(
     },
   };
 }
-
-/**
- * Backward-compatible wrapper for callers whose menu only overlays typed `draft:` qualifiers.
- */
-export function applyPullRequestDraftFilterChange(
-  query: string,
-  menuFilters: PullRequestListFilters,
-  next: PullRequestListFilters,
-) {
-  const typed = parsePullRequestQuery(query).filters;
-  return applyPullRequestFilterChange(query, menuFilters, {
-    ...next,
-    review: next.review === menuFilters.review ? (typed.review ?? next.review) : next.review,
-    checks: next.checks === menuFilters.checks ? (typed.checks ?? next.checks) : next.checks,
-  });
-}

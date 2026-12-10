@@ -44,6 +44,8 @@ import {
   getProviderSkillsForSlashMenu,
   getProviderSlashCommandsForSlashMenu,
   isProviderSkillUserInvocable,
+} from "@goat2/client/provider-skills";
+import {
   resolveProviderSkillsForCwd,
   resolveProviderSlashCommandsForCwd,
   withBuiltInProviderSkills,

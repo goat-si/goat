@@ -1,4 +1,4 @@
-import { isProviderSkillUserInvocable } from "@goat/client-runtime/providerSkills";
+import { isProviderSkillUserInvocable } from "@goat2/client/provider-skills";
 import { collectComposerModelTokens } from "./composerModelTokens";
 import type { ComposerModelMentionOccurrence } from "@goat2/client/composer-model-mentions";
 export { collectComposerModelTokens } from "./composerModelTokens";

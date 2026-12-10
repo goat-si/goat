@@ -255,6 +255,18 @@
     "./git-patch-path": {
       "types": "./src/shared/gitPatchPath.ts",
       "import": "./src/shared/gitPatchPath.ts"
+    },
+    "./semver": {
+      "types": "./src/shared/semver.ts",
+      "import": "./src/shared/semver.ts"
+    },
+    "./provider-update-required-models": {
+      "types": "./src/shared/providerUpdateRequiredModels.ts",
+      "import": "./src/shared/providerUpdateRequiredModels.ts"
+    },
+    "./provider-skills": {
+      "types": "./src/shared/providerSkills.ts",
+      "import": "./src/shared/providerSkills.ts"
     }
   },
   "scripts": {

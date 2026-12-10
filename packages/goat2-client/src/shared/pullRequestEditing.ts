@@ -129,10 +129,3 @@ export function canEditPullRequestComment(
   if (comment.canEdit !== undefined) return comment.canEdit;
   return sameLogin(detail.viewer, comment.author?.login);
 }
-
-export function canResolvePullRequestThread(
-  detail: Pick<EditingDetail, "viewerPermissions">,
-  thread: { readonly canResolve?: boolean | undefined },
-): boolean {
-  return detail.viewerPermissions.resolve && thread.canResolve !== false;
-}

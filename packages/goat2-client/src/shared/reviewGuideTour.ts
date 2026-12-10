@@ -53,12 +53,6 @@ export function stopFilePaths(stop: ReviewGuideStop): ReadonlyArray<string> {
   ];
 }
 
-export function stopSubline(stop: ReviewGuideStop): string {
-  const count = stopFilePaths(stop).length;
-  if (count === 0) return "Context, no code";
-  return count === 1 ? "1 file" : `${count} files`;
-}
-
 function noteMarker(index: number): string {
   return index < 26 ? String.fromCharCode(65 + index) : String(index + 1);
 }
@@ -185,32 +179,6 @@ export function rowsToPatch(
     start = end + 1;
   }
   return `${lines.join("\n")}\n`;
-}
-
-/**
- * The renderer fills the code around a hunk from both files and needs them to agree
- * outside it, which the real old file does not wherever another hunk changed lines.
- */
-export function excerptExpansionOldContents(
-  newContents: string,
-  rows: ReadonlyArray<DiffRow>,
-): string | null {
-  const head = rows[0];
-  if (head === undefined || rows.some((row) => row.hunk !== head.hunk)) return null;
-  const newLines = newContents.match(/[^\n]*\n|[^\n]+$/g) ?? [];
-  const before = head.newAt - 1;
-  const newCount = rows.filter((row) => row.newLine !== null).length;
-  const oldBefore = head.oldAt - 1;
-  const prefix = newLines.slice(0, before);
-  const oldPrefix =
-    oldBefore >= prefix.length
-      ? [...Array.from({ length: oldBefore - prefix.length }, () => "\n"), ...prefix]
-      : prefix.slice(prefix.length - oldBefore);
-  const oldRows = rows.filter((row) => row.oldLine !== null).map((row) => row.text);
-  const suffix = newLines.slice(before + newCount);
-  // Synthetic context still needs its own line after an old EOF row.
-  if (suffix.length > 0 && oldRows.at(-1)?.endsWith("\n") === false) oldRows.push("\n");
-  return [...oldPrefix, ...oldRows, ...suffix].join("");
 }
 
 export interface LetteredNote<Note> {

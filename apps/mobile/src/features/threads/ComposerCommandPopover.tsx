@@ -6,7 +6,7 @@ import { Image } from "expo-image";
 import {
   resolveProviderSkillSourceKind,
   type ProviderSkillSourceKind,
-} from "@goat/client-runtime/providerSkills";
+} from "@goat2/client/provider-skills";
 import type {
   PullRequestContextMetadata,
   ScopedThreadRef,
