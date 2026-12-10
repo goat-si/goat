@@ -35,6 +35,7 @@ const PAGE = `<!doctype html>
       modal.textContent = "Opened";
       document.getElementById("status").appendChild(modal);
     });
+    // discipline-allow: test-fixed-sleep the fixture page itself inserts an element later; the test waits on it with waitFor
     setTimeout(function () {
       var late = document.createElement("section");
       late.setAttribute("data-testid", "late");
@@ -101,6 +102,7 @@ async function launchChrome(dir: string): Promise<{ child: ChildProcess; browser
   // The child proves it started with its DevTools line before anything is timed.
   const browserWs = await new Promise<string>((resolve, reject) => {
     let buffered = "";
+    // discipline-allow: test-fixed-sleep upper bound on Chrome printing its ready line; the child proves it started before anything is timed
     const timer = setTimeout(() => reject(new Error("Chrome did not print its DevTools endpoint in 20s")), 20_000);
     child.stderr?.on("data", (chunk: Buffer) => {
       buffered += chunk.toString("utf8");
@@ -160,6 +162,7 @@ describe("Desktop browser path on real Chrome: in-page waitFor and single-hop ve
     for (let i = 0; i < 100; i += 1) {
       const ready = (await client.send("Runtime.evaluate", { expression: "document.readyState", returnByValue: true })) as { result?: { value?: string } };
       if (ready.result?.value === "complete") break;
+      // discipline-allow: test-fixed-sleep bounded readyState poll (up to 2 s), the condition is read each round
       await new Promise((resolve) => setTimeout(resolve, 20));
     }
 
@@ -208,6 +211,7 @@ describe("Desktop browser path on real Chrome: in-page waitFor and single-hop ve
     if (chrome && chrome.exitCode === null) {
       const exited = new Promise((resolve) => chrome?.once("exit", resolve));
       chrome.kill("SIGTERM");
+      // discipline-allow: test-fixed-sleep escalates to SIGKILL only if Chrome ignores SIGTERM, so every child is reaped
       const timer = setTimeout(() => chrome?.kill("SIGKILL"), 5_000);
       await exited;
       clearTimeout(timer);
@@ -241,6 +245,7 @@ describe("Desktop browser path on real Chrome: in-page waitFor and single-hop ve
 
   it("confirms a CSS-selector click that adds a sibling, typing and a key press, and stays unverifiable on a no-op", async () => {
     // The page is quiet after its own late insert, and the earlier waits installed the witness.
+    // discipline-allow: test-fixed-sleep the page must stay quiet for the witness quiet window (200 ms) before the click; nothing is read back after a sleep
     await new Promise((resolve) => setTimeout(resolve, 300));
     const clicked = await run("click", { target: { kind: "selector", selector: "#toggle" } });
     assert.equal(verdict(clicked)?.verdict, "confirmed");

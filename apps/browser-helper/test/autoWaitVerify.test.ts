@@ -26,6 +26,7 @@ const PAGE = `<!doctype html>
       modal.textContent = "Opened";
       document.getElementById("status").appendChild(modal);
     });
+    // discipline-allow: test-fixed-sleep the fixture page itself inserts an element later; the test waits on it with waitFor
     setTimeout(function () {
       var late = document.createElement("section");
       late.setAttribute("data-testid", "late");
@@ -126,6 +127,7 @@ describe.skipIf(!browserAvailable)("headless in-page waitFor and action witness"
 
   it("confirms a CSS-selector click that mutates a sibling, typing and navigation, and stays unverifiable on a no-op", async () => {
     // Let the page go quiet after its own late insert, so a mutation can only come from the click.
+    // discipline-allow: test-fixed-sleep the page must stay quiet for the witness quiet window (200 ms) before the click; nothing is read back after a sleep
     await new Promise((resolve) => setTimeout(resolve, 300));
     const clicked = await call({ op: "click", target: { kind: "selector", selector: "#toggle" } });
     expect(verification(clicked)?.verdict).toBe("confirmed");
