@@ -3,4 +3,4 @@
 /**
  * The target kinds this build knows.
  */
-export type HandoffTargetKnown = { "kind": "browser", tabId: string, } | { "kind": "desktop", controlId: string, };
+export type HandoffTargetKnown = { "kind": "browser", tabId: string, } | { "kind": "desktop", controlId: string, } | { "kind": "phone", deviceId: string, };

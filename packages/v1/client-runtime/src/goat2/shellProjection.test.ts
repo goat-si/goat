@@ -10,7 +10,7 @@ import { threadWokeAt } from "../state/threadSettled.ts";
 import { applyCardChanged, applyCardRemoved, isGoat2FolderProjectId, projectShellSnapshot, STAND_IN_FIELDS } from "./shellProjection.ts";
 
 const planSwitch = vi.hoisted(() => ({ on: false }));
-vi.mock("./planModeSwitch.ts", () => ({
+vi.mock("@goat2/client/plan-mode-switch", () => ({
   get GOAT2_PLAN_MODE_ENABLED() {
     return planSwitch.on;
   },

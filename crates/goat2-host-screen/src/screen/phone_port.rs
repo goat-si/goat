@@ -23,11 +23,14 @@ mod engine;
 mod observe_image;
 #[path = "phone_remote.rs"]
 mod remote;
+#[path = "phone_wait_auths.rs"]
+mod wait_auths;
 pub use engine::Goat2PhoneEngine;
 pub use remote::{
     RemotePhoneCaller, RemotePhoneOwner, RemotePhoneTransport, RemotePhoneTransportError,
     RoutingPhoneEngine, remote_method, serve_remote_phone_call,
 };
+pub use wait_auths::{ActivePhoneWaitAuth, PhoneWaitAuthBoard, WaitAuthSlot};
 
 /// Bytes the screen cell adds around a phone reply value before it checks the cell's
 /// `return_bytes` limit: a successful reply goes out as `{"result":{"v":<value>}}`
@@ -50,6 +53,7 @@ pub enum PhoneMethod {
     PhonePress,
     PhoneOpenApp,
     PhoneFillSecret,
+    PhoneFillLogin,
     PhoneClaimControl,
     PhoneReleaseControl,
     PhoneEmergencyStop,
@@ -62,7 +66,7 @@ pub enum PhoneMethod {
 }
 
 impl PhoneMethod {
-    pub const ALL: [PhoneMethod; 18] = [
+    pub const ALL: [PhoneMethod; 19] = [
         PhoneMethod::PhoneBind,
         PhoneMethod::PhoneDescribe,
         PhoneMethod::PhoneObserve,
@@ -72,6 +76,7 @@ impl PhoneMethod {
         PhoneMethod::PhonePress,
         PhoneMethod::PhoneOpenApp,
         PhoneMethod::PhoneFillSecret,
+        PhoneMethod::PhoneFillLogin,
         PhoneMethod::PhoneClaimControl,
         PhoneMethod::PhoneReleaseControl,
         PhoneMethod::PhoneEmergencyStop,
@@ -94,6 +99,7 @@ impl PhoneMethod {
             PhoneMethod::PhonePress => "phone_press",
             PhoneMethod::PhoneOpenApp => "phone_open_app",
             PhoneMethod::PhoneFillSecret => "phone_fill_secret",
+            PhoneMethod::PhoneFillLogin => "phone_fill_login",
             PhoneMethod::PhoneClaimControl => "phone_claim_control",
             PhoneMethod::PhoneReleaseControl => "phone_release_control",
             PhoneMethod::PhoneEmergencyStop => "phone_emergency_stop",
@@ -123,6 +129,7 @@ impl PhoneMethod {
                 | PhoneMethod::PhonePress
                 | PhoneMethod::PhoneOpenApp
                 | PhoneMethod::PhoneFillSecret
+                | PhoneMethod::PhoneFillLogin
                 | PhoneMethod::PhoneClaimControl
                 | PhoneMethod::PhoneReleaseControl
                 | PhoneMethod::PhoneEmergencyStop
@@ -417,6 +424,12 @@ pub trait PhoneEngine: Send + Sync {
         _kind: crate::screen::collab::HumanInputKind,
     ) -> bool {
         false
+    }
+
+    /// The `phone.waitAuth` handoffs open on this host's phones, for the host's thread requests.
+    /// None for engines that hold no handoffs (stubs, tests).
+    fn wait_auths(&self) -> Option<tokio::sync::watch::Receiver<Vec<ActivePhoneWaitAuth>>> {
+        None
     }
 }
 

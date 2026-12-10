@@ -111,7 +111,12 @@ export function remoteSettingsCapabilityBlock(body: GatedBody, flags: RemoteComm
   if (REMOTE_PROVIDER_SETUP_COMMAND_TYPES.has(body.type)) return gate(flags.remoteProviderSetup);
   if (body.type === "upsert_mcp_server") return gate(flags.remoteMcpEdit);
   if (body.type === "forge_github_app" || (body.type === "forge_providers" && !threadOf(body))) return gate(flags.remoteSourceControl);
-  if (body.type === "computer_use_permissions" || body.type === "list_computer_use_apps" || body.type === "revoke_computer_use_app") {
+  if (
+    body.type === "computer_use_permissions" ||
+    body.type === "computer_use_install_driver" ||
+    body.type === "list_computer_use_apps" ||
+    body.type === "revoke_computer_use_app"
+  ) {
     return gate(flags.remoteComputerUse);
   }
   if (body.type === "device_settings") return gate(flags.remoteDevices);

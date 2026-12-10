@@ -1,9 +1,6 @@
 import { requireOptionalNativeModule } from "expo";
-import {
-  embeddedScripts,
-  withEmbeddedScripts,
-  type SyntaxToken,
-} from "@goat/client-runtime/work-log/embedded-scripts";
+import { withEmbeddedScripts, type SyntaxToken } from "@goat2/client";
+import { embeddedScripts } from "@goat/client-runtime/work-log/embedded-scripts";
 
 import { highlightLanguageId } from "./highlightLanguage";
 import { HIGHLIGHTS_THEME_STYLES } from "./highlights.generated";

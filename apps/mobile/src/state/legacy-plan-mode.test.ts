@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { ProviderDriverKind } from "@goat/contracts";
 
 const planSwitch = vi.hoisted(() => ({ on: false }));
-vi.mock("@goat/client-runtime/goat2/plan-mode-switch", () => ({
+vi.mock("@goat2/client/plan-mode-switch", () => ({
   get GOAT2_PLAN_MODE_ENABLED() {
     return planSwitch.on;
   },
@@ -16,8 +16,8 @@ const codex = { driver: ProviderDriverKind.make("codex"), showInteractionModeTog
 // default, so nothing the phone sends asks the host for Plan.
 describe("Plan mode switch (off)", () => {
   it("is off", async () => {
-    const actual = await vi.importActual<typeof import("@goat/client-runtime/goat2/plan-mode-switch")>(
-      "@goat/client-runtime/goat2/plan-mode-switch",
+    const actual = await vi.importActual<typeof import("@goat2/client/plan-mode-switch")>(
+      "@goat2/client/plan-mode-switch",
     );
     expect(actual.GOAT2_PLAN_MODE_ENABLED).toBe(false);
     expect(PLAN_MODE_ENABLED).toBe(false);

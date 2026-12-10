@@ -73,6 +73,10 @@ pub struct StatusMeta {
     pub platform_preflight: Option<super::permissions::PlatformPreflightDiagnostics>,
     /// True when Windows reports a secure desktop / lock screen / UAC prompt (`WL-108`).
     pub secure_desktop: bool,
+    /// Why no driver resolved, when none did ([super::driver_setup::DriverMissingCause]): a
+    /// `NotInstalled` host can install the pinned driver itself, so it never reads as a build
+    /// without computer use.
+    pub driver_missing: Option<super::driver_setup::DriverMissingCause>,
 }
 
 /// The probe driver configured for a host whose data dir is `data_dir` (None: no driver).
@@ -140,6 +144,8 @@ pub async fn read_with_meta_and_input_monitoring(
         None => Probe::NoDriver,
         Some(launch) => probe(&launch).await,
     };
+    let driver_missing = matches!(probe, Probe::NoDriver)
+        .then(|| super::driver_setup::DriverMissingCause::for_this_host(true));
     let input_monitoring = probed_input_monitoring(&probe, &host);
     let answered_status = match &probe {
         Probe::Answered(status) => Some(status.clone()),
@@ -150,7 +156,7 @@ pub async fn read_with_meta_and_input_monitoring(
             driver_exe.as_deref(),
             answered_status.as_ref(),
         );
-        (!diag.is_empty() || diag.secure_desktop).then_some(diag)
+        (!diag.is_empty() || diag.secure_desktop || diag.linux_session.is_some()).then_some(diag)
     })
     .await
     .ok()
@@ -169,6 +175,7 @@ pub async fn read_with_meta_and_input_monitoring(
         diagnostic_reason,
         platform_preflight,
         secure_desktop,
+        driver_missing,
     };
     StatusProbeResult {
         permissions: answer_with_meta(&probe, &host, now_ms(), &meta),
@@ -462,6 +469,17 @@ pub fn answer_with_meta_for_os(
         }
     };
     let (mut state, accessibility, screen_recording, mut next_step) = match probe {
+        Probe::NoDriver
+            if meta.driver_missing
+                == Some(super::driver_setup::DriverMissingCause::NotInstalled) =>
+        {
+            (
+                ComputerUseReadiness::DriverUnavailable,
+                Undetermined,
+                Undetermined,
+                Some(DRIVER_NOT_INSTALLED_NEXT_STEP.to_owned()),
+            )
+        }
         Probe::NoDriver => (
             ComputerUseReadiness::DriverUnavailable,
             Undetermined,
@@ -659,6 +677,35 @@ pub fn answer_with_meta_for_os(
         show_in_finder_path,
         needs_restart,
         diagnostic_reason,
+        driver_state: Some(driver_state(probe, meta.driver_missing)),
+        linux_session: (os == "linux")
+            .then(|| {
+                meta.platform_preflight
+                    .as_ref()
+                    .and_then(|p| p.linux_session.clone())
+            })
+            .flatten(),
+    }
+}
+
+/// The next step of a host with no driver yet that can install the pinned one itself.
+pub const DRIVER_NOT_INSTALLED_NEXT_STEP: &str = "The computer use driver is not installed on this host yet. Select Install driver in Settings > Computer use (or run `goat2 computer-use install-driver` on this host), then check again. Installing it does not turn computer use on.";
+
+/// `driverState`: any probe that reached a driver or helper means one is installed; with none,
+/// only a [super::driver_setup::DriverMissingCause::NotInstalled] host can install it here.
+fn driver_state(
+    probe: &Probe,
+    missing: Option<super::driver_setup::DriverMissingCause>,
+) -> goat2_contracts::ComputerUseDriverState {
+    use goat2_contracts::ComputerUseDriverState as S;
+    match probe {
+        Probe::NoDriver
+            if missing == Some(super::driver_setup::DriverMissingCause::NotInstalled) =>
+        {
+            S::NotInstalled
+        }
+        Probe::NoDriver => S::Missing,
+        Probe::HelperUnreachable(_) | Probe::Failed | Probe::Answered(_) => S::Installed,
     }
 }
 
@@ -1086,6 +1133,7 @@ mod tests {
             diagnostic_reason: None,
             platform_preflight: None,
             secure_desktop: false,
+            driver_missing: None,
         };
         let p = answer_with_meta(
             &Probe::HelperUnreachable("helper exited before answering hello".into()),
@@ -1191,6 +1239,7 @@ mod tests {
             diagnostic_reason: Some("installed goat2 helper\nwith clean line".into()),
             platform_preflight: None,
             secure_desktop: false,
+            driver_missing: None,
         };
         let v = wire(&answer_with_meta(
             &Probe::Answered(through),
@@ -1241,6 +1290,7 @@ mod tests {
             diagnostic_reason: None,
             platform_preflight: None,
             secure_desktop: false,
+            driver_missing: None,
         };
         let dv = wire(&answer_with_meta_for_os(
             &Probe::Answered(status(true, false, 500)),
@@ -1760,3 +1810,7 @@ mod tests {
         assert!(!step.contains("terminal"));
     }
 }
+
+#[cfg(test)]
+#[path = "status_driver_tests.rs"]
+mod driver_tests;

@@ -13,7 +13,7 @@ import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import { encodeRemoteMachineThreadId } from "./remoteThreadIdentity.ts";
 import { makeLauncherOwnerIndex, type LauncherOwnerIndex } from "./launcherOwner.ts";
-import { GOAT2_PLAN_MODE_ENABLED } from "./planModeSwitch.ts";
+import { GOAT2_PLAN_MODE_ENABLED } from "@goat2/client/plan-mode-switch";
 import {
   GOAT2_NO_PROJECT_ROOT,
   GOAT2_NO_PROJECT_TITLE,

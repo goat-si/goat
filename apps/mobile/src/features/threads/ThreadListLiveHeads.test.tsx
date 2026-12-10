@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // FLEET-WIRE-3 (#4502): Home lists an unlinked busy machine's needs-you and running threads from its live heads, a tap
 // opens the remote thread as its loaded shell would, and once that shell is loaded the head row leaves (no duplicate).
-import { FleetInterestSession } from "@goat/client-runtime/goat2/fleet-interest";
+import { FleetInterestSession } from "@goat2/client/fleet-interest";
 import { applyFleetSummaryFrame, createFleetSummaryState, encodeRemoteMachineThreadId } from "@goat2/client";
 import { LIVE_SCENARIO, LIVE_SCENARIO_LOCAL, LIVE_SCENARIO_PEER } from "@goat2/client/testing/fleetLiveHeads";
 import { EnvironmentId, ThreadId } from "@goat/contracts";

@@ -399,6 +399,9 @@ pub(super) async fn execute_2(
         Command::RevokeComputerUseApp { thread_id, app, .. } => {
             Box::pin(revoke_computer_use_app(host, thread_id, app)).await
         }
+        Command::ComputerUseInstallDriver { .. } => {
+            Box::pin(super::computer_use::install_computer_use_driver(host)).await
+        }
         Command::StopComputerUse { reason, .. } => {
             let reason_str = reason
                 .as_deref()

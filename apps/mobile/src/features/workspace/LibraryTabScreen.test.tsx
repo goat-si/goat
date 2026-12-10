@@ -229,7 +229,7 @@ vi.mock("../../state/threads", () => ({
 vi.mock("../../state/workspace", () => ({
   useWorkspaceState: () => mocks.workspace,
 }));
-vi.mock("@goat/client-runtime/goat2/fleet-interest", () => ({
+vi.mock("@goat2/client/fleet-interest", () => ({
   getMobileFleetSnapshots: () => mocks.fleetSnapshots,
   subscribeMobileFleetSnapshots: () => () => {},
   selectMobileFleetMachine: () => {},

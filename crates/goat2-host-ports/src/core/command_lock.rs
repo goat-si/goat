@@ -291,6 +291,7 @@ pub fn command_label(frame: &crate::api::Command) -> &'static str {
         crate::api::Command::ListBots { .. } => "ListBots",
         crate::api::Command::ListDesktopApps { .. } => "ListDesktopApps",
         crate::api::Command::RevokeComputerUseApp { .. } => "RevokeComputerUseApp",
+        crate::api::Command::ComputerUseInstallDriver { .. } => "ComputerUseInstallDriver",
         crate::api::Command::StopComputerUse { .. } => "StopComputerUse",
         crate::api::Command::ResumeComputerUse { .. } => "ResumeComputerUse",
         crate::api::Command::CreatePhoneInvite { .. } => "CreatePhoneInvite",

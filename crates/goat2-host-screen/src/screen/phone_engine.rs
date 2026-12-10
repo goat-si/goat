@@ -44,6 +44,8 @@ pub struct Goat2PhoneEngine {
     host_secret_fill: bool,
     /// Yield clocks per device: a person's touch or typing pauses agent mutations on that phone.
     collab: crate::screen::collab::LiveCollabBoard,
+    /// The open `phone.waitAuth` handoffs, published for the host (see [super::PhoneWaitAuthBoard]).
+    wait_auths: super::PhoneWaitAuthBoard,
 }
 
 impl std::fmt::Debug for Goat2PhoneEngine {
@@ -92,8 +94,9 @@ impl Goat2PhoneEngine {
         Self {
             adapter,
             access_policy: RwLock::new(policy),
-            host_secret_fill: false,
+            host_secret_fill: true,
             collab: crate::screen::collab::LiveCollabBoard::default(),
+            wait_auths: super::PhoneWaitAuthBoard::default(),
         }
     }
 
@@ -339,6 +342,13 @@ impl PhoneEngine for Goat2PhoneEngine {
                 self.require_collab(&binding.device_id)?;
                 self.handle_fill_secret(&ctx, binding, &args).await
             }
+            PhoneMethod::PhoneFillLogin => {
+                let binding = self.require_binding(&ctx)?;
+                self.require_mutation(&ctx.thread, &binding.device_id)
+                    .await?;
+                self.require_collab(&binding.device_id)?;
+                self.handle_fill_login(&ctx, binding, &args).await
+            }
             PhoneMethod::PhoneClaimControl => {
                 let binding = self.require_binding(&ctx)?;
                 self.require_mutation(&ctx.thread, &binding.device_id)
@@ -455,6 +465,10 @@ impl PhoneEngine for Goat2PhoneEngine {
         kind: crate::screen::collab::HumanInputKind,
     ) -> bool {
         self.collab_note_human_input(device_id, kind)
+    }
+
+    fn wait_auths(&self) -> Option<tokio::sync::watch::Receiver<Vec<super::ActivePhoneWaitAuth>>> {
+        Some(self.wait_auths.subscribe())
     }
 
     async fn revoke_device_control(&self, device_id: &str) {

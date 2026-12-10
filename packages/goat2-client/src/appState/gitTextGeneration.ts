@@ -1,4 +1,4 @@
-import { createOwnedFlags } from "@goat2/client";
+import { createOwnedFlags } from "../capability.ts";
 
 // GOAT 2 host capability per live environment. Ownership prevents an old connection's finalizer from clearing a newer
 // connection's status. A GOAT 2 environment whose session ended stays known and not ready (false, not null): null would
@@ -8,8 +8,6 @@ const flags = createOwnedFlags<boolean>({ notifyClaim: "always", release: { keep
 export const watchGitTextGeneration = (listener: () => void) => flags.subscribe(listener);
 export const gitTextGenerationStatus = (environmentId: string | null): boolean | null =>
   environmentId === null ? null : flags.read(environmentId) ?? null;
-export const gitTextGenerationEnabled = (environmentId: string | null): boolean =>
-  gitTextGenerationStatus(environmentId) === true;
 export function beginGitTextGeneration(environmentId: string, owner: object): void {
   flags.claim(environmentId, owner, false);
 }

@@ -135,6 +135,132 @@ pub fn interval_after(period: std::time::Duration) -> tokio::time::Interval {
     tokio::time::interval_at(tokio::time::Instant::now() + period, period)
 }
 
+/// A periodic loop that costs nothing while it has no work (P4-B 0 Hz idle): [Self::tick] parks
+/// on `wake` with no timer armed while `busy()` is false, and ticks every `period` while it is
+/// true, the first tick one `period` after the work appeared. Whoever adds work calls
+/// `wake.notify_one()`; a wake that comes before the loop parks is kept, so none is lost, and a
+/// stray wake only makes the loop check `busy()` again.
+pub struct GatedInterval {
+    period: std::time::Duration,
+    wake: std::sync::Arc<tokio::sync::Notify>,
+    interval: Option<tokio::time::Interval>,
+}
+
+impl GatedInterval {
+    pub fn new(period: std::time::Duration, wake: std::sync::Arc<tokio::sync::Notify>) -> Self {
+        Self {
+            period,
+            wake,
+            interval: None,
+        }
+    }
+
+    /// The next tick while `busy()` holds; parks (0 wake-ups) while it does not.
+    pub async fn tick(&mut self, busy: impl Fn() -> bool) {
+        loop {
+            if !busy() {
+                self.interval = None;
+                self.wake.notified().await;
+                continue;
+            }
+            let period = self.period;
+            let interval = self.interval.get_or_insert_with(|| {
+                let mut interval = interval_after(period);
+                interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                interval
+            });
+            interval.tick().await;
+            return;
+        }
+    }
+}
+
+#[cfg(test)]
+mod gated_interval_tests {
+    use super::GatedInterval;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    /// Idle: no wake-up in a minute of paused time (which jumps to every armed timer). Work
+    /// added with a wake: ticks every period, the first one period later. Work gone: parks again
+    /// after at most one more tick.
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn an_idle_gated_interval_never_wakes() {
+        let wake = Arc::new(tokio::sync::Notify::new());
+        let busy = Arc::new(AtomicBool::new(false));
+        let ticks = Arc::new(AtomicUsize::new(0));
+        let task = {
+            let (wake, busy, ticks) = (wake.clone(), busy.clone(), ticks.clone());
+            tokio::spawn(async move {
+                let mut every = GatedInterval::new(Duration::from_secs(2), wake);
+                loop {
+                    every.tick(|| busy.load(Ordering::SeqCst)).await;
+                    ticks.fetch_add(1, Ordering::SeqCst);
+                }
+            })
+        };
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        assert_eq!(ticks.load(Ordering::SeqCst), 0, "idle: no wake-ups");
+
+        busy.store(true, Ordering::SeqCst);
+        wake.notify_one();
+        tokio::time::sleep(Duration::from_millis(1_900)).await;
+        assert_eq!(
+            ticks.load(Ordering::SeqCst),
+            0,
+            "the first tick waits one period"
+        );
+        tokio::time::sleep(Duration::from_millis(8_200)).await;
+        assert_eq!(
+            ticks.load(Ordering::SeqCst),
+            5,
+            "one tick per period while busy"
+        );
+
+        busy.store(false, Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let stopped = ticks.load(Ordering::SeqCst);
+        assert!(
+            stopped <= 6,
+            "at most one tick after the work is gone: {stopped}"
+        );
+        tokio::time::sleep(Duration::from_secs(600)).await;
+        assert_eq!(ticks.load(Ordering::SeqCst), stopped, "idle again: parked");
+
+        // A wake sent while the loop is not parked yet is kept: work added between its check and
+        // its park still starts the ticks.
+        busy.store(true, Ordering::SeqCst);
+        wake.notify_one();
+        tokio::time::sleep(Duration::from_millis(2_100)).await;
+        assert_eq!(ticks.load(Ordering::SeqCst), stopped + 1, "woken again");
+        task.abort();
+    }
+
+    /// A stray wake with no work only makes the loop check again; it never ticks.
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn a_wake_without_work_does_not_tick() {
+        let wake = Arc::new(tokio::sync::Notify::new());
+        let ticks = Arc::new(AtomicUsize::new(0));
+        let task = {
+            let (wake, ticks) = (wake.clone(), ticks.clone());
+            tokio::spawn(async move {
+                let mut every = GatedInterval::new(Duration::from_secs(2), wake);
+                loop {
+                    every.tick(|| false).await;
+                    ticks.fetch_add(1, Ordering::SeqCst);
+                }
+            })
+        };
+        for _ in 0..10 {
+            wake.notify_one();
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        }
+        assert_eq!(ticks.load(Ordering::SeqCst), 0);
+        task.abort();
+    }
+}
+
 #[cfg(test)]
 mod tail_tests {
     use super::keep_utf16_tail;

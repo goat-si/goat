@@ -90,7 +90,7 @@ impl crate::core::Host {
                     ErrorCode::FailedPrecondition,
                     "remote_outdated",
                     format!(
-                        "Update GOAT 2 on {} to search its threads from another machine",
+                        "Update GOAT 2 on {} to run this search of its threads from another machine",
                         peer.name
                     ),
                     false,

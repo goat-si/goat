@@ -61,7 +61,7 @@ vi.mock("../../state/queries", () => ({
   useTurnItemDetail: (target: unknown) =>
     target === null ? { data: undefined, isPending: false } : { data: { item: mocks.kept }, isPending: false },
 }));
-vi.mock("@goat/client-runtime/goat2/fleet-interest", () => ({
+vi.mock("@goat2/client/fleet-interest", () => ({
   getMobileFleetSnapshots: () => mocks.snapshots ?? SNAPSHOTS,
   subscribeMobileFleetSnapshots: (listener: () => void) => {
     mocks.fleetSubscribes += 1;

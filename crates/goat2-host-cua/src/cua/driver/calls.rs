@@ -144,6 +144,45 @@ impl CuaDriver {
         args: Value,
         deadline: tokio::time::Instant,
     ) -> EnvelopeReply {
+        self.call_envelope_inner(tool, args, deadline, false).await
+    }
+
+    /// Host-only secret-typing RPC (`type_secret`, `GC-3`). Bypasses the agent-facing
+    /// `ALLOWED_TOOLS` check strictly when `host_authority` is present (`>= 32` chars) and
+    /// never clones or forwards secret arguments into `mark_unverified`.
+    pub(crate) async fn call_host_type_secret(
+        &self,
+        args: Value,
+        deadline: tokio::time::Instant,
+    ) -> EnvelopeReply {
+        let valid_authority = args
+            .get("host_authority")
+            .and_then(Value::as_str)
+            .is_some_and(|k| k.len() >= 32);
+        if !valid_authority {
+            return EnvelopeReply {
+                envelope: serde_json::json!({
+                    "status": "not_started",
+                    "result": {
+                        "isError": true,
+                        "content": [{"type": "text", "text": "type_secret requires host authority"}],
+                        "structuredContent": {"dispatched": false, "effect": "refused", "code": "type_secret_host_only"},
+                    },
+                }),
+                images: Vec::new(),
+            };
+        }
+        self.call_envelope_inner("type_secret", args, deadline, true)
+            .await
+    }
+
+    async fn call_envelope_inner(
+        &self,
+        tool: &str,
+        args: Value,
+        deadline: tokio::time::Instant,
+        host_only_type_secret: bool,
+    ) -> EnvelopeReply {
         use base64::Engine as _;
         let refused = |detail: &str, message: String| EnvelopeReply {
             envelope: serde_json::json!({
@@ -156,7 +195,7 @@ impl CuaDriver {
             }),
             images: Vec::new(),
         };
-        if !manifest::manifest_allows_tool(&self.manifest, tool) {
+        if !host_only_type_secret && !manifest::manifest_allows_tool(&self.manifest, tool) {
             return refused(
                 "outside_manifest",
                 format!("{tool} is not in GOAT's capability manifest; nothing was sent."),
@@ -169,7 +208,7 @@ impl CuaDriver {
                     .to_owned(),
             );
         }
-        let sent_args = args.clone();
+        let sent_args = (!host_only_type_secret).then(|| args.clone());
         let Value::Object(arguments) = args else {
             return refused(
                 "invalid_target",
@@ -318,7 +357,7 @@ impl CuaDriver {
                         envelope: crate::cua::driver_outcome::mark_unverified(
                             Some(tool),
                             serde_json::json!({"status": "settled", "result": body}),
-                            Some(&sent_args),
+                            sent_args.as_ref(),
                         ),
                         images: Vec::new(),
                     };
@@ -387,7 +426,7 @@ impl CuaDriver {
         let mut envelope = crate::cua::driver_outcome::mark_unverified(
             Some(tool),
             serde_json::json!({"status": "settled", "result": body}),
-            Some(&sent_args),
+            sent_args.as_ref(),
         );
         let holder = if cfg!(target_os = "macos") {
             Some(if self.helper.is_some() {
@@ -398,11 +437,12 @@ impl CuaDriver {
         } else {
             None
         };
-        let arg_bundle = sent_args
-            .get("bundle_id")
-            .or_else(|| sent_args.get("bundleId"))
-            .or_else(|| sent_args.get("app"))
-            .and_then(Value::as_str);
+        let arg_bundle = sent_args.as_ref().and_then(|sa| {
+            sa.get("bundle_id")
+                .or_else(|| sa.get("bundleId"))
+                .or_else(|| sa.get("app"))
+                .and_then(Value::as_str)
+        });
         type_automation_refusal(&mut envelope, holder, arg_bundle);
         type_manifest_refusal(&mut envelope);
         EnvelopeReply { envelope, images }

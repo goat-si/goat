@@ -10,7 +10,7 @@ import {
   fleetMachineOnline,
   type FleetLiveHeadRow,
 } from "@goat2/client";
-import type { MobileFleetSnapshot } from "@goat/client-runtime/goat2/fleet-interest";
+import type { MobileFleetSnapshot } from "@goat2/client/fleet-interest";
 import { ThreadId, type EnvironmentId } from "@goat/contracts";
 
 import { remoteMachineKey, threadMachineKey } from "./threadMachine";

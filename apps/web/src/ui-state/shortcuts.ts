@@ -6,6 +6,7 @@ import { threadKey } from "../host/threadIdentity.ts";
 import { isThreadUnread, type ReadMarks } from "../threads/readState.ts";
 import { dispatchPreviewAction } from "@v1/ui-helpers";
 import { isImeComposingEvent } from "./ime.ts";
+import { ESCAPE_OWNER_SELECTOR, isNonBlockingOverlay } from "./escapeStack.ts";
 
 export type DailyShortcutAction =
   | { readonly type: "open_command_palette" }
@@ -399,47 +400,14 @@ export function resolveDailyShortcut(
   return null;
 }
 
+// The Escape stack's tier 2 and 3 owners (escapeStack.ts) plus the overlays that hold the app's other shortcuts.
 const MODAL_OR_POPOVER_SELECTOR = [
-  '[role="dialog"]',
-  '[role="alertdialog"]',
-  '[role="menu"]',
-  '[role="listbox"][aria-modal="true"]',
-  '[data-composer-trigger-menu="true"]',
-  '[data-slot="popover-popup"]',
-  '[data-slot="menu-popup"]',
-  '[data-slot="dialog-popup"]',
-  '[data-slot="alert-dialog-popup"]',
+  ESCAPE_OWNER_SELECTOR,
   '[data-sidebar-overlay="true"]',
   '[data-right-panel-overlay="true"]',
   "[data-rail-search]",
   '[data-thread-details-panel="popover"]',
 ].join(",");
-
-const NON_BLOCKING_OVERLAY_ANCESTOR_SELECTOR = [
-  "[hidden]",
-  "[data-closed]",
-  '[data-slot="sheet-popup"]',
-  '[data-slot="toast-popup"]',
-  '[data-slot="toast-viewport"]',
-  '[data-slot="toast-viewport-anchored"]',
-].join(",");
-
-function isNonBlockingOverlayElement(el: Element): boolean {
-  if (typeof el.hasAttribute === "function" && el.hasAttribute("hidden")) return true;
-  if (
-    typeof el.matches === "function" &&
-    el.matches('[data-slot="sheet-popup"], [data-slot="toast-popup"]')
-  ) {
-    return true;
-  }
-  if (
-    typeof el.closest === "function" &&
-    el.closest(NON_BLOCKING_OVERLAY_ANCESTOR_SELECTOR) !== null
-  ) {
-    return true;
-  }
-  return false;
-}
 
 const TERMINAL_SELECTOR = "[data-terminal-surface], .xterm, [data-ghostty-terminal], [data-terminal-focus]";
 
@@ -492,12 +460,12 @@ export function readDomShortcutContext(
   if (doc && typeof doc.querySelectorAll === "function") {
     const overlays = doc.querySelectorAll(MODAL_OR_POPOVER_SELECTOR);
     for (const el of overlays) {
-      if (isNonBlockingOverlayElement(el)) continue;
+      if (isNonBlockingOverlay(el)) continue;
       classifyOverlay(el);
     }
   } else if (doc && typeof doc.querySelector === "function") {
     const found = doc.querySelector(MODAL_OR_POPOVER_SELECTOR);
-    if (found && !isNonBlockingOverlayElement(found)) {
+    if (found && !isNonBlockingOverlay(found)) {
       classifyOverlay(found);
     }
   }

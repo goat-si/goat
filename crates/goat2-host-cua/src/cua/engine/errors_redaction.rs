@@ -212,7 +212,8 @@ unsafe extern "C" {
 }
 
 /// Whether secure input is on anywhere on this Mac: no picture is taken then (in addition to
-/// the driver's own secure_input_active / secure_field refusals).
+/// the driver's own secure_input_active / secure_field refusals), unless D054 partial masking
+/// proves the secure input belongs to the non-excluded bound app with valid `redact_rects`.
 pub fn secure_input_active() -> bool {
     #[cfg(target_os = "macos")]
     {
@@ -222,6 +223,100 @@ pub fn secure_input_active() -> bool {
     #[cfg(not(target_os = "macos"))]
     {
         false
+    }
+}
+
+/// Returns the PID owning macOS secure event input (`kCGSSessionSecureInputPID`) when reported
+/// by `CGSessionCopyCurrentDictionary()`, or `None` when absent/unknown or on non-macOS hosts.
+pub fn secure_input_owner_pid() -> Option<u32> {
+    #[cfg(target_os = "macos")]
+    {
+        use std::ffi::c_void;
+
+        const K_CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
+        const K_CF_NUMBER_SINT64_TYPE: isize = 4;
+
+        #[link(name = "CoreGraphics", kind = "framework")]
+        unsafe extern "C" {
+            fn CGSessionCopyCurrentDictionary() -> *const c_void;
+        }
+        #[link(name = "CoreFoundation", kind = "framework")]
+        unsafe extern "C" {
+            fn CFStringCreateWithBytes(
+                alloc: *const c_void,
+                bytes: *const u8,
+                num_bytes: isize,
+                encoding: u32,
+                is_external_representation: u8,
+            ) -> *const c_void;
+            fn CFDictionaryGetValue(dict: *const c_void, key: *const c_void) -> *const c_void;
+            fn CFGetTypeID(cf: *const c_void) -> usize;
+            fn CFNumberGetTypeID() -> usize;
+            fn CFNumberGetValue(
+                number: *const c_void,
+                the_type: isize,
+                value_ptr: *mut c_void,
+            ) -> bool;
+            fn CFRelease(cf: *const c_void);
+        }
+
+        struct CfGuard(*const c_void);
+        impl Drop for CfGuard {
+            fn drop(&mut self) {
+                if !self.0.is_null() {
+                    // SAFETY: `self.0` is an owned non-null CFTypeRef returned by Copy/Create.
+                    unsafe { CFRelease(self.0) };
+                }
+            }
+        }
+
+        // SAFETY: read-only WindowServer session query; returned dictionary is released via CfGuard.
+        let dict = unsafe { CGSessionCopyCurrentDictionary() };
+        if dict.is_null() {
+            return None;
+        }
+        let _dict_guard = CfGuard(dict);
+        let key_bytes = b"kCGSSessionSecureInputPID";
+        // SAFETY: creating a UTF-8 CFString from a static byte slice; released via CfGuard.
+        let key = unsafe {
+            CFStringCreateWithBytes(
+                std::ptr::null(),
+                key_bytes.as_ptr(),
+                key_bytes.len() as isize,
+                K_CF_STRING_ENCODING_UTF8,
+                0,
+            )
+        };
+        if key.is_null() {
+            return None;
+        }
+        let _key_guard = CfGuard(key);
+        // SAFETY: both `dict` and `key` are valid non-null CF references.
+        let val = unsafe { CFDictionaryGetValue(dict, key) };
+        if val.is_null() {
+            return None;
+        }
+        // SAFETY: type-checking `val` before reading it as a CFNumber.
+        if unsafe { CFGetTypeID(val) != CFNumberGetTypeID() } {
+            return None;
+        }
+        let mut raw_pid: i64 = 0;
+        // SAFETY: `val` is verified as a CFNumber and `raw_pid` matches `K_CF_NUMBER_SINT64_TYPE`.
+        let ok = unsafe {
+            CFNumberGetValue(
+                val,
+                K_CF_NUMBER_SINT64_TYPE,
+                (&mut raw_pid as *mut i64).cast::<c_void>(),
+            )
+        };
+        if !ok || raw_pid <= 0 {
+            return None;
+        }
+        u32::try_from(raw_pid).ok()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
     }
 }
 
@@ -300,7 +395,7 @@ pub(super) fn extract_capture_reply_secure_state(
     let _ = scrub_secure_elements_in_tree(map);
     let focused_secure = has_focused_secure_element(map);
     let mut rects = Vec::new();
-    let mut basis_unknown_with_secure = false;
+    let mut basis_unknown_with_secure = crate::cua::private_mode::has_unbounded_secure_element(map);
     let raw_element_rects = extract_secure_redact_rects(map);
     if !raw_element_rects.is_empty() {
         let origin = map
@@ -369,6 +464,9 @@ pub(super) fn collect_bound_window_secure_state(
     {
         if has_focused_secure_element(&kept.state) {
             focused_secure = true;
+        }
+        if crate::cua::private_mode::has_unbounded_secure_element(&kept.state) {
+            basis_unknown_with_secure = true;
         }
         let raw_rects = extract_secure_redact_rects(&kept.state);
         if !raw_rects.is_empty() {

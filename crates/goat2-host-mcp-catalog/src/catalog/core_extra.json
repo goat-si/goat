@@ -161,7 +161,7 @@
         "scope": {
           "type": "string",
           "enum": ["thread", "subtree", "project", "all"],
-          "description": "Which threads to search: thread (threadId, default this thread), subtree (threadId and every child, launched thread and fork under it, at most 500 threads), project (projectId, default this thread's project) or all. thread and subtree read this machine only and default to hitsPerThread 5 and context 1."
+          "description": "Which threads to search: thread (threadId, default this thread), subtree (threadId and every child, launched thread and fork under it, at most 500 threads), project (projectId, default this thread's project) or all. thread and subtree default to hitsPerThread 5 and context 1; with host, threadId is a thread of that machine."
         },
         "threadId": {
           "type": "string",
@@ -251,7 +251,7 @@
         }
       }
     ],
-    "guide": "Two layers of recall: memory.search returns curated rules and facts; thread.search returns what was actually said, so use it for exact strings (SHAs, error lines, file names, commands, Korean/Chinese/Japanese words of two characters or more) and for what was decided in a thread. Pick the narrowest scope: thread (this conversation), subtree (this thread with its subagents, launched threads and forks), project, or all. thread and subtree return up to 5 hits per thread, newest message first, each with the message before and after in context; since/until/role narrow to messages. Those options search this machine only (localOnly: true says connected machines were not asked); host takes scope project or all. Without scope the old defaults apply (use thread.list to browse by status or recency). Defaults to detail:\"summary\" and packs pages strictly under the 8 KB MCP reply budget with nextCursor, hasMore, returned, total and truncatedByBudget; with several hits per thread, threads lists each thread once.",
+    "guide": "Two layers of recall: memory.search returns curated rules and facts; thread.search returns what was actually said, so use it for exact strings (SHAs, error lines, file names, commands, Korean/Chinese/Japanese words of two characters or more) and for what was decided in a thread. Pick the narrowest scope: thread (this conversation), subtree (this thread with its subagents, launched threads and forks), project, or all. thread and subtree return up to 5 hits per thread, newest message first, each with the message before and after in context; since/until/role narrow to messages. Without host those options search this machine only (localOnly: true says connected machines were not asked); host searches that one machine, and thread/subtree then need its threadId. Without scope the old defaults apply (use thread.list to browse by status or recency). Defaults to detail:\"summary\" and packs pages strictly under the 8 KB MCP reply budget with nextCursor, hasMore, returned, total and truncatedByBudget; with several hits per thread, threads lists each thread once.",
     "annotations": {
       "title": "Search GOAT threads",
       "idempotentHint": true,

@@ -4,7 +4,7 @@ import {
   getMobileFleetSnapshots,
   holdMobileMachineInterest,
   subscribeMobileFleetSnapshots,
-} from "@goat/client-runtime/goat2/fleet-interest";
+} from "@goat2/client/fleet-interest";
 import type { EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
 import type { EnvironmentId, RunId, ThreadId } from "@goat/contracts";
 import { backgroundWorkHoldsCompletion } from "@goat/shared/orchestrationV2PendingBackgroundWork";

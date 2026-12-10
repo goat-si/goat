@@ -244,8 +244,12 @@ pub(super) async fn handoff_take_over(
     }
     if matches!(
         target.as_ref(),
-        Some(goat2_contracts::HandoffTarget::Unknown(u))
-            if matches!(u.kind(), "phone" | "device")
+        Some(goat2_contracts::HandoffTarget::Known(
+            goat2_contracts::HandoffTargetKnown::Phone { .. }
+        ))
+    ) || matches!(
+        target.as_ref(),
+        Some(goat2_contracts::HandoffTarget::Unknown(u)) if u.kind() == "device"
     ) {
         host.inner
             .screen
@@ -359,6 +363,16 @@ impl Host {
         let busy = crate::cua::driver::is_helper_busy();
         let (launch, diagnostic) =
             crate::cua::status::resolve_launch_for(&self.inner.opts.data_dir, busy).await;
+        // A host that can install the pinned driver itself shows Install driver and its own next
+        // step; the resolver's lookup note (cache paths, the CLI command) would only repeat it.
+        let diagnostic = if launch.is_none()
+            && crate::cua::driver_setup::DriverMissingCause::for_this_host(true)
+                == crate::cua::driver_setup::DriverMissingCause::NotInstalled
+        {
+            None
+        } else {
+            diagnostic
+        };
         let audit_diagnostic = self.cua_desk().and_then(|desk| desk.audit_diagnostic());
         let diagnostic = match (audit_diagnostic, diagnostic) {
             (Some(audit), Some(helper)) => Some(format!("{audit}; {helper}")),
@@ -430,9 +444,111 @@ impl Host {
     }
 }
 
+/// Settings > Computer use > Install driver: installs (or verifies again) the pinned, SHA-256
+/// verified driver into this host's data dir, the same step as `goat2 computer-use install-driver`
+/// here. It never turns computer use on and never grants an OS permission. A keyed write for UI
+/// clients only (phones refuse it as local-UI-only; agents have no tool for it); another machine
+/// reaches it over Pen 2 with thread-control trust there. One install at a time per host.
+pub(super) async fn install_computer_use_driver(host: &Host) -> Executed {
+    static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _turn = ONE_AT_A_TIME.lock().await;
+    let host_exe = std::env::current_exe().ok();
+    let system = crate::cua::provision::SystemProvisionOps;
+    let ops: &dyn crate::cua::provision::ProvisionOps =
+        match host.inner.opts.cua_driver_provision_ops.as_deref() {
+            Some(ops) => ops,
+            None => &system,
+        };
+    let result = crate::cua::driver_setup::install_pinned_driver(
+        &host.inner.opts.data_dir,
+        host_exe.as_deref(),
+        crate::cua::provision::TargetPlatform::current(),
+        ops,
+    )
+    .await;
+    driver_install_outcome(result).map_err(|refused| *refused)
+}
+
+/// The command answer for one install result. Refusals carry the typed summary and next step
+/// only (raw provisioning errors can name host paths), and pass: nothing usable was written, so
+/// a retry with the same key runs again. The refusal is boxed (it is large for a plain return).
+pub(super) fn driver_install_outcome(
+    result: Result<
+        crate::cua::provision::ProvisionedDriver,
+        crate::cua::driver_setup::DriverInstallError,
+    >,
+) -> Result<CommandValue, Box<Refused>> {
+    use crate::cua::driver_setup::DriverInstallError;
+    use crate::cua::provision::ProvisionSource;
+    use goat2_contracts::ComputerUseDriverSource;
+    match result {
+        Ok(driver) => {
+            tracing::info!(
+                target: "goat2_host::cua",
+                platform = driver.platform.key(),
+                "computer use driver installed from Settings"
+            );
+            Ok(CommandValue {
+                computer_use_driver_install: Some(goat2_contracts::ComputerUseDriverInstall {
+                    driver_version: crate::cua::pin::DRIVER_VERSION.to_owned(),
+                    source: match driver.source {
+                        ProvisionSource::Bundled => ComputerUseDriverSource::Bundled,
+                        ProvisionSource::BundledMaterialized => {
+                            ComputerUseDriverSource::BundledMaterialized
+                        }
+                        ProvisionSource::VerifiedCache => ComputerUseDriverSource::VerifiedCache,
+                        ProvisionSource::AutoInstalled => ComputerUseDriverSource::Installed,
+                    },
+                }),
+                ..CommandValue::default()
+            })
+        }
+        Err(err) => {
+            // From Settings the retry is the button, not the CLI command the shared next step names.
+            let next_step = match &err {
+                DriverInstallError::Failed(
+                    crate::cua::provision::ProvisionError::PackagedDriverUnavailable(_),
+                )
+                | DriverInstallError::Unsupported(_)
+                | DriverInstallError::HostNotFound => err.next_step(),
+                DriverInstallError::Failed(_) => {
+                    "Check that this host can reach github.com over HTTPS, then select Install driver again."
+                }
+            };
+            let message = format!("{} {next_step}", err.safe_summary());
+            match err {
+                DriverInstallError::Unsupported(_) | DriverInstallError::HostNotFound => {
+                    Err(Box::new(Refused::passing(Reason::NotAvailable, message)))
+                }
+                DriverInstallError::Failed(detail) => {
+                    tracing::warn!(target: "goat2_host::cua", "computer use driver install failed: {detail}");
+                    Err(Box::new(Refused {
+                        error: CommandError {
+                            code: Reason::Internal.code(),
+                            reason: DRIVER_INSTALL_FAILED.to_owned(),
+                            message,
+                            retryable: true,
+                            details: None,
+                        },
+                        passing: true,
+                        reconcile_fork: false,
+                    }))
+                }
+            }
+        }
+    }
+}
+
+/// The refusal reason of a failed driver install (download, SHA-256, extraction, files).
+pub(crate) const DRIVER_INSTALL_FAILED: &str = "computer_use_driver_install_failed";
+
 #[cfg(any(test, feature = "test-support"))]
 impl Host {
     pub fn set_machine_for_test(&self, machine: goat2_contracts::MachineRef) {
         let _ = self.inner.mesh.machine().set(Ok(machine));
     }
 }
+
+#[cfg(test)]
+#[path = "computer_use_install_tests.rs"]
+mod install_tests;

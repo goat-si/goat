@@ -154,9 +154,13 @@ pub enum HandoffTargetKnown {
     Browser { tab_id: HandoffTargetId },
     /// The asking thread's computer use control on this machine.
     Desktop { control_id: HandoffTargetId },
+    /// A phone the asking thread drives, paused on its own Face ID, Touch ID or passcode prompt
+    /// (`phone.waitAuth`). The host opens and closes it; `device_id` is the device's id on this
+    /// host (a UDID or serial), never a URL.
+    Phone { device_id: HandoffTargetId },
 }
 
-const KNOWN_TARGET_KINDS: [&str; 2] = ["browser", "desktop"];
+const KNOWN_TARGET_KINDS: [&str; 3] = ["browser", "desktop", "phone"];
 
 /// A target kind from a newer build. Never originated by this build (the store refuses an append
 /// carrying one); preserved verbatim through checkpoints and caches like every `Unknown(raw)`
@@ -255,15 +259,22 @@ mod tests {
         for value in [
             json!({"kind": "browser", "tabId": "tab-1"}),
             json!({"kind": "desktop", "controlId": "control:1"}),
-            json!({"kind": "phone", "deviceId": "p-1", "extra": [1, 2]}),
+            json!({"kind": "phone", "deviceId": "00008110-001A"}),
+            json!({"kind": "kiosk", "deviceId": "p-1", "extra": [1, 2]}),
         ] {
             let target: HandoffTarget = serde_json::from_value(value.clone()).unwrap();
             assert_eq!(serde_json::to_value(&target).unwrap(), value);
             assert!(schema_valid::<HandoffTarget>(&value), "{value}");
         }
         let unknown: HandoffTarget =
+            serde_json::from_value(json!({"kind": "kiosk", "deviceId": "p-1"})).unwrap();
+        assert!(matches!(unknown, HandoffTarget::Unknown(ref u) if u.kind() == "kiosk"));
+        let phone: HandoffTarget =
             serde_json::from_value(json!({"kind": "phone", "deviceId": "p-1"})).unwrap();
-        assert!(matches!(unknown, HandoffTarget::Unknown(ref u) if u.kind() == "phone"));
+        assert!(matches!(
+            phone,
+            HandoffTarget::Known(HandoffTargetKnown::Phone { ref device_id }) if device_id.as_str() == "p-1"
+        ));
     }
 
     #[test]
@@ -273,6 +284,8 @@ mod tests {
             json!({"kind": "browser", "tabId": "  "}),
             json!({"kind": "browser", "tabId": "t", "controlId": "c"}),
             json!({"kind": "desktop", "tabId": "t"}),
+            json!({"kind": "phone"}),
+            json!({"kind": "phone", "deviceId": "d", "tabId": "t"}),
             json!({"kind": ""}),
             json!({"tabId": "t"}),
             json!("browser"),

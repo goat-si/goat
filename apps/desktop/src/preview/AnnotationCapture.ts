@@ -379,8 +379,9 @@ export const createAnnotationCapture = (deps: AnnotationCaptureDeps) => {
             if (wc.isDestroyed() || store.get().get(tabId)?.webContentsId !== wc.id) {
               return { screenshot: null, failed: true };
             }
-            const png = image.toPNG();
-            if (png.byteLength === 0) return { screenshot: null, failed: true };
+            const rawPng = image.toPNG();
+            if (rawPng.byteLength === 0) return { screenshot: null, failed: true };
+            const png = redaction.redactPng(rawPng, captureRect ? { cropRect: captureRect } : undefined);
             const size = readPngDimensions(png) ?? image.getSize?.() ?? {
               width: captureRect?.width ?? 0,
               height: captureRect?.height ?? 0,

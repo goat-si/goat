@@ -4,7 +4,7 @@
  * Never silently clobbers regular-file binaries or an active running service/standalone host.
  * Instead detects stale regular-file binaries and surfaces clear version-mismatch diagnostics.
  */
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import {
   closeSync,
   existsSync,
@@ -229,6 +229,42 @@ export function readCliBinaryVersion(binaryPath: string, _name?: CliShimName): s
     }
   }
   return null;
+}
+
+/** [readCliBinaryVersion] as a child the event loop does not wait on (same flags, timeout and parsing). */
+export async function readCliBinaryVersionAsync(binaryPath: string): Promise<string | null> {
+  for (const args of [["version"], ["--version"]]) {
+    const out = await new Promise<string | null>((done) => {
+      const child = execFile(
+        binaryPath,
+        args,
+        { encoding: "utf8", timeout: 2_000, windowsHide: true },
+        (error, stdout) => done(error ? null : stdout),
+      );
+      // As the synchronous probe's ignored stdin: a shim that reads stdin sees EOF instead of waiting for its timeout.
+      child.stdin?.end();
+    });
+    const parsed = out === null ? null : parseCliVersionOutput(out);
+    if (parsed) return parsed;
+  }
+  return null;
+}
+
+/**
+ * The versions of the regular-file shims in `localBinDir`, read side by side in the background. Only a regular file
+ * is ever asked for its version (inspectCliShims), and one is never replaced, so a version read a moment before the
+ * locked sync only decides a diagnostic.
+ */
+async function prefetchRegularShimVersions(localBinDir: string, platform: NodeJS.Platform): Promise<Map<string, string | null>> {
+  const paths = CLI_SHIM_NAMES.map((name) => join(localBinDir, exeName(name, platform))).filter((shimPath) => {
+    try {
+      return lstatSync(shimPath).isFile();
+    } catch {
+      return false;
+    }
+  });
+  const versions = await Promise.all(paths.map((shimPath) => readCliBinaryVersionAsync(shimPath)));
+  return new Map(paths.map((shimPath, index) => [shimPath, versions[index] ?? null]));
 }
 
 function formatRegularFileMismatchDiagnostic(args: {
@@ -607,7 +643,8 @@ export interface CliShimStartupOptions {
   readonly resourcesPath: string;
   readonly homeDir: string;
   readonly expectedVersion: string | null;
-  readonly runningServiceHost: boolean;
+  /** A function is read when the sync runs, after the background version reads (a service host may attach meanwhile). */
+  readonly runningServiceHost: boolean | (() => boolean);
   readonly log: (line: string) => void;
   readonly readVersion?: (binaryPath: string, name: CliShimName) => string | null;
 }
@@ -619,16 +656,25 @@ export type CliShimStartupOutcome = "skipped" | "inspected" | "synced";
  * at its own bundled binaries (so an upgrade from GOAT 2 (Dev) to GOAT 2 (Nightly) moves the CLI along), under the
  * channel rule of syncCliShims and its regular-file and running-host guards. A copy running from App Translocation is
  * only inspected, since that path vanishes. Linux only reports; Windows and unpackaged runs do nothing.
+ * Without a `readVersion` the regular-file shims' versions are read first as background children (P4-A: the sync runs
+ * in Electron's main process, and `version` may take 2 s per flag), so the sync itself starts no child.
  */
-export function syncCliShimsAtStartup(options: CliShimStartupOptions): CliShimStartupOutcome {
+export async function syncCliShimsAtStartup(options: CliShimStartupOptions): Promise<CliShimStartupOutcome> {
   if (!options.packaged || options.platform === "win32") return "skipped";
+  let readVersion = options.readVersion;
+  if (!readVersion) {
+    const versions = await prefetchRegularShimVersions(join(options.homeDir, ".local", "bin"), options.platform);
+    readVersion = (binaryPath) => versions.get(binaryPath) ?? null;
+  }
+  const runningServiceHost =
+    typeof options.runningServiceHost === "function" ? options.runningServiceHost() : options.runningServiceHost;
   const base: CliShimInspectOptions = {
     bundledBinDir: join(options.resourcesPath, "bin"),
     homeDir: options.homeDir,
     platform: options.platform,
     expectedVersion: options.expectedVersion,
-    runningServiceHost: options.runningServiceHost,
-    ...(options.readVersion ? { readVersion: options.readVersion } : {}),
+    runningServiceHost,
+    readVersion,
   };
   if (options.platform !== "darwin" || options.resourcesPath.includes("/AppTranslocation/")) {
     for (const diagnostic of inspectCliShims(base).diagnostics) options.log(`cli-shim: ${diagnostic}`);

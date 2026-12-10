@@ -1145,6 +1145,10 @@ machine?: MachineRef, } | { "type": "list_delete_receipts", reqId: string, clien
 /**
  * Settings > Computer use for another Pen-linked machine.
  */
+machine?: MachineRef, } | { "type": "computer_use_install_driver", reqId: string, clientRequestId: string,
+/**
+ * Settings > Computer use for another Pen-linked machine.
+ */
 machine?: MachineRef, } | { "type": "list_computer_use_apps", reqId: string, clientRequestId: string, threadId: ThreadId,
 /**
  * The thread's machine when it runs on another Pen-linked machine (Settings > Computer use

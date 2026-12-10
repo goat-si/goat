@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import {
+  closeSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readdirSync,
   readFileSync,
   readlinkSync,
@@ -10,6 +13,7 @@ import {
   symlinkSync,
   utimesSync,
   writeFileSync,
+  writeSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -23,6 +27,16 @@ import {
   syncCliShims,
   syncCliShimsAtStartup,
 } from "./cliShim.ts";
+
+/**
+ * A FIFO a fake shim reads its go line from. Opened read-write here, which never blocks (a write-only open waits for a
+ * reader), so a shim that never runs fails the test instead of hanging it; the line waits in the FIFO until the shim
+ * reads it.
+ */
+function openGate(path: string): number {
+  execFileSync("mkfifo", [path]);
+  return openSync(path, "r+");
+}
 
 function makeTempEnv(): { root: string; localBin: string; bundledBin: string; cleanup: () => void } {
   const root = mkdtempSync(join(tmpdir(), "goat2-clishim-test-"));
@@ -276,9 +290,9 @@ describe("cliShim channel precedence", () => {
 });
 
 describe("cliShim startup sync", () => {
-  const startup = (env: ReturnType<typeof makeChannelEnv>, overrides: Partial<Parameters<typeof syncCliShimsAtStartup>[0]>) => {
+  const startup = async (env: ReturnType<typeof makeChannelEnv>, overrides: Partial<Parameters<typeof syncCliShimsAtStartup>[0]>) => {
     const lines: string[] = [];
-    const outcome = syncCliShimsAtStartup({
+    const outcome = await syncCliShimsAtStartup({
       packaged: true,
       platform: "darwin",
       channel: "nightly",
@@ -293,11 +307,11 @@ describe("cliShim startup sync", () => {
     return { outcome, lines };
   };
 
-  it("an unpackaged run touches nothing in ~/.local/bin", () => {
+  it("an unpackaged run touches nothing in ~/.local/bin", async () => {
     const env = makeChannelEnv();
     try {
       symlinkSync(join(env.bin(DEV), "goat2"), join(env.localBin, "goat2"));
-      const { outcome, lines } = startup(env, { packaged: false });
+      const { outcome, lines } = await startup(env, { packaged: false });
       assert.equal(outcome, "skipped");
       assert.deepEqual(lines, []);
       assert.equal(readlinkSync(join(env.localBin, "goat2")), join(env.bin(DEV), "goat2"));
@@ -307,13 +321,13 @@ describe("cliShim startup sync", () => {
     }
   });
 
-  it("Linux and a translocated macOS copy only report", () => {
+  it("Linux and a translocated macOS copy only report", async () => {
     const env = makeChannelEnv();
     try {
       symlinkSync(join(env.bin(DEV), "goat2"), join(env.localBin, "goat2"));
-      assert.equal(startup(env, { platform: "linux" }).outcome, "inspected");
+      assert.equal((await startup(env, { platform: "linux" })).outcome, "inspected");
       const translocated = join(env.root, "private", "var", "folders", "AppTranslocation", "X", "d", NIGHTLY, "Contents", "Resources");
-      assert.equal(startup(env, { resourcesPath: translocated }).outcome, "inspected");
+      assert.equal((await startup(env, { resourcesPath: translocated })).outcome, "inspected");
       assert.equal(readlinkSync(join(env.localBin, "goat2")), join(env.bin(DEV), "goat2"));
       assert.throws(() => lstatSync(join(env.localBin, "goat2-host")));
     } finally {
@@ -321,11 +335,11 @@ describe("cliShim startup sync", () => {
     }
   });
 
-  it("a packaged Nightly on macOS moves the CLI off the Dev app and logs what it changed", () => {
+  it("a packaged Nightly on macOS moves the CLI off the Dev app and logs what it changed", async () => {
     const env = makeChannelEnv();
     try {
       symlinkSync(join(env.bin(DEV), "goat2"), join(env.localBin, "goat2"));
-      const { outcome, lines } = startup(env, {});
+      const { outcome, lines } = await startup(env, {});
       assert.equal(outcome, "synced");
       assert.equal(readlinkSync(join(env.localBin, "goat2")), join(env.bin(NIGHTLY), "goat2"));
       assert.equal(readlinkSync(join(env.localBin, "goat2-pen")), join(env.bin(NIGHTLY), "goat2-pen"));
@@ -341,6 +355,103 @@ describe("cliShim startup sync", () => {
     const main = readFileSync(new URL("./main.ts", import.meta.url), "utf8");
     assert.match(main, /syncCliShimsAtStartup\(\{\s*packaged: app\.isPackaged,\s*platform: process\.platform,\s*channel: CHANNEL\.channel,/);
     assert.match(main, /if \(hostReady\(state\)\) syncCliShimsOnce\(state\);/);
+  });
+
+  // P4-A: the startup sync runs in Electron's main process after the first paint; a regular-file shim's `version`
+  // (up to 2 s per flag) must run as a child the event loop does not wait on, or the app's windows freeze meanwhile.
+  it("reads a regular-file shim's version without blocking the event loop", { skip: process.platform === "win32", timeout: 20_000 }, async () => {
+    const env = makeChannelEnv();
+    let gate: number | undefined;
+    try {
+      // The shim answers only once the test releases it through a FIFO: no timing in the test.
+      const go = join(env.root, "go");
+      gate = openGate(go);
+      const shim = join(env.localBin, "goat2-host");
+      writeFileSync(shim, `#!/bin/sh\nread _ < '${go}'\necho '{"version":"9.9.9"}'\n`, { mode: 0o755 });
+      const lines: string[] = [];
+      const pending = syncCliShimsAtStartup({
+        packaged: true,
+        platform: "darwin",
+        channel: "nightly",
+        resourcesPath: env.resources(NIGHTLY),
+        homeDir: env.root,
+        expectedVersion: "1.0.0",
+        runningServiceHost: false,
+        log: (line) => lines.push(line),
+      });
+      let settled = false;
+      void pending.then(() => {
+        settled = true;
+      });
+      // The loop turns while the shim's version waits (it cannot answer before the gate opens); a synchronous probe
+      // would hold the loop inside the call above.
+      await new Promise((turn) => setImmediate(turn));
+      assert.equal(settled, false, "the sync waits for the version without holding the event loop");
+      writeSync(gate, "go\n");
+      assert.equal(await pending, "synced");
+      assert.ok(
+        lines.some((line) => line.includes("goat2-host version 9.9.9 != bundled 1.0.0")),
+        `the version read in the background decides the diagnostic: ${lines.join(" | ")}`,
+      );
+      // A regular file is never replaced.
+      assert.equal(readFileSync(shim, "utf8").includes("9.9.9"), true);
+    } finally {
+      if (gate !== undefined) closeSync(gate);
+      env.cleanup();
+    }
+  });
+
+  it("reads the running-service guard after the background version reads", { skip: process.platform === "win32", timeout: 20_000 }, async () => {
+    const env = makeChannelEnv();
+    let gate: number | undefined;
+    try {
+      // A stale goat2-host link the sync would move, and a regular-file goat2-pen whose version waits on a FIFO.
+      const go = join(env.root, "go");
+      gate = openGate(go);
+      symlinkSync(join(env.bin(DEV), "goat2-host"), join(env.localBin, "goat2-host"));
+      writeFileSync(join(env.localBin, "goat2-pen"), `#!/bin/sh\nread _ < '${go}'\necho 1.0.0\n`, { mode: 0o755 });
+      let serviceAttached = false;
+      const pending = syncCliShimsAtStartup({
+        packaged: true,
+        platform: "darwin",
+        channel: "nightly",
+        resourcesPath: env.resources(NIGHTLY),
+        homeDir: env.root,
+        expectedVersion: "1.0.0",
+        runningServiceHost: () => serviceAttached,
+        log: () => {},
+      });
+      // A service host attaches while the version reads run.
+      serviceAttached = true;
+      writeSync(gate, "go\n");
+      assert.equal(await pending, "synced");
+      assert.equal(readlinkSync(join(env.localBin, "goat2-host")), join(env.bin(DEV), "goat2-host"), "a service attached meanwhile guards it");
+    } finally {
+      if (gate !== undefined) closeSync(gate);
+      env.cleanup();
+    }
+  });
+
+  it("gives the version probe a closed stdin", { skip: process.platform === "win32" }, async () => {
+    const env = makeChannelEnv();
+    try {
+      // Prints its version only after stdin ends; with an open stdin the probe times out and reads no version.
+      writeFileSync(join(env.localBin, "goat2"), "#!/bin/sh\ncat >/dev/null\necho 7.7.7\n", { mode: 0o755 });
+      const lines: string[] = [];
+      await syncCliShimsAtStartup({
+        packaged: true,
+        platform: "darwin",
+        channel: "nightly",
+        resourcesPath: env.resources(NIGHTLY),
+        homeDir: env.root,
+        expectedVersion: "1.0.0",
+        runningServiceHost: false,
+        log: (line) => lines.push(line),
+      });
+      assert.ok(lines.some((line) => line.includes("goat2 version 7.7.7 != bundled 1.0.0")), lines.join(" | "));
+    } finally {
+      env.cleanup();
+    }
   });
 });
 

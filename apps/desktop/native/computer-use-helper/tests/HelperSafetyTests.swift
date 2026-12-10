@@ -254,6 +254,7 @@ struct HelperSafetyTests {
       "com.apple.keychainaccess",
       "com.apple.localauthentication.uiagent",
       "com.apple.loginwindow",
+      "com.apple.passbook",
       "com.apple.passwords",
       "com.apple.screensaver.engine",
       "com.apple.screentimeagent",
@@ -265,6 +266,7 @@ struct HelperSafetyTests {
       "com.apple.systempreferences",
       "com.apple.tccd",
       "com.apple.usernotificationcenter",
+      "com.apple.wallet",
       "com.bitwarden.desktop",
       "com.dashlane.dashlanephonefinal",
       "com.lastpass.lastpass",
@@ -288,7 +290,7 @@ struct HelperSafetyTests {
       "si.goat.goat2.nightly.computer-use",
     ]
     check(
-      "defaultExcludedBundleIds matches 3-way manifest/private_mode/helper SSOT (43 entries)",
+      "defaultExcludedBundleIds matches 3-way manifest/private_mode/helper SSOT (45 entries)",
       DisplayMaskPolicy.defaultExcludedBundleIds == expectedSyncedExcluded)
     let privateSignal = HelperSafety.safetySignal(type: "privateMode", active: true, redactRects: [clipped])
     check("redact rectangles included only when present", (privateSignal["redactRects"] as? [[String: Int]]) == [clipped.toDictionary()] && signal["redactRects"] == nil)

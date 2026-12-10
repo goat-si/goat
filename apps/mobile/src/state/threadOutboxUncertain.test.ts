@@ -1,7 +1,7 @@
 import {
-  clearGoat2ConfirmedClientRequestIdsForTests,
+  goat2ThreadConfirmations,
   recordGoat2ProjectionClientRequestIds,
-} from "@goat/client-runtime/goat2/thread-confirmation";
+} from "@goat2/client/thread-confirmation";
 import {
   CommandId,
   EnvironmentId,
@@ -118,7 +118,7 @@ const sampleMessage: QueuedThreadMessage = {
 describe("Goat2ResultUnknownError outbox handling", () => {
   beforeEach(() => {
     clearAllUncertainQueuedMessages();
-    clearGoat2ConfirmedClientRequestIdsForTests();
+    goat2ThreadConfirmations.clearForTests();
     harness.queues = { [`${ENV_ID}:${THREAD_ID}`]: [sampleMessage as unknown as Record<string, unknown>] };
     appAtomRegistry.set(
       threadOutboxManager.queuedMessagesByThreadKeyAtom as unknown as Atom.Writable<unknown>,

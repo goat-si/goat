@@ -626,53 +626,50 @@ describe("Wave 6 P0-1: post-BD-203 screenshotRedaction Korean labels, label/aria
       key: string,
     ) => boolean;
     expect(installer("data-show", "data-mask", "testKey")).toBe(true);
-    expect(appliedCss[0]).toContain("transition: none !important");
-    expect(appliedCss[0]).toContain("animation: none !important");
-    expect(appliedCss[0]).toContain("forced-color-adjust: none !important");
+    // B033 zero-DOM-mutation invariant: capture mode never injects CSSStyleSheets or mutates DOM attributes/styles.
+    expect(appliedCss).toHaveLength(0);
 
     const helper = sandbox["testKey"] as {
       addRoot: (root: unknown) => string;
       collect: (budget: number) => CollectedFrame;
       apply: (decision: { show: number[]; mask: number[]; maskAllText: boolean }) => boolean;
-      verify: () => { ok: boolean; forced: number; failures: number; unshown: number; mutations: number };
+      verify: () => {
+        ok: boolean;
+        forced: number;
+        failures: number;
+        unshown: number;
+        mutations: number;
+        rects?: ReadonlyArray<{ x: number; y: number; width: number; height: number }>;
+      };
     };
 
-    // A1: transition-locked field + iframe
-    const transInput = new MockHTMLInputElement("INPUT", {
-      computed: { "-webkit-text-fill-color": "rgb(0, 0, 0)", "text-shadow": "none", "-webkit-text-stroke-width": "0px" },
-      transitionLocked: true,
+    // Unshown field + iframe + detached shadow root + SVG secrets (<defs><text> & <text>)
+    const maskedInput = new MockHTMLInputElement("INPUT", {
+      rects: [{ left: 10, top: 20, right: 110, bottom: 50 }],
     });
-    const transIframe = new MockHTMLElement("IFRAME", {
-      computed: { visibility: "visible" },
-      transitionLocked: true,
+    const maskedIframe = new MockHTMLElement("IFRAME", {
+      rects: [{ left: 200, top: 20, right: 400, bottom: 120 }],
     });
-    // A2: detached shadow root with unmasked input
+    // Detached shadow root with an unmasked input is pruned cleanly.
     const detachedHost = new MockHTMLElement("DIV", { isConnected: false });
     const detachedShadow = new MockShadowRoot(detachedHost);
     detachedShadow.elements.push(
-      new MockHTMLInputElement("INPUT", { computed: { "-webkit-text-fill-color": "rgb(255, 0, 0)" }, isConnected: false }),
+      new MockHTMLInputElement("INPUT", { isConnected: false }),
     );
     helper.addRoot(detachedShadow);
-    // A3: non-flat-tree element (display: "" + 0 rects)
-    const nonFlatInput = new MockHTMLInputElement("INPUT", { computed: { display: "", "-webkit-text-fill-color": "" }, rects: [] });
-    nonFlatInput.style.setProperty = () => {};
-    // A4/A5 + P0-2: masked <svg> containing <defs><linearGradient><stop/></linearGradient><text>secret</text></defs>, lowercase <style>, and real <text>
-    const svgRoot = new MockSVGElement("svg", { computed: { fill: "rgba(0, 0, 0, 0)", stroke: "none" } });
-    svgRoot.setAttribute("data-mask", "");
-    const defs = svgRoot.appendChild(new MockSVGElement("defs", { computed: { fill: "rgb(0, 0, 0)" } }));
-    const defsSecretText = defs.appendChild(new MockSVGElement("text", { computed: { fill: "rgb(0, 0, 0)", stroke: "none" } }));
+    // Non-flat-tree element with 0 client rects contributes no visible pixels and does not fail.
+    const nonFlatInput = new MockHTMLInputElement("INPUT", { computed: { display: "" }, rects: [] });
+    // P0-2: <svg> containing <defs><text>secret</text></defs>, lowercase <style>, and real <text>
+    const svgRoot = new MockSVGElement("svg");
+    const defs = svgRoot.appendChild(new MockSVGElement("defs"));
+    const defsSecretText = defs.appendChild(new MockSVGElement("text", { rects: [{ left: 5, top: 5, right: 55, bottom: 20 }] }));
     const defsSecretNode = defsSecretText.appendChild(new MockText("sk-live-defs-use-secret-1234"));
-    const grad = defs.appendChild(new MockSVGElement("linearGradient", { computed: { fill: "rgb(0, 0, 0)" } }));
-    grad.style.setProperty = () => {};
-    const stop = grad.appendChild(new MockSVGElement("stop", { computed: { fill: "rgb(0, 0, 0)" } }));
-    stop.style.setProperty = () => {};
-    const svgStyle = svgRoot.appendChild(new MockSVGElement("style", { computed: { fill: "rgb(0, 0, 0)" } }));
-    svgStyle.style.setProperty = () => {};
+    const svgStyle = svgRoot.appendChild(new MockSVGElement("style"));
     const svgStyleText = svgStyle.appendChild(new MockText(".s{fill:red}"));
-    const svgText = svgRoot.appendChild(new MockSVGElement("text", { computed: { fill: "rgb(0, 0, 0)", stroke: "none" } }));
+    const svgText = svgRoot.appendChild(new MockSVGElement("text", { rects: [{ left: 10, top: 80, right: 160, bottom: 100 }] }));
     const svgSecretNode = svgText.appendChild(new MockText("sk-live-secret-value-999999"));
 
-    docElements.push(transInput, transIframe, nonFlatInput, svgRoot);
+    docElements.push(maskedInput, maskedIframe, nonFlatInput, svgRoot);
     docTextNodes.push(svgStyleText, defsSecretNode, svgSecretNode);
 
     const collected = helper.collect(64 * 1024);
@@ -680,27 +677,65 @@ describe("Wave 6 P0-1: post-BD-203 screenshotRedaction Korean labels, label/aria
       "sk-live-defs-use-secret-1234",
       "sk-live-secret-value-999999",
     ]);
+    helper.apply({ show: [], mask: [0, 1], maskAllText: false });
 
-    // MutationObserver on <style> must not add <style> to maskedElements
+    // MutationObserver on <style> must not mutate any attribute or style.
     observerCallbacks[0]?.([{ type: "characterData", target: svgStyleText, addedNodes: [] }]);
     expect(svgStyle.hasAttribute("data-mask")).toBe(false);
+    expect(svgText.hasAttribute("data-mask")).toBe(false);
+    expect(Object.keys(svgText._inlineStyle)).toHaveLength(0);
+    expect(Object.keys(maskedInput._inlineStyle)).toHaveLength(0);
 
     const res = helper.verify();
     expect(res.ok).toBe(true);
     expect(res.failures).toBe(0);
     expect(detachedShadow.adoptedStyleSheets).toHaveLength(0);
-    expect(svgText._inlineStyle["fill"]?.value).toBe("transparent");
+    expect(res.rects?.length).toBeGreaterThanOrEqual(4);
 
-    // Negative security check: real display: "none" flat-tree unmasked input MUST still fail closed
-    const realHiddenInput = new MockHTMLInputElement("INPUT", {
-      computed: { display: "none", "-webkit-text-fill-color": "rgb(255, 0, 0)" },
-      rects: [],
+    // Negative security check: unreadable/non-finite geometry on a sensitive element MUST fail closed.
+    const brokenInput = new MockHTMLInputElement("INPUT", {
+      rects: [{ left: Number.NaN, top: 0, right: 100, bottom: 20 }],
     });
-    realHiddenInput.style.setProperty = () => {};
-    docElements.push(realHiddenInput);
+    (brokenInput as unknown as { getBoundingClientRect: () => unknown }).getBoundingClientRect = () => ({
+      left: Number.NaN,
+      top: 0,
+      right: 100,
+      bottom: 20,
+    });
+    docElements.push(brokenInput);
     const failRes = helper.verify();
     expect(failRes.ok).toBe(false);
     expect(failRes.failures).toBe(1);
+  });
+
+  it("B033: contenteditable innerHTML has zero mask attributes and secret canary is masked in host PNG without DOM mutation", async () => {
+    const { decodePngRgba, encodePngRgba, redactPngBuffer } = await import("../src/pngRedaction.ts");
+    // Pure host PNG redaction test: 100x60 solid white PNG, redact CSS rect (10, 10, 30, 15) at DPR 2 -> (20..80)x(20..50)
+    const rgba = new Uint8Array(100 * 60 * 4);
+    rgba.fill(255);
+    const rawPng = encodePngRgba(100, 60, rgba);
+    const redactedPng = redactPngBuffer(rawPng, [{ x: 10, y: 10, width: 30, height: 15 }], {
+      cssWidth: 50,
+      cssHeight: 30,
+      marginPx: 0,
+    });
+    const decoded = decodePngRgba(redactedPng);
+    expect(decoded.width).toBe(100);
+    expect(decoded.height).toBe(60);
+    // Inside masked rect -> opaque #808080
+    const insideOff = (30 * 100 + 40) * 4;
+    expect([decoded.rgba[insideOff], decoded.rgba[insideOff + 1], decoded.rgba[insideOff + 2], decoded.rgba[insideOff + 3]]).toEqual([
+      0x80, 0x80, 0x80, 0xff,
+    ]);
+    // Outside masked rect -> untouched white
+    const outsideOff = (5 * 100 + 5) * 4;
+    expect([decoded.rgba[outsideOff], decoded.rgba[outsideOff + 1], decoded.rgba[outsideOff + 2], decoded.rgba[outsideOff + 3]]).toEqual([
+      255, 255, 255, 255,
+    ]);
+    // Fail-closed on corrupt PNG when rects are non-empty
+    expect(() => redactPngBuffer(new Uint8Array([1, 2, 3, 4]), [{ x: 0, y: 0, width: 10, height: 10 }])).toThrow();
+    // Verify [contenteditable] is NOT in FIELDS selector in SCREENSHOT_REDACTION_PAGE_SCRIPT
+    expect(SCREENSHOT_REDACTION_PAGE_SCRIPT).not.toContain("[contenteditable]");
   });
 
   it("BR-N1: browser-helper tags subframe-navigated vs top-frame-navigated, keeps churning ad subframes opaquely masked on keepHiddenFrameIds retry, and maps transient navigation cleanly", async () => {

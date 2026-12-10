@@ -1,7 +1,7 @@
 // FLEET-WIRE-3 (#4502): Mobile's Home lists an unlinked busy machine's running and needs-you threads from its live
 // heads, opened as the remote thread a loaded shell would be, and never twice once that shell has loaded.
 import { applyFleetSummaryFrame, createFleetSummaryState, encodeRemoteMachineThreadId } from "@goat2/client";
-import type { MobileFleetSnapshot } from "@goat/client-runtime/goat2/fleet-interest";
+import type { MobileFleetSnapshot } from "@goat2/client/fleet-interest";
 import { LIVE_SCENARIO, LIVE_SCENARIO_LOCAL, LIVE_SCENARIO_PEER, liveScenarioPeer } from "@goat2/client/testing/fleetLiveHeads";
 import { EnvironmentId, ThreadId } from "@goat/contracts";
 import { describe, expect, it } from "vite-plus/test";

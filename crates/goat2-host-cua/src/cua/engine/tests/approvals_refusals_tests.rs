@@ -63,6 +63,7 @@ fn ctx(binding: Option<AppBinding>, target: Option<Value>) -> AppCallCtx {
         binding,
         target_ref: target,
         limits: AppLimits::default(),
+        secret_requests: None,
         deadline: tokio::time::Instant::now() + Duration::from_secs(5),
     }
 }

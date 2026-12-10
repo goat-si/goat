@@ -2,7 +2,7 @@
 // chat's thread, the provider catalog of its computer for model names and one-reply candidates, the bot's approved
 // backups, and the member bot's pinned machine when the app knows it is away (B3) or still connecting.
 import { useAtomValue } from "@effect/atom-react";
-import type { PolicyModelSelection } from "@goat/client-runtime/goat2/bot-model-policy";
+import type { PolicyModelSelection } from "@goat2/client/bot-model-policy";
 import type { BotProfile, EnvironmentId } from "@goat/contracts";
 import { useMemo, type ReactNode } from "react";
 

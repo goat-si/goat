@@ -23,6 +23,7 @@ import { FAINT, FONT, INK, LINE, Logo, MUTED, text } from "./ui.tsx";
 import { lockedProviderReason, matchesProviderLock, shouldDeferProviderSwitch, type ProviderLock } from "./lock.ts";
 import { useWebT, webT } from "../i18n/index.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
+import { consumeEscape } from "../ui-state/escapeStack.ts";
 import { AnchoredPopup } from "../popup/AnchoredPopup.tsx";
 import { useProviderOrder } from "./providerOrder.ts";
 import { HintTooltip } from "@v1/hint-tooltip";
@@ -314,7 +315,8 @@ export function ModelChip({ selection: selected, onChange, onSwitchNow = null, l
     const close = (e: MouseEvent) => { const target = e.target as Node; if (!ref.current?.contains(target) && !popupRef.current?.contains(target) && !effortPopupRef.current?.contains(target)) { setOpen(false); setEffortOpen(false); } };
     const onKey = (e: KeyboardEvent) => {
       if (isImeComposingEvent(e)) return;
-      if (e.key === "Escape") { if (effortOpen) { setEffortOpen(false); if (effortRef.current?.disabled && applying) restoreEffortFocus.current = true; else effortRef.current?.focus(); } else setOpen(false); return; }
+      // Escape stack tier 3 (ui-state/escapeStack.ts): the Escape that closes the picker never also stops the turn.
+      if (e.key === "Escape") { consumeEscape(e); if (effortOpen) { setEffortOpen(false); if (effortRef.current?.disabled && applying) restoreEffortFocus.current = true; else effortRef.current?.focus(); } else setOpen(false); return; }
       if (effortOpen) return;
       if ((e.key !== "ArrowDown" && e.key !== "ArrowUp") || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
       // Search is not auto-focused on open; let ArrowDown/ArrowUp from the trigger (or body) enter the pickable model list.

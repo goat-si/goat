@@ -561,7 +561,11 @@ impl Host {
                 ),
                 usage_ledger,
                 diagnostics,
-                engine_groups_hook: Mutex::new(EngineGroupsNotifier { hook: None, seq: 0 }),
+                engine_groups_hook: Mutex::new(EngineGroupsNotifier {
+                    hook: None,
+                    seq: 0,
+                    wake: Arc::default(),
+                }),
                 tasks: Mutex::new(Vec::new()),
                 merge_tasks: Mutex::new(Vec::new()),
                 shutdown_lock: tokio::sync::Mutex::new(()),

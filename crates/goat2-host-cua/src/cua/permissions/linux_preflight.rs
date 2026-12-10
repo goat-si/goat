@@ -461,7 +461,102 @@ pub fn evaluate_linux_preflight(snapshot: &LinuxPreflightSnapshot) -> PlatformPr
             );
         }
     }
+    out.linux_session = Some(linux_session_checks(snapshot, &out));
     out
+}
+
+/// The session checks Settings shows, from the same snapshot and blocking code
+/// [evaluate_linux_preflight] decided on. Nothing here needs a driver: a working desktop reads
+/// ready before one is installed, and a driver's own answer (`atspi`, `wayland_enabled`) only
+/// sharpens a check when there is one.
+fn linux_session_checks(
+    snapshot: &LinuxPreflightSnapshot,
+    diag: &PlatformPreflightDiagnostics,
+) -> goat2_contracts::ComputerUseLinuxSession {
+    use goat2_contracts::{ComputerUseDisplayServer as Ds, ComputerUseProbeStatus as St};
+    let set = |v: &Option<String>| v.as_deref().is_some_and(|v| !v.trim().is_empty());
+    let has_wayland = set(&snapshot.wayland_display)
+        || set(&snapshot.swaysock)
+        || set(&snapshot.hyprland_instance_signature)
+        || set(&snapshot.niri_socket);
+    let has_x11 = set(&snapshot.display);
+    let x11_session = snapshot
+        .xdg_session_type
+        .as_deref()
+        .is_some_and(|s| s.trim().eq_ignore_ascii_case("x11"));
+    let display_server = match (has_wayland && !(x11_session && has_x11), has_x11) {
+        (true, true) => Ds::Xwayland,
+        (true, false) => Ds::Wayland,
+        (false, true) => Ds::X11,
+        (false, false) => Ds::Headless,
+    };
+    if display_server == Ds::Headless {
+        return goat2_contracts::ComputerUseLinuxSession {
+            display_server,
+            session: St::Unavailable,
+            atspi: St::Unavailable,
+            capture: St::Unavailable,
+            input: St::Unavailable,
+            uinput_writable: snapshot.uinput_writable,
+        };
+    }
+    let session = match diag.blocking_code {
+        Some("no_display") => St::Unavailable,
+        Some(
+            "display_unavailable"
+            | "dbus_session_unavailable"
+            | "xdg_runtime_dir_invalid"
+            | "wayland_session_unsupported",
+        ) => St::ActionNeeded,
+        // The rest (a driver's disabled Wayland backend) belongs to the driver, not the session.
+        _ => St::Ready,
+    };
+    let atspi = if snapshot.dbus_session_bus_present == Some(false) {
+        St::Unavailable
+    } else if snapshot.a11y_enabled == Some(false) || snapshot.atspi_ok == Some(false) {
+        St::ActionNeeded
+    } else if snapshot.a11y_enabled == Some(true) || snapshot.atspi_ok == Some(true) {
+        St::Ready
+    } else {
+        St::Waiting
+    };
+    let gnome_50_plus = display_server == Ds::Wayland
+        && snapshot
+            .xdg_current_desktop
+            .as_deref()
+            .is_some_and(|d| d.to_ascii_lowercase().contains("gnome"))
+        && snapshot.gnome_shell_major.is_some_and(|v| v >= 50);
+    let capture = if gnome_50_plus {
+        St::Unavailable
+    } else if display_server == Ds::Wayland && snapshot.wayland_enabled == Some(false) {
+        St::ActionNeeded
+    } else if display_server == Ds::X11 {
+        if snapshot.is_xvfb == Some(true) {
+            St::Limited
+        } else {
+            St::Ready
+        }
+    } else {
+        // Wayland and XWayland sessions capture through the desktop portal, which asks once.
+        St::Waiting
+    };
+    let input = if snapshot.uinput_writable == Some(true) {
+        St::Ready
+    } else if display_server == Ds::Wayland {
+        // libei through the desktop portal, which asks once; /dev/uinput is not used.
+        St::Waiting
+    } else {
+        // X11 input without /dev/uinput: foreground-only, still usable.
+        St::Limited
+    };
+    goat2_contracts::ComputerUseLinuxSession {
+        display_server,
+        session,
+        atspi,
+        capture,
+        input,
+        uinput_writable: snapshot.uinput_writable,
+    }
 }
 
 /// The session-level part of the Linux preflight, read from an environment list alone: no display
@@ -676,3 +771,7 @@ pub fn probe_linux_preflight_with_status(
         gdbus_available,
     )
 }
+
+#[cfg(test)]
+#[path = "linux_session_tests.rs"]
+mod session_tests;
