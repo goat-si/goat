@@ -113,7 +113,7 @@ impl OrderedProgressQueue {
         if self
             .tx
             .lock()
-            .unwrap()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .as_ref()
             .is_none_or(|tx| tx.try_send((seq, message)).is_err())
         {
@@ -123,7 +123,11 @@ impl OrderedProgressQueue {
 
     async fn flush(&self, max_wait: std::time::Duration) {
         // Closing the sender signals the single drainer task to exit once queued items drain.
-        let _ = self.tx.lock().unwrap().take();
+        let _ = self
+            .tx
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
         let Some(mut handle) = self.handle.lock().await.take() else {
             return;
         };
@@ -335,7 +339,10 @@ impl GoatCallPort for ServiceGoatCallPort {
 
     async fn notify(&self, seq: u32, message: String) {
         {
-            let mut list = self.notifications.lock().unwrap();
+            let mut list = self
+                .notifications
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if list.len() < 32 {
                 list.push(message.clone());
             }
@@ -375,7 +382,10 @@ impl GoatCallPort for ServiceGoatCallPort {
 
         let inner_args_summary = self.format_inner_args_summary(&args);
         let (call_idx, start_snapshot, start_total) = {
-            let mut calls = self.recorded_calls.lock().expect("recorded_calls");
+            let mut calls = self
+                .recorded_calls
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let idx = calls.len();
             calls.push(goat2_contracts::CodeRunInnerCall {
                 path: canonical_path.to_owned(),
@@ -532,7 +542,10 @@ impl GoatCallPort for ServiceGoatCallPort {
             ),
         };
         let (done_snapshot, done_total) = {
-            let mut calls = self.recorded_calls.lock().expect("recorded_calls");
+            let mut calls = self
+                .recorded_calls
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Some(record) = calls.get_mut(call_idx) {
                 record.status = status.to_owned();
                 record.duration_ms = Some(serde_json::Number::from(elapsed_ms));
@@ -749,7 +762,11 @@ pub(super) async fn execute_code_run(
                 res.unknown_outcome,
             ),
             Err(error) => {
-                let (status, code, message) = if !landed_calls.lock().unwrap().is_empty() {
+                let (status, code, message) = if !landed_calls
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .is_empty()
+                {
                     (
                         "failed",
                         "unknown_outcome",
@@ -794,11 +811,26 @@ pub(super) async fn execute_code_run(
             .progress_queue
             .as_ref()
             .is_some_and(|q| q.dropped.load(Ordering::Acquire))
-        || (!has_progress_sink && echo_notification_tail(&port.notifications.lock().unwrap()).1);
+        || (!has_progress_sink
+            && echo_notification_tail(
+                &port
+                    .notifications
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+            )
+            .1);
 
-    let possibly_landed: Vec<u64> = landed_calls.lock().unwrap().iter().copied().collect();
+    let possibly_landed: Vec<u64> = landed_calls
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .copied()
+        .collect();
     let (recorded_calls_snapshot, recorded_total) = {
-        let mut calls = port.recorded_calls.lock().expect("recorded_calls");
+        let mut calls = port
+            .recorded_calls
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         // Mark any in-flight calls interrupted by deadline/stop/abort as stopped so a finished
         // timeline row never displays a permanent spinner.
         for call in calls.iter_mut() {
@@ -1013,7 +1045,11 @@ pub(super) async fn execute_code_run(
         value["value"] = res_val.clone();
     }
     if !has_progress_sink {
-        let notifications = port.notifications.lock().unwrap().clone();
+        let notifications = port
+            .notifications
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
         if !notifications.is_empty() {
             let (tail, trimmed) = echo_notification_tail(&notifications);
             if trimmed && !truncated_flags.contains(&"notifications") {

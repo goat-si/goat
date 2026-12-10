@@ -1,17 +1,11 @@
 import { isProviderDriverKind } from "@goat/contracts";
-import { acpRegistryClient } from "@goat/provider-acp-registry/client";
-import { makeProviderClientRegistry } from "@goat/provider-core/client";
-import { cursorClient, cursorCloudClient } from "@goat/provider-cursor/client";
-import { devinCloudClient } from "@goat/provider-devin-cloud/client";
-import { claudeCloudClient } from "@goat/provider-claude-cloud/client";
-import { fxClient } from "@goat/provider-fx/client";
-import { grokClient } from "@goat/provider-grok/client";
-import { museClient } from "@goat/provider-muse/client";
-import { openCodeClient } from "@goat/provider-opencode/client";
-import { piClient } from "@goat/provider-pi/client";
-import { omoClient } from "@goat/provider-pi/omo/client";
+import {
+  acpRegistryClient, makeProviderClientRegistry, cursorClient, cursorCloudClient,
+  devinCloudClient, claudeCloudClient, fxClient, grokClient, museClient,
+  openCodeClient, piClient, omoClient, type ProviderClientMeta,
+} from "@goat2/client/provider-meta";
 
-const providerClients = makeProviderClientRegistry([
+const providerClients = makeProviderClientRegistry<ProviderClientMeta>([
   cursorClient,
   cursorCloudClient,
   claudeCloudClient,

@@ -8,8 +8,6 @@ import { useEffect, useEffectEvent, useRef } from "react";
  * is focused again.
  */
 export function useTerminalExitNavigation(target: {
-  /** The thread lens keeps an exited terminal on screen (MUX-4): exits do not navigate. */
-  readonly disabled?: boolean;
   readonly environmentId: string;
   readonly threadId: string;
   readonly readFallbackTerminalId: () => string | null;
@@ -54,7 +52,6 @@ export function useTerminalExitNavigation(target: {
 
   return {
     exited: () => {
-      if (target.disabled === true) return;
       if (navigation.isFocused()) {
         navigateAway();
         return;

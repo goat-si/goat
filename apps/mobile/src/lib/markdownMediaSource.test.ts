@@ -16,7 +16,7 @@ describe("mobile Markdown draft media", () => {
         resource: {
           _tag: "draft-workspace-file",
           cwd: "/project/docs",
-          path: `/project/docs/./${name}`,
+          path: `/project/docs/${name}`,
         },
       });
     }
@@ -37,5 +37,40 @@ describe("mobile Markdown draft media", () => {
     });
     expect(resolveMobileMarkdownMediaSource("javascript:alert(1)", input)).toBeNull();
     expect(resolveMobileMarkdownMediaSource("image.png", { threadId: undefined })).toBeNull();
+  });
+
+  it("expands home paths and strips hostOnly on absolute media resolved from external docs", () => {
+    const threadId = ThreadId.make("markdown-thread");
+    const homeMedia = resolveMobileMarkdownMediaSource("~/Developer/iosforge/shot.png", {
+      threadId,
+      workspaceRoot: "/Users/alex/repo",
+    });
+    expect(homeMedia).toMatchObject({
+      access: "environment",
+      resource: {
+        _tag: "media-file",
+        threadId,
+        path: "/Users/alex/Developer/iosforge/shot.png",
+      },
+    });
+
+    const externalDocRelative = resolveMobileMarkdownMediaSource("shot.png", {
+      threadId,
+      workspaceRoot: "/Users/alex/.gestalt",
+    });
+    expect(externalDocRelative).toMatchObject({
+      access: "environment",
+      resource: {
+        _tag: "media-file",
+        threadId,
+        path: "/Users/alex/.gestalt/shot.png",
+      },
+    });
+    if (
+      externalDocRelative?.access === "environment" &&
+      externalDocRelative.resource._tag === "media-file"
+    ) {
+      expect("hostOnly" in externalDocRelative.resource).toBe(false);
+    }
   });
 });

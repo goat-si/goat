@@ -148,7 +148,14 @@ pub struct CircuitOpenError {
 impl CircuitOpenError {
     /// Serialize this structured rejection into a [`serde_json::Value`].
     pub fn to_json_value(&self) -> Value {
-        serde_json::to_value(self).expect("CircuitOpenError serialization cannot fail")
+        serde_json::json!({
+            "code": self.code,
+            "provider": self.provider,
+            "tool": self.tool,
+            "retry_after_ms": self.retry_after_ms,
+            "failure_count": self.failure_count,
+            "state": self.state,
+        })
     }
 }
 
@@ -262,7 +269,11 @@ impl McpCircuitBreaker {
     /// Create a circuit breaker with a validated [`CircuitBreakerConfig`].
     pub fn new(config: CircuitBreakerConfig) -> Result<Self, CircuitBreakerConfigError> {
         config.validate()?;
-        Ok(Self {
+        Ok(Self::from_config(config))
+    }
+
+    fn from_config(config: CircuitBreakerConfig) -> Self {
+        Self {
             inner: Arc::new(BreakerInner {
                 config,
                 table: Mutex::new(BreakerTable {
@@ -271,12 +282,12 @@ impl McpCircuitBreaker {
                     rejections: 0,
                 }),
             }),
-        })
+        }
     }
 
     /// Create a circuit breaker with [`CircuitBreakerConfig::default`].
     pub fn with_default_config() -> Self {
-        Self::new(CircuitBreakerConfig::default()).expect("default config is always valid")
+        Self::from_config(CircuitBreakerConfig::default())
     }
 
     /// Return the immutable configuration of this breaker.

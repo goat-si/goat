@@ -1009,3 +1009,72 @@ fn poisoned_asset_index_returns_storage_error() {
         Err(AssetError::Storage)
     ));
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn http_if_none_match_returns_304_with_zero_body_reads_and_svg_gets_xml_csp() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(dir.path()).unwrap();
+    let repo = base.join("repo");
+    let external = base.join(".gestalt");
+    let data_dir = base.join("goat2-data");
+    std::fs::create_dir_all(&repo).unwrap();
+    std::fs::create_dir_all(&external).unwrap();
+    std::fs::create_dir_all(&data_dir).unwrap();
+    let svg_path = external.join("diagram.svg");
+    std::fs::write(
+        &svg_path,
+        b"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"10\"></svg>",
+    )
+    .unwrap();
+
+    let (store, _) = crate::store::LaneAStore::open(&data_dir).unwrap();
+    let store: Arc<dyn crate::store::ThreadStore> = Arc::new(store);
+    let thread = ThreadId::new("thr-304-svg");
+    create_test_thread(&*store, &thread, "svg", repo.to_str().unwrap());
+    let assets = Arc::new(AssetService::new(
+        data_dir.join("threads"),
+        store,
+        Some(data_dir.clone()),
+    ));
+    let url = assets
+        .mint_workspace_asset(
+            repo.to_str().unwrap(),
+            svg_path.to_str().unwrap(),
+            Some(&thread),
+        )
+        .unwrap();
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let assets_for_router = assets.clone();
+    let server = tokio::spawn(async move {
+        axum::serve(listener, router(assets_for_router))
+            .await
+            .unwrap();
+    });
+    let client = reqwest::Client::new();
+    let full_url = format!("http://{addr}{}", url.relative_url);
+
+    let res = client.get(&full_url).send().await.unwrap();
+    assert_eq!(res.status(), 200);
+    assert_eq!(res.headers()["content-type"], "image/svg+xml");
+    assert_eq!(res.headers()["x-content-type-options"], "nosniff");
+    assert_eq!(res.headers()["content-security-policy"], XML_CSP);
+    let etag = res.headers()["etag"].to_str().unwrap().to_owned();
+    let _ = res.bytes().await.unwrap();
+
+    // Conditional GET with matching If-None-Match returns 304 without reading file body.
+    assets.reset_test_body_bytes_read();
+    let cached = client
+        .get(&full_url)
+        .header("if-none-match", &etag)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cached.status(), 304);
+    assert_eq!(cached.headers()["etag"], etag.as_str());
+    assert_eq!(cached.headers()["access-control-allow-origin"], "*");
+    assert_eq!(assets.test_body_bytes_read(), 0);
+    server.abort();
+}

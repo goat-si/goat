@@ -25,6 +25,7 @@ impl AssetService {
             remote_reader: std::sync::OnceLock::new(),
             index_lock: Mutex::new(()),
             workspace_reads: std::sync::atomic::AtomicUsize::new(0),
+            remote_reads: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
             test_body_bytes_read: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         }

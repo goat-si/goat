@@ -24,7 +24,7 @@ impl TerminalService {
         let _guard = self
             .sessions_file_lock
             .lock()
-            .expect("terminal sessions file");
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let path = self.sessions_file();
         match std::fs::read(&path) {
             Ok(bytes) => match serde_json::from_slice::<Vec<PersistedTerminal>>(&bytes) {
@@ -72,7 +72,7 @@ impl TerminalService {
         let _guard = self
             .sessions_file_lock
             .lock()
-            .expect("terminal sessions file");
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut entries = self.read_persisted_sessions_locked();
         let entry = PersistedTerminal {
             address: info.address.clone(),
@@ -94,7 +94,7 @@ impl TerminalService {
         let _guard = self
             .sessions_file_lock
             .lock()
-            .expect("terminal sessions file");
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let path = self.sessions_file();
         if !path.exists() {
             return;
@@ -111,7 +111,7 @@ impl TerminalService {
         let _guard = self
             .sessions_file_lock
             .lock()
-            .expect("terminal sessions file");
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.read_persisted_sessions_locked()
             .into_iter()
             .map(|e| e.address)
@@ -134,7 +134,7 @@ impl TerminalService {
         let _guard = self
             .sessions_file_lock
             .lock()
-            .expect("terminal sessions file");
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let kept_set: HashSet<&str> = kept.iter().map(|t| t.address.as_str()).collect();
         let mut entries = self.read_persisted_sessions_locked();
         entries.retain(|e| {
@@ -273,13 +273,16 @@ impl TerminalService {
         let forgotten = self
             .registry
             .lock()
-            .expect("registry")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .forget_where(|attached| {
                 !is_live_thread(&attached.thread_id)
                     || is_missing_managed_worktree(&attached.cwd, &managed_worktrees_root)
             });
         if !forgotten.is_empty() {
-            let mut gens = self.generations.lock().expect("generations");
+            let mut gens = self
+                .generations
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             for address in &forgotten {
                 gens.remove(address);
             }

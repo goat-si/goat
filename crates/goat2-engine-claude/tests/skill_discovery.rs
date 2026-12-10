@@ -5,9 +5,13 @@ use std::path::{Path, PathBuf};
 struct Fixture(PathBuf);
 impl Fixture {
     fn new() -> Self {
-        let root = PathBuf::from(std::env::var_os("HOME").unwrap())
-            .join(".cache/goat2/scratch/pc-claude")
-            .join(uuid::Uuid::new_v4().to_string());
+        let root = PathBuf::from(
+            std::env::var_os("HOME")
+                .or_else(|| std::env::var_os("USERPROFILE"))
+                .expect("home directory is required for scratch fixtures"),
+        )
+        .join(".cache/goat2/scratch/pc-claude")
+        .join(uuid::Uuid::new_v4().to_string());
         fs::create_dir_all(&root).unwrap();
         Self(root)
     }
@@ -107,7 +111,7 @@ fn plugins_are_scoped_and_declared_paths_cannot_escape_install() {
         "config/settings.json",
         r#"{"enabledPlugins":{"demo@market":true}}"#,
     );
-    f.put("config/plugins/installed_plugins.json", &format!(r#"{{"plugins":{{"demo@market":[{{"scope":"project","projectPath":"{}","installPath":"{}"}}]}}}}"#, f.0.join("project").display(), f.0.join("plugin").display()));
+    f.put("config/plugins/installed_plugins.json", &format!(r#"{{"plugins":{{"demo@market":[{{"scope":"project","projectPath":"{}","installPath":"{}"}}]}}}}"#, f.0.join("project").to_string_lossy().replace(r"\", r"\\"), f.0.join("plugin").to_string_lossy().replace(r"\", r"\\")));
     f.put(
         "plugin/.claude-plugin/plugin.json",
         r#"{"name":"demo","skills":["../outside"]}"#,
@@ -133,7 +137,7 @@ fn inline_plugins_override_installed_and_managed_locks_inline() {
         "config/plugins/installed_plugins.json",
         &format!(
             r#"{{"plugins":{{"demo@market":[{{"scope":"user","installPath":"{}"}}]}}}}"#,
-            f.0.join("installed").display()
+            f.0.join("installed").to_string_lossy().replace(r"\", r"\\")
         ),
     );
     f.put("inline/.claude-plugin/plugin.json", r#"{"name":"demo"}"#);
@@ -174,7 +178,7 @@ fn linked_worktrees_share_project_plugins_only_with_valid_backlinks() {
         "config/settings.json",
         r#"{"enabledPlugins":{"demo@market":true}}"#,
     );
-    f.put("config/plugins/installed_plugins.json", &format!(r#"{{"plugins":{{"demo@market":[{{"scope":"project","projectPath":"{}","installPath":"{}"}}]}}}}"#, f.0.join("w1").display(), f.0.join("plugin").display()));
+    f.put("config/plugins/installed_plugins.json", &format!(r#"{{"plugins":{{"demo@market":[{{"scope":"project","projectPath":"{}","installPath":"{}"}}]}}}}"#, f.0.join("w1").to_string_lossy().replace(r"\", r"\\"), f.0.join("plugin").to_string_lossy().replace(r"\", r"\\")));
     f.put("plugin/.claude-plugin/plugin.json", r#"{"name":"demo"}"#);
     skill(&f, "plugin/skills/shared", "body");
     let mut options = f.options();
@@ -259,14 +263,14 @@ fn marketplace_root_override_and_invalid_manifest_are_handled() {
         "config/plugins/installed_plugins.json",
         &format!(
             r#"{{"plugins":{{"demo@market":[{{"scope":"user","installPath":"{}"}}]}}}}"#,
-            f.0.join("plugin").display()
+            f.0.join("plugin").to_string_lossy().replace(r"\", r"\\")
         ),
     );
     f.put(
         "config/plugins/known_marketplaces.json",
         &format!(
             r#"{{"market":{{"installLocation":"{}"}}}}"#,
-            f.0.join("market").display()
+            f.0.join("market").to_string_lossy().replace(r"\", r"\\")
         ),
     );
     f.put(
@@ -320,7 +324,7 @@ fn yaml_frontmatter_handles_block_scalars_repair_and_invalid_documents() {
 fn invalid_override_rejects_whole_settings_file_but_not_its_plugin_environment() {
     let f = Fixture::new();
     skill(&f, "config/skills/a", "body");
-    f.put("config/settings.json", &format!(r#"{{"skillOverrides":{{"a":"off","bad":false}},"env":{{"CLAUDE_CODE_PLUGIN_DIRS":"{}"}}}}"#, f.0.join("plugin").display()));
+    f.put("config/settings.json", &format!(r#"{{"skillOverrides":{{"a":"off","bad":false}},"env":{{"CLAUDE_CODE_PLUGIN_DIRS":"{}"}}}}"#, f.0.join("plugin").to_string_lossy().replace(r"\", r"\\")));
     f.put("plugin/.claude-plugin/plugin.json", r#"{"name":"demo"}"#);
     skill(&f, "plugin/skills/a", "body");
     let result = discover(&f.options());

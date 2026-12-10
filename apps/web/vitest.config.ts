@@ -32,6 +32,7 @@ const COMPILED_UNIT_TESTS = [
   "src/ui-state/shellPolish.test.tsx",
   "src/v1/components/chat/__tests__/visualizeSecurity.test.ts",
   "src/v1/seam/assets/assetUrls.test.tsx",
+  "src/v1/seam/assets/assetUrls.remint.test.tsx",
   "src/v1/seam/components/BranchToolbarBranchSelector.test.tsx",
   "src/v1/seam/components/chat/ComposerVoiceModels.test.tsx",
   "src/v1/seam/components/chat/ExpandedImageDialog.test.tsx",
