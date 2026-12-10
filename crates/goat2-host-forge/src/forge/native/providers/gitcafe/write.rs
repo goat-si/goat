@@ -146,6 +146,7 @@ pub(super) async fn submit_review(
     call: &Call,
     number: u32,
     input: &Map<String, Value>,
+    request_id: &(dyn Fn() -> String + Send + Sync),
 ) -> V1Result<()> {
     if !input
         .get("comments")
@@ -170,7 +171,7 @@ pub(super) async fn submit_review(
         .get("body")
         .and_then(Value::as_str)
         .ok_or_else(read::failed)?;
-    let mut payload = json!({"verdict":verdict,"commitOid":input.get("expectedHeadSha").and_then(Value::as_str).unwrap_or(head),"expectedVersion":version,"requestId":uuid::Uuid::new_v4().to_string()});
+    let mut payload = json!({"verdict":verdict,"commitOid":input.get("expectedHeadSha").and_then(Value::as_str).unwrap_or(head),"expectedVersion":version,"requestId":request_id()});
     if !body.is_empty() {
         payload["body"] = json!(body);
     }
@@ -445,7 +446,7 @@ mod tests {
         };
         let input = json!({"verdict":"comment","body":"","comments":[{"body":"inline"}]});
         assert!(
-            submit_review(&pool, &call, 3, input.as_object().unwrap())
+            submit_review(&pool, &call, 3, input.as_object().unwrap(), &|| "id".into())
                 .await
                 .is_err()
         );

@@ -9,13 +9,25 @@ use crate::forge::{ForgeError, credentials::CredentialIdentity};
 use crate::secrets::SecretValue;
 use async_trait::async_trait;
 use serde_json::{Map, Value, json};
+use std::sync::Arc;
 
 pub(crate) struct GitCafeProvider {
     pool: ClientPool,
+    request_id: Arc<dyn Fn() -> String + Send + Sync>,
 }
 impl GitCafeProvider {
     pub(crate) fn new(pool: ClientPool) -> Self {
-        Self { pool }
+        Self {
+            pool,
+            request_id: Arc::new(|| uuid::Uuid::new_v4().to_string()),
+        }
+    }
+    #[cfg(test)]
+    pub(crate) fn with_request_id(
+        pool: ClientPool,
+        request_id: Arc<dyn Fn() -> String + Send + Sync>,
+    ) -> Self {
+        Self { pool, request_id }
     }
 }
 
@@ -125,7 +137,7 @@ impl V1Provider for GitCafeProvider {
         number: u32,
         input: &Map<String, Value>,
     ) -> V1Result<Option<Value>> {
-        action::run(&self.pool, call, number, input).await
+        action::run(&self.pool, call, number, input, &*self.request_id).await
     }
     async fn update_change_request(
         &self,
@@ -160,7 +172,7 @@ impl V1Provider for GitCafeProvider {
         number: u32,
         input: &Map<String, Value>,
     ) -> V1Result<()> {
-        write::submit_review(&self.pool, call, number, input).await
+        write::submit_review(&self.pool, call, number, input, &*self.request_id).await
     }
     async fn reply_to_thread(
         &self,
@@ -221,6 +233,49 @@ impl V1Provider for GitCafeProvider {
 mod tests {
     use super::*;
     use crate::forge::native::ForgeHttpConfig;
+    use crate::forge::native::providers::v1_bridge::Clock;
+    use crate::forge::native::replay::{ContractFixture, ReplayServer};
+
+    #[tokio::test]
+    async fn recorded_merge_and_review_use_injected_request_id() {
+        for (text, merge) in [
+            (include_str!("fixtures/pr-run-action-merge.json"), true),
+            (
+                include_str!("fixtures/pr-submit-review-success.json"),
+                false,
+            ),
+        ] {
+            let fixture = ContractFixture::parse(text).unwrap();
+            let server = ReplayServer::start(fixture.exchanges, "test-token").await;
+            let pool = ClientPool::new(ForgeHttpConfig {
+                read_retries: 0,
+                system_proxy: false,
+                ..ForgeHttpConfig::default()
+            })
+            .with_transport(server.origin());
+            let provider = GitCafeProvider::with_request_id(
+                pool,
+                Arc::new(|| "40404040-4040-4040-8040-404040404040".into()),
+            );
+            let call = Call {
+                cwd: "/repo".into(),
+                host: "git.cafe".into(),
+                repository: "acme/web".into(),
+                origin: "https://git.cafe".into(),
+                token: SecretValue::new("test-token"),
+                identity: None,
+                fence: None,
+                clock: Clock::default(),
+            };
+            let input = fixture.rpc.params.as_object().unwrap();
+            if merge {
+                assert_eq!(provider.run_action(&call, 7, input).await.unwrap(), None);
+            } else {
+                provider.submit_review(&call, 7, input).await.unwrap();
+            }
+            server.finish().unwrap();
+        }
+    }
 
     #[test]
     fn capabilities_optional_members_and_failure_mapping_match_driver() {

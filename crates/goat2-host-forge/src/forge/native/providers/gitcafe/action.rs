@@ -43,6 +43,7 @@ async fn stack_action(
     number: u32,
     input: &Map<String, Value>,
     action: &str,
+    request_id: &(dyn Fn() -> String + Send + Sync),
 ) -> V1Result<()> {
     let land = action == "merge";
     if !land && action != "update-branch" {
@@ -86,8 +87,7 @@ async fn stack_action(
     let base =
         super::admission::repository_path(&call.host, &call.repository).ok_or_else(read::failed)?;
     let stack_number = stack["number"].as_u64().ok_or_else(read::failed)?;
-    let mut body =
-        json!({"expectedRevision":stack["revision"],"requestId":uuid::Uuid::new_v4().to_string()});
+    let mut body = json!({"expectedRevision":stack["revision"],"requestId":request_id()});
     if land {
         body["throughPullRequestNumber"] = json!(number);
         body["strategy"] = input.get("mergeMethod").cloned().unwrap_or(json!("merge"));
@@ -121,6 +121,7 @@ async fn merge(
     call: &Call,
     number: u32,
     input: &Map<String, Value>,
+    request_id: &(dyn Fn() -> String + Send + Sync),
 ) -> V1Result<()> {
     let pull = read::pull(pool, call, number).await?;
     if pull["state"] == "merged" {
@@ -153,7 +154,7 @@ async fn merge(
     }
     .ok_or_else(read::failed)?;
     let head = pull["headOid"].as_str().ok_or_else(read::failed)?;
-    let response=http::request(pool,call,ForgeMethod::Post,&format!("{}/merge",read::pull_path(call,number)?),Some(json!({"requestId":uuid::Uuid::new_v4().to_string(),"expectedVersion":pull["version"],"headOid":input.get("headSha").and_then(Value::as_str).unwrap_or(head),"baseOid":base_oid,"strategy":input.get("mergeMethod").cloned().unwrap_or(json!("merge"))}))).await?;
+    let response=http::request(pool,call,ForgeMethod::Post,&format!("{}/merge",read::pull_path(call,number)?),Some(json!({"requestId":request_id(),"expectedVersion":pull["version"],"headOid":input.get("headSha").and_then(Value::as_str).unwrap_or(head),"baseOid":base_oid,"strategy":input.get("mergeMethod").cloned().unwrap_or(json!("merge"))}))).await?;
     if !response["id"].is_string()
         || !matches!(response["state"].as_str(), Some("accepted" | "completed"))
         || response.get("reason").is_some_and(|v| !v.is_string())
@@ -169,17 +170,18 @@ pub(super) async fn run(
     call: &Call,
     number: u32,
     input: &Map<String, Value>,
+    request_id: &(dyn Fn() -> String + Send + Sync),
 ) -> V1Result<Option<Value>> {
     let action = input
         .get("action")
         .and_then(Value::as_str)
         .ok_or_else(read::failed)?;
     if input.contains_key("stackNumber") {
-        stack_action(pool, call, number, input, action).await?;
+        stack_action(pool, call, number, input, action, request_id).await?;
         return Ok(None);
     }
     if action == "merge" {
-        merge(pool, call, number, input).await?;
+        merge(pool, call, number, input, request_id).await?;
         return Ok(None);
     }
     if !matches!(action, "ready" | "draft" | "close" | "reopen") {
@@ -264,7 +266,7 @@ mod tests {
             clock: Clock::default(),
         };
         let input = json!({"action":"close"});
-        let result = run(&pool, &call, 3, input.as_object().unwrap())
+        let result = run(&pool, &call, 3, input.as_object().unwrap(), &|| "id".into())
             .await
             .unwrap()
             .unwrap();
