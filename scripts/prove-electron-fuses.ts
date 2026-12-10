@@ -39,6 +39,8 @@ export interface ProofRun {
   readonly stdout: string;
   readonly stderr: string;
   readonly timedOut: boolean;
+  /** The binary could not be started at all (never counts as a refusal). */
+  readonly spawnError?: string;
 }
 
 export interface ProofCase {
@@ -55,6 +57,7 @@ const mainSource = (mark: string): string =>
   "process.stdout.write(" + JSON.stringify(mark + "\n") + ", () => app.exit(0));\n";
 
 function describeRun(run: ProofRun): string {
+  if (run.spawnError !== undefined) return "spawn failed: " + run.spawnError;
   const marks = [APP_MARK, NODE_MARK, TAMPER_MARK, INJECT_MARK].filter((m) => run.stdout.includes(m));
   const exit = run.timedOut ? "timed out" : run.signal !== null ? "signal " + run.signal : "exit " + String(run.status);
   const inspector = /Debugger listening/u.test(run.stderr) ? ", inspector opened" : "";
@@ -82,9 +85,14 @@ export const EXPECTATIONS = {
     })) as Expect,
   },
   refused: {
-    text: "refused: no app code runs (" + TAMPER_MARK + " absent), non-zero exit or signal",
+    text: "refused: the binary started, no app code ran (" + TAMPER_MARK + " absent), non-zero exit or signal",
     check: ((r) => ({
-      ok: !r.timedOut && !r.stdout.includes(TAMPER_MARK) && !r.stdout.includes(APP_MARK) && (r.status !== 0 || r.signal !== null),
+      ok:
+        r.spawnError === undefined &&
+        !r.timedOut &&
+        !r.stdout.includes(TAMPER_MARK) &&
+        !r.stdout.includes(APP_MARK) &&
+        ((r.status !== null && r.status !== 0) || r.signal !== null),
       observed: describeRun(r),
     })) as Expect,
   },
@@ -114,7 +122,15 @@ function run(exe: string, args: readonly string[], extraEnv: Record<string, stri
   const env: Record<string, string> = { PATH: "/usr/bin:/bin", HOME: process.env.HOME ?? cwd, ...extraEnv };
   const res = spawnSync(exe, [...args], { cwd, env, encoding: "utf8", timeout: 30_000, killSignal: "SIGKILL" });
   const timedOut = res.error !== undefined && (res.error as NodeJS.ErrnoException).code === "ETIMEDOUT";
-  return { status: res.status, signal: res.signal, stdout: res.stdout ?? "", stderr: res.stderr ?? "", timedOut };
+  const spawnError = res.error !== undefined && !timedOut ? res.error.message : undefined;
+  return {
+    status: res.status,
+    signal: res.signal,
+    stdout: res.stdout ?? "",
+    stderr: res.stderr ?? "",
+    timedOut,
+    ...(spawnError !== undefined ? { spawnError } : {}),
+  };
 }
 
 async function makeApp(
@@ -211,6 +227,11 @@ export async function proveElectronFuses(electronApp: string, workDir: string): 
   record("control-inspect", "inspectorOpens", run(control.exe, ["--inspect=0"], {}, work));
   swapAsar(control.resources, "control");
   record("control-tampered", "tamperRuns", run(control.exe, [], {}, work));
+  const controlPayload = await makeApp(electronApp, work, "control-payload", { runAsNode: true, fuses: false });
+  tamperPayload(join(controlPayload.resources, "app.asar"));
+  record("control-tampered-payload", "tamperRuns", run(controlPayload.exe, [], {}, work));
+  const controlLoose = await makeApp(electronApp, work, "control-loose", { runAsNode: true, mark: TAMPER_MARK, asar: false, fuses: false });
+  record("control-loose-app-folder", "tamperRuns", run(controlLoose.exe, [], {}, work));
   return cases;
 }
 

@@ -2512,13 +2512,13 @@ for line in sys.stdin:
     // SIGKILLed host's engine is ended by the app or the next host start. Red before: never recorded.
     #[cfg(unix)]
     assert!(
-        goat2_engine_api::owned_groups::snapshot().contains(&(pid as i32)),
+        goat2_engine_api::owned_groups::pgids().contains(&(pid as i32)),
         "the live speech engine's group is recorded"
     );
     backend.cancel_session("first").await;
     #[cfg(unix)]
     assert!(
-        !goat2_engine_api::owned_groups::snapshot().contains(&(pid as i32)),
+        !goat2_engine_api::owned_groups::pgids().contains(&(pid as i32)),
         "released when the session ends"
     );
     #[cfg(target_os = "linux")]

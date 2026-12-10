@@ -6,15 +6,21 @@
 //! `engineGroups` beside the engine sessions (goat2-host `server.rs`), so the app ends it right
 //! after the host (apps/desktop/src/hostEngineGroups.ts) and the next host start kills it if it is
 //! still there (`kill_leftovers`, identity checked). Process-wide: one host per process.
+//!
+//! Each group carries the identity of its leader (start time + executable, read through the reader
+//! the host installs with [set_identity_reader]) as read at registration, while the leader is still
+//! the caller's unreaped child. It is never read again, so a pid the kernel reuses after the leader
+//! is reaped is never recorded under a stranger's identity (the killers compare it first).
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 type Listener = Arc<dyn Fn() + Send + Sync>;
+type IdentityReader = fn(i32) -> Option<String>;
 
 #[derive(Default)]
 struct Registry {
     next: u64,
-    groups: BTreeMap<u64, i32>,
+    groups: BTreeMap<u64, (i32, Option<String>)>,
     listeners: BTreeMap<u64, Listener>,
 }
 
@@ -23,8 +29,19 @@ fn registry() -> &'static Mutex<Registry> {
     REGISTRY.get_or_init(Mutex::default)
 }
 
+fn identity_reader() -> &'static OnceLock<IdentityReader> {
+    static READER: OnceLock<IdentityReader> = OnceLock::new();
+    &READER
+}
+
+/// Installs the kernel identity reader (the host's `process_identity`); the first one wins.
+pub fn set_identity_reader(reader: IdentityReader) {
+    let _ = identity_reader().set(reader);
+}
+
 fn notify() {
-    // Listeners run outside the lock: they read snapshot() again.
+    // Listeners run outside the lock: they read snapshot() again. They run before register()
+    // returns, so a listener that writes the record makes it durable before the caller goes on.
     let listeners: Vec<Listener> = registry()
         .lock()
         .expect("owned groups")
@@ -68,11 +85,12 @@ pub fn register(pgid: i32) -> Option<OwnedGroup> {
     if pgid <= 1 {
         return None;
     }
+    let identity = identity_reader().get().and_then(|read| read(pgid));
     let id = {
         let mut reg = registry().lock().expect("owned groups");
         reg.next += 1;
         let id = reg.next;
-        reg.groups.insert(id, pgid);
+        reg.groups.insert(id, (pgid, identity));
         id
     };
     notify();
@@ -91,16 +109,22 @@ pub fn register_child(child: &tokio::process::Child) -> Option<OwnedGroup> {
     }
 }
 
-/// The groups recorded now, in registration order, without duplicates.
-pub fn snapshot() -> Vec<i32> {
+/// The groups recorded now with the identity read at registration (`None`: no reader installed,
+/// or the leader was already gone), in registration order, one entry per group.
+pub fn snapshot() -> Vec<(i32, Option<String>)> {
     let reg = registry().lock().expect("owned groups");
-    let mut out: Vec<i32> = Vec::with_capacity(reg.groups.len());
-    for pgid in reg.groups.values() {
-        if !out.contains(pgid) {
-            out.push(*pgid);
+    let mut out: Vec<(i32, Option<String>)> = Vec::with_capacity(reg.groups.len());
+    for (pgid, identity) in reg.groups.values() {
+        if !out.iter().any(|(seen, _)| seen == pgid) {
+            out.push((*pgid, identity.clone()));
         }
     }
     out
+}
+
+/// The process groups recorded now, without identities.
+pub fn pgids() -> Vec<i32> {
+    snapshot().into_iter().map(|(pgid, _)| pgid).collect()
 }
 
 /// Calls `listener` after every change; dropping the subscription stops it.
@@ -144,7 +168,7 @@ mod tests {
         let a = register(910_001).expect("group a");
         let b = register(910_002).expect("group b");
         let again = register(910_001).expect("same group twice");
-        let now = snapshot();
+        let now = pgids();
         assert_eq!(
             now.iter().filter(|g| **g == 910_001).count(),
             1,
@@ -152,14 +176,11 @@ mod tests {
         );
         assert!(now.contains(&910_002));
         drop(a);
-        assert!(
-            snapshot().contains(&910_001),
-            "still held by the second guard"
-        );
+        assert!(pgids().contains(&910_001), "still held by the second guard");
         drop(again);
-        assert!(!snapshot().contains(&910_001));
+        assert!(!pgids().contains(&910_001));
         drop(b);
-        assert!(!snapshot().contains(&910_002));
+        assert!(!pgids().contains(&910_002));
         assert!(
             heard.load(Ordering::SeqCst) >= 6,
             "every register and drop notified"

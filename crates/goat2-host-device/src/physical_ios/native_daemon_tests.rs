@@ -1565,7 +1565,7 @@ fn last_daemon_pid(marker: &Path) -> i32 {
 /// next host start kill) for exactly as long as it runs. Red before: never recorded.
 #[tokio::test]
 async fn supervisor_records_the_daemon_group_while_it_runs() {
-    use goat2_engine_api::owned_groups::snapshot;
+    use goat2_engine_api::owned_groups::pgids as snapshot;
     let dir = tempfile::tempdir().unwrap();
     let marker = dir.path().join("starts");
     let exe = write_fake_serve(
