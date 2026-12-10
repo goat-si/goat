@@ -478,7 +478,9 @@ impl FleetUpdater {
             }
         };
         match receiver.wait_for(Option::is_some).await {
-            Ok(found) => found.clone().expect("checked"),
+            Ok(found) => found
+                .clone()
+                .ok_or_else(|| "fleet discovery task stopped without a result".to_owned())?,
             Err(_) => Err("fleet discovery task stopped without a result".to_owned()),
         }
     }
