@@ -45,3 +45,49 @@ async fn recorded_helper_contracts() {
         failures.join("\n")
     );
 }
+
+#[tokio::test]
+async fn bitbucket_api_token_uses_basic_authorization() {
+    use super::super::super::replay::run_contract;
+    use super::replay_support::{
+        TOKEN, admitted_from, authority_of, fill_host, normalize_synced_at, unfill_host,
+    };
+    use base64::Engine as _;
+
+    let fixture = ContractFixture::load("bitbucket/pr-get-success-api-token.json");
+    let context = NativeContext {
+        http: ForgeHttpConfig {
+            read_retries: 0,
+            system_proxy: false,
+            ..Default::default()
+        },
+    };
+    let received = run_contract(&fixture, TOKEN, |target| async move {
+        // Use Bitbucket's test-only trusted-host/API-base constructor when that lane supplies it.
+        let backend = backend(Bitbucket::new(&context));
+        let authority = authority_of(&target.origin);
+        let mut params = target.params;
+        fill_host(&mut params, &authority);
+        let admitted = admitted_from(&params)?;
+        params
+            .as_object_mut()
+            .expect("fixture params object")
+            .remove("credential");
+        let mut result = backend.rpc("pr.get", params, &admitted).await?;
+        normalize_synced_at(&mut result);
+        unfill_host(&mut result, &authority);
+        Ok(result)
+    })
+    .await
+    .expect("replay API-token fixture");
+    let expected = format!(
+        "Basic {}",
+        base64::engine::general_purpose::STANDARD.encode(format!("person@example.test:{TOKEN}"))
+    );
+    assert!(!received.is_empty());
+    assert!(
+        received
+            .iter()
+            .all(|request| request.header("authorization") == Some(expected.as_str()))
+    );
+}

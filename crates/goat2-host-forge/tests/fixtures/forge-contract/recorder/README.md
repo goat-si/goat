@@ -12,7 +12,8 @@ The helper uses its source-test v1 resolver and the adjacent workspace resolver 
 records the request and returns the scripted response. A scenario that never reaches the
 server fails instead of writing a misleading HTTP fixture. URL, host, test token and `syncedAt`
 values are replaced with replay placeholders. Basic authorization is omitted because replay
-cannot substitute a token embedded in base64; it needs a separate native assertion.
+cannot substitute a token embedded in base64; the Rust replay test checks Bitbucket API-token
+authorization separately.
 
 Azure recordings use empty settings. All Bitbucket recordings use
 `settings: {trustedHosts: {bitbucket: ["{{host}}"]}}`, a loopback
@@ -23,6 +24,6 @@ loopback settings, not production defaults. PATH is `/nonexistent`. Fixture erro
 only the host-side code; 429 retry timestamps need a separate assertion.
 
 Current matrix: successful `pr.get` and `pr.detail`; `pr.get` against HTTP 401, 403, 404, 429, malformed JSON, and redirects.
-This is a partial matrix: write, paging, API-token authorization assertion, retry-time, and
+This is a partial matrix: write, paging, retry-time, and
 other RPC scenarios still need recording. Native Bitbucket replay also needs the test-only
 trusted-host/API-base constructor from the Bitbucket implementation lane.
