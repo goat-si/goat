@@ -226,9 +226,10 @@ async fn live_private_home_is_redacted_from_exit_errors() {
     let private = run.dir.join("DISTINCT_PRIVATE_HOME_CANARY");
     std::fs::create_dir_all(&private).unwrap();
     let original = std::fs::read_to_string(&run.script).unwrap();
+    let escaped_path = serde_json::to_string(&private.to_string_lossy()).unwrap();
     let script = original.replace(
         "MCP error -32001",
-        &format!("private-path {}", private.display()),
+        &format!("private-path {}", &escaped_path[1..escaped_path.len() - 1]),
     );
     run.script = run.dir.join("private-error.ndjson");
     std::fs::write(&run.script, script).unwrap();
