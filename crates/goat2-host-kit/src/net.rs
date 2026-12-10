@@ -155,6 +155,7 @@ mod tests {
         held_rx
             .recv_timeout(Duration::from_secs(10))
             .expect("the stand-in spawn holds the lock");
+        let (ready_tx, ready_rx) = channel();
         let (done_tx, done_rx) = channel();
         let binder = std::thread::spawn(move || {
             let runtime = tokio::runtime::Builder::new_current_thread()
@@ -162,22 +163,30 @@ mod tests {
                 .build()
                 .unwrap();
             let _entered = runtime.enter();
+            ready_tx.send(()).unwrap();
             let bound = super::bind_exclusive(0)
                 .map(|(listener, _guard)| listener.local_addr().unwrap().port());
-            done_tx.send(()).unwrap();
-            bound
+            done_tx.send(bound).unwrap();
         });
+        ready_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the binder is about to bind");
+        // Without the lock bind_exclusive finishes in about a millisecond.
         assert_eq!(
-            done_rx.recv_timeout(Duration::from_millis(300)),
-            Err(RecvTimeoutError::Timeout),
+            done_rx
+                .recv_timeout(Duration::from_millis(300))
+                .map(|_| ())
+                .unwrap_err(),
+            RecvTimeoutError::Timeout,
             "bind_exclusive made its sockets while a guarded spawn was running"
         );
         release_tx.send(()).unwrap();
         spawner.join().unwrap();
-        let port = binder
-            .join()
-            .unwrap()
+        let port = done_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("bind_exclusive returns once the spawn is done")
             .expect("binds once the spawn is done");
+        binder.join().unwrap();
         assert_ne!(port, 0);
     }
 
