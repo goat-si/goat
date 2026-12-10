@@ -12,7 +12,7 @@
     "result": {
       "number": 7,
       "title": "Pull request 7",
-      "url": "{{origin}}/acme/web/pull/7",
+      "url": "https://ghe.example.com/acme/web/pull/7",
       "baseBranch": "main",
       "headBranch": "feature",
       "headSha": "abc123",
@@ -60,7 +60,7 @@
               "pullRequest": {
                 "number": 7,
                 "title": "Pull request 7",
-                "url": "{{origin}}/acme/web/pull/7",
+                "url": "https://ghe.example.com/acme/web/pull/7",
                 "body": "",
                 "isDraft": false,
                 "mergeable": "MERGEABLE",

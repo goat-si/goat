@@ -204,15 +204,7 @@ pub(crate) async fn rpc_get(cx: &Ctx, params: &Value) -> Result<Value, ForgeErro
     }
     let value = summary_from_pr(pr, key.host).map_err(|e| fixed_failure(&e))?;
     let url = value["url"].as_str().ok_or(ForgeError::Transport)?;
-    // The replay harness substitutes its local origin for an Enterprise host's URLs.
-    #[cfg(test)]
-    let checked_url = url
-        .strip_prefix(&cx.urls.origin)
-        .map(|path| format!("https://{}{path}", key.host))
-        .unwrap_or_else(|| url.to_owned());
-    #[cfg(not(test))]
-    let checked_url = url.to_owned();
-    api::verify_pr_url(key.host, key.repository, key.number, &checked_url)?;
+    api::verify_pr_url(key.host, key.repository, key.number, url)?;
     mapping::to_summary(&key, &value, &cx.now_iso())
 }
 

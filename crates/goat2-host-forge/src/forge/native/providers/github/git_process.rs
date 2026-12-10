@@ -13,6 +13,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use base64::Engine as _;
+use goat2_engine_api::spawn_guard::NoConsoleWindow;
 use tokio::io::AsyncReadExt;
 use zeroize::Zeroizing;
 
@@ -71,7 +72,8 @@ impl CredentialedGit {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
-            .kill_on_drop(true);
+            .kill_on_drop(true)
+            .no_console_window();
         for name in ALLOWED_ENV_VARS {
             if let Some(value) = std::env::var_os(name) {
                 command.env(name, value);
@@ -106,7 +108,8 @@ impl CredentialedGit {
             "GIT_CONFIG_COUNT",
             (self.config.len() + safe.len()).to_string(),
         );
-        let mut child = command.spawn().map_err(|_| GhError::Request)?;
+        let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn())
+            .map_err(|_| GhError::Request)?;
         let mut stdout = child.stdout.take().ok_or(GhError::Request)?;
         let work = async {
             let mut buffer = Vec::new();

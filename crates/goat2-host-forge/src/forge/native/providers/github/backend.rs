@@ -12,6 +12,7 @@ use async_trait::async_trait;
 use futures_util::FutureExt;
 use futures_util::future::BoxFuture;
 use goat2_contracts::PullRequestSummary;
+use goat2_engine_api::spawn_guard::NoConsoleWindow;
 use serde_json::Value;
 
 use super::api::{bind, normalize_destination};
@@ -57,14 +58,18 @@ fn gh_version_probe() -> GhVersionProbe {
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::null())
-                .kill_on_drop(true);
+                .kill_on_drop(true)
+                .no_console_window();
             if let Some(cwd) = cwd.filter(|cwd| cwd.is_dir()) {
                 command.current_dir(cwd);
             }
-            let output = tokio::time::timeout(Duration::from_secs(5), command.output())
-                .await
-                .ok()?
-                .ok()?;
+            let output = tokio::time::timeout(
+                Duration::from_secs(5),
+                goat2_engine_api::spawn_guard::tokio_output(&mut command),
+            )
+            .await
+            .ok()?
+            .ok()?;
             if !output.status.success() {
                 return None;
             }
@@ -89,8 +94,14 @@ fn gh_socket_probe() -> GhSocketProbe {
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::null())
-                .kill_on_drop(true);
-            match tokio::time::timeout(Duration::from_secs(10), command.output()).await {
+                .kill_on_drop(true)
+                .no_console_window();
+            match tokio::time::timeout(
+                Duration::from_secs(10),
+                goat2_engine_api::spawn_guard::tokio_output(&mut command),
+            )
+            .await
+            {
                 Ok(Ok(output)) if output.status.success() => {
                     !String::from_utf8_lossy(&output.stdout).trim().is_empty()
                 }

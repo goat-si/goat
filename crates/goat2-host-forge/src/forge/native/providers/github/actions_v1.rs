@@ -243,14 +243,7 @@ pub(super) async fn run(
         number,
     };
     let url = pr["url"].as_str().ok_or(ForgeError::Transport)?;
-    #[cfg(test)]
-    let checked_url = url
-        .strip_prefix(&cx.urls.origin)
-        .map(|p| format!("https://{host}{p}"))
-        .unwrap_or_else(|| url.to_owned());
-    #[cfg(not(test))]
-    let checked_url = url.to_owned();
-    api::verify_pr_url(host, repository, number, &checked_url)?;
+    api::verify_pr_url(host, repository, number, url)?;
     let mut value = json!({"number":pr["number"],"title":pr["title"],"url":pr["url"],"state":state,"headBranch":pr["headRefName"],"baseBranch":pr["baseRefName"],"isDraft":pr["isDraft"],"updatedAt":pr["updatedAt"]});
     if let Some(author) = pr["author"].as_object()
         && let Some(login) = author

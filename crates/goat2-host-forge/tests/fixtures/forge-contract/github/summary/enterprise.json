@@ -13,7 +13,7 @@
       "host": "ghe.example.com",
       "repository": "acme/web",
       "number": 7,
-      "url": "{{origin}}/acme/web/pull/7",
+      "url": "https://ghe.example.com/acme/web/pull/7",
       "state": "open",
       "title": "Improve things",
       "headBranch": "feature",
@@ -64,7 +64,7 @@
               "pullRequest": {
                 "number": 7,
                 "title": "Improve things",
-                "url": "{{origin}}/acme/web/pull/7",
+                "url": "https://ghe.example.com/acme/web/pull/7",
                 "state": "OPEN",
                 "isDraft": false,
                 "mergeable": "MERGEABLE",
