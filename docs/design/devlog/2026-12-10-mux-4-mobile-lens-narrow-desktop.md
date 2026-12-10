@@ -60,7 +60,14 @@ apps/mobile/src, apps/web/src (no crates, bot or settings).
 - @goat2/client: 105 files, 908 tests. Mobile lens / terminal / workspace / home suites pass; web src/mux 70 tests.
 - Playwright apps/web/e2e/mux-spaces.spec.ts: 6 passed, including the 820px -> 1200px narrow desktop test (strip height
   36px, one visible pane of 3, Ctrl+B overlay, Space roots in localStorage identical before and after).
-- Gates: pnpm check:ratchets (effects 141/141, memo 37/37, render-phase 35/35, v1-seam 201/201, bailouts 0,
+- Independent review (Codex gpt-6.1-terra xhigh), 2 rounds. R1 four P1: the session driver closed an exited lens shell
+  (new keepEnded option in packages/v1/client-runtime terminal.ts), lens views keyed only by terminal id (now thread +
+  terminal), the host-list baseline carried across threads (terminalsRemovedSince), and the + sheet guessing a home
+  path (now the shell runs cd ~/x in the chat's folder). R2 one P1: a keepEnded view reopened an already-exited shell
+  (now only Restart reopens it). All fixed with tests observed failing first where testable.
+- Full suites: web unit + unit-compiled 1011 files pass; mobile 896/897 files pass, the one failure
+  (MobileBotLiveStatusFooter.test.tsx, "Unexpected token 'typeof'") fails the same way on origin/goat2.
+- Gates: pnpm -r typecheck, pnpm check:ratchets (effects 141/141, memo 37/37, render-phase 35/35, v1-seam 201/201, bailouts 0,
   inward 0, client impurity 0), pnpm check:i18n (0 problems), mobile catalogs test, v1-lift.py --check (0 problems),
   check-discipline.ts (0 findings), tsc for mobile and web.
 

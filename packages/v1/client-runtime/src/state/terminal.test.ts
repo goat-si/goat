@@ -221,6 +221,14 @@ it("closes and reports a shell that exits while attached", () => {
   expect(live).toEqual([true, false]);
 });
 
+it("leaves an already-exited shell ended when a keepEnded view visits it (Restart stays explicit)", () => {
+  const { attached, emit, mount, of } = setup({ keepEnded: true });
+  mount(attached);
+  emit({ status: "exited", version: 1 });
+  expect(of("open")).toEqual([]);
+  expect(of("close")).toEqual([]);
+});
+
 it("keeps an exited shell open with its output when the caller shows it ended (thread lens)", () => {
   const { attached, emit, mount, of, exits, live } = setup({ keepEnded: true });
   mount(attached);
