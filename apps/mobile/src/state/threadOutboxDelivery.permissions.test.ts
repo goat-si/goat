@@ -25,6 +25,7 @@ const state = vi.hoisted(() => ({
   interaction: vi.fn(),
   prepare: vi.fn(),
   checkout: vi.fn(),
+  randomHex: vi.fn((_byteLength: number) => "abcd"),
   modelUnavailable: vi.fn(() => false),
   familyMount: vi.fn(() => () => {}),
   threadShells: null as unknown as Atom.Writable<ReadonlyArray<unknown>>,
@@ -111,7 +112,10 @@ vi.mock("./threads", async () => {
 });
 vi.mock("./git", () => ({ gitEnvironment: { preparePullRequestThread: state.checkout } }));
 vi.mock("../lib/modelOptions", () => ({ isModelSelectionUnavailable: state.modelUnavailable }));
-vi.mock("../lib/uuid", () => ({ uuidv4: () => "uuid", randomHex: () => "abcd" }));
+vi.mock("../lib/uuid", () => ({
+  uuidv4: () => "uuid",
+  randomHex: (byteLength: number) => state.randomHex(byteLength),
+}));
 vi.mock("../lib/attachmentUpload", () => ({ prepareTurnAttachments: state.prepare }));
 vi.mock("./thread-outbox", async () => {
   const { createThreadOutboxManager } = await import("./thread-outbox-manager");
@@ -829,6 +833,44 @@ describe("queued task whose launch reply is lost", () => {
     expect(resent.bootstrap.createThread.worktreePath).toBe("/repo/.t3/worktrees/pr-123");
     expect(resent.bootstrap).toEqual(first.bootstrap);
     expect(remaining()).toEqual([]);
+  });
+
+  it("resends a new-worktree task with the worktree branch its lost launch asked for", async () => {
+    // Every random draw differs: only a branch derived from the queued message survives a resend.
+    let draw = 0;
+    state.randomHex.mockImplementation((byteLength: number) => String(++draw).padStart(byteLength * 2, "0"));
+    state.cleanups.push(() => state.randomHex.mockReset().mockReturnValue("abcd"));
+    await loseLaunchReply(queuedTask({ workspaceMode: "worktree", branch: "main" }));
+    await fireRetry();
+
+    // The resend repeats the host command under the same commandId; the host replays it only for the same
+    // arguments and refuses a changed branch with idempotency_conflict.
+    const [first, resent] = state.start.mock.calls.map(([call]) => call.input);
+    expect(state.start).toHaveBeenCalledTimes(2);
+    expect(first.bootstrap.prepareWorktree).toMatchObject({ projectCwd: "/repo", baseBranch: "main" });
+    expect(resent.commandId).toBe(first.commandId);
+    expect(resent.bootstrap).toEqual(first.bootstrap);
+    expect(remaining()).toEqual([]);
+  });
+
+  it("gives two new-worktree tasks different worktree branches", async () => {
+    setOperateGrant("secondary", true);
+    const second = queuedTask({ workspaceMode: "worktree", branch: "main" });
+    await state.manager.enqueue(queuedTask({ workspaceMode: "worktree", branch: "main" }));
+    await runDrain();
+    await state.manager.enqueue({
+      ...second,
+      threadId: ThreadId.make("new-thread-2"),
+      messageId: MessageId.make("message-2"),
+      commandId: CommandId.make("command-2"),
+    });
+    await runDrain();
+
+    const branches = state.start.mock.calls.map(([call]) => call.input.bootstrap.prepareWorktree.branch);
+    expect(branches).toHaveLength(2);
+    expect(branches[0]).toMatch(/^goat\/[0-9a-f]{8}$/);
+    expect(branches[1]).toMatch(/^goat\/[0-9a-f]{8}$/);
+    expect(branches[0]).not.toBe(branches[1]);
   });
 });
 

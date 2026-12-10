@@ -1,7 +1,10 @@
 {
   "hosted.allOfflineSubtitle": "ホストが再接続するまで、スレッド・コード・資格情報はあなたのマシン上に保持されます。",
   "hosted.allOfflineTitle": "GOAT 2 ホストがすべてオフラインです",
+  "hosted.buildLabel": "ビルド",
   "hosted.cancel": "キャンセル",
+  "hosted.checkForUpdatesAction": "アップデートを確認",
+  "hosted.checkingForUpdate": "新しいホストビルドを確認しています...",
   "hosted.connectionDetailsTitle": "ワークスペース接続",
   "hosted.continueLiteMobile": "モバイルライト Web で続ける",
   "hosted.directPathSummary": "GOAT 2 ホストに直接接続しています。",
@@ -53,6 +56,7 @@
   "hosted.pathRelayE2ee": "E2EE リレー",
   "hosted.pathTailnet": "Tailnet",
   "hosted.primaryOfflinePrompt": "{host} はスリープ中です。オンラインのホストに接続してください:",
+  "hosted.reloadToUpdateAction": "再読み込みして更新",
   "hosted.selectHost": "ホストを選択",
   "hosted.sessionRevokedBody": "ホステッドワークスペースのセッションが期限切れまたは失効しました。再度サインインしてください。",
   "hosted.sessionRevokedTitle": "セッション終了",
@@ -60,5 +64,9 @@
   "hosted.signOut": "サインアウト",
   "hosted.switchHostMenuLabel": "アクティブホストを切り替え",
   "hosted.tierGatedBody": "ホステッドブラウザワークスペースは GOAT 2 Ultra に含まれます。GOAT 2 デスクトップアプリからは引き続き直接利用できます。",
-  "hosted.tierGatedTitle": "Web ワークスペースには GOAT 2 Ultra が必要です"
+  "hosted.tierGatedTitle": "Web ワークスペースには GOAT 2 Ultra が必要です",
+  "hosted.upToDateDescription": "最新のホストビルド（{channel} · {commit}）を実行中です。",
+  "hosted.updateAvailableDescription": "新しいホストビルド（{commit}）が公開されました。再読み込みして適用してください。",
+  "hosted.updateAvailableReload": "更新あり · 再読み込み",
+  "hosted.updateCheckFailed": "現在ホストビルドの更新を確認できません。"
 }

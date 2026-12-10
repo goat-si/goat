@@ -150,7 +150,7 @@ describe("Settings > Computer use > Install driver", () => {
     await until(() => expect(container.querySelector("[data-cua-install-driver-done]")).not.toBeNull());
     expect(held.calls.filter((t) => t === "computer_use_permissions").length).toBeGreaterThan(checksBefore);
     expect(installButton(container)).toBeNull();
-    expect(container.querySelector("[data-cua-install-driver-done]")?.textContent).toContain("0.73.1-goat.9");
+    expect(container.querySelector("[data-cua-install-driver-done]")?.textContent).toContain("0.73.1-goat.12");
   });
 
   it("keeps the host's refusal message and lets the person try again", async () => {

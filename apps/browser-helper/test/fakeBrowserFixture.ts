@@ -105,8 +105,8 @@ export class FakePage implements PageLike {
     return true;
   }
 
-  async reload(): Promise<void> {
-    this.actions.push("reload");
+  async reload(_timeoutMs?: number, _signal?: AbortSignal, options?: { readonly ignoreCache?: boolean }): Promise<void> {
+    this.actions.push(options?.ignoreCache === true ? "reload:ignoreCache" : "reload");
     this.docSeq += 1;
   }
 

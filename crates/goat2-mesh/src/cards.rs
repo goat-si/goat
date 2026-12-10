@@ -199,13 +199,15 @@ fn same(a: &ThreadCard, b: &ThreadCard) -> bool {
     *a == b
 }
 
+pub(crate) const DEFAULT_HOT_CARDS: NonZeroUsize = match NonZeroUsize::new(MAX_HOT_CARDS) {
+    Some(value) => value,
+    None => panic!("MAX_HOT_CARDS must be non-zero"),
+};
+
 impl MachineCards {
     /// An empty projection of `machine` holding at most [`MAX_HOT_CARDS`] cards.
     pub fn with_default_cap(machine: MachineRef) -> Self {
-        Self::new(
-            machine,
-            NonZeroUsize::new(MAX_HOT_CARDS).expect("MAX_HOT_CARDS is non-zero"),
-        )
+        Self::new(machine, DEFAULT_HOT_CARDS)
     }
 
     /// An empty projection of `machine` holding at most `cap` cards (the most recently active ones).

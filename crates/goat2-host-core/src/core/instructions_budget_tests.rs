@@ -50,6 +50,7 @@ fn full_ctx(harness: &str) -> SessionInstructionsContext {
         artifacts: false,
         artifacts_skill_path: None,
         memory_block: None,
+        worktree_block: None,
     }
 }
 

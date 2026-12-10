@@ -48,7 +48,7 @@ import {
 import { isPromptStashShortcut } from "./promptStashStore.ts";
 import { LargePasteStrip } from "./LargePasteStrip.tsx";
 import { splitTransferredFiles } from "../../../components/chat/workspaceFileDrop.ts";
-import { splitPastedThreadLinks } from "@goat/client-runtime/thread-link-paste";
+import { splitPastedThreadLinks } from "@goat2/client/thread-link-paste";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { pastedThreadChipAttrs } from "./pastedThreadChips.ts";
 

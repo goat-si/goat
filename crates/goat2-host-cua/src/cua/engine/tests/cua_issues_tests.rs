@@ -750,6 +750,55 @@ async fn background_menu_window_not_key_guidance_is_not_circular() {
     assert_eq!(refusal["recoveryAction"], json!("use_different_tool"));
 }
 
+/// Off macOS a pixel click needs a screenshot whose window position the driver proved
+/// (`target_points::click_at_basis` refuses `stale_reference` without one), so the d017 fake
+/// drivers answer a capture with a 64x64 picture of window 7 and its `window_basis`.
+#[cfg(unix)]
+const D017_PROVEN_SCREENSHOT: &str = r#"
+        if name == "get_window_state" and args.get("include_screenshot"):
+            import base64, struct, zlib
+            def d017_chunk(kind, data):
+                return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xffffffff)
+            d017_rows = b"".join(b"\x00" * 65 for _ in range(64))
+            d017_png = b"\x89PNG\r\n\x1a\n" + d017_chunk(b"IHDR", struct.pack(">IIBBBBB", 64, 64, 8, 0, 0, 0, 0)) + d017_chunk(b"IDAT", zlib.compress(d017_rows)) + d017_chunk(b"IEND", b"")
+            send({"jsonrpc": "2.0", "id": req_id, "result": {
+                "isError": False,
+                "content": [
+                    {"type": "text", "text": "window"},
+                    {"type": "image", "mimeType": "image/png", "data": base64.b64encode(d017_png).decode("ascii")}
+                ],
+                "structuredContent": {
+                    "pid": 42,
+                    "window_id": 7,
+                    "window_title": "Doc",
+                    "snapshot_id": "snap-d017",
+                    "window_bounds": {"x": 0, "y": 0, "width": 64, "height": 64},
+                    "screenshot_width": 64,
+                    "screenshot_height": 64,
+                    "screenshot_scale": 1.0,
+                    "capture_id": "cap-d017",
+                    "window_basis": {"snapshot_id": "basis-d017", "capture_width": 64, "capture_height": 64, "pid": 42, "window_id": 7}
+                }
+            }})
+            handled = True
+"#;
+
+/// Takes the screenshot whose proven basis the d017 pixel clicks count in on Linux. macOS maps
+/// pixels to window points without one, so its path stays as it was.
+#[cfg(unix)]
+async fn d017_prove_pixel_basis_off_mac(engine: &CuaAppEngine) {
+    if cfg!(target_os = "macos") {
+        return;
+    }
+    let mut ctx = bound_ctx();
+    ctx.call_id = 100;
+    let shot = engine
+        .call(ctx, AppMethod::Screenshot, json!({}))
+        .await
+        .expect("screenshot with a proven window basis");
+    assert!(shot.image.is_some(), "the capture delivered its picture");
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn d017_bring_to_front_foreground_lease_promotes_modifier_click_and_clears_on_end_foreground()
@@ -759,15 +808,15 @@ async fn d017_bring_to_front_foreground_lease_promotes_modifier_click_and_clears
         .tempdir_in("/tmp")
         .unwrap();
     let log = dir.path().join("calls.jsonl");
-    let extra = r#"
+    let extra = format!("{D017_PROVEN_SCREENSHOT}{}", r#"
         if name == "bring_to_front":
             send({"jsonrpc":"2.0","id":req_id,"result":ok_result({"effect":"confirmed","activated":True})})
             handled = True
         elif name in ("click", "right_click"):
             send({"jsonrpc":"2.0","id":req_id,"result":ok_result({"effect":"confirmed","delivery_mode":args.get("delivery_mode")})})
             handled = True
-"#;
-    let script = fake_mcp_driver_script(super::super::pin::DRIVER_VERSION, None, &log, extra);
+"#);
+    let script = fake_mcp_driver_script(super::super::pin::DRIVER_VERSION, None, &log, &extra);
     let exe = write_fake_mcp_executable(dir.path(), "d017-driver", &script);
     let launch = DriverLaunch {
         executable: exe,
@@ -789,6 +838,7 @@ async fn d017_bring_to_front_foreground_lease_promotes_modifier_click_and_clears
     )
     .await
     .expect("bind");
+    d017_prove_pixel_basis_off_mac(&engine).await;
 
     let mut ctx = bound_ctx();
     // 1. Before bring_to_front, modifier click stays background.
@@ -910,7 +960,7 @@ async fn d017_unconfirmed_bring_to_front_never_acquires_or_retains_foreground_le
         .tempdir_in("/tmp")
         .unwrap();
     let log = dir.path().join("calls.jsonl");
-    let extra = r#"
+    let extra = format!("{D017_PROVEN_SCREENSHOT}{}", r#"
         if not hasattr(log_event, "_btf_seq"):
             log_event._btf_seq = 0
         if name == "bring_to_front":
@@ -947,8 +997,8 @@ async fn d017_unconfirmed_bring_to_front_never_acquires_or_retains_foreground_le
         elif name == "click":
             send({"jsonrpc":"2.0","id":req_id,"result":ok_result({"effect":"confirmed","delivery_mode":args.get("delivery_mode")})})
             handled = True
-"#;
-    let script = fake_mcp_driver_script(super::super::pin::DRIVER_VERSION, None, &log, extra);
+"#);
+    let script = fake_mcp_driver_script(super::super::pin::DRIVER_VERSION, None, &log, &extra);
     let exe = write_fake_mcp_executable(dir.path(), "d017-unconfirmed-driver", &script);
     let launch = DriverLaunch {
         executable: exe,
@@ -970,6 +1020,7 @@ async fn d017_unconfirmed_bring_to_front_never_acquires_or_retains_foreground_le
     )
     .await
     .expect("bind");
+    d017_prove_pixel_basis_off_mac(&engine).await;
 
     let mut ctx = bound_ctx();
     for step in 1..=9 {

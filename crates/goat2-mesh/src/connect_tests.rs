@@ -103,6 +103,22 @@ async fn a_slot_held_past_5_s_is_freed_for_the_next_dial() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_panic_under_the_gate_lock_does_not_fail_later_dials() {
+    let gate = DialGate::new(1, DIAL_HOLD);
+    let poisoner = gate.clone();
+    let _ = std::thread::spawn(move || {
+        let _held = poisoner.state.lock();
+        panic!("poison the dial gate");
+    })
+    .join();
+    assert!(gate.state.is_poisoned());
+    let slot = gate.admit(DialRank::Direct).await;
+    assert_eq!(gate.in_flight(), 1);
+    drop(slot);
+    assert_eq!(gate.in_flight(), 0);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_waiter_that_gives_up_leaks_no_slot() {
     let gate = DialGate::new(1, DIAL_HOLD);
     let first = gate.admit(DialRank::Direct).await;

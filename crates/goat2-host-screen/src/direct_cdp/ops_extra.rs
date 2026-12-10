@@ -1,0 +1,132 @@
+//! Extra tab operations.
+
+use super::outcome::{dispatched_ok, lost_channel, refused};
+use super::redact::redact_url;
+use super::tab::TabHandle;
+use serde_json::{Map, Value, json};
+use tokio::time::Instant;
+
+const STORAGE_KINDS: [&str; 6] = [
+    "cookies",
+    "local_storage",
+    "session_storage",
+    "indexed_db",
+    "cache_storage",
+    "service_workers",
+];
+const CLEAR_SESSION: &str = include_str!("js/clear_session_storage.js");
+
+fn parse_storage_kinds(raw: Option<&Value>) -> Option<Vec<&str>> {
+    let Some(raw) = raw else {
+        return Some(STORAGE_KINDS.to_vec());
+    };
+    let values = raw.as_array()?;
+    if values.is_empty() || values.len() > STORAGE_KINDS.len() {
+        return None;
+    }
+    let mut kinds = Vec::new();
+    for value in values {
+        let kind = value.as_str()?;
+        if !STORAGE_KINDS.contains(&kind) || kinds.contains(&kind) {
+            return None;
+        }
+        kinds.push(kind);
+    }
+    Some(kinds)
+}
+
+async fn clear_storage(handle: &TabHandle, request: &Map<String, Value>) -> Value {
+    let Some(kinds) = parse_storage_kinds(request.get("storages")) else {
+        return refused("params_not_allowed");
+    };
+    let Some((url, dialog)) = handle.with_tab(|tab| (tab.url.clone(), tab.dialog.is_some())) else {
+        return refused("tab_closed");
+    };
+    if dialog {
+        return refused("unavailable");
+    }
+    if (handle.browser.policy)().refusal(&url).is_some() {
+        return refused("blocked_host");
+    }
+    let Ok(parsed) = url::Url::parse(&url) else {
+        return refused("params_not_allowed");
+    };
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.host().is_none() {
+        return refused("params_not_allowed");
+    }
+    let origin = parsed.origin().ascii_serialization();
+    if Instant::now() >= handle.deadline {
+        return refused("expired");
+    }
+    let storage_types: Vec<&str> = kinds
+        .iter()
+        .filter_map(|kind| match *kind {
+            "session_storage" => None,
+            "indexed_db" => Some("indexeddb"),
+            kind => Some(kind),
+        })
+        .collect();
+    if !storage_types.is_empty()
+        && handle
+            .cdp(
+                "Storage.clearDataForOrigin",
+                json!({"origin": origin, "storageTypes": storage_types.join(",")}),
+            )
+            .await
+            .is_err()
+    {
+        return lost_channel();
+    }
+    if kinds.contains(&"session_storage") {
+        match handle.call_world(CLEAR_SESSION, &[json!(origin)]).await {
+            Ok(Value::Bool(true)) => {}
+            _ => return lost_channel(),
+        }
+    }
+    dispatched_ok(
+        &handle.request_id,
+        Some(json!({"cleared": kinds, "origin": redact_url(&origin)})),
+    )
+}
+
+async fn dialog(handle: &TabHandle, request: &Map<String, Value>) -> Value {
+    let Some(accept) = request.get("accept").and_then(Value::as_bool) else {
+        return refused("params_not_allowed");
+    };
+    if request.get("promptText").is_some_and(|v| !v.is_string()) {
+        return refused("params_not_allowed");
+    }
+    if !handle.with_tab(|tab| tab.dialog.is_some()).unwrap_or(false) {
+        return refused("unavailable");
+    }
+    if Instant::now() >= handle.deadline {
+        return refused("expired");
+    }
+    handle.with_tab(|tab| tab.dialog = None);
+    let mut params = json!({"accept": accept});
+    if accept && let Some(text) = request.get("promptText") {
+        params["promptText"] = text.clone();
+    }
+    if handle
+        .cdp("Page.handleJavaScriptDialog", params)
+        .await
+        .is_err()
+    {
+        return lost_channel();
+    }
+    dispatched_ok(&handle.request_id, None)
+}
+
+pub(crate) async fn run(handle: &TabHandle, op: &str, request: &Map<String, Value>) -> Value {
+    match op {
+        "clear_storage" => clear_storage(handle, request).await,
+        "dialog" => dialog(handle, request).await,
+        "emulate" | "pdf" => super::ops_emulate::run(handle, op, request).await,
+        "evaluate" => super::ops_evaluate::run(handle, request).await,
+        _ => refused("unsupported_op"),
+    }
+}
+
+#[cfg(test)]
+#[path = "ops_extra_tests.rs"]
+mod tests;

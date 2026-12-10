@@ -129,32 +129,30 @@ pub(super) fn plan_l1_consolidation(
         if group.len() <= 1 {
             continue;
         }
-        let winner = group
-            .iter()
-            .copied()
-            .max_by(|&a, &b| {
-                let pa = item_is_pinned(&raw_items, a);
-                let pb = item_is_pinned(&raw_items, b);
-                let (ba, bb) = match (&raw_items[a], &raw_items[b]) {
-                    (FileItem::Bullet(x), FileItem::Bullet(y)) => (x, y),
-                    _ => unreachable!(),
-                };
-                let date_a = ba.dream_date.or_else(|| {
-                    ba.raw_lines
-                        .first()
-                        .and_then(|l| extract_leading_date_tag(strip_bullet_prefix(l.trim())))
-                });
-                let date_b = bb.dream_date.or_else(|| {
-                    bb.raw_lines
-                        .first()
-                        .and_then(|l| extract_leading_date_tag(strip_bullet_prefix(l.trim())))
-                });
-                pa.cmp(&pb)
-                    .then_with(|| (!ba.owned_by_dream).cmp(&(!bb.owned_by_dream)))
-                    .then_with(|| date_a.cmp(&date_b))
-                    .then_with(|| a.cmp(&b))
-            })
-            .expect("group has at least two elements");
+        let Some(winner) = group.iter().copied().max_by(|&a, &b| {
+            let pa = item_is_pinned(&raw_items, a);
+            let pb = item_is_pinned(&raw_items, b);
+            let (ba, bb) = match (&raw_items[a], &raw_items[b]) {
+                (FileItem::Bullet(x), FileItem::Bullet(y)) => (x, y),
+                _ => unreachable!(),
+            };
+            let date_a = ba.dream_date.or_else(|| {
+                ba.raw_lines
+                    .first()
+                    .and_then(|l| extract_leading_date_tag(strip_bullet_prefix(l.trim())))
+            });
+            let date_b = bb.dream_date.or_else(|| {
+                bb.raw_lines
+                    .first()
+                    .and_then(|l| extract_leading_date_tag(strip_bullet_prefix(l.trim())))
+            });
+            pa.cmp(&pb)
+                .then_with(|| (!ba.owned_by_dream).cmp(&(!bb.owned_by_dream)))
+                .then_with(|| date_a.cmp(&date_b))
+                .then_with(|| a.cmp(&b))
+        }) else {
+            continue;
+        };
 
         for idx in group {
             if idx != winner && !item_is_pinned(&raw_items, idx) {

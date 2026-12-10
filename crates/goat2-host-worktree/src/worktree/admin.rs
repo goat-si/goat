@@ -51,7 +51,12 @@ async fn key(git: &Git, cwd: &Path) -> Result<PathBuf, GitCommandError> {
 /// Waits for the repository's admin lock.
 pub async fn lock(git: &Git, cwd: &Path) -> Result<OwnedMutexGuard<()>, GitCommandError> {
     let key = key(git, cwd).await?;
-    let mutex = LOCKS.lock().unwrap().entry(key).or_default().clone();
+    let mutex = LOCKS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .entry(key)
+        .or_default()
+        .clone();
     Ok(mutex.lock_owned().await)
 }
 

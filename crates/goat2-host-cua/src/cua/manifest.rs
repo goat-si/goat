@@ -37,6 +37,17 @@ pub const ALLOWED_TOOLS: &[&str] = &[
     "set_agent_cursor_badge",
 ];
 
+/// Tools only the host itself sends, never for an agent: the production manifest allows them so
+/// the driver admits the host's own call, and the host refuses them on every agent path
+/// (`call_raw`, `call_envelope`). `type_secret` (host secret fill) also needs the per-start host
+/// key, and the driver refuses it inside `run_steps`.
+pub const HOST_ONLY_TOOLS: &[&str] = &["type_secret"];
+
+/// True for a tool in [HOST_ONLY_TOOLS].
+pub fn is_host_only_tool(tool: &str) -> bool {
+    HOST_ONLY_TOOLS.contains(&tool)
+}
+
 /// Every other tool the pinned driver offers, with why GOAT never allows it. Undeclared tools are
 /// refused by the driver too; a test keeps the two lists disjoint and covering the driver's list.
 pub const EXCLUDED_TOOLS: &[(&str, &str)] = &[
@@ -132,6 +143,10 @@ pub const EXCLUDED_TOOLS: &[(&str, &str)] = &[
     (
         "list_sessions",
         "not sent: the host tracks its own cursor session",
+    ),
+    (
+        "move_window_to_current_space",
+        "not sent: GOAT never moves or resizes windows",
     ),
     ("page", "deprecated browser compatibility tool"),
     (
@@ -560,7 +575,18 @@ fn q(s: &str) -> String {
     serde_json::to_string(s).expect("string serialization")
 }
 pub fn capability_manifest(applications: &[AdmittedApp], tools: Option<&[&str]>) -> String {
-    let tools = tools.unwrap_or(ALLOWED_TOOLS);
+    let production: Vec<&str>;
+    let tools = match tools {
+        Some(tools) => tools,
+        None => {
+            production = ALLOWED_TOOLS
+                .iter()
+                .chain(HOST_ONLY_TOOLS)
+                .copied()
+                .collect();
+            &production
+        }
+    };
     let mut lines = vec![
         "# Written by GOAT at each driver start. See ADR-0022.".to_owned(),
         "version: 3".into(),
@@ -684,10 +710,17 @@ mod tests {
         ))
         .unwrap();
         let allowed: BTreeSet<String> = ALLOWED_TOOLS.iter().map(|s| (*s).into()).collect();
+        let host_only: BTreeSet<String> = HOST_ONLY_TOOLS.iter().map(|s| (*s).into()).collect();
         let excluded: BTreeSet<String> = EXCLUDED_TOOLS.iter().map(|(s, _)| (*s).into()).collect();
         assert!(allowed.is_disjoint(&excluded));
+        assert!(host_only.is_disjoint(&allowed));
+        assert!(host_only.is_disjoint(&excluded));
         assert_eq!(
-            allowed.union(&excluded).cloned().collect::<BTreeSet<_>>(),
+            allowed
+                .union(&excluded)
+                .chain(&host_only)
+                .cloned()
+                .collect::<BTreeSet<_>>(),
             pinned
         );
     }
@@ -705,6 +738,7 @@ mod tests {
             "hotkey",
             "kill_app",
             "set_window_frame",
+            "move_window_to_current_space",
             "run_script",
             "end_session",
             "get_session",
@@ -725,6 +759,8 @@ mod tests {
             "verify_state",
             "start_session",
             "set_agent_cursor_badge",
+            // Host-only: allowed so the driver admits the host's own secret fill.
+            "type_secret",
         ] {
             assert!(manifest_allows_tool(&text, tool), "{tool}");
         }

@@ -180,6 +180,31 @@ impl BrowserHelperConfig {
         config.map(|config| config.with_default_data_dir(data_dir))
     }
 
+    /// The configuration of the direct CDP backend (`GOAT2_HEADLESS_CDP_DIRECT=1`): the same explicit
+    /// executable, cache root and `GOAT2_BROWSER_HELPER=0` switch as the Node helper. `program` and
+    /// `args` stay empty: the direct backend starts no helper child, it runs the browser itself.
+    pub fn for_direct_cdp(data_dir: &Path) -> Option<Self> {
+        if std::env::var_os(ENV_BROWSER_HELPER).as_deref() == Some(OsStr::new("0")) {
+            return None;
+        }
+        let config = Self {
+            program: PathBuf::new(),
+            args: Vec::new(),
+            run_as_node: false,
+            executable_path: std::env::var_os(ENV_BROWSER_HELPER_EXECUTABLE)
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from),
+            chrome_headless_shell_dir: std::env::var_os(ENV_CHROME_HEADLESS_SHELL_DIR)
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from),
+            max_tabs_per_thread: None,
+            max_tabs_total: None,
+            idle_timeout_ms: None,
+            init_timeout: DEFAULT_INIT_TIMEOUT,
+        };
+        Some(config.with_default_data_dir(data_dir))
+    }
+
     /// Fast synchronous probe for an installed Chrome/Chromium binary before spawning Node.
     pub fn has_browser_binary(&self) -> bool {
         if let Some(path) = &self.executable_path {

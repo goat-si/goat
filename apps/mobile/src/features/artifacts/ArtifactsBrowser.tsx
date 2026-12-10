@@ -181,9 +181,10 @@ export function ArtifactsBrowser(props: ArtifactsBrowserProps) {
     const result = await commandsRef.current.listArtifacts({ environmentId: props.environmentId, input: {} });
     if (listSeq.current !== seq) return;
     if (AsyncResult.isSuccess(result)) {
-      cache.writeList(result.value, Date.now());
-      setPinnedIds(cache.pinnedIds(result.value));
-      setList({ phase: "ready", records: result.value, source: { kind: "live" } });
+      const { records, complete } = result.value;
+      cache.writeList(records, Date.now(), { complete });
+      setPinnedIds(cache.pinnedIds(records));
+      setList({ phase: "ready", records, source: { kind: "live" } });
     } else if (AsyncResult.isFailure(result)) {
       setList(
         cached === null

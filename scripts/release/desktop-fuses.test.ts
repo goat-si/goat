@@ -122,6 +122,30 @@ describe("desktop Electron fuses (Linux, Windows)", () => {
         await rm(work, { recursive: true, force: true });
       }
     });
+
+    it(`${platform}: with RunAsNode off, a bundled helper without the shipped Node is refused`, async () => {
+      const work = await mkdtemp(join(tmpdir(), `goat2-fuses-helpers-${platform}-`));
+      try {
+        const { appDir, exe } = await stageApp(work, platform);
+        await fuseDesktopExecutable(platform, appDir, exe);
+        await setFuses(exe, [[FuseV1Options.RunAsNode, false]]);
+        for (const helper of ["engine-helper", "forge-helper"]) {
+          await mkdir(join(appDir, "resources", helper, "dist"), { recursive: true });
+          await writeFile(join(appDir, "resources", helper, "dist", "main.js"), "// helper\n");
+        }
+        const missing = await verifyDesktopFuses(platform, appDir, exe);
+        assert.ok(missing.issues.some((issue) => /^engine-helper needs the shipped Node/u.test(issue)), missing.issues.join("; "));
+        assert.ok(missing.issues.some((issue) => /^forge-helper starts on the app's binary as Node/u.test(issue)), missing.issues.join("; "));
+        const node = platform === "windows" ? join(appDir, "resources", "node", "node.exe") : join(appDir, "resources", "node", "bin", "node");
+        await mkdir(join(node, ".."), { recursive: true });
+        await writeFile(node, "node");
+        const shipped = await verifyDesktopFuses(platform, appDir, exe);
+        assert.ok(!shipped.issues.some((issue) => issue.startsWith("engine-helper")), shipped.issues.join("; "));
+        assert.ok(shipped.issues.some((issue) => issue.startsWith("forge-helper")), shipped.issues.join("; "));
+      } finally {
+        await rm(work, { recursive: true, force: true });
+      }
+    });
   }
 
   it("windows: the exe's integrity resource names resources\\app.asar with its header hash, and a stale or missing one is refused", async () => {

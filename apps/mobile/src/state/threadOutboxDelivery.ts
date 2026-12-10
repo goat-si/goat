@@ -40,13 +40,12 @@ import {
   DEFAULT_RUNTIME_MODE,
   MessageId,
 } from "@goat/contracts";
-import { buildTemporaryWorktreeBranchName } from "@goat/shared/git";
 import { AsyncResult } from "effect/reactivity";
 import { scopedThreadKey } from "../lib/scopedEntities";
 import { buildProjectThreadStartTurnInput } from "../lib/projectThreadStartTurn";
 import { serializeComposerMessageForServer, uploadedComposerContext } from "../lib/composerContext";
 import { type PreparedTurnAttachments } from "../lib/attachmentUpload";
-import { randomHex } from "../lib/uuid";
+import { queuedWorktreeBranchName } from "../lib/queuedWorktreeBranch";
 import {
   describeUnavailableModelSelection,
   isModelSelectionUnavailable,
@@ -609,7 +608,7 @@ export function createThreadOutboxDelivery(): {
         branch: workspace.branch,
         worktreePath: workspace.worktreePath,
         startFromOrigin: workspace.startFromOrigin ?? false,
-        worktreeBranchName: buildTemporaryWorktreeBranchName(randomHex),
+        worktreeBranchName: queuedWorktreeBranchName(queuedMessage.commandId),
       }),
     });
     if (AsyncResult.isFailure(deliveryResult) && !hasAccess()) return true;

@@ -10,6 +10,7 @@ import { useHardwareKeyboardCommand } from "../keyboard/hardwareKeyboardCommands
 import { openSettings } from "../settings/settings-navigation";
 import { WorkspaceSearchField } from "./WorkspaceSearchField";
 import { useWorkspaceTabs } from "./WorkspaceTabsContext";
+import { ThreadsTabFilterChips } from "./ThreadsTabFilterChips";
 import { androidInlineSearchBackAction } from "./workspace-tabs-state";
 import {
   WORKSPACE_TAB_HEADER,
@@ -111,7 +112,9 @@ export function ThreadsTabHeader(props: { readonly onOpenAccountMenu: () => void
             }}
           />
         </View>
-      ) : null}
+      ) : (
+        <ThreadsTabFilterChips />
+      )}
     </WorkspaceTabHeader>
   );
 }

@@ -4,7 +4,7 @@
 // case; a name two machines share resolves to none.
 import { createContext, useContext, useSyncExternalStore } from "react";
 import type { FleetSnapshot, MachineRef, ThreadCard } from "@goat2/contracts-rs";
-import { scopeThreadRef } from "@goat/client-runtime/environment";
+import { scopeThreadRef } from "@goat2/client/scoped-refs";
 import { EnvironmentId, type ScopedThreadRef, ThreadId } from "@goat/contracts";
 import { findLocalFleetMachine } from "../../../fleet/localMachine.ts";
 import { findThreadCard, machineForNode, resolveThreadOpenKey, threadKey } from "../../../host/threadIdentity.ts";

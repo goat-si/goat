@@ -648,7 +648,10 @@ impl SnapshotStore {
     /// Read, change and write the ledger under its lock; an unreadable ledger is never
     /// overwritten.
     fn update<R>(&self, f: impl FnOnce(&mut Vec<SnapshotRow>) -> R) -> Result<R, String> {
-        let _g = self.lock.lock().unwrap();
+        let _g = self
+            .lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut rows = self.read()?;
         let out = f(&mut rows);
         self.write(rows)?;
@@ -656,7 +659,10 @@ impl SnapshotStore {
     }
 
     pub fn rows(&self) -> Result<Vec<SnapshotRow>, String> {
-        let _g = self.lock.lock().unwrap();
+        let _g = self
+            .lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.read()
     }
 
@@ -829,4 +835,20 @@ pub fn sync_dir_after_rename(dir: &std::path::Path) {
     }
     #[cfg(not(unix))]
     let _ = dir;
+}
+
+#[cfg(test)]
+mod poison_recovery_test {
+    use super::*;
+
+    #[test]
+    fn snapshot_store_reads_after_lock_poisoning() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SnapshotStore::new(dir.path());
+        let _ = std::panic::catch_unwind(|| {
+            let _guard = store.lock.lock().unwrap();
+            panic!("poison the snapshot lock");
+        });
+        assert!(store.rows().unwrap().is_empty());
+    }
 }

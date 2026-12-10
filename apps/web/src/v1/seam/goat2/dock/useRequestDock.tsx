@@ -32,7 +32,7 @@ import {
   setPendingUserInputCustomAnswer,
   togglePendingUserInputOptionSelection,
   type PendingUserInputDraftAnswer,
-} from "@goat/client-runtime/state/user-input-draft";
+} from "@goat2/client/user-input-draft";
 import { seedUserInputDraftAnswers } from "@goat/client-runtime/state/thread-requests";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { threadKey, threadKeyParts } from "../../../../host/threadIdentity.ts";
@@ -59,7 +59,7 @@ import {
   openDefaultComputerUseSettings,
   type DockQueueEntry,
 } from "./DockQueueChrome.tsx";
-import { scopeThreadRef } from "@goat/client-runtime/environment";
+import { scopeThreadRef } from "@goat2/client/scoped-refs";
 import { HandoffCard, type HandoffResolveAction } from "../../components/chat/HandoffCard.tsx";
 import { SecretRequestCard } from "../../components/chat/SecretRequestCard.tsx";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";

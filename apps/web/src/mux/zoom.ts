@@ -17,11 +17,6 @@ export function zoomPill(layout: MuxLayoutState): { readonly index: number; read
   return index < 0 || ids.length < 2 ? null : { index: index + 1, total: ids.length };
 }
 
-/** Whether a pane is hidden by the zoom (it stays mounted; the stage hides it and makes it inert). */
-export function hiddenByZoom(layout: MuxLayoutState, paneId: string): boolean {
-  return layout.maximizedPaneId !== null && layout.maximizedPaneId !== paneId;
-}
-
 export function shouldUnzoomForDragHover(hoverStartedAt: number | null, now: number): boolean {
   return hoverStartedAt !== null && now - hoverStartedAt >= ZOOM_DRAG_HOVER_UNZOOM_MS;
 }

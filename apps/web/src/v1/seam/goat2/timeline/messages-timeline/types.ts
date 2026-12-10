@@ -1,5 +1,5 @@
 import type { CloudRunCard } from "@goat/client-runtime/state/cloud-task";
-import type { WorkLogLineCounts } from "@goat/client-runtime/work-log/line-counts";
+import type { WorkLogLineCounts } from "@goat2/client/line-counts";
 import type {
   contextCompactionTokenCounts,
   ToolGroupSummaryKind,

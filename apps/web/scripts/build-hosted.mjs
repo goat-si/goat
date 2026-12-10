@@ -1,6 +1,6 @@
 // Hosted Browser Workspace build (M6): compiles @goat2/web with VITE_GOAT2_HOSTED=1 into dist-hosted/,
 // injects SHA-384 Subresource Integrity (SRI) attributes onto built JS/CSS tags in dist-hosted/index.html,
-// tightens the HTML CSP meta tag to the hosted allowlist (#363), and verifies Cloudflare Pages _headers.
+// tightens the HTML CSP meta tag to the hosted allowlist (#363), emits version.json, and verifies Cloudflare Pages _headers.
 import { spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -13,17 +13,73 @@ const outDir = path.join(webDir, "dist-hosted");
 const headersSrc = path.join(webDir, "public", "_headers");
 const headersOut = path.join(outDir, "_headers");
 const indexPath = path.join(outDir, "index.html");
+const versionPath = path.join(outDir, "version.json");
 
 export const HOSTED_META_CSP =
-  "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self' https://auth.trygoat.ai https://relay.trygoat.ai wss://relay.trygoat.ai https://158-180-76-7.sslip.io wss://158-180-76-7.sslip.io; img-src 'self' blob: data: https:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'";
+  "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self' blob: https://auth.trygoat.ai https://relay.trygoat.ai wss://relay.trygoat.ai https://158-180-76-7.sslip.io wss://158-180-76-7.sslip.io; img-src 'self' blob: data: https:; media-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'";
 
 const REQUIRED_HOSTED_CSP_TOKENS = [
+  "connect-src 'self' blob:",
+  "media-src 'self' blob: data:",
   "https://auth.trygoat.ai",
   "https://relay.trygoat.ai",
   "wss://relay.trygoat.ai",
   "https://158-180-76-7.sslip.io",
   "wss://158-180-76-7.sslip.io",
 ];
+
+const HEX_COMMIT_RE = /^[0-9a-f]{7,40}$/i;
+const RELEASE_TAG_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+
+export function buildHostedVersionPayload(env = process.env, now = new Date()) {
+  const rawCommit = typeof env.VITE_GOAT2_COMMIT === "string" ? env.VITE_GOAT2_COMMIT.trim() : "";
+  const commit = HEX_COMMIT_RE.test(rawCommit) ? rawCommit.toLowerCase() : "dev";
+  const shortCommit = commit === "dev" ? "dev" : commit.slice(0, 7);
+  const rawChannel = typeof env.VITE_GOAT2_CHANNEL === "string" ? env.VITE_GOAT2_CHANNEL.trim().toLowerCase() : "";
+  const channel = rawChannel === "production" ? "production" : "nightly";
+  const rawBuiltAt = typeof env.VITE_GOAT2_BUILT_AT === "string" ? env.VITE_GOAT2_BUILT_AT.trim() : "";
+  const builtAt = rawBuiltAt && !Number.isNaN(Date.parse(rawBuiltAt)) ? rawBuiltAt : now.toISOString();
+  const rawTag = typeof env.VITE_GOAT2_RELEASE_TAG === "string" ? env.VITE_GOAT2_RELEASE_TAG.trim() : "";
+  const releaseTag = rawTag && RELEASE_TAG_RE.test(rawTag) ? rawTag : undefined;
+  return {
+    commit,
+    shortCommit,
+    channel,
+    builtAt,
+    ...(releaseTag ? { releaseTag } : {}),
+  };
+}
+
+export function verifyHostedVersionJson(rawJson, expectedCommit) {
+  let parsed;
+  try {
+    parsed = JSON.parse(rawJson);
+  } catch (err) {
+    throw new Error(`dist-hosted/version.json is not valid JSON: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error("dist-hosted/version.json must be a JSON object");
+  }
+  if (typeof parsed.commit !== "string" || (parsed.commit !== "dev" && !HEX_COMMIT_RE.test(parsed.commit))) {
+    throw new Error(`dist-hosted/version.json has invalid commit: ${String(parsed.commit)}`);
+  }
+  if (expectedCommit && parsed.commit !== expectedCommit.toLowerCase()) {
+    throw new Error(`dist-hosted/version.json commit mismatch: expected ${expectedCommit}, got ${parsed.commit}`);
+  }
+  if (typeof parsed.shortCommit !== "string" || parsed.shortCommit.length < 3) {
+    throw new Error("dist-hosted/version.json missing valid shortCommit");
+  }
+  if (parsed.channel !== "nightly" && parsed.channel !== "production") {
+    throw new Error(`dist-hosted/version.json has invalid channel: ${String(parsed.channel)}`);
+  }
+  if (typeof parsed.builtAt !== "string" || Number.isNaN(Date.parse(parsed.builtAt))) {
+    throw new Error("dist-hosted/version.json missing valid ISO builtAt timestamp");
+  }
+  if (parsed.releaseTag !== undefined && (typeof parsed.releaseTag !== "string" || !RELEASE_TAG_RE.test(parsed.releaseTag))) {
+    throw new Error("dist-hosted/version.json has invalid releaseTag");
+  }
+  return parsed;
+}
 
 const FORBIDDEN_HOSTED_PATTERNS = [
   { label: "wildcard *.sslip.io", re: /\*\.sslip\.io/i },
@@ -85,10 +141,19 @@ export function verifyHostedHeaders(headersBody) {
     "Cross-Origin-Opener-Policy: same-origin",
     "Cross-Origin-Embedder-Policy: credentialless",
     "frame-ancestors 'none'",
+    "Cache-Control: no-store",
+    "! Cache-Control",
+    "Cache-Control: public, max-age=31536000, immutable",
   ]) {
     if (!headersBody.includes(required)) {
       throw new Error(`dist-hosted/_headers missing required policy directive: ${required}`);
     }
+  }
+  const noStoreMatches = headersBody.match(/^\s*Cache-Control:\s*no-store\s*$/gm) ?? [];
+  if (noStoreMatches.length !== 1) {
+    throw new Error(
+      `dist-hosted/_headers must set Cache-Control: no-store once under /* (found ${noStoreMatches.length}; duplicate lines cause Cloudflare Pages to append duplicate headers)`,
+    );
   }
   for (const { label, re } of FORBIDDEN_HOSTED_PATTERNS) {
     if (re.test(headersBody)) {
@@ -145,6 +210,7 @@ function injectIntegrity(html) {
 }
 
 function main() {
+  const versionInfo = buildHostedVersionPayload(process.env);
   const viteBin = path.join(webDir, "node_modules", ".bin", process.platform === "win32" ? "vite.cmd" : "vite");
   const build = spawnSync(viteBin, ["build", "--outDir", "dist-hosted"], {
     windowsHide: true,
@@ -153,6 +219,10 @@ function main() {
     env: {
       ...process.env,
       VITE_GOAT2_HOSTED: "1",
+      VITE_GOAT2_COMMIT: versionInfo.commit,
+      VITE_GOAT2_CHANNEL: versionInfo.channel,
+      VITE_GOAT2_BUILT_AT: versionInfo.builtAt,
+      ...(versionInfo.releaseTag ? { VITE_GOAT2_RELEASE_TAG: versionInfo.releaseTag } : {}),
     },
   });
   if (build.status !== 0) {
@@ -172,6 +242,10 @@ function main() {
   verifyHostedHtmlCsp(withSri);
   fs.writeFileSync(indexPath, withSri, "utf8");
 
+  const versionJson = `${JSON.stringify(versionInfo, null, 2)}\n`;
+  verifyHostedVersionJson(versionJson, versionInfo.commit);
+  fs.writeFileSync(versionPath, versionJson, "utf8");
+
   if (!fs.existsSync(headersOut) && fs.existsSync(headersSrc)) {
     fs.copyFileSync(headersSrc, headersOut);
   }
@@ -180,7 +254,9 @@ function main() {
   }
   const headersBody = fs.readFileSync(headersOut, "utf8");
   verifyHostedHeaders(headersBody);
-  console.log(`[build:hosted] OK: ${count} assets SRI-signed (sha384), CSP & _headers verified in apps/web/dist-hosted`);
+  console.log(
+    `[build:hosted] OK: ${count} assets SRI-signed (sha384), version.json (${versionInfo.channel} ${versionInfo.shortCommit}), CSP & _headers verified in apps/web/dist-hosted`,
+  );
 }
 
 const isDirectRun =

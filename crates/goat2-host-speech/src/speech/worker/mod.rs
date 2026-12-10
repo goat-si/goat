@@ -342,6 +342,12 @@ pub fn serialize_reply(reply: &Value) -> String {
     format!(r#"{{"id":{id},"ok":false,"error":"Speech response is too large."}}"#)
 }
 
+/// Runs the worker when this process was started as `goat2-host --speech-worker ...` and returns its exit code.
+pub fn maybe_run_from_args() -> Option<i32> {
+    let mut argv = std::env::args_os().skip(1);
+    (argv.next().as_deref() == Some(std::ffi::OsStr::new(WORKER_FLAG))).then(|| run_from_args(argv))
+}
+
 /// `goat2-host --speech-worker <engine dir>`: serves stdin until it closes. Returns the exit code.
 pub fn run_from_args(mut args: impl Iterator<Item = std::ffi::OsString>) -> i32 {
     let (Some(dir), None) = (args.next(), args.next()) else {

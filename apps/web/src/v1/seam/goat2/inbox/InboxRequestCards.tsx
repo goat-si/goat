@@ -6,14 +6,14 @@ import {
   type ProviderApprovalDecision,
   type ProviderApprovalOption,
 } from "@goat/contracts";
-import { scopeThreadRef } from "@goat/client-runtime/environment";
+import { scopeThreadRef } from "@goat2/client/scoped-refs";
 import { seedUserInputDraftAnswers } from "@goat/client-runtime/state/thread-requests";
 import {
   buildPendingUserInputAnswers,
   setPendingUserInputCustomAnswer,
   togglePendingUserInputOptionSelection,
   type PendingUserInputDraftAnswer,
-} from "@goat/client-runtime/state/user-input-draft";
+} from "@goat2/client/user-input-draft";
 import type { MachineRef, SecretRequestAnswer } from "@goat2/contracts-rs";
 import type { DecisionItem } from "../../packages/client-runtime/src/state/decisionInbox";
 import ChatMarkdown from "../../../components/ChatMarkdown";

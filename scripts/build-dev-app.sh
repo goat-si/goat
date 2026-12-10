@@ -163,8 +163,10 @@ if [[ "$GOAT2_DEV_INSPECT" == "1" && "$CHANNEL" != "dev" ]]; then
   echo "GOAT2_DEV_INSPECT=1 is for Dev builds only: $APP_NAME ($CHANNEL) never accepts a Node inspector" >&2
   exit 2
 fi
-# Decision B1: the host starts the engine, forge and browser helpers with this app's own Electron binary
-# under ELECTRON_RUN_AS_NODE, so the RunAsNode fuse stays on until a separate Node runtime ships. With it off the
+# Decision B1: the host starts the forge and browser helpers (and the engine helper when the bundle has no
+# Resources/node runtime) with this app's own Electron binary under ELECTRON_RUN_AS_NODE, so the RunAsNode fuse
+# stays on until every bundled helper runs on a shipped Node (scripts/verify-electron-fuses.ts
+# BUNDLED_NODE_HELPERS refuses a fuse-off app that still carries one that does not). With it off the
 # binary ignores the switch and starts the app instead of the helper (scripts/prove-electron-fuses.ts, case
 # run-as-node-off), so such a build is refused rather than shipped with every helper broken.
 case "${GOAT2_ELECTRON_RUN_AS_NODE:-}" in
@@ -1161,11 +1163,11 @@ VERIFY_FUSES_ARGS=(--app "$APP")
 [[ "$GOAT2_DEV_INSPECT" == "1" ]] && VERIFY_FUSES_ARGS+=(--allow-dev-inspect)
 node scripts/verify-electron-fuses.ts "${VERIFY_FUSES_ARGS[@]}"
 
-# The signed app's own Electron binary, run as Node (what the host does for each helper), must load
-# every engine and its SDK from the bundle with the 6 security fuses and minimal entitlements active.
+# The runtime the host starts the engine helper on must load every engine and its SDK from the bundle with
+# the 6 security fuses and minimal entitlements active: the Node shipped at Resources/node/bin/node when the
+# bundle has one (apps/desktop/src/backend/engineHelperEnv.ts), else the app's own Electron binary as Node.
 echo "==> checks: engine helper loads its engines in the signed app"
-(cd "$RES/engine-helper" && env -i PATH=/usr/bin:/bin HOME="$HOME" ELECTRON_RUN_AS_NODE=1 \
-  "$APP/Contents/MacOS/$APP_NAME" --input-type=module -e '
+ENGINE_LOAD_CHECK='
     const { engineLoaders } = await import("./dist/engines.js");
     for (const name of ["cursor", "opencode", "muse"]) {
       const engine = await engineLoaders[name]();
@@ -1173,7 +1175,16 @@ echo "==> checks: engine helper loads its engines in the signed app"
     }
     for (const sdk of ["@cursor/sdk", "@opencode-ai/sdk/v2", "@opencode/client", "@muse-code/sdk"]) await import(sdk);
     console.log("engine helper: cursor, opencode, muse and their SDKs load");
-  ') || { echo "the bundled engine helper does not load: not installing $APP_NAME" >&2; exit 1; }
+  '
+if [[ -f "$RES/node/bin/node" ]]; then
+  (cd "$RES/engine-helper" && env -i PATH=/usr/bin:/bin HOME="$HOME" \
+    "$RES/node/bin/node" --input-type=module -e "$ENGINE_LOAD_CHECK") \
+    || { echo "the bundled engine helper does not load on the shipped Node: not installing $APP_NAME" >&2; exit 1; }
+else
+  (cd "$RES/engine-helper" && env -i PATH=/usr/bin:/bin HOME="$HOME" ELECTRON_RUN_AS_NODE=1 \
+    "$APP/Contents/MacOS/$APP_NAME" --input-type=module -e "$ENGINE_LOAD_CHECK") \
+    || { echo "the bundled engine helper does not load: not installing $APP_NAME" >&2; exit 1; }
+fi
 echo "==> checks: forge helper initializes and shuts down in the signed app"
 FORGE_CHECK="$(printf '%s\n%s\n' \
   '{"id":1,"method":"initialize","params":{"protocol":1,"driver":"v1","settings":{}}}' \

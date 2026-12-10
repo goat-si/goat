@@ -6,7 +6,7 @@ import { useWebT, webT } from "../../../../i18n/index.ts";
 //   resolve deterministically: matching thread card -> matching subagent -> Right Panel Agents tab -> calm info toast.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
 import { useState, useSyncExternalStore } from "react";
-import { scopeThreadRef } from "@goat/client-runtime/environment";
+import { scopeThreadRef } from "@goat2/client/scoped-refs";
 import { EnvironmentId, ThreadId } from "@goat/contracts";
 import type { MachineRef, ThreadCard } from "@goat2/contracts-rs";
 import {

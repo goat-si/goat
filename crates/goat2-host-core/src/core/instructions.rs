@@ -487,6 +487,8 @@ pub struct SessionInstructionsContext {
     /// (independent slot budgets: `USER.md` 2000c, `MEMORY.md` 2500c, `bots/<botId>/MEMORY.md`
     /// 2000c; two-axis precedence; never `TAXONOMY.md`).
     pub memory_block: Option<String>,
+    /// Pinned `<worktree_rules>` for a thread in a GOAT-managed worktree (goat2_host_worktree::agent_rules).
+    pub worktree_block: Option<String>,
 }
 
 /// Maps a GOAT 2 engine driver id to the human-readable harness name shown in `<runtime_info>`.
@@ -732,6 +734,7 @@ pub fn compose_session_instructions(
         &skill_roots,
         &compressed_paths,
     ));
+    sections.extend(ctx.worktree_block.clone());
     if let Some(memory) = ctx.memory_block.as_deref().map(str::trim)
         && !memory.is_empty()
     {

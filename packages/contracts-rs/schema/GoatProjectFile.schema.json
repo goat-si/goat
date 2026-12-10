@@ -1,5 +1,19 @@
 {
   "$defs": {
+    "GoatProjectFileAgentRulesInput": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      ],
+      "description": "What `worktree.agentRules` accepts on disk: one rule or a list of rules."
+    },
     "GoatProjectFileScript": {
       "description": "v1 GoatProjectFileScript (goatProjectFile.ts:25-87). Every field but name and command may be\nabsent; v1 refuses null.",
       "properties": {
@@ -49,6 +63,16 @@
         "name",
         "command"
       ],
+      "type": "object"
+    },
+    "GoatProjectFileWorktree": {
+      "description": "`worktree` in `goat.json`: settings for this repository's GOAT-managed worktrees. Unknown keys\nare ignored.",
+      "properties": {
+        "agentRules": {
+          "$ref": "#/$defs/GoatProjectFileAgentRulesInput",
+          "description": "Rules GOAT adds to the instructions of every agent working in one of this repository's\nmanaged worktrees, after its built-in worktree rules: one string or a list. Each rule becomes\none line (control characters and runs of whitespace become one space) and keeps at most 400\ncharacters; at most 16 rules and 2,000 characters in total are kept, the rest is dropped."
+        }
+      },
       "type": "object"
     },
     "ProjectScriptIcon": {
@@ -144,6 +168,10 @@
       },
       "maxItems": 32,
       "type": "array"
+    },
+    "worktree": {
+      "$ref": "#/$defs/GoatProjectFileWorktree",
+      "description": "Settings for this repository's GOAT-managed worktrees."
     },
     "worktreeSparseExclude": {
       "description": "Repository-relative directories new worktrees leave out (sparse checkout).",

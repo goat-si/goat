@@ -94,7 +94,10 @@ fn claim_across(kind: Kind, key: &Path) -> Result<Option<Record>, Refusal> {
 }
 
 fn release(id: u64) {
-    LEASES.lock().unwrap().retain(|(i, _, _)| *i != id);
+    LEASES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .retain(|(i, _, _)| *i != id);
 }
 
 /// Held while a checkout is created or removed; released on drop.
@@ -177,7 +180,9 @@ fn conflict_here(leases: &[(u64, PathBuf, Kind)], kind: Kind, key: &Path) -> Opt
 /// conflicts with, or `None` when the registry could not be checked.
 fn admit(kind: Kind, path: &Path) -> Result<(u64, Option<Record>), Option<Kind>> {
     let key = key(path);
-    let mut leases = LEASES.lock().unwrap();
+    let mut leases = LEASES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(held) = conflict_here(&leases, kind, &key) {
         return Err(Some(held));
     }

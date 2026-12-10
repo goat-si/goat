@@ -75,10 +75,14 @@ pub fn invite_psk(
     node_noise_pub: &[u8; 32],
     name: &str,
 ) -> [u8; 32] {
-    let mut extract = <Hmac<Sha256>>::new_from_slice(&[0u8; 32]).expect("any key length");
+    // HMAC zero-pads a key shorter than the 64-byte SHA-256 block (RFC 2104), so a padded
+    // block-size key gives the same output as the short key without a fallible length check.
+    let mut extract = <Hmac<Sha256> as hmac::digest::KeyInit>::new(&[0u8; 64].into());
     extract.update(secret.bytes());
     let prk = extract.finalize().into_bytes();
-    let mut expand = <Hmac<Sha256>>::new_from_slice(&prk).expect("any key length");
+    let mut padded_prk = [0u8; 64];
+    padded_prk[..32].copy_from_slice(&prk);
+    let mut expand = <Hmac<Sha256> as hmac::digest::KeyInit>::new(&padded_prk.into());
     expand.update(format!("{}/1 service psk{node_id}", channel.proto()).as_bytes());
     expand.update(node_noise_pub);
     expand.update(name.as_bytes());
@@ -88,7 +92,8 @@ pub fn invite_psk(
 
 /// The six-digit code both screens show: the first 8 bytes of the sas, big-endian, modulo 1,000,000 (PairCode).
 pub fn pair_code(sas: &[u8; 32]) -> String {
-    let n = u64::from_be_bytes(sas[..8].try_into().expect("8 bytes"));
+    let [b0, b1, b2, b3, b4, b5, b6, b7, ..] = *sas;
+    let n = u64::from_be_bytes([b0, b1, b2, b3, b4, b5, b6, b7]);
     format!("{:06}", n % 1_000_000)
 }
 
@@ -345,7 +350,10 @@ fn base32_decode(text: &str) -> Option<[u8; 16]> {
         }
     }
     // 26 * 5 = 130 bits: 16 bytes and 2 leftover bits, which must be zero in canonical text
-    (out.len() == 16 && bits == 0).then(|| out.try_into().expect("16 bytes"))
+    if bits != 0 {
+        return None;
+    }
+    out.try_into().ok()
 }
 
 #[cfg(test)]

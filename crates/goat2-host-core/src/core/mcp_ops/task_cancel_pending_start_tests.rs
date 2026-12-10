@@ -238,6 +238,21 @@ fn assert_cancel_answer(result: &SurfaceResult, child: &ThreadId, run: &RunId) {
     assert_eq!(value["reason"], REASON, "{value}");
 }
 
+/// Waits until the child's out-of-band start interrupt was delivered to the engine (or
+/// abandoned). It goes out detached, so a cancel never waits on the engine's driver
+/// (`Host::spawn_start_interrupt`): the cancel's answer is not ordered after it, and whether it
+/// already ran when the answer came depends on the scheduler.
+async fn interrupt_settled(fx: &Fixture) {
+    let (fence, generation) = fx
+        .host
+        .runtime_of(&fx.child)
+        .map(|rt| (rt.start_interrupts.clone(), rt.process_generation))
+        .expect("the child's runtime");
+    tokio::time::timeout(HANG_GUARD, fence.settled(generation))
+        .await
+        .expect("the out-of-band interrupt is delivered or abandoned");
+}
+
 /// The run ended interrupted with the cancel's reason, not as a person's stop, and the child's
 /// actor (asked after every message queued before, the cancel's included) has nothing left to
 /// cancel: no run, nothing unheld in the queue.
@@ -311,6 +326,12 @@ async fn task_cancel_answers_while_engine_start_turn_is_held_and_the_turn_never_
         "the cancel answered before the engine's start was released"
     );
     assert_cancel_answer(&result, &fx.child, &run);
+    interrupt_settled(&fx).await;
+    assert_eq!(
+        fx.fake.turn_starts_held_by_all(),
+        1,
+        "the interrupt came while the engine still held the start"
+    );
     assert!(
         fx.fake.calls().iter().any(
             |call| matches!(call, FakeCall::Interrupt { thread_id, .. } if *thread_id == fx.child)

@@ -15,6 +15,9 @@ import { AccountMenuPopover } from "./AccountMenuPopover";
 import { androidFallbackBackTab } from "./android-workspace-tabs";
 import { BotsTabScreen } from "./BotsTabScreen";
 import { ThreadsTabHeader } from "./ThreadsTabHeader";
+import { ThreadsTerminalsView } from "./ThreadsTerminalsView";
+import { NewChatOrTerminalSheet } from "./NewChatOrTerminalSheet";
+import { useThreadsTabFilter } from "./threadsTabFilter";
 import { WorkspaceMuseDock, museDockBottomClearance } from "./WorkspaceMuseDock";
 import { WorkspaceFloatingDockClearanceContext } from "./workspace-bottom-clearance-context";
 import { WorkspaceTabHeaderAboveContext } from "./workspace-tab-header-context";
@@ -33,6 +36,9 @@ export function WorkspaceRootScreen(props: {
 }) {
   const navigation = useNavigation();
   const { layout, startNewTask } = useAdaptiveWorkspaceLayout();
+  // MUX-4: "+" opens the unified [Chat | Terminal] sheet; Chat runs the usual new chat.
+  const [newSheetOpen, setNewSheetOpen] = useState(false);
+  const threadsFilter = useThreadsTabFilter();
   const workspace = useWorkspaceTabs()!;
   const { dispatch } = workspace;
   const rawTab = props.route?.params?.tab;
@@ -124,7 +130,7 @@ export function WorkspaceRootScreen(props: {
                     {/* The header above already takes the top safe area. */}
                     <SafeAreaInsetsContext value={{ ...insets, top: 0 }}>
                       <WorkspaceTabHeaderAboveContext value>
-                        <HomeRouteScreen />
+                        {threadsFilter === "terminals" ? <ThreadsTerminalsView /> : <HomeRouteScreen />}
                       </WorkspaceTabHeaderAboveContext>
                     </SafeAreaInsetsContext>
                   </View>
@@ -134,7 +140,10 @@ export function WorkspaceRootScreen(props: {
               }
             />
           )}
-          <WorkspaceMuseDock onNewTask={startNewTask} />
+          <WorkspaceMuseDock onNewTask={() => setNewSheetOpen(true)} />
+          {newSheetOpen ? (
+            <NewChatOrTerminalSheet onNewChat={startNewTask} onClose={() => setNewSheetOpen(false)} />
+          ) : null}
           <AccountMenuPopover open={accountMenuOpen} onClose={closeAccountMenu} />
         </View>
       </WorkspaceFloatingDockClearanceContext>

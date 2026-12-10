@@ -20,7 +20,10 @@ fn user_initiated_qos() {
 }
 
 fn main() {
-    if let Some(code) = goat2_host_kit::swap_exchange::maybe_run_from_args() {
+    // Also `goat2-host --speech-worker <engine dir>`: the speech engine, one process per dictation.
+    if let Some(code) = goat2_host_kit::swap_exchange::maybe_run_from_args()
+        .or_else(goat2_host_speech::worker::maybe_run_from_args)
+    {
         std::process::exit(code);
     }
 
@@ -31,16 +34,6 @@ fn main() {
         let mut argv = std::env::args_os().skip(1);
         if argv.next().as_deref() == Some(std::ffi::OsStr::new(embed_worker::WORKER_FLAG)) {
             std::process::exit(embed_worker::run_from_args(argv));
-        }
-    }
-
-    // `goat2-host --speech-worker <engine dir>`: the out-of-process speech engine the speech service starts
-    // per dictation (goat2_host_speech::worker). It touches no host state.
-    {
-        use goat2_host_speech::worker;
-        let mut argv = std::env::args_os().skip(1);
-        if argv.next().as_deref() == Some(std::ffi::OsStr::new(worker::WORKER_FLAG)) {
-            std::process::exit(worker::run_from_args(argv));
         }
     }
 
@@ -240,7 +233,6 @@ fn main() {
     // Memory runs Bekko embeddings in `goat2-host --memory-embed-worker`, started on demand and
     // stopped when idle, so ONNX Runtime memory never stays in this process.
     goat2_host_memory::embed_helper::install_self_exec_worker();
-    // Speech runs its native engine in `goat2-host --speech-worker`, one process per dictation.
     goat2_host_speech::install_self_exec_worker();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()

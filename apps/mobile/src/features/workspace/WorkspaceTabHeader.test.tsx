@@ -25,6 +25,8 @@ type MockViewProps = {
   readonly style?: unknown;
 };
 
+// MUX-4 children render nothing here.
+vi.mock("./ThreadsTabFilterChips", () => ({ ThreadsTabFilterChips: () => null }));
 vi.mock("react-native", () => ({
   Platform: { OS: "ios" },
   Keyboard: { dismiss: vi.fn() },

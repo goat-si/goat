@@ -3,9 +3,15 @@
 // actions (apps/desktop/src/preview/Input.ts); without the layout commands here, Cmd+W, Cmd+T, Cmd+Alt+B, Cmd+B or
 // Cmd+Shift+T do nothing while a page has focus. GOAT 2's fixed preview chords (find, URL, zoom) stay as they were;
 // the layout chords follow the person's keybindings, as in v1, and Cmd+Shift+T only while a closed tab can come back.
-import type { KeybindingCommand, PreviewForwardedShortcut, ResolvedKeybindingsConfig } from "@goat/contracts";
+import type {
+  KeybindingCommand,
+  KeybindingShortcut,
+  PreviewForwardedShortcut,
+  ResolvedKeybindingsConfig,
+} from "@goat/contracts";
 
-import { effectiveShortcutsForCommand } from "../../../keybindings";
+import { isMacPlatform } from "../../../../ui-state/shortcuts";
+import { effectiveShortcutsForCommand, resolveShortcutCommand } from "../../../keybindings";
 
 /** v1 PREVIEW_FORWARDED_LAYOUT_COMMANDS that GOAT 2 handles (rightPanel.new: useRightPanelNewShortcut; the rest:
  * ui-state/v1ShortcutsDispatch.ts dispatchForwardedCommand). */
@@ -40,6 +46,7 @@ export function forwardedPreviewShortcuts(
   base: ReadonlyArray<PreviewForwardedShortcut>,
   keybindings: ResolvedKeybindingsConfig,
   canReopenClosed: boolean,
+  platform: string = typeof navigator === "undefined" ? "" : navigator.platform,
 ): PreviewForwardedShortcut[] {
   const commands: KeybindingCommand[] = [...(canReopenClosed ? (["view.reopenClosed"] as const) : []), ...FORWARDED_LAYOUT_COMMANDS];
   return [
@@ -47,5 +54,36 @@ export function forwardedPreviewShortcuts(
     ...commands.flatMap((command) =>
       effectiveShortcutsForCommand(keybindings, command, { context: PAGE_FOCUS_CONTEXT }).map((shortcut) => ({ command, shortcut })),
     ),
+    ...hardReloadClaim(keybindings, commands, platform),
   ];
+}
+
+const HARD_RELOAD_SHORTCUT: KeybindingShortcut = {
+  key: "r",
+  metaKey: false,
+  ctrlKey: false,
+  shiftKey: true,
+  altKey: false,
+  modKey: true,
+};
+
+/**
+ * GOAT 2: Cmd/Ctrl+Shift+R hard-reloads a focused page (apps/desktop/src/preview/previewHardReload.ts) unless a binding
+ * of the person's claims the chord there. Forwarding that binding makes the desktop hand the chord to the app and leave
+ * the page alone, as the Browser panel's chrome does (ui-state/browserReloadShortcut.ts). v1's Cmd/Ctrl+R refresh keeps
+ * its v1 order (forwarded layout bindings first, then the refresh).
+ */
+function hardReloadClaim(
+  keybindings: ResolvedKeybindingsConfig,
+  forwarded: ReadonlyArray<KeybindingCommand>,
+  platform: string,
+): PreviewForwardedShortcut[] {
+  const mac = isMacPlatform(platform);
+  const command = resolveShortcutCommand(
+    { key: "r", code: "KeyR", metaKey: mac, ctrlKey: !mac, shiftKey: true, altKey: false },
+    keybindings,
+    { platform, context: PAGE_FOCUS_CONTEXT },
+  );
+  if (command === null || command === "preview.refresh" || forwarded.includes(command)) return [];
+  return [{ command, shortcut: HARD_RELOAD_SHORTCUT }];
 }

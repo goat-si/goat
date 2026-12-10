@@ -6,6 +6,7 @@ import type { AssetResource } from "@goat/contracts";
 import type { NativeAppIconRef } from "@goat2/contracts-rs";
 import type { HostClient, WorkspaceFileScope } from "../../../../host/client.ts";
 import { hostHttpBase } from "../../../../host/hostHttpBase.ts";
+import { fetchHostedAssetBlobUrl, isHostedWeb } from "../../../../hosted/hostedHttp.ts";
 import { findThreadCard, threadKeyParts } from "../../../../host/threadIdentity.ts";
 import { effectiveThreadCwd } from "../../../../host/threadCwd.ts";
 import { resolveToolOutputImageSource } from "./hostItems.ts";
@@ -215,13 +216,31 @@ function resolveMintedUrl(relativeUrl: string, allowHtmlDataUrl: boolean): strin
   }
 }
 
+async function resolveMintedUrlAsync(relativeUrl: string, allowHtmlDataUrl: boolean): Promise<string | null> {
+  const trimmed = relativeUrl.trim();
+  if (!trimmed || CONTROL_CHAR_RE.test(trimmed)) return null;
+  if (trimmed.startsWith("//") || trimmed.startsWith("/\\") || trimmed.startsWith("\\/")) {
+    return null;
+  }
+  if (!isHostedWeb()) {
+    return resolveMintedUrl(trimmed, allowHtmlDataUrl);
+  }
+  if (allowHtmlDataUrl && /^data:text\/html\b/i.test(trimmed)) {
+    return trimmed;
+  }
+  if (/^data:/i.test(trimmed) || HAS_SCHEME_RE.test(trimmed)) {
+    return resolveMintedUrl(trimmed, allowHtmlDataUrl);
+  }
+  return fetchHostedAssetBlobUrl(trimmed);
+}
+
 /** One fresh URL for a thread attachment, or null when the host refuses (gone attachment, not connected). */
 export async function mintThreadAssetUrl(client: HostClient, threadId: string, attachmentId: string): Promise<MintedAssetUrl | null> {
   const result = await client.command({ type: "create_asset_url", threadId, attachmentId });
   if (!result.ok) return null;
   const minted = (result.value as { assetUrl?: { relativeUrl?: unknown; expiresAt?: unknown } } | undefined)?.assetUrl;
   if (typeof minted?.relativeUrl !== "string" || typeof minted.expiresAt !== "number") return null;
-  const url = resolveMintedUrl(minted.relativeUrl, true);
+  const url = await resolveMintedUrlAsync(minted.relativeUrl, true);
   if (!url) return null;
   return { url, expiresAt: minted.expiresAt, ...parseAssetMetadata(minted) };
 }
@@ -239,13 +258,18 @@ export async function mintWorkspaceAssetUrl(
   if (!result.ok) return null;
   const minted = (result.value as { assetUrl?: { relativeUrl?: unknown; expiresAt?: unknown } } | undefined)?.assetUrl;
   if (typeof minted?.relativeUrl !== "string" || typeof minted.expiresAt !== "number") return null;
-  const url = resolveMintedUrl(minted.relativeUrl, false);
+  const url = await resolveMintedUrlAsync(minted.relativeUrl, false);
   if (!url) return null;
   return { url, expiresAt: minted.expiresAt, sourcePath: relativePath, ...parseAssetMetadata(minted) };
 }
 
 /** Resolves and sanitizes a host-minted relative `/api/assets/...` URL or safe image `data:` URL for display. */
 export function resolveAssetDisplayUrl(rawUrl: string): string | null {
+  if (isHostedWeb() && rawUrl.trim().startsWith("/api/assets/")) {
+    // On hosted web, relative `/api/assets/...` cannot load directly from Cloudflare Pages; callers
+    // (such as NativeAppLogo) fall through to async minting over `hostedHttp()` into a `blob:` URL.
+    return null;
+  }
   return resolveMintedUrl(rawUrl, false);
 }
 
@@ -258,7 +282,7 @@ export async function mintNativeAppIconUrl(
   if (!result.ok) return null;
   const minted = (result.value as { assetUrl?: { relativeUrl?: unknown; expiresAt?: unknown } } | undefined)?.assetUrl;
   if (typeof minted?.relativeUrl !== "string" || typeof minted.expiresAt !== "number") return null;
-  const url = resolveMintedUrl(minted.relativeUrl, false);
+  const url = await resolveMintedUrlAsync(minted.relativeUrl, false);
   if (!url) return null;
   return { url, expiresAt: minted.expiresAt };
 }
@@ -272,7 +296,7 @@ export async function mintSurfaceIconUrl(
   if (!result.ok) return null;
   const minted = (result.value as { assetUrl?: { relativeUrl?: unknown; expiresAt?: unknown } } | undefined)?.assetUrl;
   if (typeof minted?.relativeUrl !== "string" || typeof minted.expiresAt !== "number") return null;
-  const url = resolveMintedUrl(minted.relativeUrl, false);
+  const url = await resolveMintedUrlAsync(minted.relativeUrl, false);
   if (!url) return null;
   return { url, expiresAt: minted.expiresAt };
 }
@@ -353,7 +377,7 @@ export async function mintAssetResourceUrl(
     if (!result.ok) return null;
     const minted = (result.value as { assetUrl?: { relativeUrl?: unknown; expiresAt?: unknown } } | undefined)?.assetUrl;
     if (typeof minted?.relativeUrl !== "string" || typeof minted.expiresAt !== "number") return null;
-    const url = resolveMintedUrl(minted.relativeUrl, false);
+    const url = await resolveMintedUrlAsync(minted.relativeUrl, false);
     return url ? { url, expiresAt: minted.expiresAt, sourcePath: absPath, ...parseAssetMetadata(minted) } : null;
   }
   if (resource._tag === "draft-workspace-file") {
@@ -372,7 +396,7 @@ export async function mintAssetResourceUrl(
     if (source.kind === "attachment") {
       return mintThreadAssetUrl(client, source.threadId, source.attachmentId);
     }
-    const url = resolveMintedUrl(source.url, false);
+    const url = await resolveMintedUrlAsync(source.url, false);
     if (!url) return null;
     return { url, expiresAt: Date.now() + 3_600_000 };
   }

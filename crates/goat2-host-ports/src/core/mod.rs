@@ -16,6 +16,8 @@ pub mod mcp_ops;
 pub mod pressure_schedule;
 /// Provider wait and retry state of a run (moved from goat2-host-core, host free).
 pub mod provider_wait;
+/// Pure rules of a thread's usage-limit request (moved from goat2-host-core, host free).
+pub mod usage_limit;
 
 /// Returns `true` when `id` names an option that controls Plan interaction mode.
 pub fn is_plan_mode_option_id(id: &str) -> bool {

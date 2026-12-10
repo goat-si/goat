@@ -270,7 +270,7 @@ impl AssetService {
         bytes: &[u8],
     ) -> Result<BlobRef, AssetError> {
         let path = self.index_path(thread_id)?;
-        let _guard = self.index_lock.lock().expect("asset index");
+        let _guard = self.index_lock.lock().map_err(|_| AssetError::Storage)?;
         let mut index = Self::read_index(&path)?;
         let digest = sha256_hex(bytes);
         if let Some(entry) = index.attachments.get(attachment_id) {
@@ -353,7 +353,7 @@ impl AssetService {
             return Err(AssetError::NotFound);
         }
         let index_path = thread_dir.join(INDEX_FILE);
-        let _guard = self.index_lock.lock().expect("asset index");
+        let _guard = self.index_lock.lock().map_err(|_| AssetError::Storage)?;
         let mut index = Self::read_index(&index_path)?;
         let digest = sha256_hex(bytes);
         if let Some(entry) = index.attachments.get(attachment_id) {
@@ -437,7 +437,7 @@ impl AssetService {
             .trim()
             .to_ascii_lowercase();
         let path = self.index_path(thread_id)?;
-        let _guard = self.index_lock.lock().expect("asset index");
+        let _guard = self.index_lock.lock().map_err(|_| AssetError::Storage)?;
         let mut index = Self::read_index(&path)?;
         if let Some(entry) = index.attachments.get(attachment_id) {
             return if entry.blob == *blob && entry.sha256 == sha256 && entry.mime == mime {
@@ -490,7 +490,7 @@ impl AssetService {
         blob: &BlobRef,
     ) -> Result<(), &'static str> {
         let path = self.index_path(thread_id).map_err(|_| "index_path")?;
-        let _guard = self.index_lock.lock().expect("asset index");
+        let _guard = self.index_lock.lock().map_err(|_| "index_lock")?;
         let mut index = Self::read_index(&path).map_err(|_| "read_index")?;
         if index
             .attachments
@@ -514,7 +514,7 @@ impl AssetService {
         }
         let path = self.index_path(thread_id)?;
         let entry = {
-            let _guard = self.index_lock.lock().expect("asset index");
+            let _guard = self.index_lock.lock().map_err(|_| AssetError::Storage)?;
             Self::read_index(&path)?
                 .attachments
                 .get(attachment_id)

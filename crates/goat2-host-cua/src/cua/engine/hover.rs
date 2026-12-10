@@ -1,4 +1,4 @@
-//! `app.hover` over goat-cu's window-scoped `move_cursor` (pinned cua-driver 0.73.1-goat.9).
+//! `app.hover` over goat-cu's window-scoped `move_cursor` (cua-driver 0.73.1-goat.9 and later).
 //!
 //! A window `move_cursor` never moves the person's pointer. It always moves GOAT's drawn cursor,
 //! and where the driver has a pointer-free hover route it also hovers the app and says so in

@@ -19,6 +19,10 @@ const state = vi.hoisted(() => ({
   } | null,
 }));
 
+// MUX-4 children render nothing here.
+vi.mock("./ThreadsTerminalsView", () => ({ ThreadsTerminalsView: () => null }));
+vi.mock("./NewChatOrTerminalSheet", () => ({ NewChatOrTerminalSheet: () => null }));
+vi.mock("./ThreadsTabFilterChips", () => ({ ThreadsTabFilterChips: () => null }));
 vi.mock("expo", () => ({ requireOptionalNativeModule: () => null }));
 vi.mock("expo-linking", () => ({
   getInitialURL: async () => null,

@@ -173,7 +173,12 @@ impl ServiceStream {
 
     /// The pipe's stderr after the ready line: at most the last 4 KiB.
     pub fn stderr_tail(&self) -> String {
-        String::from_utf8_lossy(&self.tail.lock().expect("tail")).into_owned()
+        // A byte buffer for diagnostics: any state a panicked writer left is still readable.
+        let tail = self
+            .tail
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        String::from_utf8_lossy(&tail).into_owned()
     }
 
     /// The pipe's exit, once it has ended (exit 0: every forwarded byte answered as the contract says), with
@@ -299,9 +304,18 @@ pub(crate) async fn open_with_gate(
     // made here, so no guarded spawn on another thread inherits them. Only the spawn runs inside it.
     let mut child = OwnedChild::spawn(&mut pipe).map_err(OpenError::Spawn)?;
     let (stdin, mut stdout, mut stderr) = (
-        child.stdin.take().expect("piped"),
-        child.stdout.take().expect("piped"),
-        child.stderr.take().expect("piped"),
+        child
+            .stdin
+            .take()
+            .ok_or_else(|| OpenError::Spawn(std::io::Error::other("stdin was not piped")))?,
+        child
+            .stdout
+            .take()
+            .ok_or_else(|| OpenError::Spawn(std::io::Error::other("stdout was not piped")))?,
+        child
+            .stderr
+            .take()
+            .ok_or_else(|| OpenError::Spawn(std::io::Error::other("stderr was not piped")))?,
     );
     let want = format!("pen-ready v1 {} {}\n", target.node_id, target.noise_pub);
     let expiry = async {
@@ -335,7 +349,9 @@ pub(crate) async fn open_with_gate(
                 break;
             }
             scan.feed(&chunk[..n]);
-            let mut t = drain.lock().expect("tail");
+            let mut t = drain
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             t.extend_from_slice(&chunk[..n]);
             let over = t.len().saturating_sub(STDERR_TAIL);
             t.drain(..over);

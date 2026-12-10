@@ -1,7 +1,10 @@
 {
   "hosted.allOfflineSubtitle": "在主机重新上线前，你的线程、代码和凭据始终保存在你的设备上。",
   "hosted.allOfflineTitle": "你的 GOAT 2 主机均已离线",
+  "hosted.buildLabel": "构建",
   "hosted.cancel": "取消",
+  "hosted.checkForUpdatesAction": "检查更新",
+  "hosted.checkingForUpdate": "正在检查新的托管构建...",
   "hosted.connectionDetailsTitle": "工作区连接",
   "hosted.continueLiteMobile": "继续使用轻量移动网页版",
   "hosted.directPathSummary": "已直接连接到你的 GOAT 2 主机。",
@@ -53,6 +56,7 @@
   "hosted.pathRelayE2ee": "E2EE 中继",
   "hosted.pathTailnet": "Tailnet",
   "hosted.primaryOfflinePrompt": "{host} 正在休眠。请改用在线主机：",
+  "hosted.reloadToUpdateAction": "重新加载以更新",
   "hosted.selectHost": "选择主机",
   "hosted.sessionRevokedBody": "你的托管工作区会话已过期或被吊销。请重新登录以继续连接。",
   "hosted.sessionRevokedTitle": "会话已结束",
@@ -60,5 +64,9 @@
   "hosted.signOut": "退出登录",
   "hosted.switchHostMenuLabel": "切换活跃主机",
   "hosted.tierGatedBody": "托管浏览器工作区包含在 GOAT 2 Ultra 中。你仍可在 GOAT 2 桌面应用中直接使用你的设备。",
-  "hosted.tierGatedTitle": "Web 工作区需要 GOAT 2 Ultra"
+  "hosted.tierGatedTitle": "Web 工作区需要 GOAT 2 Ultra",
+  "hosted.upToDateDescription": "当前运行的是最新托管构建（{channel} · {commit}）。",
+  "hosted.updateAvailableDescription": "新的托管构建（{commit}）已上线，重新加载即可应用。",
+  "hosted.updateAvailableReload": "有可用更新 · 重新加载",
+  "hosted.updateCheckFailed": "目前无法检查托管构建更新。"
 }

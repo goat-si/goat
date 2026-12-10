@@ -25,12 +25,19 @@ import {
   type HostedAuthHost,
   type HostedAuthSession,
 } from "./hostedAuth.ts";
-import { registerHostedLiveHandlers, syncHostedLiveWorkspace } from "./hostedRuntime.ts";
+import { clearHostedAssetBlobs, HOSTED_ASSET_MAX_BYTES } from "./hostedHttp.ts";
+import {
+  markHostedHostStatus,
+  registerHostedLiveHandlers,
+  resetHostedHostsForRetry,
+  syncHostedLiveWorkspace,
+} from "./hostedRuntime.ts";
 
 const PEN_SERVICE_HTTP_ORIGIN = "http://goat2.pen";
 const PEN_SERVICE_WS_URL = "ws://goat2.pen/ws";
 const INITIAL_BACKOFF_MS = 1_000;
 const MAX_BACKOFF_MS = 15_000;
+const CONSECUTIVE_FAILURES_OFFLINE_THRESHOLD = 2;
 
 export interface HostedPenTransportOptions {
   readonly fetch?: TunnelFetchLike;
@@ -39,6 +46,12 @@ export interface HostedPenTransportOptions {
   readonly random?: Random;
   /** Optional noise protocol override (defaults to `GOAT2_NOISE_PROTO = "goat2-pen"`). */
   readonly noiseProto?: string;
+  /** When false, this transport stays pinned to `pinnedTarget` instead of following hostedAuth store switches. */
+  readonly autoFollowAuthStore?: boolean;
+  /** When false, caller owns `registerHostedLiveHandlers({ onRetry })` (used by hostedSessionClient). */
+  readonly registerRetryHandler?: boolean;
+  /** Explicit `(session, nodeId)` target when `autoFollowAuthStore` is false. */
+  readonly pinnedTarget?: { readonly session: HostedAuthSession; readonly nodeId: string } | null;
 }
 
 const DEFAULT_CLOCK: Clock = {
@@ -90,6 +103,8 @@ export class HostedPenTransport implements Transport {
   private readonly stateCbs = new Set<(state: ConnectionState) => void>();
   private readonly refusalCbs = new Set<(reason: AccessRefusal) => void>();
   private readonly unsubscribeAuth: () => void;
+  private readonly autoFollowAuthStore: boolean;
+  private readonly pinnedTarget: { readonly session: HostedAuthSession; readonly nodeId: string } | null;
 
   private activeSession: HostedAuthSession | null = null;
   private activeNodeId: string | null = null;
@@ -100,6 +115,9 @@ export class HostedPenTransport implements Transport {
   private penWs: PenWebSocketLike | null = null;
   /** HTTP over new streams of the open Noise session (ART-UX: artifact renders and their storage bridge). */
   private http: PenFetch | null = null;
+  /** Dedicated 50 MiB asset HTTP client over new streams so media/PDFs are not truncated at the 8 MiB default cap. */
+  private assetHttp: PenFetch | null = null;
+  private hostFailures = new Map<string, number>();
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private backoffMs = INITIAL_BACKOFF_MS;
   private closed = false;
@@ -110,12 +128,32 @@ export class HostedPenTransport implements Transport {
     this.clock = options.clock ?? DEFAULT_CLOCK;
     this.random = options.random ?? defaultRandom;
     this.noiseProto = options.noiseProto ?? GOAT2_NOISE_PROTO;
+    this.autoFollowAuthStore = options.autoFollowAuthStore ?? true;
+    this.pinnedTarget = options.pinnedTarget ?? null;
 
-    registerHostedLiveHandlers({
-      onRetry: () => this.forceReconnect(),
-    });
-    this.unsubscribeAuth = subscribeHostedAuth(() => this.syncWithAuthStore());
-    this.syncWithAuthStore();
+    if (options.registerRetryHandler !== false) {
+      registerHostedLiveHandlers({
+        onRetry: () => this.forceReconnect(),
+      });
+    }
+    if (this.autoFollowAuthStore) {
+      this.unsubscribeAuth = subscribeHostedAuth(() => this.syncWithAuthStore());
+      this.syncWithAuthStore();
+    } else {
+      this.unsubscribeAuth = () => undefined;
+      if (this.pinnedTarget) {
+        const host =
+          this.pinnedTarget.session.hosts.find((h) => h.nodeId === this.pinnedTarget?.nodeId) ??
+          this.pinnedTarget.session.hosts[0] ??
+          null;
+        if (host) {
+          this.activeSession = this.pinnedTarget.session;
+          this.activeNodeId = host.nodeId;
+          this.backoffMs = INITIAL_BACKOFF_MS;
+          void this.dialHost(this.pinnedTarget.session, host);
+        }
+      }
+    }
   }
 
   private setState(next: ConnectionState): void {
@@ -150,6 +188,9 @@ export class HostedPenTransport implements Transport {
     if (this.activeSession === snap.session && this.activeNodeId === targetHost.nodeId) {
       return;
     }
+    if (this.activeSession !== snap.session) {
+      this.hostFailures.clear();
+    }
     this.activeSession = snap.session;
     this.activeNodeId = targetHost.nodeId;
     this.backoffMs = INITIAL_BACKOFF_MS;
@@ -158,22 +199,32 @@ export class HostedPenTransport implements Transport {
 
   public forceReconnect(): void {
     if (this.closed) return;
-    const snap = getHostedAuthSnapshot();
-    if (snap.status !== "authenticated" || !snap.session) return;
+    const session = this.autoFollowAuthStore
+      ? getHostedAuthSnapshot().session
+      : (this.pinnedTarget?.session ?? this.activeSession);
+    const desiredNodeId = this.autoFollowAuthStore
+      ? (getHostedAuthSnapshot().activeNodeId ?? this.activeNodeId)
+      : (this.pinnedTarget?.nodeId ?? this.activeNodeId);
+    if (!session) return;
+    if (this.autoFollowAuthStore && getHostedAuthSnapshot().status !== "authenticated") return;
     const targetHost =
-      snap.session.hosts.find((h) => h.nodeId === (snap.activeNodeId ?? this.activeNodeId)) ??
-      snap.session.hosts[0] ??
+      session.hosts.find((h) => h.nodeId === desiredNodeId) ??
+      session.hosts[0] ??
       null;
     if (!targetHost) return;
-    this.activeSession = snap.session;
+    this.hostFailures.clear();
+    resetHostedHostsForRetry();
+    this.activeSession = session;
     this.activeNodeId = targetHost.nodeId;
     this.backoffMs = INITIAL_BACKOFF_MS;
-    void this.dialHost(snap.session, targetHost);
+    void this.dialHost(session, targetHost);
   }
 
   private teardownActiveDial(): void {
     this.dialGen += 1;
     this.http = null;
+    this.assetHttp = null;
+    clearHostedAssetBlobs();
     if (this.reconnectTimer !== null) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
@@ -211,9 +262,52 @@ export class HostedPenTransport implements Transport {
     }
   }
 
+  private isEntitlementExpired(session: HostedAuthSession): boolean {
+    return Number.isFinite(session.entitlementExpiresAt) && this.clock.now() >= session.entitlementExpiresAt;
+  }
+
+  private handleSessionRevoked(reason: AccessRefusal): void {
+    this.teardownActiveDial();
+    this.emitRefusal(reason);
+    syncHostedLiveWorkspace({ gate: "session_revoked", path: "offline" });
+    this.setState("closed");
+  }
+
+  private handleDialOrCloseFailure(
+    session: HostedAuthSession,
+    host: HostedAuthHost,
+    closeCode: number | undefined,
+    errorCode?: string,
+  ): void {
+    if (closeCode === 4401 || errorCode === "entitlement-required" || this.isEntitlementExpired(session)) {
+      this.handleSessionRevoked("authentication");
+      return;
+    }
+    if (closeCode === 4403) {
+      this.handleSessionRevoked("permission");
+      return;
+    }
+    this.teardownActiveDial();
+    const failures = (this.hostFailures.get(host.nodeId) ?? 0) + 1;
+    this.hostFailures.set(host.nodeId, failures);
+    if (closeCode === 4404 || failures >= CONSECUTIVE_FAILURES_OFFLINE_THRESHOLD) {
+      // Host is unreachable/asleep: mark it offline (triggers PrimaryHubOfflineBanner or AllHostsOfflineScreen)
+      // and stop background reconnect hammering until the user switches hosts or clicks Retry.
+      markHostedHostStatus(host.nodeId, false, "Offline");
+      this.setState("closed");
+      return;
+    }
+    this.setState("closed");
+    this.scheduleReconnect(session, host);
+  }
+
   private scheduleReconnect(session: HostedAuthSession, host: HostedAuthHost): void {
     if (this.closed) return;
     if (this.activeSession !== session || this.activeNodeId !== host.nodeId) return;
+    if (this.isEntitlementExpired(session)) {
+      this.handleSessionRevoked("authentication");
+      return;
+    }
     if (this.reconnectTimer !== null) clearTimeout(this.reconnectTimer);
     const delay = this.backoffMs;
     this.backoffMs = Math.min(delay * 2, MAX_BACKOFF_MS);
@@ -227,7 +321,15 @@ export class HostedPenTransport implements Transport {
 
   private async dialHost(session: HostedAuthSession, host: HostedAuthHost): Promise<void> {
     if (this.closed) return;
+    if (this.isEntitlementExpired(session)) {
+      this.handleSessionRevoked("authentication");
+      return;
+    }
+    const wasOpen = this.state === "open";
     this.teardownActiveDial();
+    if (wasOpen) {
+      this.setState("closed");
+    }
     const gen = this.dialGen;
     const controller = new AbortController();
     this.abortController = controller;
@@ -278,6 +380,12 @@ export class HostedPenTransport implements Transport {
         openStream: async () => openStream(opened.session),
         clock: this.clock,
       });
+      this.assetHttp = makePenFetch({
+        origin: PEN_SERVICE_HTTP_ORIGIN,
+        openStream: async () => openStream(opened.session),
+        clock: this.clock,
+        bodyCap: HOSTED_ASSET_MAX_BYTES,
+      });
 
       const createPenWs = makePenWebSocketConstructor({
         origin: PEN_SERVICE_HTTP_ORIGIN,
@@ -290,7 +398,9 @@ export class HostedPenTransport implements Transport {
 
       penWs.addEventListener("open", () => {
         if (this.closed || gen !== this.dialGen || this.penWs !== penWs) return;
+        this.hostFailures.delete(host.nodeId);
         this.backoffMs = INITIAL_BACKOFF_MS;
+        markHostedHostStatus(host.nodeId, true, "Now");
         syncHostedLiveWorkspace({ gate: "ready", path: "relay_e2ee", activeNodeId: host.nodeId });
         this.setState("open");
       });
@@ -311,38 +421,13 @@ export class HostedPenTransport implements Transport {
         if (gen !== this.dialGen || this.penWs !== penWs) return;
         this.penWs = null;
         const code = typeof event.code === "number" ? event.code : 1006;
-        if (code === 4401) {
-          this.emitRefusal("authentication");
-          syncHostedLiveWorkspace({ gate: "session_revoked", path: "offline" });
-          this.setState("closed");
-          return;
-        }
-        if (code === 4403) {
-          this.emitRefusal("permission");
-          syncHostedLiveWorkspace({ gate: "session_revoked", path: "offline" });
-          this.setState("closed");
-          return;
-        }
-        this.setState("closed");
-        this.scheduleReconnect(session, host);
+        this.handleDialOrCloseFailure(session, host, code);
       });
     } catch (err) {
       if (this.closed || gen !== this.dialGen || controller.signal.aborted) return;
       const closeCode = err instanceof PenError ? err.closeCode : undefined;
-      if (closeCode === 4401) {
-        this.emitRefusal("authentication");
-        syncHostedLiveWorkspace({ gate: "session_revoked", path: "offline" });
-        this.setState("closed");
-        return;
-      }
-      if (closeCode === 4403) {
-        this.emitRefusal("permission");
-        syncHostedLiveWorkspace({ gate: "session_revoked", path: "offline" });
-        this.setState("closed");
-        return;
-      }
-      this.setState("closed");
-      this.scheduleReconnect(session, host);
+      const errorCode = err instanceof PenError ? err.code : undefined;
+      this.handleDialOrCloseFailure(session, host, closeCode, errorCode);
     }
   }
 
@@ -351,6 +436,11 @@ export class HostedPenTransport implements Transport {
    * render route in a frame, and nothing it sends leaves the tunnel. */
   public httpFetch(): PenFetch | null {
     return this.state === "open" ? this.http : null;
+  }
+
+  /** Dedicated 50 MiB asset HTTP fetch over the open E2EE session for timeline images, videos, audio, PDFs, and icons. */
+  public assetHttpFetch(): PenFetch | null {
+    return this.state === "open" ? this.assetHttp : null;
   }
 
   public send(frame: ClientFrame): void {

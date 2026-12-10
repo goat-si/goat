@@ -5,7 +5,7 @@
 import { useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { useLatestRef } from "../../../../lib/useLatest.ts";
 import type { ScopedThreadRef, ThreadId } from "@goat/contracts";
-import { parseScopedThreadKey } from "@goat/client-runtime/environment";
+import { parseScopedThreadKey } from "../../goat2/scopedThreadKey.ts";
 import { SIDEBAR_DRAG_DISTANCE, SidebarPointerSensor } from "../../../components/Sidebar.pointer";
 import {
   dropThreadContext,

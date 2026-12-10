@@ -16,6 +16,8 @@ import {
   ELECTRON_FUSE_SPECS,
   expectedElectronFuseStates,
   formatFuseState,
+  FuseState,
+  FuseV1Options,
   readElectronFuseWire,
 } from "../apps/desktop/scripts/electron-fuses-config.ts";
 import {
@@ -147,6 +149,7 @@ export interface FullVerificationReport {
   readonly fuses?: FuseAuditResult;
   readonly asar?: AsarAuditResult;
   readonly signedEntitlements?: SignedEntitlementsAuditResult;
+  readonly helperRuntimes?: HelperRuntimeAuditResult;
   readonly issues: readonly string[];
 }
 
@@ -356,6 +359,54 @@ export interface AsarIntegrityEntry {
 }
 
 /** Reads Info.plist ElectronAsarIntegrity[archiveKey] from an already parsed Info.plist. */
+/**
+ * The Node helpers a packaged app may carry in its resources folder, and whether the app starts each one on the Node
+ * it ships beside them (<resources>/node/bin/node, Windows node\node.exe; apps/desktop/src/backend/helperNodeRuntime.ts)
+ * instead of on its own binary as Node. A helper that moves to the shipped Node flips its flag; a helper that is
+ * removed from the app drops out of the bundle and so out of the check.
+ */
+export const BUNDLED_NODE_HELPERS: readonly { readonly dir: string; readonly onShippedNode: boolean }[] = [
+  { dir: "engine-helper", onShippedNode: true },
+  { dir: "forge-helper", onShippedNode: false },
+  { dir: "browser-helper", onShippedNode: false },
+];
+
+export interface HelperRuntimeAuditResult {
+  readonly ok: boolean;
+  /** Helpers found in the resources folder. */
+  readonly helpers: readonly string[];
+  readonly shippedNode: boolean;
+  readonly issues: readonly string[];
+}
+
+/**
+ * With the RunAsNode fuse off the app's binary ignores ELECTRON_RUN_AS_NODE and starts the app instead of a helper
+ * (scripts/prove-electron-fuses.ts, case run-as-node-off). So a fuse-off app passes only when every Node helper it
+ * carries starts on the shipped Node and that Node is there.
+ */
+export function verifyHelperRuntimes(
+  resourcesDir: string,
+  runAsNodeWire: number | undefined,
+  platform: NodeJS.Platform = process.platform,
+  exists: (path: string) => boolean = existsSync,
+): HelperRuntimeAuditResult {
+  const nodeRel = platform === "win32" ? "node/node.exe" : "node/bin/node";
+  const shippedNode = exists(join(resourcesDir, ...nodeRel.split("/")));
+  const present = BUNDLED_NODE_HELPERS.filter((helper) => exists(join(resourcesDir, helper.dir, "dist", "main.js")));
+  const issues: string[] = [];
+  if (runAsNodeWire === FuseState.DISABLE) {
+    for (const helper of present) {
+      if (!helper.onShippedNode) {
+        issues.push(`${helper.dir} starts on the app's binary as Node: it cannot start with the RunAsNode fuse off`);
+      } else if (!shippedNode) {
+        issues.push(`${helper.dir} needs the shipped Node at ${nodeRel} with the RunAsNode fuse off`);
+      }
+    }
+  }
+  return { ok: issues.length === 0, helpers: present.map((helper) => helper.dir), shippedNode, issues };
+}
+
+
 export function asarIntegrityFromInfoPlist(parsed: unknown, archiveKey: string): AsarIntegrityEntry {
   if (typeof parsed !== "object" || parsed === null) {
     return { error: "Info.plist did not parse to an object" };
@@ -572,6 +623,7 @@ export async function verifyElectronFusesAndEntitlements(
   let fuses: FuseAuditResult | undefined;
   let asar: AsarAuditResult | undefined;
   let signedEntitlements: SignedEntitlementsAuditResult | undefined;
+  let helperRuntimes: HelperRuntimeAuditResult | undefined;
 
   if (options.appPath !== undefined) {
     const resolvedApp = resolve(options.appPath);
@@ -586,6 +638,8 @@ export async function verifyElectronFusesAndEntitlements(
     if (isAppBundle) {
       asar = verifyAsarBundleIntegrity(resolvedApp);
       allIssues.push(...asar.issues);
+      helperRuntimes = verifyHelperRuntimes(join(resolvedApp, "Contents", "Resources"), wire[FuseV1Options.RunAsNode], "darwin");
+      allIssues.push(...helperRuntimes.issues);
       if (process.platform === "darwin" && options.skipCodesign !== true) {
         signedEntitlements = verifySignedAppEntitlements(resolvedApp);
         allIssues.push(...signedEntitlements.issues);
@@ -599,6 +653,7 @@ export async function verifyElectronFusesAndEntitlements(
     ...(fuses !== undefined ? { fuses } : {}),
     ...(asar !== undefined ? { asar } : {}),
     ...(signedEntitlements !== undefined ? { signedEntitlements } : {}),
+    ...(helperRuntimes !== undefined ? { helperRuntimes } : {}),
     issues: allIssues,
   };
 }
@@ -649,6 +704,15 @@ export function formatVerificationReport(report: FullVerificationReport): string
     lines.push(
       `Signed Bundle Entitlements: ${report.signedEntitlements.ok ? "PASS" : "FAIL"} ` +
         `(disable-library-validation: ${report.signedEntitlements.disableLibraryValidationCount}/${report.signedEntitlements.entries.length})`,
+    );
+  }
+
+  if (report.helperRuntimes !== undefined) {
+    const runtimes = report.helperRuntimes;
+    lines.push("");
+    lines.push(
+      `Node Helper Runtimes: ${runtimes.ok ? "PASS" : "FAIL"} ` +
+        `(helpers: ${runtimes.helpers.join(", ") || "none"}; shipped Node: ${runtimes.shippedNode ? "yes" : "no"})`,
     );
   }
 

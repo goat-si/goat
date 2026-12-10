@@ -11,7 +11,7 @@ import type { HostClient } from "../../../../host/client.ts";
 import type { DiffList } from "../../../../host/wire.ts";
 import { selectThreadBranchBaseRef, useDiffPanelSessionStore, useDiffPanelStore } from "../../../diffPanelStore";
 import { useClientSettings } from "../../hooks/useSettings";
-import { scopeThreadRef } from "@goat/client-runtime/environment";
+import { scopeThreadRef } from "@goat2/client/scoped-refs";
 import { ThreadId } from "@goat/contracts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
 

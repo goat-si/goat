@@ -641,6 +641,11 @@ impl Actor {
                             .any(|s| s == "artifacts"),
                         artifacts_skill_path: session_skills.artifacts_skill_path.clone(),
                         memory_block,
+                        worktree_block:
+                            goat2_host_worktree::agent_rules::pinned_worktree_instructions(
+                                card_workspace.as_ref(),
+                            )
+                            .await,
                     };
                     let screen_listed = has_goat_tools && crate::mcp::listed("screen.run");
                     let code_run_listed = has_goat_tools && crate::mcp::listed("code.run");
