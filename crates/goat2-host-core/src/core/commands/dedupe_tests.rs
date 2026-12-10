@@ -3493,6 +3493,7 @@ async fn cancelled_build_output_clean_answers_unknown_and_never_reruns() {
             std::time::Instant::now() < deadline,
             "the removal never ended"
         );
+        // discipline-allow: test-fixed-sleep a bounded 10 s poll interval for the lease release, never a fixed wait
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
     std::fs::create_dir_all(wt.join("target/rebuilt")).unwrap();
