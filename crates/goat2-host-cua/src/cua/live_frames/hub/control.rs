@@ -1,0 +1,136 @@
+use super::*;
+
+impl LiveFramesHub {
+    /// [Self::take_control] for the person at this host: see
+    /// [crate::cua::live_control::DesktopLiveControl::take_control_local].
+    pub async fn take_control_local(
+        &self,
+        conn_id: u64,
+        alive: ControlAlive,
+        thread_id: &ThreadId,
+        on_revoked: ControlRevokedCallback,
+    ) -> Result<LiveViewControlState, LiveViewControlError> {
+        let Some(ctrl) = &self.control else {
+            return Err(LiveViewControlError::new(
+                "not_available",
+                "Desktop computer-use interactive takeover is not available on this host.",
+            ));
+        };
+        ctrl.take_control_local(conn_id, alive, thread_id, on_revoked)
+            .await
+    }
+
+    pub async fn release_control(
+        &self,
+        conn_id: u64,
+        thread_id: &ThreadId,
+    ) -> Result<LiveViewControlState, LiveViewControlError> {
+        let Some(ctrl) = &self.control else {
+            return Ok(LiveViewControlState {
+                thread_id: thread_id.clone(),
+                surface: PreviewFrameSurface::Desktop,
+                tab_id: None,
+                controller: LiveViewController::None,
+                can_operate: false,
+                generation: 0,
+                viewport_width: None,
+                viewport_height: None,
+            });
+        };
+        ctrl.release_control(conn_id, thread_id).await
+    }
+
+    pub fn release_thread_for_connection(
+        &self,
+        conn_id: u64,
+        thread_id: &ThreadId,
+    ) -> LiveViewControlState {
+        match &self.control {
+            Some(ctrl) => ctrl.release_thread_for_connection(conn_id, thread_id),
+            None => LiveViewControlState {
+                thread_id: thread_id.clone(),
+                surface: PreviewFrameSurface::Desktop,
+                tab_id: None,
+                controller: LiveViewController::None,
+                can_operate: false,
+                generation: 0,
+                viewport_width: None,
+                viewport_height: None,
+            },
+        }
+    }
+
+    pub fn release_all_for_connection(&self, conn_id: u64) {
+        if let Some(ctrl) = &self.control {
+            ctrl.release_all_for_connection(conn_id);
+        }
+    }
+
+    pub async fn send_input(
+        &self,
+        conn_id: u64,
+        thread_id: &ThreadId,
+        event: LiveViewInputEvent,
+    ) -> Result<LiveViewInputAck, LiveViewControlError> {
+        let Some(ctrl) = &self.control else {
+            return Err(LiveViewControlError::new(
+                "not_available",
+                "Desktop computer-use interactive input is not available on this host.",
+            ));
+        };
+        ctrl.send_input(conn_id, thread_id, event).await
+    }
+}
+
+impl LiveFramesHub {
+    /// Ends the hub's tasks and closes every viewer (shared by [Self::shutdown] and drop).
+    pub(super) fn stop_tasks(&self) {
+        self.shutdown.store(true, Ordering::Release);
+        self.source.cancel_pending();
+        self.wake.notify_one();
+        self.source_wake.notify_one();
+        if let Some(handle) = self
+            .state_task
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+        {
+            handle.abort();
+        }
+        if let Some(handle) = self
+            .source_task
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+        {
+            handle.abort();
+        }
+        if let Some(handle) = self
+            .task
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+        {
+            handle.abort();
+        }
+        if let Ok(mut st) = self.state.lock() {
+            for entry in st.viewers.values() {
+                entry.queue.close();
+            }
+            st.viewers.clear();
+        }
+    }
+
+    /// Host shutdown: ends the hub's tasks and viewers, then stops the capture source (the
+    /// helper or driver process that streams frames) within [HUB_SOURCE_STOP_BUDGET]. The host
+    /// keeps the hub alive until it exits, so drop alone would never stop that process.
+    pub async fn shutdown(&self) {
+        self.stop_tasks();
+        if tokio::time::timeout(HUB_SOURCE_STOP_BUDGET, self.source.stop())
+            .await
+            .is_err()
+        {
+            tracing::warn!("live frames source did not stop within its shutdown budget");
+        }
+    }
+}
