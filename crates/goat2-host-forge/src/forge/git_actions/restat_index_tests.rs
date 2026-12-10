@@ -264,3 +264,32 @@ async fn restat_index_bench() {
     }
     eprintln!("read_git_status ms (copy present after the read): {times:?}");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_removed_copy_is_never_read_as_an_empty_index() {
+    let repo = stale_repo();
+    let first = read_git_status(&repo.git, &repo.work).await.unwrap();
+    assert!(repo.wait_for_copy().await, "no index copy was refreshed");
+    // A temp-folder cleaner removes the copy behind the host's back: git would read the missing
+    // file as an empty index and report every tracked file deleted, with exit 0.
+    let copy = restat_index::copy_path_for_tests(&repo.index).unwrap();
+    std::fs::remove_file(&copy).unwrap();
+
+    let second = read_git_status(&repo.git, &repo.work).await.unwrap();
+    assert_eq!(first, second, "a missing copy changed the answer");
+    assert!(restat_index::copy_path_for_tests(&repo.index).is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_retired_copy_stays_on_disk_while_a_read_holds_it() {
+    let repo = stale_repo();
+    read_git_status(&repo.git, &repo.work).await.unwrap();
+    assert!(repo.wait_for_copy().await, "no index copy was refreshed");
+    let held = restat_index::current_copy(&repo.index).unwrap();
+    let path = held.path().to_owned();
+    restat_index::forget(&repo.index);
+    assert!(path.exists(), "a retired copy was removed under a read");
+    assert!(held.intact());
+    drop(held);
+    assert!(!path.exists(), "the last holder did not remove the copy");
+}

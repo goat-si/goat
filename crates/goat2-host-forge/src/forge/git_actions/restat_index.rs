@@ -1,7 +1,7 @@
 //! Faster worktree stat for status reads (PERF-P1-07): a private, refreshed copy of a worktree's index.
 //!
-//! The host runs every git with `GIT_OPTIONAL_LOCKS=0`, so a status read never writes the stat data
-//! it refreshed back to the index: that write takes `index.lock`, which an agent's own git may need at
+//! The host runs every git with GIT_OPTIONAL_LOCKS=0, so a status read never writes the stat data
+//! it refreshed back to the index: that write takes index.lock, which an agent's own git may need at
 //! the same moment. Where the index's stat data is stale (a fresh checkout's racily clean entries,
 //! files a build touched or copied, an APFS clone), every read hashes those files again. On a
 //! 21,259-file checkout on macOS (devlog 2026-12-10-p4-e2-apfs-gitstatus-paging) one porcelain read
@@ -9,21 +9,36 @@
 //! stat data was fresh.
 //!
 //! After a slow read the host copies the index once into its own folder, refreshes the copy
-//! (`update-index -q --refresh` with `GIT_INDEX_FILE` naming the copy) and points later status reads
+//! (update-index -q --refresh with GIT_INDEX_FILE naming the copy) and points later status reads
 //! at the copy for as long as the real index is still the file it copied (same device, inode, size,
 //! modification and change time). The real index is never locked or written. Any change to it (an
 //! agent's add, commit or checkout) retires the copy until the next slow read. A split index
-//! (`sharedindex.*` beside the index) is left alone. Unix only: elsewhere reads use the real index.
+//! (sharedindex.* beside the index) is left alone. Unix only: elsewhere reads use the real index.
+//!
+//! Git reads a missing GIT_INDEX_FILE as an empty index and still succeeds (every tracked file
+//! "deleted"), so a copy file is never removed while a read holds it: each install has its own file
+//! name, [IndexCopy] pins it, and the file goes when the last pin does. A read also checks that its
+//! copy is still the file installed ([IndexCopy::intact]) and otherwise answers from the real index,
+//! for a temp-folder cleaner that removes files behind the host's back.
 
 #[cfg(unix)]
 pub(super) use imp::*;
 
 #[cfg(not(unix))]
 mod fallback {
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
     use std::time::Duration;
     pub(in crate::forge::git_actions) const RESTAT_AFTER: Duration = Duration::MAX;
-    pub(in crate::forge::git_actions) fn current_copy(_index: &Path) -> Option<PathBuf> {
+    pub(in crate::forge::git_actions) enum IndexCopy {}
+    impl IndexCopy {
+        pub(in crate::forge::git_actions) fn path(&self) -> &Path {
+            match *self {}
+        }
+        pub(in crate::forge::git_actions) fn intact(&self) -> bool {
+            match *self {}
+        }
+    }
+    pub(in crate::forge::git_actions) fn current_copy(_index: &Path) -> Option<IndexCopy> {
         None
     }
     pub(in crate::forge::git_actions) fn forget(_index: &Path) {}
@@ -46,7 +61,7 @@ mod imp {
     use std::collections::{HashMap, HashSet};
     use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
     use std::path::{Path, PathBuf};
-    use std::sync::{LazyLock, Mutex};
+    use std::sync::{Arc, LazyLock, Mutex, Once};
     use std::time::Duration;
 
     use sha2::{Digest, Sha256};
@@ -58,8 +73,8 @@ mod imp {
     /// Copies kept at once (each the size of its index); the oldest goes first.
     const MAX_COPIES: usize = 32;
 
-    /// What identifies one written index file: git replaces the index by renaming a new file over
-    /// it, so any write changes the inode, and the times and size catch an in-place rewrite.
+    /// What identifies one written file: git replaces the index by renaming a new file over it, so
+    /// any write changes the inode, and the times and size catch an in-place rewrite.
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
     struct Identity {
         dev: u64,
@@ -80,15 +95,43 @@ mod imp {
         })
     }
 
-    struct Copy {
-        source: Identity,
+    /// One installed copy file; removed when the last holder lets go.
+    struct CopyFile {
         path: PathBuf,
-        installed: u64,
+        written: Identity,
+    }
+
+    impl Drop for CopyFile {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+
+    /// A pinned copy: its file stays on disk while this is held.
+    #[derive(Clone)]
+    pub(in crate::forge::git_actions) struct IndexCopy(Arc<CopyFile>);
+
+    impl IndexCopy {
+        pub(in crate::forge::git_actions) fn path(&self) -> &Path {
+            &self.0.path
+        }
+
+        /// Whether the file is still the one installed. Checked after a read through it: if it is
+        /// not, git may have read nothing (an empty index) and the answer is not used.
+        pub(in crate::forge::git_actions) fn intact(&self) -> bool {
+            identity(&self.0.path) == Some(self.0.written)
+        }
+    }
+
+    struct Installed {
+        source: Identity,
+        copy: IndexCopy,
+        order: u64,
     }
 
     #[derive(Default)]
     struct Copies {
-        by_index: HashMap<PathBuf, Copy>,
+        by_index: HashMap<PathBuf, Installed>,
         refreshing: HashSet<PathBuf>,
         installs: u64,
     }
@@ -99,21 +142,21 @@ mod imp {
         COPIES.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// The refreshed copy to read instead of `index`, when the real index is still the one copied.
-    pub(in crate::forge::git_actions) fn current_copy(index: &Path) -> Option<PathBuf> {
+    /// The refreshed copy to read instead of index, when the real index is still the one copied.
+    pub(in crate::forge::git_actions) fn current_copy(index: &Path) -> Option<IndexCopy> {
         let now = identity(index)?;
         let copies = copies();
-        let copy = copies.by_index.get(index)?;
-        (copy.source == now).then(|| copy.path.clone())
+        let installed = copies.by_index.get(index)?;
+        (installed.source == now).then(|| installed.copy.clone())
     }
 
-    /// Stop using the copy for `index` (a read through it failed); the file is overwritten by the
-    /// next refresh.
+    /// Stop using the copy for index; its file goes once no read holds it.
     pub(in crate::forge::git_actions) fn forget(index: &Path) {
-        copies().by_index.remove(index);
+        let removed = copies().by_index.remove(index);
+        drop(removed);
     }
 
-    /// Whether a slow read of `index` should start a refresh: none running and no current copy.
+    /// Whether a slow read of index should start a refresh: none running and no current copy.
     pub(in crate::forge::git_actions) fn wants_refresh(index: &Path) -> bool {
         !copies().refreshing.contains(index) && current_copy(index).is_none()
     }
@@ -125,45 +168,85 @@ mod imp {
         }
     }
 
-    /// The host's own folder for copies: created 0700, and refused unless it is a real folder this
-    /// user owns with no access for others (a shared temp folder must not hand the copy to anyone).
-    fn copies_dir() -> Result<PathBuf, &'static str> {
-        // SAFETY: getuid has no preconditions and cannot fail.
-        let uid = unsafe { libc::getuid() };
-        let dir = std::env::temp_dir().join(format!("goat2-status-index-{uid}"));
-        match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
+    /// A private folder: created 0700, and refused unless it is a real folder this user owns with
+    /// no access for others (a shared temp folder must not hand the copy to anyone).
+    fn private_dir(dir: &Path, uid: u32) -> Result<(), &'static str> {
+        match std::fs::DirBuilder::new().mode(0o700).create(dir) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(_) => return Err("copy folder unavailable"),
         }
-        let meta = std::fs::symlink_metadata(&dir).map_err(|_| "copy folder unavailable")?;
+        let meta = std::fs::symlink_metadata(dir).map_err(|_| "copy folder unavailable")?;
         if !meta.is_dir() || meta.uid() != uid || meta.permissions().mode() & 0o077 != 0 {
             return Err("copy folder not private");
         }
-        Ok(dir)
+        Ok(())
     }
 
-    fn copy_name(index: &Path) -> String {
+    /// This host process's folder for copies, inside the user's: <temp>/goat2-status-index-<uid>/<pid>.
+    /// Once per process, folders of host processes that are gone are removed.
+    fn copies_dir() -> Result<PathBuf, &'static str> {
+        // SAFETY: getuid has no preconditions and cannot fail.
+        let uid = unsafe { libc::getuid() };
+        let base = std::env::temp_dir().join(format!("goat2-status-index-{uid}"));
+        private_dir(&base, uid)?;
+        static SWEEP: Once = Once::new();
+        SWEEP.call_once(|| sweep_gone_processes(&base));
+        let own = base.join(std::process::id().to_string());
+        private_dir(&own, uid)?;
+        Ok(own)
+    }
+
+    fn sweep_gone_processes(base: &Path) {
+        let Ok(entries) = std::fs::read_dir(base) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let Some(pid) = entry
+                .file_name()
+                .to_str()
+                .and_then(|name| name.parse::<libc::pid_t>().ok())
+                .filter(|pid| *pid > 0 && *pid as u32 != std::process::id())
+            else {
+                continue;
+            };
+            // SAFETY: signal 0 only checks that the process exists.
+            let gone = unsafe { libc::kill(pid, 0) } == -1
+                && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
+            if gone {
+                let _ = std::fs::remove_dir_all(entry.path());
+            }
+        }
+    }
+
+    fn copy_name(index: &Path, install: u64) -> String {
         let digest = Sha256::digest(index.as_os_str().as_encoded_bytes());
-        digest[..16].iter().map(|b| format!("{b:02x}")).collect()
+        let hex: String = digest[..16].iter().map(|b| format!("{b:02x}")).collect();
+        format!("{hex}.{install}")
     }
 
-    /// Copy `index` and refresh the copy's stat data. The caller holds the status read permit, so
+    /// Copy index and refresh the copy's stat data. The caller holds the status read permit, so
     /// the refresh counts against the same two concurrent index walks as status reads.
     pub(in crate::forge::git_actions) async fn refresh(
         git: &Git,
         root: &Path,
         index: &Path,
     ) -> Result<(), &'static str> {
-        if !copies().refreshing.insert(index.to_owned()) {
-            return Err("already refreshing");
-        }
+        let install = {
+            let mut copies = copies();
+            if !copies.refreshing.insert(index.to_owned()) {
+                return Err("already refreshing");
+            }
+            copies.installs += 1;
+            copies.installs
+        };
         let _refreshing = Refreshing(index.to_owned());
         let index = index.to_owned();
         let root = root.to_owned();
-        let prepared = tokio::task::spawn_blocking(move || prepare(&index).map(|p| (index, p)))
-            .await
-            .map_err(|_| "copy task stopped")??;
+        let prepared =
+            tokio::task::spawn_blocking(move || prepare(&index, install).map(|p| (index, p)))
+                .await
+                .map_err(|_| "copy task stopped")??;
         let (index, (source, tmp, path)) = prepared;
         let mut env = non_interactive_env();
         env.push(("GIT_INDEX_FILE".to_owned(), tmp.display().to_string()));
@@ -186,35 +269,40 @@ mod imp {
             let _ = std::fs::remove_file(&tmp);
             return Err("refresh did not finish on an unchanged index");
         }
+        let Some(written) = identity(&path) else {
+            let _ = std::fs::remove_file(&path);
+            return Err("copy vanished");
+        };
+        let copy = IndexCopy(Arc::new(CopyFile { path, written }));
         let mut copies = copies();
-        copies.installs += 1;
-        let installed = copies.installs;
-        copies.by_index.insert(
+        let replaced = copies.by_index.insert(
             index,
-            Copy {
+            Installed {
                 source,
-                path,
-                installed,
+                copy,
+                order: install,
             },
         );
+        let mut retired = vec![replaced];
         while copies.by_index.len() > MAX_COPIES {
             let Some(oldest) = copies
                 .by_index
                 .iter()
-                .min_by_key(|(_, copy)| copy.installed)
+                .min_by_key(|(_, installed)| installed.order)
                 .map(|(index, _)| index.clone())
             else {
                 break;
             };
-            if let Some(copy) = copies.by_index.remove(&oldest) {
-                let _ = std::fs::remove_file(copy.path);
-            }
+            retired.push(copies.by_index.remove(&oldest));
         }
+        drop(copies);
+        // Files of retired copies go here, or later when the last read holding one finishes.
+        drop(retired);
         Ok(())
     }
 
     /// Snapshot the index into a private temporary file: (identity copied, temporary, final path).
-    fn prepare(index: &Path) -> Result<(Identity, PathBuf, PathBuf), &'static str> {
+    fn prepare(index: &Path, install: u64) -> Result<(Identity, PathBuf, PathBuf), &'static str> {
         let dir = index.parent().ok_or("no index folder")?;
         let shared = std::fs::read_dir(dir)
             .map_err(|_| "index folder unreadable")?
@@ -239,9 +327,9 @@ mod imp {
             return Err("index changed while copying");
         }
         let copies = copies_dir()?;
-        let name = copy_name(index);
+        let name = copy_name(index, install);
         let path = copies.join(&name);
-        let tmp = copies.join(format!("{name}.{}.tmp", std::process::id()));
+        let tmp = copies.join(format!("{name}.tmp"));
         let _ = std::fs::remove_file(&tmp);
         let mut file = std::fs::OpenOptions::new()
             .write(true)
@@ -249,12 +337,18 @@ mod imp {
             .mode(0o600)
             .open(&tmp)
             .map_err(|_| "copy not writable")?;
-        std::io::Write::write_all(&mut file, &bytes).map_err(|_| "copy not writable")?;
+        if std::io::Write::write_all(&mut file, &bytes).is_err() {
+            let _ = std::fs::remove_file(&tmp);
+            return Err("copy not writable");
+        }
         Ok((before, tmp, path))
     }
 
     #[cfg(test)]
     pub(in crate::forge::git_actions) fn copy_path_for_tests(index: &Path) -> Option<PathBuf> {
-        copies().by_index.get(index).map(|copy| copy.path.clone())
+        copies()
+            .by_index
+            .get(index)
+            .map(|installed| installed.copy.path().to_owned())
     }
 }

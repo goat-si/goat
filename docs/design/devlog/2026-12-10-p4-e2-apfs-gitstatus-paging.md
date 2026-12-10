@@ -68,8 +68,26 @@ apart on the same 21,259-file worktree:
 
 ## Verification
 
-- `cargo test --locked -p goat2-host-forge` (`RUST_TEST_THREADS=4`): 484 passed, 0 failed, 1 ignored (the bench).
+- `cargo test --locked -p goat2-host-forge` (`RUST_TEST_THREADS=4`): 486 passed, 0 failed, 1 ignored (the bench).
 - `cargo clippy --locked -p goat2-host-forge --all-targets -- -D warnings`: clean. `cargo fmt --check`: clean.
 - `pnpm check:ratchets`: pass; `host-core-src-lines` 152078 / 152090, `rust-file-lines-over-1000` 136 / 136,
   `react-effect-hooks` 141 / 141.
 - NOT RUN: Windows build of the non-Unix fallback (no Windows target on this machine).
+
+## Review round 1 (Codex gpt-6.1-terra xhigh on `d3d3af53764`): FAIL, 2 P1
+
+1. **Fixed.** An evicted copy was removed while a scan held only its path; git reads a missing `GIT_INDEX_FILE` as an
+   empty index and exits 0 (every tracked file "deleted"), so the fallback never fired. Now each install has its own
+   file name, `IndexCopy` pins the file and it is removed when the last holder drops it; after each porcelain and
+   numstat read through a copy the scan checks the copy is still the installed file (`IndexCopy::intact`) and
+   otherwise answers from the real index (also covers a temp-folder cleaner). Copies live in a per-process folder
+   (`goat2-status-index-<uid>/<pid>`); folders of host processes that are gone are removed once per process (the
+   P2 on leftovers across restarts). Tests: `a_removed_copy_is_never_read_as_an_empty_index` (red with the intact
+   check removed: "a missing copy changed the answer"), `a_retired_copy_stays_on_disk_while_a_read_holds_it`.
+2. **Answered with evidence, no code change.** The reviewer showed an equal-size edit with its mtime restored, made in
+   the same ctime second as the refresh, that the copy reports clean while the stale real index reports ` M`. Probe
+   on this machine (git 2.53.0): an ordinary `git status` from a terminal (optional locks on, so it writes the real
+   index) leaves the same blind spot. 6/6 runs each: edit in the same second as the refresh, ordinary refresh and copy
+   both report clean; edit a second later, both report ` M`. This is git's ctime granularity, already present in any
+   index an agent's or person's own git has refreshed; the copy only matches it. The stale real index caught the
+   edit because its stat data was stale, which is the cost this change removes.
