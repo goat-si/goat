@@ -8,7 +8,7 @@ import { HostClient } from "../host/client.ts";
 import { memoryStorage } from "../host/outbox.ts";
 import { POOL_MAIN_REFRESH_MS, createPoolMainReader, poolMainCard, withPoolMainRow, type PoolMain } from "./poolMainBot.ts";
 
-const HOME = { nodeId: "m-home", name: "jun's MacBook Pro" };
+const HOME = { nodeId: "m-home", name: "Home Mac" };
 const OTHER = { nodeId: "m-other", name: "Studio" };
 
 function profile(patch: Partial<BotProfile> = {}): BotProfile {
@@ -54,7 +54,7 @@ describe("withPoolMainRow", () => {
     const card = poolMainCard(state.cards, HOME_MAIN);
     const rows = withPoolMainRow(botRows(state), state.bots, HOME_MAIN, card);
 
-    expect(rows[0]).toMatchObject({ botId: "goat", role: "main", name: "GOAT", threadId: "thr-home-main", state: "working", line: "answer on jun's MacBook Pro" });
+    expect(rows[0]).toMatchObject({ botId: "goat", role: "main", name: "GOAT", threadId: "thr-home-main", state: "working", line: "answer on Home Mac" });
     expect(rows[0]?.card?.machine).toEqual(HOME);
     expect(rows.filter((r) => r.botId === "goat")).toHaveLength(1);
   });
