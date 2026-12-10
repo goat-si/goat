@@ -50,7 +50,7 @@
   "deviceUi.refreshDevices": "Actualizar dispositivos",
   "deviceUi.remoteAlsoRunning": "También en ejecución en {machine}",
   "deviceUi.remoteDisabled": "La compatibilidad con dispositivos está desactivada en {machine}.",
-  "deviceUi.remoteIntro": "Este hilo se ejecuta en {machine}. El video en vivo y el control se quedan allí; abre este hilo en {machine} para ver o manejar un dispositivo.",
+  "deviceUi.remoteIntro": "Este hilo se ejecuta en {machine}. La pantalla en vivo y las entradas táctiles o de botones se retransmiten directamente al dispositivo.",
   "deviceUi.remoteKindAndroidDevice": "Dispositivo Android",
   "deviceUi.remoteKindAndroidEmulator": "Emulador de Android",
   "deviceUi.remoteKindIosDevice": "Dispositivo iOS",

@@ -50,7 +50,7 @@
   "deviceUi.refreshDevices": "Actualiser les appareils",
   "deviceUi.remoteAlsoRunning": "Également en cours sur {machine}",
   "deviceUi.remoteDisabled": "La prise en charge des appareils est désactivée sur {machine}.",
-  "deviceUi.remoteIntro": "Ce fil s’exécute sur {machine}. La vidéo en direct et le contrôle restent là-bas ; ouvrez ce fil sur {machine} pour voir ou piloter un appareil.",
+  "deviceUi.remoteIntro": "Ce fil s’exécute sur {machine}. Les images en direct ainsi que les interactions tactiles et boutons sont relayés directement vers l’appareil.",
   "deviceUi.remoteKindAndroidDevice": "Appareil Android",
   "deviceUi.remoteKindAndroidEmulator": "Émulateur Android",
   "deviceUi.remoteKindIosDevice": "Appareil iOS",

@@ -85,6 +85,12 @@ export function scopeFrameThread(frame: HostFrame): HostFrame {
   if ("threadId" in frame && "machine" in frame && frame.machine && typeof frame.threadId === "string") {
     return { ...frame, threadId: threadKey(frame.threadId, frame.machine) } as HostFrame;
   }
+  if (frame.type === "live_view_control_changed" && frame.machine) {
+    return {
+      ...frame,
+      control: { ...frame.control, threadId: threadKey(frame.control.threadId, frame.machine) },
+    };
+  }
   return frame;
 }
 

@@ -33245,6 +33245,16 @@
         "control": {
           "$ref": "#/$defs/LiveViewControlState"
         },
+        "machine": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MachineRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "type": {
           "const": "live_view_control_changed",
           "type": "string"

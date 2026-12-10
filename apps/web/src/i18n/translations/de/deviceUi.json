@@ -50,7 +50,7 @@
   "deviceUi.refreshDevices": "Geräte aktualisieren",
   "deviceUi.remoteAlsoRunning": "Läuft außerdem auf {machine}",
   "deviceUi.remoteDisabled": "Die Geräteunterstützung ist auf {machine} ausgeschaltet.",
-  "deviceUi.remoteIntro": "Dieser Thread läuft auf {machine}. Livebild und Steuerung bleiben dort; öffne diesen Thread auf {machine}, um ein Gerät zu sehen oder zu steuern.",
+  "deviceUi.remoteIntro": "Dieser Thread läuft auf {machine}. Live-Frames sowie Touch- und Tasteneingaben werden direkt an das Gerät weitergeleitet.",
   "deviceUi.remoteKindAndroidDevice": "Android-Gerät",
   "deviceUi.remoteKindAndroidEmulator": "Android-Emulator",
   "deviceUi.remoteKindIosDevice": "iOS-Gerät",

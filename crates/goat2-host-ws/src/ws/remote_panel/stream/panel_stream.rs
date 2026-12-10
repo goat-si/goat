@@ -249,6 +249,7 @@ fn drain_failed_live_view_reqs(
     pending_reqs: &mut HashSet<String>,
     commands: &mut Option<StreamCommands>,
     subscribed_thread_id: Option<&ThreadId>,
+    machine: &MachineRef,
     kind: StreamKind,
     code: &str,
     message: &str,
@@ -292,6 +293,7 @@ fn drain_failed_live_view_reqs(
                     viewport_width: None,
                     viewport_height: None,
                 },
+                machine: Some(machine.clone()),
             },
         );
     }
@@ -339,6 +341,7 @@ pub(super) async fn forward_panel_stream(
             pending_reqs,
             cmds,
             subscribed_thread_id.as_ref(),
+            &machine,
             kind,
             code,
             &message,
@@ -594,7 +597,7 @@ pub(super) async fn forward_panel_stream(
                         fail("remote_unreachable", offline(), &mut pending_control_reqs, &mut commands);
                         break;
                     };
-                    let HostFrame::LiveViewControlChanged { ref control } = frame else {
+                    let HostFrame::LiveViewControlChanged { control, .. } = frame else {
                         fail("remote_unreachable", offline(), &mut pending_control_reqs, &mut commands);
                         break;
                     };
@@ -602,7 +605,13 @@ pub(super) async fn forward_panel_stream(
                         fail("remote_unreachable", offline(), &mut pending_control_reqs, &mut commands);
                         break;
                     }
-                    send(&tx.unbounded(), frame);
+                    send(
+                        &tx.unbounded(),
+                        HostFrame::LiveViewControlChanged {
+                            control,
+                            machine: Some(panel_hello.machine.clone()),
+                        },
+                    );
                     tx.burst_done();
                     continue;
                 }
