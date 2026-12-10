@@ -197,6 +197,8 @@ pub(crate) enum GhError {
         status: u16,
         messages: Vec<String>,
         types: Vec<Option<String>>,
+        /// Each GraphQL error's `path` (empty for REST and transport failures).
+        paths: Vec<Option<Vec<Value>>>,
     },
     /// `GitHubApiRequestError`: never answered (connect failure, timeout, cut connection).
     Request,
@@ -405,6 +407,8 @@ pub(crate) struct Graphql {
     pub variables: Value,
     pub max_bytes: usize,
     pub allow_reserve: bool,
+    /// The core PR read tolerates GitHub's missing comparison ref when the rest is valid.
+    pub tolerate_missing_pull_ref: bool,
 }
 
 impl Graphql {
@@ -421,6 +425,7 @@ impl Graphql {
             variables,
             max_bytes: DEFAULT_MAX_BYTES,
             allow_reserve: false,
+            tolerate_missing_pull_ref: false,
         }
     }
 }
@@ -549,11 +554,13 @@ impl Ctx {
                         status: 200,
                         messages: Vec::new(),
                         types: Vec::new(),
+                        paths: Vec::new(),
                     },
                     ForgeHttpError::Redirected { status } => GhError::Failed {
                         status,
                         messages: Vec::new(),
                         types: Vec::new(),
+                        paths: Vec::new(),
                     },
                     _ => GhError::Request,
                 })
@@ -676,6 +683,7 @@ impl Ctx {
                 status,
                 messages,
                 types: Vec::new(),
+                paths: Vec::new(),
             }),
         }
     }
@@ -844,6 +852,7 @@ impl Ctx {
                     status,
                     messages: Vec::new(),
                     types: Vec::new(),
+                    paths: Vec::new(),
                 });
             }
             AnswerTag::Ok => {}
@@ -853,7 +862,18 @@ impl Ctx {
                 status,
                 messages: Vec::new(),
                 types: Vec::new(),
+                paths: Vec::new(),
             });
+        }
+        if has_errors
+            && input.tolerate_missing_pull_ref
+            && !errors.is_empty()
+            && errors.iter().all(|error| {
+                error.get("type").and_then(Value::as_str) == Some("NOT_FOUND")
+                    && error.get("path") == Some(&json!(["repository", "pullRequest", "baseRef", "compare"]))
+            })
+        {
+            return Ok(data);
         }
         if has_errors {
             let messages = errors
@@ -882,6 +902,7 @@ impl Ctx {
                     .iter()
                     .map(|e| e.get("type").and_then(Value::as_str).map(str::to_owned))
                     .collect(),
+                paths: errors.iter().map(|e| e.get("path").and_then(Value::as_array).cloned()).collect(),
             });
         }
         Ok(data)

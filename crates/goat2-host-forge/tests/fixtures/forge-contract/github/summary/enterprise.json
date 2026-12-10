@@ -1,0 +1,109 @@
+{
+  "name": "pr.get uses the enterprise GraphQL endpoint",
+  "provider": "github",
+  "rpc": {
+    "method": "pr.get",
+    "params": {
+      "cwd": "/synthetic",
+      "host": "ghe.example.com",
+      "repository": "acme/web",
+      "number": 7
+    },
+    "result": {
+      "host": "ghe.example.com",
+      "repository": "acme/web",
+      "number": 7,
+      "url": "{{origin}}/acme/web/pull/7",
+      "state": "open",
+      "title": "Improve things",
+      "headBranch": "feature",
+      "baseBranch": "main",
+      "isDraft": false,
+      "updatedAt": "2026-12-10T00:00:00.000Z",
+      "syncedAt": "2026-12-11T00:00:00.000Z",
+      "author": {
+        "login": "octocat",
+        "name": "Octocat",
+        "avatarUrl": "https://avatars.example.com/a"
+      },
+      "additions": 3,
+      "deletions": 1,
+      "changedFiles": 2,
+      "reviewDecision": "approved",
+      "checksState": "passing",
+      "mergeability": "mergeable"
+    }
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "POST",
+        "path": "/api/graphql",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "application/graphql-response+json, application/json",
+          "x-github-api-version": "2022-11-28",
+          "content-type": "application/json"
+        },
+        "json": {
+          "query": "query PullRequestSummary($owner:String!$name:String!$number:Int!$stacks:Boolean!){goatRateLimit:rateLimit{cost} repository(owner:$owner name:$name){pullRequest(number:$number){number title url state isDraft mergeable reviewDecision additions deletions changedFiles updatedAt mergedAt closedAt headRefName baseRefName author{__typename login avatarUrl...on User{name}}latestReviews(first:20){nodes{state isMinimized author{__typename login}}}commits(last:1){nodes{commit{statusCheckRollup{state}}}}stack@include(if:$stacks){number size baseRefName}stackEntry@include(if:$stacks){position}}}}",
+          "operationName": "PullRequestSummary",
+          "variables": {
+            "owner": "acme",
+            "name": "web",
+            "number": 7,
+            "stacks": false
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "data": {
+            "repository": {
+              "pullRequest": {
+                "number": 7,
+                "title": "Improve things",
+                "url": "{{origin}}/acme/web/pull/7",
+                "state": "OPEN",
+                "isDraft": false,
+                "mergeable": "MERGEABLE",
+                "reviewDecision": "APPROVED",
+                "additions": 3,
+                "deletions": 1,
+                "changedFiles": 2,
+                "updatedAt": "2026-12-10T00:00:00.000Z",
+                "mergedAt": null,
+                "closedAt": null,
+                "headRefName": "feature",
+                "baseRefName": "main",
+                "author": {
+                  "__typename": "User",
+                  "login": "octocat",
+                  "name": "Octocat",
+                  "avatarUrl": "https://avatars.example.com/a"
+                },
+                "latestReviews": {
+                  "nodes": []
+                },
+                "commits": {
+                  "nodes": [
+                    {
+                      "commit": {
+                        "statusCheckRollup": {
+                          "state": "SUCCESS"
+                        }
+                      }
+                    }
+                  ]
+                },
+                "stack": null,
+                "stackEntry": null
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}
