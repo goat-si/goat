@@ -1,8 +1,8 @@
 // Part 3 closing gate: the web runs the shared core scenarios (@goat2/client/testing/coreParity) through its own
-// production folds: the host store HostClient applies (./store.ts), its outbox (./outbox.ts) with the accepted-key rule
-// of HostClient's frame handler, the inbox feed the decision list and badge read (v1 seam goat2/inbox/feed.ts) and the
-// live-html fence reader of ChatMarkdown (v1 seam components/chat/liveVisualShell.ts). The phone runs the same list in
-// apps/mobile/src/lib/coreParity.test.ts.
+// production folds: the host store HostClient applies (apps/web/src/host/store.ts), its outbox (host/outbox.ts) with
+// the accepted-key rule of HostClient's frame handler, the inbox feed the decision list and badge read
+// (./inbox/feed.ts) and the live-html fence reader of ChatMarkdown (../components/chat/liveVisualShell.ts). The phone
+// runs the same list in apps/mobile/src/lib/coreParity.test.ts.
 import * as client from "@goat2/client";
 import {
   CORE_PARITY_SCENARIOS,
@@ -13,10 +13,10 @@ import {
 } from "@goat2/client/testing/coreParity";
 import { describe, expect, it } from "vitest";
 
-import { parseLiveHtmlFenceMeta } from "../v1/seam/components/chat/liveVisualShell.ts";
-import { goat2InboxFeed } from "../v1/seam/goat2/inbox/feed.ts";
-import { Outbox, memoryStorage } from "./outbox.ts";
-import { apply, emptyState, emptyThread, type HostState } from "./store.ts";
+import { Outbox, memoryStorage } from "../../../host/outbox.ts";
+import { apply, emptyState, emptyThread, type HostState } from "../../../host/store.ts";
+import { parseLiveHtmlFenceMeta } from "../components/chat/liveVisualShell.ts";
+import { goat2InboxFeed } from "./inbox/feed.ts";
 
 function webThread(threadId: string): CoreParityThread {
   let state: HostState = emptyState();

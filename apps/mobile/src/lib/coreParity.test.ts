@@ -2,7 +2,7 @@
 // production folds: the goat2 thread projection its thread screens read (client-runtime goat2/threadProjection.ts)
 // with the accepted-key tracker its composer asks (@goat2/client/thread-confirmation), the decision projection its
 // inbox and badge read (client-runtime goat2/decisionMethod.ts) and the live visual splitter of its Markdown
-// (features/threads/liveVisualBlocks.ts). The web runs the same list in apps/web/src/host/coreParity.test.ts.
+// (features/threads/liveVisualBlocks.ts). The web runs the same list in apps/web/src/v1/seam/goat2/coreParity.test.ts.
 import * as client from "@goat2/client";
 import {
   CORE_PARITY_SCENARIOS,
@@ -12,7 +12,6 @@ import {
   type CoreParityThread,
 } from "@goat2/client/testing/coreParity";
 import { goat2ThreadConfirmations, hasGoat2ConfirmedClientRequestId } from "@goat2/client/thread-confirmation";
-import type { HostFrame } from "@goat2/contracts-rs";
 import { describe, expect, it } from "vite-plus/test";
 
 import { projectGoat2DecisionItem } from "../../../../packages/v1/client-runtime/src/goat2/decisionMethod.ts";
@@ -29,6 +28,7 @@ import {
 import { splitLiveVisualBlocks } from "../features/threads/liveVisualBlocks.ts";
 
 const ENVIRONMENT = "env-parity";
+type HostFrame = Parameters<CoreParityThread["apply"]>[0];
 
 function phoneThread(threadId: string): CoreParityThread {
   goat2ThreadConfirmations.clearForTests();
