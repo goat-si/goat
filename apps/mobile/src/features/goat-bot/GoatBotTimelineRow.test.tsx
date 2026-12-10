@@ -163,6 +163,15 @@ const user = (
   delivery,
   showReceipt,
 });
+/**
+ * The answers a question row offers. Its words are a long press surface (a Pressable with no label
+ * in this harness) and Copy copies the message: both belong to the message, neither is an answer.
+ */
+const answerButtons = (container: Element) =>
+  [...container.querySelectorAll("button")].filter((button) => {
+    const label = button.getAttribute("aria-label");
+    return label !== null && label !== "Copy message";
+  });
 
 it("sends a live-html visual's follow-up prompt to the bot, only while the chat can send", async () => {
   const onSend = vi.fn(() => true);
@@ -420,11 +429,10 @@ it("asks a question in one card with lettered choices and sends the pick to its 
   );
   await view.render();
   expect(view.container.textContent).toContain("Deploy now?");
-  expect(
-    [...view.container.querySelectorAll("button")].map((button) =>
-      button.getAttribute("aria-label"),
-    ),
-  ).toEqual(["A. Yes", "B. Later", "Something else"]);
+  expect(answerButtons(view.container).map((button) => button.getAttribute("aria-label"))).toEqual(
+    ["A. Yes", "B. Later", "Something else"],
+  );
+  expect(view.container.querySelector('[aria-label="Copy message"]')).not.toBeNull();
   await view.click("B. Later");
   // An older server names no question, so the pick goes to the task alone.
   expect(onSend).toHaveBeenCalledWith("Later", "task-1", undefined);
@@ -472,7 +480,7 @@ it("keeps an answered question's card with the question and only the picked choi
   expect(text).toContain("BLater");
   expect(text).not.toContain("Yes");
   expect(text).not.toContain("Answered");
-  expect(view.container.querySelectorAll("button")).toHaveLength(0);
+  expect(answerButtons(view.container)).toHaveLength(0);
 });
 
 it("offers no pick while the bot cannot take a message", async () => {
@@ -488,7 +496,7 @@ it("offers no pick while the bot cannot take a message", async () => {
     />,
   );
   await view.render();
-  const buttons = [...view.container.querySelectorAll("button")];
+  const buttons = answerButtons(view.container);
   expect(buttons.map((button) => button.disabled)).toEqual([true, true, true]);
   await view.click("A. Yes");
   expect(onSend).not.toHaveBeenCalled();
@@ -608,9 +616,7 @@ describe("a question in the chat folds to the answer the person sent", () => {
     await view.render();
     return {
       text: view.container.textContent ?? "",
-      buttons: [...view.container.querySelectorAll("button")].map((button) =>
-        button.getAttribute("aria-label"),
-      ),
+      buttons: answerButtons(view.container).map((button) => button.getAttribute("aria-label")),
     };
   };
 

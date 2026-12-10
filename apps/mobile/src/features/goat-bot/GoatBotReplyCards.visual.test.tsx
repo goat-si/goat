@@ -26,6 +26,11 @@ vi.mock("./GoatBotFace", () => ({ GoatBotProgressFace: () => null }));
 vi.mock("./GoatBotShimmerText", () => ({ GoatBotShimmerText: () => null }));
 // Tables are GoatBotTimelineRow.test's; these replies hold none.
 vi.mock("./GoatBotTableCard", () => ({ GoatBotTableCard: (props: { children?: ReactNode }) => props.children }));
+// The message long press and Copy are GoatBotMessageActions.test's; its native menus are not loaded here.
+vi.mock("./GoatBotMessageActions", () => ({
+  GoatBotMessageActions: (props: { children?: ReactNode }) => props.children,
+  GoatBotMessageCopyButton: () => null,
+}));
 
 import { hasGoatBotMarkdown } from "@goat/client-runtime/goatBot";
 
