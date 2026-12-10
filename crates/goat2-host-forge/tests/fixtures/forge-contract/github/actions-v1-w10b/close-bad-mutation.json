@@ -1,0 +1,77 @@
+{
+  "name": "close bad mutation",
+  "provider": "github",
+  "rpc": {
+    "method": "pr.run_action",
+    "params": {
+      "cwd": "/synthetic",
+      "host": "github.com",
+      "repository": "acme/web",
+      "number": 7,
+      "action": "close"
+    },
+    "result": {}
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "POST",
+        "path": "/graphql",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "application/graphql-response+json, application/json",
+          "x-github-api-version": "2022-11-28",
+          "content-type": "application/json"
+        },
+        "json": {
+          "query": "query PullRequestNodeId($owner:String!$name:String!$number:Int!){goatRateLimit:rateLimit{cost} repository(owner:$owner name:$name){pullRequest(number:$number){id}}}",
+          "operationName": "PullRequestNodeId",
+          "variables": {
+            "owner": "acme",
+            "name": "web",
+            "number": 7
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "data": {
+            "repository": {
+              "pullRequest": {
+                "id": "PR_1"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/graphql",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "application/graphql-response+json, application/json",
+          "x-github-api-version": "2022-11-28",
+          "content-type": "application/json"
+        },
+        "json": {
+          "query": "mutation ClosePullRequest($pullRequestId:ID!){closePullRequest(input:{pullRequestId:$pullRequestId}){pullRequest{...PullRequestActionSummary}}}fragment PullRequestActionSummary on PullRequest{number title url headRefName baseRefName state isDraft updatedAt mergedAt closedAt headRefOid author{__typename login avatarUrl...on User{name}}autoMergeRequest{mergeMethod}}",
+          "operationName": "ClosePullRequest",
+          "variables": {
+            "pullRequestId": "PR_1"
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "data": {
+            "closePullRequest": null
+          }
+        }
+      }
+    }
+  ]
+}
