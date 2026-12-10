@@ -64,3 +64,32 @@ for (const scheme of ["light", "dark"] as const) test(scheme + ": drag a thread 
   expect(consoleErrors.filter((text) => /NaN|invalid value/i.test(text))).toEqual([]);
 });
 
+test("the quick terminal opens one PTY in a pane, the drawer never draws or adds one, and detaching keeps it", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/?fake=1NEM-1");
+  const stage = page.locator("[data-mux-stage]");
+  await expect(stage).toBeVisible();
+  const terminalsBar = page.locator("[data-sidebar-terminals] .goat-mux-terminals-bar");
+  await expect(terminalsBar).toHaveText("Terminals (0)");
+  await page.locator("[data-sidebar-quick-terminal]").click();
+  const terminalPane = page.locator("[data-mux-pane-kind=terminal]");
+  await expect(terminalPane.locator("canvas")).toHaveCount(1);
+  await expect(page.locator("[data-mux-pane-id]")).toHaveCount(2);
+  await expect(terminalsBar).toHaveText("Terminals (1)");
+  // React's dev StrictMode subscribes, unsubscribes and subscribes the pane's hold: the drawer stays closed and empty.
+  await page.waitForTimeout(1000);
+  await expect(terminalsBar).toHaveText("Terminals (1)");
+  await expect(page.locator("[data-terminal-drawer-toggle]")).toHaveAttribute("aria-pressed", "false");
+  await expect(page.locator("[data-terminal-owner=drawer] canvas")).toHaveCount(0);
+
+  await terminalPane.locator("[data-mux-pane-close]").click();
+  await expect(page.locator("[data-mux-pane-id]")).toHaveCount(0);
+  await expect(terminalsBar).toHaveText("Terminals (1)");
+  if (await terminalsBar.getAttribute("aria-expanded") === "false") await terminalsBar.click();
+  const row = page.locator("[data-terminal-row]");
+  await expect(row).toBeVisible();
+  const label = row.locator(".goat-mux-row-label");
+  expect(await label.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  if (SHOT_DIR) await page.screenshot({ path: SHOT_DIR + "/mux-terminal-row.png" });
+});
+

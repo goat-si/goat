@@ -75,9 +75,11 @@ export function terminalEntityOf(row: MuxTerminalRow, machine: TerminalMachine):
   return { kind: "terminal", threadKey: row.threadId, terminalId: row.terminalId, machineId: machine.id, cwd: row.cwd || "~" };
 }
 
-export function SidebarTerminals({ rows, machineOf, threadTitle, onOpenTerminal, quickTerminalShortcut }: {
+export function SidebarTerminals({ rows, inUseThreads, machineOf, threadTitle, onOpenTerminal, quickTerminalShortcut }: {
   /** Listed terminals of the threads this window knows (useMuxTerminalRows, read once by the thread screen). */
   readonly rows: ReadonlyArray<MuxTerminalRow>;
+  /** Threads in use (the open thread and those in a Space): their live terminals are never filed as idle. */
+  readonly inUseThreads: ReadonlyArray<string>;
   readonly machineOf: (threadId: string) => TerminalMachine;
   readonly threadTitle: (threadId: string) => string;
   readonly onOpenTerminal: (entity: Extract<MuxEntity, { kind: "terminal" }>) => void;
@@ -88,8 +90,8 @@ export function SidebarTerminals({ rows, machineOf, threadTitle, onOpenTerminal,
   const [idleOpen, setIdleOpen] = useState(false);
   const [offlineOpen, setOfflineOpen] = useState(false);
   const dock = useRef<HTMLElement | null>(null);
-  const active = useActiveTerminalThreadIds();
-  const groups = groupTerminalRows(rows, machineOf, active);
+  const recent = useActiveTerminalThreadIds();
+  const groups = groupTerminalRows(rows, machineOf, new Set([...recent, ...inUseThreads]));
   const commit = (next: SidebarSplitState) => {
     setSplit(next);
     writeSplit(next);

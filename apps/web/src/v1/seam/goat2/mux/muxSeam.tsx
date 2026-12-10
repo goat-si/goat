@@ -2,9 +2,7 @@
 // (apps/web/src/mux) reaches through @v1/surfaces. Terminals are thread-scoped on the host (terminal_open needs an
 // existing thread, goat2-host-ports terminal/ws.rs), so a terminal pane is a thread's terminal drawn by v1's panel
 // terminal view, and every PTY here is an embedded libghostty-vt surface: nothing spawns an external terminal.
-import { useLayoutEffect, useSyncExternalStore } from "react";
-import { ThreadId } from "@goat/contracts";
-import { scopeThreadRef } from "@goat/client-runtime/environment";
+import { useSyncExternalStore } from "react";
 import type { HostClient } from "../../../../host/client.ts";
 import { useClient } from "../../../../host/HostProvider.tsx";
 import type { TerminalSummary } from "../../../../host/wire.ts";
@@ -19,14 +17,14 @@ import { useTerminalUiStateStore } from "../../../terminalUiStateStore";
 import { PersistentThreadTerminalPanel } from "../../components/PersistentThreadTerminals";
 import { activeTerminalThreads, subscribeActiveTerminalThreads } from "../../state/terminal";
 import { terminalLabelsOf, threadTerminals, type ThreadTerminalsState } from "../../state/threadTerminals";
-import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import { useResolvedKeybindings } from "../keybindingsStore";
+import { threadRefOf as refOf } from "../terminal/projectScriptRun";
 import { useTerminalContextInserter } from "../terminal/terminalContextInsert";
 import { useThreadTerminalCwd } from "../terminal/projectScripts";
 import { V1Boundary } from "../../V1Boundary";
-import { holdMuxTerminal } from "./muxHeldTerminals";
+import { muxTerminalHoldSubscription } from "./muxHeldTerminals";
 
-const refOf = (threadId: string) => scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadId));
+const HELD = () => true;
 
 export { THREAD_CONTEXT_DROP_EVENT as MUX_THREAD_DROP_EVENT };
 
@@ -71,14 +69,20 @@ export interface MuxTerminalRows {
 
 const NO_ROWS: MuxTerminalRows = { rows: [], listed: new Set() };
 
-/** One snapshot of several threads' terminal registries (each acquired while mounted; host lists answered). */
+/** One snapshot of several threads' terminal registries. Subscribing acquires each registry (it lists the thread's
+ * terminals and keeps their watches while held) and unsubscribing releases it, so no effect hook is needed. */
 class TerminalRowsSource {
   private rows: MuxTerminalRows = NO_ROWS;
   private states = new Map<string, ThreadTerminalsState>();
   constructor(private readonly client: HostClient, private readonly threadIds: ReadonlyArray<string>) {}
   subscribe = (listener: () => void) => {
-    const stops = this.threadIds.map((id) => threadTerminals(this.client, id).subscribe(() => { this.refresh(); listener(); }));
-    return () => { for (const stop of stops) stop(); };
+    const registries = this.threadIds.map((id) => threadTerminals(this.client, id));
+    const releases = registries.map((registry) => registry.acquire());
+    const stops = registries.map((registry) => registry.subscribe(() => { this.refresh(); listener(); }));
+    return () => {
+      for (const stop of stops) stop();
+      for (const release of releases) release();
+    };
   };
   getSnapshot = () => {
     this.refresh();
@@ -120,10 +124,6 @@ export function useMuxTerminalRows(threadIds: ReadonlyArray<string>): MuxTermina
   sources.set(client, byKey);
   const source = byKey.get(key) ?? new TerminalRowsSource(client, threadIds);
   byKey.set(key, source);
-  useLayoutEffect(() => {
-    const releases = (key === "" ? [] : key.split("\n")).map((id) => threadTerminals(client, id).acquire());
-    return () => { for (const release of releases) release(); };
-  }, [client, key]);
   return useSyncExternalStore(source.subscribe, source.getSnapshot, source.getSnapshot);
 }
 
@@ -147,8 +147,8 @@ export function openTerminalInDrawer(threadId: string, terminalId: string): void
 
 /**
  * A terminal pane of a Space: v1's panel terminal view for one terminal. While mounted the pane holds the terminal, so
- * the drawer leaves it alone; unmounting puts it back in the thread's drawer layout. Detaching the pane or dissolving
- * its Space never closes the PTY.
+ * the drawer leaves it alone; once released the drawer adopts it on its next host list (or the TERMINALS row opens it
+ * there). Detaching the pane or dissolving its Space never closes the PTY.
  */
 export function MuxTerminalPane({ threadId, terminalId, cwd, visible }: {
   readonly threadId: string;
@@ -159,13 +159,7 @@ export function MuxTerminalPane({ threadId, terminalId, cwd, visible }: {
   const keybindings = useResolvedKeybindings();
   const threadRef = refOf(threadId);
   const onAddTerminalContext = useTerminalContextInserter(threadId);
-  useLayoutEffect(() => {
-    const release = holdMuxTerminal(threadRef.threadId, terminalId);
-    return () => {
-      release();
-      useTerminalUiStateStore.getState().ensureTerminal(refOf(threadId), terminalId, { active: false });
-    };
-  }, [threadId, terminalId]);
+  useSyncExternalStore(muxTerminalHoldSubscription(threadRef.threadId, terminalId), HELD, HELD);
   return (
     <V1Boundary data-mux-terminal-pane="" style={{ display: "flex", flex: 1, minHeight: 0, minWidth: 0 }}>
       <AppAtomRegistryProvider>

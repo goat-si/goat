@@ -23,6 +23,7 @@ function render() {
     root.render(createElement(Profiler, { id: "terminals", onRender: () => { commits++; } },
       createElement(SidebarTerminals, {
         rows: [],
+        inUseThreads: [],
         machineOf: machine,
         threadTitle: (id: string) => id,
         onOpenTerminal: () => {},
@@ -81,6 +82,12 @@ describe("terminal groups", () => {
     expect(groups.hosts.map((h) => [h.machine.id, h.rows.map((r) => r.terminalId)])).toEqual([["local", ["a1"]], ["n2", ["r1"]]]);
     expect(groups.idle.map((r) => r.terminalId)).toEqual(["i1", "x1"]);
     expect(groups.offline.map((r) => r.terminalId)).toEqual(["o1"]);
+  });
+
+  it("never files a live terminal of a thread in use (open, or in a Space) as idle", () => {
+    const row = { threadId: "t-open", terminalId: "n1", label: "n1", cwd: "/", live: true };
+    expect(groupTerminalRows([row], machine, new Set()).idle).toEqual([row]);
+    expect(groupTerminalRows([row], machine, new Set(["t-open"])).hosts[0]?.rows).toEqual([row]);
   });
 });
 

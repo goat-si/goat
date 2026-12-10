@@ -284,6 +284,10 @@
 
 .goat-mux-row[aria-current="true"] .goat-mux-row-meta { color: var(--fg-muted); }
 
+/* A terminal row: its name wins the width, the thread it belongs to truncates beside it. */
+.goat-mux-row[data-terminal-row] .goat-mux-row-label { flex: 0 1 auto; }
+.goat-mux-row[data-terminal-row] .goat-mux-row-meta { flex: 1 1 0; min-width: 0; overflow: hidden; text-align: right; text-overflow: ellipsis; white-space: nowrap; }
+
 .goat-mux-row-action { visibility: hidden; }
 .goat-mux-row-wrap { position: relative; display: flex; align-items: center; }
 .goat-mux-row-wrap:hover .goat-mux-row-action,

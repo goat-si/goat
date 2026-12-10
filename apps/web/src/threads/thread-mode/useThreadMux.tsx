@@ -236,6 +236,7 @@ export function useThreadMux({ ui, setUi, selectedKey, writableCwd, cardsSettled
     terminalsDock: (
       <SidebarTerminals
         rows={terminals.rows}
+        inUseThreads={sortedUnique([selectedKey, ...spaceKeys])}
         machineOf={machineOf}
         threadTitle={threadTitle}
         quickTerminalShortcut={quickShortcut}
