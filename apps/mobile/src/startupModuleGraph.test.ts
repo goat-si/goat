@@ -1,0 +1,258 @@
+// @effect-diagnostics nodeBuiltinImport:off - walks real source files on disk.
+// Guards app start: modules only a later route or feature needs must stay off the static import graph
+// from index.ts and App.tsx. Imports count when they run while a module initializes; require() and
+// import() inside functions (route loaders, locale catalogs, the shell parser) count as deferred.
+import * as NodeFS from "node:fs";
+import * as NodeModule from "node:module";
+import * as NodePath from "node:path";
+import { describe, expect, it } from "vite-plus/test";
+
+interface AstNode {
+  readonly type: string;
+  readonly [field: string]: unknown;
+}
+interface AstPath {
+  readonly node: AstNode;
+  readonly parentPath: AstPath | null;
+}
+interface WorkspacePackage {
+  readonly name: string;
+  readonly dir: string;
+  readonly exports: unknown;
+  readonly main: string | undefined;
+}
+
+const MOBILE_ROOT = NodePath.resolve(__dirname, "..");
+const WORKSPACE_ROOT = NodePath.resolve(MOBILE_ROOT, "../..");
+const IOS_EXTENSIONS = [
+  ".ios.ts",
+  ".ios.tsx",
+  ".native.ts",
+  ".native.tsx",
+  ".ts",
+  ".tsx",
+  ".js",
+  ".mjs",
+  ".json",
+];
+const FUNCTIONS = new Set([
+  "FunctionExpression",
+  "ArrowFunctionExpression",
+  "FunctionDeclaration",
+  "ObjectMethod",
+  "ClassMethod",
+  "ClassPrivateMethod",
+]);
+const babel = NodeModule.createRequire(NodePath.join(MOBILE_ROOT, "package.json"))(
+  "@babel/core",
+) as {
+  parseSync(code: string, options: Record<string, unknown>): AstNode | null;
+  traverse(ast: AstNode, visitors: Record<string, (path: AstPath) => void>): void;
+};
+
+function workspacePackages(): ReadonlyArray<WorkspacePackage> {
+  const out: Array<WorkspacePackage> = [];
+  for (const group of ["apps", "apps/mobile/modules", "packages", "packages/v1"]) {
+    for (const entry of NodeFS.readdirSync(NodePath.join(WORKSPACE_ROOT, group), {
+      withFileTypes: true,
+    })) {
+      const manifest = NodePath.join(WORKSPACE_ROOT, group, entry.name, "package.json");
+      if (!entry.isDirectory() || !NodeFS.existsSync(manifest)) continue;
+      const json = JSON.parse(NodeFS.readFileSync(manifest, "utf8")) as {
+        name?: string;
+        exports?: unknown;
+        main?: string;
+      };
+      if (json.name)
+        out.push({
+          name: json.name,
+          dir: NodePath.dirname(manifest),
+          exports: json.exports,
+          main: json.main,
+        });
+    }
+  }
+  return out.sort((a, b) => b.name.length - a.name.length);
+}
+
+function pickCondition(target: unknown): string | null {
+  if (typeof target === "string") return target;
+  if (target === null || typeof target !== "object") return null;
+  for (const condition of ["react-native", "import", "default", "require", "types"]) {
+    const picked = pickCondition((target as Record<string, unknown>)[condition]);
+    if (picked !== null) return picked;
+  }
+  return null;
+}
+
+function resolveExport(pkg: WorkspacePackage, subpath: string): string | null {
+  if (pkg.exports === undefined) return subpath === "." ? (pkg.main ?? "./index") : subpath;
+  if (typeof pkg.exports === "string") return subpath === "." ? pkg.exports : null;
+  const exportsMap = pkg.exports as Record<string, unknown>;
+  if (!Object.keys(exportsMap).some((key) => key.startsWith(".")))
+    return subpath === "." ? pickCondition(exportsMap) : null;
+  if (subpath in exportsMap) return pickCondition(exportsMap[subpath]);
+  for (const [key, value] of Object.entries(exportsMap)) {
+    const [prefix = "", suffix = ""] = key.split("*");
+    if (key.includes("*") && subpath.startsWith(prefix) && subpath.endsWith(suffix)) {
+      return (
+        pickCondition(value)?.replace(
+          "*",
+          subpath.slice(prefix.length, subpath.length - suffix.length),
+        ) ?? null
+      );
+    }
+  }
+  return null;
+}
+
+function resolveFile(base: string): string | null {
+  const candidates = [base, base.replace(/\.[cm]?js$/, ".ts"), base.replace(/\.[cm]?js$/, ".tsx")];
+  for (const extension of IOS_EXTENSIONS)
+    candidates.push(base + extension, NodePath.join(base, "index" + extension));
+  return (
+    candidates.find((candidate) =>
+      NodeFS.statSync(candidate, { throwIfNoEntry: false })?.isFile(),
+    ) ?? null
+  );
+}
+
+function runsAtInit(path: AstPath): boolean {
+  for (let current = path.parentPath; current !== null; current = current.parentPath) {
+    if (!FUNCTIONS.has(current.node.type)) continue;
+    const parent = current.parentPath?.node;
+    if (parent?.type !== "CallExpression" || parent.callee !== current.node) return false;
+  }
+  return true;
+}
+
+/** Specifiers a module loads while it initializes. */
+function startupSpecifiers(file: string): ReadonlyArray<string> {
+  const ast = babel.parseSync(NodeFS.readFileSync(file, "utf8"), {
+    babelrc: false,
+    configFile: false,
+    filename: file,
+    sourceType: "module",
+    parserOpts: {
+      plugins: [
+        /\.[cm]?tsx?$/.test(file) ? "typescript" : "flow",
+        ...(/\.[cm]?ts$/.test(file) ? [] : ["jsx"]),
+      ],
+    },
+  });
+  if (ast === null) throw new Error("could not parse " + file);
+  const out: Array<string> = [];
+  const source = (node: AstNode) => {
+    const value = node.source as AstNode | null | undefined;
+    if (value?.type === "StringLiteral") out.push(String(value.value));
+  };
+  const typeOnly = (node: AstNode, kind: string) => {
+    const specifiers = (node.specifiers ?? []) as ReadonlyArray<AstNode>;
+    return (
+      node[kind] === "type" ||
+      (specifiers.length > 0 && specifiers.every((specifier) => specifier[kind] === "type"))
+    );
+  };
+  babel.traverse(ast, {
+    ImportDeclaration: (path) =>
+      typeOnly(path.node, "importKind") ? undefined : source(path.node),
+    ExportNamedDeclaration: (path) =>
+      typeOnly(path.node, "exportKind") ? undefined : source(path.node),
+    ExportAllDeclaration: (path) =>
+      path.node.exportKind === "type" ? undefined : source(path.node),
+    CallExpression(path) {
+      const callee = path.node.callee as AstNode;
+      const [first] = path.node.arguments as ReadonlyArray<AstNode>;
+      if (
+        callee.type === "Identifier" &&
+        callee.name === "require" &&
+        first?.type === "StringLiteral" &&
+        runsAtInit(path)
+      ) {
+        out.push(String(first.value));
+      }
+    },
+  });
+  return out;
+}
+
+/** Workspace files (apps and packages) reached from the entries; node_modules is not walked. */
+function startupFiles(entries: ReadonlyArray<string>): ReadonlySet<string> {
+  const packages = workspacePackages();
+  const seen = new Set<string>();
+  const queue = entries.map((entry) => NodePath.join(WORKSPACE_ROOT, entry));
+  for (let file = queue.pop(); file !== undefined; file = queue.pop()) {
+    if (seen.has(file)) continue;
+    seen.add(file);
+    if (!/\.[cm]?[jt]sx?$/.test(file) || file.endsWith(".d.ts")) continue;
+    for (const specifier of startupSpecifiers(file)) {
+      let target: string | null = null;
+      if (specifier.startsWith("."))
+        target = resolveFile(NodePath.resolve(NodePath.dirname(file), specifier));
+      else {
+        const pkg = packages.find(
+          (candidate) => specifier === candidate.name || specifier.startsWith(candidate.name + "/"),
+        );
+        const exported =
+          pkg &&
+          resolveExport(
+            pkg,
+            specifier === pkg.name ? "." : "./" + specifier.slice(pkg.name.length + 1),
+          );
+        if (pkg && exported) target = resolveFile(NodePath.resolve(pkg.dir, exported));
+      }
+      if (target !== null) queue.push(target);
+    }
+  }
+  return new Set([...seen].map((file) => NodePath.relative(WORKSPACE_ROOT, file)));
+}
+
+const DEFERRED_FROM_STARTUP = [
+  // Route screens: Stack.tsx and goat-settings-screens.ts load them through deferredScreen.
+  "apps/mobile/src/features/settings/SettingsMemoryRouteScreen.tsx",
+  "apps/mobile/src/features/settings/MemoryV2Screen.tsx",
+  "apps/mobile/src/features/diagnostics/SettingsDiagnosticsRouteScreen.tsx",
+  "apps/mobile/src/features/pull-requests/PullRequestRouteScreen.tsx",
+  "apps/mobile/src/features/terminal/ThreadTerminalRouteScreen.tsx",
+  "apps/mobile/src/features/files/ZipArchiveView.tsx",
+  "apps/mobile/src/features/review/ReviewCommentComposerSheet.tsx",
+  "apps/mobile/src/features/devices/DevicePreviewRouteScreen.tsx",
+  "apps/mobile/src/features/development/ComponentCatalogScreen.tsx",
+  // The shell parser behind embedded-script highlighting loads with the first shell highlight.
+  "packages/v1/client-runtime/src/work-log/embeddedScripts.ts",
+  // Only the active locale's catalog is decoded.
+  ...["de", "es", "fr", "ja", "ko", "pt-BR", "ru", "zh"].map(
+    (locale) => "apps/mobile/src/i18n/translations/" + locale + ".json",
+  ),
+];
+
+describe("mobile startup module graph", { timeout: 120_000 }, () => {
+  const files = startupFiles(["apps/mobile/index.ts", "apps/mobile/src/App.tsx"]);
+
+  it("walks the real app start (so the guard below cannot pass on an empty graph)", () => {
+    for (const reached of [
+      "apps/mobile/src/Stack.tsx",
+      "apps/mobile/src/deferred-route-screens.ts",
+      "apps/mobile/src/features/workspace/WorkspaceRootScreen.tsx",
+      "apps/mobile/src/i18n/I18nProvider.tsx",
+      "apps/mobile/src/lib/highlights.ts",
+      "apps/mobile/src/features/settings/SettingsMemoryEntryPoints.tsx",
+    ]) {
+      expect(files.has(reached), reached).toBe(true);
+    }
+    expect(files.size).toBeGreaterThan(1000);
+  });
+
+  it("keeps later routes, catalogs and parsers out of app start", () => {
+    expect(DEFERRED_FROM_STARTUP.filter((file) => files.has(file))).toEqual([]);
+  });
+
+  it("finds a deferred module once something imports it statically", () => {
+    expect(startupSpecifiers(NodePath.join(MOBILE_ROOT, "src/lib/highlights.ts"))).not.toContain(
+      "@goat/client-runtime/work-log/embedded-scripts",
+    );
+    expect(startupSpecifiers(NodePath.join(MOBILE_ROOT, "src/Stack.tsx"))).toContain(
+      "./deferred-route-screens",
+    );
+  });
+});

@@ -93,7 +93,7 @@ vi.mock("../../components/ui/EmptyState", () => ({
 }));
 vi.mock("../../components/ui/Dialog", () => ({ alert: vi.fn() }));
 // The real entry hides itself when the host cannot open Memory; here it always shows.
-vi.mock("./SettingsMemoryRouteScreen", () => ({
+vi.mock("./SettingsMemoryEntryPoints", () => ({
   MemoryEnvironmentEntry: (props: { environmentId: string }) => (
     <button type="button">
       <span data-role="label">{`Memory · ${props.environmentId}`}</span>
