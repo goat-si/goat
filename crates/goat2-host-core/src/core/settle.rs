@@ -317,9 +317,8 @@ async fn rewake_lost_wait_results(host: &Host, parent: &ThreadId, completed: boo
                     continue;
                 }
                 let child = host.inner.store.card(&reported.child_thread_id);
-                // A quiet result (a routine channel conversation end) recorded while no run was
-                // open never had a wake and stays so; during a run it may have gone to a wait
-                // that died with the process, and is rewoken.
+                // A quiet result recorded outside a run never had a wake; one inside a run may
+                // have gone to a wait that died with the process, so it is rewoken.
                 if !run_open
                     && !goat2_contracts::child_result_wakes_parent(
                         &reported.child_thread_id,

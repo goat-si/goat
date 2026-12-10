@@ -814,8 +814,7 @@ impl Actor {
         _delivered_in_wait: bool,
     ) {
         let child = self.host.inner.store.card(&outcome.child_thread_id);
-        // A channel conversation (a Slack thread) already answered where it was asked: only an
-        // escalation wakes this thread's model; a routine end is recorded at no model cost.
+        // A channel conversation (a Slack thread) wakes the model only for an escalation.
         let wakes = goat2_contracts::child_result_wakes_parent(
             &outcome.child_thread_id,
             child.as_ref().and_then(|c| c.parent.as_ref()),
