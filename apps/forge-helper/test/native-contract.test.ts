@@ -48,9 +48,10 @@ const commitSha = "0123456789abcdef0123456789abcdef01234567";
 const cafeWithHead = { ...cafePull, headOid: commitSha, observedBaseOid: "89abcdef0123456789abcdef0123456789abcdef" };
 const cafeSnapshot = { version: 4, headOid: commitSha, comparisonBaseOid: "89abcdef0123456789abcdef0123456789abcdef" };
 type Answer = { status?: number; json?: unknown; body?: string; headers?: Record<string, string> };
-type Scenario = { name: string; method: string; provider?: "gitcafe" | "cursor-origin"; extra?: Record<string, unknown>; answers: Answer[]; error?: string; list?: boolean; fixedRandom?: boolean };
+type Scenario = { name: string; method: string; provider?: "gitcafe" | "cursor-origin"; extra?: Record<string, unknown>; answers: Answer[]; error?: string; list?: boolean; fixedRandom?: boolean; status?: boolean };
 const scenarios: Scenario[] = [
   { name: "pr-get-success", method: "pr.get", answers: [{ json: pull }] },
+  { name: "forge-providers-success", method: "forge.providers", status: true, answers: [{ json: { login: "me" } }] },
   { name: "pr-get-404", method: "pr.get", error: "not_found", answers: [{ status: 404, body: "missing" }] },
   { name: "pr-get-401", method: "pr.get", error: "unavailable", answers: [{ status: 401, body: "unauthorized" }] },
   { name: "pr-get-429", method: "pr.get", error: "rate_limited", answers: [{ status: 429, headers: { "retry-after": "60" }, body: "limited" }] },
@@ -58,6 +59,10 @@ const scenarios: Scenario[] = [
   { name: "pr-get-malformed", method: "pr.get", error: "transport", answers: [{ body: "{broken" }] },
   { name: "redirect-pr-get", method: "pr.get", answers: [{ status: 302, headers: { location: "/renamed" } }, { json: pull }] },
   { name: "pr-diff-success", method: "pr.diff", answers: [{ body: diff }] },
+  { name: "pr-diff-commit", method: "pr.diff", extra: { commit: "0123456789ab" }, answers: [
+    { json: [] }, { json: [] }, { json: [{ sha: commitSha, author: null, commit: { message: "Change", committer: { date: "2026-01-01T00:00:00Z" } }, parents: [] }] },
+    { json: [] }, { json: { login: "me" } }, { json: [] }, { body: diff },
+  ] },
   { name: "pr-diff-file-contents-success", method: "pr.diff_file_contents", extra: { changeType: "change", oldPath: "a.txt", newPath: "a.txt" }, answers: [
     { body: diff }, { json: pull }, { json: { content: "b2xkCg==", encoding: "base64" } }, { json: { content: "bmV3Cg==", encoding: "base64" } },
   ] },
@@ -95,6 +100,7 @@ const scenarios: Scenario[] = [
   { name: "pr-list-head", method: "pr.list", list: true, extra: { query: "head:feature" }, answers: [{ json: [pull] }] },
   { name: "pr-list-head-fallback", method: "pr.list", list: true, extra: { query: "head:feature" }, answers: [{ json: [{ ...pull, head: { ...pull.head, ref: "other" } }] }, { json: [pull] }] },
   { provider: "gitcafe", name: "pr-get-success", method: "pr.get", answers: [{ json: cafePull }] },
+  { provider: "gitcafe", name: "forge-providers-success", method: "forge.providers", status: true, answers: [{ json: { actorId: "actor_1", handle: "me" } }] },
   { provider: "gitcafe", name: "pr-get-404", method: "pr.get", error: "not_found", answers: [{ status: 404, body: "missing" }] },
   { provider: "gitcafe", name: "pr-get-401", method: "pr.get", error: "unavailable", answers: [{ status: 401, body: "unauthorized" }] },
   { provider: "gitcafe", name: "pr-get-429", method: "pr.get", error: "rate_limited", answers: [{ status: 429, headers: { "retry-after": "60" }, body: "limited" }] },
@@ -109,6 +115,10 @@ const scenarios: Scenario[] = [
   { provider: "gitcafe", name: "pr-checkout-info-unsupported", method: "pr.checkout_info", error: "checkout_unsupported", answers: [] },
   { provider: "gitcafe", name: "pr-timeline-empty", method: "pr.timeline", answers: cafeActivity },
   { provider: "gitcafe", name: "pr-diff-empty", method: "pr.diff", answers: [{ json: cafePull }, { json: { version: 4, headOid: "0123456789abcdef0123456789abcdef01234567", comparisonBaseOid: "89abcdef0123456789abcdef0123456789abcdef", items: [], next: null } }] },
+  { provider: "gitcafe", name: "pr-diff-commit-unsupported", method: "pr.diff", extra: { commit: "0123456789ab" }, error: "transport", answers: [
+    { json: cafeWithHead }, { json: { items: [], next: null } }, { json: { items: [], next: null } },
+    { json: { items: [{ oid: commitSha, summary: "Change", time: 1767225600 }], truncated: false, next: null, headOid: commitSha } }, { json: { items: [], next: null } },
+  ] },
   { provider: "gitcafe", name: "pr-diff-file-contents-success", method: "pr.diff_file_contents", extra: { changeType: "change", oldPath: "a.txt", newPath: "a.txt" }, answers: [
     { json: cafeWithHead }, { json: { ...cafeSnapshot, items: [{ path: "a.txt", status: "modified" }], next: null } },
     { json: cafeWithHead }, { json: cafeSnapshot },
@@ -131,7 +141,12 @@ const scenarios: Scenario[] = [
   { provider: "gitcafe", name: "pr-label-candidates-empty", method: "pr.label_candidates", answers: [{ json: { items: [], next: null } }, { json: { items: [], next: null } }] },
   { provider: "gitcafe", name: "pr-set-labels-success", method: "pr.set_labels", extra: { labels: ["bug"], applied: true }, answers: [{ json: { items: [{ id: "label_bug", name: "bug", color: null, description: null }], next: null } }, { json: cafePull }, { json: { items: [], next: null } }, { json: { version: 5 } }] },
   { provider: "gitcafe", name: "pr-set-thread-resolution-missing", method: "pr.set_thread_resolution", extra: { threadId: "missing", resolved: true }, error: "result_unknown", answers: [{ json: { items: [], next: null } }] },
+  { provider: "gitcafe", name: "pr-set-thread-resolution-success", method: "pr.set_thread_resolution", extra: { threadId: "root", resolved: true }, answers: [
+    { json: { items: [{ id: "root", threadId: "root", version: 2, author: cafePull.author, body: "Review", path: "a.txt", line: 1, side: "right", createdAt: "2026-01-01T00:00:00Z", commitOid: commitSha, resolvedAt: null, capabilities: { edit: true, hide: false, unhide: false, delete: false, resolve: true, unresolve: false } }], next: null } },
+    { json: { id: "root", threadId: "root", version: 3 } },
+  ] },
   { provider: "cursor-origin", name: "pr-get-success", method: "pr.get", answers: [{ json: originPull }] },
+  { provider: "cursor-origin", name: "forge-providers-missing-cli", method: "forge.providers", status: true, answers: [] },
   { provider: "cursor-origin", name: "pr-get-404", method: "pr.get", error: "not_found", answers: [{ status: 404, body: "missing" }] },
   { provider: "cursor-origin", name: "pr-get-401", method: "pr.get", error: "unavailable", answers: [{ status: 401, body: "unauthorized" }] },
   { provider: "cursor-origin", name: "pr-get-429", method: "pr.get", error: "rate_limited", answers: [{ status: 429, headers: { "retry-after": "60" }, body: "limited" }] },
@@ -179,6 +194,13 @@ for (const scenario of scenarios) {
     const upstream = provider === "cursor-origin" ? "https://api.cursor.com" : credentialOrigin;
     const previousFetch = globalThis.fetch;
     const previousRandom = Math.random;
+    const previousPath = process.env.PATH;
+    const hostRuntime = Object.fromEntries(Object.entries(process.env).filter(([key]) => /^(GOAT2_|GOAT_|T3CODE_|T3_ACP_MCP_|ELECTRON_RUN_AS_NODE$)/.test(key)));
+    // The registry probes every CLI, including Origin; a nonexistent PATH makes each probe missing.
+    if (scenario.status) {
+      for (const key of Object.keys(hostRuntime)) delete process.env[key];
+      process.env.PATH = "/nonexistent";
+    }
     if (scenario.fixedRandom) Math.random = () => 0.25;
     const exchanges: unknown[] = [];
     let next = 0;
@@ -218,8 +240,8 @@ for (const scenario of scenarios) {
       const init = await send(1, "initialize", { protocol: 1, driver: "v1" });
       assert.deepEqual(init.result, { protocol: 1, driver: "v1" });
       const credential = { provider, origin: credentialOrigin, account: "me", sourceFingerprint: "fixture" };
-      const params = { cwd: "/repo", host: new URL(credentialOrigin).host, repository: "acme/web",
-        ...(scenario.list ? { scopeId: "fixture-scope", state: "open", involvement: "all", limit: 50 } : { number: 7 }), credential, ...scenario.extra };
+      const params = { cwd: "/repo", ...(scenario.status ? {} : { host: new URL(credentialOrigin).host, repository: "acme/web",
+        ...(scenario.list ? { scopeId: "fixture-scope", state: "open", involvement: "all", limit: 50 } : { number: 7 }) }), credential, ...scenario.extra };
       const frame = await send(2, scenario.method, { ...params, credential: { ...credential, value: token } });
       assert.equal(next, scenario.answers.length, "all scripted exchanges used");
       if (scenario.error) assert.equal(frame.error?.code, scenario.error);
@@ -232,6 +254,10 @@ for (const scenario of scenarios) {
       const path = fileURLToPath(new URL(`${provider}/${scenario.name}.json`, root));
       if (process.env.GOAT2_RECORD_FORGE_FIXTURES === "1") { await mkdir(fileURLToPath(new URL(`${provider}/`, root)), { recursive: true }); await writeFile(path, serialized); }
       else assert.equal(await readFile(path, "utf8"), serialized);
-    } finally { await server.close(); globalThis.fetch = previousFetch; Math.random = previousRandom; }
+    } finally {
+      await server.close(); globalThis.fetch = previousFetch; Math.random = previousRandom;
+      if (previousPath === undefined) delete process.env.PATH; else process.env.PATH = previousPath;
+      if (scenario.status) Object.assign(process.env, hostRuntime);
+    }
   });
 }
