@@ -2,7 +2,7 @@
   "baselineCommit": "8a536f23a4a",
   "ratchets": {
     "rust-file-lines-over-1000": {
-      "max": 216,
+      "max": 136,
       "description": "Production Rust files exceeding 1000 lines"
     },
     "rust-file-lines-over-5000": {
@@ -30,7 +30,7 @@
       "description": "Casts to any (x as any / <any>x) across authored files (goat/code-budget)"
     },
     "react-effect-hooks": {
-      "max": 164,
+      "max": 141,
       "description": "Unjustified React effect hooks in apps/web (goat/react-effect-budget)"
     },
     "manual-memo-directives": {
@@ -38,7 +38,7 @@
       "description": "React Compiler memo directives in apps/web (goat/no-manual-memo)"
     },
     "manual-memo-hooks": {
-      "max": 69,
+      "max": 37,
       "description": "Manual useMemo/useCallback calls in apps/web (goat/no-manual-memo)"
     },
     "native-title-tooltips": {
@@ -98,7 +98,7 @@
       "description": "OS prompt, window, focus, sound, sleep, background-item and non-loopback listen APIs beyond OS_SIDE_EFFECT_ALLOWLIST (docs/design/os-side-effects.md; scripts/lib/os-side-effects.ts)"
     },
     "prompt-budget": {
-      "max": 15403,
+      "max": 15206,
       "description": "Bytes of resident agent prompt text and tool listing: instructions.rs string literals, resident skill cores, goat_call Common paths list and the MCP tools listed to every engine with their contract schemas (scripts/lib/ratchets-prompt-budget.ts)"
     },
     "react-compiler-bailouts": {
@@ -110,7 +110,7 @@
       "description": "React Compiler bailouts missing from scripts/react-compiler-bailouts.json, and entries there that compile now"
     },
     "use-render-phase-calls": {
-      "max": 49,
+      "max": 35,
       "description": "useRenderPhase(...) calls in apps/web production code: render-time reads and writes kept out of React Compiler's caching (apps/web/src/lib/renderPhase.ts); each is an escape hatch, so the count only goes down"
     },
     "host-core-inner-fields": {
@@ -130,7 +130,7 @@
       "description": "goat2-* keys under [dependencies] of crates/goat2-host-core/Cargo.toml (PART_HOT_W4.md §3)"
     },
     "host-core-src-lines": {
-      "max": 159252,
+      "max": 152090,
       "description": "Production lines in crates/goat2-host-core/src: test files and cfg(test) items excluded (PART_HOT_W4.md §4)"
     },
     "forge-helper-v1-files": {
@@ -145,8 +145,12 @@
       "max": 0,
       "description": "Lifted non-seam apps/web/src/v1 files importing GOAT 2 code in apps/web/src, v1/i18n/locales.ts allowed (PART_HOT_W4.md §6)"
     },
+    "v1-seam-pkg-v1-imports": {
+      "max": 201,
+      "description": "Non-test files under apps/web/src/v1/seam importing @goat/shared or @goat/client-runtime (packages/v1 debt; D-2026-12-10-B freeze)"
+    },
     "host-client-lines": {
-      "max": 156,
+      "max": 91,
       "description": "Production lines in apps/web/src/host/client.ts and apps/web/src/host/client/: the web host client only shrinks while its domains move into @goat2/client (Part 3)"
     },
     "goat2-client-impure-imports": {
