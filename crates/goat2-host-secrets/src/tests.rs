@@ -3349,3 +3349,153 @@ async fn a_device_fill_holds_a_plain_ref_and_refuses_site_and_login_refs_without
     );
     assert_eq!(login_h.store.values().len(), 1);
 }
+
+#[tokio::test]
+async fn app_secret_and_app_login_enforce_scope_refund_and_redacted_debug() {
+    let me = thread();
+
+    // ZeroizingString / AppLoginSecret Debug never leaks plaintext.
+    let zs = ZeroizingString::new("CANARY-ZEROIZE-9876");
+    assert!(!format!("{zs:?}").contains("CANARY-ZEROIZE-9876"));
+    let login_pair = AppLoginSecret {
+        username: ZeroizingString::new("alice@example.test"),
+        password: ZeroizingString::new("CANARY-PASS-1234"),
+    };
+    assert!(!format!("{login_pair:?}").contains("CANARY-PASS-1234"));
+    assert!(!format!("{login_pair:?}").contains("alice@example.test"));
+
+    // Unbound plain secret: refund on None, spend on Complete.
+    let plain_h = Harness::new(Options::default());
+    plain_h.answer(save("CANARY-APP-SECRET")).await.unwrap();
+    let plain_ref = plain_h.saved_ref().unwrap();
+    let refunded = plain_h
+        .service
+        .use_app_secret(&plain_ref, &me, Some("com.example.notes"), |v| async move {
+            assert_eq!(v.expose(), "CANARY-APP-SECRET");
+            Ok::<_, ()>(LoginDelivery::None)
+        })
+        .await
+        .unwrap();
+    assert_eq!(refunded, LoginDelivery::None);
+    assert_eq!(plain_h.store.values().len(), 1);
+    let spent = plain_h
+        .service
+        .use_app_secret(&plain_ref, &me, Some("com.example.notes"), |v| async move {
+            assert_eq!(v.expose(), "CANARY-APP-SECRET");
+            Ok::<_, ()>(LoginDelivery::Complete)
+        })
+        .await
+        .unwrap();
+    assert_eq!(spent, LoginDelivery::Complete);
+    assert!(plain_h.store.values().is_empty());
+
+    // App-scoped plain secret: refuses mismatched bundleId, succeeds on matching bundleId.
+    let app_scoped = Harness::new(Options {
+        site_origin: Some("app:com.example.mail"),
+        ..Options::default()
+    });
+    app_scoped.answer(save("CANARY-SCOPED-APP")).await.unwrap();
+    let app_scoped_ref = app_scoped.saved_ref().unwrap();
+    assert_eq!(
+        use_reason(
+            app_scoped
+                .service
+                .use_app_secret(&app_scoped_ref, &me, Some("com.other.app"), |_| done(
+                    LoginDelivery::Complete
+                ))
+                .await
+        ),
+        Reason::OriginMismatch
+    );
+    assert_eq!(app_scoped.store.values().len(), 1);
+    assert_eq!(
+        app_scoped
+            .service
+            .use_app_secret(
+                &app_scoped_ref,
+                &me,
+                Some("COM.EXAMPLE.MAIL"),
+                |v| async move {
+                    assert_eq!(v.expose(), "CANARY-SCOPED-APP");
+                    Ok::<_, ()>(LoginDelivery::Complete)
+                }
+            )
+            .await
+            .unwrap(),
+        LoginDelivery::Complete
+    );
+
+    // Website-bound secret/login is refused on native apps with OriginBound and stays intact.
+    let web_login_h = Harness::new(login_options());
+    web_login_h
+        .answer(login("web-user", "CANARY-WEB-PASS", None))
+        .await
+        .unwrap();
+    let web_login_ref = web_login_h.saved_ref().unwrap();
+    assert_eq!(
+        use_reason(
+            web_login_h
+                .service
+                .use_app_login(&web_login_ref, &me, Some("com.example.mail"), |_| done(
+                    LoginDelivery::Complete
+                ))
+                .await
+        ),
+        Reason::OriginBound
+    );
+    assert_eq!(web_login_h.store.values().len(), 1);
+
+    // Unbound native login: refunds on None, spends on Partial.
+    let native_login_h = Harness::new(Options {
+        kind: Some(SecretRequestKind::Login),
+        site_origin: None,
+        ..Options::default()
+    });
+    native_login_h
+        .answer(login("native-user", "CANARY-NATIVE-PASS", None))
+        .await
+        .unwrap();
+    let native_login_ref = native_login_h.saved_ref().unwrap();
+    // Plain use_app_secret rejects login ref with LoginRef without spending it.
+    assert_eq!(
+        use_reason(
+            native_login_h
+                .service
+                .use_app_secret(&native_login_ref, &me, Some("com.example.mail"), |_| done(
+                    LoginDelivery::Complete
+                ))
+                .await
+        ),
+        Reason::LoginRef
+    );
+    assert_eq!(native_login_h.store.values().len(), 1);
+    assert_eq!(
+        native_login_h
+            .service
+            .use_app_login(
+                &native_login_ref,
+                &me,
+                Some("com.example.mail"),
+                |l| async move {
+                    assert_eq!(l.username.as_str(), "native-user");
+                    assert_eq!(l.password.as_str(), "CANARY-NATIVE-PASS");
+                    Ok::<_, ()>(LoginDelivery::None)
+                }
+            )
+            .await
+            .unwrap(),
+        LoginDelivery::None
+    );
+    assert_eq!(native_login_h.store.values().len(), 1);
+    assert_eq!(
+        native_login_h
+            .service
+            .use_app_login(&native_login_ref, &me, Some("com.example.mail"), |_| done(
+                LoginDelivery::Partial
+            ))
+            .await
+            .unwrap(),
+        LoginDelivery::Partial
+    );
+    assert!(native_login_h.store.values().is_empty());
+}

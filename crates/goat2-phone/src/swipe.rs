@@ -14,6 +14,7 @@ use crate::SwipeRequest;
 #[derive(Debug, Clone)]
 pub(crate) struct CachedObservationGuard {
     pub snapshot_id: Option<SnapshotId>,
+    pub foreground_bundle: Option<String>,
     pub locked: Option<bool>,
     pub secure_screen_detected: bool,
     pub secure_boxes: Vec<BoundingBox>,
@@ -67,9 +68,18 @@ pub(crate) fn parse_cached_observation(receipt: &CommandReceipt) -> CachedObserv
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
+    let foreground_bundle = receipt
+        .detail
+        .get("foregroundBundle")
+        .or_else(|| receipt.detail.get("foreground_bundle"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
     let os_version = extract_reported_os_version(&receipt.detail);
     CachedObservationGuard {
         snapshot_id: receipt.snapshot_id.clone(),
+        foreground_bundle,
         locked,
         secure_screen_detected,
         secure_boxes,

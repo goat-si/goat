@@ -142,12 +142,30 @@ impl CuaAppEngine {
         } else {
             known_title.as_deref()
         };
+        let os_secure_now = self.is_secure_input_active();
+        let pre_partial_secure_allowed = capture
+            && os_secure_now
+            && !mask_policy.should_mask_window(overlay_pid, bound_bundle_id.as_deref())
+            && self
+                .effective_secure_input_owner_pid()
+                .is_some_and(|owner_pid| u64::from(owner_pid) == overlay_pid)
+            && {
+                let pre_basis = bound
+                    .latest_screenshot
+                    .as_ref()
+                    .map(|s| s.basis)
+                    .or(bound.window_bounds)
+                    .or(bound.frames_basis);
+                let (pre_rects, pre_focused, pre_basis_unknown) =
+                    collect_bound_window_secure_state(Some(&*bound), pre_basis);
+                pre_focused && !pre_rects.is_empty() && !pre_basis_unknown
+            };
         if let Some((reason, error)) = privacy_refusal(evaluate_capture_privacy(
             &mask_policy,
             overlay_pid,
             bound_bundle_id.as_deref(),
             admission_title,
-            self.is_secure_input_active(),
+            os_secure_now && !pre_partial_secure_allowed,
         )) {
             self.refuse_bound_window(
                 &ctx.thread,
@@ -615,12 +633,34 @@ impl CuaAppEngine {
                         image: None,
                     });
                 }
-                // No picture while secure input is on, sampled every 5 ms for the whole capture,
-                // or when a secure/password field is focused or the window is private/excluded.
-                let saw_secure = focused_secure
-                    || watch
-                        .take()
-                        .is_none_or(|w| w.finish(|| self.is_secure_input_active()));
+                // Tier B partial masking (D054): when a focused AXSecureTextField lives in a
+                // non-excluded bound app with valid `redact_rects` covering every secure field
+                // (and `!basis_unknown_with_secure`), run partial `redact_image_bytes` instead of
+                // refusing the entire screenshot — provided any OS/helper secure-input signal
+                // belongs to this bound PID (never a foreign or unknown process).
+                let watch_saw_secure = watch
+                    .take()
+                    .is_none_or(|w| w.finish(|| self.is_secure_input_active()));
+                let window_masked =
+                    mask_policy.should_mask_window(overlay_pid, bound_bundle_id.as_deref());
+                let private_title = mask_policy.private_mode_enabled
+                    && observed_title.as_deref().is_some_and(|title| {
+                        crate::cua::private_mode::is_private_browsing_title(
+                            title,
+                            bound_bundle_id.as_deref(),
+                        )
+                    });
+                let secure_owner_matches = !watch_saw_secure
+                    || self
+                        .effective_secure_input_owner_pid()
+                        .is_some_and(|owner_pid| u64::from(owner_pid) == overlay_pid);
+                let partial_secure_allowed = !window_masked
+                    && !private_title
+                    && focused_secure
+                    && !redact_rects.is_empty()
+                    && !basis_unknown_with_secure
+                    && secure_owner_matches;
+                let saw_secure = (focused_secure || watch_saw_secure) && !partial_secure_allowed;
                 if let Some((reason, error)) = privacy_refusal(evaluate_capture_privacy(
                     &mask_policy,
                     overlay_pid,

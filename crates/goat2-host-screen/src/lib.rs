@@ -13,4 +13,4 @@ pub mod screen;
 // `crate::util::...` keep resolving.
 pub(crate) use goat2_host_api as api;
 pub(crate) use goat2_host_kit::util;
-pub(crate) use goat2_host_secrets as secrets;
+pub use goat2_host_secrets as secrets;

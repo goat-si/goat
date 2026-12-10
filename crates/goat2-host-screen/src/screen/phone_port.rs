@@ -50,6 +50,7 @@ pub enum PhoneMethod {
     PhonePress,
     PhoneOpenApp,
     PhoneFillSecret,
+    PhoneFillLogin,
     PhoneClaimControl,
     PhoneReleaseControl,
     PhoneEmergencyStop,
@@ -62,7 +63,7 @@ pub enum PhoneMethod {
 }
 
 impl PhoneMethod {
-    pub const ALL: [PhoneMethod; 18] = [
+    pub const ALL: [PhoneMethod; 19] = [
         PhoneMethod::PhoneBind,
         PhoneMethod::PhoneDescribe,
         PhoneMethod::PhoneObserve,
@@ -72,6 +73,7 @@ impl PhoneMethod {
         PhoneMethod::PhonePress,
         PhoneMethod::PhoneOpenApp,
         PhoneMethod::PhoneFillSecret,
+        PhoneMethod::PhoneFillLogin,
         PhoneMethod::PhoneClaimControl,
         PhoneMethod::PhoneReleaseControl,
         PhoneMethod::PhoneEmergencyStop,
@@ -94,6 +96,7 @@ impl PhoneMethod {
             PhoneMethod::PhonePress => "phone_press",
             PhoneMethod::PhoneOpenApp => "phone_open_app",
             PhoneMethod::PhoneFillSecret => "phone_fill_secret",
+            PhoneMethod::PhoneFillLogin => "phone_fill_login",
             PhoneMethod::PhoneClaimControl => "phone_claim_control",
             PhoneMethod::PhoneReleaseControl => "phone_release_control",
             PhoneMethod::PhoneEmergencyStop => "phone_emergency_stop",
@@ -123,6 +126,7 @@ impl PhoneMethod {
                 | PhoneMethod::PhonePress
                 | PhoneMethod::PhoneOpenApp
                 | PhoneMethod::PhoneFillSecret
+                | PhoneMethod::PhoneFillLogin
                 | PhoneMethod::PhoneClaimControl
                 | PhoneMethod::PhoneReleaseControl
                 | PhoneMethod::PhoneEmergencyStop

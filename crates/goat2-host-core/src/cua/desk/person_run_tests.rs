@@ -128,6 +128,7 @@ async fn full_access_bot_thread_auto_admits_person_runs_only() {
         binding: None,
         target_ref: None,
         limits: AppLimits::default(),
+        secret_requests: None,
         deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
     };
     let launch = |thread: &ThreadId, run: &RunId, app: &str| {
@@ -480,6 +481,7 @@ async fn cua_engine_refuses_plan_mode_and_respects_deny_and_person_started_under
         binding: None,
         target_ref: None,
         limits: AppLimits::default(),
+        secret_requests: None,
         deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
     };
     let plan_err = engine

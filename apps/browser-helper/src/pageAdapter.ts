@@ -627,8 +627,9 @@ function wrapPlaywrightPage(
           if (options?.signal?.aborted) {
             throw new Error("screenshot_aborted");
           }
-          const png = await page.screenshot({ type: "png", caret: "initial", timeout: Math.max(100, deadlineAt - Date.now()) });
+          const rawPng = await page.screenshot({ type: "png", caret: "initial", timeout: Math.max(100, deadlineAt - Date.now()) });
           await redaction.verify({ postCapture: true });
+          const png = Buffer.from(redaction.redactPng(rawPng));
           const dims = parsePngDimensions(png, this.viewportSize());
           return { png, width: dims.width, height: dims.height };
         } finally {
@@ -643,6 +644,7 @@ function wrapPlaywrightPage(
         page,
         context,
         mainSession,
+        liveOverlay: true,
       });
       const deadlineAt = Date.now() + Math.max(100, timeoutMs);
       const withTimeout = async <T>(work: Promise<T>): Promise<T> => {

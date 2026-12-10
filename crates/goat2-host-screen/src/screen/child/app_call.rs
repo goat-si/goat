@@ -22,6 +22,7 @@ impl CellState<'_> {
             images,
             actions,
             binding_hints,
+            secret_requests,
             app_limits,
             deadline,
             ..
@@ -151,6 +152,7 @@ impl CellState<'_> {
                     target_ref: accepted.clone(),
                     limits: app_limits,
                     binding_hints: binding_hints.clone(),
+                    secret_requests: secret_requests.clone(),
                 };
                 let (req_app_name, req_bundle_id) = if matches!(
                     method,

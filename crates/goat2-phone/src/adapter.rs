@@ -12,14 +12,14 @@ use crate::adapter_helpers::{redact_batch_receipts, sidecar_error_receipt};
 use crate::cover::CoverRecheck;
 use crate::engine::{CommandEngine, MockPhoneDriver, default_sidecar_capabilities};
 use crate::guards::{
-    ControlLockDenied, ControlLockLease, ControlLockState, EmergencyStopReport, PixelGuard,
-    PrivacyCurtainGate, WaitAuthChallenge, WaitAuthIssue,
+    ControlLockDenied, ControlLockLease, ControlLockState, DenylistPolicyGuard,
+    EmergencyStopReport, PixelGuard, PrivacyCurtainGate, WaitAuthChallenge, WaitAuthIssue,
 };
 use crate::protocol::{
     ActionEffect, BatchActionReceipt, BatchActionRequest, CommandReceipt, CommandTarget,
     CommandVerdict, DeviceCapabilities, DeviceDescriptor, DigitizerEdge, LiveInputEvent,
-    PhoneCommand, PhoneDriver, PhoneError, Platform, PolicyGuard, SecretProvider, SnapshotId,
-    SwipeMotion,
+    PhoneCommand, PhoneDriver, PhoneError, Platform, PolicyContext, PolicyDecision, PolicyGuard,
+    SecretAccessScope, SecretProvider, SnapshotId, SwipeMotion,
 };
 use crate::sidecar::{
     PhysicalIosSidecarHandle, SidecarConfig, SidecarDaemonProvider, SidecarTransport,
@@ -64,6 +64,7 @@ pub type Goat2PhoneRuntime = Goat2PhoneAdapter;
 pub struct Goat2PhoneAdapter {
     engine: Arc<CommandEngine>,
     privacy_curtain: Arc<PrivacyCurtainGate>,
+    policy_guard: Arc<dyn PolicyGuard>,
     sidecar: Arc<SidecarTransport>,
     ios_handle: PhysicalIosSidecarHandle,
     /// Fail-closed taint shadow for multi-step paced swipes interrupted after `TouchBegin`.
@@ -103,12 +104,13 @@ impl Goat2PhoneAdapter {
         let privacy_curtain = config
             .privacy_curtain
             .unwrap_or_else(|| Arc::new(PrivacyCurtainGate::new()));
+        let policy_guard: Arc<dyn PolicyGuard> = config
+            .policy_guard
+            .unwrap_or_else(|| Arc::new(DenylistPolicyGuard::default_sensitive()));
         let mut engine = CommandEngine::new()
             .with_privacy_curtain(Arc::clone(&privacy_curtain))
-            .with_pixel_guard(config.pixel_guard);
-        if let Some(policy) = config.policy_guard {
-            engine = engine.with_policy_guard(policy);
-        }
+            .with_pixel_guard(config.pixel_guard)
+            .with_policy_guard(Arc::clone(&policy_guard));
         if let Some(secrets) = config.secret_provider {
             engine = engine.with_secret_provider(secrets);
         }
@@ -117,6 +119,7 @@ impl Goat2PhoneAdapter {
         Self {
             engine: Arc::new(engine),
             privacy_curtain,
+            policy_guard,
             sidecar,
             ios_handle,
             adapter_tainted: StdMutex::new(BTreeMap::new()),
@@ -159,11 +162,13 @@ impl Goat2PhoneAdapter {
     pub fn with_mock(driver: Arc<MockPhoneDriver>) -> Self {
         let engine = CommandEngine::with_mock(driver);
         let privacy_curtain = engine.privacy_curtain();
+        let policy_guard: Arc<dyn PolicyGuard> = Arc::new(DenylistPolicyGuard::default_sensitive());
         let sidecar = Arc::new(SidecarTransport::new(SidecarConfig::default()));
         let ios_handle = PhysicalIosSidecarHandle::new(Arc::clone(&sidecar));
         Self {
             engine: Arc::new(engine),
             privacy_curtain,
+            policy_guard,
             sidecar,
             ios_handle,
             adapter_tainted: StdMutex::new(BTreeMap::new()),
@@ -890,10 +895,36 @@ impl Goat2PhoneAdapter {
         crate::protocol::redact_secure_element_values(&mut receipt.detail);
         if receipt.verdict == CommandVerdict::Confirmed {
             let guard = parse_cached_observation(&receipt);
+            let fg_bundle = guard.foreground_bundle.clone();
             self.last_observed
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .insert(device_id, guard);
+                .insert(device_id.clone(), guard);
+            if let PolicyDecision::Deny { code, reason } =
+                self.policy_guard.evaluate(&PolicyContext {
+                    device_id: device_id.clone(),
+                    platform: Platform::PhysicalIos,
+                    foreground_bundle: fg_bundle,
+                    allow_control: false,
+                    method: "phone.observe".to_owned(),
+                    is_mutating: false,
+                    secret_handle: None,
+                })
+            {
+                return CommandReceipt {
+                    verdict: CommandVerdict::Refused,
+                    effect: ActionEffect::NotSent,
+                    snapshot_id: None,
+                    error_code: Some(code),
+                    nothing_sent: true,
+                    detail: json!({
+                        "method": "phone.observe",
+                        "reason": reason,
+                        "privacyCurtainActive": true,
+                        "elements": [],
+                    }),
+                };
+            }
         }
         receipt
     }
@@ -918,6 +949,15 @@ impl Goat2PhoneAdapter {
         provider: Arc<dyn SecretProvider>,
     ) -> CommandReceipt {
         self.act_with(target.into(), command, Some(provider)).await
+    }
+
+    /// Returns the last observed foreground bundle ID for `device_id`, if any.
+    pub fn last_foreground_bundle(&self, device_id: &str) -> Option<String> {
+        self.last_observed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(device_id)
+            .and_then(|o| o.foreground_bundle.clone())
     }
 
     async fn act_with(
@@ -971,16 +1011,6 @@ impl Goat2PhoneAdapter {
         let method = command.method_name();
         let mut command = command;
         let mut receipt = if self.use_sidecar_for(&device_id).await {
-            if secret_override.is_some() {
-                return CommandReceipt {
-                    verdict: CommandVerdict::Refused,
-                    effect: ActionEffect::NotSent,
-                    snapshot_id: None,
-                    error_code: Some("secret_fill_unsupported".to_owned()),
-                    nothing_sent: true,
-                    detail: json!({ "method": method }),
-                };
-            }
             if is_mutating && let Some(refusal) = self.sidecar_wait_auth_refusal(&device_id, method)
             {
                 return refusal;
@@ -995,12 +1025,166 @@ impl Goat2PhoneAdapter {
                     detail: json!({ "method": method }),
                 };
             }
-            let cached_snapshot = self
-                .last_observed
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .get(&device_id)
-                .and_then(|o| o.snapshot_id.clone());
+            let (cached_snapshot, cached_fg) = {
+                let guard = self.last_observed.lock().unwrap_or_else(|e| e.into_inner());
+                let entry = guard.get(&device_id);
+                (
+                    entry.and_then(|o| o.snapshot_id.clone()),
+                    entry.and_then(|o| o.foreground_bundle.clone()),
+                )
+            };
+            // Tier-A PolicyGuard check on mutating sidecar calls: refuse hard-denied apps
+            // (including OpenApp targeting a denied bundle) before dispatching to the sidecar.
+            if is_mutating {
+                let policy_fg = match &command {
+                    PhoneCommand::OpenApp { bundle_id } => Some(bundle_id.clone()),
+                    _ => cached_fg.clone(),
+                };
+                if let PolicyDecision::Deny { code, reason } =
+                    self.policy_guard.evaluate(&PolicyContext {
+                        device_id: device_id.clone(),
+                        platform: Platform::PhysicalIos,
+                        method: method.to_owned(),
+                        is_mutating,
+                        allow_control: true,
+                        foreground_bundle: policy_fg,
+                        secret_handle: None,
+                    })
+                {
+                    return CommandReceipt {
+                        verdict: CommandVerdict::Refused,
+                        effect: ActionEffect::NotSent,
+                        snapshot_id: None,
+                        error_code: Some(code),
+                        nothing_sent: true,
+                        detail: json!({ "method": method, "reason": reason }),
+                    };
+                }
+            }
+            // Two-phase 0600 UDS secret fill (`prepare_fill_secret` -> resolve -> `commit_fill_secret`):
+            // never resolves secret bytes unless phase 1 succeeds on the sidecar.
+            if let Some(provider) = secret_override {
+                let PhoneCommand::FillSecret {
+                    handle,
+                    mode,
+                    snapshot_id,
+                    ref_id,
+                } = command
+                else {
+                    return CommandReceipt {
+                        verdict: CommandVerdict::Refused,
+                        effect: ActionEffect::NotSent,
+                        snapshot_id: None,
+                        error_code: Some("invalid_argument".to_owned()),
+                        nothing_sent: true,
+                        detail: json!({ "method": method }),
+                    };
+                };
+                let Some(obs_snap) = snapshot_id.or(cached_snapshot) else {
+                    return CommandReceipt {
+                        verdict: CommandVerdict::Refused,
+                        effect: ActionEffect::NotSent,
+                        snapshot_id: None,
+                        error_code: Some("no_active_snapshot".to_owned()),
+                        nothing_sent: true,
+                        detail: json!({ "method": method }),
+                    };
+                };
+                let prepared = match self
+                    .sidecar
+                    .prepare_fill_secret(
+                        &target,
+                        obs_snap.as_str(),
+                        ref_id.as_deref(),
+                        cached_fg.as_deref(),
+                        mode,
+                    )
+                    .await
+                {
+                    Ok(p) if p.prepared && !p.prepare_token.trim().is_empty() => p,
+                    Ok(_) => {
+                        return CommandReceipt {
+                            verdict: CommandVerdict::Refused,
+                            effect: ActionEffect::NotSent,
+                            snapshot_id: None,
+                            error_code: Some("secret_fill_refused".to_owned()),
+                            nothing_sent: true,
+                            detail: json!({ "method": method }),
+                        };
+                    }
+                    Err(PhoneError::Unimplemented(_)) => {
+                        return CommandReceipt {
+                            verdict: CommandVerdict::Refused,
+                            effect: ActionEffect::NotSent,
+                            snapshot_id: None,
+                            error_code: Some("secret_fill_unsupported".to_owned()),
+                            nothing_sent: true,
+                            detail: json!({ "method": method }),
+                        };
+                    }
+                    Err(err) => {
+                        return CommandReceipt {
+                            verdict: CommandVerdict::Refused,
+                            effect: ActionEffect::NotSent,
+                            snapshot_id: None,
+                            error_code: Some(swipe_error_code(&err).to_owned()),
+                            nothing_sent: true,
+                            detail: json!({ "method": method }),
+                        };
+                    }
+                };
+                let scope = SecretAccessScope {
+                    device_id: device_id.clone(),
+                    platform: Platform::PhysicalIos,
+                    foreground_bundle: cached_fg.clone(),
+                    operation: "fill_secret".to_owned(),
+                    target_field: ref_id.clone(),
+                };
+                let secret = match provider.resolve(&handle, &scope).await {
+                    Ok(s) => s,
+                    Err(_) => {
+                        return CommandReceipt {
+                            verdict: CommandVerdict::Refused,
+                            effect: ActionEffect::NotSent,
+                            snapshot_id: None,
+                            error_code: Some("credential_unavailable".to_owned()),
+                            nothing_sent: true,
+                            detail: json!({ "method": method }),
+                        };
+                    }
+                };
+                let commit_res = self
+                    .sidecar
+                    .commit_fill_secret(
+                        &target,
+                        &prepared.prepare_token,
+                        secret.expose_for_driver(),
+                        mode,
+                    )
+                    .await;
+                let receipt = match commit_res {
+                    Ok(mut r) => {
+                        crate::sidecar::scrub_receipt_secret(&mut r, secret.expose_for_driver());
+                        if r.effect.is_tainting() {
+                            self.mark_adapter_tainted(&device_id);
+                        }
+                        r
+                    }
+                    Err(err) => {
+                        self.mark_adapter_tainted(&device_id);
+                        CommandReceipt {
+                            verdict: CommandVerdict::Unverifiable,
+                            effect: ActionEffect::Unknown,
+                            snapshot_id: None,
+                            error_code: Some(swipe_error_code(&err).to_owned()),
+                            nothing_sent: false,
+                            detail: json!({ "method": method }),
+                        }
+                    }
+                };
+                drop(secret);
+                return receipt;
+            }
             let mut unobserved_ref_target = false;
             match &mut command {
                 PhoneCommand::Tap {

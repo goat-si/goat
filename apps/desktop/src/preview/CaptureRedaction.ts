@@ -28,8 +28,10 @@ import {
   type CollectedFrame,
   type FrameDecision,
   type FrameVerification,
+  type RedactionRect,
 } from "./captureRedactionPage.ts";
 import { PreviewCaptureRedactionError, type PreviewCaptureRedactionSubreason } from "./ManagerErrors.ts";
+import { redactPngBuffer, type RedactCssRect } from "./pngRedaction.ts";
 
 const SENSITIVE_SUBFRAME_HOSTS = [
   "stripe.com",
@@ -116,7 +118,14 @@ type RedactionMessageListener = (event: unknown, method: string, params: unknown
 export interface CaptureRedaction {
   /** Step 5 again (also adopts shadow roots made since): throws PreviewCaptureRedactionError on a mismatch. */
   readonly verify: () => Promise<void>;
-  /** Step 7: removes sheets, attributes, inline masks and listeners, detaches the sessions it attached. Never throws. */
+  /** True when at least one verified frame has sensitive CSS rectangles to paint onto the captured PNG. */
+  readonly hasRects: () => boolean;
+  /** Paints opaque #808080 boxes over every verified sensitive rect on the captured PNG buffer (fail closed). */
+  readonly redactPng: (
+    png: Uint8Array,
+    options?: { readonly cropRect?: RedactCssRect; readonly cssWidth?: number; readonly cssHeight?: number },
+  ) => Uint8Array;
+  /** Step 7: removes listeners and detaches the sessions it attached. Never throws. */
   readonly cleanup: () => Promise<void>;
   /**
    * True when the shared ruleset hid anything on the page (a sensitive or secret-bearing field, secret text, text past
@@ -188,6 +197,12 @@ interface FrameRecord {
   ownerShown: boolean;
   contextId: number | undefined;
   state: "pending" | "installed" | "verified" | "failed";
+  rects: ReadonlyArray<RedactionRect>;
+  childFrameRects: Readonly<Record<string, RedactionRect>>;
+  dpr: number | undefined;
+  viewportWidth: number | undefined;
+  viewportHeight: number | undefined;
+  hasRectGeometry: boolean;
 }
 
 interface ChildSession {
@@ -398,6 +413,7 @@ export const prepareCaptureRedaction = async (input: {
     frame: FrameRecord,
     backendNodeId: number,
     method: "addRoot" | "showOwner",
+    trackFrameId?: string,
   ): Promise<boolean> => {
     const resolved = await send<{ object?: { objectId?: string } }>(
       "DOM.resolveNode",
@@ -406,12 +422,20 @@ export const prepareCaptureRedaction = async (input: {
     );
     const objectId = resolved?.object?.objectId;
     if (typeof objectId !== "string") return false;
+    const functionDeclaration =
+      method === "showOwner" && trackFrameId !== undefined
+        ? `function (key, frameId) { if (frameId && globalThis[key].trackOwner) globalThis[key].trackOwner(this, frameId); return globalThis[key].showOwner(this); }`
+        : `function (key) { return globalThis[key].${method}(this); }`;
+    const callArgs =
+      method === "showOwner" && trackFrameId !== undefined
+        ? [{ value: key }, { value: trackFrameId }]
+        : [{ value: key }];
     const response = await send<{ result?: { value?: unknown }; exceptionDetails?: unknown }>(
       "Runtime.callFunctionOn",
       {
         objectId,
-        functionDeclaration: `function (key) { return globalThis[key].${method}(this); }`,
-        arguments: [{ value: key }],
+        functionDeclaration,
+        arguments: callArgs,
         returnByValue: true,
       },
       frame.sessionId,
@@ -579,6 +603,22 @@ export const prepareCaptureRedaction = async (input: {
         throw refuse("verification-mismatch", error, { subreason: "mask-broken" });
       }
       if (result.forced > 0) log(`capture redaction: ${result.forced} inline mask(s) in frame ${frame.frameId}`);
+      if (Array.isArray(result.rects)) {
+        frame.rects = result.rects;
+        frame.hasRectGeometry = true;
+      }
+      if (result.childFrameRects && typeof result.childFrameRects === "object") {
+        frame.childFrameRects = result.childFrameRects;
+      }
+      if (typeof result.dpr === "number" && Number.isFinite(result.dpr) && result.dpr > 0) {
+        frame.dpr = result.dpr;
+      }
+      if (typeof result.viewportWidth === "number" && Number.isFinite(result.viewportWidth) && result.viewportWidth > 0) {
+        frame.viewportWidth = result.viewportWidth;
+      }
+      if (typeof result.viewportHeight === "number" && Number.isFinite(result.viewportHeight) && result.viewportHeight > 0) {
+        frame.viewportHeight = result.viewportHeight;
+      }
       frame.state = "verified";
     }
   };
@@ -664,6 +704,12 @@ export const prepareCaptureRedaction = async (input: {
           ownerShown: false,
           contextId: undefined,
           state: "pending",
+          rects: [],
+          childFrameRects: {},
+          dpr: undefined,
+          viewportWidth: undefined,
+          viewportHeight: undefined,
+          hasRectGeometry: false,
         });
         for (const child of node.childFrames ?? []) walk(child, node.frame.id, false);
       };
@@ -738,7 +784,7 @@ export const prepareCaptureRedaction = async (input: {
       }
       try {
         const owner = await send<{ backendNodeId?: unknown }>("DOM.getFrameOwner", { frameId: frame.frameId }, parent.sessionId);
-        if (typeof owner?.backendNodeId !== "number" || !(await callOnNode(parent, owner.backendNodeId, "showOwner")))
+        if (typeof owner?.backendNodeId !== "number" || !(await callOnNode(parent, owner.backendNodeId, "showOwner", frame.frameId)))
           throw new Error("frame owner not found");
         frame.ownerShown = true;
       } catch (cause) {
@@ -756,12 +802,88 @@ export const prepareCaptureRedaction = async (input: {
     throw error instanceof PreviewCaptureRedactionError ? error : refuse("mask-failed", error);
   }
 
+  const collectTopViewportRects = (): {
+    readonly rects: RedactCssRect[];
+    readonly dpr: number | undefined;
+    readonly cssWidth: number | undefined;
+    readonly cssHeight: number | undefined;
+  } => {
+    const top = topFrameId !== undefined ? frames.get(topFrameId) : undefined;
+    const translated: RedactCssRect[] = [];
+    for (const frame of frames.values()) {
+      if (frame.state !== "verified" || frame.rects.length === 0) continue;
+      if (frame.isTop) {
+        for (const r of frame.rects) translated.push(r);
+        continue;
+      }
+      if (!frame.ownerShown) continue;
+      // Walk up the parent chain to translate child-frame CSS coords into top-frame viewport coords
+      // and clip to each enclosing iframe content box; fail closed if any ancestor offset is missing.
+      let offsetX = 0;
+      let offsetY = 0;
+      let clipX0 = -Infinity;
+      let clipY0 = -Infinity;
+      let clipX1 = Infinity;
+      let clipY1 = Infinity;
+      let cur: FrameRecord | undefined = frame;
+      const seen = new Set<string>();
+      while (cur && !cur.isTop) {
+        if (seen.has(cur.frameId) || cur.parentId === undefined) {
+          throw refuse("mask-failed", new Error(`cannot resolve iframe offset chain for ${frame.frameId}`));
+        }
+        seen.add(cur.frameId);
+        const parent = frames.get(cur.parentId);
+        const ownerBox = parent?.childFrameRects[cur.frameId];
+        if (!parent || !ownerBox) {
+          throw refuse("mask-failed", new Error(`missing iframe offset for frame ${cur.frameId}`));
+        }
+        offsetX += ownerBox.x;
+        offsetY += ownerBox.y;
+        clipX0 = Math.max(clipX0 + ownerBox.x, ownerBox.x);
+        clipY0 = Math.max(clipY0 + ownerBox.y, ownerBox.y);
+        clipX1 = Math.min(clipX1 + ownerBox.x, ownerBox.x + ownerBox.width);
+        clipY1 = Math.min(clipY1 + ownerBox.y, ownerBox.y + ownerBox.height);
+        cur = parent;
+      }
+      for (const r of frame.rects) {
+        const x0 = Math.max(r.x + offsetX, clipX0);
+        const y0 = Math.max(r.y + offsetY, clipY0);
+        const x1 = Math.min(r.x + r.width + offsetX, clipX1);
+        const y1 = Math.min(r.y + r.height + offsetY, clipY1);
+        if (x1 > x0 && y1 > y0) {
+          translated.push({ x: x0, y: y0, width: x1 - x0, height: y1 - y0 });
+        }
+      }
+    }
+    return {
+      rects: translated,
+      dpr: top?.dpr,
+      cssWidth: top?.viewportWidth,
+      cssHeight: top?.viewportHeight,
+    };
+  };
+
   return {
     verify: async () => {
       try {
         await verifyFrames();
       } catch (error) {
         throw error instanceof PreviewCaptureRedactionError ? error : refuse("verification-mismatch", error);
+      }
+    },
+    hasRects: () => [...frames.values()].some((frame) => frame.state === "verified" && frame.rects.length > 0),
+    redactPng: (png, options) => {
+      try {
+        const { rects, dpr, cssWidth, cssHeight } = collectTopViewportRects();
+        if (rects.length === 0) return png;
+        return redactPngBuffer(png, rects, {
+          ...(options?.cropRect ? { cropRect: options.cropRect } : {}),
+          ...(options?.cssWidth !== undefined ? { cssWidth: options.cssWidth } : cssWidth !== undefined ? { cssWidth } : {}),
+          ...(options?.cssHeight !== undefined ? { cssHeight: options.cssHeight } : cssHeight !== undefined ? { cssHeight } : {}),
+          ...(dpr !== undefined ? { dpr } : {}),
+        });
+      } catch (error) {
+        throw error instanceof PreviewCaptureRedactionError ? error : refuse("mask-failed", error);
       }
     },
     cleanup,

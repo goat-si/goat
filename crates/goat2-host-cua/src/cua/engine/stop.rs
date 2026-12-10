@@ -134,6 +134,7 @@ impl CuaAppEngine {
     ) -> bool {
         inner.monitor = None;
         inner.cursor_synced = None;
+        inner.secret_fill_host_key = None;
         for bound in inner.bound.values_mut() {
             retire_driver_reads(bound);
         }
@@ -299,6 +300,7 @@ impl CuaAppEngine {
         }
         inner.monitor = None;
         inner.cursor_synced = None;
+        inner.secret_fill_host_key = None;
         inner.unconfirmed_stop_fence = true;
         self.unconfirmed_stop_fenced
             .store(true, std::sync::atomic::Ordering::SeqCst);

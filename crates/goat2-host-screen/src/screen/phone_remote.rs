@@ -349,10 +349,10 @@ pub fn remote_method(method: PhoneMethod) -> Result<RemotePhoneMethod, PhoneErro
         PhoneMethod::PhoneReleaseControl => RemotePhoneMethod::ReleaseControl,
         PhoneMethod::PhoneReleaseHid => RemotePhoneMethod::ReleaseHid,
         PhoneMethod::PhoneEmergencyStop => RemotePhoneMethod::EmergencyStop,
-        PhoneMethod::PhoneFillSecret => {
+        PhoneMethod::PhoneFillSecret | PhoneMethod::PhoneFillLogin => {
             return Err(PhoneError::not_sent(
                 "secret_fill_remote_refused",
-                "Secrets are never sent to another machine: phone.fillSecret works only on this machine's phones. Nothing was sent.",
+                "Secrets are never sent to another machine: phone.fillSecret and phone.fillLogin work only on this machine's phones. Nothing was sent.",
             ));
         }
         PhoneMethod::PhoneWaitAuth => {

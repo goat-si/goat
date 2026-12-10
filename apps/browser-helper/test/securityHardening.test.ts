@@ -717,4 +717,98 @@ describe.skipIf(!browserAvailable)("browser-helper security hardening (real head
 
     await manager.handleTabRequest({ id: "sec-forge-close", threadKey, request: { op: "close", tabRef } });
   }, 30_000);
+
+  it("B033 (real headless Chromium): masks secret text in contenteditable via host PNG without mutating body DOM or innerHTML", async () => {
+    if (!manager) throw new Error("TabManager not initialized");
+    const threadKey = "goat2-local:b033-zero-dom";
+    const opened = await manager.handleTabRequest({
+      id: "b033-open",
+      threadKey,
+      request: { op: "open", url: `${baseUrl}/redact` },
+    });
+    expect(opened.outcome.kind).toBe("ok");
+    const tabRef = opened.outcome.kind === "ok" ? opened.outcome.tabRef : undefined;
+    if (!tabRef) return;
+
+    const setup = await manager.handleTabRequest({
+      id: "b033-setup",
+      threadKey,
+      request: {
+        op: "evaluate",
+        tabRef,
+        expression: `(() => {
+          const ed = document.createElement("div");
+          ed.id = "b033-editor";
+          ed.setAttribute("contenteditable", "true");
+          ed.style.cssText = "width:520px;min-height:90px;font-size:24px;font-weight:900;color:#ff0000;background:#ffffff;";
+          ed.innerHTML = '<p id="b033-pub">SAFE EDITOR LINE</p><p id="b033-sec">sk-proj-contenteditable1234567890</p>';
+          document.body.prepend(ed);
+          window.__b033BeforeHtml = ed.innerHTML;
+          window.__b033BodyMutations = 0;
+          window.__b033Mo = new MutationObserver((recs) => {
+            window.__b033BodyMutations += recs.length;
+          });
+          window.__b033Mo.observe(document.body, { attributes: true, childList: true, subtree: true });
+          const pubRect = document.getElementById("b033-pub").getBoundingClientRect();
+          const secRect = document.getElementById("b033-sec").getBoundingClientRect();
+          return {
+            beforeHtml: window.__b033BeforeHtml,
+            pubRect: { x: pubRect.left, y: pubRect.top, width: pubRect.width, height: pubRect.height },
+            secRect: { x: secRect.left, y: secRect.top, width: secRect.width, height: secRect.height },
+          };
+        })()`,
+      },
+    });
+    expect(setup.outcome.kind).toBe("ok");
+    if (setup.outcome.kind !== "ok") return;
+    const { beforeHtml, pubRect, secRect } = (setup.outcome.value as {
+      result: {
+        beforeHtml: string;
+        pubRect: { x: number; y: number; width: number; height: number };
+        secRect: { x: number; y: number; width: number; height: number };
+      };
+    }).result;
+
+    const shot = await manager.handleTabRequest({
+      id: "b033-shot",
+      threadKey,
+      request: { op: "screenshot", tabRef },
+    });
+    expect(shot.outcome.kind).toBe("ok");
+    if (shot.outcome.kind !== "ok") return;
+    const png = Buffer.from((shot.outcome.value as { base64: string }).base64, "base64");
+    const decoded = decodePngPixels(png);
+    expect(countBrightRedPixels(decoded, pubRect)).toBeGreaterThan(20);
+    expect(countBrightRedPixels(decoded, secRect)).toBe(0);
+
+    const verify = await manager.handleTabRequest({
+      id: "b033-verify",
+      threadKey,
+      request: {
+        op: "evaluate",
+        tabRef,
+        expression: `(() => {
+          const pending = window.__b033Mo.takeRecords();
+          window.__b033Mo.disconnect();
+          return {
+            afterHtml: document.getElementById("b033-editor").innerHTML,
+            mutations: window.__b033BodyMutations + pending.length,
+            adoptedSheets: document.adoptedStyleSheets.length,
+          };
+        })()`,
+      },
+    });
+    expect(verify.outcome.kind).toBe("ok");
+    if (verify.outcome.kind === "ok") {
+      expect(verify.outcome.value).toEqual({
+        result: {
+          afterHtml: beforeHtml,
+          mutations: 0,
+          adoptedSheets: 0,
+        },
+      });
+    }
+
+    await manager.handleTabRequest({ id: "b033-close", threadKey, request: { op: "close", tabRef } });
+  }, 30_000);
 });

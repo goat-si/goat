@@ -200,7 +200,7 @@ enum HelperSafety {
   /// OS security/authentication prompts, TCC/Screen Time surfaces, and credential vaults that
   /// are always denied to computer use regardless of user allowlists. Combined with password
   /// managers and GOAT/driver bundles in `DisplayMaskPolicy.defaultExcludedBundleIds`, this forms
-  /// the exact 43-entry 3-way SSOT with Rust `manifest::EXCLUDED_BUNDLE_IDS` and `private_mode.rs`.
+  /// the exact 45-entry 3-way SSOT with Rust `manifest::EXCLUDED_BUNDLE_IDS` and `private_mode.rs`.
   static let alwaysBlockedBundleIds: Set<String> = [
     "com.apple.authkitui",
     "com.apple.authorizationhost",
@@ -416,7 +416,9 @@ struct DisplayMaskPolicy: Equatable {
     "com.1password.1password",
     "com.1password.safari",
     "com.agilebits.onepassword7",
+    "com.apple.passbook",
     "com.apple.passwords",
+    "com.apple.wallet",
     "com.bitwarden.desktop",
     "com.dashlane.dashlanephonefinal",
     "com.lastpass.lastpass",

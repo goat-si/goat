@@ -18,7 +18,9 @@ import {
   type CollectedFrame,
   type FrameDecision,
   type FrameVerification,
+  type RedactionRect,
 } from "./screenshotRedactionPage.ts";
+import { redactPngBuffer, type RedactCssRect } from "./pngRedaction.ts";
 
 export const CAPTURE_TEXT_BUDGET_BYTES = 256 * 1024;
 /** Bounded settle wait before one automatic retry when a third-party subframe navigates mid-capture (BR-N1). */
@@ -165,11 +167,27 @@ export async function runWithSubframeSettleRetry<T>(
 
 export interface ScreenshotRedactionHandle {
   verify(options?: { readonly postCapture?: boolean }): Promise<void>;
+  redactPng(
+    png: Uint8Array,
+    options?: { readonly cropRect?: RedactCssRect; readonly cssWidth?: number; readonly cssHeight?: number },
+  ): Uint8Array;
   cleanup(): Promise<void>;
 }
 
+function matchesFilledSecret(text: string, filledSecrets: ReadonlyArray<string> | undefined): boolean {
+  if (!filledSecrets || filledSecrets.length === 0 || text.length === 0) return false;
+  for (const secret of filledSecrets) {
+    if (secret.length === 0) continue;
+    if (text === secret || (secret.length >= 4 && text.includes(secret))) return true;
+  }
+  return false;
+}
+
 /** Pure decision function combining @goat2/secret-redaction and observation.ts field classification. */
-export function decideScreenshotFrame(collected: CollectedFrame): FrameDecision {
+export function decideScreenshotFrame(
+  collected: CollectedFrame,
+  options?: { readonly filledSecrets?: ReadonlyArray<string> },
+): FrameDecision {
   const show: number[] = [];
   for (const field of collected.fields) {
     const sharedSensitive = isSharedSensitiveField({
@@ -193,7 +211,8 @@ export function decideScreenshotFrame(collected: CollectedFrame): FrameDecision 
     const valueContainsSecret =
       redactSharedText(field.value) !== field.value ||
       redactObservedText(field.value) !== field.value ||
-      containsLuhnCardNumber(field.value);
+      containsLuhnCardNumber(field.value) ||
+      matchesFilledSecret(field.value, options?.filledSecrets);
     if (!sharedSensitive && !observedSensitive && !valueContainsSecret) {
       show.push(field.index);
     }
@@ -203,7 +222,8 @@ export function decideScreenshotFrame(collected: CollectedFrame): FrameDecision 
     if (
       redactSharedText(text.text) !== text.text ||
       redactObservedText(text.text) !== text.text ||
-      containsLuhnCardNumber(text.text)
+      containsLuhnCardNumber(text.text) ||
+      matchesFilledSecret(text.text, options?.filledSecrets)
     ) {
       mask.push(text.index);
     }
@@ -245,6 +265,11 @@ interface FrameRecord {
   revealed: boolean;
   contextId: number | undefined;
   state: "pending" | "installed" | "verified" | "failed";
+  rects: ReadonlyArray<RedactionRect>;
+  childFrameRects: Readonly<Record<string, RedactionRect>>;
+  dpr: number | undefined;
+  viewportWidth: number | undefined;
+  viewportHeight: number | undefined;
 }
 
 function randomToken(): string {
@@ -269,6 +294,8 @@ export async function prepareScreenshotRedaction(input: {
   readonly token?: string;
   readonly filledSecrets?: ReadonlyArray<string>;
   readonly keepHiddenFrameIds?: ReadonlyArray<string>;
+  /** When true (JPEG live frames), uses a closed-ShadowRoot overlay on document.documentElement. */
+  readonly liveOverlay?: boolean;
 }): Promise<ScreenshotRedactionHandle> {
   const { page, context, mainSession } = input;
   const token = input.token ?? randomToken();
@@ -370,6 +397,7 @@ export async function prepareScreenshotRedaction(input: {
     frame: FrameRecord,
     backendNodeId: number,
     method: "addRoot" | "showOwner",
+    trackFrameId?: string,
   ): Promise<unknown> => {
     const resolved = await sendCdp<{ object?: { objectId?: string } }>(
       frame.sessionSlot.session,
@@ -382,13 +410,21 @@ export async function prepareScreenshotRedaction(input: {
     );
     const objectId = resolved?.object?.objectId;
     if (typeof objectId !== "string") return false;
+    const functionDeclaration =
+      method === "showOwner" && trackFrameId !== undefined
+        ? `function (k, fid) { if (fid && globalThis[k].trackOwner) globalThis[k].trackOwner(this, fid); return globalThis[k].showOwner(this); }`
+        : `function (k) { return globalThis[k].${method}(this); }`;
+    const callArgs =
+      method === "showOwner" && trackFrameId !== undefined
+        ? [{ value: key }, { value: trackFrameId }]
+        : [{ value: key }];
     const response = await sendCdp<{ result?: { value?: unknown }; exceptionDetails?: unknown }>(
       frame.sessionSlot.session,
       "Runtime.callFunctionOn",
       {
         objectId,
-        functionDeclaration: `function (k) { return globalThis[k].${method}(this); }`,
-        arguments: [{ value: key }],
+        functionDeclaration,
+        arguments: callArgs,
         returnByValue: true,
       },
     );
@@ -593,6 +629,21 @@ export async function prepareScreenshotRedaction(input: {
         }
         throw err;
       }
+      if (Array.isArray(result.rects)) {
+        frame.rects = result.rects;
+      }
+      if (result.childFrameRects && typeof result.childFrameRects === "object") {
+        frame.childFrameRects = result.childFrameRects;
+      }
+      if (typeof result.dpr === "number" && Number.isFinite(result.dpr) && result.dpr > 0) {
+        frame.dpr = result.dpr;
+      }
+      if (typeof result.viewportWidth === "number" && Number.isFinite(result.viewportWidth) && result.viewportWidth > 0) {
+        frame.viewportWidth = result.viewportWidth;
+      }
+      if (typeof result.viewportHeight === "number" && Number.isFinite(result.viewportHeight) && result.viewportHeight > 0) {
+        frame.viewportHeight = result.viewportHeight;
+      }
       frame.state = "verified";
     }
   };
@@ -648,6 +699,11 @@ export async function prepareScreenshotRedaction(input: {
         revealed: isTop,
         contextId: undefined,
         state: "pending",
+        rects: [],
+        childFrameRects: {},
+        dpr: undefined,
+        viewportWidth: undefined,
+        viewportHeight: undefined,
       });
       for (const child of node.childFrames ?? []) {
         walkTree(child, node.frame.id, slot, false);
@@ -700,7 +756,7 @@ export async function prepareScreenshotRedaction(input: {
     }
 
     // Step 2: Install isolated-world redaction helper in every frame whose script freeze succeeded.
-    const installExpr = `${SCREENSHOT_REDACTION_PAGE_SCRIPT}(${JSON.stringify(showAttribute)}, ${JSON.stringify(maskAttribute)}, ${JSON.stringify(key)})`;
+    const installExpr = `${SCREENSHOT_REDACTION_PAGE_SCRIPT}(${JSON.stringify(showAttribute)}, ${JSON.stringify(maskAttribute)}, ${JSON.stringify(key)}, ${input.liveOverlay === true ? "true" : "false"})`;
     for (const frame of frames.values()) {
       if (frame.state === "failed") continue;
       try {
@@ -743,7 +799,10 @@ export async function prepareScreenshotRedaction(input: {
       try {
         const collected = await callHelper<CollectedFrame>(frame, "collect", budget);
         budget = Math.max(0, budget - collected.used);
-        const decision = decideScreenshotFrame(collected);
+        const decision = decideScreenshotFrame(
+          collected,
+          input.filledSecrets ? { filledSecrets: input.filledSecrets } : undefined,
+        );
         await callHelper(frame, "apply", decision);
       } catch (cause) {
         failFrame(frame, "collect", cause);
@@ -777,7 +836,7 @@ export async function prepareScreenshotRedaction(input: {
           { frameId: frame.frameId },
         );
         if (typeof owner?.backendNodeId === "number") {
-          const shown = await callOnNode(parent, owner.backendNodeId, "showOwner");
+          const shown = await callOnNode(parent, owner.backendNodeId, "showOwner", frame.frameId);
           if (shown === true) {
             frame.revealed = true;
           }
@@ -793,6 +852,60 @@ export async function prepareScreenshotRedaction(input: {
       : new ScreenshotRedactionError("mask-failed", "capture redaction failed", { cause: error });
   }
 
+  const collectTopViewportRects = (): {
+    readonly rects: RedactCssRect[];
+    readonly dpr: number | undefined;
+    readonly cssWidth: number | undefined;
+    readonly cssHeight: number | undefined;
+  } => {
+    const top = topFrameId !== undefined ? frames.get(topFrameId) : undefined;
+    const translated: RedactCssRect[] = [];
+    for (const frame of frames.values()) {
+      if (frame.state !== "verified" || frame.rects.length === 0) continue;
+      if (frame.isTop) {
+        for (const r of frame.rects) translated.push(r);
+        continue;
+      }
+      if (!frame.revealed) continue;
+      let offsetX = 0;
+      let offsetY = 0;
+      let clipX0 = -Infinity;
+      let clipY0 = -Infinity;
+      let clipX1 = Infinity;
+      let clipY1 = Infinity;
+      let cur: FrameRecord | undefined = frame;
+      const seen = new Set<string>();
+      while (cur && !cur.isTop) {
+        if (seen.has(cur.frameId) || cur.parentId === undefined) {
+          throw new ScreenshotRedactionError("mask-failed", `cannot resolve iframe offset chain for ${frame.frameId}`);
+        }
+        seen.add(cur.frameId);
+        const parent = frames.get(cur.parentId);
+        const ownerBox = parent?.childFrameRects[cur.frameId];
+        if (!parent || !ownerBox) {
+          throw new ScreenshotRedactionError("mask-failed", `missing iframe offset for frame ${cur.frameId}`);
+        }
+        offsetX += ownerBox.x;
+        offsetY += ownerBox.y;
+        clipX0 = Math.max(clipX0 + ownerBox.x, ownerBox.x);
+        clipY0 = Math.max(clipY0 + ownerBox.y, ownerBox.y);
+        clipX1 = Math.min(clipX1 + ownerBox.x, ownerBox.x + ownerBox.width);
+        clipY1 = Math.min(clipY1 + ownerBox.y, ownerBox.y + ownerBox.height);
+        cur = parent;
+      }
+      for (const r of frame.rects) {
+        const x0 = Math.max(r.x + offsetX, clipX0);
+        const y0 = Math.max(r.y + offsetY, clipY0);
+        const x1 = Math.min(r.x + r.width + offsetX, clipX1);
+        const y1 = Math.min(r.y + r.height + offsetY, clipY1);
+        if (x1 > x0 && y1 > y0) {
+          translated.push({ x: x0, y: y0, width: x1 - x0, height: y1 - y0 });
+        }
+      }
+    }
+    return { rects: translated, dpr: top?.dpr, cssWidth: top?.viewportWidth, cssHeight: top?.viewportHeight };
+  };
+
   return {
     async verify(options): Promise<void> {
       try {
@@ -803,6 +916,22 @@ export async function prepareScreenshotRedaction(input: {
           : new ScreenshotRedactionError("verification-mismatch", "capture redaction verification failed", {
               cause: error,
             });
+      }
+    },
+    redactPng(png, options): Uint8Array {
+      try {
+        const { rects, dpr, cssWidth, cssHeight } = collectTopViewportRects();
+        if (rects.length === 0) return png;
+        return redactPngBuffer(png, rects, {
+          ...(options?.cropRect ? { cropRect: options.cropRect } : {}),
+          ...(options?.cssWidth !== undefined ? { cssWidth: options.cssWidth } : cssWidth !== undefined ? { cssWidth } : {}),
+          ...(options?.cssHeight !== undefined ? { cssHeight: options.cssHeight } : cssHeight !== undefined ? { cssHeight } : {}),
+          ...(dpr !== undefined ? { dpr } : {}),
+        });
+      } catch (error) {
+        throw error instanceof ScreenshotRedactionError
+          ? error
+          : new ScreenshotRedactionError("mask-failed", "PNG pixel redaction failed", { cause: error });
       }
     },
     cleanup,

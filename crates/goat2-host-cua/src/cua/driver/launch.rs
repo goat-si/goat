@@ -165,6 +165,7 @@ impl DriverLaunch {
                 name.as_str(),
                 crate::cua::private_mode::DRIVER_ALLOWED_PIDS_ENV
                     | crate::cua::private_mode::DRIVER_EXCLUDED_BUNDLES_ENV
+                    | crate::cua::private_mode::DRIVER_SECRET_FILL_HOST_KEY_ENV
             ) {
                 env.push((name.clone(), value.clone()));
             }

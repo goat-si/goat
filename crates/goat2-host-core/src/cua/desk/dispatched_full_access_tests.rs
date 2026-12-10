@@ -96,6 +96,7 @@ async fn dispatched_full_access_thread_launch_and_task_create_auto_admit_zero_pr
         binding: None,
         target_ref: None,
         limits: AppLimits::default(),
+        secret_requests: None,
         deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
     };
 
@@ -684,6 +685,7 @@ async fn dispatched_full_access_rejects_slack_scheduled_untrusted_sender_and_rem
         binding: None,
         target_ref: None,
         limits: AppLimits::default(),
+        secret_requests: None,
         deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
     };
 

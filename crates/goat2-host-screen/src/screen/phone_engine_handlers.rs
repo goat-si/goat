@@ -537,10 +537,12 @@ impl Goat2PhoneEngine {
             }
         };
         let snapshot_id = parse_optional_snapshot_id(args)?;
+        let ref_id = parse_optional_phone_ref_id(args, &["ref", "refId", "ref_id", "target"])?;
         let command = PhoneCommand::FillSecret {
             handle,
             mode,
             snapshot_id,
+            ref_id,
         };
         let Some(secret_ref) = host_ref else {
             let receipt = self
@@ -563,41 +565,51 @@ impl Goat2PhoneEngine {
         let Some(secrets) = ctx.secret_requests.clone() else {
             return Err(refusal("credential_unavailable"));
         };
+        let foreground_bundle = self.adapter.last_foreground_bundle(&binding.device_id);
         let reply: std::sync::Mutex<Option<Result<PhoneReply, PhoneError>>> =
             std::sync::Mutex::new(None);
         let outcome = secrets
-            .use_device_secret(&secret_ref, &ctx.thread, |value| {
-                let reply_slot = &reply;
-                let secret_ref = &secret_ref;
-                async move {
-                    let Ok(value) = typeable_secret(value.expose()) else {
-                        *reply_slot.lock().unwrap() = Some(Err(refusal("invalid_argument")));
-                        return Ok::<_, std::convert::Infallible>(
-                            crate::secrets::LoginDelivery::None,
-                        );
-                    };
-                    let provider = Arc::new(HostSecretRefProvider {
-                        secret_ref: secret_ref.clone(),
-                        value: std::sync::Mutex::new(Some(value)),
-                    });
-                    let receipt = self
-                        .adapter
-                        .act_with_secret_provider(Self::command_target(binding), command, provider)
-                        .await;
-                    let delivery =
-                        if receipt.nothing_sent || receipt.effect == ActionEffect::NotSent {
-                            crate::secrets::LoginDelivery::None
-                        } else if receipt.verdict == CommandVerdict::Confirmed
-                            && receipt.effect == ActionEffect::Done
-                        {
-                            crate::secrets::LoginDelivery::Complete
-                        } else {
-                            crate::secrets::LoginDelivery::Uncertain
+            .use_app_secret(
+                &secret_ref,
+                &ctx.thread,
+                foreground_bundle.as_deref(),
+                |value| {
+                    let reply_slot = &reply;
+                    let secret_ref = &secret_ref;
+                    async move {
+                        let Ok(value) = typeable_secret(value.expose()) else {
+                            *reply_slot.lock().unwrap() = Some(Err(refusal("invalid_argument")));
+                            return Ok::<_, std::convert::Infallible>(
+                                crate::secrets::LoginDelivery::None,
+                            );
                         };
-                    *reply_slot.lock().unwrap() = Some(map_receipt(receipt, true));
-                    Ok(delivery)
-                }
-            })
+                        let provider = Arc::new(HostSecretRefProvider {
+                            secret_ref: secret_ref.clone(),
+                            value: std::sync::Mutex::new(Some(value)),
+                        });
+                        let receipt = self
+                            .adapter
+                            .act_with_secret_provider(
+                                Self::command_target(binding),
+                                command,
+                                provider,
+                            )
+                            .await;
+                        let delivery =
+                            if receipt.nothing_sent || receipt.effect == ActionEffect::NotSent {
+                                crate::secrets::LoginDelivery::None
+                            } else if receipt.verdict == CommandVerdict::Confirmed
+                                && receipt.effect == ActionEffect::Done
+                            {
+                                crate::secrets::LoginDelivery::Complete
+                            } else {
+                                crate::secrets::LoginDelivery::Uncertain
+                            };
+                        *reply_slot.lock().unwrap() = Some(map_receipt(receipt, true));
+                        Ok(delivery)
+                    }
+                },
+            )
             .await;
         if let Some(reply) = reply.into_inner().unwrap() {
             return reply;
@@ -605,11 +617,168 @@ impl Goat2PhoneEngine {
         use goat2_contracts::SecretRequestFailureReason as R;
         match outcome {
             Err(crate::secrets::UseError::Secret(err)) => Err(refusal(match err.reason {
-                R::OriginBound | R::LoginRef | R::CardRef => "secret_scope_mismatch",
+                R::OriginBound | R::OriginMismatch | R::LoginRef | R::CardRef => {
+                    "secret_scope_mismatch"
+                }
                 R::RefUnavailable | R::RefExpired | R::InvalidRef => "secret_not_found",
                 _ => "secret_unavailable",
             })),
             // The fill closure always records its reply before returning.
+            Ok(_) | Err(crate::secrets::UseError::Fill(_)) => Err(refusal("secret_unavailable")),
+        }
+    }
+
+    pub(super) async fn handle_fill_login(
+        &self,
+        ctx: &PhoneCallCtx,
+        binding: &PhoneBinding,
+        args: &Value,
+    ) -> Result<PhoneReply, PhoneError> {
+        self.check_explicit_privacy_curtain(&binding.device_id)?;
+        let raw_handle = parse_secret_handle_arg(args)?;
+        let secret_ref = crate::secrets::SecretRef::new(raw_handle.clone());
+        if !secret_ref.is_well_formed() {
+            return Err(invalid_arg(
+                "fillLogin takes the secretRef returned by a login secret request.",
+            ));
+        }
+        let handle = SecretHandle::new(raw_handle)
+            .map_err(|_| invalid_arg("Invalid secret handle format."))?;
+        let mode = match args.get("mode").and_then(Value::as_str) {
+            None | Some("text") => FillSecretMode::Text,
+            Some("keypad") => FillSecretMode::Keypad,
+            Some("ax_press") => FillSecretMode::AxPress,
+            Some(_) => {
+                return Err(invalid_arg(
+                    "fillLogin mode must be 'text', 'keypad', or 'ax_press'.",
+                ));
+            }
+        };
+        let snapshot_id = parse_optional_snapshot_id(args)?;
+        let username_ref_id = parse_optional_phone_ref_id(
+            args,
+            &["usernameRefId", "username_ref_id", "usernameTarget"],
+        )?;
+        let password_ref_id = parse_optional_phone_ref_id(
+            args,
+            &["passwordRefId", "password_ref_id", "passwordTarget"],
+        )?;
+        if !self.host_secret_fill {
+            return Err(refusal("secret_fill_unsupported"));
+        }
+        let Some(secrets) = ctx.secret_requests.clone() else {
+            return Err(refusal("credential_unavailable"));
+        };
+        let foreground_bundle = self.adapter.last_foreground_bundle(&binding.device_id);
+        let reply: std::sync::Mutex<Option<Result<PhoneReply, PhoneError>>> =
+            std::sync::Mutex::new(None);
+        let outcome = secrets
+            .use_app_login(
+                &secret_ref,
+                &ctx.thread,
+                foreground_bundle.as_deref(),
+                |login_secret| {
+                    let reply_slot = &reply;
+                    let secret_ref = &secret_ref;
+                    let handle = handle.clone();
+                    let snapshot_id = snapshot_id.clone();
+                    let username_ref_id = username_ref_id.clone();
+                    let password_ref_id = password_ref_id.clone();
+                    async move {
+                        let Ok(user_val) = typeable_secret(login_secret.username.as_str()) else {
+                            *reply_slot.lock().unwrap() = Some(Err(refusal("invalid_argument")));
+                            return Ok::<_, std::convert::Infallible>(
+                                crate::secrets::LoginDelivery::None,
+                            );
+                        };
+                        let Ok(pass_val) = typeable_secret(login_secret.password.as_str()) else {
+                            *reply_slot.lock().unwrap() = Some(Err(refusal("invalid_argument")));
+                            return Ok(crate::secrets::LoginDelivery::None);
+                        };
+                        drop(login_secret);
+
+                        let user_provider = Arc::new(HostSecretRefProvider {
+                            secret_ref: secret_ref.clone(),
+                            value: std::sync::Mutex::new(Some(user_val)),
+                        });
+                        let user_cmd = PhoneCommand::FillSecret {
+                            handle: handle.clone(),
+                            mode: FillSecretMode::Text,
+                            snapshot_id: snapshot_id.clone(),
+                            ref_id: username_ref_id,
+                        };
+                        let user_receipt = self
+                            .adapter
+                            .act_with_secret_provider(
+                                Self::command_target(binding),
+                                user_cmd,
+                                user_provider,
+                            )
+                            .await;
+                        if user_receipt.nothing_sent || user_receipt.effect == ActionEffect::NotSent
+                        {
+                            *reply_slot.lock().unwrap() = Some(map_receipt(user_receipt, true));
+                            return Ok(crate::secrets::LoginDelivery::None);
+                        }
+                        if user_receipt.verdict != CommandVerdict::Confirmed
+                            || user_receipt.effect != ActionEffect::Done
+                        {
+                            *reply_slot.lock().unwrap() = Some(map_receipt(user_receipt, true));
+                            return Ok(crate::secrets::LoginDelivery::Uncertain);
+                        }
+
+                        let pass_provider = Arc::new(HostSecretRefProvider {
+                            secret_ref: secret_ref.clone(),
+                            value: std::sync::Mutex::new(Some(pass_val)),
+                        });
+                        let pass_cmd = PhoneCommand::FillSecret {
+                            handle,
+                            mode,
+                            snapshot_id,
+                            ref_id: password_ref_id,
+                        };
+                        let pass_receipt = self
+                            .adapter
+                            .act_with_secret_provider(
+                                Self::command_target(binding),
+                                pass_cmd,
+                                pass_provider,
+                            )
+                            .await;
+                        if pass_receipt.verdict == CommandVerdict::Confirmed
+                            && pass_receipt.effect == ActionEffect::Done
+                        {
+                            *reply_slot.lock().unwrap() = Some(Ok(PhoneReply {
+                                value: json!({
+                                    "filled": true,
+                                    "usernameFilled": true,
+                                    "passwordFilled": true,
+                                    "secretRef": "[REDACTED:login]",
+                                }),
+                                effect: Effect::Started,
+                                image: None,
+                            }));
+                            Ok(crate::secrets::LoginDelivery::Complete)
+                        } else {
+                            *reply_slot.lock().unwrap() = Some(map_receipt(pass_receipt, true));
+                            Ok(crate::secrets::LoginDelivery::Partial)
+                        }
+                    }
+                },
+            )
+            .await;
+        if let Some(reply) = reply.into_inner().unwrap() {
+            return reply;
+        }
+        use goat2_contracts::SecretRequestFailureReason as R;
+        match outcome {
+            Err(crate::secrets::UseError::Secret(err)) => Err(refusal(match err.reason {
+                R::OriginBound | R::OriginMismatch | R::LoginRef | R::CardRef => {
+                    "secret_scope_mismatch"
+                }
+                R::RefUnavailable | R::RefExpired | R::InvalidRef => "secret_not_found",
+                _ => "secret_unavailable",
+            })),
             Ok(_) | Err(crate::secrets::UseError::Fill(_)) => Err(refusal("secret_unavailable")),
         }
     }
@@ -681,4 +850,39 @@ impl Goat2PhoneEngine {
             image: None,
         })
     }
+}
+
+fn parse_optional_phone_ref_id(args: &Value, keys: &[&str]) -> Result<Option<String>, PhoneError> {
+    for key in keys {
+        let Some(candidate) = args.get(*key) else {
+            continue;
+        };
+        if candidate.is_null() {
+            continue;
+        }
+        let raw = if let Some(s) = candidate.as_str() {
+            s
+        } else if let Some(obj) = candidate.as_object() {
+            obj.get("ref")
+                .or_else(|| obj.get("refId"))
+                .or_else(|| obj.get("ref_id"))
+                .and_then(Value::as_str)
+                .ok_or_else(|| invalid_arg("Phone target object must contain ref/refId."))?
+        } else {
+            return Err(invalid_arg(
+                "Phone target refId must be a string or target object.",
+            ));
+        };
+        let trimmed = raw.trim();
+        let valid = trimmed
+            .strip_prefix("@e")
+            .is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()));
+        if !valid {
+            return Err(invalid_arg(
+                "Phone element target ref/refId must match @e<digits>.",
+            ));
+        }
+        return Ok(Some(trimmed.to_owned()));
+    }
+    Ok(None)
 }

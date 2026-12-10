@@ -2,8 +2,10 @@
 //! and the cut of an observe reply's `elements` to the cell's return limit.
 
 use base64::Engine as _;
-use goat2_phone::{CurtainSnapshot, ObservedElement};
+use goat2_phone::{BoundingBox, CurtainSnapshot, ObservedElement};
+use image::ImageEncoder as _;
 use image::codecs::jpeg::JpegEncoder;
+use image::codecs::png::PngEncoder;
 use image::imageops::FilterType;
 use serde_json::{Value, json};
 
@@ -53,28 +55,57 @@ pub(super) fn attach_observe_image(
         && !curtain_after.active
         && curtain_before.epoch == curtain_after.epoch;
     let flag_false = |key: &str| reply.value.get(key).and_then(Value::as_bool) == Some(false);
-    let elements_clear = reply
+    let tier_a_clear = curtain_clear
+        && flag_false("locked")
+        && flag_false("secureScreenDetected")
+        && flag_false("privacyCurtainActive");
+
+    let parsed_elements: Option<Vec<ObservedElement>> = reply
         .value
         .get("elements")
         .and_then(Value::as_array)
-        .is_some_and(|items| {
-            items.iter().all(|item| {
-                serde_json::from_value::<ObservedElement>(item.clone())
-                    .is_ok_and(|el| !el.is_secure)
-            })
+        .and_then(|items| {
+            items
+                .iter()
+                .map(|item| serde_json::from_value::<ObservedElement>(item.clone()).ok())
+                .collect()
         });
+    let secure_elements: Option<Vec<&ObservedElement>> = parsed_elements
+        .as_ref()
+        .map(|els| els.iter().filter(|el| el.is_secure).collect());
 
-    let pixels_allowed = curtain_clear
-        && flag_false("locked")
-        && flag_false("secureScreenDetected")
-        && flag_false("privacyCurtainActive")
-        && elements_clear;
+    let tier_b_regions = if tier_a_clear {
+        match secure_elements.as_deref() {
+            Some([]) => Some(Vec::new()),
+            Some(sec) => validate_tier_b_masked_regions(&reply.value, sec),
+            None => None,
+        }
+    } else {
+        None
+    };
 
-    if pixels_allowed
+    if let Some(masked_regions) = tier_b_regions
         && let Some(b64) = raw_b64.as_ref().and_then(Value::as_str)
-        && let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(b64)
-        && let Some(mime_type) = detect_image_mime(&bytes)
+        && let Ok(raw_bytes) = base64::engine::general_purpose::STANDARD.decode(b64)
+        && let Some(raw_mime_type) = detect_image_mime(&raw_bytes)
     {
+        let (bytes, mime_type, tier_b_applied) = if masked_regions.is_empty() {
+            (raw_bytes, raw_mime_type, false)
+        } else {
+            let Some(redacted_png) =
+                redact_phone_image_regions(&raw_bytes, &reply.value, &masked_regions)
+            else {
+                if let Some(obj) = reply.value.as_object_mut() {
+                    obj.remove("imageRef");
+                    obj.remove("imageReencoded");
+                    obj.remove("imageScale");
+                    obj.insert("imageIncluded".into(), json!(false));
+                }
+                reply.image = None;
+                return Ok(());
+            };
+            (redacted_png, "image/png", true)
+        };
         let limit = image_bytes_limit as usize;
         let (bytes, mime_type, scale) = if bytes.len() <= limit {
             (bytes, mime_type, None)
@@ -94,6 +125,9 @@ pub(super) fn attach_observe_image(
             obj.insert("imageRef".into(), json!(image_ref));
             obj.insert("imageIncluded".into(), json!(true));
             obj.insert("mimeType".into(), json!(mime_type));
+            if tier_b_applied {
+                obj.insert("tierBRedacted".into(), json!(true));
+            }
             match scale {
                 Some(scale) => {
                     obj.insert("imageReencoded".into(), json!(true));
@@ -234,5 +268,273 @@ fn detect_image_mime(bytes: &[u8]) -> Option<&'static str> {
         Some("image/jpeg")
     } else {
         None
+    }
+}
+
+fn valid_box(b: &BoundingBox) -> bool {
+    b.x.is_finite()
+        && b.y.is_finite()
+        && b.width.is_finite()
+        && b.height.is_finite()
+        && b.width > 0.0
+        && b.height > 0.0
+}
+
+/// Validates Tier-B partial password masking metadata (`hasPasswordField: true` + non-empty valid
+/// `maskedRegions` covering every `is_secure` element's bounds). Returns `None` (fail closed) on
+/// any missing, malformed, or uncovered secure field.
+fn validate_tier_b_masked_regions(
+    value: &Value,
+    secure_elements: &[&ObservedElement],
+) -> Option<Vec<BoundingBox>> {
+    if value.get("hasPasswordField").and_then(Value::as_bool) != Some(true) {
+        return None;
+    }
+    let raw_regions = value.get("maskedRegions").and_then(Value::as_array)?;
+    if raw_regions.is_empty() {
+        return None;
+    }
+    let mut regions = Vec::with_capacity(raw_regions.len());
+    for raw in raw_regions {
+        let rect = serde_json::from_value::<BoundingBox>(raw.clone()).ok()?;
+        if !valid_box(&rect) {
+            return None;
+        }
+        regions.push(rect);
+    }
+    const TOLERANCE_PT: f64 = 1.0;
+    for el in secure_elements {
+        if !valid_box(&el.bounds) {
+            return None;
+        }
+        let el_right = el.bounds.x + el.bounds.width;
+        let el_bottom = el.bounds.y + el.bounds.height;
+        let covered = regions.iter().any(|r| {
+            r.x <= el.bounds.x + TOLERANCE_PT
+                && r.y <= el.bounds.y + TOLERANCE_PT
+                && (r.x + r.width) >= el_right - TOLERANCE_PT
+                && (r.y + r.height) >= el_bottom - TOLERANCE_PT
+        });
+        if !covered {
+            return None;
+        }
+    }
+    Some(regions)
+}
+
+fn extract_viewport_scale(value: &Value, img_w: u32, img_h: u32) -> Option<(f64, f64)> {
+    let pair = |w: Option<f64>, h: Option<f64>| -> Option<(f64, f64)> {
+        let (w, h) = (w?, h?);
+        (w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0)
+            .then(|| (f64::from(img_w) / w, f64::from(img_h) / h))
+    };
+    if let Some(scale) = pair(
+        value.get("viewportWidth").and_then(Value::as_f64),
+        value.get("viewportHeight").and_then(Value::as_f64),
+    ) {
+        return Some(scale);
+    }
+    if let Some(scale) = pair(
+        value.get("screenWidth").and_then(Value::as_f64),
+        value.get("screenHeight").and_then(Value::as_f64),
+    ) {
+        return Some(scale);
+    }
+    for key in ["viewport", "screenSize"] {
+        if let Some(obj) = value.get(key).and_then(Value::as_object)
+            && let Some(scale) = pair(
+                obj.get("width").and_then(Value::as_f64),
+                obj.get("height").and_then(Value::as_f64),
+            )
+        {
+            return Some(scale);
+        }
+    }
+    if let Some(sf) = value.get("scaleFactor").and_then(Value::as_f64)
+        && sf.is_finite()
+        && sf > 0.0
+    {
+        return Some((sf, sf));
+    }
+    None
+}
+
+/// Defense-in-depth host-side blackout of every `maskedRegions` rectangle on a Tier-B phone
+/// screenshot. Fails closed (`None`) if viewport scale is missing or image decode/encode fails.
+fn redact_phone_image_regions(
+    bytes: &[u8],
+    value: &Value,
+    regions: &[BoundingBox],
+) -> Option<Vec<u8>> {
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(REENCODE_MAX_DECODED_BYTES);
+    reader.limits(limits);
+    let mut rgba = reader.decode().ok()?.into_rgba8();
+    let (img_w, img_h) = rgba.dimensions();
+    if img_w == 0 || img_h == 0 {
+        return None;
+    }
+    let (scale_x, scale_y) = extract_viewport_scale(value, img_w, img_h)?;
+    const PAD_PX: i64 = 4;
+    let max_x = i64::from(img_w);
+    let max_y = i64::from(img_h);
+    let black = image::Rgba([0, 0, 0, 255]);
+    for rect in regions {
+        let x0 = ((rect.x * scale_x).floor() as i64 - PAD_PX).clamp(0, max_x) as u32;
+        let y0 = ((rect.y * scale_y).floor() as i64 - PAD_PX).clamp(0, max_y) as u32;
+        let x1 = (((rect.x + rect.width) * scale_x).ceil() as i64 + PAD_PX).clamp(0, max_x) as u32;
+        let y1 = (((rect.y + rect.height) * scale_y).ceil() as i64 + PAD_PX).clamp(0, max_y) as u32;
+        if x1 <= x0 || y1 <= y0 {
+            return None;
+        }
+        for y in y0..y1 {
+            for x in x0..x1 {
+                rgba.put_pixel(x, y, black);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    PngEncoder::new(&mut out)
+        .write_image(rgba.as_raw(), img_w, img_h, image::ExtendedColorType::Rgba8)
+        .ok()?;
+    Some(out)
+}
+
+#[cfg(test)]
+mod tier_b_tests {
+    use super::*;
+
+    fn make_red_png_base64(width: u32, height: u32) -> String {
+        let mut img = image::RgbaImage::new(width, height);
+        for pixel in img.pixels_mut() {
+            *pixel = image::Rgba([255, 0, 0, 255]);
+        }
+        let mut out = Vec::new();
+        PngEncoder::new(&mut out)
+            .write_image(img.as_raw(), width, height, image::ExtendedColorType::Rgba8)
+            .unwrap();
+        base64::engine::general_purpose::STANDARD.encode(out)
+    }
+
+    fn base_reply(b64: &str) -> PhoneReply {
+        PhoneReply {
+            value: json!({
+                "locked": false,
+                "secureScreenDetected": false,
+                "privacyCurtainActive": false,
+                "hasPasswordField": true,
+                "viewportWidth": 100.0,
+                "viewportHeight": 200.0,
+                "maskedRegions": [{ "x": 10.0, "y": 50.0, "width": 80.0, "height": 20.0 }],
+                "elements": [
+                    {
+                        "elementRef": { "snapshotId": "snap_1", "refId": "@e1" },
+                        "role": "static_text",
+                        "label": "Sign in",
+                        "value": "Sign in",
+                        "bounds": { "x": 10.0, "y": 10.0, "width": 80.0, "height": 20.0 },
+                        "enabled": true,
+                        "isSecure": false
+                    },
+                    {
+                        "elementRef": { "snapshotId": "snap_1", "refId": "@e2" },
+                        "role": "secure_text_field",
+                        "label": "Password",
+                        "value": null,
+                        "bounds": { "x": 10.0, "y": 50.0, "width": 80.0, "height": 20.0 },
+                        "enabled": true,
+                        "isSecure": true
+                    }
+                ],
+                "screenshotBase64": b64,
+            }),
+            effect: Effect::NotSent,
+            image: None,
+        }
+    }
+
+    #[test]
+    fn phone_observe_image_allows_tier_b_redacted_png_and_blocks_tier_a_curtain() {
+        let b64 = make_red_png_base64(200, 400);
+        let clear = CurtainSnapshot {
+            active: false,
+            epoch: 7,
+        };
+
+        // 1) Valid Tier-B password screen: host paints black over maskedRegions and keeps public pixels.
+        let mut ok_reply = base_reply(&b64);
+        attach_observe_image(&mut ok_reply, true, clear, clear, 512 * 1024).unwrap();
+        assert_eq!(ok_reply.value["imageIncluded"], json!(true));
+        assert_eq!(ok_reply.value["tierBRedacted"], json!(true));
+        let image = ok_reply.image.expect("Tier-B redacted PNG attached");
+        assert_eq!(image.mime_type, "image/png");
+        let decoded = image::load_from_memory(&image.bytes).unwrap().into_rgba8();
+        // Inside secure field (x=10..90 -> px 20..180, y=50..70 -> px 100..140): solid black.
+        assert_eq!(*decoded.get_pixel(100, 120), image::Rgba([0, 0, 0, 255]));
+        // Inside public label (x=10..90 -> px 20..180, y=10..30 -> px 20..60): stays bright red.
+        assert_eq!(*decoded.get_pixel(100, 40), image::Rgba([255, 0, 0, 255]));
+
+        // 2) Tier-A curtain / lock / secureScreenDetected always fails closed even with maskedRegions.
+        for (field, val) in [
+            ("locked", json!(true)),
+            ("secureScreenDetected", json!(true)),
+            ("privacyCurtainActive", json!(true)),
+        ] {
+            let mut blocked = base_reply(&b64);
+            blocked.value[field] = val;
+            attach_observe_image(&mut blocked, true, clear, clear, 512 * 1024).unwrap();
+            assert_eq!(
+                blocked.value["imageIncluded"],
+                json!(false),
+                "Tier-A {field}=true must withhold pixels"
+            );
+            assert!(blocked.image.is_none());
+        }
+        let mut curtain_active = base_reply(&b64);
+        attach_observe_image(
+            &mut curtain_active,
+            true,
+            clear,
+            CurtainSnapshot {
+                active: true,
+                epoch: 8,
+            },
+            512 * 1024,
+        )
+        .unwrap();
+        assert_eq!(curtain_active.value["imageIncluded"], json!(false));
+        assert!(curtain_active.image.is_none());
+
+        // 3) Uncovered secure field or missing hasPasswordField / viewport fails closed.
+        let mut uncovered = base_reply(&b64);
+        uncovered.value["maskedRegions"] =
+            json!([{ "x": 10.0, "y": 50.0, "width": 20.0, "height": 20.0 }]);
+        attach_observe_image(&mut uncovered, true, clear, clear, 512 * 1024).unwrap();
+        assert_eq!(uncovered.value["imageIncluded"], json!(false));
+        assert!(uncovered.image.is_none());
+
+        let mut no_flag = base_reply(&b64);
+        no_flag.value["hasPasswordField"] = json!(false);
+        attach_observe_image(&mut no_flag, true, clear, clear, 512 * 1024).unwrap();
+        assert_eq!(no_flag.value["imageIncluded"], json!(false));
+        assert!(no_flag.image.is_none());
+
+        let mut no_viewport = base_reply(&b64);
+        no_viewport
+            .value
+            .as_object_mut()
+            .unwrap()
+            .remove("viewportWidth");
+        no_viewport
+            .value
+            .as_object_mut()
+            .unwrap()
+            .remove("viewportHeight");
+        attach_observe_image(&mut no_viewport, true, clear, clear, 512 * 1024).unwrap();
+        assert_eq!(no_viewport.value["imageIncluded"], json!(false));
+        assert!(no_viewport.image.is_none());
     }
 }

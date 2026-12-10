@@ -18,6 +18,7 @@ fn ctx(call_id: u64) -> AppCallCtx {
         }),
         target_ref: None,
         limits: AppLimits::default(),
+        secret_requests: None,
         deadline: tokio::time::Instant::now() + Duration::from_secs(5),
     }
 }
@@ -32,9 +33,13 @@ fn methods_match_the_prelude_export_list() {
         .expect("prelude export list");
     let end = start + prelude[start..].find("].map(").expect("end of export list");
     let exported: BTreeSet<&str> = prelude[start..end].split('\'').skip(1).step_by(2).collect();
+    // Wave 1C (Lane G2-2): host-side secret-fill methods wired in Rust; prelude.js exposure is
+    // deferred to Lane G2-4 to stay disjoint from Lane G2-1's prelude.js edits.
+    let host_only_pending_prelude = ["app_fill_secret", "app_fill_login", "phone_fill_login"];
     for method in AppMethod::ALL {
         assert!(
-            exported.contains(method.wire_name()),
+            exported.contains(method.wire_name())
+                || host_only_pending_prelude.contains(&method.wire_name()),
             "{method:?} not exported"
         );
         let json = serde_json::to_value(method).unwrap();
@@ -80,6 +85,10 @@ fn methods_match_the_prelude_export_list() {
     ];
     for name in &exported {
         assert!(
+            !host_only_pending_prelude.contains(name),
+            "{name} is now exported in prelude.js; remove it from host_only_pending_prelude"
+        );
+        assert!(
             AppMethod::from_wire(name).is_some()
                 || crate::screen::phone_port::PhoneMethod::from_wire(name).is_some()
                 || tab_only.contains(name),
@@ -87,7 +96,7 @@ fn methods_match_the_prelude_export_list() {
         );
     }
     assert_eq!(
-        exported.len(),
+        exported.len() + host_only_pending_prelude.len(),
         AppMethod::ALL.len() + tab_only.len() + crate::screen::phone_port::PhoneMethod::ALL.len()
     );
 }

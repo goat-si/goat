@@ -92,7 +92,7 @@ impl Goat2PhoneEngine {
         Self {
             adapter,
             access_policy: RwLock::new(policy),
-            host_secret_fill: false,
+            host_secret_fill: true,
             collab: crate::screen::collab::LiveCollabBoard::default(),
         }
     }
@@ -338,6 +338,13 @@ impl PhoneEngine for Goat2PhoneEngine {
                     .await?;
                 self.require_collab(&binding.device_id)?;
                 self.handle_fill_secret(&ctx, binding, &args).await
+            }
+            PhoneMethod::PhoneFillLogin => {
+                let binding = self.require_binding(&ctx)?;
+                self.require_mutation(&ctx.thread, &binding.device_id)
+                    .await?;
+                self.require_collab(&binding.device_id)?;
+                self.handle_fill_login(&ctx, binding, &args).await
             }
             PhoneMethod::PhoneClaimControl => {
                 let binding = self.require_binding(&ctx)?;

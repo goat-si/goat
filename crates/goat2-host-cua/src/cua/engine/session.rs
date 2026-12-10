@@ -267,6 +267,7 @@ impl CuaAppEngine {
             "starting computer use driver"
         );
         if let Some(old) = inner.driver.take() {
+            inner.secret_fill_host_key = None;
             // Only a faulty driver can be refused by the cap (a healthy one is reconfigured,
             // which is never charged); it is still shut down so it cannot linger.
             if old.transport() == DriverTransport::EmbeddedDaemon {
@@ -344,7 +345,20 @@ impl CuaAppEngine {
         let apps: Vec<AdmittedApp> = wanted.iter().cloned().map(admitted_app_from_id).collect();
         let manifest = capability_manifest(&apps, None);
         let mask_policy = DisplayMaskPolicy::default_security(is_private_mode_enabled_from_env());
-        let mask_env = mask_policy.to_driver_env();
+        let mut mask_env = mask_policy.to_driver_env();
+        let secret_fill_host_key = {
+            use sha2::Digest as _;
+            let mut hasher = sha2::Sha256::new();
+            hasher.update(uuid::Uuid::new_v4().as_bytes());
+            hasher.update(uuid::Uuid::new_v4().as_bytes());
+            let digest = hasher.finalize();
+            let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+            goat2_host_screen::secrets::ZeroizingString::new(hex)
+        };
+        mask_env.push((
+            crate::cua::private_mode::DRIVER_SECRET_FILL_HOST_KEY_ENV.to_owned(),
+            secret_fill_host_key.as_str().to_owned(),
+        ));
         let callbacks = self.build_driver_callbacks();
         let embedded_callbacks_for_driver =
             (transport == DriverTransport::EmbeddedDaemon).then(|| self.build_driver_callbacks());
@@ -505,6 +519,7 @@ impl CuaAppEngine {
                 .as_millis()
                 .min(u64::MAX as u128) as u64,
         );
+        inner.secret_fill_host_key = Some(secret_fill_host_key);
         Ok(inner.driver.insert(driver))
     }
 

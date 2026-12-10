@@ -702,6 +702,127 @@ impl PolicyGuard for NeutralPolicyGuard {
     }
 }
 
+/// Default Tier-A sensitive mobile bundle denylist (password managers, Apple Passwords,
+/// Passbook/Wallet, Keychain, AuthKit/LocalAuthentication prompts, authenticators, and
+/// mobile wallets). General system settings (`com.apple.Preferences`) stay allowed.
+pub const DEFAULT_SENSITIVE_PHONE_BUNDLES: &[&str] = &[
+    "com.1password.1password",
+    "com.agilebits.onepassword-ios",
+    "com.agilebits.onepassword7",
+    "com.apple.authkitui",
+    "com.apple.coreauthui",
+    "com.apple.keychainaccess",
+    "com.apple.localauthentication",
+    "com.apple.localauthenticationui",
+    "com.apple.passbook",
+    "com.apple.passwords",
+    "com.apple.securityagent",
+    "com.apple.wallet",
+    "com.authy.authy",
+    "com.azure.authenticator",
+    "com.bitwarden.authenticator",
+    "com.bitwarden.desktop",
+    "com.dashlane.dashlane",
+    "com.dashlane.dashlanephonefinal",
+    "com.duosecurity.duomobile",
+    "com.google.android.apps.authenticator2",
+    "com.google.android.apps.walletnfcrel",
+    "com.google.authenticator",
+    "com.keepersecurity.keeper",
+    "com.keepassdroid",
+    "com.lastpass.ilastpass",
+    "com.lastpass.lpandroid",
+    "com.microsoft.authenticator",
+    "com.nordsec.nordpass",
+    "com.okta.android.auth",
+    "com.okta.okta-verify",
+    "com.samsung.android.spay",
+    "com.x8bit.bitwarden",
+    "in.sinew.walletx",
+    "me.proton.pass",
+    "org.keepassxc.keepassxc",
+    "proton.android.pass",
+];
+
+/// Prefix patterns matched case-insensitively by [`DenylistPolicyGuard::default_sensitive`].
+pub const DEFAULT_SENSITIVE_PHONE_BUNDLE_PREFIXES: &[&str] = &[
+    "com.1password.",
+    "com.agilebits.onepassword",
+    "com.bitwarden.",
+    "me.proton.pass.",
+];
+
+/// Tier-A fail-closed sensitive-app policy guard for Phone Use.
+///
+/// Refuses mutations — and, when `block_read_on_denied` is true, observations — whenever the
+/// foreground app matches a hard-denied bundle ID or prefix, delegating all other apps to
+/// [`NeutralPolicyGuard`].
+#[derive(Debug, Clone)]
+pub struct DenylistPolicyGuard {
+    denied_bundles: BTreeSet<String>,
+    denied_prefixes: Vec<String>,
+    block_read_on_denied: bool,
+}
+
+impl DenylistPolicyGuard {
+    /// Builds the default sensitive-app denylist (`block_read_on_denied = true`).
+    pub fn default_sensitive() -> Self {
+        Self {
+            denied_bundles: DEFAULT_SENSITIVE_PHONE_BUNDLES
+                .iter()
+                .map(|b| (*b).to_owned())
+                .collect(),
+            denied_prefixes: DEFAULT_SENSITIVE_PHONE_BUNDLE_PREFIXES
+                .iter()
+                .map(|p| (*p).to_owned())
+                .collect(),
+            block_read_on_denied: true,
+        }
+    }
+
+    /// Returns `true` when `bundle_id` matches a hard-denied sensitive app (case-insensitive).
+    pub fn is_denied(&self, bundle_id: &str) -> bool {
+        let norm = bundle_id.trim().to_ascii_lowercase();
+        if norm.is_empty() {
+            return false;
+        }
+        self.denied_bundles.contains(&norm)
+            || self
+                .denied_prefixes
+                .iter()
+                .any(|prefix| norm.starts_with(prefix))
+    }
+
+    pub const fn blocks_reads_on_denied(&self) -> bool {
+        self.block_read_on_denied
+    }
+}
+
+impl Default for DenylistPolicyGuard {
+    fn default() -> Self {
+        Self::default_sensitive()
+    }
+}
+
+impl PolicyGuard for DenylistPolicyGuard {
+    fn profile_name(&self) -> &str {
+        "denylist_sensitive"
+    }
+
+    fn evaluate(&self, ctx: &PolicyContext) -> PolicyDecision {
+        if let Some(bundle) = ctx.foreground_bundle.as_deref()
+            && self.is_denied(bundle)
+            && (ctx.is_mutating || self.block_read_on_denied)
+        {
+            return PolicyDecision::Deny {
+                code: "hard_denied_app".to_owned(),
+                reason: "foreground app is excluded by sensitive-app policy".to_owned(),
+            };
+        }
+        NeutralPolicyGuard.evaluate(ctx)
+    }
+}
+
 /// Session taint state enforcing the `ActionEffect::Unknown` safety invariant.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]

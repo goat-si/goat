@@ -210,6 +210,7 @@ async fn issue_4443_host_desk_persists_turn1_app_mention_to_scheduled_wake_and_h
         target_ref: None,
         binding: None,
         limits: AppLimits::default(),
+        secret_requests: None,
         deadline: tokio::time::Instant::now() + Duration::from_secs(5),
         binding_hints: crate::screen::ScreenBindingHints::default(),
     };
