@@ -16,6 +16,7 @@ type StateListener = (tabId: string, state: unknown) => void;
 const listeners = vi.hoisted(() => ({
   agentTabs: new Set<AgentTabListener>(),
   states: new Set<StateListener>(),
+  closeTab: vi.fn(async (_tabId: string) => undefined),
 }));
 
 vi.mock("../../../components/preview/previewBridge", () => ({
@@ -30,6 +31,7 @@ vi.mock("../../../components/preview/previewBridge", () => ({
       listeners.agentTabs.add(fn);
       return () => listeners.agentTabs.delete(fn);
     },
+    closeTab: listeners.closeTab,
   },
 }));
 
@@ -194,6 +196,8 @@ it("closing a hibernated browser tab forgets its poster and warm-set entries, an
     expect([shown.shown.has(closedId), shown.requests.has(closedId), shown.hibernated.has(closedId)]).toEqual([false, false, false]);
     expect(readBrowserTabPoster(keptId)).toBe(poster);
     expect([shown.shown.has(keptId), shown.requests.has(keptId), shown.hibernated.has(keptId)]).toEqual([true, true, true]);
+    // A hibernated tab has no guest whose unmount would close it on the desktop: the close goes there directly.
+    expect(listeners.closeTab.mock.calls).toEqual([[closedId]]);
   } finally {
     await act(async () => root.unmount());
     container.remove();

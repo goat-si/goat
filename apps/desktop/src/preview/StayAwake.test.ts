@@ -61,7 +61,7 @@ it("brings a dropped debugger back at once for a hidden tab that must stay awake
   assert.ok(control.get(wc.id), "an agent's hidden tab must not wait for the next show to get its debugger back");
 });
 
-function tabLifeSetup(deps: { isAgentTab?: () => boolean; mustStayAwake?: () => boolean }) {
+function tabLifeSetup(deps: { isAgentTab?: () => boolean; mustStayAwake?: () => boolean; keepFromIdleClose?: () => boolean; onIdleClose?: (tabId: string) => void }) {
   const kit = makeTestPort();
   const store = createTabStore(kit.port);
   const guest = makeListenedWebContents();
@@ -75,6 +75,8 @@ function tabLifeSetup(deps: { isAgentTab?: () => boolean; mustStayAwake?: () => 
     mainWindow: () => undefined,
     ...(deps.isAgentTab ? { isAgentTab: deps.isAgentTab } : {}),
     ...(deps.mustStayAwake ? { mustStayAwake: deps.mustStayAwake } : {}),
+    ...(deps.keepFromIdleClose ? { keepFromIdleClose: deps.keepFromIdleClose } : {}),
+    ...(deps.onIdleClose ? { onIdleClose: deps.onIdleClose } : {}),
   });
   return { life, store, guest, throttle };
 }
@@ -87,6 +89,36 @@ it("unthrottles an agent tab's guest at registration and never reserves it for a
   assert.deepEqual(throttle.mock.calls.map(({ arguments: args }) => args[0]), [false]);
   assert.equal(await life.reserveIdleTabClose("tab", guest.webContents.id, 1), null);
   assert.equal(store.get().get("tab")?.webContentsId, guest.webContents.id);
+});
+
+// An agent tab the agent has left may hibernate (AutomationAgentTabSleep.ts): it still runs unthrottled while hidden, but
+// keepFromIdleClose decides the idle close, and onIdleClose runs while the tab is still in the store, before it goes.
+it("closes an agent tab for idleness once keepFromIdleClose lets it go, telling onIdleClose first", async () => {
+  const keep = { value: true };
+  const order: string[] = [];
+  const holder: { store?: ReturnType<typeof tabLifeSetup>["store"] } = {};
+  const setup = tabLifeSetup({ isAgentTab: () => true, mustStayAwake: () => true, keepFromIdleClose: () => keep.value, onIdleClose: (tabId) => order.push("idle-close " + tabId + " in-store=" + String(holder.store?.get().has(tabId))) });
+  holder.store = setup.store;
+  const { life, store, guest, throttle } = setup;
+  await life.createTab("tab");
+  await life.registerWebview("tab", guest.webContents.id);
+  assert.deepEqual(throttle.mock.calls.map(({ arguments: args }) => args[0]), [false]);
+  assert.equal(await life.reserveIdleTabClose("tab", guest.webContents.id, 1), null);
+  keep.value = false;
+  const id = await life.reserveIdleTabClose("tab", guest.webContents.id, 2);
+  assert.ok(id);
+  assert.equal(await life.beginIdleTabCleanup("tab", id, 2), true);
+  assert.equal(await life.finishIdleTabClose("tab", id, 2), true);
+  assert.deepEqual(order, ["idle-close tab in-store=true"]);
+  assert.equal(store.get().has("tab"), false);
+});
+
+it("never idle-closes a tab whose controller is the agent, whatever keepFromIdleClose says", async () => {
+  const { life, store, guest } = tabLifeSetup({ isAgentTab: () => true, keepFromIdleClose: () => false });
+  await life.createTab("tab");
+  await life.registerWebview("tab", guest.webContents.id);
+  store.set("tab", { ...store.get().get("tab")!, controller: "agent" });
+  assert.equal(await life.reserveIdleTabClose("tab", guest.webContents.id, 1), null);
 });
 
 it("refuses to finish an idle close when the tab must stay awake after the reservation began", async () => {

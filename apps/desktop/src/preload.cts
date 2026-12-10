@@ -313,7 +313,7 @@ const preview: DesktopPreviewBridge = Object.freeze({
         // would put an incognito page in the persistent session.
         if (profileId !== undefined && (typeof profileId !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(profileId))) return;
         listener({ action, threadKey, tabId, url, ...(profileId !== undefined ? { profileId } : {}) });
-      } else if (action === "close") listener({ action, threadKey, tabId });
+      } else if (action === "close" || action === "wake") listener({ action, threadKey, tabId });
     };
     ipcRenderer.on(C.PREVIEW_AGENT_TAB_CHANNEL, wrappedListener);
     return () => ipcRenderer.removeListener(C.PREVIEW_AGENT_TAB_CHANNEL, wrappedListener);

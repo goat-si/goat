@@ -3,6 +3,7 @@
 import type { AgentScopeFields } from "./AutomationAgentScope.ts";
 import type { AutomationController } from "./AutomationPort.ts";
 import type { LogCollector } from "./AutomationPortLogs.ts";
+import type { DesktopPreviewTabState } from "../previewContracts.ts";
 
 export interface AgentTab extends AgentScopeFields {
   readonly threadKey: string;
@@ -31,4 +32,9 @@ export interface AgentTab extends AgentScopeFields {
   openerTabId?: string;
   adopted?: boolean;
   hidden?: boolean;
+  /** Hibernated for idleness (AutomationAgentTabSleep.ts): no guest, its last state kept for list_tabs until a wake. */
+  asleep?: { readonly state: DesktopPreviewTabState } | undefined;
+  /** The agent's latest step on the tab (any op that resolved it), and its steps still running. */
+  lastTouchAt?: number;
+  stepsInFlight?: number;
 }

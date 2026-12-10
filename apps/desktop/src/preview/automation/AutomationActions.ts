@@ -47,6 +47,7 @@ const CONTROL_CHAR_PATTERN = /[\x00-\x1f\x7f]/;
 
 export interface ActionTabRecord {
   readonly threadKey: string;
+  readonly asleep?: { readonly state: DesktopPreviewTabState } | undefined;
   readonly tabId: string;
   generation: number;
   surfaceGeneration: number;
@@ -427,7 +428,7 @@ export function createAutomationActions(ctx: ActionContext): Pick<AutomationPort
       const entries: Array<{ readonly runtimeTabId: string; readonly tab: ActionTabRecord; readonly state: DesktopPreviewTabState }> = [];
       for (const [runtimeTabId, tab] of ctx.agentTabs) {
         if (tab.threadKey !== ctx.threadKey || tab.closed) continue;
-        const state = ctx.tabs.state(runtimeTabId);
+        const state = ctx.tabs.state(runtimeTabId) ?? tab.asleep?.state ?? null; // a sleeping tab lists as it was
         if (!state) continue;
         entries.push({ runtimeTabId, tab, state });
       }
@@ -489,7 +490,7 @@ export function createAutomationActions(ctx: ActionContext): Pick<AutomationPort
       const candidates: Array<{ readonly runtimeTabId: string; readonly tab: ActionTabRecord; readonly state: DesktopPreviewTabState }> = [];
       for (const [runtimeTabId, tab] of ctx.agentTabs) {
         if (tab.threadKey !== ctx.threadKey || tab.closed) continue;
-        const state = ctx.tabs.state(runtimeTabId);
+        const state = ctx.tabs.state(runtimeTabId) ?? tab.asleep?.state ?? null; // a sleeping tab lists as it was
         if (!state) continue;
         if (hasDirectKey && !matchesDirect(runtimeTabId, tab)) continue;
         if (hasDirectKey && wantUrl === undefined) {

@@ -277,6 +277,11 @@ export async function serveRequest(
       }
     }
     if (!isTabRef(tabRef)) return refused("params_not_allowed");
+    // A tab that hibernated for idleness wakes before any step but close (AutomationAgentTabSleep.ts).
+    if (op !== "close" && port.wakeAgentTab) {
+      await port.wakeAgentTab(tabRef, deadline);
+      if (now() >= deadline) return refused("expired");
+    }
     switch (op) {
       case "close": {
         const outcome = receiptOutcome(await port.closeAgentTab(id, tabRef, { deadlineAt: deadline }));

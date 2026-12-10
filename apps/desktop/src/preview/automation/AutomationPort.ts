@@ -256,6 +256,8 @@ export interface AutomationPort extends AutomationInspectPort {
     readonly deadlineAt?: number;
   }): Promise<AgentTabRef | AutomationRefusal | Extract<AutomationReceipt, { kind: "unknown" }>>;
   closeAgentTab(requestId: string, ref: AgentTabRef, options?: { readonly deadlineAt?: number }): Promise<AutomationReceipt>;
+  /** Wakes the tab when it hibernated for idleness and waits (bounded by deadlineAt) for its page; a no-op otherwise. */
+  wakeAgentTab?(ref: AgentTabRef, deadlineAt?: number): Promise<void>;
   /**
    * deadlineAt (ms on deadlineClock, P3-S's relay): checked again right before the browser acts; once
    * past, the answer is refused "expired" and nothing reaches the page.

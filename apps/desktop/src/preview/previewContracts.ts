@@ -216,7 +216,9 @@ export interface DesktopPreviewAgentTabDeadline {
 
 export type DesktopPreviewAgentTabRequest =
   | ({ action: "open"; threadKey: string; tabId: string; url: string; profileId?: string } & DesktopPreviewAgentTabDeadline)
-  | ({ action: "close"; threadKey: string; tabId: string } & DesktopPreviewAgentTabDeadline);
+  | ({ action: "close"; threadKey: string; tabId: string } & DesktopPreviewAgentTabDeadline)
+  /** Host a hibernated agent tab's guest again (the agent's next step on it; AutomationAgentTabSleep.ts). */
+  | ({ action: "wake"; threadKey: string; tabId: string } & DesktopPreviewAgentTabDeadline);
 
 export interface DesktopPreviewWebviewConfig {
   partition: string;
