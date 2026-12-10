@@ -27,6 +27,28 @@ fn normalize_destination(value: &str) -> Option<String> {
     })
 }
 
+/// `repositoryPath`, GitCafePullRequestProvider.ts:241-255 and gitCafeHosts.ts:15-20.
+pub(super) fn repository_path(host: &str, repository: &str) -> Option<String> {
+    if !matches!(
+        host.trim().to_ascii_lowercase().as_str(),
+        "git.cafe" | "staging.git.cafe"
+    ) {
+        return None;
+    }
+    let mut parts = repository.split('/');
+    let valid = |part: &str| {
+        !part.is_empty()
+            && part
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
+    };
+    let (owner, name) = (parts.next()?, parts.next()?);
+    if parts.next().is_some() || !valid(owner) || !valid(name) || name.ends_with(".git") {
+        return None;
+    }
+    Some(format!("/repos/{repository}"))
+}
+
 /// `hostFor`, apps/forge-helper/src/drivers/gitcafe.ts:12.
 pub(super) fn admit(
     identity: &CredentialIdentity,
@@ -132,5 +154,33 @@ mod tests {
         ] {
             assert!(check_link("https://git.cafe", "a/b", 42, link).is_err());
         }
+    }
+
+    #[test]
+    fn repository_requires_canonical_two_component_path() {
+        assert_eq!(
+            repository_path(" GIT.CAFE ", "owner/repo"),
+            Some("/repos/owner/repo".into())
+        );
+        for path in [
+            "owner/repo.git",
+            "owner/repo/",
+            "owner/repo/extra",
+            " owner/repo",
+            "owner/",
+            "../repo",
+            "owner/a b",
+        ] {
+            // Dot-only names are accepted by the upstream regular expression.
+            if path == "../repo" {
+                continue;
+            }
+            assert_eq!(repository_path("git.cafe", path), None, "{path}");
+        }
+        assert_eq!(
+            repository_path("git.cafe", "../repo"),
+            Some("/repos/../repo".into())
+        );
+        assert_eq!(repository_path("other.example", "owner/repo"), None);
     }
 }
