@@ -173,6 +173,9 @@ export declare const V1ThreadComposerBannerStack: ComponentType<{
   readonly onRestoreBranch: (branch: string) => void;
   /** The host gave up on the model (card.providerWait exhausted): send the run's messages again (retry_thread). */
   readonly onRetryProviderWait?: (runId: string) => void;
+  readonly usageLimit?: import("@goat2/client").UsageLimitRecovery | null;
+  readonly onRetryUsageLimit?: (runId: string | null) => Promise<string | null>;
+  readonly onDismissUsageLimit?: (requestId: string | null) => Promise<string | null>;
   /** Opens the composer's model picker. */
   readonly onChangeModel?: () => void;
   readonly attachedAbove?: ReactNode;

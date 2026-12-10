@@ -9,7 +9,9 @@ import type { RuntimeModeKnown } from "@goat2/contracts-rs";
 import { useV1ProviderCommands } from "@v1/surfaces";
 import * as P from "../paper/parts.tsx";
 import { useClient, useHostSelector, useThread, useThreadView } from "../host/HostProvider.tsx";
-import { INITIAL_COMPUTER_USE_STATE } from "@goat2/client";
+import { INITIAL_COMPUTER_USE_STATE, usageLimitRecovery } from "@goat2/client";
+import { useRemoteThreadCommands } from "../host/remoteThreadCommands.ts";
+import { commandKeepingUncertainKey } from "../host/uncertainWrites.ts";
 import { useDesktopAgentCursor } from "../host/useDesktopAgentCursor.ts";
 import { useComposerDock } from "../requests/useDock.tsx";
 import { type BotRowData } from "../host/store.ts";
@@ -287,7 +289,7 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
     providerDriver: activeProviderDriver,
     providerSlashCommands: workspaceCommands.commands,
     providerSkills: workspaceCommands.skills,
-    compactSlashCommandAvailable: Boolean(compaction.onCompact && !compaction.compactDisabled && thread.openRequests.length === 0 && uploads.items.length === 0 && composer.contextRecords.length === 0 && /^\/\S*$/.test(draft)),
+    compactSlashCommandAvailable: Boolean(compaction.onCompact && !compaction.compactDisabled && !thread.openRequests.some((request) => request.kind !== "usage_limit") && uploads.items.length === 0 && composer.contextRecords.length === 0 && /^\/\S*$/.test(draft)),
     sideChatAvailable: false,
     canFork: false,
     suspended: editing !== null || dock.active === "question" || dock.inputDisabled,
@@ -392,6 +394,8 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
   const deliveredResultAt = useMemo(() => botDeliveredResultAt(viewLines, viewResultSeed), [viewLines, viewResultSeed]);
   const providerUsage = useProviderUsage(modelSelection);
   const contextUsage = view?.usage?.usage ?? bot.card?.contextUsage ?? null;
+  const usageLimit = usageLimitRecovery(thread.openRequests, view?.lines ?? []);
+  const remoteCommands = useRemoteThreadCommands();
   const statusBanners = deriveStatusBanners({
     connection: snap.connection,
     everConnected: snap.everConnected,
@@ -401,6 +405,7 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
     fenced,
     providerUsage,
     lines: view?.lines,
+    usageLimitRecovery: usageLimit !== null,
     cardStatus: bot.card?.status ?? null,
     locale,
   });
@@ -619,7 +624,7 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
           footer={
             <BotLiveStatusFooter
               fenced={fenced}
-              awaitingUser={dock.active !== null || thread.openRequests.length > 0}
+              awaitingUser={dock.active !== null || thread.openRequests.some((request) => request.kind !== "usage_limit")}
               running={running || startingTurn}
               hasActiveTool={hasActiveBotTool(fenced ? BOT_NO_RUNNING : view.running, startingTurn ? null : deliveredResultAt)}
               hasStreamedAssistantText={hasStreamedBotAssistantText(fenced ? BOT_NO_STREAMING : view.streaming, view.streamKinds)}
@@ -827,7 +832,7 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
                 agents={agents.entries}
                 isRunning={running}
                 fenced={fenced}
-                parentAwaitingUser={dock.active === "approval" || dock.active === "question" || thread.openRequests.length > 0}
+                parentAwaitingUser={dock.active === "approval" || dock.active === "question" || thread.openRequests.some((request) => request.kind !== "usage_limit")}
                 hasBlockingTopDrawer={dock.active !== null}
                 composerHasContent={composer.hasContent || editing !== null || uploads.attachments.length > 0}
                 runStop={activeRunStop}
@@ -848,6 +853,25 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
                 goalControlPending={goalControlPending}
                 onGoalControl={handleGoalControl}
                 onRestoreBranch={BOT_NOOP_RESTORE}
+                usageLimit={usageLimit}
+                {...(!bot.card.machine || remoteCommands ? {
+                  onChangeModel: () => setModelPickerNonce((n) => n + 1),
+                  onRetryUsageLimit: async (runId: string | null) => {
+                    const card = bot.card;
+                    if (!card) return webTForLocale("worktree.setupRefusal.failed");
+                    const body = { type: "retry_thread" as const, threadId: card.id, ...(runId ? { expectedRunId: runId } : {}), ...(card.machine ? { machine: card.machine } : {}) };
+                    const result = card.machine ? await commandKeepingUncertainKey(client, body) : await client.command(body);
+                    return result.ok ? null : result.error?.message ?? webTForLocale("worktree.setupRefusal.failed");
+                  },
+                  onDismissUsageLimit: async (requestId: string | null) => {
+                    if (!requestId) return null;
+                    const card = bot.card;
+                    if (!card) return webTForLocale("worktree.setupRefusal.failed");
+                    const body = { type: "resolve_request" as const, threadId: card.id, requestId, outcome: "cancel" as const, ...(card.machine ? { machine: card.machine } : {}) };
+                    const result = card.machine ? await commandKeepingUncertainKey(client, body) : await client.command(body);
+                    return result.ok ? null : result.error?.message ?? webTForLocale("worktree.setupRefusal.failed");
+                  },
+                } : {})}
                 attachedAbove={queueBanner}
               />
             ) : queueBanner

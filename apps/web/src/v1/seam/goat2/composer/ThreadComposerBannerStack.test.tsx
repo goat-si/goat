@@ -62,6 +62,39 @@ function makeCard(patch: Partial<ThreadCard> = {}): ThreadCard {
 }
 
 describe("ThreadComposerBannerStack", () => {
+  it("offers recovery actions and keeps a refused dismissal visible", async () => {
+    const onRetry = vi.fn(async () => null);
+    const onDismiss = vi.fn(async () => "Host refused the request");
+    const onChangeModel = vi.fn();
+    act(() => root.render(createElement(ThreadComposerBannerStack, {
+      threadId: "t-stack", card: makeCard(), cards: {}, lines: [], runningItems: {}, agents: [],
+      isRunning: false, fenced: false, parentAwaitingUser: false, hasBlockingTopDrawer: false,
+      composerHasContent: false, stoppingBackgroundWork: false, currentCheckoutBranch: null,
+      restoringBranch: false, onOpenThread: vi.fn(), onStopBackgroundWork: vi.fn(async () => {}), onRestoreBranch: vi.fn(),
+      usageLimit: { requestId: "usage_limit:1:r1", runId: "r1", summary: "Rate limited", resetAt: null, resetUnknown: false },
+      onRetryUsageLimit: onRetry, onDismissUsageLimit: onDismiss, onChangeModel,
+    })));
+    expect(host.textContent).toContain("Usage limit reached");
+    expect(host.textContent).not.toContain("Choose an option above");
+    const button = (name: string) => [...host.querySelectorAll("button")].find((b) => b.textContent?.trim() === name)!;
+    await act(async () => button("Retry now").click());
+    expect(onRetry).toHaveBeenCalledWith("r1");
+    act(() => button("Change model").click());
+    expect(onChangeModel).toHaveBeenCalledOnce();
+    await act(async () => button("Not now").click());
+    expect(onDismiss).toHaveBeenCalledWith("usage_limit:1:r1");
+    expect(host.textContent).toContain("Host refused the request");
+    const close = host.querySelector<HTMLButtonElement>('[aria-label="Dismiss usage limit"]');
+    expect(close).not.toBeNull();
+    vi.useFakeTimers();
+    try {
+      act(() => close?.click());
+      await act(async () => { await vi.advanceTimersByTimeAsync(220); });
+      expect(onDismiss).toHaveBeenCalledTimes(2);
+      expect(host.textContent).toContain("Host refused the request");
+    } finally { vi.useRealTimers(); }
+  });
+
   it("renders GOAT 2 card.startHold copy, respects fenced, and renders runStop states", () => {
     const onStopHeldTurn = vi.fn();
     const baseProps = {

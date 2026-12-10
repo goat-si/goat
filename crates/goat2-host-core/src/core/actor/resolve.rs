@@ -147,9 +147,8 @@ impl Actor {
                 RequestKind::Handoff => {
                     matches!(r.outcome, RequestOutcome::Accept | RequestOutcome::Cancel)
                 }
-                // A secret is answered through answer_secret_request, and a usage limit is closed by
-                // the host when it clears (step 3h-2); resolve_request takes neither.
-                RequestKind::Secret | RequestKind::UsageLimit => false,
+                RequestKind::Secret => false,
+                RequestKind::UsageLimit => matches!(r.outcome, RequestOutcome::Cancel),
                 RequestKind::Question => {
                     matches!(
                         r.outcome,
@@ -165,6 +164,18 @@ impl Actor {
                     r.outcome, request.kind
                 ),
             ));
+        }
+        if request.kind == RequestKind::UsageLimit {
+            let mut events = self.withdraw_usage_limit_events("dismissed");
+            for event in &mut events {
+                if let LogEvent::RequestResolved(resolved) = event {
+                    resolved.outcome = RequestOutcome::Cancel;
+                }
+            }
+            self.write_durable(events)?;
+            self.publish_wait(None);
+            self.maybe_start();
+            return Ok(());
         }
         // A typed answer to a decision: words in `text` (trimmed, 1 to DECISION_ANSWER_MAX_CHARS
         // characters, as `decision.answer`'s `text`), never with an option or structured answers,

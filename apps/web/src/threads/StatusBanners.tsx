@@ -97,6 +97,7 @@ export function deriveStatusBanners(input: {
   readonly demo?: string | null | undefined;
   readonly fenced?: boolean | undefined;
   readonly providerUsage?: UsageSelection | null | undefined;
+  readonly usageLimitRecovery?: boolean | undefined;
   readonly lines?: ReadonlyArray<LogLine> | undefined;
   readonly cardStatus?: ThreadCard["status"] | null | undefined;
   readonly locale?: WebLocale | undefined;
@@ -170,7 +171,7 @@ export function deriveStatusBanners(input: {
       detail,
       recovery: "switch-model",
     });
-  } else if (runRateLimit) {
+  } else if (runRateLimit && !input.usageLimitRecovery) {
     items.push({
       id: "rate-limit-run",
       kind: "rate-limit",

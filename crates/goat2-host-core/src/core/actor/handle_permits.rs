@@ -288,12 +288,18 @@ impl Actor {
                     // A run the host gave up on (its provider did not recover) or a usage-limited
                     // run waiting for reset is retried by sending its messages again; otherwise
                     // only a failed workspace preparation is retried.
-                    let usage_limited = self.usage_limited_retryable_run().filter(|run| {
-                        !skip_setup
-                            && expected_run_id
-                                .as_ref()
-                                .is_none_or(|expected| expected == run)
-                    });
+                    let usage_limited = if skip_setup {
+                        Ok(None)
+                    } else {
+                        self.usage_limited_retryable_run(expected_run_id.as_ref())
+                            .map(|run| {
+                                run.filter(|run| {
+                                    expected_run_id
+                                        .as_ref()
+                                        .is_none_or(|expected| expected == run)
+                                })
+                            })
+                    };
                     let stalled = self.exhausted_run().filter(|run| {
                         !skip_setup
                             && expected_run_id
@@ -301,7 +307,8 @@ impl Actor {
                                 .is_none_or(|expected| expected == run)
                     });
                     let result = match (usage_limited, stalled) {
-                        (Some(run_id), _) => self
+                        (Err(err), _) => Err(err),
+                        (Ok(Some(run_id)), _) => self
                             .retry_usage_limited_run(
                                 run_id,
                                 "retrying usage-limited run".to_owned(),
@@ -319,8 +326,8 @@ impl Actor {
                                     ))
                                 }
                             }),
-                        (None, Some(run_id)) => self.retry_stalled_run(run_id).await,
-                        (None, None) => self.retry_preparation(skip_setup, expected_run_id),
+                        (Ok(None), Some(run_id)) => self.retry_stalled_run(run_id).await,
+                        (Ok(None), None) => self.retry_preparation(skip_setup, expected_run_id),
                     };
                     let _ = reply.send(result);
                 }

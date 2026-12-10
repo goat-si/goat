@@ -245,6 +245,7 @@ vi.mock("./ComposerThreadBars", () => ({ ComposerThreadBars: () => null }));
 vi.mock("./ChildThreadApprovals", () => ({ ChildThreadApprovals: () => null }));
 vi.mock("./CloudTaskStatus", () => ({ CloudTaskStatus: () => null }));
 vi.mock("./UsageLimitRecoveryCard", () => ({ UsageLimitRecoveryCard: () => null }));
+vi.mock("./useGoat2UsageLimitRecovery", () => ({ useGoat2UsageLimitRecovery: () => ({ recovery: null, retry: vi.fn(), dismiss: vi.fn() }) }));
 vi.mock("./redirectDecline", () => ({ redirectDecline: () => null }));
 
 vi.mock("./ThreadFeed", () => ({

@@ -100,6 +100,17 @@ export function demoWorld(): FakeWorld {
   const c7709 = { ...blankCard("t-review-7709", "worker", "Review #7709", at(16, 10, 0, -1), { botId: "reviewer", parent: parent("r0-tool"), model: MODEL.model, cwd: "~/Developer/opencodex", projectId: "opencodex" }) };
   add(thread(c7709, [[at(16, 0, 0, -1), created(c7709)]]));
 
+  // A failed run for exercising usage-limit recovery in the demo host.
+  const usageCard = blankCard("t-usage-limit", "user", "Usage limit recovery demo", at(14, 2), { botId: null, parent: null, model: MODEL.model, cwd: "~/Developer/opencodex", projectId: "opencodex" });
+  add(thread({ ...usageCard, status: "failed", latestRunOutcome: "failed", latestRunCompletedAt: at(14, 2) }, [
+    [at(14, 0), created(usageCard)],
+    [at(14, 0), userIn("in-limit", "Please continue this task.")],
+    [at(14, 0), { type: "run.started", runId: "run-limit", inputIds: ["in-limit"], generation: 1, engineRef: null }],
+    [at(14, 0), { type: "input.delivered", inputId: "in-limit", runId: "run-limit", as: "followup", outcome: "accepted" }],
+    [at(14, 2), { type: "run.finished", runId: "run-limit", outcome: "failed", reason: "exceeded retry limit, last status: 429 Too Many Requests" }],
+    [at(14, 2), { type: "request.opened", requestId: "usage_limit:1:run-limit", runId: null, itemId: null, kind: "usage_limit", summary: "exceeded retry limit, last status: 429 Too Many Requests" }],
+  ]));
+
   // Attachment rendering fixture: bytes are served by the fake host asset command.
   const attachmentCard = blankCard("t-attachments", "user", "Timeline attachments", at(14, 0), { botId: null, parent: null, model: MODEL.model, cwd: "~/Developer/opencodex", projectId: "opencodex" });
   const attachmentThread = thread(attachmentCard, [

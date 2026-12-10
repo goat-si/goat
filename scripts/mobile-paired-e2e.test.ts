@@ -103,6 +103,12 @@ describe("parseArgs", () => {
     assert.equal(o.hold, false);
   });
 
+  it("selects the usage-limit seed and rejects incompatible options", () => {
+    assert.deepEqual(parseArgs(["--platform", "none", "--open-thread", "limit"], home).target, { kind: "thread", key: "limit" });
+    assert.throws(() => parseArgs(["--platform", "none", "--open-thread", "limit", "--no-seed"], home), /requires seeding/);
+    assert.throws(() => parseArgs(["--platform", "ios", "--open-thread", "limit", "--live-turn", "--live-model", "codex:gpt-6-luna"], home), /cannot share/);
+  });
+
   it("refuses unknown flags, platforms, two targets and a bad live model", () => {
     assert.throws(() => parseArgs([], home), /--platform/);
     assert.throws(() => parseArgs(["--platform", "web"], home), /--platform/);
@@ -110,6 +116,23 @@ describe("parseArgs", () => {
     assert.throws(() => parseArgs(["--platform", "ios", "--live-model", "luna"], home), /instance:model/);
     assert.throws(() => parseArgs(["--platform", "ios", "--frobnicate"], home), /unknown/);
     assert.throws(() => parseArgs(["--platform", "ios", "--name", "../x"], home), /--name/);
+  });
+});
+
+describe("usage-limit Codex fixture", () => {
+  it("responds to the engine with a failed usageLimitExceeded turn", () => {
+    const frames = [{ id: 1, method: "thread/start" }, { id: 2, method: "turn/start" }, { id: 3, method: "account/read" }, { id: 4, method: "model/list" }];
+    const result = cp.spawnSync(process.execPath, [path.resolve("scripts/lib/mobile-e2e/usage-limit-codex.ts")], {
+      input: frames.map((frame) => JSON.stringify(frame)).join("\n") + "\n", encoding: "utf8", env: { PATH: "/usr/bin:/bin" },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    const output = result.stdout.trim().split("\n").map((line) => JSON.parse(line));
+    assert.equal(output.find((frame) => frame.id === 3)?.result.account.type, "apiKey");
+    assert.equal(output.find((frame) => frame.id === 4)?.result.data[0].model, "gpt-6-luna");
+    const completed = output.find((frame) => frame.method === "turn/completed");
+    assert.equal(completed.params.turn.status, "failed");
+    assert.equal(completed.params.turn.error.codexErrorInfo, "usageLimitExceeded");
+    assert.match(completed.params.turn.error.message, /429 Too Many Requests/);
   });
 });
 

@@ -41,7 +41,7 @@ import { deriveStatusBanners, StatusBanners } from "../StatusBanners.tsx";
 import { useWebLocale, webT } from "../../i18n/index.ts";
 import { WorkspaceRestoreBanner } from "@v1/surfaces";
 import { WorktreeHandoff, WorktreeHandoffResult } from "../WorktreeHandoff";
-import { INITIAL_COMPUTER_USE_STATE } from "@goat2/client";
+import { INITIAL_COMPUTER_USE_STATE, usageLimitRecovery } from "@goat2/client";
 import { commandKeepingUncertainKey } from "../../host/uncertainWrites.ts";
 import { shortcutActionToast } from "@v1/surfaces";
 import { useDesktopAgentCursor } from "../../host/useDesktopAgentCursor.ts";
@@ -235,6 +235,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
   const usage = useProviderUsage(displayedSelection);
   const contextUsage = view?.usage?.usage ?? card?.contextUsage ?? null;
   const locale = useWebLocale();
+  const usageLimit = usageLimitRecovery(thread.openRequests, view?.lines ?? []);
   const statusBanners = deriveStatusBanners({
     connection: snap.connection,
     everConnected: snap.everConnected,
@@ -245,6 +246,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
     // This host's quota is not another machine's (its own account and limits): none for a remote thread or draft.
     providerUsage: (card ? card.machine : newTarget.machine) ? null : usage,
     lines: view?.lines,
+    usageLimitRecovery: usageLimit !== null,
     cardStatus: card?.status ?? null,
     locale,
   });
@@ -550,7 +552,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
     providerDriver: activeProviderDriver,
     providerSlashCommands: workspaceCommands.commands,
     providerSkills: workspaceCommands.skills,
-    compactSlashCommandAvailable: Boolean(compaction.onCompact && !compaction.compactDisabled && thread.openRequests.length === 0 && uploads.items.length === 0 && composer.contextRecords.length === 0 && reviewComments.length === 0 && browserAnnotations.length === 0 && /^\/\S*$/.test(draft)),
+    compactSlashCommandAvailable: Boolean(compaction.onCompact && !compaction.compactDisabled && !thread.openRequests.some((request) => request.kind !== "usage_limit") && uploads.items.length === 0 && composer.contextRecords.length === 0 && reviewComments.length === 0 && browserAnnotations.length === 0 && /^\/\S*$/.test(draft)),
     sideChatAvailable,
     canFork,
     interactionModeEnabled: planModeEnabled,
@@ -716,7 +718,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
                 agents={agents.entries}
                 isRunning={running}
                 fenced={fenced}
-                parentAwaitingUser={dock.active === "approval" || dock.active === "question" || thread.openRequests.length > 0}
+                parentAwaitingUser={dock.active === "approval" || dock.active === "question" || thread.openRequests.some((request) => request.kind !== "usage_limit")}
                 hasBlockingTopDrawer={dock.active !== null}
                 composerHasContent={composer.hasContent}
                 runStop={activeRunStop}
@@ -737,6 +739,18 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
                 goalControlPending={goalControlPending}
                 onGoalControl={handleGoalControl}
                 onRestoreBranch={handleRestoreBranch}
+                usageLimit={usageLimit}
+                {...(remoteLocked ? {} : {
+                  onRetryUsageLimit: async (runId: string | null) => {
+                    const result = await run({ type: "retry_thread", threadId: card.id, ...(runId ? { expectedRunId: runId } : {}), ...threadMachine });
+                    return result.ok ? null : result.error?.message ?? webT("worktree.setupRefusal.failed");
+                  },
+                  onDismissUsageLimit: async (requestId: string | null) => {
+                    if (!requestId) return null;
+                    const result = await run({ type: "resolve_request", threadId: card.id, requestId, outcome: "cancel", ...threadMachine });
+                    return result.ok ? null : result.error?.message ?? webT("worktree.setupRefusal.failed");
+                  },
+                })}
                 attachedAbove={queuedBanner}
                 {...(remoteLocked ? {} : { onRetryProviderWait: retryPreparation, onChangeModel: () => setModelPickerNonce((n) => n + 1) })}
               />

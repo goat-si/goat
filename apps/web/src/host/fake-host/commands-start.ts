@@ -546,7 +546,19 @@ export abstract class FakeHostStartCommands extends FakeHostFeeds {
         if (options) return this.ok({ machineNewThreadOptions: options });
         return this.unavailable("not_available", "unavailable", `${frame.type} is not available in the demo host.`);
       }
-      case "retry_thread":
+      case "retry_thread": {
+        const t = this.world.threads[frame.threadId];
+        if (!t) return this.fail("thread_not_found", "No such thread.");
+        const latest = [...t.lines].reverse().find((entry) => entry.type === "run.started" || entry.type === "run.finished");
+        if (!frame.expectedRunId || latest?.type !== "run.finished" || latest.outcome !== "failed" || latest.runId !== frame.expectedRunId) return this.unavailable("not_available", "unavailable", "retry_thread is not available in the demo host.");
+        const start = [...t.lines].reverse().find((entry) => entry.type === "run.started" && entry.runId === frame.expectedRunId);
+        const open = this.openRequestIds(t);
+        for (const entry of t.lines.filter((entry) => entry.type === "request.opened" && entry.kind === "usage_limit" && open.has(entry.requestId))) {
+          if (entry.type === "request.opened") this.append(t, { type: "request.resolved", requestId: entry.requestId, outcome: "withdrawn" });
+        }
+        this.startDemoRun(t, start?.type === "run.started" ? start.inputIds : []);
+        return this.ok({ threadId: t.card.id });
+      }
       case "approve_worktree_script":
         return this.unavailable("not_available", "unavailable", `${frame.type} is not available in the demo host.`);
       case "change_thread_workspace": {

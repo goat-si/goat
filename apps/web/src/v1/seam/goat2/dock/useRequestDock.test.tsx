@@ -128,6 +128,14 @@ function mountDock(props: {
 }
 
 describe("useV1RequestDock", () => {
+  it("leaves the composer unlocked for a usage limit", () => {
+    const { state, container: host } = mountDock({ openRequests: [{ requestId: "usage_limit:1:r1", runId: null, itemId: null, kind: "usage_limit", summary: "Rate limited", at: T }] });
+    expect(state.dock?.active).toBeNull();
+    expect(state.dock?.inputDisabled).toBe(false);
+    expect(state.dock?.placeholder).toBeNull();
+    expect(host.textContent).not.toContain("Submit answer");
+  });
+
   it("renders a sign-in confirmation drawer, opens safe https links, sends accept with no answers, and preserves composer draft", async () => {
     const { state, resolved, container: host } = mountDock({
       initialDraft: "unsent user message",
