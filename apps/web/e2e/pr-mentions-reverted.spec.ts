@@ -9,7 +9,7 @@ import { createInterface } from "node:readline";
 const root = path.resolve(import.meta.dirname, "../../..");
 const hostBin = process.env.GOAT2_HOST_BIN ?? path.join(root, "target/debug/goat2-host");
 const transcript = path.join(root, "crates/goat2-engine-codex/tests/fixtures/codex-0.167.0/basic.json");
-test.skip(!existsSync(hostBin), "build goat2-host to run the real-host reverted card e2e");
+test.skip(!existsSync(hostBin), "build goat2-host to run the real-host reverted card e2e"); // discipline-allow: test-unreasoned-skip needs a built goat2-host binary
 
 function gitIn(cwd: string, ...args: string[]) {
   execFileSync(
