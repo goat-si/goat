@@ -20,7 +20,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::process::{ChildStdin, ChildStdout};
 use tokio::sync::mpsc;
 
-use crate::jsonl::{CallError, Connection, Dialect, Inbound, RemoteError};
+use crate::jsonl::{CANCELLED_BEFORE_WRITE, CallError, Connection, Dialect, Inbound, RemoteError};
 
 /// The kind a response that breaks the JSON-RPC response rules completes its call with.
 const PROTOCOL_KIND: &str = "protocolError";
@@ -170,6 +170,8 @@ pub(crate) enum MspError {
     SendRefused,
     /// The gated record was never written.
     NotSent(String),
+    /// The command's cancel ([CommandOptions::cancel]) won before anything was written.
+    Cancelled,
     Protocol(String),
 }
 
@@ -186,6 +188,7 @@ impl MspError {
             CallError::Timeout(_) => Self::Timeout,
             CallError::Transport(reason) => Self::Transport(reason),
             CallError::SendRefused => Self::SendRefused,
+            CallError::NotSent(reason) if reason == CANCELLED_BEFORE_WRITE => Self::Cancelled,
             CallError::NotSent(reason) => Self::NotSent(reason),
         }
     }
@@ -222,6 +225,7 @@ impl MspError {
                 reason.clone()
             }
             Self::SendRefused => goat2_engine_api::SEND_REFUSED_MEMORY_WITHDRAWN.to_string(),
+            Self::Cancelled => CANCELLED_BEFORE_WRITE.to_string(),
         }
     }
 }
@@ -274,6 +278,19 @@ pub(crate) struct CommandOptions {
     pub(crate) timeout: Duration,
     /// P0-01.8: a record that carries GOAT memory is written only under a permit of this gate.
     pub(crate) gate: Option<Arc<dyn SendGate>>,
+    /// Gives the command up while nothing of it was written yet (a retry pause included) once this turns
+    /// true ([MspError::Cancelled]); after a write began it no longer matters.
+    pub(crate) cancel: Option<tokio::sync::watch::Receiver<bool>>,
+}
+
+/// Completes once `cancel` is true; never when there is none or its sender is gone.
+async fn cancelled(cancel: Option<tokio::sync::watch::Receiver<bool>>) {
+    if let Some(mut cancel) = cancel
+        && cancel.wait_for(|stopped| *stopped).await.is_ok()
+    {
+        return;
+    }
+    std::future::pending::<()>().await;
 }
 
 impl CommandOptions {
@@ -284,6 +301,7 @@ impl CommandOptions {
             max_attempts: 1,
             timeout,
             gate: None,
+            cancel: None,
         }
     }
 }
@@ -395,13 +413,18 @@ impl MspClient {
             let frame = Self::frame(&id, method, Some(params.clone()));
             let key = format!("s:{id}");
             // A memory-gated record waits for its permit; anything else is bounded and never queues behind it.
+            let cancel = cancelled(options.cancel.clone());
             let answer = match &options.gate {
                 Some(gate) => {
                     self.connection
-                        .call_gated(key, &frame, Arc::clone(gate), remaining)
+                        .call_gated_until(key, &frame, Arc::clone(gate), remaining, cancel)
                         .await
                 }
-                None => self.connection.call_bounded(key, &frame, remaining).await,
+                None => {
+                    self.connection
+                        .call_bounded_until(key, &frame, remaining, cancel)
+                        .await
+                }
             }
             .map_err(MspError::from_call);
             match answer {
@@ -418,7 +441,11 @@ impl MspClient {
                 Err(error) if error.is_retryable_nothing_admitted() && attempt < attempts => {
                     let wait = retry_delay(attempt)
                         .min(deadline.saturating_duration_since(tokio::time::Instant::now()));
-                    tokio::time::sleep(wait).await;
+                    // The refused attempt admitted nothing: a cancel during the pause gives the command up.
+                    tokio::select! {
+                        () = tokio::time::sleep(wait) => {}
+                        () = cancelled(options.cancel.clone()) => return Err(MspError::Cancelled),
+                    }
                     attempt += 1;
                 }
                 Err(error) => return Err(error),

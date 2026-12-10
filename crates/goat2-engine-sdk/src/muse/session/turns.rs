@@ -125,6 +125,7 @@ pub(super) async fn start_turn(
         }
         state.starting = true;
         state.start_stopped = false;
+        inner.start_stop.send_replace(false);
         state.preamble.clone()
     };
     let result = admit(inner, &inputs, settings, gate, preamble).await;
@@ -205,7 +206,13 @@ async fn admit(
         params.insert("reasoningEffort".into(), effort);
     }
     let answer = inner
-        .command("turn/start", params, Some(id.clone()), gate)
+        .command_until(
+            "turn/start",
+            params,
+            Some(id.clone()),
+            gate,
+            Some(inner.start_stop.subscribe()),
+        )
         .await;
     let ack = match answer {
         Ok(ack) => ack,
@@ -254,6 +261,7 @@ fn admission_failed(inner: &Arc<Inner>, error: &MspError, sent: bool) -> TurnSta
     }
     // P0-01.8: refused by the send gate, or never written: nothing reached Muse.
     match error {
+        MspError::Cancelled => return declined("Muse turn was stopped before it started"),
         MspError::SendRefused => return declined(SEND_REFUSED_MEMORY_WITHDRAWN),
         MspError::NotSent(reason) => return declined(reason),
         _ => {}
@@ -391,7 +399,11 @@ pub(super) async fn interrupt(inner: &Arc<Inner>, turn_id: &str) -> Result<(), E
                 drop(state);
                 stop_admitted(inner, &id);
             }
-            None => state.start_stopped = true,
+            None => {
+                state.start_stopped = true;
+                // A turn/start still waiting for its write (a send permit, a retry pause) is given up.
+                inner.start_stop.send_replace(true);
+            }
         }
         return Ok(());
     }

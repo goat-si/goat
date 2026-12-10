@@ -36,6 +36,10 @@ use tokio::sync::{mpsc, oneshot, watch};
 pub const MAX_RECORD_BYTES: usize =
     goat2_contracts::limits::TOOL_OUTPUT_READ_MAX_BYTES + 16 * 1024 * 1024;
 
+/// [CallError::NotSent] reason of a cancellable call ([Connection::call_gated_until],
+/// [Connection::call_bounded_until]) whose cancel won before its write began: nothing was written.
+pub const CANCELLED_BEFORE_WRITE: &str = "cancelled before the write began";
+
 /// How long [Connection::close_input] waits for the writer to end. A write stuck on a child that
 /// stopped reading its stdin keeps the writer (and a send permit it holds) until the child exits,
 /// so a stop gives up here and goes on to the kill.
@@ -432,6 +436,21 @@ impl Connection {
         record: &Value,
         timeout: Duration,
     ) -> Result<Value, CallError> {
+        self.call_bounded_until(id, record, timeout, std::future::pending())
+            .await
+    }
+
+    /// [Self::call_bounded] that also gives up when `cancel` completes before the write begins (never
+    /// written: [CallError::NotSent] with [CANCELLED_BEFORE_WRITE]); after that `cancel` no longer matters.
+    pub async fn call_bounded_until(
+        &self,
+        id: String,
+        record: &Value,
+        timeout: Duration,
+        cancel: impl Future<Output = ()>,
+    ) -> Result<Value, CallError> {
+        tokio::pin!(cancel);
+        let mut armed = true;
         let deadline = tokio::time::Instant::now() + timeout;
         let (tx, rx) = oneshot::channel();
         if let Ok(mut pending) = self.pending.lock() {
@@ -466,26 +485,36 @@ impl Connection {
             id: id.clone(),
             state,
         };
-        tokio::select! {
-            biased;
-            outcome = written => match outcome {
-                Ok(Ok(())) => {}
-                Ok(Err(error)) => {
-                    self.forget(&id);
-                    return Err(CallError::Transport(format!("writing to engine failed: {error}")));
+        tokio::pin!(written);
+        loop {
+            tokio::select! {
+                biased;
+                outcome = &mut written => match outcome {
+                    Ok(Ok(())) => break,
+                    Ok(Err(error)) => {
+                        self.forget(&id);
+                        return Err(CallError::Transport(format!("writing to engine failed: {error}")));
+                    }
+                    // The writer ended before this record: it was never written.
+                    Err(_) => {
+                        self.forget(&id);
+                        return Err(CallError::NotSent("engine input closed".to_string()));
+                    }
+                },
+                () = tokio::time::sleep_until(deadline) => {
+                    // Not begun: abandoned, and the guard forgets its entry. Begun: the entry stays for a late answer.
+                    if abandon.abandon() {
+                        return Err(CallError::NotSent(format!("not written within {timeout:?}")));
+                    }
+                    return Err(CallError::Timeout(timeout));
                 }
-                // The writer ended before this record: it was never written.
-                Err(_) => {
-                    self.forget(&id);
-                    return Err(CallError::NotSent("engine input closed".to_string()));
+                () = &mut cancel, if armed => {
+                    if abandon.abandon() {
+                        return Err(CallError::NotSent(CANCELLED_BEFORE_WRITE.to_string()));
+                    }
+                    // The write began: the cancel came too late and the call goes on.
+                    armed = false;
                 }
-            },
-            () = tokio::time::sleep_until(deadline) => {
-                // Not begun: abandoned, and the guard forgets its entry. Begun: the entry stays for a late answer.
-                if abandon.abandon() {
-                    return Err(CallError::NotSent(format!("not written within {timeout:?}")));
-                }
-                return Err(CallError::Timeout(timeout));
             }
         }
         // Written: from here a dropped call keeps its pending entry until the answer comes (the answer is
@@ -515,6 +544,23 @@ impl Connection {
         gate: Arc<dyn SendGate>,
         timeout: Duration,
     ) -> Result<Value, CallError> {
+        self.call_gated_until(id, record, gate, timeout, std::future::pending())
+            .await
+    }
+
+    /// [Self::call_gated] that also gives up when `cancel` completes before the write begins: the record is
+    /// then never written ([CallError::NotSent] with [CANCELLED_BEFORE_WRITE]). Once the write began, `cancel`
+    /// no longer matters and the call goes on as [Self::call_gated].
+    pub async fn call_gated_until(
+        &self,
+        id: String,
+        record: &Value,
+        gate: Arc<dyn SendGate>,
+        timeout: Duration,
+        cancel: impl Future<Output = ()>,
+    ) -> Result<Value, CallError> {
+        tokio::pin!(cancel);
+        let mut armed = true;
         let deadline = tokio::time::Instant::now() + timeout;
         let (tx, mut rx) = oneshot::channel();
         if let Ok(mut pending) = self.pending.lock() {
@@ -549,42 +595,51 @@ impl Connection {
             this.forget(&id);
             Err(CallError::NotSent(reason))
         };
-        tokio::select! {
-            biased;
-            sent = &mut verdict => match sent {
-                Ok(Sent::Written) => {}
-                Ok(Sent::Refused) => {
-                    self.forget(&id);
-                    return Err(CallError::SendRefused);
-                }
-                Ok(Sent::WriteFailed(error)) => {
-                    self.forget(&id);
-                    return Err(CallError::Transport(format!(
-                        "writing to engine failed: {error}"
-                    )));
-                }
-                Err(_) => return not_sent(self, "engine input closed".to_string()),
-            },
-            // The engine's output ended (or an answer came) before the writer's verdict.
-            answer = &mut rx => {
-                if abandon.abandon() {
-                    let reason = match answer {
-                        Ok(Err(CallError::Transport(reason))) => reason,
-                        _ => "engine connection dropped".to_string(),
+        loop {
+            tokio::select! {
+                biased;
+                sent = &mut verdict => match sent {
+                    Ok(Sent::Written) => break,
+                    Ok(Sent::Refused) => {
+                        self.forget(&id);
+                        return Err(CallError::SendRefused);
+                    }
+                    Ok(Sent::WriteFailed(error)) => {
+                        self.forget(&id);
+                        return Err(CallError::Transport(format!(
+                            "writing to engine failed: {error}"
+                        )));
+                    }
+                    Err(_) => return not_sent(self, "engine input closed".to_string()),
+                },
+                // The engine's output ended (or an answer came) before the writer's verdict.
+                answer = &mut rx => {
+                    if abandon.abandon() {
+                        let reason = match answer {
+                            Ok(Err(CallError::Transport(reason))) => reason,
+                            _ => "engine connection dropped".to_string(),
+                        };
+                        return not_sent(self, reason);
+                    }
+                    return match answer {
+                        Ok(result) => result,
+                        Err(_) => Err(CallError::Transport("engine connection dropped".to_string())),
                     };
-                    return not_sent(self, reason);
                 }
-                return match answer {
-                    Ok(result) => result,
-                    Err(_) => Err(CallError::Transport("engine connection dropped".to_string())),
-                };
-            }
-            () = tokio::time::sleep_until(deadline) => {
-                if abandon.abandon() {
-                    return not_sent(self, format!("no send permit within {timeout:?}"));
+                () = tokio::time::sleep_until(deadline) => {
+                    if abandon.abandon() {
+                        return not_sent(self, format!("no send permit within {timeout:?}"));
+                    }
+                    self.forget(&id);
+                    return Err(CallError::Timeout(timeout));
                 }
-                self.forget(&id);
-                return Err(CallError::Timeout(timeout));
+                () = &mut cancel, if armed => {
+                    if abandon.abandon() {
+                        return not_sent(self, CANCELLED_BEFORE_WRITE.to_string());
+                    }
+                    // The write began: the cancel came too late and the call goes on.
+                    armed = false;
+                }
             }
         }
         drop(abandon);
