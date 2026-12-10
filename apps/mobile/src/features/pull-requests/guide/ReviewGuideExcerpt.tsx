@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Pressable, View } from "react-native";
 import type { FileDiffMetadata } from "@pierre/diffs";
 import type { PullRequestReviewGuideExcerpt } from "@goat/contracts";
-import { excerptRows, fileDiffRows, rowsToPatch } from "@goat/client-runtime/review-guide-tour";
+import { excerptRows, fileDiffRows, rowsToPatch } from "@goat2/client/review-guide-tour";
 import { AppText as Text } from "../../../components/ui/AppText";
 import { SymbolView } from "../../../components/ui/AppSymbol";
 import { resolveNativeReviewDiffView } from "../../diffs/nativeReviewDiffSurface";

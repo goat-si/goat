@@ -72,7 +72,7 @@ pub(super) async fn panel_stream_connection(
         app.host.clone(),
         tx.clone(),
         live_control_conn_id,
-        false,
+        Some(goat2_contracts::LiveViewRemoteViewer::Machine),
     );
     // Remote live access (owner 2026-12-09, opt-out): a lowering clears this stream's control tokens
     // of that surface synchronously (inside the settings write) and drops its previews of surfaces

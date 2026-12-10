@@ -1,0 +1,45 @@
+{
+  "name": "reviewer request outcome unknown",
+  "provider": "github",
+  "rpc": {
+    "method": "pr.request_reviewers",
+    "params": {
+      "cwd": "/synthetic",
+      "host": "github.com",
+      "repository": "acme/web",
+      "number": 7,
+      "reviewers": [
+        {
+          "id": "alice",
+          "kind": "user"
+        }
+      ],
+      "requested": true
+    },
+    "error": "transport"
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "POST",
+        "path": "/repos/acme/web/pulls/7/requested_reviewers",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "application/vnd.github+json",
+          "x-github-api-version": "2022-11-28",
+          "content-type": "application/json"
+        },
+        "json": {
+          "reviewers": [
+            "alice"
+          ],
+          "team_reviewers": []
+        }
+      },
+      "response": {
+        "status": 200,
+        "action": "close"
+      }
+    }
+  ]
+}

@@ -2,8 +2,8 @@ import {
   dedupeProviderSkillsByName,
   isProviderSkillUserInvocable,
   resolveProviderSkillSourceKind,
-  resolveProviderSkillsForCwd,
-} from "@goat/client-runtime/providerSkills";
+} from "@goat2/client/provider-skills";
+import { resolveProviderSkillsForCwd } from "@goat/client-runtime/providerSkills";
 import type { ServerProvider, ServerProviderSkill } from "@goat/contracts";
 import type { ComposerCommandItem } from "./ComposerCommandPopover";
 import {

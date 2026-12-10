@@ -116,6 +116,20 @@ impl AntigravityAuthMethod {
     }
 }
 
+/// Where `agy` reads and stores Google OAuth credentials for an Antigravity instance.
+///
+/// `SystemCli` lets the default instance share the user's system `agy` CLI login (OS keyring or
+/// `~/.gemini/antigravity-cli/antigravity-oauth-token`) while keeping GOAT's transcripts and
+/// session artifacts inside the instance profile. `IsolatedProfile` pins credentials to
+/// `<profile>/antigravity-acp/antigravity-oauth-token` via `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`
+/// so added accounts, non-Google auth modes, and managed harness runtimes stay isolated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AntigravityCredentialStorage {
+    SystemCli,
+    #[default]
+    IsolatedProfile,
+}
+
 /// v1 `AntigravityAuthConfig` (:98-110). Never logged; the key only reaches the agent's environment.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct AntigravityAuthConfig {
@@ -123,6 +137,7 @@ pub struct AntigravityAuthConfig {
     pub api_key: String,
     pub gcp_project: String,
     pub gcp_location: String,
+    pub credential_storage: AntigravityCredentialStorage,
 }
 
 impl std::fmt::Debug for AntigravityAuthConfig {
@@ -132,11 +147,30 @@ impl std::fmt::Debug for AntigravityAuthConfig {
             .field("api_key", &(!self.api_key.is_empty()).then_some("<set>"))
             .field("gcp_project", &self.gcp_project)
             .field("gcp_location", &self.gcp_location)
+            .field("credential_storage", &self.credential_storage)
             .finish()
     }
 }
 
 impl AntigravityAuthConfig {
+    /// Resolve the effective credential storage backend for an instance.
+    /// Extra instances, non-Google auth methods, and managed harness runtimes always stay isolated.
+    pub fn effective_storage(
+        &self,
+        is_default_instance: bool,
+        is_cli: bool,
+    ) -> AntigravityCredentialStorage {
+        if is_default_instance
+            && is_cli
+            && self.auth_method.uses_browser()
+            && self.credential_storage == AntigravityCredentialStorage::SystemCli
+        {
+            AntigravityCredentialStorage::SystemCli
+        } else {
+            AntigravityCredentialStorage::IsolatedProfile
+        }
+    }
+
     /// v1 `antigravityAuthConfigIssue` (:129-144).
     pub fn issue(&self) -> Option<&'static str> {
         let gcp = !self.gcp_project.is_empty() && !self.gcp_location.is_empty();
@@ -461,7 +495,11 @@ impl AntigravityProfile {
             self.acp_directory.join("settings.json"),
             auth.profile_settings(),
         )
-        .map_err(|_| "The Antigravity profile settings could not be written.")
+        .map_err(|_| "The Antigravity profile settings could not be written.")?;
+        if auth.auth_method.uses_browser() {
+            clear_stale_override_auth_state(&self.acp_directory);
+        }
+        Ok(())
     }
 
     /// v1 `prepareAntigravityProfile` (:496-509): the person's `~/.gemini` skills and rules linked into
@@ -566,22 +604,26 @@ pub fn antigravity_environment(
         "GEMINI_HOME".to_owned(),
         profile.gemini_home.display().to_string(),
     ));
-    if auth.auth_method.uses_browser() {
-        let ssh = base_env
-            .get("SSH_CONNECTION")
-            .filter(|v| !v.is_empty())
-            .cloned()
-            .unwrap_or_else(|| "127.0.0.1 0 127.0.0.1 0".to_owned());
-        set.push(("SSH_CONNECTION".to_owned(), ssh));
+    let use_system_storage = auth.credential_storage == AntigravityCredentialStorage::SystemCli
+        && auth.auth_method.uses_browser();
+    if !use_system_storage {
+        if auth.auth_method.uses_browser() {
+            let ssh = base_env
+                .get("SSH_CONNECTION")
+                .filter(|v| !v.is_empty())
+                .cloned()
+                .unwrap_or_else(|| "127.0.0.1 0 127.0.0.1 0".to_owned());
+            set.push(("SSH_CONNECTION".to_owned(), ssh));
+        }
+        // agy 1.5.25+ checks `AGY_CLI_FORCE_FILE_TOKEN_STORAGE` to bypass macOS Keychain / Linux
+        // gnome-keyring unconditionally (on macOS, `SSH_CONNECTION` alone is ignored whenever the
+        // login keychain is unlocked). Keep `AGY_ACP_FORCE_FILE_STORAGE` for older runtimes too.
+        set.push((
+            "AGY_CLI_FORCE_FILE_TOKEN_STORAGE".to_owned(),
+            "1".to_owned(),
+        ));
+        set.push(("AGY_ACP_FORCE_FILE_STORAGE".to_owned(), "1".to_owned()));
     }
-    // agy 1.5.25 checks `AGY_CLI_FORCE_FILE_TOKEN_STORAGE` to bypass macOS Keychain / Linux
-    // gnome-keyring unconditionally (on macOS, `SSH_CONNECTION` alone is ignored whenever the
-    // login keychain is unlocked). Keep `AGY_ACP_FORCE_FILE_STORAGE` for older runtimes too.
-    set.push((
-        "AGY_CLI_FORCE_FILE_TOKEN_STORAGE".to_owned(),
-        "1".to_owned(),
-    ));
-    set.push(("AGY_ACP_FORCE_FILE_STORAGE".to_owned(), "1".to_owned()));
     set.push(("AGY_CLI_DISABLE_AUTO_UPDATE".to_owned(), "true".to_owned()));
     set.push(("BROWSER".to_owned(), profile.browser_command.clone()));
     set.push(("PYTHONUNBUFFERED".to_owned(), "1".to_owned()));
@@ -653,6 +695,276 @@ pub fn clear_profile_sign_in_files(profile: &Path) -> usize {
         }
     }
     removed
+}
+
+/// Top-level `agy` CLI scope flags for `login --status`, `logout`, and `usage --json`.
+/// `SystemCli` omits `--gemini_dir` / `--app_data_dir` so `agy` targets the user's system CLI
+/// login directly; `IsolatedProfile` pins `agy` to `<profile>/antigravity-acp`.
+pub fn cli_scope_args(
+    profile: Option<&Path>,
+    storage: AntigravityCredentialStorage,
+) -> Vec<String> {
+    if storage == AntigravityCredentialStorage::SystemCli {
+        return Vec::new();
+    }
+    let Some(profile) = profile.filter(|p| !p.as_os_str().is_empty()) else {
+        return Vec::new();
+    };
+    vec![
+        "--gemini_dir".to_owned(),
+        profile.display().to_string(),
+        "--app_data_dir".to_owned(),
+        "antigravity-acp".to_owned(),
+    ]
+}
+
+const MAX_AUTH_STATE_BYTES: u64 = 4_096;
+const MAX_OAUTH_TOKEN_BYTES: u64 = 64 * 1024;
+
+/// Check whether `dir` is a real directory (never a symlink) without following links on Unix.
+fn is_real_dir_no_follow(dir: &Path) -> bool {
+    let mut options = std::fs::File::options();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_FLAG_OPEN_REPARSE_POINT keeps a link from being followed; Windows opens a folder
+        // only with FILE_FLAG_BACKUP_SEMANTICS.
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS);
+    }
+    match options.open(dir) {
+        Ok(file) => file.metadata().is_ok_and(|meta| meta.file_type().is_dir()),
+        Err(_) => false,
+    }
+}
+
+/// Read a bounded regular file without following symlinks or blocking on FIFOs.
+/// Returns `Ok(None)` when the file does not exist, and `Err(())` when it is a symlink,
+/// non-regular file, empty, oversized, or unreadable.
+fn read_regular_file_no_follow(path: &Path, max_bytes: u64) -> Result<Option<Vec<u8>>, ()> {
+    use std::io::Read;
+    let mut options = std::fs::File::options();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(0x0020_0000);
+    }
+    let file = match options.open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(()),
+    };
+    let meta = file.metadata().map_err(|_| ())?;
+    if !meta.file_type().is_file() || meta.len() == 0 || meta.len() > max_bytes {
+        return Err(());
+    }
+    let mut bytes = Vec::new();
+    file.take(max_bytes + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| ())?;
+    if bytes.is_empty() || bytes.len() as u64 > max_bytes {
+        return Err(());
+    }
+    Ok(Some(bytes))
+}
+
+/// Create a new private (`0600` on Unix) temporary file in `dir`, refusing existing paths and
+/// symlinks, write `bytes` and sync to disk, then atomically rename over `dest_name`.
+fn write_atomic_private_file(dir: &Path, dest_name: &str, bytes: &[u8]) -> bool {
+    use std::io::Write;
+    let dest = dir.join(dest_name);
+    if let Ok(meta) = std::fs::symlink_metadata(&dest)
+        && (meta.file_type().is_symlink() || !meta.is_file())
+    {
+        return false;
+    }
+    let mut tmp = None;
+    for _ in 0..8 {
+        let candidate = dir.join(format!(
+            ".{dest_name}.{}.tmp",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let mut options = std::fs::File::options();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+        }
+        match options.open(&candidate) {
+            Ok(file) => {
+                tmp = Some((candidate, file));
+                break;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(_) => return false,
+        }
+    }
+    let Some((tmp_path, mut file)) = tmp else {
+        return false;
+    };
+    let written = file.write_all(bytes).and_then(|()| file.sync_all());
+    drop(file);
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp_path);
+        return false;
+    }
+    if let Ok(meta) = std::fs::symlink_metadata(&dest)
+        && (meta.file_type().is_symlink() || !meta.is_file())
+    {
+        let _ = std::fs::remove_file(&tmp_path);
+        return false;
+    }
+    if std::fs::rename(&tmp_path, &dest).is_err() {
+        let _ = std::fs::remove_file(&tmp_path);
+        return false;
+    }
+    true
+}
+
+/// Remove a sticky `cache/acp-auth-state.json` override (`gemini-api-key` or `agent-platform`)
+/// before a Google OAuth launch so `agy acp` does not stay pinned to a prior non-Google override.
+/// Never follows symlinks. Returns `true` when an override file was removed.
+pub fn clear_stale_override_auth_state(acp_dir: &Path) -> bool {
+    if acp_dir.as_os_str().is_empty() || !is_real_dir_no_follow(acp_dir) {
+        return false;
+    }
+    let cache = acp_dir.join("cache");
+    if !is_real_dir_no_follow(&cache) {
+        return false;
+    }
+    let state = cache.join("acp-auth-state.json");
+    let Ok(Some(bytes)) = read_regular_file_no_follow(&state, MAX_AUTH_STATE_BYTES) else {
+        return false;
+    };
+    let Ok(value) = serde_json::from_slice::<Value>(&bytes) else {
+        return false;
+    };
+    let is_override = matches!(
+        value.get("methodId").and_then(Value::as_str),
+        Some("gemini-api-key" | "agent-platform")
+    );
+    if !is_override {
+        return false;
+    }
+    std::fs::remove_file(&state).is_ok()
+}
+
+/// Atomically copy `<user_home>/.gemini/antigravity-cli/antigravity-oauth-token` into
+/// `<acp_dir>/antigravity-oauth-token` (created `0600` up-front via `create_new`, never symlinking
+/// or following symlinks) for file-token hosts running in `SystemCli` mode. When the system CLI
+/// token file is absent, removes any stale copy in `acp_dir`.
+/// Returns `true` when the destination file was created, updated, or removed.
+pub fn sync_system_login_file_into_profile(acp_dir: &Path, user_home: &Path) -> bool {
+    if acp_dir.as_os_str().is_empty()
+        || user_home.as_os_str().is_empty()
+        || !is_real_dir_no_follow(acp_dir)
+    {
+        return false;
+    }
+    let dest = acp_dir.join("antigravity-oauth-token");
+    if let Ok(meta) = std::fs::symlink_metadata(&dest)
+        && (meta.file_type().is_symlink() || !meta.is_file())
+    {
+        return false;
+    }
+    let gemini_dir = user_home.join(".gemini");
+    let source_dir = gemini_dir.join("antigravity-cli");
+    let source = source_dir.join("antigravity-oauth-token");
+    if !is_real_dir_no_follow(&gemini_dir) || !is_real_dir_no_follow(&source_dir) {
+        let absent = std::fs::symlink_metadata(&gemini_dir)
+            .err()
+            .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+            || std::fs::symlink_metadata(&source_dir)
+                .err()
+                .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+        return absent
+            && std::fs::symlink_metadata(&dest)
+                .is_ok_and(|m| !m.file_type().is_symlink() && m.is_file())
+            && std::fs::remove_file(&dest).is_ok();
+    }
+    let bytes = match read_regular_file_no_follow(&source, MAX_OAUTH_TOKEN_BYTES) {
+        Ok(Some(bytes)) => bytes,
+        Ok(None) => {
+            return std::fs::symlink_metadata(&dest)
+                .is_ok_and(|m| !m.file_type().is_symlink() && m.is_file())
+                && std::fs::remove_file(&dest).is_ok();
+        }
+        Err(()) => return false,
+    };
+    if !serde_json::from_slice::<Value>(&bytes)
+        .ok()
+        .is_some_and(|v| v.is_object())
+    {
+        return false;
+    }
+    if let Ok(Some(existing)) = read_regular_file_no_follow(&dest, MAX_OAUTH_TOKEN_BYTES)
+        && existing == bytes
+    {
+        return false;
+    }
+    write_atomic_private_file(acp_dir, "antigravity-oauth-token", &bytes)
+}
+
+/// Account identity reported by `agy login --status`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AntigravityLoginStatus {
+    pub email: Option<String>,
+    pub plan: Option<String>,
+}
+
+/// Parse stdout/stderr from `agy login --status` (e.g. `Signed in as user@example.com (Google AI Pro).`
+/// or `Signed in as Pay-as-you-go.`). Returns `None` when not signed in or unrecognized.
+pub fn parse_login_status_output(output: &str) -> Option<AntigravityLoginStatus> {
+    for raw_line in output.lines() {
+        let line = raw_line.trim();
+        let Some(rest) = line.strip_prefix("Signed in as ") else {
+            continue;
+        };
+        let rest = rest.trim().trim_end_matches('.').trim();
+        if rest.is_empty() {
+            continue;
+        }
+        let (identity, plan) = if let Some(without_close) = rest.strip_suffix(')')
+            && let Some((left, right)) = without_close.rsplit_once(" (")
+        {
+            let right = right.trim();
+            (left.trim(), (!right.is_empty()).then(|| right.to_owned()))
+        } else {
+            (rest, None)
+        };
+        if identity.is_empty() {
+            continue;
+        }
+        let looks_like_email = identity.contains('@')
+            && !identity.chars().any(char::is_whitespace)
+            && identity.len() <= 320;
+        return Some(if looks_like_email {
+            AntigravityLoginStatus {
+                email: Some(identity.to_owned()),
+                plan,
+            }
+        } else {
+            AntigravityLoginStatus {
+                email: None,
+                plan: Some(identity.to_owned()),
+            }
+        });
+    }
+    None
 }
 
 /// v1 `buildAntigravityAcpSpawnInput` arguments (:524-539): the `agy` CLI serves ACP through
@@ -1006,5 +1318,192 @@ mod tests {
         assert!(!legacy.exists());
         assert!(!state.exists());
         assert!(keep.exists());
+    }
+
+    #[test]
+    fn system_cli_storage_omits_file_storage_overrides_and_keeps_isolated_for_non_google_or_extra()
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = AntigravityProfile::new(dir.path(), String::new());
+        let base_env = HashMap::from([
+            ("AGY_CLI_FORCE_FILE_TOKEN_STORAGE".into(), "1".into()),
+            ("GEMINI_API_KEY".into(), "leaked".into()),
+        ]);
+        let system_oauth = AntigravityAuthConfig {
+            auth_method: AntigravityAuthMethod::OauthPersonal,
+            credential_storage: AntigravityCredentialStorage::SystemCli,
+            ..Default::default()
+        };
+        assert_eq!(
+            system_oauth.effective_storage(true, true),
+            AntigravityCredentialStorage::SystemCli
+        );
+        // Extra accounts and managed harness runtimes always stay isolated.
+        assert_eq!(
+            system_oauth.effective_storage(false, true),
+            AntigravityCredentialStorage::IsolatedProfile
+        );
+        assert_eq!(
+            system_oauth.effective_storage(true, false),
+            AntigravityCredentialStorage::IsolatedProfile
+        );
+        let api_key = AntigravityAuthConfig {
+            auth_method: AntigravityAuthMethod::GeminiApiKey,
+            api_key: "AIza-test".into(),
+            credential_storage: AntigravityCredentialStorage::SystemCli,
+            ..Default::default()
+        };
+        assert_eq!(
+            api_key.effective_storage(true, true),
+            AntigravityCredentialStorage::IsolatedProfile
+        );
+
+        let env = antigravity_environment(&profile, &base_env, &system_oauth, None);
+        let set: HashMap<_, _> = env.set.into_iter().collect();
+        assert!(
+            !set.contains_key("AGY_CLI_FORCE_FILE_TOKEN_STORAGE"),
+            "SystemCli must share OS keyring instead of forcing file token storage"
+        );
+        assert!(!set.contains_key("AGY_ACP_FORCE_FILE_STORAGE"));
+        assert!(!set.contains_key("SSH_CONNECTION"));
+        assert!(
+            env.remove
+                .iter()
+                .any(|k| k == "AGY_CLI_FORCE_FILE_TOKEN_STORAGE")
+        );
+    }
+
+    #[test]
+    fn clear_stale_override_auth_state_removes_only_non_google_overrides_and_ignores_symlinks() {
+        let dir = tempfile::tempdir().unwrap();
+        let acp_dir = dir.path().join("antigravity-acp");
+        let cache = acp_dir.join("cache");
+        std::fs::create_dir_all(&cache).unwrap();
+        let state = cache.join("acp-auth-state.json");
+
+        std::fs::write(&state, r#"{"methodId":"gemini-api-key"}"#).unwrap();
+        assert!(clear_stale_override_auth_state(&acp_dir));
+        assert!(!state.exists());
+
+        std::fs::write(&state, r#"{"methodId":"agent-platform"}"#).unwrap();
+        assert!(clear_stale_override_auth_state(&acp_dir));
+        assert!(!state.exists());
+
+        std::fs::write(&state, r#"{"methodId":"oauth-personal"}"#).unwrap();
+        assert!(!clear_stale_override_auth_state(&acp_dir));
+        assert!(state.exists());
+
+        #[cfg(unix)]
+        {
+            std::fs::remove_file(&state).unwrap();
+            let outside = dir.path().join("outside.json");
+            std::fs::write(&outside, r#"{"methodId":"gemini-api-key"}"#).unwrap();
+            std::os::unix::fs::symlink(&outside, &state).unwrap();
+            assert!(!clear_stale_override_auth_state(&acp_dir));
+            assert!(outside.exists());
+        }
+    }
+
+    #[test]
+    fn parse_login_status_output_reads_email_and_plan_cleanly() {
+        let with_plan =
+            parse_login_status_output("Signed in as alice@example.com (Google AI Pro).\n")
+                .expect("signed in with plan");
+        assert_eq!(with_plan.email.as_deref(), Some("alice@example.com"));
+        assert_eq!(with_plan.plan.as_deref(), Some("Google AI Pro"));
+
+        let email_only =
+            parse_login_status_output("Signed in as bob@corp.example.\n").expect("email only");
+        assert_eq!(email_only.email.as_deref(), Some("bob@corp.example"));
+        assert_eq!(email_only.plan, None);
+
+        let payg = parse_login_status_output("Signed in as Pay-as-you-go.\n").expect("payg");
+        assert_eq!(payg.email, None);
+        assert_eq!(payg.plan.as_deref(), Some("Pay-as-you-go"));
+
+        assert_eq!(
+            parse_login_status_output("Error: not signed in; run 'agy login' to sign in"),
+            None
+        );
+    }
+
+    #[test]
+    fn sync_system_login_file_into_profile_copies_atomically_and_removes_when_signed_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let user_home = dir.path().join("user");
+        let source_dir = user_home.join(".gemini").join("antigravity-cli");
+        std::fs::create_dir_all(&source_dir).unwrap();
+        let profile = dir.path().join("profile");
+        let acp_dir = profile.join("antigravity-acp");
+        std::fs::create_dir_all(&acp_dir).unwrap();
+
+        let source = source_dir.join("antigravity-oauth-token");
+        let dest = acp_dir.join("antigravity-oauth-token");
+        std::fs::write(&source, r#"{"access_token":"tok-a"}"#).unwrap();
+        assert!(sync_system_login_file_into_profile(&acp_dir, &user_home));
+        assert_eq!(
+            std::fs::read_to_string(&dest).unwrap(),
+            r#"{"access_token":"tok-a"}"#
+        );
+        assert!(!dest.symlink_metadata().unwrap().file_type().is_symlink());
+
+        // Switching account updates the copy atomically.
+        std::fs::write(&source, r#"{"access_token":"tok-b"}"#).unwrap();
+        assert!(sync_system_login_file_into_profile(&acp_dir, &user_home));
+        assert_eq!(
+            std::fs::read_to_string(&dest).unwrap(),
+            r#"{"access_token":"tok-b"}"#
+        );
+
+        // Removing the system token clears the stale copy.
+        std::fs::remove_file(&source).unwrap();
+        assert!(sync_system_login_file_into_profile(&acp_dir, &user_home));
+        assert!(!dest.exists());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            // Re-sync writes a 0600 regular file and ignores a symlink planted at the old
+            // predictable temp path; concurrent callers succeed without clobbering each other.
+            let trap_target = dir.path().join("trap.txt");
+            std::fs::write(&trap_target, "untouched").unwrap();
+            let predictable = acp_dir.join(format!(
+                ".antigravity-oauth-token.tmp.{}",
+                std::process::id()
+            ));
+            std::os::unix::fs::symlink(&trap_target, &predictable).unwrap();
+            std::fs::write(&source, r#"{"access_token":"tok-c"}"#).unwrap();
+
+            let handles: Vec<_> = (0..4)
+                .map(|_| {
+                    let acp = acp_dir.clone();
+                    let home = user_home.clone();
+                    std::thread::spawn(move || sync_system_login_file_into_profile(&acp, &home))
+                })
+                .collect();
+            for handle in handles {
+                let _ = handle.join().unwrap();
+            }
+            assert_eq!(std::fs::read_to_string(&trap_target).unwrap(), "untouched");
+            assert_eq!(
+                std::fs::read_to_string(&dest).unwrap(),
+                r#"{"access_token":"tok-c"}"#
+            );
+            let mode = std::fs::symlink_metadata(&dest)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600);
+
+            // Symlink at source is refused and does not delete existing dest.
+            std::fs::remove_file(&source).unwrap();
+            std::os::unix::fs::symlink(&trap_target, &source).unwrap();
+            assert!(!sync_system_login_file_into_profile(&acp_dir, &user_home));
+            assert_eq!(
+                std::fs::read_to_string(&dest).unwrap(),
+                r#"{"access_token":"tok-c"}"#
+            );
+        }
     }
 }

@@ -1,6 +1,6 @@
 import type { UsageLedgerBucket } from "@goat2/contracts-rs";
 import type { UsageProviderKind } from "@goat/contracts";
-import type { DailyTotals } from "@goat/shared/usageMerge";
+import type { DailyTotals } from "./dailyTotals.ts";
 import { PROVIDER_ORDER } from "./drivers.ts";
 
 export type UsageLedgerRange = "today" | "7d" | "30d" | "90d" | "all";

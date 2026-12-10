@@ -1,0 +1,71 @@
+{
+  "name": "pr.request_reviewers rate-limit",
+  "provider": "github",
+  "rpc": {
+    "method": "pr.request_reviewers",
+    "params": {
+      "cwd": "/synthetic",
+      "host": "github.com",
+      "repository": "acme/web",
+      "number": 7,
+      "reviewers": [
+        {
+          "id": "alice",
+          "kind": "user"
+        },
+        {
+          "id": "team",
+          "kind": "team"
+        }
+      ],
+      "requested": true
+    },
+    "error": "transport"
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "POST",
+        "path": "/repos/acme/web/pulls/7/requested_reviewers",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "application/vnd.github+json",
+          "x-github-api-version": "2022-11-28",
+          "content-type": "application/json"
+        },
+        "json": {
+          "reviewers": [
+            "alice"
+          ],
+          "team_reviewers": [
+            "team"
+          ]
+        }
+      },
+      "response": {
+        "status": 403,
+        "headers": [
+          [
+            "x-ratelimit-resource",
+            "core"
+          ],
+          [
+            "x-ratelimit-limit",
+            "5000"
+          ],
+          [
+            "x-ratelimit-remaining",
+            "0"
+          ],
+          [
+            "x-ratelimit-reset",
+            "1796950800"
+          ]
+        ],
+        "json": {
+          "message": "API rate limit exceeded"
+        }
+      }
+    }
+  ]
+}

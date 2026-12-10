@@ -11,6 +11,11 @@ import { useSafeGT } from "../../i18n/safeGT";
 const MASKED_DISPLAY = "••••••••••••";
 const COPY_FEEDBACK_MS = 1800;
 
+// Module-level so the React Compiler can lower the component (it cannot lower import() expressions).
+function loadCopyModules() {
+  return Promise.all([import("expo-clipboard"), import("expo-haptics")]);
+}
+
 export interface ProtectedSecretValueProps {
   readonly value: string;
   readonly label?: string;
@@ -37,7 +42,9 @@ export function ProtectedSecretValue(props: ProtectedSecretValueProps) {
   const copyInFlightRef = useRef(false);
   const mountedRef = useRef(true);
   const liveStateRef = useRef({ active, armed: revealMeta.armed, value: props.value });
-  liveStateRef.current = { active, armed: revealMeta.armed, value: props.value };
+  useEffect(() => {
+    liveStateRef.current = { active, armed: revealMeta.armed, value: props.value };
+  }, [active, revealMeta.armed, props.value]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -55,11 +62,8 @@ export function ProtectedSecretValue(props: ProtectedSecretValueProps) {
     if (copyDisabled || copyInFlightRef.current) return;
     const snapshot = props.value;
     copyInFlightRef.current = true;
-    try {
-      const [Clipboard, Haptics] = await Promise.all([
-        import("expo-clipboard"),
-        import("expo-haptics"),
-      ]);
+    const copySnapshot = async () => {
+      const [Clipboard, Haptics] = await loadCopyModules();
       const current = liveStateRef.current;
       if (!mountedRef.current || !current.active || !current.armed || current.value !== snapshot) {
         return;
@@ -73,11 +77,10 @@ export function ProtectedSecretValue(props: ProtectedSecretValueProps) {
         if (mountedRef.current) setCopied(false);
         copyTimerRef.current = null;
       }, COPY_FEEDBACK_MS);
-    } catch {
-      // Clipboard write unavailable or refused.
-    } finally {
-      copyInFlightRef.current = false;
-    }
+    };
+    // Clipboard write unavailable or refused: swallow, then always release the in-flight guard.
+    await copySnapshot().catch(() => {});
+    copyInFlightRef.current = false;
   };
 
   return (

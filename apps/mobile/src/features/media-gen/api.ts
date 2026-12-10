@@ -22,11 +22,13 @@ async function requestMediaJson<T>(
   method: "GET" | "POST",
   body: unknown | undefined,
   fetchFn: MobileMediaPenFetchFn = penAwareFetch,
+  signal?: AbortSignal,
 ): Promise<T> {
   const res = await fetchFn(
     mediaEndpointUrl(path),
     {
       method,
+      ...(signal ? { signal } : {}),
       headers:
         body !== undefined
           ? { Accept: "application/json", "Content-Type": "application/json" }
@@ -59,6 +61,7 @@ async function requestMediaJson<T>(
 export function fetchMobileMediaCapabilities(
   target: Goat2PenConnectionTarget,
   fetchFn: MobileMediaPenFetchFn = penAwareFetch,
+  signal?: AbortSignal,
 ): Promise<MediaCapabilitiesResponse> {
   return requestMediaJson<MediaCapabilitiesResponse>(
     target,
@@ -66,6 +69,7 @@ export function fetchMobileMediaCapabilities(
     "GET",
     undefined,
     fetchFn,
+    signal,
   );
 }
 
@@ -74,6 +78,7 @@ export function generateMobileImage(
   threadId: string,
   args: MediaGenerateImageArgs,
   fetchFn: MobileMediaPenFetchFn = penAwareFetch,
+  signal?: AbortSignal,
 ): Promise<MediaGenerationResult> {
   return requestMediaJson<MediaGenerationResult>(
     target,
@@ -81,6 +86,7 @@ export function generateMobileImage(
     "POST",
     { threadId, ...args },
     fetchFn,
+    signal,
   );
 }
 
@@ -89,6 +95,7 @@ export function editMobileImage(
   threadId: string,
   args: MediaEditImageArgs,
   fetchFn: MobileMediaPenFetchFn = penAwareFetch,
+  signal?: AbortSignal,
 ): Promise<MediaGenerationResult> {
   return requestMediaJson<MediaGenerationResult>(
     target,
@@ -96,6 +103,7 @@ export function editMobileImage(
     "POST",
     { threadId, ...args },
     fetchFn,
+    signal,
   );
 }
 
@@ -104,6 +112,7 @@ export function generateMobileVideo(
   threadId: string,
   args: MediaGenerateVideoArgs,
   fetchFn: MobileMediaPenFetchFn = penAwareFetch,
+  signal?: AbortSignal,
 ): Promise<MediaGenerationResult> {
   return requestMediaJson<MediaGenerationResult>(
     target,
@@ -111,5 +120,6 @@ export function generateMobileVideo(
     "POST",
     { threadId, ...args },
     fetchFn,
+    signal,
   );
 }

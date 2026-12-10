@@ -23,6 +23,7 @@ import { scopeThreadRef, scopedThreadKey } from "../environment/scoped.ts";
 import { foldLaunchedThreads, type LaunchFoldThread } from "./launchFold.ts";
 import { threadRuntimeIsActive, type EnvironmentThreadShell } from "./models.ts";
 import { findRemoteShell, presentRemoteLaunches } from "./remoteLaunches.ts";
+import type { FleetAgentOf, FleetMachineOf } from "@goat2/client/fleet-rows";
 import { isRunStartHeld } from "./threadListPriority.ts";
 
 /**
@@ -407,51 +408,18 @@ export function createFleetSummaryAtom(input: {
   }).pipe(Atom.withLabel("fleet-summary"));
 }
 
-export type FleetMachineKind = "environment" | "ssh" | "cloud";
-
-export interface FleetAgent {
-  /**
-   * Provider instance id, or "unknown" for work a dispatcher reported. On a machine several
-   * servers share, an instance that differs from the holding server's instance of that id is
-   * keyed by its own environment too.
-   */
-  readonly key: string;
-  readonly label: string;
-  /** The provider's driver, for its logo; null when unknown. */
-  readonly driver: ProviderDriverKind | null;
-  readonly running: number;
-  readonly attention: number;
-  readonly reported: number;
+/** The contract types v1's Fleet rows carry; the row shapes moved to @goat2/client (Cut 2B). */
+interface V1FleetMachineFields {
+  readonly environmentId: EnvironmentId;
+  readonly driver: ProviderDriverKind;
+  readonly os: ExecutionEnvironmentPlatformOs;
+  readonly machineKind: EnvironmentMachineKind;
+  readonly boat: BoatMachineIdentity;
 }
 
-export interface FleetMachine {
-  readonly id: string;
-  readonly label: string;
-  readonly subtitle: string | null;
-  /** Routing source, when the subtitle describes a route rather than a machine name. */
-  readonly viaLabel?: string | null;
-  readonly kind: FleetMachineKind;
-  /** Host OS and hardware shape, known for connected environments only. */
-  readonly os: ExecutionEnvironmentPlatformOs | null;
-  readonly machineKind: EnvironmentMachineKind | null;
-  readonly environmentId: EnvironmentId | null;
-  /** An SSH or cloud host a dispatcher reported, by the alias that dispatcher reaches it through. */
-  readonly sshHost: { readonly via: EnvironmentId; readonly alias: string } | null;
-  /** Every dispatcher alias that named this machine, so host readings under them are its own. */
-  readonly reportedAliases: ReadonlyArray<{ readonly via: EnvironmentId; readonly alias: string }>;
-  /** Set when the host is a Boat machine, from a server's record or else its reserved alias. */
-  readonly boat: BoatMachineIdentity | null;
-  /**
-   * A GOAT server this client is connected to. Only these count as Fleet machines, as on the
-   * rail: a saved server that does not answer, or an SSH or cloud host a dispatcher reported,
-   * is drawn and listed but not counted.
-   */
-  readonly answering: boolean;
-  readonly running: number;
-  readonly attention: number;
-  readonly reported: number;
-  readonly agents: ReadonlyArray<FleetAgent>;
-}
+export type { FleetMachineKind } from "@goat2/client/fleet-rows";
+export type FleetAgent = FleetAgentOf<V1FleetMachineFields>;
+export type FleetMachine = FleetMachineOf<V1FleetMachineFields>;
 
 export interface FleetThread {
   readonly key: string;

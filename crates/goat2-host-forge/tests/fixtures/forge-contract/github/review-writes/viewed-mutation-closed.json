@@ -1,0 +1,120 @@
+{
+  "name": "viewed mutation connection lost",
+  "provider": "github",
+  "rpc": {
+    "method": "pr.set_file_viewed",
+    "params": {
+      "cwd": "/synthetic",
+      "host": "github.com",
+      "repository": "acme/web",
+      "number": 7,
+      "path": "src/a.ts",
+      "viewed": true
+    },
+    "error": "transport"
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "POST",
+        "path": "/graphql",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "application/graphql-response+json, application/json",
+          "x-github-api-version": "2022-11-28",
+          "content-type": "application/json"
+        },
+        "json": {
+          "query": "query PullRequestFilesViewed($owner:String!$name:String!$number:Int!$after:String){goatRateLimit:rateLimit{cost} repository(owner:$owner name:$name){pullRequest(number:$number){files(first:100 after:$after){pageInfo{hasNextPage endCursor}nodes{path viewerViewedState}}}}}",
+          "operationName": "PullRequestFilesViewed",
+          "variables": {
+            "owner": "acme",
+            "name": "web",
+            "number": 7
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "data": {
+            "repository": {
+              "pullRequest": {
+                "files": {
+                  "nodes": [
+                    {
+                      "path": "src/a.ts",
+                      "viewerViewedState": "UNVIEWED"
+                    }
+                  ],
+                  "pageInfo": {
+                    "hasNextPage": false,
+                    "endCursor": null
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/graphql",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "application/graphql-response+json, application/json",
+          "x-github-api-version": "2022-11-28",
+          "content-type": "application/json"
+        },
+        "json": {
+          "query": "query PullRequestNodeId($owner:String!$name:String!$number:Int!){goatRateLimit:rateLimit{cost} repository(owner:$owner name:$name){pullRequest(number:$number){id}}}",
+          "operationName": "PullRequestNodeId",
+          "variables": {
+            "owner": "acme",
+            "name": "web",
+            "number": 7
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "data": {
+            "repository": {
+              "pullRequest": {
+                "id": "PR_1"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/graphql",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "application/graphql-response+json, application/json",
+          "x-github-api-version": "2022-11-28",
+          "content-type": "application/json"
+        },
+        "json": {
+          "query": "mutation SetFileViewed($_0_pullRequestId:ID!$_0_path:String!$_0_viewed:Boolean!){_0_markFileAsViewed:markFileAsViewed(input:{pullRequestId:$_0_pullRequestId path:$_0_path})@include(if:$_0_viewed){clientMutationId}_0_unmarkFileAsViewed:unmarkFileAsViewed(input:{pullRequestId:$_0_pullRequestId path:$_0_path})@skip(if:$_0_viewed){clientMutationId}}",
+          "operationName": "SetFileViewed",
+          "variables": {
+            "_0_pullRequestId": "PR_1",
+            "_0_path": "src/a.ts",
+            "_0_viewed": true
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "action": "close"
+      }
+    }
+  ]
+}

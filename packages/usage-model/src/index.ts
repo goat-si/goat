@@ -1,3 +1,4 @@
+export * from "./dailyTotals.ts";
 export * from "./drivers.ts";
 export * from "./ledger.ts";
 export * from "./limits.ts";

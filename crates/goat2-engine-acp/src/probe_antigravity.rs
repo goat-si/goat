@@ -35,6 +35,8 @@ pub const AUTH_UNCHECKED_MESSAGE: &str =
     "Antigravity is installed. Google account access is not checked yet.";
 /// v1 AntigravityProvider.ts:51.
 pub const HEALTH_CHECK_TIMEOUT_MS: u64 = 90_000;
+/// Maximum wait for `agy login --status` during provider probe / post-login verification.
+pub const LOGIN_STATUS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// The Antigravity credential settings a probe checks (v1 `AntigravityAuthConfig`); the key itself
 /// stays with the host.
@@ -708,6 +710,81 @@ pub(crate) fn runtime_and_command(
     Ok((runtime, command))
 }
 
+/// Query `agy [cli_scope_args] login --status` to observe the active Google account identity
+/// (email/plan) and detect external `agy login` / `agy logout` transitions without spawning a full
+/// ACP runtime. Returns `true` when the observed identity or signed-in state changed.
+pub async fn probe_antigravity_login_status(
+    factory: &AcpEngineFactory,
+    config: &ProbeConfig,
+    timeout: std::time::Duration,
+) -> bool {
+    if !config.enabled {
+        return false;
+    }
+    let method = match factory.flavor().auth_policy() {
+        AuthPolicy::Eager { method_id } => method_id,
+        AuthPolicy::OnRequired { method_id } => {
+            method_id.unwrap_or_else(|| "oauth-personal".into())
+        }
+    };
+    if !matches!(method.as_str(), "oauth-personal" | "oauth-business") {
+        return false;
+    }
+    let Some(accounts) = factory.flavor().antigravity_accounts() else {
+        return false;
+    };
+    let profile = factory.flavor().account_profile();
+    if profile.as_os_str().is_empty() {
+        return false;
+    }
+    let Ok((runtime, command)) = runtime_and_command(factory, config) else {
+        return false;
+    };
+    if runtime.managed
+        || crate::agents::antigravity::AntigravityInstallation::external(runtime.executable.clone())
+            .harness_path
+            .is_some()
+    {
+        return false;
+    }
+    let storage = factory.flavor().antigravity_credential_storage();
+    let (_, mut env) = super::support::command_environments(&command);
+    if storage == crate::agents::antigravity_auth::AntigravityCredentialStorage::SystemCli {
+        env.remove("GEMINI_HOME");
+    }
+    let mut args =
+        crate::agents::antigravity_auth::cli_scope_args(Some(profile.as_path()), storage);
+    args.push("login".to_owned());
+    args.push("--status".to_owned());
+    let cwd = profile.is_dir().then_some(profile.as_path());
+    let Ok(Some(result)) =
+        super::support::spawn_and_collect(&runtime.executable, &args, &env, cwd, timeout).await
+    else {
+        return false;
+    };
+    let combined = format!("{}\n{}", result.stdout, result.stderr);
+    if result.code == 0 {
+        if let Some(status) = crate::agents::antigravity_auth::parse_login_status_output(&combined)
+        {
+            return accounts.observe_cli_login_status(&profile, status);
+        }
+        return false;
+    }
+    let lower = combined.to_ascii_lowercase();
+    let signed_out = lower.contains("not signed in") || lower.contains("not logged in");
+    if signed_out {
+        let was_signed_out = matches!(
+            accounts.observed(&profile),
+            Some(ObservedAccount::SignedOut)
+        );
+        if !was_signed_out {
+            accounts.sign_in_required(&profile);
+            return true;
+        }
+    }
+    false
+}
+
 /// v1 `checkAntigravityProvider` (AntigravityProvider.ts:388-475) and `applyCheck` (:428-466).
 /// The probe itself resolves the runtime and never starts it; what it shows about the account
 /// and models comes from the sessions of this profile (threads, or the catalog check this probe
@@ -827,34 +904,42 @@ pub fn check_antigravity_provider_with(
             models,
             version,
             can_logout,
-        }) => ProviderProbeResult {
-            version: version.or(known_version),
-            models,
-            slash_commands: Some(
-                factory
-                    .flavor()
-                    .antigravity_accounts()
-                    .map(|accounts| accounts.commands(&factory.flavor().account_profile()))
-                    .unwrap_or_default(),
-            ),
-            auth: ServerProviderAuth {
-                auth_type: Some(method.clone()),
-                source: Some(if uses_credentials {
-                    if method == "agent-platform" {
-                        goat2_contracts::ProviderAuthSource::CloudIam
+            email,
+            plan,
+        }) => {
+            let effective_label = plan
+                .filter(|p| !p.eq_ignore_ascii_case("Google OAuth"))
+                .unwrap_or_else(|| label.to_owned());
+            ProviderProbeResult {
+                version: version.or(known_version),
+                models,
+                slash_commands: Some(
+                    factory
+                        .flavor()
+                        .antigravity_accounts()
+                        .map(|accounts| accounts.commands(&factory.flavor().account_profile()))
+                        .unwrap_or_default(),
+                ),
+                auth: ServerProviderAuth {
+                    auth_type: Some(method.clone()),
+                    source: Some(if uses_credentials {
+                        if method == "agent-platform" {
+                            goat2_contracts::ProviderAuthSource::CloudIam
+                        } else {
+                            goat2_contracts::ProviderAuthSource::ByokApiKey
+                        }
                     } else {
-                        goat2_contracts::ProviderAuthSource::ByokApiKey
-                    }
-                } else {
-                    goat2_contracts::ProviderAuthSource::SubscriptionOauth
-                }),
-                label: Some(label.into()),
-                can_logout: Some(can_logout && !uses_credentials),
-                ..auth_status(ServerProviderAuthStatus::Authenticated)
-            },
-            message: None,
-            ..result(true, binary_path, ServerProviderState::Ready, String::new())
-        },
+                        goat2_contracts::ProviderAuthSource::SubscriptionOauth
+                    }),
+                    label: Some(effective_label),
+                    email,
+                    can_logout: Some(can_logout && !uses_credentials),
+                    ..auth_status(ServerProviderAuthStatus::Authenticated)
+                },
+                message: None,
+                ..result(true, binary_path, ServerProviderState::Ready, String::new())
+            }
+        }
         // v1 markSignedOut: the method and label only for a credentials method.
         Some(ObservedAccount::SignedOut) => ProviderProbeResult {
             version: known_version,

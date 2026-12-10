@@ -1,0 +1,46 @@
+{
+  "name": "repository parent parent",
+  "provider": "github",
+  "rpc": {
+    "method": "repository.parent",
+    "params": {
+      "cwd": "/synthetic",
+      "host": "github.com",
+      "repository": "acme/web"
+    },
+    "result": {
+      "repository": "acme/web",
+      "parent": "upstream/web"
+    }
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "/repos/acme/web",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "application/vnd.github+json",
+          "x-github-api-version": "2022-11-28"
+        },
+        "absentHeaders": [
+          "if-none-match"
+        ]
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "full_name": "acme/web",
+          "fork": true,
+          "parent": {
+            "full_name": "upstream/web",
+            "name": "web",
+            "owner": {
+              "login": "upstream"
+            }
+          }
+        }
+      }
+    }
+  ]
+}

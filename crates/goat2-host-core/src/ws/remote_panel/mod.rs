@@ -173,6 +173,7 @@ pub(crate) async fn execute_peer_panel_frame(
         | ClientFrame::GitCheckoutBranch { .. }
         | ClientFrame::GitPreparePullRequestThread { .. }
         | ClientFrame::GitInit { .. }
+        | ClientFrame::GitApplyPatch { .. }
         | ClientFrame::PublishRepository { .. }
         | ClientFrame::GitDeleteBranch { .. }
         | ClientFrame::LinkThreadPullRequest { .. }
@@ -991,9 +992,14 @@ async fn execute_forge_panel(
         | ClientFrame::GitCheckoutBranch { .. }
         | ClientFrame::GitPreparePullRequestThread { .. }
         | ClientFrame::GitInit { .. }
+        | ClientFrame::GitApplyPatch { .. }
         | ClientFrame::PublishRepository { .. }
         | ClientFrame::GitDeleteBranch { .. }) => {
-            let cwd_str = match &frame {
+            // The pull request checkout checks the Git boundary in its durable command handler, after
+            // its reservation is persisted; other panel writes check it here.
+            let checks_boundary =
+                !matches!(&frame, ClientFrame::GitPreparePullRequestThread { .. });
+            let cwd = match &mut frame {
                 ClientFrame::GitPull { cwd, .. }
                 | ClientFrame::GitRunAction { cwd, .. }
                 | ClientFrame::IssueWrite { cwd, .. }
@@ -1014,47 +1020,25 @@ async fn execute_forge_panel(
                 | ClientFrame::GitCheckoutBranch { cwd, .. }
                 | ClientFrame::GitPreparePullRequestThread { cwd, .. }
                 | ClientFrame::GitInit { cwd, .. }
+                | ClientFrame::GitApplyPatch { cwd, .. }
                 | ClientFrame::PublishRepository { cwd, .. }
-                | ClientFrame::GitDeleteBranch { cwd, .. } => cwd.as_str(),
+                | ClientFrame::GitDeleteBranch { cwd, .. } => cwd,
                 _ => unreachable!(),
             };
-            let ws =
-                validate_peer_thread_cwd(host, thread_id, Some(cwd_str), WorkspaceAccess::Write)
-                    .await?
-                    .ok_or_else(|| {
-                        command_error(Reason::NotAvailable, "Thread has no workspace folder.")
-                    })?;
-            // PR checkout checks the Git boundary in its durable command handler, after its
-            // reservation is persisted. Other panel writes retain the check here.
-            if !matches!(&frame, ClientFrame::GitPreparePullRequestThread { .. }) {
+            let ws = validate_peer_thread_cwd(
+                host,
+                thread_id,
+                Some(cwd.as_str()),
+                WorkspaceAccess::Write,
+            )
+            .await?
+            .ok_or_else(|| {
+                command_error(Reason::NotAvailable, "Thread has no workspace folder.")
+            })?;
+            if checks_boundary {
                 validate_peer_git_repo_boundary(&ws).await?;
             }
-            let canonical = canonical_project_text(&ws.canonical_cwd)?;
-            match &mut frame {
-                ClientFrame::GitPull { cwd, .. }
-                | ClientFrame::GitRunAction { cwd, .. }
-                | ClientFrame::IssueWrite { cwd, .. }
-                | ClientFrame::PullRequestRunAction { cwd, .. }
-                | ClientFrame::PullRequestUpdate { cwd, .. }
-                | ClientFrame::PullRequestComment { cwd, .. }
-                | ClientFrame::PullRequestUpdateComment { cwd, .. }
-                | ClientFrame::PullRequestSubmitReview { cwd, .. }
-                | ClientFrame::PullRequestReplyThread { cwd, .. }
-                | ClientFrame::PullRequestSetThreadResolution { cwd, .. }
-                | ClientFrame::PullRequestSetReaction { cwd, .. }
-                | ClientFrame::PullRequestSetFileViewed { cwd, .. }
-                | ClientFrame::PullRequestRequestReviewers { cwd, .. }
-                | ClientFrame::PullRequestSetLabels { cwd, .. }
-                | ClientFrame::PullRequestSetMilestone { cwd, .. }
-                | ClientFrame::PullRequestSetAssignees { cwd, .. }
-                | ClientFrame::GitCreateBranch { cwd, .. }
-                | ClientFrame::GitCheckoutBranch { cwd, .. }
-                | ClientFrame::GitPreparePullRequestThread { cwd, .. }
-                | ClientFrame::GitInit { cwd, .. }
-                | ClientFrame::PublishRepository { cwd, .. }
-                | ClientFrame::GitDeleteBranch { cwd, .. } => *cwd = canonical,
-                _ => unreachable!(),
-            }
+            *cwd = canonical_project_text(&ws.canonical_cwd)?;
             let value = super::remote_settings::boxed_command(host, frame).await?;
             serde_json::to_value(value).map_err(|e| command_error(Reason::Internal, e.to_string()))
         }

@@ -517,6 +517,52 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn http_disconnect_drops_pending_handler_after_request_body() {
+        use std::time::Duration;
+        struct Guard(Arc<tokio::sync::Notify>);
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                self.0.notify_one();
+            }
+        }
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let dropped = Arc::new(tokio::sync::Notify::new());
+        let app = Router::new().route(
+            "/probe",
+            post({
+                let entered = entered.clone();
+                let dropped = dropped.clone();
+                move |body: Body| async move {
+                    axum::body::to_bytes(body, 1024).await.unwrap();
+                    let _guard = Guard(dropped);
+                    entered.notify_one();
+                    std::future::pending::<()>().await;
+                    StatusCode::OK
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let client = tokio::spawn(async move {
+            reqwest::Client::new()
+                .post(format!("http://{addr}/probe"))
+                .body("{}")
+                .send()
+                .await
+        });
+        tokio::time::timeout(Duration::from_secs(5), entered.notified())
+            .await
+            .unwrap();
+        client.abort();
+        let released = tokio::time::timeout(Duration::from_secs(2), dropped.notified()).await;
+        server.abort();
+        assert!(released.is_ok(), "disconnect did not drop handler future");
+    }
+
+    #[tokio::test]
     async fn local_router_enforces_bearer_token_and_returns_capabilities() {
         let (_tmp, state) = make_state(false);
         let unauth = handle_capabilities(State(state.clone()), HeaderMap::new()).await;

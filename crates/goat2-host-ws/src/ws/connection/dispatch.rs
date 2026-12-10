@@ -465,6 +465,50 @@ pub(super) async fn dispatch(frame: ClientFrame, cx: FrameCx<'_>) {
                 },
             );
         }
+        ClientFrame::LiveViewRemoteGuard {
+            req_id,
+            client_request_id: _,
+            action,
+        } => {
+            // Only the person at this machine guards it; a phone is one of the remote viewers.
+            if phone.is_some() {
+                send(
+                    &tx,
+                    HostFrame::command_err(
+                        req_id,
+                        live_view_control_err(
+                            "not_allowed",
+                            "Only the person at this machine can pause or cut remote viewers.",
+                        ),
+                    ),
+                );
+                return;
+            }
+            // No browser live view here means no remote browser control to show or end.
+            let state = match app.host.browser_preview_frames() {
+                None => goat2_contracts::LiveViewRemoteState::default(),
+                Some(hub) => match action {
+                    goat2_contracts::LiveViewRemoteGuardAction::Status => hub.remote_state(),
+                    goat2_contracts::LiveViewRemoteGuardAction::Pause => {
+                        hub.set_remote_paused(true).await
+                    }
+                    goat2_contracts::LiveViewRemoteGuardAction::Resume => {
+                        hub.set_remote_paused(false).await
+                    }
+                    goat2_contracts::LiveViewRemoteGuardAction::Cut => hub.cut_remote(),
+                },
+            };
+            send(
+                &tx,
+                HostFrame::command_ok(
+                    req_id,
+                    goat2_contracts::CommandValue {
+                        live_view_remote: Some(Box::new(state)),
+                        ..goat2_contracts::CommandValue::default()
+                    },
+                ),
+            );
+        }
         frame => super::dispatch_rest::dispatch_rest(frame, FrameCx { app, tx, subs, push_policy, preview_sub_counts, live_view_queue, vcs_slots, relay_seq, providers_subs, dismiss_forwarder, conn_alive, conn_id, phone }).await,
     }
 }

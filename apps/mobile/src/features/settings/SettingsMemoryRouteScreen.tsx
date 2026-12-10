@@ -55,10 +55,8 @@ import {
   memoryMoveCandidateCurrent,
   memorySearchInput,
   memoryProjectScope,
-  memoryPreview,
-  memoryScopeLabel,
-  presentMemoryPage,
 } from "@goat/client-runtime/memory-browsing";
+import { memoryPreview, memoryScopeLabel, presentMemoryPage } from "@goat2/client/memory-browsing";
 import { AsyncResult } from "effect/reactivity";
 import * as Option from "effect/Option";
 import {

@@ -8,6 +8,54 @@
       "types": "./src/index.ts",
       "import": "./src/index.ts"
     },
+    "./fleet-text": {
+      "types": "./src/shared/fleetText.ts",
+      "import": "./src/shared/fleetText.ts"
+    },
+    "./fleet-layout": {
+      "types": "./src/shared/fleetLayout.ts",
+      "import": "./src/shared/fleetLayout.ts"
+    },
+    "./host-metrics": {
+      "types": "./src/shared/hostMetrics.ts",
+      "import": "./src/shared/hostMetrics.ts"
+    },
+    "./cloud-machines": {
+      "types": "./src/shared/cloudMachines.ts",
+      "import": "./src/shared/cloudMachines.ts"
+    },
+    "./fleet-connection": {
+      "types": "./src/shared/fleetConnection.ts",
+      "import": "./src/shared/fleetConnection.ts"
+    },
+    "./fleet-machine-description": {
+      "types": "./src/shared/fleetMachineDescription.ts",
+      "import": "./src/shared/fleetMachineDescription.ts"
+    },
+    "./fleet-host-health": {
+      "types": "./src/shared/fleetHostHealth.ts",
+      "import": "./src/shared/fleetHostHealth.ts"
+    },
+    "./fleet-cloud-agents": {
+      "types": "./src/shared/fleetCloudAgents.ts",
+      "import": "./src/shared/fleetCloudAgents.ts"
+    },
+    "./remote-launches": {
+      "types": "./src/shared/remoteLaunches.ts",
+      "import": "./src/shared/remoteLaunches.ts"
+    },
+    "./hub-nodes": {
+      "types": "./src/shared/hubNodes.ts",
+      "import": "./src/shared/hubNodes.ts"
+    },
+    "./hub-devices": {
+      "types": "./src/shared/hubDevices.ts",
+      "import": "./src/shared/hubDevices.ts"
+    },
+    "./hub-link-traffic": {
+      "types": "./src/shared/hubLinkTraffic.ts",
+      "import": "./src/shared/hubLinkTraffic.ts"
+    },
     "./testing": {
       "types": "./src/testing/queueTraces.ts",
       "import": "./src/testing/queueTraces.ts"
@@ -104,6 +152,10 @@
       "types": "./src/shared/diffCount.ts",
       "import": "./src/shared/diffCount.ts"
     },
+    "./hunk-patch": {
+      "types": "./src/shared/hunkPatch.ts",
+      "import": "./src/shared/hunkPatch.ts"
+    },
     "./line-counts": {
       "types": "./src/shared/lineCounts.ts",
       "import": "./src/shared/lineCounts.ts"
@@ -167,6 +219,66 @@
     "./video-mime": {
       "types": "./src/shared/video.ts",
       "import": "./src/shared/video.ts"
+    },
+    "./thread-sort": {
+      "types": "./src/shared/threadSort.ts",
+      "import": "./src/shared/threadSort.ts"
+    },
+    "./snooze-presets": {
+      "types": "./src/shared/snoozePresets.ts",
+      "import": "./src/shared/snoozePresets.ts"
+    },
+    "./theme-palettes": {
+      "types": "./src/shared/themePalettes.ts",
+      "import": "./src/shared/themePalettes.ts"
+    },
+    "./fleet-rows": {
+      "types": "./src/shared/fleetRows.ts",
+      "import": "./src/shared/fleetRows.ts"
+    },
+    "./bot-pull-request-chips": {
+      "types": "./src/shared/botPullRequestChips.ts",
+      "import": "./src/shared/botPullRequestChips.ts"
+    },
+    "./connection-phase": {
+      "types": "./src/shared/connectionPhase.ts",
+      "import": "./src/shared/connectionPhase.ts"
+    },
+    "./search-ranking": {
+      "types": "./src/shared/searchRanking.ts",
+      "import": "./src/shared/searchRanking.ts"
+    },
+    "./filesystem-browse": {
+      "types": "./src/shared/filesystemBrowse.ts",
+      "import": "./src/shared/filesystemBrowse.ts"
+    },
+    "./mcp-app": {
+      "types": "./src/shared/mcpApp.ts",
+      "import": "./src/shared/mcpApp.ts"
+    },
+    "./assistant-insights": {
+      "types": "./src/shared/assistantInsights.ts",
+      "import": "./src/shared/assistantInsights.ts"
+    },
+    "./keybinding-shortcut": {
+      "types": "./src/shared/keybindingShortcut.ts",
+      "import": "./src/shared/keybindingShortcut.ts"
+    },
+    "./thread-list-section": {
+      "types": "./src/shared/threadListSection.ts",
+      "import": "./src/shared/threadListSection.ts"
+    },
+    "./html-render": {
+      "types": "./src/shared/htmlRender.ts",
+      "import": "./src/shared/htmlRender.ts"
+    },
+    "./bot-face-head": {
+      "types": "./src/shared/botFaceHead.ts",
+      "import": "./src/shared/botFaceHead.ts"
+    },
+    "./bot-face-motion": {
+      "types": "./src/shared/botFaceMotion.ts",
+      "import": "./src/shared/botFaceMotion.ts"
     },
     "./motion": {
       "types": "./src/motion/index.ts",
@@ -271,6 +383,90 @@
     "./pairing-code": {
       "types": "./src/shared/pairingCode.ts",
       "import": "./src/shared/pairingCode.ts"
+    },
+    "./scheduled-task-run": {
+      "types": "./src/shared/scheduledTaskRun.ts",
+      "import": "./src/shared/scheduledTaskRun.ts"
+    },
+    "./scheduled-task-worktree": {
+      "types": "./src/shared/scheduledTaskWorktree.ts",
+      "import": "./src/shared/scheduledTaskWorktree.ts"
+    },
+    "./scheduled-task-time-zone": {
+      "types": "./src/shared/scheduledTaskTimeZone.ts",
+      "import": "./src/shared/scheduledTaskTimeZone.ts"
+    },
+    "./scheduled-task-webhook": {
+      "types": "./src/shared/scheduledTaskWebhook.ts",
+      "import": "./src/shared/scheduledTaskWebhook.ts"
+    },
+    "./memory-browsing": {
+      "types": "./src/shared/memoryBrowsing.ts",
+      "import": "./src/shared/memoryBrowsing.ts"
+    },
+    "./model-search": {
+      "types": "./src/shared/modelSearch.ts",
+      "import": "./src/shared/modelSearch.ts"
+    },
+    "./composer-model-mentions": {
+      "types": "./src/shared/composerModelMentions.ts",
+      "import": "./src/shared/composerModelMentions.ts"
+    },
+    "./provider-instance-ids": {
+      "types": "./src/shared/providerInstanceIds.ts",
+      "import": "./src/shared/providerInstanceIds.ts"
+    },
+    "./pull-request-checks": {
+      "types": "./src/shared/pullRequestChecks.ts",
+      "import": "./src/shared/pullRequestChecks.ts"
+    },
+    "./pull-request-reply": {
+      "types": "./src/shared/pullRequestReply.ts",
+      "import": "./src/shared/pullRequestReply.ts"
+    },
+    "./pull-request-project-filter": {
+      "types": "./src/shared/pullRequestProjectFilter.ts",
+      "import": "./src/shared/pullRequestProjectFilter.ts"
+    },
+    "./pull-request-editing": {
+      "types": "./src/shared/pullRequestEditing.ts",
+      "import": "./src/shared/pullRequestEditing.ts"
+    },
+    "./pull-request-reactions": {
+      "types": "./src/shared/pullRequestReactions.ts",
+      "import": "./src/shared/pullRequestReactions.ts"
+    },
+    "./pull-request-reviewers": {
+      "types": "./src/shared/pullRequestReviewers.ts",
+      "import": "./src/shared/pullRequestReviewers.ts"
+    },
+    "./pull-request-query": {
+      "types": "./src/shared/pullRequestQuery.ts",
+      "import": "./src/shared/pullRequestQuery.ts"
+    },
+    "./pull-request-saved-views": {
+      "types": "./src/shared/pullRequestSavedViews.ts",
+      "import": "./src/shared/pullRequestSavedViews.ts"
+    },
+    "./diff-file-order": {
+      "types": "./src/shared/diffFileOrder.ts",
+      "import": "./src/shared/diffFileOrder.ts"
+    },
+    "./review-guide-tour": {
+      "types": "./src/shared/reviewGuideTour.ts",
+      "import": "./src/shared/reviewGuideTour.ts"
+    },
+    "./git-patch-path": {
+      "types": "./src/shared/gitPatchPath.ts",
+      "import": "./src/shared/gitPatchPath.ts"
+    },
+    "./provider-update-required-models": {
+      "types": "./src/shared/providerUpdateRequiredModels.ts",
+      "import": "./src/shared/providerUpdateRequiredModels.ts"
+    },
+    "./provider-skills": {
+      "types": "./src/shared/providerSkills.ts",
+      "import": "./src/shared/providerSkills.ts"
     }
   },
   "scripts": {

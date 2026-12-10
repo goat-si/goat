@@ -1,0 +1,162 @@
+{
+  "name": "pr-list-cursor",
+  "provider": "forgejo",
+  "rpc": {
+    "method": "pr.list",
+    "params": {
+      "cwd": "/repo",
+      "host": "forgejo.example",
+      "repository": "acme/web",
+      "scopeId": "fixture-scope",
+      "state": "open",
+      "involvement": "all",
+      "limit": 1,
+      "credential": {
+        "provider": "forgejo",
+        "origin": "https://forgejo.example",
+        "account": "me",
+        "sourceFingerprint": "fixture"
+      },
+      "cursor": {
+        "delivered": 1,
+        "updatedBefore": "2026-01-01T00:00:00.000Z",
+        "seenAt": [
+          7
+        ],
+        "scopeHash": "32a87ecb8d5b68b20c2089b38114036b8ff16dbdc8cc35331c0012b4b05f552a"
+      }
+    },
+    "result": {
+      "scopeId": "fixture-scope",
+      "host": "forgejo.example",
+      "repository": "acme/web",
+      "items": [
+        {
+          "host": "forgejo.example",
+          "repository": "acme/web",
+          "number": 8,
+          "url": "https://forgejo.example/acme/web/pulls/8",
+          "state": "open",
+          "title": "Example",
+          "headBranch": "feature",
+          "baseBranch": "main",
+          "isDraft": false,
+          "updatedAt": "2026-01-01T00:00:00.000Z",
+          "syncedAt": "2026-01-01T00:00:00.000Z",
+          "labels": [],
+          "author": {
+            "login": "author",
+            "name": null,
+            "avatarUrl": null
+          },
+          "additions": 0,
+          "deletions": 0,
+          "mergeability": "unknown"
+        }
+      ],
+      "truncated": true,
+      "continues": true,
+      "nextCursor": {
+        "updatedBefore": "2026-01-01T00:00:00.000Z",
+        "delivered": 2,
+        "seenAt": [
+          7,
+          8
+        ],
+        "scopeHash": "32a87ecb8d5b68b20c2089b38114036b8ff16dbdc8cc35331c0012b4b05f552a"
+      }
+    }
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/repos/acme/web/pulls?state=open&sort=recentupdate&limit=50&page=1",
+        "headers": {
+          "authorization": "token {{token}}"
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": [],
+        "json": [
+          {
+            "number": 7,
+            "title": "Example",
+            "body": "Body",
+            "html_url": "https://forgejo.example/acme/web/pulls/7",
+            "user": {
+              "login": "author"
+            },
+            "state": "open",
+            "merged": false,
+            "head": {
+              "ref": "feature",
+              "sha": "head",
+              "repo": {
+                "full_name": "acme/web"
+              }
+            },
+            "base": {
+              "ref": "main",
+              "sha": "base",
+              "repo": {
+                "full_name": "acme/web"
+              }
+            },
+            "created_at": "2026-01-01T00:00:00Z",
+            "updated_at": "2026-01-01T00:00:00Z",
+            "closed_at": null,
+            "merged_at": null,
+            "labels": []
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/repos/acme/web/pulls?state=open&sort=recentupdate&limit=50&page=2",
+        "headers": {
+          "authorization": "token {{token}}"
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": [],
+        "json": [
+          {
+            "number": 8,
+            "title": "Example",
+            "body": "Body",
+            "html_url": "https://forgejo.example/acme/web/pulls/8",
+            "user": {
+              "login": "author"
+            },
+            "state": "open",
+            "merged": false,
+            "head": {
+              "ref": "feature",
+              "sha": "head",
+              "repo": {
+                "full_name": "acme/web"
+              }
+            },
+            "base": {
+              "ref": "main",
+              "sha": "base",
+              "repo": {
+                "full_name": "acme/web"
+              }
+            },
+            "created_at": "2026-01-01T00:00:00Z",
+            "updated_at": "2026-01-01T00:00:00Z",
+            "closed_at": null,
+            "merged_at": null,
+            "labels": []
+          }
+        ]
+      }
+    }
+  ]
+}

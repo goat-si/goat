@@ -2438,6 +2438,67 @@ async fn git_init_initializes_thread_workspace_and_requires_intent() {
 }
 
 #[tokio::test]
+async fn git_apply_patch_stages_and_reverts_one_hunk_over_the_wire() {
+    let (_root, _bare, work) = init_repo_with_origin();
+    run_git(&work, &["config", "core.autocrlf", "false"]);
+    std::fs::write(work.join("README.md"), "# initial\nkeep\n").unwrap();
+    run_git(&work, &["commit", "-am", "two lines"]);
+    std::fs::write(work.join("README.md"), "# changed\nkeep\n").unwrap();
+    let patch = "diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n@@ -1,2 +1,2 @@\n-# initial\n+# changed\n keep\n";
+    let data = tempfile::tempdir().unwrap();
+    let backend =
+        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
+    let (host, mut ws, server) = start_ws_host(data.path(), backend, MockPrDriver::new()).await;
+    let thread_id = start_thread(&host, &work).await;
+    let cwd = work.to_string_lossy().into_owned();
+    let apply = |req: &str, action: &str, thread: Option<&str>| {
+        let mut frame = json!({"type": "git_apply_patch", "reqId": req, "clientRequestId": req, "cwd": cwd, "patch": patch, "action": action});
+        if let Some(thread) = thread {
+            frame["threadId"] = json!(thread);
+        }
+        frame
+    };
+
+    // A Git write names a thread or says it means only the folder.
+    send_json(&mut ws, apply("no-intent", "stage", None)).await;
+    let denied = recv_until(&mut ws, |v| v["reqId"] == "no-intent").await;
+    assert_eq!(denied["ok"], false, "{denied}");
+    assert_eq!(run_git(&work, &["diff", "--cached"]), "");
+
+    send_json(&mut ws, apply("stage", "stage", Some(&thread_id))).await;
+    let staged = recv_until(&mut ws, |v| v["reqId"] == "stage").await;
+    assert_eq!(staged["ok"], true, "{staged}");
+    assert_eq!(
+        staged["value"]["gitApplyPatch"]["files"],
+        json!(["README.md"])
+    );
+    assert!(run_git(&work, &["diff", "--cached"]).contains("+# changed"));
+
+    send_json(&mut ws, apply("unstage", "unstage", Some(&thread_id))).await;
+    let unstaged = recv_until(&mut ws, |v| v["reqId"] == "unstage").await;
+    assert_eq!(unstaged["ok"], true, "{unstaged}");
+    assert_eq!(run_git(&work, &["diff", "--cached"]), "");
+
+    send_json(&mut ws, apply("revert", "revert", Some(&thread_id))).await;
+    let reverted = recv_until(&mut ws, |v| v["reqId"] == "revert").await;
+    assert_eq!(reverted["ok"], true, "{reverted}");
+    assert_eq!(
+        std::fs::read_to_string(work.join("README.md")).unwrap(),
+        "# initial\nkeep\n"
+    );
+
+    // The same revert again no longer applies and changes nothing.
+    send_json(&mut ws, apply("stale", "revert", Some(&thread_id))).await;
+    let stale = recv_until(&mut ws, |v| v["reqId"] == "stale").await;
+    assert_eq!(stale["error"]["reason"], "patch_does_not_apply", "{stale}");
+    assert_eq!(
+        std::fs::read_to_string(work.join("README.md")).unwrap(),
+        "# initial\nkeep\n"
+    );
+    server.abort();
+}
+
+#[tokio::test]
 async fn git_status_does_not_report_a_disappeared_folder_as_non_repo() {
     let dir = tempfile::tempdir().unwrap();
     let missing = dir.path().join("missing");

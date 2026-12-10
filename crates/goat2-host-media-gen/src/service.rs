@@ -21,7 +21,7 @@ use crate::capabilities::{
     SECRET_VERTEX_LOCATION, SECRET_VERTEX_PROJECT, SECRET_XAI_API_KEY, build_capabilities,
 };
 use crate::error::MediaGenError;
-use crate::idempotency::IdempotencyCache;
+use crate::idempotency::{Begin, IdempotencyCache};
 use crate::imaging;
 use crate::inputs::{InputRoots, read_image_input, read_video_input, sha256_hex};
 use crate::providers::{ProviderEndpoints, google, openai, xai};
@@ -30,7 +30,7 @@ use crate::validate::{
     ValidatedImageRequest, validate_edit_image, validate_generate_image, validate_generate_video,
 };
 
-const MAX_CONCURRENT_IMAGE_JOBS: usize = 4;
+pub(crate) const MAX_CONCURRENT_IMAGE_JOBS: usize = 4;
 const MAX_CONCURRENT_VIDEO_JOBS: usize = 2;
 
 /// Validate that a `ThreadId` is a safe single path segment (matches `AssetService` confinement).
@@ -190,11 +190,14 @@ impl MediaGenService {
             .filter(|k| !k.trim().is_empty())
             .map(|k| format!("{}:generate_video:{}", ctx.thread_id.as_str(), k.trim()));
         let fingerprint = IdempotencyCache::fingerprint(&json!(args));
-        if let Some(key) = &cache_key
-            && let Some(cached) = self.idempotency.lookup(key, &fingerprint)?
-        {
-            return Ok(cached);
-        }
+        let reservation = if let Some(key) = &cache_key {
+            match self.idempotency.begin(key, &fingerprint).await? {
+                Begin::Cached(result) => return Ok(*result),
+                Begin::Reserved(guard) => Some(guard),
+            }
+        } else {
+            None
+        };
 
         let roots = self.input_roots(ctx);
         let first_frame = match &validated.image_path {
@@ -315,8 +318,8 @@ impl MediaGenService {
             validated.output_path.as_deref(),
             output,
         )?;
-        if let Some(key) = cache_key {
-            self.idempotency.store(key, fingerprint, result.clone());
+        if let Some(guard) = reservation {
+            guard.complete(result.clone());
         }
         Ok(result)
     }
@@ -361,11 +364,14 @@ impl MediaGenService {
             )
         });
         let fingerprint = IdempotencyCache::fingerprint(raw_payload);
-        if let Some(key) = &cache_key
-            && let Some(cached) = self.idempotency.lookup(key, &fingerprint)?
-        {
-            return Ok(cached);
-        }
+        let reservation = if let Some(key) = &cache_key {
+            match self.idempotency.begin(key, &fingerprint).await? {
+                Begin::Cached(result) => return Ok(*result),
+                Begin::Reserved(guard) => Some(guard),
+            }
+        } else {
+            None
+        };
 
         let roots = self.input_roots(ctx);
         let mut references = Vec::with_capacity(validated.reference_images.len());
@@ -445,8 +451,8 @@ impl MediaGenService {
             validated.output_path.as_deref(),
             output,
         )?;
-        if let Some(key) = cache_key {
-            self.idempotency.store(key, fingerprint, result.clone());
+        if let Some(guard) = reservation {
+            guard.complete(result.clone());
         }
         Ok(result)
     }

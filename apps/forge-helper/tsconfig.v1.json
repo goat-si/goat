@@ -26,9 +26,6 @@
       "@goat/client-runtime/clock": [
         "../../packages/v1/client-runtime/src/clock.ts"
       ],
-      "@goat/client-runtime/connection": [
-        "../../apps/web/src/v1/seam/packages/client-runtime/src/connection/index.ts"
-      ],
       "@goat/client-runtime/device/duo-control": [
         "../../packages/v1/client-runtime/src/device/duoControl.ts"
       ],
@@ -568,9 +565,6 @@
       ],
       "@goat/shared/searchRanking": [
         "../../packages/v1/shared/src/searchRanking.ts"
-      ],
-      "@goat/shared/semver": [
-        "../../packages/v1/shared/src/semver.ts"
       ],
       "@goat/shared/serverSettings": [
         "../../packages/v1/shared/src/serverSettings.ts"

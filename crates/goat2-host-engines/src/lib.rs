@@ -8,7 +8,7 @@ pub mod engine;
 pub mod providers;
 mod providers_host;
 
-pub use providers_host::{ProvidersHost, SigninLink};
+pub use providers_host::{AuthSessionStopReport, AuthStopMode, ProvidersHost, SigninLink};
 
 // Moved out of goat2-host: the old in-crate path `crate::util::...` keeps resolving.
 pub(crate) use goat2_host_kit::util;

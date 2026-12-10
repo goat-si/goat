@@ -1,0 +1,58 @@
+{
+  "name": "pr.routing_identity: GET /user names the account",
+  "provider": "github",
+  "rpc": {
+    "method": "pr.routing_identity",
+    "params": {
+      "cwd": "/synthetic",
+      "host": "github.com",
+      "repository": "acme/web",
+      "number": 7
+    },
+    "result": {
+      "accountId": "42",
+      "viewer": "octocat"
+    }
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "/user",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "application/vnd.github+json",
+          "x-github-api-version": "2022-11-28"
+        },
+        "absentHeaders": [
+          "if-none-match"
+        ]
+      },
+      "response": {
+        "status": 200,
+        "headers": [
+          [
+            "x-ratelimit-resource",
+            "core"
+          ],
+          [
+            "x-ratelimit-limit",
+            "5000"
+          ],
+          [
+            "x-ratelimit-remaining",
+            "4999"
+          ],
+          [
+            "x-ratelimit-reset",
+            "1796950800"
+          ]
+        ],
+        "json": {
+          "id": 42,
+          "login": "octocat"
+        }
+      }
+    }
+  ]
+}

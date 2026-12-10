@@ -2,7 +2,7 @@
 # CommandPalette.tsx & CommandPaletteThemeItems.tsx adapted to gate unsupported GOAT 2 palette actions cleanly.
 adapted:apps/web/src/components/CommandPalette.tsx af080bc5ab3f6036fdb84a8ffc5a7b570cdd576fe10bc361b88f15f50e476deb
 # The adaptation keeps CommandPalette as the entry; its dialog body lives in GOAT 2 seam modules scanned as part of it.
-split:apps/web/src/components/CommandPalette.tsx apps/web/src/v1/seam/goat2/palette/command-palette 70f1df15316161164cd10935cd36a0c76a5ad2e750acff8f4aee89a220511faa
+split:apps/web/src/components/CommandPalette.tsx apps/web/src/v1/seam/goat2/palette/command-palette d40cbe8484c7380ffae6c85afb1e5ad25ce45e1cf24eaf832b8ec2d96c78c80f
 apps/web/src/components/CommandPalette.logic.ts
 apps/web/src/components/CommandPalette.escape.ts
 apps/web/src/components/CommandPalette.drag.ts
@@ -26,7 +26,9 @@ apps/web/src/components/useCommandPaletteSettingsItems.ts
 apps/web/src/components/ThreadCommandSubtitle.tsx
 apps/web/src/components/Sidebar.pointer.ts
 apps/web/src/components/chat/threadContextDrag.ts
-apps/web/src/components/chat/ThreadContextDragGhost.tsx
+# W5-S3: the seam ghost portals into v1PortalRoot() ([data-v1][data-v1-portal]) so v1 Tailwind classes apply and body
+# overflow never clips it; CommandPalette reaches it through the generated re-export.
+bridge:apps/web/src/components/chat/ThreadContextDragGhost.tsx
 apps/web/src/components/chat/threadContextDrop.logic.ts
 apps/web/src/lib/projectPaths.ts
 apps/web/src/lib/panelMenuActions.ts

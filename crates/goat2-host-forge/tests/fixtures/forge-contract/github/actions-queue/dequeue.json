@@ -1,0 +1,88 @@
+{
+  "name": "dequeue",
+  "provider": "github",
+  "rpc": {
+    "method": "pr.run_action",
+    "params": {
+      "cwd": "/synthetic",
+      "host": "github.com",
+      "repository": "acme/web",
+      "number": 7,
+      "action": "dequeue-merge-queue",
+      "headSha": "abcdef6789012345678901234567890123456789"
+    },
+    "result": {}
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "POST",
+        "path": "/graphql",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "application/graphql-response+json, application/json",
+          "x-github-api-version": "2022-11-28",
+          "content-type": "application/json"
+        },
+        "json": {
+          "query": "query MergeQueueState($owner:String!$name:String!$number:Int!){goatRateLimit:rateLimit{cost} repository(owner:$owner name:$name){autoMergeAllowed pullRequest(number:$number){id headRefOid isMergeQueueEnabled mergeQueueEntry{state}}}}",
+          "operationName": "MergeQueueState",
+          "variables": {
+            "owner": "acme",
+            "name": "web",
+            "number": 7
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "data": {
+            "repository": {
+              "autoMergeAllowed": false,
+              "pullRequest": {
+                "id": "PR_1",
+                "headRefOid": "abcdef6789012345678901234567890123456789",
+                "isMergeQueueEnabled": true,
+                "mergeQueueEntry": {
+                  "state": "QUEUED"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/graphql",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "application/graphql-response+json, application/json",
+          "x-github-api-version": "2022-11-28",
+          "content-type": "application/json"
+        },
+        "json": {
+          "query": "mutation DequeuePullRequest($id:ID!){dequeuePullRequest(input:{id:$id}){mergeQueueEntry{id}}}",
+          "operationName": "DequeuePullRequest",
+          "variables": {
+            "id": "PR_1"
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "data": {
+            "dequeuePullRequest": {
+              "mergeQueueEntry": {
+                "id": "E_1"
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

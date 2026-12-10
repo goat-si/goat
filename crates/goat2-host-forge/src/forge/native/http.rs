@@ -2,6 +2,8 @@
 //!
 //! 1. Redirects are never followed: a 3xx answer (other than a conditional 304) is an error, so a
 //!    credential header never travels to a `Location` the provider chose.
+//!    A read built with [ForgeRequest::manual_redirects] gets the 3xx back as a response instead;
+//!    the client still never follows it, and a caller that does builds a new request itself.
 //! 2. A mutation (`POST`, `PUT`, `PATCH`, `DELETE`) is sent at most once. A transport failure after
 //!    the connection opened, a timeout, an unreadable answer, or any answer other than 2xx or 4xx
 //!    (a redirect, a 5xx) is [ForgeHttpError::UnknownOutcome]; only a failure to connect (nothing
@@ -252,6 +254,7 @@ pub struct ForgeRequest {
     conditional: bool,
     priority: QuotaPriority,
     invalid: bool,
+    manual_redirects: bool,
 }
 
 impl ForgeRequest {
@@ -266,6 +269,7 @@ impl ForgeRequest {
             conditional: false,
             priority: QuotaPriority::Background,
             invalid: false,
+            manual_redirects: false,
         }
     }
     pub fn get(url: url::Url) -> Self {
@@ -347,6 +351,13 @@ impl ForgeRequest {
     /// The person is waiting on this request: it may spend the 10% quota reserve.
     pub fn interactive(mut self) -> Self {
         self.priority = QuotaPriority::Interactive;
+        self
+    }
+
+    /// A read answers a 3xx as a response (with its `Location`) instead of
+    /// [ForgeHttpError::Redirected]. Never applies to a mutation.
+    pub fn manual_redirects(mut self) -> Self {
+        self.manual_redirects = true;
         self
     }
 }
@@ -725,7 +736,7 @@ impl ForgeHttpClient {
                 // A redirect, a 5xx or anything else after the write left: it may have been applied.
                 return Err(ForgeHttpError::UnknownOutcome);
             }
-            if (300..400).contains(&status) && status != 304 {
+            if (300..400).contains(&status) && status != 304 && !request.manual_redirects {
                 return Err(ForgeHttpError::Redirected { status });
             }
             let body = if request.method == ForgeMethod::Head {

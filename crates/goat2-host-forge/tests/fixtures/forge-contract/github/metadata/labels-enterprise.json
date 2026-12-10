@@ -1,0 +1,86 @@
+{
+  "name": "pr.label_candidates enterprise",
+  "provider": "github",
+  "rpc": {
+    "method": "pr.label_candidates",
+    "params": {
+      "cwd": "/synthetic",
+      "host": "ghe.example.com",
+      "repository": "acme/web",
+      "number": 7
+    },
+    "result": {
+      "candidates": [
+        {
+          "name": "old",
+          "color": null,
+          "description": null,
+          "isApplied": true
+        },
+        {
+          "name": "bug",
+          "color": "ff0000",
+          "description": null,
+          "isApplied": true
+        }
+      ],
+      "truncated": true
+    }
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "POST",
+        "path": "/api/graphql",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "application/graphql-response+json, application/json",
+          "x-github-api-version": "2022-11-28",
+          "content-type": "application/json"
+        },
+        "json": {
+          "query": "query LabelCandidates($owner:String!$name:String!$number:Int!){goatRateLimit:rateLimit{cost} repository(owner:$owner name:$name){labels(first:100 orderBy:{field:NAME direction:ASC}){pageInfo{hasNextPage}nodes{name color description}}pullRequest(number:$number){labels(first:100){nodes{name}}}}}",
+          "operationName": "LabelCandidates",
+          "variables": {
+            "owner": "acme",
+            "name": "web",
+            "number": 7
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "data": {
+            "repository": {
+              "labels": {
+                "pageInfo": {
+                  "hasNextPage": true
+                },
+                "nodes": [
+                  {
+                    "name": "bug",
+                    "color": "ff0000",
+                    "description": null
+                  }
+                ]
+              },
+              "pullRequest": {
+                "labels": {
+                  "nodes": [
+                    {
+                      "name": "old"
+                    },
+                    {
+                      "name": "bug"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,49 @@
+{
+  "name": "bitbucket pr-update-success",
+  "provider": "bitbucket",
+  "rpc": {
+    "method": "pr.update",
+    "params": {
+      "cwd": "/",
+      "host": "{{host}}",
+      "repository": "acme/web",
+      "number": 7,
+      "credential": {
+        "provider": "bitbucket",
+        "origin": "{{origin}}",
+        "account": "person@example.test",
+        "sourceFingerprint": "fixture",
+        "value": "{{token}}",
+        "secretKind": "accessToken"
+      },
+      "title": "Updated title"
+    },
+    "result": {}
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "PUT",
+        "path": "/2.0/repositories/acme/web/pullrequests/7",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "*/*",
+          "content-type": "application/json"
+        },
+        "json": {
+          "title": "Updated title"
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": [
+          [
+            "content-type",
+            "application/json"
+          ]
+        ],
+        "body": "{}"
+      }
+    }
+  ]
+}

@@ -458,6 +458,8 @@ export declare function hasActiveComputerUseStrip(input: {
 }): boolean;
 export declare const DeviceSystemCoordinator: ComponentType;
 export declare const ComputerUseEmergencyStopCoordinator: ComponentType;
+/** "Remote viewer active": a phone or another machine controls a browser tab here (Pause / Cut). */
+export declare const RemoteViewerIndicator: ComponentType;
 
 /** Collapsible 7-day soft-deleted threads restore list (Settings › Archived threads). */
 export interface V1SoftDeletedThreadReceipt {

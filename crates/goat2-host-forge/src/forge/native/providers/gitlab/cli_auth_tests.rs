@@ -26,6 +26,39 @@ fn account_validation_rejects_mismatch_token_and_invalid_names() {
     assert!(!cli_auth::valid_account("bob", &token, Some("alice")));
 }
 
+/// GitLab under a relative URL root (`https://host/gitlab`) is not supported, the same as the forge
+/// helper (`gitlab.ts` takes an origin) and GOAT 1 (`hostOf` strips the path): a credential is bound
+/// to a bare origin only, so a path, traversal, query or fragment can never steer the token.
+#[test]
+fn gitlab_credentials_bind_to_a_bare_origin_only() {
+    let snapshot = |origin: &str| {
+        CredentialSnapshot::gitlab_cli(
+            CredentialMetadata {
+                provider: "gitlab".into(),
+                origin: origin.into(),
+                account: Some("alice".into()),
+                secret_kind: None,
+            },
+            format!("glab-cli:{}", "0".repeat(64)),
+        )
+    };
+    for origin in [
+        "https://git.corp.example/gitlab",
+        "https://git.corp.example/gitlab/",
+        "https://git.corp.example/gitlab/../x",
+        "https://git.corp.example/?x=1",
+        "https://git.corp.example/#f",
+        "https://user@git.corp.example",
+    ] {
+        assert!(snapshot(origin).is_err(), "{origin} must be refused");
+    }
+    let bare = snapshot("https://git.corp.example/").unwrap();
+    assert_eq!(bare.identity().origin(), "https://git.corp.example");
+    // An encoded dot-dot path normalizes away to "/", so it binds to the bare origin too.
+    let dotted = snapshot("https://git.corp.example/%2e%2e/").unwrap();
+    assert_eq!(dotted.identity().origin(), "https://git.corp.example");
+}
+
 #[tokio::test]
 async fn cli_materialization_rejects_a_changed_fingerprint() {
     let dir = tempfile::tempdir().unwrap();

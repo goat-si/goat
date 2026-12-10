@@ -38,7 +38,7 @@ export function isMediaGenApiAvailable(): boolean {
 
 async function requestJson<T>(
   path: string,
-  init: { readonly method: "GET" | "POST"; readonly body?: unknown },
+  init: { readonly method: "GET" | "POST"; readonly body?: unknown; readonly signal?: AbortSignal },
 ): Promise<T> {
   const endpoint = resolveEndpoint();
   if (!endpoint) {
@@ -59,6 +59,7 @@ async function requestJson<T>(
   const res = await endpoint.fetchFn(`${endpoint.base}${path}`, {
     method: init.method,
     headers,
+    ...(init.signal ? { signal: init.signal } : {}),
     ...(init.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
   });
   const text = await res.text();
@@ -99,46 +100,54 @@ async function requestJson<T>(
   return parsed as T;
 }
 
-export function fetchMediaCapabilities(): Promise<MediaCapabilitiesResponse> {
-  return requestJson<MediaCapabilitiesResponse>("/api/media-gen/capabilities", { method: "GET" });
+export function fetchMediaCapabilities(signal?: AbortSignal): Promise<MediaCapabilitiesResponse> {
+  return requestJson<MediaCapabilitiesResponse>("/api/media-gen/capabilities", { method: "GET", ...(signal ? { signal } : {}) });
 }
 
 export function generateImageViaApi(
   threadId: string,
   args: MediaGenerateImageArgs,
+  signal?: AbortSignal,
 ): Promise<MediaGenerationResult> {
   return requestJson<MediaGenerationResult>("/api/media-gen/generate-image", {
     method: "POST",
     body: { threadId, ...args },
+    ...(signal ? { signal } : {}),
   });
 }
 
 export function editImageViaApi(
   threadId: string,
   args: MediaEditImageArgs,
+  signal?: AbortSignal,
 ): Promise<MediaGenerationResult> {
   return requestJson<MediaGenerationResult>("/api/media-gen/edit-image", {
     method: "POST",
     body: { threadId, ...args },
+    ...(signal ? { signal } : {}),
   });
 }
 
 export function generateVideoViaApi(
   threadId: string,
   args: MediaGenerateVideoArgs,
+  signal?: AbortSignal,
 ): Promise<MediaGenerationResult> {
   return requestJson<MediaGenerationResult>("/api/media-gen/generate-video", {
     method: "POST",
     body: { threadId, ...args },
+    ...(signal ? { signal } : {}),
   });
 }
 
 export function saveMediaOutputViaApi(
   threadId: string,
   args: Omit<MediaSaveOutputArgs, "threadId">,
+  signal?: AbortSignal,
 ): Promise<MediaSaveOutputResult> {
   return requestJson<MediaSaveOutputResult>("/api/media-gen/save-output", {
     method: "POST",
     body: { threadId, ...args },
+    ...(signal ? { signal } : {}),
   });
 }

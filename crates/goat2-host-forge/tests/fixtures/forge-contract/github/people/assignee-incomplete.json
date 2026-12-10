@@ -1,0 +1,61 @@
+{
+  "name": "assignee list refuses incomplete assigned list",
+  "provider": "github",
+  "rpc": {
+    "method": "pr.assignee_candidates",
+    "params": {
+      "cwd": "/synthetic",
+      "host": "github.com",
+      "repository": "acme/web",
+      "number": 7
+    },
+    "error": "transport"
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "POST",
+        "path": "/graphql",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "application/graphql-response+json, application/json",
+          "x-github-api-version": "2022-11-28",
+          "content-type": "application/json"
+        },
+        "json": {
+          "query": "query AssigneeCandidates($owner:String!$name:String!$number:Int!$query:String){goatRateLimit:rateLimit{cost} repository(owner:$owner name:$name){assignableUsers(first:100 query:$query){nodes{id login name avatarUrl}pageInfo{hasNextPage}}pullRequest(number:$number){assignees(first:100){nodes{id login name avatarUrl}pageInfo{hasNextPage}}}}}",
+          "operationName": "AssigneeCandidates",
+          "variables": {
+            "owner": "acme",
+            "name": "web",
+            "number": 7,
+            "query": null
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "data": {
+            "repository": {
+              "assignableUsers": {
+                "nodes": [],
+                "pageInfo": {
+                  "hasNextPage": false
+                }
+              },
+              "pullRequest": {
+                "assignees": {
+                  "nodes": [],
+                  "pageInfo": {
+                    "hasNextPage": true
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

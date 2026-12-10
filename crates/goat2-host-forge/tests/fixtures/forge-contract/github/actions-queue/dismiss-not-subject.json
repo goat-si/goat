@@ -1,0 +1,60 @@
+{
+  "name": "review belongs to another PR",
+  "provider": "github",
+  "rpc": {
+    "method": "pr.run_action",
+    "params": {
+      "cwd": "/synthetic",
+      "host": "github.com",
+      "repository": "acme/web",
+      "number": 7,
+      "action": "dismiss-review",
+      "reviewId": "R_1",
+      "message": "stale"
+    },
+    "error": "write_precondition"
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "POST",
+        "path": "/graphql",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "application/graphql-response+json, application/json",
+          "x-github-api-version": "2022-11-28",
+          "content-type": "application/json"
+        },
+        "json": {
+          "query": "query PullRequestSubject($owner:String!$name:String!$number:Int!$subjectId:ID!){goatRateLimit:rateLimit{cost} repository(owner:$owner name:$name){pullRequest(number:$number){id}}node(id:$subjectId){__typename id...on IssueComment{pullRequest{id}}...on PullRequestReviewComment{reviewCommentPullRequest:pullRequest{id}}...on PullRequestReview{reviewPullRequest:pullRequest{id}}...on PullRequestReviewThread{threadPullRequest:pullRequest{id}}}}",
+          "operationName": "PullRequestSubject",
+          "variables": {
+            "owner": "acme",
+            "name": "web",
+            "number": 7,
+            "subjectId": "R_1"
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "data": {
+            "repository": {
+              "pullRequest": {
+                "id": "PR_1"
+              }
+            },
+            "node": {
+              "__typename": "PullRequestReview",
+              "id": "R_1",
+              "reviewPullRequest": {
+                "id": "PR_2"
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

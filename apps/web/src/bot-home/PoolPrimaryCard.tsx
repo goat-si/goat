@@ -47,6 +47,8 @@ export function PoolPrimaryCard({ brain, choices, nameOf, onSet }: PoolPrimaryCa
   // Another client changed the primary after this one's answer: show what host_status says, not the old result.
   const phase: Phase =
     shownPhase.kind === "done" && current !== shownPhase.seen && current !== shownPhase.target ? { kind: "idle" } : shownPhase;
+  if (shownPhase.kind === "done" && phase.kind === "idle") setPhase(phase);
+  else if (shownPhase.kind === "done" && current === shownPhase.target && current !== shownPhase.seen) setPhase({ ...shownPhase, seen: current });
   const pending = phase.kind === "pending";
   const nameOrAuto = (target: string | null) => (target === null ? copy.auto : nameOf(target));
 

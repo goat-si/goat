@@ -12,7 +12,8 @@ use crate::download::download_media_url;
 use crate::error::MediaGenError;
 use crate::inputs::AdmittedMediaInput;
 use crate::providers::{
-    ProviderEndpoints, ProviderMediaOutput, api_http_client, bearer_header, classify_http_error,
+    IMAGE_JSON_MAX_BYTES, METADATA_JSON_MAX_BYTES, ProviderEndpoints, ProviderMediaOutput,
+    VIDEO_JSON_MAX_BYTES, api_http_client, bearer_header, classify_http_error, read_body_limited,
 };
 use crate::validate::{ValidatedImageRequest, ValidatedVideoRequest};
 
@@ -94,10 +95,15 @@ pub async fn run_image(
         })?;
 
     let status = resp.status();
-    let text = resp
-        .text()
-        .await
-        .map_err(|e| MediaGenError::Provider(format!("Google image response read failed: {e}")))?;
+    let text = read_body_limited(
+        resp,
+        if status.is_success() {
+            IMAGE_JSON_MAX_BYTES
+        } else {
+            METADATA_JSON_MAX_BYTES
+        },
+    )
+    .await?;
     if !status.is_success() {
         return Err(classify_http_error("Google GenAI", status, &text));
     }
@@ -206,10 +212,15 @@ pub async fn run_video_omni(
             )))
         })?;
     let status = resp.status();
-    let text = resp
-        .text()
-        .await
-        .map_err(|e| MediaGenError::Provider(format!("Google video submit read failed: {e}")))?;
+    let text = read_body_limited(
+        resp,
+        if status.is_success() {
+            VIDEO_JSON_MAX_BYTES
+        } else {
+            METADATA_JSON_MAX_BYTES
+        },
+    )
+    .await?;
     if !status.is_success() {
         return Err(classify_http_error("Google GenAI", status, &text));
     }
@@ -267,10 +278,15 @@ pub async fn run_video_omni(
                 )))
             })?;
         let p_status = poll_resp.status();
-        let p_text = poll_resp
-            .text()
-            .await
-            .map_err(|e| MediaGenError::Provider(format!("Google video poll read failed: {e}")))?;
+        let p_text = read_body_limited(
+            poll_resp,
+            if p_status.is_success() {
+                VIDEO_JSON_MAX_BYTES
+            } else {
+                METADATA_JSON_MAX_BYTES
+            },
+        )
+        .await?;
         if !p_status.is_success() {
             if matches!(p_status.as_u16(), 502..=504) && transient_poll_errors < 3 {
                 transient_poll_errors += 1;
@@ -295,15 +311,9 @@ pub async fn run_video_vertex_veo(
     location: &str,
     endpoints: &ProviderEndpoints,
 ) -> Result<ProviderMediaOutput, MediaGenError> {
-    let is_safe_gcp_token = |s: &str| {
-        !s.is_empty()
-            && s.len() <= 64
-            && s.bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-    };
-    if !is_safe_gcp_token(project) || !is_safe_gcp_token(location) {
+    if !validate_vertex_project(project) || !validate_vertex_location(location) {
         return Err(MediaGenError::InvalidRequest(
-            "Vertex AI project and location must contain only lowercase ASCII letters, digits, and '-'.".into(),
+            "Invalid Vertex AI project or location.".into(),
         ));
     }
     let client = api_http_client(GOOGLE_POLL_REQ_TIMEOUT)?;
@@ -311,6 +321,24 @@ pub async fn run_video_vertex_veo(
         .vertex_base_template
         .replace("{location}", location);
     let base = base.trim_end_matches('/');
+    let parsed = url::Url::parse(base)
+        .map_err(|_| MediaGenError::InvalidRequest("Invalid Vertex AI endpoint.".into()))?;
+    #[cfg(test)]
+    let test_override = endpoints.allow_non_google_vertex_host;
+    #[cfg(not(test))]
+    let test_override = false;
+    if !test_override
+        && (parsed.scheme() != "https"
+            || !parsed
+                .host_str()
+                .is_some_and(|host| host.ends_with(".googleapis.com"))
+            || !parsed.username().is_empty()
+            || parsed.password().is_some())
+    {
+        return Err(MediaGenError::InvalidRequest(
+            "Invalid Vertex AI endpoint origin.".into(),
+        ));
+    }
     let model = req.profile.model_id;
 
     let mut instance = json!({ "prompt": req.prompt });
@@ -355,10 +383,7 @@ pub async fn run_video_vertex_veo(
             )))
         })?;
     let status = resp.status();
-    let text = resp
-        .text()
-        .await
-        .map_err(|e| MediaGenError::Provider(format!("Vertex AI Veo read failed: {e}")))?;
+    let text = read_body_limited(resp, METADATA_JSON_MAX_BYTES).await?;
     if !status.is_success() {
         return Err(classify_http_error("Vertex AI", status, &text));
     }
@@ -392,10 +417,15 @@ pub async fn run_video_vertex_veo(
                 )))
             })?;
         let p_status = poll.status();
-        let p_text = poll
-            .text()
-            .await
-            .map_err(|e| MediaGenError::Provider(format!("Vertex AI poll read failed: {e}")))?;
+        let p_text = read_body_limited(
+            poll,
+            if p_status.is_success() {
+                VIDEO_JSON_MAX_BYTES
+            } else {
+                METADATA_JSON_MAX_BYTES
+            },
+        )
+        .await?;
         if !p_status.is_success() {
             return Err(classify_http_error("Vertex AI", p_status, &p_text));
         }
@@ -506,4 +536,22 @@ async fn extract_interaction_media(
         duration_ms: None,
         has_audio: None,
     })
+}
+
+fn validate_vertex_location(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 63
+        && !value.starts_with('-')
+        && !value.ends_with('-')
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+fn validate_vertex_project(value: &str) -> bool {
+    (6..=30).contains(&value.len())
+        && value.as_bytes()[0].is_ascii_lowercase()
+        && value.as_bytes()[value.len() - 1].is_ascii_alphanumeric()
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }

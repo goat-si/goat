@@ -10,6 +10,7 @@ import { SEPARATE_ACCOUNT_DRIVERS, routedVia, headerLine, maskEmail, nextInstanc
 import { Button, Chevron, DotMark, ErrorLine, FAINT, INK, LinkButton, Logo, MUTED, Plus, Row, Section, Toggle, text } from "./ui.tsx";
 import { CodeModeSection } from "./CodeModeSection.tsx";
 import { GrokAuthSection } from "./GrokAuthSection.tsx";
+import { ANTIGRAVITY_AUTH_MODES, AntigravityDetailsFields, AntigravityLoginNote } from "./AntigravityAuthSection.tsx";
 import { useSignInAfterInstall } from "./signInAfterInstall.ts";
 import { SignInTranscript, TerminalLineInput } from "./SignInTerminal.tsx";
 import { getWebLocale, useWebLocale, useWebT, webT, type WebTranslationKey } from "../i18n/index.ts";
@@ -425,6 +426,7 @@ function AccountSection({ e, onAddAccount, autoSignIn = 0 }: { e: ServerProvider
   return (
     <Section title={tr("providers.auth.account")}>
       {body}
+      <AntigravityLoginNote e={e} />
       <ErrorLine error={act.error} />
       {onAddAccount ? (
         <div style={{ alignItems: "center", display: "flex", flexWrap: "wrap", gap: 8, paddingTop: 4 }}>
@@ -605,14 +607,6 @@ function CloudSection({ cloud }: { cloud: string }) {
   );
 }
 
-/** Mode id and its label: a catalog key, or a product name shown as is. */
-const ANTIGRAVITY_AUTH_MODES: ReadonlyArray<readonly [string, { key: WebTranslationKey } | { text: string }]> = [
-  ["oauth-personal", { key: "providers.details.agyGoogleAccount" }],
-  ["oauth-business", { text: "Gemini Enterprise" }],
-  ["gemini-api-key", { key: "providers.details.geminiApiKey" }],
-  ["agent-platform", { text: "Agent Platform" }],
-];
-
 const ACP_DISTRIBUTIONS: ReadonlyArray<readonly [string, { key: WebTranslationKey } | { text: string }]> = [
   ["auto", { key: "providers.details.distAuto" }],
   ["binary", { key: "providers.details.distBinary" }],
@@ -708,6 +702,7 @@ function DetailsRow({ e, open, onToggle }: { e: ServerProviderEntry; open: boole
   const isOpencode = e.driver === "opencode";
   const isCodexExtra = e.driver === "codex" && e.instanceId !== e.driver;
   const isAntigravity = e.driver === "antigravity";
+  const isDefaultAntigravity = isAntigravity && e.instanceId === e.driver;
   const isAcp = e.driver === "acpRegistry";
   const showMiniMaxQuota = isAcp && (e.acpAgentId === "minimax-code" || config.includes("source") || config.includes("readMiniMaxCodeQuota"));
   // Board 1PBB-2 / principle 5: the collapsed row prints what is inside.
@@ -716,6 +711,7 @@ function DetailsRow({ e, open, onToggle }: { e: ServerProviderEntry; open: boole
     config.includes("launchArgs") ? tr("providers.details.summary.customArgs") : null,
     config.includes("autoCompactWindow") ? tr("providers.details.summary.autoCompact") : null,
     config.includes("serverUrl") ? tr("providers.details.summary.externalServer") : null,
+    isDefaultAntigravity && config.includes("useSystemLogin") ? tr("providers.details.summary.agySystemLogin") : null,
     variables.length ? tr(variables.length === 1 ? "providers.details.summary.variablesOne" : "providers.details.summary.variablesOther", { count: variables.length }) : null,
     customHome ? tr("providers.details.summary.customHome") : null,
     config.includes("shadowHomePath") ? tr("providers.details.summary.shadowHome") : null,
@@ -737,8 +733,6 @@ function DetailsRow({ e, open, onToggle }: { e: ServerProviderEntry; open: boole
     boxSizing: "border-box" as const, height: 28, padding: "0 28px 0 9px", borderRadius: 7, border: "1px solid var(--goat2-input-border, #DFDFDF)",
     backgroundColor: "var(--goat2-surface-subtle, #F7F7F8)", opacity: act.busy !== null ? 0.6 : 1, ...text(13),
   };
-  const showAgyApiKey = agyMethod === "gemini-api-key" || agyMethod === "agent-platform" || config.includes("apiKey");
-  const showAgyGcp = agyMethod === "oauth-business" || agyMethod === "agent-platform" || config.includes("gcpProject") || config.includes("gcpLocation");
   const installRunning = Boolean(e.install && INSTALLING.has(e.install.phase));
   const canReinstall = e.probe.installed && e.setup?.canInstall === true && !installRunning;
   // Only a CLI this machine's GOAT installed itself can be removed here (the host says so with canRemove).
@@ -836,40 +830,22 @@ function DetailsRow({ e, open, onToggle }: { e: ServerProviderEntry; open: boole
             </Row>
           ) : null}
           {isAntigravity ? (
-            <>
-              <Row label={tr("providers.details.authMode")}>
-                <select aria-label={tr("providers.details.authMode")} value={agyMethod} disabled={act.busy !== null} style={selectStyle}
-                  onChange={(ev) => {
-                    const prev = agyMethod;
-                    const next = ev.target.value;
-                    setAgyMethod(next);
-                    void patch("agy-method", { config: { authMethod: next } }).then((ok) => { if (!ok) setAgyMethod(prev); });
-                  }}>
-                  {ANTIGRAVITY_AUTH_MODES.map(([id, label]) => <option key={id} value={id}>{optionLabel(label, tr)}</option>)}
-                </select>
-              </Row>
-              {showAgyApiKey ? (
-                <Row label={tr("providers.details.apiKey")} actions={config.includes("apiKey")
-                  ? <Button onClick={() => void patch("agy-key-clear", { config: { apiKey: null } })} disabled={act.busy !== null}>{tr("providers.action.clear")}</Button>
-                  : <Button onClick={() => { const val = agyApiKey.trim(); setAgyApiKey(""); void patch("agy-key", { config: { apiKey: val } }); }} disabled={act.busy !== null || !agyApiKey.trim()}>{tr("providers.action.set")}</Button>}>
-                  {config.includes("apiKey") ? tr("providers.details.apiKeyStored") : field(tr("providers.details.geminiApiKey"), agyApiKey, setAgyApiKey, tr("providers.details.apiKeyPlaceholder"), true)}
-                </Row>
-              ) : null}
-              {showAgyGcp ? (
-                <>
-                  <Row label={tr("providers.details.gcpProject")} actions={config.includes("gcpProject")
-                    ? <Button onClick={() => void patch("agy-project-clear", { config: { gcpProject: null } })} disabled={act.busy !== null}>{tr("providers.action.clear")}</Button>
-                    : <Button onClick={() => void patch("agy-project", { config: { gcpProject: agyGcpProject.trim() } }).then((ok) => { if (ok) setAgyGcpProject(""); })} disabled={act.busy !== null || !agyGcpProject.trim()}>{tr("providers.action.set")}</Button>}>
-                    {config.includes("gcpProject") ? tr("providers.details.gcpProjectSet") : field(tr("providers.details.gcpProject"), agyGcpProject, setAgyGcpProject, "my-gcp-project")}
-                  </Row>
-                  <Row label={tr("providers.details.gcpLocation")} actions={config.includes("gcpLocation")
-                    ? <Button onClick={() => void patch("agy-location-clear", { config: { gcpLocation: null } })} disabled={act.busy !== null}>{tr("providers.action.clear")}</Button>
-                    : <Button onClick={() => void patch("agy-location", { config: { gcpLocation: agyGcpLocation.trim() } }).then((ok) => { if (ok) setAgyGcpLocation(""); })} disabled={act.busy !== null || !agyGcpLocation.trim()}>{tr("providers.action.set")}</Button>}>
-                    {config.includes("gcpLocation") ? tr("providers.details.gcpLocationSet") : field(tr("providers.details.gcpLocation"), agyGcpLocation, setAgyGcpLocation, "us-central1")}
-                  </Row>
-                </>
-              ) : null}
-            </>
+            <AntigravityDetailsFields
+              isDefaultAntigravity={isDefaultAntigravity}
+              config={config}
+              busy={act.busy !== null}
+              selectStyle={selectStyle}
+              agyMethod={agyMethod}
+              setAgyMethod={setAgyMethod}
+              agyApiKey={agyApiKey}
+              setAgyApiKey={setAgyApiKey}
+              agyGcpProject={agyGcpProject}
+              setAgyGcpProject={setAgyGcpProject}
+              agyGcpLocation={agyGcpLocation}
+              setAgyGcpLocation={setAgyGcpLocation}
+              patch={patch}
+              field={field}
+            />
           ) : null}
           {isAcp ? (
             <>

@@ -1,0 +1,83 @@
+{
+  "name": "pr.milestone_candidates happy",
+  "provider": "github",
+  "rpc": {
+    "method": "pr.milestone_candidates",
+    "params": {
+      "cwd": "/synthetic",
+      "host": "github.com",
+      "repository": "acme/web",
+      "number": 7
+    },
+    "result": {
+      "candidates": [
+        {
+          "number": 2,
+          "title": "Release",
+          "description": null,
+          "dueOn": null,
+          "isCurrent": true
+        }
+      ],
+      "truncated": false
+    }
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "/repos/acme/web/milestones?state=open&per_page=50&page=1",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "application/vnd.github+json",
+          "x-github-api-version": "2022-11-28"
+        },
+        "absentHeaders": [
+          "if-none-match"
+        ]
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "number": 2,
+            "title": "Release",
+            "description": null,
+            "due_on": null,
+            "state": "open",
+            "url": "{{origin}}/repos/acme/web/milestones/2"
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/repos/acme/web/issues/7",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "application/vnd.github+json",
+          "x-github-api-version": "2022-11-28"
+        },
+        "absentHeaders": [
+          "if-none-match"
+        ]
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "number": 7,
+          "url": "{{origin}}/repos/acme/web/issues/7",
+          "milestone": {
+            "number": 2,
+            "title": "Release",
+            "description": null,
+            "due_on": null,
+            "state": "open",
+            "url": "{{origin}}/repos/acme/web/milestones/2"
+          }
+        }
+      }
+    }
+  ]
+}

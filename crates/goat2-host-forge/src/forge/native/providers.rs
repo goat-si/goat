@@ -13,6 +13,9 @@ mod forgejo;
 mod gitcafe;
 mod github;
 mod gitlab;
+mod v1_bridge;
+// Shared by the Azure DevOps and Bitbucket backends (Track B Step 4 lane).
+mod v1_wire;
 
 pub(super) fn build(
     provider: NativeProvider,

@@ -148,6 +148,134 @@ pub fn antigravity_profile(data_dir: &Path) -> PathBuf {
     instance_directories(data_dir, ANTIGRAVITY).profile
 }
 
+const DEFAULT_CREDENTIAL_STORAGE_MARKER: &str = ".default-credential-storage";
+
+fn read_default_storage_marker(marker: &Path) -> Option<bool> {
+    use std::io::Read;
+    let mut options = std::fs::File::options();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = options.open(marker).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.file_type().is_file() || meta.len() > 64 {
+        return None;
+    }
+    let mut text = String::new();
+    file.take(65).read_to_string(&mut text).ok()?;
+    match text.trim() {
+        "system" => Some(true),
+        "isolated" => Some(false),
+        _ => None,
+    }
+}
+
+fn persist_default_storage_marker(marker: &Path, use_system: bool) -> bool {
+    use std::io::Write;
+    let Some(parent) = marker.parent() else {
+        return use_system;
+    };
+    if std::fs::create_dir_all(parent).is_err() {
+        return use_system;
+    }
+    let body = if use_system {
+        b"system\n".as_slice()
+    } else {
+        b"isolated\n".as_slice()
+    };
+    let tmp = parent.join(format!(
+        ".default-credential-storage.{}.tmp",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let mut options = std::fs::File::options();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    let written = options
+        .open(&tmp)
+        .and_then(|mut file| file.write_all(body).and_then(|()| file.sync_all()));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        return use_system;
+    }
+    let linked = std::fs::hard_link(&tmp, marker);
+    let _ = std::fs::remove_file(&tmp);
+    match linked {
+        Ok(()) => use_system,
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            read_default_storage_marker(marker).unwrap_or(use_system)
+        }
+        Err(_) => use_system,
+    }
+}
+
+/// Whether the default `antigravity` instance should share the user's system `agy` CLI login when
+/// `useSystemLogin` is unset. True only for a real GOAT 2 data dir directly in `user_home`
+/// (`~/.goat2`, `~/.goat2-dev`, ...) that did not already hold an isolated GOAT OAuth token file on
+/// first resolution. The one-time choice is persisted in
+/// `<data_dir>/providers/antigravity/.default-credential-storage` independent of the runtime token
+/// file so copying a file-backed system token into the profile on launch never flips a `SystemCli`
+/// install back to `IsolatedProfile` on a later resolution or restart.
+pub fn default_antigravity_uses_system_login(data_dir: &Path, user_home: Option<&Path>) -> bool {
+    let Some(home) = user_home else {
+        return false;
+    };
+    let in_home = data_dir.parent() == Some(home)
+        && data_dir
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with(".goat2"));
+    if !in_home {
+        return false;
+    }
+    let marker = data_dir
+        .join("providers")
+        .join(ANTIGRAVITY)
+        .join(DEFAULT_CREDENTIAL_STORAGE_MARKER);
+    if let Some(persisted) = read_default_storage_marker(&marker) {
+        return persisted;
+    }
+    let isolated_token = instance_directories(data_dir, ANTIGRAVITY)
+        .profile
+        .join("antigravity-acp")
+        .join("antigravity-oauth-token");
+    let has_isolated_token = std::fs::symlink_metadata(&isolated_token)
+        .is_ok_and(|meta| !meta.file_type().is_symlink() && meta.is_file());
+    let use_system = !has_isolated_token;
+    if data_dir.is_dir() {
+        return persist_default_storage_marker(&marker, use_system);
+    }
+    use_system
+}
+
+/// Resolve whether `antigravity` should use `SystemCli` credential storage for `data_dir`.
+pub fn antigravity_uses_system_login_with_home(
+    data_dir: &Path,
+    user_home: Option<&Path>,
+    config: &BTreeMap<String, String>,
+) -> bool {
+    if let Some(raw) = config.get(crate::providers::settings::USE_SYSTEM_LOGIN) {
+        return raw.trim().eq_ignore_ascii_case("true");
+    }
+    default_antigravity_uses_system_login(data_dir, user_home)
+}
+
+/// Resolve whether the default `antigravity` instance uses system `agy` CLI login on this host.
+pub fn antigravity_uses_system_login(data_dir: &Path, config: &BTreeMap<String, String>) -> bool {
+    let env = host_environment();
+    let user_home = goat2_engine_acp::agents::antigravity_user_files::user_home(
+        |name| env.get(name).cloned(),
+        cfg!(windows),
+    );
+    antigravity_uses_system_login_with_home(data_dir, user_home.as_deref(), config)
+}
+
 /// Parse Antigravity's 4 auth modes (`oauth-personal`, `oauth-business`, `gemini-api-key`,
 /// `agent-platform`) and credential fields from an instance's `config` map (v1
 /// `AntigravityDriver.ts:167-173`).
@@ -168,12 +296,39 @@ pub fn antigravity_auth_config(config: &BTreeMap<String, String>) -> Antigravity
         .get(crate::providers::settings::GCP_LOCATION)
         .map(|value| value.trim().to_owned())
         .unwrap_or_default();
+    let credential_storage = if config
+        .get(crate::providers::settings::USE_SYSTEM_LOGIN)
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("true"))
+    {
+        goat2_engine_acp::agents::antigravity_auth::AntigravityCredentialStorage::SystemCli
+    } else {
+        goat2_engine_acp::agents::antigravity_auth::AntigravityCredentialStorage::IsolatedProfile
+    };
     AntigravityAuthConfig {
         auth_method,
         api_key,
         gcp_project,
         gcp_location,
+        credential_storage,
     }
+}
+
+/// [antigravity_auth_config] with host default resolution for `useSystemLogin` on the default
+/// `antigravity` instance. Added instances always stay `IsolatedProfile`.
+pub fn antigravity_auth_config_for(
+    data_dir: &Path,
+    instance_id: &str,
+    config: &BTreeMap<String, String>,
+) -> AntigravityAuthConfig {
+    let mut auth = antigravity_auth_config(config);
+    if instance_id == ANTIGRAVITY && antigravity_uses_system_login(data_dir, config) {
+        auth.credential_storage =
+            goat2_engine_acp::agents::antigravity_auth::AntigravityCredentialStorage::SystemCli;
+    } else {
+        auth.credential_storage =
+            goat2_engine_acp::agents::antigravity_auth::AntigravityCredentialStorage::IsolatedProfile;
+    }
+    auth
 }
 
 /// Live per-(dataDir, instanceId) Antigravity auth configs updated by `Providers::open` and
@@ -193,8 +348,15 @@ pub(crate) fn update_antigravity_auth(
     instance_id: &str,
     config: &BTreeMap<String, String>,
 ) {
-    let auth = antigravity_auth_config(config);
-    lock(&ANTIGRAVITY_AUTH_CONFIGS).insert((data_dir.to_path_buf(), instance_id.to_owned()), auth);
+    let auth = antigravity_auth_config_for(data_dir, instance_id, config);
+    lock(&ANTIGRAVITY_AUTH_CONFIGS).insert(
+        (data_dir.to_path_buf(), instance_id.to_owned()),
+        auth.clone(),
+    );
+    let dirs = instance_directories(data_dir, instance_id);
+    if let Some(accounts) = lock(&ANTIGRAVITY_ACCOUNTS).get(data_dir).cloned() {
+        accounts.sync_auth_config(&dirs.profile, &auth);
+    }
 }
 
 pub(crate) fn remove_antigravity_auth(
@@ -239,7 +401,7 @@ fn lookup_antigravity_auth(data_dir: &Path, instance_id: &str) -> Option<Antigra
                     }
                 }
             }
-            antigravity_auth_config(&config)
+            antigravity_auth_config_for(data_dir, instance_id, &config)
         })
 }
 
@@ -250,7 +412,8 @@ fn lookup_antigravity_auth(data_dir: &Path, instance_id: &str) -> Option<Antigra
 /// GOAT 2's own profile. When nothing resolves at host start the probe reports why, and a session
 /// tries `agy` (or the configured program) with the same profile; it never runs without it.
 pub fn antigravity_factory(data_dir: &Path, antigravity_bin: Option<&Path>) -> AcpEngineFactory {
-    let auth = lookup_antigravity_auth(data_dir, ANTIGRAVITY).unwrap_or_default();
+    let auth = lookup_antigravity_auth(data_dir, ANTIGRAVITY)
+        .unwrap_or_else(|| antigravity_auth_config_for(data_dir, ANTIGRAVITY, &BTreeMap::new()));
     let root = data_dir.to_path_buf();
     let resolver: AntigravityAuthResolver =
         Arc::new(move |instance_id: &str| lookup_antigravity_auth(&root, instance_id));
@@ -376,6 +539,9 @@ fn antigravity_factory_inner(
         custom_binary: antigravity_bin.is_some(),
         ..Antigravity::default()
     };
+    flavor
+        .accounts
+        .sync_auth_config(&dirs.profile, &flavor.auth);
     // A background model catalog check that ended changed the instance's row: the host probes
     // it again (through [RegistrySource::probe_changes]).
     flavor.accounts.on_change(Arc::new(|instance_id: &str| {
