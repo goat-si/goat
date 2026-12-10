@@ -159,7 +159,13 @@ type Socket struct {
 
 	// path is the winning path kind of the Pen session under the socket (path.go).
 	path socketPath
+
+	// done closes when the socket closes (Close or closeNow); the fail-back monitor ends with it (failback.go).
+	done     chan struct{}
+	doneOnce sync.Once
 }
+
+func (s *Socket) markDone() { s.doneOnce.Do(func() { close(s.done) }) }
 
 func (s *Socket) localClose() (bool, int, string) {
 	s.localCloseMu.Lock()
@@ -181,6 +187,7 @@ func newSocket(c *websocket.Conn, stream io.ReadWriteCloser, streamCloseCode fun
 		writeCancel:     cancel,
 		writes:          make(chan writeReq, writeQueueSize),
 		writerDone:      make(chan struct{}),
+		done:            make(chan struct{}),
 	}
 	go s.writeLoop()
 	return s
@@ -249,6 +256,7 @@ func (s *Socket) writeLoop() {
 }
 
 func (s *Socket) closeNow() {
+	s.markDone()
 	s.abortWrites(errSocketClosed)
 	_ = s.conn.CloseNow()
 	<-s.writerDone
@@ -279,6 +287,7 @@ func (o *Op) OpenSocket(id *mobile.Identity, node *mobile.Node, service, path st
 			return openResult{err: err}
 		}
 		socket.setPath(stream.Path())
+		socket.watchPrimary(node, stream.Path())
 		return openResult{value: socket, close: func() { socket.closeNow() }}
 	})
 	if err != nil {
@@ -410,6 +419,7 @@ func isWireCloseCode(code int) bool {
 // peers (e.g. a full 512 KiB Pen stream window) never hang teardown.
 func (s *Socket) Close(code int, reason string) error {
 	s.closeOnce.Do(func() {
+		s.markDone()
 		s.localCloseMu.Lock()
 		s.localClosed = true
 		s.localCloseCode = code
