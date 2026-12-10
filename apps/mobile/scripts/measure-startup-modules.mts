@@ -4,6 +4,8 @@
 // A dependency counts as startup work when its require runs in the module factory body (or in a
 // function invoked right there); requires inside other functions, getters and import() run later.
 // Startup modules are every module reachable that way from the bundle's __r(...) entries.
+// It is a static approximation: a require inside a named function that module code calls at once
+// counts as deferred, and one in an untaken top-level branch counts as startup work.
 import * as NodeFS from "node:fs";
 import * as NodeModule from "node:module";
 import * as NodePath from "node:path";

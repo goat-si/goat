@@ -33,6 +33,7 @@ const IOS_EXTENSIONS = [
   ".tsx",
   ".js",
   ".mjs",
+  ".json",
 ];
 const FUNCTIONS = new Set([
   "FunctionExpression",

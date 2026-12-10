@@ -23,11 +23,16 @@ export const NoteStartWorkRouteScreen = deferredScreen(
   () => loadNoteStartWorkRouteScreen().NoteStartWorkRouteScreen,
 );
 
-const loadComponentCatalogScreen = () =>
-  require("./features/development/ComponentCatalogScreen") as typeof import("./features/development/ComponentCatalogScreen");
-export const ComponentCatalogScreen = deferredScreen(
-  () => loadComponentCatalogScreen().ComponentCatalogScreen,
-);
+// Stack.tsx registers this route only in development. Release builds fold __DEV__ to false, so
+// Metro drops the require below and the catalog never ships.
+export const ComponentCatalogScreen = deferredScreen(() => {
+  if (__DEV__) {
+    return (
+      require("./features/development/ComponentCatalogScreen") as typeof import("./features/development/ComponentCatalogScreen")
+    ).ComponentCatalogScreen;
+  }
+  throw new Error("The component catalog exists only in development builds.");
+});
 
 const loadPullRequestGuideScreen = () =>
   require("./features/pull-requests/guide/PullRequestGuideScreen") as typeof import("./features/pull-requests/guide/PullRequestGuideScreen");
