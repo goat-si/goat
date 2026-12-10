@@ -22,6 +22,9 @@ mod control;
 #[cfg(test)]
 mod fake;
 mod mcp;
+#[cfg(test)]
+#[path = "policy_tests.rs"]
+mod policy_tests;
 mod requests;
 mod route;
 #[cfg(test)]

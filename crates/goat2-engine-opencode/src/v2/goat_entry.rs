@@ -124,3 +124,7 @@ impl GoatEntry {
         result
     }
 }
+
+#[cfg(test)]
+#[path = "goat_entry_tests.rs"]
+mod tests;

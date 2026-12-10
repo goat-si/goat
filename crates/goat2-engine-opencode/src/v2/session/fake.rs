@@ -73,6 +73,8 @@ pub(crate) struct FakeState {
     /// A non-JSON 404 for the instructions entry (an older server without the endpoint).
     pub instructions_missing: bool,
     pub reconnect_failures: usize,
+    /// Shutdown's interrupt and MCP removals hang forever (a stuck server).
+    pub hang_pre_close: bool,
     subscriptions: usize,
     gates: HashMap<&'static str, Gate>,
     interrupt_target: Option<String>,
@@ -403,6 +405,9 @@ async fn session_compact(State(state): State<Shared>, Path(id): Path<String>, ax
 
 async fn session_interrupt(State(state): State<Shared>, Path(id): Path<String>) -> Response {
     record(&state, "session.interrupt", json!({"sessionID": id}));
+    if state.lock().unwrap().hang_pre_close {
+        std::future::pending::<()>().await;
+    }
     pass_gate(&state, "interrupt", Some(&id)).await;
     let mut st = state.lock().unwrap();
     if st.failed_interrupt.as_deref() == Some(id.as_str()) {
@@ -510,6 +515,9 @@ async fn mcp_add(State(state): State<Shared>, Path(server): Path<String>, Query(
 async fn mcp_remove(State(state): State<Shared>, Path(server): Path<String>, Query(query): Query<HashMap<String, String>>) -> Response {
     let directory = query.get("location[directory]").cloned().unwrap_or_default();
     record(&state, "mcp.remove", json!({"server": server, "location": {"directory": directory}}));
+    if state.lock().unwrap().hang_pre_close {
+        std::future::pending::<()>().await;
+    }
     no_content()
 }
 
