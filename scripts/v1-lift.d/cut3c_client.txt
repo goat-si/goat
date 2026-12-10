@@ -1,3 +1,4 @@
 # Cut 3C: pure client helpers moved to @goat2/client.
 adapted:packages/client-runtime/src/state/fleetText.ts 613400ca2814489d91e0f5cb7642d58d1c2bf97f5aea0142f2c0d89152c89385
 adapted:packages/client-runtime/src/state/fleetLayout.ts 656d3ddd45ef2dc2f9dbc3c2b3285b179aa824d85f2a89f86ceae7be29f38cb6
+adapted:packages/client-runtime/src/state/host-metrics.ts 2085fba9b0b4097a88ba62ebcd71b927d7938e25d601930c0144c310571b9e23

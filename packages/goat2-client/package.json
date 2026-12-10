@@ -16,6 +16,10 @@
       "types": "./src/shared/fleetLayout.ts",
       "import": "./src/shared/fleetLayout.ts"
     },
+    "./host-metrics": {
+      "types": "./src/shared/host-metrics.ts",
+      "import": "./src/shared/host-metrics.ts"
+    },
     "./testing": {
       "types": "./src/testing/queueTraces.ts",
       "import": "./src/testing/queueTraces.ts"

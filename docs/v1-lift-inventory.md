@@ -5051,7 +5051,7 @@ Lifted files: 1569. Bridges: 231. Externals: 69.
 | packages/client-runtime/src/state/fleetMachineDescription.ts | ./fleet.ts | LIFT | packages/client-runtime/src/state/fleet.ts |
 | packages/client-runtime/src/state/fleetMachineDescription.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
 | packages/client-runtime/src/state/fleetText.ts | @goat2/client/fleet-text | EXTERNAL | @goat2/client |
-| packages/client-runtime/src/state/host-metrics.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
+| packages/client-runtime/src/state/host-metrics.ts | @goat2/client/host-metrics | EXTERNAL | @goat2/client |
 | packages/client-runtime/src/state/hubFleet.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
 | packages/client-runtime/src/state/hubFleet.ts | @goat/shared/opencodexCompat | LIFT | packages/shared/src/opencodexCompat.ts |
 | packages/client-runtime/src/state/hubFleet.ts | ./hubLinkTraffic.ts | LIFT | packages/client-runtime/src/state/hubLinkTraffic.ts |
