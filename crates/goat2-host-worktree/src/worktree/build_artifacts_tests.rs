@@ -126,9 +126,14 @@ async fn eligible_keeps_a_folder_with_a_tracked_file_even_when_ignored() {
 async fn clean_removes_build_output_and_keeps_source() {
     let dir = tempfile::tempdir().unwrap();
     let (repo, wts, wt) = project(dir.path());
-    let done = clean(&Git::default(), &ctx(&repo, &wts, vec![]), &wt, |_| None)
-        .await
-        .expect("cleaned");
+    let done = clean(
+        &Git::default(),
+        &ctx(&repo, &wts, vec![]),
+        &wt,
+        async |_: &Path| None,
+    )
+    .await
+    .expect("cleaned");
     let removed: Vec<&str> = done.removed.iter().map(|f| f.0.as_str()).collect();
     assert_eq!(removed, vec!["target", "node_modules", "out"]);
     assert!(done.bytes_freed.is_some_and(|b| b.0 >= 64 * 1024));
@@ -156,7 +161,7 @@ async fn clean_refuses_main_busy_terminal_and_unknown_folders() {
     let git = Git::default();
     let plain = ctx(&repo, &wts, vec![]);
     assert_eq!(
-        clean(&git, &plain, &repo, |_| None).await,
+        clean(&git, &plain, &repo, async |_: &Path| None).await,
         Err(Refusal::MainCheckout)
     );
     let busy = ctx(
@@ -172,19 +177,100 @@ async fn clean_refuses_main_busy_terminal_and_unknown_folders() {
             unfinished: true,
         }],
     );
-    assert_eq!(clean(&git, &busy, &wt, |_| None).await, Err(Refusal::Busy));
     assert_eq!(
-        clean(&git, &plain, &wt, |_| Some("open terminal".into())).await,
+        clean(&git, &busy, &wt, async |_: &Path| None).await,
+        Err(Refusal::Busy)
+    );
+    assert_eq!(
+        clean(&git, &plain, &wt, async |_: &Path| Some(
+            "open terminal".into()
+        ))
+        .await,
         Err(Refusal::InUse("open terminal".into()))
     );
     let elsewhere = dir.path().join("elsewhere");
     std::fs::create_dir_all(&elsewhere).unwrap();
     assert!(matches!(
-        clean(&git, &plain, &elsewhere, |_| None).await,
+        clean(&git, &plain, &elsewhere, async |_: &Path| None).await,
         Err(Refusal::NotAWorktree(_))
     ));
     assert!(
         wt.join("target").exists() && wt.join("node_modules").exists(),
         "nothing removed"
     );
+}
+
+// Review P1: a folder holding a git repository of its own (its tracked files are invisible to the
+// outer ls-files) is kept, and the folder next to it still goes.
+#[tokio::test]
+async fn clean_keeps_a_folder_with_a_nested_repository() {
+    let dir = tempfile::tempdir().unwrap();
+    let (repo, wts, wt) = project(dir.path());
+    let nested = wt.join("target/vendored");
+    std::fs::create_dir_all(&nested).unwrap();
+    git_in(&nested, &["init", "-q"]);
+    std::fs::write(nested.join("work.txt"), "uncommitted").unwrap();
+    let done = clean(
+        &Git::default(),
+        &ctx(&repo, &wts, vec![]),
+        &wt,
+        async |_: &Path| None,
+    )
+    .await
+    .expect("cleaned");
+    let removed: Vec<&str> = done.removed.iter().map(|f| f.0.as_str()).collect();
+    assert_eq!(removed, vec!["node_modules", "out"]);
+    assert!(
+        done.notes
+            .iter()
+            .any(|n| n.0 == "target: holds a git repository of its own")
+    );
+    assert!(nested.join("work.txt").exists());
+}
+
+// Review P1: the worktree's exclusive lease is held from before the terminal check to the end of
+// the removal (no run can start meanwhile), and a run already holding it refuses the clean.
+#[tokio::test]
+async fn clean_runs_under_the_worktree_lease() {
+    let dir = tempfile::tempdir().unwrap();
+    let (repo, wts, wt) = project(dir.path());
+    let git = Git::default();
+    let plain = ctx(&repo, &wts, vec![]);
+    let run = crate::worktree::lease::try_share(&wt).expect("a run holds the worktree");
+    assert_eq!(
+        clean(&git, &plain, &wt, async |_: &Path| None).await,
+        Err(Refusal::Busy)
+    );
+    drop(run);
+    let probe = wt.clone();
+    let done = clean(&git, &plain, &wt, async move |_: &Path| {
+        assert!(
+            crate::worktree::lease::try_share(&probe).is_err(),
+            "no run starts while it cleans"
+        );
+        None
+    })
+    .await
+    .expect("cleaned");
+    assert_eq!(done.removed.len(), 3);
+    assert!(
+        crate::worktree::lease::try_share(&wt).is_ok(),
+        "released after"
+    );
+}
+
+// Review P1: a configured output reached through a link at any step, or resolving elsewhere, is not
+// removed.
+#[test]
+fn still_inside_refuses_links_on_the_way() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let outside = root.join("outside/app/.next");
+    std::fs::create_dir_all(&outside).unwrap();
+    let wt = root.join("wt");
+    std::fs::create_dir_all(wt.join("packages/real/.next")).unwrap();
+    std::os::unix::fs::symlink(root.join("outside"), wt.join("packages/linked")).unwrap();
+    assert!(still_inside(&wt, "packages/real/.next"));
+    assert!(!still_inside(&wt, "packages/linked/app/.next"));
+    assert!(!still_inside(&wt, "packages/missing"));
 }

@@ -50,7 +50,8 @@ export function PressureHoldBanner({ threadId, machine }: { threadId: string; ma
   // A hard hold starts no run at all, so "one at a time" would be wrong; without a reason to show it stays quiet.
   if (hardHold) return null;
   // Listed without a measured hard hold: the host gives out one run slot at a time while it is busy
-  // (sched.rs admission), so this run waits its turn in the order waitingThreadIds gives.
-  const ahead = position === 0 ? tr("status.slotWait.next") : tr("status.slotWait.ahead", { count: position });
-  return <StatusBanners items={[{ id: "slot-wait", kind: "pressure-hold", label: tr("status.slotWait.label", { machine: machineName }), detail: `${ahead} · ${tr("status.slotWait.detail")}` }]} />;
+  // (sched.rs admission). The scheduler picks by priority and waiting time, so the banner says how
+  // many runs wait, never a place in line (waitingThreadIds is in arrival order).
+  const queued = tr("status.slotWait.queued", { count: Math.max(reading.admission?.waiting ?? 0, position + 1) });
+  return <StatusBanners items={[{ id: "slot-wait", kind: "pressure-hold", label: tr("status.slotWait.label", { machine: machineName }), detail: `${queued} · ${tr("status.slotWait.detail")}` }]} />;
 }

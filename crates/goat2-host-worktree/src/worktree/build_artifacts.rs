@@ -186,8 +186,9 @@ pub async fn eligible(
 }
 
 /// `.dSYM` bundles in `<worktree>/target` up to four levels down (`target/<profile>/deps/x.dSYM`,
-/// `target/<triple>/<profile>/deps/x.dSYM`), never through a link; stops at [DSYM_CAP].
-pub fn count_dsyms(worktree: &Path) -> u32 {
+/// `target/<triple>/<profile>/deps/x.dSYM`), never through a link; stops at [DSYM_CAP]. `None`
+/// when `deadline` passed first.
+pub fn count_dsyms(worktree: &Path, deadline: Option<Instant>) -> Option<u32> {
     let root = worktree.join("target");
     let mut count: u32 = 0;
     let mut seen: u64 = 0;
@@ -199,7 +200,10 @@ pub fn count_dsyms(worktree: &Path) -> u32 {
         for entry in entries.flatten() {
             seen += 1;
             if seen > DSYM_MAX_ENTRIES || count >= DSYM_CAP {
-                return count;
+                return Some(count);
+            }
+            if seen.is_multiple_of(512) && deadline.is_some_and(|d| Instant::now() >= d) {
+                return None;
             }
             let Ok(kind) = entry.file_type() else {
                 continue;
@@ -218,7 +222,7 @@ pub fn count_dsyms(worktree: &Path) -> u32 {
             }
         }
     }
-    count
+    Some(count)
 }
 
 /// Bytes of `folders` in `worktree`; None when one was not measured within `limits`.
@@ -234,62 +238,125 @@ fn measure_folders(worktree: &Path, folders: &[String], limits: &Limits) -> Opti
     Some(total)
 }
 
-/// The build output of each `(worktree, repository)` an inventory lists. Git checks run eight at
-/// a time; sizes are measured until `budget` is spent (later ones are null).
+/// The build output of each `(worktree, repository)` an inventory lists, all within `budget`:
+/// git checks run eight at a time, then sizes and `.dSYM` counts one worktree after another. A
+/// worktree not reached in time has no entry (its row leaves `buildArtifacts` out); one whose size
+/// was not measured in time has null bytes.
 pub async fn scan_many(
     git: &Git,
     items: Vec<(PathBuf, PathBuf)>,
     budget: Duration,
 ) -> HashMap<PathBuf, Found> {
     let deadline = Instant::now() + budget;
-    let checked: Vec<(PathBuf, Vec<String>)> = stream::iter(items)
+    let checks = stream::iter(items)
         .map(|(worktree, repository)| async move {
             let present = present(&worktree, &repository);
             let (ok, _) = eligible(git, &worktree, &present).await;
             (worktree, ok)
         })
         .buffer_unordered(8)
-        .collect()
-        .await;
+        .take_until(tokio::time::sleep_until(deadline.into()))
+        .collect::<Vec<_>>();
+    let checked = checks.await;
     tokio::task::spawn_blocking(move || {
-        checked
-            .into_iter()
-            .map(|(worktree, folders)| {
-                let limits = Limits {
-                    max_entries: 1_000_000,
-                    deadline: Some(deadline),
-                };
-                let bytes = if Instant::now() >= deadline {
-                    None
-                } else {
-                    measure_folders(&worktree, &folders, &limits)
-                };
-                let dsym_count = count_dsyms(&worktree);
-                (
-                    worktree,
-                    Found {
-                        folders,
-                        bytes,
-                        dsym_count,
-                    },
-                )
-            })
-            .collect()
+        let mut out = HashMap::new();
+        for (worktree, folders) in checked {
+            if Instant::now() >= deadline {
+                break;
+            }
+            let Some(dsym_count) = count_dsyms(&worktree, Some(deadline)) else {
+                break;
+            };
+            let limits = Limits {
+                max_entries: 1_000_000,
+                deadline: Some(deadline),
+            };
+            let bytes = measure_folders(&worktree, &folders, &limits);
+            out.insert(
+                worktree,
+                Found {
+                    folders,
+                    bytes,
+                    dsym_count,
+                },
+            );
+        }
+        out
     })
     .await
     .unwrap_or_default()
 }
 
+/// Whether `root` holds a git repository or worktree of its own (an entry named `.git` at any
+/// depth): the outer repository's `ls-files` cannot see what that one tracks. `None` when the
+/// walk could not finish within `limits` (callers keep the folder). Never follows a link.
+fn holds_git(root: &Path, limits: &Limits) -> Option<bool> {
+    let mut seen: u64 = 0;
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).ok()? {
+            let entry = entry.ok()?;
+            seen += 1;
+            if seen > limits.max_entries
+                || (seen.is_multiple_of(512)
+                    && limits.deadline.is_some_and(|d| Instant::now() >= d))
+            {
+                return None;
+            }
+            if entry.file_name() == ".git" {
+                return Some(true);
+            }
+            let kind = entry.file_type().ok()?;
+            if kind.is_dir() && !kind.is_symlink() && !is_link_like(&entry.path()) {
+                stack.push(entry.path());
+            }
+        }
+    }
+    Some(false)
+}
+
+/// A Windows junction or mount point (std may report one as a plain folder); never on Unix.
+#[cfg(windows)]
+fn is_link_like(path: &Path) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    std::fs::symlink_metadata(path).map_or(true, |m| m.file_attributes() & 0x400 != 0)
+}
+
+#[cfg(not(windows))]
+fn is_link_like(_path: &Path) -> bool {
+    false
+}
+
+/// `<worktree>/<folder>` is still a real folder reached through real folders only (no link or
+/// junction at any step) and resolves to the same place inside the worktree. Checked right before
+/// each removal, so a component swapped for a link since the git checks is not followed.
+fn still_inside(canonical_worktree: &Path, folder: &str) -> bool {
+    let mut path = canonical_worktree.to_path_buf();
+    for part in folder.split('/') {
+        path.push(part);
+        let real_dir = std::fs::symlink_metadata(&path)
+            .is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink());
+        if !real_dir || is_link_like(&path) {
+            return false;
+        }
+    }
+    std::fs::canonicalize(&path).is_ok_and(|real| real == path)
+}
+
 /// `clean_worktree_build_artifacts`: removes the build output of the linked worktree at `target`.
 /// Refuses a folder that is not a worktree of a registered project, the main checkout, a folder
-/// holding a project, a worktree a thread is using and one a live terminal works in (`terminal`
-/// answers why, or that terminals could not be read). Folders that fail the git checks or cannot
-/// be removed are kept with a note.
+/// holding a project and a worktree a thread is using. It then takes the worktree's exclusive
+/// workspace lease (v1 `WorktreeInventoryService.ts:75` takes a subtree lease the same way): no run
+/// holds the worktree and none starts in it until the removal ends, also when the caller goes away
+/// (the lease moves into the removal). Under the lease it asks `terminal` whether a live terminal
+/// works there (or terminals could not be read). Each folder is checked again right before it goes:
+/// still a real folder inside the worktree, holding no git repository of its own. Folders that fail
+/// a check or cannot be removed are kept with a note.
 pub async fn clean(
     git: &Git,
     ctx: &InventoryContext,
     target: &Path,
-    terminal: impl Fn(&Path) -> Option<String>,
+    terminal: impl AsyncFnOnce(&Path) -> Option<String>,
 ) -> Result<WorktreeBuildArtifactsCleanup, Refusal> {
     let facts = match scan_one(git, ctx, target).await {
         Ok(Some(facts)) => facts,
@@ -317,32 +384,59 @@ pub async fn clean(
     if entry.threads.iter().any(|t| t.busy) {
         return Err(Refusal::Busy);
     }
-    if let Some(why) = terminal(&entry.path) {
+    let Some(lease) = super::lease::try_lease(&entry.path) else {
+        return Err(Refusal::Busy);
+    };
+    if let Some(why) = terminal(&entry.path).await {
         return Err(Refusal::InUse(why));
     }
     let worktree = entry.path.clone();
     let present = present(&worktree, &entry.repository);
     let (ok, mut notes) = eligible(git, &worktree, &present).await;
-    let (removed, bytes_freed, failed) = tokio::task::spawn_blocking(move || {
-        let limits = Limits::within(2_000_000, Duration::from_secs(30));
-        let bytes = measure_folders(&worktree, &ok, &limits);
+    let (removed, bytes_freed, kept) = tokio::task::spawn_blocking(move || {
+        let _lease = lease;
+        let limits = Limits::within(2_000_000, Duration::from_secs(60));
+        let canonical = std::fs::canonicalize(&worktree).unwrap_or_else(|_| worktree.clone());
         let mut removed = Vec::new();
-        let mut failed = Vec::new();
+        let mut kept = Vec::new();
+        let mut bytes: Option<u64> = Some(0);
         for folder in ok {
+            let path = canonical.join(&folder);
+            match holds_git(&path, &limits) {
+                Some(false) => {}
+                Some(true) => {
+                    kept.push(format!("{folder}: holds a git repository of its own"));
+                    continue;
+                }
+                None => {
+                    kept.push(format!("{folder}: too large to check in time"));
+                    continue;
+                }
+            }
+            let size = disk_usage::measure(&path, &limits).ok().map(|u| u.bytes);
+            if !still_inside(&canonical, &folder) {
+                kept.push(format!("{folder}: changed while it was checked"));
+                continue;
+            }
             // remove_dir_all never follows a link inside the folder.
-            match std::fs::remove_dir_all(worktree.join(&folder)) {
-                Ok(()) => removed.push(folder),
-                Err(e) => failed.push(format!("{folder}: could not be removed ({})", e.kind())),
+            match std::fs::remove_dir_all(&path) {
+                Ok(()) => {
+                    bytes = bytes.zip(size).map(|(a, b)| a.saturating_add(b));
+                    removed.push(folder);
+                }
+                Err(e) => {
+                    // Part of it may be gone: what was freed is not known.
+                    bytes = None;
+                    kept.push(format!("{folder}: could not be removed ({})", e.kind()));
+                }
             }
         }
         disk_usage::forget(&worktree);
-        // A partly removed set frees an unknown amount.
-        let bytes = if failed.is_empty() { bytes } else { None };
-        (removed, bytes, failed)
+        (removed, bytes, kept)
     })
     .await
     .map_err(|_| Refusal::InUse("The cleanup stopped unexpectedly.".into()))?;
-    notes.extend(failed);
+    notes.extend(kept);
     notes.truncate(MAX_NOTES);
     Ok(WorktreeBuildArtifactsCleanup {
         removed: removed.into_iter().map(ArtifactFolder).collect(),

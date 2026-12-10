@@ -356,14 +356,18 @@ pub(super) async fn execute_2(
         Command::CleanWorktreeBuildArtifacts { path, .. } => {
             let ctx = crate::worktree::inventory::host_context(host)
                 .map_err(|e| Refused::passing(Reason::NotAvailable, e.to_string()))?;
-            let terminals = host.inner.files.terminals().open_terminals().await;
             let target = std::path::Path::new(path.as_str());
             let git = crate::worktree::git::Git::default();
-            match crate::worktree::build_artifacts::clean(&git, &ctx, target, |p| {
-                terminals.reason(p)
-            })
-            .await
-            {
+            // Asked under the worktree's lease, right before anything is removed.
+            let terminal = async |p: &std::path::Path| {
+                host.inner
+                    .files
+                    .terminals()
+                    .open_terminals()
+                    .await
+                    .reason(p)
+            };
+            match crate::worktree::build_artifacts::clean(&git, &ctx, target, terminal).await {
                 Ok(done) => Ok(CommandValue {
                     worktree_build_artifacts_cleanup: Some(Box::new(done)),
                     ..CommandValue::default()

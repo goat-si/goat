@@ -65,7 +65,7 @@ it("shows only the held thread's host reason and clears on release", () => {
   act(() => root.unmount());
 });
 
-it("tells a queued thread how many runs are ahead of it", () => {
+it("tells a queued thread how many runs wait, never a place in line", () => {
   let publish: (s: unknown) => void = () => {};
   state.client = { watchHostStatus: (cb: typeof publish) => { publish = cb; cb(null); return () => {}; } };
   const container = document.createElement("div");
@@ -74,9 +74,10 @@ it("tells a queued thread how many runs are ahead of it", () => {
   const queued = (ids: string[]) => ({ pressure: { hardHold: false, reasons: [] }, admission: { waiting: ids.length, waitingThreadIds: ids } });
   act(() => publish(queued(["a", "b", "t"])));
   expect(container.textContent).toContain("Waiting for a run slot on this machine");
-  expect(container.textContent).toContain("2 runs ahead");
+  expect(container.textContent).toContain("Queued runs: 3");
+  expect(container.textContent).not.toMatch(/ahead|next/i);
   act(() => publish(queued(["t", "a"])));
-  expect(container.textContent).toContain("Next to start");
+  expect(container.textContent).toContain("Queued runs: 2");
   act(() => publish(queued(["a"])));
   expect(container.textContent).toBe("");
   act(() => root.unmount());

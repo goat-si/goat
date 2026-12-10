@@ -1415,6 +1415,9 @@ async fn locked_admission<'a>(
                     || matches!(
                         frame,
                         Command::GitRunAction { .. }
+                            // A dropped caller leaves the removal running under its lease: a same-key
+                            // retry reads unknown instead of removing again (P5-09 review).
+                            | Command::CleanWorktreeBuildArtifacts { .. }
                             | Command::PullRequestRunAction { .. }
                             | Command::PullRequestUpdate { .. }
                             | Command::PullRequestComment { .. }

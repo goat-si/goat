@@ -3534,3 +3534,115 @@ async fn approve_and_run_approves_only_the_shown_post_checkout_hook() {
     assert_eq!(std::fs::read_to_string(&marker).unwrap().lines().count(), 1);
     t.host.shutdown().await;
 }
+
+// P5-09 clean_worktree_build_artifacts through the host: list_worktrees reports the build output
+// and its .dSYM count, the main checkout is refused (passing), the worktree's ignored target/ goes
+// while tracked files stay, and the same key replays the first answer.
+#[tokio::test]
+async fn clean_worktree_build_artifacts_removes_ignored_build_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let root = project(dir.path()).canonicalize().unwrap();
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(
+        data.join("projects.json"),
+        serde_json::json!({"version": 1, "projects": [{
+            "id": "p-ba", "title": "p-ba", "workspaceRoot": root.to_string_lossy(),
+            "defaultModelSelection": null, "scripts": [],
+            "createdAt": "2026-11-30T00:00:00.000Z", "updatedAt": "2026-11-30T00:00:00.000Z",
+            "archivedAt": null, "deletedAt": null
+        }]})
+        .to_string(),
+    )
+    .unwrap();
+    let t = open(&data).await;
+    let wt_dir = data.join("worktrees").join("project");
+    std::fs::create_dir_all(&wt_dir).unwrap();
+    let wt = wt_dir.join("ba");
+    git(
+        &root,
+        &["worktree", "add", "-q", "-b", "ba", &wt.to_string_lossy()],
+    );
+    let wt = wt.canonicalize().unwrap();
+    std::fs::write(root.join(".git/info/exclude"), "target/\n").unwrap();
+    for name in ["a", "b"] {
+        std::fs::create_dir_all(wt.join(format!("target/debug/deps/{name}.dSYM"))).unwrap();
+    }
+    std::fs::write(wt.join("target/debug/out.bin"), vec![0u8; 8192]).unwrap();
+
+    let list = t
+        .host
+        .command(ClientFrame::ListWorktrees {
+            req_id: "l".into(),
+            client_request_id: "ba-list".into(),
+            repo: None,
+        })
+        .await
+        .unwrap()
+        .worktree_inventory
+        .unwrap();
+    let row = list
+        .worktrees
+        .iter()
+        .find(|r| r.path.as_str() == wt.to_string_lossy())
+        .unwrap();
+    let artifacts = row.build_artifacts.as_ref().expect("build output reported");
+    assert_eq!(
+        artifacts
+            .folders
+            .iter()
+            .map(|f| f.0.as_str())
+            .collect::<Vec<_>>(),
+        ["target"]
+    );
+    assert_eq!(artifacts.dsym_count, 2);
+    let main = list.worktrees.iter().find(|r| r.main).unwrap();
+    assert!(
+        main.build_artifacts.is_none(),
+        "the main checkout reports none"
+    );
+
+    let clean = |key: &str, path: &Path| ClientFrame::CleanWorktreeBuildArtifacts {
+        req_id: format!("r-{key}"),
+        client_request_id: key.into(),
+        path: goat2_contracts::ProjectText::parse(&path.to_string_lossy()).unwrap(),
+    };
+    let e = t.host.command(clean("ba-main", &root)).await.unwrap_err();
+    assert_eq!(e.reason, "main_checkout", "{e:?}");
+    let e = t
+        .host
+        .command(clean("ba-none", &dir.path().join("elsewhere")))
+        .await
+        .unwrap_err();
+    assert_eq!(e.reason, "not_a_worktree", "{e:?}");
+
+    let done = t
+        .host
+        .command(clean("ba-wt", &wt))
+        .await
+        .unwrap()
+        .worktree_build_artifacts_cleanup
+        .expect("a cleanup answer");
+    assert_eq!(
+        done.removed
+            .iter()
+            .map(|f| f.0.as_str())
+            .collect::<Vec<_>>(),
+        ["target"]
+    );
+    assert!(done.bytes_freed.as_ref().is_some_and(|b| b.0 >= 8192), "{done:?}");
+    assert!(!wt.join("target").exists());
+    assert!(wt.join("README.md").exists() && wt.join("goat.json").exists());
+    // A repeat with the same key replays the first answer and removes nothing new.
+    std::fs::create_dir_all(wt.join("target/rebuilt")).unwrap();
+    let replay = t.host.command(clean("ba-wt", &wt)).await.unwrap();
+    assert_eq!(
+        replay.worktree_build_artifacts_cleanup.as_deref(),
+        Some(&*done)
+    );
+    assert!(
+        wt.join("target/rebuilt").exists(),
+        "a replay does not remove again"
+    );
+    t.host.shutdown().await;
+}
