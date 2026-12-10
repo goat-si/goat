@@ -66,4 +66,3 @@ pub(super) fn validate(
     }
     Ok(page)
 }
-
