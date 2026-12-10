@@ -238,9 +238,11 @@ pub fn message_search_tokens(query: &str) -> Tokens {
         .map(|c| if is_curly_apostrophe(c) { '\'' } else { c })
         .collect();
     let normalized: String = straight.nfc().collect::<String>().to_lowercase();
+    let single_hangul =
+        normalized.trim().chars().count() == 1 && normalized.trim().chars().all(is_hangul_syllable);
     let searchable = |token: &str| {
         let length = token.chars().count();
-        length >= MESSAGE_TOKEN_MIN_LENGTH || (length == 2 && has_cjk_word(token))
+        length >= MESSAGE_TOKEN_MIN_LENGTH || (length == 2 && has_cjk_word(token)) || single_hangul
     };
     let mut words = Vec::new();
     let mut long = Vec::new();
@@ -429,6 +431,7 @@ pub fn indexed_text(text: &str) -> String {
     readable
         .chars()
         .map(|c| if is_curly_apostrophe(c) { '\'' } else { c })
+        .nfc()
         .collect()
 }
 
@@ -602,8 +605,8 @@ struct MatcherToken {
 ///
 /// GOAT 2 departs from v1 for Korean: a searched token (two or three characters) holding a
 /// Hangul syllable may sit inside a word, since Korean writes compounds and particles without
-/// spaces ("스레드" in "하위스레드", "비티" in "안티그래비티"). A one-syllable token only
-/// narrows while the next word is typed, so it still starts a word as in v1. Chinese and
+/// spaces ("스레드" in "하위스레드", "비티" in "안티그래비티"). A standalone syllable
+/// also matches inside a word. Chinese and
 /// Japanese need no exception (each ideograph or kana starts a word), and a whole-word hit
 /// still grades above a mid-word one.
 pub struct MessageMatcher {
@@ -664,6 +667,33 @@ impl MessageMatcher {
     }
 
     pub fn matches(&self, text: &[char]) -> Option<MessageMatch> {
+        // Nearly all stored text is already NFC (the index normalizes it); skip the copy then.
+        if unicode_normalization::is_nfc_quick(text.iter().copied())
+            == unicode_normalization::IsNormalized::Yes
+        {
+            return self.matches_normalized(text);
+        }
+        let normalized: Vec<char> = text.iter().copied().nfc().collect();
+        let mut result = self.matches_normalized(&normalized)?;
+        // Match offsets refer to the caller's original characters, even when NFC composes
+        // several of them. Compare canonical decomposition lengths to map the boundary back.
+        let target = normalized[..result.offset].iter().copied().nfd().count();
+        let mut length = 0;
+        result.offset = text
+            .iter()
+            .position(|&c| {
+                if length >= target {
+                    true
+                } else {
+                    length += std::iter::once(c).nfd().count();
+                    false
+                }
+            })
+            .unwrap_or(text.len());
+        Some(result)
+    }
+
+    fn matches_normalized(&self, text: &[char]) -> Option<MessageMatch> {
         if self.tokens.is_empty() {
             return None;
         }

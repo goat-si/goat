@@ -177,12 +177,12 @@ fn word_matches(
     let titles = rules::build_message_search(query, false)
         .expect("a query with a long token also has one without the index");
     let matcher = MessageMatcher::new(query);
-    let rows = if req.titles_only {
-        Vec::new()
+    let (rows, scan_capped) = if req.titles_only {
+        (Vec::new(), false)
     } else {
         message_hits(conn, messages, eligible, req)?
     };
-    let message_rows_capped = rows.len() >= MESSAGE_HIT_LIMIT;
+    let message_rows_capped = scan_capped || rows.len() >= MESSAGE_HIT_LIMIT;
     let per_thread = req.hits_per_thread.clamp(1, HITS_PER_THREAD_MAX);
     let several = per_thread > 1;
     // Each thread's best hits, best first; an equal hit seen first (the newer one) stays first.
@@ -609,8 +609,13 @@ fn message_hits(
     search: &MessageSearch,
     eligible: &Eligibility,
     req: &SearchRequest,
-) -> SearchResult<Vec<MessageRow>> {
+) -> SearchResult<(Vec<MessageRow>, bool)> {
     let mut params: Vec<Value> = Vec::new();
+    let single_scan = search.pair_match.is_none() && search.fts_match.is_none();
+    let scan_capped = single_scan && conn.query_row(
+        &format!("SELECT EXISTS(SELECT 1 FROM messages ORDER BY rowid DESC LIMIT 1 OFFSET {MESSAGE_CANDIDATE_LIMIT})"),
+        [], |row| row.get::<_, bool>(0),
+    )?;
     let sql = if let Some((pairs, long)) = &search.pair_match {
         params.push(Value::Text(pairs.clone()));
         let bounds = time_bounds(req, "pair_search.rowid", &mut params);
@@ -671,7 +676,17 @@ fn message_hits(
                     eligible.sql
                 )
             }
-            None => unreachable!("searchable tokens must have an index candidate"),
+            None => {
+                params.extend(eligible.params.iter().cloned());
+                let roles = role_filter(req, &mut params);
+                let narrow = narrowing("m.text", search, &mut params);
+                format!("WITH candidates AS MATERIALIZED (
+                    SELECT rowid FROM messages ORDER BY rowid DESC LIMIT {MESSAGE_CANDIDATE_LIMIT}
+                ) SELECT {THREAD_COLUMNS}, m.message_id, m.role, m.text, m.created_at, m.run_id, m.rowid
+                FROM candidates c JOIN messages m ON m.rowid = c.rowid
+                JOIN threads t ON t.thread_id = m.thread_id
+                WHERE m.indexed = 1 AND {}{roles} AND {narrow} ORDER BY c.rowid DESC LIMIT {MESSAGE_HIT_LIMIT}", eligible.sql)
+            }
         }
     };
     let mut stmt = conn.prepare_cached(&sql)?;
@@ -688,7 +703,7 @@ fn message_hits(
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;
-    Ok(rows)
+    Ok((rows, scan_capped))
 }
 
 /// Threads whose title holds every token (checked again by the matcher).

@@ -71,7 +71,7 @@ pub use wrapper::{SearchingStore, catch_up_at_start, run_search};
 /// The index file in the data dir.
 pub const FILE_NAME: &str = "search.sqlite";
 /// Bumped when the tables change; another value recreates the file (it is a cache).
-const SCHEMA_VERSION: &str = "6";
+const SCHEMA_VERSION: &str = "7";
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -767,7 +767,7 @@ impl SearchIndex {
             )
             .optional()?;
         let (count, last, bytes) = {
-            let mut stmt = tx.prepare("SELECT rowid, CASE WHEN indexed = 1 THEN text ELSE '' END, indexed FROM messages WHERE rowid >= ?1 ORDER BY rowid LIMIT ?2")?;
+            let mut stmt = tx.prepare("SELECT rowid, text, indexed FROM messages WHERE rowid >= ?1 ORDER BY rowid LIMIT ?2")?;
             let start = cursor.map(|n| n.saturating_add(1)).unwrap_or(i64::MIN);
             let mut rows = stmt.query(params![start, batch as i64])?;
             let mut count = 0;
@@ -777,9 +777,24 @@ impl SearchIndex {
                 let rowid: i64 = row.get(0)?;
                 let text: String = row.get(1)?;
                 let indexed: bool = row.get(2)?;
+                let normalized: String =
+                    unicode_normalization::UnicodeNormalization::nfc(text.as_str()).collect();
+                if normalized != text {
+                    tx.execute(
+                        "UPDATE messages SET text = ?2 WHERE rowid = ?1",
+                        params![rowid, normalized],
+                    )?;
+                    if indexed {
+                        tx.execute("DELETE FROM message_search WHERE rowid = ?1", [rowid])?;
+                        tx.execute(
+                            "INSERT INTO message_search(rowid, text) VALUES (?1, ?2)",
+                            params![rowid, normalized],
+                        )?;
+                    }
+                }
                 if indexed {
                     tx.execute("DELETE FROM pair_search WHERE rowid = ?1", [rowid])?;
-                    write_pairs(&tx, rowid, &text)?;
+                    write_pairs(&tx, rowid, &normalized)?;
                 }
                 count += 1;
                 last = Some(rowid);

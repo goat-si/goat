@@ -3041,7 +3041,7 @@ fn cjk_pair_migration_resumes_and_preserves_writes_and_rebuild() {
                 r.get::<_, String>(0)
             })
             .unwrap(),
-        "6"
+        "7"
     );
     assert!(!index.migrate_pairs_batch(1).unwrap());
     assert_eq!(
