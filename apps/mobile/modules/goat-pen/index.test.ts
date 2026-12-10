@@ -338,6 +338,34 @@ describe("Pen native wrapper", () => {
     expect(close).toHaveBeenCalledTimes(1); expect(close).toHaveBeenCalledWith(expect.objectContaining({code: 1000}));
     a.remove(); b.remove();
   });
+  it("drops what it queued for a socket the app closed before listening (a race loser, a pairing probe)", () => {
+    const deliver = mock.listeners.get("onSocketMessage")!;
+    deliver({ socketId: "app-closed", text: "early" });
+    expect(getSocketBackpressure("app-closed").queuedChars).toBeGreaterThan(0);
+    void closeSocket("app-closed", 1000, "");
+    // As a browser WebSocket after close(): the queued messages are gone, and later ones are not queued.
+    expect(getSocketBackpressure("app-closed").queuedChars).toBe(0);
+    deliver({ socketId: "app-closed", text: "late" });
+    expect(getSocketBackpressure("app-closed").queuedChars).toBe(0);
+    // The native close is not held for a listener that will never attach.
+    mock.listeners.get("onSocketClose")!({ socketId: "app-closed", code: 1000, reason: "", clean: true });
+    const late = vi.fn();
+    const subscription = onSocketClose("app-closed", late);
+    expect(late).not.toHaveBeenCalled();
+    subscription.remove();
+  });
+  it("still reports the close to a socket that listens when the app closes it", () => {
+    const message = vi.fn();
+    const close = vi.fn();
+    const a = onSocketMessage("listening-close", message);
+    const b = onSocketClose("listening-close", close);
+    void closeSocket("listening-close", 1000, "");
+    mock.listeners.get("onSocketMessage")!({ socketId: "listening-close", text: "after close()" });
+    mock.listeners.get("onSocketClose")!({ socketId: "listening-close", code: 1000, reason: "", clean: true });
+    expect(message).not.toHaveBeenCalled();
+    expect(close).toHaveBeenCalledWith(expect.objectContaining({ code: 1000 }));
+    a.remove(); b.remove();
+  });
   it("holds a close until the messages queued before it reach a listener", () => {
     const order: string[] = [];
     const b = onSocketClose("three", () => order.push("close"));

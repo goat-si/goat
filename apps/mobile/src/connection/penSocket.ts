@@ -10,7 +10,7 @@ import {
   type MobileSocketRole,
   type MobileSocketRouteKind,
 } from "./mobile-socket-governor";
-import { allowedPenRelays, loadPenRelays } from "./penRelays";
+import { dialPenRelays, loadPenRelays } from "./penRelays";
 import { penFailureOf, penPaths } from "./penPaths";
 
 type EventType = "open" | "message" | "close" | "error";
@@ -326,7 +326,7 @@ export class PenSocket implements Socket.WebSocketLike {
       if (this.readyState !== 0) return;
       this.native = Pen;
       const direct = [...(this.options.direct ?? [])];
-      const relays = allowedPenRelays(await loadPenRelays(), this.options.relays, direct);
+      const relays = dialPenRelays(await loadPenRelays(), this.options.relays, direct);
       if (this.readyState !== 0) return;
       this.opening = true;
       const socketId = await Pen.openSocket({

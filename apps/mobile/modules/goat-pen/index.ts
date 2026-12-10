@@ -794,6 +794,10 @@ export function closeSocket(id: string, code: number, reason: string) {
   activePairingSockets.delete(id);
   outboundQueuedBytes.delete(id);
   outboundChains.delete(id);
+  // As a browser WebSocket after close(): no more messages. What waited for a listener is dropped, so a socket closed
+  // before anyone listened (a resume-race loser, a pairing probe) leaves nothing queued behind it.
+  pendingMessages.delete(id);
+  markAppClosed(id);
   return native.closeSocket(id, code, reason);
 }
 
@@ -806,8 +810,20 @@ const pendingMessages = new Map<string, { events: SocketMessage[]; bytes: number
 const pendingCloses = new Map<string, SocketClose>();
 const MAX_CLOSED_HISTORY = 256;
 const closed = new Set<string>();
+/** Sockets the app closed whose native close has not arrived yet (bounded like the closed history). */
+const appClosed = new Set<string>();
 // Bounded 8 MiB per-socket receive queue (UTF-8 byte cap, 64 KiB backpressure watermark).
 const maxQueuedBytes = MAX_QUEUED_CHARS;
+
+function markAppClosed(id: string): void {
+  if (closed.has(id)) return;
+  appClosed.delete(id);
+  appClosed.add(id);
+  if (appClosed.size > MAX_CLOSED_HISTORY) {
+    const oldest = appClosed.values().next();
+    if (!oldest.done) appClosed.delete(oldest.value);
+  }
+}
 
 function markClosed(id: string): void {
   if (closed.has(id)) return;
@@ -837,16 +853,19 @@ function flushClose(id: string): void {
 function deliverClose(event: SocketClose): void {
   if (closed.has(event.socketId)) return;
   markClosed(event.socketId);
+  const closedByApp = appClosed.delete(event.socketId);
   activeSockets.delete(event.socketId);
   activePairingSockets.delete(event.socketId);
   outboundQueuedBytes.delete(event.socketId);
   outboundChains.delete(event.socketId);
+  // Nobody will listen to a socket the app closed without listening to it: do not hold its close.
+  if (closedByApp && !closeListeners.get(event.socketId)?.size) return;
   pendingCloses.set(event.socketId, event);
   flushClose(event.socketId);
 }
 
 function deliverMessage(event: SocketMessage): void {
-  if (closed.has(event.socketId)) return;
+  if (closed.has(event.socketId) || appClosed.has(event.socketId)) return;
   const listeners = messageListeners.get(event.socketId);
   if (listeners?.size && !pendingMessages.get(event.socketId)?.events.length) {
     listeners.forEach((listener) => listener(event));
