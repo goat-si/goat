@@ -191,6 +191,31 @@ impl CuaAppEngine {
             || secure_input_active()
     }
 
+    pub(super) fn effective_secure_input_owner_pid(&self) -> Option<u32> {
+        #[cfg(test)]
+        {
+            let override_pid = self
+                .secure_input_pid_override
+                .load(std::sync::atomic::Ordering::Acquire);
+            if override_pid != 0 {
+                return Some(override_pid);
+            }
+            if self
+                .secure_input_override
+                .load(std::sync::atomic::Ordering::Acquire)
+            {
+                return None;
+            }
+        }
+        if self
+            .driver_secure_input_active
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return None;
+        }
+        super::errors_redaction::secure_input_owner_pid()
+    }
+
     /// The secure input check as a shareable probe for drop guards that outlive this borrow.
     pub(super) fn secure_input_probe(&self) -> Arc<dyn Fn() -> bool + Send + Sync> {
         let driver_flag = self.driver_secure_input_active.clone();

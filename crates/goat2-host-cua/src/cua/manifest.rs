@@ -278,6 +278,7 @@ pub const PROTECTED_BUNDLE_IDS: &[&str] = &[
     "com.apple.keychainaccess",
     "com.apple.localauthentication.uiagent",
     "com.apple.loginwindow",
+    "com.apple.passbook",
     "com.apple.passwords",
     "com.apple.screensaver.engine",
     "com.apple.screentimeagent",
@@ -289,6 +290,7 @@ pub const PROTECTED_BUNDLE_IDS: &[&str] = &[
     "com.apple.systempreferences",
     "com.apple.tccd",
     "com.apple.usernotificationcenter",
+    "com.apple.wallet",
     "com.bitwarden.desktop",
     "com.dashlane.dashlanephonefinal",
     "com.lastpass.lastpass",
@@ -314,6 +316,7 @@ pub const EXCLUDED_BUNDLE_IDS: &[&str] = &[
     "com.apple.keychainaccess",
     "com.apple.localauthentication.uiagent",
     "com.apple.loginwindow",
+    "com.apple.passbook",
     "com.apple.passwords",
     "com.apple.screensaver.engine",
     "com.apple.screentimeagent",
@@ -325,6 +328,7 @@ pub const EXCLUDED_BUNDLE_IDS: &[&str] = &[
     "com.apple.systempreferences",
     "com.apple.tccd",
     "com.apple.usernotificationcenter",
+    "com.apple.wallet",
     "com.bitwarden.desktop",
     "com.dashlane.dashlanephonefinal",
     "com.lastpass.lastpass",
@@ -1079,5 +1083,9 @@ mod tests {
                 "bundle id must be excluded: {id}"
             );
         }
+        assert!(
+            all.contains(&"com.apple.passbook") && all.contains(&"com.apple.wallet"),
+            "Tier A SSOT must include com.apple.passbook and com.apple.wallet"
+        );
     }
 }

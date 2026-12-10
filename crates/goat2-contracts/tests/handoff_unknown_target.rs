@@ -9,12 +9,12 @@ use serde_json::{Value, json};
 fn an_unknown_handoff_target_round_trips_in_a_log_line() {
     let line = json!({
         "at": "2026-11-28T10:00:00Z", "itemId": null, "requestId": "example", "runId": "run-1",
-        "seq": 1, "summary": "Finish a step on your phone", "type": "request.opened", "v": 1,
+        "seq": 1, "summary": "Finish a step on the kiosk", "type": "request.opened", "v": 1,
         "kind": "handoff", "origin": "agent", "expiresAt": "2026-11-28T10:30:00Z",
         "handoff": {
-            "target": {"kind": "phone", "deviceId": "phone-1", "extra": {"a": [1]}},
-            "title": "Finish a step on your phone",
-            "location": "The phone paired with this environment."
+            "target": {"kind": "kiosk", "kioskId": "kiosk-1", "extra": {"a": [1]}},
+            "title": "Finish a step on the kiosk",
+            "location": "The kiosk paired with this environment."
         }
     });
     let decoded: LogLine = serde_json::from_value(line.clone()).unwrap();

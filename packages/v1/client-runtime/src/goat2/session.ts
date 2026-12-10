@@ -1,4 +1,4 @@
-import { registerGitPullCapability, setGitPullCapability, clearGitPullCapability } from "./gitPullCapability.ts";
+import { registerGitPullCapability, setGitPullCapability, clearGitPullCapability } from "@goat2/client/git-pull-capability";
 import { machineInterestSinkFromTransport } from "@goat2/client";
 import {
   clearRemotePanelCapability,
@@ -70,7 +70,7 @@ import { registerGoat2BotModelPolicyMethods } from "./botModelPolicyMethods.ts";
 import { readGoat2ComputerUseHistory } from "./computerUseHistoryMethod.ts";
 import { bindGoat2DeviceHttpContext, registerGoat2DeviceMethods } from "./deviceMethods.ts";
 import { registerGoat2GitMethods } from "./gitMethods.ts";
-import { beginGitTextGeneration, clearGitTextGeneration, setGitTextGeneration } from "./gitTextGeneration.ts";
+import { beginGitTextGeneration, clearGitTextGeneration, setGitTextGeneration } from "@goat2/client/git-text-generation";
 import { registerGoat2HandoffMethods } from "./handoffMethods.ts";
 import { registerGoat2LiveViewMethods } from "./liveViewMethods.ts";
 import { registerGoat2MediaMethods } from "./mediaMethods.ts";
@@ -94,7 +94,7 @@ import { registerGoat2TerminalMethods } from "./terminalMethods.ts";
 import { registerGoat2UsageMethods } from "./usageMethods.ts";
 import { registerGoat2WorkspaceMethods } from "./workspaceMethods.ts";
 import { Goat2MachineIdentity } from "./machineIdentity.ts";
-import { FleetInterestSession } from "./fleetInterest.ts";
+import { FleetInterestSession } from "@goat2/client/fleet-interest";
 import { followGoat2Fleet } from "./fleetFeed.ts";
 import { reconcileGoat2PhoneScopes } from "./phonePolicy.ts";
 import { registerGoat2ServerUpdateMethods } from "./serverUpdateMethods.ts";

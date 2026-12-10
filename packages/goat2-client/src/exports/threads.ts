@@ -7,6 +7,12 @@ export {
 } from "../agentCursor.ts";
 export { approvalRequestKind, type ApprovalRequestKind } from "../approvalKind.ts";
 export { askAnswer } from "../askAnswer.ts";
+export {
+  withEmbeddedScripts,
+  type EmbeddedScript,
+  type SyntaxToken,
+  type SyntaxTokenLines,
+} from "../embeddedScriptTokens.ts";
 export { followUpModeOf, type FollowUpBehaviorSetting, type ResolveFollowUpModeOptions } from "../followUpMode.ts";
 export {
   decisionItemCommonFields,

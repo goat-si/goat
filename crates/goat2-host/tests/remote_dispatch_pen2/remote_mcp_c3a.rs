@@ -10,7 +10,7 @@ use goat2_host::api::{HostDiagnosticsArgs, TaskCancelArgs, ThreadSearchArgs};
 use goat2_host::search::federated::{
     PeerDescriptor, PeerSearchClient, PeerSearchError, PeerSearchOutput,
 };
-use goat2_host::search::{SearchIndex, SearchMatch, SearchRequest, SearchResults};
+use goat2_host::search::{MessageRole, SearchIndex, SearchMatch, SearchRequest, SearchResults};
 use goat2_host::ws::peer::{MESH_CAP_REMOTE_CANCEL, MESH_CAP_REMOTE_DISPATCH};
 use tokio_tungstenite::tungstenite::Message;
 
@@ -333,14 +333,10 @@ async fn remote_thread_search_keeps_the_scope_explicit_and_names_the_machine() {
             &user,
             serde_json::json!({"query": "kittiwake", "host": "peer-b", "allProjects": true, "cursor": "1000"}),
         ),
-        // W4-1: thread ids are this machine's, and /mesh/search carries no message filter.
+        // W4-1: a thread or subtree of that machine needs its threadId (the caller's is this machine's).
         (
             &user,
             serde_json::json!({"query": "kittiwake", "host": "peer-b", "scope": "subtree"}),
-        ),
-        (
-            &user,
-            serde_json::json!({"query": "kittiwake", "host": "peer-b", "scope": "all", "since": "2026-12-01"}),
         ),
         (
             &user,
@@ -413,6 +409,54 @@ async fn remote_thread_search_keeps_the_scope_explicit_and_names_the_machine() {
         Some(vec!["proj-b".to_owned()])
     );
     assert_eq!(seen[3].project_ids, None);
+
+    // W4-1 remote: a subtree of that machine travels as its root, which the peer walks; message
+    // filters, several hits and context travel too (search_threads.scoped/1).
+    let subtree = unwrap_ok(
+        a.host
+            .thread_search(
+                &user,
+                search_args(serde_json::json!({
+                    "query": "kittiwake", "host": "peer-b", "scope": "subtree", "threadId": "remote-root"
+                })),
+            )
+            .await,
+    );
+    assert_eq!(subtree["scope"], "subtree", "{subtree}");
+    assert_eq!(subtree["threadId"], "remote-root", "{subtree}");
+    assert!(subtree.get("localOnly").is_none(), "{subtree}");
+    unwrap_ok(
+        a.host
+            .thread_search(
+                &user,
+                search_args(serde_json::json!({
+                    "query": "kittiwake", "host": "peer-b", "scope": "all",
+                    "since": "2026-12-01", "until": "2026-12-02", "role": "user", "context": 2
+                })),
+            )
+            .await,
+    );
+    let seen = fake.seen.lock().unwrap().clone();
+    assert_eq!(seen.len(), 6);
+    let root = seen[4].scope_root.clone().expect("subtree root sent");
+    assert_eq!(root.thread_id.as_str(), "remote-root");
+    assert!(root.subtree);
+    assert_eq!(
+        seen[4].thread_ids, None,
+        "the peer resolves its own lineage"
+    );
+    assert_eq!((seen[4].hits_per_thread, seen[4].context), (5, 1));
+    assert_eq!(
+        seen[5].message_after.as_deref(),
+        Some("2026-12-01T00:00:00.000000Z")
+    );
+    assert_eq!(
+        seen[5].message_before.as_deref(),
+        Some("2026-12-03T00:00:00.000000Z")
+    );
+    assert_eq!(seen[5].roles, Some(vec![MessageRole::User]));
+    assert_eq!(seen[5].context, 2);
+    assert_eq!(seen[5].project_ids, None);
 
     let unknown = surface_error(
         a.host

@@ -14,6 +14,7 @@ import { HostErrorText } from "../i18n/HostErrorText";
 import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
 import { Chevron, FAINT, INK, LINE, MUTED, text } from "../providers/ui.tsx";
 import type { GuidePane } from "./PermissionsPage.tsx";
+import type { DriverInstallPhase } from "./useComputerUseDriverInstall.ts";
 
 const PERMISSION_ROWS: ReadonlyArray<{
   readonly pane: GuidePane;
@@ -149,6 +150,13 @@ export interface ComputerUsePlatformReadinessCardProps {
   readonly onOpenSystemSettings: (pane: GuidePane) => void;
   readonly onRevealHelper: () => void;
   readonly onCopyCommand: (id: string, command: string) => void;
+  /** Install driver (Windows and Linux hosts whose answer says `driverState: "not_installed"`). */
+  readonly driverInstall?: {
+    readonly phase: DriverInstallPhase;
+    /** The machine Settings shows, named in the banner. */
+    readonly targetLabel: string;
+    readonly onInstall: () => void;
+  };
 }
 
 export function ComputerUsePlatformReadinessCard({
@@ -173,6 +181,7 @@ export function ComputerUsePlatformReadinessCard({
   onOpenSystemSettings,
   onRevealHelper,
   onCopyCommand,
+  driverInstall,
 }: ComputerUsePlatformReadinessCardProps) {
   const t = useWebT();
   const [troubleshootingOpen, setTroubleshootingOpen] = useState(false);
@@ -444,6 +453,12 @@ export function ComputerUsePlatformReadinessCard({
     platform === "windows" || platform === "linux"
       ? derivePlatformReadinessChecklist(platform, permissions)
       : null;
+  const installPhase = driverInstall?.phase ?? null;
+  // The banner shows while the host says it can install a driver (or one is installing); once the next check
+  // reports the driver in place, only the confirmation line stays.
+  const showInstall =
+    driverInstall !== undefined && !helper.helperUnreachable && (helper.driverInstallable || installPhase?.kind === "installing");
+  const installing = installPhase?.kind === "installing";
 
   return (
     <section aria-label={t("settings.computerUse.platformAria")} data-cua-non-mac="" style={cardStyle}>
@@ -500,7 +515,65 @@ export function ComputerUsePlatformReadinessCard({
         </p>
       ) : null}
 
-      {!helper.helperUnreachable && permissions?.nextStep?.trim() ? (
+      {showInstall && driverInstall ? (
+        <div
+          role="group"
+          aria-label={t("settings.computerUse.driverInstall.title")}
+          data-cua-driver-install=""
+          style={{
+            backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
+            border: "1px solid var(--goat2-border-strong, #DADADA)",
+            borderRadius: 8,
+            padding: "10px 12px",
+            display: "flex",
+            flexDirection: "column",
+            gap: 8,
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
+            <div style={{ display: "flex", flexDirection: "column", gap: 3, flex: "1 1 220px", minWidth: 0 }}>
+              <span style={text(12, "var(--goat2-status-warn, #C27A0E)", 600)}>
+                {t("settings.computerUse.driverInstall.title")}
+              </span>
+              <span style={text(12, INK)}>
+                {t("settings.computerUse.driverInstall.body", { target: driverInstall.targetLabel })}
+              </span>
+            </div>
+            <button
+              type="button"
+              data-cua-install-driver=""
+              disabled={installing}
+              aria-busy={installing}
+              onClick={driverInstall.onInstall}
+              style={{
+                ...secondaryButtonStyle,
+                flexShrink: 0,
+                opacity: installing ? 0.6 : 1,
+              }}
+            >
+              {installing ? t("settings.computerUse.driverInstall.installing") : t("settings.computerUse.driverInstall.button")}
+            </button>
+          </div>
+          {installPhase?.kind === "failed" ? (
+            <div role="alert" data-cua-install-driver-error="" style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+              <span style={text(12, "var(--goat2-danger, #D83A3A)", 600)}>
+                {t("settings.computerUse.driverInstall.failed")}
+              </span>
+              <span style={text(12, INK)}>
+                <HostErrorText message={installPhase.message} />
+              </span>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
+      {installPhase?.kind === "installed" ? (
+        <p role="status" data-cua-install-driver-done="" style={{ ...text(12, MUTED), margin: 0 }}>
+          {t("settings.computerUse.driverInstall.installed", { version: installPhase.version })}
+        </p>
+      ) : null}
+
+      {!helper.helperUnreachable && !showInstall && permissions?.nextStep?.trim() ? (
         <div
           role="status"
           data-cua-non-mac-next-step=""

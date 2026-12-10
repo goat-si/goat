@@ -78,6 +78,7 @@ async fn attach_with_unopenable_audit_fails_closed() {
         target_ref: None,
         binding_hints: Default::default(),
         limits: AppLimits::default(),
+        secret_requests: None,
         deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(1),
     };
     let error = engine
@@ -185,6 +186,7 @@ async fn emergency_stop_and_session_lock_do_not_block_on_stalled_audit_reopen() 
         target_ref: None,
         binding_hints: Default::default(),
         limits: AppLimits::default(),
+        secret_requests: None,
         deadline: tokio::time::Instant::now() + Duration::from_secs(5),
     };
     let call_engine = engine.clone();
@@ -270,6 +272,7 @@ async fn runtime_rotation_failure_surfaces_in_cua_status_and_recovers() {
         target_ref: None,
         binding_hints: Default::default(),
         limits: AppLimits::default(),
+        secret_requests: None,
         deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(1),
     };
     let sample =

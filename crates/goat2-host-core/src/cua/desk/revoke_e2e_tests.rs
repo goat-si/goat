@@ -447,6 +447,7 @@ async fn c547_commands_and_same_run_revoke_end_to_end() {
             window_id: 100,
         }),
         target_ref: Some(target),
+        secret_requests: None,
         deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
         limits: AppLimits::default(),
     };

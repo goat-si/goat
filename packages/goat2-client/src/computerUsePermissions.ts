@@ -4,9 +4,11 @@
 import {
   hostStatusBotModelPolicy,
   type ClientFrame,
+  type ComputerUseDriverInstall,
   type ComputerUseHelperSource,
   type ComputerUsePermissions,
   type HostFrame,
+  type MachineRef,
 } from "@goat2/contracts-rs";
 import { extractRemoteHostCapabilities } from "./remoteCaps.ts";
 import type { CommandResult } from "./wire.ts";
@@ -14,7 +16,7 @@ import type { CommandResult } from "./wire.ts";
 // Lane C's generated contract (C5-38, goat2 80285478915) plus CUA helper additive fields (562d6fb8fc6).
 // Its enums are open, so the reply is still checked field by field below: a malformed or newer host
 // never reads as granted, and optional additive fields reject null or mismatched wire types.
-export type { ComputerUseHelperSource, ComputerUsePermissions };
+export type { ComputerUseDriverInstall, ComputerUseHelperSource, ComputerUsePermissions };
 
 export type ComputerUseDisplayServer = "x11" | "xwayland" | "wayland" | "win32" | "quartz" | "headless";
 export type ComputerUseInputMode = "background" | "foreground_only" | "mixed";
@@ -37,6 +39,60 @@ export type ComputerUsePermissionsPayload = ComputerUsePermissions & {
 };
 
 type Command = (body: { readonly type: "computer_use_permissions" }) => Promise<CommandResult>;
+
+/** Sends one `computer_use_install_driver` (Web: `client.command`), keyed by `clientRequestId` when given. */
+export type ComputerUseInstallDriverCommand = (
+  body: { readonly type: "computer_use_install_driver"; readonly machine?: MachineRef },
+  clientRequestId?: string,
+) => Promise<CommandResult>;
+
+/** A refused install: the host's own one-line message (never a path) and its reason code. */
+export class ComputerUseDriverInstallError extends Error {
+  readonly reason: string | null;
+  readonly retryable: boolean;
+  constructor(message: string, reason: string | null, retryable: boolean) {
+    super(message);
+    this.name = "ComputerUseDriverInstallError";
+    this.reason = reason;
+    this.retryable = retryable;
+  }
+}
+
+/** True when this answer says the host can install the pinned driver itself (Settings > Install driver). */
+export function canInstallComputerUseDriver(permissions: ComputerUsePermissions | null): boolean {
+  return permissions?.driverState === "not_installed";
+}
+
+/**
+ * Settings > Computer use > Install driver: asks the host (or, with `machine`, that Pen-linked machine) to
+ * install the pinned, SHA-256 verified computer use driver. Resolves with the installed version and source;
+ * throws {@link ComputerUseDriverInstallError} with the host's message when it refuses. It never turns
+ * computer use on: check the permissions again afterwards.
+ */
+export async function installComputerUseDriver(
+  command: ComputerUseInstallDriverCommand,
+  options: { readonly machine?: MachineRef | null; readonly clientRequestId?: string } = {},
+): Promise<ComputerUseDriverInstall> {
+  const body = options.machine
+    ? { type: "computer_use_install_driver" as const, machine: options.machine }
+    : { type: "computer_use_install_driver" as const };
+  const result = await command(body, options.clientRequestId);
+  if (!result.ok) {
+    throw new ComputerUseDriverInstallError(
+      result.error?.message ?? "Could not install the computer use driver.",
+      result.error?.reason ?? null,
+      result.error?.retryable === true,
+    );
+  }
+  const installed = (result.value as { computerUseDriverInstall?: unknown } | undefined)?.computerUseDriverInstall;
+  const record = installed !== null && typeof installed === "object" && !Array.isArray(installed)
+    ? (installed as Record<string, unknown>)
+    : null;
+  if (!record || typeof record.driverVersion !== "string" || record.driverVersion.length === 0 || typeof record.source !== "string") {
+    throw new ComputerUseDriverInstallError("Invalid computer use driver install response.", null, false);
+  }
+  return record as unknown as ComputerUseDriverInstall;
+}
 
 /** Hears a reply that failed the field check: the message names the first bad field, never a value. */
 export type ComputerUsePermissionsReport = (message: string, detail: { readonly reqId: string } | undefined) => void;

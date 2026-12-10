@@ -283,15 +283,24 @@ impl Host {
             }
         }
         let host = self.clone();
+        let wake = self
+            .inner
+            .engine_groups_hook
+            .lock()
+            .expect("hook")
+            .wake
+            .clone();
         let task = tokio::spawn(async move {
-            let mut tick = tokio::time::interval(host.inner.opts.memory_sample);
-            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            tick.tick().await;
+            // P4-B 0 Hz idle: parked (no timer) while no engine session is registered; the first
+            // sample comes one period after a session registers (engine_groups_changed wakes it).
+            let mut tick =
+                goat2_host_kit::util::GatedInterval::new(host.inner.opts.memory_sample, wake);
+            let has_sessions = || !host.inner.sessions.lock().expect("sessions").is_empty();
             // Run on the blocking pool so `/bin/ps` never stalls a Tokio async worker thread,
             // and never start a second sample while a slow one is still running.
             let mut stuck: Option<tokio::task::JoinHandle<()>> = None;
             loop {
-                tick.tick().await;
+                tick.tick(has_sessions).await;
                 if stuck.as_ref().is_some_and(|handle| !handle.is_finished()) {
                     continue;
                 }

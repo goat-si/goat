@@ -325,7 +325,10 @@ impl CellState<'_> {
                     | "tab_fill_login"
                     | "tab_fill_card"
                     | "tab_fill_one_time_code"
+                    | "app_fill_secret"
+                    | "app_fill_login"
                     | "phone_fill_secret"
+                    | "phone_fill_login"
             )
         {
             let err_obj = json!({

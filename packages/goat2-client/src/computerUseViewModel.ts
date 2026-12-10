@@ -29,6 +29,7 @@ export type ComputerUseTextKey =
   | "settings.computerUse.health.checkFailed"
   | "settings.computerUse.health.checking"
   | "settings.computerUse.health.disabled"
+  | "settings.computerUse.health.driverNotInstalled"
   | "settings.computerUse.health.driverUnavailable"
   | "settings.computerUse.health.identityUnverified"
   | "settings.computerUse.health.notChecked"
@@ -43,6 +44,7 @@ export type ComputerUseTextKey =
   | "settings.computerUse.linux.captureTitle"
   | "settings.computerUse.linux.inputDetail"
   | "settings.computerUse.linux.inputTitle"
+  | "settings.computerUse.linux.inputUinputDetail"
   | "settings.computerUse.linux.sessionDetail"
   | "settings.computerUse.linux.sessionTitle"
   | "settings.computerUse.linux.tipAtspi"
@@ -59,6 +61,7 @@ export type ComputerUseTextKey =
   | "settings.computerUse.status.hostOffline"
   | "settings.computerUse.summary.checkFailed"
   | "settings.computerUse.summary.disabled"
+  | "settings.computerUse.summary.driverNotInstalled"
   | "settings.computerUse.summary.driverUnavailable"
   | "settings.computerUse.summary.driverUnavailableLinux"
   | "settings.computerUse.summary.driverUnavailableWindows"
@@ -209,6 +212,8 @@ export interface ComputerUseHelperStatusView {
   readonly displayServer: string | null;
   readonly inputMode: "background" | "foreground_only" | "mixed" | null;
   readonly driverVersion: string | null;
+  /** The host has no driver yet and can install the pinned one itself (`driverState: "not_installed"`). */
+  readonly driverInstallable: boolean;
   readonly preflightItems: ReadonlyArray<PlatformPreflightItem>;
   readonly healthLabel: string;
   readonly healthTone: ComputerUseHealthTone;
@@ -418,6 +423,9 @@ function deriveHealth(
   permissionsError: string | null,
   t: ComputerUseTranslate,
 ): { label: string; tone: ComputerUseHealthTone } {
+  if (readinessKind === "driver_unavailable" && permissions?.driverState === "not_installed") {
+    return { label: t("settings.computerUse.health.driverNotInstalled"), tone: "warn" };
+  }
   if (permissions === null && permissionsError) {
     return { label: t("settings.computerUse.health.checkFailed"), tone: "danger" };
   }
@@ -485,6 +493,7 @@ function deriveStatusSummary(input: {
   readonly capability: boolean | null | undefined;
   readonly permissionsError: string | null;
   readonly hasPermissions: boolean;
+  readonly driverInstallable: boolean;
   readonly t: ComputerUseTranslate;
 }): string {
   const { t, platform } = input;
@@ -525,6 +534,9 @@ function deriveStatusSummary(input: {
     return t("settings.computerUse.summary.identityUnverified");
   }
   if (input.readinessKind === "driver_unavailable") {
+    if (input.driverInstallable) {
+      return t("settings.computerUse.summary.driverNotInstalled");
+    }
     if (platform === "windows") {
       return t("settings.computerUse.summary.driverUnavailableWindows");
     }
@@ -579,7 +591,7 @@ export function deriveComputerUseHelperStatus(
     typeof options?.enabled === "boolean" ? options.enabled : permissionsEnabled;
   const needsRestart = permissions?.needsRestart === true;
   const diagnosticReason = readTrimmedString(permissions?.diagnosticReason);
-  const displayServer = readTrimmedString(extended?.displayServer);
+  const displayServer = readTrimmedString(extended?.displayServer) ?? readTrimmedString(permissions?.linuxSession?.displayServer);
   const rawInputMode = extended?.inputMode;
   const inputMode: "background" | "foreground_only" | "mixed" | null =
     rawInputMode === "background" || rawInputMode === "foreground_only" || rawInputMode === "mixed"
@@ -587,6 +599,7 @@ export function deriveComputerUseHelperStatus(
       : null;
   const driverVersion = readTrimmedString(extended?.driverVersion ?? undefined);
   const preflightItems = Array.isArray(extended?.preflightItems) ? extended.preflightItems : [];
+  const driverInstallable = permissions?.driverState === "not_installed";
 
   const fromContract = classifySourceFromContract(permissions?.helperSource);
   const fromGrantee = classifySourceFromGrantee(name, bundleId);
@@ -611,6 +624,7 @@ export function deriveComputerUseHelperStatus(
     capability: options?.capability,
     permissionsError,
     hasPermissions: permissions !== null,
+    driverInstallable,
     t,
   });
 
@@ -632,6 +646,7 @@ export function deriveComputerUseHelperStatus(
     displayServer,
     inputMode,
     driverVersion,
+    driverInstallable,
     preflightItems,
     healthLabel: health.label,
     healthTone: health.tone,
@@ -773,6 +788,10 @@ export function derivePlatformReadinessChecklist(
     };
   }
 
+  const session = permissions?.linuxSession;
+  if (!hostItems && session) {
+    return { items: linuxSessionItems(session, t), tips: linuxTips(t) };
+  }
   const diagText = `${permissions?.diagnosticReason ?? ""} ${permissions?.nextStep ?? ""}`;
   const isHeadless = extended?.displayServer === "headless" || /headless|no\s+display|xdg_runtime_dir/i.test(diagText);
   const atspiStatus = grantToPreflightStatus(permissions?.accessibility, permissions?.state);
@@ -813,15 +832,73 @@ export function derivePlatformReadinessChecklist(
       detail: t("settings.computerUse.linux.inputDetail"),
     },
   ];
-  return {
-    items,
-    tips: [
-      t("settings.computerUse.linux.tipAtspi"),
-      t("settings.computerUse.linux.tipWaylandPortal"),
-      t("settings.computerUse.linux.tipGnomeWinrects"),
-      t("settings.computerUse.linux.tipX11Compositor"),
-    ],
-  };
+  return { items, tips: linuxTips(t) };
+}
+
+function linuxTips(t: ComputerUseTranslate): ReadonlyArray<string> {
+  return [
+    t("settings.computerUse.linux.tipAtspi"),
+    t("settings.computerUse.linux.tipWaylandPortal"),
+    t("settings.computerUse.linux.tipGnomeWinrects"),
+    t("settings.computerUse.linux.tipX11Compositor"),
+  ];
+}
+
+/** Turns on toolkit accessibility so apps expose their controls over AT-SPI (GNOME). */
+export const LINUX_ATSPI_COMMAND = "gsettings set org.gnome.desktop.interface toolkit-accessibility true";
+/** Starts a compositor on a bare X11 display so window capture works. */
+export const LINUX_X11_COMPOSITOR_COMMAND = "setsid xcompmgr >/dev/null 2>&1 &";
+/**
+ * Optional: lets this user write /dev/uinput (background input on X11) through a dedicated `uinput` group, which
+ * grants creating input devices only (never reading keyboards). Takes effect after logging out and back in.
+ */
+export const LINUX_UINPUT_SETUP_COMMAND =
+  `sudo groupadd -f uinput && echo 'KERNEL=="uinput", GROUP="uinput", MODE="0660", OPTIONS+="static_node=uinput"' | sudo tee /etc/udev/rules.d/60-goat-uinput.rules && sudo usermod -aG uinput "$USER" && sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=uinput`;
+
+const PROBE_STATUSES: ReadonlySet<string> = new Set(["ready", "action_needed", "waiting", "limited", "unavailable"]);
+
+function probeStatus(value: string | undefined): PlatformPreflightStatus {
+  return value !== undefined && PROBE_STATUSES.has(value) ? (value as PlatformPreflightStatus) : "waiting";
+}
+
+/** The Linux checklist from the host's own session checks (`linuxSession`), which need no driver. */
+function linuxSessionItems(
+  session: NonNullable<ComputerUsePermissions["linuxSession"]>,
+  t: ComputerUseTranslate,
+): ReadonlyArray<PlatformPreflightItem> {
+  const atspi = probeStatus(session.atspi);
+  const capture = probeStatus(session.capture);
+  const input = probeStatus(session.input);
+  const uinputBlocked = input === "limited" && session.uinputWritable === false;
+  return [
+    {
+      id: "display_server",
+      status: probeStatus(session.session),
+      title: t("settings.computerUse.linux.sessionTitle"),
+      detail: t("settings.computerUse.linux.sessionDetail"),
+    },
+    {
+      id: "atspi",
+      status: atspi,
+      title: t("settings.computerUse.linux.atspiTitle"),
+      detail: t("settings.computerUse.linux.atspiDetail"),
+      ...(atspi === "action_needed" ? { copyCommand: LINUX_ATSPI_COMMAND } : {}),
+    },
+    {
+      id: "capture",
+      status: capture,
+      title: t("settings.computerUse.linux.captureTitle"),
+      detail: t("settings.computerUse.linux.captureDetail"),
+      ...(capture === "limited" && session.displayServer === "x11" ? { copyCommand: LINUX_X11_COMPOSITOR_COMMAND } : {}),
+    },
+    {
+      id: "input",
+      status: input,
+      title: t("settings.computerUse.linux.inputTitle"),
+      detail: uinputBlocked ? t("settings.computerUse.linux.inputUinputDetail") : t("settings.computerUse.linux.inputDetail"),
+      ...(uinputBlocked ? { copyCommand: LINUX_UINPUT_SETUP_COMMAND } : {}),
+    },
+  ];
 }
 
 /** Non-macOS platform guidance for Linux, Windows, and browser sessions. */

@@ -1,9 +1,37 @@
 // W4-1 History search: the scope tabs (This thread / Subtree / Project / All), the search_threads request each tab
 // sends, and the dialog's open state. The host does the work (crates/goat2-host-ws/src/search/ws.rs apply_scope).
-import type { ThreadSearchScope } from "@goat2/contracts-rs";
+import type { ThreadSearchRole, ThreadSearchScope } from "@goat2/contracts-rs";
 import { create } from "zustand";
 
 export type HistoryScope = ThreadSearchScope;
+/** Who wrote the messages to search: anyone, the person, or the agent. */
+export type HistoryRole = "any" | ThreadSearchRole;
+
+/** The message filters under the scope tabs. `since` and `until` are `YYYY-MM-DD` (empty: no bound); the host
+ *  reads `until` as the whole of that day. */
+export interface HistoryFilters {
+  readonly role: HistoryRole;
+  readonly since: string;
+  readonly until: string;
+}
+
+export const NO_HISTORY_FILTERS: HistoryFilters = { role: "any", since: "", until: "" };
+
+/** Role choices, in order. */
+export const HISTORY_ROLES: ReadonlyArray<HistoryRole> = ["any", "user", "assistant"];
+
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+
+/** A filter is set: the search then reads messages only (titles do not match). */
+export function historyFiltersActive(filters: HistoryFilters): boolean {
+  return filters.role !== "any" || filters.since !== "" || filters.until !== "";
+}
+
+/** The dates are empty or whole days, and the first is not after the last. */
+export function historyFiltersValid(filters: HistoryFilters): boolean {
+  if ((filters.since !== "" && !DAY.test(filters.since)) || (filters.until !== "" && !DAY.test(filters.until))) return false;
+  return filters.since === "" || filters.until === "" || filters.since <= filters.until;
+}
 
 /** Tab order. */
 export const HISTORY_SCOPES: ReadonlyArray<HistoryScope> = ["thread", "subtree", "project", "all"];
@@ -28,6 +56,9 @@ export interface HistorySearchInput {
   readonly projectIds?: string[];
   readonly hitsPerThread?: number;
   readonly contextMessages?: number;
+  readonly roles?: ThreadSearchRole[];
+  readonly since?: string;
+  readonly until?: string;
   readonly limit: number;
 }
 
@@ -49,11 +80,23 @@ export function defaultScope(target: HistoryTarget): HistoryScope {
 }
 
 /** The request for `query` in `scope`, or null when there is nothing to send (fewer than 2 characters, or a tab
- *  this target cannot search). */
-export function historySearchInput(query: string, scope: HistoryScope, target: HistoryTarget): HistorySearchInput | null {
+ *  this target cannot search, or dates out of order). */
+export function historySearchInput(
+  query: string,
+  scope: HistoryScope,
+  target: HistoryTarget,
+  filters: HistoryFilters = NO_HISTORY_FILTERS,
+): HistorySearchInput | null {
   const trimmed = query.trim();
-  if (Array.from(trimmed).length < 2 || !availableScopes(target).has(scope)) return null;
-  const base = { query: trimmed, scope, limit: HISTORY_PAGE_SIZE };
+  if (Array.from(trimmed).length < 2 || !availableScopes(target).has(scope) || !historyFiltersValid(filters)) return null;
+  const base = {
+    query: trimmed,
+    scope,
+    limit: HISTORY_PAGE_SIZE,
+    ...(filters.role !== "any" ? { roles: [filters.role] } : {}),
+    ...(filters.since !== "" ? { since: filters.since } : {}),
+    ...(filters.until !== "" ? { until: filters.until } : {}),
+  };
   switch (scope) {
     case "thread":
     case "subtree":

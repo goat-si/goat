@@ -482,6 +482,9 @@ pub(crate) async fn execute_peer_settings_frame(
     | ClientFrame::RevokeComputerUseApp {
         client_request_id, ..
     }
+    | ClientFrame::ComputerUseInstallDriver {
+        client_request_id, ..
+    }
     | ClientFrame::DeviceSettings {
         client_request_id, ..
     }
@@ -742,7 +745,9 @@ pub(crate) async fn execute_peer_settings_frame(
             // helper and readiness, every string through the filter. Granting them stays at its screen.
             own @ (ClientFrame::ComputerUsePermissions { .. }
             | ClientFrame::ListComputerUseApps { .. }
-            | ClientFrame::RevokeComputerUseApp { .. }) => run_filtered(host, &filter, own).await,
+            | ClientFrame::RevokeComputerUseApp { .. }
+            // Install driver there: the target installs its own pinned, verified driver.
+            | ClientFrame::ComputerUseInstallDriver { .. }) => run_filtered(host, &filter, own).await,
             // Settings > Devices and the phone relay: every string passes the filter except a phone
             // picture, which is pixels the device service decoded and re-encoded as a bare JPEG
             // (`phone_relay::reencode_frame`), not text.

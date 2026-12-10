@@ -125,3 +125,57 @@ describe("cursor settings and checked-at time", () => {
     expect(formatCheckedAt(Date.UTC(2026, 0, 1, 12, 34, 56), "en")).toMatch(/\d{2}:\d{2}:\d{2}/);
   });
 });
+
+describe("driver not installed and the Linux session checks", () => {
+  const session = (fields: Record<string, unknown> = {}) => ({
+    displayServer: "x11",
+    session: "ready",
+    atspi: "ready",
+    capture: "ready",
+    input: "limited",
+    uinputWritable: false,
+    ...fields,
+  });
+
+  it("names an installable host Not installed, not driver unavailable", () => {
+    const view = deriveComputerUseHelperStatus(
+      perms({ platform: "linux", state: "driver_unavailable", driverState: "not_installed", linuxSession: session() }),
+      t,
+      { capability: true, platform: "linux" },
+    );
+    expect(view.driverInstallable).toBe(true);
+    expect(view.healthLabel).toBe("settings.computerUse.health.driverNotInstalled");
+    expect(view.healthTone).toBe("warn");
+    expect(view.statusSummary).toBe("settings.computerUse.summary.driverNotInstalled");
+    expect(view.displayServer).toBe("x11");
+    const missing = deriveComputerUseHelperStatus(perms({ platform: "linux", state: "driver_unavailable", driverState: "missing" }), t, { capability: true, platform: "linux" });
+    expect(missing.driverInstallable).toBe(false);
+    expect(missing.healthLabel).toBe("settings.computerUse.health.driverUnavailable");
+  });
+
+  it("takes each Linux check from the host session, never Unavailable just because no driver is installed", () => {
+    const ready = derivePlatformReadinessChecklist("linux", perms({ platform: "linux", state: "driver_unavailable", driverState: "not_installed", linuxSession: session() }), t);
+    const status = (id: string) => ready.items.find((i) => i.id === id);
+    expect(status("display_server")?.status).toBe("ready");
+    expect(status("atspi")?.status).toBe("ready");
+    expect(status("atspi")?.copyCommand).toBeUndefined();
+    expect(status("capture")?.status).toBe("ready");
+    expect(status("input")?.status).toBe("limited");
+    expect(status("input")?.detail).toBe("settings.computerUse.linux.inputUinputDetail");
+    expect(status("input")?.copyCommand).toContain('GROUP="uinput"');
+    expect(status("input")?.copyCommand).not.toContain("-aG input ");
+
+    const fixes = derivePlatformReadinessChecklist(
+      "linux",
+      perms({ platform: "linux", linuxSession: session({ atspi: "action_needed", capture: "limited", input: "ready", uinputWritable: true }) }),
+      t,
+    );
+    expect(fixes.items.find((i) => i.id === "atspi")?.copyCommand).toContain("toolkit-accessibility true");
+    expect(fixes.items.find((i) => i.id === "capture")?.copyCommand).toContain("xcompmgr");
+    expect(fixes.items.find((i) => i.id === "input")?.copyCommand).toBeUndefined();
+    // A newer status reads as waiting, never as ready.
+    const newer = derivePlatformReadinessChecklist("linux", perms({ platform: "linux", linuxSession: session({ session: "from_the_future" }) }), t);
+    expect(newer.items.find((i) => i.id === "display_server")?.status).toBe("waiting");
+  });
+});
+

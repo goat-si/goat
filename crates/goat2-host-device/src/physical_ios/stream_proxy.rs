@@ -727,7 +727,7 @@ async fn dispatch(State(state): State<PhysicalIosProxyState>, req: Request<Body>
                     ProxyMode::DeviceService(svc) => {
                         svc.set_physical_ios_wait_auth(
                             &id,
-                            Some(DeviceWaitAuth { reason, thread_id }),
+                            Some(DeviceWaitAuth::new(reason, thread_id)),
                         );
                         Some(WaitAuthGuard {
                             service: svc.as_ref(),

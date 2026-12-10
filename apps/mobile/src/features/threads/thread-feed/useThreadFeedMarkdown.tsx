@@ -14,7 +14,7 @@ import {
 import * as Haptics from "expo-haptics";
 import { AuthFilesystemReadScope } from "@goat/contracts";
 import { parseThreadLinkHref } from "@goat/shared/threadLinks";
-import { getMobileFleetSnapshots } from "@goat/client-runtime/goat2/fleet-interest";
+import { getMobileFleetSnapshots } from "@goat2/client/fleet-interest";
 import {
   decodeRemoteMachineThreadId,
 } from "../../../../../../packages/v1/client-runtime/src/goat2/remoteThreadIdentity";

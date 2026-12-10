@@ -72,6 +72,7 @@ pub mod memory_withdraw;
 mod memory_withdraw_tests;
 // Moved to goat2-host-ports (S6 remote phone, host-core lines ratchet); `core::phone_policy` keeps resolving.
 pub use goat2_host_ports::phone_policy;
+pub(crate) mod phone_wait_auth;
 pub(crate) mod pr_sync;
 pub(crate) mod pr_watch;
 use goat2_host_ports::core::pressure_schedule;
@@ -850,6 +851,8 @@ type EngineGroupsHook = Box<dyn Fn(u64, Vec<i32>) + Send + Sync>;
 struct EngineGroupsNotifier {
     hook: Option<EngineGroupsHook>,
     seq: u64,
+    /// Wakes the memory sampler, which parks while no engine session is registered (P4-B).
+    wake: Arc<tokio::sync::Notify>,
 }
 
 impl Drop for Inner {

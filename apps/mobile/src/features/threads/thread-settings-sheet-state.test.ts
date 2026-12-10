@@ -32,7 +32,7 @@ vi.hoisted(() =>
 );
 
 const planSwitch = vi.hoisted(() => ({ on: false }));
-vi.mock("@goat/client-runtime/goat2/plan-mode-switch", () => ({
+vi.mock("@goat2/client/plan-mode-switch", () => ({
   get GOAT2_PLAN_MODE_ENABLED() {
     return planSwitch.on;
   },

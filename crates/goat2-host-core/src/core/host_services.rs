@@ -62,6 +62,7 @@ impl Host {
             .collect();
         notifier.seq += 1;
         let seq = notifier.seq;
+        notifier.wake.notify_one();
         if let Some(hook) = notifier.hook.as_ref() {
             hook(seq, groups);
         }

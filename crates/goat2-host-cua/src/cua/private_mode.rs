@@ -9,6 +9,7 @@ pub const PRIVATE_MODE_ENV: &str = "GOAT2_CUA_PRIVATE_MODE";
 /// binary reads these env vars.
 pub const DRIVER_ALLOWED_PIDS_ENV: &str = "CUA_DRIVER_ALLOWED_PIDS";
 pub const DRIVER_EXCLUDED_BUNDLES_ENV: &str = "CUA_DRIVER_EXCLUDED_BUNDLES";
+pub const DRIVER_SECRET_FILL_HOST_KEY_ENV: &str = "CUA_DRIVER_SECRET_FILL_HOST_KEY";
 /// Re-exported from `manifest::EXCLUDED_BUNDLE_IDS` (SSOT across manifest, display mask policy,
 /// and the macOS Swift helper).
 pub const DEFAULT_EXCLUDED_MASK_BUNDLES: &[&str] = super::manifest::EXCLUDED_BUNDLE_IDS;
@@ -521,6 +522,38 @@ pub fn has_focused_secure_element(state: &Map<String, Value>) -> bool {
         .flatten()
         .filter_map(Value::as_object)
         .any(|elem| secure(elem) && elem.get("focused").and_then(Value::as_bool) == Some(true))
+}
+
+/// True when any secure element in `state["elements"]` lacks valid non-empty bounds (so partial
+/// pixel masking cannot guarantee coverage and must fail closed).
+pub fn has_unbounded_secure_element(state: &Map<String, Value>) -> bool {
+    state
+        .get("elements")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_object)
+        .any(|elem| {
+            if !secure(elem) {
+                return false;
+            }
+            let valid = elem
+                .get("frame")
+                .or_else(|| elem.get("bounds"))
+                .and_then(Value::as_object)
+                .and_then(|b| {
+                    let num = |key: &str| b.get(key).and_then(Value::as_f64);
+                    let r = RedactRect {
+                        x: num("x")?,
+                        y: num("y")?,
+                        width: num("width").or_else(|| num("w"))?,
+                        height: num("height").or_else(|| num("h"))?,
+                    };
+                    (!r.is_empty()).then_some(r)
+                })
+                .is_some();
+            !valid
+        })
 }
 
 pub fn extract_existing_redact_rects(state: &Map<String, Value>) -> Vec<RedactRect> {

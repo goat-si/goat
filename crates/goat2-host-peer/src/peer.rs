@@ -152,6 +152,11 @@ pub const MESH_CAP_MEMORY_SYNC: &str = goat2_mesh::memory_sync::MESH_CAP_MEMORY_
 pub const MESH_CAP_MUX: &str = "mux/1";
 /// Peer serves local-only thread search queries on [PEER_SEARCH_PATH].
 pub const MESH_CAP_SEARCH_THREADS: &str = "search_threads/1";
+/// Peer reads the scoped fields of a [PEER_SEARCH_PATH] request (W4-1): a `thread` / `subtree`
+/// root it resolves against its own cards, message time and role filters, several hits per thread
+/// and their neighbouring messages. An older peer ignores unknown fields and would answer a wider
+/// search, so a scoped request goes only to a peer that advertises this.
+pub const MESH_CAP_SEARCH_THREADS_SCOPED: &str = "search_threads.scoped/1";
 /// Peer serves this host's thread views without forwarding to another machine.
 pub const MESH_CAP_UI_THREAD_VIEW: &str = "ui_thread_view/1";
 /// Peer answers `ui_thread_child_machines` on `/mesh/rpc`: the machines one of its threads launched
@@ -397,6 +402,7 @@ pub const MESH_CAPABILITIES: &[&str] = &[
     MESH_CAP_MEMORY_SYNC,
     MESH_CAP_MUX,
     MESH_CAP_SEARCH_THREADS,
+    MESH_CAP_SEARCH_THREADS_SCOPED,
     MESH_CAP_UI_THREAD_VIEW,
     MESH_CAP_UI_THREAD_CHILD_MACHINES,
     MESH_CAP_EFFECTIVE_CWD,

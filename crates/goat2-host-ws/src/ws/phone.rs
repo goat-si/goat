@@ -1772,6 +1772,8 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::ForgetMachine { .. }
         | ClientFrame::TrustMachine { .. }
         | ClientFrame::RevokeComputerUseApp { .. }
+        // Installing the computer use driver is a Settings step at a desktop, here or for another machine.
+        | ClientFrame::ComputerUseInstallDriver { .. }
         | ClientFrame::ResumeComputerUse { .. }
         // - Host-local memory subsystem maintenance
         | ClientFrame::MemorySyncNow { .. }
