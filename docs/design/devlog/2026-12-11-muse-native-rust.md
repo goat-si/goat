@@ -33,6 +33,18 @@ Retiring the helper's Muse engine and `packages/v1/provider-muse` follows that l
   turn admission uncertainty rules.
 - Slices: A wire/handshake/probe/text generation and a scripted fake `muse serve`; B pure projection logic
   (items, approvals, questions, usage, attachments); C session engine, factory and host wiring; D review.
+- Event path: the native session writes the helper-protocol events the TS engine wrote and feeds them through the
+  existing `helper::translator::Translator` (TurnItem host fields, `HelperEventRedactor`, UsageLimited, Exited), so
+  the host sees what the helper path produced. The redactor also gets the secret-named environment values the
+  helper's own redactor collected (redact.ts `collectOrderedSecrets`), via `HelperRedaction::from_spec_with`.
+- Wire: the shared JSONL reader got one opt-in hook (`Dialect::malformed`, default no-op) so malformed lines become
+  MSP protocol errors in read order; Pi and helper dialects are unchanged. Server requests are answered per host:
+  receipts `{}` for sessions, internal-error refusals for text generation, `methodNotFound` for the probe (the
+  three TS paths).
+- Known deliberate differences: a delta stream's held redaction prefix is flushed when the item completes or the
+  turn ends (the TS flushed it when the item stopped streaming); UTF-16 cuts that would split a surrogate pair cut
+  before the pair; version-check stderr is a bounded tail (the TS failed the check above 64 KiB of stderr); the SDK's
+  client-side fold, gap fill and commandId payload memory are not ported (the helper used none of them).
 
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
