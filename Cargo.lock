@@ -1714,6 +1714,7 @@ dependencies = [
  "goat2-engine-api",
  "goat2-engine-claude",
  "goat2-engine-codex",
+ "goat2-engine-cursor",
  "goat2-engine-sdk",
  "goat2-host-kit",
  "goat2-host-skills",
