@@ -5,11 +5,14 @@ use std::path::Path;
 use crate::error::{Result, StoreError};
 
 /// Current UTC time as RFC 3339.
-pub fn now_rfc3339() -> String {
+pub fn now_rfc3339() -> Result<String> {
+    format_rfc3339(time::OffsetDateTime::now_utc())
+}
+
+fn format_rfc3339(at: time::OffsetDateTime) -> Result<String> {
     use time::format_description::well_known::Rfc3339;
-    time::OffsetDateTime::now_utc()
-        .format(&Rfc3339)
-        .expect("RFC 3339 formatting of the current UTC time")
+    at.format(&Rfc3339)
+        .map_err(|error| std::io::Error::other(error).into())
 }
 
 pub fn new_uuid() -> String {
@@ -203,5 +206,14 @@ mod tests {
         ] {
             assert!(!reserved(name), "{name}");
         }
+    }
+}
+
+#[cfg(test)]
+mod timestamp_tests {
+    #[test]
+    fn unrepresentable_rfc3339_year_returns_error() {
+        let date = time::Date::from_calendar_date(-1, time::Month::January, 1).unwrap();
+        assert!(super::format_rfc3339(date.midnight().assume_utc()).is_err());
     }
 }

@@ -535,10 +535,10 @@ impl Store {
                         seq += 1;
                         window_bytes += raw.len() + 1;
                         window.push_back(raw.to_vec());
-                        while window.len() > room
-                            || (window_bytes > budget && (window.len() > 1 || taken > 0))
+                        while (window.len() > room
+                            || (window_bytes > budget && (window.len() > 1 || taken > 0)))
+                            && let Some(dropped) = window.pop_front()
                         {
-                            let dropped = window.pop_front().expect("window is not empty");
                             window_bytes -= dropped.len() + 1;
                             trimmed = true;
                         }

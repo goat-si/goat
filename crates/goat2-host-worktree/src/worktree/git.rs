@@ -356,7 +356,13 @@ impl Git {
             hold: opts.hold_until_exit.take(),
             exited: false,
         };
-        let child = gate.child.as_mut().expect("just spawned");
+        let child = gate.child.as_mut().ok_or_else(|| {
+            fail(
+                GitFailureReason::Spawn,
+                "Spawned Git process is missing".into(),
+                None,
+            )
+        })?;
         let mut guard = GroupGuard::new(child.id());
         if let Some(input) = opts.stdin.clone()
             && let Some(mut stdin) = child.stdin.take()
@@ -491,7 +497,13 @@ impl Git {
         drop(rx);
         out.finish(out_sink, &mut state);
         err.finish(err_sink, &mut state);
-        let status = exited.expect("loop ends after exit");
+        let status = exited.ok_or_else(|| {
+            fail(
+                GitFailureReason::Spawn,
+                "Git exit status is missing".into(),
+                None,
+            )
+        })?;
         let (stdout, stdout_bytes) = if opts.raw_stdout {
             (String::new(), out.buf)
         } else {
@@ -950,7 +962,7 @@ pub mod spawn_log {
             .unwrap_or_default();
         SPAWNS
             .lock()
-            .expect("git spawn log")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push((cwd.to_path_buf(), operation, sub));
     }
 
@@ -964,7 +976,7 @@ pub mod spawn_log {
         let real = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
         SPAWNS
             .lock()
-            .expect("git spawn log")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .iter()
             .filter(|(cwd, _, _)| cwd.starts_with(root) || cwd.starts_with(&real))
             .map(|(_, op, sub)| (*op, sub.clone()))

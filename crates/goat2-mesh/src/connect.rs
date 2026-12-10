@@ -7,7 +7,7 @@
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use tokio::sync::oneshot;
@@ -137,7 +137,7 @@ impl DialGate {
     pub fn resize(&self, target_slots: usize) {
         let target = target_slots.clamp(1, MAX_DIAL_SLOTS);
         let should_drain = {
-            let mut s = self.state.lock().expect("dial gate");
+            let mut s = self.lock();
             s.capacity = target;
             s.in_flight < s.capacity && !s.waiters.is_empty()
         };
@@ -148,14 +148,23 @@ impl DialGate {
 
     /// Current concurrent slot limit of this gate.
     pub fn capacity(&self) -> usize {
-        self.state.lock().expect("dial gate").capacity
+        self.lock().capacity
+    }
+
+    /// The gate's state. Every section under this lock only moves counters and queue entries and
+    /// calls nothing that panics, so a poisoned lock holds a whole state: recovering it keeps one
+    /// panic elsewhere from failing every later dial.
+    fn lock(&self) -> MutexGuard<'_, GateState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Waits for a slot. Dropping this future while it waits takes its entry out of the queue; a slot already
     /// handed to it is dropped with it and passes on to the next waiter (establishmentGate.ts:51-59).
     pub async fn admit(&self, rank: DialRank) -> DialSlot {
         loop {
-            let slot = self.wait_for_slot(rank).await;
+            let Some(slot) = self.wait_for_slot(rank).await else {
+                continue;
+            };
             // A waiter that was not scheduled for a whole hold period can receive a slot its timer already freed
             // and handed on; it must not dial on it, so it waits again (review of 2ea09e7fdd7, P2 1).
             if !slot.freed.load(Ordering::Acquire) {
@@ -164,13 +173,14 @@ impl DialGate {
         }
     }
 
-    async fn wait_for_slot(&self, rank: DialRank) -> DialSlot {
+    /// A slot, or `None` when this waiter's queue entry went away without one (it then waits again).
+    async fn wait_for_slot(&self, rank: DialRank) -> Option<DialSlot> {
         let (id, rx, should_drain) = {
-            let mut s = self.state.lock().expect("dial gate");
+            let mut s = self.lock();
             if s.in_flight < s.capacity && s.waiters.is_empty() {
                 let reserved = Self::reserve_locked(&mut s);
                 drop(s);
-                return self.activate(reserved);
+                return Some(self.activate(reserved));
             }
             let (tx, rx) = oneshot::channel();
             let id = s.next_waiter;
@@ -187,28 +197,28 @@ impl DialGate {
         if should_drain {
             self.drain_waiters();
         }
-        let slot = rx.await.expect("the gate outlives its waiters");
+        let slot = rx.await.ok()?;
         std::mem::forget(queued); // handed a slot: its entry is already out of the queue
-        slot
+        Some(slot)
     }
 
     #[cfg(test)]
     pub(crate) fn queued(&self) -> usize {
-        self.state.lock().expect("dial gate").waiters.len()
+        self.lock().waiters.len()
     }
 
     /// The most slots ever held at once (for /debug/mesh: "at most 4 dials in flight").
     pub fn max_in_flight(&self) -> usize {
-        self.state.lock().expect("dial gate").max_in_flight
+        self.lock().max_in_flight
     }
 
     pub fn in_flight(&self) -> usize {
-        self.state.lock().expect("dial gate").in_flight
+        self.lock().in_flight
     }
 
     /// The next value of the gate's order counter (a dial's connect or failure, for /debug/mesh).
     pub fn tick(&self) -> u64 {
-        let mut s = self.state.lock().expect("dial gate");
+        let mut s = self.lock();
         s.order += 1;
         s.order
     }
@@ -250,7 +260,7 @@ impl DialGate {
     fn drain_waiters(&self) {
         loop {
             let batch: Vec<(oneshot::Sender<DialSlot>, ReservedSlot)> = {
-                let mut s = self.state.lock().expect("dial gate");
+                let mut s = self.lock();
                 let mut batch = Vec::new();
                 while s.in_flight < s.capacity {
                     let Some((_, _, tx)) = s.waiters.pop_front() else {
@@ -272,7 +282,7 @@ impl DialGate {
                     // freed flag first owns freeing it: take it back under a scoped lock before `slot` drops
                     // (its Drop calls `free` which checks `freed` and returns immediately).
                     {
-                        let mut s = self.state.lock().expect("dial gate");
+                        let mut s = self.lock();
                         if !slot.freed.swap(true, Ordering::AcqRel) {
                             s.in_flight -= 1;
                             s.order += 1;
@@ -295,7 +305,7 @@ impl DialGate {
     /// review of b95bf1705fd).
     fn free(&self, freed: &AtomicBool, released: &AtomicU64) {
         let should_drain = {
-            let mut s = self.state.lock().expect("dial gate");
+            let mut s = self.lock();
             if freed.swap(true, Ordering::AcqRel) {
                 return;
             }
@@ -318,7 +328,7 @@ struct Queued<'a> {
 
 impl Drop for Queued<'_> {
     fn drop(&mut self) {
-        let mut s = self.gate.state.lock().expect("dial gate");
+        let mut s = self.gate.lock();
         if let Some(at) = s.waiters.iter().position(|(_, id, _)| *id == self.id) {
             s.waiters.remove(at);
         }

@@ -55,6 +55,17 @@ impl Dialer for Loopback {
 }
 
 #[tokio::test]
+async fn a_poisoned_lines_lock_does_not_prevent_a_new_call() {
+    let transport = StreamTransport::new(Loopback::default());
+    let _ = std::panic::catch_unwind(|| {
+        let _guard = transport.lines.lock().unwrap();
+        panic!("poison the lines lock");
+    });
+    let reply = transport.call(2, "studio", req(99)).await.expect("reply");
+    assert_eq!(tag(&reply), 99);
+}
+
+#[tokio::test]
 async fn concurrent_calls_share_one_line_and_get_their_own_replies() {
     let dialer = Loopback::default();
     let t = Arc::new(StreamTransport::new(dialer.clone()));

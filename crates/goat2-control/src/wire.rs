@@ -182,10 +182,12 @@ impl<D: Dialer> StreamTransport<D> {
     }
 
     async fn line(&self, target: NodeId, addr: &str) -> Result<Line, TransportError> {
+        // The registry holds independent peer slots; a panic while holding it must not
+        // prevent future calls to every peer.
         let slot = self
             .lines
             .lock()
-            .expect("lines")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .entry(target)
             .or_default()
             .clone();

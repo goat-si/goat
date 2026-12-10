@@ -303,25 +303,23 @@ pub(super) fn build_maintenance_plan(
         }
         // Choose winner: prefer user-owned entries over dream-owned duplicates, then newest
         // dream provenance date, then pinned, then latest item index.
-        let winner = indices
-            .iter()
-            .copied()
-            .max_by(|&a, &b| {
-                let ba = match &items[a] {
-                    FileItem::Bullet(x) => x,
-                    FileItem::RawLine(_) => unreachable!(),
-                };
-                let bb = match &items[b] {
-                    FileItem::Bullet(x) => x,
-                    FileItem::RawLine(_) => unreachable!(),
-                };
-                (!ba.owned_by_dream)
-                    .cmp(&(!bb.owned_by_dream))
-                    .then_with(|| ba.dream_date.cmp(&bb.dream_date))
-                    .then_with(|| ba.pinned.cmp(&bb.pinned))
-                    .then_with(|| a.cmp(&b))
-            })
-            .expect("group has at least two elements");
+        let Some(winner) = indices.iter().copied().max_by(|&a, &b| {
+            let ba = match &items[a] {
+                FileItem::Bullet(x) => x,
+                FileItem::RawLine(_) => unreachable!(),
+            };
+            let bb = match &items[b] {
+                FileItem::Bullet(x) => x,
+                FileItem::RawLine(_) => unreachable!(),
+            };
+            (!ba.owned_by_dream)
+                .cmp(&(!bb.owned_by_dream))
+                .then_with(|| ba.dream_date.cmp(&bb.dream_date))
+                .then_with(|| ba.pinned.cmp(&bb.pinned))
+                .then_with(|| a.cmp(&b))
+        }) else {
+            continue;
+        };
 
         for &idx in indices {
             if idx != winner {

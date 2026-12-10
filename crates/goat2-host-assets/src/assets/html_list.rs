@@ -12,7 +12,7 @@ impl AssetService {
     ) -> Result<Value, AssetError> {
         let index_path = self.index_path(thread)?;
         let index = {
-            let _guard = self.index_lock.lock().expect("asset index");
+            let _guard = self.index_lock.lock().map_err(|_| AssetError::Storage)?;
             Self::read_index(&index_path)?
         };
         let dir = thread_folder(&self.threads_dir, thread)

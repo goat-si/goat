@@ -661,7 +661,10 @@ pub fn neutralize_memory_tags(input: &str) -> String {
             out.push_str(&input[i + 2..i + 13]);
             i += 13;
         } else {
-            let ch = input[i..].chars().next().expect("valid utf8 boundary");
+            // `i` is always a char boundary below `bytes.len()`, so this never ends the loop early.
+            let Some(ch) = input[i..].chars().next() else {
+                break;
+            };
             out.push(ch);
             i += ch.len_utf8();
         }

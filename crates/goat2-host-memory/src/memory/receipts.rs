@@ -69,23 +69,19 @@ impl ThreadReceiptState {
                 }
             }
             self.turn_order.push_back(turn_id.to_owned());
-            self.turns.insert(
-                turn_id.to_owned(),
-                TurnMemoryReceipt {
-                    thread_id: thread_id.as_str().to_owned(),
-                    turn_id: turn_id.to_owned(),
-                    entries: Vec::new(),
-                    recalled_ids: Vec::new(),
-                    written_ids: Vec::new(),
-                    truncated: false,
-                    incomplete: false,
-                    updated_at: now.to_owned(),
-                },
-            );
         }
         self.turns
-            .get_mut(turn_id)
-            .expect("turn receipt must exist after insertion")
+            .entry(turn_id.to_owned())
+            .or_insert_with(|| TurnMemoryReceipt {
+                thread_id: thread_id.as_str().to_owned(),
+                turn_id: turn_id.to_owned(),
+                entries: Vec::new(),
+                recalled_ids: Vec::new(),
+                written_ids: Vec::new(),
+                truncated: false,
+                incomplete: false,
+                updated_at: now.to_owned(),
+            })
     }
 }
 
@@ -115,19 +111,9 @@ impl ReceiptState {
                     break;
                 }
             }
-            self.threads.insert(
-                thread_id.clone(),
-                ThreadReceiptState {
-                    last_seq: seq,
-                    ..ThreadReceiptState::default()
-                },
-            );
         }
 
-        let st = self
-            .threads
-            .get_mut(thread_id)
-            .expect("thread state must exist after insertion");
+        let st = self.threads.entry(thread_id.clone()).or_default();
         st.last_seq = seq;
         st
     }

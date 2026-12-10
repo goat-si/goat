@@ -36,7 +36,10 @@ pub struct Recorded {
 impl Recorded {
     /// Keep a reference html.render just published for this thread's run.
     pub fn record(&self, thread: &ThreadId, run: &RunId, reference: super::HtmlRenderReference) {
-        let mut map = self.by_thread.lock().expect("html renders");
+        let mut map = self
+            .by_thread
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let list = map.entry(thread.clone()).or_default();
         // The recording run is the thread's newest: earlier runs' records are no longer wanted.
         list.retain(|(r, _)| r == run);
@@ -50,7 +53,10 @@ impl Recorded {
     /// Drop a run's references once its run.finished line is written: its rows have all
     /// completed, so the map holds only running runs' pages (pool review P3).
     pub fn end_run(&self, thread: &ThreadId, run: &RunId) {
-        let mut map = self.by_thread.lock().expect("html renders");
+        let mut map = self
+            .by_thread
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(list) = map.get_mut(thread) {
             list.retain(|(r, _)| r != run);
             if list.is_empty() {
@@ -67,7 +73,10 @@ impl Recorded {
         title: &str,
         height: Option<i64>,
     ) -> Option<super::HtmlRenderReference> {
-        let mut map = self.by_thread.lock().expect("html renders");
+        let mut map = self
+            .by_thread
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let list = map.get_mut(thread)?;
         // Only this run's records are searched, and no other run's are touched: a late item of an
         // earlier run must not cost the newer run its pages (lane E review P2).
@@ -394,5 +403,26 @@ mod tests {
         assert_eq!(list.len(), MAX_PER_THREAD);
         assert!(list.iter().all(|(run, _)| *run == r));
         assert_eq!(list.front().unwrap().1.attachment_id, "html-5");
+    }
+
+    #[test]
+    fn poisoned_records_still_match_and_end() {
+        let (thread, run) = ids();
+        let recorded = Recorded::default();
+        std::thread::scope(|scope| {
+            let map = &recorded.by_thread;
+            assert!(
+                scope
+                    .spawn(move || {
+                        let _guard = map.lock().unwrap();
+                        panic!("poison render records");
+                    })
+                    .join()
+                    .is_err()
+            );
+        });
+        recorded.record(&thread, &run, reference("html-a", "Report", 300));
+        assert!(recorded.take(&thread, &run, "Report", Some(300)).is_some());
+        recorded.end_run(&thread, &run);
     }
 }

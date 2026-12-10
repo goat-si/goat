@@ -574,12 +574,22 @@ async fn red_first_l1_write_triggers_a_pressure_dream() {
         wait_for_stamp(&svc).await.is_some(),
         "L1 write admitted a pressure dream"
     );
-    let user = svc
-        .read_file("USER.md".into(), false)
-        .await
-        .unwrap()
-        .content;
-    assert_eq!(dup_count(&user), 1);
+    // The stamp is written at admission, before the dream works, so wait for its write.
+    let mut dups = usize::MAX;
+    for _ in 0..100 {
+        let user = svc
+            .read_file("USER.md".into(), false)
+            .await
+            .unwrap()
+            .content;
+        dups = dup_count(&user);
+        if dups == 1 {
+            break;
+        }
+        // discipline-allow: test-fixed-sleep bounded 10 s poll for the dream's write, no child process
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(dups, 1, "the pressure dream merged the duplicates");
     handle.shutdown();
 }
 

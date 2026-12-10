@@ -52,7 +52,7 @@ impl AttachmentUploads {
         let resolved = self.resolve_for_send(None, sent, false, None)?;
         let draft = draft_id();
         let lock = self.thread_lock(&draft);
-        let _guard = lock.lock().expect("upload record");
+        let _guard = lock.lock().map_err(|_| ResolveError::Storage)?;
         let dir = self.thread_dir(&draft).ok_or(ResolveError::NotUploaded)?;
         let record = Self::read_record(&dir).map_err(|_| ResolveError::Storage)?;
         resolved
