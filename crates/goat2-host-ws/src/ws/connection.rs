@@ -307,10 +307,15 @@ pub(super) async fn connection(
                         )
                             && let Err(refusal) = crate::core::commands::require_local_thread_for_command(&*app.host, &frame) {
                             if matches!(frame, ClientFrame::WorkspaceReadFile { .. } | ClientFrame::WorkspaceAssetUrl { .. } | ClientFrame::WorkspaceGitStatus { .. } | ClientFrame::WorkspaceSearchEntries { .. } | ClientFrame::WorkspaceSearchContents { .. }) {
-                                let mut args = serde_json::to_value(&frame).expect("serializable frame");
-                                args.as_object_mut().expect("frame object").remove("reqId");
-                                if let Err(error) = app.host.reserve_read(frame.client_request_id().expect("workspace read key"), args).await {
-                                    send(&tx, HostFrame::command_err(req_id.expect("workspace read request"), error));
+                                // A workspace read decodes with its reqId and read key, so the else only answers a frame
+                                // that breaks that contract.
+                                let args = serde_json::to_value(&frame).ok().and_then(|mut args| { args.as_object_mut()?.remove("reqId"); Some(args) });
+                                let (Some(args), Some(key), Some(read_req_id)) = (args, frame.client_request_id(), req_id.as_deref()) else {
+                                    error(&tx, None, req_id, "bad_frame", "not a valid workspace read");
+                                    continue;
+                                };
+                                if let Err(error) = app.host.reserve_read(key, args).await {
+                                    send(&tx, HostFrame::command_err(read_req_id.to_owned(), error));
                                     continue;
                                 }
                             }
@@ -341,9 +346,14 @@ pub(super) async fn connection(
                                     | ClientFrame::PullRequestLinkedThreads { .. }
                                     | ClientFrame::ThreadPullRequest { .. }
                             ) || matches!(&frame, ClientFrame::IssueWrite { input, .. } if !input.is_mutation()) {
-                                let taken = crate::forge::ws::take_read_frame(frame.clone()).expect("forge read");
-                                if let Err(error) = app.host.reserve_read(frame.client_request_id().expect("forge read key"), taken.args()).await {
-                                    send(&tx, HostFrame::command_err(req_id.expect("forge read request"), error));
+                                // Every frame named above is a forge read with a reqId and read key, so the else only
+                                // answers a frame that breaks that contract.
+                                let (Ok(taken), Some(key), Some(read_req_id)) = (crate::forge::ws::take_read_frame(frame.clone()), frame.client_request_id(), req_id.as_deref()) else {
+                                    error(&tx, None, req_id, "bad_frame", "not a valid forge read");
+                                    continue;
+                                };
+                                if let Err(error) = app.host.reserve_read(key, taken.args()).await {
+                                    send(&tx, HostFrame::command_err(read_req_id.to_owned(), error));
                                     continue;
                                 }
                             }

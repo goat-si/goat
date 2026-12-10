@@ -4,6 +4,10 @@ use super::*;
 
 // The arms keep the text they had inside the connection's select! loop, where rustfmt does not reach.
 #[rustfmt::skip]
+#[expect(
+    clippy::needless_borrow,
+    reason = "the arms keep the text they had in the connection loop, where tx and the other locals were owned"
+)]
 pub(super) async fn dispatch_rest(frame: ClientFrame, cx: FrameCx<'_>) {
     let FrameCx { app, tx, subs, push_policy, phone, .. } = cx;
     match frame {
@@ -190,10 +194,9 @@ pub(super) async fn dispatch_rest(frame: ClientFrame, cx: FrameCx<'_>) {
         }
         ClientFrame::SubscribeArtifacts { sub_id, machine } => {
             subs.remove(&sub_id);
-            if remote_thread::is_remote(app.host.as_ref(), machine.as_ref()) {
+            if let Some(machine) = remote_thread::remote_machine(app.host.as_ref(), machine) {
                 let tx = tx.for_subscription(); let live = tx.live.clone();
                 let host = app.host.clone(); let id = sub_id.clone();
-                let machine = machine.expect("remote subscription has a machine");
                 let handle = tokio::spawn(async move { remote_artifacts::forward(host, tx, machine, id).await });
                 subs.insert(sub_id, Sub::new(handle, None, live));
                 return;

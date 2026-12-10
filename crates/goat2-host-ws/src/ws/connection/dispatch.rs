@@ -4,6 +4,10 @@ use super::*;
 
 // The arms keep the text they had inside the connection's select! loop, where rustfmt does not reach.
 #[rustfmt::skip]
+#[expect(
+    clippy::needless_borrow,
+    reason = "the arms keep the text they had in the connection loop, where tx and the other locals were owned"
+)]
 pub(super) async fn dispatch(frame: ClientFrame, cx: FrameCx<'_>) {
     let FrameCx { app, tx, subs, push_policy, preview_sub_counts, live_view_queue, vcs_slots, relay_seq, providers_subs, dismiss_forwarder, conn_alive, conn_id, phone } = cx;
     match frame {
@@ -95,20 +99,20 @@ pub(super) async fn dispatch(frame: ClientFrame, cx: FrameCx<'_>) {
             // The open thread is the connection's focus: its card is never held (push/1).
             let focus = push_policy.focus((remote_thread::is_remote(&*app.host, machine.as_ref()).then(|| machine.as_ref().map(|m| m.node_id.clone())).flatten(), thread_id.clone()));
             let handle=tokio::spawn(async move {
-                if remote_thread::is_remote(&*host, machine.as_ref()) {
+                if let Some(machine) = remote_thread::remote_machine(&*host, machine) {
                     let frame=ClientFrame::SubscribeThread { sub_id:id.clone(), thread_id, machine:None, after, compact_window, max_turns, max_bytes, accept_batches:Some(accept_batches), include_inherited };
-                    remote_thread::forward(host,tx,machine.expect("remote machine"),frame,Some(resync_rx)).await;
+                    remote_thread::forward(host,tx,machine,frame,Some(resync_rx)).await;
                 } else { thread(host,tx,id,thread_id,after,budget,accept_batches,include_inherited == Some(true),resync_rx,coalesce,true).await }
             }); subs.insert(sub_id,Sub::new(handle,Some(resync_tx),live).with_focus(focus));
         }
-        ClientFrame::Unsubscribe { sub_id } => { providers_subs.lock().expect("providers subs").remove(&sub_id); subs.remove(&sub_id); }
+        ClientFrame::Unsubscribe { sub_id } => { providers_subs.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&sub_id); subs.remove(&sub_id); }
         ClientFrame::ResyncItem { sub_id, item_id } => { if let Some(sender)=subs.get(&sub_id).and_then(|s| s.resync.as_ref()) { let _=sender.send(item_id); } }
         ClientFrame::ReadPage { req_id, thread_id, machine, before, limit, include_inherited, inherited_cursor } => {
             if limit > 500 || limit == 0 { error(&tx,None,Some(req_id),"bad_frame","limit must be between 1 and 500"); return; }
             if inherited_cursor.is_some() && include_inherited != Some(true) { error(&tx,None,Some(req_id),"bad_frame","inherited cursor requires opt-in"); return; }
-            if remote_thread::is_remote(&*app.host, machine.as_ref()) {
+            if let Some(machine) = remote_thread::remote_machine(&*app.host, machine) {
                 let (host, tx) = (app.host.clone(), tx.clone());
-                tokio::spawn(async move { remote_thread::forward(host, tx, machine.expect("remote machine"), ClientFrame::ReadPage { req_id, thread_id, machine:None, before, limit, include_inherited, inherited_cursor }, None).await });
+                tokio::spawn(async move { remote_thread::forward(host, tx, machine, ClientFrame::ReadPage { req_id, thread_id, machine:None, before, limit, include_inherited, inherited_cursor }, None).await });
                 return;
             }
             let store=app.host.store(); let tx=tx.clone(); tokio::spawn(async move {
@@ -173,7 +177,7 @@ pub(super) async fn dispatch(frame: ClientFrame, cx: FrameCx<'_>) {
         ClientFrame::SubscribeProviders { sub_id, .. } => {
             subs.remove(&sub_id);
             let (flush_tx, flush_rx) = mpsc::unbounded_channel();
-            providers_subs.lock().expect("providers subs").insert(sub_id.clone(), flush_tx);
+            providers_subs.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(sub_id.clone(), flush_tx);
             let rx=app.host.watch_providers(); let handoff=app.host.provider_handoff(); let tx=tx.for_subscription(); let live=tx.live.clone(); let id=sub_id.clone();
             let handle=tokio::spawn(async move { providers(rx,tx,id,flush_rx,handoff).await }); subs.insert(sub_id,Sub::new(handle,None,live));
         }
