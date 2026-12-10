@@ -10,6 +10,19 @@ const root = path.resolve(import.meta.dirname, "../../../../../..");
 const fixtures = path.resolve(import.meta.dirname, "..");
 const token = "replay-wire-token-CANARY";
 const scenarios = [
+  ...["azure-devops", "bitbucket"].map(provider => ({ provider, name: "pr-update-success", method: "pr.update", status: 200, body: "{}", write: true, input: { title: "Updated title" } })),
+  ...[
+    ["pr.update_comment", { commentId: "3", kind: "issue-comment", body: "Updated comment" }],
+    ["pr.reply_thread", { threadId: "3", body: "A reply" }],
+    ["pr.set_thread_resolution", { threadId: "3", resolved: true }],
+    ["pr.set_thread_resolution", { threadId: "3", resolved: false }],
+    ["pr.run_action", { action: "close" }],
+    ["pr.submit_review", { verdict: "approve", body: "", comments: [] }],
+  ].map(([method, input], index) => ({ provider: "bitbucket", name: `write-${index + 1}-${method.replace(".", "-")}`, method, input, status: 200, body: "{}", write: true })),
+  ...["azure-devops", "bitbucket"].map(provider => ({ provider, name: "pr-comment-success", method: "pr.comment", status: 200, body: "{}", write: true })),
+  { provider: "azure-devops", name: "pr-get-api-version-negotiation", status: 200, success: true, negotiate: true },
+  { provider: "azure-devops", name: "pr-get-sign-in-html", status: 200, body: "<html>Sign in</html>", html: true },
+  ...["azure-devops", "bitbucket"].map(provider => ({ provider, name: "pr-get-wrong-number", status: 200, success: true, wrong: true })),
   { provider: "bitbucket", name: "pr-get-success-api-token", method: "pr.get", status: 200, success: true, apiToken: true },
   ...["azure-devops", "bitbucket"].flatMap(provider => ["pr.get", "pr.detail"].map(method => ({ provider, name: `${method.replace(".", "-")}-success`, method, status: 200, success: true }))),
   ...[401, 403, 404, 429].flatMap(status => ["azure-devops", "bitbucket"].map(provider => ({ provider, name: `pr-get-http-${status}`, status }))),
@@ -52,9 +65,16 @@ for (const scenario of scenarios) {
         repository: { id: "r-id", name: "repo", project: { id: "99999999-8888-4777-8666-555555555555", name: "proj" } },
         _links: { web: { href: `${origin}/coll/proj/_git/repo/pullrequest/7` } },
       };
+      if (scenario.wrong) {
+        if (bitbucket) pullRequest.id = 8;
+        else pullRequest.pullRequestId = 8;
+      }
       responseBody = JSON.stringify(/pullrequests\/7(?:\?|$)/i.test(url) ? pullRequest : bitbucket ? { values: [] } : { value: [] });
     }
-    const response = { status: scenario.status, headers: [["content-type", "application/json"]], body: responseBody };
+    const negotiate = scenario.negotiate && exchanges.length === 0;
+    const response = { status: negotiate ? 400 : scenario.status,
+      headers: [["content-type", scenario.html ? "text/html" : "application/json"]],
+      body: negotiate ? JSON.stringify({ typeKey: "VssVersionOutOfRangeException" }) : responseBody };
     if (scenario.location) response.headers.push(["location", scenario.location]);
     if (scenario.status === 429) response.headers.push(["retry-after", "30"]);
     exchanges.push({ request, response });
@@ -88,12 +108,13 @@ for (const scenario of scenarios) {
     const initialized = await call(1, "initialize", { protocol: 1, driver: "v1", settings });
     if (!initialized.result) throw new Error(`initialize failed: ${JSON.stringify(initialized)}`);
     const params = { cwd: "/", host, repository: bitbucket ? "acme/web" : "coll/proj/_git/repo", number: 7,
-      credential: { provider: scenario.provider, origin, account: "person@example.test", sourceFingerprint: "fixture", value: token, ...(bitbucket ? { secretKind: scenario.apiToken ? "apiToken" : "accessToken" } : {}) } };
+      credential: { provider: scenario.provider, origin, account: "person@example.test", sourceFingerprint: "fixture", value: token, ...(bitbucket ? { secretKind: scenario.apiToken ? "apiToken" : "accessToken" } : {}) }, ...(scenario.write ? (scenario.input ?? { body: "Hello from fixture" }) : {}) };
     const method = scenario.method ?? "pr.get";
     const reply = await call(2, method, params);
     if (!exchanges.length) throw new Error(`${scenario.name}: helper made no upstream request`);
+    if (scenario.wrong && !reply.error) throw new Error(`${scenario.name}: helper accepted the wrong number`);
     const rpc = { method, params };
-    if (scenario.success && reply.error) throw new Error(`${scenario.name}: helper failed: ${reply.error.code}`);
+    if ((scenario.success || scenario.write) && !scenario.wrong && reply.error) throw new Error(`${scenario.name}: helper failed: ${reply.error.code}`);
     if (reply.error) rpc.error = ["bad_request", "result_unknown"].includes(reply.error.code) ? "transport" : reply.error.code;
     else if (Object.hasOwn(reply, "result")) rpc.result = reply.result;
     else throw new Error("helper returned neither result nor error");

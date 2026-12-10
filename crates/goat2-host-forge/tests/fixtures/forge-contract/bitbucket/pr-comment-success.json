@@ -1,0 +1,47 @@
+{
+  "name": "bitbucket pr-comment-success",
+  "provider": "bitbucket",
+  "rpc": {
+    "method": "pr.comment",
+    "params": {
+      "cwd": "/",
+      "host": "{{host}}",
+      "repository": "acme/web",
+      "number": 7,
+      "credential": {
+        "provider": "bitbucket",
+        "origin": "{{origin}}",
+        "account": "person@example.test",
+        "sourceFingerprint": "fixture",
+        "value": "{{token}}",
+        "secretKind": "accessToken"
+      },
+      "body": "Hello from fixture"
+    },
+    "result": {}
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "POST",
+        "path": "/2.0/repositories/acme/web/pullrequests/7/comments",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "*/*",
+          "content-type": "application/json"
+        },
+        "body": "{\"content\":{\"raw\":\"Hello from fixture\"}}"
+      },
+      "response": {
+        "status": 200,
+        "headers": [
+          [
+            "content-type",
+            "application/json"
+          ]
+        ],
+        "body": "{}"
+      }
+    }
+  ]
+}
