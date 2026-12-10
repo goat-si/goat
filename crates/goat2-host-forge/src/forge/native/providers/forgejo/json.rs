@@ -278,6 +278,94 @@ pub(super) fn change_request(pr: &PullRequest) -> serde_json::Value {
     })
 }
 
+/// `forgejoComment`, `forgejoPullRequestJson.ts:162-177`.
+pub(super) fn comment(comment: &Comment) -> serde_json::Value {
+    use serde_json::json;
+    let created = iso_utc(&comment.created_at);
+    let edited = comment.updated_at.as_deref().map(iso_utc);
+    let mut result = json!({"id": comment.id.to_string(), "kind":"issue-comment",
+        "author":actor(comment.user.as_ref()), "body":comment.body, "createdAt":created,
+        "url":comment.html_url.as_deref().filter(|value| !value.is_empty()),
+        "path":null, "reviewState":null});
+    if let Some(edited) = edited.filter(|edited| *edited != created) {
+        result["editedAt"] = json!(edited);
+    }
+    result
+}
+
+/// `forgejoReview`, `forgejoPullRequestJson.ts:179-196`.
+pub(super) fn review(review: &Review) -> serde_json::Value {
+    use serde_json::json;
+    let state = if review.dismissed == Some(true) {
+        "DISMISSED"
+    } else if review.state == "REQUEST_CHANGES" {
+        "CHANGES_REQUESTED"
+    } else if review.state == "COMMENT" {
+        "COMMENTED"
+    } else {
+        &review.state
+    };
+    json!({"id":format!("review:{}", review.id), "kind":"review", "author":actor(review.user.as_ref()),
+        "body":review.body, "createdAt":iso_utc(&review.submitted_at),
+        "url":review.html_url.as_deref().filter(|value| !value.is_empty()), "path":null, "reviewState":state})
+}
+
+/// `forgejoReviewThread`, `forgejoPullRequestJson.ts:198-212`.
+pub(super) fn review_thread(item: &ReviewComment) -> serde_json::Value {
+    use serde_json::json;
+    let old_side = item.position == 0 && item.original_position > 0;
+    let line = if old_side {
+        item.original_position
+    } else {
+        item.position
+    };
+    json!({"id":item.comment.id.to_string(), "path":item.path,
+        "line":(line > 0).then_some(line), "side":if old_side {"left"} else {"right"},
+        "isResolved":item.resolver.is_some(), "isOutdated":false, "comments":[comment(&item.comment)]})
+}
+
+/// `forgejoCommit`, `forgejoPullRequestJson.ts:214-227`.
+pub(super) fn commit(item: &Commit) -> serde_json::Value {
+    use serde_json::{Value, json};
+    let person = actor(item.author.as_ref());
+    let people = if person.is_null() {
+        vec![]
+    } else {
+        vec![person]
+    };
+    let mut result = json!({"oid":item.sha, "messageHeadline":item.commit.message.split('\n').next().unwrap_or(""),
+        "committedDate":iso_utc(&item.commit.committer.date), "authors":people});
+    if let Some(stats) = &item.stats {
+        result["additions"] = Value::from(stats.additions);
+        result["deletions"] = Value::from(stats.deletions);
+    }
+    result
+}
+
+/// `forgejoReactions`, `forgejoPullRequestJson.ts:273-298`.
+pub(super) fn reactions(items: &[Reaction], viewer: &str) -> serde_json::Value {
+    use serde_json::json;
+    let names = [
+        ("thumbs-up", "+1"),
+        ("thumbs-down", "-1"),
+        ("laugh", "laugh"),
+        ("hooray", "hooray"),
+        ("confused", "confused"),
+        ("heart", "heart"),
+        ("rocket", "rocket"),
+        ("eyes", "eyes"),
+    ];
+    let result: Vec<_> = names.into_iter().filter_map(|(content, emoji)| {
+        let matching: Vec<_> = items.iter().filter(|item| item.content == emoji).collect();
+        if matching.is_empty() { return None; }
+        let actors: Vec<_> = matching.iter().filter_map(|item| item.user.as_ref())
+            .map(|user| user.login.as_str()).filter(|login| !login.is_empty() && *login != viewer).collect();
+        let reacted = matching.iter().any(|item| item.user.as_ref().is_some_and(|user| user.login == viewer));
+        Some(json!({"content":content,"count":matching.len(),"actors":actors,"viewerHasReacted":reacted}))
+    }).collect();
+    json!(result)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -312,6 +400,29 @@ mod tests {
         assert_eq!(mapped["isDraft"], true);
         assert_eq!(mapped["createdAt"], "2026-01-02T00:00:00.000Z");
         assert_eq!(mapped["updatedAt"], "bad date");
+    }
+
+    #[test]
+    fn maps_comment_review_and_reactions() {
+        let comment_value = json!({"id":4,"body":"hello","user":{"login":"alice"},
+            "created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:01:00Z"});
+        let item: Comment = serde_json::from_value(comment_value).unwrap();
+        let mapped = comment(&item);
+        assert_eq!(mapped["id"], "4");
+        assert_eq!(mapped["editedAt"], "2026-01-01T00:01:00.000Z");
+        let review_value = json!({"id":7,"body":"","user":null,"state":"REQUEST_CHANGES",
+            "submitted_at":"bad", "comments_count":0});
+        let item: Review = serde_json::from_value(review_value).unwrap();
+        assert_eq!(review(&item)["reviewState"], "CHANGES_REQUESTED");
+        let emoji: Vec<Reaction> = serde_json::from_value(json!([
+            {"content":"+1","user":{"login":"me"}},
+            {"content":"+1","user":{"login":"alice"}}
+        ]))
+        .unwrap();
+        let mapped = reactions(&emoji, "me");
+        assert_eq!(mapped[0]["count"], 2);
+        assert_eq!(mapped[0]["viewerHasReacted"], true);
+        assert_eq!(mapped[0]["actors"], json!(["alice"]));
     }
 
     #[test]
