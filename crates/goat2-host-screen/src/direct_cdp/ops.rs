@@ -88,15 +88,17 @@ pub(crate) async fn observe_value(
         }
         handle.call_world(scripts::OBSERVE_FN, &[opts]).await?
     };
-    // Cookie values and masked field values are redacted out of everything observed (the helper's
-    // dynamic redactor); unreadable ones leave the static rules only, as in observeTab.
-    let mut secrets = cookie_values(handle).await.unwrap_or_default();
-    secrets.extend(
-        field_secrets(handle)
-            .await
-            .map(|(v, _)| v)
-            .unwrap_or_default(),
-    );
+    // Cookie values and sensitive field values are redacted out of everything observed (the
+    // helper's dynamic redactor). A page could echo any of them in ordinary text, so an unreadable
+    // cookie list or a partial field sweep withholds the observation. While a dialog is open only
+    // the dialog and URL are reported, and the cookies cover them.
+    let mut secrets = cookie_values(handle).await.ok_or(OpError::Failed)?;
+    if dialog.is_none() {
+        match field_secrets(handle).await {
+            Some((values, true)) => secrets.extend(values),
+            _ => return Err(OpError::Failed),
+        }
+    }
     let (mut observation, truncated) = redact::finalize_observation(&raw, limits, &secrets);
     if let Value::Object(map) = &mut observation {
         map.insert("ref".into(), tab_ref);

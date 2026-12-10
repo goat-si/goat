@@ -58,8 +58,11 @@ pub(crate) async fn run(handle: &TabHandle, request: &Map<String, Value>) -> Val
         .pointer("/result/value")
         .cloned()
         .unwrap_or(Value::Null);
-    // After the run the page may hold new secrets; a failed read keeps what was known before.
-    let after = snapshot(handle).await.unwrap_or_default();
+    // After the run the page may hold new secrets. Without a complete read of them the result is
+    // withheld; the expression already ran, so the outcome is unknown (it may have landed).
+    let Some(after) = snapshot(handle).await else {
+        return lost_channel();
+    };
     super::redact::redact_unknown_value(&mut result);
     if let Some(redactor) = DynamicSecretRedactor::new(&merge(&before, &after)) {
         redactor.redact_value(&mut result);
