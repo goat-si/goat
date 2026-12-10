@@ -616,3 +616,49 @@ async fn calls_admitted_together_each_send_their_first_request() {
     server.finish().unwrap();
     assert_eq!(server.received().len(), 2);
 }
+
+#[tokio::test]
+async fn a_redirect_answer_is_returned_with_its_location_and_never_followed() {
+    use crate::forge::native::replay::{Exchange, ReplayServer};
+    use crate::forge::native::{ForgeHttpClient, ForgeHttpConfig, ForgeHttpError, ForgeRequest};
+    let redirect = || {
+        Exchange::new("GET", "/logs", 302).header("location", "https://storage.example/log?sig=1")
+    };
+    let server = ReplayServer::start(vec![redirect(), redirect()], TOKEN).await;
+    let config = ForgeHttpConfig {
+        read_retries: 0,
+        system_proxy: false,
+        ..ForgeHttpConfig::default()
+    };
+    let client = ForgeHttpClient::new(server.origin(), config).unwrap();
+    let url = client.url("/logs").unwrap();
+    let answer = client
+        .send(ForgeRequest::get(url.clone()).redirect_answer())
+        .await
+        .unwrap();
+    assert_eq!(
+        (answer.status(), answer.header("location")),
+        (302, Some("https://storage.example/log?sig=1"))
+    );
+    // Without the opt-in a redirect stays an error, and the opt-in is refused for anything but a plain GET.
+    assert_eq!(
+        client
+            .send(ForgeRequest::get(url.clone()))
+            .await
+            .unwrap_err(),
+        ForgeHttpError::Redirected { status: 302 }
+    );
+    assert_eq!(
+        client
+            .send(ForgeRequest::post(url).redirect_answer())
+            .await
+            .unwrap_err(),
+        ForgeHttpError::InvalidRequest
+    );
+    server.finish().unwrap();
+    assert_eq!(
+        server.received().len(),
+        2,
+        "nothing was sent to the storage location"
+    );
+}
