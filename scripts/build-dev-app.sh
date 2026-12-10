@@ -21,9 +21,13 @@
 #   --with-tests  also run the full test gate before building: pnpm -r typecheck, cargo test --workspace --locked
 #                 and the macOS real-FSEvents test (opt-in since owner 2026-12-01, 3-tier smart verification)
 #   --skip-tests  the default; accepted so callers can say it explicitly
-#   --sign-identity <id>  sign app, goat2-host, and helper with this codesigning identity (or "auto" to
-#                 prefer GOAT Developer ID team U9ATA49N28; Dev falls back cleanly to ad-hoc, Nightly and
-#                 Stable never do; also via GOAT2_MAC_SIGN_IDENTITY)
+#   --sign-identity <id>  sign app, goat2-host, and helper with this codesigning identity (name or SHA-1), or
+#                 "auto" (the default). Dev auto takes this Mac's own Developer ID Application identity, else
+#                 its Apple Development identity, of any team (scripts/lib/mac-sign-identity.sh), so the app
+#                 and its computer use helper share one team and macOS keeps one privacy entry for the helper
+#                 (docs/operations/computer-use-dev.md); with none, or when this session cannot sign, Dev
+#                 builds ad-hoc. Nightly and Stable take only the release team's Developer ID and never fall
+#                 back. Also via GOAT2_MAC_SIGN_IDENTITY (and GOAT2_CUA_SIGN_IDENTITY for Dev).
 #   --ad-hoc      force ad-hoc signing (equivalent to --sign-identity -)
 #   --build-sha <sha> --out-tag <tag>  internal, the remote half: build <sha> in ~/.cache/goat2/devbuild
 #                 and hand the app over in ~/.cache/goat2/devbuild_out/<tag>/
@@ -104,6 +108,10 @@ while [[ $# -gt 0 ]]; do
   esac
   shift
 done
+# The computer use helper's own override names the Dev signing identity too, so one variable signs both.
+if [[ -z "$SIGN_IDENTITY_ARG" && "$CHANNEL" == "dev" ]]; then
+  SIGN_IDENTITY_ARG="${GOAT2_CUA_SIGN_IDENTITY:-}"
+fi
 
 # Channel identity: keep in step with apps/desktop/src/app/desktopChannel.ts and scripts/build-computer-use-helper.sh.
 case "$CHANNEL" in
@@ -219,6 +227,16 @@ cleanup() {
 # Installed before any mkdir so no exit path after taking a lock can leave it behind (SIGKILL aside).
 trap cleanup EXIT
 
+# The Developer ID team goat2-host pins for Nightly and Stable bundles (GOAT_DEVELOPER_ID_TEAM in the
+# checkout $1's crates/goat2-host-cua/src/cua/permissions/signature.rs), so no script carries its own copy.
+read_release_team() {
+  local team
+  team="$(sed -n 's/^pub const GOAT_DEVELOPER_ID_TEAM: &str = "\([A-Z0-9]\{10\}\)";$/\1/p' \
+    "$1/crates/goat2-host-cua/src/cua/permissions/signature.rs" 2>/dev/null | head -n 1)"
+  [[ -n "$team" ]] || { echo "cannot read the release team (GOAT_DEVELOPER_ID_TEAM) from $1: not building $APP_NAME" >&2; return 1; }
+  printf '%s\n' "$team"
+}
+
 # Runs on the machine that signs, in the checkout it builds ($1), before any build step: proves within
 # seconds that this session can sign with Developer ID (scripts/release/mac-runner-preflight.sh --signing).
 signing_preflight() {
@@ -241,6 +259,43 @@ signing_preflight() {
     exit 1
   fi
   printf '%s\n' "$out" | grep -E '^  (ok    (signing identity|codesign can)|info)' || true
+}
+
+# Dev "auto" (the default), on the machine that signs, in the checkout it builds ($1): sign with this Mac's
+# own certificate when it has one (scripts/lib/mac-sign-identity.sh: Developer ID Application, else Apple
+# Development, any team), proven usable here by one real codesign. GOAT 2 (Dev) and its computer use helper
+# then share that team, which goat2-host requires of a team-signed Dev helper, and the helper's designated
+# requirement keeps one macOS privacy entry across rebuilds. No certificate, or one this session cannot use
+# (SSH has no login keychain): ad-hoc, with a note. Sets SIGN_IDENTITY_ARG to the SHA-1 or "-".
+resolve_dev_identity() {
+  local lib="$1/scripts/lib/mac-sign-identity.sh" preflight="$1/scripts/release/mac-runner-preflight.sh" out
+  [[ "$CHANNEL" == "dev" ]] || return 0
+  [[ -z "$SIGN_IDENTITY_ARG" || "$SIGN_IDENTITY_ARG" == "auto" ]] || return 0
+  if [[ ! -f "$lib" ]]; then
+    echo "==> signing: $COMMIT predates scripts/lib/mac-sign-identity.sh: Dev builds ad-hoc"
+    SIGN_IDENTITY_ARG="-"
+    return 0
+  fi
+  # shellcheck source-path=SCRIPTDIR source=lib/mac-sign-identity.sh
+  source "$lib"
+  if ! goat_mac_sign_pick_dev "$(security find-identity -v -p codesigning 2>/dev/null || true)"; then
+    goat_mac_adhoc_note "GOAT 2 Computer Use (Dev)"
+    SIGN_IDENTITY_ARG="-"
+    return 0
+  fi
+  if [[ "$GOAT_SIGN_CHOICES" -gt 1 ]]; then
+    echo "note: $GOAT_SIGN_CHOICES $GOAT_SIGN_KIND identities in the keychain; using '$GOAT_SIGN_NAME' (first by name). Pin another with GOAT2_CUA_SIGN_IDENTITY=<name or SHA-1>." >&2
+  fi
+  echo "==> checks: Dev signing preflight for '$GOAT_SIGN_NAME' on $(hostname -s)"
+  if out="$(bash "$preflight" --signing --identity "$GOAT_SIGN_SHA1" --any-team 2>&1)"; then
+    SIGN_IDENTITY_ARG="$GOAT_SIGN_SHA1"
+    echo "==> signing: $GOAT_SIGN_NAME (auto)"
+  else
+    printf '%s\n' "$out" | grep -v '^  ok ' >&2
+    echo "WARNING: this session on $(hostname -s) cannot sign with '$GOAT_SIGN_NAME' (see FAIL above): $APP_NAME builds ad-hoc." >&2
+    goat_mac_adhoc_note "GOAT 2 Computer Use (Dev)"
+    SIGN_IDENTITY_ARG="-"
+  fi
 }
 
 # On-disk form of a path that may not exist yet: realpath of the existing parent + the last name.
@@ -629,9 +684,10 @@ REMOTE_BUILD_EOF
     xattr -cr "$FETCHED"
     codesign --verify --deep --strict "$FETCHED"
     if [[ "$CHANNEL" == "nightly" || "$CHANNEL" == "stable" ]]; then
+      RELEASE_TEAM="$(read_release_team "$INVOKED_REPO")" || exit 1
       FETCHED_TEAM="$(codesign -dvvv "$FETCHED" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
-      if [[ "$FETCHED_TEAM" != "U9ATA49N28" ]]; then
-        echo "$APP_NAME ($CHANNEL) from $BUILD_HOST has TeamIdentifier '${FETCHED_TEAM:-none}', expected U9ATA49N28: not installing" >&2
+      if [[ "$FETCHED_TEAM" != "$RELEASE_TEAM" ]]; then
+        echo "$APP_NAME ($CHANNEL) from $BUILD_HOST has TeamIdentifier '${FETCHED_TEAM:-none}', expected $RELEASE_TEAM: not installing" >&2
         exit 1
       fi
     fi
@@ -682,6 +738,7 @@ echo "==> $APP_NAME from $BRANCH $COMMIT$DIRTY_MARK"
 
 # Before any build step: a Developer ID build that cannot sign here stops now, not after the compile.
 signing_preflight "$REPO"
+resolve_dev_identity "$REPO"
 
 # Nightly and Stable bundle the Ed25519 release public key. Without it the updater refuses every feed entry
 # ("release public key unavailable (fail-closed)", apps/desktop/src/updates/desktopUpdateBackend.ts), so a hand-built
@@ -913,10 +970,11 @@ CUA_DRIVER_BIN="$("$REPO/scripts/fetch-cua-driver.sh")" \
 # Lane P3-U computer use helper (G36, owner 2026-12-01): "GOAT 2 Computer Use (Dev)" holds computer
 # use's Accessibility and Screen Recording grants and runs the pinned driver as its child (v1's GOAT
 # Computer Use.app, ADR-0023). scripts/build-computer-use-helper.sh builds it from
-# apps/desktop/native/computer-use-helper, signs it ad-hoc, and caches it by input hash in
-# ~/.cache/goat2/computer-use-helper/dev/, so an unchanged helper keeps its signature (and so its
-# grants) across GOAT 2 (Dev) rebuilds. It runs in place from Contents/Helpers (v1 runs ad-hoc
-# helpers in place) and is never re-signed by the app signing below.
+# apps/desktop/native/computer-use-helper, signs it with the identity resolved above (its designated
+# requirement is anchored to that team, so macOS keeps one privacy entry across rebuilds; ad-hoc when
+# there is none), and caches it by input hash in ~/.cache/goat2/computer-use-helper/<channel>/, so an
+# unchanged helper keeps its signature across GOAT 2 (Dev) rebuilds. It runs in place from
+# Contents/Helpers and is never re-signed by the app signing below.
 echo "==> computer use helper"
 HELPER_SIGN_ARGS=(--channel "$CHANNEL")
 if [[ "$SIGN_IDENTITY_ARG" == "-" ]]; then
@@ -1105,7 +1163,7 @@ elif [[ $RELEASE_KEY_REQUIRED == 1 ]]; then
   exit 1
 fi
 
-echo "==> macOS signing (@electron/osx-sign + goat2-host, Developer ID U9ATA49N28 auto with ad-hoc fallback, 4-plist minimal entitlements)"
+echo "==> macOS signing (@electron/osx-sign + goat2-host, ${SIGN_IDENTITY_ARG:-release Developer ID auto}, 4-plist minimal entitlements)"
 SIGN_APP_ARGS=("$APP")
 if [[ "$SIGN_IDENTITY_ARG" == "-" ]]; then
   SIGN_APP_ARGS+=(--ad-hoc)
@@ -1120,10 +1178,17 @@ codesign --verify --strict "$RES/bin/goat2-passkey-helper"
 [[ -x "$RES/bin/goat2" ]] && codesign --verify --strict "$RES/bin/goat2"
 APP_TEAM="$(codesign -dvvv "$APP" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
 if [[ "$CHANNEL" == "nightly" || "$CHANNEL" == "stable" ]]; then
-  if [[ "$APP_TEAM" != "U9ATA49N28" ]]; then
-    echo "$APP_NAME ($CHANNEL) requires Developer ID team U9ATA49N28, got TeamIdentifier '${APP_TEAM:-none}': refusing ad-hoc or unsigned build" >&2
+  RELEASE_TEAM="$(read_release_team "$REPO")" || exit 1
+  if [[ "$APP_TEAM" != "$RELEASE_TEAM" ]]; then
+    echo "$APP_NAME ($CHANNEL) requires Developer ID team $RELEASE_TEAM, got TeamIdentifier '${APP_TEAM:-none}': refusing ad-hoc or unsigned build" >&2
     exit 1
   fi
+fi
+# goat2-host accepts a team-signed computer use helper only from its own app's team (Dev: any team).
+CU_HELPER_TEAM="$(codesign -dvvv "$APP/Contents/Helpers/$CU_HELPER_NAME" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
+if [[ -n "$APP_TEAM" && "$APP_TEAM" != "not set" && "$CU_HELPER_TEAM" != "$APP_TEAM" ]]; then
+  echo "$CU_HELPER_NAME TeamIdentifier '${CU_HELPER_TEAM:-none}' does not match $APP_NAME TeamIdentifier '$APP_TEAM': goat2-host would refuse it, not installing" >&2
+  exit 1
 fi
 PASSKEY_TEAM="$(codesign -dvvv "$RES/bin/goat2-passkey-helper" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
 if [[ -n "$APP_TEAM" && "$APP_TEAM" != "not set" && "$PASSKEY_TEAM" != "$APP_TEAM" ]]; then

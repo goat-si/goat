@@ -16,9 +16,9 @@ impl HelperApp {
     /// The helper app at `app`, accepted only when its code signature passes GOAT's Team-ID pin
     /// policy ([crate::cua::permissions::verify_goat_bundle] under
     /// [crate::cua::permissions::BundleTrustMode::AllowAdHocDevOnly]: release/nightly helpers ALWAYS
-    /// require Developer ID `U9ATA49N28` + strict deep `-R=`; dev helpers signed with a Team ID
-    /// must be `U9ATA49N28`; ad-hoc is allowed only for `.dev` helpers) and its bundle id is in
-    /// [HELPER_BUNDLE_IDS].
+    /// require [crate::cua::permissions::GOAT_DEVELOPER_ID_TEAM] + strict deep `-R=`; dev helpers
+    /// signed with a Team ID pass `-R=` pinned to that team; ad-hoc is allowed only for `.dev`
+    /// helpers) and its bundle id is in [HELPER_BUNDLE_IDS].
     pub fn at(app: &Path) -> Option<Self> {
         Self::at_with_mode(
             app,
@@ -140,6 +140,12 @@ pub(crate) fn find_bundled_helper_with_sigs(app: &Path) -> Option<VerifiedBundle
     found.sort();
     found.iter().find_map(|p| {
         let (helper, source_sig, verified_requirement) = HelperApp::at_with_mode_and_sig(p, mode)?;
+        // A team-signed app (any maintainer's Dev certificate included) runs only its own team's helper.
+        if let Some(app) = app_sig.as_ref()
+            && crate::cua::permissions::helper_team_matches_app(app, &source_sig).is_err()
+        {
+            return None;
+        }
         Some(VerifiedBundledHelper {
             helper,
             app_sig: app_sig.clone(),
