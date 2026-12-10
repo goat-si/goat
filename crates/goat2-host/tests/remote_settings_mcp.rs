@@ -251,6 +251,7 @@ async fn open_host_with_extra_drivers(
         memory_sample: Duration::from_secs(3600),
         grant_wait: Duration::ZERO,
         ..HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
+            .with_peer_tools(std::sync::Arc::new(goat2_host_mcp_dispatch::McpDispatch))
     };
     let (store, _) = LaneAStore::open(&path).unwrap();
     let stall = StallRecorder::open(&path).unwrap();

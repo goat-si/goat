@@ -287,7 +287,8 @@ struct FakePreview {
 async fn host_full(device: &str, preview: Option<&FakePreview>, artifacts: bool) -> TestHost {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().to_path_buf();
-    let mut opts = HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into());
+    let mut opts = HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
+        .with_peer_tools(std::sync::Arc::new(goat2_host_mcp_dispatch::McpDispatch));
     opts.memory_sample = Duration::from_secs(3600);
     opts.artifacts_store_enabled = Some(artifacts);
     if let Some(preview) = preview {
@@ -2825,14 +2826,16 @@ async fn remote_browser_live_view_takeover_and_input_releases_on_unsubscribe() {
         1,
         "ui-token".into(),
         "/tmp".into(),
-    );
+    )
+    .with_peer_tools(std::sync::Arc::new(goat2_host_mcp_dispatch::McpDispatch));
     opts_a.memory_sample = Duration::from_secs(3600);
     let mut opts_b = HostOptions::new(
         dir_b.path().to_path_buf(),
         1,
         "ui-token".into(),
         "/tmp".into(),
-    );
+    )
+    .with_peer_tools(std::sync::Arc::new(goat2_host_mcp_dispatch::McpDispatch));
     opts_b.memory_sample = Duration::from_secs(3600);
     opts_b.browser_preview_frames = Some(remote_hub.clone());
     let fake_a = FakeEngine::new(FakeScript::default());
@@ -3537,7 +3540,8 @@ async fn remote_cards_survive_hub_restart_and_resume_without_reset() {
         2,
         "ui-token".into(),
         "/tmp".into(),
-    );
+    )
+    .with_peer_tools(std::sync::Arc::new(goat2_host_mcp_dispatch::McpDispatch));
     opts.memory_sample = Duration::from_secs(3600);
     let store = LaneAStore::open(hub_dir.path()).unwrap().0;
     let restarted = Host::open(

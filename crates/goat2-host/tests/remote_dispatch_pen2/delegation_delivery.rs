@@ -134,7 +134,8 @@ async fn local_launch_restart_case(strip_completion_seq: bool) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().to_path_buf();
     let open = |generation: u64, fake: FakeEngine| {
-        let mut opts = HostOptions::new(path.clone(), generation, "ui-token".into(), "/tmp".into());
+        let mut opts = HostOptions::new(path.clone(), generation, "ui-token".into(), "/tmp".into())
+            .with_peer_tools(std::sync::Arc::new(goat2_host_mcp_dispatch::McpDispatch));
         opts.memory_sample = Duration::from_secs(3600);
         opts.child_coalesce = Duration::from_millis(10);
         opts.collect_window = Duration::from_millis(10);
@@ -235,7 +236,8 @@ pub(super) async fn make_peer_at(
         generation,
         "ui-token".into(),
         "/tmp".into(),
-    );
+    )
+    .with_peer_tools(std::sync::Arc::new(goat2_host_mcp_dispatch::McpDispatch));
     opts.memory_sample = Duration::from_secs(3600);
     opts.child_coalesce = Duration::from_millis(10);
     opts.collect_window = Duration::from_millis(10);
