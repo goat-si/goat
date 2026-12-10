@@ -198,6 +198,7 @@ impl Scratch {
                 .map(char::from)
                 .collect();
             let path = base.join(format!("{prefix}{suffix}"));
+            #[cfg_attr(not(unix), allow(unused_mut))]
             let mut builder = std::fs::DirBuilder::new();
             #[cfg(unix)]
             {

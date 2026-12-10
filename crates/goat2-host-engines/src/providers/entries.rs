@@ -144,8 +144,19 @@ impl Providers {
             let mut probe = sanitize_probe(probe.clone());
             // Hydrate last-known models for settled non-live rows (unauthenticated, disabled,
             // not-installed, or cold-start) without touching transient CHECKING / CHECK_TIMED_OUT
-            // markers, and never another account's models (see hydrate_cached_models).
+            // markers, and never another account's models (see hydrate_cached_models). A live row
+            // (enabled, installed, ready and signed in) that reports no models keeps that answer:
+            // its catalog really is empty now.
+            let live = instance.enabled
+                && probe.installed
+                && probe.status == ServerProviderState::Ready
+                && matches!(
+                    capability_manifest::derive_login_state(&probe, &instance.driver),
+                    goat2_contracts::ProviderLoginState::SignedIn
+                        | goat2_contracts::ProviderLoginState::ApiKey
+                );
             if probe.models.is_empty()
+                && !live
                 && !refresh::holds_no_result(&probe)
                 && let Some(cached) = state.catalog_cache.get(&instance.instance_id)
                 && !cached.models.is_empty()

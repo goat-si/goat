@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { PROTECTED_SECRET_ARM_DELAY_MS } from "@goat2/client";
 import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -25,6 +26,7 @@ let root: Root | null = null;
 let container: HTMLDivElement | null = null;
 
 afterEach(() => {
+  vi.useRealTimers();
   setWebLocaleForTest(null);
   resetKeptRequestDocksForTests();
   if (root) {
@@ -125,6 +127,15 @@ function mountDock(props: {
   };
   renderWith(props.openRequests);
   return { state, resolved, container, rerender: renderWith };
+}
+
+/** A sensitive handoff's actions stay disabled for the clickjacking arming delay (#5152). */
+function armProtectedActions(button: HTMLButtonElement) {
+  expect(button.disabled).toBe(true);
+  act(() => {
+    vi.advanceTimersByTime(PROTECTED_SECRET_ARM_DELAY_MS);
+  });
+  expect(button.disabled).toBe(false);
 }
 
 describe("useV1RequestDock", () => {
@@ -539,6 +550,7 @@ describe("useV1RequestDock", () => {
   });
 
   it("renders a handoff card in the composer dock with Take over, Mark complete, and Dismiss while preserving draft", async () => {
+    vi.useFakeTimers();
     const handoffTakeOver = vi.fn().mockResolvedValue({
       type: "command_result",
       reqId: "r-ho",
@@ -580,6 +592,7 @@ describe("useV1RequestDock", () => {
 
     const takeOverBtn = host.querySelector<HTMLButtonElement>("[data-handoff-take-over]");
     expect(takeOverBtn).not.toBeNull();
+    armProtectedActions(takeOverBtn!);
 
     await act(async () => {
       takeOverBtn?.click();

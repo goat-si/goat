@@ -418,7 +418,7 @@ pub(super) async fn execute_10(
         }
         frame @ Command::GitApplyPatch { .. } => {
             let forge = host.inner.forge.host();
-            crate::forge::ws::apply_patch::answer(host, &forge, frame)
+            crate::forge::ws::apply_patch::answer(host, forge, frame)
                 .await
                 .map_err(Refused::passing_error)
         }
