@@ -85,10 +85,11 @@ impl EngineFactory for CursorFactory {
         self.inner.capabilities()
     }
     fn supports_plan_mode(&self, probe: &ProviderProbeResult) -> bool {
-        // The shared driver hands a flavor the runtime mode only, never the interaction mode, so
-        // Cursor's `plan` session mode cannot be selected per turn yet.
+        // As the engine helper did: a Plan turn selects the `plan` session mode `cursor-agent acp`
+        // advertises (the shared driver's per-turn interaction mode, `shared_prompt.rs`
+        // `apply_settings`), and the next default turn restores the mode it replaced.
         let _ = probe;
-        false
+        true
     }
     fn screen_approval_identity(&self) -> bool {
         self.inner.screen_approval_identity()

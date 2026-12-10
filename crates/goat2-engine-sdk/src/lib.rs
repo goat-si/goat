@@ -22,6 +22,7 @@ pub mod pi;
 pub mod process;
 mod terminal;
 
+pub use goat2_engine_api::native_switch;
 pub use helper::{HELPER_CHILD_NODE_OPTIONS, HelperEngine, HelperFactory, HelperLaunch};
 pub use muse::MuseFactory;
 pub use pi::{PiFactory, PiProfile};

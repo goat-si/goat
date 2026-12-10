@@ -12,8 +12,8 @@
 //! and talks to `api2.cursor.sh` over a private ConnectRPC/protobuf stream (`agent.v1.AgentService/Run`);
 //! a clean-room port of that is not possible from public sources. ACP is public.
 //!
-//! The host registers this driver instead of the engine-helper one only when `GOAT2_CURSOR_NATIVE=1`
-//! ([native_enabled]); the helper stays the default until the native driver is verified live.
+//! The host registers this driver for Cursor by default; `GOAT2_CURSOR_NATIVE=0` ([native_enabled])
+//! puts Cursor back on the engine helper until the helper is deleted (Node Exit EH-2).
 //!
 //! Module map:
 //! - [flavor], the Cursor [goat2_engine_acp::AcpFlavor].
@@ -37,19 +37,15 @@ pub mod usage;
 /// The environment switch that selects this driver for Cursor.
 pub const NATIVE_SWITCH_ENV: &str = "GOAT2_CURSOR_NATIVE";
 
-/// Whether `GOAT2_CURSOR_NATIVE` turns the native driver on: `1`, `true`, `yes` or `on` (any case).
+/// Whether `GOAT2_CURSOR_NATIVE` keeps the native driver: on unless `0`, `false`, `no` or `off`
+/// (any case; [goat2_engine_api::native_switch]).
 pub fn native_enabled(value: Option<&str>) -> bool {
-    value.is_some_and(|value| {
-        matches!(
-            value.trim().to_ascii_lowercase().as_str(),
-            "1" | "true" | "yes" | "on"
-        )
-    })
+    goat2_engine_api::native_switch::native_selected(value.map(std::ffi::OsStr::new))
 }
 
 /// [native_enabled] for the host's own environment.
 pub fn native_enabled_from_env() -> bool {
-    native_enabled(std::env::var(NATIVE_SWITCH_ENV).ok().as_deref())
+    goat2_engine_api::native_switch::native_selected_from_env(NATIVE_SWITCH_ENV)
 }
 
 #[cfg(test)]

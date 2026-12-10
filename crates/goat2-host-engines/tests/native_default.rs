@@ -110,14 +110,21 @@ fn default_hosts_run_cursor_muse_and_opencode_natively_and_never_spawn_the_engin
             probe(&factories, kind);
         }
     }
-    assert_eq!(spawns(&record), 0, "a default host started the engine helper");
+    assert_eq!(
+        spawns(&record),
+        0,
+        "a default host started the engine helper"
+    );
 
     // `=0` (and its other spellings) on one switch: that engine alone goes back to the helper.
     for (driver, off) in [("cursor", "0"), ("muse", "off"), ("opencode", "false")] {
         set_switches(Some((driver, off)));
         let native = NativeEngines::from_env();
         assert!(native.needs_helper(), "{driver}={off}");
-        assert!(helper_launch_for(native, launch).is_some(), "{driver}={off}");
+        assert!(
+            helper_launch_for(native, launch).is_some(),
+            "{driver}={off}"
+        );
         let factories = sdk_factories(dir.path(), launch());
         let before = spawns(&record);
         for (other, _) in SWITCHES.iter().filter(|(other, _)| *other != driver) {

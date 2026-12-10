@@ -543,7 +543,10 @@ async fn plan_mode_is_offered_and_selects_cursors_plan_session_mode_per_turn() {
         .filter_map(|line| line["params"]["modeId"].as_str().map(str::to_owned))
         .collect();
     let plan = modes.iter().position(|mode| mode == "plan");
-    assert!(plan.is_some(), "no Plan session mode was selected: {modes:?}");
+    assert!(
+        plan.is_some(),
+        "no Plan session mode was selected: {modes:?}"
+    );
     assert!(
         modes[plan.unwrap()..].iter().any(|mode| mode == "agent"),
         "the default turn did not leave Plan mode: {modes:?}"

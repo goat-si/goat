@@ -38,13 +38,14 @@ pub type TransportFactory = Arc<
 /// Environment switch for the native Rust Slack runtime ([crate::slack_native]).
 pub const SLACK_NATIVE_ENV: &str = "GOAT2_SLACK_NATIVE";
 
-/// True when `GOAT2_SLACK_NATIVE` is `1` or `true`.
+/// True unless `GOAT2_SLACK_NATIVE` is `0`, `false`, `no` or `off` (any case): the native runtime is
+/// the default (Node Exit EH-1); an explicit off puts Slack back on the engine helper.
 pub fn native_slack_enabled() -> bool {
     native_switch_on(std::env::var(SLACK_NATIVE_ENV).ok().as_deref())
 }
 
 fn native_switch_on(value: Option<&str>) -> bool {
-    matches!(value.map(str::trim), Some("1" | "true" | "TRUE" | "True"))
+    goat2_engine_sdk::native_switch::native_selected(value.map(std::ffi::OsStr::new))
 }
 
 /// The native runtime as a transport factory: Slack in this process, no Node helper.
@@ -58,9 +59,9 @@ pub fn native_factory() -> TransportFactory {
     })
 }
 
-/// The production factory. With `GOAT2_SLACK_NATIVE=1` the native Rust runtime serves Slack
-/// (it needs no engine helper); otherwise the engine-helper the host runs Cursor/OpenCode/Muse
-/// with. [None] = neither is available, so Slack is unavailable on this host.
+/// The production factory. By default the native Rust runtime serves Slack (it needs no engine
+/// helper and never resolves one); with `GOAT2_SLACK_NATIVE=0` the engine helper does, when the host
+/// has one. [None] = switched off with no helper, so Slack is unavailable on this host.
 pub fn helper_factory_from_env() -> Option<TransportFactory> {
     if native_slack_enabled() {
         return Some(native_factory());
@@ -109,7 +110,10 @@ impl TransportSlot {
             return Ok(transport.clone());
         }
         let factory = self.factory.as_ref().ok_or_else(|| {
-            SlackTransportError::NotSent("this host has no engine helper to run Slack".into())
+            SlackTransportError::NotSent(
+                "Slack is switched to the engine helper (GOAT2_SLACK_NATIVE=0), which this host does not have"
+                    .into(),
+            )
         })?;
         let transport = factory(self.events.clone())?;
         *current = Some(transport.clone());
@@ -404,10 +408,23 @@ mod tests {
 
     #[test]
     fn the_native_switch_is_on_unless_explicitly_off() {
-        for on in [None, Some(""), Some("1"), Some(" true "), Some("yes"), Some("on")] {
+        for on in [
+            None,
+            Some(""),
+            Some("1"),
+            Some(" true "),
+            Some("yes"),
+            Some("on"),
+        ] {
             assert!(native_switch_on(on), "{on:?}");
         }
-        for off in [Some("0"), Some("false"), Some(" FALSE "), Some("no"), Some("off")] {
+        for off in [
+            Some("0"),
+            Some("false"),
+            Some(" FALSE "),
+            Some("no"),
+            Some("off"),
+        ] {
             assert!(!native_switch_on(off), "{off:?}");
         }
     }

@@ -10,7 +10,6 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use goat2_host_channels::slack_bridge::{SLACK_NATIVE_ENV, helper_factory_from_env};
-use goat2_host_channels::slack_helper::SlackTransport;
 use tokio::sync::mpsc;
 
 fn recording_node(dir: &Path) -> (PathBuf, PathBuf) {
@@ -70,10 +69,17 @@ fn slack_runs_natively_by_default_and_the_helper_only_with_an_explicit_off() {
     runtime.block_on(transport.close());
     // discipline-allow: test-fixed-sleep negative check: a spawned helper would write the record at once
     std::thread::sleep(Duration::from_millis(300));
-    assert_eq!(spawns(&record), 0, "the default Slack transport started the engine helper");
+    assert_eq!(
+        spawns(&record),
+        0,
+        "the default Slack transport started the engine helper"
+    );
     // Default with no helper at all: Slack is still served (natively).
     unsafe { set("GOAT2_ENGINE_HELPER_ENTRY", None) };
-    assert!(helper_factory_from_env().is_some(), "native Slack needs no helper");
+    assert!(
+        helper_factory_from_env().is_some(),
+        "native Slack needs no helper"
+    );
 
     for off in ["0", "false", "off", "no"] {
         unsafe {

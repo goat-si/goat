@@ -1,7 +1,7 @@
 [package]
 name = "goat2-engine-opencode"
 version = "0.0.0"
-description = "Native OpenCode driver: owned or external `opencode serve` (1.x and 2.x) over authenticated HTTP and SSE, replacing the apps/engine-helper OpenCode engines behind GOAT2_OPENCODE_NATIVE=1."
+description = "Native OpenCode driver: owned or external `opencode serve` (1.x and 2.x) over authenticated HTTP and SSE, replacing the apps/engine-helper OpenCode engines (default on; GOAT2_OPENCODE_NATIVE=0 falls back to the helper)."
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

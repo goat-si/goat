@@ -1,11 +1,12 @@
-//! SDK and RPC engines (lane P2-S, `goat2-engine-sdk`): Cursor, OpenCode and Muse run behind one
-//! `apps/engine-helper` Node process per thread; Pi and OmO are driven from Rust over
-//! `--mode rpc`. Native Rust drivers replace a helper engine when their switch is on, with or without
-//! the helper: Cursor with `GOAT2_CURSOR_NATIVE=1` (`goat2_engine_cursor`), Muse with [MUSE_NATIVE_ENV]
-//! set to `1` (`goat2_engine_sdk::MuseFactory`, MSP over `muse serve`), OpenCode with
-//! `GOAT2_OPENCODE_NATIVE=1` (`goat2_engine_opencode`, 1.x and 2.x over HTTP and SSE). The host supplies what the
-//! drivers cannot see: where an attachment's saved file is (the same rule as Codex) and where the Pi
-//! extension file lives under the data dir.
+//! SDK and RPC engines (lane P2-S, `goat2-engine-sdk`). Pi and OmO are driven from Rust over
+//! `--mode rpc`. Cursor, OpenCode and Muse run on native Rust drivers by default (Node Exit EH-1),
+//! with or without the engine helper: Cursor over `cursor-agent acp` (`goat2_engine_cursor`), Muse
+//! over MSP and `muse serve` (`goat2_engine_sdk::MuseFactory`), OpenCode 1.x and 2.x over HTTP and SSE
+//! (`goat2_engine_opencode`). A switch set to `0` (`GOAT2_CURSOR_NATIVE`, [MUSE_NATIVE_ENV],
+//! `GOAT2_OPENCODE_NATIVE`; [goat2_engine_api::native_switch]) puts that engine back behind one
+//! `apps/engine-helper` Node process per thread for one soak cycle, until EH-2 deletes the helper.
+//! The host supplies what the drivers cannot see: where an attachment's saved file is (the same
+//! rule as Codex) and where the Pi extension file lives under the data dir.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -17,25 +18,37 @@ use goat2_engine_sdk::{HelperFactory, HelperLaunch, MuseFactory, PiFactory};
 
 use crate::engine::EngineFactory;
 
-/// Opt-in switch for the native Rust Muse driver. Exactly `1` selects it; anything else (or unset)
-/// keeps Muse on the engine helper until the native driver is verified against a live `muse serve`.
+/// Default-on switch for the native Rust Muse driver: `0`, `false`, `no` or `off` keeps Muse on the
+/// engine helper; anything else (or unset) runs it natively.
 pub const MUSE_NATIVE_ENV: &str = "GOAT2_MUSE_NATIVE";
 
 /// Whether [MUSE_NATIVE_ENV]'s value selects the native Muse driver.
 pub fn muse_native_selected(value: Option<&std::ffi::OsStr>) -> bool {
-    value.is_some_and(|value| value == "1")
+    goat2_engine_api::native_switch::native_selected(value)
 }
 
-/// Which helper engines run on their native Rust driver instead.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// Which helper engines run on their native Rust driver instead (all of them by default).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NativeEngines {
     pub cursor: bool,
     pub muse: bool,
-    /// [goat2_engine_opencode::NATIVE_SWITCH_ENV] is `1`.
     pub opencode: bool,
 }
 
 impl NativeEngines {
+    /// Every engine native: the default, and what a host with no switch set runs.
+    pub const ALL: Self = Self {
+        cursor: true,
+        muse: true,
+        opencode: true,
+    };
+    /// Every engine on the engine helper (each switch `0`).
+    pub const NONE: Self = Self {
+        cursor: false,
+        muse: false,
+        opencode: false,
+    };
+
     /// The switches from the host's environment.
     pub fn from_env() -> Self {
         Self {
@@ -64,10 +77,11 @@ pub fn helper_launch_for(
 }
 
 /// The SDK engines, keyed by driver kind (v1 ProviderDriverKind slug) for the host's factory
-/// registry. Pi and OmO are always registered: their CLIs come from PATH and the provider check
-/// reports when one is missing. Cursor, OpenCode and Muse need the helper, so they are registered
-/// only when `helper` is set (the Dev app sets GOAT2_ENGINE_HELPER_ENTRY / _NODE / _RUN_AS_NODE;
-/// see [HelperLaunch::from_env]), unless their native driver is selected ([NativeEngines]).
+/// registry, with the native drivers the host's environment selects ([NativeEngines::from_env]).
+/// Pi and OmO are always registered: their CLIs come from PATH and the provider check reports when
+/// one is missing. Cursor, OpenCode and Muse are registered natively unless their switch is `0`; a
+/// switched-off engine is registered on the helper only when `helper` is set (the Dev app sets
+/// GOAT2_ENGINE_HELPER_ENTRY / _NODE / _RUN_AS_NODE; see [HelperLaunch::from_env]).
 pub fn sdk_factories(
     data_dir: &Path,
     helper: Option<HelperLaunch>,
@@ -75,7 +89,7 @@ pub fn sdk_factories(
     sdk_factories_native(data_dir, helper, NativeEngines::from_env())
 }
 
-/// Select the native Cursor driver independently of the helper (Muse stays on the helper).
+/// Select the native Cursor driver alone (Muse and OpenCode on the helper).
 pub fn sdk_factories_with(
     data_dir: &Path,
     helper: Option<HelperLaunch>,
@@ -86,7 +100,7 @@ pub fn sdk_factories_with(
         helper,
         NativeEngines {
             cursor: cursor_native,
-            ..NativeEngines::default()
+            ..NativeEngines::NONE
         },
     )
 }
@@ -165,10 +179,11 @@ pub fn sdk_factories_native(
                 }
             }
         }
-        None => tracing::info!(
-            native.muse,
-            "engine helper not configured (GOAT2_ENGINE_HELPER_ENTRY unset): helper engines are not registered, except those running natively"
+        None if native.needs_helper() => tracing::info!(
+            ?native,
+            "engine helper not configured (GOAT2_ENGINE_HELPER_ENTRY unset): engines switched off their native driver are not registered"
         ),
+        None => {}
     }
     factories
 }
@@ -294,7 +309,7 @@ mod tests {
             .collect();
         assert_eq!(without, ["muse", "omo", "pi"]);
         let launch = || Some(HelperLaunch::new("node", "/x/main.js"));
-        let helper = sdk_factories_native(dir.path(), launch(), NativeEngines::default());
+        let helper = sdk_factories_native(dir.path(), launch(), NativeEngines::NONE);
         let native = sdk_factories_native(dir.path(), launch(), MUSE_ONLY);
         // Both native drivers at once: each replaces only its own helper engine.
         let both = sdk_factories_native(
@@ -349,7 +364,7 @@ mod tests {
         let helper = || Some(HelperLaunch::new("node", "/x/main.js"));
         let opencode = NativeEngines {
             opencode: true,
-            ..NativeEngines::default()
+            ..NativeEngines::NONE
         };
         // Switch on: OpenCode is registered without the helper too, and once with it.
         let without: Vec<String> = sdk_factories_native(dir.path(), None, opencode)
@@ -360,7 +375,7 @@ mod tests {
         let keys: Vec<&str> = native.keys().map(String::as_str).collect();
         assert_eq!(keys, ["cursor", "muse", "omo", "opencode", "pi"]);
         // The native factory answers with the helper's static flags, gating and setup.
-        let helper_only = sdk_factories_native(dir.path(), helper(), NativeEngines::default());
+        let helper_only = sdk_factories_native(dir.path(), helper(), NativeEngines::NONE);
         assert_eq!(
             native["opencode"].capabilities(),
             goat2_engine_sdk::capabilities::for_driver(&EngineDriver::Opencode).unwrap()
