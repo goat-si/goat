@@ -174,8 +174,9 @@ the address bar or toolbar the desktop's View > Reload and Force Reload accelera
 GOAT 2:
 
 - In a focused page, Cmd+Shift+R (macOS) or Ctrl+Shift+R (Windows, Linux) hard-reloads it (`reloadIgnoringCache`,
-  `apps/desktop/src/preview/Input.ts`, `previewHardReload.ts`). A held chord reloads once. A layout keybinding the person
-  put on that chord, forwarded out of the page, still wins.
+  `apps/desktop/src/preview/Input.ts`, `previewHardReload.ts`). A held chord reloads once. A binding the person put on
+  that chord keeps it: the renderer forwards it with the page's forwarded shortcuts (`forwardedShortcuts.ts`), so the
+  page is left alone and the app gets the command (it runs when it is one the page can forward, as before).
 - With focus in the Browser panel's own chrome (address bar, toolbar, find bar, tab strip), Cmd/Ctrl+R refreshes and
   Cmd/Ctrl+Shift+R hard-reloads the panel's page (`apps/web/src/ui-state/browserReloadShortcut.ts`, run by
   `Goat2BrowserHost.tsx`), unless the person bound that chord to a command. Outside the panel both chords still reload

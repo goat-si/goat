@@ -373,7 +373,7 @@ function wrapPlaywrightPage(
       const timeout = Math.max(100, timeoutMs);
       try {
         await runNavigationWithAbort<unknown>(
-          () => (options?.ignoreCache === true ? ensureCdpSession().then((cdp) => reloadIgnoringCache(cdp, timeout)) : page.reload({ waitUntil: "domcontentloaded", timeout })),
+          () => (options?.ignoreCache === true ? reloadIgnoringCache(ensureCdpSession, timeout, signal) : page.reload({ waitUntil: "domcontentloaded", timeout })),
           signal,
         );
       } finally {

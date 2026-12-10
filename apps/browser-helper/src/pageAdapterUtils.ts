@@ -13,34 +13,51 @@ export interface ReloadCdpSession {
 /**
  * Reloads past the HTTP cache (Chromium sends Cache-Control: no-cache). Playwright's page.reload has no cache bypass,
  * so this sends CDP Page.reload { ignoreCache: true } and waits for DOMContentLoaded of the document that replaces the
- * current one (a main-frame lifecycle event with a new loaderId), the milestone the plain reload waits for. Rejects on
- * timeout or when Page.reload fails; every rejection is observed, so none goes unhandled.
+ * current one (a main-frame lifecycle event with a new loaderId), the milestone the plain reload waits for.
+ * The deadline and the abort signal cover the whole call, session setup included: once either ends it, it rejects and
+ * no later step sends Page.reload. Every rejection is observed, and the lifecycle listener is removed on every path.
  */
-export async function reloadIgnoringCache(
-  cdp: CDPSession | ReloadCdpSession,
+export function reloadIgnoringCache(
+  connect: () => Promise<CDPSession | ReloadCdpSession>,
   timeoutMs: number,
+  signal?: AbortSignal,
 ): Promise<void> {
-  const session = cdp as ReloadCdpSession;
-  const deadline = Date.now() + timeoutMs;
-  const tree = (await session.send("Page.getFrameTree")) as { frameTree: { frame: { id: string; loaderId: string } } };
-  const { id: frameId, loaderId: previous } = tree.frameTree.frame;
-  await session.send("Page.enable");
-  await session.send("Page.setLifecycleEventsEnabled", { enabled: true });
-  await new Promise<void>((resolve, reject) => {
-    const finish = (error?: Error) => {
-      clearTimeout(timer);
-      session.off("Page.lifecycleEvent", onLifecycle);
-      if (error) reject(error);
-      else resolve();
-    };
+  return new Promise<void>((resolve, reject) => {
+    let settled = false;
+    let listening: ReloadCdpSession | null = null;
+    let frameId = "";
+    let previous = "";
     const onLifecycle = (event: LifecycleEvent) => {
       if (event.frameId === frameId && event.loaderId !== previous && event.name === "DOMContentLoaded") finish();
     };
-    const timer = setTimeout(() => finish(new Error(`reload timed out after ${timeoutMs}ms`)), Math.max(0, deadline - Date.now()));
-    session.on("Page.lifecycleEvent", onLifecycle);
-    session.send("Page.reload", { ignoreCache: true }).catch((error: unknown) =>
-      finish(error instanceof Error ? error : new Error(String(error))),
-    );
+    const onAbort = () => finish(new Error("navigation_aborted"));
+    const timer = setTimeout(() => finish(new Error(`reload timed out after ${timeoutMs}ms`)), timeoutMs);
+    function finish(error?: Error): void {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+      listening?.off("Page.lifecycleEvent", onLifecycle);
+      if (error) reject(error);
+      else resolve();
+    }
+    if (signal?.aborted) return onAbort();
+    signal?.addEventListener("abort", onAbort, { once: true });
+    void (async () => {
+      const session = (await connect()) as ReloadCdpSession;
+      if (settled) return;
+      const tree = (await session.send("Page.getFrameTree")) as { frameTree: { frame: { id: string; loaderId: string } } };
+      if (settled) return;
+      frameId = tree.frameTree.frame.id;
+      previous = tree.frameTree.frame.loaderId;
+      await session.send("Page.enable");
+      if (settled) return;
+      await session.send("Page.setLifecycleEventsEnabled", { enabled: true });
+      if (settled) return;
+      listening = session;
+      session.on("Page.lifecycleEvent", onLifecycle);
+      await session.send("Page.reload", { ignoreCache: true });
+    })().catch((error: unknown) => finish(error instanceof Error ? error : new Error(String(error))));
   });
 }
 

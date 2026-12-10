@@ -34,8 +34,14 @@ Baseline `origin/goat2` `3aaaf1a367`.
 ## Decisions
 
 - Fixed chords (like v1's refresh chord), no new keybinding command: adding one would change the v1 contracts and
-  shared keybinding packages. A person's own keybinding on the chord wins in both places (forwarded layout bindings in
-  the page, any resolved binding in the panel chrome).
+  shared keybinding packages. A person's own keybinding on Cmd/Ctrl+Shift+R wins in both places: in the page the
+  renderer forwards it with the page's forwarded shortcuts (page-focus context, as the existing forwarding), in the
+  panel chrome the handler defers to a binding the app's keydown dispatcher resolves (its default context, so a
+  `when: previewFocus` binding that dispatcher never runs cannot leave the key to Force Reload). v1's Cmd/Ctrl+R in a
+  page keeps v1's order (review round 1, P1 fixed, one P2 answered).
+- The headless hard reload waits for the main frame's DOMContentLoaded lifecycle event of a new loaderId on the
+  helper's CDP session (review round 1, P2 fixed). The deadline and the request's abort signal cover the whole call,
+  CDP session setup included, and no step sends Page.reload once either ended it (review round 2, P1 fixed).
 - The panel chrome uses the Cmd+F focus rule (`isBrowserSurfaceFocused`) and sends the existing preview action bus a
   new `hard-reload` action (`previewActionBus.ts` adapted); Cmd/Ctrl+R there refreshes the page too, so both chords
   mean the page while the panel has focus. Key repeats stay consumed without reloading again (an unconsumed repeat
@@ -49,11 +55,30 @@ Baseline `origin/goat2` `3aaaf1a367`.
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `goat2_fix-browser-hard-reload` | fix-browser-hard-reload lane | red tests `d1b166292f`, fix on top | see PR (2026-12-10) |
+| `goat2_fix-browser-hard-reload` | fix-browser-hard-reload lane | red tests `d1b166292f`, fix `9e31dcfb7f`, review round 1 fixes `c3ebc4ea73`, round 2 fix on top | see PR (2026-12-11) |
 
 ## Verification Proofs
 
-Recorded in the PR description with the head SHA.
+Observed on a Linux lane machine, tree of `c3ebc4ea73` unless noted:
+
+- Red first: at `d1b166292f` the new desktop guest tests failed 5/8, the web panel/menu/cheatsheet/live-control tests
+  failed 8, and the helper tests failed 2 (real chrome-headless-shell: `ignoreCache: true` sent `Cache-Control: max-age=0`).
+  The real-Chromium address-bar test and the forwarded-binding test fail with the old code restored and pass with the fix.
+- `cd apps/desktop && node --test 'src/**/*.test.ts'`: 1457 tests, 5 failures, all in
+  `src/updates/applyVerifiedUpdate.test.ts` and identical on the untouched tree (`9e31dcfb7f` run).
+- `cd apps/web && pnpm exec vitest run --project unit --project unit-compiled`: 1015 files, 7139 passed (`9e31dcfb7f`);
+  seam + ui-state rerun on the final tree: 413 files, 3020 passed. Browser project (Chromium) for the Browser panel:
+  all passed, including the new address-bar key test.
+- `cd apps/browser-helper && vitest run` (sandbox off, chrome-headless-shell): all passed except
+  `childFramesAndPdf.test.ts` inline PDF, which fails the same way on the untouched tree.
+- `pnpm -r typecheck` 0, `pnpm check:ratchets` 0 (ceilings unchanged), `pnpm check:i18n` 0 problems,
+  `python3 scripts/v1-lift.py --check` 0 problems, `node scripts/check-discipline.ts origin/goat2 HEAD` 0 findings.
+- Screens: the shortcuts cheatsheet (vite fake host, Playwright) and the Browser tab More menu (Chromium harness),
+  light and dark, attached to the PR.
+
+NOT RUN: macOS and Windows runs of the Electron probe and of the packaged app (Linux only here); cargo tests (no Rust
+change); the GOAT Desktop app end to end against a live host (the Electron probe and the unit, jsdom and Chromium
+tests cover the paths).
 
 ## Open Gaps
 
