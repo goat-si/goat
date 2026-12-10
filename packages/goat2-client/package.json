@@ -231,6 +231,22 @@
     "./cli-path": {
       "types": "./src/shared/cliPath.ts",
       "import": "./src/shared/cliPath.ts"
+    },
+    "./changed-file-kind": {
+      "types": "./src/shared/changedFileKind.ts",
+      "import": "./src/shared/changedFileKind.ts"
+    },
+    "./terminal-labels": {
+      "types": "./src/shared/terminalLabels.ts",
+      "import": "./src/shared/terminalLabels.ts"
+    },
+    "./inline-skills": {
+      "types": "./src/shared/inlineSkills.ts",
+      "import": "./src/shared/inlineSkills.ts"
+    },
+    "./opencodex-compat": {
+      "types": "./src/shared/opencodexCompat.ts",
+      "import": "./src/shared/opencodexCompat.ts"
     }
   },
   "scripts": {

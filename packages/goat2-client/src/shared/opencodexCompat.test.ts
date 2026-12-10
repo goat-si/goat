@@ -1,4 +1,4 @@
-import { expect, it } from "vite-plus/test";
+import { expect, it } from "vitest";
 import { OPENCODEX_CAPABILITIES, openCodexPairVerdict } from "./opencodexCompat.ts";
 
 const negotiated = {
