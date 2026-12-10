@@ -20,7 +20,7 @@ import {
   type DynamicCookieEntry,
   type DynamicSecretsSnapshot,
 } from "./dynamicSecrets.ts";
-import { DOM_CENTER_BY_ID_SCRIPT, DOM_CENTER_BY_SELECTOR_SCRIPT, DOM_CHECK_FILE_INPUT_BY_ID_SCRIPT, DOM_FOCUS_EDITABLE_BY_ID_SCRIPT, DOM_GET_ELEMENT_BY_ID_SCRIPT, DOM_OBSERVE_SCRIPT, DOM_QUERY_SELECTOR_SCRIPT, DOM_SELECT_OPTION_BY_ID_SCRIPT, DOM_SELECT_TEXT_BY_ID_SCRIPT } from "./domScripts.ts";
+import { DOM_CENTER_BY_ID_SCRIPT, DOM_CENTER_BY_SELECTOR_SCRIPT, DOM_CHECK_FILE_INPUT_BY_ID_SCRIPT, DOM_FOCUS_EDITABLE_BY_ID_SCRIPT, DOM_GET_ELEMENT_BY_ID_SCRIPT, DOM_OBSERVE_SCRIPT, DOM_QUERY_SELECTOR_SCRIPT, type DomObserveQuery, DOM_SELECT_OPTION_BY_ID_SCRIPT, DOM_SELECT_TEXT_BY_ID_SCRIPT } from "./domScripts.ts";
 import type { AgentTabRef, LogKind, ObservationDraft, ObservationDraftElement, ObservedDialog, ObservedFrame } from "./observation.ts";
 import { createChildFrameTracker, type RawObserveResult } from "./pageFrames.ts";
 import { buildShadowScrollAtPointExpression, buildShadowScrollOffsetsExpression, parseShadowScrollOffsets } from "./shadowScroll.ts";
@@ -69,6 +69,7 @@ export interface PageLike {
     readonly surfaceGeneration: number;
     readonly maxElements: number;
     readonly dialog?: ObservedDialog;
+    readonly query?: DomObserveQuery;
   }): Promise<ObservationDraft>;
   querySelectorBackendId(selector: string): Promise<number | null>;
   getElementCenterByBackendId(backendNodeId: number): Promise<{ readonly x: number; readonly y: number } | null>;
@@ -94,6 +95,8 @@ export interface PageLike {
     from: { readonly x: number; readonly y: number },
     to: { readonly x: number; readonly y: number },
   ): Promise<void>;
+  /** Presses at the first point, moves through the rest in steps each, releases at the last; "stopped" released early. */
+  mouseDragPath?(points: ReadonlyArray<{ readonly x: number; readonly y: number }>, opts: { readonly steps: number; readonly shouldStop: () => boolean }): Promise<"done" | "stopped">;
   insertText(text: string): Promise<void>;
   pressKey(key: string, modifiers: ReadonlyArray<ModifierKey>): Promise<void>;
   setValueByBackendId(backendNodeId: number, text: string, signal?: AbortSignal): Promise<"ok" | "not_found" | "not_editable">;
@@ -442,7 +445,7 @@ function wrapPlaywrightPage(
     },
 
     async collectObservationDraft(input) {
-      const expr = `${DOM_OBSERVE_SCRIPT}(${JSON.stringify({ maxElements: input.maxElements, frameId: "main", skipInlineIframes: true })})`;
+      const expr = `${DOM_OBSERVE_SCRIPT}(${JSON.stringify({ maxElements: input.maxElements, frameId: "main", skipInlineIframes: true, query: input.query })})`;
       const { value } = await runInIsolatedWorld(expr, true);
       const raw = (value ?? {}) as RawObserveResult;
       const topUrl = typeof raw.url === "string" ? raw.url : page.url();
@@ -451,7 +454,7 @@ function wrapPlaywrightPage(
         : [{ frameId: "main", parentFrameId: null, url: topUrl }];
       const elements: ObservationDraftElement[] = Array.isArray(raw.elements) ? [...raw.elements] : [];
       const baseOmitted = typeof raw.omittedCap === "number" && raw.omittedCap > 0 ? raw.omittedCap : 0;
-      const omittedCap = baseOmitted + (await childFrames.collectChildFrames({ page, topUrl, maxElements: input.maxElements, frames, elements }));
+      const omittedCap = baseOmitted + (await childFrames.collectChildFrames({ page, topUrl, maxElements: input.maxElements, frames, elements, query: input.query }));
       return {
         ref: input.ref, surfaceGeneration: input.surfaceGeneration, url: topUrl, title: typeof raw.title === "string" ? raw.title : "",
         ...(raw.contentType === "application/pdf" ? { contentType: "application/pdf" as const } : {}),
@@ -549,6 +552,22 @@ function wrapPlaywrightPage(
       await page.mouse.down({ button: "left" });
       await page.mouse.move(to.x, to.y, { steps: 4 });
       await page.mouse.up({ button: "left" });
+    },
+
+    async mouseDragPath(points, opts) {
+      const [first, ...rest] = points;
+      if (!first) return "done";
+      await page.mouse.move(first.x, first.y);
+      await page.mouse.down({ button: "left" });
+      try {
+        for (const pt of rest) {
+          if (opts.shouldStop()) return "stopped";
+          await page.mouse.move(pt.x, pt.y, { steps: opts.steps });
+        }
+      } finally {
+        await page.mouse.up({ button: "left" });
+      }
+      return "done";
     },
 
     async insertText(text) {

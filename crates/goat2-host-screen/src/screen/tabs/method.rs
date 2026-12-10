@@ -49,6 +49,7 @@ pub(in crate::screen) enum TabMethod {
     ExportHar,
     Route,
     Unroute,
+    ClearStorage,
 }
 
 impl TabMethod {
@@ -87,6 +88,7 @@ impl TabMethod {
             "tab_export_har" => Self::ExportHar,
             "tab_route" => Self::Route,
             "tab_unroute" => Self::Unroute,
+            "tab_clear_storage" => Self::ClearStorage,
             "read_site_note" if tab_target => Self::ReadSiteNote,
             "write_site_note" if tab_target => Self::WriteSiteNote,
             "observe" if tab_target => Self::Observe,
@@ -154,6 +156,7 @@ impl TabMethod {
             | Self::Emulate
             | Self::Route
             | Self::Unroute
+            | Self::ClearStorage
             | Self::WriteSiteNote => true,
         }
     }

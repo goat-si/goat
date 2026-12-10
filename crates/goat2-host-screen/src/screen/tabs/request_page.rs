@@ -421,6 +421,10 @@ pub(super) fn page_request(
             }
             Err(refusal) => return Err((refusal, false)),
         },
+        TabMethod::ClearStorage => match clear_storage_request(args, tab_ref) {
+            Ok(request) => request,
+            Err(refusal) => return Err((refusal, false)),
+        },
         TabMethod::Network => match network_request(args, tab_ref) {
             Ok(request) => request,
             Err(refusal) => return Err((refusal, false)),

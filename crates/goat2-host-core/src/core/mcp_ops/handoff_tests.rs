@@ -89,39 +89,10 @@ async fn screen_value(host: &Host, caller: &Caller, code: &str) -> serde_json::V
     value["value"].clone()
 }
 
-#[test]
-fn only_a_completed_cell_carries_the_images_it_returned() {
-    use crate::screen::app_port::AppImage;
-    use goat2_contracts::ScreenRunStatus;
-    let image = |r: &str| AppImage {
-        image_ref: r.into(),
-        mime_type: "image/png",
-        bytes: vec![1, 2, 3],
-    };
-    let held = || vec![image("a"), image("b")];
-    let returned = serde_json::json!({"shot": {"imageRef": "a"}, "list": ["x"]});
-    assert_eq!(
-        super::attached_images(ScreenRunStatus::Completed, Some(&returned), held()),
-        vec![image("a")]
-    );
-    for status in [
-        ScreenRunStatus::Failed,
-        ScreenRunStatus::Stopped,
-        ScreenRunStatus::Deadline,
-        ScreenRunStatus::ResourceExhausted,
-    ] {
-        assert!(
-            super::attached_images(status.clone(), Some(&returned), held()).is_empty(),
-            "{status:?} carries no images"
-        );
-    }
-    assert!(super::attached_images(ScreenRunStatus::Completed, None, held()).is_empty());
-}
-
-/// Screenshots reach the live result only when the cell returns their imageRef, and never
+/// A completed cell's named screenshots reach the live result, else its latest one; they never
 /// appear in the serialized (logged or JSON) form of the result.
 #[tokio::test]
-async fn screen_images_attach_only_when_the_cell_returns_their_ref() {
+async fn screen_images_attach_when_named_or_as_the_latest_capture() {
     use crate::screen::app_port::{AppImage, AppMethod, Effect, fake::FakeApp};
     crate::screen::test_support::ensure_helper();
     let app = Arc::new(FakeApp::new());
@@ -142,6 +113,14 @@ async fn screen_images_attach_only_when_the_cell_returns_their_ref() {
         image("shot-2"),
         Effect::NotSent,
     );
+    for shot in ["shot-3", "shot-4"] {
+        app.reply_with_image(
+            AppMethod::ListApps,
+            serde_json::json!({"imageRef": shot, "width": 2}),
+            image(shot),
+            Effect::NotSent,
+        );
+    }
     let (_dir, host, _, caller) = test_host_with_app(Some(app.clone()));
     let run = |code: &'static str| {
         let host = host.clone();
@@ -168,23 +147,37 @@ async fn screen_images_attach_only_when_the_cell_returns_their_ref() {
     assert!(!serialized.contains("images"), "{serialized}");
     assert!(!serialized.contains("PNG"), "image bytes never serialize");
 
-    let dropped = run("await screen.list_apps(); return 'not returned'").await;
-    let SurfaceResult::Ok { value, images, .. } = &dropped else {
-        panic!("{dropped:?}")
+    let latest = run("await screen.list_apps(); return 'not returned'").await;
+    let SurfaceResult::Ok { value, images, .. } = &latest else {
+        panic!("{latest:?}")
     };
     assert_eq!(value["status"], "completed", "{value}");
-    assert!(
-        images.is_empty(),
-        "an image the cell did not return is dropped"
+    assert_eq!(
+        images.as_slice(),
+        [image("shot-2")],
+        "the latest capture attaches"
+    );
+    assert!(value.get("screenshotHint").is_none(), "{value}");
+
+    let partial =
+        run("const a = await screen.list_apps(); await screen.list_apps(); return a").await;
+    let SurfaceResult::Ok { value, images, .. } = &partial else {
+        panic!("{partial:?}")
+    };
+    assert_eq!(
+        images.as_slice(),
+        [image("shot-3")],
+        "a named capture wins over the latest"
     );
     assert!(
         value["screenshotHint"].as_str().is_some_and(|hint| {
             hint.contains("imageRef")
+                && hint.contains("screen.emitImage(shot)")
                 && hint.contains("app.screenshot()")
                 && hint.contains("phone.observe({ screenshot: true })")
                 && hint.contains("tab.observe({ screenshot: true })")
         }),
-        "unreturned screenshot must include actionable screenshotHint for app/phone/tab: {value}"
+        "an omitted screenshot must include actionable screenshotHint for app/phone/tab: {value}"
     );
 }
 

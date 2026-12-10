@@ -4,6 +4,7 @@ pub mod audit_error;
 pub mod binding_hints;
 pub mod browser_helper;
 pub mod browser_policy;
+pub mod cell_images;
 pub mod child;
 pub mod collab;
 pub mod engines;

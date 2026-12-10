@@ -920,3 +920,29 @@ test("ScreenRelay emits deduplicated screen_tab_favicon before screen_tab_reply 
   assert.equal(socket.sent[0]?.["type"], "screen_tab_reply");
   h.relay.stop();
 });
+
+test("query observations validate and preserve the unfiltered diff base", async () => {
+  const optionsSeen: unknown[] = [];
+  const port = fakePort({
+    async observe(ref, options) {
+      optionsSeen.push(options);
+      const elements = options?.query ? [] : [{ frameId: "f", backendNodeId: 1, parentBackendNodeId: null, role: "button", name: "Save" }];
+      return { version: 1, ref, surfaceGeneration: 1, url: "https://example.test/", title: "", frames: [], elements, truncated: false, omitted: { total: 0, byReason: {} }, limits: { maxElements: 10, maxFrames: 10, maxSelected: 10, maxTextChars: 100, maxNameChars: 100, maxRunChars: 100, maxUrlChars: 100 }, delivery: { private: true } } as unknown as Awaited<ReturnType<AutomationPort["observe"]>>;
+    },
+  });
+  const run = (extra: Record<string, unknown>) => serveRequest(port.port, ID, { op: "observe", tabRef: REF, ...extra }, 10_000, () => 0);
+  assert.equal((await run({})).kind, "ok");
+  assert.equal((await run({ query: { name: "Save" } })).kind, "ok");
+  assert.deepEqual(optionsSeen[1], { query: { name: "Save" } });
+  const delta = await run({ diff: true });
+  assert.equal(delta.kind, "ok");
+  assert.equal((delta.value as { diff: { unchangedCount: number } }).diff.unchangedCount, 1);
+  for (const query of [{}, { text: " " }, { role: "x".repeat(257) }, { extra: "x" }, [], null]) {
+    const answer = await run({ query });
+    assert.equal(answer.kind, "refused");
+    if (answer.kind === "refused") assert.equal(answer.reason, "params_not_allowed");
+  }
+  const mixed = await run({ query: { text: "x" }, diff: true });
+  assert.equal(mixed.kind, "refused");
+  if (mixed.kind === "refused") assert.equal(mixed.reason, "params_not_allowed");
+});

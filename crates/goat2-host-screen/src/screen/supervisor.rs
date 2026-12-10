@@ -289,6 +289,9 @@ pub struct CellActions {
     /// An app call was refused because computer-use permission is still waiting for the person
     /// (P3-U G36: the engine opened the needs-you request and refused NotSent).
     pub permission_pending: bool,
+    /// The cell filled a secret, login, card or one-time code; its screenshots are never attached
+    /// unless it returned or emitted them itself.
+    pub secret_fill: bool,
     pub action_count: u32,
     pub steps: Vec<String>,
     pub targets: Vec<goat2_contracts::ScreenTargetLabel>,
@@ -364,12 +367,15 @@ impl CellActions {
 
     pub(super) fn note_tab(&mut self, method: super::tabs::TabMethod) {
         use super::tabs::TabMethod::*;
+        if matches!(method, FillSecret | FillLogin | FillCard | FillOneTimeCode) {
+            self.secret_fill = true;
+        }
         match method {
             Open | Navigate | Reload => self.open = true,
             Back | Forward | Click | RightClick | Hover | TypeText | PressKey | Scroll
             | SetValue | Drag | SelectText | Select | Dialog | Upload | Evaluate | FillSecret
             | FillLogin | FillCard | FillOneTimeCode | WriteSiteNote | Emulate | Route
-            | Unroute => {
+            | Unroute | ClearStorage => {
                 self.input = true;
             }
             // Closing, reading, and managing tabs are not input of their own.
@@ -418,6 +424,7 @@ impl CellActions {
             ExportHar => "exportHar",
             Route => "route",
             Unroute => "unroute",
+            ClearStorage => "clearStorage",
             FillSecret => "fillSecret",
             FillLogin => "fillLogin",
             FillCard => "fillCard",
@@ -430,6 +437,9 @@ impl CellActions {
 
     pub(super) fn note_app(&mut self, method: super::app_port::AppMethod) {
         use super::app_port::AppMethod::*;
+        if matches!(method, FillSecret | FillLogin) {
+            self.secret_fill = true;
+        }
         match method {
             LaunchApp => self.launch = true,
             Click | RightClick | Hover | Drag | Scroll | TypeText | FillSecret | FillLogin
@@ -468,6 +478,9 @@ impl CellActions {
 
     pub(super) fn note_phone(&mut self, method: super::phone_port::PhoneMethod) {
         use super::phone_port::PhoneMethod::*;
+        if matches!(method, PhoneFillSecret) {
+            self.secret_fill = true;
+        }
         match method {
             PhoneOpenApp => self.launch = true,
             PhoneTap | PhoneType | PhoneSwipe | PhonePress | PhonePressKey | PhoneFillSecret

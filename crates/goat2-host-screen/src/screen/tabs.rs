@@ -485,6 +485,7 @@ async fn call_impl(
                 | TabMethod::ExportHar
                 | TabMethod::Route
                 | TabMethod::Unroute
+                | TabMethod::ClearStorage
                 | TabMethod::Evaluate
                 | TabMethod::Dialog
                 | TabMethod::Upload => match page_request(

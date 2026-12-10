@@ -316,6 +316,13 @@ export async function serveRequest(
         const selector = request["selector"];
         const rootRef = request["rootRef"];
         const diff = request["diff"];
+        const query = request["query"];
+        if (query !== undefined && (
+          query === null || typeof query !== "object" || Array.isArray(query) ||
+          (Object.getPrototypeOf(query) !== Object.prototype && Object.getPrototypeOf(query) !== null) ||
+          Object.keys(query).length === 0 ||
+          Object.entries(query).some(([key, value]) => !["text", "role", "name"].includes(key) || typeof value !== "string" || value.trim().length === 0 || value.length > 256) || diff === true
+        )) return refused("params_not_allowed");
         if (
           (interactiveOnly !== undefined && typeof interactiveOnly !== "boolean") ||
           (fullPage !== undefined && typeof fullPage !== "boolean") ||
@@ -332,6 +339,7 @@ export async function serveRequest(
           ...(Number.isSafeInteger(limits.totalChars) ? { maxTextChars: limits.totalChars as number } : {}),
         };
         const observeOptions = {
+          ...(query !== undefined ? { query: query as { text?: string; role?: string; name?: string } } : {}),
           ...(Object.keys(lowered).length ? { limits: lowered } : {}),
           ...(interactiveOnly !== undefined ? { interactiveOnly } : {}),
           ...(fullPage !== undefined ? { fullPage } : {}),
@@ -353,7 +361,7 @@ export async function serveRequest(
             value = current as unknown as Record<string, unknown>;
           }
           const previous = getLastObserved(port, tabRef);
-          setLastObserved(port, tabRef, current);
+          if (query === undefined) setLastObserved(port, tabRef, current);
           if (diff === true) {
             const delta = diffObservations(previous, current);
             const diffPayload: Record<string, unknown> = {

@@ -18,6 +18,7 @@ function runDomObserve(
   elementsInit: ReadonlyArray<MockElementInit>,
   byIdMap: Record<string, { readonly textContent: string }> = {},
   selectorMap: Record<string, { readonly textContent: string }> = {},
+  opts: Record<string, unknown> = { maxElements: 200 },
 ) {
   const nodes = elementsInit.map((init) => {
     const attrs = init.attrs ?? {};
@@ -138,7 +139,7 @@ function runDomObserve(
       readonly field?: { readonly kind: string; readonly filled: boolean };
     }>;
   };
-  return fn({ maxElements: 200 });
+  return fn(opts as { maxElements: number });
 }
 
 describe("BD-203: DOM_OBSERVE_SCRIPT Korean sensitive fields, CSS masking, label/aria-labelledby, Luhn, and checkbox/radio exclusion", () => {
@@ -321,3 +322,29 @@ describe("BD-203: DOM_OBSERVE_SCRIPT Korean sensitive fields, CSS masking, label
     }
   });
 });
+
+describe("observe({ query }): filtered inside the page", () => {
+  const page = [
+    { tagName: "button", textContent: "Sign in" },
+    { tagName: "button", textContent: "Sign up" },
+    { tagName: "a", attrs: { href: "/help" }, textContent: "Sign in help" },
+    { tagName: "p", textContent: "Welcome back" },
+    { tagName: "input", attrs: { type: "password", placeholder: "Sign in password" }, value: "pw-123" },
+  ];
+  it("keeps only elements matching every given field, case-insensitively", () => {
+    const names = (opts: Record<string, unknown>) => runDomObserve(page, {}, {}, opts).elements.map((e) => e.name ?? null);
+    expect(names({ maxElements: 200 })).toHaveLength(5);
+    expect(names({ maxElements: 200, query: { text: "sign IN" } })).toEqual(["Sign in", "Sign in help"]);
+    expect(names({ maxElements: 200, query: { role: "button", text: "sign" } })).toEqual(["Sign in", "Sign up"]);
+    expect(names({ maxElements: 200, query: { name: "welcome" } })).toEqual([]);
+    expect(runDomObserve(page, {}, {}, { maxElements: 200, query: { text: "welcome" } }).elements).toHaveLength(1);
+  });
+  it("never matches a sensitive field by its withheld name, and caps only matching elements", () => {
+    const sensitive = runDomObserve(page, {}, {}, { maxElements: 200, query: { text: "password" } });
+    expect(sensitive.elements).toEqual([]);
+    const capped = runDomObserve(page, {}, {}, { maxElements: 1, query: { role: "button" } }) as unknown as { elements: unknown[]; omittedCap: number };
+    expect(capped.elements).toHaveLength(1);
+    expect(capped.omittedCap).toBe(1);
+  });
+});
+

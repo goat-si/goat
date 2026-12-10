@@ -57,6 +57,15 @@ const __valueSnapshot = (value) => {
 };
 var __screenValues = Object.create(null);
 var __screenResults = [];
+// imageRefs the cell passed to screen.emitImage; the runtime reads them when the cell completes.
+var __screenEmitted = [];
+// Pending setTimeout ids of this cell; a cleared or fired id leaves the map.
+const __timeouts = new Map();
+const __resetCellTimers = () => {
+  __screenEmitted.length = 0;
+  for (const id of __timeouts.keys()) pending.delete(id);
+  __timeouts.clear();
+};
 const __bindingKeys = new WeakMap();
 const __referenceKeys = new WeakMap();
 const __replyCallIds = new WeakMap();
@@ -468,6 +477,14 @@ const __tabExtras = (tab, call, aim, act, seen, preflight) => ({
     if (!tab) throw new ScreenError('unsupported', 'Emulation is only available on tabs.', true);
     return call('tab_emulate', __only('emulate options', options, ['viewport', 'colorScheme', 'reducedMotion', 'offline', 'latencyMs', 'reset']));
   },
+  setViewport: (width, height, options = {}) => {
+    if (!tab) throw new ScreenError('unsupported', 'Viewport emulation is only available on tabs.', true);
+    return call('tab_emulate', { viewport: { width, height, ...__only('setViewport options', options, ['deviceScaleFactor', 'isMobile', 'hasTouch']) } });
+  },
+  clearStorage: (options = {}) => {
+    if (!tab) throw new ScreenError('unsupported', 'Clearing site storage is only available on tabs.', true);
+    return call('tab_clear_storage', __only('clearStorage options', options, ['storages']));
+  },
   network: (options = {}) => {
     if (!tab) throw new ScreenError('unsupported', 'Network inspection is only available on tabs.', true);
     return call('tab_network', __only('network options', options, ['url', 'method', 'status', 'resourceType', 'failedOnly', 'limit']));
@@ -706,6 +723,15 @@ const __dragPoint = (pt, what) => {
     throw new ScreenError('invalid_argument', what + ' requires finite numeric x and y; nothing was sent.', true);
   return { x: checked.x, y: checked.y };
 };
+// tab.observe({ query }): a string is the text to find; an object names text, role and/or name.
+// Every given field must match an element (case-insensitive substring), filtered inside the page.
+const __tabObserveQuery = (query) => {
+  const given = typeof query === 'string' ? { text: query } : __only('observe query', query, ['text', 'role', 'name']);
+  const fields = ['text', 'role', 'name'].filter((key) => given[key] !== undefined);
+  if (fields.length === 0 || !fields.every((key) => typeof given[key] === 'string' && given[key].trim().length > 0 && given[key].length <= 256))
+    throw new ScreenError('invalid_argument', 'observe query is a nonempty string or { text, role, name } of nonempty strings up to 256 characters; nothing was sent.', true);
+  return Object.fromEntries(fields.map((key) => [key, given[key]]));
+};
 const __dragSteps = (steps) => {
   if (steps === undefined) return undefined;
   if (!Number.isInteger(steps) || steps < 1 || steps > 64)
@@ -738,6 +764,9 @@ const __target = (binding, note, owner, extraProps = {}) => {
     if (!__inputFits(__safeStringify([{ ...arg, targetRef: ref }])))
       throw new ScreenError('invalid_argument', 'Input exceeds the remaining call or argument limit; nothing was sent.', true);
   };
+  // A tab's plain { x, y } object (nothing else) names a CSS viewport point.
+  const cssPt = (target) => tab && target !== null && typeof target === 'object' && !Array.isArray(target) &&
+    !__handles.has(target) && Reflect.ownKeys(target).length === 2 && 'x' in target && 'y' in target;
   // Tab clicks keep their screenshot; any other tab input may scroll or change the page, so it retires it.
   const retire = () => { if (seen.image) seen.retired = true; seen.image = undefined; };
   // Older call forms reach the host directly.
@@ -947,6 +976,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
   const checkTarget = (target) => {
     checkEmptyTarget(target);
     if (target !== null && typeof target === 'object' && __handles.has(target)) return;
+    if (cssPt(target)) { __dragPoint(target, 'A viewport point'); return; }
     if (typeof target === 'string' && target.length > 0) return;
     if (typeof target === 'number' && Number.isInteger(target) && target >= 0) return;
     if (Array.isArray(target) && target.length === 2 && target.every(Number.isFinite)) return;
@@ -961,6 +991,8 @@ const __target = (binding, note, owner, extraProps = {}) => {
   const aim = (target) => {
     checkTarget(target);
     if (Array.isArray(target) || __winPt(target)) return point(target);
+    // A tab's { x, y } is a CSS viewport point: it needs no screenshot.
+    if (cssPt(target)) return { point: { ...__dragPoint(target, 'A viewport point'), coordinateSpace: 'css' } };
     if (tab && typeof target === 'string') return { selector: target };
     const found = element(target);
     return tab ? { ref: found.ref } : { elementRef: found.ref };
@@ -1007,7 +1039,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
     else if ('x' in arg || 'y' in arg) {
       if (!Number.isFinite(arg.x) || !Number.isFinite(arg.y))
         throw new ScreenError('invalid_argument', 'Coordinates need numeric x and y; nothing was sent.', true);
-      resolved = { x: arg.x, y: arg.y };
+      resolved = { x: arg.x, y: arg.y, ...(tab && !('coordinateSpace' in arg) ? { coordinateSpace: 'css' } : {}) };
     } else throw new ScreenError('invalid_argument', 'Legacy input needs a selector or coordinates; nothing was sent.', true);
     const { selector: _selector, ...rest } = arg;
     return dispatch(method, { ...rest, ...resolved });
@@ -1097,7 +1129,10 @@ const __target = (binding, note, owner, extraProps = {}) => {
           true,
         );
     }
-    __only('observe options', arg, tab ? ['diff', 'screenshot', 'interactiveOnly', 'fullPage', 'scope', 'selector', 'baseObservationId', 'annotate'] : ['diff', 'screenshot', 'interactiveOnly', 'after', 'query', 'depth', 'within']);
+    __only('observe options', arg, tab ? ['diff', 'screenshot', 'interactiveOnly', 'fullPage', 'scope', 'selector', 'baseObservationId', 'annotate', 'query'] : ['diff', 'screenshot', 'interactiveOnly', 'after', 'query', 'depth', 'within']);
+    const tabQuery = tab && arg.query !== undefined ? __tabObserveQuery(arg.query) : undefined;
+    if (tabQuery && (arg.diff === true || arg.baseObservationId !== undefined))
+      throw new ScreenError('invalid_argument', 'A query observation is always fresh; drop diff or baseObservationId; nothing was sent.', true);
     if (tab && arg.diff !== undefined && typeof arg.diff !== 'boolean')
       throw new ScreenError('invalid_argument', 'diff must be a boolean; nothing was sent.', true);
     if (tab && arg.scope !== undefined && (typeof arg.scope !== 'string' || arg.scope.length === 0))
@@ -1111,20 +1146,19 @@ const __target = (binding, note, owner, extraProps = {}) => {
       throw new ScreenError('invalid_argument', 'Pass one of after, query, depth or within; nothing was sent.', true);
     if (!tab && arg.within !== undefined && !seen.observation)
       throw new ScreenError('stale_reference', 'within reads part of the latest observe(); call observe() or observe({depth}) first.', true);
-    // The host drops a tab's screenshot points on every read.
-    if (tab) retire();
+    // A read changes nothing on the page, so a tab's screenshot points stay valid across it.
     if (!tab && arg.query !== undefined) __only('observe query', arg.query, ['role', 'name', 'text', 'id']);
     const explicitBase = tab && typeof arg.baseObservationId === 'string' && arg.baseObservationId.length > 0 ? arg.baseObservationId : undefined;
     if (tab && arg.baseObservationId !== undefined && explicitBase === undefined)
       throw new ScreenError('invalid_argument', 'baseObservationId must be a nonempty string; nothing was sent.', true);
-    const hasBase = explicitBase !== undefined || seen.observation !== undefined;
+    const hasBase = tabQuery === undefined && (explicitBase !== undefined || seen.observation !== undefined);
     const diff = arg.diff !== false && hasBase;
     const page = !tab && (arg.after !== undefined || arg.within !== undefined);
     const base = diff
       ? { mode: 'diff', baseObservationId: explicitBase ?? seen.observation.observationId, ...(tab && arg.diff === true ? { diff: true } : {}) }
       : (tab && arg.diff === true ? { diff: true } : {});
     const options = tab
-      ? { ...base, ...(arg.screenshot ? { screenshot: true } : {}), ...(arg.annotate ? { annotate: true } : {}), ...(arg.interactiveOnly ? { interactiveOnly: true } : {}), ...(arg.fullPage ? { fullPage: true } : {}), ...(tabScope !== undefined ? { scope: tabScope } : {}) }
+      ? { ...base, ...(arg.screenshot ? { screenshot: true } : {}), ...(arg.annotate ? { annotate: true } : {}), ...(arg.interactiveOnly ? { interactiveOnly: true } : {}), ...(arg.fullPage ? { fullPage: true } : {}), ...(tabScope !== undefined ? { scope: tabScope } : {}), ...(tabQuery !== undefined ? { query: tabQuery } : {}) }
       : arg.within !== undefined ? { within: arg.within, withinBase: seen.observation.observationId }
       : page ? { after: arg.after, ...(seen.observation ? { baseObservationId: seen.observation.observationId } : {}) }
       : arg.query ? { mode: 'query', query: arg.query }
@@ -1229,7 +1263,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
     ...(note === undefined ? {} : { note }),
     observe,
     click: (target, options = {}) => {
-      if (__legacy(target)) {
+      if (__legacy(target) && !cssPt(target)) {
         if (options !== null && (typeof options !== 'object' || Object.keys(options).length > 0))
           throw new ScreenError('invalid_argument', 'click({selector, ...}) takes its options inside that object; nothing was sent.', true);
         return legacyInput('click', target);
@@ -1290,7 +1324,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
       options = __only('type options', options, tab ? ['send', 'verify', 'throwOnRefusal'] : ['send', 'replace', 'verify', 'throwOnRefusal']);
       if (typeof text !== 'string' || ['send', 'replace', 'verify', 'throwOnRefusal'].some((field) => options[field] !== undefined && typeof options[field] !== 'boolean'))
         throw new ScreenError('invalid_argument', 'type needs text and boolean options; nothing was sent.', true);
-      if (Array.isArray(target) || __winPt(target))
+      if (Array.isArray(target) || __winPt(target) || cssPt(target))
         throw new ScreenError('invalid_argument', 'Click the point first, then type without a target.', true);
       const run = () =>
         act('type', 'type_text', {
@@ -1431,7 +1465,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
           if (['verify', 'throwOnRefusal'].some((field) => opts[field] !== undefined && typeof opts[field] !== 'boolean'))
             throw new ScreenError('invalid_argument', 'verify and throwOnRefusal must be booleans; nothing was sent.', true);
           const steps = __dragSteps(opts.steps);
-          const path = __dragPath(opts.path);
+          const path = __dragPath(opts.path)?.map((pt) => ({ ...pt, coordinateSpace: 'css' }));
           const hasFrom = opts.from !== undefined;
           const hasTo = opts.to !== undefined;
           if (!hasFrom && !hasTo && !path)
@@ -1440,7 +1474,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
             throw new ScreenError('invalid_argument', 'drag requires both from and to when path is omitted; nothing was sent.', true);
           const resolveEnd = (end, label) => {
             if (end !== null && typeof end === 'object' && !Array.isArray(end) && !__handles.has(end) && ('x' in end || 'y' in end))
-              return { cssPoint: __dragPoint(end, label) };
+              return { cssPoint: { ...__dragPoint(end, label), coordinateSpace: 'css' } };
             checkTarget(end);
             return aim(end);
           };
@@ -1467,7 +1501,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
       if (tab) {
         const resolveEnd = (end, label) => {
           if (end !== null && typeof end === 'object' && !Array.isArray(end) && !__handles.has(end) && ('x' in end || 'y' in end))
-            return { cssPoint: __dragPoint(end, label) };
+            return { cssPoint: { ...__dragPoint(end, label), coordinateSpace: 'css' } };
           checkTarget(end);
           return aim(end);
         };
@@ -2459,8 +2493,46 @@ const __cursor = (() => {
   __surfaces.add(obj);
   return Object.freeze(obj);
 })();
+// Attaches a screenshot to the cell's result even when the returned value does not carry it.
+// Takes a screenshot or observation result, or its imageRef; the host attaches only images this
+// cell captured, and only when the cell completes.
+const __emitImage = (shot) => {
+  const imageRef = typeof shot === 'string' ? shot
+    : shot !== null && typeof shot === 'object' && typeof shot.imageRef === 'string' ? shot.imageRef
+    : shot !== null && typeof shot === 'object' && shot.image && typeof shot.image.imageRef === 'string' ? shot.image.imageRef
+    : undefined;
+  if (imageRef === undefined || imageRef.length === 0 || imageRef.length > 128)
+    throw new ScreenError('invalid_argument', 'emitImage takes a screenshot, an observation with a screenshot, or its imageRef; nothing was attached.', true);
+  if (__screenEmitted.includes(imageRef)) return undefined;
+  if (__screenEmitted.length >= 16)
+    throw new ScreenError('call_limit', 'A cell emits at most 16 images; nothing more was attached.', true);
+  __screenEmitted.push(imageRef);
+  return undefined;
+};
+// Bounded timers on the cell's own sleep clock: a function callback only (a string is never
+// evaluated), at most as many pending as sleep allows, never past the cell deadline. A timer still
+// pending when the cell's value settles is dropped; a callback that throws fails the cell.
+const __setTimeout = (fn, ms = 0) => {
+  if (typeof fn !== 'function')
+    throw new ScreenError('invalid_argument', 'setTimeout(fn, ms) takes a function; strings are never evaluated; nothing was scheduled.', true);
+  const delay = ms === undefined ? 0 : ms;
+  if (typeof delay !== 'number' || !Number.isFinite(delay) || delay < 0)
+    throw new ScreenError('invalid_argument', 'setTimeout delay must be a finite non-negative number of milliseconds; nothing was scheduled.', true);
+  let id;
+  try { id = __nativeSleep(delay); } catch (raw) { throw __error(raw); }
+  __timeouts.set(id, true);
+  pending.set(id, [() => { if (__timeouts.delete(id)) fn(); }, () => { __timeouts.delete(id); }]);
+  return id;
+};
+const __clearTimeout = (id) => {
+  if (!__timeouts.delete(id)) return undefined;
+  pending.delete(id);
+  __nativeClearSleep(id);
+  return undefined;
+};
 const __screen = { values: __values, state: __guestState, cursor: __cursor,
   sleep: (ms) => __sleep(ms),
+  emitImage: (shot) => __emitImage(shot),
   get debug() { return __debug; }, set debug(value) { __debug = value === true; },
   discover: async () => {
     const unwrap = (raw, key) =>
@@ -2498,7 +2570,7 @@ const __screen = { values: __values, state: __guestState, cursor: __cursor,
     'tab_logs', 'tab_evaluate', 'tab_dialog', 'tab_upload', 'tab_fill_secret', 'tab_fill_login',
     'tab_fill_card', 'tab_fill_one_time_code', 'tab_emulate', 'tab_network', 'tab_ws_frames',
     'tab_analyze', 'tab_wait_for_function', 'tab_pdf', 'tab_export_har', 'tab_route', 'tab_unroute',
-    'read_site_note', 'write_site_note',
+    'tab_clear_storage', 'read_site_note', 'write_site_note',
     'phone_bind', 'phone_describe', 'phone_observe', 'phone_tap', 'phone_type', 'phone_swipe',
     'phone_press', 'phone_open_app', 'phone_fill_secret', 'phone_claim_control',
     'phone_release_control', 'phone_emergency_stop', 'phone_press_key', 'phone_wait_for',
@@ -2550,4 +2622,6 @@ for (const key of Object.keys(__screen)) {
 }
 globalThis.screen = Object.freeze(__screen);
 globalThis.sleep = Object.freeze((ms) => __publicResult(__sleep(ms)));
+globalThis.setTimeout = Object.freeze((fn, ms) => __setTimeout(fn, ms));
+globalThis.clearTimeout = Object.freeze((id) => __clearTimeout(id));
 globalThis.console = Object.freeze({ log: (...args) => __log(args.map(String).join(' ')) });

@@ -4,9 +4,10 @@
 import type { AgentTabRef, AutomationPort, AutomationReceipt } from "../preview/automation/AutomationPort.ts";
 import type { PdfOptions } from "../preview/automation/AutomationLeapfrogActions.ts";
 import type { RouteAction, RouteSpec } from "../preview/automation/AutomationRoutes.ts";
+import { parseStorageKinds } from "../preview/automation/AutomationClearStorage.ts";
 import type { ScreenTabOutcome } from "./ScreenTabVerify.ts";
 
-export const LEAPFROG_EFFECTING_OPS: ReadonlyArray<string> = ["open_with_profile", "route", "unroute"];
+export const LEAPFROG_EFFECTING_OPS: ReadonlyArray<string> = ["open_with_profile", "route", "unroute", "clear_storage"];
 export const LEAPFROG_READ_OPS: ReadonlyArray<string> = ["wait_for_function", "wait_for_download", "pdf", "export_har"];
 
 /** Never set by a route (mirrors goat2-contracts SCREEN_TAB_ROUTE_FORBIDDEN_HEADERS and its sensitive name parts). */
@@ -122,6 +123,14 @@ export async function serveLeapfrogOp(input: {
 }): Promise<ScreenTabOutcome> {
   const { port, op, id, tabRef, request, deadline, maxReplyBytes } = input;
   switch (op) {
+    case "clear_storage": {
+      const kinds = parseStorageKinds(request["storages"]);
+      if (kinds === null) return refused("params_not_allowed");
+      if (typeof port.clearStorage !== "function") return refused("unsupported_op");
+      const result = await port.clearStorage(id, tabRef, kinds, { deadlineAt: deadline });
+      const base = outcomeOf(result.receipt);
+      return base.kind === "ok" && result.origin ? { ...base, value: { cleared: kinds, origin: result.origin } } : base;
+    }
     case "wait_for_function": {
       const expression = request["expression"];
       const timeoutMs = request["timeoutMs"] ?? 15_000;

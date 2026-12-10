@@ -40,6 +40,13 @@ const REGISTRY_PRELUDE = `
  * isolated-world WeakMap/Map registry (without mutating DOM attributes or exposing main-world state),
  * masks sensitive fields, and never reads raw text values from text-entry controls.
  */
+/** observe({ query }): the fields an element must all match (case-insensitive substrings). */
+export interface DomObserveQuery {
+  readonly text?: string;
+  readonly role?: string;
+  readonly name?: string;
+}
+
 export const DOM_OBSERVE_SCRIPT = `(function(opts) {
 ${REGISTRY_PRELUDE}
 
@@ -292,6 +299,20 @@ ${REGISTRY_PRELUDE}
   }
 
   var maxElements = opts.maxElements || 4096;
+  // observe({ query }): every given field must match (case-insensitive substring); filtered here so
+  // elements that do not match never leave the page.
+  var query = opts && opts.query && typeof opts.query === "object" ? opts.query : null;
+  function queryPart(v) { return typeof v === "string" && v.trim() ? v.trim().toLowerCase() : null; }
+  var qText = query ? queryPart(query.text) : null;
+  var qRole = query ? queryPart(query.role) : null;
+  var qName = query ? queryPart(query.name) : null;
+  function matchesQuery(entry) {
+    if (!query) return true;
+    if (qRole !== null && String(entry.role || "").toLowerCase().indexOf(qRole) === -1) return false;
+    if (qName !== null && String(entry.name || "").toLowerCase().indexOf(qName) === -1) return false;
+    if (qText !== null && (String(entry.name || "") + " " + String(entry.text || "")).toLowerCase().indexOf(qText) === -1) return false;
+    return true;
+  }
   var currentFrameId = (opts && typeof opts.frameId === "string" && opts.frameId) ? opts.frameId : "main";
   var offsetX = (opts && typeof opts.offsetX === "number" && isFinite(opts.offsetX)) ? opts.offsetX : 0;
   var offsetY = (opts && typeof opts.offsetY === "number" && isFinite(opts.offsetY)) ? opts.offsetY : 0;
@@ -359,7 +380,7 @@ ${REGISTRY_PRELUDE}
         continue;
       }
 
-      if (elements.length >= maxElements) {
+      if (!query && elements.length >= maxElements) {
         omittedCap += 1;
         current = walker.nextNode();
         continue;
@@ -418,6 +439,15 @@ ${REGISTRY_PRELUDE}
         if (tag === "A" && current.href) entry.href = current.href;
       }
 
+      if (!matchesQuery(entry)) {
+        current = walker.nextNode();
+        continue;
+      }
+      if (elements.length >= maxElements) {
+        omittedCap += 1;
+        current = walker.nextNode();
+        continue;
+      }
       elements.push(entry);
       current = walker.nextNode();
     }

@@ -40,6 +40,8 @@ export function filterDraftElements<
     readonly backendNodeId: number;
     readonly parentBackendNodeId: number | null;
     readonly role: string;
+    readonly name?: string;
+    readonly text?: string;
     readonly field?: unknown;
     readonly href?: string;
     readonly states?: ReadonlyArray<string>;
@@ -48,7 +50,7 @@ export function filterDraftElements<
   },
 >(
   elements: ReadonlyArray<T>,
-  opts: { readonly scopeNodeId?: number | null; readonly interactiveOnly?: boolean; readonly fullPage?: boolean },
+  opts: { readonly scopeNodeId?: number | null; readonly interactiveOnly?: boolean; readonly fullPage?: boolean; readonly query?: { readonly text?: string; readonly role?: string; readonly name?: string } },
 ): ReadonlyArray<T> {
   let out = elements;
   if (opts.scopeNodeId !== undefined) {
@@ -94,6 +96,16 @@ export function filterDraftElements<
   }
   if (opts.fullPage === false) {
     out = out.filter((el) => !(el.states?.includes("offscreen") ?? false));
+  }
+  if (opts.query) {
+    const query = opts.query;
+    out = out.filter((el) => {
+      const sensitive = el.sensitive === true || el.omitted === "sensitive";
+      const matches = (value: string, needle: string | undefined) => needle === undefined || value.toLowerCase().includes(needle.toLowerCase());
+      return matches(el.role, query.role) &&
+        (!(query.name !== undefined || query.text !== undefined) || !sensitive) &&
+        matches(el.name ?? "", query.name) && matches(`${el.name ?? ""} ${el.text ?? ""}`, query.text);
+    });
   }
   return out;
 }

@@ -812,8 +812,8 @@ export function createAutomationPorts(deps: {
         const dialog = deps.tabs.hasOpenDialog?.(ref.tabId) === true ? (deps.tabs.observedDialog?.(ref.tabId) ?? null) : null;
         const baseDraft = dialog !== null ? { ...draft, dialog } : draft;
         const filteredDraft =
-          scopeNodeId !== undefined || options?.interactiveOnly === true || options?.fullPage === false
-            ? { ...baseDraft, elements: filterDraftElements(baseDraft.elements, { ...(scopeNodeId !== undefined ? { scopeNodeId } : {}), ...(options?.interactiveOnly !== undefined ? { interactiveOnly: options.interactiveOnly } : {}), ...(options?.fullPage !== undefined ? { fullPage: options.fullPage } : {}) }) }
+          scopeNodeId !== undefined || options?.interactiveOnly === true || options?.fullPage === false || options?.query !== undefined
+            ? { ...baseDraft, elements: filterDraftElements(baseDraft.elements, { ...(options?.query ? { query: options.query } : {}), ...(scopeNodeId !== undefined ? { scopeNodeId } : {}), ...(options?.interactiveOnly !== undefined ? { interactiveOnly: options.interactiveOnly } : {}), ...(options?.fullPage !== undefined ? { fullPage: options.fullPage } : {}) }) }
             : baseDraft;
         const observation = finalizeObservation(filteredDraft, masking, limits);
         const delivery = sessions.admit(threadKey, observationSlots(observation));

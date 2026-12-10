@@ -267,7 +267,7 @@ export interface AutomationPort extends AutomationInspectPort, AutomationWitness
    */
   observe(
     ref: AgentTabRef,
-    options?: { readonly limits?: Partial<ObservationLimits>; readonly interactiveOnly?: boolean; readonly fullPage?: boolean; readonly scope?: string },
+    options?: { readonly limits?: Partial<ObservationLimits>; readonly interactiveOnly?: boolean; readonly fullPage?: boolean; readonly scope?: string; readonly query?: { readonly text?: string; readonly role?: string; readonly name?: string } },
   ): Promise<(Observation & { readonly delivery: Delivery }) | AutomationRefusal>;
   /**
    * Console, exception and failed-request entries after since (Observation.ts logs rules). A read. Both reads pass

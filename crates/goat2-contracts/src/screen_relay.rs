@@ -286,6 +286,8 @@ relay_text!(
 
 mod leapfrog;
 pub use leapfrog::*;
+mod ergonomics;
+pub use ergonomics::*;
 
 relay_text!(
     /// Absolute path to the computer-use helper application bundle.
@@ -814,6 +816,14 @@ pub enum ScreenTabRequest {
         #[ts(optional)]
         #[schemars(with = "ScreenRelaySelector")]
         scope: Option<ScreenRelaySelector>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ScreenTabObserveQuery")]
+        query: Option<ScreenTabObserveQuery>,
     },
     /// Read console and network logs after a sequence number or timestamp (logs).
     Logs {
@@ -957,11 +967,28 @@ pub enum ScreenTabRequest {
         target: ScreenTabTarget,
         text: ScreenRelayText,
     },
-    /// Drag from one target to another.
+    /// Drag from one target to another, optionally through a path of points and in a given
+    /// number of intermediate pointer moves.
     Drag {
         tab_ref: ScreenTabRef,
         from: ScreenTabTarget,
         to: ScreenTabTarget,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ScreenTabDragSteps")]
+        steps: Option<ScreenTabDragSteps>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ScreenTabDragPath")]
+        path: Option<ScreenTabDragPath>,
     },
     /// Select text or place a caret inside a target.
     SelectText {
@@ -1448,6 +1475,19 @@ pub enum ScreenTabRequest {
         #[schemars(with = "ScreenTabRoutePattern")]
         pattern: Option<ScreenTabRoutePattern>,
     },
+    /// Clear site storage of the tab's current origin only (absent storages means every kind).
+    /// Refused while a person controls the tab or when the origin is blocked.
+    ClearStorage {
+        tab_ref: ScreenTabRef,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ScreenTabStorageKinds")]
+        storages: Option<ScreenTabStorageKinds>,
+    },
     /// An op from a newer host, preserved unchanged. The desktop answers refused
     /// unsupported_op without doing anything.
     #[serde(untagged)]
@@ -1503,6 +1543,7 @@ const KNOWN_OPS: &[&str] = &[
     "export_har",
     "route",
     "unroute",
+    "clear_storage",
 ];
 
 /// An unrecognised op and its uninterpreted fields.
@@ -1875,6 +1916,7 @@ mod tests {
             json!({"op":"export_har","tabRef":tab(),"query":{"limit":50}}),
             json!({"op":"route","tabRef":tab(),"route":{"pattern":"*/api/*","action":{"kind":"abort","errorReason":"blocked_by_client"}}}),
             json!({"op":"unroute","tabRef":tab()}),
+            json!({"op":"clear_storage","tabRef":tab()}),
         ];
         assert_eq!(ops.len(), KNOWN_OPS.len());
         for op in ops {

@@ -5,7 +5,9 @@ import { buildReadPage, createDynamicSecretRedactor, evaluateCondition, finalize
 import type { ModifierKey, PageDialogHandle, PageLike } from "./pageAdapter.ts";
 import { isTransientNavigationRedactionError, ScreenshotRedactionError, sleepWithAbort } from "./screenshotRedaction.ts";
 import { dispatchWheelWithShadowFallback } from "./shadowScroll.ts";
-import { detectHtml5DragSource, dispatchHtml5DragEvents, parsePointArray } from "./tabDrag.ts";
+import { executeDragOp } from "./tabDrag.ts";
+import { executeTabExtraOp, parseObserveQuery, type TabEmulationState } from "./tabExtraActions.ts";
+import type { DomObserveQuery } from "./domScripts.ts";
 import { executeTabFetch } from "./tabFetch.ts";
 import { resolveInlinePdfReadPage } from "./inlinePdf.ts";
 import { originOfUrl, readDocIdentity, type TabGuardStore } from "./tabGuards.ts";
@@ -23,6 +25,7 @@ const MAX_TEXT_CHARS = 65_536;
 
 export const EFFECTING_OPS: ReadonlySet<string> = new Set([
   "open",
+  "open_with_profile",
   "close",
   "navigate",
   "history",
@@ -44,6 +47,8 @@ export const EFFECTING_OPS: ReadonlySet<string> = new Set([
   "fill_secret",
   "fill_login",
   "fill_card",
+  "emulate",
+  "clear_storage",
 ]);
 
 export const READ_OPS: ReadonlySet<string> = new Set([
@@ -83,6 +88,8 @@ export interface LiveTabHandle {
   readonly droppedLogs: number;
   readonly allowLoopbackEgress?: boolean;
   readonly guards?: TabGuardStore;
+  /** The tab's emulation now (emulate op); absent on handles that cannot emulate. */
+  readonly emulation?: { current: TabEmulationState | null };
   bumpSurfaceGeneration?(): void;
   touch(): void;
   setNavState(phase: TabNavPhase, url?: string, title?: string): void;
@@ -167,6 +174,7 @@ async function isTabSecretFenced(tab: LiveTabHandle, origin?: string | null): Pr
 async function observeTab(
   tab: LiveTabHandle,
   rawLimits?: { readonly elements?: number; readonly totalChars?: number },
+  query?: DomObserveQuery,
 ): Promise<Observation> {
   const limits = lowerObservationLimits(rawLimits);
   const dialog = pendingDialogView(tab.pendingDialog);
@@ -183,6 +191,7 @@ async function observeTab(
       surfaceGeneration: tab.surfaceGeneration,
       maxElements: limits.maxElements,
       ...(dialog ? { dialog } : {}),
+      ...(query ? { query } : {}),
     }),
     readDynamicSecrets(tab),
   ]);
@@ -404,7 +413,9 @@ async function dispatchTabOpCore(
           ...(totalChars !== undefined ? { totalChars } : {}),
         };
       }
-      const obs = await observeTab(tab, limitsArg);
+      const query = parseObserveQuery(request["query"]);
+      if (query === null) return refused("params_not_allowed");
+      const obs = await observeTab(tab, limitsArg, query);
       if (cancelled()) return refused("expired");
       tab.guards?.markObserved(tab.ref.tabId);
       if (!fitsValueBudget(obs)) return refused("unavailable");
@@ -685,55 +696,8 @@ async function dispatchTabOpCore(
       }
     }
 
-    case "drag": {
-      const explicitPath = request["path"] === undefined ? undefined : parsePointArray(request["path"]);
-      if (request["path"] !== undefined && !explicitPath) return refused("params_not_allowed");
-      const from = explicitPath ? undefined : parseTarget(request["from"]);
-      const to = explicitPath ? undefined : parseTarget(request["to"]);
-      if (!explicitPath && (!from || !to)) return refused("params_not_allowed");
-      const state: EffectState = { effectStarted: false };
-      let first: { readonly x: number; readonly y: number };
-      let last: { readonly x: number; readonly y: number };
-      if (explicitPath) {
-        const p0 = explicitPath[0];
-        const pLast = explicitPath[explicitPath.length - 1];
-        if (!p0 || !pLast) return refused("params_not_allowed");
-        first = p0;
-        last = pLast;
-      } else {
-        if (!from || !to) return refused("params_not_allowed");
-        const start = await resolveTargetPoint(tab, from, state, expired);
-        if ("kind" in start) return start;
-        if (expired()) return failEffect(state, "expired");
-        const end = await resolveTargetPoint(tab, to, state, expired);
-        if ("kind" in end) return end;
-        first = start;
-        last = end;
-      }
-      if (expired()) return failEffect(state, "expired");
-      const html5Drag = await detectHtml5DragSource(tab.page, first, request);
-      if (expired()) return failEffect(state, "expired");
-      state.effectStarted = true;
-      try {
-        if (explicitPath && explicitPath.length > 2) {
-          for (let idx = 0; idx < explicitPath.length - 1; idx += 1) {
-            if (idx > 0 && expired()) return failEffect(state, "expired");
-            const segFrom = explicitPath[idx];
-            const segTo = explicitPath[idx + 1];
-            if (segFrom && segTo) await tab.page.mouseDrag(segFrom, segTo);
-          }
-        } else {
-          await tab.page.mouseDrag(first, last);
-        }
-        if (html5Drag !== null) {
-          if (expired()) return failEffect(state, "expired");
-          await dispatchHtml5DragEvents(tab.page, first, last, html5Drag);
-        }
-        return dispatchedOk(requestId);
-      } catch {
-        return { kind: "unknown", reason: "lost_channel" };
-      }
-    }
+    case "drag":
+      return executeDragOp({ page: tab.page, request, requestId, expired, parseTarget, resolvePoint: (target, state) => resolveTargetPoint(tab, target, state, expired) });
 
     case "select_text": {
       const target = parseTarget(request["target"]);
@@ -977,6 +941,6 @@ async function dispatchTabOpCore(
     }
 
     default:
-      return refused("unsupported_op");
+      return executeTabExtraOp({ tab, op, requestId, request, expired });
   }
 }

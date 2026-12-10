@@ -305,11 +305,20 @@ impl Host {
             _ => goat2_contracts::ScreenRunStatus::Failed,
         };
         let possibly_landed: Vec<_> = landed_calls.lock().unwrap().iter().copied().collect();
-        // Screenshots reach the model only when the cell returned their imageRef (v1 attached
-        // reply.image to the result the same way); the rest are dropped here and never stored.
-        let held = std::mem::take(&mut *held_images.lock().unwrap());
+        // Named (returned or emitted) screenshots reach the model, else a completed cell's latest
+        // (screen::cell_images); the rest are dropped here and never stored.
+        let (held, fill) = (
+            std::mem::take(&mut *held_images.lock().unwrap()),
+            cell_actions.lock().unwrap().secret_fill,
+        );
         let held_count = held.len();
-        let images = attached_images(status.clone(), frame.get("value"), held);
+        let images = crate::screen::cell_images::attached_images(
+            &status,
+            frame.get("value"),
+            frame.get("emittedImageRefs"),
+            held,
+            fill,
+        );
         let thumbnails = keep_screen_thumbnails(
             self.inner.files.assets(),
             &caller.thread_id,
@@ -586,7 +595,7 @@ impl Host {
         }
         if status == goat2_contracts::ScreenRunStatus::Completed && held_count > images.len() {
             value["screenshotHint"] = json!(
-                "One or more captured screenshots were omitted because their imageRef was not included in the cell's return value. Return the screenshot or observation object (or its `imageRef`) directly to receive visible image blocks — e.g. `const shot = await app.screenshot(); return { shot };` or `const obs = await phone.observe({ screenshot: true }); return { obs };` (`tab.observe({ screenshot: true })` works the same way)."
+                "One or more captured screenshots were omitted because the cell named other screenshots, or only its latest was attached. Pass each one to screen.emitImage(shot), or return the screenshot or observation object (or its `imageRef`) directly to receive visible image blocks — e.g. `const shot = await app.screenshot(); return { shot };` or `const obs = await phone.observe({ screenshot: true }); return { obs };` (`tab.observe({ screenshot: true })` works the same way)."
             );
         }
         if let Some(host_errors) = frame
@@ -818,39 +827,6 @@ pub(super) fn image_size(
         std::num::NonZeroU32::new(width)?,
         std::num::NonZeroU32::new(height)?,
     ))
-}
-
-/// The screenshots a finished cell's live result carries: only for a completed cell, and only
-/// those whose imageRef appears in the value it returned. A failed, stopped or timed-out cell
-/// carries none, even if its frame holds a value; everything not attached is dropped here.
-pub(super) fn attached_images(
-    status: goat2_contracts::ScreenRunStatus,
-    returned: Option<&serde_json::Value>,
-    held: Vec<crate::screen::app_port::AppImage>,
-) -> Vec<crate::screen::app_port::AppImage> {
-    if status != goat2_contracts::ScreenRunStatus::Completed {
-        return Vec::new();
-    }
-    let mut refs = std::collections::BTreeSet::new();
-    collect_strings(returned.unwrap_or(&serde_json::Value::Null), &mut refs);
-    held.into_iter()
-        .filter(|image| refs.contains(image.image_ref.as_str()))
-        .collect()
-}
-
-/// Every string anywhere in a JSON value (keys excluded).
-pub(super) fn collect_strings<'a>(
-    value: &'a serde_json::Value,
-    out: &mut std::collections::BTreeSet<&'a str>,
-) {
-    match value {
-        serde_json::Value::String(text) => {
-            out.insert(text);
-        }
-        serde_json::Value::Array(items) => items.iter().for_each(|item| collect_strings(item, out)),
-        serde_json::Value::Object(map) => map.values().for_each(|item| collect_strings(item, out)),
-        _ => {}
-    }
 }
 
 pub(super) fn provider_redact(text: &str, secrets: &[String]) -> String {

@@ -12,6 +12,7 @@ use super::*;
 use goat2_contracts::screen_relay::{
     ScreenTabDownloadWaitMs, ScreenTabFunctionWaitMs, ScreenTabHarQuery, ScreenTabPdfOptions,
     ScreenTabPollingMs, ScreenTabProfile, ScreenTabRoutePattern, ScreenTabRouteSpec,
+    ScreenTabStorageKinds,
 };
 
 /// How long the end-of-cell route clear waits for each tab's answer (tried twice).
@@ -239,6 +240,38 @@ pub(super) fn route_request(
     Ok(ScreenTabRequest::Route {
         tab_ref: tab_ref.clone(),
         route,
+    })
+}
+
+/// clearStorage: the tab's current origin only; absent storages clears every kind.
+pub(super) fn clear_storage_request(
+    args: &Value,
+    tab_ref: &ScreenTabRef,
+) -> Result<ScreenTabRequest, Value> {
+    let options = options(args);
+    if let Some(key) = options
+        .as_object()
+        .and_then(|o| o.keys().find(|k| k.as_str() != "storages"))
+    {
+        return Err(invalid_arg(
+            &format!("clearStorage does not take {key}; it takes storages; nothing was sent."),
+            "Call tab.clearStorage() or tab.clearStorage({ storages: [\"cookies\", \"local_storage\"] }).",
+        ));
+    }
+    let storages = match options.get("storages") {
+        None => None,
+        Some(v) => Some(
+            serde_json::from_value::<ScreenTabStorageKinds>(v.clone()).map_err(|_| {
+                invalid_arg(
+                    "clearStorage storages is an array of distinct cookies, local_storage, session_storage, indexed_db, cache_storage or service_workers; nothing was sent.",
+                    "Omit storages to clear every kind for the tab's current origin, or name the kinds to clear.",
+                )
+            })?,
+        ),
+    };
+    Ok(ScreenTabRequest::ClearStorage {
+        tab_ref: tab_ref.clone(),
+        storages,
     })
 }
 

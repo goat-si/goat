@@ -46,6 +46,7 @@ async fn full_protocol_round_trip_open_observe_click_close_shutdown() {
                 interactive_only: None,
                 full_page: None,
                 scope: None,
+                query: None,
                 tab_ref: opened_tab.clone(),
                 limits: None,
             },

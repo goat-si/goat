@@ -9,6 +9,7 @@ import {
   type TabEmulationRequest,
   type TabEmulationState,
 } from "../../screen/ScreenTabEmulate.ts";
+import { createClearStorageAction, type StorageKind } from "./AutomationClearStorage.ts";
 import type { DesktopPreviewTabState } from "../previewContracts.ts";
 import { refusal, type AgentTabRef, type AutomationReceipt, type AutomationRefusal } from "./AutomationPort.ts";
 import type { ActionContext } from "./AutomationActions.ts";
@@ -53,6 +54,7 @@ export interface SiteSnapshot {
 
 /** The browser test methods of AutomationPort (tab.emulate / network / wsFrames / analyze); all optional for older builds. */
 export interface AutomationInspectPort extends AutomationLeapfrogPort {
+  clearStorage?(requestId: string, ref: AgentTabRef, kinds: readonly StorageKind[], options?: { readonly deadlineAt?: number }): Promise<{ readonly receipt: AutomationReceipt; readonly origin?: string }>;
   /** Applies (or with reset clears) viewport, media and network emulation; cell-scoped (ScreenTabEmulate.ts). */
   emulateTab?(requestId: string, ref: AgentTabRef, request: TabEmulationRequest, options?: { readonly deadlineAt?: number }): Promise<{ readonly receipt: AutomationReceipt; readonly emulation?: TabEmulationState | null; readonly clearPending?: true }>;
   /** The tab's recorded HTTP requests, redacted and masked (AutomationNetworkRecorder.ts). */
@@ -161,6 +163,7 @@ export function createInspectActions(ctx: InspectContext) {
   };
 
   return {
+    clearStorage: createClearStorageAction(ctx),
     async emulateTab(
       requestId: string,
       ref: AgentTabRef,

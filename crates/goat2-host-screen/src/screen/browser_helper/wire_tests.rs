@@ -97,6 +97,7 @@ async fn real_browser_helper_stdio_protocol_round_trip() {
                 interactive_only: None,
                 full_page: None,
                 scope: None,
+                query: None,
                 tab_ref: tab_ref.clone(),
                 limits: None,
             },

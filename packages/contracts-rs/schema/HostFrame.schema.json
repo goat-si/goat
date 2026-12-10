@@ -20882,6 +20882,22 @@
       "minimum": 0,
       "type": "integer"
     },
+    "ScreenTabDragPath": {
+      "description": "The points a drag passes through in order, pressed at the first and released at the last\n(2..=64 points).",
+      "items": {
+        "$ref": "#/$defs/ScreenTabPoint"
+      },
+      "maxItems": 64,
+      "minItems": 2,
+      "type": "array"
+    },
+    "ScreenTabDragSteps": {
+      "description": "How many intermediate pointer moves a drag takes (1..=64).",
+      "format": "uint32",
+      "maximum": 64,
+      "minimum": 1,
+      "type": "integer"
+    },
     "ScreenTabElementRef": {
       "additionalProperties": false,
       "description": "An observed DOM element reference inside a tab.",
@@ -21088,6 +21104,27 @@
           "type": "integer"
         }
       },
+      "type": "object"
+    },
+    "ScreenTabObserveQuery": {
+      "additionalProperties": false,
+      "description": "Which elements an observation keeps: every given field must match (case-insensitive\nsubstring of the element's text, role or accessible name). At least one field is required.",
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/ScreenRelayText"
+        },
+        "role": {
+          "$ref": "#/$defs/ScreenRelayShortText"
+        },
+        "text": {
+          "$ref": "#/$defs/ScreenRelayText"
+        }
+      },
+      "required": [
+        "text",
+        "role",
+        "name"
+      ],
       "type": "object"
     },
     "ScreenTabPageRanges": {
@@ -21336,6 +21373,9 @@
               "const": "observe",
               "type": "string"
             },
+            "query": {
+              "$ref": "#/$defs/ScreenTabObserveQuery"
+            },
             "scope": {
               "$ref": "#/$defs/ScreenRelaySelector"
             },
@@ -21581,7 +21621,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Drag from one target to another.",
+          "description": "Drag from one target to another, optionally through a path of points and in a given\nnumber of intermediate pointer moves.",
           "properties": {
             "from": {
               "$ref": "#/$defs/ScreenTabTarget"
@@ -21589,6 +21629,12 @@
             "op": {
               "const": "drag",
               "type": "string"
+            },
+            "path": {
+              "$ref": "#/$defs/ScreenTabDragPath"
+            },
+            "steps": {
+              "$ref": "#/$defs/ScreenTabDragSteps"
             },
             "tabRef": {
               "$ref": "#/$defs/ScreenTabRef"
@@ -22494,6 +22540,27 @@
           "type": "object"
         },
         {
+          "additionalProperties": false,
+          "description": "Clear site storage of the tab's current origin only (absent storages means every kind).\nRefused while a person controls the tab or when the origin is blocked.",
+          "properties": {
+            "op": {
+              "const": "clear_storage",
+              "type": "string"
+            },
+            "storages": {
+              "$ref": "#/$defs/ScreenTabStorageKinds"
+            },
+            "tabRef": {
+              "$ref": "#/$defs/ScreenTabRef"
+            }
+          },
+          "required": [
+            "op",
+            "tabRef"
+          ],
+          "type": "object"
+        },
+        {
           "$ref": "#/$defs/ScreenTabRequestUnknown",
           "description": "An op from a newer host, preserved unchanged. The desktop answers refused\nunsupported_op without doing anything."
         }
@@ -22556,7 +22623,8 @@
               "pdf",
               "export_har",
               "route",
-              "unroute"
+              "unroute",
+              "clear_storage"
             ]
           },
           "type": "string"
@@ -22822,6 +22890,27 @@
         "one_time_code"
       ],
       "type": "string"
+    },
+    "ScreenTabStorageKind": {
+      "description": "One kind of site storage clear_storage removes for the tab's current origin.",
+      "enum": [
+        "cookies",
+        "local_storage",
+        "session_storage",
+        "indexed_db",
+        "cache_storage",
+        "service_workers"
+      ],
+      "type": "string"
+    },
+    "ScreenTabStorageKinds": {
+      "description": "The storages clear_storage removes; absent means every kind. When present it names 1..=6\ndistinct kinds.",
+      "items": {
+        "$ref": "#/$defs/ScreenTabStorageKind"
+      },
+      "maxItems": 6,
+      "minItems": 1,
+      "type": "array"
     },
     "ScreenTabTarget": {
       "description": "How an action identifies an element or location inside a tab.",
