@@ -386,10 +386,33 @@ fn configure_connection(conn: &Connection) -> rusqlite::Result<()> {
     conn.pragma_update(None, "mmap_size", 0)
 }
 
-/// True when an FTS5 table's `CREATE VIRTUAL TABLE` statement uses the trigram tokenizer.
+/// The tokenizer [SCHEMA] gives `message_search`: substrings of any script, accents folded.
+const MESSAGE_TOKENIZER: &str = "trigram remove_diacritics 1";
+
+/// True when an FTS5 table's `CREATE VIRTUAL TABLE` statement uses [MESSAGE_TOKENIZER], in any
+/// case and spacing. A trigram table without diacritic folding would miss "fermee" in "fermée".
 fn is_trigram_table(sql: &str) -> bool {
     let sql = sql.to_ascii_lowercase();
-    sql.contains("tokenize") && sql.contains("trigram")
+    let Some(at) = sql.find("tokenize") else {
+        return false;
+    };
+    let rest = sql[at + "tokenize".len()..].trim_start();
+    let Some(rest) = rest.strip_prefix('=') else {
+        return false;
+    };
+    let rest = rest.trim_start();
+    let Some(quote) = rest.chars().next().filter(|c| matches!(c, '\'' | '"')) else {
+        return false;
+    };
+    let value = &rest[quote.len_utf8()..];
+    let Some(end) = value.find(quote) else {
+        return false;
+    };
+    value[..end]
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        == MESSAGE_TOKENIZER
 }
 const SQLITE_WAL_AUTOCHECKPOINT_PAGES: u32 = 1000;
 const SQLITE_INCREMENTAL_VACUUM_PAGES: u32 = 256;

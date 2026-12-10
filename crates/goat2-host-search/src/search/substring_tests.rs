@@ -8,6 +8,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use super::backfill::{NoPressure, Step};
 use super::tests::World;
 use super::{SearchIndex, SearchRequest};
 use crate::store::ThreadStore;
@@ -75,11 +76,24 @@ fn latin_short_words_still_start_a_word_and_identifiers_match_inside() {
     assert!(w.find("ect").is_empty());
 }
 
+/// Runs the backfill on this thread until the index is complete.
+fn backfill_all(index: &SearchIndex, store: &dyn ThreadStore) {
+    for _ in 0..1000 {
+        match index.backfill_step(store, &NoPressure, 64).unwrap() {
+            Step::Done => return,
+            Step::More => continue,
+            other => panic!("backfill stopped: {other:?}"),
+        }
+    }
+    panic!("backfill did not finish in 1000 steps");
+}
+
+/// Waits (bounded) for the background backfill worker a test started to complete the index.
 fn wait_complete(index: &SearchIndex) {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(10); // discipline-allow: test-wall-clock bounded wait for the backfill worker this test started, no deadline under test
     while !index.is_complete() {
-        assert!(Instant::now() < deadline, "backfill did not finish in 10 s");
-        std::thread::sleep(Duration::from_millis(10));
+        assert!(Instant::now() < deadline, "backfill did not finish in 10 s"); // discipline-allow: test-wall-clock bound on the poll above
+        std::thread::sleep(Duration::from_millis(10)); // discipline-allow: test-fixed-sleep poll interval of a bounded wait, never read back after a fixed sleep
     }
 }
 
@@ -126,17 +140,12 @@ fn an_index_without_the_trigram_tokenizer_is_rebuilt_from_the_thread_logs() {
     );
     assert!(!index.is_complete(), "a rebuilt index starts incomplete");
     index.catch_up(&**w.store().inner()).unwrap();
-    let store: Arc<dyn ThreadStore> = w.store().inner().clone();
-    index.start_backfill(
-        Arc::downgrade(&store),
-        Arc::new(super::backfill::NoPressure),
-    );
-    wait_complete(&index);
+    backfill_all(&index, &**w.store().inner());
     for query in ["그래비티", "ctCdp", "연결"] {
         assert_eq!(w.find(query), vec!["old".to_owned()], "{query}");
     }
     // The thread log itself was never touched.
-    assert_eq!(store.read_after(&t, 0).unwrap(), lines_before);
+    assert_eq!(w.store().inner().read_after(&t, 0).unwrap(), lines_before);
 }
 
 /// A schema older than the trigram table is recreated empty and backfilled; nothing in the
@@ -165,12 +174,7 @@ fn a_pre_trigram_schema_upgrades_and_backfills() {
     assert!(message_search_sql(&index).contains("trigram"));
     assert!(!index.is_complete());
     index.catch_up(&**w.store().inner()).unwrap();
-    let store: Arc<dyn ThreadStore> = w.store().inner().clone();
-    index.start_backfill(
-        Arc::downgrade(&store),
-        Arc::new(super::backfill::NoPressure),
-    );
-    wait_complete(&index);
+    backfill_all(&index, &**w.store().inner());
     assert_eq!(w.find("위스레"), vec!["legacy".to_owned()]);
     assert_eq!(w.find("rectCdp"), vec!["legacy".to_owned()]);
 }
@@ -276,9 +280,17 @@ fn mislabeled_current_schema_rebuilds_and_preserves_writes_across_reopens() {
     assert_eq!(w.find("동시추가"), vec!["old"]);
 }
 
+/// The schema's tokenizer spelled in another case or spacing is kept; a trigram table without
+/// diacritic folding (accented text would miss "fermee") is rebuilt.
 #[test]
-fn valid_trigram_tokenizer_variants_do_not_rebuild() {
-    for tokenizer in ["TRIGRAM", "trigram case_sensitive 0"] {
+fn the_schema_tokenizer_in_any_spelling_is_kept_and_other_trigram_options_rebuild() {
+    for (tokenizer, kept) in [
+        ("TRIGRAM REMOVE_DIACRITICS 1", true),
+        ("trigram   remove_diacritics   1", true),
+        ("trigram case_sensitive 0", false),
+        ("trigram remove_diacritics 0", false),
+        ("trigram", false),
+    ] {
         let mut w = World::new();
         let t = w.thread("kept", "보존 제목", None);
         w.say(&t, "보존 메시지", None);
@@ -288,8 +300,18 @@ fn valid_trigram_tokenizer_variants_do_not_rebuild() {
             conn.execute_batch(&format!("DROP TABLE message_search; CREATE VIRTUAL TABLE message_search USING fts5(text, content='', contentless_delete=1, tokenize='{tokenizer}'); INSERT INTO message_search(rowid,text) SELECT rowid,text FROM messages;")).unwrap();
         }
         let index = w.open();
-        assert!(index.is_complete(), "{tokenizer}");
-        assert!(table_count(&index, "messages") > 0, "{tokenizer}");
+        assert_eq!(index.is_complete(), kept, "{tokenizer}");
+        assert_eq!(table_count(&index, "messages") > 0, kept, "{tokenizer}");
+        assert!(
+            message_search_sql(&index)
+                .to_ascii_lowercase()
+                .contains("trigram"),
+            "{tokenizer}"
+        );
+        if !kept {
+            index.catch_up(&**w.store().inner()).unwrap();
+            backfill_all(&index, &**w.store().inner());
+        }
         assert_eq!(w.find("메시지"), vec!["kept"], "{tokenizer}");
     }
 }
@@ -327,11 +349,28 @@ fn schema_five_with_non_trigram_table_is_recreated() {
         assert_eq!(table_count(&index, table), 0);
     }
     index.catch_up(&**w.store().inner()).unwrap();
-    let store: Arc<dyn ThreadStore> = w.store().inner().clone();
-    index.start_backfill(
-        Arc::downgrade(&store),
-        Arc::new(super::backfill::NoPressure),
-    );
-    wait_complete(&index);
+    backfill_all(&index, &**w.store().inner());
     assert_eq!(w.find("검색자료"), vec!["legacy"]);
+}
+
+/// The guard accepts the schema's own statement and rejects other tokenizers and malformed SQL.
+#[test]
+fn the_tokenizer_guard_accepts_the_schema_and_rejects_other_tokenizers() {
+    assert!(super::is_trigram_table(super::SCHEMA));
+    for sql in [
+        "CREATE VIRTUAL TABLE m USING fts5(text, tokenize = \"trigram remove_diacritics 1\")",
+        "create virtual table m using fts5(text, TOKENIZE='Trigram  Remove_Diacritics 1')",
+    ] {
+        assert!(super::is_trigram_table(sql), "{sql}");
+    }
+    for sql in [
+        "CREATE VIRTUAL TABLE m USING fts5(text)",
+        "CREATE VIRTUAL TABLE m USING fts5(text, tokenize = 'unicode61')",
+        "CREATE VIRTUAL TABLE m USING fts5(text, tokenize = trigram)",
+        "CREATE VIRTUAL TABLE m USING fts5(text, tokenize = 'trigram remove_diacritics 1",
+        "CREATE VIRTUAL TABLE m USING fts5(text, tokenize = 'porter trigram remove_diacritics 1')",
+        "CREATE VIRTUAL TABLE m USING fts5(text, tokenize = 'trigram remove_diacritics 1 case_sensitive 0')",
+    ] {
+        assert!(!super::is_trigram_table(sql), "{sql}");
+    }
 }
