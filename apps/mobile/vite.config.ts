@@ -163,6 +163,7 @@ const reactTests = [
   "src/features/goat-bot/GoatBotBubble.test.tsx",
   "src/features/goat-bot/GoatBotDayStamp.test.tsx",
   "src/features/goat-bot/GoatBotScreen.appearance.test.tsx",
+  "src/features/goat-bot/pool/PoolPrimaryCard.test.tsx",
   "src/features/goat-bot/GoatBotScreen.deferredSwitch.test.tsx",
   "src/features/goat-bot/GoatBotScreen.naming.test.tsx",
   "src/features/goat-bot/GoatBotScreen.events.test.tsx",

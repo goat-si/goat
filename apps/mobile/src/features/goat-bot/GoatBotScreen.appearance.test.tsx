@@ -24,7 +24,55 @@ import {
   type LayoutHandler,
 } from "./goatBotScreenTestHarness";
 import { GoatBotScreen, GoatBotTimelineRow } from "./GoatBotScreen";
+import { clearPoolBrainStatus, setPoolBrainStatus } from "@goat2/client/pool-brain";
+import { FleetInterestSession } from "@goat2/client/fleet-interest";
 import { isComposerAttachmentFileRetained } from "../../lib/composerAttachmentFiles";
+
+it("draws no Pool failover notice when the host has no Pool status", async () => {
+  screenSession.environmentId = "pool-off-test";
+  const view = await render(<GoatBotScreen visible />);
+  try { expect(view.container.querySelector('[aria-label="Dismiss this notice"]')).toBeNull(); }
+  finally { await view.unmount(); screenSession.environmentId = null; }
+});
+
+it("shows a failover in the main bot chat and not a member chat", async () => {
+  const owner = {};
+  screenSession.environmentId = "pool-test";
+  const fleet = new FleetInterestSession("pool-test", "studio", { openMachine: () => {}, setMachineInterest: () => {} });
+  fleet.update([{ status: { machine: { nodeId: "studio", name: "Studio" }, state: "offline" } }, { status: { machine: { nodeId: "laptop", name: "Laptop" }, state: "online" } }]);
+  setPoolBrainStatus("pool-test", owner, { machine: "studio", primary: "studio", answering: "laptop", failover: { id: "lease-1", sleepingMachine: "studio", answeredBy: "laptop" } });
+  const view = await render(<GoatBotScreen visible />);
+  try {
+    expect(view.container.textContent).toContain("Studio is asleep or offline. Laptop answers for the main bot meanwhile.");
+    const member = { botId: "member", name: "Member", environmentId: "pool-test", sessionThreadId: "thread", state: "active", avatar: null } as never;
+    await view.rerender(<GoatBotScreen visible member={member} />);
+    expect(view.container.textContent).not.toContain("answers for the main bot meanwhile");
+  } finally {
+    await view.unmount();
+    fleet.close();
+    clearPoolBrainStatus("pool-test", owner);
+    screenSession.environmentId = null;
+  }
+});
+
+it("dismisses only this failover and shows a later waiting notice", async () => {
+  const owner = {};
+  screenSession.environmentId = "pool-dismiss-test";
+  const status = (id: string, answeredBy?: string) => ({ machine: "studio", failover: { id, sleepingMachine: "studio", ...(answeredBy ? { answeredBy } : {}) } });
+  setPoolBrainStatus("pool-dismiss-test", owner, status("first", "laptop"));
+  const view = await render(<GoatBotScreen visible />);
+  try {
+    expect(view.container.textContent).toContain("laptop answers for the main bot meanwhile");
+    await act(async () => view.container.querySelector<HTMLButtonElement>('[aria-label="Dismiss this notice"]')?.click());
+    expect(view.container.textContent).not.toContain("laptop answers for the main bot meanwhile");
+    await act(async () => setPoolBrainStatus("pool-dismiss-test", owner, status("second")));
+    expect(view.container.textContent).toContain("no computer that can answer for the main bot is online");
+  } finally {
+    await view.unmount();
+    clearPoolBrainStatus("pool-dismiss-test", owner);
+    screenSession.environmentId = null;
+  }
+});
 vi.mock("../../lib/appState", () => ({
   useAppActive: () => true,
   useReduceMotionEnabled: () => false,

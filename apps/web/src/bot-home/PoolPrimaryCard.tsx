@@ -8,7 +8,8 @@ import type { FleetSnapshot, PoolBrainStatus } from "@goat2/contracts-rs";
 import { useClient } from "../host/HostProvider.tsx";
 import { useFleetFeed } from "../fleet/useFleetFeed.ts";
 import { fillCopy } from "./copy.ts";
-import { poolMachineName, poolPrimaryChoices, setPoolPrimary, usePoolBrain, type PoolPrimaryChoice, type PoolPrimaryOutcome } from "./poolBrain.ts";
+import { poolMachineName, poolMachinesFromFleet, poolPrimaryChoices, type PoolPrimaryChoice, type PoolPrimaryOutcome } from "@goat2/client/pool-brain";
+import { setPoolPrimary, usePoolBrain } from "./poolBrain.ts";
 import { usePoolCopy, type PoolCopy } from "./poolCopy.ts";
 import "./botHome.css";
 
@@ -157,11 +158,12 @@ function HostPoolPrimaryCardBody({ brain }: { readonly brain: PoolBrainStatus })
   const client = useClient();
   const feed = useFleetFeed();
   const snapshot: FleetSnapshot | null = feed.snapshot;
+  const machines = poolMachinesFromFleet(snapshot);
   return (
     <PoolPrimaryCard
       brain={brain}
-      choices={poolPrimaryChoices(brain, snapshot)}
-      nameOf={(nodeId) => poolMachineName(snapshot, nodeId)}
+      choices={poolPrimaryChoices(brain, machines)}
+      nameOf={(nodeId) => poolMachineName(machines, nodeId)}
       onSet={(machine) => setPoolPrimary(client, machine)}
     />
   );
