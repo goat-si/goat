@@ -30,6 +30,9 @@ export function PlainSecretTextInput(
         onChangeText={props.onChangeText}
         editable={props.editable}
         onFocus={props.onFocus}
+        onBlur={() => {
+          if (revealed) revealMeta.mask();
+        }}
         secureTextEntry={!revealed}
         contextMenuHidden={!revealed}
         selectTextOnFocus={false}

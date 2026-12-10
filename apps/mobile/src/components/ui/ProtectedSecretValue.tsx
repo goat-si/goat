@@ -36,6 +36,8 @@ export function ProtectedSecretValue(props: ProtectedSecretValueProps) {
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const copyInFlightRef = useRef(false);
   const mountedRef = useRef(true);
+  const liveStateRef = useRef({ active, armed: revealMeta.armed, value: props.value });
+  liveStateRef.current = { active, armed: revealMeta.armed, value: props.value };
 
   useEffect(() => {
     mountedRef.current = true;
@@ -58,7 +60,10 @@ export function ProtectedSecretValue(props: ProtectedSecretValueProps) {
         import("expo-clipboard"),
         import("expo-haptics"),
       ]);
-      if (!mountedRef.current) return;
+      const current = liveStateRef.current;
+      if (!mountedRef.current || !current.active || !current.armed || current.value !== snapshot) {
+        return;
+      }
       await Clipboard.setStringAsync(snapshot);
       if (!mountedRef.current) return;
       void Haptics.selectionAsync().catch(() => {});

@@ -175,7 +175,7 @@ pub fn frame_headers(ancestor: &FrameAncestor) -> Vec<(&'static str, String)> {
 pub fn egress_lockdown_bootstrap() -> &'static str {
     concat!(
         "<script>(function(){\"use strict\";",
-        "if(window.__goatSandboxEgressLocked)return;",
+        "var d=Object.getOwnPropertyDescriptor(window,\"__goatSandboxEgressLocked\");if(d&&d.value===true&&d.configurable===false&&d.writable===false)return;",
         "var def=Object.defineProperty,refApply=Reflect.apply;",
         "function lock(obj,key,val){if(!obj)return;try{delete obj[key];}catch(_e){}try{def(obj,key,{value:val,writable:false,configurable:false,enumerable:false});}catch(_e){}}",
         "lock(window,\"__goatSandboxEgressLocked\",true);",

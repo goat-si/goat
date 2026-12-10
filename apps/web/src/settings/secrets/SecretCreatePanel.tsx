@@ -243,7 +243,17 @@ export function SecretCreatePanel({ copy, onSubmit, onCancel }: SecretCreatePane
           <label htmlFor={valueId} style={text(12, INK, 500)}>
             {copy.valueLabel}
           </label>
-          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          <div
+            onBlur={(event) => {
+              if (
+                protectedSecret.revealed &&
+                !event.currentTarget.contains(event.relatedTarget as Node | null)
+              ) {
+                protectedSecret.mask();
+              }
+            }}
+            style={{ display: "flex", alignItems: "center", gap: 8 }}
+          >
             <input
               ref={valueInputRef}
               id={valueId}

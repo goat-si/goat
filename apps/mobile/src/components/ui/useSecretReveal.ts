@@ -92,33 +92,36 @@ export function useSecretReveal(editable: boolean, maskOnWindowBlur = false) {
     };
   }, [editable, state.revealed, state.autoHideAtMs]);
 
-  // oxlint-disable-next-line goat/react-effect-budget -- masks and suspends arming on background/blur and starts a fresh 500ms settle on foreground/focus return
+  // oxlint-disable-next-line goat/react-effect-budget -- tracks AppState active state and Android window focus independently; arms only after both become active
   useEffect(() => {
     const appState = readAppState();
     if (!editable || !appState || typeof appState.addEventListener !== "function") return;
-    let foreground = appState.currentState !== "background" && appState.currentState !== "inactive";
-    setAppForeground(foreground);
-    const conceal = () => {
-      foreground = false;
-      setAppForeground(false);
+    let appActive = appState.currentState !== "background" && appState.currentState !== "inactive";
+    let windowFocused = true;
+    let bothActive = appActive && windowFocused;
+    setAppForeground(bothActive);
+
+    const sync = (nextActive: boolean, nextFocused: boolean) => {
+      appActive = nextActive;
+      windowFocused = nextFocused;
+      const nextBoth = appActive && windowFocused;
+      if (nextBoth === bothActive) return;
+      bothActive = nextBoth;
+      setAppForeground(nextBoth);
       const now = Date.now();
       setNowMs(now);
       setState((prev) => maskProtectedSecret(prev, now, { rearm: true }));
     };
-    const resume = () => {
-      if (foreground) return;
-      foreground = true;
-      setAppForeground(true);
-      const now = Date.now();
-      setNowMs(now);
-      setState((prev) => maskProtectedSecret(prev, now, { rearm: true }));
-    };
+
     const subscription = appState.addEventListener("change", (next) => {
-      if (next !== "active") conceal();
-      else resume();
+      sync(next === "active", windowFocused);
     });
-    const blur = maskOnWindowBlur ? appState.addEventListener("blur", conceal) : undefined;
-    const focus = maskOnWindowBlur ? appState.addEventListener("focus", resume) : undefined;
+    const blur = maskOnWindowBlur
+      ? appState.addEventListener("blur", () => sync(appActive, false))
+      : undefined;
+    const focus = maskOnWindowBlur
+      ? appState.addEventListener("focus", () => sync(appActive, true))
+      : undefined;
     return () => {
       subscription.remove();
       blur?.remove();

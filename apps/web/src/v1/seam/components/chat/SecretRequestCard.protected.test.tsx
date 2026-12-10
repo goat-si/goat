@@ -236,6 +236,73 @@ describe("4-layer protected secret & handoff UI (Web)", () => {
     });
   });
 
+  it("tracks visibility and window focus independently (initial unfocused and mixed hide/blur return ordering)", () => {
+    vi.useFakeTimers();
+    const hasFocusSpy = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+    const container = mount(
+      <SecretRequestCard
+        environmentId={ENV_ID}
+        item={makeSecretItem()}
+        visibility="local"
+        onSubmit={vi.fn()}
+      />,
+    );
+    const toggle = () => container.querySelector<HTMLButtonElement>('button[aria-label="Show secret"]')!;
+
+    // Initially unfocused: stays unarmed even after 5s.
+    act(() => {
+      vi.advanceTimersByTime(5_000);
+    });
+    expect(toggle().disabled).toBe(true);
+
+    // Focus arrives -> fresh 500ms settle -> arms at 500ms.
+    hasFocusSpy.mockReturnValue(true);
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    act(() => {
+      vi.advanceTimersByTime(PROTECTED_SECRET_ARM_DELAY_MS - 1);
+    });
+    expect(toggle().disabled).toBe(true);
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(toggle().disabled).toBe(false);
+
+    // Mixed ordering: blur AND hide, then visibility returns to "visible" while window is STILL blurred -> MUST stay unarmed!
+    act(() => {
+      window.dispatchEvent(new Event("blur"));
+    });
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    act(() => {
+      vi.advanceTimersByTime(5_000);
+    });
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    act(() => {
+      vi.advanceTimersByTime(5_000);
+    });
+    expect(toggle().disabled).toBe(true);
+
+    // Once window focus ALSO returns, a fresh 500ms settle starts.
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    act(() => {
+      vi.advanceTimersByTime(PROTECTED_SECRET_ARM_DELAY_MS - 1);
+    });
+    expect(toggle().disabled).toBe(true);
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(toggle().disabled).toBe(false);
+  });
+
   it("blocks copy/cut on secret inputs and never leaks secret values into DOM attributes or titles", () => {
     vi.useFakeTimers();
     const secretVal = "ghp_superSensitiveSecretToken_998877";

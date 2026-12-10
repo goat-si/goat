@@ -223,6 +223,29 @@ describe("Mobile 4-layer protected secret controls", () => {
         vi.advanceTimersByTime(1);
       });
       expect(toggle().disabled).toBe(false);
+
+      // Mixed ordering: Android blur + AppState background -> AppState active while STILL blurred MUST stay unarmed until focus returns + 500ms.
+      await act(async () => {
+        harness.blur.forEach((listener) => listener());
+        harness.appState.forEach((listener) => listener("background"));
+      });
+      expect(toggle().disabled).toBe(true);
+      await act(async () => {
+        harness.appState.forEach((listener) => listener("active"));
+        vi.advanceTimersByTime(5_000);
+      });
+      expect(toggle().disabled).toBe(true);
+      await act(async () => {
+        harness.focus.forEach((listener) => listener());
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(PROTECTED_SECRET_ARM_DELAY_MS - 1);
+      });
+      expect(toggle().disabled).toBe(true);
+      await act(async () => {
+        vi.advanceTimersByTime(1);
+      });
+      expect(toggle().disabled).toBe(false);
     } finally {
       await act(async () => root.unmount());
     }

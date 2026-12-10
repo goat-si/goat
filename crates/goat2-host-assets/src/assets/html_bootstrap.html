@@ -138,12 +138,14 @@ input,select,textarea{font-size:max(16px, 1rem)}
 <script>
 (function(){
 "use strict";
-if (window.__goatVizBooted) return;
-window.__goatVizBooted = true;
+var __vizDesc = Object.getOwnPropertyDescriptor(window, "__goatVizBooted");
+if (__vizDesc && __vizDesc.value === true && __vizDesc.configurable === false && __vizDesc.writable === false) return;
+try { Object.defineProperty(window, "__goatVizBooted", { value: true, writable: false, configurable: false, enumerable: false }); } catch (_e) { window.__goatVizBooted = true; }
 
 // Zero-exfil runtime egress lockdown ahead of author script (defense-in-depth alongside CSP).
 (function () {
-  if (window.__goatSandboxEgressLocked) return;
+  var d = Object.getOwnPropertyDescriptor(window, "__goatSandboxEgressLocked");
+  if (d && d.value === true && d.configurable === false && d.writable === false) return;
   var def = Object.defineProperty, refApply = Reflect.apply;
   function lock(obj, key, val) {
     if (!obj) return;

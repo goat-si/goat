@@ -251,6 +251,14 @@ export function SecretRowCard({ entry, locale, copy, onRotate, onRevoke }: Secre
       {rotatingOpen ? (
         <form
           onSubmit={(event) => void handleSubmitRotate(event)}
+          onBlur={(event) => {
+            if (
+              protectedRotate.revealed &&
+              !event.currentTarget.contains(event.relatedTarget as Node | null)
+            ) {
+              protectedRotate.mask();
+            }
+          }}
           noValidate
           style={{ ...SUBTLE_BOX_STYLE, marginTop: 2 }}
         >

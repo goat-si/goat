@@ -113,8 +113,17 @@ describe("sandboxHardening (@goat2/client)", () => {
     xhr.open("GET", "blob:null/xyz");
     expect(xhrCalls).toEqual(["data:text/plain,ok", "blob:null/xyz"]);
     expect(windowObj.__goatSandboxEgressLocked).toBe(true);
-    // Re-running the snippet is idempotent and does not throw.
-    expect(() => runSnippet(windowObj, windowObj.navigator)).not.toThrow();
+    // Spoofed writable marker set before lockdown must NOT suppress lockdown.
+    const spoofedWin: Record<string, unknown> = {
+      __goatSandboxEgressLocked: true,
+      RTCPeerConnection: function FakeRTC() {},
+      Worker: function FakeWorker() {},
+    };
+    spoofedWin.window = spoofedWin;
+    runSnippet(spoofedWin, {});
+    expect(spoofedWin.RTCPeerConnection).toBeUndefined();
+    expect(spoofedWin.Worker).toBeUndefined();
+    expect(Object.getOwnPropertyDescriptor(spoofedWin, "__goatSandboxEgressLocked")?.configurable).toBe(false);
   });
 
   it("injects the lockdown script after <!doctype> unconditionally so untrusted HTML markers cannot bypass it", () => {

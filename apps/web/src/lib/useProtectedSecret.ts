@@ -45,12 +45,21 @@ async function writeProtectedClipboard(value: string): Promise<boolean> {
   }
 }
 
+function readInitialWebActive(): { readonly visible: boolean; readonly focused: boolean } {
+  if (typeof document === "undefined") {
+    return { visible: true, focused: true };
+  }
+  const visible = document.visibilityState !== "hidden";
+  const focused = typeof document.hasFocus === "function" ? document.hasFocus() : true;
+  return { visible, focused };
+}
+
 /**
  * 4-layer protected secret controller for Web secret and handoff surfaces:
- * 1. 500ms clickjacking-defense arming settle after mount, blur, or visibility return.
+ * 1. 500ms clickjacking-defense arming settle after mount and after BOTH visibility and window focus are active.
  * 2. 60s auto-hide timer with live second countdown while revealed.
- * 3. Instant re-mask + re-arm on window blur or document visibility change to hidden.
- * 4. Guarded clipboard copy that refuses calls while unarmed.
+ * 3. Instant re-mask + suspended arming on window blur or document visibility change to hidden.
+ * 4. Guarded clipboard copy that refuses calls while unarmed, hidden, or unfocused.
  */
 export function useProtectedSecret(
   options: UseProtectedSecretOptions = {},
@@ -62,9 +71,10 @@ export function useProtectedSecret(
   const [state, setState] = useState<ProtectedSecretState>(() =>
     createProtectedSecretState(Date.now(), { armDelayMs, autoHideMs }),
   );
-  const [surfaceFocused, setSurfaceFocused] = useState<boolean>(() =>
-    typeof document === "undefined" ? true : document.visibilityState !== "hidden",
-  );
+  const [surfaceFocused, setSurfaceFocused] = useState<boolean>(() => {
+    const initial = readInitialWebActive();
+    return initial.visible && initial.focused;
+  });
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
   // oxlint-disable-next-line goat/react-effect-budget -- Re-arms the 500ms clickjacking guard when a protected secret surface becomes active or deactivates.
@@ -110,42 +120,42 @@ export function useProtectedSecret(
     };
   }, [active, state.revealed, state.autoHideAtMs]);
 
-  // oxlint-disable-next-line goat/react-effect-budget -- Immediately masks and suspends arming on window blur/hide, and starts a fresh 500ms arming settle only after active visible focus returns.
+  // oxlint-disable-next-line goat/react-effect-budget -- Tracks document visibility and window focus independently: conceals on either loss and starts a fresh 500ms arming settle only when both become active.
   useEffect(() => {
     if (!active || typeof window === "undefined") return;
-    let focused = typeof document === "undefined" ? true : document.visibilityState !== "hidden";
-    setSurfaceFocused(focused);
-    const handleConceal = () => {
-      focused = false;
-      setSurfaceFocused(false);
+    const initial = readInitialWebActive();
+    let docVisible = initial.visible;
+    let winFocused = initial.focused;
+    let bothActive = docVisible && winFocused;
+    setSurfaceFocused(bothActive);
+
+    const sync = (nextVisible: boolean, nextFocused: boolean) => {
+      docVisible = nextVisible;
+      winFocused = nextFocused;
+      const nextBoth = docVisible && winFocused;
+      if (nextBoth === bothActive) return;
+      bothActive = nextBoth;
+      setSurfaceFocused(nextBoth);
       const now = Date.now();
       setNowMs(now);
       setState((prev) => maskProtectedSecret(prev, now, { rearm: true }));
     };
-    const handleReturn = () => {
-      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
-      if (focused) return;
-      focused = true;
-      setSurfaceFocused(true);
-      const now = Date.now();
-      setNowMs(now);
-      setState((prev) => maskProtectedSecret(prev, now, { rearm: true }));
-    };
+
+    const handleBlur = () => sync(docVisible, false);
+    const handleFocus = () => sync(docVisible, true);
     const handleVisibility = () => {
-      if (typeof document !== "undefined" && document.visibilityState === "hidden") {
-        handleConceal();
-      } else {
-        handleReturn();
-      }
+      const nextVisible = typeof document === "undefined" ? true : document.visibilityState !== "hidden";
+      sync(nextVisible, winFocused);
     };
-    window.addEventListener("blur", handleConceal);
-    window.addEventListener("focus", handleReturn);
+
+    window.addEventListener("blur", handleBlur);
+    window.addEventListener("focus", handleFocus);
     if (typeof document !== "undefined") {
       document.addEventListener("visibilitychange", handleVisibility);
     }
     return () => {
-      window.removeEventListener("blur", handleConceal);
-      window.removeEventListener("focus", handleReturn);
+      window.removeEventListener("blur", handleBlur);
+      window.removeEventListener("focus", handleFocus);
       if (typeof document !== "undefined") {
         document.removeEventListener("visibilitychange", handleVisibility);
       }
