@@ -16,6 +16,7 @@ pub(crate) mod common;
 pub(crate) mod runtime;
 pub(crate) mod seam;
 pub(crate) mod select;
+pub(crate) mod sink;
 pub(crate) mod v1;
 pub(crate) mod v2;
 

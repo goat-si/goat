@@ -1292,6 +1292,7 @@ dependencies = [
  "goat2-engine-api",
  "goat2-engine-sdk",
  "goat2-secret-redaction",
+ "jiff 1.0.3",
  "libc",
  "rand 0.9.5",
  "regex",
