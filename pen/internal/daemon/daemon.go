@@ -295,10 +295,12 @@ type Daemon struct {
 	runCtx     context.Context
 	// renewing are the renewal uplinks waiting for their relay (uplink_renew.go), under upMu. renewMu guards
 	// renewCancel and renewDone, the cancel and end of the renewal run under way (a later one cancels and waits for it).
-	renewing    []*uplinkSlot
-	renewMu     sync.Mutex
-	renewCancel context.CancelFunc
-	renewDone   chan struct{}
+	renewing []*uplinkSlot
+	// renewAbandoned is when this node last gave up a renewal uplink to each relay URL, under upMu (uplink_renew.go).
+	renewAbandoned map[string]time.Time
+	renewMu        sync.Mutex
+	renewCancel    context.CancelFunc
+	renewDone      chan struct{}
 
 	mu       sync.Mutex
 	sessions map[uint64]*live
@@ -889,6 +891,14 @@ func (d *Daemon) newSlotLocked(url, source string, renews *uplinkSlot) *uplinkSl
 			fresh.markTaken()
 			return
 		}
+		if d.takeAbandonedRenewal(url) {
+			// The relay took a renewal uplink this node had already given up, and that socket is closed: the relay has
+			// no uplink for the node now, so this one dials again at once instead of waiting out the replaced backoff.
+			d.opt.Logf("%s: the relay took a renewal uplink this node had given up; dialing again at once", url)
+			d.setUplinkState(sl, "connecting")
+			sl.up.Redial()
+			return
+		}
 		d.opt.Logf("%s: uplink replaced by another pen for this node (4409); dialing again in %v", url, retryIn.Round(time.Second))
 		d.setUplinkState(sl, "replaced")
 		d.writeDaemonJSON(d.now())
@@ -954,6 +964,11 @@ func (d *Daemon) reconcileAccountUplinks(entChanged bool) {
 func (d *Daemon) setUplinkState(sl *uplinkSlot, state string) {
 	d.relaysMu.Lock()
 	defer d.relaysMu.Unlock()
+	d.setUplinkStateLocked(sl, state)
+}
+
+// setUplinkStateLocked is setUplinkState with relaysMu held.
+func (d *Daemon) setUplinkStateLocked(sl *uplinkSlot, state string) {
 	wasUp := sl.get() == "up"
 	sl.set(state)
 	usable := d.slotConfigured(sl) && !d.deletionHolds()

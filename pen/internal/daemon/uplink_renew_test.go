@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"crypto/ed25519"
+	"fmt"
 	"os"
 	"strings"
 	"sync/atomic"
@@ -253,4 +254,64 @@ func TestAnEntitlementRefreshDuringARenewalSupersedesItWithoutTakingARelayOfflin
 	if who := offline.Load(); who != nil {
 		t.Fatalf("the node went offline on %v while one renewal superseded another", who)
 	}
+}
+
+// A relay may take a renewal uplink the node already gave up (its answer was on the way when the renewal timed out):
+// the relay then replaces the node's live uplink with a socket the node has closed. The evicted uplink dials again at
+// once instead of waiting out the replaced backoff, so the relay has the node back within a dial.
+func TestARenewalUplinkTheRelayTakesAfterItWasGivenUpDoesNotStrandTheRelay(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	pub, priv := genEntKey(t)
+	rs1 := entitledRelay(t, pub)
+	st := shortDir(t)
+	id := identity(t, st, rs1.URL, "hub")
+	if _, err := mesh.Found(st, id, "hub", 1); err != nil {
+		t.Fatal(err)
+	}
+	tokA := rotateToken(t, priv, id.NodeID(), "jti_late_a")
+	tokB := rotateToken(t, priv, id.NodeID(), "jti_late_b")
+
+	var abandoned atomic.Bool
+	n := startDaemonNoWait(t, ctx, Options{
+		Store:              st,
+		ZeroRelayAnonymous: true,
+		Logf: func(format string, args ...any) {
+			if msg := fmt.Sprintf(format, args...); strings.Contains(msg, "did not take the renewed uplink in time") {
+				abandoned.Store(true)
+			}
+			t.Logf(format, args...)
+		},
+		UplinkRenewTimeout: 300 * time.Millisecond,
+		// A replaced uplink would wait 20 s: the test's bound only lets the at-once redial through.
+		ReplacedBackoff:    20 * time.Second,
+		ReplacedMaxBackoff: 20 * time.Second,
+	})
+	n.d.SetLocalAccountState(&LocalAccountState{AccountID: "acct_rotate_01", EntitlementRaw: []byte(tokA)})
+	if err := rs1.WaitOnline(ctx, n.d.NodeID()); err != nil {
+		t.Fatal(err)
+	}
+	waitCondition(t, 5*time.Second, func() bool { return n.d.uplinksRenewedTo(tokA) })
+
+	release := rs1.HoldNextUplinkMessage()
+	if !n.d.applyRefreshedEntitlement("acct_rotate_01", "https://auth.example", tokB) {
+		t.Fatal("refresh refused")
+	}
+	// The renewal times out and gives its fresh uplink up; the old uplink stays.
+	waitCondition(t, 5*time.Second, abandoned.Load)
+	if !rs1.Online(n.d.NodeID()) {
+		t.Fatal("the relay lost the node when the renewal timed out")
+	}
+	rs1.DrainUplinks(n.d.NodeID())
+
+	// The held answer now authenticates the closed socket: the relay evicts the live uplink for it.
+	release()
+	if err := rs1.NextUplink(ctx, n.d.NodeID()); err != nil {
+		t.Fatal(err)
+	}
+	// Within a few seconds (not the 20 s replaced backoff) the node is back on the relay, on the new token.
+	waitCondition(t, 5*time.Second, func() bool {
+		return rs1.Online(n.d.NodeID()) && rs1.UplinkSockets(n.d.NodeID()) == 1 && n.d.uplinksRenewedTo(tokB)
+	})
 }

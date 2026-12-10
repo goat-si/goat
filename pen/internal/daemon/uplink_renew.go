@@ -163,13 +163,17 @@ func (d *Daemon) renewSlot(ctx context.Context, old *uplinkSlot) bool {
 	if !taken || !tracked || i < 0 || d.halted != "" {
 		fresh.retired.Store(true)
 		fresh.cancel()
+		d.noteAbandonedRenewalLocked(old.url)
 		replaced := old.replacedDuringRenewal.Load()
-		// The old slot's drops were held back while the renewal ran: report what it is now.
-		wentDown := i >= 0 && !old.connected.Load() && old.get() == "up"
 		d.upMu.Unlock()
+		// The old slot's drops were held back while the renewal ran: report what it is now, under relaysMu, which
+		// orders this with the slot's own later callbacks (they no longer see the renewal).
+		wentDown := i >= 0 && !old.connected.Load() && old.get() == "up"
+		if wentDown {
+			d.setUplinkStateLocked(old, "connecting")
+		}
 		d.relaysMu.Unlock()
 		if wentDown {
-			d.setUplinkState(old, "connecting")
 			d.writeDaemonJSON(d.now())
 		}
 		if replaced && i >= 0 {
@@ -186,13 +190,10 @@ func (d *Daemon) renewSlot(ctx context.Context, old *uplinkSlot) bool {
 	old.cancel()
 	fresh.renews.Store(nil)
 	d.upMu.Unlock()
+	// The fresh slot's own callbacks have kept its state since it dialed (they run under relaysMu, so they come before
+	// or after this, never inside it); the swap only publishes it and latches the relay-up marks it now counts for.
+	d.setUplinkStateLocked(fresh, fresh.get())
 	d.relaysMu.Unlock()
-	// The swap goes through the same state change as any uplink's (publication, the relay-up marks, daemon.json).
-	state := "connecting"
-	if fresh.connected.Load() {
-		state = "up"
-	}
-	d.setUplinkState(fresh, state)
 	d.writeDaemonJSON(d.now())
 	d.opt.Logf("%s: uplink renewed with the refreshed entitlement", old.url)
 	return true
@@ -205,8 +206,32 @@ func (d *Daemon) cancelRenewalsLocked() {
 		sl.retired.Store(true)
 		sl.cancel()
 		sl.markDropped()
+		d.noteAbandonedRenewalLocked(sl.url)
 	}
 	d.renewing = nil
+}
+
+// abandonedRenewalWindow is how long after giving up a renewal uplink a 4409 on the same relay is taken for that
+// uplink's late authentication: past the relay's authentication timeout (10 s) for the given-up socket, with margin.
+const abandonedRenewalWindow = 30 * time.Second
+
+// noteAbandonedRenewalLocked records that a renewal uplink to url was given up (upMu held). Its answer may still reach
+// the relay, which would then replace the node's live uplink there with a socket the node has closed.
+func (d *Daemon) noteAbandonedRenewalLocked(url string) {
+	if d.renewAbandoned == nil {
+		d.renewAbandoned = map[string]time.Time{}
+	}
+	d.renewAbandoned[url] = time.Now()
+}
+
+// takeAbandonedRenewal reports, once, whether a renewal uplink to url was given up within abandonedRenewalWindow: a
+// 4409 on url now is most likely that socket's late authentication, not another pen with this node's identity.
+func (d *Daemon) takeAbandonedRenewal(url string) bool {
+	d.upMu.Lock()
+	defer d.upMu.Unlock()
+	at, ok := d.renewAbandoned[url]
+	delete(d.renewAbandoned, url)
+	return ok && time.Since(at) < abandonedRenewalWindow
 }
 
 // uplinksRenewedTo reports whether every slot is up on tok (tests).
