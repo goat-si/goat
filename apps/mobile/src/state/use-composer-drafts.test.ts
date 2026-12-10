@@ -193,6 +193,7 @@ import {
   setComposerDraftText,
   insertComposerDraftContext,
   insertComposerDraftText,
+  installComposerDraftBackgroundFlush,
   rememberComposerDraftSelection,
   setComposerDraftAttachmentUpload,
   waitForComposerDraftsLoaded,
@@ -210,6 +211,18 @@ const DRAFT: ComposerDraft = {
   text: "hello",
   attachments: [],
 };
+
+function installFakeAppLifecycle(): (state: string) => void {
+  let listener: ((state: string) => void) | undefined;
+  const dispose = installComposerDraftBackgroundFlush({
+    addEventListener: (_type, next) => {
+      listener = next;
+      return { remove: () => (listener = undefined) };
+    },
+  });
+  onTestFinished(dispose);
+  return (state) => listener?.(state);
+}
 
 afterEach(() => {
   vi.useRealTimers();
@@ -2129,6 +2142,123 @@ describe("mobile composer drafts", () => {
     expect(emptyThread.signal.aborted).toBe(true);
     expect(kept.signal.aborted).toBe(false);
     kept.finish();
+  });
+
+  it("coalesces rapid edits into one write", async () => {
+    vi.useFakeTimers();
+    ensureComposerDraftsLoaded();
+    await waitForComposerDraftsLoaded();
+    composerDraftFileMocks.resetWrites();
+    for (const text of ["a", "ab", "abc"]) setComposerDraftText("env:thread", text);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(composerDraftFileMocks.getWrites()).toHaveLength(1);
+    expect(JSON.parse(composerDraftFileMocks.getDocument()).drafts["env:thread"].text).toBe("abc");
+  });
+
+  it("flushes edits queued during an in-flight write in order", async () => {
+    const changeAppState = installFakeAppLifecycle();
+    vi.useFakeTimers();
+    ensureComposerDraftsLoaded();
+    await waitForComposerDraftsLoaded();
+    composerDraftFileMocks.resetWrites();
+    let release!: () => void;
+    composerDraftFileMocks.setNextWriteBarrier(
+      new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+    );
+    setComposerDraftText("env:thread", "first");
+    await vi.advanceTimersByTimeAsync(200);
+    setComposerDraftText("env:thread", "second");
+    changeAppState("background");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(composerDraftFileMocks.getWrites()).toHaveLength(0);
+    release();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(composerDraftFileMocks.getWrites()).toHaveLength(2);
+    expect(
+      composerDraftFileMocks
+        .getWrites()
+        .map((write) => JSON.parse(write).drafts["env:thread"].text),
+    ).toEqual(["first", "second"]);
+  });
+
+  it("does not write on background when nothing is pending", async () => {
+    const changeAppState = installFakeAppLifecycle();
+    vi.useFakeTimers();
+    ensureComposerDraftsLoaded();
+    await waitForComposerDraftsLoaded();
+    await flushComposerDrafts();
+    composerDraftFileMocks.resetWrites();
+    changeAppState("background");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(composerDraftFileMocks.getWrites()).toHaveLength(0);
+  });
+
+  it("retries a debounced write that fails after the app left the foreground", async () => {
+    const changeAppState = installFakeAppLifecycle();
+    vi.useFakeTimers();
+    ensureComposerDraftsLoaded();
+    await waitForComposerDraftsLoaded();
+    composerDraftFileMocks.resetWrites();
+    let fail!: (error: Error) => void;
+    composerDraftFileMocks.setNextWriteBarrier(
+      new Promise<void>((_resolve, reject) => {
+        fail = reject;
+      }),
+    );
+    setComposerDraftText("environment-1:thread-1", "typed before leaving");
+    await vi.advanceTimersByTimeAsync(200);
+    changeAppState("background");
+    fail(new Error("disk full"));
+    await vi.advanceTimersByTimeAsync(1);
+    expect(composerDraftFileMocks.getWrites()).toHaveLength(1);
+    expect(
+      JSON.parse(composerDraftFileMocks.getDocument()).drafts["environment-1:thread-1"].text,
+    ).toBe("typed before leaving");
+  });
+
+  it("keeps the debounce when the app becomes active", async () => {
+    const changeAppState = installFakeAppLifecycle();
+    vi.useFakeTimers();
+    ensureComposerDraftsLoaded();
+    await waitForComposerDraftsLoaded();
+    composerDraftFileMocks.resetWrites();
+    setComposerDraftText("environment-1:thread-1", "typing");
+    changeAppState("active");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(composerDraftFileMocks.getWrites()).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(composerDraftFileMocks.getWrites()).toHaveLength(1);
+  });
+
+  it("stops flushing once uninstalled", async () => {
+    let listener: ((state: string) => void) | undefined;
+    const dispose = installComposerDraftBackgroundFlush({
+      addEventListener: (_type, next) => {
+        listener = next;
+        return { remove: () => (listener = undefined) };
+      },
+    });
+    dispose();
+    expect(listener).toBeUndefined();
+  });
+
+  it.each(["background", "inactive"])("flushes pending drafts on %s", async (state) => {
+    const changeAppState = installFakeAppLifecycle();
+    vi.useFakeTimers();
+    ensureComposerDraftsLoaded();
+    await waitForComposerDraftsLoaded();
+    composerDraftFileMocks.resetWrites();
+    setComposerDraftText("environment-1:thread-1", "latest");
+    changeAppState(state);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(composerDraftFileMocks.getWrites()).toHaveLength(1);
+    expect(
+      JSON.parse(composerDraftFileMocks.getDocument()).drafts["environment-1:thread-1"].text,
+    ).toBe("latest");
+    await vi.advanceTimersByTimeAsync(200);
+    expect(composerDraftFileMocks.getWrites()).toHaveLength(1);
   });
 
   it("lands a still-debounced draft write when flushed", async () => {

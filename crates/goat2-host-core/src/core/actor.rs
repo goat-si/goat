@@ -725,6 +725,10 @@ pub enum Msg {
     /// Interrupt any active run, hold queued follow-ups, and tear down the live engine process so
     /// a provider sign-out cannot race with an in-flight token refresh.
     StopForProviderLogout(oneshot::Sender<bool>),
+    StopForProviderAuthChange {
+        mode: goat2_host_engines::AuthStopMode,
+        reply: oneshot::Sender<bool>,
+    },
     StopForCapabilityChange(String, Reply<()>),
     /// One run, fenced ([Host::interrupt_thread] or internal cascading `stop_agents`):
     /// interrupts the active run when it is `run_id` (or any active run when `run_id` is none);
@@ -981,6 +985,7 @@ impl std::fmt::Debug for Msg {
             Msg::RestartIfStale(_) => "restart_if_stale",
             Msg::StopIdleForWorkspace(_, _) => "stop_idle_for_workspace",
             Msg::StopForProviderLogout(_) => "stop_for_provider_logout",
+            Msg::StopForProviderAuthChange { .. } => "stop_for_provider_auth_change",
             Msg::StopForCapabilityChange(..) => "stop_for_capability_change",
             Msg::Settled => "settled",
             Msg::MemoryLimit { .. } => "memory_limit",
@@ -1580,6 +1585,7 @@ struct Actor {
     permit_generation: u64,
     pgen: u64,
     held: bool,
+    auth_held: bool,
     fork_holds: std::collections::HashSet<String>,
     /// Wait-mode children with live waiters stopped when this parent's run stopped: maps child
     /// thread id to the active run id observed at stop time (None if still starting), so only that
@@ -1761,6 +1767,7 @@ fn msg_part(msg: &Msg) -> u8 {
         | Msg::CancelTask { .. }
         | Msg::StopIdleForWorkspace(..)
         | Msg::StopForProviderLogout(..)
+        | Msg::StopForProviderAuthChange { .. }
         | Msg::StopForCapabilityChange(..)
         | Msg::RestartIfStale(..)
         | Msg::MemoryLimit { .. }
@@ -1854,6 +1861,7 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
         permit_generation: 0,
         pgen,
         held,
+        auth_held: false,
         fork_holds: std::collections::HashSet::new(),
         stopped_wait_children: std::collections::HashMap::new(),
         workspace_hold: None,
@@ -2103,7 +2111,9 @@ fn refuse(msg: Msg, gone: &dyn Fn() -> Refusal) {
         Msg::Promote(reply) => drop(reply.send(Err(gone()))),
         Msg::ArmSettleAfter { reply, .. } => drop(reply.send(Err(gone()))),
         Msg::Delete(reply) => drop(reply.send(Err(gone()))),
-        Msg::StopForProviderLogout(reply) => drop(reply.send(false)),
+        Msg::StopForProviderLogout(reply) | Msg::StopForProviderAuthChange { reply, .. } => {
+            let _ = reply.send(false);
+        }
         Msg::StopForCapabilityChange(_, reply) => drop(reply.send(Err(gone()))),
         Msg::StartQueued(_, reply) => drop(reply.send(Err(gone()))),
         Msg::AutoResumeUsageLimited { reply, .. } => {

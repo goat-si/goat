@@ -16,8 +16,8 @@ import type {
 } from "@goat/contracts";
 import type { ToolCallVisibility } from "@goat/contracts/settings";
 import type { GoatMcpToolPresentation } from "@goat/shared/goatMcpToolPresentation";
-import type { HtmlRenderReference } from "@goat/shared/htmlRender";
-import type { McpAppReference } from "@goat/shared/mcpApp";
+import type { HtmlRenderReference } from "@goat2/client/html-render";
+import type { McpAppReference } from "@goat2/client/mcp-app";
 import type { TimelineEntry, WorkLogEntry } from "../../../../session-logic";
 import type { ChatMessage, ProposedPlan, TurnDiffSummary } from "../../../../types";
 import type { TurnArtifactTarget } from "../../../components/chat/turnArtifactTargets";

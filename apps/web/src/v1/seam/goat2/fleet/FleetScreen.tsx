@@ -10,7 +10,7 @@ import type {
 } from "@goat2/contracts-rs";
 import { FleetDecommissionDialog } from "../../../../fleet/FleetDecommissionDialog.tsx";
 import type { DecommissionAction } from "../../../../fleet/fleetDecommissionClient.ts";
-import type { FleetMachine } from "@goat/client-runtime/state/fleet";
+import type { FleetMachineOf as FleetMachine } from "@goat2/client/fleet-rows";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { fleetUpdateProbe, type FleetProbeSnapshot } from "../../../../host/fleetUpdateProbe.ts";
 import type { FleetUpdateCheckResult } from "../../../../host/fleetUpdateRpc.ts";

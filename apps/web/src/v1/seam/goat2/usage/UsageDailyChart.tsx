@@ -2,8 +2,7 @@
 // zero side-accent bars, crisp tabular-nums Y-axis & tooltip, full 1-day Today through All range support).
 import { useState } from "react";
 import type { UsageProviderKind } from "@goat/contracts";
-import type { DailyTotals } from "@goat/shared/usageMerge";
-import { formatDayShort } from "@goat/shared/usageFormat";
+import { formatDayShort, type DailyTotals } from "@goat2/usage-model";
 import { useWebT } from "../../../../i18n/index.ts";
 import { PROVIDER_ORDER, PROVIDER_PRESENTATION } from "../../../components/usage/usageProviders";
 import { Button } from "../../../components/ui/button";

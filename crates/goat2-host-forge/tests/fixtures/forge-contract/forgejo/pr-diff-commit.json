@@ -1,0 +1,139 @@
+{
+  "name": "pr-diff-commit",
+  "provider": "forgejo",
+  "rpc": {
+    "method": "pr.diff",
+    "params": {
+      "cwd": "/repo",
+      "host": "forgejo.example",
+      "repository": "acme/web",
+      "number": 7,
+      "credential": {
+        "provider": "forgejo",
+        "origin": "https://forgejo.example",
+        "account": "me",
+        "sourceFingerprint": "fixture"
+      },
+      "commit": "0123456789ab"
+    },
+    "result": {
+      "patch": "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\n",
+      "truncated": false,
+      "nextCursor": null
+    }
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/repos/acme/web/issues/7/comments",
+        "headers": {
+          "authorization": "token {{token}}"
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": [],
+        "json": []
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/repos/acme/web/pulls/7/reviews?limit=50&page=1",
+        "headers": {
+          "authorization": "token {{token}}"
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": [],
+        "json": []
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/repos/acme/web/pulls/7/commits?files=false&verification=false&limit=50&page=1",
+        "headers": {
+          "authorization": "token {{token}}"
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": [],
+        "json": [
+          {
+            "sha": "0123456789abcdef0123456789abcdef01234567",
+            "author": null,
+            "commit": {
+              "message": "Change",
+              "committer": {
+                "date": "2026-01-01T00:00:00Z"
+              }
+            },
+            "parents": []
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/repos/acme/web/issues/7/reactions?limit=50&page=1",
+        "headers": {
+          "authorization": "token {{token}}"
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": [],
+        "json": []
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/user",
+        "headers": {
+          "authorization": "token {{token}}"
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": [],
+        "json": {
+          "login": "me"
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/repos/acme/web/pulls/7/commits?files=false&verification=false&limit=50&page=2",
+        "headers": {
+          "authorization": "token {{token}}"
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": [],
+        "json": []
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/repos/acme/web/git/commits/0123456789abcdef0123456789abcdef01234567.diff",
+        "headers": {
+          "authorization": "token {{token}}"
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": [],
+        "body": "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\n"
+      }
+    }
+  ]
+}

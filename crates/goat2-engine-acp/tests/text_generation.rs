@@ -164,6 +164,7 @@ async fn all_acp_flavors_generate_text_isolated_and_delete_ephemeral_sessions() 
             api_key: "fake-key".into(),
             gcp_project: String::new(),
             gcp_location: String::new(),
+            ..Default::default()
         },
         launch: Some(AntigravityLaunch {
             installation: AntigravityInstallation {

@@ -1,5 +1,7 @@
 // Counts the modules a Metro export initializes at startup, from the bundle's own module table.
-// Usage: node scripts/measure-startup-modules.mts <js-export-dir> [--hbc <hermes-export-dir>] [--json <out>] [--why <path-part>]
+// Usage: node scripts/measure-startup-modules.mts <js-export-dir> [--hbc <hermes-export-dir>] [--json <out>] [--why <path-part>] [--root <path-part>]...
+// --root adds the module whose source contains <path-part> as another start, e.g. --root apps/mobile/src/App.tsx
+// for the app root index.ts loads right after the first frame (src/startupModuleGraph.test.ts starts from both).
 // Make <js-export-dir> with: expo export --platform ios --no-bytecode --no-minify --source-maps --output-dir <dir>
 // A dependency counts as startup work when its require runs in the module factory body (or in a
 // function invoked right there); requires inside other functions, getters and import() run later.
@@ -209,7 +211,7 @@ function main(argv: ReadonlyArray<string>) {
   const jsDir = argv[0];
   if (jsDir === undefined || jsDir.startsWith("--")) {
     throw new Error(
-      "usage: measure-startup-modules.mts <js-export-dir> [--hbc <dir>] [--json <out>] [--why <path-part>]",
+      "usage: measure-startup-modules.mts <js-export-dir> [--hbc <dir>] [--json <out>] [--why <path-part>] [--root <path-part>]...",
     );
   }
   const jsFile = bundleFile(jsDir, ".js");
@@ -217,7 +219,17 @@ function main(argv: ReadonlyArray<string>) {
     readonly sections?: ReadonlyArray<SourceMapSection>;
   };
   const bundle = readBundle(NodeFS.readFileSync(jsFile, "utf8"), sectionSources(map));
-  const startup = startupClosure(bundle.modules, bundle.entries);
+  const roots = argv.flatMap((arg, at) => {
+    if (arg !== "--root") return [];
+    const part = argv[at + 1];
+    const root =
+      part === undefined
+        ? undefined
+        : [...bundle.modules.values()].find((module) => module.source.includes(part));
+    if (root === undefined) throw new Error("--root matches no module: " + String(part));
+    return [root.id];
+  });
+  const startup = startupClosure(bundle.modules, [...bundle.entries, ...roots]);
   const startupModules = [...startup.keys()].flatMap((id) => bundle.modules.get(id) ?? []);
   const byArea = new Map<string, { modules: number; bytes: number }>();
   for (const module of startupModules) {

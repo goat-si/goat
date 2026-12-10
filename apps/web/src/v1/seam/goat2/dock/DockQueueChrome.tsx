@@ -4,7 +4,10 @@
 // 3. Expanded stack container for viewing / jumping across all queued requests without nested cards.
 import type { KeyboardEvent, ReactNode, RefObject } from "react";
 import type { RuntimeRequestId } from "@goat/contracts";
-import type { ThreadPendingApproval, ThreadPendingUserInput } from "@goat/client-runtime/state/thread-requests";
+import type {
+  ThreadPendingApproval,
+  ThreadPendingUserInput,
+} from "../../packages/client-runtime/src/state/threadRequests.ts";
 import { ChevronLeftIcon, ChevronRightIcon, ExternalLinkIcon, LockIcon } from "../../../components/solar/index.tsx";
 import type { WebTranslationKey } from "../../../../i18n/index.ts";
 import { allowComputerUsePane, canRequestHelperPermission } from "../../../../host/computerUsePermissionRequest.ts";

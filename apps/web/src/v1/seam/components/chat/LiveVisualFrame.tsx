@@ -25,7 +25,7 @@ import {
   truncateWidgetHtmlToBudget,
   type GoatVizErrorKind,
   type WidgetDisplayMode,
-} from "@goat/shared/htmlRender";
+} from "@goat2/client/html-render";
 import {
   buildLiveVisualShellHtml,
   buildLiveVisualShellUrl,

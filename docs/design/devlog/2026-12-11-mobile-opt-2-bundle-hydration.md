@@ -118,3 +118,5 @@ NOT RUN: on-device startup timing (no wall-clock measurement was taken; the modu
 4. Bundle bytes stay flat: deferring does not remove code from the single Hermes bundle. Byte cuts need code removal
    (dead routes, polyfills Hermes no longer needs).
 5. Simulator proof for the PR is pending: this Mac has no Xcode, so it runs on a lane Mac with `GOAT Dev iPhone`.
+
+2026-12-11: gaps 1-3 are closed by Mobile-Opt-3 (`2026-12-11-mobile-opt-3-perf-closeout.md`).

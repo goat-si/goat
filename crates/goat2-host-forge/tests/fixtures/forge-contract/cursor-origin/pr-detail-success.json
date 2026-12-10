@@ -1,0 +1,104 @@
+{
+  "name": "pr-detail-success",
+  "provider": "cursor-origin",
+  "rpc": {
+    "method": "pr.detail",
+    "params": {
+      "cwd": "/repo",
+      "host": "origin.cursor.com",
+      "repository": "acme/web",
+      "number": 7,
+      "credential": {
+        "provider": "cursor-origin",
+        "origin": "https://origin.cursor.com",
+        "account": "me",
+        "sourceFingerprint": "fixture"
+      }
+    },
+    "result": {
+      "summary": {
+        "host": "origin.cursor.com",
+        "repository": "acme/web",
+        "number": 7,
+        "url": "https://cursor.com/codebase/acme/web/pull/7",
+        "state": "open",
+        "title": "Change",
+        "headBranch": "feature",
+        "baseBranch": "main",
+        "isDraft": false,
+        "updatedAt": "2026-01-01T00:00:00Z",
+        "syncedAt": "2026-01-01T00:00:00.000Z",
+        "labels": [],
+        "author": {
+          "login": "alice",
+          "name": null,
+          "avatarUrl": null
+        },
+        "additions": 0,
+        "deletions": 0,
+        "changedFiles": 0,
+        "mergeability": "unknown"
+      },
+      "body": "Body",
+      "reviewers": [],
+      "checks": [],
+      "mergeCapabilities": {
+        "merge": true,
+        "squash": true,
+        "rebase": false
+      }
+    }
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "/v1/origin/repos/acme/web/pulls/7",
+        "headers": {
+          "authorization": "Bearer {{token}}"
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": [],
+        "json": {
+          "number": 7,
+          "title": "Change",
+          "state": "open",
+          "body": "Body",
+          "webUrl": "https://cursor.com/codebase/acme/web/pull/7",
+          "head": {
+            "ref": "feature",
+            "sha": null
+          },
+          "base": {
+            "ref": "main",
+            "sha": "base"
+          },
+          "author": {
+            "user": {
+              "handle": "alice"
+            }
+          },
+          "updatedAt": "2026-01-01T00:00:00Z"
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/v1/origin/repos/acme/web",
+        "headers": {
+          "authorization": "Bearer {{token}}"
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": [],
+        "json": {
+          "name": "web"
+        }
+      }
+    }
+  ]
+}

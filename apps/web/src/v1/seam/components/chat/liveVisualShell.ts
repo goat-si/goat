@@ -15,10 +15,10 @@ import {
   htmlRenderThemeFragment,
   type HtmlRenderTheme,
   type WidgetDisplayMode,
-} from "@goat/shared/htmlRender";
-import { EVENT_CODE_SHORTCUT_KEYS } from "@goat/shared/keybindings";
+} from "@goat2/client/html-render";
+import { EVENT_CODE_SHORTCUT_KEYS } from "@goat2/client/keybinding-shortcut";
 import { parseLiveVisualFenceMeta, SANDBOX_EGRESS_LOCKDOWN_SNIPPET } from "@goat2/client";
-import { GOAT_DARK_THEME_COLORS, GOAT_LIGHT_THEME_COLORS } from "@goat/shared/themePalettes";
+import { GOAT_DARK_THEME_COLORS, GOAT_LIGHT_THEME_COLORS } from "../../goat2/themePaletteColors.ts";
 
 const HOST_CONTEXT_CHANGED_METHOD = "ui/notifications/host-context-changed";
 const OPEN_LINK_METHOD = "ui/open-link";

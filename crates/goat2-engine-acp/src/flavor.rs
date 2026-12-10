@@ -1104,6 +1104,16 @@ pub trait AcpFlavor: Send + Sync + 'static {
     ) -> Option<crate::agents::antigravity_auth::AntigravityAuthConfig> {
         None
     }
+    /// Antigravity: effective credential storage (`SystemCli` vs `IsolatedProfile`).
+    fn antigravity_credential_storage(
+        &self,
+    ) -> crate::agents::antigravity_auth::AntigravityCredentialStorage {
+        crate::agents::antigravity_auth::AntigravityCredentialStorage::IsolatedProfile
+    }
+    /// Antigravity: the user's home directory when known (for syncing system CLI file tokens).
+    fn antigravity_user_home(&self) -> Option<PathBuf> {
+        None
+    }
     /// Grok: per-instance stored xAI API key store and in-app sign-in controller.
     fn grok_auth(&self) -> Option<Arc<crate::agents::grok_auth::GrokAuth>> {
         None
@@ -1175,6 +1185,8 @@ pub enum ObservedAccount {
         models: Vec<ServerProviderModel>,
         version: Option<String>,
         can_logout: bool,
+        email: Option<String>,
+        plan: Option<String>,
     },
     /// A session asked for sign-in.
     SignedOut,
