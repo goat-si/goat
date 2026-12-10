@@ -997,12 +997,13 @@ interface AppLifecycleEvents {
 
 /**
  * iOS can suspend JavaScript seconds after the app leaves the foreground, before a debounced draft
- * write fires: write it now. Nothing pending means nothing to do, so leaving never reads drafts.
+ * write fires: write it now, and retry a write already in flight if it fails. Drafts never loaded
+ * and nothing pending means nothing to do, so leaving never reads drafts on its own.
  */
 export function installComposerDraftBackgroundFlush(appState: AppLifecycleEvents): () => void {
   const subscription = appState.addEventListener("change", (state) => {
     if (state !== "background" && state !== "inactive") return;
-    if (persistTimer === null && !persistRetryNeeded) return;
+    if (loadPromise === null && persistTimer === null && !persistRetryNeeded) return;
     // A failed write keeps persistRetryNeeded, so the next debounce or flush retries it.
     void flushComposerDrafts().catch((error) => {
       console.warn(

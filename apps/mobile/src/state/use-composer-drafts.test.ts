@@ -2195,6 +2195,29 @@ describe("mobile composer drafts", () => {
     expect(composerDraftFileMocks.getWrites()).toHaveLength(0);
   });
 
+  it("retries a debounced write that fails after the app left the foreground", async () => {
+    const changeAppState = installFakeAppLifecycle();
+    vi.useFakeTimers();
+    ensureComposerDraftsLoaded();
+    await waitForComposerDraftsLoaded();
+    composerDraftFileMocks.resetWrites();
+    let fail!: (error: Error) => void;
+    composerDraftFileMocks.setNextWriteBarrier(
+      new Promise<void>((_resolve, reject) => {
+        fail = reject;
+      }),
+    );
+    setComposerDraftText("environment-1:thread-1", "typed before leaving");
+    await vi.advanceTimersByTimeAsync(200);
+    changeAppState("background");
+    fail(new Error("disk full"));
+    await vi.advanceTimersByTimeAsync(1);
+    expect(composerDraftFileMocks.getWrites()).toHaveLength(1);
+    expect(
+      JSON.parse(composerDraftFileMocks.getDocument()).drafts["environment-1:thread-1"].text,
+    ).toBe("typed before leaving");
+  });
+
   it("keeps the debounce when the app becomes active", async () => {
     const changeAppState = installFakeAppLifecycle();
     vi.useFakeTimers();
