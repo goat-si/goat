@@ -37,7 +37,9 @@ fn markdown_matches_helper_prose_examples() {
         ("[HOLD][id]\n\n[id]: /x", &["HOLD"]),
         ("a | b\n---|---\nHOLD | x", &[]),
         ("foo&NewLine;HOLD now", &["foo", "HOLD now"]),
+        ("&nbsp;HOLD now", &["HOLD now"]),
         ("![alt][id]HOLD\n\n[id]: /x", &["HOLD"]),
+        ("![alt][id]HOLD\n\n```\n[id]: /x\n```", &["![alt][id]HOLD"]),
         ("- a\n\nend\n\n    HOLD", &["a", "end"]),
     ];
     for (input, expected) in cases {

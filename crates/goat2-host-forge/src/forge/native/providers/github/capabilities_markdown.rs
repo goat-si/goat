@@ -2,15 +2,44 @@
 
 /// The subset of GFM block and inline syntax relevant to visible paragraph and heading text.
 pub(crate) fn markdown_text_lines(markdown: &str) -> Vec<String> {
-    let definitions: std::collections::HashSet<String> = markdown
-        .lines()
-        .filter_map(|line| {
-            let line = line.trim_start();
-            let rest = line.strip_prefix('[')?;
-            let end = rest.find("]:")?;
-            (!rest[end + 2..].trim().is_empty()).then(|| rest[..end].to_lowercase())
-        })
-        .collect();
+    let mut definitions = std::collections::HashSet::new();
+    let mut definition_fence: Option<(char, usize)> = None;
+    let mut definition_comment = false;
+    for line in markdown.lines() {
+        let trimmed = line.trim_start();
+        if definition_comment {
+            if trimmed.contains("-->") {
+                definition_comment = false;
+            }
+            continue;
+        }
+        if let Some((ch, count)) = definition_fence {
+            if trimmed.chars().take_while(|c| *c == ch).count() >= count {
+                definition_fence = None;
+            }
+            continue;
+        }
+        if trimmed.starts_with("<!--") {
+            definition_comment = !trimmed.contains("-->");
+            continue;
+        }
+        if let Some(ch @ ('`' | '~')) = trimmed.chars().next() {
+            let count = trimmed.chars().take_while(|c| *c == ch).count();
+            if count >= 3 {
+                definition_fence = Some((ch, count));
+                continue;
+            }
+        }
+        if line.len() - trimmed.len() >= 4 {
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix('[')
+            && let Some(end) = rest.find("]:")
+            && !rest[end + 2..].trim().is_empty()
+        {
+            definitions.insert(rest[..end].to_lowercase());
+        }
+    }
     let mut out = Vec::new();
     let mut fence: Option<(char, usize)> = None;
     let mut html: Option<&str> = None;
@@ -247,6 +276,11 @@ fn inline(mut text: &str, definitions: &std::collections::HashSet<String>) -> St
                 "apos" => Some('\''),
                 "NewLine" => Some('\n'),
                 "Tab" => Some('\t'),
+                "nbsp" | "NonBreakingSpace" => Some('\u{00a0}'),
+                "ensp" => Some('\u{2002}'),
+                "emsp" => Some('\u{2003}'),
+                "thinsp" | "ThinSpace" => Some('\u{2009}'),
+                "hairsp" | "VeryThinSpace" => Some('\u{200a}'),
                 _ => None,
             });
             if let Some(decoded) = decoded {
