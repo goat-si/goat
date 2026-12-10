@@ -103,7 +103,7 @@ area; the coordinator asked for them on this PR.
   under `c.mu`, the lock every dial's `Hints`/`RelayHints` takes, and `SetDirectAddrCacheFile` read the file under
   penbridge's global lock while the native module was being created (Swift and Kotlin `OnCreate`). Fix: writes take a
   numbered snapshot under the lock and write it after (one writer, an older snapshot never overwrites a newer one);
-  `NewDirectAddrCacheLoading` reads the file in the background, dial reads wait for it at most 300 ms
+  `LoadDirectAddrCache` reads the file in the background, dial reads wait for it at most 300 ms
   (`directLoadWait`), Forget and Clear wait for it so they apply to the file, and writes wait for it so they never
   replace a file not yet read. RED: `TestDirectAddrCacheReadsDoNotWaitForAFileWrite` and
   `TestSetDirectAddrCacheFileDoesNotWaitForTheFile` (a FIFO stands for slow storage). A first version without the

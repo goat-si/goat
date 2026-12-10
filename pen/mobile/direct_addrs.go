@@ -30,7 +30,7 @@ const (
 	directRefreshAge = 24 * time.Hour
 	// directFetchTimeoutMs bounds one ask.
 	directFetchTimeoutMs = 10000
-	// directLoadWait bounds how long a dial's read of a cache that is still reading its file (NewDirectAddrCacheLoading)
+	// directLoadWait bounds how long a dial's read of a cache that is still reading its file (LoadDirectAddrCache)
 	// waits for it: the file usually reads in a few milliseconds, and slow storage must not hold a dial.
 	directLoadWait = 300 * time.Millisecond
 )
@@ -107,7 +107,7 @@ type DirectAddrCache struct {
 	lastAsk  map[string]time.Time
 	wg       sync.WaitGroup
 	saveSeq  uint64 // counts the changes the file must take, under mu
-	// While the file is still being read (NewDirectAddrCacheLoading): loading is set, touched names the nodes this run
+	// While the file is still being read (LoadDirectAddrCache): loading is set, touched names the nodes this run
 	// changed or dropped and cleared records a Clear, so the read never brings back what this run removed or replaced.
 	loading bool
 	touched map[string]bool
@@ -150,11 +150,13 @@ func NewDirectAddrCache(path string) *DirectAddrCache {
 	return c
 }
 
-// NewDirectAddrCacheLoading is NewDirectAddrCache that returns at once and reads the file in the background, for a
+// LoadDirectAddrCache is NewDirectAddrCache that returns at once and reads the file in the background, for a
 // caller that must not wait for storage (the native module while it is created). A read (Hints, RelayHints, Len)
 // waits for the file up to directLoadWait and then answers from what it has. What this run stored, dropped, forgot or
 // cleared before the file was read wins over the file, and the file is written again once it has been read.
-func NewDirectAddrCacheLoading(path string) *DirectAddrCache {
+// Its name must not start with NewDirectAddrCache: gomobile turns every such function into a Java constructor, and two
+// DirectAddrCache(String) constructors fail the Android bind (javac "constructor is already defined").
+func LoadDirectAddrCache(path string) *DirectAddrCache {
 	c := newDirectAddrCache(path)
 	if path == "" {
 		close(c.loaded)
