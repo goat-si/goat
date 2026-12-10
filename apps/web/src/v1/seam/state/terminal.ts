@@ -14,6 +14,7 @@ import type { CommandResult, TerminalSummary as HostTerminalSummary } from "../.
 import { GOAT2_ENVIRONMENT_ID } from "../goat2/environment";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { orderTerminalInput } from "./terminalInputOrder";
+import { terminalRuntime } from "../goat2/terminal/terminalRuntime";
 
 export const initialTerminalGrid = { cols: 120, rows: 30 };
 
@@ -155,6 +156,11 @@ export function retainTerminalWatch(threadId: string, terminalId: string): () =>
   return appAtomRegistry.mount(attachFamily(JSON.stringify([GOAT2_ENVIRONMENT_ID, threadId, terminalId])));
 }
 
+/** MUX-3 "Retry now": drops the terminal's host subscription and subscribes again from a fresh attach. */
+export function refreshTerminalWatch(threadId: string, terminalId: string): void {
+  appAtomRegistry.refresh(attachFamily(JSON.stringify([GOAT2_ENVIRONMENT_ID, threadId, terminalId])));
+}
+
 function failure(message: string) {
   return AsyncResult.failure<void, Error>(Cause.fail(new Error(message)));
 }
@@ -203,6 +209,7 @@ const attachFamily = Atom.family((key: string) => {
         subId = frame.subId;
         waitingForAttach = false;
       }
+      let exit: { exitCode: number | null; signal: number | null } | undefined;
       switch (frame.type) {
         case "terminal_output": {
           // terminal_clear (ws.rs: an empty reset under a new epoch on this subscription) erases in place as v1's
@@ -214,6 +221,9 @@ const attachFamily = Atom.family((key: string) => {
           }
           if (frame.reset) waitingForAttach = false;
           const newAttach = buffer.version === 0 || frame.reset || frame.gap;
+          // MUX-3: the multiplexer's per-terminal facts (cwd, title, command marks, Needs-you); an attach's history
+          // is a replay and never raises attention.
+          if (newAttach || frame.data.length > 0) terminalRuntime.output(threadId, terminalId, frame.data, Boolean(newAttach));
           if (newAttach) {
             const now = new Date().toISOString();
             buffer = applyTerminalAttachStreamEvent(buffer, {
@@ -246,6 +256,7 @@ const attachFamily = Atom.family((key: string) => {
             buffer = { ...buffer, status: "error", error: "The host no longer owns this terminal.", version: buffer.version + 1 };
           } else {
             buffer = { ...buffer, status: "exited", error: null, version: buffer.version + 1 };
+            exit = { exitCode: frame.exitCode ?? null, signal: frame.signal ?? null };
           }
           break;
         case "terminal_resized":
@@ -264,6 +275,7 @@ const attachFamily = Atom.family((key: string) => {
             : { ...buffer, status: "error", error: frame.message, version: buffer.version + 1 };
           break;
       }
+      if (buffer.status !== "closed") terminalRuntime.status(threadId, terminalId, buffer.status, exit);
       publish();
     }, { threadId });
     get.addFinalizer(() => {

@@ -392,6 +392,9 @@ export class GhosttyTerminalSurface {
   private selectionMoved = false;
   private composing = false;
   private focused = false;
+  // MUX-3: while the session reconnects the buffer stays readable, but no keystroke is sent or queued (hollow cursor).
+  private inputBlocked = false;
+  private readonly outputListeners = new Set<() => void>();
   private resizeNotified = false;
   private canvasConfigured = false;
   private canvasDevicePixelRatio = 0;
@@ -592,6 +595,7 @@ export class GhosttyTerminalSurface {
     this.cursorOn = true;
     this.scrollbarDirty = true;
     this.requestRender();
+    for (const listener of this.outputListeners) listener();
   }
 
   resetAndWrite(data: string): void {
@@ -816,6 +820,7 @@ export class GhosttyTerminalSurface {
   }
 
   private sendPaste(text: string, skipEmpty = false): Promise<void> | void {
+    if (this.inputBlocked) return;
     if (text.length <= PASTE_CHUNK_BYTES && GhosttyTerminalSurface.pasteChunkEnd(text, 0) === text.length) {
       const encoded = this.core.encodePaste(text);
       if (!skipEmpty || encoded.length > 0) return this.orderInput(() => this.options.onData(encoded));
@@ -872,12 +877,51 @@ export class GhosttyTerminalSurface {
     this.pendingInput === null ? send() : this.queueInput(send);
 
   private sendInput(data: string): void {
+    if (this.inputBlocked) return;
     reportInputFailure(this.orderInput(() => this.options.onData(data)));
+  }
+
+  /** MUX-3: blocks keystrokes and pastes (dropped, never queued) and draws the cursor hollow; reading and copying work. */
+  setInputBlocked(blocked: boolean): void {
+    if (this.inputBlocked === blocked) return;
+    this.inputBlocked = blocked;
+    this.forceFullRender = true;
+    this.requestRender();
+  }
+
+  /** MUX-3: sends already-encoded input (a chat code block's paste) behind any typed input; false when refused now.
+   * requireBracketedPaste: the data relies on DEC mode 2004, so it is dropped if the program turned the mode off before
+   * it dispatches (a queue behind a long paste). Blocked input is re-checked at dispatch too (queueInput). */
+  sendEncodedInput(data: string, requireBracketedPaste = false): boolean {
+    if (this.disposed || this.inputBlocked || data.length === 0) return false;
+    if (requireBracketedPaste && !this.core.isBracketedPaste()) return false;
+    reportInputFailure(this.orderInput(() => {
+      if (requireBracketedPaste && !this.core.isBracketedPaste()) return;
+      return this.options.onData(data);
+    }));
+    return true;
+  }
+
+  /** MUX-3: input is paused (reconnecting or machine offline): every write path checks this. */
+  isInputBlocked(): boolean {
+    return this.inputBlocked;
+  }
+
+  /** MUX-3: the program enabled bracketed paste (DEC mode 2004). */
+  isBracketedPaste(): boolean {
+    return this.core.isBracketedPaste();
+  }
+
+  /** MUX-3: runs after each output write is applied (the smart scroll lock reads isAtBottom then). */
+  onOutput(listener: () => void): () => void {
+    this.outputListeners.add(listener);
+    return () => { this.outputListeners.delete(listener); };
   }
 
   private queueInput(send: () => void | Promise<void>): Promise<void> {
     const sent = (this.pendingInput ?? Promise.resolve()).then(() => {
-      if (!this.disposed) return send();
+      // GOAT 2 (MUX-3): input that waited behind a paste is dropped, never sent, once input was blocked meanwhile.
+      if (!this.disposed && !this.inputBlocked) return send();
     });
     const tail = sent.catch(() => { /* The sender still receives the failure. */ });
     this.pendingInput = tail;
@@ -2038,7 +2082,7 @@ export class GhosttyTerminalSurface {
       transparentBackground: this.options.transparentBackground === true,
       cursorOn: this.cursorOn,
       previousCursorY: this.renderedCursorY,
-      focused: this.focused,
+      focused: this.focused && !this.inputBlocked,
       hoveredLinkRange: this.hoveredLink?.range ?? null,
       ...(this.theme.selectionBackground !== undefined
         ? { selectionBackground: this.theme.selectionBackground }
@@ -2072,7 +2116,7 @@ export class GhosttyTerminalSurface {
     const snapshot = this.snapshot;
     if (!snapshot || !this.visible || !this.hasSize) return false;
     return shouldBlinkTerminalCursor({
-      focused: this.focused,
+      focused: this.focused && !this.inputBlocked,
       cursorBlinking: snapshot.cursorBlinking,
       cursorVisible: snapshot.cursorVisible,
       reducedMotion: this.reducedMotionMedia?.matches ?? false,

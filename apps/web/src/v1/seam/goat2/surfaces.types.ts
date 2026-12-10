@@ -15,7 +15,7 @@ export declare const V1AlertDescription: import("react").ComponentType<import("r
 
 export declare function projectTitleNeedsUpdate(title: string, custom: boolean, next: string, edited: boolean): boolean;
 export declare function projectSettingsToast(type: "error" | "warning", title: string, description?: string): void;
-export declare function shortcutActionToast(type: "success" | "error", title: string, description?: string): void;
+export declare function shortcutActionToast(type: "success" | "error" | "info", title: string, description?: string): void;
 /** A remote thread's read mark that its machine could not take now (threads/remoteReadSync.ts). */
 export declare function remoteReadToast(message: string): void;
 export declare function forkOperation(input: { client: Pick<import("../../../host/client").HostClient, "command">; threadId: string; open: (id: string) => void }): Promise<boolean>;

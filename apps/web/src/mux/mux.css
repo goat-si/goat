@@ -403,3 +403,84 @@
 .goat-mux-quick-terminal[aria-disabled="true"] { cursor: default; opacity: 0.5; }
 .goat-mux-quick-terminal:focus-visible { outline: 2px solid var(--fg-primary); outline-offset: -2px; }
 
+
+/* MUX-3: a terminal pane's lifecycle chrome. 24px bars above the buffer (spawning, reconnecting, exited, fallback),
+   the "New output" pill over its bottom edge, and the Needs-you dot. The buffer stays mounted under every bar. */
+.goat-mux-term { position: relative; display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; }
+.goat-mux-term-body { position: relative; display: flex; flex: 1; min-width: 0; min-height: 0; overflow: clip; }
+.goat-mux-term-bar {
+  display: flex;
+  flex: 0 0 24px;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 0 4px 0 10px;
+  border-bottom: 1px solid var(--border-subtle);
+  background-color: var(--surface-well);
+  color: var(--fg-secondary);
+  font-size: 12px;
+  line-height: 24px;
+}
+.goat-mux-term-bar > span:not(.goat-mux-spinner):not(.goat-mux-exit-badge) { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.goat-mux-term-bar > * { line-height: 20px; }
+.goat-mux-term-bar .goat-mux-ghost { height: 20px; line-height: 20px; }
+.goat-mux-exit-badge {
+  flex-shrink: 0;
+  padding: 0 6px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  color: var(--signal-danger-text);
+  font-size: 11px;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+}
+.goat-mux-spinner {
+  flex-shrink: 0;
+  width: 10px;
+  height: 10px;
+  border: 1.5px solid var(--border-subtle);
+  border-top-color: var(--fg-secondary);
+  border-radius: 999px;
+  animation: goat-mux-spin 0.8s linear infinite;
+}
+@keyframes goat-mux-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .goat-mux-spinner { animation: none; } }
+.goat-mux-new-output {
+  position: absolute;
+  left: 50%;
+  bottom: 12px;
+  z-index: 30;
+  height: 24px;
+  padding: 0 10px;
+  border: 1px solid var(--border-bevel-inner);
+  border-radius: 999px;
+  background-color: var(--surface-popover);
+  color: var(--fg-secondary);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  transform: translateX(-50%);
+  transition: color 90ms ease-out;
+}
+.goat-mux-new-output:hover { color: var(--fg-primary); transition-duration: 0ms; }
+.goat-mux-new-output:focus-visible { outline: 2px solid var(--fg-primary); outline-offset: 2px; }
+.goat-mux-needs-you {
+  flex-shrink: 0;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background-color: var(--signal-needs);
+}
+.goat-mux-term-rename {
+  min-width: 0;
+  flex: 1;
+  height: 20px;
+  padding: 0 6px;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  background-color: var(--surface-well);
+  color: var(--fg-primary);
+  font: inherit;
+  font-size: 12px;
+}
+.goat-mux-icon-button[aria-pressed="true"] { color: var(--fg-primary); }

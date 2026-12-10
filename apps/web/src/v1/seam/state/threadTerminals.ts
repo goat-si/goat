@@ -18,6 +18,7 @@ import { resolveTerminalSessionLabel } from "../goat2/terminal/terminalLabels";
 import type { HostClient } from "../../../host/client.ts";
 import type { CommandResult, TerminalSummary } from "../../../host/wire.ts";
 import { initialTerminalGrid, retainTerminalWatch, setTerminalMetadata, terminalCommandValue } from "./terminal";
+import { terminalRuntime } from "../goat2/terminal/terminalRuntime";
 
 /** Where an open or close was asked from: each place shows only its own failures. */
 export type TerminalPlace = "drawer" | "panel";
@@ -222,13 +223,14 @@ export class ThreadTerminals {
    * panel tab). A release and re-acquire while the open is pending restarts the list: the terminal joins that list.
    * Returns the opened terminal, or null when it did not open (busy, not connected, or refused: then place's error). */
   async launch(
-    cwd: string,
+    cwd: string | null,
     place: TerminalPlace,
     placeTerminal: (terminal: TerminalSummary) => void,
     grid: { cols: number; rows: number } = initialTerminalGrid,
     options: LaunchOptions = {},
   ): Promise<TerminalSummary | null> {
-    return this.openWith(place, placeTerminal, () => this.client.terminalOpen({ threadId: this.threadId, cwd, ...grid }), options);
+    // A null folder lets the host open in the thread's own folder (terminal_open without cwd): a just-started chat.
+    return this.openWith(place, placeTerminal, () => this.client.terminalOpen({ threadId: this.threadId, ...(cwd === null ? {} : { cwd }), ...grid }), options);
   }
 
   /** P3-T TUI hand-off: terminal_open_tui for the thread's native session, placed and reported like launch (one open at a
@@ -290,6 +292,7 @@ export class ThreadTerminals {
     try {
       terminalCommandValue(await this.client.terminalClose(terminalId, { threadId: this.threadId }));
       this.closedHere.add(terminalId);
+      terminalRuntime.forget(this.threadId, terminalId);
       this.openedDuringList.delete(terminalId);
       const current = this.state.summaries;
       if (current) this.replace(current.filter((entry) => entry.terminalId !== terminalId), false);

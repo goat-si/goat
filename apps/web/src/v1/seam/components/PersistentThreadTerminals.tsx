@@ -35,6 +35,8 @@ import {
   TerminalMoveAction, moveDrawerTerminalToPanel, movePanelTerminalToDrawer, usePanelTerminalIds, useReconcilePanelTerminals,
 } from "../goat2/terminal/terminalMove";
 import { TuiHandoffAction } from "../goat2/terminal/tuiHandoff";
+import { splitCwd } from "@goat2/client";
+import { terminalRuntime } from "../goat2/terminal/terminalRuntime";
 
 export type PersistentTerminalLaunchContext = { cwd: string };
 
@@ -61,6 +63,9 @@ function useTerminalChords(owner: TerminalFocusOwner, enabled: boolean, keybindi
 }) {
   const handle = useEffectEvent((event: KeyboardEvent) => {
     if (event.repeat || isImeComposingEvent(event) || getTerminalFocusOwner() !== owner) return;
+    // A Space terminal pane (MUX-3): the multiplexer splits it into a new pane and Cmd+W detaches the pane. A chat
+    // pane's own drawer keeps v1's chords.
+    if (document.activeElement?.closest("[data-mux-pane-kind]")?.getAttribute("data-mux-pane-kind") === "terminal") return;
     const options = { context: { terminalOpen: true, terminalFocus: true } };
     if (isTerminalSplitShortcut(event, keybindings, options)) actions.split("horizontal");
     else if (isTerminalSplitVerticalShortcut(event, keybindings, options)) actions.split("vertical");
@@ -118,7 +123,9 @@ export function PersistentThreadTerminalDrawer({
     const start = currentLayout(threadRef);
     const group = start.terminalGroups.find(({ id }) => id === start.activeTerminalGroupId);
     if (direction && group && group.terminalIds.length >= MAX_TERMINALS_PER_GROUP) return;
-    void registry.launch(cwd, "drawer", (terminal) => {
+    // MUX-3: a split opens in the active terminal's verified OSC 7 folder (a nested ssh shell never moves it).
+    const launchCwd = direction ? splitCwd(terminalRuntime.get(threadId, start.activeTerminalId).cwd, cwd) : cwd;
+    void registry.launch(launchCwd, "drawer", (terminal) => {
       const store = useTerminalUiStateStore.getState();
       const wasOpen = currentLayout(threadRef).terminalOpen;
       if (direction && group) {
@@ -270,7 +277,9 @@ export function PersistentThreadTerminalPanel({
 
   const place = (direction?: "horizontal" | "vertical") => {
     if (direction && terminalIds.length >= MAX_TERMINALS_PER_GROUP) return;
-    void registry?.launch(cwd, "panel", ({ terminalId }) => {
+    const active = surface.activeTerminalId;
+    const launchCwd = direction && active ? splitCwd(terminalRuntime.get(threadId, active).cwd, cwd) : cwd;
+    void registry?.launch(launchCwd, "panel", ({ terminalId }) => {
       const store = useRightPanelStore.getState();
       if (direction) store.splitTerminal(threadRef, surface.id, terminalId, direction);
       else store.openTerminal(threadRef, terminalId);
@@ -278,6 +287,9 @@ export function PersistentThreadTerminalPanel({
     });
   };
   const close = (terminalId: string) => {
+    // MUX-3: a Space pane never closes an exited terminal by itself (v1 closes on exit); its bar offers Restart and Close.
+    const status = terminalRuntime.get(threadId, terminalId).status;
+    if (surface.id.startsWith("terminal:mux:") && (status === "exited" || status === "error")) return;
     void registry?.close(terminalId, "panel", () => {
       useTerminalUiStateStore.getState().closeTerminal(threadRef, terminalId);
       useRightPanelStore.getState().closeTerminal(threadRef, surface.id, terminalId);

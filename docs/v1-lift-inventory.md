@@ -1112,6 +1112,7 @@ Lifted files: 1571. Bridges: 228. Externals: 69.
 | apps/web/src/components/ThreadTerminalDrawer.tsx | ~/lib/utils | LIFT | apps/web/src/lib/utils.ts |
 | apps/web/src/components/ThreadTerminalDrawer.tsx | ~/lib/terminalContext | LIFT | apps/web/src/lib/terminalContext.ts |
 | apps/web/src/components/ThreadTerminalDrawer.tsx | ~/terminal/ghostty/surface | LIFT | apps/web/src/terminal/ghostty/surface.ts |
+| apps/web/src/components/ThreadTerminalDrawer.tsx | ~/seam/goat2/terminal/terminalSurfaces | SEAM | apps/web/src/v1/seam/goat2/terminal/terminalSurfaces.ts |
 | apps/web/src/components/ThreadTerminalDrawer.tsx | ~/terminal/ghostty/core | LIFT | apps/web/src/terminal/ghostty/core.ts |
 | apps/web/src/components/ThreadTerminalDrawer.tsx | ../editorPreferences | BRIDGE | apps/web/src/editorPreferences.ts |
 | apps/web/src/components/ThreadTerminalDrawer.tsx | ../terminal-links | LIFT | apps/web/src/terminal-links.ts |

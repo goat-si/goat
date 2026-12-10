@@ -1,7 +1,8 @@
 // Multiplexer shortcuts (Part 7 P1-26, MUX-2). Matched on KeyboardEvent.code so Shift and Option never change the key:
 // Cmd+Option+T quick terminal, Cmd+Shift+Enter zoom, Cmd+W detach pane, Cmd+Option+W dissolve this Space,
-// Cmd+Option+Shift+W dissolve all Spaces, Cmd+Shift+= equalize. Cmd is Ctrl off macOS. Pure.
-export type MuxShortcut = "quickTerminal" | "zoom" | "closePane" | "dissolveSpace" | "dissolveAllSpaces" | "equalize";
+// Cmd+Option+Shift+W dissolve all Spaces, Cmd+Shift+= equalize; MUX-3: Cmd+D / Cmd+Shift+D split a terminal pane
+// (right / down) in its live folder, Cmd+Shift+L sends a terminal selection to the chat. Cmd is Ctrl off macOS. Pure.
+export type MuxShortcut = "quickTerminal" | "zoom" | "closePane" | "dissolveSpace" | "dissolveAllSpaces" | "equalize" | "splitTerminal" | "splitTerminalDown" | "sendToChat";
 
 export interface MuxKeyEventLike {
   readonly code: string;
@@ -30,6 +31,8 @@ export function matchMuxShortcut(event: MuxKeyEventLike, platform: string): MuxS
   if (code === "KeyW" && alt) return "dissolveSpace";
   if (code === "KeyW" && !shift) return "closePane";
   if (code === "Equal" && shift && !alt) return "equalize";
+  if (code === "KeyD" && !alt) return shift ? "splitTerminalDown" : "splitTerminal";
+  if (code === "KeyL" && shift && !alt) return "sendToChat";
   return null;
 }
 
@@ -45,6 +48,9 @@ export function muxShortcutLabel(shortcut: MuxShortcut, platform: string): strin
     case "dissolveSpace": return mod + alt + "W";
     case "dissolveAllSpaces": return mod + alt + shift + "W";
     case "equalize": return mod + shift + "=";
+    case "splitTerminal": return mod + "D";
+    case "splitTerminalDown": return mod + shift + "D";
+    case "sendToChat": return mod + shift + "L";
   }
 }
 

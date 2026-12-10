@@ -54,6 +54,7 @@ import {
 import { replyCaptionFor, withReplyCaptionRows, type ReplyCaptionProps } from "./replyCaptionRows.tsx";
 import { composerDraftKeyForThread, setComposerDraftText } from "../composer/composerDraftStore.ts";
 import { runProjectScriptInDrawer, setProjectScriptRunError } from "../terminal/projectScriptRun.ts";
+import { pasteCodeBlockBesideChat } from "../terminal/terminalCodeBlockPaste.ts";
 import { useChildCardsForThread, type ThreadMachineProviders } from "./childSubagentRows.ts";
 import { installTimelineHost, installTimelineThreadScope } from "./hostItems.ts";
 import { type ConversationSubagentCandidate } from "./conversationLinks.ts";
@@ -359,6 +360,7 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
   const canRunShell = onRunShellCommand !== undefined || (client !== null && Boolean(cwd) && !stopped);
   const runShellCommand = (command: string) => {
       if (onRunShellCommand) return onRunShellCommand(command);
+      if (pasteCodeBlockBesideChat(threadId, command) !== "no_terminal") return; // MUX-3: a shown terminal takes a paste
       if (!client || !cwd) return;
       setProjectScriptRunError(threadId, null);
       void runProjectScriptInDrawer({

@@ -81,6 +81,16 @@ export function shouldToggleThreadTerminalOnKeyDown(
   });
 }
 
+type TerminalToggleOverride = (event: KeyboardEvent) => boolean;
+let toggleOverride: TerminalToggleOverride | null = null;
+
+/** MUX-3: the multiplexer answers terminal.toggle first (its seven cases, New chat included); returning false hands the
+ * key back to the drawer toggle (a narrow window, where Spaces are off). Returns the release. */
+export function setTerminalToggleOverride(override: TerminalToggleOverride): () => void {
+  toggleOverride = override;
+  return () => { if (toggleOverride === override) toggleOverride = null; };
+}
+
 /** Opens or closes the thread's drawer in v1's terminalUiStateStore (v1 useChatTerminalActions.ts setTerminalOpen):
  * one path for the header button and the mod+j binding. Returns whether the drawer is now open. */
 export function toggleThreadTerminalDrawer(threadId: string): boolean {
@@ -173,6 +183,17 @@ export function V1ThreadTerminal({ threadId, cwd, composerArea = null }: {
   const handleAddTerminalContext = useTerminalContextInserter(threadId);
 
   const toggle = useEffectEvent((event: KeyboardEvent) => {
+    const override = toggleOverride;
+    if (override !== null && shouldToggleThreadTerminalOnKeyDown(event, {
+      threadId: threadId ?? "",
+      hasWorkspaceFolder: true,
+      terminalOpen: open,
+      terminalFocus: isTerminalFocused(),
+      confirmDialogActive: isConfirmDialogActive(),
+    }) && override(event)) {
+      event.preventDefault();
+      return;
+    }
     if (folder === null || threadId === null) return;
     const terminalFocus = isTerminalFocused();
     if (

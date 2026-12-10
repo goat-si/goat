@@ -21,7 +21,7 @@ type Attach = {
   epoch: number;
   position: number;
   history: { start: number; bytes: Uint8Array }[];
-  end?: { reason: EndReason; follow?: Follow };
+  end?: { reason: EndReason; exitCode?: number; follow?: Follow };
 };
 type Terminal = { summary: TerminalSummary; attach: Attach };
 type View = {
@@ -156,12 +156,25 @@ export class FakeTerminals {
   }
 
   /** Tests can pause the core after an attach ends and choose the result of its recovery. */
-  end(terminalId: string, reason: EndReason) {
+  end(terminalId: string, reason: EndReason, exitCode?: number) {
     const terminal = this.terminals.get(terminalId);
     if (!terminal || terminal.attach.end) throw new Error(`No active fake attach for ${terminalId}`);
-    terminal.attach.end = { reason };
+    terminal.attach.end = exitCode === undefined ? { reason } : { reason, exitCode };
     if (!retrying(reason)) terminal.summary = { ...terminal.summary, live: false };
     this.pump();
+  }
+
+  /** Tests (MUX-3 e2e): the program prints data (OSC sequences included) as live output. */
+  print(terminalId: string, data: string) {
+    const terminal = this.terminals.get(terminalId);
+    if (!terminal || terminal.attach.end) throw new Error(`No active fake attach for ${terminalId}`);
+    append(terminal.attach, data);
+    this.pump();
+  }
+
+  /** Tests (MUX-3 e2e): the ids and folders of the open terminals, in open order. */
+  snapshot(): Array<{ readonly terminalId: string; readonly threadId: string; readonly cwd: string; readonly live: boolean }> {
+    return [...this.terminals.values()].map(({ summary }) => ({ terminalId: summary.terminalId, threadId: summary.threadId, cwd: summary.cwd, live: summary.live }));
   }
 
   recover(terminalId: string, outcome: Recovery) {
@@ -271,7 +284,7 @@ export class FakeTerminals {
     if (!view.reported) {
       view.reported = true;
       if (!retrying(end.reason)) this.views.delete(subId);
-      return { type: "terminal_exited", subId, terminalId, reason: end.reason };
+      return { type: "terminal_exited", subId, terminalId, reason: end.reason, ...(end.exitCode === undefined ? {} : { exitCode: end.exitCode }) };
     }
     if (!end.follow) return;
     if (end.follow.type === "restart") {

@@ -23,6 +23,62 @@ import { useTerminalContextInserter } from "../terminal/terminalContextInsert";
 import { useThreadTerminalCwd } from "../terminal/projectScripts";
 import { V1Boundary } from "../../V1Boundary";
 import { muxTerminalHoldSubscription } from "./muxHeldTerminals";
+import { refreshTerminalWatch } from "../../state/terminal";
+import { terminalRuntime, type TerminalNeedsYouEvent, type TerminalRuntime } from "../terminal/terminalRuntime";
+import {
+  focusedTerminalSurface,
+  setAdjacentTerminalResolver,
+  subscribeTerminalSurfaces,
+  terminalLastFocusedAt,
+  terminalSurface,
+  terminalSurfacesVersion,
+  type TerminalSurfaceHandle,
+} from "../terminal/terminalSurfaces";
+import { setTerminalToggleOverride } from "../V1ThreadTerminal";
+
+export { focusedTerminalSurface, refreshTerminalWatch, setAdjacentTerminalResolver, setTerminalToggleOverride, terminalLastFocusedAt, terminalSurface };
+export type { TerminalNeedsYouEvent, TerminalRuntime, TerminalSurfaceHandle };
+
+/** MUX-3: re-renders on any terminal's runtime change; read terminals with terminalRuntimeOf. */
+export function useTerminalRuntimeRevision(): number {
+  return useSyncExternalStore(terminalRuntime.subscribe, terminalRuntime.revision, terminalRuntime.revision);
+}
+
+export function terminalRuntimeOf(threadId: string, terminalId: string): TerminalRuntime {
+  return terminalRuntime.get(threadId, terminalId);
+}
+
+/** One terminal's runtime facts (cwd, title, exit, Needs-you). */
+export function useTerminalRuntime(threadId: string, terminalId: string): TerminalRuntime {
+  const read = () => terminalRuntime.get(threadId, terminalId);
+  return useSyncExternalStore(terminalRuntime.subscribe, read, read);
+}
+
+/** Re-renders when a terminal surface mounts or unmounts in this window. */
+export function useTerminalSurfacesVersion(): number {
+  return useSyncExternalStore(subscribeTerminalSurfaces, terminalSurfacesVersion, terminalSurfacesVersion);
+}
+
+export function setTerminalManualTitle(threadId: string, terminalId: string, title: string | null): void {
+  terminalRuntime.setManualTitle(threadId, terminalId, title);
+}
+
+export function setTerminalMuted(threadId: string, terminalId: string, muted: boolean): void {
+  terminalRuntime.setMuted(threadId, terminalId, muted);
+}
+
+export function clearTerminalNeedsYou(threadId: string, terminalId: string): void {
+  terminalRuntime.clearNeedsYou(threadId, terminalId);
+}
+
+export function onTerminalNeedsYou(listener: (event: TerminalNeedsYouEvent) => void): () => void {
+  return terminalRuntime.onNeedsYou(listener);
+}
+
+/** The terminal's raw output tail in this window (for "Attach last 50 lines"). */
+export function terminalOutputTail(threadId: string, terminalId: string): string {
+  return terminalRuntime.tail(threadId, terminalId);
+}
 
 const HELD = () => true;
 
@@ -59,6 +115,9 @@ export interface MuxTerminalRow {
   readonly label: string;
   readonly cwd: string;
   readonly live: boolean;
+  /** The program the terminal runs (argv[0]), and the host's title for it. */
+  readonly shell: string | null;
+  readonly hostTitle: string;
 }
 
 export interface MuxTerminalRows {
@@ -108,6 +167,8 @@ class TerminalRowsSource {
         label: labels.get(summary.terminalId) ?? summary.title,
         cwd: summary.cwd,
         live: summary.live,
+        shell: summary.argv[0] ?? null,
+        hostTitle: summary.title,
       }));
     });
     this.rows = { rows, listed };
@@ -138,11 +199,49 @@ export async function launchMuxTerminal(client: HostClient, threadId: string, fo
   return opened ? { terminalId: opened.terminalId, cwd: opened.cwd } : null;
 }
 
+export type MuxTerminalLaunch =
+  | { readonly ok: true; readonly terminalId: string; readonly cwd: string }
+  | { readonly ok: false; readonly error: string | null };
+
+/** Like launchMuxTerminal, with the host's refusal (a missing folder starts the fallback chain). A null folder opens in
+ * the thread's own folder. */
+export async function launchMuxTerminalDetailed(client: HostClient, threadId: string, folder: string | null): Promise<MuxTerminalLaunch> {
+  const registry = threadTerminals(client, threadId);
+  const release = registry.acquire();
+  try {
+    const opened = await registry.launch(folder, "panel", () => {}, undefined, { queue: true });
+    return opened ? { ok: true, terminalId: opened.terminalId, cwd: opened.cwd } : { ok: false, error: registry.getState().errors.panel };
+  } finally {
+    release();
+  }
+}
+
+/** Ends a terminal and drops its record (an exited terminal's [Close], a spawning one's [Cancel]); false when refused. */
+export async function closeMuxTerminal(client: HostClient, threadId: string, terminalId: string): Promise<boolean> {
+  const registry = threadTerminals(client, threadId);
+  const release = registry.acquire();
+  try {
+    let closed = false;
+    await registry.ready();
+    await registry.close(terminalId, "panel", () => { closed = true; });
+    if (closed) terminalRuntime.forget(threadId, terminalId);
+    return closed;
+  } finally {
+    release();
+  }
+}
+
 /** Shows a terminal in its thread's drawer (adopting it back if a pane had taken it) and focuses it. */
 export function openTerminalInDrawer(threadId: string, terminalId: string): void {
   const threadRef = refOf(threadId);
   useTerminalUiStateStore.getState().ensureTerminal(threadRef, terminalId, { open: true, active: true });
   focusTerminal(threadRef, terminalId);
+}
+
+/** Focuses a terminal wherever it is drawn (a Space pane included), now or once its viewport mounts. A person's own
+ * action asks for this; terminal output never does. */
+export function focusMuxTerminal(threadId: string, terminalId: string): void {
+  focusTerminal(refOf(threadId), terminalId);
 }
 
 /**

@@ -3,7 +3,10 @@ import { act, createElement, Profiler } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("@v1/surfaces", () => ({ useActiveTerminalThreadIds: () => new Set(["t-active"]) }));
+vi.mock("@v1/surfaces", () => ({
+  useTerminalRuntimeRevision: () => 0,
+  terminalRuntimeOf: () => ({ status: "running", exitCode: null, signal: null, commandRunning: false, lastActivityAt: null, needsYou: null }),
+}));
 
 import { groupTerminalRows, SidebarTerminals } from "./SidebarTerminals.tsx";
 import { SIDEBAR_TERMINALS_SPLIT_KEY } from "./sidebarSplit.ts";
@@ -23,9 +26,10 @@ function render() {
     root.render(createElement(Profiler, { id: "terminals", onRender: () => { commits++; } },
       createElement(SidebarTerminals, {
         rows: [],
-        inUseThreads: [],
+        openInActiveSpace: new Set<string>(),
         machineOf: machine,
         threadTitle: (id: string) => id,
+        terminalTitle: (row: { label: string }) => row.label,
         onOpenTerminal: () => {},
         quickTerminalShortcut: "\u2318\u2325T",
       })));
@@ -72,22 +76,26 @@ describe("SidebarSplit", () => {
 });
 
 describe("terminal groups", () => {
+  // MUX-3: the classifier (terminalRows.ts classifyTerminalRow) decides; this only groups by its answer.
+  const classify = (active: ReadonlySet<string>) => (row: { threadId: string; live: boolean }, m: { offline: boolean }) =>
+    m.offline ? "offline" as const : !row.live || !active.has(row.threadId) ? "idle" as const : "active" as const;
+
   it("groups by machine, folds idle and exited ones, and keeps offline machines apart", () => {
-    const row = (threadId: string, terminalId: string, live = true) => ({ threadId, terminalId, label: terminalId, cwd: "/", live });
+    const row = (threadId: string, terminalId: string, live = true) => ({ threadId, terminalId, label: terminalId, cwd: "/", live, shell: null, hostTitle: "" });
     const groups = groupTerminalRows(
       [row("t-active", "a1"), row("remote-active", "r1"), row("t-idle", "i1"), row("t-active", "x1", false), row("remote-off", "o1")],
       machine,
-      new Set(["t-active", "remote-active"]),
+      classify(new Set(["t-active", "remote-active"])),
     );
     expect(groups.hosts.map((h) => [h.machine.id, h.rows.map((r) => r.terminalId)])).toEqual([["local", ["a1"]], ["n2", ["r1"]]]);
     expect(groups.idle.map((r) => r.terminalId)).toEqual(["i1", "x1"]);
     expect(groups.offline.map((r) => r.terminalId)).toEqual(["o1"]);
   });
 
-  it("never files a live terminal of a thread in use (open, or in a Space) as idle", () => {
-    const row = { threadId: "t-open", terminalId: "n1", label: "n1", cwd: "/", live: true };
-    expect(groupTerminalRows([row], machine, new Set()).idle).toEqual([row]);
-    expect(groupTerminalRows([row], machine, new Set(["t-open"])).hosts[0]?.rows).toEqual([row]);
+  it("files a row where the classifier says", () => {
+    const row = { threadId: "t-open", terminalId: "n1", label: "n1", cwd: "/", live: true, shell: null, hostTitle: "" };
+    expect(groupTerminalRows([row], machine, classify(new Set())).idle).toEqual([row]);
+    expect(groupTerminalRows([row], machine, classify(new Set(["t-open"]))).hosts[0]?.rows).toEqual([row]);
   });
 });
 

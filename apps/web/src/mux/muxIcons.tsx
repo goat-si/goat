@@ -17,3 +17,16 @@ export function ChevronGlyph({ open, size = 12 }: { readonly open: boolean; read
   return <svg aria-hidden="true" width={size} height={size} viewBox="0 0 12 12" {...base} style={{ transform: open ? "rotate(90deg)" : undefined }}><path d="M4.5 2.5L8 6l-3.5 3.5" /></svg>;
 }
 
+export function PencilGlyph({ size = 12 }: { readonly size?: number }) {
+  return <svg aria-hidden="true" width={size} height={size} viewBox="0 0 12 12" {...base}><path d="M2 10l.6-2.4L8 2.2a1.1 1.1 0 0 1 1.6 0l.2.2a1.1 1.1 0 0 1 0 1.6L4.4 9.4z" /></svg>;
+}
+
+export function BellGlyph({ muted, size = 12 }: { readonly muted: boolean; readonly size?: number }) {
+  return (
+    <svg aria-hidden="true" width={size} height={size} viewBox="0 0 12 12" {...base}>
+      <path d="M3 8.5V5.5a3 3 0 0 1 6 0v3l.8 1H2.2z" /><path d="M5 10.5h2" />
+      {muted ? <path d="M1.5 1.5l9 9" /> : null}
+    </svg>
+  );
+}
+
