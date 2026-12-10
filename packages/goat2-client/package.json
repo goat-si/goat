@@ -52,6 +52,10 @@
       "types": "./src/appState/remoteLiveAccess.ts",
       "import": "./src/appState/remoteLiveAccess.ts"
     },
+    "./pool-brain": {
+      "types": "./src/appState/poolBrain.ts",
+      "import": "./src/appState/poolBrain.ts"
+    },
     "./memory": {
       "types": "./src/appState/memoryMethods.ts",
       "import": "./src/appState/memoryMethods.ts"
