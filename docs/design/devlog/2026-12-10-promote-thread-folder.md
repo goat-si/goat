@@ -40,4 +40,15 @@ roots serve `thread.send_attachments` and remote artifact pulls, which had the s
 - Unit: `agent_files_tests.rs` `host_owned_entries_of_a_thread_folder`,
   `a_thread_folder_root_is_one_thread_and_never_its_host_state`. Its linked sibling case caught the
   first draft, which accepted any direct child of `threads/`.
-- Gate results and review rounds: see the PR.
+- Gate (Linux, lidge, 2026-12-10, at the final head): `cargo test` goat2-host-assets `agent_files`,
+  goat2-host-mcp-catalog, goat2-host-ports, goat2-host `artifacts_mcp` / `core_behaviour` (312) /
+  `remote_dispatch_pen2` (120); `cargo clippy --tests -D warnings` on the touched crates;
+  `cargo check --workspace --all-targets --locked`; `cargo fmt --all --check`; `pnpm check:ratchets`;
+  `scripts/v1-lift.py --check`; `check-discipline.ts`; `mcp-catalog-codegen.ts` in sync.
+- NOT RUN: Windows cross-lint and macOS locally (no Windows target on lidge; toolchains are owner-only).
+  The PR's Fast Windows Rust check (`cargo xwin check`) compiles the touched crates.
+- Review (Codex gpt-6.1-terra xhigh): C-Gate PASS (P2s fixed: catalog text, code assertion). A-Gate r1
+  P1 case-folded thread folder name (fixed: exact bytes); P1 directory swap and hard links withdrawn in
+  r2 (they need a process that can already write into `threads/` and could copy the file instead; no
+  path-only peer can make them; uploads publish blobs by hard link). A-Gate r2 P1: the case-alias test
+  panicked on case-insensitive macOS volumes (fixed: it runs only where the link can exist).

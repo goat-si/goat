@@ -226,10 +226,13 @@ fn a_thread_folder_root_is_one_thread_and_never_its_host_state() {
         let away = threads.join("t4");
         std::os::unix::fs::symlink(&outside, &away).unwrap();
         assert!(hold(&[(&away, kind())]).is_empty());
-        // A link spelled like the sibling in another case (case-insensitive file systems match it).
+        // A link spelled like the sibling in another case. Only a case-sensitive volume can hold
+        // both names (on a case-insensitive one `T2` is `t2` itself and the link cannot exist).
         let upper = threads.join("T2");
-        std::os::unix::fs::symlink(&other, &upper).unwrap();
-        assert!(hold(&[(&upper, kind())]).is_empty());
+        match std::os::unix::fs::symlink(&other, &upper) {
+            Ok(()) => assert!(hold(&[(&upper, kind())]).is_empty()),
+            Err(e) => assert_eq!(e.kind(), std::io::ErrorKind::AlreadyExists, "{e}"),
+        }
     }
 }
 
