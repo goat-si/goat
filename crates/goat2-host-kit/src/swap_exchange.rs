@@ -40,29 +40,29 @@ mod unix_impl {
 
     #[derive(Clone, Debug, PartialEq, Eq)]
     struct StatStamp {
-        dev: u64,
-        ino: u64,
-        size: i64,
-        mode: u32,
-        uid: u32,
-        mtime_sec: i64,
-        mtime_nsec: i64,
-        ctime_sec: i64,
-        ctime_nsec: i64,
+        dev: libc::dev_t,
+        ino: libc::ino_t,
+        size: libc::off_t,
+        mode: libc::mode_t,
+        uid: libc::uid_t,
+        mtime_sec: libc::time_t,
+        mtime_nsec: libc::c_long,
+        ctime_sec: libc::time_t,
+        ctime_nsec: libc::c_long,
     }
 
     impl StatStamp {
         fn from_stat(st: &libc::stat) -> Self {
             Self {
-                dev: u64::try_from(st.st_dev).unwrap_or(0),
-                ino: u64::from(st.st_ino),
-                size: i64::from(st.st_size),
-                mode: u32::from(st.st_mode),
-                uid: u32::from(st.st_uid),
-                mtime_sec: i64::from(st.st_mtime),
-                mtime_nsec: i64::from(st.st_mtime_nsec),
-                ctime_sec: i64::from(st.st_ctime),
-                ctime_nsec: i64::from(st.st_ctime_nsec),
+                dev: st.st_dev,
+                ino: st.st_ino,
+                size: st.st_size,
+                mode: st.st_mode,
+                uid: st.st_uid,
+                mtime_sec: st.st_mtime,
+                mtime_nsec: st.st_mtime_nsec,
+                ctime_sec: st.st_ctime,
+                ctime_nsec: st.st_ctime_nsec,
             }
         }
     }
