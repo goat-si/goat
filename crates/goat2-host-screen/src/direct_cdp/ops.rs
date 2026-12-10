@@ -59,7 +59,8 @@ async fn dispatch_core(
             super::ops_live::run(handle, op, request).await
         }
         "logs" => super::ops_logs::run(handle, request).await,
-        // fetch, upload, network, ws_frames, analyze, wait_for_download, export_har, route, unroute,
+        "upload" => super::ops_upload::run(handle, request, upload_roots).await,
+        // fetch, network, ws_frames, analyze, wait_for_download, export_har, route, unroute,
         // human_navigate (the Node helper serves none of the last eight either), fill_* (the fallback
         // port refuses them first): refused before anything happens.
         _ => refused("unsupported_op"),

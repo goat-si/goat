@@ -519,6 +519,7 @@ impl Browser {
                     controller: Controller::Agent,
                     live: Default::default(),
                     logs: Default::default(),
+                    uploads: Default::default(),
                     needs_fresh_observe: false,
                     unknown_effect: false,
                     kept: None,

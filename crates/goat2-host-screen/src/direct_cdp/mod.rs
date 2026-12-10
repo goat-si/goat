@@ -32,6 +32,9 @@ pub(crate) mod ops_logs;
 #[cfg(test)]
 mod ops_logs_tests;
 pub(crate) mod ops_nav;
+pub(crate) mod ops_upload;
+#[cfg(test)]
+mod ops_upload_tests;
 pub(crate) mod ops_wait;
 pub(crate) mod outcome;
 pub(crate) mod pierce;

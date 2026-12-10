@@ -68,6 +68,8 @@ pub(crate) struct TabEntry {
     pub(crate) live: super::ops_live::LiveState,
     /// Console messages, exceptions and failed requests, redacted when read (ops_logs.rs).
     pub(crate) logs: super::ops_logs::LogBuffer,
+    /// Private copies of uploaded files the page may still read, removed with the tab (ops_upload.rs).
+    pub(crate) uploads: super::ops_upload::TabUploads,
     pub(crate) needs_fresh_observe: bool,
     pub(crate) unknown_effect: bool,
     pub(crate) kept: Option<Option<String>>,
