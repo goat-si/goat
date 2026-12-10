@@ -1,0 +1,170 @@
+// Bot Home Overview > Primary computer (W2-Pool Step 3): which desktop answers for the Pool's main bot now, and the primary
+// computer the owner picks (pool_primary_set) or Auto (the main bot's computer). A pick asks for confirmation, shows
+// Switching while the Pool's record takes it, says what it did with a way to switch back, and shows the host's reason
+// with Try again when it fails. Drawn only while host_status.poolBrain is present (the Pool switch on, this machine in a
+// Pool), so with the Pool off the Overview is unchanged.
+import { useId, useState } from "react";
+import type { FleetSnapshot, PoolBrainStatus } from "@goat2/contracts-rs";
+import { useClient } from "../host/HostProvider.tsx";
+import { useFleetFeed } from "../fleet/useFleetFeed.ts";
+import { fillCopy } from "./copy.ts";
+import { poolMachineName, poolPrimaryChoices, setPoolPrimary, usePoolBrain, type PoolPrimaryChoice, type PoolPrimaryOutcome } from "./poolBrain.ts";
+import { usePoolCopy, type PoolCopy } from "./poolCopy.ts";
+import "./botHome.css";
+
+const AUTO = "";
+
+type Phase =
+  | { readonly kind: "idle" }
+  | { readonly kind: "confirm"; readonly target: string | null }
+  | { readonly kind: "pending"; readonly target: string | null; readonly previous: string | null }
+  | { readonly kind: "done"; readonly target: string | null; readonly previous: string | null }
+  | { readonly kind: "error"; readonly target: string | null; readonly previous: string | null; readonly message: string | null };
+
+const TEXT = { color: "var(--goat2-ink)", fontSize: 13, lineHeight: "18px" } as const;
+const MUTED = { color: "var(--goat2-muted)", fontSize: 12, lineHeight: "16px" } as const;
+
+function choiceLabel(choice: PoolPrimaryChoice, copy: PoolCopy): string {
+  if (choice.local) return fillCopy(copy.thisComputer, { name: choice.name });
+  return choice.online ? choice.name : fillCopy(copy.asleep, { name: choice.name });
+}
+
+export interface PoolPrimaryCardProps {
+  readonly brain: PoolBrainStatus;
+  readonly choices: readonly PoolPrimaryChoice[];
+  readonly nameOf: (nodeId: string) => string;
+  readonly onSet: (machine: string | null) => Promise<PoolPrimaryOutcome>;
+}
+
+export function PoolPrimaryCard({ brain, choices, nameOf, onSet }: PoolPrimaryCardProps) {
+  const copy = usePoolCopy();
+  const titleId = useId();
+  const selectId = useId();
+  const [phase, setPhase] = useState<Phase>({ kind: "idle" });
+  const current = brain.primarySet ?? null;
+  const pending = phase.kind === "pending";
+  const nameOrAuto = (target: string | null) => (target === null ? copy.auto : nameOf(target));
+
+  const run = (target: string | null, previous: string | null) => {
+    setPhase({ kind: "pending", target, previous });
+    void onSet(target).then((outcome) =>
+      setPhase(
+        outcome.ok
+          ? { kind: "done", target: outcome.primarySet, previous }
+          : { kind: "error", target, previous, message: outcome.message },
+      ),
+    );
+  };
+
+  // The pick shows while it is asked, sent, refused or just done (host_status catches up a moment later).
+  const selected = phase.kind === "idle" ? current : phase.target;
+  const answering = brain.answering ? nameOf(brain.answering) : null;
+
+  return (
+    <section aria-labelledby={titleId} data-pool-primary="" className="bh-inspector-section">
+      <div className="bh-section-header">
+        <h3 id={titleId} className="bh-section-label">
+          {copy.title}
+        </h3>
+      </div>
+      <div className="bh-group-card" aria-busy={pending || undefined}>
+        <div className="bh-group-row" style={{ gap: 8, minHeight: 36, padding: "7px 12px" }}>
+          <span style={{ ...MUTED, flex: "0 0 auto" }}>{copy.answeringNow}</span>
+          <span data-pool-answering={brain.answering ?? ""} style={{ ...TEXT, flex: "1 1 0%", minWidth: 0, textAlign: "end", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+            {answering ?? copy.answeringNobody}
+          </span>
+        </div>
+        <div className="bh-group-row" data-divider="true" style={{ gap: 8, minHeight: 36, padding: "7px 12px" }}>
+          <label htmlFor={selectId} style={{ ...MUTED, flex: "0 0 auto" }}>
+            {copy.primaryLabel}
+          </label>
+          <select
+            id={selectId}
+            data-pool-primary-select=""
+            aria-label={copy.selectLabel}
+            value={selected ?? AUTO}
+            disabled={pending}
+            onChange={(event) => {
+              const target = event.target.value === AUTO ? null : event.target.value;
+              setPhase(target === current ? { kind: "idle" } : { kind: "confirm", target });
+            }}
+            style={{ ...TEXT, flex: "1 1 0%", minWidth: 0, background: "transparent", border: 0, textAlign: "end", fontFamily: "inherit" }}
+          >
+            <option value={AUTO}>{brain.primary && current === null ? fillCopy(copy.autoNamed, { name: nameOf(brain.primary) }) : copy.auto}</option>
+            {choices.map((choice) => (
+              <option key={choice.nodeId} value={choice.nodeId}>
+                {choiceLabel(choice, copy)}
+              </option>
+            ))}
+          </select>
+        </div>
+        {phase.kind === "confirm" ? (
+          <div className="bh-group-status-bar" data-pool-primary-confirm="" role="group" style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
+            <span style={{ ...TEXT, flex: "1 1 100%" }}>
+              {phase.target === null ? copy.confirmAuto : fillCopy(copy.confirmNamed, { name: nameOf(phase.target) })}
+            </span>
+            <button type="button" className="bh-button" data-pool-primary-confirm-yes="" onClick={() => run(phase.target, current)}>
+              {copy.confirm}
+            </button>
+            <button type="button" className="bh-button" data-variant="quiet" data-pool-primary-cancel="" onClick={() => setPhase({ kind: "idle" })}>
+              {copy.cancel}
+            </button>
+          </div>
+        ) : null}
+        {phase.kind === "pending" ? (
+          <div className="bh-group-status-bar" data-pool-primary-pending="" role="status">
+            {copy.pending}
+          </div>
+        ) : null}
+        {phase.kind === "done" ? (
+          <div className="bh-group-status-bar" data-pool-primary-done="" role="status" style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
+            <span style={{ ...TEXT, flex: "1 1 100%" }}>
+              {phase.target === null ? copy.doneAuto : fillCopy(copy.done, { name: nameOf(phase.target) })}
+            </span>
+            {phase.previous !== phase.target ? (
+              <button type="button" className="bh-button" data-variant="outline" data-pool-primary-switch-back="" onClick={() => run(phase.previous, phase.target)}>
+                {phase.previous === null ? copy.switchBackAuto : fillCopy(copy.switchBack, { name: nameOrAuto(phase.previous) })}
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+        {phase.kind === "error" ? (
+          <div className="bh-group-status-bar" data-pool-primary-error="" role="alert" style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
+            <span style={{ ...TEXT, flex: "1 1 100%" }}>
+              {phase.message ? fillCopy(copy.failed, { reason: phase.message }) : copy.failedNoReason}
+            </span>
+            <button type="button" className="bh-button" data-pool-primary-retry="" onClick={() => run(phase.target, phase.previous)}>
+              {copy.retry}
+            </button>
+            <button type="button" className="bh-button" data-variant="quiet" data-pool-primary-cancel="" onClick={() => setPhase({ kind: "idle" })}>
+              {copy.cancel}
+            </button>
+          </div>
+        ) : null}
+        <div className="bh-group-status-bar" style={MUTED}>
+          {copy.hint}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function HostPoolPrimaryCardBody({ brain }: { readonly brain: PoolBrainStatus }) {
+  const client = useClient();
+  const feed = useFleetFeed();
+  const snapshot: FleetSnapshot | null = feed.snapshot;
+  return (
+    <PoolPrimaryCard
+      brain={brain}
+      choices={poolPrimaryChoices(brain, snapshot)}
+      nameOf={(nodeId) => poolMachineName(snapshot, nodeId)}
+      onSet={(machine) => setPoolPrimary(client, machine)}
+    />
+  );
+}
+
+/** The card on the live host: nothing until the host sends host_status.poolBrain (the Pool off draws nothing). */
+export function HostPoolPrimaryCard() {
+  const brain = usePoolBrain(useClient());
+  return brain ? <HostPoolPrimaryCardBody brain={brain} /> : null;
+}

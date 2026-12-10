@@ -79,6 +79,7 @@ import type { MemoryStatusSnapshot } from "./MemoryStatusSnapshot.ts";
 import type { ModelSelection } from "./ModelSelection.ts";
 import type { OpenCodexSyncResult } from "./OpenCodexSyncResult.ts";
 import type { PhoneInvite } from "./PhoneInvite.ts";
+import type { PoolPrimaryResult } from "./PoolPrimaryResult.ts";
 import type { Project } from "./Project.ts";
 import type { ProjectCloneActionResult } from "./ProjectCloneActionResult.ts";
 import type { ProjectCloneStarted } from "./ProjectCloneStarted.ts";
@@ -155,7 +156,11 @@ fleetRouting?: unknown,
 /**
  * `list_bots`: that machine's bots, archived ones included.
  */
-bots?: Array<BotProfile>, threadLocation?: ThreadLocation, projectCloneStarted?: ProjectCloneStarted, projectCloneAction?: ProjectCloneActionResult, machineNewThreadOptions?: MachineNewThreadOptions, worktreeInventory?: WorktreeInventory, worktreeRemoval?: WorktreeRemoval, storageCleanupReport?: StorageCleanupReport,
+bots?: Array<BotProfile>,
+/**
+ * `pool_primary_set`: the primary computer the Pool's record now names.
+ */
+poolPrimary?: PoolPrimaryResult, threadLocation?: ThreadLocation, projectCloneStarted?: ProjectCloneStarted, projectCloneAction?: ProjectCloneActionResult, machineNewThreadOptions?: MachineNewThreadOptions, worktreeInventory?: WorktreeInventory, worktreeRemoval?: WorktreeRemoval, storageCleanupReport?: StorageCleanupReport,
 /**
  * `run_storage_cleanup` / `respond_worktree_cleanup_preview`: the run this request started
  * or joined (lane WC). Absent when the request started nothing.

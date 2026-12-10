@@ -209,6 +209,7 @@
   "desktop.trayBots": "Боты",
   "desktop.trayEscapeUnavailableWayland": "Глобальная комбинация остановки недоступна в Wayland — используйте «Остановить» в трее",
   "desktop.trayMainBot": "Главный бот",
+  "desktop.trayMainBotOn": "Главный бот · {machine}",
   "desktop.trayMore": "Ещё",
   "desktop.trayNeedsYouOne": "Требуется внимание: {count}",
   "desktop.trayNeedsYouOther": "Требуется внимание: {count}",

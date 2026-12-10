@@ -137,6 +137,9 @@ export abstract class FakeHostForgeCommands extends FakeHostThreadCommands {
       case "identity_read":
         if (this.machineIdentity !== null) return this.ok({ identity: { ...this.machineIdentity } });
         return this.fail("not_available", "Owner and machine names need a real host.");
+      // The Pool's primary computer is kept in the control record of real desktops (W2-Pool Step 3).
+      case "pool_primary_set":
+        return this.fail("not_available", "The Pool's primary computer needs real desktops.");
       case "identity_set":
         if (this.machineIdentity !== null) {
           this.machineIdentity = {

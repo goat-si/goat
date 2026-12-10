@@ -209,6 +209,7 @@
   "desktop.trayBots": "Bots",
   "desktop.trayEscapeUnavailableWayland": "Le raccourci d’arrêt global n’est pas disponible sous Wayland — utilisez Arrêter dans la barre d’état",
   "desktop.trayMainBot": "Bot principal",
+  "desktop.trayMainBotOn": "Bot principal · {machine}",
   "desktop.trayMore": "Plus",
   "desktop.trayNeedsYouOne": "Nécessite votre attention : {count}",
   "desktop.trayNeedsYouOther": "Nécessitent votre attention : {count}",

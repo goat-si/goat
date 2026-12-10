@@ -8562,6 +8562,38 @@
       "type": "object"
     },
     {
+      "additionalProperties": false,
+      "description": "The Pool's primary computer (W2-Pool, only sent while `host_status.poolBrain`): `machine` names the\ndesktop that should answer for the Pool's main bot whenever it is awake; absent sets Auto (the main\nbot's machine). Owner session. Answer: `command_result` with `poolPrimary`; a worker machine is\nrefused. Closed; never echoes input.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "machine": {
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "pool_primary_set",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId"
+      ],
+      "type": "object"
+    },
+    {
       "properties": {
         "clientRequestId": {
           "maxLength": 256,

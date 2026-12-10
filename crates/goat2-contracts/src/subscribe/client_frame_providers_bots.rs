@@ -469,6 +469,28 @@ macro_rules! client_frame_providers_bots {
                 #[schemars(with = "ClosedMachineRef")]
                 machine: Option<crate::MachineRef>,
             },
+            /// The Pool's primary computer (W2-Pool, only sent while `host_status.poolBrain`): `machine` names the
+            /// desktop that should answer for the Pool's main bot whenever it is awake; absent sets Auto (the main
+            /// bot's machine). Owner session. Answer: `command_result` with `poolPrimary`; a worker machine is
+            /// refused. Closed; never echoes input.
+            #[serde(deserialize_with = "closed_pool_primary_set")]
+            #[schemars(extend("additionalProperties" = false))]
+            PoolPrimarySet {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                #[schemars(
+                    with = "String",
+                    length(min = 1, max = 256),
+                    regex(pattern = r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+                )]
+                machine: Option<String>,
+            },
             ListBotProposals {
                 #[serde(deserialize_with = "client_frame_id")]
                 #[schemars(length(min = 1, max = 256))]

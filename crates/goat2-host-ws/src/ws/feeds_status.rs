@@ -427,6 +427,8 @@ pub(super) async fn host_status(
                         bot_tools: host.serves_bot_tools(),
                         // W2-Pool: where the Pool's main bot lives when it is not on this machine.
                         pool_main: value.pool_main.clone(),
+                        // W2-Pool Step 3: who answers for the Pool's main bot, the primary computer, failover.
+                        pool_brain: value.pool_brain.clone(),
                         // Part 10 first run and account menu: identity_read / identity_set.
                         machine_identity: host.serves_machine_identity(),
                         // N10 Dev-to-Nightly/Release import offer (owner sessions: local UI + owner-paired Pen).

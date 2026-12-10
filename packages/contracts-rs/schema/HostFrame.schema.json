@@ -3313,6 +3313,10 @@
           "$ref": "#/$defs/PhoneInvite",
           "description": "Result of create_phone_invite (R-D). Holds the invite secret: local UI socket only, never logged. Absent-only."
         },
+        "poolPrimary": {
+          "$ref": "#/$defs/PoolPrimaryResult",
+          "description": "`pool_primary_set`: the primary computer the Pool's record now names."
+        },
         "project": {
           "$ref": "#/$defs/Project",
           "description": "`update_project`: the updated project; `delete_project`: the deleted one."
@@ -14379,6 +14383,86 @@
       ],
       "type": "object"
     },
+    "PoolBrainStatus": {
+      "additionalProperties": false,
+      "description": "`host_status.poolBrain`: the Pool's brain as this machine's replica of the control record shows it. Sent only\nwhile the Pool switch (`GOAT2_POOL`) is on and this machine is in a Pool with a running control record;\nomitted otherwise, as a host before this field sends. Present means the host answers `pool_primary_set`.",
+      "properties": {
+        "answering": {
+          "description": "The machine that holds the live brain lease and so answers for the main bot now; omitted when none does.",
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+          "type": "string"
+        },
+        "failover": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PoolFailoverNotice"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Set while the primary computer is asleep or offline."
+        },
+        "machine": {
+          "description": "This machine.",
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+          "type": "string"
+        },
+        "primary": {
+          "description": "The primary computer in effect: the one named, else (Auto) the Pool main bot's machine; omitted when\nneither is known yet.",
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+          "type": "string"
+        },
+        "primarySet": {
+          "description": "The primary computer the owner named with `pool_primary_set`; omitted for Auto.",
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "machine"
+      ],
+      "type": "object"
+    },
+    "PoolFailoverNotice": {
+      "additionalProperties": false,
+      "description": "The failover notice (goat2-host-core `bot::pool_brain::failover_notice`, as a status): the primary computer\nis asleep or offline as far as the record shows, and `answeredBy` answers for the main bot meanwhile (none\nwhen no machine that may answer is online). A client words it in its own language and keeps a dismissal under\n`id`, which changes with every new brain lease, so a later failover shows again.",
+      "properties": {
+        "answeredBy": {
+          "description": "The machine answering for the main bot meanwhile; omitted when none does.",
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+          "type": "string"
+        },
+        "id": {
+          "description": "Stable for one failover: the asleep machine and the lease generation.",
+          "maxLength": 300,
+          "minLength": 1,
+          "type": "string"
+        },
+        "sleepingMachine": {
+          "description": "The primary computer that is asleep or offline.",
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "sleepingMachine"
+      ],
+      "type": "object"
+    },
     "PoolMainBot": {
       "additionalProperties": false,
       "description": "The Pool's main bot when it lives on another machine (`host_status.poolMain`, W2-Pool). A\ndesktop that lost the Pool's main claim has no main bot of its own: its Bot home opens this\nbot's conversation on that machine instead (its session thread comes from `list_bots` with\nthat machine). Sent only while the Pool switch is on and the main is elsewhere; omitted\notherwise, as a host before this field sends.",
@@ -14399,6 +14483,19 @@
         "botId",
         "nodeId"
       ],
+      "type": "object"
+    },
+    "PoolPrimaryResult": {
+      "additionalProperties": false,
+      "description": "Result of `pool_primary_set`: the primary computer the record now names; omitted for Auto.",
+      "properties": {
+        "primarySet": {
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+          "type": "string"
+        }
+      },
       "type": "object"
     },
     "PreparationFailureReason": {
@@ -30772,6 +30869,10 @@
         "phones": {
           "$ref": "#/$defs/PhoneCapacity",
           "description": "Present when this host serves phones (R-D): R-E's pairing controls stay Planned without it. Absent-only."
+        },
+        "poolBrain": {
+          "$ref": "#/$defs/PoolBrainStatus",
+          "description": "The Pool's brain as this machine's replica shows it ([crate::PoolBrainStatus]): who answers\nfor the main bot now, the primary computer and the failover notice. Sent while the Pool switch\nis on and this machine is in a Pool with a running control record; then the host also answers\n`pool_primary_set`. Omitted otherwise, as a host before this field sends."
         },
         "poolMain": {
           "$ref": "#/$defs/PoolMainBot",

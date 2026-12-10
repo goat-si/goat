@@ -209,6 +209,7 @@
   "desktop.trayBots": "Bots",
   "desktop.trayEscapeUnavailableWayland": "Global stop shortcut unavailable on Wayland — use tray Stop",
   "desktop.trayMainBot": "Main bot",
+  "desktop.trayMainBotOn": "Main bot · {machine}",
   "desktop.trayMore": "More",
   "desktop.trayNeedsYouOne": "Needs you {count}",
   "desktop.trayNeedsYouOther": "Needs you {count}",
