@@ -15,10 +15,12 @@ import { DEFAULT_SERVER_SETTINGS } from "@goat/contracts";
 import {
   parseMaxDeliveryAge,
   parseWebhookFilterDrafts,
+} from "@goat/client-runtime/scheduled-task-webhook";
+import {
   webhookFilterDrafts,
   webhookFilterDraftsChanged,
   type WebhookFilterDraft,
-} from "@goat/client-runtime/scheduled-task-webhook";
+} from "@goat2/client/scheduled-task-webhook";
 import {
   resolveProjectSettings,
   type LegacyProjectSettingsFields,

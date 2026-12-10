@@ -193,7 +193,6 @@
   "@goat/shared/randomUuid": "packages/v1/shared/src/randomUuid.ts",
   "@goat/shared/schemaJson": "packages/v1/shared/src/schemaJson.ts",
   "@goat/shared/searchRanking": "packages/v1/shared/src/searchRanking.ts",
-  "@goat/shared/semver": "packages/v1/shared/src/semver.ts",
   "@goat/shared/serverSettings": "packages/v1/shared/src/serverSettings.ts",
   "@goat/shared/shell": "packages/v1/shared/src/shell.ts",
   "@goat/shared/sourceControl": "packages/v1/shared/src/sourceControl.ts",

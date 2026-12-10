@@ -4906,6 +4906,7 @@ Lifted files: 1516. Bridges: 244. Externals: 69.
 | packages/client-runtime/src/device/screenshot.ts | ./stream.ts | BRIDGE | packages/client-runtime/src/device/stream.ts |
 | packages/client-runtime/src/device/shapeProfile.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
 | packages/client-runtime/src/diffCount.ts | @goat2/client/diff-count | EXTERNAL | @goat2/client |
+| packages/client-runtime/src/diffFileOrder.ts | @goat2/client/diff-file-order | EXTERNAL | @goat2/client |
 | packages/client-runtime/src/environment/endpoint.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
 | packages/client-runtime/src/environment/endpoint.ts | @goat/shared/advertisedEndpoint | LIFT | packages/shared/src/advertisedEndpoint.ts |
 | packages/client-runtime/src/environment/knownEnvironment.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
@@ -4999,8 +5000,9 @@ Lifted files: 1516. Bridges: 244. Externals: 69.
 | packages/client-runtime/src/operations/projects.ts | ../state/models.ts | LIFT | packages/client-runtime/src/state/models.ts |
 | packages/client-runtime/src/operations/projects.ts | ../sourceControlClients.ts | LIFT | packages/client-runtime/src/sourceControlClients.ts |
 | packages/client-runtime/src/operations/projects.ts | ../sourceControlClients.ts | LIFT | packages/client-runtime/src/sourceControlClients.ts |
+| packages/client-runtime/src/providerInstanceIds.ts | @goat2/client/provider-instance-ids | EXTERNAL | @goat2/client |
 | packages/client-runtime/src/providerUpdateRequiredModels.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
-| packages/client-runtime/src/providerUpdateRequiredModels.ts | @goat/shared/semver | LIFT | packages/shared/src/semver.ts |
+| packages/client-runtime/src/providerUpdateRequiredModels.ts | @goat2/client/provider-update-required-models | EXTERNAL | @goat2/client |
 | packages/client-runtime/src/providerWorkspaceRefreshKey.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
 | packages/client-runtime/src/pullRequestLinkInput.ts | @goat/shared/parseUrl | LIFT | packages/shared/src/parseUrl.ts |
 | packages/client-runtime/src/pullRequestLinkInput.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
@@ -5012,8 +5014,8 @@ Lifted files: 1516. Bridges: 244. Externals: 69.
 | packages/client-runtime/src/pullRequestMarkdown.ts | unified | EXTERNAL | unified |
 | packages/client-runtime/src/pullRequestMarkdown.ts | ./githubEmojiAliases.ts | LIFT | packages/client-runtime/src/githubEmojiAliases.ts |
 | packages/client-runtime/src/pullRequestMarkdown.ts | ./sourceControlClients.ts | LIFT | packages/client-runtime/src/sourceControlClients.ts |
-| packages/client-runtime/src/pullRequestReactions.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
-| packages/client-runtime/src/pullRequestReviewers.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
+| packages/client-runtime/src/pullRequestReactions.ts | @goat2/client/pull-request-reactions | EXTERNAL | @goat2/client |
+| packages/client-runtime/src/pullRequestReviewers.ts | @goat2/client/pull-request-reviewers | EXTERNAL | @goat2/client |
 | packages/client-runtime/src/sourceControlClients.ts | @goat2/client/forge-definitions | EXTERNAL | @goat2/client |
 | packages/client-runtime/src/sourceControlClients.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
 | packages/client-runtime/src/sourceControlClients.ts | @goat2/client/forge-definitions | EXTERNAL | @goat2/client |
@@ -6878,6 +6880,7 @@ Lifted files: 1516. Bridges: 244. Externals: 69.
 | packages/shared/src/git.ts | effect/Result | EXTERNAL | effect |
 | packages/shared/src/git.ts | ./path.ts | LIFT | packages/shared/src/path.ts |
 | packages/shared/src/git.ts | @goat/contracts/legacyT3Names | LIFT | packages/contracts/src/legacyT3Names.ts |
+| packages/shared/src/gitPatchPath.ts | @goat2/client/git-patch-path | EXTERNAL | @goat2/client |
 | packages/shared/src/gitWindowsReads.ts | node:path | EXTERNAL | node:path |
 | packages/shared/src/goatBotNames.ts | @goat2/client/goat-bot-names | EXTERNAL | @goat2/client |
 | packages/shared/src/goatBotNames.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |

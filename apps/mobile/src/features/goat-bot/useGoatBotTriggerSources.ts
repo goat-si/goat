@@ -1,9 +1,9 @@
 import {
-  dedupeProviderSkillsByName,
   resolveProviderSkillsForCwd,
   resolveProviderSlashCommandsForCwd,
   withBuiltInProviderSkills,
 } from "@goat/client-runtime/providerSkills";
+import { dedupeProviderSkillsByName } from "@goat2/client/provider-skills";
 import type { EnvironmentId } from "@goat/contracts";
 import { useMemo } from "react";
 
