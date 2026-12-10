@@ -8,8 +8,6 @@ const flags = createOwnedFlags<boolean>({ notifyClaim: "always", release: { keep
 export const watchGitTextGeneration = (listener: () => void) => flags.subscribe(listener);
 export const gitTextGenerationStatus = (environmentId: string | null): boolean | null =>
   environmentId === null ? null : flags.read(environmentId) ?? null;
-export const gitTextGenerationEnabled = (environmentId: string | null): boolean =>
-  gitTextGenerationStatus(environmentId) === true;
 export function beginGitTextGeneration(environmentId: string, owner: object): void {
   flags.claim(environmentId, owner, false);
 }

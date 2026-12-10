@@ -1127,9 +1127,9 @@ describe("Goat2ThreadState reducers and projectGoat2Thread", () => {
   });
 
   it("records accepted non-cancelled input clientRequestIds on the projection and omits cancelled inputs", async () => {
-    const { clearGoat2ConfirmedClientRequestIdsForTests, hasGoat2ConfirmedClientRequestId } =
+    const { goat2ThreadConfirmations, hasGoat2ConfirmedClientRequestId } =
       await import("@goat2/client/thread-confirmation");
-    clearGoat2ConfirmedClientRequestIdsForTests();
+    goat2ThreadConfirmations.clearForTests();
 
     let state = emptyThreadState("t-confirm");
     state = applyThreadEvent(state, {

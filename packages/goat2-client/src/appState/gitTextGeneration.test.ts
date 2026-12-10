@@ -1,21 +1,21 @@
 import { expect, it } from "vitest";
-import { beginGitTextGeneration, clearGitTextGeneration, gitTextGenerationEnabled, gitTextGenerationStatus, setGitTextGeneration } from "./gitTextGeneration.ts";
+import { beginGitTextGeneration, clearGitTextGeneration, gitTextGenerationStatus, setGitTextGeneration } from "./gitTextGeneration.ts";
 
 it("ignores stale connection events and resets readiness on disconnect", () => {
   const old = {};
   const current = {};
   beginGitTextGeneration("env", old);
   setGitTextGeneration("env", old, true);
-  expect(gitTextGenerationEnabled("env")).toBe(true);
+  expect(gitTextGenerationStatus("env")).toBe(true);
   beginGitTextGeneration("env", current);
-  expect(gitTextGenerationEnabled("env")).toBe(false);
+  expect(gitTextGenerationStatus("env")).toBe(false);
   setGitTextGeneration("env", old, true);
   clearGitTextGeneration("env", old);
-  expect(gitTextGenerationEnabled("env")).toBe(false);
+  expect(gitTextGenerationStatus("env")).toBe(false);
   setGitTextGeneration("env", current, true);
-  expect(gitTextGenerationEnabled("env")).toBe(true);
+  expect(gitTextGenerationStatus("env")).toBe(true);
   clearGitTextGeneration("env", current);
-  expect(gitTextGenerationEnabled("env")).toBe(false);
+  expect(gitTextGenerationStatus("env")).toBe(false);
 });
 
 // Review R1 P2 (wiring): a GOAT 2 environment whose session ended or whose host_status
