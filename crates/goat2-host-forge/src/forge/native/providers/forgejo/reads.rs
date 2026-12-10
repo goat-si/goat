@@ -1,9 +1,114 @@
 //! Forgejo detail and timeline reads.
-use super::super::v1_bridge::{Call, V1Result};
-use super::{ForgejoProvider, api, capabilities, json};
+use super::super::v1_bridge::{Call, ContentsInput, Failure, FailureReason, V1Result};
+use super::{ForgejoProvider, api, branch::encode_component, capabilities, json};
+use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 
 impl ForgejoProvider {
+    /// `getDiffFileContents`, `ForgejoPullRequestProvider.ts:503-539`.
+    pub(super) async fn contents_read(
+        &self,
+        call: &Call,
+        input: &ContentsInput,
+    ) -> V1Result<Value> {
+        let pr = self.get_pull(call, input.number).await?;
+        let parent = if let Some(commit) = &input.commit {
+            let path = format!(
+                "{}/git/commits/{}?files=false&verification=false",
+                Self::repo_path(call),
+                encode_component(commit)
+            );
+            let commit: json::Commit = api::read(&self.pool, call, &path).await?;
+            commit.parents.first().map(|parent| parent.sha.clone())
+        } else {
+            Some(
+                pr.merge_base
+                    .clone()
+                    .filter(|sha| !sha.is_empty())
+                    .unwrap_or(pr.base.sha.clone()),
+            )
+        };
+        let old = if input.change_type == "new" || parent.is_none() {
+            String::new()
+        } else {
+            self.content(
+                call,
+                &call.repository,
+                parent.as_deref().unwrap_or_default(),
+                &input.old_path,
+            )
+            .await?
+        };
+        let new = if input.change_type == "deleted" {
+            String::new()
+        } else {
+            let repository = pr
+                .head
+                .repo
+                .as_ref()
+                .map_or(call.repository.as_str(), |repo| repo.full_name.as_str());
+            self.content(
+                call,
+                repository,
+                input.commit.as_deref().unwrap_or(&pr.head.sha),
+                &input.new_path,
+            )
+            .await?
+        };
+        Ok(json!({"oldContents":old,"newContents":new}))
+    }
+
+    async fn content(
+        &self,
+        call: &Call,
+        repository: &str,
+        reference: &str,
+        path: &str,
+    ) -> V1Result<String> {
+        let mut content_call = call.clone();
+        content_call.repository = repository.to_owned();
+        let path = path
+            .split('/')
+            .map(encode_component)
+            .collect::<Vec<_>>()
+            .join("/");
+        let path = format!(
+            "{}/contents/{}?ref={}",
+            Self::repo_path(&content_call),
+            path,
+            encode_component(reference)
+        );
+        let body: Value = api::read(&self.pool, &content_call, &path).await?;
+        if body.get("encoding").and_then(Value::as_str) != Some("base64") {
+            return Err(Failure::new(FailureReason::Failed).into());
+        }
+        let encoded = body
+            .get("content")
+            .and_then(Value::as_str)
+            .ok_or_else(|| Failure::new(FailureReason::Failed))?;
+        // Match Node's Buffer decoder, which accepts URL-safe symbols and ignores other text.
+        let mut encoded: String = encoded
+            .chars()
+            .take_while(|c| *c != '=')
+            .filter_map(|c| match c {
+                '-' => Some('+'),
+                '_' => Some('/'),
+                'A'..='Z' | 'a'..='z' | '0'..='9' | '+' | '/' => Some(c),
+                _ => None,
+            })
+            .collect();
+        if encoded.len() % 4 == 1 {
+            encoded.pop();
+        }
+        while encoded.len() % 4 != 0 {
+            encoded.push('=');
+        }
+        let bytes = STANDARD
+            .decode(encoded)
+            .map_err(|_| Failure::new(FailureReason::Failed))?;
+        Ok(String::from_utf8_lossy(&bytes).into_owned())
+    }
+
     /// `getPermissions`, `ForgejoPullRequestProvider.ts:240-248`.
     pub(super) async fn permissions(&self, call: &Call, number: u32) -> V1Result<Value> {
         let repo: json::Repository = api::read(&self.pool, call, &Self::repo_path(call)).await?;
@@ -167,6 +272,51 @@ mod tests {
         assert_eq!(activity["commentCount"], 0);
         assert_eq!(activity["commentsTruncated"], false);
         assert_eq!(activity["reactions"], json!([]));
+        server.finish().unwrap();
+    }
+
+    #[tokio::test]
+    async fn contents_read_uses_merge_base_and_head_repository() {
+        let pull = json!({"number":7,"title":"work","body":null,"html_url":"https://example.test/o/r/pulls/7","user":null,"state":"open","merged":false,"head":{"ref":"topic","sha":"head","repo":{"full_name":"fork/r"}},"base":{"ref":"main","sha":"base","repo":null},"merge_base":"common","created_at":"date","updated_at":"date","closed_at":null,"merged_at":null,"labels":null});
+        let server = ReplayServer::start(
+            vec![
+                Exchange::new("GET", "/api/v1/repos/o/r/pulls/7", 200)
+                    .expect_header("authorization", "token fixture-token")
+                    .json(pull),
+                Exchange::new("GET", "/api/v1/repos/o/r/contents/a%20b?ref=common", 200)
+                    .expect_header("authorization", "token fixture-token")
+                    .json(json!({"encoding":"base64","content":"b2xk\n"})),
+                Exchange::new("GET", "/api/v1/repos/fork/r/contents/new?ref=head", 200)
+                    .expect_header("authorization", "token fixture-token")
+                    .json(json!({"encoding":"base64","content":"bmV3"})),
+            ],
+            "fixture-token",
+        )
+        .await;
+        let provider = ForgejoProvider::new(
+            ClientPool::new(ForgeHttpConfig::default()).with_transport(server.origin()),
+        );
+        let call = Call {
+            cwd: "/".into(),
+            host: "example.test".into(),
+            repository: "o/r".into(),
+            origin: server.origin().into(),
+            token: SecretValue::new("fixture-token"),
+            identity: None,
+            fence: None,
+            clock: Clock::default(),
+        };
+        let input = ContentsInput {
+            number: 7,
+            commit: None,
+            change_type: "change".into(),
+            old_path: "a b".into(),
+            new_path: "new".into(),
+        };
+        assert_eq!(
+            provider.contents_read(&call, &input).await.unwrap(),
+            json!({"oldContents":"old","newContents":"new"})
+        );
         server.finish().unwrap();
     }
 }
