@@ -10,7 +10,7 @@ import { scopedThreadKey, scopeThreadRef } from "@goat/client-runtime/environmen
 import { formatFilePathForClipboard } from "./clipboardPath";
 import { ThreadId, type ScopedThreadRef } from "@goat/contracts";
 import { resolvePathLinkTarget } from "../pathLinkTarget";
-import { lazy, Suspense, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useLatestRef } from "../../../../lib/useLatest.ts";
 import type { PreviewSessionSnapshot } from "@goat/contracts";
 import type { PullRequestSummary } from "@goat2/contracts-rs";
@@ -287,31 +287,28 @@ function PresentRightPanel(
   // The thread's terminal registry, for "+" -> Terminal: a new tab gets a host terminal, never a made-up id.
   // Its summaries also name the terminal tabs, as the drawer names its rows (v1 ChatView.tsx:902-910, 4138).
   const { registry: terminals, state: terminalState } = useThreadTerminals(client, hasWorkspace ? props.threadId : null);
-  const terminalLabels = useMemo(() => terminalLabelsOf(terminalState.summaries), [terminalState.summaries]);
+  const terminalLabels = terminalLabelsOf(terminalState.summaries);
   const terminalDrawer = useThreadTerminalDrawer(props.threadId, props.cwd);
   const keybindings = useResolvedKeybindings();
-  const terminalShortcutLabels = useMemo(() => ({
+  const terminalShortcutLabels = {
     split: shortcutLabelForCommand(keybindings, "terminal.split") ?? undefined,
     splitVertical: shortcutLabelForCommand(keybindings, "terminal.splitVertical") ?? undefined,
     create: shortcutLabelForCommand(keybindings, "terminal.new") ?? undefined,
     close: shortcutLabelForCommand(keybindings, "terminal.close") ?? undefined,
-  }), [keybindings]);
+  };
   const handleAddTerminalContext = useTerminalContextInserter(props.threadId);
   const activeSurface = state.surfaces.find((surface) => surface.id === state.activeSurfaceId) ?? null;
   // v1 ChatView feeds the tab frame its preview sessions and desktop overlays; GOAT 2's come from the local registry.
   const browser = useGoat2ThreadBrowser(ref);
-  const previewSessions = useMemo(() => {
-    const sessions: Record<string, PreviewSessionSnapshot> = {};
-    for (const tab of Object.values(browser.tabs)) {
-      sessions[tab.tabId] = goat2PreviewSnapshot(
-        ref.threadId,
-        tab,
-        browser.desktopByTabId[tab.tabId] ?? null,
-        browser.viewportByTabId[tab.tabId],
-      );
-    }
-    return sessions;
-  }, [browser, ref.threadId]);
+  const previewSessions: Record<string, PreviewSessionSnapshot> = {};
+  for (const tab of Object.values(browser.tabs)) {
+    previewSessions[tab.tabId] = goat2PreviewSnapshot(
+      ref.threadId,
+      tab,
+      browser.desktopByTabId[tab.tabId] ?? null,
+      browser.viewportByTabId[tab.tabId],
+    );
+  }
   const previewRuntimeTabId = useStableCallback(
     (tabId: string) => resolveGoat2RuntimeTabId(ref, browser.tabs[tabId], goat2RuntimeTabId, tabId) ?? goat2RuntimeTabId(ref, tabId),
   );
@@ -513,13 +510,10 @@ function PresentRightPanel(
         </Popover>
       </div>
     ) : null;
-  const sideChatTabs = useMemo(
-    () => state.surfaces.flatMap((surface) => {
-      const threadId = sideChatThreadId(surface);
-      return threadId === null ? [] : [{ surfaceId: surface.id, threadId }];
-    }),
-    [state.surfaces],
-  );
+  const sideChatTabs = state.surfaces.flatMap((surface) => {
+    const threadId = sideChatThreadId(surface);
+    return threadId === null ? [] : [{ surfaceId: surface.id, threadId }];
+  });
   const unreadSurfaceIds = useSideChatUnread(sideChatTabs, open ? activeSideChat : null, props.sideChatParent?.cards ?? NO_CARDS);
   // The terminal tab runs the drawer's atom commands (write, resize) in the app registry.
   const content = activeSurface === null ? null : activeSurface.kind === "agents" ? (

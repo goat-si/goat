@@ -10,6 +10,7 @@ import { threadKey } from "../../../../host/threadIdentity.ts";
 import type { ConnectionState, Transport } from "../../../../host/transport.ts";
 import type { ClientFrame, HostFrame } from "../../../../host/wire.ts";
 import { V1AgentsDetailsSection } from "./V1AgentsDetailsSection.tsx";
+import { MergeBackControl } from "./MergeBackControl.tsx";
 import { TimelineThreadContext } from "../timeline/threadContext.ts";
 import { createTurnMemoryViewScheduler, timelineMemoryKey, TurnMemoryViewContext, UserMessageTurnMemory } from "../../components/chat/TurnMemoryDetails.tsx";
 import type { TimelineRow } from "../../../components/chat/timelineRowContext.ts";
@@ -140,5 +141,45 @@ it("merges and returns to the remote origin even when local ids collide", async 
     if (!sent || sent.type !== "merge_back") throw new Error("missing merge");
     await act(async () => { transport.emit({ type: "command_result", reqId: sent.reqId, ok: true } as HostFrame); });
     expect(onOpenThread).toHaveBeenCalledWith(threadKey("origin", machine));
+  } finally { act(() => root.unmount()); container.remove(); client.close(); }
+});
+it("clears an uncertain merge on every row of the fork once a retry from one row succeeds", async () => {
+  const transport = new RecordingTransport();
+  const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+  const card = { ...blankCard("fork", "user", "Fork", "2026-12-01T00:00:00Z", { model: "m", cwd: "/" }), forkedFrom: { threadId: "origin", seq: 1, runId: null } };
+  const onOpen = vi.fn();
+  const container = document.createElement("div"); document.body.append(container);
+  const root = createRoot(container);
+  const mergeButton = (row: string) => [...container.querySelectorAll(`[data-row="${row}"] button`)].find((item) => item.textContent?.includes("Merge back"));
+  const isDisabled = (row: string) => mergeButton(row)?.matches(":disabled, [aria-disabled=true]");
+  try {
+    act(() => { client.watchThread("fork"); });
+    const sub = transport.sent.find((f) => f.type === "subscribe_thread");
+    if (!sub || sub.type !== "subscribe_thread") throw new Error("missing thread subscription");
+    act(() => {
+      transport.emit({ type: "thread_event", subId: sub.subId, threadId: "fork", line: { v: 1, seq: 1, at: "2026-12-01T00:00:00Z", type: "run.finished", runId: "run-1", outcome: "completed" } } as HostFrame);
+      transport.emit({ type: "thread_caught_up", subId: sub.subId, threadId: "fork", cursor: { epoch: "e1", seq: 1 } } as HostFrame);
+      root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
+        <div data-row="a"><MergeBackControl threadId="fork" card={card} onOpen={onOpen} /></div>
+        <div data-row="b"><MergeBackControl threadId="fork" card={card} onOpen={onOpen} /></div>
+      </HostProvider>);
+    });
+    await act(async () => { (mergeButton("a") as HTMLElement).click(); });
+    const sent = transport.sent.find((f) => f.type === "merge_back");
+    if (!sent || sent.type !== "merge_back") throw new Error("missing merge");
+    await act(async () => { transport.emit({ type: "command_result", reqId: sent.reqId, ok: false, error: { code: "unknown_outcome", reason: "no_answer", message: "May have completed", retryable: false } } as HostFrame); });
+    // A newer run starts: only the uncertain request keeps merge back available, on both rows.
+    act(() => { transport.emit({ type: "thread_event", subId: sub.subId, threadId: "fork", line: { v: 1, seq: 2, at: "2026-12-01T00:01:00Z", type: "run.started", runId: "run-2" } } as HostFrame); });
+    expect(isDisabled("a")).toBe(false);
+    expect(isDisabled("b")).toBe(false);
+    await act(async () => { (mergeButton("a") as HTMLElement).click(); });
+    const retry = transport.sent.filter((f) => f.type === "merge_back").at(-1);
+    expect(retry).toMatchObject({ clientRequestId: sent.clientRequestId });
+    if (!retry || retry.type !== "merge_back") throw new Error("missing retry");
+    await act(async () => { transport.emit({ type: "command_result", reqId: retry.reqId, ok: true } as HostFrame); });
+    expect(onOpen).toHaveBeenCalledWith("origin");
+    // Row b changed no state of its own: it learns that the request settled from the uncertain-merge store.
+    expect(isDisabled("a")).toBe(true);
+    expect(isDisabled("b")).toBe(true);
   } finally { act(() => root.unmount()); container.remove(); client.close(); }
 });

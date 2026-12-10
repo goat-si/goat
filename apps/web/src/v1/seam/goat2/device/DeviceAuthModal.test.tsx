@@ -778,3 +778,35 @@ describe("DeviceRuntimeAuthCard", () => {
     container.remove();
   });
 });
+it("points the setup guide at the Korean page when the document language changes while the modal is open", async () => {
+  globalThis.fetch = vi.fn(async (input: RequestInfo | URL) =>
+    String(input).endsWith("/api/device/physical-ios/devices") ? Response.json({ devices: [] }) : Response.json(sampleState())) as typeof fetch;
+  const previousLanguage = document.documentElement.lang;
+  document.documentElement.lang = "en";
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => {
+      root.render(
+        <V1Boundary>
+          <AppAtomRegistryProvider>
+            <DeviceAuthModal open onOpenChange={vi.fn()} environmentId={ENV_ID} state={sampleState()} canConfigure />
+          </AppAtomRegistryProvider>
+        </V1Boundary>,
+      );
+    });
+    await vi.waitFor(() => {
+      expect(document.body.querySelector('a[href="https://trygoat.ai/phone/#ios-pairing"]')).not.toBeNull();
+    });
+    // Only the lang attribute changes; the open modal's link follows it.
+    await act(async () => { document.documentElement.lang = "ko"; });
+    await vi.waitFor(() => {
+      expect(document.body.querySelector('a[href="https://trygoat.ai/ko/phone/#ios-pairing"]')).not.toBeNull();
+    });
+  } finally {
+    act(() => root.unmount());
+    container.remove();
+    document.documentElement.lang = previousLanguage;
+  }
+});
