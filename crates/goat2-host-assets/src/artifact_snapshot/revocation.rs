@@ -1,20 +1,23 @@
 //! Fail-closed revocation lists, one file per scope (published, offline) so the two
 //! hierarchies never share state.
 //!
-//! The list is created when its snapshot store is first made ([RevocationStore::init]). After
-//! that, a missing, unreadable or malformed list answers [ArtifactSnapshotErrorCode::RevocationUnavailable]
-//! for every check: a snapshot whose revocation cannot be confirmed absent is not served. Writes
-//! go through a temp file, fsync and rename, and a write never replaces a list it could not read.
+//! A list is created only together with a new store ([RevocationStore::open] with `fresh: true`,
+//! which [super::published::PublishedSnapshotStore::open] and [RevocationStore::open_offline]
+//! decide; there is no public way to recreate one). After that, a missing, unreadable or malformed
+//! list answers [Code::RevocationUnavailable] for every check: a snapshot whose revocation cannot be
+//! confirmed absent is not served. Every read and write holds an OS file lock on `<list>.lock`
+//! (shared for checks, exclusive for changes), so two handles or two processes on one folder never
+//! lose each other's revocations. Writes go through a uniquely named temp file, fsync and rename,
+//! and a write never replaces a list it could not read.
 
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 
 use goat2_contracts::ArtifactSnapshotErrorCode as Code;
 use serde::{Deserialize, Serialize};
 
-use super::{SnapshotError, refuse};
+use super::{SnapshotError, random_hex_128, refuse};
 
 const FORMAT: &str = "goat2.artifact.revocations/1";
 
@@ -56,29 +59,71 @@ pub enum RevocationStatus {
 #[derive(Debug)]
 pub struct RevocationStore {
     path: PathBuf,
-    lock: Mutex<()>,
+}
+
+/// Holds the list's file lock until dropped (closing the file releases it).
+struct ListLock {
+    _file: std::fs::File,
 }
 
 impl RevocationStore {
-    /// The list of `scope` in `dir`. Does not touch the disk.
-    pub fn at(dir: &Path, scope: RevocationScope) -> Self {
-        Self {
+    /// The list of `scope` in `dir`. With `fresh` (the store that owns the list was just made)
+    /// an empty list is created if none exists; otherwise nothing is created and a missing list
+    /// fails every check.
+    pub(crate) fn open(
+        dir: &Path,
+        scope: RevocationScope,
+        fresh: bool,
+    ) -> Result<Self, SnapshotError> {
+        let store = Self {
             path: dir.join(scope.file_name()),
-            lock: Mutex::new(()),
+        };
+        if fresh {
+            let _lock = store.lock(true)?;
+            if !store.path.exists() {
+                store.write(&RevocationFile {
+                    format: FORMAT.into(),
+                    ..Default::default()
+                })?;
+            }
         }
+        Ok(store)
     }
 
-    /// Creates an empty list when none exists yet (the snapshot store is new). An existing list,
-    /// readable or not, is left as it is.
-    pub fn init(&self) -> Result<(), SnapshotError> {
-        let _guard = self.lock.lock().unwrap_or_else(|p| p.into_inner());
-        if self.path.exists() {
-            return Ok(());
+    /// The offline-snapshot list of one device, kept in `dir` (a folder only this list uses).
+    /// The list is created when the folder is; a folder that exists without its list fails closed.
+    pub fn open_offline(dir: &Path) -> Result<Self, SnapshotError> {
+        let fresh = !dir.exists();
+        std::fs::create_dir_all(dir)
+            .map_err(|_| refuse(Code::IoError, "the revocation folder could not be made"))?;
+        Self::open(dir, RevocationScope::OfflineSnapshot, fresh)
+    }
+
+    fn lock(&self, exclusive: bool) -> Result<ListLock, SnapshotError> {
+        let unavailable = || {
+            refuse(
+                Code::RevocationUnavailable,
+                "the revocation list cannot be locked",
+            )
+        };
+        let dir = self.path.parent().ok_or_else(unavailable)?;
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(dir.join(format!(
+                "{}.lock",
+                self.path.file_name().and_then(|n| n.to_str()).unwrap_or("revocations")
+            )))
+            .map_err(|_| unavailable())?;
+        if exclusive {
+            file.lock()
+        } else {
+            file.lock_shared()
         }
-        self.write(&RevocationFile {
-            format: FORMAT.into(),
-            ..Default::default()
-        })
+        .map_err(|_| unavailable())?;
+        Ok(ListLock { _file: file })
     }
 
     fn read(&self) -> Result<RevocationFile, SnapshotError> {
@@ -103,24 +148,35 @@ impl RevocationStore {
             .path
             .parent()
             .ok_or_else(|| refuse(Code::IoError, "no folder"))?;
-        std::fs::create_dir_all(dir).map_err(io)?;
-        let tmp = self.path.with_extension("json.tmp");
-        {
-            let mut out = std::fs::File::create(&tmp).map_err(io)?;
+        let tmp = self
+            .path
+            .with_extension(format!("json.{}.tmp", random_hex_128()?));
+        let written = (|| {
+            let mut out = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&tmp)
+                .map_err(io)?;
             out.write_all(&bytes).map_err(io)?;
             out.sync_all().map_err(io)?;
+            std::fs::rename(&tmp, &self.path).map_err(io)
+        })();
+        if written.is_err() {
+            let _ = std::fs::remove_file(&tmp);
         }
-        std::fs::rename(&tmp, &self.path).map_err(io)?;
+        written?;
         #[cfg(unix)]
         if let Ok(d) = std::fs::File::open(dir) {
             let _ = d.sync_all();
         }
+        #[cfg(not(unix))]
+        let _ = dir;
         Ok(())
     }
 
     /// Revokes one snapshot for good. Refuses (and changes nothing) when the list cannot be read.
     pub fn revoke(&self, snapshot_id: &str, at_ms: u64) -> Result<(), SnapshotError> {
-        let _guard = self.lock.lock().unwrap_or_else(|p| p.into_inner());
+        let _lock = self.lock(true)?;
         let mut file = self.read()?;
         file.revoked.entry(snapshot_id.to_owned()).or_insert(at_ms);
         self.write(&file)
@@ -128,7 +184,7 @@ impl RevocationStore {
 
     /// Revokes every offline snapshot sealed in an epoch below `epoch` (key rotation).
     pub fn retire_epochs_below(&self, epoch: u32) -> Result<(), SnapshotError> {
-        let _guard = self.lock.lock().unwrap_or_else(|p| p.into_inner());
+        let _lock = self.lock(true)?;
         let mut file = self.read()?;
         file.min_key_epoch = file.min_key_epoch.max(epoch);
         self.write(&file)
@@ -141,7 +197,7 @@ impl RevocationStore {
         snapshot_id: &str,
         key_epoch: u32,
     ) -> Result<RevocationStatus, SnapshotError> {
-        let _guard = self.lock.lock().unwrap_or_else(|p| p.into_inner());
+        let _lock = self.lock(false)?;
         let file = self.read()?;
         if let Some(at_ms) = file.revoked.get(snapshot_id) {
             return Ok(RevocationStatus::Revoked { at_ms: *at_ms });

@@ -210,3 +210,51 @@ describe("ArtifactsBrowser", () => {
   });
 });
 
+
+describe("ArtifactsBrowser races and pins", () => {
+  beforeEach(() => {
+    mocks.kv.clear();
+    for (const fn of [mocks.list, mocks.get, mocks.read, mocks.pin]) fn.mockReset();
+  });
+
+  it("drops a late answer for an artifact that is no longer open", async () => {
+    mocks.list.mockResolvedValue(AsyncResult.success([A, B]));
+    let releaseA: (value: unknown) => void = () => undefined;
+    mocks.get.mockImplementation(({ input }: { input: { artifactId: string } }) =>
+      input.artifactId === "art_a"
+        ? new Promise((resolve) => {
+            releaseA = resolve;
+          })
+        : Promise.resolve(AsyncResult.success({ artifact: B, versions: [v(1, false, "art_b")] })),
+    );
+    mocks.read.mockImplementation(async ({ input }: { input: { artifactId: string } }) =>
+      AsyncResult.success({ artifact: input.artifactId === "art_a" ? A : B, version: v(1), text: "text of " + input.artifactId }),
+    );
+    const { host, unmount } = await render(true);
+    await click(q(host, "artifact-row-art_a"));
+    await click(host.querySelector('[aria-label="Back to artifacts"]'));
+    await click(q(host, "artifact-row-art_b"));
+    await act(async () => {
+      releaseA(AsyncResult.success({ artifact: A, versions: [v(2), v(1, true)] }));
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    expect(host.textContent).toContain("Board");
+    expect(host.textContent).not.toContain("Launch plan");
+    expect(mocks.read).not.toHaveBeenCalledWith({ environmentId: ENV, input: { artifactId: "art_a", version: 2 } });
+    unmount();
+  });
+
+  it("moves an artifact to Pinned as soon as a version is pinned here", async () => {
+    mocks.list.mockResolvedValue(AsyncResult.success([A]));
+    mocks.get.mockResolvedValue(AsyncResult.success({ artifact: A, versions: [v(1)] }));
+    mocks.read.mockResolvedValue(AsyncResult.success({ artifact: A, version: v(1), text: "t" }));
+    mocks.pin.mockResolvedValue(AsyncResult.success({ artifact: A, versions: [v(1, true)] }));
+    const { host, unmount } = await render(true);
+    expect(q(host, "artifacts-pinned")).toBeNull();
+    await click(q(host, "artifact-row-art_a"));
+    await click(q(host, "artifact-pin-toggle"));
+    await click(host.querySelector('[aria-label="Back to artifacts"]'));
+    expect(q(host, "artifacts-pinned")?.textContent).toContain("Launch plan");
+    unmount();
+  });
+});

@@ -5,6 +5,7 @@ import * as Option from "effect/Option";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 
 import { connectionAtomRuntime } from "../../connection/runtime";
+import { ARTIFACT_LIST_PAGE, readAllArtifactPages } from "./artifactsModel";
 
 // Durable artifacts on the paired machine (host `artifact_list`, `artifact_get`, `artifact_read_text`,
 // `artifact_set_pinned`), reached through the goat2.artifact* methods of @goat/client-runtime (goat2/session.ts).
@@ -93,16 +94,13 @@ function call(method: string, payload: unknown) {
   });
 }
 
-function asRecordList(value: unknown): ReadonlyArray<ArtifactRecord> {
-  const list = (value as { readonly artifacts?: unknown } | null)?.artifacts;
-  return Array.isArray(list) ? (list as ReadonlyArray<ArtifactRecord>) : [];
-}
-
 export const listArtifactsCommand = createEnvironmentCommand(connectionAtomRuntime, {
   label: "list artifacts",
   execute: Effect.fn("MobileArtifacts.list")(function* (_input: Record<string, never> = {}) {
-    const value = yield* call("goat2.artifactList", { limit: 200 });
-    return asRecordList(value);
+    // Every page, so search and grouping see every artifact on the machine.
+    return yield* readAllArtifactPages((cursor) =>
+      call("goat2.artifactList", { limit: ARTIFACT_LIST_PAGE, ...(cursor !== null ? { cursor } : {}) }),
+    );
   }),
 });
 

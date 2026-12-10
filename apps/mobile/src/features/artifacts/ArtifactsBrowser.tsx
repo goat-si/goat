@@ -28,6 +28,7 @@ import {
   artifactSource,
   artifactSymbol,
   groupArtifacts,
+  hasPinnedVersion,
   pinToggle,
   sandboxDocument,
   selectVersion,
@@ -147,8 +148,22 @@ export function ArtifactsBrowser(props: ArtifactsBrowserProps) {
   );
   const [list, setList] = useState<ListState>({ phase: "loading" });
   const [viewer, setViewer] = useState<ViewerState | null>(null);
+  // Artifacts known to have a pinned version: from the cache when the list loads, then from every
+  // version list read or pin change, so the Pinned group follows a pin made here.
+  const [pinnedIds, setPinnedIds] = useState<ReadonlySet<string>>(() => new Set());
   const listSeq = useRef(0);
   const readSeq = useRef(0);
+  // Bumped by every open and Back: an answer for an artifact no longer on screen is dropped.
+  const openSeq = useRef(0);
+
+  const notePinned = useCallback((detail: ArtifactDetail) => {
+    setPinnedIds((prev) => {
+      const next = new Set(prev);
+      if (hasPinnedVersion(detail)) next.add(detail.artifact.artifactId);
+      else next.delete(detail.artifact.artifactId);
+      return next;
+    });
+  }, []);
 
   const loadList = useCallback(async () => {
     const seq = ++listSeq.current;
@@ -159,6 +174,7 @@ export function ArtifactsBrowser(props: ArtifactsBrowserProps) {
           ? { phase: "error", message: "" }
           : { phase: "ready", records: cached.value, source: artifactSource(false, false, cached) },
       );
+      if (cached !== null) setPinnedIds(cache.pinnedIds(cached.value));
       return;
     }
     setList({ phase: "loading" });
@@ -166,6 +182,7 @@ export function ArtifactsBrowser(props: ArtifactsBrowserProps) {
     if (listSeq.current !== seq) return;
     if (AsyncResult.isSuccess(result)) {
       cache.writeList(result.value, Date.now());
+      setPinnedIds(cache.pinnedIds(result.value));
       setList({ phase: "ready", records: result.value, source: { kind: "live" } });
     } else if (AsyncResult.isFailure(result)) {
       setList(
@@ -173,10 +190,12 @@ export function ArtifactsBrowser(props: ArtifactsBrowserProps) {
           ? { phase: "error", message: failureMessage(result.cause) ?? "" }
           : { phase: "ready", records: cached.value, source: artifactSource(false, false, cached) },
       );
+      if (cached !== null) setPinnedIds(cache.pinnedIds(cached.value));
     }
   }, [cache, props.connected, props.environmentId]);
 
   useEffect(() => {
+    openSeq.current++;
     setViewer(null);
     void loadList();
   }, [loadList]);
@@ -185,8 +204,11 @@ export function ArtifactsBrowser(props: ArtifactsBrowserProps) {
     async (artifact: ArtifactRecord, detail: ArtifactDetail | null, wanted: number | null) => {
       const seq = ++readSeq.current;
       const version = detail === null ? null : selectVersion(detail.versions, wanted);
+      const mine = (prev: ViewerState | null) => prev !== null && prev.artifact.artifactId === artifact.artifactId;
       setViewer((prev) =>
-        prev === null ? prev : { ...prev, detail, version: version?.version ?? null, text: { phase: "loading" } },
+        mine(prev) && prev !== null
+          ? { ...prev, detail, version: version?.version ?? null, text: { phase: "loading" } }
+          : prev,
       );
       const cached = version === null ? null : cache.readText(artifact.artifactId, version.versionId, version.contentSha256);
       let next: TextState = { phase: "unavailable", message: null };
@@ -208,13 +230,14 @@ export function ArtifactsBrowser(props: ArtifactsBrowserProps) {
         next = { phase: "ready", text: cached.value, source: artifactSource(false, false, cached) };
       }
       if (readSeq.current !== seq) return;
-      setViewer((prev) => (prev === null ? prev : { ...prev, text: next }));
+      setViewer((prev) => (mine(prev) && prev !== null ? { ...prev, text: next } : prev));
     },
     [cache, props.connected, props.environmentId],
   );
 
   const openArtifact = useCallback(
     async (artifact: ArtifactRecord) => {
+      const seq = ++openSeq.current;
       const cached = cache.readDetail(artifact.artifactId);
       setViewer({
         artifact,
@@ -231,15 +254,17 @@ export function ArtifactsBrowser(props: ArtifactsBrowserProps) {
           environmentId: props.environmentId,
           input: { artifactId: artifact.artifactId },
         });
+        if (openSeq.current !== seq) return;
         if (AsyncResult.isSuccess(result)) {
           detail = result.value;
           cache.writeDetail(result.value, Date.now());
+          notePinned(result.value);
           setViewer((prev) => (prev === null ? prev : { ...prev, detail: result.value, detailSource: { kind: "live" } }));
         }
       }
       await showVersion(artifact, detail, null);
     },
-    [cache, props.connected, props.environmentId, showVersion],
+    [cache, notePinned, props.connected, props.environmentId, showVersion],
   );
 
   const togglePin = useCallback(
@@ -249,26 +274,29 @@ export function ArtifactsBrowser(props: ArtifactsBrowserProps) {
         environmentId: props.environmentId,
         input: { artifactId: state.artifact.artifactId, version, pinned },
       });
+      const id = state.artifact.artifactId;
       if (AsyncResult.isSuccess(result)) {
+        // The pin happened on the machine whatever is on screen now: keep the cache and groups true.
         cache.writeDetail(result.value, Date.now());
+        notePinned(result.value);
         setViewer((prev) =>
-          prev === null ? prev : { ...prev, detail: result.value, detailSource: { kind: "live" }, pinBusy: false },
+          prev === null || prev.artifact.artifactId !== id
+            ? prev
+            : { ...prev, detail: result.value, detailSource: { kind: "live" }, pinBusy: false },
         );
       } else if (AsyncResult.isFailure(result)) {
         const error = Cause.squash(result.cause);
         const message = isPinLimitError(error)
           ? gt("This artifact already has {max} pinned versions. Unpin one first.", { max: ARTIFACT_MAX_PINNED_VERSIONS })
           : (artifactsErrorMessage(error) ?? gt("Could not change the pin."));
-        setViewer((prev) => (prev === null ? prev : { ...prev, pinBusy: false, pinMessage: message }));
+        setViewer((prev) =>
+          prev === null || prev.artifact.artifactId !== id ? prev : { ...prev, pinBusy: false, pinMessage: message },
+        );
       }
     },
-    [cache, gt, props.environmentId],
+    [cache, gt, notePinned, props.environmentId],
   );
 
-  const pinnedIds = useMemo(
-    () => (list.phase === "ready" ? cache.pinnedIds(list.records) : new Set<string>()),
-    [cache, list],
-  );
   const groups = useMemo(
     () => (list.phase === "ready" ? groupArtifacts(list.records, pinnedIds, props.searchQuery) : null),
     [list, pinnedIds, props.searchQuery],
@@ -285,7 +313,11 @@ export function ArtifactsBrowser(props: ArtifactsBrowserProps) {
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={gt("Back to artifacts")}
-            onPress={() => setViewer(null)}
+            onPress={() => {
+              openSeq.current++;
+              readSeq.current++;
+              setViewer(null);
+            }}
             className="flex-row items-center gap-1.5 py-1 active:opacity-75"
           >
             <SymbolView name="chevron.left" size={14} tintColorClassName="accent-icon" />

@@ -351,8 +351,7 @@ struct Offline {
 
 fn offline_fixture() -> Offline {
     let dir = TempDir::new().unwrap();
-    let revocations = RevocationStore::at(dir.path(), RevocationScope::OfflineSnapshot);
-    revocations.init().unwrap();
+    let revocations = RevocationStore::open_offline(&dir.path().join("offline")).unwrap();
     let key = OwnerDeviceRootKey::from_bytes([9; 32]).device_key("dev_phone", 1);
     Offline {
         _dir: dir,
@@ -530,8 +529,7 @@ fn offline_and_publish_hierarchies_never_share_a_key() {
         "body"
     );
     // The two scopes keep separate revocation lists.
-    let published = RevocationStore::at(o._dir.path(), RevocationScope::Published);
-    published.init().unwrap();
+    let published = RevocationStore::open(o._dir.path(), RevocationScope::Published, true).unwrap();
     published
         .revoke(env.header.snapshot_id.as_str(), 1)
         .unwrap();
@@ -592,5 +590,83 @@ fn resync_keeps_replaces_or_drops() {
         ResyncAction::Drop {
             code: Code::RevocationUnavailable
         }
+    );
+}
+
+#[test]
+fn a_lost_revocation_list_is_never_recreated_for_an_existing_store() {
+    let dir = TempDir::new().unwrap();
+    let folder = dir.path().join("offline");
+    let first = RevocationStore::open_offline(&folder).unwrap();
+    first.revoke("offs_x", 1).unwrap();
+    std::fs::remove_file(first.path()).unwrap();
+    // Reopening the existing folder does not bring back an empty list that would make offs_x live.
+    let again = RevocationStore::open_offline(&folder).unwrap();
+    assert_eq!(
+        again.check("offs_x", 1).unwrap_err().code,
+        Code::RevocationUnavailable
+    );
+    assert!(!again.path().exists());
+    // The published store behaves the same once it holds a snapshots folder.
+    let f = fixture();
+    std::fs::remove_file(f.store.revocations().path()).unwrap();
+    let reopened = PublishedSnapshotStore::open(
+        &f.root,
+        PublishRootKey::from_bytes([7; 32]).signing_key(),
+        Arc::new(|| 1_000),
+    )
+    .unwrap();
+    assert!(!reopened.revocations().path().exists());
+}
+
+#[test]
+fn concurrent_revokes_from_separate_handles_are_all_kept() {
+    let dir = TempDir::new().unwrap();
+    let folder = dir.path().join("offline");
+    RevocationStore::open_offline(&folder).unwrap();
+    let workers: Vec<_> = (0..4)
+        .map(|w| {
+            let folder = folder.clone();
+            std::thread::spawn(move || {
+                let handle = RevocationStore::open_offline(&folder).unwrap();
+                for i in 0..25 {
+                    handle.revoke(&format!("offs_{w}_{i}"), 1).unwrap();
+                }
+            })
+        })
+        .collect();
+    for w in workers {
+        w.join().unwrap();
+    }
+    let reader = RevocationStore::open_offline(&folder).unwrap();
+    for w in 0..4 {
+        for i in 0..25 {
+            assert!(
+                matches!(
+                    reader.check(&format!("offs_{w}_{i}"), 1).unwrap(),
+                    super::revocation::RevocationStatus::Revoked { .. }
+                ),
+                "offs_{w}_{i} was lost"
+            );
+        }
+    }
+}
+
+#[test]
+fn every_multiline_secret_is_reported_even_next_to_a_line_secret() {
+    let pem = "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA0Z3VS5JJcds3xfn/ygWyF8PbnGy0AHB7MhgHcTz6sE2I2yPB\naFDrBz9vFqU4yJ4hd7Jtcq1F2kPWm2bW7Qe4kA==\n-----END RSA PRIVATE KEY-----";
+    let text = format!("token = {GITHUB_TOKEN}\n{pem}\n");
+    let result = scan(&text);
+    assert!(
+        !result.published_text.contains("MIIEowIBAAKCAQEA"),
+        "{}",
+        result.published_text
+    );
+    let line_one = result.findings.iter().any(|f| f.line == 1);
+    let pem = result.findings.iter().any(|f| f.line == 0 || f.line >= 2);
+    assert!(
+        line_one && pem,
+        "a secret is not reported: {:?}",
+        result.findings
     );
 }

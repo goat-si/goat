@@ -151,3 +151,33 @@ describe("offline cache", () => {
   });
 });
 
+
+describe("list paging", () => {
+  it("reads every page with the host's page size and stops at the last one", async () => {
+    const { Effect } = await import("effect");
+    const { ARTIFACT_LIST_MAX_PAGES, readAllArtifactPages } = await import("./artifactsModel");
+    const asked: Array<string | null> = [];
+    const pages: Record<string, { artifacts: ArtifactRecord[]; nextCursor?: string }> = {
+      first: { artifacts: [record("a", "A", 1)], nextCursor: "c1" },
+      c1: { artifacts: [record("b", "B", 1)], nextCursor: "c2" },
+      c2: { artifacts: [record("c", "C", 1)] },
+    };
+    const all = await Effect.runPromise(
+      readAllArtifactPages((cursor) => {
+        asked.push(cursor);
+        return Effect.succeed(pages[cursor ?? "first"]);
+      }),
+    );
+    expect(all.map((r) => r.artifactId)).toEqual(["a", "b", "c"]);
+    expect(asked).toEqual([null, "c1", "c2"]);
+    // A host that never ends the list is read at most the store's 2,000 artifacts deep.
+    let calls = 0;
+    await Effect.runPromise(
+      readAllArtifactPages(() => {
+        calls++;
+        return Effect.succeed({ artifacts: [], nextCursor: "again" });
+      }),
+    );
+    expect(calls).toBe(ARTIFACT_LIST_MAX_PAGES);
+  });
+});

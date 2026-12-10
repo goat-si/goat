@@ -403,6 +403,7 @@ async fn run_attempt(
     request: &TextGenerationRequest,
     no_session_persistence: bool,
     managed_mcp_config: bool,
+    require_isolation: bool,
 ) -> Result<AttemptOutput, EngineError> {
     let args = attempt_args(
         settings_path,
@@ -411,6 +412,7 @@ async fn run_attempt(
         no_session_persistence,
         managed_mcp_config,
     );
+    admit_launch(&args, require_isolation)?;
 
     let mut launch = Launch::new(&launch_opts.binary);
     launch.args = args;
@@ -470,8 +472,38 @@ pub async fn generate(
     target: &ProviderTarget,
     request: TextGenerationRequest,
 ) -> Result<Value, EngineError> {
+    generate_with(options, target, request, false).await
+}
+
+/// [goat2_engine_api::EngineFactory::generate_text_isolated] for Claude Code: every attempt's
+/// argument list is checked with [isolation_of_args] right before its process starts.
+pub async fn generate_isolated(
+    options: &ClaudeEngineOptions,
+    target: &ProviderTarget,
+    request: TextGenerationRequest,
+) -> Result<Value, EngineError> {
+    generate_with(options, target, request, true).await
+}
+
+/// Refuses an isolated attempt whose own arguments are not tool-free (a managed MCP config that
+/// appeared after admission, say), before anything starts.
+fn admit_launch(args: &[OsString], require_isolation: bool) -> Result<(), EngineError> {
+    if require_isolation && !isolation_of_args(args).is_tool_free() {
+        return Err(EngineError::Unsupported(
+            "Claude CLI cannot answer without tools on this machine.".into(),
+        ));
+    }
+    Ok(())
+}
+
+async fn generate_with(
+    options: &ClaudeEngineOptions,
+    target: &ProviderTarget,
+    request: TextGenerationRequest,
+    require_isolation: bool,
+) -> Result<Value, EngineError> {
     let timeout = request.timeout;
-    tokio::time::timeout(timeout, run(options, target, request))
+    tokio::time::timeout(timeout, run(options, target, request, require_isolation))
         .await
         .unwrap_or_else(|_| {
             Err(EngineError::Transport(
@@ -484,6 +516,7 @@ async fn run(
     options: &ClaudeEngineOptions,
     target: &ProviderTarget,
     request: TextGenerationRequest,
+    require_isolation: bool,
 ) -> Result<Value, EngineError> {
     let (launch_opts, _) = instance_launch(&options.launch, Some(target));
     let schema_json = serde_json::to_string(&request.output_schema).map_err(|_| {
@@ -513,6 +546,7 @@ async fn run(
         &request,
         true,
         managed_mcp_config,
+        require_isolation,
     )
     .await?;
 
@@ -530,6 +564,7 @@ async fn run(
             &request,
             false,
             managed_mcp_config,
+            require_isolation,
         )
         .await?
     } else {
@@ -580,6 +615,15 @@ mod tests {
 
     #[test]
     fn isolation_reads_tools_and_mcp_flags_off_the_arguments() {
+        // The isolated path refuses at launch time when the launch it would make is not tool-free.
+        let managed = attempt_args(Path::new("s.json"), "{}", &sample_request(), true, true);
+        assert!(matches!(
+            admit_launch(&managed, true),
+            Err(EngineError::Unsupported(_))
+        ));
+        assert!(admit_launch(&managed, false).is_ok());
+        let strict = attempt_args(Path::new("s.json"), "{}", &sample_request(), false, false);
+        assert!(admit_launch(&strict, true).is_ok());
         let words = |w: &[&str]| w.iter().map(OsString::from).collect::<Vec<_>>();
         let with_tools = isolation_of_args(&words(&[
             "-p",

@@ -95,7 +95,13 @@ pub fn scan(text: &str) -> RedactionScan {
         }
     }
     let secrets_out = goat2_secret_redaction::redact_text(text);
-    if secrets_out != text && !findings.iter().any(|f| f.kind == FindingKind::Secret) {
+    // A secret that spans lines (a PEM block) is found only on the whole text: when the whole-text
+    // redaction differs from redacting each line alone, report it too, whatever else was found.
+    let per_line: String = text
+        .split_inclusive('\n')
+        .map(goat2_secret_redaction::redact_text)
+        .collect();
+    if secrets_out != per_line {
         findings.insert(
             0,
             RedactionFinding {
@@ -185,11 +191,10 @@ impl PublishedSnapshotStore {
     ) -> Result<Self, SnapshotError> {
         let snapshots = dir.join("snapshots");
         let fresh = !snapshots.exists();
+        std::fs::create_dir_all(dir).map_err(io)?;
+        // The list is made with the store, before its snapshots folder exists, and never after.
+        let revocations = RevocationStore::open(dir, RevocationScope::Published, fresh)?;
         std::fs::create_dir_all(&snapshots).map_err(io)?;
-        let revocations = RevocationStore::at(dir, RevocationScope::Published);
-        if fresh {
-            revocations.init()?;
-        }
         Ok(Self {
             dir: dir.to_path_buf(),
             signing,

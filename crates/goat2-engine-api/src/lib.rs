@@ -1364,6 +1364,19 @@ pub trait EngineFactory: Send + Sync + 'static {
         None
     }
 
+    /// [Self::generate_text] for the Artifacts AI bridge (P3): the driver derives
+    /// [TextCompletionIsolation] again from the exact launch it is about to make and refuses with
+    /// [EngineError::Unsupported], before starting anything, when that launch is not tool-free (so a
+    /// proof given at admission cannot go stale before the call). Default: unsupported.
+    async fn generate_text_isolated(
+        &self,
+        target: &ProviderTarget,
+        request: TextGenerationRequest,
+    ) -> Result<serde_json::Value, EngineError> {
+        let _ = (target, request);
+        Err(EngineError::Unsupported("generate_text_isolated".into()))
+    }
+
     // Provider sign-in and install (v1 providerAuth.* / providerInstall.*, provider wire). The
     // driver owns the provider-specific steps; the host routes commands, shows the latest state
     // on the provider entry and re-probes after a success. Stream rule for every flow: the

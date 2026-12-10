@@ -108,7 +108,7 @@ impl IsolatedTextCompletion {
             ));
         }
         let answer = factory
-            .generate_text(
+            .generate_text_isolated(
                 target,
                 TextGenerationRequest {
                     thread_id: None,
@@ -121,7 +121,14 @@ impl IsolatedTextCompletion {
                 },
             )
             .await
-            .map_err(|_| refuse(Code::ProviderFailed, "the model did not answer"))?;
+            .map_err(|error| match error {
+                // The driver re-checked the launch it was about to make and it was not tool-free.
+                goat2_engine_api::EngineError::Unsupported(_) => refuse(
+                    Code::ProviderNotIsolated,
+                    "this provider cannot prove it answers without tools",
+                ),
+                _ => refuse(Code::ProviderFailed, "the model did not answer"),
+            })?;
         answer
             .get("text")
             .and_then(Value::as_str)
@@ -142,6 +149,8 @@ mod tests {
     /// A driver that reports a fixed isolation and records whether the model was called.
     struct FakeDriver {
         isolation: Option<TextCompletionIsolation>,
+        /// The launch-time re-check fails (a managed MCP config appeared after admission).
+        refuse_at_launch: bool,
         calls: Mutex<Vec<TextGenerationRequest>>,
     }
 
@@ -156,8 +165,18 @@ mod tests {
         async fn generate_text(
             &self,
             _target: &ProviderTarget,
+            _request: TextGenerationRequest,
+        ) -> Result<Value, EngineError> {
+            panic!("the bridge must call generate_text_isolated");
+        }
+        async fn generate_text_isolated(
+            &self,
+            _target: &ProviderTarget,
             request: TextGenerationRequest,
         ) -> Result<Value, EngineError> {
+            if self.refuse_at_launch {
+                return Err(EngineError::Unsupported("not tool-free now".into()));
+            }
             self.calls.lock().unwrap().push(request);
             Ok(json!({"text": "answer"}))
         }
@@ -172,6 +191,7 @@ mod tests {
     fn driver(isolation: Option<TextCompletionIsolation>) -> FakeDriver {
         FakeDriver {
             isolation,
+            refuse_at_launch: false,
             calls: Mutex::new(Vec::new()),
         }
     }
@@ -326,6 +346,27 @@ mod tests {
             .unwrap_err();
             assert_eq!(err.code, Code::InvalidRequest);
         }
+        assert!(fake.calls.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_launch_that_stops_being_tool_free_after_admission_is_refused() {
+        let fake = FakeDriver {
+            refuse_at_launch: true,
+            ..driver(Some(tool_free()))
+        };
+        let target = target();
+        let err = IsolatedTextCompletion::complete(
+            &AI,
+            CompletionChannel::Live {
+                factory: &fake,
+                target: &target,
+            },
+            request(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, Code::ProviderNotIsolated);
         assert!(fake.calls.lock().unwrap().is_empty());
     }
 }

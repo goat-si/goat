@@ -1,3 +1,5 @@
+import * as Effect from "effect/Effect";
+
 import type { AppSymbolName } from "../../components/ui/AppSymbol";
 import type { ArtifactDetail, ArtifactKind, ArtifactRecord, ArtifactVersionRecord } from "./artifactsClient";
 
@@ -132,5 +134,41 @@ export function artifactSymbol(kind: ArtifactKind): AppSymbolName {
     default:
       return "chevron.left.forwardslash.chevron.right";
   }
+}
+
+
+/** The host's largest list page (goat2-host-store LIST_MAX_LIMIT). */
+export const ARTIFACT_LIST_PAGE = 100;
+/** Most artifacts one host keeps (goat2-contracts ARTIFACT_MAX_ARTIFACTS), so the most pages read. */
+export const ARTIFACT_LIST_MAX_PAGES = 20;
+
+export interface ArtifactListPage {
+  readonly artifacts: ReadonlyArray<ArtifactRecord>;
+  readonly nextCursor: string | null;
+}
+
+export function asListPage(value: unknown): ArtifactListPage {
+  const page = value as { readonly artifacts?: unknown; readonly nextCursor?: unknown } | null;
+  return {
+    artifacts: Array.isArray(page?.artifacts) ? (page.artifacts as ReadonlyArray<ArtifactRecord>) : [],
+    nextCursor: typeof page?.nextCursor === "string" && page.nextCursor.length > 0 ? page.nextCursor : null,
+  };
+}
+
+/** Reads every list page (at most [ARTIFACT_LIST_MAX_PAGES]) through `fetchPage`. */
+export function readAllArtifactPages<E, R>(
+  fetchPage: (cursor: string | null) => Effect.Effect<unknown, E, R>,
+): Effect.Effect<ReadonlyArray<ArtifactRecord>, E, R> {
+  return Effect.gen(function* () {
+    const records: ArtifactRecord[] = [];
+    let cursor: string | null = null;
+    for (let page = 0; page < ARTIFACT_LIST_MAX_PAGES; page++) {
+      const read = asListPage(yield* fetchPage(cursor));
+      records.push(...read.artifacts);
+      cursor = read.nextCursor;
+      if (cursor === null) break;
+    }
+    return records;
+  });
 }
 
