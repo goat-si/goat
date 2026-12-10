@@ -218,6 +218,8 @@ export async function writeLegacySpeechHelperStandIns(stageDir: string): Promise
   await mkdir(join(root, "dist"), { recursive: true });
   await mkdir(join(root, "node_modules"), { recursive: true });
   await writeFile(join(root, "package.json"), '{ "name": "@goat2/speech-helper-retired", "private": true }\n');
+  // A file inside keeps the folder through zip tools that drop empty folders (the old updater requires the folder).
+  await writeFile(join(root, "node_modules", ".retired"), "speech runs in goat2-host --speech-worker\n");
   await writeFile(
     join(root, "dist", "main.js"),
     "// Retired: speech runs in goat2-host --speech-worker. This file only lets hosts from before that accept this update.\n" +

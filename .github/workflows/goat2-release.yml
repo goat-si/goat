@@ -1082,10 +1082,9 @@ jobs:
           GOAT2_HELPER_NODE_LINKER=hoisted bash scripts/stage-engine-helper.sh build/engine-helper-deploy
           GOAT2_HELPER_NODE_LINKER=hoisted bash scripts/stage-forge-helper.sh build/forge-helper-deploy
           if [[ "$PLATFORM" != windows || "$ARCH" != arm64 ]]; then
-            # The native speech engine beside goat2-host (goat2-host --speech-worker); probed later in the installed app.
-            speech_host="target/${RUST_TARGET}/release/goat2-host"
-            [[ "$PLATFORM" != windows ]] || speech_host="${speech_host}.exe"
-            bash scripts/stage-speech-engine.sh build/speech-engine-deploy "$speech_host"
+            # The native speech engine beside goat2-host (goat2-host --speech-worker); probed once the host binaries are
+            # in place (step "Probe the staged speech engine": a prebuilt host is only unpacked later).
+            bash scripts/stage-speech-engine.sh build/speech-engine-deploy
           fi
           GOAT2_HELPER_NODE_LINKER=hoisted bash scripts/stage-browser-helper.sh build/browser-helper-deploy
 
@@ -1162,6 +1161,19 @@ jobs:
           mkdir -p "$bin_dir"
           tar -xf "$host_bin/host-bin.tar" -C "$bin_dir"
           (cd "$bin_dir" && sha256sum -c "$host_bin/SHA256SUMS")
+
+      # The staged speech engine must load through this target's own goat2-host, built here or unpacked above.
+      - name: Probe the staged speech engine
+        if: matrix.platform != 'windows' || matrix.arch != 'arm64'
+        run: |
+          set -euo pipefail
+          speech_host="target/${RUST_TARGET}/release/goat2-host"
+          [[ "$PLATFORM" != windows ]] || speech_host="${speech_host}.exe"
+          probe="$(printf '%s\n' '{"id":1,"kind":"probe"}' | "$speech_host" --speech-worker build/speech-engine-deploy)"
+          if [[ "$probe" != *'"engine":"transcribe-cpp"'* ]]; then
+            echo "::error::the staged speech engine did not load through goat2-host --speech-worker"
+            exit 1
+          fi
 
       # Opt-in Windows Authenticode signing through SignPath Foundation (docs/operations/windows-signpath.md), modeled
       # on lidge-jun/opencodex release.yml. Off unless the repository variable GOAT2_SIGNPATH_ENABLED is 'on' and the
