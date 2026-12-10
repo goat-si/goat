@@ -1,5 +1,6 @@
 // GOAT 2 seam (G23 Item D / Issue #5): adapts verbatim-lifted v1 components/sidebar/destinationRail.logic.ts
-// to GOAT 2's left-rail middle destinations (Activity, Inbox, Usage, Pulls, Memory, Routines, Fleet, Artifacts).
+// to GOAT 2's left-rail middle destinations (Inbox, Usage, Pulls, Memory, Routines, Fleet, Artifacts). The bots'
+// Activity feed joins this list when Part 10 builds it; a saved order that still names "activity" is ignored.
 // Artifacts (GOAT Artifacts P1-D) is GOAT 2's own: v1's lifted logic never knew it, so it is resolved here (shown by
 // default while the host has artifacts) and the verbatim v1 file stays as lifted.
 // Visibility decisions for shared v1 IDs delegate directly to v1's resolveRailItems & setRailItemShown, while
@@ -15,7 +16,6 @@ import {
 } from "../../../components/sidebar/destinationRail.logic.ts";
 
 export const GOAT2_RAIL_DESTINATIONS = [
-  "activity",
   "decisions",
   "usage",
   "pullRequests",
@@ -101,8 +101,8 @@ export function resolveGoat2RailDestinations(
     resolveRailItems(normalized, resolveContext(context)).map((item) => [item.id as string, item.shown]),
   );
   return orderGoat2RailDestinations(normalized.order).map((id) => {
-    if (id === "activity" || id === "scheduled" || id === "fleet") {
-      // Disabled Planned destinations and Fleet (now inside Settings › Fleet) stay off the default rail unless explicitly shown.
+    if (id === "scheduled" || id === "fleet") {
+      // Routines and Fleet (now inside Settings › Fleet) stay off the default rail unless explicitly shown.
       return { id, shown: normalized.shown.includes(id) };
     }
     if (id === "artifacts") {

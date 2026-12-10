@@ -1,8 +1,0 @@
-{
-  "planned.activity": "Лента действий всех ботов",
-  "planned.aria": "Планируется: {what}",
-  "planned.files-archive": "Перечислите, что находится внутри zip-архивов и файлов SQLite.",
-  "planned.files-office": "Предварительный просмотр файлов Word, Excel и PowerPoint",
-  "planned.tooltip": "{what} · пока недоступно",
-  "planned.undecided": "Не определено"
-}

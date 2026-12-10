@@ -17,7 +17,7 @@
       "items": []
     },
     "ts-orphan-exports-and-stubs": {
-      "count": 301,
+      "count": 300,
       "description": "Exported TS declarations no other production file uses (and unused in their own file), and 'not implemented' throws",
       "items": [
         "orphan:apps/desktop/src/app/desktopChannel.ts#DESKTOP_BUILD_CHANNELS",
@@ -150,7 +150,6 @@
         "orphan:apps/web/src/paper/parts/2TLS-3.tsx#ComposerSend",
         "orphan:apps/web/src/paper/parts/FF-1.tsx#NavButtonsCollapsed",
         "orphan:apps/web/src/paper/parts/FF-1.tsx#TopLeftCollapsed",
-        "orphan:apps/web/src/planned/registry.ts#plannedTooltip",
         "orphan:apps/web/src/providers/BotSettings.tsx#BotSettingsMain",
         "orphan:apps/web/src/providers/favorites.ts#__resetFavoritesCacheForTests",
         "orphan:apps/web/src/providers/hostProviderPort.ts#UNSERVED",

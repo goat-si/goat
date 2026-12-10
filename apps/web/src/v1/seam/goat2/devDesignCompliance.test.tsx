@@ -12,7 +12,6 @@ import { AgentDetail } from "../../../agents/AgentDetail.tsx";
 import { AgentListRow } from "../../../agents/AgentListRow.tsx";
 import { AgentsSurface } from "../../../agents/AgentsSurface.tsx";
 import type { AgentEntry, AgentProjection } from "../../../agents/model.ts";
-import { PLANNED } from "../../../planned/registry.ts";
 import { MemoryFileView } from "../../../settings/memory/MemoryFileView.tsx";
 import { MemoryForgetDialog } from "../../../settings/memory/MemoryForgetDialog.tsx";
 import { V1Boundary } from "../V1Boundary.tsx";
@@ -177,11 +176,7 @@ async function flush() {
 }
 
 describe("dev-design compliance", () => {
-  it("contains zero internal slice or lane metacopy in PLANNED and rendered PR surfaces", async () => {
-    for (const entry of Object.values(PLANNED)) {
-      expect(entry.what).not.toMatch(METACOPY_PATTERN);
-    }
-
+  it("contains zero internal slice or lane metacopy in rendered PR surfaces", async () => {
     installForgePort(makeForgePort());
 
     await act(async () => {

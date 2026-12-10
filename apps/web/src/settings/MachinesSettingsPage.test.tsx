@@ -8,7 +8,6 @@ import { HostProvider } from "../host/HostProvider.tsx";
 import type { OutboxEntry } from "../host/outbox.ts";
 import type { ConnectionState, Transport } from "../host/transport.ts";
 import type { ClientFrame, HostFrame } from "../host/wire.ts";
-import { PLANNED } from "../planned/registry.ts";
 import { MachinesSettingsMain, type MachinesSettingsMainProps } from "./MachinesSettingsPage.tsx";
 import { SourceControlSettingsMain } from "./SourceControlSettingsPage.tsx";
 
@@ -279,8 +278,6 @@ describe("Settings › Machines", () => {
 
 
   it("shows no Planned shells: only live controls, and Devices once the host serves a phone list", () => {
-    expect(Object.keys(PLANNED).filter((key) => key.startsWith("machines-"))).toEqual([]);
-
     const { container, emitHostStatusPhones } = mountMachines({
       machines: [makeMachine("local-0", "Studio Box")],
     });

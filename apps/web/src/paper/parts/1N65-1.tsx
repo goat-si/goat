@@ -3,7 +3,7 @@
 import type { ReactNode } from "react";
 
 // @paper-parts-body
-// @paper-parts-segment 101
+// @paper-parts-segment 100
 /** 1N65-1 0.0.2.1.1 */
 export function UpdatingLine({ text }: { text: ReactNode }) {
   return (

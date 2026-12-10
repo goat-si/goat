@@ -1,20 +1,14 @@
 // Seam (lane P3-F): replaces v1 apps/web/src/components/files/BinaryFilePreview.tsx @916b5cc. v1 lists archive
-// entries and SQLite tables in a worker (jszip, sql.js); that viewer is a later P3-F slice, so the panel says it is
-// planned (structure/60_planned.md `files-archive`).
+// entries and SQLite tables in a worker (jszip, sql.js); GOAT 2 has not lifted that viewer, so the panel shows the
+// same "no preview" state as any other format without a viewer and the subheader's Save button opens it elsewhere.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
-import { Planned } from "../../../../planned/Planned.tsx";
-import { PLANNED } from "../../../../planned/registry.ts";
+import { NoFilePreview } from "./NoFilePreview.tsx";
 
-export function BinaryFilePreview(_props: {
+export function BinaryFilePreview(props: {
   readonly src: string;
   readonly name: string;
   readonly kind: "archive" | "sqlite";
   readonly onRetry?: () => void;
 }) {
-  return (
-    <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 px-6 text-center">
-      <Planned id="files-archive" />
-      <p className="max-w-xs text-muted-foreground text-sm">{PLANNED["files-archive"].what}</p>
-    </div>
-  );
+  return <NoFilePreview name={props.name} />;
 }

@@ -4,7 +4,7 @@ import type { ReactNode } from "react";
 import type { El } from "../parts.tsx";
 
 // @paper-parts-body
-// @paper-parts-segment 56
+// @paper-parts-segment 55
 /** FF-1 0.0.0.0 */
 export function TopLeftCollapsed({ lights, nav }: { lights: ReactNode; nav: ReactNode }) {
   return (
@@ -15,7 +15,7 @@ export function TopLeftCollapsed({ lights, nav }: { lights: ReactNode; nav: Reac
   );
 }
 
-// @paper-parts-segment 57
+// @paper-parts-segment 56
 /** FF-1 0.0.0.0.1 */
 export function NavButtonsCollapsed({ toggle, back, forward }: { toggle: El; back: El; forward: El }) {
   return (

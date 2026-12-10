@@ -1,8 +1,0 @@
-{
-  "planned.activity": "What every bot did, as a feed",
-  "planned.aria": "Planned: {what}",
-  "planned.files-archive": "List what is inside zip archives and SQLite files",
-  "planned.files-office": "Preview Word, Excel and PowerPoint files",
-  "planned.tooltip": "{what} · not built yet",
-  "planned.undecided": "Undecided"
-}

@@ -54,7 +54,6 @@ import ns_onboarding from "./ko/onboarding.json";
 import ns_onboardingDiag from "./ko/onboardingDiag.json";
 import ns_outbox from "./ko/outbox.json";
 import ns_passkeys from "./ko/passkeys.json";
-import ns_planned from "./ko/planned.json";
 import ns_prLink from "./ko/prLink.json";
 import ns_prWatch from "./ko/prWatch.json";
 import ns_preview from "./ko/preview.json";
@@ -182,7 +181,6 @@ const catalog = {
   ...ns_onboardingDiag,
   ...ns_outbox,
   ...ns_passkeys,
-  ...ns_planned,
   ...ns_prLink,
   ...ns_prWatch,
   ...ns_preview,

@@ -1,8 +1,0 @@
-{
-  "planned.activity": "모든 봇의 활동을 피드로 보여줘요",
-  "planned.aria": "계획됨: {what}",
-  "planned.files-archive": "zip 압축 파일과 SQLite 파일의 내용 보기",
-  "planned.files-office": "Word, Excel, PowerPoint 파일 미리보기",
-  "planned.tooltip": "{what} · 아직 만들지 않았어요",
-  "planned.undecided": "미정"
-}

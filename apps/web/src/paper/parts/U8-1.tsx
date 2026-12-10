@@ -3,7 +3,7 @@
 import type { El } from "../parts.tsx";
 
 // @paper-parts-body
-// @paper-parts-segment 59
+// @paper-parts-segment 58
 /** U8-1 0.0.1.1.1.0.1.2 */
 export function AsleepCard({ wake, other }: { wake: El; other: El }) {
   return (
