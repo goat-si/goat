@@ -617,3 +617,77 @@ fn terminal_steps_and_refusals_are_checked() {
     f.edit(|v| v["streams"] = simple["streams"].clone());
     f.fails_with("terminal steps need a scenario without streams");
 }
+
+/// An fx fixture copied to a scratch folder, its written-session source renamed to that folder.
+fn fx_fixture() -> Fixture {
+    let f = Fixture::of("fx_simple_turn");
+    let own = format!(
+        "crates/goat2-parity/scenarios/{}/transcripts/fx.ndjson",
+        f.0.file_name().unwrap().to_string_lossy()
+    );
+    f.edit(|v| v["streams"]["fx"]["provenance"]["source"] = own.into());
+    f
+}
+#[test]
+fn a_written_acp_session_naming_itself_loads() {
+    LoadedScenario::load(&fx_fixture().0).unwrap();
+}
+#[test]
+fn a_written_session_must_name_itself() {
+    Fixture::of("fx_simple_turn").fails_with("names itself");
+}
+#[test]
+fn a_written_session_cannot_be_supported_on_v1() {
+    let f = fx_fixture();
+    f.edit(|v| v["targets"]["v1"] = serde_json::json!({"status": "supported"}));
+    f.fails_with("v1 cannot be supported");
+}
+#[test]
+fn a_written_session_cites_what_it_follows() {
+    let f = fx_fixture();
+    f.edit(|v| v["streams"]["fx"]["provenance"]["authored"]["follows"] = serde_json::json!([]));
+    f.fails_with("cites what it follows");
+}
+#[test]
+fn only_acp_sessions_are_written_by_hand() {
+    let f = Fixture::new();
+    f.edit(|v| {
+        v["streams"]["codex"]["provenance"]["authored"] =
+            serde_json::json!({"date": "2026-12-10", "follows": ["x:1"], "reason": "r"});
+    });
+    f.fails_with("only ACP sessions");
+}
+#[test]
+fn an_acp_stream_needs_acp_frames() {
+    // simple_turn's codex recording declared as fx: its header names codex.app-server.
+    let f = Fixture::new();
+    f.edit(|v| v["streams"]["codex"]["engine"] = serde_json::json!({"acp": {"flavor": "fx"}}));
+    f.fails_with("is not acp");
+}
+#[test]
+fn acp_only_checks_are_refused_in_a_codex_recording() {
+    // The fake codex never reads textContains/textExcludes, so it refuses a recording that has
+    // them instead of skipping the check.
+    let path = std::env::temp_dir().join(format!(
+        "goat2-validate-codex-text-{}.ndjson",
+        std::process::id()
+    ));
+    fs::write(
+        &path,
+        concat!(
+            r#"{"type":"transcript_start","provider":"codex","protocol":"codex.app-server","version":"1","scenario":"s"}"#,
+            "\n",
+            r#"{"type":"expect_outbound","frame":{"id":1,"method":"turn/start"},"textExcludes":["search_tool"]}"#,
+            "\n"
+        ),
+    )
+    .unwrap();
+    let refused = goat2_parity::fake_codex::claim_count(&path);
+    let _ = fs::remove_file(&path);
+    assert!(
+        refused
+            .as_ref()
+            .is_err_and(|e| e.contains("ACP recording fields")),
+        "{refused:?}"
+    );
+}

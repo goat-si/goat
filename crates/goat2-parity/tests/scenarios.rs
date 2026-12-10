@@ -16,7 +16,7 @@ fn all_scenarios_load() {
             count += 1;
         }
     }
-    assert_eq!(count, 24);
+    assert_eq!(count, 27);
 }
 #[test]
 fn steer_error_only_outbound_contains_steer() {
@@ -59,7 +59,10 @@ fn pinned_prompts_match_source_when_available() {
         for stream in s.scenario.streams.values() {
             // A session recorded by this crate's v1 runner has no v1 fixture: its source is the
             // recording driver here, and its prompts are checked against the recording itself.
-            let data = if stream.provenance.recorded.is_some() {
+            // A session written for GOAT 2 names itself and is checked the same way.
+            let data = if stream.provenance.authored.is_some() {
+                fs::read(dir.join(&stream.transcript)).unwrap()
+            } else if stream.provenance.recorded.is_some() {
                 let driver = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                     .join("../..")
                     .join(&stream.provenance.source);
@@ -164,8 +167,12 @@ fn pinned_step_prompts_equal_stored_outbound_frame_text() {
                 transcript::parse(&fs::read(dir.join(&stream.transcript)).unwrap()).unwrap()
             {
                 if let Record::ExpectOutbound { frame, .. } = record
-                    && matches!(frame["method"].as_str(), Some("turn/start" | "turn/steer"))
-                    && let Some(inputs) = frame["params"]["input"].as_array()
+                    && let Some(inputs) = match frame["method"].as_str() {
+                        Some("turn/start" | "turn/steer") => frame["params"]["input"].as_array(),
+                        // ACP: the user's text is a block of the prompt (crate::fake_acp).
+                        Some("session/prompt") => frame["params"]["prompt"].as_array(),
+                        _ => None,
+                    }
                 {
                     for input in inputs {
                         if let Some(text) = input["text"].as_str() {

@@ -2,6 +2,39 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "additionalProperties": false,
   "definitions": {
+    "AcpFlavor": {
+      "description": "GOAT 2's built-in ACP providers the runner can stand in for (goat2-host-engines engine/acp/builtin.rs: the program comes from `GOAT2_<FLAVOR>_BIN`). Grok, Antigravity and registry agents follow: Grok's probe opens an ACP session of its own and its launch needs isolated auth slots, so the replay agent cannot stand in for it unchanged.",
+      "enum": [
+        "fx"
+      ],
+      "type": "string"
+    },
+    "Authored": {
+      "additionalProperties": false,
+      "properties": {
+        "date": {
+          "description": "Writing date, `YYYY-MM-DD`.",
+          "type": "string"
+        },
+        "follows": {
+          "description": "Code whose wire behaviour the frames follow (`path:line`), at least one.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "reason": {
+          "description": "Why the session is written by hand and what would replace it.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "date",
+        "follows",
+        "reason"
+      ],
+      "type": "object"
+    },
     "AutoSettleAfter": {
       "anyOf": [
         {
@@ -21,10 +54,35 @@
       "type": "string"
     },
     "Engine": {
-      "enum": [
-        "codex"
-      ],
-      "type": "string"
+      "description": "The engine a stream's recording answers for: `\"codex\"` (Codex app-server frames, replayed by crate::fake_codex) or `{\"acp\": {\"flavor\": ...}}` (ACP logical frames, replayed by crate::fake_acp as that provider's agent).",
+      "oneOf": [
+        {
+          "enum": [
+            "codex"
+          ],
+          "type": "string"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "acp": {
+              "properties": {
+                "flavor": {
+                  "$ref": "#/definitions/AcpFlavor"
+                }
+              },
+              "required": [
+                "flavor"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "acp"
+          ],
+          "type": "object"
+        }
+      ]
     },
     "Expect": {
       "additionalProperties": false,
@@ -906,6 +964,17 @@
     "Provenance": {
       "additionalProperties": false,
       "properties": {
+        "authored": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Authored"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Set for an ACP session written by hand for GOAT 2 while no recording of the provider exists (recording needs a person with the signed-in CLI): `source` then names the transcript itself in this crate, `sourceSha256` equals `sha256`, and no v1 target may claim support for the scenario."
+        },
         "commit": {
           "type": "string"
         },

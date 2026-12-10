@@ -54,3 +54,6 @@ Lane: Part 2 `AcpFlavor` separation and `goat2-parity` local provider coverage. 
 4. Transcripts per provider for the six P2-D scenarios, scrubbed, with provenance; the v1 runner side drives
    `provider-acp` with the same transcript. Recording needs a person with signed-in Grok/Antigravity CLIs; no live
    paid calls run in CI.
+
+2026-12-10: steps 1-3 landed for fx (written sessions, three scenarios):
+[2026-12-10-goat2-parity-acp-replay.md](./2026-12-10-goat2-parity-acp-replay.md).

@@ -96,6 +96,22 @@ or integration test it mirrors. Stored transcript hashes are checked, and the
 source hash is checked against `GOAT_V1_ROOT` when set. Update schemas with
 `GOAT2_PARITY_BLESS=1 cargo test -p goat2-parity --test wire` and review their diff.
 
+ACP streams (format addition of 2026-12-10, `src/fake_acp.rs`): a stream's `engine` is `"codex"` or
+`{"acp": {"flavor": "fx"}}`. An ACP transcript uses the same records with GOAT 1's ACP logical frames
+(`{"kind": "request"|"notification"|"response", "method", "params"?, "result"?, "error"?}`, as
+`packages/v1/provider-acp/test-support/server/scripts/acp-replay-agent.ts` replays them): entries replay
+strictly in order, `"<any>"` matches any value and `<any>` inside a string any text, and each
+`runtime_exit` ends the session one agent process serves. `textContains`/`textExcludes` on an
+`expect_outbound` name strings GOAT's frame must or must not carry in its text (codex recordings refuse
+them). The GOAT 2 runner starts the host with `GOAT2_FX_BIN` pointing at `goat2-parity-fake-acp`, which
+answers fx's probes itself, replays the session and holds the `session/prompt` response (the turn end)
+until the scenario waits for the run to end; `GOAT2_ACP_MCP_BRIDGE` names a bridge path the agent never
+runs. With `GOAT2_PARITY_KEEP_DIR` the run folder keeps `acp/frames-<n>.jsonl`, every frame GOAT sent
+(bearer tokens shown as `Bearer ***`), for writing or fixing a transcript. Until a person records a
+session with a signed-in CLI, an ACP transcript may be written by hand: `provenance.authored {date,
+follows, reason}` with `source` naming the transcript itself and `sourceSha256` equal to `sha256`; no v1
+target may be supported on such a scenario. Grok, Antigravity and registry agents are not driven yet.
+
 Scenario example:
 
 ```json

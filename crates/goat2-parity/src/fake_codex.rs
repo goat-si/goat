@@ -172,8 +172,17 @@ fn sessions(transcript: &Path) -> Result<Sessions, String> {
             Record::ExpectOutbound {
                 mut frame,
                 host_text_contains,
+                text_contains,
+                text_excludes,
                 ..
             } => {
+                // Read by the ACP replay only; a codex recording must not carry checks it skips.
+                if text_contains.is_some() || text_excludes.is_some() {
+                    return Err(
+                        "textContains/textExcludes are ACP recording fields (crate::fake_acp)"
+                            .into(),
+                    );
+                }
                 if let Some(want) = host_text_contains {
                     frame[HOST_TEXT] = json!(want);
                 }
