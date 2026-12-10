@@ -9,6 +9,11 @@ use crate::forge::native::{ForgeAuth, ForgeHttpError, ForgeMethod, ForgeRequest,
 /// client refuses them to keep credentials on the admitted origin. Unfollowable redirects and
 /// oversized responses are v1 `failed`; mutation unknown outcomes remain failures as well.
 fn failure(error: ForgeHttpError) -> V1Error {
+    // An ambiguous mutation outcome must remain a transport failure even if a later read says
+    // the pull request merged; the shared transport never claims the write succeeded.
+    if matches!(error, ForgeHttpError::UnknownOutcome) {
+        return crate::forge::ForgeError::Transport.into();
+    }
     let reason = match error {
         ForgeHttpError::Unauthorized => FailureReason::Unauthenticated,
         ForgeHttpError::Forbidden => FailureReason::Forbidden,

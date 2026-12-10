@@ -109,8 +109,13 @@ impl ForgejoProvider {
                 )
                 .await;
                 if let Err(error) = result {
-                    if !delete || !self.get_pull(call, number).await.is_ok_and(|pr| pr.merged) {
-                        return Err(error);
+                    match error {
+                        super::super::v1_bridge::V1Error::Provider(_) if delete => {
+                            if !self.get_pull(call, number).await.is_ok_and(|pr| pr.merged) {
+                                return Err(error);
+                            }
+                        }
+                        _ => return Err(error),
                     }
                 }
                 Ok(None)
