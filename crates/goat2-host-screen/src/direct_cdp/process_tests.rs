@@ -23,6 +23,7 @@ fn launch_args_force_the_proxy_and_turn_local_dns_off() {
         "--remote-debugging-port=0",
         "--remote-debugging-address=127.0.0.1",
         "--user-data-dir=/p",
+        "--block-new-web-contents",
         "--proxy-server=socks5://127.0.0.1:9",
         "--proxy-bypass-list=<-loopback>",
         "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
@@ -115,10 +116,9 @@ async fn real_browser_launches_answers_and_leaves_no_orphans() {
     {
         for graceful in [true, false] {
             let deadline = Instant::now() + Duration::from_secs(30);
-            let (process, connection, _events) =
-                BrowserProcess::launch(&host_spec, deadline)
-                    .await
-                    .unwrap_or_else(|e| panic!("{e}"));
+            let (process, connection, _events) = BrowserProcess::launch(&host_spec, deadline)
+                .await
+                .unwrap_or_else(|e| panic!("{e}"));
             let version = connection
                 .call(None, "Browser.getVersion", json!({}), deadline)
                 .await
