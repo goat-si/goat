@@ -177,39 +177,93 @@ pub(crate) fn request(method: &str, params: &Value) -> ExtRequest {
     }
 }
 
-pub(crate) fn notification(method: &str, params: &Value) -> Vec<FlavorEvent> {
-    if method != "cursor/update_todos" {
-        return Vec::new();
+/// Most todo entries one session keeps.
+const MAX_TODOS: usize = 200;
+
+/// The todo list of one session, so a `merge: true` update (only the changed todos, by id) is laid
+/// over the last list instead of replacing it.
+#[derive(Debug, Default)]
+pub struct Todos(std::sync::Mutex<Vec<(Option<String>, Value)>>);
+
+/// One todo as an ACP plan entry, or None for a cancelled todo (the helper drops those too,
+/// apps/engine-helper/src/engines/cursor/projection.ts `updateTodos`).
+fn todo_entry(todo: &Value) -> Option<Option<Value>> {
+    let content = text(todo, &["content", "text", "title"]).or_else(|| todo.as_str())?;
+    if content.trim().is_empty() {
+        return None;
     }
-    let Some(todos) = params
+    let status = match text(todo, &["status"]).unwrap_or("pending") {
+        "cancelled" | "canceled" => return Some(None),
+        "completed" | "done" => "completed",
+        "in_progress" | "inProgress" | "running" => "in_progress",
+        _ => "pending",
+    };
+    let priority = match text(todo, &["priority"]).unwrap_or("medium") {
+        "high" => "high",
+        "low" => "low",
+        _ => "medium",
+    };
+    Some(Some(
+        json!({"content":content,"status":status,"priority":priority}),
+    ))
+}
+
+/// Cursor's todo update (`{toolCallId, todos: [{id, content, status}], merge}` from cursor-agent
+/// 2026.09.18 `sendToolExtensionNotification`) as the session's whole todo list.
+fn todo_update(params: &Value, todos: &Todos) -> Vec<FlavorEvent> {
+    let Some(list) = params
         .get("todos")
         .or_else(|| params.get("entries"))
         .and_then(Value::as_array)
     else {
         return Vec::new();
     };
-    let entries: Vec<Value> = todos
-        .iter()
-        .filter_map(|todo| {
-            let content = text(todo, &["content", "text", "title"]).or_else(|| todo.as_str())?;
-            let status = match text(todo, &["status"]).unwrap_or("pending") {
-                "completed" | "done" => "completed",
-                "in_progress" | "inProgress" | "running" => "in_progress",
-                _ => "pending",
-            };
-            let priority = match text(todo, &["priority"]).unwrap_or("medium") {
-                "high" => "high",
-                "low" => "low",
-                _ => "medium",
-            };
-            Some(json!({"content":content,"status":status,"priority":priority}))
-        })
-        .collect();
+    let mut state = todos.0.lock().unwrap_or_else(|e| e.into_inner());
+    if params.get("merge") != Some(&Value::Bool(true)) {
+        state.clear();
+    }
+    for todo in list {
+        let Some(entry) = todo_entry(todo) else {
+            continue;
+        };
+        let id = text(todo, &["id"]).map(str::to_owned);
+        let index = id.as_ref().and_then(|id| {
+            state
+                .iter()
+                .position(|(known, _)| known.as_ref() == Some(id))
+        });
+        match (entry, index) {
+            (Some(entry), Some(index)) => state[index].1 = entry,
+            (Some(entry), None) if state.len() < MAX_TODOS => state.push((id, entry)),
+            (Some(_), None) => {}
+            (None, Some(index)) => {
+                state.remove(index);
+            }
+            (None, None) => {}
+        }
+    }
+    let entries: Vec<Value> = state.iter().map(|(_, entry)| entry.clone()).collect();
     let mut update = json!({"update":{"sessionUpdate":"plan","entries":entries}});
     if let Some(session) = params.get("sessionId") {
         update["sessionId"] = session.clone();
     }
     vec![FlavorEvent::SessionUpdate(update)]
+}
+
+/// cursor-agent sends its todo list as a JSON-RPC request (the ACP SDK's `extMethod`): show it
+/// and answer.
+pub(crate) fn update_todos_request(params: &Value, todos: &Todos) -> ExtRequest {
+    ExtRequest::RespondWithEvents {
+        response: json!({}),
+        events: todo_update(params, todos),
+    }
+}
+
+pub(crate) fn notification(method: &str, params: &Value, todos: &Todos) -> Vec<FlavorEvent> {
+    if method != "cursor/update_todos" {
+        return Vec::new();
+    }
+    todo_update(params, todos)
 }
 
 #[cfg(test)]

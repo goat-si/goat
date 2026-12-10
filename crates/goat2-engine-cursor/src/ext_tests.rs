@@ -117,6 +117,7 @@ fn todos_become_acp_plan() {
     let events = notification(
         "cursor/update_todos",
         &json!({"sessionId":"s", "todos":[{"text":"one", "status":"done"}, {"content":"two", "status":"inProgress", "priority":"high"}]}),
+        &Todos::default(),
     );
     assert_eq!(
         events,
@@ -124,5 +125,57 @@ fn todos_become_acp_plan() {
             json!({"sessionId":"s", "update":{"sessionUpdate":"plan", "entries":[{"content":"one","status":"completed","priority":"medium"},{"content":"two","status":"in_progress","priority":"high"}]}})
         )]
     );
-    assert!(notification("cursor/update_todos", &json!({"todos":false})).is_empty());
+    assert!(
+        notification(
+            "cursor/update_todos",
+            &json!({"todos":false}),
+            &Todos::default()
+        )
+        .is_empty()
+    );
+}
+
+fn plan_of(request: ExtRequest) -> Value {
+    let ExtRequest::RespondWithEvents { response, events } = request else {
+        panic!("not answered with events")
+    };
+    assert_eq!(response, json!({}));
+    match events.as_slice() {
+        [FlavorEvent::SessionUpdate(update)] => update["update"]["entries"].clone(),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// cursor-agent 2026.09.18 sends `cursor/update_todos` as a request (`extMethod`) with no sessionId:
+/// `{toolCallId, todos: [{id, content, status}], merge}`. A merge lays the changed todos over the
+/// last list; a cancelled todo leaves it.
+#[test]
+fn todo_requests_show_the_list_and_merge_by_id() {
+    let todos = Todos::default();
+    let first = json!({"toolCallId":"t1", "merge":false, "todos":[
+        {"id":"1", "content":"Read code", "status":"in_progress"},
+        {"id":"2", "content":"Write tests", "status":"pending"},
+        {"id":"3", "content":"Ship", "status":"pending"}]});
+    assert_eq!(
+        plan_of(update_todos_request(&first, &todos)),
+        json!([{"content":"Read code","status":"in_progress","priority":"medium"},
+            {"content":"Write tests","status":"pending","priority":"medium"},
+            {"content":"Ship","status":"pending","priority":"medium"}])
+    );
+    let merged = json!({"toolCallId":"t2", "merge":true, "todos":[
+        {"id":"1", "content":"Read code", "status":"completed"},
+        {"id":"3", "content":"Ship", "status":"cancelled"},
+        {"id":"4", "content":"Review", "status":"pending"}]});
+    assert_eq!(
+        plan_of(update_todos_request(&merged, &todos)),
+        json!([{"content":"Read code","status":"completed","priority":"medium"},
+            {"content":"Write tests","status":"pending","priority":"medium"},
+            {"content":"Review","status":"pending","priority":"medium"}])
+    );
+    let replaced =
+        json!({"merge":false, "todos":[{"id":"9", "content":"Only", "status":"pending"}]});
+    assert_eq!(
+        plan_of(update_todos_request(&replaced, &todos)),
+        json!([{"content":"Only","status":"pending","priority":"medium"}])
+    );
 }

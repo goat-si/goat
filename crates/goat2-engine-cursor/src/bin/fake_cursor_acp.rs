@@ -268,6 +268,20 @@ other-model - Other model"
                     )?;
                     finish(&id)?;
                 }
+                // cursor-agent 2026.09.18 sends its extension calls as requests (ACP SDK extMethod)
+                // without a sessionId; the prompt finishes once the last one is answered.
+                "todo-requests" => {
+                    pending = Some(id);
+                    emit(
+                        json!({"jsonrpc":"2.0","id":901,"method":"cursor/update_todos","params":{"toolCallId":"todo-1","merge":false,"todos":[{"id":"1","content":"Read code","status":"in_progress"},{"id":"2","content":"Write tests","status":"pending"}]}}),
+                    )?;
+                    emit(
+                        json!({"jsonrpc":"2.0","id":902,"method":"cursor/update_todos","params":{"toolCallId":"todo-2","merge":true,"todos":[{"id":"1","content":"Read code","status":"completed"},{"id":"3","content":"Ship","status":"pending"}]}}),
+                    )?;
+                    emit(
+                        json!({"jsonrpc":"2.0","id":903,"method":"cursor/task","params":{"toolCallId":"task-1","description":"Explore","prompt":"Look around","subagentType":"explore","durationMs":12}}),
+                    )?;
+                }
                 _ => finish(&id)?,
             },
             "session/cancel" => {
@@ -280,6 +294,13 @@ other-model - Other model"
                     finish(&id)?;
                 }
             }
+            "" if id == json!(903) => {
+                if let Some(id) = pending.take() {
+                    finish(&id)?;
+                }
+            }
+            // Answers to the fixture's other requests.
+            "" => {}
             _ if !id.is_null() => reply(&id, json!({}))?,
             _ => {}
         }

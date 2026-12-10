@@ -23,9 +23,7 @@ pub struct CursorFactory {
 impl CursorFactory {
     pub fn new(binary: Option<PathBuf>) -> Self {
         Self {
-            inner: AcpEngineFactory::new(Arc::new(crate::flavor::Cursor {
-                binary_path: binary.clone(),
-            })),
+            inner: AcpEngineFactory::new(Arc::new(crate::flavor::Cursor::new(binary.clone()))),
             auth: crate::auth::CursorAuth::new(),
             binary,
         }

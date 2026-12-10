@@ -11,6 +11,17 @@ use std::path::PathBuf;
 #[derive(Debug, Default)]
 pub struct Cursor {
     pub binary_path: Option<PathBuf>,
+    /// The session's todo list (one flavor per session: [AcpFlavor::with_target]).
+    pub todos: crate::ext::Todos,
+}
+
+impl Cursor {
+    pub fn new(binary_path: Option<PathBuf>) -> Self {
+        Self {
+            binary_path,
+            ..Self::default()
+        }
+    }
 }
 
 impl AcpFlavor for Cursor {
@@ -104,10 +115,23 @@ impl AcpFlavor for Cursor {
         .then(|| "Sign in with Cursor or add CURSOR_API_KEY in provider settings.".into())
     }
     fn ext_request_action(&self, method: &str, params: &Value) -> ExtRequest {
-        crate::ext::request(method, params)
+        match method {
+            "cursor/update_todos" => crate::ext::update_todos_request(params, &self.todos),
+            _ => crate::ext::request(method, params),
+        }
     }
     fn ext_notification(&self, method: &str, params: &Value) -> Vec<FlavorEvent> {
-        crate::ext::notification(method, params)
+        crate::ext::notification(method, params, &self.todos)
+    }
+    /// A fresh flavor for every session the factory starts, so per-session state (the todo list)
+    /// never crosses sessions.
+    fn with_target(
+        &self,
+        _target: &goat2_engine_api::ProviderTarget,
+    ) -> Result<Option<std::sync::Arc<dyn AcpFlavor>>, EngineError> {
+        Ok(Some(std::sync::Arc::new(Self::new(
+            self.binary_path.clone(),
+        ))))
     }
     /// Cursor's MCP calls (`rawInput: {providerIdentifier, toolName, args}`) as the driver's MCP
     /// wrapper, so approvals for GOAT's tools name their tool (crate::mcp_identity).

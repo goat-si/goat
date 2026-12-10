@@ -476,6 +476,13 @@ pub enum ExtRequest {
     Unhandled,
     /// Answer now.
     Respond(Value),
+    /// Apply `events` as if the agent had sent them as notifications, then answer with `response`
+    /// (agents that send their notifications as requests, e.g. cursor-agent's `cursor/update_todos`
+    /// over the ACP SDK's `extMethod`).
+    RespondWithEvents {
+        response: Value,
+        events: Vec<FlavorEvent>,
+    },
     /// Ask the person and keep the request open until they answer (xAI `ask_user_question`,
     /// v1 grok `adapter.ts:200-230`). `answer` builds the reply.
     AskUser {
