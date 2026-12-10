@@ -58,11 +58,34 @@ x desktop/web/hosted = 33 slots, 55 mobile slots).
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `goat2_surface_parity_burndown` | surface parity burndown lane | forks, web wiring, classification, gate fix | see PR (2026-12-11) |
+| `goat2_surface_parity_burndown` | surface parity burndown lane | forks, web wiring, classification, gate fix | pushed head, see the PR (2026-12-11) |
 
 ## Verification Proofs
 
-Pending, filled in at the head that is pushed.
+Observed on 2026-12-11 on this branch merged with `origin/goat2` bba00f340e6 (Node 26.12.1):
+
+- `node scripts/check-surface-parity.ts` -> 0 findings (361 operations x 4 surfaces, 22 tracked:baseline gaps, 6
+  baseline forks, 5 paired domains, 16 vector files); one note, the phone's `watch_thread_pull_request` false credit
+  described above. `node --test scripts/check-surface-parity.test.ts` -> 25 passed (the local-binding test fails
+  without the `entries` change).
+- RED first: dropping the six fork baseline entries gave 6 findings before the code changes; the path identity tests
+  (web, phone), `artifactPins.test.ts`, `forgeCommands.test.ts` (watch routing), `ArtifactViewer.pins.test.tsx`,
+  `storageMeasurement.test.tsx` (module missing; later the double click) and the PR chip watch test (later the checks
+  reload) each failed before their change.
+- `pnpm --filter @goat2/client test` 1227 passed; phone `src/features/files` + `src/features/artifacts` 74 passed;
+  desktop `Downloads.test.ts` 10 passed; web forge seam 298 passed, storage + artifacts + path tests passed.
+- `pnpm -r typecheck`, `pnpm check:ratchets`, `pnpm check:i18n` (9 languages, 0 problems),
+  `python3 scripts/v1-lift.py --check` (0 problems), `node scripts/check-discipline.ts origin/goat2 HEAD` (0 findings).
+- Web screenshots (Playwright against the demo host, scenes `storage-measure` and `pr-watch`, `artifacts`), light and
+  dark: GOAT folders measured, artifact pinned, PR watch on.
+- Review: three rounds with GPT-6.1 Terra at high effort. Round 1: no P0/P1 (P2: bare `C:` on the phone, below).
+  Round 2: one P1 (hosted `measure_storage` dropped without a hosted path), fixed with a test; P2 double click fixed.
+  Round 3: PASS, no P0/P1; its P2 (a slower checks read overwriting a newer live update) is fixed.
+
+NOT RUN: the iOS Simulator / Android emulator check and screenshot for the two `apps/mobile/src` changes (this Mac has
+no Xcode and no Android SDK; `xcrun simctl` is missing). Pre-existing failures on the base, unrelated:
+`apps/web/src/artifacts/artifactShell.test.ts` (`_headers` policy) and `visualizeSecurity.test.ts` (folded turn copy).
+Full CI (`scripts/ci-full.sh`) not dispatched.
 
 ## Open Gaps
 
@@ -71,6 +94,8 @@ Pending, filled in at the head that is pushed.
   `get_machine_new_thread_options`) need session methods in `packages/v1/client-runtime/src/goat2/` (owned by Cut 2B).
 - Bot proposals (`list_bot_proposals`, `resolve_bot_proposal`) have no UI on any surface; the host drops
   `BotProposalChanged` before the wire, so a proposals view would read on open and after each answer.
+- The phone treats a bare `C:` as absolute now (the shared rule; the host's media rule wants a separator after the
+  drive letter). A one-off degenerate link target; aligning `@goat2/client` with the host is a media-path-rules change.
 - Six forks remain: the paste threshold and `utf8ByteLength` in `largePaste.ts` (composer lane), the two
   `resolveAssetUrl` copies (doc viewer lane and `packages/v1`), the paste threshold and per-code-point helper in
   `packages/v1/client-runtime`.
