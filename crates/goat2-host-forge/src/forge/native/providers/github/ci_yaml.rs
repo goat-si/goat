@@ -107,19 +107,14 @@ impl<'a> Parser<'a> {
             return Ok(Node::Scalar(json!(s)));
         }
         self.node(depth)?;
-        if text.starts_with('[') {
-            let inner = text
-                .strip_prefix('[')
-                .and_then(|s| s.strip_suffix(']'))
-                .ok_or(())?;
-            let mut result = Vec::new();
-            if !inner.trim().is_empty() {
-                for item in split_flow(inner)? {
-                    self.node(depth + 1)?;
-                    result.push(scalar(item.trim())?);
-                }
+        if text.starts_with('[') || text.starts_with('{') {
+            let mut nodes = self.nodes;
+            let node = flow(text, depth, &mut nodes)?;
+            self.nodes = nodes;
+            if self.nodes > 4096 {
+                return Err(());
             }
-            return Ok(Node::Seq(result));
+            return Ok(node);
         }
         scalar(text)
     }
@@ -151,7 +146,14 @@ fn strip_comment(s: &str) -> &str {
 fn split_pair(s: &str) -> Result<(&str, &str), ()> {
     let mut quote = '\0';
     let mut escaped = false;
+    let mut depth = 0_usize;
     for (i, c) in s.char_indices() {
+        if quote == '\0' && (c == '[' || c == '{') {
+            depth += 1;
+        }
+        if quote == '\0' && (c == ']' || c == '}') {
+            depth = depth.saturating_sub(1);
+        }
         if quote == '"' && c == '\\' && !escaped {
             escaped = true;
             continue;
@@ -163,18 +165,23 @@ fn split_pair(s: &str) -> Result<(&str, &str), ()> {
                 quote = '\0';
             }
         }
-        if c == ':' && quote == '\0' && s[i + 1..].chars().next().is_none_or(char::is_whitespace) {
+        if c == ':'
+            && quote == '\0'
+            && depth == 0
+            && s[i + 1..].chars().next().is_none_or(char::is_whitespace)
+        {
             return Ok((&s[..i], &s[i + 1..]));
         }
         escaped = false;
     }
     Err(())
 }
-fn split_flow(s: &str) -> Result<Vec<&str>, ()> {
+
+/// The items of a flow collection's inside, split at top-level commas (quotes and nested
+/// collections respected). A trailing comma leaves no empty last item, as in YAML.
+fn flow_items(s: &str) -> Result<Vec<&str>, ()> {
     let mut out = Vec::new();
-    let mut start = 0;
-    let mut quote = '\0';
-    let mut escaped = false;
+    let (mut start, mut depth, mut quote, mut escaped) = (0, 0_usize, '\0', false);
     for (i, c) in s.char_indices() {
         if quote == '"' && c == '\\' && !escaped {
             escaped = true;
@@ -186,18 +193,78 @@ fn split_flow(s: &str) -> Result<Vec<&str>, ()> {
             } else if quote == c {
                 quote = '\0';
             }
-        }
-        if c == ',' && quote == '\0' {
+        } else if quote == '\0' && (c == '[' || c == '{') {
+            depth += 1;
+        } else if quote == '\0' && (c == ']' || c == '}') {
+            depth = depth.checked_sub(1).ok_or(())?;
+        } else if quote == '\0' && depth == 0 && c == ',' {
             out.push(&s[start..i]);
             start = i + 1;
         }
         escaped = false;
     }
-    if quote != '\0' {
+    if quote != '\0' || depth != 0 {
         return Err(());
     }
-    out.push(&s[start..]);
+    if !s[start..].trim().is_empty() {
+        out.push(&s[start..]);
+    }
+    if out.iter().any(|item| item.trim().is_empty()) {
+        return Err(());
+    }
     Ok(out)
+}
+
+/// A one-line flow collection (`[a, b]`, `{a: 1, "b": [x]}`), nested to the helper's depth and
+/// node limits, with unique keys (the helper parses with `uniqueKeys: true`).
+fn flow(text: &str, depth: usize, nodes: &mut usize) -> Result<Node, ()> {
+    *nodes += 1;
+    if depth > 32 || *nodes > 4096 {
+        return Err(());
+    }
+    let text = text.trim();
+    if let Some(inner) = text.strip_prefix('[').and_then(|v| v.strip_suffix(']')) {
+        let mut items = Vec::new();
+        for item in flow_items(inner)? {
+            items.push(flow(item, depth + 1, nodes)?);
+        }
+        return Ok(Node::Seq(items));
+    }
+    if let Some(inner) = text.strip_prefix('{').and_then(|v| v.strip_suffix('}')) {
+        let mut entries: Vec<(String, Node)> = Vec::new();
+        for item in flow_items(inner)? {
+            let item = item.trim();
+            // A quoted key may be followed directly by its colon (JSON style).
+            let (key, value) = match split_pair(item) {
+                Ok(pair) => pair,
+                Err(()) if item.starts_with('"') || item.starts_with('\'') => {
+                    let close = item[1..]
+                        .find(item.chars().next().unwrap_or('"'))
+                        .ok_or(())?
+                        + 1;
+                    let rest = item[close + 1..].trim_start().strip_prefix(':').ok_or(())?;
+                    (&item[..=close], rest)
+                }
+                Err(()) => (item, ""),
+            };
+            let key = parse_key(key)?;
+            if entries.iter().any(|(existing, _)| *existing == key) {
+                return Err(());
+            }
+            let value = value.trim();
+            let node = if value.is_empty() {
+                Node::Null
+            } else {
+                flow(value, depth + 1, nodes)?
+            };
+            entries.push((key, node));
+        }
+        return Ok(Node::Map(entries));
+    }
+    if text.starts_with(['[', '{', ']', '}']) {
+        return Err(());
+    }
+    scalar(text)
 }
 fn parse_key(s: &str) -> Result<String, ()> {
     scalar(s.trim())?.str().map(str::to_owned).ok_or(())
@@ -350,14 +417,14 @@ fn forbidden_syntax(value: &str) -> bool {
         }
         if quote == '\0'
             && (previous.is_whitespace() || "[,".contains(previous))
-            && "&*!{".contains(c)
+            && "&*!".contains(c)
         {
             return true;
         }
-        if quote == '\0' && c == '[' {
+        if quote == '\0' && (c == '[' || c == '{') {
             brackets += 1;
         }
-        if quote == '\0' && c == ']' {
+        if quote == '\0' && (c == ']' || c == '}') {
             let Some(next) = brackets.checked_sub(1) else {
                 return true;
             };
@@ -534,21 +601,17 @@ pub(super) fn parse(source: &str) -> Result<Option<Vec<Value>>, ()> {
             }
             if value.starts_with('|') || value.starts_with('>') {
                 literal_indent = Some(indent);
-            } else if value.starts_with('[') {
-                let inner = value
-                    .strip_prefix('[')
-                    .and_then(|v| v.strip_suffix(']'))
-                    .ok_or(())?;
-                if !inner.trim().is_empty() {
-                    for item in split_flow(inner)? {
-                        scalar(item.trim())?;
-                    }
-                }
+            } else if value.starts_with('[') || value.starts_with('{') {
+                let mut nodes = 0;
+                flow(value, 0, &mut nodes)?;
             } else if !value.is_empty() {
                 scalar(value)?;
             }
         } else if !sequence || forbidden_syntax(mapping) {
             return Err(());
+        } else if mapping.starts_with('[') || mapping.starts_with('{') {
+            let mut nodes = 0;
+            flow(strip_comment(mapping).trim(), 0, &mut nodes)?;
         }
         if text == "---" || text == "..." || text.starts_with('%') {
             return Err(());

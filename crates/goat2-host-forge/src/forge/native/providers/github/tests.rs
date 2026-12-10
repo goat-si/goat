@@ -612,3 +612,27 @@ async fn a_write_cut_by_the_call_deadline_answers_unknown_with_accepted_reruns()
             && !super::wire::is_mutation("pr.watch_fingerprints")
     );
 }
+
+/// Workflow files the helper's `parseDispatchWorkflow` (yaml 1.2, uniqueKeys, strict) was run on
+/// under node; the native subset must give the same answer for each (inputs, not dispatchable, or
+/// refused). Recorded with apps/forge-helper/src/drivers/github-workflow-dispatch.ts.
+#[test]
+fn workflow_inputs_match_the_helper_parser() {
+    type Inputs = Result<Option<Vec<serde_json::Value>>, ()>;
+    let cases: Vec<(&str, Inputs)> = vec![
+        ("on: workflow_dispatch\npermissions: {contents: read}\n", Ok(Some(json!([]).as_array().cloned().unwrap_or_default()))),
+        ("name: x\non:\n  workflow_dispatch: {}\njobs:\n  a: {runs-on: ubuntu-latest, steps: [{run: echo hi}]}\n", Ok(Some(json!([]).as_array().cloned().unwrap_or_default()))),
+        ("on: {workflow_dispatch: {inputs: {env: {type: choice, options: [dev, prod], required: true}}}}\n", Ok(Some(json!([{"name":"env","description":"","type":"choice","required":true,"options":["dev","prod"]}]).as_array().cloned().unwrap_or_default()))),
+        ("on:\n  push: {branches: [main]}\n  workflow_dispatch:\n    inputs:\n      dry: {type: boolean, default: false}\n", Ok(Some(json!([{"name":"dry","description":"","type":"boolean","required":false,"defaultValue":"false"}]).as_array().cloned().unwrap_or_default()))),
+        ("on: [push, workflow_dispatch]\n", Ok(Some(json!([]).as_array().cloned().unwrap_or_default()))),
+        ("on: workflow_dispatch\npermissions: {contents: read, contents: write}\n", Err(())),
+        ("on: {workflow_dispatch: {inputs: {a: {type: string}, a: {type: string}}}}\n", Err(())),
+        ("on: {\"workflow_dispatch\": {\"inputs\": {\"x\": {\"type\": \"number\", \"default\": 3}}}}\n", Ok(Some(json!([{"name":"x","description":"","type":"number","required":false,"defaultValue":"3"}]).as_array().cloned().unwrap_or_default()))),
+        ("on:\n  workflow_dispatch:\n    inputs:\n      e:\n        type: choice\n        options: [a, 'b c', \"d\"]\n", Ok(Some(json!([{"name":"e","description":"","type":"choice","required":false,"options":["a","b c","d"]}]).as_array().cloned().unwrap_or_default()))),
+        ("on: workflow_dispatch\nenv: {A: [1, 2}\n", Err(())),
+        ("on: push\njobs: {a: {steps: [{uses: actions/checkout@v4}]}}\n", Ok(None)),
+    ];
+    for (source, expected) in cases {
+        assert_eq!(super::ci::dispatch_inputs(source), expected, "{source:?}");
+    }
+}
