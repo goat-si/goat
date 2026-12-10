@@ -4,6 +4,8 @@ use serde_json::{Map, Value, json};
 
 use crate::common::items::{ItemBase, item};
 
+pub(super) mod completion;
+
 /// Port of `apps/engine-helper/src/engines/opencode2/project.ts:50-63`.
 pub(super) fn todo_list(
     metadata: &Value,
