@@ -49,7 +49,7 @@ for (const name of names) {
       const i = remaining.findIndex(x => x.request.method === request.method && (x.request.path === 'graphql' ? '/api/graphql' : `/api/v4/${x.request.path}`) === request.path && isDeepStrictEqual(x.request.json, request.json));
       if (i < 0) { const message = `${name}: unexpected request ${JSON.stringify(request)}`; problems.push(message); return {mismatch: message}; }
       const [entry] = remaining.splice(i, 1);
-      recorded.push({ request, response: entry.response });
+      recorded.push({ index: entry.index, request, response: entry.response });
       return entry.response;
     };
     listener = httpServer(async (req, res) => {
@@ -83,7 +83,10 @@ for (const name of names) {
     if (problems.length) throw Error(problems.join('\n'));
     if (!frame.error && !Object.hasOwn(frame, 'result')) throw Error(`${name}: missing result`);
     const sanitize = value => JSON.parse(JSON.stringify(value, (key, item) => key === 'syncedAt' ? '{{syncedAt}}' : typeof item === 'string' ? item.replaceAll(origin, '{{origin}}').replaceAll(host, '{{host}}').replaceAll(token, '{{token}}') : item));
-    const fixture = sanitize({name, provider:'gitlab', rpc:{method:scenario.rpc.method, params:scenario.rpc.params, ...(frame.error ? {error:frame.error.code} : {result:frame.result})}, exchanges:recorded});
+    // Concurrent glab children reach the matcher in varying order: keep the scenario's order so a
+    // recording is reproducible. The Rust replay matches requests regardless of order.
+    const exchanges = recorded.sort((a, b) => a.index - b.index).map(({index: _index, ...exchange}) => exchange);
+    const fixture = sanitize({name, provider:'gitlab', rpc:{method:scenario.rpc.method, params:scenario.rpc.params, ...(frame.error ? {error:frame.error.code} : {result:frame.result})}, exchanges});
     await writeFile(join(root, `${name}.json`), JSON.stringify(fixture, null, 2) + '\n');
     console.log(`${name}: recorded ${recorded.length} exchange(s)`);
   } finally {

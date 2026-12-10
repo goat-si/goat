@@ -88,6 +88,41 @@
         "method": "POST",
         "path": "/api/graphql",
         "json": {
+          "query": "query($fullPath: ID!, $iids: [String!]) {\n  project(fullPath: $fullPath) {\n    mergeRequests(iids: $iids, first: 100) {\n      nodes { iid diffStatsSummary { additions deletions } }\n    }\n  }\n}",
+          "variables": {
+            "fullPath": "team/repo",
+            "iids": [
+              "7"
+            ]
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "data": {
+            "project": {
+              "mergeRequests": {
+                "nodes": [
+                  {
+                    "iid": "7",
+                    "diffStatsSummary": {
+                      "additions": 3,
+                      "deletions": 1
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/api/graphql",
+        "json": {
           "query": "query($fullPath: ID!, $iids: [String!]) {\n  metadata { enterprise }\n  project(fullPath: $fullPath) {\n    mergeRequests(iids: $iids, first: 100) {\n      nodes { iid approved approvedBy(first: 1) { nodes { username } }\n  reviewers(first: 20) { nodes { username mergeRequestInteraction { reviewState } } }\n  headPipeline { status } }\n    }\n  }\n}",
           "variables": {
             "fullPath": "team/repo",
@@ -118,41 +153,6 @@
                     },
                     "headPipeline": {
                       "status": "RUNNING"
-                    }
-                  }
-                ]
-              }
-            }
-          }
-        }
-      }
-    },
-    {
-      "request": {
-        "method": "POST",
-        "path": "/api/graphql",
-        "json": {
-          "query": "query($fullPath: ID!, $iids: [String!]) {\n  project(fullPath: $fullPath) {\n    mergeRequests(iids: $iids, first: 100) {\n      nodes { iid diffStatsSummary { additions deletions } }\n    }\n  }\n}",
-          "variables": {
-            "fullPath": "team/repo",
-            "iids": [
-              "7"
-            ]
-          }
-        }
-      },
-      "response": {
-        "status": 200,
-        "json": {
-          "data": {
-            "project": {
-              "mergeRequests": {
-                "nodes": [
-                  {
-                    "iid": "7",
-                    "diffStatsSummary": {
-                      "additions": 3,
-                      "deletions": 1
                     }
                   }
                 ]
