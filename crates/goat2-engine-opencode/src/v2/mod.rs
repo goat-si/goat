@@ -9,6 +9,7 @@ use goat2_engine_api::EngineError;
 
 use crate::seam::{Backend, ProbeParams, ProbeReport, Sink, StartParams, TextParams};
 
+mod attachments;
 mod config_content;
 mod forms;
 mod model_ref;
