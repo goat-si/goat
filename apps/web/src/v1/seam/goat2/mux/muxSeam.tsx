@@ -15,7 +15,7 @@ import {
 } from "../../../components/chat/threadContextDrag";
 import { focusTerminal } from "../../../lib/terminalFocus";
 import { AppAtomRegistryProvider } from "../../../rpc/atomRegistry";
-import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../../../terminalUiStateStore";
+import { useTerminalUiStateStore } from "../../../terminalUiStateStore";
 import { PersistentThreadTerminalPanel } from "../../components/PersistentThreadTerminals";
 import { activeTerminalThreads, subscribeActiveTerminalThreads } from "../../state/terminal";
 import { terminalLabelsOf, threadTerminals, type ThreadTerminalsState } from "../../state/threadTerminals";
@@ -24,6 +24,7 @@ import { useResolvedKeybindings } from "../keybindingsStore";
 import { useTerminalContextInserter } from "../terminal/terminalContextInsert";
 import { useThreadTerminalCwd } from "../terminal/projectScripts";
 import { V1Boundary } from "../../V1Boundary";
+import { holdMuxTerminal } from "./muxHeldTerminals";
 
 const refOf = (threadId: string) => scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadId));
 
@@ -145,9 +146,9 @@ export function openTerminalInDrawer(threadId: string, terminalId: string): void
 }
 
 /**
- * A terminal pane of a Space: v1's panel terminal view for one terminal. While mounted the thread's drawer lets the
- * terminal go (one surface per PTY, so the grid is never resized by two views); unmounting gives it back to the drawer.
- * Detaching the pane or dissolving its Space never closes the PTY.
+ * A terminal pane of a Space: v1's panel terminal view for one terminal. While mounted the pane holds the terminal, so
+ * the drawer leaves it alone; unmounting puts it back in the thread's drawer layout. Detaching the pane or dissolving
+ * its Space never closes the PTY.
  */
 export function MuxTerminalPane({ threadId, terminalId, cwd, visible }: {
   readonly threadId: string;
@@ -159,16 +160,10 @@ export function MuxTerminalPane({ threadId, terminalId, cwd, visible }: {
   const threadRef = refOf(threadId);
   const onAddTerminalContext = useTerminalContextInserter(threadId);
   useLayoutEffect(() => {
-    const store = useTerminalUiStateStore.getState();
-    const ref = refOf(threadId);
-    const { terminalIds, terminalHeight } = selectThreadTerminalUiState(store.terminalUiStateByThreadKey, ref);
-    if (terminalIds.includes(terminalId)) {
-      store.closeTerminal(ref, terminalId);
-      store.setTerminalHeight(ref, terminalHeight);
-    }
+    const release = holdMuxTerminal(threadRef.threadId, terminalId);
     return () => {
-      const after = useTerminalUiStateStore.getState();
-      after.ensureTerminal(ref, terminalId, { active: false });
+      release();
+      useTerminalUiStateStore.getState().ensureTerminal(refOf(threadId), terminalId, { active: false });
     };
   }, [threadId, terminalId]);
   return (

@@ -1,4 +1,5 @@
 import { HostErrorText } from "../../../i18n/HostErrorText";
+import { useMuxHeldTerminalKey } from "../goat2/mux/muxHeldTerminals";
 import { useWebT } from "../../../i18n/index.ts";
 import { findThreadCard } from "../../../host/threadIdentity.ts";
 import { effectiveWritableThreadCwd } from "../../../host/threadCwd.ts";
@@ -92,7 +93,9 @@ export function PersistentThreadTerminalDrawer({
   const { summaries, listRevision, opening } = terminals;
   const error = terminals.listError ?? terminals.errors.drawer;
   useReconcilePanelTerminals(threadRef, summaries);
-  const panelIds = new Set(usePanelTerminalIds(threadRef));
+  // MUX-2: a Space pane holds its terminal like a panel tab: the drawer neither draws nor adopts it.
+  const muxHeldKey = useMuxHeldTerminalKey(threadId);
+  const panelIds = new Set([...usePanelTerminalIds(threadRef), ...(muxHeldKey === "" ? [] : muxHeldKey.split("\0"))]);
   const labels = labelsOf(summaries);
   const drawerIds = layout.terminalIds.filter((id) => labels.has(id) && !panelIds.has(id));
   const [root, setRoot] = useState<HTMLDivElement | null>(null);

@@ -29,6 +29,8 @@ import { activeSpace, focusedEntity, paneForEntity, spaceEntities, type MuxEntit
 import { spacesStore, useSpaces } from "../../mux/spacesStore.ts";
 import { useMuxShortcuts } from "../../mux/useMuxShortcuts.ts";
 import { useNarrowViewport } from "../../mux/useViewport.ts";
+import { useLeaveSpaceOnOutsideOpen } from "../../mux/useLeaveSpace.ts";
+import { paneProtectedFromPrune, UNKNOWN_FLEET, type FleetMachines } from "../../mux/fleetGuard.ts";
 import { getMainComposer } from "../mainComposer.ts";
 import type { UiState } from "../../ui-state/uiState.ts";
 
@@ -52,14 +54,24 @@ function sameCards(a: Readonly<Record<string, ThreadCard>>, b: Readonly<Record<s
   return keys.length === Object.keys(b).length && keys.every((key) => a[key] === b[key]);
 }
 
-/** Node ids the fleet lists as not online, joined (a string, so an unchanged set re-renders nothing). */
-function useOfflineMachineIds(client: HostClient): string {
-  const [ids, setIds] = useState("");
-  // ratchet-allow react-effect-hooks -- follows the host's fleet feed for which machines are offline
+/** The fleet's online and offline node ids, as one string ("" until the feed answers; unchanged sets re-render nothing). */
+function useFleetKey(client: HostClient): string {
+  const [key, setKey] = useState("");
+  // ratchet-allow react-effect-hooks -- follows the host's fleet feed for which machines are online
   useEffect(() => client.watchFleet((feed) => {
-    setIds((feed.snapshot?.machines ?? []).filter((m) => !machineOnline(m.status)).map((m) => m.status.machine.nodeId).sort().join("\n"));
+    if (!feed.snapshot) return;
+    const machines = feed.snapshot.machines;
+    const ids = (online: boolean) => machines.filter((m) => machineOnline(m.status) === online).map((m) => m.status.machine.nodeId).sort().join(",");
+    setKey("known|" + ids(true) + "|" + ids(false));
   }), [client]);
-  return ids;
+  return key;
+}
+
+function fleetOf(key: string): FleetMachines {
+  if (key === "") return UNKNOWN_FLEET;
+  const [, online = "", offline = ""] = key.split("|");
+  const set = (list: string) => new Set(list === "" ? [] : list.split(","));
+  return { known: true, online: set(online), offline: set(offline) };
 }
 
 function currentStageMaxPanes(): number {
@@ -91,13 +103,13 @@ export function useThreadMux({ ui, setUi, selectedKey, writableCwd, cardsSettled
   const drawerThreads = useDrawerTerminalThreadIds();
   const terminalThreads = sortedUnique([...spaceKeys, selectedKey, ...activeTerminalThreads, ...drawerThreads]);
   const terminals = useMuxTerminalRows(terminalThreads);
-  const offlineIds = useOfflineMachineIds(client);
-  const offline = new Set(offlineIds === "" ? [] : offlineIds.split("\n"));
+  const fleetKey = useFleetKey(client);
+  const fleet = fleetOf(fleetKey);
   const cardOf = (key: string): ThreadCard | null => spaceCards[key] ?? client.getSnapshot().state.cards[key] ?? null;
   const machineOf = (key: string): TerminalMachine => {
     const nodeId = threadKeyParts(key)?.nodeId ?? null;
     if (nodeId === null) return { id: "local", name: t("mux.terminals.thisMachine"), offline: false };
-    return { id: nodeId, name: cardOf(key)?.machine?.name ?? nodeId, offline: offline.has(nodeId) };
+    return { id: nodeId, name: cardOf(key)?.machine?.name ?? nodeId, offline: fleet.offline.has(nodeId) };
   };
   const threadTitle = (key: string) => cardOf(key)?.title ?? t("mux.pane.missing");
   const titleOf = (entity: MuxEntity): string => {
@@ -122,20 +134,13 @@ export function useThreadMux({ ui, setUi, selectedKey, writableCwd, cardsSettled
     store.reconcile({
       threadExists: (key) => (spaceCards[key] ? true : cardsSettled ? false : null),
       terminalExists: (threadKey, terminalId) => (listed.has(threadKey) ? present.has(threadKey + "/" + terminalId) : null),
-      machineOffline: (entity) => {
-        const nodeId = threadKeyParts(entity.threadKey)?.nodeId;
-        return nodeId !== undefined && (offlineIds === "" ? false : offlineIds.split("\n").includes(nodeId));
-      },
+      // A remote pane is judged only once the fleet lists its machine online (never on an unknown or offline one).
+      machineOffline: (entity) => paneProtectedFromPrune(threadKeyParts(entity.threadKey)?.nodeId ?? null, fleetOf(fleetKey)),
     });
-  }, [store, spaceCards, cardsSettled, listedKey, rowsKey, offlineIds]);
+  }, [store, spaceCards, cardsSettled, listedKey, rowsKey, fleetKey]);
 
   // An open thread outside the active Space (palette, notification, history, New chat) shows the single view.
-  // ratchet-allow react-effect-hooks -- leaves the Space when the app opens a thread the Space does not show
-  useEffect(() => {
-    if (space === null) return;
-    const threadId = ui.threadId;
-    if (threadId === null || !spaceEntities(space).some((e) => e.threadKey === threadId)) store.showSingle();
-  }, [store, space?.id, space?.layoutTree, ui.threadId]);
+  useLeaveSpaceOnOutsideOpen(store, ui.threadId, narrow);
 
   const showThread = (threadKey: string) => {
     if (uiRef.current.threadId !== threadKey) setUi({ threadId: threadKey, nativeAgent: null });
