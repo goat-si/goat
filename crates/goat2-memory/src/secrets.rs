@@ -13,6 +13,10 @@ struct SecretPattern {
     regex: Regex,
 }
 
+#[allow(
+    clippy::expect_used,
+    reason = "literal patterns; secrets::tests forces them to compile"
+)]
 static EXTRA_PATTERNS: LazyLock<Vec<SecretPattern>> = LazyLock::new(|| {
     vec![
         SecretPattern {
@@ -44,28 +48,48 @@ static EXTRA_PATTERNS: LazyLock<Vec<SecretPattern>> = LazyLock::new(|| {
 });
 
 /// Korean Resident Registration Number (`YYMMDD-[1-8]XXXXXX`, MM `01..=12`, DD `01..=31`).
+#[allow(
+    clippy::expect_used,
+    reason = "literal patterns; secrets::tests forces them to compile"
+)]
 static KOREAN_RRN_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"[0-9]{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12][0-9]|3[01])-[1-8][0-9]{6}")
         .expect("pii_korean_rrn regex compiles")
 });
 
 /// Korean Personal Customs Clearance Code (`P` + 12 digits).
+#[allow(
+    clippy::expect_used,
+    reason = "literal patterns; secrets::tests forces them to compile"
+)]
 static KOREAN_PCCC_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"P[0-9]{12}").expect("pii_korean_pccc regex compiles"));
 
 /// Korean passport number (`[MSRGD]` + 8 digits, or `[MSRGD]` + 3 digits + uppercase letter + 4 digits).
+#[allow(
+    clippy::expect_used,
+    reason = "literal patterns; secrets::tests forces them to compile"
+)]
 static KOREAN_PASSPORT_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"[MSRGD](?:[0-9]{8}|[0-9]{3}[A-Z][0-9]{4})")
         .expect("pii_korean_passport regex compiles")
 });
 
 /// Labeled passport number (`passport [no.|number|#|id] [:|=|#] <7-9 alnum>`).
+#[allow(
+    clippy::expect_used,
+    reason = "literal patterns; secrets::tests forces them to compile"
+)]
 static LABELED_PASSPORT_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)passport(?:\s*(?:no\.?|number|#|id))?\s*[:=#]\s*([A-Z0-9]{7,9})")
         .expect("pii_labeled_passport regex compiles")
 });
 
 /// Maximal digit/space/hyphen runs of length >= 13 for payment card candidate extraction.
+#[allow(
+    clippy::expect_used,
+    reason = "literal patterns; secrets::tests forces them to compile"
+)]
 static PAYMENT_CARD_RUN_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"[0-9][0-9 -]{11,}[0-9]").expect("pii_payment_card run regex compiles")
 });
@@ -325,6 +349,16 @@ fn passes_luhn(digits: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn literal_patterns_compile() {
+        assert_eq!(EXTRA_PATTERNS.len(), 5);
+        LazyLock::force(&KOREAN_RRN_RE);
+        LazyLock::force(&KOREAN_PCCC_RE);
+        LazyLock::force(&KOREAN_PASSPORT_RE);
+        LazyLock::force(&LABELED_PASSPORT_RE);
+        LazyLock::force(&PAYMENT_CARD_RUN_RE);
+    }
 
     /// Dynamically builds a synthetic Luhn-valid digit string with the given prefix and total length.
     fn synthetic_luhn_digits(prefix: &str, total_len: usize) -> String {

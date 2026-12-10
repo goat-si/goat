@@ -58,7 +58,7 @@ pub fn generate_ulid() -> String {
         let shift = (15 - i) * 5;
         *slot = CROCKFORD_B32[((rand80 >> shift) & 0x1F) as usize];
     }
-    String::from_utf8(out.to_vec()).expect("Crockford Base32 is valid ASCII")
+    out.into_iter().map(char::from).collect()
 }
 
 /// Validates whether `s` is a 26-character Crockford Base32 ULID (first char `'0'..='7'`).

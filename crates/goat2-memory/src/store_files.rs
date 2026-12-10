@@ -285,7 +285,10 @@ impl MemoryStore {
         let existing = safe_read_to_string(&self.root, Path::new(&info.path))?;
         let created = existing.is_none();
         let old_bytes = existing.as_ref().map_or(0usize, String::len);
-        let previous_revision = existing.as_ref().map(|c| revision_for(c.as_bytes()));
+        let existing_with_revision = existing.as_ref().map(|c| (c, revision_for(c.as_bytes())));
+        let previous_revision = existing_with_revision
+            .as_ref()
+            .map(|(_, revision)| revision.clone());
 
         // Normalize line endings to LF before scanning, hashing, and writing.
         let mut content = normalize_lf(&req.content);
@@ -354,19 +357,18 @@ impl MemoryStore {
         }
 
         // 5. Optimistic concurrency check
-        if let Some(cur_content) = &existing {
-            let cur_rev = previous_revision.as_ref().expect("existing has revision");
+        if let Some((cur_content, cur_rev)) = &existing_with_revision {
             match &req.base_revision {
                 Some(base) if base != cur_rev => {
                     return Err(MemoryError::Conflict {
                         current_revision: cur_rev.clone(),
-                        current_content: cur_content.clone(),
+                        current_content: (*cur_content).clone(),
                     });
                 }
                 None if req.require_base_if_exists => {
                     return Err(MemoryError::Conflict {
                         current_revision: cur_rev.clone(),
-                        current_content: cur_content.clone(),
+                        current_content: (*cur_content).clone(),
                     });
                 }
                 _ => {}

@@ -5,6 +5,8 @@
 //! `.index/fts.sqlite` is delete-safe and rebuildable; `.sync/sync.sqlite` holds only bounded
 //! replication state with anti-deadlock GC.
 
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
+
 pub mod budget;
 pub mod chunker;
 pub mod compaction;
