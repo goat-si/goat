@@ -39,6 +39,8 @@ const cafeActivity = [{ json: cafePull }, { json: { items: [], next: null } }, {
 const originNoHead = { ...originPull, head: { ref: "feature", sha: null } };
 const originDetail = [{ json: originNoHead }, { json: { name: "web" } }];
 const originActivity = [{ json: { comments: [] } }, { json: { reviews: [] } }, { json: { commits: [] } }, { json: originNoHead }];
+const diff = "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\n";
+const commitSha = "0123456789abcdef0123456789abcdef01234567";
 type Answer = { status?: number; json?: unknown; body?: string; headers?: Record<string, string> };
 type Scenario = { name: string; method: string; provider?: "gitcafe" | "cursor-origin"; extra?: Record<string, unknown>; answers: Answer[]; error?: string; list?: boolean };
 const scenarios: Scenario[] = [
@@ -49,7 +51,10 @@ const scenarios: Scenario[] = [
   { name: "pr-get-500", method: "pr.get", error: "transport", answers: [{ status: 500, body: "error" }] },
   { name: "pr-get-malformed", method: "pr.get", error: "transport", answers: [{ body: "{broken" }] },
   { name: "redirect-pr-get", method: "pr.get", answers: [{ status: 302, headers: { location: "/renamed" } }, { json: pull }] },
-  { name: "pr-diff-success", method: "pr.diff", answers: [{ body: "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\n" }] },
+  { name: "pr-diff-success", method: "pr.diff", answers: [{ body: diff }] },
+  { name: "pr-diff-file-contents-success", method: "pr.diff_file_contents", extra: { changeType: "change", oldPath: "a.txt", newPath: "a.txt" }, answers: [
+    { body: diff }, { json: pull }, { json: { content: "b2xkCg==", encoding: "base64" } }, { json: { content: "bmV3Cg==", encoding: "base64" } },
+  ] },
   { name: "pr-detail-success", method: "pr.detail", answers: forgejoDetail },
   { name: "pr-checkout-info-success", method: "pr.checkout_info", answers: forgejoDetail },
   { name: "pr-timeline-empty", method: "pr.timeline", answers: forgejoActivity },
@@ -93,6 +98,7 @@ const scenarios: Scenario[] = [
   { provider: "gitcafe", name: "pr-merge-hold-success", method: "pr.merge_hold", answers: cafeDetail },
   { provider: "gitcafe", name: "pr-checkout-info-unsupported", method: "pr.checkout_info", error: "checkout_unsupported", answers: [] },
   { provider: "gitcafe", name: "pr-timeline-empty", method: "pr.timeline", answers: cafeActivity },
+  { provider: "gitcafe", name: "pr-diff-empty", method: "pr.diff", answers: [{ json: cafePull }, { json: { version: 4, headOid: "0123456789abcdef0123456789abcdef01234567", comparisonBaseOid: "89abcdef0123456789abcdef0123456789abcdef", items: [], next: null } }] },
   { provider: "gitcafe", name: "pr-capabilities-success", method: "pr.capabilities", answers: [{ json: cafePull }, ...cafeDetail] },
   { provider: "gitcafe", name: "pr-routing-identity-unavailable", method: "pr.routing_identity", error: "unavailable", answers: [] },
   ...(["close", "reopen", "ready", "draft"] as const).map((action): Scenario => ({ provider: "gitcafe", name: `pr-run-action-${action}`, method: "pr.run_action", extra: { action }, answers: [{ json: cafePull }, { json: {} }] })),
@@ -100,6 +106,11 @@ const scenarios: Scenario[] = [
   { provider: "gitcafe", name: "pr-update-comment-success", method: "pr.update_comment", extra: { commentId: "comment_1", kind: "issue-comment", body: "Updated" }, answers: [{ json: { id: "comment_1", version: 2 } }, { json: { id: "comment_1" } }] },
   { provider: "gitcafe", name: "pr-reply-thread-success", method: "pr.reply_thread", extra: { threadId: "thread_1", body: "Reply" }, answers: [{ json: { id: "reply_1" } }] },
   { provider: "gitcafe", name: "pr-set-reaction-success", method: "pr.set_reaction", extra: { content: "heart", reacted: true }, answers: [{ json: cafePull }, { json: { items: [], next: null } }, { json: {} }] },
+  { provider: "gitcafe", name: "pr-reviewer-candidates-empty", method: "pr.reviewer_candidates", answers: [{ json: cafePull }, { json: { items: [], next: null } }, { json: { items: [], next: null } }] },
+  { provider: "gitcafe", name: "pr-request-reviewers-success", method: "pr.request_reviewers", extra: { reviewers: [{ id: "alice", kind: "user" }], requested: true }, answers: [{ json: cafePull }, { json: { items: [], next: null } }, { json: { version: 5 } }] },
+  { provider: "gitcafe", name: "pr-label-candidates-empty", method: "pr.label_candidates", answers: [{ json: { items: [], next: null } }, { json: { items: [], next: null } }] },
+  { provider: "gitcafe", name: "pr-set-labels-success", method: "pr.set_labels", extra: { labels: ["bug"], applied: true }, answers: [{ json: { items: [{ id: "label_bug", name: "bug", color: null, description: null }], next: null } }, { json: cafePull }, { json: { items: [], next: null } }, { json: { version: 5 } }] },
+  { provider: "gitcafe", name: "pr-set-thread-resolution-missing", method: "pr.set_thread_resolution", extra: { threadId: "missing", resolved: true }, error: "result_unknown", answers: [{ json: { items: [], next: null } }] },
   { provider: "cursor-origin", name: "pr-get-success", method: "pr.get", answers: [{ json: originPull }] },
   { provider: "cursor-origin", name: "pr-get-404", method: "pr.get", error: "not_found", answers: [{ status: 404, body: "missing" }] },
   { provider: "cursor-origin", name: "pr-get-401", method: "pr.get", error: "unavailable", answers: [{ status: 401, body: "unauthorized" }] },
@@ -117,6 +128,11 @@ const scenarios: Scenario[] = [
   { provider: "cursor-origin", name: "pr-merge-hold-success", method: "pr.merge_hold", answers: originDetail },
   { provider: "cursor-origin", name: "pr-checkout-info-unsupported", method: "pr.checkout_info", error: "checkout_unsupported", answers: [] },
   { provider: "cursor-origin", name: "pr-timeline-empty", method: "pr.timeline", answers: originActivity },
+  { provider: "cursor-origin", name: "pr-diff-empty", method: "pr.diff", answers: [{ json: originNoHead }, { json: { files: [] } }] },
+  { provider: "cursor-origin", name: "pr-diff-commit", method: "pr.diff", extra: { commit: "0123456789ab" }, answers: [
+    { json: { comments: [] } }, { json: { reviews: [] } }, { json: { commits: [{ sha: commitSha, commit: { message: "Change" } }] } }, { json: originNoHead }, { json: { files: [] } },
+  ] },
+  { provider: "cursor-origin", name: "pr-diff-file-contents-unavailable", method: "pr.diff_file_contents", extra: { changeType: "change", oldPath: "a.txt", newPath: "a.txt" }, error: "unavailable", answers: [] },
   { provider: "cursor-origin", name: "pr-update-comment-outside-pr", method: "pr.update_comment", extra: { commentId: "missing", kind: "issue-comment", body: "Changed" }, error: "write_precondition", answers: originActivity },
   { provider: "cursor-origin", name: "pr-capabilities-success", method: "pr.capabilities", answers: originDetail },
   { provider: "cursor-origin", name: "pr-routing-identity-unavailable", method: "pr.routing_identity", error: "unavailable", answers: [] },
