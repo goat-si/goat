@@ -61,7 +61,7 @@ fn selecting_github_routes_github_credentials_to_the_native_backend() {
     }
     let helper_only = RouterForgeBackend::from_selection(
         None,
-        NativeSelection::parse(None),
+        NativeSelection::parse(Some("0")),
         &NativeContext::default(),
     );
     assert_eq!(helper_only.route("github"), Route::Helper);

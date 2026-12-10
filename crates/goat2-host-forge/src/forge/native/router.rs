@@ -65,8 +65,8 @@ pub enum Route {
     Refused,
 }
 
-/// Routes each call by the admitted credential's provider: to the forge helper (the default) or to
-/// the provider's native backend when `GOAT2_FORGE_NATIVE` selected it.
+/// Routes each call by the admitted credential's provider: to the provider's native backend (the
+/// default) or to the forge helper when `GOAT2_FORGE_NATIVE` left that provider on it.
 pub struct RouterForgeBackend {
     helper: Option<Arc<HelperBackend>>,
     fallback: Option<Arc<dyn ScopedForgeBackend>>,
@@ -96,8 +96,34 @@ impl RouterForgeBackend {
     }
 
     /// The production router: `GOAT2_FORGE_NATIVE` read from this process.
-    pub fn from_env(helper: Option<Arc<HelperBackend>>, context: &NativeContext) -> Self {
-        Self::from_selection(helper, NativeSelection::from_env(), context)
+    pub fn from_env(
+        make_helper: impl FnOnce() -> Option<Arc<HelperBackend>>,
+        context: &NativeContext,
+    ) -> Self {
+        Self::production(NativeSelection::from_env(), make_helper, context)
+    }
+
+    /// The production router for `selection`. `make_helper` runs only when some call can still
+    /// reach the forge helper ([NativeSelection::uses_helper]): with every provider native (the
+    /// default) the host holds no [HelperBackend] at all, so nothing can start the Node child. A
+    /// refused configuration refuses every call and needs no helper either.
+    pub fn production(
+        selection: Result<NativeSelection, NativeConfigError>,
+        make_helper: impl FnOnce() -> Option<Arc<HelperBackend>>,
+        context: &NativeContext,
+    ) -> Self {
+        let helper = match &selection {
+            Ok(selection) if selection.uses_helper() => make_helper(),
+            _ => None,
+        };
+        if matches!(&selection, Ok(selection) if selection.is_helper_only()) {
+            tracing::warn!(
+                target: "goat2::forge::native",
+                helper = helper.is_some(),
+                "GOAT2_FORGE_NATIVE keeps every forge provider on the Node forge helper (escape hatch)"
+            );
+        }
+        Self::from_selection(helper, selection, context)
     }
 
     /// Build native backends for the selected providers (a provider without one is refused).
@@ -244,6 +270,7 @@ impl RouterForgeBackend {
                     target: "goat2::forge::native",
                     ?native,
                     ?refused,
+                    helper = self.helper.is_some(),
                     "native forge providers selected; selected providers without a native backend are refused"
                 );
             }

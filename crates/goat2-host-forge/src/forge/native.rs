@@ -1,11 +1,12 @@
 //! Native Rust forge providers behind one router (Forge-to-Rust Track B).
 //!
-//! Every credential-scoped forge call goes through [RouterForgeBackend]. By default it forwards
-//! all of them to the forge helper child (`apps/forge-helper`), exactly as before. The
-//! `GOAT2_FORGE_NATIVE` variable (read once at host start, production only) moves chosen
-//! providers to native Rust backends: `all`, or a comma-separated list of provider slugs such as
-//! `github,gitlab`. A provider moved to native never falls back to the helper, and a value the
-//! router does not understand refuses every forge call until it is fixed or unset.
+//! Every credential-scoped forge call goes through [RouterForgeBackend]. By default (Track B
+//! Step 6A) every provider runs on its native Rust backend and the host builds no forge helper, so
+//! the Node child (`apps/forge-helper`) never starts. The `GOAT2_FORGE_NATIVE` variable (read once
+//! at host start, production only) is the escape hatch: `0`, `off`, `false`, `helper` or `none`
+//! sends every provider back to the helper, and a comma-separated list of provider slugs such as
+//! `github,gitlab` keeps only those native. A native provider never falls back to the helper, and
+//! a value the router does not understand refuses every forge call until it is fixed or unset.
 //!
 //! Provider lanes add their backend in their own file under `native/providers/` and talk HTTP only
 //! through [ForgeHttpClient], which holds the transport security rules. The contract replay harness
