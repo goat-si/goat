@@ -20,6 +20,7 @@ const FRAME_ID: u64 = 9_007_199_254_740_991;
 #[serde(deny_unknown_fields)]
 struct Resume {
     scope: String,
+    #[serde(deserialize_with = "Option::deserialize")]
     source: Option<String>,
     offset: usize,
     page: String,
@@ -217,5 +218,16 @@ mod tests {
             frame_diff(&input, &json!({"patch":"changed"})),
             Err(ForgeError::Transport)
         );
+    }
+
+    #[test]
+    fn diff_rejects_resume_without_source_field() {
+        let mut input = json!({"cwd": "/repo"});
+        let cursor = json!({"scope": scope(&input).unwrap(), "offset": 1, "page": "0".repeat(64)});
+        input["cursor"] = json!(format!(
+            "{PREFIX}{}",
+            URL_SAFE_NO_PAD.encode(serde_json::to_vec(&cursor).unwrap())
+        ));
+        assert_eq!(source_cursor(&input), Err(ForgeError::BadRequest));
     }
 }
