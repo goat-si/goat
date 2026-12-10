@@ -1,6 +1,7 @@
 //! Cursor's ACP flavor. Launch and mode hooks follow the shared fx flavor.
 use goat2_contracts::{EngineDriver, ProviderCapabilities, RuntimeMode};
 use goat2_engine_acp::flavor::{ExtRequest, TerminalResume};
+use goat2_engine_acp::items::ToolState;
 use goat2_engine_acp::wire::{InitializeInfo, ModeState};
 use goat2_engine_acp::{AcpFlavor, FlavorEvent, LaunchCommand, PromptError};
 use goat2_engine_api::{EngineError, SessionSpec};
@@ -21,6 +22,11 @@ impl AcpFlavor for Cursor {
     }
     fn capabilities(&self) -> ProviderCapabilities {
         crate::capabilities::native()
+    }
+    /// cursor-agent's MCP call and permission shapes are recorded (crate::mcp_identity) and every
+    /// approval for a GOAT tool is checked against them (tests/screen_identity.rs).
+    fn screen_approval_identity(&self) -> bool {
+        true
     }
     /// The coordinator's Cursor corpus uses this flag; it has not been verified on this host.
     /// ACP applies the instance's binary and argument overrides after this hook.
@@ -102,6 +108,11 @@ impl AcpFlavor for Cursor {
     }
     fn ext_notification(&self, method: &str, params: &Value) -> Vec<FlavorEvent> {
         crate::ext::notification(method, params)
+    }
+    /// Cursor's MCP calls (`rawInput: {providerIdentifier, toolName, args}`) as the driver's MCP
+    /// wrapper, so approvals for GOAT's tools name their tool (crate::mcp_identity).
+    fn normalize_tool_call(&self, tool: ToolState) -> ToolState {
+        crate::mcp_identity::normalize(tool)
     }
 }
 

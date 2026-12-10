@@ -1,6 +1,105 @@
 //! Offline Cursor ACP fixture. Each line is a JSON-RPC message.
+//!
+//! `FAKE_CURSOR_SCENARIO=mcp` lists GOAT's tools through the stdio server the client handed
+//! `session/new` (as cursor-agent does for ACP session MCP servers) and then calls one in the shape the
+//! installed cursor-agent 2026.09.18 sends (crate::mcp_identity): a `tool_call` with
+//! `rawInput {providerIdentifier, toolName, args}` and a `session/request_permission` whose `toolCall`
+//! has only its id, `"<name>: <tool>"` title, kind and the arguments as JSON text.
+//! `--mcp-bridge` runs GOAT's shipped stdio bridge code so tests can hand this binary to the driver
+//! as the bridge.
 use serde_json::{Value, json};
 use std::io::{self, BufRead, Write};
+use std::sync::Mutex;
+
+/// The `mcpServers` of the latest `session/new` / `session/load`.
+static MCP_SERVERS: Mutex<Option<Value>> = Mutex::new(None);
+
+fn env(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|value| !value.is_empty())
+}
+
+/// Start the stdio `goat` server from `session/new` and list its tools over MCP ("" on failure).
+fn stdio_goat_tools() -> String {
+    let servers = MCP_SERVERS.lock().unwrap().clone().unwrap_or(Value::Null);
+    let Some(server) = servers
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|s| s["name"] == "goat" && s["command"].is_string())
+    else {
+        return String::new();
+    };
+    let mut command = std::process::Command::new(server["command"].as_str().unwrap_or_default());
+    for arg in server["args"].as_array().into_iter().flatten() {
+        command.arg(arg.as_str().unwrap_or_default());
+    }
+    for var in server["env"].as_array().into_iter().flatten() {
+        command.env(
+            var["name"].as_str().unwrap_or_default(),
+            var["value"].as_str().unwrap_or_default(),
+        );
+    }
+    command
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
+    let Ok(mut child) = command.spawn() else {
+        return String::new();
+    };
+    let (Some(mut stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+        let _ = child.kill();
+        return String::new();
+    };
+    for message in [
+        json!({"jsonrpc":"2.0", "id":1, "method":"initialize", "params":{"protocolVersion":"2025-06-18", "capabilities":{}, "clientInfo":{"name":"fake-cursor", "version":"0"}}}),
+        json!({"jsonrpc":"2.0", "method":"notifications/initialized"}),
+        json!({"jsonrpc":"2.0", "id":2, "method":"tools/list"}),
+    ] {
+        let _ = writeln!(stdin, "{message}");
+    }
+    let mut names = Vec::new();
+    for line in io::BufReader::new(stdout).lines() {
+        let Ok(message) = serde_json::from_str::<Value>(&line.unwrap_or_default()) else {
+            continue;
+        };
+        if message["id"] == 2 {
+            names = message["result"]["tools"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|t| t["name"].as_str().map(str::to_owned))
+                .collect();
+            break;
+        }
+    }
+    drop(stdin);
+    let _ = child.kill();
+    let _ = child.wait();
+    names.join(",")
+}
+
+/// The MCP call of the `mcp` scenario, then its permission request (id 900).
+fn mcp_call() -> io::Result<()> {
+    update(
+        json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":format!("stdio mcp tools: {}\n", stdio_goat_tools())}}),
+    )?;
+    let server = env("FAKE_CURSOR_MCP_SERVER").unwrap_or_else(|| "goat".into());
+    let tool = env("FAKE_CURSOR_MCP_TOOL").unwrap_or_else(|| "goat_screen_run".into());
+    let name = env("FAKE_CURSOR_MCP_NAME").unwrap_or_else(|| server.clone());
+    let args: Value = env("FAKE_CURSOR_MCP_ARGS")
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_else(|| json!({"code":"SOURCE_CANARY"}));
+    update(
+        json!({"sessionUpdate":"tool_call","toolCallId":"mcp-1","title":format!("{server}: {tool}"),"kind":"other","status":"pending","rawInput":{"providerIdentifier":server,"toolName":tool,"args":args}}),
+    )?;
+    update(
+        json!({"sessionUpdate":"tool_call_update","toolCallId":"mcp-1","status":"in_progress"}),
+    )?;
+    let pretty = serde_json::to_string_pretty(&args).unwrap_or_default();
+    emit(
+        json!({"jsonrpc":"2.0","id":900,"method":"session/request_permission","params":{"sessionId":"cursor-session","toolCall":{"toolCallId":"mcp-1","title":format!("{name}: {tool}"),"kind":"other","status":"pending","content":[{"type":"content","content":{"type":"text","text":format!("```json\n{pretty}\n```")}}]},"options":[{"optionId":"allow-once","name":"Allow once","kind":"allow_once"},{"optionId":"allow-always","name":"Allow always","kind":"allow_always"},{"optionId":"reject-once","name":"Reject","kind":"reject_once"}]}}),
+    )
+}
 
 fn emit(value: Value) -> io::Result<()> {
     let mut out = io::stdout().lock();
@@ -44,6 +143,24 @@ fn main() -> io::Result<()> {
     let scenario = std::env::var("FAKE_CURSOR_SCENARIO").unwrap_or_default();
     let grok = std::env::var("FAKE_CURSOR_IDENTITY").is_ok_and(|v| v == "grok");
     log(&json!({"argv": args, "configDir": std::env::var("CURSOR_CONFIG_DIR").ok()}))?;
+    if args == ["--mcp-bridge"] {
+        let (Some(endpoint), Some(authorization)) = (
+            env("GOAT_ACP_MCP_ENDPOINT"),
+            env("GOAT_ACP_MCP_AUTHORIZATION"),
+        ) else {
+            std::process::exit(2);
+        };
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        let _ = runtime.block_on(goat2_engine_acp::mcp::run_stdio_bridge(
+            endpoint,
+            authorization,
+            tokio::io::stdin(),
+            tokio::io::stdout(),
+        ));
+        return Ok(());
+    }
     if args.iter().any(|s| s == "login") {
         println!("Open https://cursor.example.test/login to sign in");
         return Ok(());
@@ -92,6 +209,7 @@ other-model - Other model"
             )?,
             "authenticate" => reply(&id, json!({}))?,
             "session/new" | "session/load" => {
+                *MCP_SERVERS.lock().unwrap() = msg["params"].get("mcpServers").cloned();
                 if scenario == "auth" {
                     emit(
                         json!({"jsonrpc":"2.0","id":id,"error":{"code":-32000,"message":"Authentication required"}}),
@@ -121,6 +239,10 @@ other-model - Other model"
                         json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"working"}}),
                     )?;
                     pending = Some(id);
+                }
+                "mcp" => {
+                    pending = Some(id);
+                    mcp_call()?;
                 }
                 "permission" | "question" | "plan" => {
                     let (method, params) = match scenario.as_str() {
