@@ -1,7 +1,7 @@
 # Forge-to-Rust Track B Step 2: native GitHub provider (2026-12-11)
 
-Branch `goat2_forge-github-native` from `origin/goat2` @ `e47d2d89f24` (merged with `origin/goat2` @
-`a0c7543f81`, which includes the native GitLab provider #5161). Class C4: provider protocol, credentials and
+Branch `goat2_forge-github-native` from `origin/goat2` @ `e47d2d89f24` (last merged with `origin/goat2` @
+`e32e3966b1`, which includes the native GitLab #5161 and Forgejo/Cursor Origin #5164 providers). Class C4: provider protocol, credentials and
 a credentialed git child. Default behaviour is unchanged: the forge helper serves GitHub unless
 `GOAT2_FORGE_NATIVE` selects `github` or `all`.
 
@@ -80,20 +80,24 @@ real-repository cascade test and an on-demand differential against the helper's 
 Not helper RPCs and unchanged: PR create, repo create, `gh auth status` and PR templates already run in the
 Rust host (`host/gh_cli.rs`, git template reads).
 
-## Verification (head `7da670233a`, after the round 2 fixes)
+## Verification (head `53bea40547`, after the round 3 fix)
 
 - `cargo fmt --check -p goat2-host-forge`: pass.
 - `cargo clippy -p goat2-host-forge --all-targets -- -D warnings`: pass.
-- `cargo test -p goat2-host-forge`: 650 passed, 0 failed, 2 ignored (one is the helper cascade differential,
-  run separately with `-- --ignored`: pass).
-- `cargo check -p goat2-host -p goat2-host-core --all-targets`: pass.
-- `pnpm check:ratchets`: pass. `pnpm check:parity`: 0 findings. `scripts/check-discipline.ts`: 0 findings.
-- On `575b77fad0` (no TypeScript or fixture change since): `pnpm --filter @goat2/forge-helper typecheck`: pass;
-  recorder `--check` on every scenario file: no drift.
+- `cargo test -p goat2-host-forge --lib -- --skip cursor_origin`: 785 passed, 0 failed, 2 ignored (one is the
+  helper cascade differential, run separately with `-- --ignored`: pass). The skipped Cursor Origin tests (#5164)
+  fail nondeterministically on plain `origin/goat2` @ `e32e3966b1` too (1 to 4 of
+  `cursor_origin::activity`, `cursor_origin::detail` and `v1_bridge::contract` per run: strict replay order
+  against a `try_join!` of four requests); this lane does not touch them.
+- `pnpm check:ratchets`: pass. `scripts/check-discipline.ts`: 0 findings.
+- On `66f04a14d9` (the round 3 fix touches only `git_process.rs` and its tests): `cargo check -p goat2-host
+  -p goat2-host-core --all-targets`: pass; `pnpm check:parity`: 0 findings; `pnpm --filter
+  @goat2/forge-helper typecheck`: pass.
+- On `575b77fad0` (no fixture change since): recorder `--check` on every scenario file: no drift.
 - Regressions shown red before their fix: rerun-all after a definite refusal, the whole-call deadline on a write,
   workflow YAML flow collections, pr.detail concurrent admission (`detail/assignees-rate.json`), and the three
-  round 2 regressions below.
-- The new process tests (`git_process::tests`, the mid-cascade rotation) passed 50 of 50 runs with
+  round 2 and one round 3 regressions below.
+- The process tests (`git_process::tests`, the mid-cascade rotation) passed 50 of 50 runs with
   `RUST_TEST_THREADS=4` and three busy loops on a 15-core lane Mac.
 
 ## Review (Codex gpt-6.1-terra, high)
@@ -117,6 +121,13 @@ Round 2 @ `575b77fad0`: FAIL, round 1 fixes confirmed, two new P1s in the stack 
    pins the group ID. Red first: `dropping_a_running_step_ends_git_and_every_descendant` (a git alias's
    `sleep` descendant survived the cancelled step).
 
+Round 3 @ `66f04a14d9` (final review): FAIL, round 2 fence fix confirmed, one P1: a git that exited on its own
+was reaped before its group was ended, so a background descendant that closed stdout (a hook, an alias with
+`&`) kept the authorization alive past the step. Fix: after stdout closes, `Running::finish` waits for the
+leader's exit without reaping it (`waitid(WNOWAIT)`), kills the group while the exited leader pins the ID, then
+reaps it (Windows closes the job). Red first: `a_step_that_exits_on_its_own_ends_its_background_descendants`.
+Fix check @ `53bea40547` (same reviewer): PASS, no P0/P1; the Windows job path was reviewed statically only.
+
 ## Open
 
 - Shared seam questions for the coordinator: gh `http_unix_socket` support in `ForgeHttpClient`; same-origin
@@ -128,4 +139,5 @@ Round 2 @ `575b77fad0`: FAIL, round 1 fixes confirmed, two new P1s in the stack 
 - The forge-helper v1 test suite cannot resolve `@goat2/client` on `goat2` since #5086; the recorder carries its
   own resolve hook (`client-hook.ts`).
 - NOT RUN: real GitHub or GitHub Enterprise Server traffic; Windows and Linux runs of the credentialed git
-  cascade; full CI (`scripts/ci-full.sh`), which the coordinator dispatches per batch.
+  cascade (a Windows cross clippy from macOS stops in `libsqlite3-sys`'s C build before this crate); full CI
+  (`scripts/ci-full.sh`), which the coordinator dispatches per batch.
