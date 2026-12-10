@@ -11,7 +11,7 @@ import { useLatestRef } from "../lib/useLatest.ts";
 import { canSplitPane, hitTestZone, stageMaxPanes, zonePreviewRect, type MuxPaneKind, type MuxRect } from "./dropGeometry.ts";
 import { dropActionFor, nextDragOverlay, NO_DRAG_OVERLAY, resolveMuxDropTarget, type ComposerDropTarget, type MuxDragOverlay, type MuxDropResolvers, type SplitDropTarget } from "./dropPrecedence.ts";
 import { beginMuxDrag, setMuxDropHandler, useMuxDrag, type MuxDragState } from "./muxDrag.ts";
-import { CloseGlyph } from "./muxIcons.tsx";
+import { CloseGlyph, PencilGlyph } from "./muxIcons.tsx";
 import { muxShortcutLabel } from "./muxShortcuts.ts";
 import { activeSpace, entityOfContent, focusedEntity, spacePanes, type MuxEntity, type MuxSpace } from "./spaces.ts";
 import { spacesStore, useSpaces, type SpacesStore } from "./spacesStore.ts";
@@ -42,6 +42,10 @@ export interface MuxStageProps {
   readonly onShowSingle: (entity: MuxEntity) => void;
   /** Inserts text into a chat's composer (a terminal dropped on it); false when that composer is not on screen. */
   readonly insertIntoComposer: (threadKey: string, text: string) => boolean;
+  /** MUX-3: extra header controls of a terminal pane (Needs-you dot, alert mute). */
+  readonly terminalHeaderExtras?: (entity: TerminalEntity, paneId: string) => ReactNode;
+  /** MUX-3: a sticky rename of a terminal pane (double-click its title); null clears it. */
+  readonly onRenameTerminal?: (entity: TerminalEntity, title: string | null) => void;
   readonly platform?: string;
   readonly store?: SpacesStore;
 }
@@ -395,6 +399,7 @@ function Divider({ split, spaceId, store, hidden }: { readonly split: MuxSplitNo
 
 function PaneView({ pane, space, stage, store, hidden }: Omit<NodeViewProps, "node"> & { readonly pane: MuxPaneNode }) {
   const t = useWebT();
+  const [renaming, setRenaming] = useState(false);
   const entity = entityOfContent(pane.content);
   const focused = space.layoutTree.focusedPaneId === pane.id;
   const pill = space.layoutTree.maximizedPaneId === pane.id ? zoomPill(space.layoutTree) : null;
@@ -429,7 +434,27 @@ function PaneView({ pane, space, stage, store, hidden }: Omit<NodeViewProps, "no
           beginMuxDrag(event.nativeEvent, { entity, sourcePaneId: pane.id, label: title });
         }}
       >
-        <span className="goat-mux-pane-title">{title}</span>
+        {entity?.kind === "terminal" && renaming && stage.onRenameTerminal ? (
+          <input
+            className="goat-mux-term-rename"
+            aria-label={t("mux.terminal.renameInput")}
+            defaultValue={title}
+            autoFocus
+            data-terminal-rename=""
+            onKeyDown={(event) => {
+              if (event.nativeEvent.isComposing) return;
+              if (event.key === "Enter") { stage.onRenameTerminal?.(entity, event.currentTarget.value.trim() || null); setRenaming(false); }
+              else if (event.key === "Escape") { event.stopPropagation(); setRenaming(false); }
+            }}
+            onBlur={(event) => { stage.onRenameTerminal?.(entity, event.currentTarget.value.trim() || null); setRenaming(false); }}
+          />
+        ) : <span className="goat-mux-pane-title">{title}</span>}
+        {entity?.kind === "terminal" && !renaming && stage.onRenameTerminal ? (
+          <button type="button" className="goat-mux-icon-button" aria-label={t("mux.terminal.rename")} data-terminal-rename-button="" onClick={() => setRenaming(true)}>
+            <PencilGlyph />
+          </button>
+        ) : null}
+        {entity?.kind === "terminal" ? stage.terminalHeaderExtras?.(entity, pane.id) : null}
         {pill ? <span className="goat-mux-zoom-pill" data-mux-zoom-pill="">{t("mux.pane.zoomed", { index: pill.index, total: pill.total, shortcut: muxShortcutLabel("zoom", stage.platform ?? platformOf()) })}</span> : null}
         <button type="button" className="goat-mux-icon-button" aria-label={t("mux.pane.close", { shortcut: muxShortcutLabel("closePane", stage.platform ?? platformOf()) })} data-mux-pane-close="" onClick={detach}>
           <CloseGlyph />

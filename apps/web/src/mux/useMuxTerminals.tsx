@@ -1,0 +1,379 @@
+// Terminal workflows of the View Multiplexer on the thread screen (Part 7 MUX-3 §3-§4): Cmd+J's seven cases
+// (@goat2/client resolveTerminalToggle), splits that inherit the verified OSC 7 folder, the folder fallback chain with
+// its notice, waiting for (never replacing) an unreachable machine, terminal text to the chat beside it, and Needs-you
+// toasts. The host model stays flat: a terminal is still one PTY of one thread.
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  decideRemoteSpawn,
+  isMissingFolderError,
+  lastTerminalLines,
+  resolveTerminalToggle,
+  setPaneContent,
+  spawnCwdChain,
+  splitCwd,
+  type SpawnCwdStep,
+  type TerminalHostReach,
+  type TerminalToggleAction,
+  type TerminalToggleContext,
+} from "@goat2/client";
+import {
+  closeMuxTerminal,
+  focusedTerminalSurface,
+  focusMuxTerminal,
+  launchMuxTerminalDetailed,
+  MuxTerminalPane,
+  onTerminalNeedsYou,
+  openTerminalInDrawer,
+  refreshTerminalWatch,
+  setAdjacentTerminalResolver,
+  setTerminalManualTitle,
+  setTerminalToggleOverride,
+  shortcutActionToast,
+  terminalLastFocusedAt,
+  terminalOutputTail,
+  terminalRuntimeOf,
+  type MuxTerminalRow,
+  type TerminalNeedsYouEvent,
+} from "@v1/surfaces";
+import type { HostClient } from "../host/client.ts";
+import { threadKeyParts } from "../host/threadIdentity.ts";
+import { useWebT } from "../i18n/index.ts";
+import { useLatestRef } from "../lib/useLatest.ts";
+import { getMainComposer } from "../threads/mainComposer.ts";
+import { stageMaxPanes } from "./dropGeometry.ts";
+import type { FleetMachines } from "./fleetGuard.ts";
+import { muxShortcutLabel } from "./muxShortcuts.ts";
+import { newChatStarter, registerNewChatTerminalRunner } from "./newChatTerminal.ts";
+import { activeSpace, contentOf, entityOfContent, paneForEntity, spacePanes, type MuxEntity, type MuxSpace } from "./spaces.ts";
+import type { SpacesStore } from "./spacesStore.ts";
+import { terminalChatInsert } from "./terminalChatInsert.ts";
+import { terminalHostReach } from "./terminalHostReach.ts";
+import { TerminalHeaderExtras, TerminalPaneChrome, type TerminalFallbackNotice } from "./TerminalPaneChrome.tsx";
+
+type TerminalEntity = Extract<MuxEntity, { kind: "terminal" }>;
+
+interface SpawnRequest {
+  readonly threadKey: string;
+  /** The folder to open in; null lets the host use the thread's own folder. */
+  readonly folder: string | null;
+  readonly projectFolder: string | null;
+  /** The Space pane to split; null: the thread's chat pane, else the focused pane, else the single view. */
+  readonly besidePaneId: string | null;
+  readonly zone: "right" | "bottom";
+}
+
+const chat = (threadKey: string): MuxEntity => ({ kind: "chat", threadKey });
+const terminalKey = (threadKey: string, terminalId: string) => threadKey + "\n" + terminalId;
+const threadIdOf = (key: string) => threadKeyParts(key)?.threadId ?? key;
+
+function currentStageMaxPanes(): number {
+  const stage = typeof document === "undefined" ? null : document.querySelector<HTMLElement>("[data-mux-stage]");
+  if (!stage) return 1;
+  const box = stage.getBoundingClientRect();
+  return stageMaxPanes(box.width, box.height);
+}
+
+function paneOfEvent(event: KeyboardEvent): string | undefined {
+  return event.target instanceof Element ? event.target.closest<HTMLElement>("[data-mux-pane-id]")?.dataset.muxPaneId : undefined;
+}
+
+function terminalOfPane(space: MuxSpace, paneId: string): TerminalEntity | null {
+  const pane = spacePanes(space).find((p) => p.id === paneId);
+  const entity = pane ? entityOfContent(pane.content) : null;
+  return entity?.kind === "terminal" ? entity : null;
+}
+
+/** The Space's terminal pane for a chat: its own thread's (focused last) first, else any (focused last). */
+export function adjacentTerminalPane(space: MuxSpace, threadKey: string, lastFocusedAt: (entity: TerminalEntity) => number): TerminalEntity | null {
+  const terminals = spacePanes(space).map((p) => entityOfContent(p.content)).filter((e): e is TerminalEntity => e?.kind === "terminal");
+  const pick = (list: TerminalEntity[]) => list.reduce<TerminalEntity | null>((best, e) => (best === null || lastFocusedAt(e) > lastFocusedAt(best) ? e : best), null);
+  return pick(terminals.filter((e) => e.threadKey === threadKey)) ?? pick(terminals);
+}
+
+/** The chat a terminal's text goes to: the Space's chat of the same thread, else its first chat, else the open thread. */
+export function chatTargetFor(space: MuxSpace | null, threadKey: string, selectedKey: string | null): string | null {
+  if (space) {
+    const chats = spacePanes(space).map((p) => entityOfContent(p.content)).filter((e) => e?.kind === "chat");
+    const same = chats.find((e) => e?.threadKey === threadKey);
+    if (same) return same.threadKey;
+    if (chats[0]) return chats[0].threadKey;
+  }
+  return selectedKey;
+}
+
+export function useMuxTerminals(input: {
+  readonly client: HostClient;
+  readonly store: SpacesStore;
+  readonly narrow: boolean;
+  readonly platform: string;
+  readonly selectedKey: string | null;
+  /** The open thread's terminal folder (its own, else its project's), and its project's root. */
+  readonly folder: string | null;
+  readonly projectFolder: string | null;
+  readonly connection: "connecting" | "open" | "closed";
+  readonly fleet: FleetMachines;
+  readonly rows: ReadonlyArray<MuxTerminalRow>;
+  readonly machineName: (threadKey: string) => string;
+  readonly terminalTitle: (threadKey: string, terminalId: string) => string;
+  readonly onShowSingle: (entity: MuxEntity) => void;
+}) {
+  const t = useWebT();
+  const { client, store } = input;
+  const latest = useLatestRef(input);
+  const [notices, setNotices] = useState<Readonly<Record<string, TerminalFallbackNotice>>>({});
+  const waiting = useRef(new Map<string, SpawnRequest>());
+
+  const reachOf = (threadKey: string): TerminalHostReach => {
+    const now = latest.current;
+    return terminalHostReach({ connection: now.connection, nodeId: threadKeyParts(threadKey)?.nodeId ?? null, fleet: now.fleet });
+  };
+
+  const place = (request: SpawnRequest, opened: { readonly terminalId: string; readonly cwd: string }, step: SpawnCwdStep) => {
+    const { threadKey } = request;
+    const entity: TerminalEntity = { kind: "terminal", threadKey, terminalId: opened.terminalId, machineId: threadKeyParts(threadKey)?.nodeId ?? "local", cwd: opened.cwd || request.folder || "~" };
+    if (step !== "requested" && request.folder !== null) {
+      const missing = request.folder;
+      setNotices((all) => ({ ...all, [terminalKey(threadKey, opened.terminalId)]: { step, missing } }));
+    }
+    if (latest.current.narrow) { openTerminalInDrawer(threadKey, opened.terminalId); return; }
+    const current = activeSpace(store.getSnapshot().spaces);
+    const target = request.besidePaneId ?? (current ? paneForEntity(current, chat(threadKey)) ?? current.layoutTree.focusedPaneId : null);
+    const result = store.drop({ entity, sourcePaneId: null, zone: request.zone, targetPaneId: target, singleEntity: current ? null : chat(threadKey), maxPanes: currentStageMaxPanes() });
+    if (result.outcome !== "created_space" && result.outcome !== "split") { openTerminalInDrawer(threadKey, opened.terminalId); return; }
+    focusMuxTerminal(threadKey, opened.terminalId);
+  };
+
+  const spawn = async (request: SpawnRequest): Promise<void> => {
+    const machine = latest.current.machineName(request.threadKey);
+    const decision = decideRemoteSpawn(reachOf(request.threadKey));
+    if (decision.action === "refuse") { shortcutActionToast("error", t("mux.terminal.hostOffline", { machine })); return; }
+    if (decision.action === "wait") {
+      waiting.current.set(request.threadKey, request);
+      shortcutActionToast("info", t("mux.terminal.waitingHost", { machine }));
+      return;
+    }
+    const fallbacks = spawnCwdChain({ requested: request.folder, projectCwd: request.projectFolder, home: null });
+    const chain: Array<{ readonly cwd: string | null; readonly step: SpawnCwdStep }> = request.folder === null ? [{ cwd: null, step: "requested" }, ...fallbacks] : fallbacks;
+    let lastError: string | null = null;
+    for (const step of chain) {
+      const opened = await launchMuxTerminalDetailed(client, request.threadKey, step.cwd);
+      if (opened.ok) { place(request, opened, step.step); return; }
+      lastError = opened.error;
+      // Only a missing folder moves down the chain; any other refusal is the answer.
+      if (!isMissingFolderError(opened.error)) break;
+    }
+    shortcutActionToast("error", t("mux.quickTerminal.failed"), lastError ?? undefined);
+  };
+
+  const insertTerminalText = (threadKey: string, terminalId: string, raw: string): boolean => {
+    const now = latest.current;
+    const space = now.narrow ? null : activeSpace(store.getSnapshot().spaces);
+    const target = chatTargetFor(space, threadKey, now.selectedKey);
+    const composer = target === null ? null : getMainComposer(threadIdOf(target));
+    if (target === null || !composer) { shortcutActionToast("info", t("mux.terminal.noChat")); return false; }
+    const runtime = terminalRuntimeOf(threadKey, terminalId);
+    const row = now.rows.find((r) => r.threadId === threadKey && r.terminalId === terminalId);
+    const insert = terminalChatInsert(raw, {
+      source: { label: now.terminalTitle(threadKey, terminalId), machineName: now.machineName(threadKey), cwd: runtime.cwd.liveCwd ?? row?.cwd ?? null },
+      targetMachineName: now.machineName(target),
+      header: (source) => t("mux.terminal.contextHeader", { source }),
+      omissionLine: (count) => t("mux.terminal.omitted", { count }),
+    });
+    if (insert === null) return false;
+    composer.insert(insert.text);
+    shortcutActionToast("info", t("mux.terminal.sentToChat"));
+    return true;
+  };
+
+  const focusPaneOf = (space: MuxSpace, paneId: string, unzoom: boolean) => {
+    if (unzoom && space.layoutTree.maximizedPaneId !== null) store.toggleZoom(space.id, space.layoutTree.maximizedPaneId);
+    store.focusPane(space.id, paneId);
+    const pane = spacePanes(space).find((p) => p.id === paneId);
+    const entity = pane ? entityOfContent(pane.content) : null;
+    if (entity?.kind === "terminal") focusMuxTerminal(entity.threadKey, entity.terminalId);
+    else if (entity?.kind === "chat") getMainComposer(threadIdOf(entity.threadKey))?.focusAtEnd?.();
+  };
+
+  /** Cmd+J: builds the context, resolves the case, runs it. False hands the key back to the drawer toggle. */
+  const toggle = (): boolean => {
+    const now = latest.current;
+    if (now.narrow) return false;
+    const space = activeSpace(store.getSnapshot().spaces);
+    let context: TerminalToggleContext;
+    if (space) {
+      const focusedPane = spacePanes(space).find((p) => p.id === space.layoutTree.focusedPaneId);
+      const focused = focusedPane ? entityOfContent(focusedPane.content) : null;
+      if (!focusedPane || !focused) return false;
+      context = {
+        view: "space",
+        canOpenTerminal: reachOf(focused.threadKey) !== "offline" && (focused.threadKey !== now.selectedKey || now.folder !== null),
+        zoomed: space.layoutTree.maximizedPaneId !== null,
+        focused: { paneId: focusedPane.id, kind: focused.kind, threadKey: focused.threadKey },
+        panes: spacePanes(space).flatMap((p) => {
+          const e = entityOfContent(p.content);
+          return e ? [{ paneId: p.id, kind: e.kind, threadKey: e.threadKey, lastFocusedAt: e.kind === "terminal" ? terminalLastFocusedAt(e.threadKey, e.terminalId) : 0 }] : [];
+        }),
+      };
+    } else if (now.selectedKey === null) {
+      context = { view: "new_chat", canOpenTerminal: newChatStarter() !== null };
+    } else {
+      const key = now.selectedKey;
+      context = {
+        view: "single", threadKey: key, canOpenTerminal: now.folder !== null && reachOf(key) !== "offline",
+        terminals: now.rows.filter((r) => r.threadId === key).map((r) => ({ terminalId: r.terminalId, live: r.live, lastFocusedAt: terminalLastFocusedAt(key, r.terminalId) })),
+      };
+    }
+    run(resolveTerminalToggle(context), space);
+    return true;
+  };
+
+  const run = (action: TerminalToggleAction, space: MuxSpace | null) => {
+    const now = latest.current;
+    switch (action.case) {
+      case "new_chat_spawn": {
+        const start = newChatStarter();
+        if (!start) return;
+        void start().then((key) => { if (key !== null) void spawn({ threadKey: key, folder: null, projectFolder: null, besidePaneId: null, zone: "right" }); });
+        return;
+      }
+      case "single_spawn":
+        void spawn({ threadKey: action.threadKey, folder: now.folder, projectFolder: now.projectFolder, besidePaneId: null, zone: "right" });
+        return;
+      case "single_attach": {
+        const row = now.rows.find((r) => r.threadId === action.threadKey && r.terminalId === action.terminalId);
+        place({ threadKey: action.threadKey, folder: row?.cwd || now.folder, projectFolder: null, besidePaneId: null, zone: "right" }, { terminalId: action.terminalId, cwd: row?.cwd ?? "" }, "requested");
+        return;
+      }
+      case "space_focus_terminal":
+      case "space_focus_chat":
+        if (space) focusPaneOf(space, action.paneId, action.unzoom);
+        return;
+      case "space_spawn":
+        void spawn({
+          threadKey: action.threadKey,
+          folder: action.threadKey === now.selectedKey ? now.folder : null,
+          projectFolder: action.threadKey === now.selectedKey ? now.projectFolder : null,
+          besidePaneId: action.besidePaneId,
+          zone: "right",
+        });
+        return;
+      case "denied":
+        shortcutActionToast("info", t("mux.terminal.denied"));
+        return;
+      case "none":
+        return;
+    }
+  };
+
+  /** Cmd+D / Cmd+Shift+D in a Space terminal pane: a new pane right or below, in the pane's verified live folder. */
+  const split = (event: KeyboardEvent, zone: "right" | "bottom"): boolean => {
+    const space = latest.current.narrow ? null : activeSpace(store.getSnapshot().spaces);
+    const paneId = paneOfEvent(event);
+    const entity = space && paneId ? terminalOfPane(space, paneId) : null;
+    if (!space || !paneId || !entity) return false;
+    const folder = splitCwd(terminalRuntimeOf(entity.threadKey, entity.terminalId).cwd, entity.cwd);
+    void spawn({
+      threadKey: entity.threadKey,
+      folder: folder === "~" ? null : folder,
+      projectFolder: entity.threadKey === latest.current.selectedKey ? latest.current.projectFolder : null,
+      besidePaneId: paneId,
+      zone,
+    });
+    return true;
+  };
+
+  /** Cmd+Shift+L: the focused terminal's selection to the chat beside it. False (no selection) lets the key through. */
+  const sendSelection = (): boolean => {
+    const focused = focusedTerminalSurface();
+    const selection = focused?.handle.getSelection() ?? "";
+    if (!focused || selection.trim().length === 0) return false;
+    insertTerminalText(focused.threadId, focused.terminalId, selection);
+    return true;
+  };
+
+  const toggleRef = useLatestRef(toggle);
+  const runRef = useLatestRef(run);
+  // ratchet-allow react-effect-hooks -- installs the Cmd+J override the v1 drawer toggle asks first (a module slot)
+  useEffect(() => {
+    const releaseToggle = setTerminalToggleOverride(() => toggleRef.current());
+    const releaseRunner = registerNewChatTerminalRunner(() => runRef.current({ case: "new_chat_spawn" }, null));
+    return () => { releaseToggle(); releaseRunner(); };
+  }, []);
+
+  // ratchet-allow react-effect-hooks -- tells chat code blocks which Space terminal pane sits beside a chat (a module slot)
+  useEffect(() => setAdjacentTerminalResolver((threadId) => {
+    if (latest.current.narrow) return null;
+    const space = activeSpace(store.getSnapshot().spaces);
+    const pane = space ? adjacentTerminalPane(space, threadId, (e) => terminalLastFocusedAt(e.threadKey, e.terminalId)) : null;
+    return pane ? { threadId: pane.threadKey, terminalId: pane.terminalId } : null;
+  }), [store]);
+
+  // ratchet-allow react-effect-hooks -- turns terminal Needs-you escalations (an external event stream) into toasts
+  useEffect(() => onTerminalNeedsYou((event: TerminalNeedsYouEvent) => {
+    const terminal = latest.current.terminalTitle(event.threadId, event.terminalId);
+    const key = event.reason === "notify" ? "mux.needsYou.notify" : event.reason === "command_done" ? "mux.needsYou.commandDone" : event.reason === "command_failed" ? "mux.needsYou.commandFailed" : "mux.needsYou.waitingInput";
+    shortcutActionToast("info", t(key, { terminal, text: event.text }));
+  }), [t]);
+
+  // A spawn that waited for its machine runs once the machine is reachable, and gives up once it is offline.
+  const reachKey = input.connection + "|" + [...input.fleet.online].sort().join(",") + "|" + [...input.fleet.offline].sort().join(",") + "|" + String(input.fleet.known);
+  // ratchet-allow react-effect-hooks -- retries spawns that waited for an unreachable machine when the host and fleet feeds change
+  useEffect(() => {
+    for (const [threadKey, request] of [...waiting.current]) {
+      const reach = reachOf(threadKey);
+      if (reach === "online") { waiting.current.delete(threadKey); void spawn(request); }
+      else if (reach === "offline") {
+        waiting.current.delete(threadKey);
+        shortcutActionToast("error", t("mux.terminal.hostOffline", { machine: latest.current.machineName(threadKey) }));
+      }
+    }
+  }, [reachKey]);
+
+  const renderTerminal = (entity: TerminalEntity, paneId: string, hidden: boolean): ReactNode => {
+    const key = terminalKey(entity.threadKey, entity.terminalId);
+    const spaceId = () => activeSpace(store.getSnapshot().spaces)?.id ?? null;
+    const detach = () => {
+      const id = spaceId();
+      if (id === null) return;
+      const result = store.detach(id, paneId);
+      if (result.dissolvedTo) latest.current.onShowSingle(result.dissolvedTo);
+    };
+    const close = () => { void closeMuxTerminal(client, entity.threadKey, entity.terminalId).then((closed) => { if (closed) detach(); }); };
+    return (
+      <TerminalPaneChrome
+        threadId={entity.threadKey}
+        terminalId={entity.terminalId}
+        reach={reachOf(entity.threadKey)}
+        machineName={input.machineName(entity.threadKey)}
+        closeShortcut={muxShortcutLabel("closePane", input.platform)}
+        notice={notices[key] ?? null}
+        actions={{
+          onCancel: close,
+          onClose: close,
+          onRetry: () => refreshTerminalWatch(entity.threadKey, entity.terminalId),
+          onAttachLastLines: () => { insertTerminalText(entity.threadKey, entity.terminalId, lastTerminalLines(terminalOutputTail(entity.threadKey, entity.terminalId), 50)); },
+          onDismissNotice: () => setNotices((all) => { const { [key]: _gone, ...rest } = all; return rest; }),
+          onRestart: () => {
+            const folder = splitCwd(terminalRuntimeOf(entity.threadKey, entity.terminalId).cwd, entity.cwd);
+            void launchMuxTerminalDetailed(client, entity.threadKey, folder === "~" ? null : folder).then((opened) => {
+              const id = spaceId();
+              if (!opened.ok) { shortcutActionToast("error", t("mux.quickTerminal.failed"), opened.error ?? undefined); return; }
+              if (id === null) return;
+              const next: TerminalEntity = { ...entity, terminalId: opened.terminalId, cwd: opened.cwd || folder };
+              store.updateLayout(id, (layout) => setPaneContent(layout, paneId, contentOf(next)).state);
+              void closeMuxTerminal(client, entity.threadKey, entity.terminalId);
+              focusMuxTerminal(next.threadKey, next.terminalId);
+            });
+          },
+        }}
+      >
+        <MuxTerminalPane threadId={entity.threadKey} terminalId={entity.terminalId} cwd={entity.cwd} visible={!hidden} />
+      </TerminalPaneChrome>
+    );
+  };
+
+  const headerExtras = (entity: TerminalEntity): ReactNode => <TerminalHeaderExtras threadId={entity.threadKey} terminalId={entity.terminalId} />;
+  const rename = (entity: TerminalEntity, title: string | null) => setTerminalManualTitle(entity.threadKey, entity.terminalId, title);
+
+  return { split, sendSelection, renderTerminal, headerExtras, rename };
+}

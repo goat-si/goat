@@ -2,15 +2,18 @@
 // thread, the host's cards and terminals. The host model stays flat; this only arranges what it has.
 import { useEffect, useState, type ReactNode } from "react";
 import type { MachineRef } from "@goat2/contracts-rs";
+import { terminalTitle as resolveTerminalTitle } from "@goat2/client";
 import {
   launchMuxTerminal,
-  MuxTerminalPane,
   openTerminalInDrawer,
   shortcutActionToast,
+  terminalRuntimeOf,
   useActiveTerminalThreadIds,
   useDrawerTerminalThreadIds,
   useMuxTerminalFolder,
   useMuxTerminalRows,
+  useTerminalRuntimeRevision,
+  type MuxTerminalRow,
 } from "@v1/surfaces";
 import { machineOnline } from "../../fleet/machineState.ts";
 import type { HostClient } from "../../host/client.ts";
@@ -31,6 +34,7 @@ import { useMuxShortcuts } from "../../mux/useMuxShortcuts.ts";
 import { useNarrowViewport } from "../../mux/useViewport.ts";
 import { useLeaveSpaceOnOutsideOpen } from "../../mux/useLeaveSpace.ts";
 import { paneProtectedFromPrune, UNKNOWN_FLEET, type FleetMachines } from "../../mux/fleetGuard.ts";
+import { useMuxTerminals } from "../../mux/useMuxTerminals.tsx";
 import { getMainComposer } from "../mainComposer.ts";
 import type { UiState } from "../../ui-state/uiState.ts";
 
@@ -81,6 +85,24 @@ function currentStageMaxPanes(): number {
   return stageMaxPanes(box.width, box.height);
 }
 
+function basename(path: string): string {
+  return path.replace(/[\\/]+$/, "").split(/[\\/]/).pop() ?? path;
+}
+
+/** A terminal row's title (MUX-3 §3.4): sticky rename > program the host names > OSC title > shell + live folder. */
+export function muxTerminalTitle(row: MuxTerminalRow): string {
+  const runtime = terminalRuntimeOf(row.threadId, row.terminalId);
+  const shell = row.shell === null ? null : basename(row.shell);
+  const hostTitle = row.hostTitle.trim();
+  return resolveTerminalTitle({
+    manualTitle: runtime.manualTitle,
+    processName: hostTitle !== "" && hostTitle !== shell && hostTitle !== row.shell ? hostTitle : null,
+    oscTitle: runtime.oscTitle,
+    shellName: row.shell,
+    liveCwd: runtime.cwd.liveCwd ?? (row.cwd || null),
+  }) || row.label;
+}
+
 export function useThreadMux({ ui, setUi, selectedKey, writableCwd, cardsSettled, renderChat }: {
   readonly ui: UiState;
   readonly setUi: (patch: Partial<UiState>) => void;
@@ -105,6 +127,9 @@ export function useThreadMux({ ui, setUi, selectedKey, writableCwd, cardsSettled
   const terminals = useMuxTerminalRows(terminalThreads);
   const fleetKey = useFleetKey(client);
   const fleet = fleetOf(fleetKey);
+  const connection = useHostSelector((s) => s.connection, Object.is);
+  // Titles and the idle fold read each terminal's runtime facts (OSC title, live folder, activity).
+  useTerminalRuntimeRevision();
   const cardOf = (key: string): ThreadCard | null => spaceCards[key] ?? client.getSnapshot().state.cards[key] ?? null;
   const machineOf = (key: string): TerminalMachine => {
     const nodeId = threadKeyParts(key)?.nodeId ?? null;
@@ -114,7 +139,8 @@ export function useThreadMux({ ui, setUi, selectedKey, writableCwd, cardsSettled
   const threadTitle = (key: string) => cardOf(key)?.title ?? t("mux.pane.missing");
   const titleOf = (entity: MuxEntity): string => {
     if (entity.kind === "chat") return threadTitle(entity.threadKey);
-    return terminals.rows.find((r) => r.threadId === entity.threadKey && r.terminalId === entity.terminalId)?.label ?? t("mux.pane.terminal");
+    const row = terminals.rows.find((r) => r.threadId === entity.threadKey && r.terminalId === entity.terminalId);
+    return row ? muxTerminalTitle(row) : t("mux.pane.terminal");
   };
   const uiRef = useLatestRef(ui);
   const titleRef = useLatestRef(titleOf);
@@ -152,6 +178,14 @@ export function useThreadMux({ ui, setUi, selectedKey, writableCwd, cardsSettled
   };
 
   const folder = useMuxTerminalFolder(selectedKey, writableCwd);
+  const projectFolder = useMuxTerminalFolder(selectedKey, null);
+  const muxTerminals = useMuxTerminals({
+    client, store, narrow, platform, selectedKey, folder, projectFolder, connection, fleet,
+    rows: terminals.rows,
+    machineName: (key) => machineOf(key).name,
+    terminalTitle: (threadKey, terminalId) => titleOf({ kind: "terminal", threadKey, terminalId, machineId: "", cwd: "" }),
+    onShowSingle: (entity) => showSingle(entity),
+  });
   const quickReason = selectedKey === null || folder === null ? t("mux.quickTerminal.unavailable") : null;
   const quickShortcut = muxShortcutLabel("quickTerminal", platform);
   const quickTerminal = () => {
@@ -194,6 +228,9 @@ export function useThreadMux({ ui, setUi, selectedKey, writableCwd, cardsSettled
       return true;
     },
     equalize: () => { if (space === null) return false; store.equalize(space.id); return true; },
+    splitTerminal: (event) => muxTerminals.split(event, "right"),
+    splitTerminalDown: (event) => muxTerminals.split(event, "bottom"),
+    sendToChat: () => muxTerminals.sendSelection(),
   }, platform);
 
   const stage = (single: ReactNode) => (
@@ -207,7 +244,9 @@ export function useThreadMux({ ui, setUi, selectedKey, writableCwd, cardsSettled
         const parts = threadKeyParts(key);
         return renderChat(key, spaceCards[key] ?? null, parts ? machineForNode(spaceCards, parts.nodeId) : null, spaceCards, hidden);
       }}
-      renderTerminal={(entity, _paneId, hidden) => <MuxTerminalPane threadId={entity.threadKey} terminalId={entity.terminalId} cwd={entity.cwd} visible={!hidden} />}
+      renderTerminal={(entity, paneId, hidden) => muxTerminals.renderTerminal(entity, paneId, hidden)}
+      terminalHeaderExtras={(entity) => muxTerminals.headerExtras(entity)}
+      onRenameTerminal={(entity, title) => muxTerminals.rename(entity, title)}
       titleOf={titleOf}
       machineOffline={(entity) => machineOf(entity.threadKey).offline}
       machineName={(entity) => machineOf(entity.threadKey).name}
@@ -236,9 +275,10 @@ export function useThreadMux({ ui, setUi, selectedKey, writableCwd, cardsSettled
     terminalsDock: (
       <SidebarTerminals
         rows={terminals.rows}
-        inUseThreads={sortedUnique([selectedKey, ...spaceKeys])}
+        openInActiveSpace={new Set(space ? spaceEntities(space).flatMap((e) => (e.kind === "terminal" ? [e.threadKey + "\n" + e.terminalId] : [])) : [])}
         machineOf={machineOf}
         threadTitle={threadTitle}
+        terminalTitle={muxTerminalTitle}
         quickTerminalShortcut={quickShortcut}
         onOpenTerminal={(entity) => {
           if (store.open(entity) === "focused_in_space") return;

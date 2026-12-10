@@ -54,6 +54,8 @@ import {
 import { replyCaptionFor, withReplyCaptionRows, type ReplyCaptionProps } from "./replyCaptionRows.tsx";
 import { composerDraftKeyForThread, setComposerDraftText } from "../composer/composerDraftStore.ts";
 import { runProjectScriptInDrawer, setProjectScriptRunError } from "../terminal/projectScriptRun.ts";
+import { adjacentTerminalFor } from "../terminal/terminalSurfaces.ts";
+import { bracketedPaste } from "@goat2/client";
 import { useChildCardsForThread, type ThreadMachineProviders } from "./childSubagentRows.ts";
 import { installTimelineHost, installTimelineThreadScope } from "./hostItems.ts";
 import { type ConversationSubagentCandidate } from "./conversationLinks.ts";
@@ -359,6 +361,15 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
   const canRunShell = onRunShellCommand !== undefined || (client !== null && Boolean(cwd) && !stopped);
   const runShellCommand = (command: string) => {
       if (onRunShellCommand) return onRunShellCommand(command);
+      // MUX-3: beside a shown terminal (a Space pane or the open drawer) the block goes in as one bracketed paste and
+      // waits for Enter; without one it runs in a new drawer terminal as before.
+      const beside = adjacentTerminalFor(threadId);
+      const pasted = beside !== null && beside.handle.sendInput(bracketedPaste(command));
+      if (beside !== null && pasted) {
+        beside.handle.focus();
+        toastManager.add({ type: "info", title: webT("mux.terminal.pasted") });
+        return;
+      }
       if (!client || !cwd) return;
       setProjectScriptRunError(threadId, null);
       void runProjectScriptInDrawer({

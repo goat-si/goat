@@ -11,6 +11,8 @@ export type MuxShortcutHandlers = Partial<Record<MuxShortcut, (event: KeyboardEv
 export function muxShortcutApplies(shortcut: MuxShortcut, target: Element | null): boolean {
   if (shortcut === "zoom") return target?.closest("[data-chat-composer-area]") == null;
   if (shortcut === "closePane") return target?.closest("[data-mux-pane-id]") != null;
+  if (shortcut === "splitTerminal" || shortcut === "splitTerminalDown") return target?.closest("[data-mux-pane-kind]")?.getAttribute("data-mux-pane-kind") === "terminal" && target.closest("[data-mux-pane-id]") != null;
+  if (shortcut === "sendToChat") return target?.closest("[data-terminal-owner]") != null;
   return true;
 }
 

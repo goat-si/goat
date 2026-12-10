@@ -60,6 +60,7 @@ import { readTextFromClipboard, writeTextToClipboard } from "~/hooks/useCopyToCl
 import { cn } from "~/lib/utils";
 import { type TerminalContextSelection } from "~/lib/terminalContext";
 import { GhosttyTerminalSurface } from "~/terminal/ghostty/surface";
+import { registerTerminalSurface } from "~/seam/goat2/terminal/terminalSurfaces";
 import { type GhosttyColor, type GhosttyTheme } from "~/terminal/ghostty/core";
 import { useOpenInPreferredEditor } from "../editorPreferences";
 import { isTerminalUrl, resolveTerminalLinkTarget } from "../terminal-links";
@@ -644,6 +645,20 @@ function TerminalSessionViewport({
       terminalRef.current = terminal;
       terminal.input.setAttribute("data-workspace-focus-default", "");
       terminal.input.readOnly = !hasTerminalWriteAccess();
+      // GOAT 2 multiplexer (MUX-3): focus, smart scroll lock, selection to chat and chat code blocks as bracketed pastes.
+      setupCleanups.push(registerTerminalSurface(threadId, terminalId, {
+        element: mount,
+        isAtBottom: () => terminal.isAtBottom(),
+        scrollToBottom: () => terminal.scrollToBottom(),
+        hasSelection: () => terminal.hasSelection(),
+        getSelection: () => terminal.getSelection(),
+        sendInput: (data) =>
+          writableSessionGeneration(readTerminalSession(), hasTerminalWriteAccess()) !== null &&
+          terminal.sendEncodedInput(data),
+        setInputBlocked: (blocked) => terminal.setInputBlocked(blocked),
+        focus: () => terminal.focus(),
+        onOutput: (listener) => terminal.onOutput(listener),
+      }));
       // Reapply font settings hydrated during loading, when terminalRef was null.
       const currentFont = terminalFontRef.current;
       if (currentFont.family !== setupFont.family || currentFont.size !== setupFont.size) {

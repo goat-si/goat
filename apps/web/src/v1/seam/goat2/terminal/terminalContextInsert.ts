@@ -1,6 +1,8 @@
 // Bridges terminal "Add to chat" selections (ThreadTerminalDrawer) into GOAT 2's published main composer
 // (threads/mainComposer.ts), formatting a safe fenced block with the terminal label and line range.
 import { useMainComposer, type MainComposerSend } from "../../../../threads/mainComposer.ts";
+import { webT } from "../../../../i18n/index.ts";
+import { buildTerminalContextChip } from "@goat2/client";
 import { queryActiveComposerInput } from "../../composerHandleContext.ts";
 import {
   formatTerminalContextLabel,
@@ -28,7 +30,12 @@ export function formatTerminalContextInsert(
   selection: TerminalContextSelection,
   existingDraft = "",
 ): string {
-  const normalized = normalizeTerminalContextText(selection.text);
+  // MUX-3: ANSI-free and capped at 8 KiB / 200 lines, keeping the head and the tail around one omission line.
+  const normalized = buildTerminalContextChip(normalizeTerminalContextText(selection.text), {
+    source: { label: "", machineName: "", cwd: null },
+    targetMachineName: "",
+    omissionLine: (count) => webT("mux.terminal.omitted", { count }),
+  }).text;
   if (normalized.length === 0) return "";
   const label = formatTerminalContextLabel(selection);
   const fence = fenceForText(normalized);

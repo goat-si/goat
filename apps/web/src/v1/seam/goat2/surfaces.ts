@@ -202,6 +202,7 @@ export { SidebarOrganizeProvider } from "./sidebar/SidebarOrganizePopover.tsx";
 export const NewThreadHero: typeof Api.NewThreadHero = Hero;
 export { NewThreadToolbar } from "./NewThreadToolbar.tsx";
 export { launchMuxTerminal, MUX_THREAD_DROP_EVENT, muxThreadDropTargetProps, MuxTerminalPane, openTerminalInDrawer, useActiveTerminalThreadIds, useDrawerTerminalThreadIds, useMuxTerminalFolder, useMuxTerminalRows, useThreadDragPoint } from "./mux/muxSeam.tsx";
+export { clearTerminalNeedsYou, closeMuxTerminal, focusedTerminalSurface, focusMuxTerminal, launchMuxTerminalDetailed, onTerminalNeedsYou, refreshTerminalWatch, setAdjacentTerminalResolver, setTerminalManualTitle, setTerminalMuted, setTerminalToggleOverride, terminalLastFocusedAt, terminalOutputTail, terminalRuntimeOf, terminalSurface, useTerminalRuntime, useTerminalRuntimeRevision, useTerminalSurfacesVersion } from "./mux/muxSeam.tsx";
 export { NewThreadCanvas } from "./NewThreadCanvas.tsx";
 export { NewThreadDetailsToggle } from "./NewThreadDetailsToggle.tsx";
 export {

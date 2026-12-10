@@ -443,6 +443,27 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
     }
   };
   const queued = handoff.queued;
+  // MUX-3 (Cmd+J on a New chat): start the chat without a first message, with the draft's model, folder, project and
+  // machine, so a terminal can open beside it. Resolves with the new thread's key, or null when it did not start.
+  const startForTerminal = async (): Promise<string | null> => {
+    const startable = startableSelection(newSelection, providerEntries, newTarget.machine ? null : providersRefused);
+    if (!startable.ok) { setError(startable.reason); return null; }
+    const body = { type: "start_thread" as const, kind: "user" as const, title: webT("mux.newChatTerminal.title", undefined, locale), modelSelection: selectionToSend(startable.selection, providerEntries ?? []), runtimeMode: newRuntimeMode, ...(planModeEnabled ? { interactionMode: newInteractionMode } : {}), ...(newTarget.machine ? { machine: newTarget.machine } : {}), ...(newTarget.cwd ? { cwd: newTarget.cwd } : {}), ...(newTarget.projectId ? { projectId: newTarget.projectId } : {}), ...(newTarget.workspaceStrategy ? { workspaceStrategy: newTarget.workspaceStrategy } : {}) };
+    setError(null);
+    const r = await client.startThread(body);
+    if (!r.ok || !r.value?.threadId) {
+      if (mounted.current) setError(r.error?.message ?? webT("mux.quickTerminal.failed", undefined, locale));
+      return null;
+    }
+    resetNewThreadWorkspace();
+    if (newTarget.machine) {
+      const remoteKey = await waitForRemoteThread(() => client.getSnapshot().state.cards, r.value.threadId, newTarget.machine, () => mounted.current);
+      if (remoteKey && mounted.current) { replaceNextPlace(); onStarted(remoteKey); }
+      return remoteKey ?? null;
+    }
+    if (mounted.current) { replaceNextPlace(); onStarted(r.value.threadId); }
+    return r.value.threadId;
+  };
   // Queue edits (edit/reorder/promote/resume/cancel) have no machine field and the host forwards none of them to a
   // thread's machine (crates/goat2-host-core/src/core/commands.rs is_remote_control): say so instead of sending them here.
   const remoteQueueReason = remoteLocked && card?.machine ? webT("thread.remoteQueueUnavailable", { machine: card.machine.name || card.machine.nodeId }, locale) : null;
@@ -740,7 +761,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
           editorRef={canDropThreadContext ? inputRef : undefined} folderDropRemote={threadOnRemote}
           onDropThreadContext={canDropThreadContext ? handleDropThreadContext : null}
           attachments={editing === null && dock.active !== "question" ? uploads : null}
-          {...(!card && !openingThread && sideChatOf === undefined ? { contextStrip: <NewThreadToolbar trailing={<NewChatOpenTerminal />} /> } : {})}
+          {...(!card && !openingThread && sideChatOf === undefined ? { contextStrip: <NewThreadToolbar trailing={<NewChatOpenTerminal onStart={startForTerminal} />} /> } : {})}
           send={dock.primary ?? sendButton} />
       </div>
       {!card && !openingThread && <div aria-hidden="true" style={{ flex: 1, minHeight: 0 }} />}

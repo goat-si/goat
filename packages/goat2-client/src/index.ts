@@ -10,6 +10,7 @@ export * from "./exports/connection.ts";
 export * from "./exports/fleet.ts";
 export * from "./exports/memory.ts";
 export * from "./exports/mux.ts";
+export * from "./exports/terminal.ts";
 export * from "./exports/settings.ts";
 export * from "./exports/subagents.ts";
 export * from "./exports/threads.ts";
