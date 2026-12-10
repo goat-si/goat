@@ -77,7 +77,8 @@ pub struct SpendControlLimit {
 pub struct RateLimitsRead {
     #[serde(default)]
     pub account_id: Option<String>,
-    pub rate_limits: RateLimitSnapshot,
+    #[serde(default)]
+    pub rate_limits: Option<RateLimitSnapshot>,
     #[serde(default)]
     pub rate_limits_by_limit_id: Option<std::collections::HashMap<String, RateLimitSnapshot>>,
 }
@@ -236,8 +237,8 @@ pub fn read_has_main_limit(read: &RateLimitsRead) -> bool {
         .rate_limits_by_limit_id
         .as_ref()
         .and_then(|by_id| by_id.get("codex"))
-        .unwrap_or(&read.rate_limits);
-    selected.is_main()
+        .or(read.rate_limits.as_ref());
+    selected.is_some_and(RateLimitSnapshot::is_main)
 }
 
 /// Build a [ProviderUsageSnapshot] directly from a one-shot `account/rateLimits/read` answer.
@@ -249,8 +250,9 @@ pub fn snapshot_from_read(
     let snapshot = read
         .rate_limits_by_limit_id
         .and_then(|mut by_id| by_id.remove("codex"))
-        .unwrap_or(read.rate_limits);
-    let windows = merge(None, snapshot)
+        .or(read.rate_limits);
+    let windows = snapshot
+        .and_then(|snap| merge(None, snap))
         .as_ref()
         .map(windows)
         .unwrap_or_default();
@@ -298,10 +300,27 @@ impl AccountUsage {
         self.generation
     }
 
+    /// Drop any buffered sign-in limits (used when a session resolves to a non-OpenAI route so
+    /// pre-route ChatGPT backend readings cannot leak into the routed endpoint's limits).
+    pub fn clear(&mut self) {
+        self.generation += 1;
+        self.merged = None;
+        self.account_id = None;
+        self.sent = None;
+        self.sent_at_ms = None;
+    }
+
     /// account/rateLimits/updated.
     pub fn on_update(&mut self, update: RateLimitSnapshot) {
         self.generation += 1;
         self.merged = merge(self.merged.take(), update);
+    }
+
+    /// account/rateLimits/updated from a custom/routed endpoint (never attaches the local
+    /// ChatGPT sign-in's account_id).
+    pub fn on_update_routed(&mut self, update: RateLimitSnapshot) {
+        self.account_id = None;
+        self.on_update(update);
     }
 
     /// The answer to a read sent at `generation`; a notification that landed meanwhile wins
@@ -313,10 +332,13 @@ impl AccountUsage {
         if generation != self.generation {
             return;
         }
-        let snapshot = read
+        let Some(snapshot) = read
             .rate_limits_by_limit_id
             .and_then(|mut by_id| by_id.remove("codex"))
-            .unwrap_or(read.rate_limits);
+            .or(read.rate_limits)
+        else {
+            return;
+        };
         self.merged = merge(self.merged.take(), snapshot);
     }
 
