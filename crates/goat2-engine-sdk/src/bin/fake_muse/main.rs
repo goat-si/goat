@@ -32,14 +32,17 @@ fn substitute(value: &mut Value, session: &str, turn: &str) {
     }
 }
 fn main() {
-    if std::env::args().any(|arg| arg == "--version") {
-        println!("muse 1.4.6");
-        return;
-    }
     let scenario: Value = std::env::var_os("GOAT2_FAKE_MUSE_SCENARIO")
         .and_then(|p| std::fs::read(p).ok())
         .and_then(|data| serde_json::from_slice(&data).ok())
         .unwrap_or_else(|| json!({}));
+    if std::env::args().any(|arg| arg == "--version") {
+        if scenario.get("versionFailure").and_then(Value::as_bool) == Some(true) {
+            std::process::exit(1);
+        }
+        println!("muse 1.4.6");
+        return;
+    }
     let mut log = std::env::var_os("GOAT2_FAKE_MUSE_LOG").and_then(|p| {
         std::fs::OpenOptions::new()
             .create(true)

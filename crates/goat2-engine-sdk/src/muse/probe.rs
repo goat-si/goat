@@ -327,4 +327,58 @@ mod tests {
         assert_eq!(result.message.as_deref(), Some("Muse CLI was not found"));
         assert_eq!(result.status, ServerProviderState::Error);
     }
+    #[tokio::test]
+    async fn probe_fake_catalog_cases() {
+        let executable = std::env::current_exe()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join(if cfg!(windows) {
+                "goat2-fake-muse.exe"
+            } else {
+                "goat2-fake-muse"
+            });
+        let dir = std::env::temp_dir().join(format!("muse-probe-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let scenario = dir.join("scenario.json");
+        let launch = MuseLaunch {
+            binary: Some(executable),
+            env: vec![(
+                "GOAT2_FAKE_MUSE_SCENARIO".into(),
+                scenario.to_string_lossy().into_owned(),
+            )],
+            ..Default::default()
+        };
+        for (script, expected, message) in [
+            (
+                json!({"models":{"providerId":"meta","models":[{"providerId":"meta","modelId":"muse-a"}]}}),
+                ServerProviderState::Ready,
+                None,
+            ),
+            (
+                json!({"models":{"providerId":"meta","models":[]}}),
+                ServerProviderState::Warning,
+                Some("Muse returned no models"),
+            ),
+            (
+                json!({"models":{"providerId":"wrong","models":[]}}),
+                ServerProviderState::Error,
+                Some("Muse SDK could not read the model catalog"),
+            ),
+            (
+                json!({"versionFailure":true}),
+                ServerProviderState::Error,
+                Some("Muse CLI version check failed"),
+            ),
+        ] {
+            std::fs::write(&scenario, script.to_string()).unwrap();
+            let actual = probe(&launch).await;
+            assert_eq!(actual.status, expected);
+            assert_eq!(actual.message.as_deref(), message);
+            assert!(actual.installed);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }
