@@ -113,3 +113,28 @@ subpaths (mixed imports split in two). `apps/web` source is untouched; its gener
 `apps/forge-helper/tsconfig.v1.json` follows through `check-v1.ts --write-paths`.
 `scripts/v1-lift.d/cut3d_client.txt` pins the seven changed v1 files the lifted web reaches; the other changed v1
 files are outside the lift set and need no line.
+
+## Verification (head before push, after merging origin/goat2 `b38b62cf7e`)
+
+- `pnpm -r --workspace-concurrency=1 typecheck` (8 GB heap): exit 0, 29 projects including `apps/web`, `apps/mobile`,
+  `apps/forge-helper` (its `check-v1.ts`: 236 aliases OK).
+- `@goat2/client` vitest: 153 files, 1,614 tests passed. `packages/v1/client-runtime` full vitest: 448 files, 4,933
+  passed (`memoryBrowsing.test.ts` re-run after the review fix: 11 passed). `packages/v1/shared` vitest: 208 files,
+  2,664 passed, 5 skipped.
+- `apps/mobile`: `vp test related --run --project unit --project react` over the 33 changed files: 156 files, 1,830
+  passed, 1 skipped.
+- `python3 scripts/v1-lift.py --check`: 1517 lifted, 244 bridges, 69 externals, 0 problems.
+  `GOAT_V1_LIFT_SOURCE=~/Developer/goat bash scripts/test-v1-lift.sh`: `test-v1-lift: ok`.
+- `node scripts/check-discipline.ts origin/goat2 HEAD`: 0 findings. `pnpm check:parity`: 0 findings.
+  `pnpm check:i18n`: 0 problems.
+- `node scripts/check-ratchets.ts`: exit 0 with `goat2-client-impure-imports` 0 / 0, `ts-orphan-exports-and-stubs`
+  302 / 302 (no new unwired export from this cut), `non-null-assertions` 0, `file-lines-over-1000` 0. It ran with the
+  second `zeroize = "1.9"` line removed from the root `Cargo.toml` in the working tree only: `origin/goat2` (`a167c2cf84`)
+  declares `zeroize` twice (#5131 and #5132), so `scripts/check-layers.py` fails to parse the manifest on `goat2` itself.
+  This branch changes no TOML file.
+- Review: Codex `gpt-6.1-terra` high, two rounds. Round 1: one P1 (the v1 `memoryHiddenSelectionLabel` lost its
+  branded `MemoryId`), fixed by a v1 wrapper. Round 2: compared the bodies of all 23 changed client files with
+  `origin/goat2` and GOAT 1; no blocking findings, PASS.
+
+NOT RUN: GOAT Dev iPhone simulator boot and PR screenshot for the `apps/mobile` import changes (this lane runs on Linux;
+AGENTS.md section 8 requires it before landing); full cross-platform CI.
