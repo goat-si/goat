@@ -1,6 +1,6 @@
 import type { UsageLedgerBucket } from "@goat2/contracts-rs";
 import type { UsageProviderKind } from "@goat/contracts";
-import type { DailyTotals } from "@goat/shared/usageMerge";
+import type { DailyTotals } from "./dailyTotals.ts";
 import { PROVIDER_ORDER } from "./drivers.ts";
 
 export type UsageLedgerRange = "today" | "7d" | "30d" | "90d" | "all";
@@ -154,26 +154,41 @@ export function buildLedgerDailyChartSeriesWithResolver(
     }
   }
 
+  const observedDays = [...byDayMap.keys()].sort();
+  const latestObserved = observedDays[observedDays.length - 1];
+  const buildRolling = (count: number): string[] => {
+    const initialEnd =
+      latestObserved !== undefined && latestObserved > todayDay ? latestObserved : todayDay;
+    const candidate = buildContiguousDaysEndingAt(initialEnd, count);
+    if (
+      latestObserved !== undefined &&
+      candidate.length > 0 &&
+      latestObserved < (candidate[0] ?? "")
+    ) {
+      return buildContiguousDaysEndingAt(latestObserved, count);
+    }
+    return candidate;
+  };
+
   let days: string[];
   if (range === "today") {
-    days = [todayDay];
+    days = [byDayMap.has(todayDay) ? todayDay : (latestObserved ?? todayDay)];
   } else if (range === "7d") {
-    days = buildContiguousDaysEndingAt(todayDay, 7);
+    days = buildRolling(7);
   } else if (range === "30d") {
-    days = buildContiguousDaysEndingAt(todayDay, 30);
+    days = buildRolling(30);
   } else if (range === "90d") {
-    days = buildContiguousDaysEndingAt(todayDay, 90);
+    days = buildRolling(90);
   } else {
-    const observed = [...byDayMap.keys()].sort();
-    const first = observed[0];
-    const last = observed[observed.length - 1];
+    const first = observedDays[0];
+    const last = latestObserved;
     if (first === undefined || last === undefined) {
       days = [];
-    } else if (observed.length === 1) {
-      days = observed;
+    } else if (observedDays.length === 1) {
+      days = observedDays;
     } else {
       const filled = buildSpanDays(first, last);
-      days = filled.length > 0 ? filled : observed;
+      days = filled.length > 0 ? filled : observedDays;
     }
   }
 

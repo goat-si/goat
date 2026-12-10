@@ -380,19 +380,33 @@ impl DeviceService {
     }
 
     pub(super) fn is_booted_by_goat(&self, device: &DeviceSummary) -> bool {
-        self.inner
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
+        let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        let same = |host: &str, id: &str, name: &str| {
+            host == device.host_id
+                && (id == device.id
+                    || (device.platform == DevicePlatform::Android
+                        && !device.name.is_empty()
+                        && name == device.name))
+        };
+        // A boot still in flight has not made the device GOAT's yet: the person may have booted it
+        // meanwhile, and a failed boot leaves it theirs.
+        if inner
+            .state
+            .booting_devices
+            .as_deref()
+            .unwrap_or(&[])
+            .iter()
+            .any(|b| same(&b.device.host_id, &b.device.id, &b.device.name))
+        {
+            return false;
+        }
+        inner
             .state
             .booted_by
             .as_deref()
             .unwrap_or(&[])
             .iter()
-            .any(|rec| {
-                rec.host_id == device.host_id
-                    && (rec.device_id == device.id
-                        || (!device.name.is_empty() && rec.device_name == device.name))
-            })
+            .any(|rec| same(&rec.host_id, &rec.device_id, &rec.device_name))
     }
 
     pub(super) fn publish<F>(&self, devices_updated: bool, update: F) -> DeviceServiceState

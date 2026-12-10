@@ -212,7 +212,11 @@ impl ForgeHost {
                 let helper = default_helper_config()
                     .map(|cfg| helper_config_with_credential_context(cfg, &data_dir))
                     .map(|helper_cfg| Arc::new(HelperBackend::new(helper_cfg)));
-                let router = RouterForgeBackend::from_env(helper, &NativeContext::default());
+                let context = NativeContext {
+                    credential_context: Some(data_dir.clone()),
+                    ..NativeContext::default()
+                };
+                let router = RouterForgeBackend::from_env(helper, &context);
                 if router.is_inert() {
                     (None, None)
                 } else {

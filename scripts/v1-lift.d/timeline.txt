@@ -11,7 +11,7 @@ apps/web/src/components/chat/selectionClick.ts
 apps/web/src/components/chat/timelineRowContext.ts
 adapted:apps/web/src/components/chat/MessagesTimeline.logic.ts 16e28440d725298f6b9952607306db1f705c51442cf0374f7588a001a28a0453  # GOAT 2: memory activity in timeline work; goat2_chat_media_parity S2: promote completed generated/viewed tool output images inline below collapsed work groups; multi-segment turn copy text; UX2 runtime i18n; ART-UX artifact chip rows after the closing answer (artifact-cards)
 # The adaptation keeps MessagesTimeline.logic as the entry; its row logic lives in GOAT 2 seam modules scanned as part of it.
-split:apps/web/src/components/chat/MessagesTimeline.logic.ts apps/web/src/v1/seam/goat2/timeline/messages-timeline 18e126deda7772bd917a20809087ac08d3649bcdb9ae5c3ef447d2bed4750688
+split:apps/web/src/components/chat/MessagesTimeline.logic.ts apps/web/src/v1/seam/goat2/timeline/messages-timeline c3c47bfb89b20168d56eb2d7deb77ebd13f792cb7ed884d44113518daa431e23
 adapted:apps/web/src/components/ui/button.tsx 0fe61e17595ca8ee47a85431633690f8ac3f47eeebb79bfa53061044e5da8403  # GOAT 2 PERF-P0-04: no standing will-change (docs/parity/button-will-change.md)
 apps/web/src/components/ui/spinner.tsx
 apps/web/src/components/ui/popover.tsx

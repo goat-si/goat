@@ -24,8 +24,8 @@ import { markPriorityRead, resolveThreadPriorityRank, selectPriorityClear, selec
 import { SidebarSearchResultRow, SortableThreadRow } from "../../../components/sidebar/SidebarThreadRow.tsx";
 import { SidebarOpenSubagent } from "../../../components/sidebar/SidebarOpenSubagent.tsx";
 import { useLaunchGroupShowMore } from "./launchGroupShowMore.ts";
-import { planPinnedReorder } from "@goat/client-runtime/state/thread-sort";
-import { snoozeWakeLabel, type SnoozePreset } from "@goat/client-runtime/state/thread-settled";
+import { planPinnedReorder } from "@goat2/client/thread-sort";
+import { snoozeWakeLabel, type SnoozePreset } from "@goat2/client/snooze-presets";
 import { nextShownOrder, threadSearchMatchKey, threadSearchSubject, type ShownOrder } from "@goat/client-runtime/state/thread-search";
 import { foldSearchQuery, rankMessageMatches } from "@goat/shared/paletteSearch";
 import { projectSettledLaunchShelf } from "../../../components/sidebar/settledLaunchShelf.ts";

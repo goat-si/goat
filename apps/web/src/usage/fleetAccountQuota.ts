@@ -7,14 +7,17 @@ import {
   buildQuotaView,
   driverDisplayLabel,
   driverToUsageProviderKind,
+  groupLikelySameAccounts,
   PROVIDER_ORDER,
   providerOrderRank,
   type QuietProvider,
+  type QuotaRouteKind,
   type QuotaSection,
   type QuotaSectionStatus,
   type QuotaView,
   type QuotaWindowGroup,
   type QuotaWindowItem,
+  type RollingAccountCandidate,
 } from "@goat2/usage-model";
 
 export type UsageProviderKind = (typeof PROVIDER_ORDER)[number];
@@ -263,78 +266,64 @@ function isReadingFresher(candidate: CandidateReading, current: CandidateReading
 }
 
 /**
- * The no-telemetry fallback for readings no account key or email ties to an account (Codex through OpenCodex or another
- * custom endpoint: the limits are the upstream account's, which the host cannot name). Two such readings are likely
- * the same account when they come from the same driver over the same kind of route (custom endpoint or native login,
- * never mixed), name the same plan, and every window has the same id, kind and length and resets at the same second.
- * At least one of those resets must fall off the whole minute: a rolling window (Codex's 5-hour and weekly windows)
- * resets a fixed length after the account's own first request, at an arbitrary second, while a calendar reset
- * (billing month, midnight) is shared by many accounts and lands on a whole minute, so it never counts as evidence on
- * its own. Two accounts then match only when their rolling windows started in the same second. Null when the reading
- * is attributed or has no such reset. The data never leaves the client: it is the readings each machine already reports.
+ * Builds a ToS-compliant rolling-reset grouping candidate for an unattributed reading.
+ * Both `native` and `custom` routes participate (preserving strict driver + route + plan separation
+ * so native and custom never mix, and older route-less `fleetUsage` frames stay isolated).
+ * Untouched windows (`usedPercent <= 0` with `resetsAt === null` / epoch 0) are ignored by
+ * {@link groupLikelySameAccounts} so an unused 5-hour window never blocks a `0% left` weekly match.
  */
-function likelySameAccountSignature(bucket: AccountBucket): string | null {
+function toRollingCandidate(key: string, bucket: AccountBucket): RollingAccountCandidate<string> | null {
   const { winner } = bucket;
   const { attribution } = winner.identity;
   if (attribution !== "unattributed" && attribution !== "local") return null;
-  // A fleet usage reading carries only the route the host read from the probe (Track C-2), no plan. A custom-route
-  // reading compares as plan-less, as an OpenCodex login names none; a native one, or one from an older host (no
-  // route), is never evidence that two readings share an account.
-  let route: string;
-  let plan: string;
+  let route: QuotaRouteKind | null;
+  let plan: string | null;
   if (winner.source.entriesFrom === "fleetUsage") {
-    if (winner.entry.usage?.route !== "custom") return null;
-    route = "custom";
-    plan = "";
+    const wireRoute = winner.entry.usage?.route;
+    if (wireRoute !== "custom" && wireRoute !== "native") return null;
+    route = wireRoute;
+    // The fleet usage wire carries no auth label/plan; null matches at most one known plan.
+    plan = null;
   } else {
     const auth = winner.entry.probe.auth;
     route = trimmedNonEmpty(auth.endpoint) !== null ? "custom" : "native";
     plan = trimmedNonEmpty(auth.label)?.toLowerCase() ?? "";
   }
-  const windows: string[] = [];
-  let rollingResets = 0;
-  for (const item of winner.section.windows) {
-    const resetMs = item.resetsAt === null ? Number.NaN : Date.parse(item.resetsAt);
-    const resetSecond = Number.isFinite(resetMs) ? Math.floor(resetMs / 1000) : null;
-    if (resetSecond !== null && resetSecond % 60 !== 0) rollingResets += 1;
-    windows.push([item.id, item.kind, item.window.windowDurationMins ?? "-", resetSecond ?? "-"].join(":"));
-  }
-  if (rollingResets === 0) return null;
-  windows.sort();
-  return JSON.stringify([winner.section.driver, route, plan, windows]);
-}
-
-/** A short stable id for an inferred card: FNV-1a of its signature (reset times, no identity). */
-function signatureId(signature: string): string {
-  let hash = 0x811c9dc5;
-  for (let i = 0; i < signature.length; i += 1) {
-    hash ^= signature.charCodeAt(i);
-    hash = Math.imul(hash, 0x01000193) >>> 0;
-  }
-  return hash.toString(16).padStart(8, "0");
+  return {
+    key,
+    driver: winner.section.driver,
+    route,
+    plan,
+    machineIds: [...bucket.membersByNode.keys()],
+    windows: winner.section.windows.map((item) => ({
+      id: item.id,
+      kind: item.kind,
+      windowDurationMins: item.window.windowDurationMins ?? null,
+      usedPercent: item.usedPercent,
+      resetsAt: item.resetsAt,
+    })),
+  };
 }
 
 /**
- * Folds unattributed buckets from two or more machines with the same {@link likelySameAccountSignature} into one
- * "inferred" bucket: the freshest reading wins and every machine is listed. Keyed and email buckets never take part,
- * and a group with two instances on one machine is left alone (which of them would the machine's row show?). The
- * card id comes from the signature, so it stays put while machines join or leave the group.
+ * Folds unattributed buckets from two or more machines with matching rolling-reset windows
+ * (via {@link groupLikelySameAccounts}) into one "inferred" bucket: the freshest reading wins
+ * and every machine is listed. Keyed and email buckets never take part, and a group with two
+ * instances on one machine is left alone. The card id comes from the canonical signature, so it
+ * stays put while machines join or leave the group.
  */
 function mergeLikelySameAccounts(target: Map<string, AccountBucket>): void {
-  const keysBySignature = new Map<string, string[]>();
+  const candidates: RollingAccountCandidate<string>[] = [];
   for (const [key, bucket] of target) {
-    const signature = likelySameAccountSignature(bucket);
-    if (signature === null) continue;
-    const keys = keysBySignature.get(signature);
-    if (keys) keys.push(key);
-    else keysBySignature.set(signature, [key]);
+    const candidate = toRollingCandidate(key, bucket);
+    if (candidate !== null) candidates.push(candidate);
   }
-  for (const [signature, keys] of keysBySignature) {
-    const buckets = keys.map((key) => target.get(key)).filter((b): b is AccountBucket => b !== undefined);
+  for (const group of groupLikelySameAccounts(candidates)) {
+    const buckets = group.keys
+      .map((key) => target.get(key))
+      .filter((b): b is AccountBucket => b !== undefined);
     const first = buckets[0];
-    const memberIds = buckets.flatMap((bucket) => [...bucket.membersByNode.keys()]);
-    const machineIds = new Set(memberIds);
-    if (first === undefined || machineIds.size < 2 || machineIds.size !== memberIds.length) continue;
+    if (first === undefined) continue;
     let winner = first.winner;
     const membersByNode = new Map<string, FleetAccountMachineMember>();
     const alsoVia = new Set<string>();
@@ -348,9 +337,9 @@ function mergeLikelySameAccounts(target: Map<string, AccountBucket>): void {
       }
       for (const via of bucket.alsoVia) alsoVia.add(via);
     }
-    for (const key of keys) target.delete(key);
+    for (const key of group.keys) target.delete(key);
     // Two signatures whose 32-bit ids collide keep both cards: the later one takes a suffix.
-    const baseKey = `${winner.section.driver}:likely:${signatureId(signature)}`;
+    const baseKey = `${winner.section.driver}:likely:${group.signatureId}`;
     let mergedKey = baseKey;
     for (let n = 2; target.has(mergedKey); n += 1) mergedKey = `${baseKey}-${n}`;
     target.set(mergedKey, {

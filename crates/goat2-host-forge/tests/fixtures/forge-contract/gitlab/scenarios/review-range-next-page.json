@@ -1,0 +1,258 @@
+{
+  "name": "review-range-next-page",
+  "rpc": {
+    "method": "pr.submit_review",
+    "params": {
+      "host": "gitlab.example.test",
+      "repository": "team/repo",
+      "number": 7,
+      "verdict": "comment",
+      "body": "",
+      "comments": [
+        {
+          "path": "a.rs",
+          "startPosition": {
+            "kind": "added",
+            "newLine": 5
+          },
+          "position": {
+            "kind": "added",
+            "newLine": 6
+          },
+          "body": "range"
+        }
+      ]
+    }
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "projects/team%2Frepo/merge_requests/7"
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "diff_refs": {
+            "base_sha": "base",
+            "head_sha": "head",
+            "start_sha": "start"
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "projects/team%2Frepo/merge_requests/7/diffs?per_page=30&page=1"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "old_path": "other0",
+            "new_path": "other0",
+            "diff": ""
+          },
+          {
+            "old_path": "other1",
+            "new_path": "other1",
+            "diff": ""
+          },
+          {
+            "old_path": "other2",
+            "new_path": "other2",
+            "diff": ""
+          },
+          {
+            "old_path": "other3",
+            "new_path": "other3",
+            "diff": ""
+          },
+          {
+            "old_path": "other4",
+            "new_path": "other4",
+            "diff": ""
+          },
+          {
+            "old_path": "other5",
+            "new_path": "other5",
+            "diff": ""
+          },
+          {
+            "old_path": "other6",
+            "new_path": "other6",
+            "diff": ""
+          },
+          {
+            "old_path": "other7",
+            "new_path": "other7",
+            "diff": ""
+          },
+          {
+            "old_path": "other8",
+            "new_path": "other8",
+            "diff": ""
+          },
+          {
+            "old_path": "other9",
+            "new_path": "other9",
+            "diff": ""
+          },
+          {
+            "old_path": "other10",
+            "new_path": "other10",
+            "diff": ""
+          },
+          {
+            "old_path": "other11",
+            "new_path": "other11",
+            "diff": ""
+          },
+          {
+            "old_path": "other12",
+            "new_path": "other12",
+            "diff": ""
+          },
+          {
+            "old_path": "other13",
+            "new_path": "other13",
+            "diff": ""
+          },
+          {
+            "old_path": "other14",
+            "new_path": "other14",
+            "diff": ""
+          },
+          {
+            "old_path": "other15",
+            "new_path": "other15",
+            "diff": ""
+          },
+          {
+            "old_path": "other16",
+            "new_path": "other16",
+            "diff": ""
+          },
+          {
+            "old_path": "other17",
+            "new_path": "other17",
+            "diff": ""
+          },
+          {
+            "old_path": "other18",
+            "new_path": "other18",
+            "diff": ""
+          },
+          {
+            "old_path": "other19",
+            "new_path": "other19",
+            "diff": ""
+          },
+          {
+            "old_path": "other20",
+            "new_path": "other20",
+            "diff": ""
+          },
+          {
+            "old_path": "other21",
+            "new_path": "other21",
+            "diff": ""
+          },
+          {
+            "old_path": "other22",
+            "new_path": "other22",
+            "diff": ""
+          },
+          {
+            "old_path": "other23",
+            "new_path": "other23",
+            "diff": ""
+          },
+          {
+            "old_path": "other24",
+            "new_path": "other24",
+            "diff": ""
+          },
+          {
+            "old_path": "other25",
+            "new_path": "other25",
+            "diff": ""
+          },
+          {
+            "old_path": "other26",
+            "new_path": "other26",
+            "diff": ""
+          },
+          {
+            "old_path": "other27",
+            "new_path": "other27",
+            "diff": ""
+          },
+          {
+            "old_path": "other28",
+            "new_path": "other28",
+            "diff": ""
+          },
+          {
+            "old_path": "other29",
+            "new_path": "other29",
+            "diff": ""
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "projects/team%2Frepo/merge_requests/7/diffs?per_page=30&page=2"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "old_path": "a.rs",
+            "new_path": "a.rs",
+            "diff": "@@ -5,1 +5,3 @@\n+one\n+two\n same\n"
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "projects/team%2Frepo/merge_requests/7/discussions",
+        "json": {
+          "body": "range",
+          "position": {
+            "base_sha": "base",
+            "head_sha": "head",
+            "start_sha": "start",
+            "position_type": "text",
+            "old_path": "a.rs",
+            "new_path": "a.rs",
+            "new_line": 6,
+            "line_range": {
+              "start": {
+                "line_code": "0973b0b779533bb9fb584987e16ebcddbfe706f1_5_5",
+                "type": "new",
+                "new_line": 5
+              },
+              "end": {
+                "line_code": "0973b0b779533bb9fb584987e16ebcddbfe706f1_5_6",
+                "type": "new",
+                "new_line": 6
+              }
+            }
+          }
+        }
+      },
+      "response": {
+        "status": 201,
+        "json": {
+          "id": "disc"
+        }
+      }
+    }
+  ]
+}

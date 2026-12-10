@@ -327,6 +327,8 @@
   "desktop.updateDownloadingGeneric": "{name} 的新版本已在下载中。",
   "desktop.updateDownloadingVersion": "{name} {version} 已在下载中。",
   "desktop.updateFeedNoOffer": "更新源未报告可用或不可用的更新。",
+  "desktop.updateFeedSerialInvalid": "更新清单的序列号必须是正整数。",
+  "desktop.updateFeedSerialRollback": "更新清单的序列号早于上次验证的源（已拒绝回滚）。",
   "desktop.updateInstallFailed": "更新安装失败",
   "desktop.updateInstallFailedMessage": "无法安装更新。",
   "desktop.updateInstallLinuxFlatpak": "GOAT 通过 Flatpak 安装，更新由 Flatpak 管理。请运行 flatpak update 升级 GOAT。",

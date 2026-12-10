@@ -1,4 +1,4 @@
-//! Idle auto-shutdown of GOAT-booted Android emulators, driven with explicit instants and a fake
+//! Idle auto-shutdown of GOAT-booted emulators and simulators, driven with explicit instants and a fake
 //! killer (no adb, no sleeps).
 
 use std::sync::{Arc, Mutex};
@@ -110,7 +110,7 @@ async fn fixture(emulator_idle_timeout: Option<Duration>) -> Fixture {
     let fail = Arc::new(std::sync::atomic::AtomicBool::new(false));
     svc.emulator_idle.set_killer(Arc::new({
         let (killed, fail) = (killed.clone(), fail.clone());
-        move |serial| {
+        move |serial, _platform| {
             killed.lock().unwrap().push(serial);
             let failed = fail.load(std::sync::atomic::Ordering::SeqCst);
             Box::pin(async move {
@@ -278,7 +278,7 @@ async fn new_hub_leases_wait_while_an_idle_emulator_stops() {
     let release = Arc::new(tokio::sync::Notify::new());
     f.svc.emulator_idle.set_killer(Arc::new({
         let (entered, release) = (entered.clone(), release.clone());
-        move |_serial| {
+        move |_serial, _platform| {
             let (entered, release) = (entered.clone(), release.clone());
             Box::pin(async move {
                 entered.notify_one();
@@ -318,4 +318,94 @@ async fn new_hub_leases_wait_while_an_idle_emulator_stops() {
         .unwrap();
     assert_eq!(f.owned_state().await, (false, false));
     f.svc.shutdown_all().await;
+}
+
+#[tokio::test]
+async fn simulator_ownership_idle_reclaims_owned_only() {
+    use super::super::DeviceBootRecord;
+    const OWNED_SIM: &str = "0A7ED22A-DD38-470E-8CAC-A0F706BDA4FB";
+    const EXTERNAL_SIM: &str = "1A7ED22A-DD38-470E-8CAC-A0F706BDA4FB";
+    const PHONE: &str = "2A7ED22A-DD38-470E-8CAC-A0F706BDA4FB";
+    let fake = FakeDeviceHost::new(vec![
+        FakeHubDevice::ios(OWNED_SIM, "owned"),
+        FakeHubDevice::ios(EXTERNAL_SIM, "external").booted(),
+        FakeHubDevice::ios(PHONE, "phone").booted().physical(),
+    ]);
+    let tmp = tempfile::tempdir().unwrap();
+    let svc = DeviceService::with_host_and_idle_config(
+        tmp.path().to_path_buf(),
+        "ui".into(),
+        fake,
+        DeviceIdleConfig {
+            agent_idle_timeout: Duration::from_secs(3600),
+            hub_idle_timeout: Duration::from_secs(3600),
+            emulator_idle_timeout: Some(TIMEOUT),
+        },
+    );
+    enable_device_support(&svc, false).await;
+    svc.open(DeviceOpenInput {
+        thread_id: "t".into(),
+        host_id: None,
+        device_id: OWNED_SIM.into(),
+        platform: DevicePlatform::Ios,
+        boot: Some(true),
+    })
+    .await
+    .unwrap();
+    {
+        let mut inner = svc.inner.lock().unwrap();
+        inner
+            .state
+            .booted_by
+            .get_or_insert_with(Vec::new)
+            .push(DeviceBootRecord {
+                host_id: LOCAL_DEVICE_HOST_ID.into(),
+                device_id: PHONE.into(),
+                device_name: "phone".into(),
+                thread_id: "t".into(),
+            });
+    }
+    let killed = Arc::new(Mutex::new(Vec::new()));
+    svc.emulator_idle.set_killer(Arc::new({
+        let killed = killed.clone();
+        move |id, platform| {
+            killed.lock().unwrap().push((id, platform));
+            Box::pin(async { Ok(()) })
+        }
+    }));
+    let t0 = Instant::now();
+    svc.reclaim_idle_emulators_at(t0).await;
+    svc.reclaim_idle_emulators_at(t0 + TIMEOUT).await;
+    assert!(killed.lock().unwrap().is_empty());
+    svc.release_thread_if("t", || true).await;
+    {
+        let mut inner = svc.inner.lock().unwrap();
+        inner
+            .state
+            .devices
+            .iter_mut()
+            .find(|d| d.id == OWNED_SIM)
+            .unwrap()
+            .paused = Some(true);
+    }
+    svc.reclaim_idle_emulators_at(t0 + 2 * TIMEOUT).await;
+    svc.reclaim_idle_emulators_at(t0 + 3 * TIMEOUT).await;
+    assert!(killed.lock().unwrap().is_empty());
+    {
+        let mut inner = svc.inner.lock().unwrap();
+        inner
+            .state
+            .devices
+            .iter_mut()
+            .find(|d| d.id == OWNED_SIM)
+            .unwrap()
+            .paused = Some(false);
+    }
+    svc.reclaim_idle_emulators_at(t0 + 4 * TIMEOUT).await;
+    svc.reclaim_idle_emulators_at(t0 + 5 * TIMEOUT).await;
+    assert_eq!(
+        *killed.lock().unwrap(),
+        vec![(OWNED_SIM.to_owned(), DevicePlatform::Ios)]
+    );
+    svc.shutdown_all().await;
 }

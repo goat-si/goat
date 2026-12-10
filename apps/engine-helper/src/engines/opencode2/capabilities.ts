@@ -36,7 +36,7 @@ export const openCode2Capabilities: ProviderCapabilities = {
   "streaming": {
     "streamsAssistantText": true,
     "streamsReasoning": true,
-    "streamsToolOutput": false,
+    "streamsToolOutput": true,
     "streamsPlanText": false,
     "emitsMessageCompleted": true
   },
@@ -45,7 +45,7 @@ export const openCode2Capabilities: ProviderCapabilities = {
     "emitsToolStarted": true,
     "emitsToolCompleted": true,
     "emitsToolOutput": true,
-    "supportsMcpTools": false,
+    "supportsMcpTools": true,
     "supportsDynamicToolCallbacks": false
   },
   "approvals": {
@@ -76,7 +76,7 @@ export const openCode2Capabilities: ProviderCapabilities = {
     "acceptsSystemContext": false,
     "acceptsDeveloperContext": false,
     "acceptsSyntheticUserContext": true,
-    "canGenerateSummaries": false,
+    "canGenerateSummaries": true,
     "canConsumeHandoffSummaries": true,
     "supportsDeltaHandoff": true,
     "supportsFullThreadHandoff": true,

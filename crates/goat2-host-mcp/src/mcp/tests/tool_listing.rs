@@ -25,6 +25,27 @@ async fn core_listing_lists_only_core_and_gated_tools() {
     }
 }
 
+/// Clients that defer MCP tool schemas behind a search read their own `_meta` key for "load this
+/// tool up front"; every eager tool carries each known key and deferred tools carry none.
+#[tokio::test]
+async fn eager_tools_carry_every_client_always_load_key() {
+    let (url, _host) = serve().await;
+    for token in ["good", "listing-full"] {
+        let list = rpc(&url, token, "tools/list", json!({})).await;
+        for tool in list["result"]["tools"].as_array().unwrap() {
+            let name = tool["name"].as_str().unwrap();
+            let eager = matches!(name, "goat_describe" | "goat_call" | "goat_screen_run");
+            for key in ["anthropic/alwaysLoad", "antigravity/alwaysLoad"] {
+                if eager {
+                    assert_eq!(tool["_meta"][key], true, "{token} {name} {key}: {tool}");
+                } else {
+                    assert!(tool["_meta"].get(key).is_none(), "{token} {name} {key}");
+                }
+            }
+        }
+    }
+}
+
 #[tokio::test]
 async fn full_listing_lists_every_available_tool_and_keeps_core_resident() {
     let (url, _host) = serve().await;

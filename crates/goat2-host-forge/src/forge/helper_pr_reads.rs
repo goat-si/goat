@@ -2,7 +2,10 @@
 use super::*;
 use crate::forge::PrReadParams;
 
-fn decode(operation: &PrReadParams, value: Value) -> Result<ForgeRead, ForgeError> {
+pub(in crate::forge) fn decode(
+    operation: &PrReadParams,
+    value: Value,
+) -> Result<ForgeRead, ForgeError> {
     let decoded = match operation {
         PrReadParams::Issue => {
             serde_json::from_value(value).map(|issue| ForgeRead::Issue(Box::new(issue)))

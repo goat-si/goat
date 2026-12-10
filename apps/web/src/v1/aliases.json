@@ -13,7 +13,6 @@
   "@goat/client-runtime/assembly-highlighting": "packages/v1/client-runtime/src/assemblyHighlighting.ts",
   "@goat/client-runtime/change-request-links": "packages/v1/client-runtime/src/changeRequestLinks.ts",
   "@goat/client-runtime/clock": "packages/v1/client-runtime/src/clock.ts",
-  "@goat/client-runtime/connection": "apps/web/src/v1/seam/packages/client-runtime/src/connection/index.ts",
   "@goat/client-runtime/device/duo-control": "packages/v1/client-runtime/src/device/duoControl.ts",
   "@goat/client-runtime/device/duo-viewer": "packages/v1/client-runtime/src/device/duoViewer.ts",
   "@goat/client-runtime/device/frame": "apps/web/src/v1/seam/packages/client-runtime/src/device/frame.ts",

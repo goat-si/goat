@@ -1,0 +1,39 @@
+{
+  "name": "action-rebase",
+  "provider": "gitlab",
+  "rpc": {
+    "method": "pr.run_action",
+    "params": {
+      "host": "{{host}}",
+      "repository": "team/repo",
+      "number": 7,
+      "action": "update-branch"
+    },
+    "result": {}
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "PUT",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/rebase",
+        "json": {}
+      },
+      "response": {
+        "status": 200,
+        "json": {}
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7?include_rebase_in_progress=true"
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "rebase_in_progress": false
+        }
+      }
+    }
+  ]
+}

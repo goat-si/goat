@@ -455,6 +455,10 @@ pub fn read_receipt(reason: Option<DesktopReadReason>) -> ReadReceipt {
     }
 }
 
+#[allow(
+    clippy::expect_used,
+    reason = "literal pattern; literal_pattern_tests forces it to compile"
+)]
 static DIFF_HEADER: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^since \S+: [0-9]+ added").expect("valid regex"));
 
@@ -722,5 +726,13 @@ mod tests {
         let err =
             normalize_input_forwarding("type_text", bad_replace.as_object().unwrap()).unwrap_err();
         assert_eq!(err.code, "invalid_argument");
+    }
+}
+
+#[cfg(test)]
+mod literal_pattern_tests {
+    #[test]
+    fn literal_patterns_compile() {
+        std::sync::LazyLock::force(&super::DIFF_HEADER);
     }
 }

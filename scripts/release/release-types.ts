@@ -433,6 +433,9 @@ export interface UpdateFeedArtifact {
   readonly fileName: string;
   readonly signature?: string;
   readonly signatureAlgorithm?: "ed25519";
+  /** Optional minimum OS version (e.g. "13.5") required to install this platform artifact. */
+  readonly minOs?: string;
+  readonly minimumSystemVersion?: string;
 }
 
 export interface UpdateFeedManifest {
@@ -443,6 +446,11 @@ export interface UpdateFeedManifest {
   readonly platforms: Readonly<Record<string, UpdateFeedArtifact>>;
   /** The feed channel (`latest` or `nightly`): packaged Desktop builds refuse a feed of another channel. */
   readonly channel?: FeedChannel;
+  /** Strictly increasing positive integer per release so Desktop clients refuse replayed older signed feeds. */
+  readonly serial?: number;
+  /** Optional top-level minimum OS version floor (artifact-level `minOs` takes precedence). */
+  readonly minOs?: string;
+  readonly minimumSystemVersion?: string;
   /** Past this time Desktop refuses the feed, so an old signed feed cannot be replayed forever (issue #4762). */
   readonly expiresAt?: string;
   /** Ed25519 over desktop-feed.ts canonicalDesktopFeedPayload of every other field; packaged Desktop builds require it. */

@@ -631,4 +631,42 @@ describe("@goat2/usage-model ledger helpers", () => {
     expect(emptySeries.providers).toEqual([]);
     expect(emptySeries.daily).toEqual([]);
   });
+
+  it("anchors today and rolling ranges to observed host days when browser timezone differs by a calendar day", () => {
+    const snap = sampleSnapshot();
+    // Host reported 2026-12-01 in today.byDay, while browser in KST is already on 2026-12-02.
+    const nextDayKstMs = Date.parse("2026-12-01T16:00:00.000Z"); // 2026-12-02 01:00 Asia/Seoul
+    const todaySeries = buildLedgerDailyChartSeries(
+      snap.today,
+      new Set(),
+      "today",
+      nextDayKstMs,
+      "Asia/Seoul",
+    );
+    expect(todaySeries.days).toEqual(["2026-12-01"]);
+    expect(todaySeries.daily[0]?.totalTokens).toBe(600_000);
+
+    // Host in ahead TZ reported 2026-12-01 while browser in PST is still on 2026-11-30.
+    const prevDayPstMs = Date.parse("2026-12-01T05:00:00.000Z"); // 2026-11-30 21:00 America/Los_Angeles
+    const weekSeries = buildLedgerDailyChartSeries(
+      snap.week7d,
+      new Set(),
+      "7d",
+      prevDayPstMs,
+      "America/Los_Angeles",
+    );
+    expect(weekSeries.days[weekSeries.days.length - 1]).toBe("2026-12-01");
+    expect(weekSeries.daily[weekSeries.daily.length - 1]?.totalTokens).toBe(600_000);
+
+    // Persisted/cached snapshot whose byDay rows are older than browser nowMs never clips to all zeroes.
+    const staleWeek = buildLedgerDailyChartSeries(
+      snap.week7d,
+      new Set(),
+      "7d",
+      Date.parse("2026-12-20T12:00:00.000Z"),
+      "UTC",
+    );
+    expect(staleWeek.days[staleWeek.days.length - 1]).toBe("2026-12-01");
+    expect(staleWeek.daily[staleWeek.daily.length - 1]?.totalTokens).toBe(600_000);
+  });
 });

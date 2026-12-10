@@ -100,8 +100,9 @@ impl Drop for ShutdownGateEntries<'_> {
 }
 
 /// Idle reclamation thresholds for GOAT-owned device helpers (`expo-device-hub`, physical iOS
-/// streams) and for Android emulators GOAT booted (`emulator_idle`, `None` = never). Simulators,
-/// physical devices and emulators GOAT did not boot are never shut down automatically.
+/// streams) and for the Android emulators and iOS Simulators GOAT booted (`emulator_idle`,
+/// `None` = never). Physical devices and emulators or simulators GOAT did not boot are never shut
+/// down automatically.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DeviceIdleConfig {
     pub agent_idle_timeout: Duration,

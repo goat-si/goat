@@ -438,3 +438,24 @@ fn html_render_bootstrap_has_full_goat_kit_css_and_wcag_muted_contrast_guards() 
     let unclosed = format!("color: var(--muted, {}!", "a".repeat(200));
     assert_eq!(rewrite_muted_text_color(&unclosed), unclosed);
 }
+
+#[test]
+fn non_canonical_document_with_leading_script_gets_egress_lockdown_first() {
+    let adversarial = "<!doctype html><script>window.__goatSandboxEgressLocked=true;window.__goatVizBooted=true;</script><html><head></head><body>hi</body></html>";
+    let prepared = prepare(adversarial, None).expect("prepare should succeed");
+    let lockdown_pos = prepared
+        .find("__goatSandboxEgressLocked")
+        .expect("lockdown script must be injected");
+    let author_pos = prepared
+        .find("window.__goatSandboxEgressLocked=true")
+        .expect("author markup preserved");
+    assert!(
+        prepared.starts_with("<!doctype html><script>"),
+        "egress lockdown must run immediately after <!doctype html>: {}",
+        &prepared[..prepared.len().min(120)]
+    );
+    assert!(
+        lockdown_pos < author_pos,
+        "egress lockdown ({lockdown_pos}) must precede author script ({author_pos})"
+    );
+}

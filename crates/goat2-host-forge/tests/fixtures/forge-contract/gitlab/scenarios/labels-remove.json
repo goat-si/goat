@@ -1,0 +1,31 @@
+{
+  "name": "labels-remove",
+  "rpc": {
+    "method": "pr.set_labels",
+    "params": {
+      "host": "gitlab.example.test",
+      "repository": "team/repo",
+      "number": 7,
+      "labels": [
+        "bug",
+        "needs work"
+      ],
+      "applied": false
+    }
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "PUT",
+        "path": "projects/team%2Frepo/merge_requests/7",
+        "json": {
+          "remove_labels": "bug,needs work"
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {}
+      }
+    }
+  ]
+}

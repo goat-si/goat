@@ -1,0 +1,152 @@
+{
+  "$defs": {
+    "MediaKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "image",
+            "video"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "MediaOperation": {
+      "anyOf": [
+        {
+          "enum": [
+            "generate_image",
+            "edit_image",
+            "generate_video",
+            "edit_video",
+            "extend_video"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Per-model capability declaration returned by `GET /api/media-gen/capabilities`.",
+  "properties": {
+    "aspectRatios": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "configured": {
+      "type": "boolean"
+    },
+    "displayName": {
+      "type": "string"
+    },
+    "durationsSeconds": {
+      "items": {
+        "format": "uint32",
+        "maximum": 4294967295,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "type": "array"
+    },
+    "kind": {
+      "$ref": "#/$defs/MediaKind"
+    },
+    "maxKeyframes": {
+      "format": "uint8",
+      "maximum": 255,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "maxReferenceImages": {
+      "format": "uint8",
+      "maximum": 255,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "modelId": {
+      "type": "string"
+    },
+    "operations": {
+      "items": {
+        "$ref": "#/$defs/MediaOperation"
+      },
+      "type": "array"
+    },
+    "provider": {
+      "type": "string"
+    },
+    "r2vMaxResolution": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "requiredSecretName": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "resolutions": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "supportsAudio": {
+      "type": "boolean"
+    },
+    "supportsFirstFrame": {
+      "type": "boolean"
+    },
+    "supportsLastFrame": {
+      "type": "boolean"
+    },
+    "supportsMask": {
+      "type": "boolean"
+    },
+    "supportsSvg": {
+      "type": "boolean"
+    },
+    "supportsTransparentBackground": {
+      "type": "boolean"
+    },
+    "supportsVideoEdit": {
+      "type": "boolean"
+    },
+    "supportsVideoExtend": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "provider",
+    "modelId",
+    "displayName",
+    "kind",
+    "operations",
+    "configured",
+    "maxReferenceImages",
+    "supportsTransparentBackground",
+    "supportsMask",
+    "supportsSvg",
+    "supportsFirstFrame",
+    "supportsLastFrame",
+    "maxKeyframes",
+    "supportsAudio",
+    "supportsVideoEdit",
+    "supportsVideoExtend",
+    "aspectRatios",
+    "resolutions",
+    "durationsSeconds"
+  ],
+  "title": "MediaModelCapability",
+  "type": "object"
+}

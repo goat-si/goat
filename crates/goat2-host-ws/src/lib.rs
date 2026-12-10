@@ -10,6 +10,7 @@
 pub mod account_http;
 pub mod fleet_routing_http;
 pub mod mcp_oauth_http;
+pub mod media_gen_http;
 pub mod phone_pairing;
 pub mod remote_mcp_http;
 pub mod ws;
@@ -27,15 +28,26 @@ pub fn auth_routing_router(
         Some(api) => mcp_oauth_http::router(api, auth.1.clone(), auth.2.clone()),
         None => axum::Router::new(),
     };
-    account_http::router_with_host(auth.0, Some(host.0.clone()), auth.1.clone(), auth.2.clone())
-        .merge(mcp_oauth)
-        .merge(fleet_routing_http::router(
-            host.0.clone(),
-            host.1,
-            auth.1.clone(),
-            auth.2.clone(),
-        ))
-        .merge(remote_mcp_http::router(host.0, auth.1, auth.2))
+    account_http::router_with_host(
+        auth.0.clone(),
+        Some(host.0.clone()),
+        auth.1.clone(),
+        auth.2.clone(),
+    )
+    .merge(mcp_oauth)
+    .merge(fleet_routing_http::router(
+        host.0.clone(),
+        host.1,
+        auth.1.clone(),
+        auth.2.clone(),
+    ))
+    .merge(media_gen_http::router(
+        host.0.clone(),
+        auth.0,
+        auth.1.clone(),
+        auth.2.clone(),
+    ))
+    .merge(remote_mcp_http::router(host.0, auth.1, auth.2))
 }
 
 /// The workspace frames' glue (`files/ws.rs`), beside the files service it serves.

@@ -16,6 +16,7 @@ pub mod fleet;
 mod ledger_db;
 mod ledger_db_import;
 mod ledger_db_query;
+mod ledger_db_rollup;
 pub mod pricing;
 pub mod pricing_catalog;
 mod provider_scanners;
@@ -202,7 +203,13 @@ impl UsageLedger {
             file.save_atomic(path)
                 .map_err(|err| format!("failed to persist pricing overrides: {err}"))?;
         }
-        self.pricing.set_overrides(overrides)
+        let res = self.pricing.set_overrides(overrides);
+        if res.is_ok()
+            && let Backend::Database(db) = &self.backend
+        {
+            db.invalidate_cached_wire_snapshot();
+        }
+        res
     }
 
     /// Refresh the LiteLLM pricing catalog from `url` using `fetcher`, atomically persisting
@@ -212,8 +219,15 @@ impl UsageLedger {
         url: &str,
         fetcher: &dyn PricingFetcher,
     ) -> Result<usize, String> {
-        self.pricing
-            .refresh_remote(url, fetcher, self.config.pricing_cache_path.as_deref())
+        let res =
+            self.pricing
+                .refresh_remote(url, fetcher, self.config.pricing_cache_path.as_deref());
+        if res.is_ok()
+            && let Backend::Database(db) = &self.backend
+        {
+            db.invalidate_cached_wire_snapshot();
+        }
+        res
     }
 
     /// Install a pre-fetched, parsed LiteLLM pricing catalog and atomically persist to
@@ -223,15 +237,33 @@ impl UsageLedger {
         url: &str,
         entries: BTreeMap<String, CatalogModelPricing>,
     ) -> Result<usize, String> {
-        self.pricing
-            .install_remote_entries(url, entries, self.config.pricing_cache_path.as_deref())
+        let res = self.pricing.install_remote_entries(
+            url,
+            entries,
+            self.config.pricing_cache_path.as_deref(),
+        );
+        if res.is_ok()
+            && let Backend::Database(db) = &self.backend
+        {
+            db.invalidate_cached_wire_snapshot();
+        }
+        res
     }
 
-    /// Record a direct in-memory [`UsageEvent`] (for providers without scanned logs).
+    /// Record a direct [`UsageEvent`] (for providers without local session logs). In database mode
+    /// the event is persisted in SQLite (`active = -1` cursor slot) and incrementally merged into
+    /// materialized rollups so it survives host restarts and idle releases.
     pub fn record_event(&mut self, event: UsageEvent) {
         if !event.tokens.is_zero() || event.reported_cost_usd.is_some() {
             self.raw_cache = OnceLock::new();
-            self.direct_events.push(event);
+            if let Backend::Database(db) = &mut self.backend {
+                if let Err(err) = db.append_direct_event(&event, &self.pricing) {
+                    tracing::warn!(error = %err, "persisting direct usage event failed; keeping in memory");
+                    self.direct_events.push(event);
+                }
+            } else {
+                self.direct_events.push(event);
+            }
         }
     }
 
@@ -250,10 +282,25 @@ impl UsageLedger {
     /// writes only the files that changed (nothing is committed on error). Without a database
     /// nothing is written.
     pub fn scan(&mut self) -> std::io::Result<ScanStats> {
+        self.scan_with_mode(true)
+    }
+
+    /// Run a fast incremental tail scan that skips unchanged historical `YYYY/MM/DD` directories
+    /// whose mtimes match the persisted directory cache.
+    pub(crate) fn scan_incremental(&mut self) -> std::io::Result<ScanStats> {
+        self.scan_with_mode(false)
+    }
+
+    fn scan_with_mode(&mut self, full_sweep: bool) -> std::io::Result<ScanStats> {
         self.raw_cache = OnceLock::new();
         match &mut self.backend {
             Backend::Database(db) => db
-                .scan(&mut self.store, &self.config, Some(&self.pricing))
+                .scan_with_mode(
+                    &mut self.store,
+                    &self.config,
+                    Some(&self.pricing),
+                    full_sweep,
+                )
                 .map(|(stats, _)| stats)
                 .map_err(std::io::Error::other),
             Backend::Memory => Ok(scanner::scan_all_with_pricing(
@@ -263,6 +310,24 @@ impl UsageLedger {
             )
             .0),
         }
+    }
+
+    /// Persists the wire snapshot into SQLite `meta` for 0ms first paint on restart.
+    pub(crate) fn save_cached_wire_snapshot(&self, wire: &goat2_contracts::UsageLedgerSnapshot) {
+        if let Backend::Database(db) = &self.backend
+            && let Err(err) = db.save_cached_wire_snapshot(wire, &self.pricing)
+        {
+            tracing::debug!(error = %err, "usage ledger cached wire snapshot save skipped");
+        }
+    }
+
+    /// Fast read-only probe for a persisted wire snapshot on cold startup without loading cursors.
+    pub(crate) fn read_cached_wire_snapshot_fast(
+        config: &UsageLedgerConfig,
+    ) -> Option<goat2_contracts::UsageLedgerSnapshot> {
+        let cursor_path = config.cursor_path.as_deref()?;
+        let catalog = PricingCatalog::load(config);
+        LedgerDb::read_cached_wire_snapshot_fast(cursor_path, &catalog)
     }
 
     /// Kept for callers of the JSON cursor era: every committed scan is already durable and a
@@ -313,30 +378,24 @@ impl UsageLedger {
         deduplicate_events(self.raw_events())
     }
 
-    /// Streams deduplicated events to `f` from the database (database mode only).
-    fn visit_database(&self, f: &mut dyn FnMut(&UsageEvent)) -> Option<Result<(), String>> {
-        match &self.backend {
-            Backend::Database(db) => Some(db.visit_snapshot(&self.direct_events, f)),
-            Backend::Memory => None,
-        }
-    }
-
     fn snapshot_in<Tz: TimeZone>(
         &self,
         now: DateTime<Utc>,
         today_start: DateTime<Utc>,
         tz: &Tz,
     ) -> Result<UsageLedgerSnapshot, String> {
-        let mut acc = SnapshotAccumulator::new(now, today_start, tz, Some(&self.pricing));
-        match self.visit_database(&mut |ev| acc.add(ev)) {
-            Some(result) => result?,
-            None => {
+        let snap = match &self.backend {
+            Backend::Database(db) => {
+                db.snapshot_from_rollups(now, today_start, tz, &self.pricing, &self.direct_events)?
+            }
+            Backend::Memory => {
+                let mut acc = SnapshotAccumulator::new(now, today_start, tz, Some(&self.pricing));
                 for ev in self.events() {
                     acc.add(&ev);
                 }
+                acc.finish()
             }
-        }
-        let snap = acc.finish();
+        };
         if self.uses_database() {
             *self.last_snapshot.lock().unwrap_or_else(|e| e.into_inner()) = Some(snap.clone());
         }
@@ -405,18 +464,26 @@ impl UsageLedger {
         today_start: DateTime<Utc>,
         tz: &Tz,
     ) -> UsageBucketReport {
-        let mut acc = WindowAccumulator::new(window, now, today_start, tz, Some(&self.pricing));
-        let result = match self.visit_database(&mut |ev| acc.add(ev)) {
-            Some(result) => result,
-            None => {
+        let result = match &self.backend {
+            Backend::Database(db) => db.bucket_from_rollups(
+                window,
+                now,
+                today_start,
+                tz,
+                &self.pricing,
+                &self.direct_events,
+            ),
+            Backend::Memory => {
+                let mut acc =
+                    WindowAccumulator::new(window, now, today_start, tz, Some(&self.pricing));
                 for ev in self.events() {
                     acc.add(&ev);
                 }
-                Ok(())
+                Ok(acc.finish())
             }
         };
         match result {
-            Ok(()) => acc.finish(),
+            Ok(report) => report,
             Err(err) => {
                 tracing::warn!(error = %err, "usage ledger window query failed");
                 WindowAccumulator::new(window, now, today_start, tz, Some(&self.pricing)).finish()
