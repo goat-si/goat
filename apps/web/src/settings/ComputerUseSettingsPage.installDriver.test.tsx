@@ -47,10 +47,20 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-async function flush(ms = 30): Promise<void> {
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, ms));
-  });
+/** Waits (bounded to 3 s) until `check` stops throwing; each turn lets React apply what arrived. */
+async function until(check: () => void): Promise<void> {
+  const deadline = performance.now() + 3_000;
+  for (;;) {
+    await act(async () => {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    });
+    try {
+      check();
+      return;
+    } catch (err) {
+      if (performance.now() > deadline) throw err;
+    }
+  }
 }
 
 function makeClient(permissions: ComputerUsePermissions): { fake: FakeHost; client: HostClient } {
@@ -66,13 +76,14 @@ async function render(client: HostClient, element: ReactElement): Promise<HTMLDi
   document.body.appendChild(container);
   const root = createRoot(container);
   await act(async () => {
-    root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>{element}</HostProvider>);
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    root.render(<HostProvider value={{ client, now: () => new Date(0), desktop: false, build: null }}>{element}</HostProvider>);
   });
   cleanups.push(() => {
     act(() => root.unmount());
     container.remove();
   });
+  // The first permissions answer has arrived once the Windows/Linux checklist shows.
+  await until(() => expect(container.querySelector("[data-cua-platform-checklist]")).not.toBeNull());
   return container;
 }
 
@@ -136,7 +147,7 @@ describe("Settings > Computer use > Install driver", () => {
     expect(held.calls.filter((t) => t === "computer_use_install_driver")).toHaveLength(1);
 
     held.release();
-    await flush(60);
+    await until(() => expect(container.querySelector("[data-cua-install-driver-done]")).not.toBeNull());
     expect(held.calls.filter((t) => t === "computer_use_permissions").length).toBeGreaterThan(checksBefore);
     expect(installButton(container)).toBeNull();
     expect(container.querySelector("[data-cua-install-driver-done]")?.textContent).toContain("0.73.1-goat.9");
@@ -165,7 +176,7 @@ describe("Settings > Computer use > Install driver", () => {
     await act(async () => {
       installButton(container)!.click();
     });
-    await flush();
+    await until(() => expect(container.querySelector('[data-cua-install-driver-error=""]')).not.toBeNull());
     const alert = container.querySelector('[data-cua-install-driver-error=""]');
     expect(alert?.textContent).toContain("The driver was not installed.");
     expect(alert?.textContent).toContain("reach github.com over HTTPS");

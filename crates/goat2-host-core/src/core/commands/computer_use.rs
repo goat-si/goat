@@ -438,18 +438,18 @@ pub(super) async fn install_computer_use_driver(host: &Host) -> Executed {
         ops,
     )
     .await;
-    driver_install_outcome(result)
+    driver_install_outcome(result).map_err(|refused| *refused)
 }
 
 /// The command answer for one install result. Refusals carry the typed summary and next step
 /// only (raw provisioning errors can name host paths), and pass: nothing usable was written, so
-/// a retry with the same key runs again.
+/// a retry with the same key runs again. The refusal is boxed (it is large for a plain return).
 pub(super) fn driver_install_outcome(
     result: Result<
         crate::cua::provision::ProvisionedDriver,
         crate::cua::driver_setup::DriverInstallError,
     >,
-) -> Executed {
+) -> Result<CommandValue, Box<Refused>> {
     use crate::cua::driver_setup::DriverInstallError;
     use crate::cua::provision::ProvisionSource;
     use goat2_contracts::ComputerUseDriverSource;
@@ -490,11 +490,11 @@ pub(super) fn driver_install_outcome(
             let message = format!("{} {next_step}", err.safe_summary());
             match err {
                 DriverInstallError::Unsupported(_) | DriverInstallError::HostNotFound => {
-                    Err(Refused::passing(Reason::NotAvailable, message))
+                    Err(Box::new(Refused::passing(Reason::NotAvailable, message)))
                 }
                 DriverInstallError::Failed(detail) => {
                     tracing::warn!(target: "goat2_host::cua", "computer use driver install failed: {detail}");
-                    Err(Refused {
+                    Err(Box::new(Refused {
                         error: CommandError {
                             code: Reason::Internal.code(),
                             reason: DRIVER_INSTALL_FAILED.to_owned(),
@@ -504,7 +504,7 @@ pub(super) fn driver_install_outcome(
                         },
                         passing: true,
                         reconcile_fork: false,
-                    })
+                    }))
                 }
             }
         }
