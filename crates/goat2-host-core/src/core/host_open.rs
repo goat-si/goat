@@ -138,9 +138,9 @@ impl Host {
         let (computer_use_state, _) = tokio::sync::watch::channel(initial_cua_state);
         let screen_relay = Arc::new(crate::screen::relay::TabRelay::new());
         screen_relay.set_environment(crate::screen::relay::LOCAL_SCREEN_ENVIRONMENT_ID.into());
-        let tab_port = Arc::new(crate::screen::browser_helper::FallbackTabPort::new(
+        let tab_port = Arc::new(crate::screen::headless_browser::FallbackTabPort::new(
             screen_relay.clone(),
-            opts.browser_helper.clone(),
+            opts.headless_browser.clone(),
         ));
         // Cells reach GOAT browser through the engine router (GOAT2_BROWSER_ENGINE).
         let engine_router = Arc::new(crate::screen::engines::host_routing_port(

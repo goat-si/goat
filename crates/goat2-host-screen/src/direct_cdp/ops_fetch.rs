@@ -1,4 +1,4 @@
-//! fetch (apps/browser-helper/src/tabFetch.ts): a same-context GET from the tab, rendered as markdown
+//! fetch (the retired Node helper's tabFetch.ts): a same-context GET from the tab, rendered as markdown
 //! or text and redacted.
 //!
 //! The request is made by the page's renderer from the isolated world (page scripts cannot replace

@@ -155,7 +155,10 @@ impl CredentialedGit {
                 command.env(name, value);
             }
         }
+        let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
         for (name, value) in [
+            ("GIT_CONFIG_NOSYSTEM", "1"),
+            ("GIT_CONFIG_GLOBAL", null),
             ("LANGUAGE", "C"),
             ("GIT_OPTIONAL_LOCKS", "0"),
             ("GIT_TERMINAL_PROMPT", "0"),
@@ -170,6 +173,13 @@ impl CredentialedGit {
             ("safe.bareRepository", "explicit"),
             ("maintenance.auto", "false"),
             ("gc.auto", "0"),
+            ("core.hooksPath", null),
+            ("core.fsmonitor", "false"),
+            ("commit.gpgsign", "false"),
+            ("tag.gpgsign", "false"),
+            ("credential.helper", ""),
+            ("protocol.allow", "user"),
+            ("protocol.https.allow", "always"),
         ];
         for (index, (key, value)) in self.config.iter().enumerate() {
             command.env(format!("GIT_CONFIG_KEY_{index}"), key);

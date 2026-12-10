@@ -1,6 +1,6 @@
 //! Launching Chromium for the direct backend and ending it with its whole process tree.
 //!
-//! The browser runs with a cleared environment (the browser helper's allowlist), a private
+//! The browser runs with a cleared environment ([ALLOWED_ENV_VARS]), a private
 //! throwaway profile folder, every connection forced through the egress policy proxy, local DNS
 //! turned off (`--host-resolver-rules`), and no non-proxied WebRTC UDP. DevTools listens on an
 //! ephemeral loopback port (`--remote-debugging-port=0`) whose URL is read from stderr. A pipe
@@ -40,7 +40,45 @@ pub(crate) enum LaunchError {
     Connect(#[from] CdpError),
 }
 
-/// Whether the operator turned the Chromium renderer sandbox off (same switches as the helper).
+/// Environment variables passed from the host to the browser process; everything else is cleared, so host
+/// tokens and ambient credentials never reach the browser.
+pub(crate) const ALLOWED_ENV_VARS: &[&str] = &[
+    "PATH",
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "TMPDIR",
+    "TEMP",
+    "TMP",
+    "LANG",
+    "LC_ALL",
+    "XDG_CACHE_HOME",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "XDG_RUNTIME_DIR",
+    "DISPLAY",
+    "WAYLAND_DISPLAY",
+    "PLAYWRIGHT_BROWSERS_PATH",
+    "GOAT2_BROWSER_HELPER_SANDBOX",
+    "GOAT_SERVER_BROWSER_SANDBOX",
+    "SYSTEMROOT",
+    "WINDIR",
+    "USERPROFILE",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "PROGRAMFILES",
+    "PROGRAMFILES(X86)",
+    "COMSPEC",
+    "PATHEXT",
+];
+
+/// Whether the operator turned the Chromium renderer sandbox off.
+///
+/// The renderer sandbox is on by default on every platform, Linux included; `--no-sandbox` is never
+/// added on its own. A machine that cannot run it (an unprivileged container without user namespaces,
+/// or Ubuntu with `kernel.apparmor_restrict_unprivileged_userns=1`, where Chromium exits "No usable
+/// sandbox!") opts out explicitly with `GOAT2_BROWSER_HELPER_SANDBOX=0` (or the older
+/// `GOAT_SERVER_BROWSER_SANDBOX=0`).
 pub(crate) fn sandbox_disabled(get: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> bool {
     [
         "GOAT2_BROWSER_HELPER_SANDBOX",
@@ -61,7 +99,7 @@ pub(crate) fn launch_args(spec: &LaunchSpec, profile_dir: &Path) -> Vec<std::ffi
         "--headless".into(),
         "--no-first-run".into(),
         "--no-default-browser-check".into(),
-        // Playwright's default (so the helper's browser has it): no crash handler process, which
+        // Playwright's default (as the retired Node helper's browser had it): no crash handler process, which
         // would also hold files in the profile folder and upload dumps of agent pages.
         "--disable-breakpad".into(),
         "--disable-background-networking".into(),
@@ -117,7 +155,7 @@ pub(crate) fn resolve_browser(
             goat2_host_kit::chromium::current_shell_platform()
                 .and_then(|platform| goat2_host_kit::chromium::cached_shell(root, platform))
         })
-        .or_else(crate::screen::browser_helper::playwright_chromium_in_env)
+        .or_else(crate::screen::headless_browser::playwright_chromium_in_env)
         .or_else(goat2_host_kit::chromium::system_browser)
 }
 
@@ -194,7 +232,7 @@ impl BrowserProcess {
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-        for key in crate::screen::browser_helper::ALLOWED_ENV_VARS {
+        for key in ALLOWED_ENV_VARS {
             if let Some(value) = std::env::var_os(key) {
                 command.env(key, value);
             }

@@ -635,6 +635,7 @@ impl Ctx {
             Ok(Err(error)) => {
                 self.shared.policy.unanswered(key, self.now());
                 Err(match error {
+                    ForgeHttpError::Fenced(error) => GhError::Fence(error),
                     ForgeHttpError::UnknownOutcome if mutation => GhError::UnknownOutcome,
                     ForgeHttpError::Transport if mutation => GhError::Request,
                     ForgeHttpError::BodyTooLarge => GhError::Failed {

@@ -1831,6 +1831,8 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tokio",
+ "tower-layer",
+ "tower-service",
  "tracing",
  "tracing-subscriber",
  "unicode-normalization",

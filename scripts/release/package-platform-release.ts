@@ -227,6 +227,17 @@ export async function writeLegacySpeechHelperStandIns(stageDir: string): Promise
   );
 }
 
+/** Writes the retired browser helper stand-ins required by pre-NE-3 updaters. */
+export async function writeLegacyBrowserHelperStandIns(stageDir: string): Promise<void> {
+  const root = join(stageDir, "browser-helper");
+  await mkdir(join(root, "dist"), { recursive: true });
+  await mkdir(join(root, "node_modules"), { recursive: true });
+  await writeFile(join(root, "package.json"), '{ "name": "@goat2/browser-helper-retired", "private": true }\n');
+  // A file inside keeps the folder through zip tools that drop empty folders.
+  await writeFile(join(root, "node_modules", ".retired"), "browser operations run in goat2-host\n");
+  await writeFile(join(root, "dist", "main.js"), "process.stderr.write('the browser helper is retired\\n');\nprocess.exit(1);\n");
+}
+
 export {
   buildWindowsNsisScript,
   collectWindowsUninstallInventory,
@@ -353,7 +364,8 @@ async function stageServerPieces(
   if (rt.speechEngineForTarget(options.platform, options.arch)) {
     await copySpeechEngineDeploy(join(options.repoRoot, "build", "speech-engine-deploy"), join(stageDir, rt.SPEECH_ENGINE_DIR), options.platform);
   }
-  if (rt.legacyUpdateCompatEntries(options.platform, options.arch).length > 0) await writeLegacySpeechHelperStandIns(stageDir);
+  if (rt.speechEngineForTarget(options.platform, options.arch)) await writeLegacySpeechHelperStandIns(stageDir);
+  await writeLegacyBrowserHelperStandIns(stageDir);
   const runtimeDir = resolve(options.serverRuntimeDir);
   if (!(await pathExists(runtimeDir))) throw new Error(`Missing --server-runtime-dir: ${runtimeDir}`);
   await copyLinkFreeHelperTree(join(runtimeDir, "node"), join(stageDir, "node"), runtimeDir, "server runtime node");

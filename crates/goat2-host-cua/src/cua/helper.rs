@@ -20,10 +20,11 @@ use sha2::{Digest, Sha256};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 use super::driver::{HelperApp, HelperHello};
+#[cfg(test)]
+use super::permissions::GOAT_DEVELOPER_ID_TEAM;
 use super::permissions::{
-    BundleTrustMode, CodeSignatureInfo, GOAT_DEVELOPER_ID_TEAM, GatekeeperAssessment,
-    GatekeeperPolicy, evaluate_goat_signature, is_valid_cdhash, mode_for_enclosing_app,
-    required_goat_requirement,
+    BundleTrustMode, CodeSignatureInfo, GatekeeperAssessment, GatekeeperPolicy,
+    evaluate_goat_signature, is_valid_cdhash, mode_for_enclosing_app, required_goat_requirement,
 };
 #[cfg(any(target_os = "macos", test))]
 use super::pin;

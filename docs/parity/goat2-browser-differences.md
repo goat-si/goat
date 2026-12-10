@@ -163,9 +163,7 @@ A `<a target="_blank">` link or `window.open` popup opened from an agent tab bec
 popup opened by a popup counts against the same top-level opener. It shows up in `list_tabs` with `isPopup`,
 `openerTabId`, `adopted` and `hidden`, and `select_tab` by its `tabId` (or URL) adopts it so the returned tab ref
 drives every tab op. There are no separate popup list or adopt ops. The headless server browser names, lists and
-adopts its popups the same way, without `hidden` since it has no windows to show: the Rust DirectCDP backend that
-real hosts run by default (`crates/goat2-host-screen/src/direct_cdp/popup.rs`) and the Node `apps/browser-helper`
-(`apps/browser-helper/PROTOCOL.md`) that `GOAT2_HEADLESS_CDP_DIRECT=0` brings back while it is retired.
+adopts its popups the same way, without `hidden` since it has no windows to show: the Rust DirectCDP backend (`crates/goat2-host-screen/src/direct_cdp/popup.rs`).
 
 ### Reload chords (2026-12-10, GOAT 2 addition)
 
@@ -186,7 +184,6 @@ GOAT 2:
   shortcuts cheatsheet show the chord.
 - A person holding live control of a browser session reloads it with the same chords (`live_view_input`
   `{ type: "reload" }`, with `ignoreCache: true` for the hard reload); a desktop app window still gets them as keys.
-- The headless server browser honours `tab.reload({ ignoreCache: true })` (`apps/browser-helper/src/tabNavActions.ts`,
-  `pageAdapterUtils.ts reloadIgnoringCache`); before, it validated the flag and did a plain reload. The Aside engine
+- The headless server browser honours `tab.reload({ ignoreCache: true })` (`crates/goat2-host-screen/src/direct_cdp/`); before, it validated the flag and did a plain reload. The Aside engine
   still reloads plainly: its tab API names no cache bypass (`crates/goat2-host-screen/src/screen/engines/aside.rs`).
 

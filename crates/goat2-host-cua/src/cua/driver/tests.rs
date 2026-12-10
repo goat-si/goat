@@ -3639,3 +3639,55 @@ for line in sys.stdin:
     assert_eq!(sent.lines().collect::<Vec<_>>(), ["check_permissions"]);
     driver.shutdown().await;
 }
+#[test]
+fn bundled_helper_fits_only_its_apps_channel_and_team() {
+    use crate::cua::permissions::{CodeSignatureInfo, GOAT_DEVELOPER_ID_TEAM};
+    let sig = |bundle_id: &str, team: Option<&str>| CodeSignatureInfo {
+        bundle_id: bundle_id.into(),
+        cdhash: "abc123".into(),
+        team_id: team.map(str::to_owned),
+    };
+    let dev_helper = |team| sig("si.goat.goat2.dev.computer-use", team);
+    let maintainer_app = sig("si.goat.goat2.dev", Some("MAINT12345"));
+    assert!(super::bundled_helper_fits_app(
+        Some(&maintainer_app),
+        &dev_helper(Some("MAINT12345"))
+    ));
+    assert!(!super::bundled_helper_fits_app(
+        Some(&maintainer_app),
+        &dev_helper(Some("OTHER67890"))
+    ));
+    assert!(!super::bundled_helper_fits_app(
+        Some(&maintainer_app),
+        &dev_helper(None)
+    ));
+    // Same team, wrong channel: a Dev app never runs a Nightly helper.
+    let nightly_helper = sig("si.goat.goat2.nightly.computer-use", Some("MAINT12345"));
+    assert!(!super::bundled_helper_fits_app(
+        Some(&maintainer_app),
+        &nightly_helper
+    ));
+    // An ad-hoc Dev app takes an ad-hoc or a team-signed Dev helper.
+    let adhoc_app = sig("si.goat.goat2.dev", None);
+    assert!(super::bundled_helper_fits_app(
+        Some(&adhoc_app),
+        &dev_helper(None)
+    ));
+    assert!(super::bundled_helper_fits_app(
+        Some(&adhoc_app),
+        &dev_helper(Some("MAINT12345"))
+    ));
+    // An app whose own signature did not verify (altered or unsigned) vouches for no helper at all.
+    assert!(!super::bundled_helper_fits_app(
+        None,
+        &dev_helper(Some("MAINT12345"))
+    ));
+    assert!(!super::bundled_helper_fits_app(None, &dev_helper(None)));
+    let release_helper = sig("si.goat.goat2.computer-use", Some(GOAT_DEVELOPER_ID_TEAM));
+    assert!(!super::bundled_helper_fits_app(None, &release_helper));
+    let release_app = sig("si.goat.goat2", Some(GOAT_DEVELOPER_ID_TEAM));
+    assert!(super::bundled_helper_fits_app(
+        Some(&release_app),
+        &release_helper
+    ));
+}

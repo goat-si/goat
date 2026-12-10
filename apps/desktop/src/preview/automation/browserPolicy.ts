@@ -83,7 +83,7 @@ export function isBlockedBrowserUrl(rawUrl: string, hosts: readonly string[]): b
 }
 
 /** Why the installed policy refuses an agent request to this URL, or null. */
-export function agentPolicyRefusal(rawUrl: string, policy: AgentBrowserPolicy = installed): string | null {
+export function agentPolicyRefusal(rawUrl: string, policy: AgentBrowserPolicy = agentBrowserPolicy()): string | null {
   if (!policy.agentAccess) return "Agent browser access is turned off on this computer.";
   if (isBlockedBrowserUrl(rawUrl, policy.blockedBrowserHosts)) {
     return "A person blocked this browser host for agents on this computer.";

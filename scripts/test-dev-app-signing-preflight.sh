@@ -23,9 +23,14 @@ FAILS=0
 fail() { echo "FAIL: $*"; FAILS=$((FAILS + 1)); }
 ok() { echo "ok: $*"; }
 
-GOAT_ID="Developer ID Application: GOAT Fixture (U9ATA49N28)"
+# The team goat2-host pins for release bundles (signature.rs), so no fixture carries its own copy.
+RELEASE_TEAM="$(sed -n 's/^pub const GOAT_DEVELOPER_ID_TEAM: &str = "\([A-Z0-9]\{10\}\)";$/\1/p' \
+  "$ROOT/crates/goat2-host-cua/src/cua/permissions/signature.rs")"
+[[ -n "$RELEASE_TEAM" ]] || { echo "cannot read GOAT_DEVELOPER_ID_TEAM from signature.rs" >&2; exit 1; }
+export FAKE_RELEASE_TEAM="$RELEASE_TEAM"  # the fake security below runs inside scripts that set their own RELEASE_TEAM
+GOAT_ID="Developer ID Application: GOAT Fixture ($RELEASE_TEAM)"
 OTHER_ID="Developer ID Application: Other Org (ABCDE12345)"
-APPLEDEV_ID="Apple Development: GOAT Fixture (U9ATA49N28)"
+APPLEDEV_ID="Apple Development: GOAT Fixture ($RELEASE_TEAM)"
 
 # Fakes. FAKE_KEYCHAIN=unlocked|locked, FAKE_IDENTITY=goat|other|appledev|none, FAKE_CODESIGN=ok|fail; every call
 # is appended to $FAKE_LOG.
@@ -51,9 +56,9 @@ case "$1" in
     ;;
   find-identity)
     case "$FAKE_IDENTITY" in
-      goat) printf '  1) %s "Developer ID Application: GOAT Fixture (U9ATA49N28)"\n' AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA ;;
+      goat) printf '  1) %s "Developer ID Application: GOAT Fixture (%s)"\n' AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA "$FAKE_RELEASE_TEAM" ;;
       other) printf '  1) %s "Developer ID Application: Other Org (ABCDE12345)"\n' BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB ;;
-      appledev) printf '  1) %s "Apple Development: GOAT Fixture (U9ATA49N28)"\n' CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC ;;
+      appledev) printf '  1) %s "Apple Development: GOAT Fixture (%s)"\n' CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC "$FAKE_RELEASE_TEAM" ;;
     esac
     printf '     %s valid identities found\n' "$([[ "$FAKE_IDENTITY" == none ]] && echo 0 || echo 1)"
     exit 0
@@ -89,9 +94,11 @@ done
 # Fixture: HOME with the merge checkout ~/Developer/goat2 holding this checkout's scripts, committed.
 TEST_HOME="$WORK/home"
 FIX="$TEST_HOME/Developer/goat2"
-mkdir -p "$FIX/scripts/release"
+mkdir -p "$FIX/scripts/release" "$FIX/scripts/lib" "$FIX/crates/goat2-host-cua/src/cua/permissions"
 cp "$ROOT/scripts/build-dev-app.sh" "$ROOT/scripts/build-computer-use-helper.sh" "$FIX/scripts/"
 cp "$ROOT/scripts/release/mac-runner-preflight.sh" "$FIX/scripts/release/"
+cp "$ROOT/scripts/lib/mac-sign-identity.sh" "$FIX/scripts/lib/"
+cp "$ROOT/crates/goat2-host-cua/src/cua/permissions/signature.rs" "$FIX/crates/goat2-host-cua/src/cua/permissions/"
 # The committed Ed25519 release public key: Nightly and Stable builds refuse to start without one.
 mkdir -p "$FIX/apps/desktop/resources"
 cp "$ROOT/apps/desktop/resources/release-public-key.pem" "$FIX/apps/desktop/resources/"
@@ -144,13 +151,13 @@ echo "==> build-dev-app.sh --no-install: Developer ID builds"
 build locked goat fail --channel nightly
 fast_fail "nightly, locked keychain" "FAIL  login keychain is locked or unreachable" "$GUI_HINT" "GOAT 2 (Nightly) needs Developer ID signing"
 build unlocked none ok --channel nightly
-fast_fail "nightly, no Developer ID identity" "FAIL  no Developer ID Application identity for team U9ATA49N28" "$GUI_HINT"
+fast_fail "nightly, no Developer ID identity" "FAIL  no Developer ID Application identity for team $RELEASE_TEAM" "$GUI_HINT"
 build unlocked goat fail --channel stable --sign-identity auto
 fast_fail "stable auto, codesign refused (errSecInternalComponent)" "FAIL  codesign could not sign a scratch binary (30s limit)" "GOAT 2 needs Developer ID signing"
 build unlocked other ok --channel nightly --sign-identity "$OTHER_ID"
-fast_fail "nightly, explicit identity of another team" "is not a Developer ID Application identity of team U9ATA49N28"
+fast_fail "nightly, explicit identity of another team" "is not a Developer ID Application identity of team $RELEASE_TEAM"
 build unlocked appledev ok --channel stable --sign-identity "$APPLEDEV_ID"
-fast_fail "stable, explicit Apple Development identity of the team" "is not a Developer ID Application identity of team U9ATA49N28"
+fast_fail "stable, explicit Apple Development identity of the team" "is not a Developer ID Application identity of team $RELEASE_TEAM"
 build unlocked goat ok --channel nightly
 went_on "nightly, unlocked keychain, identity, codesign works: the build goes on"
 has "ok    codesign can use the private key unattended" && ok "nightly happy path reports the codesign probe" \
@@ -196,16 +203,35 @@ else
   fast_fail "nightly without gh on PATH (only in ~/.local/bin, no /opt/homebrew/bin/gh)" "FAIL  gh is not on the build's PATH"
 fi
 
-echo "==> build-dev-app.sh: Dev builds without a Developer ID are not checked"
+# only_identity_listing <name>: the keychain was read for its identity list and nothing else (no codesign probe).
+only_identity_listing() {
+  ! grep -qv '^security find-identity' "$WORK/calls.log" && ! has "signing preflight" \
+    && ok "$1: only the identity list was read" || { fail "$1: more than the identity list"; sed 's/^/    | /' "$WORK/calls.log"; }
+}
+
+echo "==> build-dev-app.sh: Dev picks this Mac's own certificate, any team, else builds ad-hoc"
 build locked none fail --channel dev
-went_on "dev (default auto), locked keychain: the build goes on"
-no_keychain_calls "dev default"
+went_on "dev (default auto), no identity: the build goes on"
+only_identity_listing "dev default, no identity"
+has "is signed ad-hoc" && ok "dev default, no identity: the ad-hoc note" || { fail "dev default: no ad-hoc note"; show; }
 build locked none fail --channel dev --ad-hoc
 went_on "dev --ad-hoc: the build goes on"
 no_keychain_calls "dev --ad-hoc"
 build locked none fail --channel dev --sign-identity auto
 went_on "dev --sign-identity auto: the build goes on"
-no_keychain_calls "dev auto"
+only_identity_listing "dev auto, no identity"
+build locked other fail --channel dev
+went_on "dev auto, another team's identity, locked keychain: the build goes on ad-hoc"
+has "cannot sign with 'Developer ID Application: Other Org (ABCDE12345)'" && has "builds ad-hoc" \
+  && ok "dev auto, locked keychain: says why it builds ad-hoc" || { fail "dev auto locked: no fallback notice"; show; }
+build unlocked other ok --channel dev
+went_on "dev auto, another team's identity, signing works: the build goes on"
+has "==> signing: Developer ID Application: Other Org (ABCDE12345) (auto)" \
+  && ok "dev auto signs with any maintainer's Developer ID" || { fail "dev auto: other team not picked"; show; }
+build unlocked appledev ok --channel dev
+went_on "dev auto, Apple Development identity, signing works: the build goes on"
+has "==> signing: Apple Development: GOAT Fixture ($RELEASE_TEAM) (auto)" \
+  && ok "dev auto signs with an Apple Development identity" || { fail "dev auto: Apple Development not picked"; show; }
 build unlocked other ok --channel dev --sign-identity "$OTHER_ID"
 went_on "dev, explicit identity of another team, signing works: the build goes on"
 build unlocked goat ok --channel dev --sign-identity "No Such Identity"
@@ -246,23 +272,31 @@ went_on "dev with GOAT2_ELECTRON_RUN_AS_NODE=1: the build goes on"
 
 echo "==> build-computer-use-helper.sh signing decision"
 helper locked goat fail --channel nightly
-fast_fail "helper nightly auto, locked keychain" "needs Developer ID signing" "FAIL  login keychain is locked or unreachable"
+fast_fail "helper nightly auto, locked keychain" "this session cannot sign" "FAIL  login keychain is locked or unreachable"
 has "signing: ad-hoc" && fail "helper nightly fell back to ad-hoc" || ok "helper nightly never falls back to ad-hoc"
 helper unlocked none ok --channel stable
-fast_fail "helper stable auto, no identity" "requires a Developer ID Application identity for team U9ATA49N28"
+fast_fail "helper stable auto, no identity" "requires a Developer ID Application identity for team $RELEASE_TEAM"
 helper locked goat fail --channel nightly --identity "$GOAT_ID"
-fast_fail "helper nightly explicit identity, locked keychain" "needs Developer ID signing"
+fast_fail "helper nightly explicit identity, locked keychain" "this session cannot sign"
 helper locked goat fail --channel dev --identity "$GOAT_ID"
-fast_fail "helper dev explicit identity, locked keychain (never falls back)" "needs Developer ID signing"
+fast_fail "helper dev explicit identity, locked keychain (never falls back)" "this session cannot sign"
 helper unlocked goat ok --channel nightly
-[[ $RC -eq 0 ]] && has "signing: U9ATA49N28" && ok "helper nightly auto, signing works: Developer ID" \
+[[ $RC -eq 0 ]] && has "signing: developer-id $RELEASE_TEAM" && ok "helper nightly auto, signing works: Developer ID" \
   || { fail "helper nightly happy path: exit $RC"; show; }
 helper locked goat fail --channel dev
 [[ $RC -eq 0 ]] && has "signing: ad-hoc" && has "falling back cleanly to ad-hoc" \
   && ok "helper dev auto, locked keychain: clean ad-hoc fallback" || { fail "helper dev auto fallback: exit $RC"; show; }
 helper unlocked goat ok --channel dev
-[[ $RC -eq 0 ]] && has "signing: U9ATA49N28" && ok "helper dev auto, signing works: Developer ID" \
+[[ $RC -eq 0 ]] && has "signing: developer-id $RELEASE_TEAM" && ok "helper dev auto, signing works: Developer ID" \
   || { fail "helper dev happy path: exit $RC"; show; }
+helper unlocked other ok --channel dev
+[[ $RC -eq 0 ]] && has "signing: developer-id ABCDE12345" && ok "helper dev auto signs with any maintainer's team" \
+  || { fail "helper dev auto, other team: exit $RC"; show; }
+helper unlocked appledev ok --channel dev
+[[ $RC -eq 0 ]] && has "signing: apple-development team-from-certificate" \
+  && ok "helper dev auto signs with Apple Development" || { fail "helper dev auto, Apple Development: exit $RC"; show; }
+helper unlocked other ok --channel nightly
+fast_fail "helper nightly auto with only another team's Developer ID" "requires a Developer ID Application identity for team $RELEASE_TEAM"
 helper locked none fail --channel dev --ad-hoc
 [[ $RC -eq 0 ]] && has "signing: ad-hoc" && ok "helper dev --ad-hoc: ad-hoc" || { fail "helper dev --ad-hoc: exit $RC"; show; }
 no_keychain_calls "helper dev --ad-hoc"
