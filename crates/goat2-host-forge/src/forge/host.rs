@@ -103,8 +103,8 @@ pub struct VerifiedRepositoryParent {
 pub struct ForgeHost {
     data_dir: PathBuf,
     service: Option<ForgeService>,
-    /// Every credential-scoped forge call goes through this router (the forge helper by default,
-    /// native providers when `GOAT2_FORGE_NATIVE` selects them; `native.rs`).
+    /// Every credential-scoped forge call goes through this router (native providers by default,
+    /// the forge helper only when `GOAT2_FORGE_NATIVE` keeps a provider on it; `native.rs`).
     router: Option<Arc<RouterForgeBackend>>,
     credentials: Option<Arc<CredentialStore>>,
     credential_source: Option<Arc<dyn CredentialSource>>,
@@ -209,14 +209,20 @@ impl ForgeHost {
                 )
             }
             (None, None) if allow_env_helper => {
-                let helper = default_helper_config()
-                    .map(|cfg| helper_config_with_credential_context(cfg, &data_dir))
-                    .map(|helper_cfg| Arc::new(HelperBackend::new(helper_cfg)));
                 let context = NativeContext {
                     credential_context: Some(data_dir.clone()),
                     ..NativeContext::default()
                 };
-                let router = RouterForgeBackend::from_env(helper, &context);
+                // The helper is configured only when GOAT2_FORGE_NATIVE leaves a provider on it;
+                // by default every provider is native and the host holds no forge helper at all.
+                let router = RouterForgeBackend::from_env(
+                    || {
+                        default_helper_config()
+                            .map(|cfg| helper_config_with_credential_context(cfg, &data_dir))
+                            .map(|helper_cfg| Arc::new(HelperBackend::new(helper_cfg)))
+                    },
+                    &context,
+                );
                 if router.is_inert() {
                     (None, None)
                 } else {

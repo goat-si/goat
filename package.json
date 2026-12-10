@@ -9,7 +9,9 @@
     "check:ratchets": "node scripts/check-ratchets.ts",
     "check:parity": "node scripts/check-surface-parity.ts",
     "audit:unwired-seams": "node scripts/audit-unwired-seams.ts",
-    "check:i18n": "node scripts/check-web-i18n.ts"
+    "check:i18n": "node scripts/check-web-i18n.ts",
+    "cua:dev-helper": "bash scripts/build-computer-use-helper.sh --channel dev",
+    "cua:bench": "node scripts/bench-cua-dev.ts"
   },
   "devDependencies": {
     "@types/node": "catalog:",

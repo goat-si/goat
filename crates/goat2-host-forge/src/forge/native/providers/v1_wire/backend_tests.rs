@@ -694,3 +694,26 @@ async fn a_mutation_past_the_call_budget_is_an_unknown_outcome_and_a_read_a_time
     let (result, _) = run_steps("pr.capabilities", vec![ForgeMethod::Get], None, slow).await;
     assert_eq!(result, Err(ForgeError::Timeout));
 }
+
+// Step 6A: a write the transport's connector fence refused was never written, so a call whose
+// only mutation was refused still answers Invalidated (not an unknown outcome), while one that
+// already wrote stays a mutation that left.
+#[test]
+fn a_write_refused_by_the_transport_fence_does_not_count_as_written() {
+    let credential = admitted();
+    credential.before_send(ForgeMethod::Get).unwrap();
+    assert!(!credential.wrote());
+    credential.before_send(ForgeMethod::Post).unwrap();
+    assert!(credential.wrote());
+    credential.not_sent(ForgeMethod::Post);
+    assert!(!credential.wrote(), "the refused write never left");
+    credential.before_send(ForgeMethod::Put).unwrap();
+    credential.before_send(ForgeMethod::Delete).unwrap();
+    credential.not_sent(ForgeMethod::Delete);
+    assert!(
+        credential.wrote(),
+        "the PUT left before the DELETE was refused"
+    );
+    credential.not_sent(ForgeMethod::Get);
+    assert!(credential.wrote());
+}

@@ -1,4 +1,4 @@
-import { toServerClock } from "@goat/client-runtime/clock";
+import { toServerClock } from "@goat2/client/clock";
 import type { EnvironmentId } from "@goat/contracts";
 import type { SubagentPillSegment } from "@goat/client-runtime/state/thread-subagents";
 import { formatDuration } from "@goat2/client/orchestration-timing";

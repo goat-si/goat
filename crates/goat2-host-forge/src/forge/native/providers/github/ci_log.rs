@@ -16,13 +16,20 @@ fn allowed(location: &str, host: &str, origin: &str) -> bool {
     if cfg!(test) && url::Url::parse(origin).is_ok_and(|o| u.origin() == o.origin()) {
         return true;
     }
-    if u.scheme() != "https" || u.port().is_some() {
+    if u.scheme() != "https" {
         return false;
     }
     let name = u.host_str().unwrap_or_default();
-    name.ends_with(".actions.githubusercontent.com")
-        || name.ends_with(".blob.core.windows.net")
-        || (host != "github.com" && name.eq_ignore_ascii_case(host))
+    let storage = u.port().is_none()
+        && (name.ends_with(".actions.githubusercontent.com")
+            || name.ends_with(".blob.core.windows.net"));
+    let instance = url::Url::parse(&format!("https://{host}")).is_ok_and(|instance| {
+        !instance
+            .host_str()
+            .is_some_and(|name| name.eq_ignore_ascii_case("github.com"))
+            && u.origin() == instance.origin()
+    });
+    storage || instance
 }
 
 fn redact(value: &str, host: &str, location: Option<&str>) -> String {
@@ -196,5 +203,38 @@ pub(super) async fn read(
             )
             .await
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::allowed;
+    #[test]
+    fn ghes_log_redirect_matches_instance_host_and_port() {
+        assert!(allowed(
+            "https://git.example:8443/log",
+            "git.example:8443",
+            "http://127.0.0.1:9"
+        ));
+        assert!(!allowed(
+            "https://git.example:8444/log",
+            "git.example:8443",
+            "http://127.0.0.1:9"
+        ));
+        assert!(!allowed(
+            "https://evil.example:8443/log",
+            "git.example:8443",
+            "http://127.0.0.1:9"
+        ));
+        assert!(!allowed(
+            "https://foo.actions.githubusercontent.com:8443/log",
+            "github.com",
+            "https://api.github.com"
+        ));
+        assert!(!allowed(
+            "https://foo.blob.core.windows.net:8443/log",
+            "github.com",
+            "https://api.github.com"
+        ));
     }
 }

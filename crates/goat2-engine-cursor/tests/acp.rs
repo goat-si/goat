@@ -578,6 +578,48 @@ async fn probe_and_sign_out_use_the_same_private_config_dir_as_sessions() {
     }
 }
 
+/// Node Exit EH-1: the native driver keeps the helper's Plan mode. The factory offers it, a Plan
+/// turn selects the agent's advertised `plan` session mode, and the next default turn goes back
+/// to `agent`.
+#[tokio::test]
+async fn plan_mode_is_offered_and_selects_cursors_plan_session_mode_per_turn() {
+    let probe: goat2_contracts::ProviderProbeResult = serde_json::from_value(json!({
+        "installed": true,
+        "version": "2026.12.01",
+        "status": "ready",
+        "auth": {"status": "authenticated"},
+        "models": [],
+        "checkedAt": "2026-12-11T00:00:00Z",
+    }))
+    .unwrap();
+    assert!(factory().supports_plan_mode(&probe));
+
+    let mut run = start("", RuntimeMode::FullAccess).await;
+    let default_settings = run.settings.clone();
+    run.settings = default_settings
+        .clone()
+        .with_interaction_mode(goat2_contracts::ProviderInteractionMode::Plan);
+    send(&run, "plan it").await;
+    assert_eq!(until_finished(&mut run, never).await.1, TurnOutcome::Done);
+    run.settings = default_settings;
+    send(&run, "now do it").await;
+    assert_eq!(until_finished(&mut run, never).await.1, TurnOutcome::Done);
+    let modes: Vec<String> = logged(&run)
+        .into_iter()
+        .filter(|line| line["method"] == "session/set_mode")
+        .filter_map(|line| line["params"]["modeId"].as_str().map(str::to_owned))
+        .collect();
+    let plan = modes.iter().position(|mode| mode == "plan");
+    assert!(
+        plan.is_some(),
+        "no Plan session mode was selected: {modes:?}"
+    );
+    assert!(
+        modes[plan.unwrap()..].iter().any(|mode| mode == "agent"),
+        "the default turn did not leave Plan mode: {modes:?}"
+    );
+}
+
 #[tokio::test]
 async fn plan_interaction_selects_advertised_ask_mode() {
     let mut run = start("ask-mode", RuntimeMode::FullAccess).await;

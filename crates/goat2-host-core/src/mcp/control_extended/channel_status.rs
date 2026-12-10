@@ -131,7 +131,7 @@ pub(super) fn build_channels(host: &Host) -> Vec<Value> {
     // 4. browser_relay (never exposes relay credential)
     let relay_serves = host.inner.screen.screen_relay().serves();
     let relay_attached = host.inner.screen.screen_relay().is_attached();
-    let headless_ready = host.inner.screen.tab_port().helper_ready();
+    let headless_ready = host.inner.screen.tab_port().headless_ready();
     let browser_relay = json!({
         "channelId": "browser_relay",
         "kind": "browser_relay",

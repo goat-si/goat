@@ -13,7 +13,7 @@
 
 use super::mcp_stdio::{BoxedReader, BoxedWriter, McpError, McpStdio};
 use super::port::ExternalTabEngine;
-use crate::screen::browser_helper::request_tab;
+use crate::screen::headless_browser::request_tab;
 use crate::screen::relay::TabSend;
 use async_trait::async_trait;
 use goat2_contracts::screen_relay::{

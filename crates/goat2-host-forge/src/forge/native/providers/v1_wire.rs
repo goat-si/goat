@@ -28,7 +28,7 @@ pub(super) mod replay_support;
 
 use std::sync::{
     Arc, Mutex,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicUsize, Ordering},
 };
 
 use async_trait::async_trait;
@@ -64,8 +64,8 @@ pub(super) struct Admitted {
     identity: CredentialIdentity,
     value: SecretValue,
     fence: Option<DispatchFence>,
-    /// Set once a mutating request of this call was handed to the transport.
-    wrote: Arc<AtomicBool>,
+    /// Mutating requests of this call handed to the transport and not refused by its fence.
+    wrote: Arc<AtomicUsize>,
 }
 
 impl std::fmt::Debug for Admitted {
@@ -83,7 +83,7 @@ impl Admitted {
             identity,
             value,
             fence: None,
-            wrote: Arc::new(AtomicBool::new(false)),
+            wrote: Arc::new(AtomicUsize::new(0)),
         }
     }
     /// Check `fence` immediately before every upstream request (`forge/mod.rs` `DispatchFence`):
@@ -100,13 +100,23 @@ impl Admitted {
             fence.run(|| ())?;
         }
         if !method.is_read() {
-            self.wrote.store(true, Ordering::SeqCst);
+            self.wrote.fetch_add(1, Ordering::SeqCst);
         }
         Ok(())
     }
+    /// The transport's fence refused the request [Admitted::before_send] let through
+    /// ([ForgeHttpError::Fenced](crate::forge::native::ForgeHttpError::Fenced)): it was never
+    /// written, so it no longer counts as a mutation that left.
+    pub(super) fn not_sent(&self, method: ForgeMethod) {
+        if !method.is_read() {
+            let _ = self
+                .wrote
+                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1));
+        }
+    }
     /// Whether a mutating request of this call was handed to the transport.
     pub(super) fn wrote(&self) -> bool {
-        self.wrote.load(Ordering::SeqCst)
+        self.wrote.load(Ordering::SeqCst) > 0
     }
     pub(super) fn identity(&self) -> &CredentialIdentity {
         &self.identity

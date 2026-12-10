@@ -1,7 +1,7 @@
-//! GOAT 2 host: screen (screen and code cell processes, tab relay, browser helper, app port, cell
+//! GOAT 2 host: screen (screen and code cell processes, tab relay, headless browser, app port, cell
 //! journal, upload guard, Windows sandbox) and the agent cursor, moved out of goat2-host (PART_HOT
 //! Wave 1c, `docs/structure/41_host_crates.md`). goat2-host re-exports each module at its old path
-//! (`goat2_host::screen::...`, `goat2_host::cursor::...`) and keeps the one browser-helper test that
+//! (`goat2_host::screen::...`, `goat2_host::cursor::...`) and keeps the one headless browser test that
 //! opens a whole `Host`.
 //!
 //! Both modules keep their folders (`src/screen/`, `src/cursor/`) so every moved file is a git rename.

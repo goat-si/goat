@@ -1,5 +1,5 @@
 //! Live view frames and a paired person's take control of a headless tab
-//! (apps/browser-helper/src/liveControl.ts). The human ops are host-only: the host sends them for a
+//! (the retired Node helper's liveControl.ts). The human ops are host-only: the host sends them for a
 //! paired person's live view (`ScreenTabRequest::Human*`), never for an agent or a screen cell.
 //!
 //! A live frame is the masked viewport PNG of [super::ops::masked_viewport_png] (the screenshot's
