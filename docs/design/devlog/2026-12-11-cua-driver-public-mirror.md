@@ -11,7 +11,9 @@ for anyone without access to it: the driver download, its provenance check and t
 - **Provenance**: the mirror carries the release's Sigstore bundle (`cua-driver-rs-<version>.intoto.jsonl`, the
   one public-good SLSA statement goat-ci run 48547903215 made for all five archives). The script checks it with
   `gh attestation verify --bundle ... -R goat-si/goat-cu --source-digest <commit> --signer-workflow ...`
-  with every token removed from gh's environment. The committed sha256 stays the trust root and is checked
+  with every token removed from gh's environment, and since the post-batch audit also
+  `--source-ref refs/tags/<tag>` (a gh on PATH without that flag is passed over for the pinned gh). The
+  committed sha256 stays the trust root and is checked
   first; the SHA256SUMS listing and the bundle stay mandatory (fail closed).
 - **Contract crate**: `cua-driver-contract` moved from a git+ dependency on goat-cu to
   `vendor/cua-driver-contract` (byte-identical at db24d9be except Cargo.toml; excluded from the workspace

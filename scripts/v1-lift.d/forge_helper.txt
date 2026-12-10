@@ -127,3 +127,14 @@ packages/source-control-gitlab/src/server/gitLabViewer.ts
 packages/source-control-github/src/server/cloudSessionPullRequest.graphql.ts
 packages/source-control-gitlab/src/server/gitLabMaintainerEdits.ts
 packages/source-control-gitlab/src/server/gitLabPipelineStages.ts
+
+# Shared definitions retained for forge-helper aliases.
+pkg:@goat/source-control-core/shared/definition
+pkg:@goat/source-control-definitions/registry
+pkg:@goat/source-control-azure-devops/shared/definition
+pkg:@goat/source-control-bitbucket/shared/definition
+pkg:@goat/source-control-cursor-origin/shared/definition
+pkg:@goat/source-control-forgejo/shared/definition
+pkg:@goat/source-control-gitcafe/shared/definition
+pkg:@goat/source-control-github/shared/definition
+pkg:@goat/source-control-gitlab/shared/definition

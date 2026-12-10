@@ -20,7 +20,8 @@
     "@goat/contracts": "workspace:*",
     "@goat/shared": "workspace:*",
     "@goat/source-control-core": "workspace:*",
-    "effect": "catalog:"
+    "effect": "catalog:",
+    "@goat2/client": "workspace:*"
   },
   "devDependencies": {
     "@effect/platform-node": "catalog:",

@@ -124,7 +124,7 @@ pub(super) async fn thread(
         }
         if again.is_none() {
             tokio::select! {
-                owner = async { owner_rx.as_mut().expect("enabled").recv().await }, if owner_rx.is_some() => match owner {
+                owner = async { match owner_rx.as_mut() { Some(rx) => rx.recv().await, None => std::future::pending().await } }, if owner_rx.is_some() => match owner {
                     Ok(owner) if owner_key.as_ref().is_some_and(|key| owner.tab_ref.thread_id.as_str() == key.as_str()) => {
                         send_owner(&tx, &sub, &id, owner);
                         if tx.behind() {

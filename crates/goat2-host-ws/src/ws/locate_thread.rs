@@ -143,6 +143,26 @@ fn fold(
     }
 }
 
+/// The read key's arguments: the locate frame without its reqId.
+fn read_args(frame: &ClientFrame) -> serde_json::Result<serde_json::Value> {
+    let mut args = serde_json::to_value(frame)?;
+    if let Some(object) = args.as_object_mut() {
+        object.remove("reqId");
+    }
+    Ok(args)
+}
+
+/// The answer to a locate frame that could not be turned into read-key arguments.
+fn unreadable(req_id: String) -> HostFrame {
+    HostFrame::command_err(
+        req_id,
+        crate::api::command_error(
+            crate::api::Reason::InvalidRequest,
+            "this thread location request could not be read",
+        ),
+    )
+}
+
 /// Reserve the read key before returning an admission refusal.
 pub(super) async fn busy(host: &dyn WsHost, frame: &ClientFrame) -> HostFrame {
     let ClientFrame::LocateThread {
@@ -153,10 +173,9 @@ pub(super) async fn busy(host: &dyn WsHost, frame: &ClientFrame) -> HostFrame {
     else {
         unreachable!()
     };
-    let mut args = serde_json::to_value(frame).expect("client frame serializes");
-    if let Some(object) = args.as_object_mut() {
-        object.remove("reqId");
-    }
+    let Ok(args) = read_args(frame) else {
+        return unreadable(req_id.clone());
+    };
     if let Err(error) = host.reserve_read(client_request_id, args).await {
         return HostFrame::command_err(req_id.clone(), error);
     }
@@ -177,10 +196,7 @@ pub(super) async fn serve(
     cache: Arc<Cache>,
     frame: ClientFrame,
 ) -> HostFrame {
-    let mut args = serde_json::to_value(&frame).expect("client frame serializes");
-    if let Some(object) = args.as_object_mut() {
-        object.remove("reqId");
-    }
+    let args = read_args(&frame);
     let ClientFrame::LocateThread {
         req_id,
         client_request_id,
@@ -188,6 +204,9 @@ pub(super) async fn serve(
     } = frame
     else {
         unreachable!()
+    };
+    let Ok(args) = args else {
+        return unreadable(req_id);
     };
     if let Err(error) = host.reserve_read(&client_request_id, args).await {
         return HostFrame::command_err(req_id, error);

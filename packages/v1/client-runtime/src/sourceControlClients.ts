@@ -1,33 +1,20 @@
-import { builtInSourceControlDefinitions } from "@goat/source-control-definitions/registry";
-import {
-  HostCredentialSettings,
-  readSourceControlHostSettings,
-} from "@goat/source-control-core/shared/definition";
-import type { ServerSettings } from "@goat/contracts";
+import { builtInSourceControlDefinitions, type SourceControlDefinitionRegistry, type SourceControlDefinition as PureDefinition } from "@goat2/client/forge-definitions";
+import type { SourceControlProviderKind } from "@goat/contracts";
 
 export {
   isMonochromeSourceControlIcon,
   UNKNOWN_SOURCE_CONTROL_CLIENT,
   type ChangeRequestLink,
   type ChangeRequestTerminology,
-  type HostAccountChoice,
-  type HostCredentialSettings,
   type ParsedChangeRequestUrl,
   type ReferenceAutolink,
-  type SourceControlDefinition,
   type SourceControlHostCredentials,
   type SourceControlIcon,
-} from "@goat/source-control-core/shared/definition";
+} from "@goat2/client/forge-definitions";
 
-export const sourceControlClients = builtInSourceControlDefinitions;
-
-/** The saved per-hostname accounts and tokens of a host whose definition has `credentials`. */
-export function readHostCredentialSettings(
-  settings: Pick<ServerSettings, "sourceControlHosts">,
-  kind: string,
-): HostCredentialSettings {
-  return readSourceControlHostSettings(HostCredentialSettings, settings.sourceControlHosts[kind]);
-}
+// The v1 kind brand is type-only; the registry contains the same built-in kinds.
+export type SourceControlDefinition = PureDefinition<SourceControlProviderKind>;
+export const sourceControlClients = builtInSourceControlDefinitions as unknown as SourceControlDefinitionRegistry<SourceControlDefinition>;
 
 /** A host's change request term where it opens a sentence: "Merge request merged". */
 export function capitalizeTerm(term: string): string {

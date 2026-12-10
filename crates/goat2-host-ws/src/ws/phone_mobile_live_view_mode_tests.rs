@@ -1,0 +1,206 @@
+//! Phone router tests.
+use super::*;
+use serde_json::json;
+
+fn frame(value: serde_json::Value) -> ClientFrame {
+    serde_json::from_value(value).expect("decode frame")
+}
+
+#[test]
+fn switch_values_parse_with_browser_view_default_and_fail_closed() {
+    assert_eq!(MobileLiveView::parse(None), MobileLiveView::BrowserView);
+    assert_eq!(MobileLiveView::parse(Some("")), MobileLiveView::BrowserView);
+    assert_eq!(
+        MobileLiveView::parse(Some("browser")),
+        MobileLiveView::BrowserView
+    );
+    for on in ["1", "true", "YES", " on ", "full"] {
+        assert_eq!(
+            MobileLiveView::parse(Some(on)),
+            MobileLiveView::Full,
+            "{on}"
+        );
+    }
+    for off in ["0", "false", "no", "off", "maybe"] {
+        assert_eq!(
+            MobileLiveView::parse(Some(off)),
+            MobileLiveView::Off,
+            "{off}"
+        );
+    }
+}
+
+#[test]
+fn default_mode_lets_phones_watch_browser_tabs_only() {
+    let services = PhoneServices::default();
+    let caps = phone_mesh_hello_for_mode(&services, MobileLiveView::BrowserView).capabilities;
+    assert!(caps.contains(&"browser_preview_frames".to_owned()));
+    for absent in [
+        "preview_frames",
+        "live_view_control",
+        "desktop_live_view_control",
+    ] {
+        assert!(!caps.contains(&absent.to_owned()), "{absent}");
+    }
+    let browser = frame(
+        json!({"type": "subscribe_preview_frames", "subId": "s1", "threadId": "t-1", "surface": "browser", "tabId": "tab-1"}),
+    );
+    let desktop = frame(
+        json!({"type": "subscribe_preview_frames", "subId": "s2", "threadId": "t-1", "surface": "desktop"}),
+    );
+    let unspecified =
+        frame(json!({"type": "subscribe_preview_frames", "subId": "s3", "threadId": "t-1"}));
+    let take = frame(
+        json!({"type": "live_view_take_control", "reqId": "r1", "clientRequestId": "c1", "threadId": "t-1", "surface": "browser", "tabId": "tab-1"}),
+    );
+    let mode = MobileLiveView::BrowserView;
+    assert!(mode.admits(&browser));
+    assert!(!mode.admits(&desktop));
+    assert!(
+        !mode.admits(&unspecified),
+        "an unspecified surface means desktop"
+    );
+    assert!(!mode.admits(&take));
+    assert!(MobileLiveView::Full.admits(&desktop) && MobileLiveView::Full.admits(&take));
+    assert!(!MobileLiveView::Off.admits(&browser));
+    assert!(
+        phone_mesh_hello_for_mode(&services, MobileLiveView::Off)
+            .capabilities
+            .iter()
+            .all(|cap| !cap.contains("preview") && !cap.contains("live_view"))
+    );
+
+    // Paired phones (account_verified=false) are ALWAYS refused live_view_navigate (Rule 6),
+    // even under MobileLiveView::Full.
+    let nav = frame(json!({
+        "type": "live_view_navigate",
+        "reqId": "r-nav",
+        "clientRequestId": "c-nav",
+        "threadId": "t-1",
+        "url": "https://example.com"
+    }));
+    let take_desktop = frame(json!({
+        "type": "live_view_take_control",
+        "reqId": "r-d",
+        "clientRequestId": "c-d",
+        "threadId": "t-1",
+        "surface": "desktop"
+    }));
+    assert!(!MobileLiveView::Full.admits(&nav));
+    assert!(!MobileLiveView::Full.admits_for_client(&nav, false));
+    assert!(!MobileLiveView::BrowserView.admits_for_client(&take, false));
+
+    // Account-verified hosted web under BrowserView is admitted for browser control & navigate,
+    // NOT desktop CUA, and Off still blocks everything.
+    assert!(MobileLiveView::BrowserView.admits_for_client(&nav, true));
+    assert!(MobileLiveView::BrowserView.admits_for_client(&take, true));
+    assert!(!MobileLiveView::BrowserView.admits_for_client(&take_desktop, true));
+    assert!(!MobileLiveView::Off.admits_for_client(&nav, true));
+    assert!(!MobileLiveView::Off.admits_for_client(&take, true));
+}
+
+#[test]
+fn account_join_answer_is_strictly_local_ui_only() {
+    let approve = frame(json!({
+        "type": "account_join_answer",
+        "reqId": "r-acct-1",
+        "clientRequestId": "c-acct-1",
+        "id": "8D65 E213",
+        "accept": true
+    }));
+    let deny = frame(json!({
+        "type": "account_join_answer",
+        "reqId": "r-acct-2",
+        "clientRequestId": "c-acct-2",
+        "id": "8D65 E213",
+        "accept": false
+    }));
+    assert_eq!(phone_frame_policy(&approve), PhoneFramePolicy::LocalUiOnly);
+    assert_eq!(phone_frame_policy(&deny), PhoneFramePolicy::LocalUiOnly);
+    assert!(!phone_frame_allowed(&approve));
+    assert!(!phone_frame_allowed(&deny));
+}
+
+#[test]
+fn phone_update_settings_allows_only_notification_fields_under_settings_write() {
+    let notif_only = frame(json!({
+        "type": "update_settings",
+        "reqId": "r-n1",
+        "clientRequestId": "c-n1",
+        "notifications": {
+            "turnCompleteMode": "long_only",
+            "phoneOnlyWhenAway": true,
+            "awayAfterSecs": 45,
+            "heldEscalationSecs": 30,
+            "muteExemptNeedsYou": true
+        }
+    }));
+    assert_eq!(
+        phone_frame_policy(&notif_only),
+        PhoneFramePolicy::Scope("settings:write")
+    );
+
+    let bot_alerts_only = frame(json!({
+        "type": "update_settings",
+        "reqId": "r-n2",
+        "clientRequestId": "c-n2",
+        "goatBotAlerts": "needs_you"
+    }));
+    assert_eq!(
+        phone_frame_policy(&bot_alerts_only),
+        PhoneFramePolicy::Scope("settings:write")
+    );
+
+    // Empty frame, remote machine target, and mixed frames stay LocalUiOnly.
+    for blocked in [
+        json!({"type": "update_settings", "reqId": "r-e", "clientRequestId": "c-e"}),
+        json!({
+            "type": "update_settings",
+            "reqId": "r-m",
+            "clientRequestId": "c-m",
+            "notifications": {"turnCompleteMode": "off"},
+            "machine": {"nodeId": "node-1", "name": "Mac Studio"}
+        }),
+        json!({
+            "type": "update_settings",
+            "reqId": "r-cua",
+            "clientRequestId": "c-cua",
+            "notifications": {"turnCompleteMode": "off"},
+            "computerUseEnabled": false
+        }),
+        json!({
+            "type": "update_settings",
+            "reqId": "r-rla",
+            "clientRequestId": "c-rla",
+            "notifications": {"turnCompleteMode": "off"},
+            "remoteLiveAccess": {"desktop": "off"}
+        }),
+        json!({
+            "type": "update_settings",
+            "reqId": "r-po",
+            "clientRequestId": "c-po",
+            "notifications": {"turnCompleteMode": "off"},
+            "providerOrder": ["codex"]
+        }),
+    ] {
+        assert_eq!(
+            phone_frame_policy(&frame(blocked.clone())),
+            PhoneFramePolicy::LocalUiOnly,
+            "must deny {blocked}"
+        );
+    }
+
+    let presence = frame(json!({
+        "type": "set_client_presence",
+        "seq": 1,
+        "deviceKind": "mobile",
+        "focused": true,
+        "visible": true,
+        "voiceActive": false,
+        "bannersDeliverable": true
+    }));
+    assert_eq!(
+        phone_frame_policy(&presence),
+        PhoneFramePolicy::SessionControl
+    );
+}

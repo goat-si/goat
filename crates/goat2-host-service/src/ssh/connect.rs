@@ -143,13 +143,19 @@ fn failed(
     }
 }
 
-fn new_token() -> String {
+fn new_token() -> Result<String, String> {
     use ring::rand::SecureRandom as _;
+    token_with(|bytes| {
+        ring::rand::SystemRandom::new()
+            .fill(bytes)
+            .map_err(|_| "system random")
+    })
+}
+
+fn token_with(fill: impl FnOnce(&mut [u8]) -> Result<(), &'static str>) -> Result<String, String> {
     let mut bytes = [0u8; 16];
-    ring::rand::SystemRandom::new()
-        .fill(&mut bytes)
-        .expect("system random");
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+    fill(&mut bytes).map_err(str::to_owned)?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
 const CHANGED_FIX: &str = "Verify the new fingerprint with the host's owner. To trust a new key, forget the host in GOAT (or remove its line from known_hosts) and add it again.";
@@ -240,8 +246,8 @@ impl SshConnector {
         map.remove(token)
     }
 
-    fn hold_pending(&self, pending: Pending) -> String {
-        let token = new_token();
+    fn hold_pending(&self, pending: Pending) -> Result<String, String> {
+        let token = new_token()?;
         let mut map = self.pending.lock().unwrap_or_else(|p| p.into_inner());
         let now = Instant::now();
         map.retain(|_, p| p.expires > now);
@@ -256,7 +262,7 @@ impl SshConnector {
             map.remove(&oldest);
         }
         map.insert(token.clone(), pending);
-        token
+        Ok(token)
     }
 
     /// `ssh_connect`.
@@ -481,13 +487,15 @@ impl SshConnector {
             return Err(unverified("The host showed a key GOAT cannot read.".into()));
         };
         let algorithm = key.algorithm.clone();
-        let token = self.hold_pending(Pending {
-            request,
-            endpoint: Endpoint::from(resolved),
-            key,
-            alias: alias.clone(),
-            expires: Instant::now() + TRUST_TOKEN_TTL,
-        });
+        let token = self
+            .hold_pending(Pending {
+                request,
+                endpoint: Endpoint::from(resolved),
+                key,
+                alias: alias.clone(),
+                expires: Instant::now() + TRUST_TOKEN_TTL,
+            })
+            .map_err(unverified)?;
         Err(Box::new(SshConnectResult {
             host_key: Some(SshHostKey {
                 fingerprint,
@@ -765,7 +773,7 @@ mod tempfile_dir {
         pub fn new(root: &Path) -> Result<Self, String> {
             std::fs::create_dir_all(root)
                 .map_err(|e| format!("could not create GOAT's ssh scratch folder: {e}"))?;
-            let path = root.join(format!("collect-{}", super::new_token()));
+            let path = root.join(format!("collect-{}", super::new_token()?));
             std::fs::create_dir(&path)
                 .map_err(|e| format!("could not create GOAT's ssh scratch folder: {e}"))?;
             #[cfg(unix)]
