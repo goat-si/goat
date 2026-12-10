@@ -1018,7 +1018,7 @@ NodeTest.test("goat2-windows-release.yml: dispatch-only, and every job runs on a
   NodeAssert.doesNotMatch(windowsYml, /self-hosted|lidge|mac-studio/iu, "no self-hosted runner, label or step anywhere in the file");
   const on = windowsYml.slice(windowsYml.indexOf("\non:\n") + 1, windowsYml.indexOf("\npermissions:\n"));
   NodeAssert.match(on, /^on:\n  workflow_dispatch:\n    inputs:\n/);
-  NodeAssert.doesNotMatch(on, /\n  [a-z_]+:/u, "workflow_dispatch is the only trigger (no push, pull_request or workflow_call)");
+  NodeAssert.deepEqual([...on.matchAll(/^  ([a-z_]+):$/gmu)].map((m) => m[1]), ["workflow_dispatch"], "workflow_dispatch is the only trigger (no push, pull_request or workflow_call)");
   const inputs = [...on.matchAll(/\n      ([a-z_]+):\n/g)].map((m) => m[1]);
   NodeAssert.deepEqual(inputs, ["sha", "tag", "version", "channel", "dry_run", "parent_run_id", "request_id"]);
   NodeAssert.match(windowsYml, /\npermissions:\n  contents: read\n\njobs:\n/);
@@ -1147,8 +1147,8 @@ NodeTest.test("goat2-release.yml: windows_signpath dispatches, checks and hands 
     for (const kind of ["assets", "reports", "handoff"]) {
       const download = [...steps.values()].find((text) => text.includes("\n          name: " + key + "-" + kind + "\n") && text.includes("download-artifact"));
       NodeAssert.ok(download, "downloads " + key + "-" + kind);
-      NodeAssert.match(download, /\n          run-id: \$\{\{ steps\.dispatch\.outputs\.run_id \}\}\n/);
-      NodeAssert.match(download, /\n          github-token: \$\{\{ github\.token \}\}\n/);
+      NodeAssert.match(download, /\n          run-id: \$\{\{ steps\.dispatch\.outputs\.run_id \}\}(?:\n|$)/);
+      NodeAssert.match(download, /\n          github-token: \$\{\{ github\.token \}\}(?:\n|$)/);
     }
     for (const kind of ["assets", "reports"]) {
       NodeAssert.ok([...steps.values()].some((text) => text.includes("upload-artifact") && text.includes("\n          name: " + key + "-" + kind + "\n")), "hands " + key + "-" + kind + " to assemble");
@@ -1160,7 +1160,8 @@ NodeTest.test("goat2-release.yml: windows_signpath dispatches, checks and hands 
 
   NodeAssert.match(jobField(assemble, "    ", "needs"), /\bwindows_signpath\b/);
   const condition = jobField(assemble, "    ", "if");
-  NodeAssert.match(condition, /^!cancelled\(\) && /);
+  // A plain YAML scalar cannot start with "!" (a tag), so the condition is wrapped in ${{ }}.
+  NodeAssert.match(condition, /^\$\{\{ !cancelled\(\) && /);
   const vars = { LIDGE_RUNNERS: "on", GOAT2_SIGNPATH_ENABLED: "on" };
   const cases: Array<[string, string, Record<string, string>, boolean]> = [
     ["windows-run", "success", {}, true],
