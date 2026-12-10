@@ -173,7 +173,12 @@ impl ServiceStream {
 
     /// The pipe's stderr after the ready line: at most the last 4 KiB.
     pub fn stderr_tail(&self) -> String {
-        String::from_utf8_lossy(&self.tail.lock().expect("tail")).into_owned()
+        // A byte buffer for diagnostics: any state a panicked writer left is still readable.
+        let tail = self
+            .tail
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        String::from_utf8_lossy(&tail).into_owned()
     }
 
     /// The pipe's exit, once it has ended (exit 0: every forwarded byte answered as the contract says), with
@@ -344,7 +349,9 @@ pub(crate) async fn open_with_gate(
                 break;
             }
             scan.feed(&chunk[..n]);
-            let mut t = drain.lock().expect("tail");
+            let mut t = drain
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             t.extend_from_slice(&chunk[..n]);
             let over = t.len().saturating_sub(STDERR_TAIL);
             t.drain(..over);

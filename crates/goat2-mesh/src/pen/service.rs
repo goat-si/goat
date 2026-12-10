@@ -116,6 +116,7 @@ pub enum ServiceLineError {
 }
 
 fn mac(key: &ServiceKey, label: &str, parts: &[&[u8]]) -> Hmac<Sha256> {
+    // HMAC zero-pads a key shorter than the 64-byte SHA-256 block (RFC 2104): same output.
     let mut padded_key = [0u8; 64];
     padded_key[..32].copy_from_slice(key.bytes());
     let mut h = <Hmac<Sha256> as hmac::digest::KeyInit>::new(&padded_key.into());

@@ -75,6 +75,8 @@ pub fn invite_psk(
     node_noise_pub: &[u8; 32],
     name: &str,
 ) -> [u8; 32] {
+    // HMAC zero-pads a key shorter than the 64-byte SHA-256 block (RFC 2104), so a padded
+    // block-size key gives the same output as the short key without a fallible length check.
     let mut extract = <Hmac<Sha256> as hmac::digest::KeyInit>::new(&[0u8; 64].into());
     extract.update(secret.bytes());
     let prk = extract.finalize().into_bytes();
@@ -90,9 +92,8 @@ pub fn invite_psk(
 
 /// The six-digit code both screens show: the first 8 bytes of the sas, big-endian, modulo 1,000,000 (PairCode).
 pub fn pair_code(sas: &[u8; 32]) -> String {
-    let n = u64::from_be_bytes([
-        sas[0], sas[1], sas[2], sas[3], sas[4], sas[5], sas[6], sas[7],
-    ]);
+    let [b0, b1, b2, b3, b4, b5, b6, b7, ..] = *sas;
+    let n = u64::from_be_bytes([b0, b1, b2, b3, b4, b5, b6, b7]);
     format!("{:06}", n % 1_000_000)
 }
 
