@@ -1,10 +1,11 @@
 //! Cursor Origin REST decoders and pull request mappings.
+//! Models intentionally omit `Debug`: upstream strings may contain credentials or private text.
 
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 /// `originPullRequests.ts:22`: Origin int64 values may be numbers or numeric strings.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub(super) struct Int64(f64);
 impl<'de> Deserialize<'de> for Int64 {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -40,7 +41,7 @@ impl Int64 {
     }
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct ActorPerson {
     pub id: Option<String>,
@@ -50,46 +51,46 @@ pub(super) struct ActorPerson {
 }
 // `originPullRequests.ts:24`: app and service-account schemas ignore email and handle;
 // decoding them as user fields would incorrectly reject unrelated extra properties.
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct ActorBot {
     pub id: Option<String>,
     pub display_name: Option<String>,
 }
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Actor {
     pub user: Option<ActorPerson>,
     pub app: Option<ActorBot>,
     pub service_account: Option<ActorBot>,
 }
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Deserialize)]
 pub(super) struct GitRef {
     pub r#ref: String,
     pub sha: Option<String>,
 }
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Deserialize)]
 pub(super) struct Label {
     pub name: String,
     pub color: Option<String>,
     pub description: Option<String>,
 }
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Deserialize)]
 pub(super) struct Parent {
     pub number: Int64,
 }
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Stack {
     pub parent_pull_request: Option<Parent>,
 }
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct MergeCommit {
     pub state: Option<String>,
     pub base_sha: Option<String>,
 }
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Version {
     pub head_sha: Option<String>,
@@ -97,7 +98,7 @@ pub(super) struct Version {
     pub potential_merge_commit: Option<MergeCommit>,
 }
 /// `originPullRequests.ts:78`: pull-request response schema.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Pull {
     pub number: Int64,
@@ -121,7 +122,7 @@ pub(super) struct Pull {
     pub stack: Option<Stack>,
     pub version: Option<Version>,
 }
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Repository {
     pub name: String,
@@ -132,16 +133,16 @@ pub(super) struct Repository {
     pub allow_merge_commit: Option<bool>,
     pub allow_squash_merge: Option<bool>,
 }
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Deserialize)]
 pub(super) struct Owner {
     pub slug: String,
 }
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct ThreadVersion {
     pub head_sha: Option<String>,
 }
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Thread {
     pub id: String,
@@ -152,7 +153,7 @@ pub(super) struct Thread {
     pub end_line: Option<Int64>,
     pub resolved_at: Option<String>,
 }
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Comment {
     pub id: String,
@@ -162,7 +163,7 @@ pub(super) struct Comment {
     pub created_at: String,
     pub updated_at: Option<String>,
 }
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Review {
     pub id: String,
@@ -172,33 +173,33 @@ pub(super) struct Review {
     pub submitted_at: String,
     pub dismissal: Option<Dismissal>,
 }
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Dismissal {
     pub dismissed_at: Option<String>,
 }
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Deserialize)]
 pub(super) struct Commit {
     pub sha: String,
     pub commit: CommitData,
     pub stats: Option<Stats>,
 }
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Deserialize)]
 pub(super) struct CommitData {
     pub author: Option<CommitPerson>,
     pub committer: Option<CommitPerson>,
     pub message: String,
 }
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Deserialize)]
 pub(super) struct CommitPerson {
     pub date: Option<String>,
 }
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Deserialize)]
 pub(super) struct Stats {
     pub additions: Option<Int64>,
     pub deletions: Option<Int64>,
 }
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct File {
     pub filename: String,
@@ -207,7 +208,7 @@ pub(super) struct File {
     pub previous_filename: Option<String>,
     pub changes: Option<Int64>,
 }
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Check {
     pub name: String,
@@ -216,26 +217,26 @@ pub(super) struct Check {
     pub details_url: Option<String>,
     pub output: Option<CheckOutput>,
 }
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Deserialize)]
 pub(super) struct CheckOutput {
     pub title: Option<String>,
 }
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Mergeability {
     pub verdict: Option<String>,
     pub head_sha: Option<String>,
     pub blockers: Option<Vec<Blocker>>,
 }
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Deserialize)]
 pub(super) struct Blocker {
     pub kind: Option<String>,
 }
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Deserialize)]
 pub(super) struct RefObject {
     pub object: Option<RefSha>,
 }
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Deserialize)]
 pub(super) struct RefSha {
     pub sha: Option<String>,
 }
