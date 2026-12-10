@@ -234,7 +234,125 @@ mod tests {
     use super::*;
     use crate::forge::native::ForgeHttpConfig;
     use crate::forge::native::providers::v1_bridge::Clock;
-    use crate::forge::native::replay::{ContractFixture, ReplayServer};
+    use crate::forge::native::replay::{ContractFixture, Exchange, ReplayServer};
+
+    async fn recorded_write(text: &str) {
+        let fixture = ContractFixture::parse(text).unwrap();
+        let server = ReplayServer::start(fixture.exchanges, "test-token").await;
+        let pool = ClientPool::new(ForgeHttpConfig {
+            read_retries: 0,
+            system_proxy: false,
+            ..ForgeHttpConfig::default()
+        })
+        .with_transport(server.origin());
+        let provider = GitCafeProvider::new(pool);
+        let call = Call {
+            cwd: "/repo".into(),
+            host: "git.cafe".into(),
+            repository: "acme/web".into(),
+            origin: "https://git.cafe".into(),
+            token: SecretValue::new("test-token"),
+            identity: None,
+            fence: None,
+            clock: Clock::default(),
+        };
+        let p = fixture.rpc.params.as_object().unwrap();
+        let s = |key: &str| p[key].as_str().unwrap();
+        match fixture.name.as_str() {
+            "pr-comment-success" => provider.comment(&call, 7, s("body")).await,
+            "pr-reply-thread-success" => {
+                provider
+                    .reply_to_thread(&call, 7, s("threadId"), s("body"))
+                    .await
+            }
+            "pr-update-comment-success" => provider.update_comment(&call, 7, p).await,
+            "pr-update-success" => provider.update_change_request(&call, 7, p).await,
+            "pr-request-reviewers-success" => provider.set_reviewer_request(&call, 7, p).await,
+            "pr-set-labels-success" => provider.set_labels(&call, 7, p).await,
+            "pr-set-reaction-success" => provider.set_reaction(&call, 7, p).await,
+            "pr-set-thread-resolution-success" => {
+                provider
+                    .set_thread_resolution(&call, 7, s("threadId"), true)
+                    .await
+            }
+            _ => unreachable!(),
+        }
+        .unwrap();
+        assert_eq!(fixture.rpc.result, Some(json!({})));
+        server.finish().unwrap();
+    }
+
+    macro_rules! write_fixture_test {
+        ($name:ident, $fixture:literal) => {
+            #[tokio::test]
+            async fn $name() {
+                recorded_write(include_str!($fixture)).await;
+            }
+        };
+    }
+    write_fixture_test!(recorded_comment, "fixtures/pr-comment-success.json");
+    write_fixture_test!(recorded_reply, "fixtures/pr-reply-thread-success.json");
+    write_fixture_test!(
+        recorded_update_comment,
+        "fixtures/pr-update-comment-success.json"
+    );
+    write_fixture_test!(recorded_update_pull, "fixtures/pr-update-success.json");
+    write_fixture_test!(
+        recorded_reviewers,
+        "fixtures/pr-request-reviewers-success.json"
+    );
+    write_fixture_test!(recorded_labels, "fixtures/pr-set-labels-success.json");
+    write_fixture_test!(recorded_reaction, "fixtures/pr-set-reaction-success.json");
+    write_fixture_test!(
+        recorded_resolution,
+        "fixtures/pr-set-thread-resolution-success.json"
+    );
+
+    #[tokio::test]
+    async fn stack_restack_uses_injected_request_id() {
+        let fixture =
+            ContractFixture::parse(include_str!("fixtures/pr-run-action-merge.json")).unwrap();
+        let pull = fixture.exchanges[0].response.json.clone().unwrap();
+        let head = pull["headOid"].as_str().unwrap();
+        let stack = json!({"stack":{"id":"stack_1","number":8,"revision":2,"landingBase":"main","members":[{"pullRequestNumber":7,"title":"Change","state":"open","draft":false,"sourceBranch":"feature","headOid":head,"position":1}]}});
+        let server = ReplayServer::start(
+            vec![
+                Exchange::new("GET", "/api/repos/acme/web/pulls/7/stack", 200).json(stack),
+                Exchange::new("GET", "/api/repos/acme/web/pulls/7", 200).json(pull.clone()),
+                Exchange::new("POST", "/api/repos/acme/web/pulls/stacks/8/restack", 200)
+                    .expect_json(json!({"expectedRevision":2,"requestId":"fixed"}))
+                    .json(json!({"id":"op_1","state":"accepted"})),
+            ],
+            "test-token",
+        )
+        .await;
+        let pool = ClientPool::new(ForgeHttpConfig {
+            read_retries: 0,
+            system_proxy: false,
+            ..ForgeHttpConfig::default()
+        })
+        .with_transport(server.origin());
+        let provider = GitCafeProvider::with_request_id(pool, Arc::new(|| "fixed".into()));
+        let call = Call {
+            cwd: "/repo".into(),
+            host: "git.cafe".into(),
+            repository: "acme/web".into(),
+            origin: "https://git.cafe".into(),
+            token: SecretValue::new("test-token"),
+            identity: None,
+            fence: None,
+            clock: Clock::default(),
+        };
+        let input = json!({"action":"update-branch","stackNumber":8,"expectedStackHeads":[{"number":7,"headSha":head}]});
+        assert_eq!(
+            provider
+                .run_action(&call, 7, input.as_object().unwrap())
+                .await
+                .unwrap(),
+            None
+        );
+        server.finish().unwrap();
+    }
 
     #[tokio::test]
     async fn recorded_merge_and_review_use_injected_request_id() {
