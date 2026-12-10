@@ -3,7 +3,7 @@ apps/web/src/components/sidebar/HistoryNavigationButtons.tsx
 apps/web/src/navigationHistory.ts
 adapted:apps/web/src/components/threadSidebarWidth.ts 46aaabf11d1fc39859336c145f6e2c5ab209277f367495beafc5d1af3de067dc  # GOAT 2 desktop redesign adaptation
 # docs/structure/72 thread sidebar (owner 2026-11-29: v1 two-line rows, launch fold, priority ranks, settled shelf, motion)
-adapted:apps/web/src/components/sidebar/SidebarThreadRow.tsx 4b92b2e1ff3516b434cb92974b836adaf7487905635272bf7559c3aa6f4b1b5b  # GOAT 2 UX audit: neutral approval and composer primary controls; R5 status word collapses to its icon in a narrow row; PERF-P0-04 a receding working card row dims by parts (docs/parity/sidebar-row-recede.md) and its spinner turns in steps without a compositor animation (docs/parity/sidebar-spinner-steps.md)
+adapted:apps/web/src/components/sidebar/SidebarThreadRow.tsx 9e45a96d6f769c3f2dc81435f67434081957174a94c055e911b99922d66eaa9f  # GOAT 2 UX audit: neutral approval and composer primary controls; R5 status word collapses to its icon in a narrow row; PERF-P0-04 a receding working card row dims by parts (docs/parity/sidebar-row-recede.md) and its spinner turns in steps without a compositor animation (docs/parity/sidebar-spinner-steps.md); a row's space preview card owns its hover, so its details tooltip stays closed meanwhile (sidebarHoverSurface.ts)
 apps/web/src/components/sidebar/settledLaunchShelf.ts
 apps/web/src/components/Sidebar.motion.ts
 apps/web/src/components/Sidebar.pointer.ts  # P5-T: v1's pointer sensor for the pinned drag (owner audit at 7c22c93)

@@ -3,6 +3,7 @@
 // Surfaces the 2,500-character L1 injection budget (`MEMORY_RULES_L1_MAX_CHARS`), rule precedence,
 // and isolated-thread scope without adding a 14th Settings page.
 import { useId, useState, useSyncExternalStore } from "react";
+import type { MachineRef } from "@goat2/contracts-rs";
 import { V1SettingsButton, V1SettingsSection } from "@v1/surfaces";
 import type { HostClient } from "../../host/client.ts";
 import {
@@ -11,8 +12,10 @@ import {
   memoryWriteFile,
 } from "../../host/memory.ts";
 import { useOptionalHostClient, useHostSelector } from "../../host/HostProvider.tsx";
+import { useHostCapability } from "../../host/hostCapabilityHook.ts";
 import { useWebT } from "../../i18n/index.ts";
 import type { SettingsPagePath } from "../settingsSearch.ts";
+import { useSettingsMachineScope } from "../settingsScope.tsx";
 
 export const GLOBAL_INSTRUCTIONS_L1_BUDGET = MEMORY_RULES_L1_MAX_CHARS;
 const MEMORY_RULES_PATH = "MEMORY.md";
@@ -41,12 +44,27 @@ interface ClientRulesStore {
   readonly applySaved: (content: string, revision: string) => void;
 }
 
-const clientStores = new WeakMap<HostClient, ClientRulesStore>();
+const clientStores = new WeakMap<HostClient, Map<string, ClientRulesStore>>();
 
-function getRulesStore(client: HostClient): ClientRulesStore {
-  const existing = clientStores.get(client);
+function scopedMemoryClient(client: HostClient, machine: MachineRef | null): HostClient {
+  if (!machine) return client;
+  return {
+    command: (body, clientRequestId, options) =>
+      client.command({ ...body, machine } as never, clientRequestId, options),
+  } as HostClient;
+}
+
+function getRulesStore(client: HostClient, machine: MachineRef | null): ClientRulesStore {
+  const scopeKey = machine ? machine.nodeId : "local";
+  let byScope = clientStores.get(client);
+  if (!byScope) {
+    byScope = new Map();
+    clientStores.set(client, byScope);
+  }
+  const existing = byScope.get(scopeKey);
   if (existing) return existing;
 
+  const targetClient = scopedMemoryClient(client, machine);
   const store: ClientRulesStore = {
     state: INITIAL_STATE,
     inFlight: false,
@@ -86,7 +104,7 @@ function getRulesStore(client: HostClient): ClientRulesStore {
       store.inFlight = true;
       store.state = { ...store.state, status: "loading", error: null };
       for (const l of [...store.listeners]) l();
-      void memoryReadFile(client, { path: MEMORY_RULES_PATH }).then((res) => {
+      void memoryReadFile(targetClient, { path: MEMORY_RULES_PATH }).then((res) => {
         store.inFlight = false;
         if (res.ok) {
           store.state = {
@@ -130,28 +148,60 @@ function getRulesStore(client: HostClient): ClientRulesStore {
       for (const l of [...store.listeners]) l();
     },
   };
-  clientStores.set(client, store);
+  byScope.set(scopeKey, store);
   return store;
 }
 
 const noopSubscribe = () => () => {};
-const readUnavailable = (): MemoryRulesState => ({
+const UNAVAILABLE_STATE: MemoryRulesState = {
   status: "unavailable",
   savedContent: "",
   revision: null,
   error: null,
-});
+};
+const readUnavailable = (): MemoryRulesState => UNAVAILABLE_STATE;
 
 export interface GlobalInstructionsCardProps {
   readonly onOpenSettings?: ((path: SettingsPagePath, hash?: string) => void) | undefined;
 }
 
 export function GlobalInstructionsCard({ onOpenSettings }: GlobalInstructionsCardProps = {}) {
+  const scopeCtx = useSettingsMachineScope();
+  const client = useOptionalHostClient();
+  const remoteMemory = useHostCapability(client, "remoteMemory");
+  const scope = scopeCtx?.scope;
+  const isNonLocalScope =
+    scope !== undefined &&
+    (scope.kind !== "environment" || !scope.isLocal);
+  const remoteMachine =
+    scope?.kind === "environment" && !scope.isLocal && scope.online && remoteMemory === true
+      ? scope.remoteMachine
+      : null;
+  const blockedNonLocal = isNonLocalScope && remoteMachine === null;
+  const scopeKey = blockedNonLocal ? "blocked" : (remoteMachine?.nodeId ?? "local");
+  return (
+    <GlobalInstructionsCardBody
+      key={scopeKey}
+      onOpenSettings={onOpenSettings}
+      remoteMachine={remoteMachine}
+      blockedNonLocal={blockedNonLocal}
+    />
+  );
+}
+
+function GlobalInstructionsCardBody({
+  onOpenSettings,
+  remoteMachine,
+  blockedNonLocal,
+}: GlobalInstructionsCardProps & {
+  readonly remoteMachine: MachineRef | null;
+  readonly blockedNonLocal: boolean;
+}) {
   const tr = useWebT();
   const textareaId = useId();
   const client = useOptionalHostClient();
   const online = useHostSelector((s) => s.connection === "open", Object.is);
-  const store = client ? getRulesStore(client) : null;
+  const store = client && !blockedNonLocal ? getRulesStore(client, remoteMachine) : null;
   const loaded = useSyncExternalStore(
     store ? store.subscribe : noopSubscribe,
     store ? () => store.state : readUnavailable,
@@ -168,14 +218,14 @@ export function GlobalInstructionsCard({ onOpenSettings }: GlobalInstructionsCar
   const dirty = draft !== null && draft !== loaded.savedContent;
   const charCount = [...value].length;
   const overBudget = charCount > GLOBAL_INSTRUCTIONS_L1_BUDGET;
-  const editable = online && loaded.status === "ready" && !saving;
+  const editable = online && loaded.status === "ready" && !saving && !blockedNonLocal;
 
   const handleSave = async () => {
     if (!client || !store || !dirty || !editable) return;
     setSaving(true);
     setSaveError(null);
     setSavedNotice(false);
-    const outcome = await memoryWriteFile(client, {
+    const outcome = await memoryWriteFile(scopedMemoryClient(client, remoteMachine), {
       path: MEMORY_RULES_PATH,
       content: value,
       ...(loaded.revision ? { baseRevision: loaded.revision } : {}),

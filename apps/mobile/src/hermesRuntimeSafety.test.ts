@@ -46,8 +46,6 @@ const CHECKED_SAFE: Readonly<Record<string, string>> = {
     "read through a cast and constructed only when present (Constructor ? new Constructor(...) : null)",
   "packages/v1/client-runtime/src/goat2/wire.ts crypto":
     "the fallback id generator; the phone always passes expo-crypto's randomUUID as newId (Goat2MachineIdentity, apps/mobile/src/connection/goat2Session.ts)",
-  "packages/v1/source-control-github/src/shared/gitHubMedia.ts URL.parse":
-    "gitHubLfsMediaUrl is called only by the host (packages/v1/source-control-github/src/server/gitHubMediaFetch.ts)",
 };
 
 // Metro's order: each platform suffix (platform, native, none) over every source extension.
@@ -272,7 +270,7 @@ function workspacePackages(): ReadonlyArray<WorkspacePackage> {
       if (json.name) out.push({ name: json.name, dir: NodePath.dirname(manifest), exports: json.exports, main: json.main });
     }
   }
-  // Longest name first, so "@goat/provider-acp-registry" wins over "@goat/provider-acp".
+  // Longest names first, so a longer workspace package wins over a matching prefix.
   return out.sort((a, b) => b.name.length - a.name.length);
 }
 

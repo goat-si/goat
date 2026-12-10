@@ -18,7 +18,7 @@ import {
   piIcon,
   type ProviderIcon,
 } from "@goat2/provider-icons";
-import { ACP_LOCAL_PRESETS } from "../../../../packages/v1/provider-acp-registry/src/localPresets.ts";
+import { ACP_LOCAL_PRESETS } from "@goat2/client/provider-meta";
 import { Logo } from "./ui.tsx";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;

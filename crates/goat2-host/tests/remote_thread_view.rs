@@ -2668,6 +2668,28 @@ async fn remote_browser_live_view_control_refuses_remote_outdated_without_contro
     assert_eq!(reply["ok"], false, "{reply}");
     assert_eq!(reply["error"]["reason"], "remote_outdated", "{reply}");
     assert_eq!(seen.load(Ordering::SeqCst), 0);
+
+    // Attempt live_view_navigate -> also refused remote_outdated without transmitting or closing stream.
+    send(
+        &mut ws,
+        json!({
+            "type": "live_view_navigate",
+            "reqId": "lv-nav-outdated",
+            "clientRequestId": "lv-nav-outdated-c",
+            "threadId": "t-remote",
+            "machine": remote(),
+            "tabId": "tab-1",
+            "url": "https://example.com"
+        }),
+    )
+    .await;
+    let nav_reply = command_result(&mut ws, "lv-nav-outdated").await;
+    assert_eq!(nav_reply["ok"], false, "{nav_reply}");
+    assert_eq!(
+        nav_reply["error"]["reason"], "remote_outdated",
+        "{nav_reply}"
+    );
+    assert_eq!(seen.load(Ordering::SeqCst), 0);
     drop(ws);
     mesh.close().await;
 }
@@ -2741,6 +2763,21 @@ async fn remote_browser_live_view_takeover_and_input_releases_on_unsubscribe() {
                     TabSend::Answered(ScreenTabOutcome::Ok {
                         tab_ref: None,
                         value: ScreenRelayValue::new(json!({ "editable": true })),
+                        receipt: None,
+                        truncated: false,
+                    })
+                }
+                ScreenTabRequest::HumanNavigate { url, .. } => {
+                    self.ops
+                        .lock()
+                        .unwrap()
+                        .push(format!("human_navigate:{}", url.as_str()));
+                    TabSend::Answered(ScreenTabOutcome::Ok {
+                        tab_ref: None,
+                        value: ScreenRelayValue::new(json!({
+                            "viewportWidth": 1280,
+                            "viewportHeight": 800
+                        })),
                         receipt: None,
                         truncated: false,
                     })
@@ -2938,6 +2975,33 @@ async fn remote_browser_live_view_takeover_and_input_releases_on_unsubscribe() {
     let probed = command_result(&mut ws, "lv-probe").await;
     assert_eq!(probed["ok"], true, "{probed}");
     assert_eq!(probed["value"]["liveViewInput"]["editable"], true);
+
+    // live_view_navigate relays over /mesh/panel_stream while keeping human takeover intact.
+    send(
+        &mut ws,
+        json!({
+            "type": "live_view_navigate",
+            "reqId": "lv-nav",
+            "clientRequestId": "lv-nav-c",
+            "threadId": id,
+            "machine": remote(),
+            "tabId": "tab-1",
+            "url": "https://docs.rs"
+        }),
+    )
+    .await;
+    let navigated = command_result(&mut ws, "lv-nav").await;
+    assert_eq!(navigated["ok"], true, "{navigated}");
+    assert_eq!(navigated["value"]["liveViewControl"]["controller"], "you");
+    assert_eq!(navigated["value"]["liveViewControl"]["tabId"], "tab-1");
+    assert!(
+        remote_port
+            .ops
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|op| op == "human_navigate:https://docs.rs")
+    );
 
     // Unsubscribing remote live view closes /mesh/panel_stream -> Host B auto-releases control!
     send(

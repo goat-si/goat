@@ -200,3 +200,14 @@ it("ignores an unknown frame on a terminal subscription", () => {
     expect(sent.filter((frame) => frame.type === "subscribe_terminal")).toHaveLength(1);
   });
 });
+
+it("keeps a remote_unreachable subscription error recoverable (starting) instead of terminal error", () => {
+  withTerminal(({ emit, status, error, replay, subId, terminalId }) => {
+    emit({ type: "terminal_output", subId, terminalId, cursor: { epoch: 1, position: 2 }, data: "$ " });
+    expect(status()).toBe("running");
+    emit({ type: "error", subId, code: "remote_unreachable", message: "Studio is offline" });
+    expect(status()).toBe("starting");
+    expect(error()).toBe("Studio is offline");
+    expect(replay()).toBe("$ ");
+  });
+});

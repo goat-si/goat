@@ -1,0 +1,99 @@
+// @vitest-environment jsdom
+// ArtifactViewer: retention pins on a version (artifact_set_pinned), the same rule as the phone (@goat2/client artifactPins).
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, describe, expect, it } from "vitest";
+import type { ArtifactRecord, ArtifactVersionRecord } from "@goat2/contracts-rs";
+import { HostClient } from "../host/client.ts";
+import { memoryStorage } from "../host/outbox.ts";
+import type { ConnectionState, Transport } from "../host/transport.ts";
+import type { ClientFrame, HostFrame } from "../host/wire.ts";
+import { ArtifactViewer } from "./ArtifactViewer.tsx";
+
+(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+
+const record = { artifactId: "art_1", title: "Plan", kind: "markdown", latestVersion: 2 } as unknown as ArtifactRecord;
+const version = (n: number, pinned: boolean) => ({ version: n, pinned }) as unknown as ArtifactVersionRecord;
+
+class ArtifactHost implements Transport {
+  state: ConnectionState = "open";
+  readonly sent: ClientFrame[] = [];
+  versions = [version(2, false), version(1, true)];
+  refusePin: string | null = null;
+  private readonly frames = new Set<(frame: HostFrame) => void>();
+  send(frame: ClientFrame): void {
+    this.sent.push(frame);
+    const reply = (value: Record<string, unknown>) => this.emit({ type: "command_result", reqId: (frame as { reqId: string }).reqId, ok: true, value } as HostFrame);
+    if (frame.type === "artifact_get") reply({ artifactDetail: { artifact: record, versions: this.versions } });
+    else if (frame.type === "artifact_read_text") reply({ artifactText: { artifact: record, version: this.versions[0], text: "# Plan" } });
+    else if (frame.type === "artifact_set_pinned") {
+      if (this.refusePin) {
+        this.emit({ type: "command_result", reqId: frame.reqId, ok: false, error: { code: this.refusePin, reason: this.refusePin, message: "refused", retryable: false } } as HostFrame);
+        return;
+      }
+      this.versions = this.versions.map((v) => (v.version === frame.version ? version(v.version, frame.pinned) : v));
+      reply({ artifactDetail: { artifact: record, versions: this.versions } });
+    }
+  }
+  private emit(frame: HostFrame) { queueMicrotask(() => { for (const cb of this.frames) cb(frame); }); }
+  onFrame(cb: (frame: HostFrame) => void) { this.frames.add(cb); return () => { this.frames.delete(cb); }; }
+  onState() { return () => {}; }
+  close() { this.state = "closed"; }
+}
+
+let cleanup: (() => void) | null = null;
+afterEach(() => { cleanup?.(); cleanup = null; document.body.innerHTML = ""; });
+
+async function flush() {
+  for (let i = 0; i < 6; i += 1) await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+}
+
+async function render(host: ArtifactHost) {
+  const client = new HostClient(host, { outbox: memoryStorage(), cache: null, demo: null });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  act(() => {
+    root.render(createElement(ArtifactViewer, {
+      client, artifact: { artifactId: "art_1", machine: null }, record, machineLabel: null, placement: "well",
+      renderMarkdown: (text: string) => createElement("pre", null, text),
+    }));
+  });
+  cleanup = () => { act(() => root.unmount()); container.remove(); client.close(); };
+  await flush();
+  return container;
+}
+
+const pinButton = (container: HTMLElement) => container.querySelector<HTMLButtonElement>("[data-artifact-pin]");
+
+describe("ArtifactViewer retention pins", () => {
+  it("pins the shown version and then offers to unpin it", async () => {
+    const host = new ArtifactHost();
+    const container = await render(host);
+    const button = pinButton(container);
+    expect(button?.getAttribute("aria-pressed")).toBe("false");
+    expect(button?.textContent).toContain("Pin");
+    act(() => { button?.click(); });
+    await flush();
+    expect(host.sent.filter((f) => f.type === "artifact_set_pinned")).toMatchObject([{ artifactId: "art_1", version: 2, pinned: true }]);
+    expect(pinButton(container)?.getAttribute("aria-pressed")).toBe("true");
+    expect(pinButton(container)?.textContent).toContain("Unpin");
+  });
+
+  it("shows pinned versions in the version picker", async () => {
+    const container = await render(new ArtifactHost());
+    const options = [...container.querySelectorAll("[data-artifact-version-picker] option")].map((o) => o.textContent);
+    expect(options[1]).toContain("pinned");
+    expect(options[0]).not.toContain("pinned");
+  });
+
+  it("explains the host's pin cap instead of a raw refusal", async () => {
+    const host = new ArtifactHost();
+    host.refusePin = "pinned_version_limit_exceeded";
+    const container = await render(host);
+    act(() => { pinButton(container)?.click(); });
+    await flush();
+    expect(container.querySelector("[data-artifact-notice]")?.textContent).toContain("25");
+    expect(pinButton(container)?.getAttribute("aria-pressed")).toBe("false");
+  });
+});

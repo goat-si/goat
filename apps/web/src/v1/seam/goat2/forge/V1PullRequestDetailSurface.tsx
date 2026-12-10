@@ -156,7 +156,7 @@ export function V1PullRequestDetailSurface({
 }: V1PullRequestDetailSurfaceProps) {
   const webT = useWebT();
   const client = useOptionalHostClient();
-  const mainComposer = useMainComposer(threadId ? threadKeyParts(threadId)?.threadId ?? threadId : null);
+  const mainComposer = useMainComposer(threadId);
   const { port, enabled, version } = useForgePort(client);
   const [detail, setDetail] = useState<{ scope: string; value: PullRequestDetail } | null>(null);
   const [loading, setLoading] = useState(false);

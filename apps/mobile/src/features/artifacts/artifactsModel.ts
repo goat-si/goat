@@ -37,8 +37,8 @@ export interface ArtifactText {
   readonly text: string;
 }
 
-/** The host's cap on pinned versions per artifact (goat2-contracts ARTIFACT_MAX_PINNED_VERSIONS). */
-export const ARTIFACT_MAX_PINNED_VERSIONS = 25;
+// The pin rule (the host's cap and which control a version offers) is @goat2/client's, shared with the web viewer.
+export { ARTIFACT_MAX_PINNED_VERSIONS, artifactPinToggle as pinToggle, type ArtifactPinToggle as PinToggle } from "@goat2/client";
 
 export interface ArtifactListGroups {
   /** Artifacts with a pinned version, as far as this phone has read their versions. */
@@ -69,31 +69,6 @@ export function groupArtifacts(
 
 export function hasPinnedVersion(detail: ArtifactDetail): boolean {
   return detail.versions.some((v) => v.pinned);
-}
-
-export type PinToggle =
-  | { readonly action: "pin" | "unpin"; readonly disabled: false }
-  | { readonly action: "pin"; readonly disabled: true; readonly reason: "limit" | "offline" }
-  | { readonly action: "unpin"; readonly disabled: true; readonly reason: "offline" };
-
-/** What the pin control of one version does: unpin a pinned one, pin another unless 25 are pinned. */
-export function pinToggle(
-  versions: ReadonlyArray<ArtifactVersionRecord>,
-  version: number,
-  connected: boolean,
-): PinToggle {
-  const target = versions.find((v) => v.version === version);
-  const pinned = target?.pinned === true;
-  if (!connected) {
-    return pinned
-      ? { action: "unpin", disabled: true, reason: "offline" }
-      : { action: "pin", disabled: true, reason: "offline" };
-  }
-  if (pinned) return { action: "unpin", disabled: false };
-  const count = versions.filter((v) => v.pinned).length;
-  return count >= ARTIFACT_MAX_PINNED_VERSIONS
-    ? { action: "pin", disabled: true, reason: "limit" }
-    : { action: "pin", disabled: false };
 }
 
 /** The version a viewer opens: the asked one when it still exists, else the newest. */

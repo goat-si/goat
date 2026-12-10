@@ -37,7 +37,7 @@ function ScrollArea({
   scrollbarGutter?: boolean;
   hideScrollbars?: boolean;
   chainVerticalScroll?: boolean;
-  observeContent?: boolean;
+  observeContent?: boolean | "horizontal";
   radius?: "inherit" | "none";
   viewportTabIndex?: number;
 }) {
@@ -66,8 +66,15 @@ function ScrollArea({
         data-slot="scroll-area-viewport"
       >
         {observeContent ? (
-          // Base UI only observes content resizes through Content; minWidth overrides its fit-content default.
-          <ScrollAreaPrimitive.Content style={{ minWidth: 0 }}>
+          // Base UI only observes content resizes through Content; vertical popups pin minWidth: 0
+          // while horizontal scrollers (tables) preserve intrinsic width so horizontal overflow updates.
+          <ScrollAreaPrimitive.Content
+            style={
+              observeContent === "horizontal"
+                ? { minWidth: "max(100%, fit-content)" }
+                : { minWidth: 0 }
+            }
+          >
             {children}
           </ScrollAreaPrimitive.Content>
         ) : (

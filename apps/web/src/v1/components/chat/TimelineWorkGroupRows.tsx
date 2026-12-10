@@ -17,6 +17,7 @@ import { useAssetUrls } from "~/assets/assetUrls";
 import { observeResize } from "~/lib/observeResize";
 import { tickTextContent } from "~/lib/tickTextContent";
 import { useWebT, useWebLocale } from "~/seam/goat2/timeline/webI18n";
+import { StreamingWordReveal, useWebWorkShimmerTurn } from "~/seam/goat2/motion/index";
 import { observeVisibleAnimation } from "../../lib/visibleAnimation";
 import { memo, use, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { LegendList, type LegendListRef } from "@legendapp/list/react";
@@ -360,7 +361,8 @@ export function WorkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind: 
     use(TimelineRowActivityCtx);
   const webT = useWebT();
   const compacting = row.compacting === true || isCompacting;
-  const shimmer = isPreparingWorktree || compacting;
+  const shimmerEligible = isPreparingWorktree || compacting;
+  const shimmer = useWebWorkShimmerTurn(shimmerEligible, 3);
   const label = isPreparingWorktree ? (
     webT("timeline.settingUpWorktree")
   ) : compacting ? (
@@ -450,12 +452,14 @@ export function ThinkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind:
       </div>
     );
   }
+  const rawLabel = providerStartingLabel ?? row.label ?? liveAnswerPreview ?? "Thinking";
   const activity = (
     <LiveActivityRow
-      label={providerStartingLabel ?? row.label ?? liveAnswerPreview ?? "Thinking"}
+      label={rawLabel}
       iconName="brain"
       active
       shimmer
+      shimmerRank={2}
     />
   );
   const { groupId } = row;
@@ -481,6 +485,7 @@ function LiveActivityRow({
   failed = false,
   active = false,
   shimmer = false,
+  shimmerRank = 1,
 }: {
   label: ReactNode;
   iconName?: WorkEntryIconName;
@@ -488,21 +493,30 @@ function LiveActivityRow({
   failed?: boolean;
   active?: boolean;
   shimmer?: boolean;
+  shimmerRank?: number;
 }) {
   const animated = active && !failed;
-  const showShimmer = animated && shimmer;
+  const granted = useWebWorkShimmerTurn(animated, shimmerRank);
+  const showShimmer = animated && shimmer && granted;
+  const shineActive = animated && !shimmer && granted;
+  const baseLabel =
+    !showShimmer && !shineActive && animated && typeof label === "string" ? (
+      <StreamingWordReveal text={label} active />
+    ) : (
+      label
+    );
   return (
     <div
-      ref={animated ? observeVisibleAnimation : undefined}
+      ref={animated && granted ? observeVisibleAnimation : undefined}
       className="relative min-h-6 w-fit max-w-full min-w-0 overflow-hidden rounded-md text-work-log"
     >
       <LiveActivityContent
-        label={label}
+        label={baseLabel}
         iconName={iconName}
         toolIcon={toolIcon}
         failed={failed}
         announceFailure={failed}
-        active={animated && !shimmer}
+        active={animated && !shimmer && granted}
       />
       {showShimmer ? (
         <ActivityShimmerOverlay>
@@ -725,12 +739,13 @@ function WorkGroupHeader(props: {
   timestampFormat: TimestampFormat;
   onToggle: () => void;
 }) {
+  const shimmerGranted = useWebWorkShimmerTurn(Boolean(props.active && !props.failed), 0);
   const accessibleLabel = props.lineCounts
     ? `${props.label}, ${lineCountsAccessibleText(props.lineCounts)}`
     : props.label;
   return (
     <WorkLogButton
-      ref={props.active && !props.failed ? observeVisibleAnimation : undefined}
+      ref={shimmerGranted ? observeVisibleAnimation : undefined}
       aria-label={props.failed ? `${accessibleLabel}, tool call failed` : accessibleLabel}
       aria-expanded={props.expanded}
       onClick={props.onToggle}
@@ -750,7 +765,7 @@ function WorkGroupHeader(props: {
           </span>
         ) : (
           <span
-            className={cn("block truncate", props.active && !props.failed && "live-tool-shine")}
+            className={cn("block truncate", shimmerGranted && "live-tool-shine")}
           >
             {props.label}
           </span>

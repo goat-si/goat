@@ -26,7 +26,11 @@ describe("hosted artifact frame page policy (ART-UX)", () => {
     expect(lines).toContain("! Permissions-Policy");
     expect(lines).toContain("Content-Security-Policy: " + expectedCsp);
     expect(lines).toContain("Permissions-Policy: " + permissions);
-    expect(lines).toContain("Cache-Control: no-store");
+    // Cloudflare Pages applies every matching rule: the page keeps the site-wide `/*` no-store as long as its own
+    // block neither detaches nor replaces Cache-Control (a second copy here would be sent twice).
+    const site = /^\/\*\r?\n((?:[ \t]+[^\r\n]+\r?\n?)*)/m.exec(headers)?.[1] ?? "";
+    expect(site.split(/\r?\n/).map((l) => l.trim())).toContain("Cache-Control: no-store");
+    expect(lines.filter((l) => /^!?\s*Cache-Control\b/i.test(l))).toEqual([]);
   });
 
   it("the dev server sends the same policy, and the page's own meta policy is the route's without sandbox and ancestors", () => {

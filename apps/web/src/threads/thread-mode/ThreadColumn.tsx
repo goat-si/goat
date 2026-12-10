@@ -137,6 +137,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
     }
     return out;
   })();
+  const uploads = useComposerAttachmentUploads({ threadId: draftThreadId, machine: card?.machine ?? openingThread?.machine ?? null });
   const sideDraftAdapter = keepsSideDraft ? { draft: sideDraft, setDraft: setSideDraft } : null;
   const composer = useV1ThreadComposerState({
     threadId: draftThreadId,
@@ -144,6 +145,19 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
     timelinePrompts,
     editorRef: inputRef,
     suspended: editing !== null,
+    ...(!keepsSideDraft
+      ? {
+          onPasteUpload: (chip) => {
+            uploads.addPastedText?.({
+              pasteChipId: chip.id,
+              fileName: chip.fileName,
+              text: chip.text,
+              contentHash: chip.contentHash,
+            });
+          },
+          onReleasePasteUpload: uploads.removeByPasteChipId,
+        }
+      : {}),
   });
   const draft = composer.draft;
   const setDraft = composer.setDraft;
@@ -241,7 +255,6 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
   // P3-D + S2-15: a main thread's diff line comments and browser annotations wait above its input and go out with the next message.
   const reviewComments = lineComments.useThreadComments(card && !card.sideChatOf && sideChatOf === undefined && !editing ? card.id : null);
   const browserAnnotations = previewAnnotations.useThreadAnnotations(card && !card.sideChatOf && sideChatOf === undefined && !editing ? card.id : null);
-  const uploads = useComposerAttachmentUploads({ threadId: draftThreadId, machine: card?.machine ?? openingThread?.machine ?? null });
   // Needs-you dock: the thread's asks are answered in the composer's top drawer; the timeline keeps the concise record.
   const dock = useComposerDock({
     threadId: card?.id ?? null,
@@ -350,8 +363,9 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
     // A question in the dock: Enter answers it (Next question / Submit). Editing a queued message never touches the dock.
     if (!editing && dock.active === "question") { await dock.beforeSend(snapshot.text); return; }
     if (!editing && (uploads.pending || uploads.hasFailed)) return;
-    const expanded = editing !== null ? expandV1CapabilityChipsForSend(trimComposerMessage(inputRef.current?.getValue() ?? editingDraft)) : trimComposerMessage(composer.buildSubmitPayload(snapshot.text));
     const sentAttachments = editing !== null ? [] : uploads.attachments;
+    const uploadedPasteChipIds = editing !== null ? undefined : uploads.readyPasteChipIdsFor?.(sentAttachments);
+    const expanded = editing !== null ? expandV1CapabilityChipsForSend(trimComposerMessage(inputRef.current?.getValue() ?? editingDraft)) : trimComposerMessage(composer.buildSubmitPayload(snapshot.text, uploadedPasteChipIds));
     if (!editing && isPlainCompactCommand(expanded, sentAttachments, snapshot.contextRecords, activeProviderDriver) && reviewComments.length === 0 && browserAnnotations.length === 0 && !hasCompactableConversation(view, card)) {
       setError(webT(card && card.hasDeliveredConversation === undefined ? "context.historyUnknown" : "context.startFirst", undefined, locale));
       return;
@@ -738,7 +752,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
             onHistoryNavigate={(dir) => (editing !== null || dock.active === "question" ? false : composer.navigateHistory(dir))}
             onStash={() => (editing !== null || dock.active === "question" ? false : composer.stashCurrentDraft())}
             {...(editing === null && dock.active !== "question" ? { onPasteFiles: (files) => { if (uploads.available) uploads.add([...files]); else notifyFileAttachmentsUnavailable(); }, onPasteFolders: (folders) => addComposerFolders({ folders, editor: inputRef.current, remote: threadOnRemote }) } : {})}
-            {...(editing === null ? { onLargePaste: composer.handleLargePaste, onRemoveLargePaste: composer.removeLargePaste, onExpandLargePaste: composer.expandLargePaste } : {})} /></>}
+            {...(editing === null ? { onLargePaste: composer.handleLargePaste, onRemoveLargePaste: composer.removeLargePaste, onExpandLargePaste: composer.expandLargePaste, pasteUploadItems: uploads.items, onRetryPasteUpload: uploads.retry } : {})} /></>}
           picker={<div style={{ display: "flex", alignItems: "center", gap: 2, minWidth: 0, flexShrink: 1 }}><ContextUsageRing usage={contextUsage} fallbackMaxTokens={contextFallbackMaxTokens} modelName={contextModelName} onCompact={compaction.onCompact} compactDisabled={compaction.compactDisabled} compactBusy={compaction.compacting} compactDisabledReason={compaction.compactDisabledReason} compactError={compaction.compactError} /><ModelChip selection={displayedSelection} onChange={card ? (remoteLocked ? null : handleThreadModelChange) : openingThread ? null : setNewSelection} label={card?.title ?? webT("thread.newThreadLabel", undefined, locale)} error={modelChange.error} applying={card ? modelChange.applying : false} handoffReady={Boolean(card?.handoffPending && !running)} switchingStopsTurn={running} locked={providerLock} openRequestNonce={modelPickerNonce}
             {...(card?.machine ? { entriesOverride: threadMachineProviders.entries, ...(remoteLocked ? { lockedReason: [webT("modelChip.remoteLocked", { machine: card.machine.name || card.machine.nodeId }, locale), threadMachineProviders.error].filter(Boolean).join(" ") } : {}) } : !card && !openingThread && newTarget.machine ? { entriesOverride: newTarget.providers } : {})} /></div>}
           voice={{ scopeKey: draftThreadId ?? sideChatOf?.id ?? "thread:new", disabled: dock.inputDisabled || editing !== null, onTranscript: (text) => inputRef.current?.insertTextAtCursor(text) }}
@@ -746,7 +760,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
           interactionMode={interactionMode} showInteractionModeToggle={planModeEnabled}
           onToggleInteractionMode={() => { if (!openingThread) changeInteractionMode(interactionMode === "plan" ? "default" : "plan"); }}
           dropTargetKey={draftThreadId !== null ? `thread:${draftThreadId}` : sideChatOf ? `side:${sideChatOf.id}` : "thread:new"}
-          editorRef={canDropThreadContext ? inputRef : undefined} folderDropRemote={threadOnRemote}
+          editorRef={canDropThreadContext ? inputRef : undefined} folderDropRemote={threadOnRemote} workspaceCwd={providerCwd}
           onDropThreadContext={canDropThreadContext ? handleDropThreadContext : null}
           attachments={editing === null && dock.active !== "question" ? uploads : null}
           {...(!card && !openingThread && sideChatOf === undefined ? { contextStrip: <NewThreadToolbar trailing={<NewChatOpenTerminal onStart={startForTerminal} />} /> } : {})}

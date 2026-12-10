@@ -2,7 +2,6 @@ import { describe, expect, it } from "@effect/vitest";
 import * as Schema from "effect/Schema";
 
 import {
-  ComputerUseCallReservation,
   ComputerUseCallAdmission,
   ComputerUseLeaseUpdate,
   ComputerUseLeaseThreadUpdate,
@@ -43,7 +42,6 @@ const encodeComputerUsePrimitiveRequest = Schema.encodeSync(ComputerUsePrimitive
 const decodeControlMessage = Schema.decodeUnknownSync(DesktopTelemetryControlMessage);
 const decodeTelemetryMessage = Schema.decodeUnknownSync(DesktopHostTelemetryMessage);
 const decodeRequestResult = Schema.decodeUnknownSync(ComputerUseRequestResult);
-const decodeCallReservation = Schema.decodeUnknownSync(ComputerUseCallReservation);
 const decodeLeaseUpdate = Schema.decodeUnknownSync(ComputerUseLeaseUpdate);
 const decodeCallAdmission = Schema.decodeUnknownSync(ComputerUseCallAdmission);
 const decodeDesktopGrants = Schema.decodeUnknownSync(DesktopCuaGrants);
@@ -335,18 +333,6 @@ describe("computer use on the wire", () => {
       idleEpoch: 2,
     };
     expect(decodeLeaseUpdate(active)).toEqual(active);
-    const reserve = {
-      action: "reserve",
-      controlId: "control:one",
-      connectionId: "driver:one",
-      callId: "call:one",
-      interruptions: 0,
-      idleEpoch: 2,
-      name: "bring_to_front",
-      args: {},
-      foregroundGrantId: grant.handoffId,
-    };
-    expect(decodeCallReservation(reserve)).toEqual(reserve);
     expect(
       decodeCallAdmission({
         status: "refused",
@@ -360,64 +346,8 @@ describe("computer use on the wire", () => {
     for (const foreground of ["true", 1, {}])
       expect(() => request({ purpose: "Check", foreground })).toThrow();
   });
-  it("decodes ticket confirmation strictly without accepting replacement authority", () => {
-    const validation = {
-      action: "validate",
-      controlId: "control:one",
-      connectionId: "driver:one",
-      reservationId: "ticket:one",
-    };
-    expect(decodeCallReservation(validation)).toEqual(validation);
-    for (const invalid of [
-      ...[null, "", " ", 0, false].map((reservationId) => ({ ...validation, reservationId })),
-      { ...validation, controlId: "" },
-      { ...validation, connectionId: "" },
-      { ...validation, threadId: "thread:forged" },
-      { ...validation, name: "list_apps" },
-      { ...validation, args: {} },
-      { ...validation, foregroundGrantId: "handoff:fresh" },
-      { ...validation, authority: "claimBind" },
-    ])
-      expect(() => decodeCallReservation(invalid)).toThrow();
-    for (const action of ["release", "close"]) {
-      const request = {
-        action,
-        controlId: validation.controlId,
-        connectionId: validation.connectionId,
-        ...(action === "release" ? { reservationId: validation.reservationId } : {}),
-      };
-      expect(decodeCallReservation(request)).toEqual(request);
-    }
-  });
 
-  it("roundtrips execution ownership and refuses malformed or unknown reservation actions", () => {
-    const decode = Schema.decodeUnknownSync(ComputerUseCallReservation);
-    const request = {
-      action: "reserve",
-      controlId: "control:one",
-      connectionId: "driver:one",
-      callId: "one",
-      interruptions: 0,
-      idleEpoch: 0,
-      name: "type_text",
-      args: { pid: 42, window_id: 7 },
-    };
-    expect(decode(request)).toEqual(request);
-    expect(decode({ ...request, authority: "claimBind" })).toEqual({
-      ...request,
-      authority: "claimBind",
-    });
-    const { idleEpoch: _idleEpoch, ...missingIdleEpoch } = request;
-    for (const invalid of [
-      missingIdleEpoch,
-      { ...request, action: "steal" },
-      { ...request, connectionId: "" },
-      { ...request, interruptions: -1 },
-      { ...request, idleEpoch: -1 },
-      { ...request, name: "" },
-      { ...request, authority: "forged" },
-    ])
-      expect(() => decode(invalid)).toThrow();
+  it("decodes a refusal naming its holder and an idle lease update", () => {
     const refusal = { status: "refused", detail: "target_busy", holderThreadId: "thread:holder" };
     expect(decodeCallAdmission(refusal)).toEqual(refusal);
     expect(decodeLeaseUpdate({ state: "idle", controlId: "control:one" })).toEqual({

@@ -1,6 +1,8 @@
-export const SHIMMER_SWEEP_MS = 1_350;
-export const SHIMMER_PAUSE_MS = 1_450;
-export const SHIMMER_STEPS = 12;
+import { MOTION_TOKENS } from "@goat2/client/motion";
+
+export const SHIMMER_SWEEP_MS = MOTION_TOKENS.governance.mobileShimmerSweepMs;
+export const SHIMMER_PAUSE_MS = MOTION_TOKENS.governance.mobileShimmerPauseMs;
+export const SHIMMER_STEPS = MOTION_TOKENS.governance.mobileShimmerSteps;
 const SHIMMER_STEP_MS = SHIMMER_SWEEP_MS / SHIMMER_STEPS;
 
 // No progress updates run during the pause. Progress 0 and 1 both sit off the

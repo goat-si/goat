@@ -1,0 +1,238 @@
+import { act, useState } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  DisclosureFold,
+  MediaRevealFrame,
+  StreamingWordReveal,
+  WebWorkShimmerArbiterProvider,
+  createMotionController,
+  useWebWorkShimmerTurn,
+} from "./index.ts";
+import { MOTION_TOKENS, type MotionTimerScheduler } from "@goat2/client/motion";
+
+(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+
+const cleanups: Array<() => void> = [];
+
+afterEach(() => {
+  for (const fn of cleanups.splice(0).reverse()) fn();
+  document.documentElement.removeAttribute("data-motion-rest");
+  document.documentElement.removeAttribute("data-reduced-motion");
+  document.body.innerHTML = "";
+});
+
+function mount(node: React.ReactNode): { container: HTMLDivElement; root: Root } {
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  act(() => root.render(node));
+  cleanups.push(() => {
+    act(() => root.unmount());
+    container.remove();
+  });
+  return { container, root };
+}
+
+function createFakeScheduler() {
+  let nowMs = 0;
+  let nextId = 1;
+  const timers = new Map<number, { readonly dueAt: number; readonly fn: () => void }>();
+
+  const scheduler: MotionTimerScheduler = {
+    now: () => nowMs,
+    setTimeout: (fn, delayMs) => {
+      const id = nextId++;
+      timers.set(id, { dueAt: nowMs + Math.max(0, delayMs), fn });
+      return id;
+    },
+    clearTimeout: (handle) => {
+      if (typeof handle === "number") timers.delete(handle);
+    },
+  };
+
+  function advanceBy(ms: number) {
+    const target = nowMs + ms;
+    while (true) {
+      let earliestId: number | null = null;
+      let earliestDue = Infinity;
+      for (const [id, entry] of timers) {
+        if (entry.dueAt <= target && entry.dueAt < earliestDue) {
+          earliestDue = entry.dueAt;
+          earliestId = id;
+        }
+      }
+      if (earliestId === null) break;
+      const entry = timers.get(earliestId);
+      timers.delete(earliestId);
+      nowMs = earliestDue;
+      entry?.fn();
+    }
+    nowMs = target;
+  }
+
+  return { scheduler, advanceBy };
+}
+
+describe("Web motion renderer (Chromium)", () => {
+  it("DisclosureFold uses grid-template-rows 0fr <-> 1fr, lazy mounts, and unmounts after close", () => {
+    let toggleRef: ((next: boolean) => void) | null = null;
+    function Harness() {
+      const [open, setOpen] = useState(false);
+      toggleRef = setOpen;
+      return (
+        <DisclosureFold open={open}>
+          {() => <div data-testid="fold-inner">Tool call details</div>}
+        </DisclosureFold>
+      );
+    }
+
+    const { container } = mount(<Harness />);
+    const fold = container.querySelector<HTMLElement>("[data-goat-disclosure]");
+    expect(fold).not.toBeNull();
+    expect(fold?.getAttribute("data-goat-disclosure")).toBe("closed");
+    expect(container.querySelector('[data-testid="fold-inner"]')).toBeNull();
+    const closedStyle = getComputedStyle(fold as HTMLElement);
+    expect(closedStyle.display).toBe("grid");
+    expect(closedStyle.transitionProperty).toContain("grid-template-rows");
+    expect(closedStyle.transitionProperty).not.toContain("height");
+
+    act(() => toggleRef?.(true));
+    expect(fold?.getAttribute("data-goat-disclosure")).toBe("open");
+    expect(container.querySelector('[data-testid="fold-inner"]')?.textContent).toBe("Tool call details");
+    expect(fold?.getAttribute("aria-hidden")).toBeNull();
+
+    // Closing immediately marks inert & aria-hidden while keeping content during transition,
+    // then unmounts on transitionend for grid-template-rows.
+    act(() => toggleRef?.(false));
+    expect(fold?.getAttribute("data-goat-disclosure")).toBe("closed");
+    expect(fold?.getAttribute("aria-hidden")).toBe("true");
+    expect(fold?.hasAttribute("inert")).toBe(true);
+    expect(container.querySelector('[data-testid="fold-inner"]')).not.toBeNull();
+
+    act(() => {
+      const ev = new TransitionEvent("transitionend", {
+        bubbles: true,
+        propertyName: "grid-template-rows",
+      });
+      fold?.dispatchEvent(ev);
+    });
+    expect(container.querySelector('[data-testid="fold-inner"]')).toBeNull();
+  });
+
+  it("DisclosureFold disables transition and unmounts immediately under reduced motion", () => {
+    document.documentElement.setAttribute("data-reduced-motion", "true");
+    let toggleRef: ((next: boolean) => void) | null = null;
+    function Harness() {
+      const [open, setOpen] = useState(true);
+      toggleRef = setOpen;
+      return (
+        <DisclosureFold open={open}>
+          {() => <div data-testid="rm-inner">Instant close</div>}
+        </DisclosureFold>
+      );
+    }
+
+    const { container } = mount(<Harness />);
+    const fold = container.querySelector<HTMLElement>("[data-goat-disclosure]");
+    expect(container.querySelector('[data-testid="rm-inner"]')).not.toBeNull();
+    expect(getComputedStyle(fold as HTMLElement).transitionProperty).toBe("none");
+
+    act(() => toggleRef?.(false));
+    expect(container.querySelector('[data-testid="rm-inner"]')).toBeNull();
+  });
+
+  it("MotionController freezes ambient animations at 20s idle and wakes on pointer activity", () => {
+    const fake = createFakeScheduler();
+    const controller = createMotionController({
+      doc: document,
+      win: window,
+      scheduler: fake.scheduler,
+      idleFreezeMs: MOTION_TOKENS.governance.idleFreezeMs,
+    });
+    cleanups.push(() => controller.dispose());
+
+    const { container } = mount(
+      <span
+        data-testid="ambient-shimmer"
+        data-goat-ambient-motion=""
+        className="live-activity-focus"
+        style={{ ["--visible-animation-state" as string]: "running" }}
+      />,
+    );
+    const shimmer = container.querySelector<HTMLElement>('[data-testid="ambient-shimmer"]');
+    expect(document.documentElement.getAttribute("data-motion-rest")).toBeNull();
+    expect(getComputedStyle(shimmer as HTMLElement).animationPlayState).toBe("running");
+
+    fake.advanceBy(MOTION_TOKENS.governance.idleFreezeMs);
+    expect(document.documentElement.getAttribute("data-motion-rest")).toBe("true");
+    expect(getComputedStyle(shimmer as HTMLElement).animationPlayState).toBe("paused");
+    expect(getComputedStyle(shimmer as HTMLElement).willChange).toBe("auto");
+
+    window.dispatchEvent(new Event("pointerdown"));
+    expect(document.documentElement.getAttribute("data-motion-rest")).toBeNull();
+    expect(getComputedStyle(shimmer as HTMLElement).animationPlayState).toBe("running");
+  });
+
+  it("MediaRevealFrame reserves aspect ratio with zero standing will-change and respects reduced motion", () => {
+    const { container } = mount(
+      <MediaRevealFrame
+        phase="loading"
+        aspectRatio="16:9"
+        label="Loading image"
+        data-markdown-media-state="loading"
+      />,
+    );
+    const frame = container.querySelector<HTMLElement>("[data-goat-media-frame]");
+    const shimmer = container.querySelector<HTMLElement>("[data-goat-media-shimmer]");
+    expect(frame?.tagName).toBe("SPAN");
+    expect(frame?.style.aspectRatio).toBe("16 / 9");
+    expect(shimmer).not.toBeNull();
+    expect(getComputedStyle(shimmer as HTMLElement).willChange).toBe("auto");
+
+    document.documentElement.setAttribute("data-reduced-motion", "true");
+    const reduced = mount(
+      <MediaRevealFrame phase="loading" aspectRatio="1:1" label="Static loading" />,
+    );
+    expect(reduced.container.querySelector("[data-goat-media-shimmer]")).toBeNull();
+  });
+
+  it("StreamingWordReveal renders plain text when reduced motion is enabled and fades words when active", () => {
+    let setTextRef: ((next: string) => void) | null = null;
+    function Harness() {
+      const [text, setText] = useState("Hello");
+      setTextRef = setText;
+      return <StreamingWordReveal text={text} active />;
+    }
+
+    const { container } = mount(<Harness />);
+    act(() => setTextRef?.("Hello 안녕 world"));
+    const wordSpans = container.querySelectorAll("[data-goat-reveal-word]");
+    expect(wordSpans.length).toBeGreaterThan(0);
+    expect(container.textContent).toBe("Hello 안녕 world");
+
+    document.documentElement.setAttribute("data-reduced-motion", "true");
+    const reduced = mount(<StreamingWordReveal text="No motion text" active />);
+    expect(reduced.container.querySelectorAll("[data-goat-reveal-word]").length).toBe(0);
+    expect(reduced.container.textContent).toBe("No motion text");
+  });
+
+  it("WebWorkShimmerArbiter grants at most one shimmer by rank", async () => {
+    function Probe({ id, rank }: { readonly id: string; readonly rank: number }) {
+      const active = useWebWorkShimmerTurn(true, rank);
+      return <span data-testid={id} data-shimmer-owner={active ? "true" : "false"} />;
+    }
+
+    const { container } = mount(
+      <WebWorkShimmerArbiterProvider>
+        <Probe id="low" rank={1} />
+        <Probe id="high" rank={3} />
+      </WebWorkShimmerArbiterProvider>,
+    );
+
+    await vi.waitFor(() => {
+      expect(container.querySelector('[data-testid="high"]')?.getAttribute("data-shimmer-owner")).toBe("true");
+      expect(container.querySelector('[data-testid="low"]')?.getAttribute("data-shimmer-owner")).toBe("false");
+    });
+  });
+});

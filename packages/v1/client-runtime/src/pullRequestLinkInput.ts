@@ -1,6 +1,6 @@
 import { parseUrl } from "@goat/shared/parseUrl";
 import type { RepositoryIdentity } from "@goat/contracts";
-import { canonicalizeGitCafePullRequestUrl } from "@goat/source-control-definitions/registry";
+import { canonicalizeGitCafePullRequestUrl } from "@goat2/client/forge-definitions";
 
 import { sourceControlClients, type ChangeRequestTerminology } from "./sourceControlClients.ts";
 

@@ -84,10 +84,25 @@ _goat2_gh_asset() {
   esac
 }
 
+# _goat2_gh_can_verify_bundles <gh>: its "attestation verify" takes the flags scripts/fetch-cua-driver.sh passes
+# (--bundle, --source-digest, --source-ref, --signer-workflow). Older installs (Ubuntu's 2.45) have no attestation
+# command at all; one without --source-ref is passed over too, so the tag check is never silently dropped.
+_goat2_gh_can_verify_bundles() {
+  local help
+  help="$("$1" attestation verify --help 2>/dev/null)" || return 1
+  [[ "$help" == *--bundle* && "$help" == *--source-digest* && "$help" == *--source-ref* \
+    && "$help" == *--signer-workflow* ]]
+}
+
+# ensure_gh [--attestation]: with --attestation a gh on PATH is used only if it can verify a Sigstore bundle
+# offline; otherwise the pinned gh is downloaded as when none is installed.
 ensure_gh() {
   if command -v gh >/dev/null; then
-    GH=gh
-    return 0
+    if [[ "${1:-}" != --attestation ]] || _goat2_gh_can_verify_bundles gh; then
+      GH=gh
+      return 0
+    fi
+    echo "ensure-gh: gh on PATH cannot run 'attestation verify --bundle', using the pinned gh instead" >&2
   fi
   local spec asset inner want got base reported
   spec="$(_goat2_gh_asset)" || return 1
@@ -104,7 +119,7 @@ ensure_gh() {
   GOAT2_GH_TMP="$(mktemp -d "$base/goat2-gh.XXXXXX")" || return 1
   # shellcheck disable=SC2064 # expand the path now: the dir to remove is fixed
   trap "rm -rf '$GOAT2_GH_TMP'" EXIT
-  echo "ensure-gh: gh not on PATH, downloading pinned gh $GH_VERSION ($asset)" >&2
+  echo "ensure-gh: downloading pinned gh $GH_VERSION ($asset)" >&2
   curl -fsSL --proto '=https' --tlsv1.2 --retry 3 -o "$GOAT2_GH_TMP/$asset" "$GOAT2_GH_RELEASE_BASE/$asset" || {
     echo "ensure-gh: download of $asset failed" >&2; return 1; }
   got="$(_goat2_gh_sha256 "$GOAT2_GH_TMP/$asset")"

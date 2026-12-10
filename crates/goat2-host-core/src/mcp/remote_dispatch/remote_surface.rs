@@ -47,11 +47,22 @@ pub(crate) async fn surface_with_host(
             false,
         ));
     }
+    let (changes, reconcile) = if path == "thread.set_model" {
+        (
+            "another machine's thread model",
+            "read it with thread.status and host",
+        )
+    } else {
+        (
+            "another machine's scheduled tasks",
+            "read them with schedule.list and host",
+        )
+    };
     let op = CallerOp {
         capability: entry.capability,
-        changes: "another machine's scheduled tasks",
+        changes,
         reaches: path,
-        reconcile: "read them with schedule.list and host",
+        reconcile,
         redact: true,
     };
     let (created, path, args) = (path == "schedule.create", path.to_owned(), sent);
@@ -101,6 +112,46 @@ pub(super) async fn handle_remote_surface(
     let full_peer =
         access.is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::RemoteThreads));
     let mut result = match (thread, caller_runtime_mode) {
+        (Some(thread), Some(mode)) if path == "thread.set_model" => {
+            let (card, ceiling, _) = match remote_write_target(
+                host,
+                peer,
+                &caller_thread_id,
+                Some(mode),
+                &thread,
+                access,
+            ) {
+                Ok(target) => target,
+                Err(e) => return *e,
+            };
+            match crate::bot::pool_brain::call_deadline_refusal() {
+                Some(refused) => refused,
+                None => match serde_json::from_value::<crate::api::ThreadSetModelArgs>(args) {
+                    Ok(d) => {
+                        let key = goat2_host_ports::remote_symmetry::remote_command_key(
+                            &peer.node_id,
+                            &caller_thread_id,
+                            "thread.set_model",
+                            &d.client_request_id,
+                        );
+                        host.apply_thread_set_model(
+                            &card.id,
+                            d.model_selection,
+                            key,
+                            ceiling,
+                            false,
+                        )
+                        .await
+                    }
+                    Err(e) => SurfaceResult::err(
+                        ErrorCode::InvalidRequest,
+                        "invalid_params",
+                        e.to_string(),
+                        false,
+                    ),
+                },
+            }
+        }
         (Some(thread), _) => {
             let card = match peer_readable_card(host, peer, &caller_thread_id, &thread, access) {
                 Ok(card) => card,

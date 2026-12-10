@@ -185,6 +185,14 @@ pub struct SlackConnectionConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub lease: Option<SlackLeaseState>,
+    /// Slack tools turned on beyond the connected defaults ([crate::SlackToolOptIns]).
+    #[serde(default)]
+    #[ts(optional, as = "Option<crate::SlackToolOptIns>")]
+    pub tool_opt_ins: crate::SlackToolOptIns,
+    /// A user token (`xoxp-`) for the search opt-in is saved (write-only, never returned).
+    #[serde(default)]
+    #[ts(optional, as = "Option<bool>")]
+    pub has_user_token: bool,
 }
 
 /// Lifecycle state of an outbound Slack message in the durable outbox ledger.
@@ -254,6 +262,14 @@ pub struct SlackCredentialsInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub signing_secret: Option<crate::secret::SecretPlaintext>,
+    /// User token (`xoxp-`) used only by the search opt-in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub user_token: Option<crate::secret::SecretPlaintext>,
+    /// Removes only the user token (search stops working; the bot keeps running).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(optional, as = "Option<bool>")]
+    pub clear_user_token: bool,
     #[serde(default)]
     pub clear_credentials: bool,
 }
@@ -282,6 +298,19 @@ pub enum SlackChannelOp {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         credentials: Option<SlackCredentialsInput>,
+        /// Absent: the saved opt-ins stay.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        tool_opt_ins: Option<crate::SlackToolOptIns>,
+    },
+    /// Save only the Slack tool opt-ins: carries no token and restarts nothing, so a paired
+    /// phone may send it.
+    SetToolOptIns {
+        /// Absent: this host's one Slack connection.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        connection_id: Option<String>,
+        tool_opt_ins: crate::SlackToolOptIns,
     },
     /// Verify the stored tokens with Slack and report readiness.
     TestPing { connection_id: String },

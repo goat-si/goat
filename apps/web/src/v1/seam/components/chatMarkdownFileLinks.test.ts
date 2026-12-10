@@ -11,6 +11,7 @@ import type { ProjectSearchEntriesInput } from "@goat2/contracts-rs";
 
 import type { HostClient } from "../../../host/client.ts";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
+import { threadKey } from "../../../host/threadIdentity.ts";
 import { setGoat2FilesClient } from "../goat2/files/hostFiles.ts";
 import { projectEnvironment } from "../state/projects.ts";
 import {
@@ -335,5 +336,29 @@ describe("projectEnvironment.searchEntries + findChatFileLinkMatch", () => {
         projects,
       }),
     ).toBe("/workspace-a");
+  });
+
+  it("F-3: routes remote thread file-link lookups through searchWorkspaceEntries with threadId", async () => {
+    const { client, workspaceSearchEntries } = makeFakeHostClient([
+      { path: "src/remote.ts", kind: "file" },
+    ]);
+    setGoat2FilesClient(client);
+    const localSearch = vi.fn(async () => successResult([{ path: "src/local.ts", kind: "file" }]));
+
+    const remoteThreadKey = threadKey("thr_remote_1", { nodeId: "node-studio" });
+    const match = await findChatFileLinkMatch({
+      workspaceRelativePath: "src/remote.ts",
+      cwd: "/srv/repo",
+      environmentId: ENV_ID,
+      threadId: remoteThreadKey,
+      searchProjectEntries: localSearch,
+    });
+
+    expect(match).toBe("src/remote.ts");
+    expect(localSearch).not.toHaveBeenCalled();
+    expect(workspaceSearchEntries).toHaveBeenCalledWith(
+      { cwd: "/srv/repo", query: "src/remote.ts", limit: 25, kind: "file" },
+      { threadId: remoteThreadKey },
+    );
   });
 });

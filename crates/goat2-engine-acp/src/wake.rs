@@ -35,6 +35,32 @@ fn monitor_chatter(text: &str) -> bool {
     .is_match(text)
 }
 
+fn content_display_text(content: Option<&Value>) -> Option<String> {
+    let content = content?;
+    if let Some(items) = content.as_array() {
+        let joined: Vec<&str> = items
+            .iter()
+            .filter_map(display_text)
+            .filter(|s| !s.is_empty())
+            .collect();
+        return (!joined.is_empty()).then(|| joined.join("\n"));
+    }
+    display_text(content).map(str::to_owned)
+}
+
+fn content_is_plain_text(content: Option<&Value>) -> bool {
+    let Some(content) = content else {
+        return false;
+    };
+    if let Some(items) = content.as_array() {
+        return !items.is_empty()
+            && items
+                .iter()
+                .all(|c| c.get("type").and_then(Value::as_str) == Some("text"));
+    }
+    content.get("type").and_then(Value::as_str) == Some("text")
+}
+
 /// v1 `acpPostSettleWakeEvidence` / `acpPostSettleContinuationOfferEvidence`.
 pub(crate) fn evidence(frame: &Value, flavor: &dyn AcpFlavor) -> (bool, bool) {
     let Some(update) = frame.get("update") else {
@@ -42,13 +68,11 @@ pub(crate) fn evidence(frame: &Value, flavor: &dyn AcpFlavor) -> (bool, bool) {
     };
     let kind = kind(frame);
     let content = update.get("content");
-    let text = content.and_then(display_text);
+    let text = content_display_text(content);
     let ingests = match kind {
-        "agent_message_chunk" | "agent_thought_chunk" => text.is_some_and(|s| !s.is_empty()),
-        "agent_message" | "agent_thought" => content.and_then(Value::as_array).is_some_and(|a| {
-            a.iter()
-                .any(|c| display_text(c).is_some_and(|s| !s.is_empty()))
-        }),
+        "agent_message_chunk" | "agent_thought_chunk" | "agent_message" | "agent_thought" => {
+            text.as_deref().is_some_and(|s| !s.is_empty())
+        }
         "tool_call" | "tool_call_update" => update
             .get("toolCallId")
             .and_then(Value::as_str)
@@ -71,10 +95,8 @@ pub(crate) fn evidence(frame: &Value, flavor: &dyn AcpFlavor) -> (bool, bool) {
     if !ingests {
         return (false, false);
     }
-    if kind == "agent_message_chunk"
-        && content.and_then(|c| c.get("type")).and_then(Value::as_str) == Some("text")
-    {
-        let text = text.unwrap_or("");
+    if matches!(kind, "agent_message_chunk" | "agent_message") && content_is_plain_text(content) {
+        let text = text.as_deref().unwrap_or("");
         if text.trim().is_empty()
             || monitor_chatter(text)
             || !flavor.background_tool_mutations(text).is_empty()
@@ -83,7 +105,9 @@ pub(crate) fn evidence(frame: &Value, flavor: &dyn AcpFlavor) -> (bool, bool) {
         }
     }
     let result = match kind {
-        "agent_message_chunk" => text.is_some_and(|s| !s.trim().is_empty()),
+        "agent_message_chunk" | "agent_message" => {
+            text.as_deref().is_some_and(|s| !s.trim().is_empty())
+        }
         "tool_call" | "tool_call_update" => {
             let mut tool = ToolState::default();
             tool.merge(update);
@@ -97,7 +121,11 @@ pub(crate) fn evidence(frame: &Value, flavor: &dyn AcpFlavor) -> (bool, bool) {
 
 /// v1 `acpPostSettleWakeShouldBuffer`: running tasks suppress uncorrelated chatter.
 pub(crate) fn should_buffer(frame: &Value, background_running: bool) -> bool {
-    !background_running || !matches!(kind(frame), "agent_message_chunk" | "agent_thought_chunk")
+    !background_running
+        || !matches!(
+            kind(frame),
+            "agent_message_chunk" | "agent_thought_chunk" | "agent_message" | "agent_thought"
+        )
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -207,5 +235,27 @@ mod tests {
         let flavor = crate::agents::grok::Grok::default();
         let frame = json!({"update":{"sessionUpdate":"compaction_update","compactionId":"c1","status":"completed"}});
         assert_eq!(evidence(&frame, &flavor), (true, false));
+    }
+
+    #[test]
+    fn v2_agent_message_array_offers_continuation_and_respects_buffer_guard() {
+        let flavor = crate::agents::grok::Grok::default();
+        let msg = json!({
+            "sessionId": "s",
+            "update": {
+                "sessionUpdate": "agent_message",
+                "content": [{"type": "text", "text": "completed background output"}]
+            }
+        });
+        assert_eq!(evidence(&msg, &flavor), (true, true));
+        assert!(!should_buffer(&msg, true));
+        let chatter = json!({
+            "sessionId": "s",
+            "update": {
+                "sessionUpdate": "agent_message",
+                "content": [{"type": "text", "text": "<monitor-event task_id=\"abc\">"}]
+            }
+        });
+        assert_eq!(evidence(&chatter, &flavor), (false, false));
     }
 }

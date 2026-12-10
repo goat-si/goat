@@ -124,6 +124,10 @@ pub const SOURCES: &[Source] = &[
         name: "catalog/storage.json",
         json: include_str!("catalog/storage.json"),
     },
+    Source {
+        name: "catalog/slack.json",
+        json: include_str!("catalog/slack.json"),
+    },
 ];
 
 /// Parse each source as an array and reject ambiguous paths, names, or source names.

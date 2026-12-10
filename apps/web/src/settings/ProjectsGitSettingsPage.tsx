@@ -4,9 +4,10 @@
 import { useState } from "react";
 import { useHostProjects } from "../host/useHostProjects.ts";
 import { useWebT } from "../i18n/index.ts";
-import { FAINT, INK, MUTED, text } from "../providers/ui.tsx";
+import { FAINT, INK, LINE, MUTED, text } from "../providers/ui.tsx";
 import { ProjectDetails } from "./ProjectsSettingsPage.tsx";
 import { SettingsDrilldownRow, SettingsPageShell, SettingsSubpageBackButton } from "./SettingsPageShell.tsx";
+import { SettingsScopeSentence, useSettingsMachineScope } from "./settingsScope.tsx";
 import { SourceControlSettingsMain } from "./SourceControlSettingsPage.tsx";
 import { AddProjectCard } from "./projects/AddProjectCard.tsx";
 import { ProjectIconBadge } from "./projects/ProjectIconBadge.tsx";
@@ -20,19 +21,42 @@ export interface ProjectsGitSettingsMainProps {
 
 export function ProjectsGitSettingsMain({ projectId, onSelectProject }: ProjectsGitSettingsMainProps) {
   const webT = useWebT();
-  const { projects, unavailable } = useHostProjects();
+  const scopeCtx = useSettingsMachineScope();
+  const scope = scopeCtx?.scope ?? null;
+  const isRemoteEnv = scope?.kind === "environment" && !scope.isLocal;
+  const remoteMachine = isRemoteEnv && scope.online ? scope.remoteMachine : null;
+  const projectsEnabled =
+    scope === null ||
+    (scope.kind === "environment" && (scope.isLocal || (scope.online && scope.remoteMachine !== null)));
+  const feed = useHostProjects(remoteMachine, { enabled: projectsEnabled });
+  const scopeUnavailable =
+    scope === null
+      ? null
+      : scope.kind === "unavailable"
+        ? scope.message
+        : scope.kind === "loading"
+          ? scope.label
+          : scope.kind === "all"
+            ? webT("settings.computerUse.liveAccess.allEnvironments")
+            : !scope.isLocal && !scope.online
+              ? webT(scope.machine?.state === "switched_off" ? "settings.scope.switchedOff" : "settings.scope.offline")
+              : null;
+  const unavailable = scopeUnavailable ?? feed.unavailable;
+  const projects = projectsEnabled ? feed.projects : [];
+  const canDrillDown = !isRemoteEnv && projectsEnabled;
   const [adding, setAdding] = useState(false);
 
   const sortedProjects = sortProjectsForPicker(projects);
   const allScriptIds = projects.flatMap((item) => item.scripts.map((script) => script.id));
-  const selectedProject = projectId ? (sortedProjects.find((p) => p.id === projectId) ?? null) : null;
+  const selectedProject =
+    canDrillDown && projectId ? (sortedProjects.find((p) => p.id === projectId) ?? null) : null;
 
   const handleCreated = (createdId: string) => {
     setAdding(false);
-    onSelectProject(createdId);
+    if (canDrillDown) onSelectProject(createdId);
   };
 
-  // Drill-down: Single Project Details in 720px single column
+  // Drill-down: Single Project Details in 720px single column (local host only; update/delete are not relayed yet)
   if (selectedProject) {
     return (
       <SettingsPageShell dataPage="projects-git">
@@ -82,7 +106,7 @@ export function ProjectsGitSettingsMain({ projectId, onSelectProject }: Projects
             <h1 style={{ ...text(20, INK, 600), margin: 0 }}>{webT("settings.section.projectsGit")}</h1>
             <p style={{ ...text(13, MUTED), margin: 0 }}>{webT("settings.lead.projectsGit")}</p>
           </div>
-          {!unavailable ? (
+          {!unavailable && projectsEnabled ? (
             <button
               type="button"
               data-projects-add-toggle=""
@@ -94,8 +118,15 @@ export function ProjectsGitSettingsMain({ projectId, onSelectProject }: Projects
           ) : null}
         </header>
 
-        {adding && !unavailable ? (
-          <AddProjectCard onCreated={handleCreated} onCancel={() => setAdding(false)} />
+        <SettingsScopeSentence compact />
+
+        {adding && !unavailable && projectsEnabled ? (
+          <AddProjectCard
+            key={remoteMachine?.nodeId ?? "local"}
+            machine={remoteMachine}
+            onCreated={handleCreated}
+            onCancel={() => setAdding(false)}
+          />
         ) : null}
 
         <section aria-label={webT("settings.projects.title")} data-projects-list-card="" style={CARD_STYLE}>
@@ -123,23 +154,51 @@ export function ProjectsGitSettingsMain({ projectId, onSelectProject }: Projects
             </div>
           ) : (
             <div data-projects-list="" style={{ display: "flex", flexDirection: "column" }}>
-              {sortedProjects.map((project, index) => (
-                <SettingsDrilldownRow
-                  key={project.id}
-                  first={index === 0}
-                  dataAttr={{ "data-project-row": project.id }}
-                  leading={<ProjectIconBadge title={project.title} icon={project.projectIcon} size={28} />}
-                  title={project.title}
-                  subtitle={project.workspaceRoot}
-                  trailing={
-                    <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+              {sortedProjects.map((project, index) =>
+                canDrillDown ? (
+                  <SettingsDrilldownRow
+                    key={project.id}
+                    first={index === 0}
+                    dataAttr={{ "data-project-row": project.id }}
+                    leading={<ProjectIconBadge title={project.title} icon={project.projectIcon} size={28} />}
+                    title={project.title}
+                    subtitle={project.workspaceRoot}
+                    trailing={
+                      <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                        {project.pinnedAt ? <StatusPill label={webT("settings.projects.pinned")} tone="info" dot /> : null}
+                        {project.archivedAt ? <StatusPill label={webT("settings.projects.archived")} tone="warn" dot /> : null}
+                      </span>
+                    }
+                    onClick={() => onSelectProject(project.id)}
+                  />
+                ) : (
+                  <div
+                    key={project.id}
+                    data-project-row={project.id}
+                    style={{
+                      alignItems: "center",
+                      borderTop: index === 0 ? "none" : `1px solid ${LINE}`,
+                      display: "flex",
+                      gap: 12,
+                      paddingBlock: 11,
+                    }}
+                  >
+                    <ProjectIconBadge title={project.title} icon={project.projectIcon} size={28} />
+                    <div style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 2, minWidth: 0 }}>
+                      <span style={{ ...text(13, INK, 500), overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                        {project.title}
+                      </span>
+                      <span style={{ ...text(12, MUTED), overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                        {project.workspaceRoot}
+                      </span>
+                    </div>
+                    <span style={{ display: "inline-flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
                       {project.pinnedAt ? <StatusPill label={webT("settings.projects.pinned")} tone="info" dot /> : null}
                       {project.archivedAt ? <StatusPill label={webT("settings.projects.archived")} tone="warn" dot /> : null}
                     </span>
-                  }
-                  onClick={() => onSelectProject(project.id)}
-                />
-              ))}
+                  </div>
+                ),
+              )}
             </div>
           )}
         </section>
@@ -147,7 +206,7 @@ export function ProjectsGitSettingsMain({ projectId, onSelectProject }: Projects
 
       {/* Canonical Source Control & Worktrees section (hosts the single copy of newWorktreesStartFromOrigin) */}
       <section id="source-control" style={{ display: "flex", flexDirection: "column", minWidth: 0 }}>
-        <SourceControlSettingsMain />
+        <SourceControlSettingsMain hideScopeSentence />
       </section>
     </div>
   );

@@ -44,6 +44,8 @@ function hasUsableHeads(machine: MobileFleetSnapshot["machines"][number]): boole
  * key lists that peer through that hub, a hub's own key lists only that hub's own threads (no peer rows). Each peer is
  * listed through one hub, the first the filter keeps that holds usable heads for it; a machine the phone is paired with
  * directly is never listed (its threads load as its own shells).
+ * A subagent (a head with a parent thread) never gets a row of its own: it folds under its live parent's row, and when
+ * that parent is loaded here (listed by its own row) or idle, the subagent is part of that thread, not top-level work.
  */
 export function mobileLiveHeadRows(
   snapshots: ReadonlyArray<MobileFleetSnapshot>,
@@ -75,6 +77,15 @@ export function mobileLiveHeadRows(
     }
   }
   const rows: MobileLiveHeadRow[] = [];
+  // Subagent heads by machine and thread: a folded row's root that has a parent is a child whose parent is not live here.
+  const children = new Set<string>();
+  for (const snapshot of snapshots) {
+    for (const machine of snapshot.machines) {
+      for (const head of fleetLiveHeadsOf(machine)?.heads ?? []) {
+        if (head.parentThreadId) children.add(`${machine.status.machine.nodeId}\n${head.threadId}`);
+      }
+    }
+  }
   for (const snapshot of snapshots) {
     const environmentId = snapshot.environmentId as EnvironmentId;
     const projected = fleetLiveHeadRows(snapshot.machines, {
@@ -83,6 +94,7 @@ export function mobileLiveHeadRows(
       skipNode: (nodeId) => hubOf.get(nodeId) !== environmentId,
     });
     for (const row of projected) {
+      if (children.has(`${row.nodeId}\n${row.threadId}`)) continue;
       rows.push({ ...row, environmentId, id: ThreadId.make(encodeRemoteMachineThreadId(row.nodeId, row.threadId)) });
     }
   }

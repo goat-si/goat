@@ -1,7 +1,7 @@
 // FakeHost layer 2: the scene setters tests and demo scenes use (keybindings, appearance, fleet, phones, bots,
 // memory, disk, LAN, secrets, computer use, identity, tailnet, code join, SSH).
 import { fakeWorktreeInventory } from "../fakeWorktreeInventory.ts";
-import type { BotWorkRow,ProjectCloneSnapshot } from "@goat2/contracts-rs";
+import type { BotWorkRow,ProjectCloneSnapshot,StorageMeasurement } from "@goat2/contracts-rs";
 import type { KeybindingEntry } from "@goat2/contracts-rs";
 import type { AccountJoinApprovalRequest,ClientAppearanceSettings,ComputerUsePermissions,DirectMode,FleetMachineUsage,FleetSnapshot,LanConnectionsStatus,MachineIdentity,MachineInvite,MachineRef,ManagedSecretEntry,SshHostEntry,TailnetPeerList,CodeJoinRequest,CodeJoinOutcome } from "@goat2/contracts-rs";
 import { FakeMemory,type MemorySceneKind } from "../fakeMemory.ts";
@@ -196,6 +196,11 @@ export abstract class FakeHostScenes extends FakeHostState {
     this.diskUsageSceneLevel = level;
     for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
   }
+  /** Serve storage measurement (host_status.storageMeasure) with this answer to measure_storage. */
+  serveStorageMeasurement(measurement: StorageMeasurement) {
+    this.storageMeasurement = measurement;
+    for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
+  }
   protected emitHostStatus(subId: string) {
     const since = this.opts.now();
     this.emit({ type: "host_status", subId,
@@ -226,7 +231,7 @@ export abstract class FakeHostScenes extends FakeHostState {
               : {}),
           }
         : {}),
-      ...(this.world.remoteSkills ? { remoteSkills: true } : {}),
+      ...(this.world.remoteSkills ? { remoteSkills: true, remoteSkillsMcp: true } : {}),
       ...(this.world.remoteProjects ? { remoteProjects: true, remotePanels: true } : {}),
       ...(this.remoteCheckpointsServed ? { remotePanels: true, remoteThreadCommands: true, remoteSideChatFork: true } : {}),
       ...(this.cleanupRunsServed ? { storageCleanupBackground: true } : {}),
@@ -242,6 +247,7 @@ export abstract class FakeHostScenes extends FakeHostState {
       ...(this.keepAwakeSupported ? { keepAwakeWhileAgentsWork: true } : {}),
       ...(this.computerUsePermissionsFixture !== null ? { computerUsePermissions: true } : {}),
       ...(this.keybindingsServed ? { keybindings: true } : {}),
+      ...(this.storageMeasurement !== null ? { storageMeasure: true } : {}),
       ...(this.computerUseAppsByThread !== null ? { computerUseApps: true } : {}),
       ...(this.desktopAppsListing !== null ? { desktopApps: true } : {}),
       ...(this.appearanceSyncSupported ? { appearanceSync: true } : {}),

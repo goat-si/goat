@@ -153,3 +153,42 @@ async fn a_reservation_that_cannot_be_written_makes_nothing() {
     let card = started_card(&host, &ok);
     assert_eq!(first_inputs(&host, &card.id, "k-disk"), 1);
 }
+/// 2026-12-10 review r1: a keyed remote launch an origin from before the folder check reserved and
+/// sent without a folder is retried toward the peer (which may hold its thread), never refused as if
+/// nothing ran; a fresh key with the same arguments is refused before anything leaves.
+#[tokio::test]
+async fn a_folderless_remote_launch_reserved_before_the_check_is_still_reconciled() {
+    let (host, dir) = make_host().await;
+    let me = person_caller(&host, dir.path(), "launcher", false);
+    let mut args = keyed(dir.path(), "k-old");
+    args.host = Some("peer-elsewhere".into());
+    args.cwd = None;
+    let reason = |result: &SurfaceResult| match result {
+        SurfaceResult::Error { error } => error.reason.clone(),
+        other => panic!("expected an error, got {other:?}"),
+    };
+    let fresh = host.thread_launch(&me, args.clone()).await;
+    assert_eq!(reason(&fresh), "remote_target_folder_required");
+
+    let mut unkeyed = args.clone();
+    unkeyed.client_request_id = None;
+    host.inner
+        .mesh
+        .remote_dispatch()
+        .state
+        .lock()
+        .unwrap()
+        .persisted
+        .launch_receipts
+        .insert(
+            format!("sent:{}:k-old", me.thread_id),
+            LaunchReceipt {
+                fingerprint: args_fingerprint(&unkeyed),
+                response: json!({ "pending": true }),
+                attachments: None,
+            },
+        );
+    // No peer answers in this test: the retry got past the check and tried to reach it.
+    let retry = host.thread_launch(&me, args).await;
+    assert_ne!(reason(&retry), "remote_target_folder_required", "{retry:?}");
+}

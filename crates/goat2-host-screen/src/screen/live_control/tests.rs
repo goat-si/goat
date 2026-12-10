@@ -2,7 +2,7 @@ use super::*;
 use crate::screen::live_frames::BrowserLiveFramePort;
 use crate::screen::relay::TabOwner;
 use async_trait::async_trait;
-use goat2_contracts::screen_relay::ScreenRelayValue;
+use goat2_contracts::screen_relay::{ScreenRelayUrl, ScreenRelayValue};
 use goat2_contracts::subscribe::BrowserTabOwner;
 use goat2_contracts::{LiveViewInputText, LiveViewKeyAction};
 use serde_json::json;
@@ -535,10 +535,7 @@ async fn tab_op_locks_prunes_closed_and_released_tabs_without_breaking_serializa
             .await
             .expect("take_control");
         if i % 2 == 0 {
-            table
-                .release_control(&hub, conn, &tid, Some(&tab))
-                .await
-                .expect("release_control");
+            table.release_thread_for_connection(hub.clone(), conn, &tid, Some(&tab));
         } else {
             let tab_ref = ScreenTabRef {
                 thread_id: ThreadId::new(format!("env:t-prune-{i}")),
@@ -553,5 +550,439 @@ async fn tab_op_locks_prunes_closed_and_released_tabs_without_breaking_serializa
     assert_eq!(
         remaining, 0,
         "closed/released tabs must be pruned from tab_op_locks instead of leaking ({remaining} entries left)"
+    );
+}
+
+struct NavFakePort {
+    has_tab: Mutex<bool>,
+    human_navigate_supported: AtomicBool,
+    navigate_refusal: Mutex<Option<ScreenTabRefusalReason>>,
+    open_fails: AtomicBool,
+    sent_ops: Mutex<Vec<String>>,
+    owners_tx: tokio::sync::broadcast::Sender<TabOwner>,
+    block_navigate: Mutex<Option<(Arc<Notify>, Arc<Notify>)>>,
+}
+
+impl NavFakePort {
+    fn new(has_tab: bool, human_navigate_supported: bool) -> Arc<Self> {
+        let (owners_tx, _) = tokio::sync::broadcast::channel(16);
+        Arc::new(Self {
+            has_tab: Mutex::new(has_tab),
+            human_navigate_supported: AtomicBool::new(human_navigate_supported),
+            navigate_refusal: Mutex::new(None),
+            open_fails: AtomicBool::new(false),
+            sent_ops: Mutex::new(Vec::new()),
+            owners_tx,
+            block_navigate: Mutex::new(None),
+        })
+    }
+}
+
+#[async_trait]
+impl BrowserLiveFramePort for NavFakePort {
+    fn enabled(&self) -> bool {
+        true
+    }
+
+    fn thread_key(&self, thread_id: &ThreadId) -> Option<String> {
+        Some(format!("env:{}", thread_id.as_str()))
+    }
+
+    fn resolve_live_tab(&self, thread_id: &ThreadId, tab_id: Option<&str>) -> Option<ScreenTabRef> {
+        if !*self.has_tab.lock().unwrap() {
+            return None;
+        }
+        Some(ScreenTabRef {
+            thread_id: ThreadId::new(format!("env:{}", thread_id.as_str())),
+            tab_id: ScreenRelayTabId::new(tab_id.unwrap_or("tab-1"))?,
+            generation: 1,
+        })
+    }
+
+    fn forget_live_tab(&self, _thread_id: &ThreadId, _tab_id: &str) {
+        *self.has_tab.lock().unwrap() = false;
+    }
+
+    async fn send_live_frame(
+        &self,
+        thread_id: &ThreadId,
+        request: ScreenTabRequest,
+        _deadline: Instant,
+    ) -> TabSend {
+        match request {
+            ScreenTabRequest::Open { url } => {
+                self.sent_ops
+                    .lock()
+                    .unwrap()
+                    .push(format!("open:{}", url.as_str()));
+                if self.open_fails.load(Ordering::SeqCst) {
+                    return TabSend::Answered(ScreenTabOutcome::Refused {
+                        reason: ScreenTabRefusalReason::TabLimit,
+                        receipt: None,
+                    });
+                }
+                *self.has_tab.lock().unwrap() = true;
+                TabSend::Answered(ScreenTabOutcome::Ok {
+                    tab_ref: Some(ScreenTabRef {
+                        thread_id: ThreadId::new(format!("env:{}", thread_id.as_str())),
+                        tab_id: ScreenRelayTabId::new("tab-opened").unwrap(),
+                        generation: 1,
+                    }),
+                    value: ScreenRelayValue::new(json!({
+                        "viewportWidth": 1280,
+                        "viewportHeight": 800
+                    })),
+                    receipt: None,
+                    truncated: false,
+                })
+            }
+            ScreenTabRequest::HumanNavigate { url, .. } => {
+                self.sent_ops
+                    .lock()
+                    .unwrap()
+                    .push(format!("human_navigate:{}", url.as_str()));
+                let block = self.block_navigate.lock().unwrap().clone();
+                if let Some((started, finish)) = block {
+                    started.notify_one();
+                    finish.notified().await;
+                }
+                if !self.human_navigate_supported.load(Ordering::SeqCst) {
+                    return TabSend::Answered(ScreenTabOutcome::Refused {
+                        reason: ScreenTabRefusalReason::UnsupportedOp,
+                        receipt: None,
+                    });
+                }
+                TabSend::Answered(ScreenTabOutcome::Ok {
+                    tab_ref: None,
+                    value: ScreenRelayValue::new(json!({
+                        "viewportWidth": 1440,
+                        "viewportHeight": 900
+                    })),
+                    receipt: None,
+                    truncated: false,
+                })
+            }
+            ScreenTabRequest::Navigate { url, .. } => {
+                self.sent_ops
+                    .lock()
+                    .unwrap()
+                    .push(format!("navigate:{}", url.as_str()));
+                if let Some(reason) = self.navigate_refusal.lock().unwrap().clone() {
+                    return TabSend::Answered(ScreenTabOutcome::Refused {
+                        reason,
+                        receipt: None,
+                    });
+                }
+                TabSend::Answered(ScreenTabOutcome::Ok {
+                    tab_ref: None,
+                    value: ScreenRelayValue::new(json!({})),
+                    receipt: None,
+                    truncated: false,
+                })
+            }
+            ScreenTabRequest::HumanTakeControl { .. } => {
+                self.sent_ops.lock().unwrap().push("take".into());
+                TabSend::Answered(ScreenTabOutcome::Ok {
+                    tab_ref: None,
+                    value: ScreenRelayValue::new(json!({
+                        "viewportWidth": 1280,
+                        "viewportHeight": 800
+                    })),
+                    receipt: None,
+                    truncated: false,
+                })
+            }
+            ScreenTabRequest::HumanReleaseControl { .. } => {
+                self.sent_ops.lock().unwrap().push("release".into());
+                TabSend::Answered(ScreenTabOutcome::Ok {
+                    tab_ref: None,
+                    value: ScreenRelayValue::new(json!({})),
+                    receipt: None,
+                    truncated: false,
+                })
+            }
+            _ => TabSend::Answered(ScreenTabOutcome::Refused {
+                reason: ScreenTabRefusalReason::CaptureTimeout,
+                receipt: None,
+            }),
+        }
+    }
+
+    fn subscribe_desktop_owners(&self) -> Option<tokio::sync::broadcast::Receiver<TabOwner>> {
+        Some(self.owners_tx.subscribe())
+    }
+}
+
+#[tokio::test]
+async fn release_control_revokes_during_slow_navigation() {
+    let port = NavFakePort::new(true, true);
+    let started = Arc::new(Notify::new());
+    let finish = Arc::new(Notify::new());
+    *port.block_navigate.lock().unwrap() = Some((started.clone(), finish.clone()));
+    let hub = BrowserLiveFramesHub::new(port.clone());
+    let tid = ThreadId::new("t-slow-nav");
+    let conn = hub.alloc_control_conn_id();
+    let alive = Arc::new(AtomicBool::new(true));
+    hub.take_control(conn, alive.clone(), &tid, Some("tab-1"), None)
+        .await
+        .expect("take control");
+    let nav_hub = hub.clone();
+    let nav_tid = tid.clone();
+    let navigation = tokio::spawn(async move {
+        nav_hub
+            .navigate_tab(
+                conn,
+                alive,
+                &nav_tid,
+                Some("tab-1"),
+                ScreenRelayUrl::new("https://example.com").unwrap(),
+                false,
+            )
+            .await
+    });
+    tokio::time::timeout(Duration::from_secs(10), started.notified())
+        .await
+        .expect("navigation started");
+    let released = tokio::time::timeout(
+        Duration::from_millis(500),
+        hub.release_control(conn, &tid, Some("tab-1")),
+    )
+    .await;
+    if released.is_ok() {
+        let err = hub
+            .send_input(
+                conn,
+                &tid,
+                Some("tab-1"),
+                LiveViewInputEvent::Probe { x: 1, y: 2 },
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "not_in_control");
+        assert!(!hub.is_human_takeover(&tid, "tab-1"));
+    }
+    finish.notify_one();
+    navigation
+        .await
+        .expect("navigation task")
+        .expect("navigation reply");
+    assert!(
+        released.is_ok(),
+        "release waited for an in-flight navigation"
+    );
+    let next = hub.alloc_control_conn_id();
+    hub.take_control(
+        next,
+        Arc::new(AtomicBool::new(true)),
+        &tid,
+        Some("tab-1"),
+        None,
+    )
+    .await
+    .expect("next viewer takes control");
+    let ops = port.sent_ops.lock().unwrap();
+    let release_pos = ops
+        .iter()
+        .position(|op| op == "release")
+        .expect("queued cleanup");
+    let next_take_pos = ops.iter().rposition(|op| op == "take").expect("next take");
+    assert!(
+        release_pos < next_take_pos,
+        "old cleanup must precede the next takeover"
+    );
+}
+
+#[test]
+fn validate_live_navigation_url_allows_only_http_and_https_with_host() {
+    assert!(validate_live_navigation_url("https://example.com/login").is_ok());
+    assert!(validate_live_navigation_url("http://127.0.0.1:3000/app").is_ok());
+    assert!(validate_live_navigation_url("http://[::1]:8080/").is_ok());
+    for bad in [
+        "",
+        "javascript:alert(1)",
+        "file:///etc/passwd",
+        "data:text/html,hi",
+        "chrome://settings",
+        "https://",
+        "https:///path",
+        "https://example.com/has space",
+        "https://example.com/\nfoo",
+    ] {
+        assert_eq!(
+            validate_live_navigation_url(bad).unwrap_err().code,
+            "invalid_request",
+            "expected {bad:?} to be refused"
+        );
+    }
+}
+
+#[tokio::test]
+async fn navigate_existing_tab_requires_ready_lease() {
+    let port = NavFakePort::new(true, true);
+    let hub = BrowserLiveFramesHub::new(port.clone());
+    let tid = ThreadId::new("t-nav-unleased");
+    let result = hub
+        .navigate_tab(
+            hub.alloc_control_conn_id(),
+            Arc::new(AtomicBool::new(true)),
+            &tid,
+            Some("tab-1"),
+            ScreenRelayUrl::new("https://example.com").unwrap(),
+            false,
+        )
+        .await;
+    assert!(
+        matches!(result, Err(ref err) if err.code == "not_in_control"),
+        "existing tab must refuse navigation without a ready lease: {result:?}"
+    );
+    assert!(port.sent_ops.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn navigate_tab_opens_when_missing_keeps_lease_on_human_navigate_and_falls_back_cleanly() {
+    let tid = ThreadId::new("t-nav");
+    let alive = Arc::new(AtomicBool::new(true));
+
+    // 1. No tab open (windowGone): opens a new tab and returns controller=None + new tab_id.
+    let port_empty = NavFakePort::new(false, true);
+    let hub_empty = BrowserLiveFramesHub::new(port_empty.clone());
+    let c1 = hub_empty.alloc_control_conn_id();
+    let opened = hub_empty
+        .navigate_tab(
+            c1,
+            Arc::clone(&alive),
+            &tid,
+            None,
+            ScreenRelayUrl::new("https://example.com").unwrap(),
+            false,
+        )
+        .await
+        .expect("open from empty");
+    assert_eq!(
+        opened.tab_id.as_ref().map(|t| t.as_str()),
+        Some("tab-opened")
+    );
+    assert_eq!(opened.controller, LiveViewController::None);
+    assert_eq!(
+        *port_empty.sent_ops.lock().unwrap(),
+        vec!["open:https://example.com".to_owned()]
+    );
+
+    // 2. Existing controlled tab on desktop (`HumanNavigate` supported): navigates in-place,
+    //    NEVER releases takeover to agent, and blocks another viewer fail-closed.
+    let port_desk = NavFakePort::new(true, true);
+    let hub_desk = BrowserLiveFramesHub::new(port_desk.clone());
+    let c_owner = hub_desk.alloc_control_conn_id();
+    let c_other = hub_desk.alloc_control_conn_id();
+    hub_desk
+        .take_control(c_owner, Arc::clone(&alive), &tid, Some("tab-1"), None)
+        .await
+        .expect("take");
+    let other_err = hub_desk
+        .navigate_tab(
+            c_other,
+            Arc::clone(&alive),
+            &tid,
+            Some("tab-1"),
+            ScreenRelayUrl::new("https://other.example").unwrap(),
+            false,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(other_err.code, "not_in_control");
+
+    let nav_res = hub_desk
+        .navigate_tab(
+            c_owner,
+            Arc::clone(&alive),
+            &tid,
+            Some("tab-1"),
+            ScreenRelayUrl::new("https://docs.rs").unwrap(),
+            false,
+        )
+        .await
+        .expect("in-place human navigate");
+    assert_eq!(nav_res.controller, LiveViewController::You);
+    assert_eq!(nav_res.tab_id.as_ref().map(|t| t.as_str()), Some("tab-1"));
+    assert_eq!(nav_res.viewport_width, Some(1440));
+    assert!(hub_desk.is_human_takeover(&tid, "tab-1"));
+    assert_eq!(
+        *port_desk.sent_ops.lock().unwrap(),
+        vec![
+            "take".to_owned(),
+            "human_navigate:https://docs.rs".to_owned()
+        ]
+    );
+
+    // 3. Backend without `human_navigate` (e.g. unmodified browser-helper):
+    //    - Unleased tab is refused without dispatch.
+    //    - Controlled tab opens via `Open` first; if `Open` fails, old lease stays intact;
+    //      if `Open` succeeds, old lease is released cleanly and new tab_id is returned.
+    let port_helper = NavFakePort::new(true, false);
+    let hub_helper = BrowserLiveFramesHub::new(port_helper.clone());
+    let c_h = hub_helper.alloc_control_conn_id();
+    let unleased_nav = hub_helper
+        .navigate_tab(
+            c_h,
+            Arc::clone(&alive),
+            &tid,
+            Some("tab-1"),
+            ScreenRelayUrl::new("https://example.org").unwrap(),
+            false,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(unleased_nav.code, "not_in_control");
+    assert!(port_helper.sent_ops.lock().unwrap().is_empty());
+
+    port_helper.sent_ops.lock().unwrap().clear();
+    hub_helper
+        .take_control(c_h, Arc::clone(&alive), &tid, Some("tab-1"), None)
+        .await
+        .expect("take helper");
+    port_helper.open_fails.store(true, Ordering::SeqCst);
+    let open_fail = hub_helper
+        .navigate_tab(
+            c_h,
+            Arc::clone(&alive),
+            &tid,
+            Some("tab-1"),
+            ScreenRelayUrl::new("https://fail.example").unwrap(),
+            false,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(open_fail.code, "not_available");
+    assert!(
+        hub_helper.is_human_takeover(&tid, "tab-1"),
+        "failed Open fallback must keep existing takeover lease intact"
+    );
+
+    port_helper.open_fails.store(false, Ordering::SeqCst);
+    port_helper.sent_ops.lock().unwrap().clear();
+    let reopened = hub_helper
+        .navigate_tab(
+            c_h,
+            Arc::clone(&alive),
+            &tid,
+            Some("tab-1"),
+            ScreenRelayUrl::new("https://fresh.example").unwrap(),
+            false,
+        )
+        .await
+        .expect("controlled fallback open");
+    assert_eq!(
+        reopened.tab_id.as_ref().map(|t| t.as_str()),
+        Some("tab-opened")
+    );
+    assert_eq!(reopened.controller, LiveViewController::None);
+    assert!(!hub_helper.is_human_takeover(&tid, "tab-1"));
+    assert_eq!(
+        *port_helper.sent_ops.lock().unwrap(),
+        vec![
+            "human_navigate:https://fresh.example".to_owned(),
+            "open:https://fresh.example".to_owned(),
+            "release".to_owned(),
+        ]
     );
 }

@@ -47,6 +47,7 @@ impl PeerPreviewViewers {
 
     /// Whether `sub_id` may hold a viewer on this stream: it replaces one already here, or the
     /// stream is under its per-connection cap.
+    #[cfg(test)]
     pub(super) fn connection_room(&self, sub_id: &str) -> Result<(), PreviewViewerRefusal> {
         if self.viewers.contains_key(sub_id)
             || self.viewers.len() < crate::ws::MAX_PREVIEW_SUBS_PER_CONNECTION

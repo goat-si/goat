@@ -4,6 +4,7 @@ import { HostErrorText } from "../i18n/HostErrorText";
 // `ContextWindowMeter.logic.ts` (@916b5ccc1b2), styled with neutral Paper design tokens so it renders cleanly in
 // both ThreadMode and BotChat without [data-v1] CSS dependencies.
 import { useEffect, useRef, useState } from "react";
+import { summarizeComposerContextBudget, type ComposerContextBudgetTier } from "@goat2/client";
 import { useWebT } from "../i18n/index.ts";
 import { AnchoredPopup } from "../popup/AnchoredPopup.tsx";
 import type { ThreadTokenUsageSnapshot } from "../host/wire.ts";
@@ -17,9 +18,11 @@ export interface ContextUsageSummary {
   readonly formattedUsedPercentage: string | null;
   readonly formattedRemainingPercentage: string | null;
   readonly totalProcessedTokens: number | null;
+  readonly tier: ComposerContextBudgetTier;
   readonly overloaded: boolean;
   readonly compactsAutomatically: boolean;
   readonly autoCompactThreshold: number | null;
+  readonly autoCompactRatio: number | null;
   readonly costLabel: string | null;
 }
 
@@ -77,6 +80,11 @@ export function summarizeContextUsage(
     usage.autoCompactThreshold > 0
       ? usage.autoCompactThreshold
       : null;
+  const budget = summarizeComposerContextBudget({ usedTokens, maxTokens });
+  const autoCompactRatio =
+    autoCompactThreshold !== null && maxTokens !== null
+      ? Math.min(1, Math.max(0, autoCompactThreshold / maxTokens))
+      : null;
   return {
     usedTokens,
     maxTokens,
@@ -84,9 +92,11 @@ export function summarizeContextUsage(
     formattedUsedPercentage: formatContextPercentage(usedPercentage),
     formattedRemainingPercentage: formatContextRemainingPercentage(usedPercentage),
     totalProcessedTokens,
+    tier: budget.tier,
     overloaded: usedPercentage !== null && usedPercentage > 90,
     compactsAutomatically: usage.compactsAutomatically ?? (fallbackMaxTokens != null && fallbackMaxTokens > 0),
     autoCompactThreshold,
+    autoCompactRatio,
     costLabel: formatContextCost(usage.cost),
   };
 }
@@ -150,14 +160,19 @@ export function ContextUsageRing(props: {
         ? t("context.ariaPercent", { value: summary.formattedUsedPercentage })
         : t("context.ariaTokens", { value: formatContextTokens(summary.usedTokens) });
 
-  // DESIGN.md tokens: neutral ink / muted / track; warning state only uses --goat2-danger (#D83A3A) with text label.
+  // DESIGN.md monochrome restraint: neutral ink / muted / track for normal & warning tiers; --goat2-danger only for >=90%.
   const trackStroke = summary === null ? "var(--goat2-faint, #8A8A90)" : "var(--goat2-ring-track, #DCDCE0)";
-  const progressStroke = summary?.overloaded ? "var(--goat2-danger, #D83A3A)" : "var(--goat2-ink, #111113)";
+  const progressStroke = summary?.overloaded || summary?.tier === "danger"
+    ? "var(--goat2-danger, #D83A3A)"
+    : "var(--goat2-ink, #111113)";
+  const compactTickAngle =
+    summary?.autoCompactRatio !== null && summary !== null ? summary.autoCompactRatio * 2 * Math.PI : null;
 
   return (
     <span
       ref={anchor}
       data-context-usage-ring=""
+      data-context-tier={summary?.tier}
       data-context-overloaded={summary?.overloaded ? "true" : undefined}
       style={{ position: "relative", display: "inline-flex", alignItems: "center", flexShrink: 0 }}
     >
@@ -199,6 +214,18 @@ export function ContextUsageRing(props: {
               className="transition-[stroke-dashoffset,stroke] duration-500 ease-out motion-reduce:transition-none"
             />
           ) : null}
+          {compactTickAngle !== null ? (
+            <line
+              data-context-autocompact-tick=""
+              x1={8 + (radius - 1.5) * Math.cos(compactTickAngle)}
+              y1={8 + (radius - 1.5) * Math.sin(compactTickAngle)}
+              x2={8 + (radius + 1.5) * Math.cos(compactTickAngle)}
+              y2={8 + (radius + 1.5) * Math.sin(compactTickAngle)}
+              stroke="var(--goat2-muted, #5E5E64)"
+              strokeWidth="1.2"
+              strokeLinecap="round"
+            />
+          ) : null}
         </svg>
       </button>
       {open ? (
@@ -233,7 +260,7 @@ export function ContextUsageRing(props: {
             <div style={{ fontWeight: 500 }}>{unreported}</div>
           ) : summary.maxTokens !== null && summary.formattedUsedPercentage ? (
             <>
-              <div style={{ fontWeight: 600, color: summary.overloaded ? "var(--goat2-danger, #D83A3A)" : "var(--goat2-ink, #111113)", fontVariantNumeric: "tabular-nums" }}>
+              <div style={{ fontWeight: 600, color: summary.overloaded || summary.tier === "danger" ? "var(--goat2-danger, #D83A3A)" : "var(--goat2-ink, #111113)", fontVariantNumeric: "tabular-nums" }}>
                 {t("context.percent", { used: summary.formattedUsedPercentage, remaining: summary.formattedRemainingPercentage ?? "" })}
               </div>
               <div style={{ color: "var(--goat2-muted, #5E5E64)", fontVariantNumeric: "tabular-nums" }}>

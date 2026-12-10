@@ -109,12 +109,11 @@ mod tests {
         assert_eq!(second.settings(), settings);
     }
 
-    /// A service as the host builds it, with no speech environment variables or bundled helper.
+    /// A service as the host builds it, with no speech environment variables or bundled engine.
     fn service_without_env(data_dir: &Path) -> std::sync::Arc<super::super::SpeechService> {
         super::super::SpeechService::new_with_env(
             data_dir.to_owned(),
             "token".into(),
-            None,
             None,
             None,
             None,

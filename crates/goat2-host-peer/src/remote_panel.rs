@@ -185,7 +185,8 @@ pub fn panel_thread_id(frame: &ClientFrame) -> Option<&ThreadId> {
         | ClientFrame::SubscribePreviewFrames { thread_id, .. }
         | ClientFrame::LiveViewTakeControl { thread_id, .. }
         | ClientFrame::LiveViewReleaseControl { thread_id, .. }
-        | ClientFrame::LiveViewInput { thread_id, .. } => Some(thread_id),
+        | ClientFrame::LiveViewInput { thread_id, .. }
+        | ClientFrame::LiveViewNavigate { thread_id, .. } => Some(thread_id),
         _ => None,
     }
 }
@@ -270,7 +271,8 @@ pub fn panel_machine(frame: &ClientFrame) -> Option<&MachineRef> {
         | ClientFrame::SubscribePreviewFrames { machine, .. }
         | ClientFrame::LiveViewTakeControl { machine, .. }
         | ClientFrame::LiveViewReleaseControl { machine, .. }
-        | ClientFrame::LiveViewInput { machine, .. } => machine.as_ref(),
+        | ClientFrame::LiveViewInput { machine, .. }
+        | ClientFrame::LiveViewNavigate { machine, .. } => machine.as_ref(),
         _ => None,
     }
 }

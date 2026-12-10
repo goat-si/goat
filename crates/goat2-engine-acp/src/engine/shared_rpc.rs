@@ -144,8 +144,8 @@ impl Shared {
                 }
                 let params = self.flavor.normalize_update(params);
                 let active_update = self.on_session_update(&params);
-                self.rearm_deferred_finalize();
                 if active_update {
+                    self.rearm_deferred_finalize();
                     self.rearm_idle_settlement();
                     self.rearm_transcript_settlement();
                 }
@@ -525,14 +525,6 @@ impl Shared {
         {
             let mut guard = self.state.lock().expect("state");
             let state = &mut *guard;
-            // Invalidate a pending quiet timer while holding the same lock that projects the
-            // frame; rearming after this method returns must not leave a race window.
-            if let Some(turn) = state.turn.as_mut()
-                && turn.prompt_settled.is_some()
-            {
-                turn.finalize_generation += 1;
-                turn.last_deferred_update = std::time::Instant::now();
-            }
             // v1 adapter.ts:3911-3929: drop a v2 agent's echoed prompt before user-message
             // handlers see it.
             if subagent_event.is_none()
@@ -679,10 +671,13 @@ impl Shared {
                             }
                         }
                         "agent_message_chunk" | "agent_message" => {
-                            substantive_turn_output = true;
-                            assistant_message_output = true;
                             if let Some(turn) = turn.as_mut() {
+                                let seq_before = turn.projector.assistant_text_seq();
                                 turn.projector.apply(update, &mut out);
+                                if turn.projector.assistant_text_seq() > seq_before {
+                                    substantive_turn_output = true;
+                                    assistant_message_output = true;
+                                }
                             }
                         }
                         _ => {
@@ -804,6 +799,12 @@ impl Shared {
                     active
                         .projector
                         .background_task(&task_id, status, None, &mut out);
+                }
+                // Invalidate a pending quiet timer only on real activity (never on `usage_update`
+                // or dropped prompt echoes) while holding the same lock that projects the frame.
+                if counts_as_activity && active.prompt_settled.is_some() {
+                    active.finalize_generation += 1;
+                    active.last_deferred_update = std::time::Instant::now();
                 }
             }
         }

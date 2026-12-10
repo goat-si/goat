@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Verifies GOAT 2's @electron/fuses 6 security locks, Decision B1 RunAsNode state,
+// Verifies GOAT 2's @electron/fuses 7 security locks,
 // ASAR integrity metadata, and 4-plist minimal macOS entitlements (0% disable-library-validation).
 //
 // Usage:
@@ -298,13 +298,13 @@ export function verifyMacEntitlementPlists(
   };
 }
 
-/** Verifies a parsed Electron fuse wire against the 6 security locks and Decision B1 RunAsNode expectation. */
+/** Verifies a parsed Electron fuse wire against the security locks and RunAsNode expectation. */
 export function verifyFuseWireStates(
   wire: Readonly<Record<number, number>>,
   options: { readonly allowDevInspect?: boolean; readonly expectRunAsNode?: RunAsNodeExpectation } = {},
 ): FuseAuditResult {
   const allowDevInspect = options.allowDevInspect ?? false;
-  const expectRunAsNode = options.expectRunAsNode ?? "enabled";
+  const expectRunAsNode = options.expectRunAsNode ?? "disabled";
   const expectedStates = expectedElectronFuseStates({
     allowDevInspect,
     runAsNode: expectRunAsNode !== "disabled",
@@ -367,9 +367,8 @@ export interface AsarIntegrityEntry {
  */
 export const BUNDLED_NODE_HELPERS: readonly { readonly dir: string; readonly onShippedNode: boolean }[] = [
   { dir: "engine-helper", onShippedNode: true },
-  { dir: "forge-helper", onShippedNode: false },
-  { dir: "browser-helper", onShippedNode: false },
-  { dir: "speech-helper", onShippedNode: false },
+  { dir: "forge-helper", onShippedNode: true },
+  { dir: "browser-helper", onShippedNode: true },
 ];
 
 export interface HelperRuntimeAuditResult {
@@ -544,6 +543,8 @@ export function verifyAsarBundleIntegrity(appPath: string, integrity?: AsarInteg
 export function verifySignedAppEntitlements(appPath: string): SignedEntitlementsAuditResult {
   const resolvedApp = resolve(appPath);
   const targets: string[] = [resolvedApp];
+  const nodePath = join(resolvedApp, "Contents", "Resources", "node", "bin", "node");
+  if (existsSync(nodePath)) targets.push(nodePath);
   const frameworksDir = join(resolvedApp, "Contents", "Frameworks");
   if (existsSync(frameworksDir)) {
     for (const entry of readdirSync(frameworksDir).sort()) {
@@ -581,6 +582,12 @@ export function verifySignedAppEntitlements(appPath: string): SignedEntitlements
     const parsed = xml.trim() === "" ? { valid: true, keys: [], trueKeys: [], falseKeys: [] } : parsePlistBooleanKeys(xml);
     if (!parsed.valid) {
       targetIssues.push(`${basename(target)}: invalid embedded entitlements XML (${parsed.error ?? "parse error"})`);
+    }
+    if (target === nodePath && !parsed.trueKeys.includes("com.apple.security.cs.allow-jit")) {
+      targetIssues.push("bundled Node is missing the allow-jit entitlement");
+    }
+    if (target === nodePath && parsed.trueKeys.some((key) => key !== "com.apple.security.cs.allow-jit")) {
+      targetIssues.push("bundled Node has unexpected enabled entitlements");
     }
     const hasDisableLibVal = parsed.keys.includes(DISABLE_LIBRARY_VALIDATION_KEY);
     for (const forbidden of FORBIDDEN_MAC_ENTITLEMENTS) {
@@ -685,7 +692,7 @@ export function formatVerificationReport(report: FullVerificationReport): string
   } else {
     lines.push("");
     lines.push("Electron Fuse Policy Matrix (pass --app <path> to verify a packaged binary):");
-    for (const item of expectedElectronFuseStates({ allowDevInspect: false, runAsNode: true })) {
+    for (const item of expectedElectronFuseStates({ allowDevInspect: false, runAsNode: false })) {
       lines.push(
         `  [SPEC] ${item.spec.name.padEnd(38)} ${formatFuseState(item.expectedState).padEnd(7)}  ${item.spec.rationale}`,
       );
@@ -734,7 +741,7 @@ function parseCliArgs(argv: readonly string[]): {
   let appPath: string | undefined;
   let entitlementsDir: string | undefined;
   let allowDevInspect = false;
-  let expectRunAsNode: RunAsNodeExpectation = "enabled";
+  let expectRunAsNode: RunAsNodeExpectation = "disabled";
   let skipCodesign = false;
   let json = false;
 

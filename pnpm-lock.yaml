@@ -170,9 +170,6 @@ catalogs:
     '@effect/graphql-generator':
       specifier: 4.1.2
       version: 4.1.2
-    '@effect/openapi-generator':
-      specifier: 4.1.2
-      version: 4.1.2
     '@effect/platform-node':
       specifier: 4.1.2
       version: 4.1.2
@@ -478,6 +475,22 @@ importers:
       typescript:
         specifier: 'catalog:'
         version: 5.9.3
+    optionalDependencies:
+      '@transcribe-cpp/darwin-arm64-metal':
+        specifier: 0.4.1
+        version: 0.4.1
+      '@transcribe-cpp/darwin-x64-cpu':
+        specifier: 0.4.1
+        version: 0.4.1
+      '@transcribe-cpp/linux-arm64-cpu-vulkan':
+        specifier: 0.4.1
+        version: 0.4.1
+      '@transcribe-cpp/linux-x64-cpu-vulkan':
+        specifier: 0.4.1
+        version: 0.4.1
+      '@transcribe-cpp/win32-x64-cpu-vulkan':
+        specifier: 0.4.1
+        version: 0.4.1
 
   apps/engine-helper:
     dependencies:
@@ -567,6 +580,9 @@ importers:
       '@goat/source-control-testing':
         specifier: workspace:*
         version: link:../../packages/v1/source-control-testing
+      '@goat2/client':
+        specifier: workspace:*
+        version: link:../../packages/goat2-client
       '@goat2/contracts-rs':
         specifier: workspace:*
         version: link:../../packages/contracts-rs
@@ -639,36 +655,6 @@ importers:
       '@goat/mobile-terminal-native':
         specifier: file:./modules/goat-terminal
         version: file:apps/mobile/modules/goat-terminal
-      '@goat/provider-acp-registry':
-        specifier: workspace:*
-        version: link:../../packages/v1/provider-acp-registry
-      '@goat/provider-claude-cloud':
-        specifier: workspace:*
-        version: link:../../packages/v1/provider-claude-cloud
-      '@goat/provider-core':
-        specifier: workspace:*
-        version: link:../../packages/v1/provider-core
-      '@goat/provider-cursor':
-        specifier: workspace:*
-        version: link:../../packages/v1/provider-cursor
-      '@goat/provider-devin-cloud':
-        specifier: workspace:*
-        version: link:../../packages/v1/provider-devin-cloud
-      '@goat/provider-fx':
-        specifier: workspace:*
-        version: link:../../packages/v1/provider-fx
-      '@goat/provider-grok':
-        specifier: workspace:*
-        version: link:../../packages/v1/provider-grok
-      '@goat/provider-muse':
-        specifier: workspace:*
-        version: link:../../packages/v1/provider-muse
-      '@goat/provider-opencode':
-        specifier: workspace:*
-        version: link:../../packages/v1/provider-opencode
-      '@goat/provider-pi':
-        specifier: workspace:*
-        version: link:../../packages/v1/provider-pi
       '@goat/shared':
         specifier: workspace:*
         version: link:../../packages/v1/shared
@@ -943,19 +929,6 @@ importers:
       vite-plus:
         specifier: 1.4.0
         version: 1.4.0(@tsc-rs/typescript@0.8.0)(@types/node@24.12.4)(jiti@2.7.0)(jsdom@30.1.3(@noble/hashes@2.4.0))(playwright@1.65.1)(terser@5.51.4)(yaml@2.9.1)
-
-  apps/speech-helper:
-    dependencies:
-      transcribe-cpp:
-        specifier: 0.4.1
-        version: 0.4.1
-    devDependencies:
-      '@types/node':
-        specifier: 'catalog:'
-        version: 24.12.4
-      typescript:
-        specifier: 'catalog:'
-        version: 5.9.3
 
   apps/web:
     dependencies:
@@ -1374,12 +1347,6 @@ importers:
       '@goat/shared':
         specifier: workspace:*
         version: link:../shared
-      '@goat/source-control-core':
-        specifier: workspace:*
-        version: link:../source-control-core
-      '@goat/source-control-definitions':
-        specifier: workspace:*
-        version: link:../source-control-definitions
       '@goat2/client':
         specifier: workspace:*
         version: link:../../goat2-client
@@ -1434,7 +1401,7 @@ importers:
         version: '@tsc-rs/typescript@0.8.0'
       vite-plus:
         specifier: 1.4.0
-        version: 1.4.0(@tsc-rs/typescript@0.8.0)(@types/node@24.12.4)(@vitest/ui@5.0.5)(jiti@2.7.0)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.4.0))(playwright@1.65.1)(terser@5.51.4)(yaml@2.9.1)
+        version: 1.4.0(@tsc-rs/typescript@0.8.0)(@types/node@24.12.4)(jiti@2.7.0)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.4.0))(playwright@1.65.1)(terser@5.51.4)(yaml@2.9.1)
 
   packages/v1/contracts:
     dependencies:
@@ -1450,32 +1417,7 @@ importers:
         version: '@tsc-rs/typescript@0.8.0'
       vite-plus:
         specifier: 1.4.0
-        version: 1.4.0(@tsc-rs/typescript@0.8.0)(@types/node@24.12.4)(@vitest/ui@5.0.5)(jiti@2.7.0)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.4.0))(playwright@1.65.1)(terser@5.51.4)(yaml@2.9.1)
-
-  packages/v1/effect-acp:
-    dependencies:
-      effect:
-        specifier: 'catalog:'
-        version: 4.1.3
-    devDependencies:
-      '@effect/openapi-generator':
-        specifier: 'catalog:'
-        version: 4.1.2(@effect/platform-node@4.1.2(effect@4.1.3)(redis@6.4.0))(effect@4.1.3)
-      '@effect/platform-node':
-        specifier: 'catalog:'
-        version: 4.1.2(effect@4.1.3)(redis@6.4.0)
-      '@effect/vitest':
-        specifier: 4.1.2
-        version: 4.1.2(patch_hash=299510b71c36537a832a67e9d160a5f112a5f326a29e95c41cb45fc8234e47c7)(@tsc-rs/typescript@0.8.0)(@types/node@24.12.4)(effect@4.1.3)(jiti@2.7.0)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.4.0))(playwright@1.65.1)(terser@5.51.4)(vitest@5.1.2)(yaml@2.9.1)
-      '@types/node':
-        specifier: 'catalog:'
-        version: 24.12.4
-      typescript:
-        specifier: npm:@tsc-rs/typescript@0.8.0
-        version: '@tsc-rs/typescript@0.8.0'
-      vite-plus:
-        specifier: 1.4.0
-        version: 1.4.0(@tsc-rs/typescript@0.8.0)(@types/node@24.12.4)(@vitest/ui@5.0.5)(jiti@2.7.0)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.4.0))(playwright@1.65.1)(terser@5.51.4)(yaml@2.9.1)
+        version: 1.4.0(@tsc-rs/typescript@0.8.0)(@types/node@24.12.4)(jiti@2.7.0)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.4.0))(playwright@1.65.1)(terser@5.51.4)(yaml@2.9.1)
 
   packages/v1/pen-protocol:
     dependencies:
@@ -1507,450 +1449,6 @@ importers:
       ws:
         specifier: 'catalog:'
         version: 8.22.0
-
-  packages/v1/provider-acp:
-    dependencies:
-      '@goat/contracts':
-        specifier: workspace:*
-        version: link:../contracts
-      '@goat/provider-core':
-        specifier: workspace:*
-        version: link:../provider-core
-      '@goat/shared':
-        specifier: workspace:*
-        version: link:../shared
-      diff:
-        specifier: 8.0.3
-        version: 8.0.3
-      effect:
-        specifier: 'catalog:'
-        version: 4.1.3
-    devDependencies:
-      '@effect/platform-node':
-        specifier: 'catalog:'
-        version: 4.1.2(effect@4.1.3)(redis@6.4.0)
-      '@effect/vitest':
-        specifier: 4.1.2
-        version: 4.1.2(patch_hash=299510b71c36537a832a67e9d160a5f112a5f326a29e95c41cb45fc8234e47c7)(@tsc-rs/typescript@0.8.0)(@types/node@24.12.4)(effect@4.1.3)(jiti@2.7.0)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.4.0))(playwright@1.65.1)(terser@5.51.4)(vitest@5.1.2)(yaml@2.9.1)
-      '@goat/provider-testing':
-        specifier: workspace:*
-        version: link:../provider-testing
-      '@types/node':
-        specifier: 'catalog:'
-        version: 24.12.4
-      effect-acp:
-        specifier: workspace:*
-        version: link:../effect-acp
-      typescript:
-        specifier: npm:@tsc-rs/typescript@0.8.0
-        version: '@tsc-rs/typescript@0.8.0'
-      vite-plus:
-        specifier: 1.4.0
-        version: 1.4.0(@tsc-rs/typescript@0.8.0)(@types/node@24.12.4)(@vitest/ui@5.0.5)(jiti@2.7.0)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.4.0))(playwright@1.65.1)(terser@5.51.4)(yaml@2.9.1)
-
-  packages/v1/provider-acp-registry:
-    dependencies:
-      '@goat/contracts':
-        specifier: workspace:*
-        version: link:../contracts
-      '@goat/provider-acp':
-        specifier: workspace:*
-        version: link:../provider-acp
-      '@goat/provider-core':
-        specifier: workspace:*
-        version: link:../provider-core
-      '@goat/shared':
-        specifier: workspace:*
-        version: link:../shared
-      '@noble/hashes':
-        specifier: 'catalog:'
-        version: 1.8.0
-      effect:
-        specifier: 'catalog:'
-        version: 4.1.3
-    devDependencies:
-      '@effect/platform-node':
-        specifier: 'catalog:'
-        version: 4.1.2(effect@4.1.3)(redis@6.4.0)
-      '@effect/vitest':
-        specifier: 4.1.2
-        version: 4.1.2(patch_hash=299510b71c36537a832a67e9d160a5f112a5f326a29e95c41cb45fc8234e47c7)(@tsc-rs/typescript@0.8.0)(@types/node@24.12.4)(effect@4.1.3)(jiti@2.7.0)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@1.8.0))(playwright@1.65.1)(terser@5.51.4)(vitest@5.1.2)(yaml@2.9.1)
-      '@goat/provider-testing':
-        specifier: workspace:*
-        version: link:../provider-testing
-      '@types/node':
-        specifier: 'catalog:'
-        version: 24.12.4
-      effect-acp:
-        specifier: workspace:*
-        version: link:../effect-acp
-      typescript:
-        specifier: npm:@tsc-rs/typescript@0.8.0
-        version: '@tsc-rs/typescript@0.8.0'
-      vite-plus:
-        specifier: 1.4.0
-        version: 1.4.0(@tsc-rs/typescript@0.8.0)(@types/node@24.12.4)(jiti@2.7.0)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@1.8.0))(playwright@1.65.1)(terser@5.51.4)(yaml@2.9.1)
-
-  packages/v1/provider-claude-cloud:
-    dependencies:
-      '@goat/contracts':
-        specifier: workspace:*
-        version: link:../contracts
-      '@goat/provider-core':
-        specifier: workspace:*
-        version: link:../provider-core
-      '@goat/shared':
-        specifier: workspace:*
-        version: link:../shared
-      effect:
-        specifier: 'catalog:'
-        version: 4.1.3
-    devDependencies:
-      '@effect/vitest':
-        specifier: 4.1.2
-        version: 4.1.2(patch_hash=299510b71c36537a832a67e9d160a5f112a5f326a29e95c41cb45fc8234e47c7)(@tsc-rs/typescript@0.8.0)(@types/node@24.12.4)(effect@4.1.3)(jiti@2.7.0)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.4.0))(playwright@1.65.1)(terser@5.51.4)(vitest@5.1.2)(yaml@2.9.1)
-      '@types/node':
-        specifier: 'catalog:'
-        version: 24.12.4
-      typescript:
-        specifier: npm:@tsc-rs/typescript@0.8.0
-        version: '@tsc-rs/typescript@0.8.0'
-      vite-plus:
-        specifier: 1.4.0
-        version: 1.4.0(@tsc-rs/typescript@0.8.0)(@types/node@24.12.4)(@vitest/ui@5.0.5)(jiti@2.7.0)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.4.0))(playwright@1.65.1)(terser@5.51.4)(yaml@2.9.1)
-
-  packages/v1/provider-core:
-    dependencies:
-      '@goat/contracts':
-        specifier: workspace:*
-        version: link:../contracts
-      '@goat/shared':
-        specifier: workspace:*
-        version: link:../shared
-      effect:
-        specifier: 'catalog:'
-        version: 4.1.3
-    devDependencies:
-      '@effect/platform-node':
-        specifier: 'catalog:'
-        version: 4.1.2(effect@4.1.3)(redis@6.4.0)
-      '@effect/vitest':
-        specifier: 4.1.2
-        version: 4.1.2(patch_hash=299510b71c36537a832a67e9d160a5f112a5f326a29e95c41cb45fc8234e47c7)(@tsc-rs/typescript@0.8.0)(@types/node@24.12.4)(effect@4.1.3)(jiti@2.7.0)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.4.0))(playwright@1.65.1)(terser@5.51.4)(vitest@5.1.2)(yaml@2.9.1)
-      '@types/node':
-        specifier: 'catalog:'
-        version: 24.12.4
-      typescript:
-        specifier: npm:@tsc-rs/typescript@0.8.0
-        version: '@tsc-rs/typescript@0.8.0'
-      vite-plus:
-        specifier: 1.4.0
-        version: 1.4.0(@tsc-rs/typescript@0.8.0)(@types/node@24.12.4)(@vitest/ui@5.0.5)(jiti@2.7.0)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.4.0))(playwright@1.65.1)(terser@5.51.4)(yaml@2.9.1)
-
-  packages/v1/provider-cursor:
-    dependencies:
-      '@cursor/sdk':
-        specifier: 1.2.0
-        version: 1.2.0(zod@4.6.7)
-      '@goat/contracts':
-        specifier: workspace:*
-        version: link:../contracts
-      '@goat/provider-core':
-        specifier: workspace:*
-        version: link:../provider-core
-      '@goat/shared':
-        specifier: workspace:*
-        version: link:../shared
-      '@napi-rs/keyring':
-        specifier: ^1.3.0
-        version: 1.3.0
-      effect:
-        specifier: 'catalog:'
-        version: 4.1.3
-      jsonc-parser:
-        specifier: 3.3.1
-        version: 3.3.1
-      yaml:
-        specifier: 'catalog:'
-        version: 2.9.1
-    devDependencies:
-      '@effect/platform-node':
-        specifier: 'catalog:'
-        version: 4.1.2(effect@4.1.3)(redis@6.4.0)
-      '@effect/vitest':
-        specifier: 4.1.2
-        version: 4.1.2(patch_hash=299510b71c36537a832a67e9d160a5f112a5f326a29e95c41cb45fc8234e47c7)(@tsc-rs/typescript@0.8.0)(@types/node@24.12.4)(effect@4.1.3)(jiti@2.7.0)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.4.0))(playwright@1.65.1)(terser@5.51.4)(vitest@5.1.2)(yaml@2.9.1)
-      '@goat/provider-testing':
-        specifier: workspace:*
-        version: link:../provider-testing
-      '@types/node':
-        specifier: 'catalog:'
-        version: 24.12.4
-      typescript:
-        specifier: npm:@tsc-rs/typescript@0.8.0
-        version: '@tsc-rs/typescript@0.8.0'
-      vite-plus:
-        specifier: 1.4.0
-        version: 1.4.0(@tsc-rs/typescript@0.8.0)(@types/node@24.12.4)(@vitest/ui@5.0.5)(jiti@2.7.0)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.4.0))(playwright@1.65.1)(terser@5.51.4)(yaml@2.9.1)
-
-  packages/v1/provider-devin-cloud:
-    dependencies:
-      '@goat/contracts':
-        specifier: workspace:*
-        version: link:../contracts
-      '@goat/provider-acp-registry':
-        specifier: workspace:*
-        version: link:../provider-acp-registry
-      '@goat/provider-core':
-        specifier: workspace:*
-        version: link:../provider-core
-      effect:
-        specifier: 'catalog:'
-        version: 4.1.3
-    devDependencies:
-      '@effect/vitest':
-        specifier: 4.1.2
-        version: 4.1.2(patch_hash=299510b71c36537a832a67e9d160a5f112a5f326a29e95c41cb45fc8234e47c7)(@tsc-rs/typescript@0.8.0)(@types/node@24.12.4)(effect@4.1.3)(jiti@2.7.0)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.4.0))(playwright@1.65.1)(terser@5.51.4)(vitest@5.1.2)(yaml@2.9.1)
-      '@goat/shared':
-        specifier: workspace:*
-        version: link:../shared
-      '@types/node':
-        specifier: 'catalog:'
-        version: 24.12.4
-      effect-acp:
-        specifier: workspace:*
-        version: link:../effect-acp
-      typescript:
-        specifier: npm:@tsc-rs/typescript@0.8.0
-        version: '@tsc-rs/typescript@0.8.0'
-      vite-plus:
-        specifier: 1.4.0
-        version: 1.4.0(@tsc-rs/typescript@0.8.0)(@types/node@24.12.4)(@vitest/ui@5.0.5)(jiti@2.7.0)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.4.0))(playwright@1.65.1)(terser@5.51.4)(yaml@2.9.1)
-
-  packages/v1/provider-fx:
-    dependencies:
-      '@goat/contracts':
-        specifier: workspace:*
-        version: link:../contracts
-      '@goat/provider-acp':
-        specifier: workspace:*
-        version: link:../provider-acp
-      '@goat/provider-core':
-        specifier: workspace:*
-        version: link:../provider-core
-      '@goat/shared':
-        specifier: workspace:*
-        version: link:../shared
-      effect:
-        specifier: 'catalog:'
-        version: 4.1.3
-    devDependencies:
-      '@effect/platform-node':
-        specifier: 'catalog:'
-        version: 4.1.2(effect@4.1.3)(redis@6.4.0)
-      '@effect/vitest':
-        specifier: 4.1.2
-        version: 4.1.2(patch_hash=299510b71c36537a832a67e9d160a5f112a5f326a29e95c41cb45fc8234e47c7)(@tsc-rs/typescript@0.8.0)(@types/node@24.12.4)(effect@4.1.3)(jiti@2.7.0)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.4.0))(playwright@1.65.1)(terser@5.51.4)(vitest@5.1.2)(yaml@2.9.1)
-      '@goat/provider-testing':
-        specifier: workspace:*
-        version: link:../provider-testing
-      '@types/node':
-        specifier: 'catalog:'
-        version: 24.12.4
-      effect-acp:
-        specifier: workspace:*
-        version: link:../effect-acp
-      typescript:
-        specifier: npm:@tsc-rs/typescript@0.8.0
-        version: '@tsc-rs/typescript@0.8.0'
-      vite-plus:
-        specifier: 1.4.0
-        version: 1.4.0(@tsc-rs/typescript@0.8.0)(@types/node@24.12.4)(@vitest/ui@5.0.5)(jiti@2.7.0)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.4.0))(playwright@1.65.1)(terser@5.51.4)(yaml@2.9.1)
-
-  packages/v1/provider-grok:
-    dependencies:
-      '@goat/contracts':
-        specifier: workspace:*
-        version: link:../contracts
-      '@goat/provider-acp':
-        specifier: workspace:*
-        version: link:../provider-acp
-      '@goat/provider-core':
-        specifier: workspace:*
-        version: link:../provider-core
-      '@goat/shared':
-        specifier: workspace:*
-        version: link:../shared
-      effect:
-        specifier: 'catalog:'
-        version: 4.1.3
-    devDependencies:
-      '@effect/platform-node':
-        specifier: 'catalog:'
-        version: 4.1.2(effect@4.1.3)(redis@6.4.0)
-      '@effect/vitest':
-        specifier: 4.1.2
-        version: 4.1.2(patch_hash=299510b71c36537a832a67e9d160a5f112a5f326a29e95c41cb45fc8234e47c7)(@tsc-rs/typescript@0.8.0)(@types/node@24.12.4)(effect@4.1.3)(jiti@2.7.0)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.4.0))(playwright@1.65.1)(terser@5.51.4)(vitest@5.1.2)(yaml@2.9.1)
-      '@goat/provider-testing':
-        specifier: workspace:*
-        version: link:../provider-testing
-      '@types/node':
-        specifier: 'catalog:'
-        version: 24.12.4
-      effect-acp:
-        specifier: workspace:*
-        version: link:../effect-acp
-      typescript:
-        specifier: npm:@tsc-rs/typescript@0.8.0
-        version: '@tsc-rs/typescript@0.8.0'
-      vite-plus:
-        specifier: 1.4.0
-        version: 1.4.0(@tsc-rs/typescript@0.8.0)(@types/node@24.12.4)(@vitest/ui@5.0.5)(jiti@2.7.0)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.4.0))(playwright@1.65.1)(terser@5.51.4)(yaml@2.9.1)
-
-  packages/v1/provider-muse:
-    dependencies:
-      '@goat/contracts':
-        specifier: workspace:*
-        version: link:../contracts
-      '@goat/provider-core':
-        specifier: workspace:*
-        version: link:../provider-core
-      '@goat/shared':
-        specifier: workspace:*
-        version: link:../shared
-      '@muse-code/sdk':
-        specifier: 1.4.6
-        version: 1.4.6(@types/node@24.12.4)
-      effect:
-        specifier: 'catalog:'
-        version: 4.1.3
-    devDependencies:
-      '@effect/platform-node':
-        specifier: 'catalog:'
-        version: 4.1.2(effect@4.1.3)(redis@6.4.0)
-      '@effect/vitest':
-        specifier: 4.1.2
-        version: 4.1.2(patch_hash=299510b71c36537a832a67e9d160a5f112a5f326a29e95c41cb45fc8234e47c7)(@tsc-rs/typescript@0.8.0)(@types/node@24.12.4)(effect@4.1.3)(jiti@2.7.0)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.4.0))(playwright@1.65.1)(terser@5.51.4)(vitest@5.1.2)(yaml@2.9.1)
-      '@goat/provider-testing':
-        specifier: workspace:*
-        version: link:../provider-testing
-      '@types/node':
-        specifier: 'catalog:'
-        version: 24.12.4
-      typescript:
-        specifier: npm:@tsc-rs/typescript@0.8.0
-        version: '@tsc-rs/typescript@0.8.0'
-      vite-plus:
-        specifier: 1.4.0
-        version: 1.4.0(@tsc-rs/typescript@0.8.0)(@types/node@24.12.4)(@vitest/ui@5.0.5)(jiti@2.7.0)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.4.0))(playwright@1.65.1)(terser@5.51.4)(yaml@2.9.1)
-
-  packages/v1/provider-opencode:
-    dependencies:
-      '@goat/contracts':
-        specifier: workspace:*
-        version: link:../contracts
-      '@goat/provider-core':
-        specifier: workspace:*
-        version: link:../provider-core
-      '@goat/shared':
-        specifier: workspace:*
-        version: link:../shared
-      '@opencode-ai/sdk':
-        specifier: ^1.3.15
-        version: 1.15.13
-      '@opencode/client':
-        specifier: 2.0.28
-        version: 2.0.28(effect@4.1.3)
-      '@opencode/protocol':
-        specifier: 2.0.28
-        version: 2.0.28
-      '@opencode/schema':
-        specifier: 2.0.28
-        version: 2.0.28
-      effect:
-        specifier: 'catalog:'
-        version: 4.1.3
-    devDependencies:
-      '@effect/platform-node':
-        specifier: 'catalog:'
-        version: 4.1.2(effect@4.1.3)(redis@6.4.0)
-      '@effect/vitest':
-        specifier: 4.1.2
-        version: 4.1.2(patch_hash=299510b71c36537a832a67e9d160a5f112a5f326a29e95c41cb45fc8234e47c7)(@tsc-rs/typescript@0.8.0)(@types/node@24.12.4)(effect@4.1.3)(jiti@2.7.0)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.4.0))(playwright@1.65.1)(terser@5.51.4)(vitest@5.1.2)(yaml@2.9.1)
-      '@goat/provider-testing':
-        specifier: workspace:*
-        version: link:../provider-testing
-      '@types/node':
-        specifier: 'catalog:'
-        version: 24.12.4
-      typescript:
-        specifier: npm:@tsc-rs/typescript@0.8.0
-        version: '@tsc-rs/typescript@0.8.0'
-      vite-plus:
-        specifier: 1.4.0
-        version: 1.4.0(@tsc-rs/typescript@0.8.0)(@types/node@24.12.4)(@vitest/ui@5.0.5)(jiti@2.7.0)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.4.0))(playwright@1.65.1)(terser@5.51.4)(yaml@2.9.1)
-
-  packages/v1/provider-pi:
-    dependencies:
-      '@goat/contracts':
-        specifier: workspace:*
-        version: link:../contracts
-      '@goat/provider-core':
-        specifier: workspace:*
-        version: link:../provider-core
-      '@goat/shared':
-        specifier: workspace:*
-        version: link:../shared
-      effect:
-        specifier: 'catalog:'
-        version: 4.1.3
-    devDependencies:
-      '@effect/platform-node':
-        specifier: 'catalog:'
-        version: 4.1.2(effect@4.1.3)(redis@6.4.0)
-      '@effect/vitest':
-        specifier: 4.1.2
-        version: 4.1.2(patch_hash=299510b71c36537a832a67e9d160a5f112a5f326a29e95c41cb45fc8234e47c7)(@tsc-rs/typescript@0.8.0)(@types/node@24.12.4)(effect@4.1.3)(jiti@2.7.0)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.4.0))(playwright@1.65.1)(terser@5.51.4)(vitest@5.1.2)(yaml@2.9.1)
-      '@goat/provider-testing':
-        specifier: workspace:*
-        version: link:../provider-testing
-      '@types/node':
-        specifier: 'catalog:'
-        version: 24.12.4
-      typescript:
-        specifier: npm:@tsc-rs/typescript@0.8.0
-        version: '@tsc-rs/typescript@0.8.0'
-      vite-plus:
-        specifier: 1.4.0
-        version: 1.4.0(@tsc-rs/typescript@0.8.0)(@types/node@24.12.4)(@vitest/ui@5.0.5)(jiti@2.7.0)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.4.0))(playwright@1.65.1)(terser@5.51.4)(yaml@2.9.1)
-
-  packages/v1/provider-testing:
-    dependencies:
-      '@effect/platform-node':
-        specifier: 'catalog:'
-        version: 4.1.2(effect@4.1.3)(redis@6.4.0)
-      '@goat/contracts':
-        specifier: workspace:*
-        version: link:../contracts
-      '@goat/provider-core':
-        specifier: workspace:*
-        version: link:../provider-core
-      '@goat/shared':
-        specifier: workspace:*
-        version: link:../shared
-      effect:
-        specifier: 'catalog:'
-        version: 4.1.3
-    devDependencies:
-      '@types/node':
-        specifier: 'catalog:'
-        version: 24.12.4
-      typescript:
-        specifier: npm:@tsc-rs/typescript@0.8.0
-        version: '@tsc-rs/typescript@0.8.0'
-      vite-plus:
-        specifier: 1.4.0
-        version: 1.4.0(@tsc-rs/typescript@0.8.0)(@types/node@24.12.4)(@vitest/ui@5.0.5)(jiti@2.7.0)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.4.0))(playwright@1.65.1)(terser@5.51.4)(yaml@2.9.1)
 
   packages/v1/shared:
     dependencies:
@@ -2063,6 +1561,9 @@ importers:
       '@goat/source-control-core':
         specifier: workspace:*
         version: link:../source-control-core
+      '@goat2/client':
+        specifier: workspace:*
+        version: link:../../goat2-client
       diff:
         specifier: 8.0.3
         version: 8.0.3
@@ -2087,7 +1588,7 @@ importers:
         version: '@tsc-rs/typescript@0.8.0'
       vite-plus:
         specifier: 1.4.0
-        version: 1.4.0(@tsc-rs/typescript@0.8.0)(@types/node@24.12.4)(@vitest/ui@5.0.5)(jiti@2.7.0)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.4.0))(playwright@1.65.1)(terser@5.51.4)(yaml@2.9.1)
+        version: 1.4.0(@tsc-rs/typescript@0.8.0)(@types/node@24.12.4)(jiti@2.7.0)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.4.0))(playwright@1.65.1)(terser@5.51.4)(yaml@2.9.1)
 
   packages/v1/source-control-bitbucket:
     dependencies:
@@ -2100,6 +1601,9 @@ importers:
       '@goat/source-control-core':
         specifier: workspace:*
         version: link:../source-control-core
+      '@goat2/client':
+        specifier: workspace:*
+        version: link:../../goat2-client
       effect:
         specifier: 'catalog:'
         version: 4.1.3
@@ -2121,7 +1625,7 @@ importers:
         version: '@tsc-rs/typescript@0.8.0'
       vite-plus:
         specifier: 1.4.0
-        version: 1.4.0(@tsc-rs/typescript@0.8.0)(@types/node@24.12.4)(@vitest/ui@5.0.5)(jiti@2.7.0)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.4.0))(playwright@1.65.1)(terser@5.51.4)(yaml@2.9.1)
+        version: 1.4.0(@tsc-rs/typescript@0.8.0)(@types/node@24.12.4)(jiti@2.7.0)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.4.0))(playwright@1.65.1)(terser@5.51.4)(yaml@2.9.1)
 
   packages/v1/source-control-core:
     dependencies:
@@ -2131,6 +1635,9 @@ importers:
       '@goat/shared':
         specifier: workspace:*
         version: link:../shared
+      '@goat2/client':
+        specifier: workspace:*
+        version: link:../../goat2-client
       effect:
         specifier: 'catalog:'
         version: 4.1.3
@@ -2146,7 +1653,7 @@ importers:
         version: '@tsc-rs/typescript@0.8.0'
       vite-plus:
         specifier: 1.4.0
-        version: 1.4.0(@tsc-rs/typescript@0.8.0)(@types/node@24.12.4)(@vitest/ui@5.0.5)(jiti@2.7.0)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.4.0))(playwright@1.65.1)(terser@5.51.4)(yaml@2.9.1)
+        version: 1.4.0(@tsc-rs/typescript@0.8.0)(@types/node@24.12.4)(jiti@2.7.0)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.4.0))(playwright@1.65.1)(terser@5.51.4)(yaml@2.9.1)
 
   packages/v1/source-control-cursor-origin:
     dependencies:
@@ -2162,6 +1669,9 @@ importers:
       '@goat/source-control-core':
         specifier: workspace:*
         version: link:../source-control-core
+      '@goat2/client':
+        specifier: workspace:*
+        version: link:../../goat2-client
       effect:
         specifier: 'catalog:'
         version: 4.1.3
@@ -2177,7 +1687,7 @@ importers:
         version: '@tsc-rs/typescript@0.8.0'
       vite-plus:
         specifier: 1.4.0
-        version: 1.4.0(@tsc-rs/typescript@0.8.0)(@types/node@24.12.4)(@vitest/ui@5.0.5)(jiti@2.7.0)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.4.0))(playwright@1.65.1)(terser@5.51.4)(yaml@2.9.1)
+        version: 1.4.0(@tsc-rs/typescript@0.8.0)(@types/node@24.12.4)(jiti@2.7.0)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.4.0))(playwright@1.65.1)(terser@5.51.4)(yaml@2.9.1)
 
   packages/v1/source-control-definitions:
     dependencies:
@@ -2205,6 +1715,9 @@ importers:
       '@goat/source-control-gitlab':
         specifier: workspace:*
         version: link:../source-control-gitlab
+      '@goat2/client':
+        specifier: workspace:*
+        version: link:../../goat2-client
     devDependencies:
       typescript:
         specifier: npm:@tsc-rs/typescript@0.8.0
@@ -2221,6 +1734,9 @@ importers:
       '@goat/source-control-core':
         specifier: workspace:*
         version: link:../source-control-core
+      '@goat2/client':
+        specifier: workspace:*
+        version: link:../../goat2-client
       effect:
         specifier: 'catalog:'
         version: 4.1.3
@@ -2242,7 +1758,7 @@ importers:
         version: '@tsc-rs/typescript@0.8.0'
       vite-plus:
         specifier: 1.4.0
-        version: 1.4.0(@tsc-rs/typescript@0.8.0)(@types/node@24.12.4)(@vitest/ui@5.0.5)(jiti@2.7.0)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.4.0))(playwright@1.65.1)(terser@5.51.4)(yaml@2.9.1)
+        version: 1.4.0(@tsc-rs/typescript@0.8.0)(@types/node@24.12.4)(jiti@2.7.0)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.4.0))(playwright@1.65.1)(terser@5.51.4)(yaml@2.9.1)
 
   packages/v1/source-control-gitcafe:
     dependencies:
@@ -2255,6 +1771,9 @@ importers:
       '@goat/source-control-core':
         specifier: workspace:*
         version: link:../source-control-core
+      '@goat2/client':
+        specifier: workspace:*
+        version: link:../../goat2-client
       effect:
         specifier: 'catalog:'
         version: 4.1.3
@@ -2273,7 +1792,7 @@ importers:
         version: '@tsc-rs/typescript@0.8.0'
       vite-plus:
         specifier: 1.4.0
-        version: 1.4.0(@tsc-rs/typescript@0.8.0)(@types/node@24.12.4)(@vitest/ui@5.0.5)(jiti@2.7.0)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.4.0))(playwright@1.65.1)(terser@5.51.4)(yaml@2.9.1)
+        version: 1.4.0(@tsc-rs/typescript@0.8.0)(@types/node@24.12.4)(jiti@2.7.0)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.4.0))(playwright@1.65.1)(terser@5.51.4)(yaml@2.9.1)
 
   packages/v1/source-control-github:
     dependencies:
@@ -2289,6 +1808,9 @@ importers:
       '@goat/source-control-core':
         specifier: workspace:*
         version: link:../source-control-core
+      '@goat2/client':
+        specifier: workspace:*
+        version: link:../../goat2-client
       effect:
         specifier: 'catalog:'
         version: 4.1.3
@@ -2310,7 +1832,7 @@ importers:
         version: '@tsc-rs/typescript@0.8.0'
       vite-plus:
         specifier: 1.4.0
-        version: 1.4.0(@tsc-rs/typescript@0.8.0)(@types/node@24.12.4)(@vitest/ui@5.0.5)(jiti@2.7.0)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.4.0))(playwright@1.65.1)(terser@5.51.4)(yaml@2.9.1)
+        version: 1.4.0(@tsc-rs/typescript@0.8.0)(@types/node@24.12.4)(jiti@2.7.0)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.4.0))(playwright@1.65.1)(terser@5.51.4)(yaml@2.9.1)
 
   packages/v1/source-control-gitlab:
     dependencies:
@@ -2323,6 +1845,9 @@ importers:
       '@goat/source-control-core':
         specifier: workspace:*
         version: link:../source-control-core
+      '@goat2/client':
+        specifier: workspace:*
+        version: link:../../goat2-client
       effect:
         specifier: 'catalog:'
         version: 4.1.3
@@ -2341,7 +1866,7 @@ importers:
         version: '@tsc-rs/typescript@0.8.0'
       vite-plus:
         specifier: 1.4.0
-        version: 1.4.0(@tsc-rs/typescript@0.8.0)(@types/node@24.12.4)(@vitest/ui@5.0.5)(jiti@2.7.0)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.4.0))(playwright@1.65.1)(terser@5.51.4)(yaml@2.9.1)
+        version: 1.4.0(@tsc-rs/typescript@0.8.0)(@types/node@24.12.4)(jiti@2.7.0)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.4.0))(playwright@1.65.1)(terser@5.51.4)(yaml@2.9.1)
 
   packages/v1/source-control-testing:
     dependencies:
@@ -2985,13 +2510,6 @@ packages:
       '@effect/platform-node': ^4.1.2
       effect: ^4.1.2
 
-  '@effect/openapi-generator@4.1.2':
-    resolution: {integrity: sha512-seh1li7cp6XE734rWmsQ/lQ2RFp1YCMb1PP6pZ7CvFAeoAUsgM4J2z8iCllY8yE2VnswWWw9GQ/XKHLm/gpGzg==}
-    hasBin: true
-    peerDependencies:
-      '@effect/platform-node': ^4.1.2
-      effect: ^4.1.2
-
   '@effect/platform-node-shared@4.1.2':
     resolution: {integrity: sha512-wSwl9A/G1hcVvF8nLI+YfB3EyOIDvWS6+lsTZBkmgDnPBL7m8YWZF+1HD+mdEsb52SUGfukip46Q3gRwSdk3QA==}
     engines: {node: '>=22.19.0'}
@@ -3037,9 +2555,6 @@ packages:
     peerDependenciesMeta:
       '@noble/hashes':
         optional: true
-
-  '@exodus/schemasafe@1.3.0':
-    resolution: {integrity: sha512-5Aap/GaRupgNx/feGBwLLTVv8OQFfv3pq2lPRzPg9R+IOBnDgghTGW7l7EuVXOvg5cc/xSAlRW8rBrjIC3Nvqw==}
 
   '@expo-google-fonts/material-symbols@0.4.55':
     resolution: {integrity: sha512-te2TnSN8/oTnFgUSKOd2uIt2cMeYrJ/Cno2LOovut63FrIyuTankP7EMdFIE5ZFFmqx6yF5zJr9p7NnB9KMFTQ==}
@@ -3378,106 +2893,6 @@ packages:
   '@jridgewell/trace-mapping@0.3.31':
     resolution: {integrity: sha512-zzNR+SdQSDJzc8joaeP8QQoCQr8NuYx2dIIytl1QeBEZHJ9uW6hebsrYgbz8hJwUQao3TWCMtmfV8Nu1twOLAw==}
 
-  '@koromix/koffi-android-arm64@3.4.0':
-    resolution: {integrity: sha512-e+zGE7f61csB9F9y/fnvpgHbcaiRs9t6aOP1SOjQiCwo2sXX77Rx7FXacMUSOYvVsz7hTRB3bp2ynGi7dI8oOA==}
-    cpu: [arm64]
-    os: [android]
-
-  '@koromix/koffi-android-x64@3.4.0':
-    resolution: {integrity: sha512-tY5OdQF6fEL9B/uNs9ZcQmV2PmHXvuQ8HWL3LJalO0ki+QLg5/KafcK21+Q7V7J1kUegUWf+YO+s98S38/Pv0Q==}
-    cpu: [x64]
-    os: [android]
-
-  '@koromix/koffi-darwin-arm64@3.4.0':
-    resolution: {integrity: sha512-moMbYr1KioNaA1vkX7zCiwEvg58UY/04SYyJoVHebyAta7mRQCrZ2rorn50eXvC1urU8qFQmlXkx2WM6KlXCIQ==}
-    cpu: [arm64]
-    os: [darwin]
-
-  '@koromix/koffi-darwin-x64@3.4.0':
-    resolution: {integrity: sha512-aXrRkYf/+dPJqy64xZC5OpDUox8ewJy904Ao4/fGv3n/1FvlxunnmhZm3m681ikL9x09uU0pfIFyOWQ5j7ZeoA==}
-    cpu: [x64]
-    os: [darwin]
-
-  '@koromix/koffi-freebsd-arm64@3.4.0':
-    resolution: {integrity: sha512-S3MTBoU9iTAK05DBDV91scr/ftsz7nJ4cxr158oPah+vDo4a2GQbxJvC3prvDBpBVl0LmZsuTHimkTYC28LXcA==}
-    cpu: [arm64]
-    os: [freebsd]
-
-  '@koromix/koffi-freebsd-ia32@3.4.0':
-    resolution: {integrity: sha512-IjEfJ8gOczHRXOc355Tp+oC/km21qS4l6xj0J82eH0FvlZj+L8deu+idgrIYwVAuKDGCH3pinfTqqgakKsqhlg==}
-    cpu: [ia32]
-    os: [freebsd]
-
-  '@koromix/koffi-freebsd-x64@3.4.0':
-    resolution: {integrity: sha512-sc6UwocxW+BtwDzW6u2/H80rEPnI2e8p847IyWBN7gUcysd/FFRdOOMwP6N40DgCUl7/rPZoJ98xLqKlH+YsNA==}
-    cpu: [x64]
-    os: [freebsd]
-
-  '@koromix/koffi-linux-arm64@3.4.0':
-    resolution: {integrity: sha512-gFlLgAQ812o4FPu5w5wIpR47zWgO50AY18D1+yX7PZ8I+Q+VO8Pe9mj+K10i8EwXEuz1a+hhLErPVMLzLXJ9bA==}
-    cpu: [arm64]
-    os: [linux]
-
-  '@koromix/koffi-linux-arm@3.4.0':
-    resolution: {integrity: sha512-aXZG3z4tqFp6bqbAZDgZNQTiRZJxs6gEI18clBjfmByMPnYExfi6mrU0zKxX4ZqLiMaZ0/5ocwidz49c04MCMw==}
-    cpu: [arm]
-    os: [linux]
-
-  '@koromix/koffi-linux-ia32@3.4.0':
-    resolution: {integrity: sha512-1bFy3UsBfR2BrqG1rPdVftxdtRnu/ivZ1PYghzuRJNSzmpPMk0xjJ5lTXvuudPMqr3ShYL31I65d5DoyT1ar4Q==}
-    cpu: [ia32]
-    os: [linux]
-
-  '@koromix/koffi-linux-loong64@3.4.0':
-    resolution: {integrity: sha512-hUWHpaZcaWDDjBfzu2t3V7JoJRtRRGcy+UeLzV3KQPAob6QeaF0e0yF1I2Kq0FgKJWgZN1hn8oZSLHU4zSOX8Q==}
-    cpu: [loong64]
-    os: [linux]
-
-  '@koromix/koffi-linux-ppc64@3.4.0':
-    resolution: {integrity: sha512-/p3IY6bLqXI6VRpM3tj+KEp6r4jKF5x0x7raYQ3YrMvFry/D04GPVpUa3OZou7vUf5HtFpDCCqfWfGDwn1CIgg==}
-    cpu: [ppc64]
-    os: [linux]
-
-  '@koromix/koffi-linux-riscv64@3.4.0':
-    resolution: {integrity: sha512-Y3ZyAfr/vZOW7KTlrZsHRDaL6iC5ybo/TyLDOnAtXsdF8O0+TVxCaf+WabZTQe27Aepw/MUbhMcNA9OIdc8d0g==}
-    cpu: [riscv64]
-    os: [linux]
-
-  '@koromix/koffi-linux-x64@3.4.0':
-    resolution: {integrity: sha512-GWxHMZC068+Mn1tBE33HyaeAnCVnxW8xi7OZ54vDHbDlTmaULh7Zu5nAA2OntFmvy4ovXu2+4JzcgGVgE2ngcA==}
-    cpu: [x64]
-    os: [linux]
-
-  '@koromix/koffi-openbsd-arm64@3.4.0':
-    resolution: {integrity: sha512-9bP8zy9yhhkovs2UQcZtmWQuw8024AqJ+BgoRQ3Xm32p0mYFncYVX8MOhT+RmUAM5kUgOaBaV1j4pvpOExLSxg==}
-    cpu: [arm64]
-    os: [openbsd]
-
-  '@koromix/koffi-openbsd-ia32@3.4.0':
-    resolution: {integrity: sha512-ahAFqd6WYJeYGosYuqIGJz2W6bf98oT1WIWGunf4iCf9Bx9E/qODL0gRhP0JYrGHdK5JB6egq21XDGZoncBQsA==}
-    cpu: [ia32]
-    os: [openbsd]
-
-  '@koromix/koffi-openbsd-x64@3.4.0':
-    resolution: {integrity: sha512-LBUfOcMsmV1dWgAYNHskBwR7k9+5qz6ctM8drtCW1CBk4zEayEqSWrRJSfQv4y8ULoZTQW4jRSuofzhMfGqo1A==}
-    cpu: [x64]
-    os: [openbsd]
-
-  '@koromix/koffi-win32-arm64@3.4.0':
-    resolution: {integrity: sha512-RweMwLeYUm3XC5ttvpeHdALxUAx13+9iooq0MkZROUVCwZI20FfQyyHB2he0MoT0Ehv+ssZ+B3QJBzvkqB2ZVw==}
-    cpu: [arm64]
-    os: [win32]
-
-  '@koromix/koffi-win32-ia32@3.4.0':
-    resolution: {integrity: sha512-OoZySyl5PEmSNBqJN5/yf+ewGZUbhUbDix0gAhZ28SUOcTfY4NuBQY/HgUaUrDcO8p9Rck2acDcc/AnxiadGWg==}
-    cpu: [ia32]
-    os: [win32]
-
-  '@koromix/koffi-win32-x64@3.4.0':
-    resolution: {integrity: sha512-wYmu8Oj8wsCqflLbiqS/s/quoYaonIr/K50o9YQljRUT0qMFGO8gI1JczHwdGHbfZkksJg9GRIiKN6tsyQxNqA==}
-    cpu: [x64]
-    os: [win32]
-
   '@legendapp/list@3.3.5':
     resolution: {integrity: sha512-XTsLYtpg41SVb5uLBYA+YcDSA3w0tgoPq/W8ZggQ2tx+3lrC/rf+ehTP9KYHea9oFaZIuePAgzACs5/auVMJlQ==}
     peerDependencies:
@@ -3590,87 +3005,6 @@ packages:
 
   '@napi-rs/canvas@1.2.1':
     resolution: {integrity: sha512-dTFJYKi4eE9Yr9FlLi7hN/Q+15VVmpnA1HrKkTzGQuWiVw5MWBL2reLXAaXUMENmzKxtlqYCtCp1NIeQqx+uEA==}
-    engines: {node: '>= 10'}
-
-  '@napi-rs/keyring-darwin-arm64@1.3.0':
-    resolution: {integrity: sha512-pl76hJvdYUBn6I24bXiOBMA9nbDapo3I5B+f3OorjDU4dUMSypXeKbOVehJe8fhgTiH24flMyTS3aAIy43xegQ==}
-    engines: {node: '>= 10'}
-    cpu: [arm64]
-    os: [darwin]
-
-  '@napi-rs/keyring-darwin-x64@1.3.0':
-    resolution: {integrity: sha512-YcJtEV5LA3cvA4z3BurgxH5IhTsW1JfIvcAAcqcecwk06Si9F9NqkxbZVIfDwQ8oRHgaBmT3zZJnLAotCrVahw==}
-    engines: {node: '>= 10'}
-    cpu: [x64]
-    os: [darwin]
-
-  '@napi-rs/keyring-freebsd-x64@1.3.0':
-    resolution: {integrity: sha512-vlLf31TGhfRAaxLDBhg8b89ss0HHD/lyNmL5F3UjSaz5CUXElsJmKYq9fqA/B+cZKUEUcLHHGhF0I/CqcFdaVw==}
-    engines: {node: '>= 10'}
-    cpu: [x64]
-    os: [freebsd]
-
-  '@napi-rs/keyring-linux-arm-gnueabihf@1.3.0':
-    resolution: {integrity: sha512-KiWdMMu/Inz/bHHIAGrnF7r54FZDYXuHO6UFF/rhIrshUsxbMG1Rl9lEymNtqqsVo927G0VYcb02FzWQ3iBQRQ==}
-    engines: {node: '>= 10'}
-    cpu: [arm]
-    os: [linux]
-
-  '@napi-rs/keyring-linux-arm64-gnu@1.3.0':
-    resolution: {integrity: sha512-eyKGpY40lm9Jvs1aD294XRH4y7+TlJM0YVAryZeXA6TX0mb4gMkxVXwSQv7MCwgah7raeUd0dKUb4BPAYIgcMg==}
-    engines: {node: '>= 10'}
-    cpu: [arm64]
-    os: [linux]
-    libc: [glibc]
-
-  '@napi-rs/keyring-linux-arm64-musl@1.3.0':
-    resolution: {integrity: sha512-iIK6JWHXAJqDrEyLY3TmswwloVyt2vj+04TZnew+uSJ9gnDO8EwRbp3/iw3LpWaXiDO7VomGO6y8I0Id8uBZSw==}
-    engines: {node: '>= 10'}
-    cpu: [arm64]
-    os: [linux]
-    libc: [musl]
-
-  '@napi-rs/keyring-linux-riscv64-gnu@1.3.0':
-    resolution: {integrity: sha512-/PGqrwn6EwgtK6vccASSXJRfOSP4vN1F4ASsIQ+7MdrK6hNvAJ1FZPrIuD5gGGdxezo3F++To2Wq7DbuGIeuNQ==}
-    engines: {node: '>= 10'}
-    cpu: [riscv64]
-    os: [linux]
-    libc: [glibc]
-
-  '@napi-rs/keyring-linux-x64-gnu@1.3.0':
-    resolution: {integrity: sha512-2PDK1WKWTu9lBGq9VvNEkSlQD3O7YwVpmnyN2M3cy4v7NJ/8gDMd9GXv3G+FVXN13uhp4gnnPBS+ScefmEeD2A==}
-    engines: {node: '>= 10'}
-    cpu: [x64]
-    os: [linux]
-    libc: [glibc]
-
-  '@napi-rs/keyring-linux-x64-musl@1.3.0':
-    resolution: {integrity: sha512-oJ2HkX8YUo46QBkn0pG+HuIKQNqr523q6vBobCn+P95s4C4K6/kLBqHY/1bg5J4ap31DzsznhnFKcfBNBsjCnw==}
-    engines: {node: '>= 10'}
-    cpu: [x64]
-    os: [linux]
-    libc: [musl]
-
-  '@napi-rs/keyring-win32-arm64-msvc@1.3.0':
-    resolution: {integrity: sha512-tOd3c/uAaeoE4ycVlmAdSvygz0Zt3zdca6Y7gokBeIbaRDWpjDIUOpU3MvML59XAaqyuKGsVVu0F/DZb1lHPmw==}
-    engines: {node: '>= 10'}
-    cpu: [arm64]
-    os: [win32]
-
-  '@napi-rs/keyring-win32-ia32-msvc@1.3.0':
-    resolution: {integrity: sha512-sPSqeAFZMGqP1R++M2JTza7GQJJ/TpCo6JU6Vcd4jnebvOaEDs9b7eipakU1PJdSvhpC2yXMCNRk9gXfrhuwHQ==}
-    engines: {node: '>= 10'}
-    cpu: [ia32]
-    os: [win32]
-
-  '@napi-rs/keyring-win32-x64-msvc@1.3.0':
-    resolution: {integrity: sha512-4DnCWXwDc0HRKwyRlG5y0VhKZW2tNRQfKKfyj6IX/KWfDNyq9hn4n+GL1auyDcOO/v8PwnhmYo2+rOOqCkvvOg==}
-    engines: {node: '>= 10'}
-    cpu: [x64]
-    os: [win32]
-
-  '@napi-rs/keyring@1.3.0':
-    resolution: {integrity: sha512-WrOw/bcXm0f9qHkumlT1QlArXSTWqaY9sunsDpOk+yCCorCKMxvWT/a3xko4EYHVdeZoh00yI2TydXn6eyICDA==}
     engines: {node: '>= 10'}
 
   '@noble/ciphers@1.3.0':
@@ -5477,9 +4811,6 @@ packages:
     resolution: {integrity: sha512-/Nf7TyzTx6S3yRJObOAV7956r8cr2+Oj8AC5dt8wSP3BQAoeX58NoHyCU8P8zGkNXStjTSi6fzO6F0pBdcYbEg==}
     engines: {node: '>= 0.8'}
 
-  call-me-maybe@1.0.2:
-    resolution: {integrity: sha512-HpX65o1Hnr9HH25ojC1YGs7HCQLq0GCOibSaWER0eNpgJ/Z1MZv2mTc7+xh6WOPxbRVcmgbv4hGU+uSQ/2xFZQ==}
-
   camelcase@6.3.0:
     resolution: {integrity: sha512-Gmy6FhYlCY7uOElZUSbxo2UCDH8owEk996gkbrpsgGtrJLM3J7jGxl9Ic7Qwwj4ivOE5AWZWRMecDdF7hqGjFA==}
     engines: {node: '>=10'}
@@ -5786,9 +5117,6 @@ packages:
 
   es-module-lexer@2.3.2:
     resolution: {integrity: sha512-poHGpORABojJJucnV9KbOavETW8lBVnphkW77ER5/BQ5Fz7oXSoCNek7IH3vR5nRjdsEz926ibFYX8KtLQmdyw==}
-
-  es6-promise@3.3.1:
-    resolution: {integrity: sha512-SOp9Phqvqn7jtEUxPWdWfWoLmyt2VaJ6MpvP9Comy1MceMXqE6bxvaTu4iaxpYYPzhny28Lc+M87/c2cPK6lDg==}
 
   escalade@3.2.0:
     resolution: {integrity: sha512-WUj2qlxaQtO4g6Pq5c29GTcWGDyd8itL8zTlipgECz3JesAiiOKotd8JU6otB3PACgG6xkJUyVhboMS+bje/jA==}
@@ -6164,9 +5492,6 @@ packages:
     resolution: {integrity: sha512-Fct9BhHNYUb/EcfCK9v/+17thDSkIveUASWpUeACQ2mOiCDKrJfjMb2yQLHSYzobH++NWmt3ioJN8tfPvIxb3A==}
     engines: {node: '>=6.0.0'}
 
-  fast-safe-stringify@2.1.1:
-    resolution: {integrity: sha512-W+KJc2dmILlPplD/H4K9l9LcAHAfPtP6BY84uVLXQ6Evcz9Lcg33Y2z1IVblT6xdY54PXYVHEv+0Wpq8Io6zkA==}
-
   fast-uri@3.1.9:
     resolution: {integrity: sha512-hS/0Wt3Ya043oKXs0sIxrMpKQITXhMLIrVAKKXi4gozGC9v7YRWVnXIZzjNPTO02M9BdxLCWqK1yRXgNziVyJQ==}
 
@@ -6363,9 +5688,6 @@ packages:
     resolution: {integrity: sha512-4FbRdAX+bSdmo4AUFuS0WNiPz8NgFt+r8ThgNWmlrjQjt1Q7ZR9+zTlce2859x4KSXrwIsaeTqDoKQmtP8pLmQ==}
     engines: {node: '>= 0.8'}
 
-  http2-client@1.3.5:
-    resolution: {integrity: sha512-EC2utToWl4RKfs5zd36Mxq7nzHHBuomZboI0yYL6Y0RmBgT7Sgkq4rQ0ezFTYoIsSs7Tm9SJe+o2FcAg6GBhGA==}
-
   https-proxy-agent@7.0.6:
     resolution: {integrity: sha512-vK9P5/iUfdl95AI+JVyUuIcVtd4ofvtrOr3HNtM2yxC9bnMbEdp3x01OhQNnjb8IJYi38VlTE3mBXwcfvywuSw==}
     engines: {node: '>= 14'}
@@ -6529,10 +5851,6 @@ packages:
   kleur@3.0.3:
     resolution: {integrity: sha512-eTIzlVOSUR+JxdDFepEYcBMtZ9Qqdef+rnzWdRZuMbOywu5tO2w2N7rqjoANZ5k9vywhL6Br1VRjUIgTQx4E8w==}
     engines: {node: '>=6'}
-
-  koffi@3.4.0:
-    resolution: {integrity: sha512-JwFEg0UpPTphr2maaMcpOMAHGg84M5TFhfzMOY5t1JDwwU+erwSm6eLFhhxVELI3yr1F0g3j2BP7zi0L+1rp3Q==}
-    deprecated: Memory leak, use later version
 
   lan-network@0.2.1:
     resolution: {integrity: sha512-ONPnazC96VKDntab9j9JKwIWhZ4ZUceB4A9Epu4Ssg0hYFmtHZSeQ+n15nIwTFmcBUKtExOer8WTJ4GF9MO64A==}
@@ -7192,28 +6510,12 @@ packages:
     resolution: {integrity: sha512-NMPBRMJgiQHjbd8phG3Vebdx4kZ1H121rbl5IkMqeOsahptB9BKo/d7oJ3zTXqTgagn2bWlNSXkh0QUGM31RYg==}
     engines: {node: '>=18'}
 
-  node-fetch-h2@2.3.0:
-    resolution: {integrity: sha512-ofRW94Ab0T4AOh5Fk8t0h8OBWrmjb0SSB20xh1H8YnPV9EJ+f5AMoYSUQ2zgJ4Iq2HAK0I2l5/Nequ8YzFS3Hg==}
-    engines: {node: 4.x || >=6.0.0}
-
-  node-fetch@2.7.0:
-    resolution: {integrity: sha512-c4FRfUm/dbcWZ7U+1Wq0AwCyFL+3nt2bEw05wfxSz+DWpWsitgmSgYmy2dQdWyKC1694ELPqMs/YzUSNozLt8A==}
-    engines: {node: 4.x || >=6.0.0}
-    peerDependencies:
-      encoding: ^0.1.0
-    peerDependenciesMeta:
-      encoding:
-        optional: true
-
   node-forge@1.4.4:
     resolution: {integrity: sha512-T6VRRpF3+czIGcXW/LOeoD7Ej28d8CF1UMEAbJyJRUtYMvyXAgxUPW2kbUibumvV9LiUQAznJOFyeYclzSJMMg==}
     engines: {node: '>= 6.13.0'}
 
   node-int64@0.4.0:
     resolution: {integrity: sha512-O5lz91xSOeoXP6DulyHfllpq+Eg00MWitZIbtPfoSEvqIHdl5gfcY6hYzDWnj0qD5tz52PI08u9qUvSVeUBeHw==}
-
-  node-readfiles@0.2.0:
-    resolution: {integrity: sha512-SU00ZarexNlE4Rjdm83vglt5Y9yiQ+XI1XpflWlb7q7UTN1JUItm69xMeiQCTxtTfnzt+83T8Cx+vI2ED++VDA==}
 
   node-releases@2.0.66:
     resolution: {integrity: sha512-uSMWN9/XtWzxaE0d9ZNHe00Hda6028AXH3WRjTsK71neiPCSeL5nGSD9MXTQX/6Qx0k7Op1AyyinmIUw9fBzrg==}
@@ -7232,22 +6534,6 @@ packages:
 
   nullthrows@1.1.1:
     resolution: {integrity: sha512-2vPPEi+Z7WqML2jZYddDIfy5Dqb0r2fze2zTxNNknZaFpVHU3mFB3R+DWeJWGVx0ecvttSGlJTI+WG+8Z4cDWw==}
-
-  oas-kit-common@1.0.8:
-    resolution: {integrity: sha512-pJTS2+T0oGIwgjGpw7sIRU8RQMcUoKCDWFLdBqKB2BNmGpbBMH2sdqAaOXUg8OzonZHU0L7vfJu1mJFEiYDWOQ==}
-
-  oas-linter@3.2.2:
-    resolution: {integrity: sha512-KEGjPDVoU5K6swgo9hJVA/qYGlwfbFx+Kg2QB/kd7rzV5N8N5Mg6PlsoCMohVnQmo+pzJap/F610qTodKzecGQ==}
-
-  oas-resolver@2.5.6:
-    resolution: {integrity: sha512-Yx5PWQNZomfEhPPOphFbZKi9W93CocQj18NlD2Pa4GWZzdZpSJvYwoiuurRI7m3SpcChrnO08hkuQDL3FGsVFQ==}
-    hasBin: true
-
-  oas-schema-walker@1.1.5:
-    resolution: {integrity: sha512-2yucenq1a9YPmeNExoUa9Qwrt9RFkjqaMAA1X+U7sbb0AqBeTIdMHky9SQQ6iN94bO5NW0W4TRYXerG+BdAvAQ==}
-
-  oas-validator@5.0.8:
-    resolution: {integrity: sha512-cu20/HE5N5HKqVygs3dt94eYJfBi0TsZvPVXDhbXQHiEityDN+RROTleefoKRKKJ9dFAF2JBkDHgvWj0sjKGmw==}
 
   ob1@0.87.1:
     resolution: {integrity: sha512-i8iA8uij0g1YQzS8uOJPSRCgwDjO9warIHUAu1Fqj877Wc3wlfxDYBioYWgKTBF2+URVJttyDWSEpmd99nlvtQ==}
@@ -7661,9 +6947,6 @@ packages:
     resolution: {integrity: sha512-8Xk9zRovBNDzIO3xRi036QFgijIZKeIPjQJ5VhgxV8nxkxDP5GlE5se71G1I4TnUTojbCtmfKzXpioxlDhHJvg==}
     engines: {node: '>= 20.0.0'}
 
-  reftools@1.1.9:
-    resolution: {integrity: sha512-OVede/NQE13xBQ+ob5CKd5KyeJYU2YInb1bmV4nRoOfquZPkAkxuOXicSe1PvqIuZZ4kD13sPKBbR7UFDmli6w==}
-
   regenerate-unicode-properties@10.3.0:
     resolution: {integrity: sha512-9ns8odR8e9q3otKeHj3DE80jZYKg6zVeZKE+zQmRKXFoVUcuiTGeO6iusDhPRoIQQPVPRvH+SfBhrTud4eczuw==}
     engines: {node: '>=4'}
@@ -7846,24 +7129,6 @@ packages:
     resolution: {integrity: sha512-imjLsVHgPuWhvpU3P+zOekvMYqnel7QmKsFC4Sn0fCuAvaaalBsxwKEsrU8Ko5BdFnZA6Go/8a0RzahS634UgA==}
     engines: {node: '>=20'}
 
-  should-equal@2.0.0:
-    resolution: {integrity: sha512-ZP36TMrK9euEuWQYBig9W55WPC7uo37qzAEmbjHz4gfyuXrEUgF8cUvQVO+w+d3OMfPvSRQJ22lSm8MQJ43LTA==}
-
-  should-format@3.0.3:
-    resolution: {integrity: sha512-hZ58adtulAk0gKtua7QxevgUaXTTXxIi8t41L3zo9AHvjXO1/7sdLECuHeIN2SRtYXpNkmhoUP2pdeWgricQ+Q==}
-
-  should-type-adaptors@1.1.0:
-    resolution: {integrity: sha512-JA4hdoLnN+kebEp2Vs8eBe9g7uy0zbRo+RMcU0EsNy+R+k049Ki+N5tT5Jagst2g7EAja+euFuoXFCa8vIklfA==}
-
-  should-type@1.4.0:
-    resolution: {integrity: sha512-MdAsTu3n25yDbIe1NeN69G4n6mUnJGtSJHygX3+oN0ZbO3DTiATnf7XnYJdGT42JCXurTb1JI0qOBR65shvhPQ==}
-
-  should-util@1.0.1:
-    resolution: {integrity: sha512-oXF8tfxx5cDk8r2kYqlkUJzZpDBqVY/II2WhvU0n9Y3XYvAYRmeaf1PvvIvTgPnv4KJ+ES5M0PyDq5Jp+Ygy2g==}
-
-  should@13.2.3:
-    resolution: {integrity: sha512-ggLesLtu2xp+ZxI+ysJTmNjh2U0TsC+rQ/pfED9bUZZ4DKefP27D+7YJVVTvKsmjLpIi9jAa7itwDGkDDmt1GQ==}
-
   signal-exit@3.0.7:
     resolution: {integrity: sha512-wnD2ZE+l+SPC/uoS0vXeE9L1+0wuaMqKlfz9AMUo38JsyLSBWSFcHR1Rri62LZc12vLr1gb3jl7iwQhgwpAbGQ==}
 
@@ -7986,10 +7251,6 @@ packages:
     resolution: {integrity: sha512-ot0WnXS9fgdkgIcePe6RHNk1WA8+muPa6cSjeR3V8K27q9BB1rTE3R1p7Hv0z1ZyAc8s6Vvv8DIyWf681MAt0w==}
     engines: {node: '>= 0.4'}
 
-  swagger2openapi@7.0.8:
-    resolution: {integrity: sha512-upi/0ZGkYgEcLeGieoz8gT74oWHA0E7JivX7aN9mAf+Tc7BQoRBvnIGHoPDw+f9TXTW4s6kGYCZJtauP6OYp7g==}
-    hasBin: true
-
   tailwind-merge@3.6.0:
     resolution: {integrity: sha512-uxL7qAVQriqRQPAyK3pj66VqskWqoZ37PW94jwOTwNfq/z9oyu1V+eqrZqtR2+fCiXdYOZe/Modt8GtvqNzu+w==}
 
@@ -8064,16 +7325,9 @@ packages:
     resolution: {integrity: sha512-FTxc8u8Kl2tz0Lat1u8ksvcy8bwHRyEMawwTWybo51JqaC6O7SvfuhAKg+Ld6VqyIe2QRJBzY9HA7y2WyFRT2w==}
     engines: {node: '>=16'}
 
-  tr46@0.0.3:
-    resolution: {integrity: sha512-N3WMsuqV66lT30CrXNbEjx4GEwlow3v6rr4mCcv6prnfwhS01rkgyFdjPNBYd9br7LpXV1+Emh01fHnq2Gdgrw==}
-
   tr46@7.0.0:
     resolution: {integrity: sha512-BcDSDW+SIGWVOns1Zm6Yg91q9AEj7eaID0QDY9oIqJD1A8dscNwMcl9Sms2DeuWCNov1X0/oXanHGYQBSLwZsg==}
     engines: {node: ^22.14.0 || >=24.0.0}
-
-  transcribe-cpp@0.4.1:
-    resolution: {integrity: sha512-6+cemagaGsOC8X3XWPCn7Ek+jjwyH2/NdTyBcEH7FtFjC3Ciyih2Xx6/GSRirZolxmxENtbvfwu1WV5RzutgCw==}
-    engines: {node: '>=22'}
 
   trim-lines@3.0.1:
     resolution: {integrity: sha512-kRj8B+YHZCc9kQYdWfJB2/oUl9rA99qbowYYBtr4ui4mZyAQ2JpvVBd/6U2YloATfqBhBTSMhTpgBHtU0Mf3Rg==}
@@ -8386,9 +7640,6 @@ packages:
   web-namespaces@2.0.1:
     resolution: {integrity: sha512-bKr1DkiNa2krS7qxNtdrtHAmzuYGFQLiQ13TsorsdT6ULTkPLKuu5+GsFpDlg6JFjUTwX2DyhMPG2be8uPrqsQ==}
 
-  webidl-conversions@3.0.1:
-    resolution: {integrity: sha512-2JAn3z8AR6rjK8Sm8orRC0h/bcl/DqL7tRPdGZ4I1CjdF+EaMLmYxBHyXuKL849eucPFhvBoxMsflfOb8kxaeQ==}
-
   webidl-conversions@8.0.1:
     resolution: {integrity: sha512-BMhLD/Sw+GbJC21C/UgyaZX41nPt8bUTg+jWyDeg7e7YN4xOM05YPSIXceACnXVtqyEw/LMClUQMtMZ+PGGpqQ==}
     engines: {node: '>=20'}
@@ -8406,9 +7657,6 @@ packages:
   whatwg-url@17.3.0:
     resolution: {integrity: sha512-KwOAJrpf+GTgBvcBQJcP38sMF0DsQKdwtG+TxM2pW44P6E5k0hDbWrDmyuJDIF0Uef0aQq0ZoJs+5oI+k8ddhg==}
     engines: {node: ^22.14.0 || >=24.0.0}
-
-  whatwg-url@5.0.0:
-    resolution: {integrity: sha512-saE57nupxk6v3HY35+jzBwYa0rKSy0XR8JSxZPwgLr7ys0IBzhGviA1/TUGJLmSVqs8pb9AnvICXEuOHLprYTw==}
 
   which@2.0.2:
     resolution: {integrity: sha512-BLI3Tl1TW3Pvl70l3yq3Y64i+awpwXqsGBYWkkqMtnbXgrMD+yj7rhW0kuEDxzJaYXGjEW5ogapKNMEKNMjibA==}
@@ -8489,10 +7737,6 @@ packages:
 
   yallist@3.1.1:
     resolution: {integrity: sha512-a4UGQaWPH59mOXUYnAG2ewncQS4i4F43Tv3JoAM+s2VDAmS9NsK8GpDMLrCHPksFT7h3K6TOoUNn2pb7RoXx4g==}
-
-  yaml@1.10.3:
-    resolution: {integrity: sha512-vIYeF1u3CjlhAFekPPAk2h/Kv4T3mAkMox5OymRiJQB0spDP10LHvt+K7G9Ny6NuuMAb25/6n1qyUjAcGNf/AA==}
-    engines: {node: '>= 6'}
 
   yaml@2.9.1:
     resolution: {integrity: sha512-3NxN8+78OdzbT7C/WjGsyfPAtJaN3FNDsWxv7Y7mcDsT/oOmgW8BpyQQFFBnvZE3j9Y2Sdz1ULFLezL7Eb2yFw==}
@@ -9254,14 +8498,6 @@ snapshots:
       '@effect/platform-node': 4.1.2(effect@4.1.3)(redis@6.4.0)
       effect: 4.1.3
 
-  '@effect/openapi-generator@4.1.2(@effect/platform-node@4.1.2(effect@4.1.3)(redis@6.4.0))(effect@4.1.3)':
-    dependencies:
-      '@effect/platform-node': 4.1.2(effect@4.1.3)(redis@6.4.0)
-      effect: 4.1.3
-      swagger2openapi: 7.0.8
-    transitivePeerDependencies:
-      - encoding
-
   '@effect/platform-node-shared@4.1.2(patch_hash=06952843c6f431ca83c78762fd18d23cda76883801049ee311feced2438ecf14)(effect@4.1.3)':
     dependencies:
       '@types/ws': 8.18.2
@@ -9370,7 +8606,7 @@ snapshots:
   '@effect/vitest@4.1.2(patch_hash=299510b71c36537a832a67e9d160a5f112a5f326a29e95c41cb45fc8234e47c7)(@tsc-rs/typescript@0.8.0)(@types/node@24.12.4)(effect@4.1.3)(jiti@2.7.0)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.4.0))(playwright@1.65.1)(terser@5.51.4)(vitest@5.1.2)(yaml@2.9.1)':
     dependencies:
       effect: 4.1.3
-      vite-plus: 1.4.0(@tsc-rs/typescript@0.8.0)(@types/node@24.12.4)(@vitest/ui@5.0.5)(jiti@2.7.0)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.4.0))(playwright@1.65.1)(terser@5.51.4)(yaml@2.9.1)
+      vite-plus: 1.4.0(@tsc-rs/typescript@0.8.0)(@types/node@24.12.4)(jiti@2.7.0)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.4.0))(playwright@1.65.1)(terser@5.51.4)(yaml@2.9.1)
       vitest: 5.1.2(@types/node@24.12.4)(@vitest/browser-playwright@5.1.2)(@vitest/ui@5.1.2)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.4.0))(vite@8.4.0(@types/node@24.12.4)(jiti@2.7.0)(terser@5.51.4)(yaml@2.9.1))
     transitivePeerDependencies:
       - '@arethetypeswrong/core'
@@ -9444,8 +8680,6 @@ snapshots:
   '@exodus/bytes@1.16.0(@noble/hashes@2.4.0)':
     optionalDependencies:
       '@noble/hashes': 2.4.0
-
-  '@exodus/schemasafe@1.3.0': {}
 
   '@expo-google-fonts/material-symbols@0.4.55': {}
 
@@ -10025,66 +9259,6 @@ snapshots:
       '@jridgewell/resolve-uri': 3.1.3
       '@jridgewell/sourcemap-codec': 1.6.0
 
-  '@koromix/koffi-android-arm64@3.4.0':
-    optional: true
-
-  '@koromix/koffi-android-x64@3.4.0':
-    optional: true
-
-  '@koromix/koffi-darwin-arm64@3.4.0':
-    optional: true
-
-  '@koromix/koffi-darwin-x64@3.4.0':
-    optional: true
-
-  '@koromix/koffi-freebsd-arm64@3.4.0':
-    optional: true
-
-  '@koromix/koffi-freebsd-ia32@3.4.0':
-    optional: true
-
-  '@koromix/koffi-freebsd-x64@3.4.0':
-    optional: true
-
-  '@koromix/koffi-linux-arm64@3.4.0':
-    optional: true
-
-  '@koromix/koffi-linux-arm@3.4.0':
-    optional: true
-
-  '@koromix/koffi-linux-ia32@3.4.0':
-    optional: true
-
-  '@koromix/koffi-linux-loong64@3.4.0':
-    optional: true
-
-  '@koromix/koffi-linux-ppc64@3.4.0':
-    optional: true
-
-  '@koromix/koffi-linux-riscv64@3.4.0':
-    optional: true
-
-  '@koromix/koffi-linux-x64@3.4.0':
-    optional: true
-
-  '@koromix/koffi-openbsd-arm64@3.4.0':
-    optional: true
-
-  '@koromix/koffi-openbsd-ia32@3.4.0':
-    optional: true
-
-  '@koromix/koffi-openbsd-x64@3.4.0':
-    optional: true
-
-  '@koromix/koffi-win32-arm64@3.4.0':
-    optional: true
-
-  '@koromix/koffi-win32-ia32@3.4.0':
-    optional: true
-
-  '@koromix/koffi-win32-x64@3.4.0':
-    optional: true
-
   '@legendapp/list@3.3.5(patch_hash=3e38d0e1b8ac2dc688c169a95ccdcab115954345c4fec8e7e38936af65e31ead)(react-dom@19.3.0(react@19.3.0))(react-native@0.88.0(@babel/core@7.29.16(supports-color@8.1.1))(@react-native/metro-config@0.88.0(@babel/core@7.29.16(supports-color@8.1.1))(supports-color@8.1.1))(@types/react@19.3.3)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)':
     dependencies:
       react: 19.3.0
@@ -10163,57 +9337,6 @@ snapshots:
       '@napi-rs/canvas-win32-arm64-msvc': 1.2.1
       '@napi-rs/canvas-win32-x64-msvc': 1.2.1
     optional: true
-
-  '@napi-rs/keyring-darwin-arm64@1.3.0':
-    optional: true
-
-  '@napi-rs/keyring-darwin-x64@1.3.0':
-    optional: true
-
-  '@napi-rs/keyring-freebsd-x64@1.3.0':
-    optional: true
-
-  '@napi-rs/keyring-linux-arm-gnueabihf@1.3.0':
-    optional: true
-
-  '@napi-rs/keyring-linux-arm64-gnu@1.3.0':
-    optional: true
-
-  '@napi-rs/keyring-linux-arm64-musl@1.3.0':
-    optional: true
-
-  '@napi-rs/keyring-linux-riscv64-gnu@1.3.0':
-    optional: true
-
-  '@napi-rs/keyring-linux-x64-gnu@1.3.0':
-    optional: true
-
-  '@napi-rs/keyring-linux-x64-musl@1.3.0':
-    optional: true
-
-  '@napi-rs/keyring-win32-arm64-msvc@1.3.0':
-    optional: true
-
-  '@napi-rs/keyring-win32-ia32-msvc@1.3.0':
-    optional: true
-
-  '@napi-rs/keyring-win32-x64-msvc@1.3.0':
-    optional: true
-
-  '@napi-rs/keyring@1.3.0':
-    optionalDependencies:
-      '@napi-rs/keyring-darwin-arm64': 1.3.0
-      '@napi-rs/keyring-darwin-x64': 1.3.0
-      '@napi-rs/keyring-freebsd-x64': 1.3.0
-      '@napi-rs/keyring-linux-arm-gnueabihf': 1.3.0
-      '@napi-rs/keyring-linux-arm64-gnu': 1.3.0
-      '@napi-rs/keyring-linux-arm64-musl': 1.3.0
-      '@napi-rs/keyring-linux-riscv64-gnu': 1.3.0
-      '@napi-rs/keyring-linux-x64-gnu': 1.3.0
-      '@napi-rs/keyring-linux-x64-musl': 1.3.0
-      '@napi-rs/keyring-win32-arm64-msvc': 1.3.0
-      '@napi-rs/keyring-win32-ia32-msvc': 1.3.0
-      '@napi-rs/keyring-win32-x64-msvc': 1.3.0
 
   '@noble/ciphers@1.3.0': {}
 
@@ -11758,8 +10881,6 @@ snapshots:
 
   bytes@3.1.2: {}
 
-  call-me-maybe@1.0.2: {}
-
   camelcase@6.3.0: {}
 
   caniuse-lite@1.0.30001829: {}
@@ -12040,8 +11161,6 @@ snapshots:
   es-errors@1.3.0: {}
 
   es-module-lexer@2.3.2: {}
-
-  es6-promise@3.3.1: {}
 
   escalade@3.2.0: {}
 
@@ -12461,8 +11580,6 @@ snapshots:
 
   fast-equals@5.4.6: {}
 
-  fast-safe-stringify@2.1.1: {}
-
   fast-uri@3.1.9: {}
 
   fb-dotslash@0.5.8: {}
@@ -12754,8 +11871,6 @@ snapshots:
       statuses: 2.0.2
       toidentifier: 1.0.1
 
-  http2-client@1.3.5: {}
-
   https-proxy-agent@7.0.6(supports-color@8.1.1):
     dependencies:
       agent-base: 7.1.4
@@ -12957,29 +12072,6 @@ snapshots:
       commander: 15.1.0
 
   kleur@3.0.3: {}
-
-  koffi@3.4.0:
-    optionalDependencies:
-      '@koromix/koffi-android-arm64': 3.4.0
-      '@koromix/koffi-android-x64': 3.4.0
-      '@koromix/koffi-darwin-arm64': 3.4.0
-      '@koromix/koffi-darwin-x64': 3.4.0
-      '@koromix/koffi-freebsd-arm64': 3.4.0
-      '@koromix/koffi-freebsd-ia32': 3.4.0
-      '@koromix/koffi-freebsd-x64': 3.4.0
-      '@koromix/koffi-linux-arm': 3.4.0
-      '@koromix/koffi-linux-arm64': 3.4.0
-      '@koromix/koffi-linux-ia32': 3.4.0
-      '@koromix/koffi-linux-loong64': 3.4.0
-      '@koromix/koffi-linux-ppc64': 3.4.0
-      '@koromix/koffi-linux-riscv64': 3.4.0
-      '@koromix/koffi-linux-x64': 3.4.0
-      '@koromix/koffi-openbsd-arm64': 3.4.0
-      '@koromix/koffi-openbsd-ia32': 3.4.0
-      '@koromix/koffi-openbsd-x64': 3.4.0
-      '@koromix/koffi-win32-arm64': 3.4.0
-      '@koromix/koffi-win32-ia32': 3.4.0
-      '@koromix/koffi-win32-x64': 3.4.0
 
   lan-network@0.2.1: {}
 
@@ -14003,21 +13095,9 @@ snapshots:
     dependencies:
       content-type: 2.1.0
 
-  node-fetch-h2@2.3.0:
-    dependencies:
-      http2-client: 1.3.5
-
-  node-fetch@2.7.0:
-    dependencies:
-      whatwg-url: 5.0.0
-
   node-forge@1.4.4: {}
 
   node-int64@0.4.0: {}
-
-  node-readfiles@0.2.0:
-    dependencies:
-      es6-promise: 3.3.1
 
   node-releases@2.0.66: {}
 
@@ -14047,37 +13127,6 @@ snapshots:
       boolbase: 1.0.0
 
   nullthrows@1.1.1: {}
-
-  oas-kit-common@1.0.8:
-    dependencies:
-      fast-safe-stringify: 2.1.1
-
-  oas-linter@3.2.2:
-    dependencies:
-      '@exodus/schemasafe': 1.3.0
-      should: 13.2.3
-      yaml: 1.10.3
-
-  oas-resolver@2.5.6:
-    dependencies:
-      node-fetch-h2: 2.3.0
-      oas-kit-common: 1.0.8
-      reftools: 1.1.9
-      yaml: 1.10.3
-      yargs: 17.7.3
-
-  oas-schema-walker@1.1.5: {}
-
-  oas-validator@5.0.8:
-    dependencies:
-      call-me-maybe: 1.0.2
-      oas-kit-common: 1.0.8
-      oas-linter: 3.2.2
-      oas-resolver: 2.5.6
-      oas-schema-walker: 1.1.5
-      reftools: 1.1.9
-      should: 13.2.3
-      yaml: 1.10.3
 
   ob1@0.87.1:
     dependencies:
@@ -14175,31 +13224,6 @@ snapshots:
       '@oxfmt/binding-win32-x64-msvc': 0.74.0
       vite-plus: 1.4.0(@tsc-rs/typescript@0.8.0)(@types/node@24.12.4)(@vitest/ui@5.0.5)(jiti@2.7.0)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@1.8.0))(playwright@1.65.1)(terser@5.51.4)(yaml@2.9.1)
 
-  oxfmt@0.74.0(vite-plus@1.4.0(@tsc-rs/typescript@0.8.0)(@types/node@24.12.4)(@vitest/ui@5.0.5)(jiti@2.7.0)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.4.0))(playwright@1.65.1)(terser@5.51.4)(yaml@2.9.1)):
-    dependencies:
-      tinypool: 2.2.0
-    optionalDependencies:
-      '@oxfmt/binding-android-arm-eabi': 0.74.0
-      '@oxfmt/binding-android-arm64': 0.74.0
-      '@oxfmt/binding-darwin-arm64': 0.74.0
-      '@oxfmt/binding-darwin-x64': 0.74.0
-      '@oxfmt/binding-freebsd-x64': 0.74.0
-      '@oxfmt/binding-linux-arm-gnueabihf': 0.74.0
-      '@oxfmt/binding-linux-arm-musleabihf': 0.74.0
-      '@oxfmt/binding-linux-arm64-gnu': 0.74.0
-      '@oxfmt/binding-linux-arm64-musl': 0.74.0
-      '@oxfmt/binding-linux-ppc64-gnu': 0.74.0
-      '@oxfmt/binding-linux-riscv64-gnu': 0.74.0
-      '@oxfmt/binding-linux-riscv64-musl': 0.74.0
-      '@oxfmt/binding-linux-s390x-gnu': 0.74.0
-      '@oxfmt/binding-linux-x64-gnu': 0.74.0
-      '@oxfmt/binding-linux-x64-musl': 0.74.0
-      '@oxfmt/binding-openharmony-arm64': 0.74.0
-      '@oxfmt/binding-win32-arm64-msvc': 0.74.0
-      '@oxfmt/binding-win32-ia32-msvc': 0.74.0
-      '@oxfmt/binding-win32-x64-msvc': 0.74.0
-      vite-plus: 1.4.0(@tsc-rs/typescript@0.8.0)(@types/node@24.12.4)(@vitest/ui@5.0.5)(jiti@2.7.0)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.4.0))(playwright@1.65.1)(terser@5.51.4)(yaml@2.9.1)
-
   oxfmt@0.74.0(vite-plus@1.4.0(@tsc-rs/typescript@0.8.0)(@types/node@24.12.4)(jiti@2.7.0)(jsdom@30.1.3(@noble/hashes@2.4.0))(playwright@1.65.1)(terser@5.51.4)(yaml@2.9.1)):
     dependencies:
       tinypool: 2.2.0
@@ -14250,6 +13274,31 @@ snapshots:
       '@oxfmt/binding-win32-x64-msvc': 0.74.0
       vite-plus: 1.4.0(@tsc-rs/typescript@0.8.0)(@types/node@24.12.4)(jiti@2.7.0)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@1.8.0))(playwright@1.65.1)(terser@5.51.4)(yaml@2.9.1)
 
+  oxfmt@0.74.0(vite-plus@1.4.0(@tsc-rs/typescript@0.8.0)(@types/node@24.12.4)(jiti@2.7.0)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.4.0))(playwright@1.65.1)(terser@5.51.4)(yaml@2.9.1)):
+    dependencies:
+      tinypool: 2.2.0
+    optionalDependencies:
+      '@oxfmt/binding-android-arm-eabi': 0.74.0
+      '@oxfmt/binding-android-arm64': 0.74.0
+      '@oxfmt/binding-darwin-arm64': 0.74.0
+      '@oxfmt/binding-darwin-x64': 0.74.0
+      '@oxfmt/binding-freebsd-x64': 0.74.0
+      '@oxfmt/binding-linux-arm-gnueabihf': 0.74.0
+      '@oxfmt/binding-linux-arm-musleabihf': 0.74.0
+      '@oxfmt/binding-linux-arm64-gnu': 0.74.0
+      '@oxfmt/binding-linux-arm64-musl': 0.74.0
+      '@oxfmt/binding-linux-ppc64-gnu': 0.74.0
+      '@oxfmt/binding-linux-riscv64-gnu': 0.74.0
+      '@oxfmt/binding-linux-riscv64-musl': 0.74.0
+      '@oxfmt/binding-linux-s390x-gnu': 0.74.0
+      '@oxfmt/binding-linux-x64-gnu': 0.74.0
+      '@oxfmt/binding-linux-x64-musl': 0.74.0
+      '@oxfmt/binding-openharmony-arm64': 0.74.0
+      '@oxfmt/binding-win32-arm64-msvc': 0.74.0
+      '@oxfmt/binding-win32-ia32-msvc': 0.74.0
+      '@oxfmt/binding-win32-x64-msvc': 0.74.0
+      vite-plus: 1.4.0(@tsc-rs/typescript@0.8.0)(@types/node@24.12.4)(jiti@2.7.0)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.4.0))(playwright@1.65.1)(terser@5.51.4)(yaml@2.9.1)
+
   oxlint-tsgolint@7.0.2004:
     optionalDependencies:
       '@oxlint-tsgolint/darwin-arm64': 7.0.2004
@@ -14282,30 +13331,6 @@ snapshots:
       '@oxlint/binding-win32-x64-msvc': 1.89.0
       oxlint-tsgolint: 7.0.2004
       vite-plus: 1.4.0(@tsc-rs/typescript@0.8.0)(@types/node@24.12.4)(@vitest/ui@5.0.5)(jiti@2.7.0)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@1.8.0))(playwright@1.65.1)(terser@5.51.4)(yaml@2.9.1)
-
-  oxlint@1.89.0(oxlint-tsgolint@7.0.2004)(vite-plus@1.4.0(@tsc-rs/typescript@0.8.0)(@types/node@24.12.4)(@vitest/ui@5.0.5)(jiti@2.7.0)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.4.0))(playwright@1.65.1)(terser@5.51.4)(yaml@2.9.1)):
-    optionalDependencies:
-      '@oxlint/binding-android-arm-eabi': 1.89.0
-      '@oxlint/binding-android-arm64': 1.89.0
-      '@oxlint/binding-darwin-arm64': 1.89.0
-      '@oxlint/binding-darwin-x64': 1.89.0
-      '@oxlint/binding-freebsd-x64': 1.89.0
-      '@oxlint/binding-linux-arm-gnueabihf': 1.89.0
-      '@oxlint/binding-linux-arm-musleabihf': 1.89.0
-      '@oxlint/binding-linux-arm64-gnu': 1.89.0
-      '@oxlint/binding-linux-arm64-musl': 1.89.0
-      '@oxlint/binding-linux-ppc64-gnu': 1.89.0
-      '@oxlint/binding-linux-riscv64-gnu': 1.89.0
-      '@oxlint/binding-linux-riscv64-musl': 1.89.0
-      '@oxlint/binding-linux-s390x-gnu': 1.89.0
-      '@oxlint/binding-linux-x64-gnu': 1.89.0
-      '@oxlint/binding-linux-x64-musl': 1.89.0
-      '@oxlint/binding-openharmony-arm64': 1.89.0
-      '@oxlint/binding-win32-arm64-msvc': 1.89.0
-      '@oxlint/binding-win32-ia32-msvc': 1.89.0
-      '@oxlint/binding-win32-x64-msvc': 1.89.0
-      oxlint-tsgolint: 7.0.2004
-      vite-plus: 1.4.0(@tsc-rs/typescript@0.8.0)(@types/node@24.12.4)(@vitest/ui@5.0.5)(jiti@2.7.0)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.4.0))(playwright@1.65.1)(terser@5.51.4)(yaml@2.9.1)
 
   oxlint@1.89.0(oxlint-tsgolint@7.0.2004)(vite-plus@1.4.0(@tsc-rs/typescript@0.8.0)(@types/node@24.12.4)(jiti@2.7.0)(jsdom@30.1.3(@noble/hashes@2.4.0))(playwright@1.65.1)(terser@5.51.4)(yaml@2.9.1)):
     optionalDependencies:
@@ -14354,6 +13379,30 @@ snapshots:
       '@oxlint/binding-win32-x64-msvc': 1.89.0
       oxlint-tsgolint: 7.0.2004
       vite-plus: 1.4.0(@tsc-rs/typescript@0.8.0)(@types/node@24.12.4)(jiti@2.7.0)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@1.8.0))(playwright@1.65.1)(terser@5.51.4)(yaml@2.9.1)
+
+  oxlint@1.89.0(oxlint-tsgolint@7.0.2004)(vite-plus@1.4.0(@tsc-rs/typescript@0.8.0)(@types/node@24.12.4)(jiti@2.7.0)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.4.0))(playwright@1.65.1)(terser@5.51.4)(yaml@2.9.1)):
+    optionalDependencies:
+      '@oxlint/binding-android-arm-eabi': 1.89.0
+      '@oxlint/binding-android-arm64': 1.89.0
+      '@oxlint/binding-darwin-arm64': 1.89.0
+      '@oxlint/binding-darwin-x64': 1.89.0
+      '@oxlint/binding-freebsd-x64': 1.89.0
+      '@oxlint/binding-linux-arm-gnueabihf': 1.89.0
+      '@oxlint/binding-linux-arm-musleabihf': 1.89.0
+      '@oxlint/binding-linux-arm64-gnu': 1.89.0
+      '@oxlint/binding-linux-arm64-musl': 1.89.0
+      '@oxlint/binding-linux-ppc64-gnu': 1.89.0
+      '@oxlint/binding-linux-riscv64-gnu': 1.89.0
+      '@oxlint/binding-linux-riscv64-musl': 1.89.0
+      '@oxlint/binding-linux-s390x-gnu': 1.89.0
+      '@oxlint/binding-linux-x64-gnu': 1.89.0
+      '@oxlint/binding-linux-x64-musl': 1.89.0
+      '@oxlint/binding-openharmony-arm64': 1.89.0
+      '@oxlint/binding-win32-arm64-msvc': 1.89.0
+      '@oxlint/binding-win32-ia32-msvc': 1.89.0
+      '@oxlint/binding-win32-x64-msvc': 1.89.0
+      oxlint-tsgolint: 7.0.2004
+      vite-plus: 1.4.0(@tsc-rs/typescript@0.8.0)(@types/node@24.12.4)(jiti@2.7.0)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.4.0))(playwright@1.65.1)(terser@5.51.4)(yaml@2.9.1)
 
   pako@1.0.11: {}
 
@@ -14764,8 +13813,6 @@ snapshots:
       - '@node-rs/xxhash'
       - '@opentelemetry/api'
 
-  reftools@1.1.9: {}
-
   regenerate-unicode-properties@10.3.0:
     dependencies:
       regenerate: 1.5.0
@@ -14999,32 +14046,6 @@ snapshots:
       '@shikijs/vscode-textmate': 10.1.0
       '@types/hast': 3.0.5
 
-  should-equal@2.0.0:
-    dependencies:
-      should-type: 1.4.0
-
-  should-format@3.0.3:
-    dependencies:
-      should-type: 1.4.0
-      should-type-adaptors: 1.1.0
-
-  should-type-adaptors@1.1.0:
-    dependencies:
-      should-type: 1.4.0
-      should-util: 1.0.1
-
-  should-type@1.4.0: {}
-
-  should-util@1.0.1: {}
-
-  should@13.2.3:
-    dependencies:
-      should-equal: 2.0.0
-      should-format: 3.0.3
-      should-type: 1.4.0
-      should-type-adaptors: 1.1.0
-      should-util: 1.0.1
-
   signal-exit@3.0.7: {}
 
   simple-plist@1.3.1:
@@ -15142,22 +14163,6 @@ snapshots:
 
   supports-preserve-symlinks-flag@1.0.0: {}
 
-  swagger2openapi@7.0.8:
-    dependencies:
-      call-me-maybe: 1.0.2
-      node-fetch: 2.7.0
-      node-fetch-h2: 2.3.0
-      node-readfiles: 0.2.0
-      oas-kit-common: 1.0.8
-      oas-resolver: 2.5.6
-      oas-schema-walker: 1.1.5
-      oas-validator: 5.0.8
-      reftools: 1.1.9
-      yaml: 1.10.3
-      yargs: 17.7.3
-    transitivePeerDependencies:
-      - encoding
-
   tailwind-merge@3.6.0: {}
 
   tailwindcss@4.3.3: {}
@@ -15215,21 +14220,9 @@ snapshots:
     dependencies:
       tldts: 7.6.2
 
-  tr46@0.0.3: {}
-
   tr46@7.0.0:
     dependencies:
       punycode: 2.3.1
-
-  transcribe-cpp@0.4.1:
-    dependencies:
-      koffi: 3.4.0
-    optionalDependencies:
-      '@transcribe-cpp/darwin-arm64-metal': 0.4.1
-      '@transcribe-cpp/darwin-x64-cpu': 0.4.1
-      '@transcribe-cpp/linux-arm64-cpu-vulkan': 0.4.1
-      '@transcribe-cpp/linux-x64-cpu-vulkan': 0.4.1
-      '@transcribe-cpp/win32-x64-cpu-vulkan': 0.4.1
 
   trim-lines@3.0.1: {}
 
@@ -15423,68 +14416,6 @@ snapshots:
       - vue-tsc
       - yaml
 
-  vite-plus@1.4.0(@tsc-rs/typescript@0.8.0)(@types/node@24.12.4)(@vitest/ui@5.0.5)(jiti@2.7.0)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.4.0))(playwright@1.65.1)(terser@5.51.4)(yaml@2.9.1):
-    dependencies:
-      '@oxc-project/runtime': 0.155.0
-      '@oxc-project/types': 0.155.0
-      '@oxlint/plugins': 1.89.0
-      '@vitest/browser': 5.0.5(@voidzero-dev/vite-plus-core@1.4.0(@tsc-rs/typescript@0.8.0)(@types/node@24.12.4)(jiti@2.7.0)(terser@5.51.4)(yaml@2.9.1))(vitest@5.0.5)
-      '@vitest/browser-preview': 5.0.5(@voidzero-dev/vite-plus-core@1.4.0(@tsc-rs/typescript@0.8.0)(@types/node@24.12.4)(jiti@2.7.0)(terser@5.51.4)(yaml@2.9.1))(vitest@5.0.5)
-      '@vitest/mocker': 5.0.5(@voidzero-dev/vite-plus-core@1.4.0(@tsc-rs/typescript@0.8.0)(@types/node@24.12.4)(jiti@2.7.0)(terser@5.51.4)(yaml@2.9.1))
-      '@vitest/pretty-format': 5.0.5
-      '@vitest/snapshot': 5.0.5
-      '@vitest/spy': 5.0.5
-      '@vitest/utils': 5.0.5
-      oxfmt: 0.74.0(vite-plus@1.4.0(@tsc-rs/typescript@0.8.0)(@types/node@24.12.4)(@vitest/ui@5.0.5)(jiti@2.7.0)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.4.0))(playwright@1.65.1)(terser@5.51.4)(yaml@2.9.1))
-      oxlint: 1.89.0(oxlint-tsgolint@7.0.2004)(vite-plus@1.4.0(@tsc-rs/typescript@0.8.0)(@types/node@24.12.4)(@vitest/ui@5.0.5)(jiti@2.7.0)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.4.0))(playwright@1.65.1)(terser@5.51.4)(yaml@2.9.1))
-      oxlint-tsgolint: 7.0.2004
-      vite: '@voidzero-dev/vite-plus-core@1.4.0(@tsc-rs/typescript@0.8.0)(@types/node@24.12.4)(jiti@2.7.0)(terser@5.51.4)(yaml@2.9.1)'
-      vitest: 5.0.5(@types/node@24.12.4)(@vitest/browser-preview@5.0.5)(@vitest/ui@5.0.5)(@voidzero-dev/vite-plus-core@1.4.0(@tsc-rs/typescript@0.8.0)(@types/node@24.12.4)(jiti@2.7.0)(terser@5.51.4)(yaml@2.9.1))(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.4.0))
-    optionalDependencies:
-      '@voidzero-dev/vite-plus-darwin-arm64': 1.4.0
-      '@voidzero-dev/vite-plus-darwin-x64': 1.4.0
-      '@voidzero-dev/vite-plus-linux-arm64-gnu': 1.4.0
-      '@voidzero-dev/vite-plus-linux-arm64-musl': 1.4.0
-      '@voidzero-dev/vite-plus-linux-x64-gnu': 1.4.0
-      '@voidzero-dev/vite-plus-linux-x64-musl': 1.4.0
-      '@voidzero-dev/vite-plus-win32-arm64-msvc': 1.4.0
-      '@voidzero-dev/vite-plus-win32-x64-msvc': 1.4.0
-      playwright: 1.65.1
-    transitivePeerDependencies:
-      - '@arethetypeswrong/core'
-      - '@astrojs/compiler-rs'
-      - '@edge-runtime/vm'
-      - '@opentelemetry/api'
-      - '@types/node'
-      - '@typescript/native-preview'
-      - '@vitejs/devtools'
-      - '@vitest/coverage-istanbul'
-      - '@vitest/coverage-v8'
-      - '@vitest/ui'
-      - '@volar/typescript'
-      - '@vue/language-core'
-      - bufferutil
-      - esbuild
-      - happy-dom
-      - jiti
-      - jsdom
-      - less
-      - msw
-      - publint
-      - sass
-      - sass-embedded
-      - stylus
-      - sugarss
-      - svelte
-      - terser
-      - tsx
-      - typescript
-      - unplugin-unused
-      - unrun
-      - utf-8-validate
-      - vue-tsc
-      - yaml
-
   vite-plus@1.4.0(@tsc-rs/typescript@0.8.0)(@types/node@24.12.4)(jiti@2.7.0)(jsdom@30.1.3(@noble/hashes@2.4.0))(playwright@1.65.1)(terser@5.51.4)(yaml@2.9.1):
     dependencies:
       '@oxc-project/runtime': 0.155.0
@@ -15609,6 +14540,68 @@ snapshots:
       - vue-tsc
       - yaml
 
+  vite-plus@1.4.0(@tsc-rs/typescript@0.8.0)(@types/node@24.12.4)(jiti@2.7.0)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.4.0))(playwright@1.65.1)(terser@5.51.4)(yaml@2.9.1):
+    dependencies:
+      '@oxc-project/runtime': 0.155.0
+      '@oxc-project/types': 0.155.0
+      '@oxlint/plugins': 1.89.0
+      '@vitest/browser': 5.0.5(@voidzero-dev/vite-plus-core@1.4.0(@tsc-rs/typescript@0.8.0)(@types/node@24.12.4)(jiti@2.7.0)(terser@5.51.4)(yaml@2.9.1))(vitest@5.0.5)
+      '@vitest/browser-preview': 5.0.5(@voidzero-dev/vite-plus-core@1.4.0(@tsc-rs/typescript@0.8.0)(@types/node@24.12.4)(jiti@2.7.0)(terser@5.51.4)(yaml@2.9.1))(vitest@5.0.5)
+      '@vitest/mocker': 5.0.5(@voidzero-dev/vite-plus-core@1.4.0(@tsc-rs/typescript@0.8.0)(@types/node@24.12.4)(jiti@2.7.0)(terser@5.51.4)(yaml@2.9.1))
+      '@vitest/pretty-format': 5.0.5
+      '@vitest/snapshot': 5.0.5
+      '@vitest/spy': 5.0.5
+      '@vitest/utils': 5.0.5
+      oxfmt: 0.74.0(vite-plus@1.4.0(@tsc-rs/typescript@0.8.0)(@types/node@24.12.4)(jiti@2.7.0)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.4.0))(playwright@1.65.1)(terser@5.51.4)(yaml@2.9.1))
+      oxlint: 1.89.0(oxlint-tsgolint@7.0.2004)(vite-plus@1.4.0(@tsc-rs/typescript@0.8.0)(@types/node@24.12.4)(jiti@2.7.0)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.4.0))(playwright@1.65.1)(terser@5.51.4)(yaml@2.9.1))
+      oxlint-tsgolint: 7.0.2004
+      vite: '@voidzero-dev/vite-plus-core@1.4.0(@tsc-rs/typescript@0.8.0)(@types/node@24.12.4)(jiti@2.7.0)(terser@5.51.4)(yaml@2.9.1)'
+      vitest: 5.0.5(@types/node@24.12.4)(@vitest/browser-preview@5.0.5)(@voidzero-dev/vite-plus-core@1.4.0(@tsc-rs/typescript@0.8.0)(@types/node@24.12.4)(jiti@2.7.0)(terser@5.51.4)(yaml@2.9.1))(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.4.0))
+    optionalDependencies:
+      '@voidzero-dev/vite-plus-darwin-arm64': 1.4.0
+      '@voidzero-dev/vite-plus-darwin-x64': 1.4.0
+      '@voidzero-dev/vite-plus-linux-arm64-gnu': 1.4.0
+      '@voidzero-dev/vite-plus-linux-arm64-musl': 1.4.0
+      '@voidzero-dev/vite-plus-linux-x64-gnu': 1.4.0
+      '@voidzero-dev/vite-plus-linux-x64-musl': 1.4.0
+      '@voidzero-dev/vite-plus-win32-arm64-msvc': 1.4.0
+      '@voidzero-dev/vite-plus-win32-x64-msvc': 1.4.0
+      playwright: 1.65.1
+    transitivePeerDependencies:
+      - '@arethetypeswrong/core'
+      - '@astrojs/compiler-rs'
+      - '@edge-runtime/vm'
+      - '@opentelemetry/api'
+      - '@types/node'
+      - '@typescript/native-preview'
+      - '@vitejs/devtools'
+      - '@vitest/coverage-istanbul'
+      - '@vitest/coverage-v8'
+      - '@vitest/ui'
+      - '@volar/typescript'
+      - '@vue/language-core'
+      - bufferutil
+      - esbuild
+      - happy-dom
+      - jiti
+      - jsdom
+      - less
+      - msw
+      - publint
+      - sass
+      - sass-embedded
+      - stylus
+      - sugarss
+      - svelte
+      - terser
+      - tsx
+      - typescript
+      - unplugin-unused
+      - unrun
+      - utf-8-validate
+      - vue-tsc
+      - yaml
+
   vite@8.4.0(@types/node@24.12.4)(jiti@2.7.0)(terser@5.51.4)(yaml@2.9.1):
     dependencies:
       lightningcss: 1.33.0
@@ -15645,30 +14638,6 @@ snapshots:
       '@vitest/browser-preview': 5.0.5(vite@8.4.0(@types/node@24.12.4)(jiti@2.7.0)(terser@5.51.4)(yaml@2.9.1))(vitest@5.0.5)
       '@vitest/ui': 5.0.5(vitest@5.0.5)
       jsdom: 31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@1.8.0)
-    transitivePeerDependencies:
-      - msw
-
-  vitest@5.0.5(@types/node@24.12.4)(@vitest/browser-preview@5.0.5)(@vitest/ui@5.0.5)(@voidzero-dev/vite-plus-core@1.4.0(@tsc-rs/typescript@0.8.0)(@types/node@24.12.4)(jiti@2.7.0)(terser@5.51.4)(yaml@2.9.1))(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.4.0)):
-    dependencies:
-      '@types/chai': 5.2.3
-      '@vitest/mocker': 5.0.5(@voidzero-dev/vite-plus-core@1.4.0(@tsc-rs/typescript@0.8.0)(@types/node@24.12.4)(jiti@2.7.0)(terser@5.51.4)(yaml@2.9.1))
-      chai: 6.3.0
-      es-module-lexer: 2.3.2
-      expect-type: 1.4.0
-      magic-string: 1.4.5
-      obug: 3.0.0
-      picomatch: 4.0.7
-      std-env: 4.3.0
-      tinybench: 6.2.5
-      tinyexec: 1.4.0
-      tinyglobby: 0.2.17
-      vite: '@voidzero-dev/vite-plus-core@1.4.0(@tsc-rs/typescript@0.8.0)(@types/node@24.12.4)(jiti@2.7.0)(terser@5.51.4)(yaml@2.9.1)'
-      why-is-node-running: 3.2.1
-    optionalDependencies:
-      '@types/node': 24.12.4
-      '@vitest/browser-preview': 5.0.5(@voidzero-dev/vite-plus-core@1.4.0(@tsc-rs/typescript@0.8.0)(@types/node@24.12.4)(jiti@2.7.0)(terser@5.51.4)(yaml@2.9.1))(vitest@5.0.5)
-      '@vitest/ui': 5.0.5(vitest@5.0.5)
-      jsdom: 31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.4.0)
     transitivePeerDependencies:
       - msw
 
@@ -15740,6 +14709,29 @@ snapshots:
       '@types/node': 24.12.4
       '@vitest/browser-preview': 5.0.5(@voidzero-dev/vite-plus-core@1.4.0(@tsc-rs/typescript@0.8.0)(@types/node@24.12.4)(jiti@2.7.0)(terser@5.51.4)(yaml@2.9.1))(vitest@5.0.5)
       jsdom: 31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@1.8.0)
+    transitivePeerDependencies:
+      - msw
+
+  vitest@5.0.5(@types/node@24.12.4)(@vitest/browser-preview@5.0.5)(@voidzero-dev/vite-plus-core@1.4.0(@tsc-rs/typescript@0.8.0)(@types/node@24.12.4)(jiti@2.7.0)(terser@5.51.4)(yaml@2.9.1))(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.4.0)):
+    dependencies:
+      '@types/chai': 5.2.3
+      '@vitest/mocker': 5.0.5(@voidzero-dev/vite-plus-core@1.4.0(@tsc-rs/typescript@0.8.0)(@types/node@24.12.4)(jiti@2.7.0)(terser@5.51.4)(yaml@2.9.1))
+      chai: 6.3.0
+      es-module-lexer: 2.3.2
+      expect-type: 1.4.0
+      magic-string: 1.4.5
+      obug: 3.0.0
+      picomatch: 4.0.7
+      std-env: 4.3.0
+      tinybench: 6.2.5
+      tinyexec: 1.4.0
+      tinyglobby: 0.2.17
+      vite: '@voidzero-dev/vite-plus-core@1.4.0(@tsc-rs/typescript@0.8.0)(@types/node@24.12.4)(jiti@2.7.0)(terser@5.51.4)(yaml@2.9.1)'
+      why-is-node-running: 3.2.1
+    optionalDependencies:
+      '@types/node': 24.12.4
+      '@vitest/browser-preview': 5.0.5(@voidzero-dev/vite-plus-core@1.4.0(@tsc-rs/typescript@0.8.0)(@types/node@24.12.4)(jiti@2.7.0)(terser@5.51.4)(yaml@2.9.1))(vitest@5.0.5)
+      jsdom: 31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.4.0)
     transitivePeerDependencies:
       - msw
 
@@ -15831,8 +14823,6 @@ snapshots:
 
   web-namespaces@2.0.1: {}
 
-  webidl-conversions@3.0.1: {}
-
   webidl-conversions@8.0.1: {}
 
   whatwg-fetch@3.6.20: {}
@@ -15857,11 +14847,6 @@ snapshots:
       webidl-conversions: 8.0.1
     transitivePeerDependencies:
       - '@noble/hashes'
-
-  whatwg-url@5.0.0:
-    dependencies:
-      tr46: 0.0.3
-      webidl-conversions: 3.0.1
 
   which@2.0.2:
     dependencies:
@@ -15902,8 +14887,6 @@ snapshots:
   y18n@5.0.8: {}
 
   yallist@3.1.1: {}
-
-  yaml@1.10.3: {}
 
   yaml@2.9.1: {}
 

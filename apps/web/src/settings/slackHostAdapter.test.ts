@@ -35,6 +35,25 @@ const CONFIG = {
 };
 
 describe("createSlackHostPort", () => {
+  it("saves opt-ins with the token-free op and the user token through configure with the saved settings", async () => {
+    const ok = { type: "command_result", reqId: "r", ok: true, value: { slackChannel: { config: CONFIG, linkedUsers: [] } } };
+    const { client, sent } = fakeClient({ slackChannel: true, reply: () => ok });
+    const port = createSlackHostPort(client);
+    const optIns = { members: true, history: true, historyChannelIds: ["C0123456789"], search: false };
+    await port.saveToolOptIns("slack-default", optIns);
+    expect(sent[0]).toEqual({ type: "slack_channel", request: { op: "set_tool_opt_ins", connectionId: "slack-default", toolOptIns: optIns } });
+    const config = { ...CONFIG, allowedChannelIds: ["C0AAAAAAAA"], channelScope: "listed" } as Parameters<typeof port.saveUserToken>[0];
+    const userToken = ["xoxp", "1", "2", "user"].join("-");
+    await port.saveUserToken(config, userToken);
+    expect(sent[1]?.["request"]).toMatchObject({
+      op: "configure", connectionId: "slack-default", enabled: true, channelScope: "listed", allowedChannelIds: ["C0AAAAAAAA"],
+      credentials: { userToken, clearUserToken: false, clearCredentials: false },
+    });
+    await port.saveUserToken(config, null);
+    expect(sent[2]?.["request"]).toMatchObject({ credentials: { clearUserToken: true, clearCredentials: false } });
+    expect(JSON.stringify(sent[2])).not.toContain("xoxp");
+  });
+
   it("never sends slack_channel to a host without host_status.slackChannel", async () => {
     const { client, sent } = fakeClient({});
     expect(await createSlackHostPort(client).load()).toEqual({ kind: "unavailable" });

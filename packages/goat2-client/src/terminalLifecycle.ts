@@ -20,8 +20,8 @@ export function terminalUxState(input: TerminalUxInput): TerminalUxState {
   if (input.status === "exited" || input.status === "closed") {
     return (input.exitCode === null || input.exitCode === 0) && input.signal === null ? "exited_ok" : "exited_error";
   }
-  if (input.status === "error") return "exited_error";
   if (input.hostReach === "offline") return "host_offline";
+  if (input.status === "error") return "exited_error";
   if (input.spawnPending || (input.status === "starting" && !input.everLive)) return "spawning";
   if (input.status === "starting" || input.hostReach !== "online") return "reconnecting";
   return "live";

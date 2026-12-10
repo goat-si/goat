@@ -162,7 +162,7 @@ pub struct Running {
     keep_awake: tokio::task::JoinHandle<()>,
     port_guard: PortGuard,
     snapshots: Arc<HostJsonSnapshots>,
-    /// Keeps owned helper groups (phone daemon, speech helper) flowing into host.json (group_feed.rs).
+    /// Keeps owned helper groups (phone daemon, speech worker) flowing into host.json (group_feed.rs).
     _owned_groups: goat2_engine_api::owned_groups::Subscription,
     _drain_listener: DrainListenerGuard,
     /// Detach / stop requests from the app (`/lifecycle`).

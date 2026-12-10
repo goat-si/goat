@@ -50,9 +50,11 @@ HTTP (bearer, same guard as `/api/speech/*`):
 - `POST /api/speech/models/cancel {modelId}`, `POST /api/speech/models/remove {modelId}`,
   `POST /api/speech/models/select {modelId}` (installed only) -> `{ok:true}`.
 
-Speech helper (Node, `apps/speech-helper`, `transcribe-cpp` 0.4.1 as GOAT 1): the host starts one helper process per
-session or one-shot transcription (GOAT 1 `native.ts:177-190`) from `GOAT2_SPEECH_HELPER_ENTRY`,
-`GOAT2_SPEECH_HELPER_NODE`, `GOAT2_SPEECH_HELPER_RUN_AS_NODE` (same pattern as the forge helper), and kills it after.
+Speech worker (transcribe.cpp 0.4.1 as GOAT 1; since 2026-12-10 `goat2-host --speech-worker <engine dir>` loading the C
+library directly, which replaced the Node `apps/speech-helper`, see
+[devlog](../design/devlog/2026-12-10-overnight-node-helpers-runasnode.md)): the host starts one worker process per session
+or one-shot transcription (GOAT 1 `native.ts:177-190`) with the bundled `speech-engine/` folder beside goat2-host
+(`GOAT2_SPEECH_ENGINE_DIR` overrides), and kills it after.
 stdin/stdout JSON lines, one request at a time:
 
 | request | reply |
@@ -110,7 +112,7 @@ holds more than 20). A full-screen Retina screenshot (3024 x 1964) is over 10 MB
 | Item | Verdict | Where |
 |---|---|---|
 | Streaming capture (AudioWorklet) with live preview | LANDED `a04941caa3d` | web S1: worklet capture, 16 kHz PCM16 frames to `/ws/speech`, "Listening live · m:ss", words so far, after-stop fallback, 4 s no-sound stop |
-| Local speech engine | LANDED `f52bc73a30d` (+ P2s in `f2ff0d0e894`) | `apps/speech-helper` (transcribe-cpp 0.4.1 as GOAT 1), shipped in the Dev app, probed in the signed app |
+| Local speech engine | LANDED `f52bc73a30d` (+ P2s in `f2ff0d0e894`); Node helper replaced by `goat2-host --speech-worker` (2026-12-10) | transcribe.cpp 0.4.1 as GOAT 1, shipped in the Dev app, probed in the signed app |
 | Consent + download flow with progress and size | LANDED `f2ff0d0e894`, `ad6614cb9cd` | Voice models dialog from the mic; hidden until the host reports `catalog` |
 | Host: catalog, download/progress, selection, helper backend | READY at Desk A: `goat2_p6_voice_host` @ `306701dcc` | real-host e2e passed (download, live partials, WS + HTTP 16/24 kHz, restart) |
 | Model survives restart | in the host READY (`<data>/speech/settings.json` + model files in the data dir; e2e restart kept ready + selection) | |

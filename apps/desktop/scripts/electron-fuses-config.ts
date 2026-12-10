@@ -1,6 +1,7 @@
 // Single source of truth for GOAT 2's @electron/fuses policy (Wave 7-2).
 //
-// 6 Security Locks:
+// 7 Security Locks:
+//   0. RunAsNode                            = false  (helpers use the bundled standalone Node)
 //   1. EnableCookieEncryption                = true   (OS-backed cookie encryption)
 //   2. EnableNodeOptionsEnvironmentVariable  = false  (ignore NODE_OPTIONS in packaged app)
 //   3. EnableNodeCliInspectArguments         = false  (ignore --inspect* & SIGUSR1; opt-in via GOAT2_DEV_INSPECT=1)
@@ -8,13 +9,6 @@
 //   5. OnlyLoadAppFromAsar                   = true   (load app code exclusively from Resources/app.asar)
 //   6. GrantFileProtocolExtraPrivileges      = false  (renderer uses goat2(-dev)://app, never privileged file://)
 //
-// Decision B1 (RunAsNode):
-//   Stays enabled in every shipped build. The host starts the engine, forge, browser and speech helpers
-//   with the app's own Electron binary under ELECTRON_RUN_AS_NODE=1 (apps/desktop/src/backend/*HelperEnv.ts,
-//   crates/goat2-host-speech/src/speech/helper.rs). Measured on Electron 45.5.0 (scripts/prove-electron-fuses.ts,
-//   case run-as-node-off): with the fuse off that launch starts the app instead of the helper, so turning it
-//   off needs a separate signed Node runtime or helpers moved to utilityProcess first (docs/backlog/P2.md).
-//   scripts/build-dev-app.sh refuses GOAT2_ELECTRON_RUN_AS_NODE=0; runAsNode:false stays for that proof.
 import {
   FuseState,
   FuseV1Options,
@@ -29,7 +23,7 @@ export const ELECTRON_FUSE_SENTINEL = "dL7pKGdnNz796PbbjQWNKmHXBZaB9tsX";
 export interface ElectronFusePolicyOptions {
   /** Keeps EnableNodeCliInspectArguments enabled for deliberate Dev debugging builds (GOAT2_DEV_INSPECT=1). */
   readonly allowDevInspect?: boolean;
-  /** Decision B1: RunAsNode stays enabled for the Node-mode helpers; false only for scripts/prove-electron-fuses.ts. */
+  /** Explicit override for fuse proof tooling. Shipped builds use false. */
   readonly runAsNode?: boolean;
 }
 
@@ -52,7 +46,7 @@ export const ELECTRON_FUSE_SPECS: readonly ElectronFuseSpec[] = [
     name: "RunAsNode",
     category: "decision-b1",
     expected: (policy) => policy.runAsNode,
-    rationale: "Decision B1: enabled while a bundled helper still runs as the app's binary in Node mode (forge, browser, speech; the engine helper uses the shipped Node when the bundle has one)",
+    rationale: "All bundled helpers use the shipped standalone Node runtime",
   },
   {
     option: FuseV1Options.EnableCookieEncryption,
@@ -103,7 +97,7 @@ export function resolveElectronFusePolicy(
 ): ResolvedElectronFusePolicy {
   return {
     allowDevInspect: options.allowDevInspect ?? false,
-    runAsNode: options.runAsNode ?? true,
+    runAsNode: options.runAsNode ?? false,
   };
 }
 
@@ -114,12 +108,12 @@ export function parseElectronFuseEnv(env: NodeJS.ProcessEnv): ResolvedElectronFu
     throw new Error("GOAT2_DEV_INSPECT must be unset or 1");
   }
   const runAsNodeRaw = env.GOAT2_ELECTRON_RUN_AS_NODE ?? "";
-  if (runAsNodeRaw !== "" && runAsNodeRaw !== "0" && runAsNodeRaw !== "1") {
-    throw new Error("GOAT2_ELECTRON_RUN_AS_NODE must be unset, 0, or 1");
+  if (runAsNodeRaw !== "" && runAsNodeRaw !== "0") {
+    throw new Error("GOAT2_ELECTRON_RUN_AS_NODE must be unset or 0");
   }
   return {
     allowDevInspect: inspect === "1",
-    runAsNode: runAsNodeRaw !== "0",
+    runAsNode: false,
   };
 }
 

@@ -31,8 +31,8 @@ pub use envelope::{
 pub use mailbox_args::*;
 pub use mcp_args::*;
 pub use mcp_model_target::{
-    LAUNCH_MODEL_EXAMPLE, TASK_TARGET_EXAMPLE, TaskCreateTarget, model_shape_hint,
-    with_model_shape_hint,
+    LAUNCH_MODEL_EXAMPLE, SET_MODEL_EXAMPLE, TASK_TARGET_EXAMPLE, TaskCreateTarget,
+    ThreadModelSelectionPatch, model_shape_hint, with_model_shape_hint,
 };
 pub use remote_mcp_args::RemoteMcpHttpError;
 pub use reply_inbox::{

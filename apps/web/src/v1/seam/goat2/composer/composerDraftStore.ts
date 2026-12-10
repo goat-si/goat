@@ -1,6 +1,7 @@
 import { pruneDraftChips, type ComposerDraftChips } from "./composerDraftChips.ts";
 // Per-thread and new-thread persistent composer draft store (localStorage-backed, bounded, quota-safe).
-// Adapted from GOAT v1 apps/web/src/composerDraftStore.ts & composerDraftPersistStorage.ts (@916b5ccc1b2, MIT).
+// Debounces high-frequency typing/chip writes (300ms) while flushing synchronously on discrete mutations
+// and browser lifecycle transitions to prevent per-keystroke main-thread localStorage stalls.
 import type { ComposerContextRecord } from "@goat2/contracts-rs";
 import { create } from "zustand";
 import {
@@ -9,9 +10,8 @@ import {
   sanitizeContextRecords,
 } from "./composerContextRecords.ts";
 import {
-  countLines,
-  formatLargePasteLabel,
-  utf8ByteLength,
+  hydrateLargePasteChip,
+  unwrapLargePasteIntoText,
   type LargePasteChip,
 } from "./largePaste.ts";
 
@@ -20,6 +20,7 @@ export const NEW_THREAD_DRAFT_KEY = "__new_thread__";
 export const MAX_PERSISTED_DRAFTS = 50;
 // Keep total persisted draft storage well under typical 5MB localStorage quotas.
 export const MAX_PERSISTED_TOTAL_CHARS = 1_500_000;
+export const COMPOSER_DRAFT_PERSIST_DEBOUNCE_MS = 300;
 
 export interface ComposerDraftEntry {
   readonly text: string;
@@ -61,23 +62,21 @@ function sanitizeLargePasteChip(raw: unknown): LargePasteChip | null {
   const candidate = raw as Record<string, unknown>;
   if (typeof candidate.id !== "string" || candidate.id.length === 0) return null;
   if (typeof candidate.text !== "string" || candidate.text.length === 0) return null;
-  const byteLength =
-    typeof candidate.byteLength === "number" && Number.isFinite(candidate.byteLength) && candidate.byteLength > 0
-      ? Math.floor(candidate.byteLength)
-      : utf8ByteLength(candidate.text);
-  const lineCount =
-    typeof candidate.lineCount === "number" && Number.isFinite(candidate.lineCount) && candidate.lineCount > 0
-      ? Math.floor(candidate.lineCount)
-      : countLines(candidate.text);
-  const createdAt =
-    typeof candidate.createdAt === "string" && candidate.createdAt.length > 0
-      ? candidate.createdAt
-      : new Date(0).toISOString();
-  const label =
-    typeof candidate.label === "string" && candidate.label.length > 0
-      ? candidate.label
-      : formatLargePasteLabel(byteLength, lineCount);
-  return { id: candidate.id, text: candidate.text, byteLength, lineCount, createdAt, label };
+  return hydrateLargePasteChip({
+    id: candidate.id,
+    text: candidate.text,
+    byteLength: typeof candidate.byteLength === "number" ? candidate.byteLength : undefined,
+    lineCount: typeof candidate.lineCount === "number" ? candidate.lineCount : undefined,
+    createdAt: typeof candidate.createdAt === "string" ? candidate.createdAt : undefined,
+    label: typeof candidate.label === "string" ? candidate.label : undefined,
+    fileName: typeof candidate.fileName === "string" ? candidate.fileName : undefined,
+    preview: typeof candidate.preview === "string" ? candidate.preview : undefined,
+    estimatedTokens:
+      typeof candidate.estimatedTokens === "number" ? candidate.estimatedTokens : undefined,
+    contentHash: typeof candidate.contentHash === "string" ? candidate.contentHash : undefined,
+    canInlineUnwrap:
+      typeof candidate.canInlineUnwrap === "boolean" ? candidate.canInlineUnwrap : undefined,
+  });
 }
 
 function sanitizeDraftEntry(raw: unknown): ComposerDraftEntry | null {
@@ -94,7 +93,8 @@ function sanitizeDraftEntry(raw: unknown): ComposerDraftEntry | null {
     sanitizeContextRecords(candidate.contextRecords),
   );
   const rawChips = candidate.draftChips;
-  const draftChips = rawChips && typeof rawChips === "object" ? rawChips as ComposerDraftChips : undefined;
+  const draftChips =
+    rawChips && typeof rawChips === "object" ? (rawChips as ComposerDraftChips) : undefined;
   const updatedAt =
     typeof candidate.updatedAt === "number" && Number.isFinite(candidate.updatedAt)
       ? candidate.updatedAt
@@ -102,10 +102,67 @@ function sanitizeDraftEntry(raw: unknown): ComposerDraftEntry | null {
   return {
     text,
     largePastes,
-    ...(draftChips && Array.isArray(draftChips.pullRequestChips) && Array.isArray(draftChips.skillChips) ? { draftChips: pruneDraftChips(text, { pullRequestChips: draftChips.pullRequestChips.filter((c) => c && typeof c.source === "string" && typeof c.tabId === "string" && typeof c.title === "string" && typeof c.url === "string" && c.isPullRequest === true), skillChips: draftChips.skillChips.filter((c) => c && typeof c.source === "string" && typeof c.name === "string" && typeof c.label === "string") }) } : {}),
+    ...(draftChips &&
+    Array.isArray(draftChips.pullRequestChips) &&
+    Array.isArray(draftChips.skillChips)
+      ? {
+          draftChips: pruneDraftChips(text, {
+            pullRequestChips: draftChips.pullRequestChips.filter(
+              (c) =>
+                c &&
+                typeof c.source === "string" &&
+                typeof c.tabId === "string" &&
+                typeof c.title === "string" &&
+                typeof c.url === "string" &&
+                c.isPullRequest === true,
+            ),
+            skillChips: draftChips.skillChips.filter(
+              (c) =>
+                c &&
+                typeof c.source === "string" &&
+                typeof c.name === "string" &&
+                typeof c.label === "string",
+            ),
+          }),
+        }
+      : {}),
     ...(contextRecords.length > 0 ? { contextRecords } : {}),
     updatedAt,
   };
+}
+
+function areDraftChipsEqual(
+  a: ComposerDraftChips | undefined,
+  b: ComposerDraftChips | undefined,
+): boolean {
+  const aPr = a?.pullRequestChips ?? [];
+  const bPr = b?.pullRequestChips ?? [];
+  if (aPr.length !== bPr.length) return false;
+  for (let i = 0; i < aPr.length; i += 1) {
+    const x = aPr[i];
+    const y = bPr[i];
+    if (
+      !x ||
+      !y ||
+      x.tabId !== y.tabId ||
+      x.source !== y.source ||
+      x.title !== y.title ||
+      x.url !== y.url
+    ) {
+      return false;
+    }
+  }
+  const aSkills = a?.skillChips ?? [];
+  const bSkills = b?.skillChips ?? [];
+  if (aSkills.length !== bSkills.length) return false;
+  for (let i = 0; i < aSkills.length; i += 1) {
+    const x = aSkills[i];
+    const y = bSkills[i];
+    if (!x || !y || x.name !== y.name || x.label !== y.label || x.source !== y.source) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function entryCharWeight(entry: ComposerDraftEntry): number {
@@ -188,9 +245,10 @@ function persistDrafts(byKey: Readonly<Record<string, ComposerDraftEntry>>): boo
     try {
       const fallback: PersistedDraftsPayload = {
         version: 1,
-        byKey: newest[1].text.length > 0
-          ? { [newest[0]]: { text: newest[1].text, largePastes: [], updatedAt: newest[1].updatedAt } }
-          : {},
+        byKey:
+          newest[1].text.length > 0
+            ? { [newest[0]]: { text: newest[1].text, largePastes: [], updatedAt: newest[1].updatedAt } }
+            : {},
       };
       storage.setItem(COMPOSER_DRAFTS_STORAGE_KEY, JSON.stringify(fallback));
       return true;
@@ -208,6 +266,66 @@ const useComposerDraftStoreInternal = create<ComposerDraftStoreState>()(() => ({
   byKey: readStoredDrafts(),
 }));
 
+let persistTimer: ReturnType<typeof setTimeout> | null = null;
+let persistDirty = false;
+let lifecycleListenersInstalled = false;
+
+function cancelPendingPersistTimer(): void {
+  if (persistTimer !== null) {
+    clearTimeout(persistTimer);
+    persistTimer = null;
+  }
+  persistDirty = false;
+}
+
+/** Immediately writes any pending debounced draft changes to localStorage. */
+export function flushComposerDraftPersistence(): boolean {
+  if (persistTimer !== null) {
+    clearTimeout(persistTimer);
+    persistTimer = null;
+  }
+  if (!persistDirty) return true;
+  persistDirty = false;
+  return persistDrafts(useComposerDraftStoreInternal.getState().byKey);
+}
+
+function ensureLifecycleFlushListeners(): void {
+  if (lifecycleListenersInstalled) return;
+  if (typeof window === "undefined" || typeof window.addEventListener !== "function") return;
+  lifecycleListenersInstalled = true;
+  const onFlush = () => {
+    flushComposerDraftPersistence();
+  };
+  window.addEventListener("beforeunload", onFlush);
+  window.addEventListener("pagehide", onFlush);
+  if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "hidden") {
+        flushComposerDraftPersistence();
+      }
+    });
+  }
+}
+
+function schedulePersistDrafts(byKey: Readonly<Record<string, ComposerDraftEntry>>, immediate: boolean): void {
+  if (immediate) {
+    cancelPendingPersistTimer();
+    persistDrafts(byKey);
+    return;
+  }
+  ensureLifecycleFlushListeners();
+  persistDirty = true;
+  if (persistTimer !== null) {
+    clearTimeout(persistTimer);
+  }
+  persistTimer = setTimeout(() => {
+    persistTimer = null;
+    if (!persistDirty) return;
+    persistDirty = false;
+    persistDrafts(useComposerDraftStoreInternal.getState().byKey);
+  }, COMPOSER_DRAFT_PERSIST_DEBOUNCE_MS);
+}
+
 function updateKey(
   key: string,
   updater: (current: ComposerDraftEntry) => {
@@ -216,7 +334,11 @@ function updateKey(
     readonly contextRecords?: ReadonlyArray<ComposerContextRecord>;
     readonly draftChips?: ComposerDraftChips;
   },
+  options?: { readonly immediatePersist?: boolean },
 ): void {
+  const immediate = options?.immediatePersist === true;
+  let changed = false;
+  let nextStateByKey: Readonly<Record<string, ComposerDraftEntry>> | null = null;
   useComposerDraftStoreInternal.setState((state) => {
     const current = state.byKey[key] ?? EMPTY_COMPOSER_DRAFT;
     const nextContent = updater(current);
@@ -225,7 +347,7 @@ function updateKey(
       nextContent.contextRecords ?? [],
     );
     const draftChips = pruneDraftChips(nextContent.text, nextContent.draftChips ?? current.draftChips);
-    const sameChips = JSON.stringify(draftChips) === JSON.stringify(pruneDraftChips(current.text, current.draftChips));
+    const sameChips = areDraftChipsEqual(draftChips, pruneDraftChips(current.text, current.draftChips));
     const sameText = nextContent.text === current.text;
     const samePastes =
       nextContent.largePastes.length === current.largePastes.length &&
@@ -233,6 +355,7 @@ function updateKey(
     const sameContextRecords = areContextRecordsEqual(nextContextRecords, current.contextRecords);
     if (sameText && samePastes && sameContextRecords && sameChips) return state;
 
+    changed = true;
     const nextByKey: Record<string, ComposerDraftEntry> = { ...state.byKey };
     if (nextContent.text.length === 0 && nextContent.largePastes.length === 0) {
       delete nextByKey[key];
@@ -245,10 +368,15 @@ function updateKey(
         updatedAt: Date.now(),
       };
     }
-    const pruned = pruneDrafts(nextByKey);
-    persistDrafts(pruned);
+    const pruned = immediate ? pruneDrafts(nextByKey) : nextByKey;
+    nextStateByKey = pruned;
     return { byKey: pruned };
   });
+  if (changed && nextStateByKey !== null) {
+    schedulePersistDrafts(nextStateByKey, immediate);
+  } else if (immediate && persistDirty) {
+    flushComposerDraftPersistence();
+  }
 }
 
 export function composerDraftKeyForThread(threadId: string | null): string {
@@ -263,11 +391,15 @@ export function setComposerDraftText(
   key: string,
   update: string | ((current: string) => string),
 ): void {
-  updateKey(key, (current) => ({
-    text: typeof update === "function" ? update(current.text) : update,
-    largePastes: current.largePastes,
-    ...(current.contextRecords ? { contextRecords: current.contextRecords } : {}),
-  }));
+  updateKey(
+    key,
+    (current) => ({
+      text: typeof update === "function" ? update(current.text) : update,
+      largePastes: current.largePastes,
+      ...(current.contextRecords ? { contextRecords: current.contextRecords } : {}),
+    }),
+    { immediatePersist: false },
+  );
 }
 
 export function setComposerDraft(
@@ -278,68 +410,95 @@ export function setComposerDraft(
     readonly contextRecords?: ReadonlyArray<ComposerContextRecord>;
   },
 ): void {
-  updateKey(key, (current) => ({
-    text: next.text,
-    largePastes: next.largePastes ?? current.largePastes,
-    ...(next.contextRecords !== undefined
-      ? { contextRecords: next.contextRecords }
-      : current.contextRecords
-        ? { contextRecords: current.contextRecords }
-        : {}),
-  }));
+  updateKey(
+    key,
+    (current) => ({
+      text: next.text,
+      largePastes: next.largePastes ?? current.largePastes,
+      ...(next.contextRecords !== undefined
+        ? { contextRecords: next.contextRecords }
+        : current.contextRecords
+          ? { contextRecords: current.contextRecords }
+          : {}),
+    }),
+    { immediatePersist: true },
+  );
 }
 
 export function setComposerDraftChips(key: string, draftChips: ComposerDraftChips): void {
-  updateKey(key, (current) => ({ text: current.text, largePastes: current.largePastes, ...(current.contextRecords ? { contextRecords: current.contextRecords } : {}), draftChips }));
+  updateKey(
+    key,
+    (current) => ({
+      text: current.text,
+      largePastes: current.largePastes,
+      ...(current.contextRecords ? { contextRecords: current.contextRecords } : {}),
+      draftChips,
+    }),
+    { immediatePersist: false },
+  );
 }
 
 export function setComposerDraftContextRecords(
   key: string,
   contextRecords: ReadonlyArray<ComposerContextRecord>,
 ): void {
-  updateKey(key, (current) => ({
-    text: current.text,
-    largePastes: current.largePastes,
-    contextRecords,
-  }));
+  updateKey(
+    key,
+    (current) => ({
+      text: current.text,
+      largePastes: current.largePastes,
+      contextRecords,
+    }),
+    { immediatePersist: false },
+  );
 }
 
 export function addComposerLargePaste(key: string, chip: LargePasteChip): void {
-  updateKey(key, (current) => ({
-    text: current.text,
-    largePastes: [...current.largePastes, chip],
-    ...(current.contextRecords ? { contextRecords: current.contextRecords } : {}),
-  }));
+  updateKey(
+    key,
+    (current) => ({
+      text: current.text,
+      largePastes: [...current.largePastes, chip],
+      ...(current.contextRecords ? { contextRecords: current.contextRecords } : {}),
+    }),
+    { immediatePersist: true },
+  );
 }
 
 export function removeComposerLargePaste(key: string, chipId: string): void {
-  updateKey(key, (current) => ({
-    text: current.text,
-    largePastes: current.largePastes.filter((chip) => chip.id !== chipId),
-    ...(current.contextRecords ? { contextRecords: current.contextRecords } : {}),
-  }));
+  updateKey(
+    key,
+    (current) => ({
+      text: current.text,
+      largePastes: current.largePastes.filter((chip) => chip.id !== chipId),
+      ...(current.contextRecords ? { contextRecords: current.contextRecords } : {}),
+    }),
+    { immediatePersist: true },
+  );
 }
 
 export function expandComposerLargePaste(key: string, chipId: string): string | null {
   const current = getComposerDraft(key);
   const chip = current.largePastes.find((item) => item.id === chipId);
   if (!chip) return null;
-  const nextText =
-    current.text.length === 0
-      ? chip.text
-      : current.text.endsWith("\n")
-        ? `${current.text}${chip.text}`
-        : `${current.text}\n\n${chip.text}`;
-  updateKey(key, (entry) => ({
-    text: nextText,
-    largePastes: entry.largePastes.filter((item) => item.id !== chipId),
-    ...(entry.contextRecords ? { contextRecords: entry.contextRecords } : {}),
-  }));
-  return nextText;
+  const unwrapped = unwrapLargePasteIntoText(current.text, chip);
+  if (!unwrapped.ok) return null;
+  updateKey(
+    key,
+    (entry) => ({
+      text: unwrapped.text,
+      largePastes: entry.largePastes.filter((item) => item.id !== chipId),
+      ...(entry.contextRecords ? { contextRecords: entry.contextRecords } : {}),
+    }),
+    { immediatePersist: true },
+  );
+  return unwrapped.text;
 }
 
 export function clearComposerDraft(key: string): void {
-  updateKey(key, () => ({ text: "", largePastes: [], contextRecords: [] }));
+  updateKey(key, () => ({ text: "", largePastes: [], contextRecords: [] }), {
+    immediatePersist: true,
+  });
 }
 
 export function useComposerDraft(key: string | null) {
@@ -347,22 +506,23 @@ export function useComposerDraft(key: string | null) {
     key === null ? EMPTY_COMPOSER_DRAFT : state.byKey[key] ?? EMPTY_COMPOSER_DRAFT,
   );
   const setText = (update: string | ((current: string) => string)) => {
-      if (key !== null) setComposerDraftText(key, update);
-    };
+    if (key !== null) setComposerDraftText(key, update);
+  };
   const setDraft = (next: {
-      readonly text: string;
-      readonly largePastes?: ReadonlyArray<LargePasteChip>;
-      readonly contextRecords?: ReadonlyArray<ComposerContextRecord>;
-    }) => {
-      if (key !== null) setComposerDraft(key, next);
-    };
+    readonly text: string;
+    readonly largePastes?: ReadonlyArray<LargePasteChip>;
+    readonly contextRecords?: ReadonlyArray<ComposerContextRecord>;
+  }) => {
+    if (key !== null) setComposerDraft(key, next);
+  };
   const addLargePaste = (chip: LargePasteChip) => {
-      if (key !== null) addComposerLargePaste(key, chip);
-    };
+    if (key !== null) addComposerLargePaste(key, chip);
+  };
   const removeLargePaste = (chipId: string) => {
-      if (key !== null) removeComposerLargePaste(key, chipId);
-    };
-  const expandLargePaste = (chipId: string) => (key !== null ? expandComposerLargePaste(key, chipId) : null);
+    if (key !== null) removeComposerLargePaste(key, chipId);
+  };
+  const expandLargePaste = (chipId: string) =>
+    key !== null ? expandComposerLargePaste(key, chipId) : null;
   const clear = () => {
     if (key !== null) clearComposerDraft(key);
   };
@@ -381,9 +541,15 @@ export function useComposerDraft(key: string | null) {
   };
 }
 
-export function __resetComposerDraftStoreForTests(options?: { readonly clearStorage?: boolean }): void {
+export function __resetComposerDraftStoreForTests(options?: {
+  readonly clearStorage?: boolean;
+}): void {
   if (options?.clearStorage) {
+    cancelPendingPersistTimer();
     getLocalStorageSafe()?.removeItem(COMPOSER_DRAFTS_STORAGE_KEY);
+  } else {
+    // Simulated page reload runs the same lifecycle flush as beforeunload/pagehide.
+    flushComposerDraftPersistence();
   }
   useComposerDraftStoreInternal.setState({ byKey: readStoredDrafts() });
 }

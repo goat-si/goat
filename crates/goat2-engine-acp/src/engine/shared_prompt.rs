@@ -79,11 +79,16 @@ impl Shared {
                 path: path.as_deref(),
             })
             .collect();
-        let config_options = self.state.lock().expect("state").config_options.clone();
-        if let Some(result) =
-            self.flavor
-                .prompt_attachment_blocks(&init, &config_options, &prompt_attachments)
-        {
+        let (config_options, models) = {
+            let state = self.state.lock().expect("state");
+            (state.config_options.clone(), state.setup.models.clone())
+        };
+        if let Some(result) = self.flavor.prompt_attachment_blocks(
+            &init,
+            &config_options,
+            models.as_ref(),
+            &prompt_attachments,
+        ) {
             for value in result? {
                 blocks.push(
                     serde_json::from_value::<ContentBlock>(value)
@@ -449,6 +454,9 @@ impl Shared {
                     self.request("session/set_model", params, self.timeouts.request)
                         .await
                         .map_err(|e| format!("session/set_model {model_id}: {e}"))?;
+                    if let Some(models) = self.state.lock().expect("state").setup.models.as_mut() {
+                        models.current_model_id = model_id;
+                    }
                 }
                 ModelWrite::ConfigOptions(writes) => {
                     for write in &writes {

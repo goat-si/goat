@@ -10,6 +10,7 @@ import { selectThreadRightPanelState, useRightPanelStore, type RightPanelSurface
 import { focusPanelTerminalAfterClose } from "../../../lib/terminalFocus";
 import { AppAtomRegistryProvider } from "../../../rpc/atomRegistry";
 import { V1Boundary } from "../../V1Boundary";
+import { threadKeyParts } from "../../../../host/threadIdentity.ts";
 import { useRemoteThreadMachine } from "../remote/RemoteSurfaceNotice";
 import { RemoteDeviceView } from "./RemoteDeviceView";
 
@@ -22,6 +23,7 @@ export interface V1DeviceTabProps {
 
 export function V1DeviceTab(props: V1DeviceTabProps) {
   const remoteMachine = useRemoteThreadMachine(props.threadRef.threadId);
+  const rawThreadId = threadKeyParts(props.threadRef.threadId)?.threadId ?? props.threadRef.threadId;
   const handleDismissSetup = () => {
     const store = useRightPanelStore.getState();
     const { activeSurfaceId } = selectThreadRightPanelState(store.byThreadKey, props.threadRef);
@@ -32,7 +34,7 @@ export function V1DeviceTab(props: V1DeviceTabProps) {
   return (
     <V1Boundary data-right-panel="device" className="flex min-h-0 flex-1 flex-col">
       {remoteMachine ? (
-        <RemoteDeviceView machine={remoteMachine} threadId={props.threadRef.threadId} visible={props.visible} />
+        <RemoteDeviceView machine={remoteMachine} threadId={rawThreadId} visible={props.visible} />
       ) : (
         <AppAtomRegistryProvider>
           <DevicePanel

@@ -22639,6 +22639,28 @@
         },
         {
           "additionalProperties": false,
+          "description": "Host-only paired-person browser navigation dispatched from an interactive live view\nwithout releasing human takeover to the agent or tripping agent collab guards. Never\nexposed to MCP or `screen_run`.",
+          "properties": {
+            "op": {
+              "const": "human_navigate",
+              "type": "string"
+            },
+            "tabRef": {
+              "$ref": "#/$defs/ScreenTabRef"
+            },
+            "url": {
+              "$ref": "#/$defs/ScreenRelayUrl"
+            }
+          },
+          "required": [
+            "op",
+            "tabRef",
+            "url"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "Emulate a viewport, color scheme, reduced motion or network conditions on the tab, or\nclear them (reset). The desktop also clears them when the agent's hold on the tab ends.",
           "properties": {
             "emulation": {
@@ -24256,6 +24278,11 @@
         "hasSigningSecret": {
           "type": "boolean"
         },
+        "hasUserToken": {
+          "default": false,
+          "description": "A user token (`xoxp-`) for the search opt-in is saved (write-only, never returned).",
+          "type": "boolean"
+        },
         "lastDeliveryError": {
           "anyOf": [
             {
@@ -24292,6 +24319,16 @@
             "string",
             "null"
           ]
+        },
+        "toolOptIns": {
+          "$ref": "#/$defs/SlackToolOptIns",
+          "default": {
+            "history": false,
+            "historyChannelIds": [],
+            "members": false,
+            "search": false
+          },
+          "description": "Slack tools turned on beyond the connected defaults ([crate::SlackToolOptIns])."
         },
         "unlinkedRuntimeModeCeiling": {
           "$ref": "#/$defs/RuntimeMode",
@@ -24494,6 +24531,34 @@
         "status",
         "message"
       ],
+      "type": "object"
+    },
+    "SlackToolOptIns": {
+      "description": "The Slack tools a person turned on beyond the connected defaults (Settings > Channels > Slack).\nAll are off until turned on; each needs its own scope in the Slack app.",
+      "properties": {
+        "history": {
+          "default": false,
+          "description": "`slack.history` (`channels:history`, `groups:history`) for the channels below only.",
+          "type": "boolean"
+        },
+        "historyChannelIds": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "members": {
+          "default": false,
+          "description": "`slack.members_list` / `slack.user_lookup` (`users:read`).",
+          "type": "boolean"
+        },
+        "search": {
+          "default": false,
+          "description": "`slack.search` (user scope `search:read`): needs the user token saved with the connection.",
+          "type": "boolean"
+        }
+      },
       "type": "object"
     },
     "SnoozePreset": {
@@ -33617,6 +33682,16 @@
       "properties": {
         "control": {
           "$ref": "#/$defs/LiveViewControlState"
+        },
+        "machine": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MachineRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "type": {
           "const": "live_view_control_changed",

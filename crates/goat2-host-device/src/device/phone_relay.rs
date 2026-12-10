@@ -650,6 +650,10 @@ impl DeviceService {
                     phys.send_input(&device.id, RELAY_OWNER, command)
                         .await
                         .map_err(|e| physical_lock_error(e, host, &device.id))?;
+                    self.note_human_device_input(
+                        &device.id,
+                        matches!(input, PhoneRelayInput::PressKey { .. }),
+                    );
                 }
                 None => phys
                     .release_hid(&device.id)
@@ -697,6 +701,9 @@ impl DeviceService {
         // 48229849411); its own task starts at the runtime's base. It keeps the hub lease until it
         // ends, and a caller that stops waiting (a cancelled command) aborts it, as dropping the
         // future did before.
+        let is_release = matches!(input, PhoneRelayInput::ReleaseHid);
+        let is_typing = matches!(input, PhoneRelayInput::PressKey { .. });
+        let resolved_device_id = device.id.clone();
         let service = Arc::clone(self);
         let input = input.clone();
         let exchange = tokio::spawn(async move {
@@ -717,6 +724,9 @@ impl DeviceService {
                     true,
                 ));
             }
+        }
+        if !is_release {
+            self.note_human_device_input(&resolved_device_id, is_typing);
         }
         Ok(json!({ "accepted": true }))
     }

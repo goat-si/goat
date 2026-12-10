@@ -161,6 +161,8 @@ export function uploadBytes(input: {
   readonly mimeType: string;
   readonly onProgress: (progress: number) => void;
 }): { readonly done: Promise<void>; readonly abort: () => void } {
+  const seamUpload = attachmentEnvironment.uploadBytes?.(input);
+  if (seamUpload) return seamUpload;
   const xhr = new XMLHttpRequest();
   const done = new Promise<void>((resolve, reject) => {
     xhr.open("POST", input.url, true);

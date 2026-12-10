@@ -49,7 +49,7 @@ import {
   type RuntimeMode,
 } from "@goat/contracts";
 import { clampFileAttachmentUploadBytes } from "@goat/client-runtime/state/attachments";
-import { nextPastedTextFileName, pastedTextDisposition } from "@goat/client-runtime/text-paste";
+import { classifyComposerPaste, nextPastedTextFileName } from "@goat2/client";
 import {
   parseCodexFeedbackCommand,
   submitCodexFeedback,
@@ -867,21 +867,22 @@ export function useThreadComposerState() {
             : 0) +
           result.text.length >
         PROVIDER_SEND_TURN_MAX_INPUT_CHARS;
-      const shouldFold =
-        pastedTextDisposition({
-          text: result.text,
-          wouldExceedInputLimit,
-          canAttach: true,
-        }) === "attachment";
+      const classification = classifyComposerPaste({
+        text: result.text,
+        wouldExceedInputLimit,
+        canAttach: true,
+      });
+      const sanitizedText = classification.sanitizedText;
+      const shouldFold = classification.disposition === "attachment";
       const canAttach =
         maxBytes !== null &&
         countComposerDraftAttachmentsAfterSelection(threadKey, insertion) <
           PROVIDER_SEND_TURN_MAX_ATTACHMENTS &&
-        new TextEncoder().encode(result.text).byteLength <= maxBytes;
+        classification.byteLength <= maxBytes;
       if (shouldFold && canAttach && maxBytes !== null) {
         try {
           const attachment = await createPastedTextComposerAttachment({
-            text: result.text,
+            text: sanitizedText,
             name: reservePastedTextFileName(
               threadKey,
               currentAttachments.map((item) => item.name),
@@ -905,15 +906,15 @@ export function useThreadComposerState() {
           );
         }
       } else if (shouldFold && !wouldExceedInputLimit) {
-        insertComposerDraftText(threadKey, result.text, insertion);
+        insertComposerDraftText(threadKey, sanitizedText, insertion);
       } else if (shouldFold) {
         setPendingConnectionError(
           wouldExceedInputLimit
             ? "Pasted text is too large for this message. Remove some text or an attachment, then paste again."
             : "Could not attach pasted text. Remove an attachment or use a smaller paste, then try again.",
         );
-      } else {
-        insertComposerDraftText(threadKey, result.text, insertion);
+      } else if (sanitizedText.length > 0) {
+        insertComposerDraftText(threadKey, sanitizedText, insertion);
       }
     }
     if (result.error) {

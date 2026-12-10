@@ -1029,6 +1029,9 @@ button.bh-group-row:focus-visible,
   overflow-y: auto;
   padding-bottom: 4px;
 }
+.bh-worker-activity-scroll > * {
+  min-width: 0;
+}
 .bh-worker-fold {
   display: flex;
   flex-direction: column;

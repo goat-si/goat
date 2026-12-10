@@ -1,9 +1,9 @@
 # lane F (goat2_ui): timeline, work log, queue, composer closure (devlog 070)
-adapted:apps/web/src/components/chat/WorkLog.tsx a7153566b280d3036a1c9825da22d36ddef5213f53cbce37f15848ba64a769ae  # GOAT 2: tool activity text at full secondary-label ink (WCAG AA)
+adapted:apps/web/src/components/chat/WorkLog.tsx 11e2aa1298f8ef7dc593e8884a5ee5137021c455d367bc5208d67736aabd9082  # GOAT 2: tool activity text at full secondary-label ink (WCAG AA); min-w-0 width constraint so wide tables never clip
 apps/web/src/components/chat/TurnFoldLabel.tsx
-adapted:apps/web/src/components/chat/TimelineWorkGroupRows.tsx 381caface66bc40a486a2accac95e18cc983a53001cacffeb1f25f35edc45d6f  # GOAT 2 desktop redesign adaptation; Working line from GOAT 2 catalogs at full ink; UX2 runtime i18n
+adapted:apps/web/src/components/chat/TimelineWorkGroupRows.tsx b53321ebc9aea00f6901943e204d2aea369c35143a3e68356f3b6ca2617fc92c  # GOAT 2 desktop redesign adaptation; Working line from GOAT 2 catalogs at full ink; UX2 runtime i18n; motion shimmer arbiter & streaming word reveal
 apps/web/src/components/chat/TimelineWorkGroupRows.logic.ts
-adapted:apps/web/src/components/chat/TimelineWorkEntryRow.tsx 79f5b9ff99b7751b6fb1200e2dbf60f3bc2809cb4c816b6c274aa12a4160c17e  # GOAT 2: seam ScreenRunRowIcon + ScreenRunInlineSummary single-line surface rows & ViewedToolImages (timelineWorkEntryRowAdaptation.test.ts)
+adapted:apps/web/src/components/chat/TimelineWorkEntryRow.tsx 0dcdf5b17dfa906ba3f901e303520c1f29b84e75afce1d63786b2dc0b7692fcc  # GOAT 2: seam ScreenRunRowIcon + ScreenRunInlineSummary single-line surface rows, ViewedToolImages, DisclosureFold (timelineWorkEntryRowAdaptation.test.ts)
 apps/web/src/components/chat/TimelineWorkEntryRow.logic.ts
 apps/web/src/components/chat/TimelineRowParts.tsx
 apps/web/src/components/chat/TimelineToolActivityIcon.tsx
@@ -11,11 +11,11 @@ apps/web/src/components/chat/selectionClick.ts
 apps/web/src/components/chat/timelineRowContext.ts
 adapted:apps/web/src/components/chat/MessagesTimeline.logic.ts 16e28440d725298f6b9952607306db1f705c51442cf0374f7588a001a28a0453  # GOAT 2: memory activity in timeline work; goat2_chat_media_parity S2: promote completed generated/viewed tool output images inline below collapsed work groups; multi-segment turn copy text; UX2 runtime i18n; ART-UX artifact chip rows after the closing answer (artifact-cards)
 # The adaptation keeps MessagesTimeline.logic as the entry; its row logic lives in GOAT 2 seam modules scanned as part of it.
-split:apps/web/src/components/chat/MessagesTimeline.logic.ts apps/web/src/v1/seam/goat2/timeline/messages-timeline 85155d9eff891d0b5ffb430b992a596b874f858ca1aaf1537419d953c44eef8d
+split:apps/web/src/components/chat/MessagesTimeline.logic.ts apps/web/src/v1/seam/goat2/timeline/messages-timeline baa38eecb0e216333a48bec4f4dc2552b2e866f5fc449e177b90401f62951965
 adapted:apps/web/src/components/ui/button.tsx 0fe61e17595ca8ee47a85431633690f8ac3f47eeebb79bfa53061044e5da8403  # GOAT 2 PERF-P0-04: no standing will-change (docs/parity/button-will-change.md)
 apps/web/src/components/ui/spinner.tsx
 apps/web/src/components/ui/popover.tsx
-apps/web/src/components/ui/scroll-area.tsx
+adapted:apps/web/src/components/ui/scroll-area.tsx 130ce5f5264175e333510355dfc2dbb213206d30b74f256dce1adcf9efa5b0b4  # GOAT 2: observeContent="horizontal" keeps wide Markdown tables observable and scrollable
 apps/web/src/components/ui/tooltip.tsx
 apps/web/src/lib/utils.ts
 adapted:apps/web/src/index.css 1bdca7a2a0a4b6c660415deb828e0dca2947ed5a9646abe4703612cac41c98f7  # GOAT 2 desktop redesign adaptation
@@ -32,7 +32,7 @@ apps/web/src/components/chat/fileChangeInlineDiff.logic.ts
 adapted:apps/web/src/components/chat/goatThreadCalls.ts f0d467e51d0c82f131730ad34b5ae7ac1fe7ded60b1ccda3fc531a6827b8653d  # GOAT 2 (goat2_turn_thread_cards_remote d22aaf04cd): a card for a thread on another machine shows that machine's live card and opens it like the sidebar; goat2_mobile_dispatched_threads_vis: a reloaded turn reads the launch call's kept output to place its thread
 apps/web/src/components/chat/terminalAssistantMessages.ts
 apps/web/src/components/chat/useNoticeCutOff.ts
-apps/web/src/components/chat/MessagesTimeline.toolCallVisibility.ts
+adapted:apps/web/src/components/chat/MessagesTimeline.toolCallVisibility.ts 5ac878a444f5e5ccbb2005d2c87d60d43a176ca60ed00fee04ef4138a47cdccb  # GOAT 2: retain contiguous trailing unphased assistant reply segments in Zen mode
 adapted:apps/web/src/components/chat/AssistantCitationSource.tsx 202808069ca38a052db882e52530af5da516fa368c4d60b7caceb8bfe6d1c72f  # GOAT 2 Q21: guard inactive highlight styles
 apps/web/src/components/chat/WorktreeSetupCard.tsx
 apps/web/src/components/pullRequest/pullRequestIcons.tsx
@@ -63,30 +63,10 @@ packages/client-runtime/src/goatBot/remoteWork.ts
 packages/client-runtime/src/environment/scoped.ts
 packages/client-runtime/src/threadPullRequests.ts
 pkg:@goat/client-runtime/source-control-clients
-pkg:@goat/source-control-core/shared/threadPullRequests
-pkg:@goat/source-control-core/shared/definition
 packages/client-runtime/src/goatBot/activity.ts
 packages/client-runtime/src/goatBot/rows.ts
-packages/source-control-definitions/src/registry.ts
-pkg:@goat/source-control-azure-devops/shared/definition
-pkg:@goat/source-control-bitbucket/shared/definition
-pkg:@goat/source-control-cursor-origin/shared/definition
-pkg:@goat/source-control-forgejo/shared/definition
-pkg:@goat/source-control-gitcafe/shared/definition
-pkg:@goat/source-control-github/shared/definition
-pkg:@goat/source-control-gitlab/shared/definition
 packages/client-runtime/src/goatBot/quote.ts
 packages/client-runtime/src/goatBot/rowsAnswerReferences.ts
-packages/source-control-azure-devops/src/shared/icon.ts
-packages/source-control-bitbucket/src/shared/icon.ts
-packages/source-control-cursor-origin/src/shared/icon.ts
-packages/source-control-forgejo/src/shared/icon.ts
-packages/source-control-gitcafe/src/shared/icon.ts
-packages/source-control-github/src/shared/gitHubMedia.ts
-packages/source-control-github/src/shared/icon.ts
-packages/source-control-github/src/shared/referenceAutolinks.ts
-packages/source-control-gitlab/src/shared/icon.ts
-packages/source-control-gitlab/src/shared/referenceAutolinks.ts
 packages/client-runtime/src/connection/environmentLoopbackUrl.ts
 packages/client-runtime/src/connection/model.ts
 packages/client-runtime/src/connection/desktopLocal.ts
@@ -178,4 +158,4 @@ apps/web/src/hooks/useIncrementalTimelineEntries.ts
 adapted:apps/web/src/sessionRevert.ts dbca92a31abcccc2f7d9d75122f7fa5e99da8fa0b85dcb24583b89aa36c54ea1  # GOAT 2: revert mapping skips unresolved summaries (checkpointTurnCount -1); type narrowed for optional stats
 adapted:apps/web/src/types.ts f1ea2184dbc241867f5e75c2227ad6a40a8368dd7bcc76f83dc52b9e3d6f2c66  # GOAT 2: TurnDiffFileChange/turn totals additions and deletions optional so unknown stats stay unknown, plus optional TurnDiffSummary.reverted
 
-adapted:packages/client-runtime/src/work-log/presentation.ts 44f7dbd35bd03197203ccaa7b076d76c28c5930f68e6e7818dc25d3375a4cd47  # UX2 localizes work summaries via a web callback
+adapted:packages/client-runtime/src/work-log/presentation.ts eeb687b5496ea825f45f6a724f65e940d9f8362d916a8a3aa4617063d7374d1e  # UX2 localizes work summaries via a web callback; Cut 3A: pure label helpers from @goat2/client/work-log

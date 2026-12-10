@@ -239,3 +239,30 @@ it("watches finished terminals only while a place holds them, and never relists 
   }
 });
 
+it("waits for host_status remotePanels before listing a remote thread's terminals on cold start", async () => {
+  const { client, sent, emit, removeHost } = host();
+  const remoteThreadId = ':remote:["mac-studio","t-remote-cold"]';
+  const registry = threadTerminals(client, remoteThreadId);
+  const lists = () => sent.filter((frame) => frame.type === "terminal_list");
+  const release = registry.acquire();
+  try {
+    await microtasks();
+    // Before host_status arrives, no premature remote terminal_list should be sent (avoids sticky remote_outdated).
+    expect(lists()).toHaveLength(0);
+    expect(registry.getState().listError).toBeNull();
+    const statusSub = sent.find((frame): frame is Extract<ClientFrame, { type: "subscribe_host_status" }> => frame.type === "subscribe_host_status");
+    expect(statusSub).toBeDefined();
+    emit({ type: "host_status", subId: statusSub!.subId, remotePanels: true } as unknown as HostFrame);
+    await microtasks();
+    expect(lists()).toHaveLength(1);
+    emit({ type: "command_result", reqId: reqIdOf(lists()[0]), ok: true, value: { terminals: [summary("t-remote-cold", "t1")] } } as HostFrame);
+    await microtasks();
+    expect(registry.getState().summaries?.map(({ terminalId }) => terminalId)).toEqual(["t1"]);
+    expect(registry.getState().listError).toBeNull();
+  } finally {
+    release();
+    await microtasks();
+    removeHost();
+  }
+});
+

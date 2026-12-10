@@ -38,6 +38,38 @@ const MINIMAL_BOT_EVENTS = [
 ] as const;
 const RECOMMENDED_BOT_EVENTS = [...MINIMAL_BOT_EVENTS, "message.channels", "message.groups"] as const;
 
+/** The Slack tool opt-ins the manifest asks scopes for (Settings > Channels > Slack > Agent tools). */
+export interface SlackManifestToolOptIns {
+  /** Member lookup: users:read, and users:read.email for lookup by email. */
+  readonly members?: boolean;
+  /** Channel history of allowlisted channels: channels:history, groups:history. */
+  readonly history?: boolean;
+  /** Search with the owner's user token: the user scope search:read. */
+  readonly search?: boolean;
+}
+
+/** The scopes each opt-in adds; the connected tools (reply, thread read, reactions, upload) use the preset's. */
+export const SLACK_TOOL_OPT_IN_SCOPES = {
+  members: { bot: ["users:read", "users:read.email"], user: [] },
+  history: { bot: ["channels:history", "groups:history"], user: [] },
+  search: { bot: [], user: ["search:read"] },
+} as const satisfies Record<keyof SlackManifestToolOptIns, { readonly bot: readonly string[]; readonly user: readonly string[] }>;
+
+/** Bot and user scopes the opt-ins add, in a stable order. */
+export function slackToolOptInScopes(optIns: SlackManifestToolOptIns | null | undefined): {
+  readonly bot: readonly string[];
+  readonly user: readonly string[];
+} {
+  const bot: string[] = [];
+  const user: string[] = [];
+  for (const key of ["members", "history", "search"] as const) {
+    if (optIns?.[key] !== true) continue;
+    bot.push(...SLACK_TOOL_OPT_IN_SCOPES[key].bot);
+    user.push(...SLACK_TOOL_OPT_IN_SCOPES[key].user);
+  }
+  return { bot, user };
+}
+
 export interface SlackAppManifest {
   readonly display_information: { readonly name: string };
   readonly features: {
@@ -48,7 +80,8 @@ export interface SlackAppManifest {
     readonly bot_user: { readonly display_name: string };
     readonly agent_view: { readonly agent_description: string };
   };
-  readonly oauth_config: { readonly scopes: { readonly bot: readonly string[] } };
+  /** `user` only when an opt-in needs a user token (search). */
+  readonly oauth_config: { readonly scopes: { readonly bot: readonly string[]; readonly user?: readonly string[] } };
   readonly settings: {
     readonly event_subscriptions: { readonly bot_events: readonly string[] };
     readonly interactivity: { readonly is_enabled: boolean };
@@ -67,9 +100,13 @@ export function normalizeSlackAppName(raw: string | null | undefined): string {
 export function buildSlackAppManifest(
   preset: SlackManifestPreset = DEFAULT_SLACK_MANIFEST_PRESET,
   appName?: string | null,
+  toolOptIns?: SlackManifestToolOptIns | null,
 ): SlackAppManifest {
   const name = normalizeSlackAppName(appName);
   const recommended = preset === "recommended";
+  const extra = slackToolOptInScopes(toolOptIns);
+  const presetScopes: readonly string[] = recommended ? RECOMMENDED_BOT_SCOPES : MINIMAL_BOT_SCOPES;
+  const botScopes = [...presetScopes, ...extra.bot.filter((scope) => !presetScopes.includes(scope))];
   return {
     display_information: { name },
     features: {
@@ -77,7 +114,7 @@ export function buildSlackAppManifest(
       bot_user: { display_name: name },
       agent_view: { agent_description: SLACK_AGENT_DESCRIPTION },
     },
-    oauth_config: { scopes: { bot: [...(recommended ? RECOMMENDED_BOT_SCOPES : MINIMAL_BOT_SCOPES)] } },
+    oauth_config: { scopes: { bot: botScopes, ...(extra.user.length > 0 ? { user: [...extra.user] } : {}) } },
     settings: {
       event_subscriptions: { bot_events: [...(recommended ? RECOMMENDED_BOT_EVENTS : MINIMAL_BOT_EVENTS)] },
       interactivity: { is_enabled: true },
@@ -139,8 +176,9 @@ export interface SlackManifestBundle {
 export function slackManifestBundle(
   preset: SlackManifestPreset = DEFAULT_SLACK_MANIFEST_PRESET,
   appName?: string | null,
+  toolOptIns?: SlackManifestToolOptIns | null,
 ): SlackManifestBundle {
-  const manifest = buildSlackAppManifest(preset, appName);
+  const manifest = buildSlackAppManifest(preset, appName, toolOptIns);
   const yaml = slackManifestYaml(manifest);
   const createUrl = slackCreateAppUrl(yaml);
   return {

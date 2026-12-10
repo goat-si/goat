@@ -790,7 +790,6 @@ export const COMPUTER_USE_LEASE_ROUTE = "/api/computer-use/lease";
 export const COMPUTER_USE_PRIMITIVE_REPLY_ROUTE = `${COMPUTER_USE_LEASE_ROUTE}/primitive-replies`;
 export const COMPUTER_USE_PRIMITIVE_CONTROL_READY_ROUTE = `${COMPUTER_USE_LEASE_ROUTE}/primitive-control-ready`;
 export const COMPUTER_USE_PRIMITIVE_CONTROL_CUTOFF_ROUTE = `${COMPUTER_USE_LEASE_ROUTE}/primitive-control-cutoff`;
-export { ComputerUseCallAppLabel, ComputerUseCallReservation } from "./cuaCallReservation.ts";
 
 export const ComputerUseCallAdmission = Schema.Union([
   Schema.Struct({

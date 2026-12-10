@@ -3,6 +3,7 @@ import type { Fold, QueuedInput, RequestOpened, ThreadCard, TurnItem } from "@go
 import type { ThreadView } from "./hostStore.ts";
 import { askAnswer } from "./askAnswer.ts";
 import { isKnownTurnItem } from "@goat2/contracts-rs";
+import { exhaustiveDefault } from "./exhaustive.ts";
 import { createQueueReplay, pendingQueuedInputs, queueRows } from "./queueFold.ts";
 
 export interface TranscriptUser { kind: "user"; key: string; inputId: string; text: string; at: string; clientRequestId: string; source: "user" | "system" | "child" | "slack" }
@@ -57,6 +58,7 @@ function toolStep(item: TurnItem): WorkStep | null {
   // unknown members (ForwardCompatibleUnionArray, orchestrationV2.ts:1698 @916b5ccc1b2) and the v1 timeline seam does
   // (projectThread.ts shownAsRow). screen_cell is known and falls to the default below: it shows on its screen-run call.
   if (!isKnownTurnItem(item)) return null;
+  // parity:exhaustive TurnItemKnown
   switch (item.type) {
     case "command_execution": {
       const failing = item.outputIndicatesFailure || (item.exitCode !== undefined && item.exitCode !== 0);
@@ -73,8 +75,25 @@ function toolStep(item: TurnItem): WorkStep | null {
       return { ...base, verb: item.toolName ?? "Tool", detail: item.toolSummary ?? item.title ?? "" };
     case "subagent":
       return { ...base, verb: "Started", detail: item.title ?? item.prompt };
-    default:
+    case "user_message":
+    case "assistant_message":
+    case "reasoning":
+    case "proposed_plan":
+    case "todo_list":
+    case "user_input_request":
+    case "approval_request":
+    case "file_search":
+    case "checkpoint":
+    case "thread_created":
+    case "compaction":
+    case "handoff":
+    case "system_notice":
+    case "error":
+    case "screen_cell":
+    case "workspace_preparation":
       return null;
+    default:
+      return exhaustiveDefault(item, null);
   }
 }
 

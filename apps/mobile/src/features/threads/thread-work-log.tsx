@@ -69,10 +69,7 @@ import { useFormattingLocale } from "../../i18n/I18nProvider";
 import { toolActivityFaviconUrl } from "@goat/shared/favicon";
 import { isJavaScriptReplTool } from "@goat/shared/toolActivity";
 import {
-  computerUseAppName,
-  computerUseAppToolIcon,
   computerUseDisplayInput,
-  computerUseObservedApp,
   computerUseRun,
   hasComputerUseHistory,
 } from "@goat/client-runtime/work-log/computer-use";
@@ -106,18 +103,21 @@ import {
   type ThreadWorkGroupScrollPosition,
 } from "./thread-feed-live-follow";
 import {
-  liveThoughtLine,
   resolveWorkEntryToolPresentation,
   toolGroupAction,
-  type ToolGroupSummaryKind,
   workEntryViewedImagePath,
 } from "@goat/client-runtime/work-log/presentation";
-import { resolveWorkGroupScrollAnchor } from "@goat/client-runtime/work-log/scroll-anchor";
-import { workEntryToolSummary } from "@goat/client-runtime/work-log/tool-presentation";
 import {
+  computerUseAppName,
+  computerUseAppToolIcon,
+  computerUseObservedApp,
   fileChangeLineCounts,
+  liveThoughtLine,
+  resolveWorkGroupScrollAnchor,
+  type ToolGroupSummaryKind,
+  workEntryToolSummary,
   type WorkLogLineCounts,
-} from "@goat/client-runtime/work-log/line-counts";
+} from "@goat2/client/work-log";
 import { PullRequestDiffStats } from "../pull-requests/PullRequestPresentation";
 import { notificationChildThreadId } from "@goat/client-runtime/state/thread-execution";
 import type { MarkdownImageRenderer } from "../../native/SelectableMarkdownText";
@@ -138,13 +138,19 @@ import { PullRequestGlyph } from "../pull-requests/pullRequestGlyphs";
 import { useOpenLinkedThread } from "./useOpenLinkedThread";
 import { startShimmerSteps } from "./work-shimmer-steps";
 import { decodeRemoteMachineThreadId } from "@goat2/client";
+import { MOTION_TOKENS } from "@goat2/client/motion";
 
 const SHIMMER_WIDTH = 72;
 const SHIMMER_ICON_AND_GAP_WIDTH = 30;
-export const THREAD_DISCLOSURE_TRANSITION_MS = 180;
-const WORK_LOG_LAYOUT_TRANSITION = LinearTransition.duration(THREAD_DISCLOSURE_TRANSITION_MS);
-const WORK_LOG_DETAIL_ENTER_TRANSITION = FadeIn.duration(140);
-const WORK_LOG_DETAIL_EXIT_TRANSITION = FadeOut.duration(120);
+export const THREAD_DISCLOSURE_TRANSITION_MS = MOTION_TOKENS.durations.disclosureMs;
+const WORK_LOG_LAYOUT_TRANSITION = LinearTransition.duration(
+  THREAD_DISCLOSURE_TRANSITION_MS,
+).reduceMotion(ReduceMotion.System);
+const WORK_LOG_DETAIL_ENTER_TRANSITION = FadeIn.duration(140).reduceMotion(ReduceMotion.System);
+const WORK_LOG_DETAIL_EXIT_TRANSITION = FadeOut.duration(
+  MOTION_TOKENS.durations.disclosureExitMs,
+).reduceMotion(ReduceMotion.System);
+const WORK_LOG_FRESH_ROW_ENTER_TRANSITION = FadeIn.duration(200).reduceMotion(ReduceMotion.System);
 type WorkContentIcon =
   | AppSymbolName
   | "browser"
@@ -1252,7 +1258,7 @@ const ThreadWorkLogRow = memo(function ThreadWorkLogRow(
     <Animated.View
       layout={WORK_LOG_LAYOUT_TRANSITION}
       className="overflow-hidden"
-      {...(isFreshRow(row.createdAt) ? { entering: FadeIn.duration(200) } : {})}
+      {...(isFreshRow(row.createdAt) ? { entering: WORK_LOG_FRESH_ROW_ENTER_TRANSITION } : {})}
     >
       <WorkLogPressable
         accessibilityRole={

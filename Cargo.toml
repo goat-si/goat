@@ -3,6 +3,8 @@ resolver = "3"
 # Flat folders, folder name = crate name (docs/structure/41_host_crates.md). Each crate declares its layer in
 # [package.metadata.goat2]; scripts/check-layers.py (run by pnpm check:ratchets) enforces the order.
 members = ["crates/*"]
+# Vendored upstream source, built as a path dependency but not linted or formatted as GOAT code.
+exclude = ["vendor/cua-driver-contract"]
 
 [workspace.package]
 edition = "2024"
@@ -21,6 +23,7 @@ goat2-engine-acp = { path = "crates/goat2-engine-acp" }
 goat2-engine-api = { path = "crates/goat2-engine-api" }
 goat2-engine-claude = { path = "crates/goat2-engine-claude" }
 goat2-engine-codex = { path = "crates/goat2-engine-codex" }
+goat2-engine-cursor = { path = "crates/goat2-engine-cursor" }
 goat2-engine-sdk = { path = "crates/goat2-engine-sdk" }
 goat2-fleet = { path = "crates/goat2-fleet" }
 goat2-host = { path = "crates/goat2-host" }
@@ -70,15 +73,12 @@ axum = { version = "0.8", features = ["ws"] }
 base64 = "0.22.1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 # Computer use (lane P3-U): the typed request/result records of goat-cu's cua-driver, the
-# driver's own source of truth, pinned to the release commit of the driver binary the host runs
-# (cua::pin, tag cua-driver-rs-v0.73.1-goat.12). MIT; docs/PROVENANCE.md, docs/structure/40_deps.md.
-# Supply chain: the only git+ source in Cargo.lock. The rev is the full 40-char commit of that tag
-# (checked with git ls-remote on 2026-12-10); keep a full commit rev, never a branch or tag. It cannot
-# move to crates.io from this repo: goat-cu marks rust/crates/cua-driver-contract publish = false and
-# no crates.io crate of that name exists. To drop git+, goat-cu publishes cua-driver-contract at the
-# driver release version (publish = true, deps from crates.io only), then this line becomes
-# cua-driver-contract = "=<version>" and Cargo.lock is refreshed with cargo update -p cua-driver-contract.
-cua-driver-contract = { git = "https://github.com/goat-si/goat-cu", rev = "db24d9be468c0eaa6fbcc3c44bb56674a682b422" }
+# driver's own source of truth, taken from the release commit of the driver binary the host runs
+# (cua::pin, tag cua-driver-rs-v0.73.1-goat.12, goat-cu db24d9be). MIT; docs/PROVENANCE.md,
+# docs/structure/40_deps.md. Vendored (vendor/cua-driver-contract/README.md: source, changes, refresh)
+# because goat-cu is private: a git+ dependency on it would break every build without goat-cu access.
+# Bump it only together with cua::pin and scripts/fetch-cua-driver.sh.
+cua-driver-contract = { path = "vendor/cua-driver-contract" }
 futures-util = "0.3"
 hmac = "0.12"
 # Files tab (lane P3-F, PRD part3/files.md decision 2): gitignore matching and folder watching.
@@ -89,6 +89,7 @@ image = { version = "0.25.10", default-features = false, features = ["png", "jpe
 jiff = "1"
 jsonschema = { version = "0.63", default-features = false }
 libc = "0.2"
+libloading = "0.9"
 # Release updates (lane R4-PQ-1): FIPS 204 ML-DSA-65 verification of SHA256SUMS.mldsa65.sig beside the
 # Ed25519 SHA256SUMS.sig (crates/goat2-host-service/src/update/pq.rs). RustCrypto, Apache-2.0 OR MIT, MSRV 1.87.
 # Verify-only: no default features (no getrandom); tests derive keys from fixed seeds.
@@ -121,6 +122,9 @@ url = "2"
 uuid = { version = "1", features = ["v4"] }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Networking_WinSock", "Win32_System_Threading", "Win32_System_JobObjects", "Win32_Security", "Win32_System_SystemInformation", "Win32_System_Registry"] }
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
+# Native forge HTTP client (crates/goat2-host-forge/src/forge/native/http.rs): token header buffers wiped on drop.
+# Already in the lockfile through rustls; no new crate enters the build.
+zeroize = "1.9"
 
 # Code moved out of goat2-host turns pub(crate) items pub (PART_HOT section 6); these lints would then flag
 # signatures that were fine inside one crate. Crates opt in with [lints] workspace = true.

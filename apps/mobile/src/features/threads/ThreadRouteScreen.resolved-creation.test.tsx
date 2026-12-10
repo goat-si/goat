@@ -119,13 +119,6 @@ function applyAction(action: { type: string; source?: string; payload?: unknown 
   }
 }
 
-// MUX-4: the terminal lens is tested on its own; here it passes the thread through.
-vi.mock("../terminal/lens/ThreadTerminalLensHost", () => ({
-  ThreadTerminalLensHost: (props: { children: unknown }) => props.children,
-}));
-vi.mock("../terminal/lens/useThreadTerminalLens", () => ({
-  useThreadTerminalLens: () => ({ enabled: false, showTerminal: () => {} }),
-}));
 vi.mock("@react-navigation/native", () => ({
   StackActions: nav.StackActions,
   CommonActions: nav.CommonActions,

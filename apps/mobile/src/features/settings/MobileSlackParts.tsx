@@ -10,6 +10,7 @@ import {
   type SlackConnectionConfig,
   type SlackLinkedUserView,
   type SlackManifestPreset,
+  type SlackManifestToolOptIns,
 } from "@goat2/client/slack-channel";
 import { useState } from "react";
 import { Linking, Pressable, Text, View } from "react-native";
@@ -61,7 +62,8 @@ function Feedback(props: { readonly text: string | null; readonly error?: boolea
 }
 
 /** Step 1 on the phone: the preset, Create Slack App (Slack's prefilled create link) and Copy Manifest YAML. */
-export function MobileSlackManifestCard() {
+/** `toolOptIns`: the Slack agent tools whose permissions the manifest asks for. */
+export function MobileSlackManifestCard(props: { readonly toolOptIns?: SlackManifestToolOptIns | null } = {}) {
   const gt = useSafeGT();
   const presets: ReadonlyArray<{
     readonly id: SlackManifestPreset;
@@ -77,7 +79,7 @@ export function MobileSlackManifestCard() {
   ];
   const [preset, setPreset] = useState<SlackManifestPreset>("recommended");
   const [feedback, setFeedback] = useState<{ readonly text: string; readonly error: boolean } | null>(null);
-  const bundle = slackManifestBundle(preset);
+  const bundle = slackManifestBundle(preset, null, props.toolOptIns);
   const open = () => {
     setFeedback(null);
     void Linking.openURL(bundle.createUrl).catch(() =>

@@ -329,7 +329,7 @@ export async function inspectLinuxDesktopTree(params: {
       if (bin === rt.GOAT2_PEN_BINARY && executable) penOk = true;
     }
   }
-  for (const rel of ["resources/herdr-core/LICENSE", "resources/herdr-core/THIRD-PARTY-NOTICES", ...rt.serverHelpersForTarget("linux", arch).flatMap((h) => [`resources/${h}/package.json`, `resources/${h}/dist/main.js`, `resources/${h}/node_modules/`])]) {
+  for (const rel of ["resources/herdr-core/LICENSE", "resources/herdr-core/THIRD-PARTY-NOTICES", ...rt.serverHelpersForTarget("linux", arch).flatMap((h) => [`resources/${h}/package.json`, `resources/${h}/dist/main.js`, `resources/${h}/node_modules/`]), ...rt.speechEngineEntries("linux", arch).map((e) => `resources/bin/${e}`)]) {
     const wantDir = rel.endsWith("/");
     const info = await lstat(join(appRoot, rel)).catch(() => null);
     if (info === null || info.isSymbolicLink() || (wantDir ? !info.isDirectory() : !info.isFile())) {
@@ -435,6 +435,7 @@ export async function inspectWindowsStagedAppDir(params: {
     "resources/bin/conpty/conpty.dll", "resources/bin/conpty/x64/OpenConsole.exe",
     "resources/herdr-core/LICENSE", "resources/herdr-core/THIRD-PARTY-NOTICES/",
     ...rt.serverHelpersForTarget("windows", params.arch).flatMap((h) => [`resources/${h}/package.json`, `resources/${h}/dist/main.js`, `resources/${h}/node_modules/`]),
+    ...rt.speechEngineEntries("windows", params.arch).map((e) => `resources/bin/${e}`),
   ]) {
     const wantDir = rel.endsWith("/");
     const info = await lstat(join(params.stagedAppDir, rel)).catch(() => null);
@@ -473,6 +474,9 @@ export function checkInfoPlistProblems(
   const problems: string[] = [];
   if (expected.bundleId !== undefined && info["CFBundleIdentifier"] !== expected.bundleId) {
     problems.push(`CFBundleIdentifier mismatch (expected ${expected.bundleId}, got ${String(info["CFBundleIdentifier"])})`);
+  }
+  if (info["LSMinimumSystemVersion"] !== rt.MACOS_MAX_MINOS_VERSION_STRING) {
+    problems.push(`LSMinimumSystemVersion must be ${rt.MACOS_MAX_MINOS_VERSION_STRING} (got ${String(info["LSMinimumSystemVersion"])})`);
   }
   if (info["CFBundleShortVersionString"] !== expected.version) {
     problems.push(`CFBundleShortVersionString mismatch (expected ${expected.version}, got ${String(info["CFBundleShortVersionString"])})`);

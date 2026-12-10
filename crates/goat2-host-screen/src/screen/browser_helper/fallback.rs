@@ -23,6 +23,7 @@ pub(crate) fn request_tab(request: &ScreenTabRequest) -> Option<&ScreenTabRef> {
         | ScreenTabRequest::HumanTakeControl { tab_ref }
         | ScreenTabRequest::HumanReleaseControl { tab_ref }
         | ScreenTabRequest::HumanInput { tab_ref, .. }
+        | ScreenTabRequest::HumanNavigate { tab_ref, .. }
         | ScreenTabRequest::Claim { tab_ref }
         | ScreenTabRequest::Keep { tab_ref, .. }
         | ScreenTabRequest::Reload { tab_ref, .. }

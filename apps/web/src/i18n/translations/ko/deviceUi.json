@@ -50,7 +50,7 @@
   "deviceUi.refreshDevices": "기기 새로고침",
   "deviceUi.remoteAlsoRunning": "{machine}에서 실행 중인 다른 기기",
   "deviceUi.remoteDisabled": "{machine}에서 기기 지원이 꺼져 있습니다.",
-  "deviceUi.remoteIntro": "이 스레드는 {machine}에서 실행됩니다. 라이브 화면과 제어는 그 기기에 남아 있으니, 기기를 보거나 조작하려면 {machine}에서 이 스레드를 여세요.",
+  "deviceUi.remoteIntro": "이 스레드는 {machine}에서 실행됩니다. 라이브 화면과 터치·버튼 입력이 해당 기기로 직접 전달됩니다.",
   "deviceUi.remoteKindAndroidDevice": "Android 기기",
   "deviceUi.remoteKindAndroidEmulator": "Android 에뮬레이터",
   "deviceUi.remoteKindIosDevice": "iOS 기기",

@@ -10,6 +10,7 @@ import {
   redactSlackSecrets,
   slackLinkCommand,
   slackManifestBundle,
+  slackToolOptInScopes,
   swapSlackTokens,
 } from "./slackManifest.ts";
 
@@ -111,6 +112,25 @@ describe("Slack token checks", () => {
     });
     expect(swapSlackTokens({ appToken: bot, botToken: tok("xoxb") }, "appToken")).toBeNull();
     expect(swapSlackTokens({ appToken: app, botToken: "" }, "appToken")).toBeNull();
+  });
+
+  it("adds each Slack tool opt-in's scopes, user scopes only for search, and keeps the link in sync", () => {
+    const base = buildSlackAppManifest("recommended");
+    expect(base.oauth_config.scopes.user).toBeUndefined();
+    expect(slackToolOptInScopes({})).toEqual({ bot: [], user: [] });
+    const members = buildSlackAppManifest("recommended", null, { members: true });
+    expect(members.oauth_config.scopes.bot).toEqual([...base.oauth_config.scopes.bot, "users:read", "users:read.email"]);
+    // The recommended preset already reads channel history; the minimal one gains it with the opt-in.
+    expect(buildSlackAppManifest("recommended", null, { history: true }).oauth_config.scopes.bot).toEqual(base.oauth_config.scopes.bot);
+    expect(buildSlackAppManifest("minimal", null, { history: true }).oauth_config.scopes.bot).toEqual([
+      "chat:write", "assistant:write", "im:history", "app_mentions:read", "channels:history", "groups:history",
+    ]);
+    const search = slackManifestBundle("recommended", null, { search: true });
+    expect(search.manifest.oauth_config.scopes.bot).toEqual(base.oauth_config.scopes.bot);
+    expect(search.manifest.oauth_config.scopes.user).toEqual(["search:read"]);
+    expect(search.yaml).toContain('    user:\n      - "search:read"');
+    expect(decodeURIComponent(search.createUrl.slice(SLACK_CREATE_APP_BASE_URL.length))).toBe(search.yaml);
+    expect(slackManifestBundle("recommended").yaml).not.toContain("search:read");
   });
 
   it("builds the DM link command", () => {

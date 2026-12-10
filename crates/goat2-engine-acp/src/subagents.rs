@@ -486,7 +486,6 @@ impl SubagentTracker {
                 flavor.extract_subagent(&restored)
             })
         {
-            active.projector.close_segments(out);
             self.launch_tools.insert(id.clone());
             self.held_tools.insert(id, merged);
             self.apply(flavor, subagent, turn, out);
@@ -546,6 +545,7 @@ impl SubagentTracker {
                 let Some(active) = turn.as_mut() else {
                     return;
                 };
+                active.projector.close_segments(out);
                 let ordinal = active.projector.take_ordinal();
                 let started_ms = now_ms();
                 let mut live_steps = Vec::new();

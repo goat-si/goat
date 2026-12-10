@@ -4728,6 +4728,12 @@
       "pattern": "^[^\\s:]+:\\S+$",
       "type": "string"
     },
+    "ScreenRelayUrl": {
+      "description": "A url for open / navigate, at most 8192 characters, no control characters.",
+      "maxLength": 8192,
+      "minLength": 1,
+      "type": "string"
+    },
     "ScreenRelayValue": {
       "description": "A bounded JSON payload (observe / logs results in P3-B's own schema). Its serialized size\nstays under [SCREEN_RELAY_VALUE_MAX_BYTES] on read and write. Debug prints only its size\n(page content and logs stay out of debug output)."
     },
@@ -5258,6 +5264,17 @@
               "const": "configure",
               "type": "string"
             },
+            "toolOptIns": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/SlackToolOptIns"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Absent: the saved opt-ins stay."
+            },
             "unlinkedRuntimeModeCeiling": {
               "$ref": "#/$defs/RuntimeMode"
             }
@@ -5268,6 +5285,30 @@
             "authMode",
             "unlinkedRuntimeModeCeiling",
             "channelScope"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Save only the Slack tool opt-ins: carries no token and restarts nothing, so a paired\nphone may send it.",
+          "properties": {
+            "connectionId": {
+              "description": "Absent: this host's one Slack connection.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "op": {
+              "const": "set_tool_opt_ins",
+              "type": "string"
+            },
+            "toolOptIns": {
+              "$ref": "#/$defs/SlackToolOptIns"
+            }
+          },
+          "required": [
+            "op",
+            "toolOptIns"
           ],
           "type": "object"
         },
@@ -5423,6 +5464,10 @@
           "default": false,
           "type": "boolean"
         },
+        "clearUserToken": {
+          "description": "Removes only the user token (search stops working; the bot keeps running).",
+          "type": "boolean"
+        },
         "signingSecret": {
           "anyOf": [
             {
@@ -5432,6 +5477,45 @@
               "type": "null"
             }
           ]
+        },
+        "userToken": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SecretPlaintext"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "User token (`xoxp-`) used only by the search opt-in."
+        }
+      },
+      "type": "object"
+    },
+    "SlackToolOptIns": {
+      "description": "The Slack tools a person turned on beyond the connected defaults (Settings > Channels > Slack).\nAll are off until turned on; each needs its own scope in the Slack app.",
+      "properties": {
+        "history": {
+          "default": false,
+          "description": "`slack.history` (`channels:history`, `groups:history`) for the channels below only.",
+          "type": "boolean"
+        },
+        "historyChannelIds": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "members": {
+          "default": false,
+          "description": "`slack.members_list` / `slack.user_lookup` (`users:read`).",
+          "type": "boolean"
+        },
+        "search": {
+          "default": false,
+          "description": "`slack.search` (user scope `search:read`): needs the user token saved with the connection.",
+          "type": "boolean"
         }
       },
       "type": "object"
@@ -6971,6 +7055,48 @@
         "threadId",
         "surface",
         "event"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Open a new browser tab or navigate the active browser tab for a thread from an\ninteractive live-view surface (desktop remote browser panel or hosted web; never\nexposed to MCP/agents or paired phones).",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "openNewTab": {
+          "type": "boolean"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "tabId": {
+          "$ref": "#/$defs/ScreenRelayTabId"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "live_view_navigate",
+          "type": "string"
+        },
+        "url": {
+          "$ref": "#/$defs/ScreenRelayUrl"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId",
+        "url"
       ],
       "type": "object"
     },
@@ -12349,7 +12475,7 @@
           "$ref": "#/$defs/WorkspaceFileRange"
         },
         "relativePath": {
-          "maxLength": 512,
+          "maxLength": 4096,
           "minLength": 1,
           "pattern": "^[^\\x00]*$",
           "type": "string"
@@ -12403,7 +12529,7 @@
           "description": "The thread's machine; omitted for the current host."
         },
         "relativePath": {
-          "maxLength": 512,
+          "maxLength": 4096,
           "minLength": 1,
           "pattern": "^[^\\x00]*$",
           "type": "string"
@@ -12516,7 +12642,7 @@
           "$ref": "#/$defs/ClosedMachineRef"
         },
         "relativePath": {
-          "maxLength": 512,
+          "maxLength": 4096,
           "minLength": 1,
           "pattern": "^[^\\x00]*$",
           "type": "string"

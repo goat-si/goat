@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "The Slack tools a person turned on beyond the connected defaults (Settings > Channels > Slack).\nAll are off until turned on; each needs its own scope in the Slack app.",
+  "properties": {
+    "history": {
+      "default": false,
+      "description": "`slack.history` (`channels:history`, `groups:history`) for the channels below only.",
+      "type": "boolean"
+    },
+    "historyChannelIds": {
+      "default": [],
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "members": {
+      "default": false,
+      "description": "`slack.members_list` / `slack.user_lookup` (`users:read`).",
+      "type": "boolean"
+    },
+    "search": {
+      "default": false,
+      "description": "`slack.search` (user scope `search:read`): needs the user token saved with the connection.",
+      "type": "boolean"
+    }
+  },
+  "title": "SlackToolOptIns",
+  "type": "object"
+}

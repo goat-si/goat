@@ -202,6 +202,31 @@ async function copyHelperDeploy(
   }
 }
 
+/** Copies the staged native speech engine (scripts/stage-speech-engine.sh) link-free, after checking its contract and library. */
+async function copySpeechEngineDeploy(srcDir: string, destDir: string, platform: rt.ReleasePlatform): Promise<void> {
+  if (!(await pathExists(srcDir))) {
+    throw new Error(`Missing staged speech engine directory: ${srcDir}`);
+  }
+  await assertRegularFile(join(srcDir, "contract.json"), `${rt.SPEECH_ENGINE_DIR}/contract.json`);
+  await assertRegularFile(join(srcDir, rt.speechEngineLibrary(platform)), `${rt.SPEECH_ENGINE_DIR}/${rt.speechEngineLibrary(platform)}`);
+  await copyLinkFreeHelperTree(srcDir, destDir, srcDir, rt.SPEECH_ENGINE_DIR);
+}
+
+/** Writes the retired speech helper stand-ins (rt.LEGACY_SPEECH_HELPER_ENTRIES) into a server archive stage. */
+export async function writeLegacySpeechHelperStandIns(stageDir: string): Promise<void> {
+  const root = join(stageDir, "speech-helper");
+  await mkdir(join(root, "dist"), { recursive: true });
+  await mkdir(join(root, "node_modules"), { recursive: true });
+  await writeFile(join(root, "package.json"), '{ "name": "@goat2/speech-helper-retired", "private": true }\n');
+  // A file inside keeps the folder through zip tools that drop empty folders (the old updater requires the folder).
+  await writeFile(join(root, "node_modules", ".retired"), "speech runs in goat2-host --speech-worker\n");
+  await writeFile(
+    join(root, "dist", "main.js"),
+    "// Retired: speech runs in goat2-host --speech-worker. This file only lets hosts from before that accept this update.\n" +
+      "process.stderr.write('the speech helper is retired; this host uses goat2-host --speech-worker\\n');\nprocess.exit(1);\n",
+  );
+}
+
 export {
   buildWindowsNsisScript,
   collectWindowsUninstallInventory,
@@ -325,6 +350,10 @@ async function stageServerPieces(
   for (const helper of rt.serverHelpersForTarget(options.platform, options.arch)) {
     await copyHelperDeploy(join(options.repoRoot, "build", `${helper}-deploy`), join(stageDir, helper), helper, true);
   }
+  if (rt.speechEngineForTarget(options.platform, options.arch)) {
+    await copySpeechEngineDeploy(join(options.repoRoot, "build", "speech-engine-deploy"), join(stageDir, rt.SPEECH_ENGINE_DIR), options.platform);
+  }
+  if (rt.legacyUpdateCompatEntries(options.platform, options.arch).length > 0) await writeLegacySpeechHelperStandIns(stageDir);
   const runtimeDir = resolve(options.serverRuntimeDir);
   if (!(await pathExists(runtimeDir))) throw new Error(`Missing --server-runtime-dir: ${runtimeDir}`);
   await copyLinkFreeHelperTree(join(runtimeDir, "node"), join(stageDir, "node"), runtimeDir, "server runtime node");
@@ -597,6 +626,10 @@ export async function packagePlatformRelease(
     }
 
     const runtimeDir = resolve(options.serverRuntimeDir);
+    await copyLinkFreeHelperTree(join(runtimeDir, "node"), join(resourcesDir, "node"), runtimeDir, "desktop Node runtime");
+    const desktopNode = join(resourcesDir, rt.serverNodeRelPath(platform));
+    await assertPlatformBinaryArch(desktopNode, platform, arch, "desktop Node runtime");
+    if (platform === "linux") await chmod(desktopNode, 0o755);
     const ortRel = rt.serverOrtRelPath(platform);
     if (ortRel !== null) {
       const ortSrc = join(runtimeDir, ortRel);
@@ -642,6 +675,10 @@ export async function packagePlatformRelease(
         helper,
         true,
       );
+    }
+    // Beside resources/bin/goat2-host, where the host looks for it (goat2-host --speech-worker).
+    if (rt.speechEngineForTarget(platform, arch)) {
+      await copySpeechEngineDeploy(join(repoRoot, "build", "speech-engine-deploy"), join(resBinDir, rt.SPEECH_ENGINE_DIR), platform);
     }
 
     if (releasePublicKeyPem !== undefined) {

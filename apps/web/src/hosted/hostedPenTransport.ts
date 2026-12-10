@@ -432,10 +432,15 @@ export class HostedPenTransport implements Transport {
   }
 
   /** ART-UX: an HTTP fetch to this host over the open E2EE session (the Pen service origin http://goat2.pen), or null
-   * while no session is open. Artifact renders and their storage calls use it: the hosted page cannot load the host's
-   * render route in a frame, and nothing it sends leaves the tunnel. */
+   * while no session is open. Artifact renders, attachment uploads and their storage calls use it: the hosted page
+   * cannot reach the host's loopback HTTP directly, and nothing it sends leaves the tunnel. */
   public httpFetch(): PenFetch | null {
     return this.state === "open" ? this.http : null;
+  }
+
+  /** Enables composer attachment uploads over the active E2EE Pen HTTP tunnel (`http://goat2.pen`). */
+  public get uploadHttpBase(): string | null {
+    return this.state === "open" && this.http !== null ? PEN_SERVICE_HTTP_ORIGIN : null;
   }
 
   /** Dedicated 50 MiB asset HTTP fetch over the open E2EE session for timeline images, videos, audio, PDFs, and icons. */

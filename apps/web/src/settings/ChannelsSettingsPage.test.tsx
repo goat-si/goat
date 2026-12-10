@@ -66,6 +66,8 @@ function port(
     generateLinkCode: vi.fn(async () => ({ code: { code: "ABCD-1234", expiresAt: "2026-12-04T18:00:00Z" }, snapshot: after })),
     unlinkUser: vi.fn(async () => after),
     listChannels: vi.fn(async (_connectionId?: string) => channels),
+    saveToolOptIns: vi.fn(async () => after),
+    saveUserToken: vi.fn(async () => after),
   };
 }
 

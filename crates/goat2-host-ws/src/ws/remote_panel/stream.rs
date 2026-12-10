@@ -19,9 +19,9 @@ use crate::api::{Reason, command_error};
 use crate::mcp::remote_dispatch::PeerDialer;
 use crate::remote_links::{HelloCheck, read_hello, ws_config};
 use crate::ws::peer::{
-    MESH_CAP_UI_REMOTE_BROWSER_PREVIEW, MESH_CAP_UI_REMOTE_LIVE_VIEW_CONTROL,
-    MESH_CAP_UI_REMOTE_PANELS, MESH_CAP_UI_REMOTE_PREVIEW, MESH_CAP_UI_REMOTE_VCS_STATUS,
-    PEER_PANEL_STREAM_PATH, PeerIo,
+    MESH_CAP_UI_REMOTE_BROWSER_NAVIGATE, MESH_CAP_UI_REMOTE_BROWSER_PREVIEW,
+    MESH_CAP_UI_REMOTE_LIVE_VIEW_CONTROL, MESH_CAP_UI_REMOTE_PANELS, MESH_CAP_UI_REMOTE_PREVIEW,
+    MESH_CAP_UI_REMOTE_VCS_STATUS, PEER_PANEL_STREAM_PATH, PeerIo,
 };
 use crate::ws::peer_open::{OpenRefusal, open_capable};
 use crate::ws::{Sub, Tx, WsHost, error, send};
@@ -54,34 +54,74 @@ struct PreviewCommandTx {
     priority_notify: Arc<Notify>,
 }
 
-type TerminalInputMap = Arc<Mutex<HashMap<(String, String), (String, mpsc::Sender<ClientFrame>)>>>;
+struct TerminalCommandTx {
+    queue: mpsc::Sender<ClientFrame>,
+    /// Latched on queue overflow so trailing chunks/newlines of a large paste are dropped quietly
+    /// until the client resubscribes (matching local `terminal::ws` & `PeerTerminalInputGate`).
+    stopped: bool,
+    /// Latest resize frame parked out-of-band so resizes are never dropped when input is full.
+    pending_resize: Arc<Mutex<Option<ClientFrame>>>,
+    resize_notify: Arc<Notify>,
+}
+
+type TerminalInputMap = Arc<Mutex<HashMap<(String, String), (String, TerminalCommandTx)>>>;
 type PreviewControlKey = (String, String, PreviewFrameSurface);
 type PreviewControlEntry = (String, PreviewCommandTx);
 type PreviewControlMap = Arc<Mutex<HashMap<PreviewControlKey, Vec<PreviewControlEntry>>>>;
 
 enum TerminalQueueSend {
     Sent,
-    Full,
+    Suppressed,
+    Overflowed,
     NoStream,
 }
 
-fn try_send_terminal_command(
+fn try_send_terminal_input(
     conn: &RemotePanelConn,
     key: &(String, String),
     peer_frame: ClientFrame,
 ) -> TerminalQueueSend {
+    let mut guard = conn
+        .terminal_inputs
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let Some((_, entry)) = guard.get_mut(key) else {
+        return TerminalQueueSend::NoStream;
+    };
+    if entry.stopped {
+        return TerminalQueueSend::Suppressed;
+    }
+    match entry.queue.try_send(peer_frame) {
+        Ok(()) => TerminalQueueSend::Sent,
+        Err(mpsc::error::TrySendError::Full(_)) => {
+            entry.stopped = true;
+            TerminalQueueSend::Overflowed
+        }
+        Err(mpsc::error::TrySendError::Closed(_)) => TerminalQueueSend::NoStream,
+    }
+}
+
+fn park_terminal_resize(
+    conn: &RemotePanelConn,
+    key: &(String, String),
+    peer_frame: ClientFrame,
+) -> bool {
     let guard = conn
         .terminal_inputs
         .lock()
         .unwrap_or_else(|p| p.into_inner());
-    let Some((_, sender)) = guard.get(key) else {
-        return TerminalQueueSend::NoStream;
+    let Some((_, entry)) = guard.get(key) else {
+        return false;
     };
-    match sender.try_send(peer_frame) {
-        Ok(()) => TerminalQueueSend::Sent,
-        Err(mpsc::error::TrySendError::Full(_)) => TerminalQueueSend::Full,
-        Err(mpsc::error::TrySendError::Closed(_)) => TerminalQueueSend::NoStream,
+    if entry.queue.is_closed() {
+        return false;
     }
+    *entry
+        .pending_resize
+        .lock()
+        .unwrap_or_else(|p| p.into_inner()) = Some(peer_frame);
+    entry.resize_notify.notify_one();
+    true
 }
 
 /// Per-UI-connection remote panel subscription registry (terminal streams, workspace watches, PR leases, live-view control).
@@ -316,15 +356,15 @@ pub(in crate::ws) fn handle_ui_frame(
                 machine: None,
             };
             let key = (machine.node_id.clone(), terminal_id.clone());
-            match try_send_terminal_command(conn, &key, peer_frame.clone()) {
-                TerminalQueueSend::Sent => {}
-                TerminalQueueSend::Full => {
+            match try_send_terminal_input(conn, &key, peer_frame.clone()) {
+                TerminalQueueSend::Sent | TerminalQueueSend::Suppressed => {}
+                TerminalQueueSend::Overflowed => {
                     error(
                         tx,
                         None,
                         None,
                         "terminal_error",
-                        format!("{terminal_id}: remote terminal input queue is full; slow down"),
+                        format!("{terminal_id}{}", crate::terminal::ws::INPUT_OVERFLOW),
                     );
                 }
                 TerminalQueueSend::NoStream => {
@@ -373,33 +413,19 @@ pub(in crate::ws) fn handle_ui_frame(
                 machine: None,
             };
             let key = (machine.node_id.clone(), terminal_id.clone());
-            match try_send_terminal_command(conn, &key, peer_frame.clone()) {
-                TerminalQueueSend::Sent => {}
-                TerminalQueueSend::Full => {
-                    error(
-                        tx,
-                        None,
-                        None,
-                        "terminal_error",
-                        format!("{terminal_id}: remote terminal input queue is full; slow down"),
-                    );
-                }
-                TerminalQueueSend::NoStream => {
-                    let (host, tx) = (host.clone(), tx.clone());
-                    goat2_host_mesh::caller_authority::spawn(async move {
-                        if let Err(err) =
-                            Box::pin(host.remote_panel_rpc(&machine, peer_frame)).await
-                        {
-                            error(
-                                &tx,
-                                None,
-                                None,
-                                "terminal_error",
-                                format!("{terminal_id}: {}", err.message),
-                            );
-                        }
-                    });
-                }
+            if !park_terminal_resize(conn, &key, peer_frame.clone()) {
+                let (host, tx) = (host.clone(), tx.clone());
+                goat2_host_mesh::caller_authority::spawn(async move {
+                    if let Err(err) = Box::pin(host.remote_panel_rpc(&machine, peer_frame)).await {
+                        error(
+                            &tx,
+                            None,
+                            None,
+                            "terminal_error",
+                            format!("{terminal_id}: {}", err.message),
+                        );
+                    }
+                });
             }
             None
         }
@@ -426,12 +452,25 @@ pub(in crate::ws) fn handle_ui_frame(
             conn.unsubscribe(&sub_id);
             subs.remove(&sub_id);
             let (cmd_tx, cmd_rx) = mpsc::channel(REMOTE_TERMINAL_CMD_QUEUE_CAP);
+            let pending_resize = Arc::new(Mutex::new(None));
+            let resize_notify = Arc::new(Notify::new());
             let key = (machine.node_id.clone(), terminal_id.clone());
             conn.terminal_sub_keys.insert(sub_id.clone(), key.clone());
             conn.terminal_inputs
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
-                .insert(key.clone(), (sub_id.clone(), cmd_tx));
+                .insert(
+                    key.clone(),
+                    (
+                        sub_id.clone(),
+                        TerminalCommandTx {
+                            queue: cmd_tx,
+                            stopped: false,
+                            pending_resize: pending_resize.clone(),
+                            resize_notify: resize_notify.clone(),
+                        },
+                    ),
+                );
             let sub_tx = tx.for_subscription();
             let live = sub_tx.live.clone();
             let initial = ClientFrame::SubscribeTerminal {
@@ -454,7 +493,11 @@ pub(in crate::ws) fn handle_ui_frame(
                     machine,
                     cleanup_sub_id.clone(),
                     initial,
-                    Some(StreamCommands::Terminal(cmd_rx)),
+                    Some(StreamCommands::Terminal {
+                        queue: cmd_rx,
+                        pending_resize,
+                        resize_notify,
+                    }),
                     StreamKind::Terminal,
                 )
                 .await;
@@ -714,6 +757,32 @@ pub(in crate::ws) fn handle_ui_frame(
                 surface,
                 tab_id,
                 event,
+            };
+            route_remote_live_view_control(conn, tx, &machine, req_id, key, peer_frame, false);
+            None
+        }
+        ClientFrame::LiveViewNavigate {
+            req_id,
+            client_request_id,
+            thread_id,
+            tab_id,
+            url,
+            open_new_tab,
+            ..
+        } => {
+            let key = (
+                machine.node_id.clone(),
+                thread_id.as_str().to_owned(),
+                PreviewFrameSurface::Browser,
+            );
+            let peer_frame = ClientFrame::LiveViewNavigate {
+                req_id: req_id.clone(),
+                client_request_id,
+                thread_id,
+                machine: None,
+                tab_id,
+                url,
+                open_new_tab,
             };
             route_remote_live_view_control(conn, tx, &machine, req_id, key, peer_frame, false);
             None

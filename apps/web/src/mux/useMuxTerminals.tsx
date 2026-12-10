@@ -64,7 +64,7 @@ interface SpawnRequest {
 
 const chat = (threadKey: string): MuxEntity => ({ kind: "chat", threadKey });
 const terminalKey = (threadKey: string, terminalId: string) => threadKey + "\n" + terminalId;
-const threadIdOf = (key: string) => threadKeyParts(key)?.threadId ?? key;
+const isRemoteConfinementError = (error: string | null | undefined) => /does not belong|outside|not allowed/i.test(error ?? "");
 
 function currentStageMaxPanes(): number {
   const stage = typeof document === "undefined" ? null : document.querySelector<HTMLElement>("[data-mux-stage]");
@@ -160,14 +160,20 @@ export function useMuxTerminals(input: {
       return;
     }
     const fallbacks = spawnCwdChain({ requested: request.folder, projectCwd: request.projectFolder, home: null });
-    const chain: Array<{ readonly cwd: string | null; readonly step: SpawnCwdStep }> = request.folder === null ? [{ cwd: null, step: "requested" }, ...fallbacks] : fallbacks;
+    const isRemote = threadKeyParts(request.threadKey) !== null;
+    const chain: Array<{ readonly cwd: string | null; readonly step: SpawnCwdStep }> = request.folder === null
+      ? [{ cwd: null, step: "requested" }, ...fallbacks]
+      : isRemote
+        ? [...fallbacks, { cwd: null, step: "project" }]
+        : fallbacks;
     let lastError: string | null = null;
     for (const step of chain) {
       const opened = await launchMuxTerminalDetailed(client, request.threadKey, step.cwd);
       if (opened.ok) { place(request, opened, step.step); return; }
       lastError = opened.error;
-      // Only a missing folder moves down the chain; any other refusal is the answer.
-      if (!isMissingFolderError(opened.error)) break;
+      // Only a missing folder (or remote workspace confinement after `cd` outside the repo) moves down the chain.
+      const remoteConfinement = isRemote && step.cwd !== null && isRemoteConfinementError(opened.error);
+      if (!isMissingFolderError(opened.error) && !remoteConfinement) break;
     }
     shortcutActionToast("error", t("mux.quickTerminal.failed"), lastError ?? undefined);
   };
@@ -176,7 +182,7 @@ export function useMuxTerminals(input: {
     const now = latest.current;
     const space = now.narrow ? null : activeSpace(store.getSnapshot().spaces);
     const target = chatTargetFor(space, threadKey, now.selectedKey);
-    const composer = target === null ? null : getMainComposer(threadIdOf(target));
+    const composer = target === null ? null : getMainComposer(target);
     if (target === null || !composer) { shortcutActionToast("info", t("mux.terminal.noChat")); return false; }
     const runtime = terminalRuntimeOf(threadKey, terminalId);
     const row = now.rows.find((r) => r.threadId === threadKey && r.terminalId === terminalId);
@@ -198,7 +204,7 @@ export function useMuxTerminals(input: {
     const pane = spacePanes(space).find((p) => p.id === paneId);
     const entity = pane ? entityOfContent(pane.content) : null;
     if (entity?.kind === "terminal") focusMuxTerminal(entity.threadKey, entity.terminalId);
-    else if (entity?.kind === "chat") getMainComposer(threadIdOf(entity.threadKey))?.focusAtEnd?.();
+    else if (entity?.kind === "chat") getMainComposer(entity.threadKey)?.focusAtEnd?.();
   };
 
   /** Cmd+J: builds the context, resolves the case, runs it. False hands the key back to the drawer toggle. */
@@ -366,7 +372,13 @@ export function useMuxTerminals(input: {
           onRestart: () => {
             const spaceId = actionSpace();
             const folder = splitCwd(terminalRuntimeOf(entity.threadKey, entity.terminalId).cwd, entity.cwd);
-            void launchMuxTerminalDetailed(client, entity.threadKey, folder === "~" ? null : folder).then((opened) => {
+            const requested = folder === "~" ? null : folder;
+            const isRemote = threadKeyParts(entity.threadKey) !== null;
+            void (async () => {
+              let opened = await launchMuxTerminalDetailed(client, entity.threadKey, requested);
+              if (!opened.ok && isRemote && requested !== null && (isMissingFolderError(opened.error) || isRemoteConfinementError(opened.error))) {
+                opened = await launchMuxTerminalDetailed(client, entity.threadKey, null);
+              }
               if (!opened.ok) { shortcutActionToast("error", t("mux.quickTerminal.failed"), opened.error ?? undefined); return; }
               // The pane moved on meanwhile: the new terminal opens in its thread's drawer, the old one stays as it is.
               if (spaceId === null || !holds(spaceId)) { openTerminalInDrawer(entity.threadKey, opened.terminalId); return; }
@@ -374,7 +386,7 @@ export function useMuxTerminals(input: {
               store.updateLayout(spaceId, (layout) => setPaneContent(layout, paneId, contentOf(next)).state);
               void closeMuxTerminal(client, entity.threadKey, entity.terminalId);
               focusMuxTerminal(next.threadKey, next.terminalId);
-            });
+            })();
           },
         }}
       >

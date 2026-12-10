@@ -1,0 +1,32 @@
+{
+  "schema": "goat2-golden/1",
+  "domain": "pen-node-id",
+  "description": "A Pen node id (also a phone's listed client id): exactly 26 characters of lowercase RFC 4648 base32 (a-z, 2-7). Pen mints it, the host's phone rules read it, the phone's hello decoder reads it.",
+  "vectors": [
+    {
+      "name": "minted id from pen/protocol/vectors/identity.json",
+      "value": "gr2q7gf5lh6pzfdnurnkvputhm",
+      "valid": true
+    },
+    {"name":"all letters","value":"aaaaaaaaaaaaaaaaaaaaaaaaaa","valid":true},
+    {"name":"every digit 2-7","value":"234567234567234567234567ay","valid":true},
+    {
+      "name": "last character is not canonical base32 but the alphabet rule still holds",
+      "value": "aaaaaaaaaaaaaaaaaaaaaaaaab",
+      "valid": true
+    },
+    {"name":"empty","value":"","valid":false},
+    {"name":"25 characters","value":"aaaaaaaaaaaaaaaaaaaaaaaaa","valid":false},
+    {"name":"27 characters","value":"aaaaaaaaaaaaaaaaaaaaaaaaaaa","valid":false},
+    {"name":"uppercase","value":"GR2Q7GF5LH6PZFDNURNKVPUTHM","valid":false},
+    {"name":"digit 0","value":"aaaaaaaaaaaaaaaaaaaaaaaaa0","valid":false},
+    {"name":"digit 1","value":"aaaaaaaaaaaaaaaaaaaaaaaaa1","valid":false},
+    {"name":"digit 8","value":"aaaaaaaaaaaaaaaaaaaaaaaaa8","valid":false},
+    {"name":"base32 padding","value":"aaaaaaaaaaaaaaaaaaaaaaaaa=","valid":false},
+    {"name":"hyphen","value":"aaaaaaaaaaaa-aaaaaaaaaaaaa","valid":false},
+    {"name":"trailing newline","value":"aaaaaaaaaaaaaaaaaaaaaaaaa\n","valid":false},
+    {"name":"leading space","value":" aaaaaaaaaaaaaaaaaaaaaaaaa","valid":false},
+    {"name":"Cyrillic a lookalike","value":"aaaaaaaaaaaaaaaaaaaaaaaaaа","valid":false},
+    {"name":"fullwidth a","value":"aaaaaaaaaaaaaaaaaaaaaaaaaａ","valid":false}
+  ]
+}

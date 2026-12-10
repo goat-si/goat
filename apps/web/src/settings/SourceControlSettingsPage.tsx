@@ -36,7 +36,7 @@ function providerPill(provider: ForgeProviderStatus): {
   return { tone: "muted", key: "unknown" };
 }
 
-export function SourceControlSettingsMain() {
+export function SourceControlSettingsMain({ hideScopeSentence = false }: { readonly hideScopeSentence?: boolean } = {}) {
   const webT = useWebT();
   const client = useClient();
 
@@ -247,7 +247,7 @@ export function SourceControlSettingsMain() {
           <h1 style={{ ...text(20, INK, 600), margin: 0 }}>{webT("settings.sourceControl.title")}</h1>
           <p style={{ ...text(13, MUTED), margin: 0 }}>{webT("settings.sourceControl.subtitle")}</p>
         </header>
-        <SettingsScopeSentence compact />
+        {hideScopeSentence ? null : <SettingsScopeSentence compact />}
 
         <PullRequestWatchPolicyCard value={hostSettings?.pullRequestWatchPolicy ?? DEFAULT_WATCH_POLICY}
           disabled={!watchSupported || savingWatch || isAllEnvironments} unsupported={hostLive && !watchSupported && !isAllEnvironments} save={saveWatchPolicy} error={watchError} />

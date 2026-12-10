@@ -30,6 +30,9 @@ pub(super) struct Segment {
     /// Bytes appended since a tool found this segment (without a `messageId`) inside an
     /// unfinished markdown construct and kept it open; None while it is not held.
     pub(super) held: Option<usize>,
+    /// True once a newly projected tool call occurred after this segment opened; consecutive
+    /// `messageId` switches without intervening work coalesce into one continuous reply.
+    pub(super) work_intervened: bool,
 }
 
 /// Most text a held segment takes after the tool that would have closed it (owner decision G19).

@@ -36,8 +36,10 @@ use super::pin;
 /// Environment variable enabling opt-in atomic HTTPS driver auto-install on unpackaged hosts.
 pub const AUTO_INSTALL_ENV: &str = "GOAT2_CUA_AUTO_INSTALL";
 
-/// Release download base URL for pinned `goat-cu` archives (strictly HTTPS).
-pub const RELEASE_DOWNLOAD_BASE_URL: &str = "https://github.com/goat-si/goat-cu/releases/download";
+/// Release download base URL for pinned `goat-cu` archives (strictly HTTPS): the public binary
+/// mirror [pin::RELEASES_REPO], since the source repository is private.
+pub const RELEASE_DOWNLOAD_BASE_URL: &str =
+    "https://github.com/goat-si/goat-cu-releases/releases/download";
 
 /// Maximum wall-clock time allowed for downloading a pinned driver archive.
 pub const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(120);
@@ -2136,6 +2138,18 @@ mod tests {
 
     #[test]
     fn url_and_archive_path_validators_reject_traversal_and_non_https() {
+        assert_eq!(
+            archive_download_url(pin::LINUX_X86_64),
+            "https://github.com/goat-si/goat-cu-releases/releases/download/\
+             cua-driver-rs-v0.73.1-goat.12/cua-driver-rs-0.73.1-goat.12-linux-x86_64-binary.tar.gz"
+        );
+        assert_eq!(
+            RELEASE_DOWNLOAD_BASE_URL,
+            format!(
+                "https://github.com/{}/releases/download",
+                pin::RELEASES_REPO
+            )
+        );
         assert!(
             validate_https_url("https://github.com/goat-si/goat-cu/releases/download/tag/a.tar.gz")
                 .is_ok()
