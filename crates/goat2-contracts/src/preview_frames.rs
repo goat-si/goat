@@ -532,6 +532,56 @@ pub struct LiveViewControlState {
     pub viewport_height: Option<u32>,
 }
 
+/// Who holds a remote live-view control session on this machine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LiveViewRemoteViewer {
+    /// A paired phone.
+    Phone,
+    /// Another machine in the mesh.
+    Machine,
+}
+
+/// One live-view surface on this machine that a remote viewer controls right now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LiveViewRemoteSession {
+    pub thread_id: ThreadId,
+    pub surface: PreviewFrameSurface,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "ScreenRelayTabId")]
+    pub tab_id: Option<ScreenRelayTabId>,
+    pub viewer: LiveViewRemoteViewer,
+}
+
+/// Remote viewers' live-view control on this machine (`live_view_remote_guard`,
+/// `live_view_remote_changed`). `paused` refuses their input until resumed; it clears itself
+/// when no remote session is left.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LiveViewRemoteState {
+    pub sessions: Vec<LiveViewRemoteSession>,
+    pub paused: bool,
+}
+
+/// What `live_view_remote_guard` does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LiveViewRemoteGuardAction {
+    /// Read the current state.
+    Status,
+    /// Refuse remote viewers' input and new takeovers until `resume`; their sessions stay.
+    Pause,
+    Resume,
+    /// End every remote viewer's control session here; they keep watching.
+    Cut,
+}
+
 /// Result of `live_view_input` (carries `editable` for `Probe` events).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

@@ -1361,6 +1361,16 @@ export const client_frame__get_turn_item_run = {
   "type": "get_turn_item"
 } satisfies ClientFrame;
 
+export const client_frame__git_apply_patch = {
+  "action": "stage",
+  "clientRequestId": "c",
+  "cwd": "/work/repo",
+  "patch": "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1,1 +1,1 @@\n-old\n+new\n",
+  "reqId": "r",
+  "threadId": "t1",
+  "type": "git_apply_patch"
+} satisfies ClientFrame;
+
 export const client_frame__git_checkout_branch = {
   "branch": "feat/existing",
   "clientRequestId": "c",
@@ -1785,6 +1795,13 @@ export const client_frame__live_view_release_control = {
   "tabId": "tab-7",
   "threadId": "t-1",
   "type": "live_view_release_control"
+} satisfies ClientFrame;
+
+export const client_frame__live_view_remote_guard = {
+  "action": "pause",
+  "clientRequestId": "lvr-pause-1",
+  "reqId": "req-guard-1",
+  "type": "live_view_remote_guard"
 } satisfies ClientFrame;
 
 export const client_frame__live_view_take_control = {
@@ -7276,6 +7293,21 @@ export const host_frame__live_view_control_changed = {
     "viewportWidth": 1280
   },
   "type": "live_view_control_changed"
+} satisfies HostFrame;
+
+export const host_frame__live_view_remote_changed = {
+  "state": {
+    "paused": false,
+    "sessions": [
+      {
+        "surface": "browser",
+        "tabId": "tab-7",
+        "threadId": "t-1",
+        "viewer": "phone"
+      }
+    ]
+  },
+  "type": "live_view_remote_changed"
 } satisfies HostFrame;
 
 export const host_frame__memory_status = {

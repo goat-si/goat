@@ -3,6 +3,33 @@
 use super::*;
 
 impl ForgeHost {
+    /// Apply one patch to the index or the working tree (`git_apply_patch`), serialized with the
+    /// other writes to the same repository. `git apply --check` runs first, so a patch that no
+    /// longer applies changes nothing.
+    pub async fn git_apply_patch(
+        &self,
+        cwd: PathBuf,
+        patch: String,
+        action: goat2_contracts::GitApplyPatchAction,
+    ) -> Result<goat2_contracts::GitApplyPatchResult, super::super::git_actions::ApplyPatchError>
+    {
+        use super::super::git_actions::{ApplyPatchError, apply_patch, patch_paths};
+        // Refuse a bad patch before touching the repository or its lock.
+        patch_paths(&patch)?;
+        let lock = resolve_common_dir(&self.git, &cwd)
+            .await
+            .map_err(ApplyPatchError::Git)?
+            .map(|common| self.repo_lock(common));
+        let Some(lock) = lock else {
+            return Err(ApplyPatchError::NotRepository);
+        };
+        let _guard = lock.lock().await;
+        let result = apply_patch(&self.git, &cwd, &patch, action).await?;
+        self.invalidate_discovery_cache(&cwd, None);
+        self.vcs_broadcaster.notify_mutation(&cwd);
+        Ok(result)
+    }
+
     /// Initialize Git, serialized with other writes to the same repository. cwd is the folder the
     /// caller validated; it must still resolve to itself, so a symlink swapped after the check never
     /// moves the new .git elsewhere, and git runs on that resolved folder.

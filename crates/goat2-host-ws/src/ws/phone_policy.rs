@@ -276,6 +276,8 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::LiveViewReleaseControl { .. }
         | ClientFrame::LiveViewInput { .. }
         | ClientFrame::LiveViewNavigate { .. } => PhoneFramePolicy::Scope("orchestration:operate"),
+        // The person at this machine pauses or cuts remote viewers here; a phone is a remote viewer.
+        ClientFrame::LiveViewRemoteGuard { .. } => PhoneFramePolicy::LocalUiOnly,
 
         // Verdict 49: allowed on phone socket ONLY when toggling `enabled` and leaving every other
         // mutable field omitted. Destructure every field explicitly (no `..`) so any newly added
@@ -339,6 +341,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::GitRunAction { .. }
         | ClientFrame::GitPull { .. }
         | ClientFrame::GitInit { .. }
+        | ClientFrame::GitApplyPatch { .. }
         | ClientFrame::PublishRepository { .. }
         | ClientFrame::GitCreateBranch { .. }
         | ClientFrame::GitCheckoutBranch { .. }
