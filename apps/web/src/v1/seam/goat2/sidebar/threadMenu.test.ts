@@ -9,6 +9,7 @@ import { __resetSnoozeSettingsCacheForTests,
   __liveSnoozeHostForTests, updateSnoozeSettings } from "../generalSnoozePrefs.ts";
 import type { Goat2SidebarCard } from "./cardShell.ts";
 import { pinnedReorderAllowed, runThreadMenuPick, startSidebarThreadOnBranch, threadLinkMarkdown, threadMenuItems, type ThreadMenuActions } from "./threadMenu.ts";
+import { threadKey } from "../../../../host/threadIdentity.ts";
 import { __resetNewThreadDraftForTests, readNewThreadDraft } from "../newThreadDraft.ts";
 
 const NOW = new Date("2026-11-30T09:00:00Z");
@@ -350,5 +351,37 @@ describe("pinned reorder across machines (S4 review P2, v1 checkThreadOperations
     expect(toasts).toHaveLength(2);
     expect(toasts[0]).toMatchObject({ title: "Thread action unavailable", description: "This connection cannot change one or more selected threads." });
     spy.mockRestore();
+  });
+
+  it("F-6: dispatches machine-scoped threadKey for Find on a remote thread", () => {
+    const remote = card({ id: "thr_remote", machine: { nodeId: "studio-node", name: "mac-studio" } });
+    const received: string[] = [];
+    const target = new EventTarget();
+    const prevWindow = (globalThis as { window?: unknown }).window;
+    const prevCustomEvent = (globalThis as { CustomEvent?: unknown }).CustomEvent;
+    const listener = (event: Event) => {
+      received.push((event as CustomEvent<string>).detail);
+    };
+    target.addEventListener("goat2-open-find-thread", listener);
+    (globalThis as { window?: unknown }).window = target;
+    if (typeof prevCustomEvent === "undefined") {
+      (globalThis as { CustomEvent?: unknown }).CustomEvent = class<T> extends Event {
+        readonly detail: T;
+        constructor(type: string, init?: { detail: T }) {
+          super(type);
+          this.detail = init!.detail;
+        }
+      };
+    }
+    try {
+      const actions = new Proxy({}, { get: () => () => {} }) as ThreadMenuActions;
+      runThreadMenuPick("find", remote, [], NOW, actions);
+      expect(received).toEqual([threadKey("thr_remote", { nodeId: "studio-node" })]);
+    } finally {
+      target.removeEventListener("goat2-open-find-thread", listener);
+      if (prevWindow === undefined) delete (globalThis as { window?: unknown }).window;
+      else (globalThis as { window?: unknown }).window = prevWindow;
+      if (prevCustomEvent === undefined) delete (globalThis as { CustomEvent?: unknown }).CustomEvent;
+    }
   });
 });

@@ -23,7 +23,7 @@ import {
 
 import { useOptionalHostClient } from "../../../../host/HostProvider";
 import type { HostClient } from "../../../../host/client.ts";
-import { findThreadCard } from "../../../../host/threadIdentity.ts";
+import { findThreadCard, threadKey } from "../../../../host/threadIdentity.ts";
 import type { LogLine } from "../../../../host/wire.ts";
 import { useWebT, type WebTranslationKey } from "../../../../i18n/index";
 import { useLatestRef } from "../../../../lib/useLatest";
@@ -61,10 +61,13 @@ import {
   mapClientPointToLiveViewport,
   MAX_LIVE_CLICK_COUNT,
   mouseButtonFromPointer,
+  remoteBrowserErrorMessage,
+  remoteBrowserNoPictureState,
   resolveRemoteBrowserAddressInput,
   sanitizeLiveInputText,
   shouldSendLivePointerMove,
   siteLabelForUrl,
+  type RemoteBrowserNoPictureState as NoPictureState,
 } from "./remoteBrowserInput";
 import {
   noteRemoteBrowserTabUrl,
@@ -168,17 +171,6 @@ function useHostRelaysRemotePreview(client: HostClient | null): boolean | null {
 }
 
 type LiveFrame = Extract<PreviewFrameEvent, { type: "frame" }>;
-type NoPictureState =
-  | "relay-off"
-  | "offline"
-  | "connecting"
-  | "unsupported"
-  | "waiting"
-  | "closed"
-  | "private"
-  | "paused"
-  | "stopped"
-  | "capture-failed";
 
 const MESSAGE: Record<NoPictureState, WebTranslationKey> = {
   "relay-off": "browser.remote.relayOff",
@@ -192,38 +184,6 @@ const MESSAGE: Record<NoPictureState, WebTranslationKey> = {
   stopped: "browser.remote.stopped",
   "capture-failed": "browser.remote.captureFailed",
 };
-
-function noPictureState(event: Exclude<PreviewFrameEvent, LiveFrame>): NoPictureState {
-  switch (event.reason) {
-    case "unsupported":
-      return "unsupported";
-    case "windowUnknown":
-      return "waiting";
-    case "windowGone":
-      return "closed";
-    case "private":
-      return "private";
-    case "paused":
-      return "paused";
-    case "stopped":
-      return "stopped";
-    default:
-      return "capture-failed";
-  }
-}
-
-function errorMessageOf(result: unknown, fallback: string): string {
-  if (result instanceof Error && result.message.trim().length > 0) return result.message.trim();
-  if (result && typeof result === "object" && "error" in result) {
-    const err = (result as { error?: { message?: string; reason?: string; code?: string } }).error;
-    if (err?.reason === "bad_frame") {
-      return "Update the GOAT 2 host to open or navigate remote browser tabs.";
-    }
-    const text = err?.message?.trim() || err?.reason?.trim() || err?.code?.trim();
-    if (text) return text;
-  }
-  return fallback;
-}
 
 interface RemoteBrowserLiveViewProps {
   readonly threadRef: ScopedThreadRef;
@@ -279,9 +239,12 @@ export function RemoteBrowserLiveView({ threadRef, tabId, visible, thread }: Rem
         : frame
           ? "live"
           : event
-            ? noPictureState(event as Exclude<PreviewFrameEvent, LiveFrame>)
+            ? remoteBrowserNoPictureState((event as Exclude<PreviewFrameEvent, LiveFrame>).reason)
             : "connecting";
 
+  const controlStoreThreadId = thread.machine
+    ? threadKey(thread.threadId, thread.machine)
+    : thread.threadId;
   const liveControlTarget =
     client && connected && relays === true
       ? {
@@ -291,7 +254,14 @@ export function RemoteBrowserLiveView({ threadRef, tabId, visible, thread }: Rem
           ...(tabId ? { tabId } : {}),
         }
       : null;
-  const liveControl = useLiveViewControl(client, liveControlTarget);
+  const liveControlStoreTarget = liveControlTarget
+    ? {
+        threadId: controlStoreThreadId,
+        surface: "browser" as const,
+        ...(tabId ? { tabId } : {}),
+      }
+    : null;
+  const liveControl = useLiveViewControl(client, liveControlStoreTarget);
   const inControl = Boolean(
     liveControlTarget && state === "live" && liveControl?.controller === "you" && liveControl.canOperate,
   );
@@ -357,7 +327,11 @@ export function RemoteBrowserLiveView({ threadRef, tabId, visible, thread }: Rem
     )
       .then((res) => {
         if (!res.ok && res.error?.reason === "not_in_control") {
-          clearLiveViewControl(client, inputTarget);
+          clearLiveViewControl(client, {
+            threadId: controlStoreThreadId,
+            surface: "browser",
+            ...(effectiveTabId ? { tabId: effectiveTabId } : {}),
+          });
         }
       })
       .catch(() => undefined);
@@ -373,7 +347,7 @@ export function RemoteBrowserLiveView({ threadRef, tabId, visible, thread }: Rem
             toastManager.add({
               type: "error",
               title: t("browser.remote.takeControlFailed", { machine: machineName }),
-              description: errorMessageOf(res, t("browser.remote.takeControlFailed", { machine: machineName })),
+              description: remoteBrowserErrorMessage(res, t("browser.remote.takeControlFailed", { machine: machineName })),
             });
             return false;
           }
@@ -392,7 +366,7 @@ export function RemoteBrowserLiveView({ threadRef, tabId, visible, thread }: Rem
           toastManager.add({
             type: "error",
             title: t("browser.remote.takeControlFailed", { machine: machineName }),
-            description: errorMessageOf(error, t("browser.remote.takeControlFailed", { machine: machineName })),
+            description: remoteBrowserErrorMessage(error, t("browser.remote.takeControlFailed", { machine: machineName })),
           });
           return false;
         },
@@ -416,7 +390,7 @@ export function RemoteBrowserLiveView({ threadRef, tabId, visible, thread }: Rem
             toastManager.add({
               type: "error",
               title: t("browser.remote.releaseControlFailed", { machine: machineName }),
-              description: errorMessageOf(res, t("browser.remote.releaseControlFailed", { machine: machineName })),
+              description: remoteBrowserErrorMessage(res, t("browser.remote.releaseControlFailed", { machine: machineName })),
             });
           }
         },
@@ -424,7 +398,7 @@ export function RemoteBrowserLiveView({ threadRef, tabId, visible, thread }: Rem
           toastManager.add({
             type: "error",
             title: t("browser.remote.releaseControlFailed", { machine: machineName }),
-            description: errorMessageOf(error, t("browser.remote.releaseControlFailed", { machine: machineName })),
+            description: remoteBrowserErrorMessage(error, t("browser.remote.releaseControlFailed", { machine: machineName })),
           });
         },
       )
@@ -477,7 +451,7 @@ export function RemoteBrowserLiveView({ threadRef, tabId, visible, thread }: Rem
             toastManager.add({
               type: "error",
               title: t("browser.remote.navigateFailed", { machine: machineName }),
-              description: errorMessageOf(res, t("browser.remote.navigateFailed", { machine: machineName })),
+              description: remoteBrowserErrorMessage(res, t("browser.remote.navigateFailed", { machine: machineName })),
             });
             return;
           }
@@ -495,12 +469,12 @@ export function RemoteBrowserLiveView({ threadRef, tabId, visible, thread }: Rem
               // which synchronously releases Host B's stream-bound takeover lease. Clear any
               // cached `controller: "you"` state for this tab so the remounted view stays honest.
               clearLiveViewControl(client, {
-                threadId: thread.threadId,
+                threadId: controlStoreThreadId,
                 surface: "browser",
                 tabId: returnedTabId,
               });
               clearLiveViewControl(client, {
-                threadId: thread.threadId,
+                threadId: controlStoreThreadId,
                 surface: "browser",
               });
             }
@@ -515,7 +489,7 @@ export function RemoteBrowserLiveView({ threadRef, tabId, visible, thread }: Rem
           toastManager.add({
             type: "error",
             title: t("browser.remote.navigateFailed", { machine: machineName }),
-            description: errorMessageOf(error, t("browser.remote.navigateFailed", { machine: machineName })),
+            description: remoteBrowserErrorMessage(error, t("browser.remote.navigateFailed", { machine: machineName })),
           });
         },
       )

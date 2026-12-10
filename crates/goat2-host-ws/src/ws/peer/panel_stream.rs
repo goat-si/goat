@@ -175,12 +175,6 @@ pub(super) async fn panel_stream_connection(
                                 error(&tx, Some(sub_id), None, "not_allowed", "Peer is not permitted to access thread panels on this machine");
                                 continue;
                             }
-                            // A new live view past this stream's viewer cap gets the local socket's
-                            // `preview_viewer_limit`, ahead of the stream-wide subscription limit.
-                            if let Err((reason, message)) = preview_subs.connection_room(&sub_id) {
-                                error(&tx, Some(sub_id), None, reason, message);
-                                continue;
-                            }
                             if !subs.contains_key(&sub_id) && subs.len() >= MAX_PEER_SUBSCRIPTIONS {
                                 error(&tx, Some(sub_id), None, "bad_frame", "too many panel subscriptions on this stream");
                                 continue;

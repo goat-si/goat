@@ -69,6 +69,11 @@ function createFakeClient() {
     for (const cb of [...controlListeners]) cb(control);
   };
 
+  const scopedControlThreadId = (input: Record<string, unknown>): string => {
+    const raw = String(input.threadId);
+    const machine = input.machine as MachineRef | undefined;
+    return machine ? threadKey(raw, machine) : raw;
+  };
   const base: Record<string, unknown> = {
     getSnapshot: () => snapshot,
     subscribe: () => () => undefined,
@@ -92,7 +97,7 @@ function createFakeClient() {
       navigateCalls.push(input);
       const tabId = input.openNewTab ? "tab-new-2" : (typeof input.tabId === "string" && input.tabId !== "tab-closed" ? input.tabId : "tab-opened-1");
       const control: LiveViewControlState = {
-        threadId: String(input.threadId),
+        threadId: scopedControlThreadId(input),
         surface: "browser",
         tabId,
         controller: "none",
@@ -107,7 +112,7 @@ function createFakeClient() {
     liveViewTakeControl: vi.fn(async (input: Record<string, unknown>) => {
       takeCalls.push(input);
       const control: LiveViewControlState = {
-        threadId: String(input.threadId),
+        threadId: scopedControlThreadId(input),
         surface: "browser",
         tabId: typeof input.tabId === "string" ? input.tabId : "tab-opened-1",
         controller: "you",
@@ -122,7 +127,7 @@ function createFakeClient() {
     liveViewReleaseControl: vi.fn(async (input: Record<string, unknown>) => {
       releaseCalls.push(input);
       const control: LiveViewControlState = {
-        threadId: String(input.threadId),
+        threadId: scopedControlThreadId(input),
         surface: "browser",
         tabId: typeof input.tabId === "string" ? input.tabId : "tab-opened-1",
         controller: "agent",
@@ -380,8 +385,9 @@ describe("interactive RemoteBrowserLiveView (remote + hosted)", () => {
     let failInputNotInControl = false;
     (fake.client as Record<string, unknown>).liveViewNavigate = async (input: Record<string, unknown>) => {
       fake.navigateCalls.push(input);
+      const machine = input.machine as MachineRef | undefined;
       const control: LiveViewControlState = {
-        threadId: String(input.threadId),
+        threadId: machine ? threadKey(String(input.threadId), machine) : String(input.threadId),
         surface: "browser",
         tabId: "tab-existing-1",
         controller: "you",

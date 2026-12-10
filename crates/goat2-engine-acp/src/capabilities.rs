@@ -116,7 +116,8 @@ pub fn negotiated_capabilities(
     let mut caps = base.clone();
     caps.sessions.supports_model_switch_in_session = can_switch_model;
     caps.threads.can_read_thread_snapshot = init.load_session;
-    caps.threads.can_fork_thread = init.session_fork;
+    // ACP does not implement Engine::fork / session/fork yet; stay false so host fork uses portable fork.
+    caps.threads.can_fork_thread = false;
     caps.threads.can_fork_from_turn = false;
     caps.turns.supports_active_steering = base.turns.supports_active_steering || steers_with_prompt;
     // v1: the stdio bridge makes the GOAT MCP toolkit available regardless of http/sse support.
@@ -162,12 +163,16 @@ mod tests {
         let base = acp_base_capabilities();
         let init = InitializeInfo {
             load_session: true,
-            session_fork: false,
+            session_fork: true,
             ..InitializeInfo::default()
         };
         let caps = negotiated_capabilities(&base, &init, true, true);
         assert!(caps.sessions.supports_model_switch_in_session);
         assert!(caps.threads.can_read_thread_snapshot);
+        assert!(
+            !caps.threads.can_fork_thread,
+            "ACP engine does not implement Engine::fork yet; must stay false so portable fork runs"
+        );
         assert!(caps.turns.supports_active_steering);
         assert!(caps.tools.supports_mcp_tools);
         assert!(caps.checkpointing.provider_can_read_conversation_snapshot);

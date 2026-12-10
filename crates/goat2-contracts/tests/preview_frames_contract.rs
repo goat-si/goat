@@ -530,11 +530,38 @@ fn live_view_control_and_input_round_trip_redact_debug_and_validate_bounds() {
             viewport_width: Some(1280),
             viewport_height: Some(800),
         },
+        machine: None,
     };
     let changed_wire = serde_json::to_value(&changed).expect("serialize control changed");
     assert!(host_validator.is_valid(&changed_wire));
+    assert!(changed_wire.get("machine").is_none());
     assert_eq!(
         serde_json::from_value::<HostFrame>(changed_wire).expect("round-trip control changed"),
         changed
+    );
+
+    let remote_changed = HostFrame::LiveViewControlChanged {
+        control: LiveViewControlState {
+            thread_id: ThreadId::new("t-1"),
+            surface: PreviewFrameSurface::Desktop,
+            tab_id: None,
+            controller: LiveViewController::You,
+            can_operate: true,
+            generation: 4,
+            viewport_width: Some(1440),
+            viewport_height: Some(900),
+        },
+        machine: Some(goat2_contracts::MachineRef {
+            node_id: "mac-studio".to_owned(),
+            name: "Mac Studio".to_owned(),
+        }),
+    };
+    let remote_wire =
+        serde_json::to_value(&remote_changed).expect("serialize remote control changed");
+    assert!(host_validator.is_valid(&remote_wire));
+    assert_eq!(
+        serde_json::from_value::<HostFrame>(remote_wire)
+            .expect("round-trip remote control changed"),
+        remote_changed
     );
 }

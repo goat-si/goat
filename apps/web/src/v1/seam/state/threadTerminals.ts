@@ -16,6 +16,7 @@
 import { useLayoutEffect, useSyncExternalStore } from "react";
 import { resolveTerminalSessionLabel } from "../goat2/terminal/terminalLabels";
 import type { HostClient } from "../../../host/client.ts";
+import { threadKeyParts } from "../../../host/threadIdentity.ts";
 import type { CommandResult, TerminalSummary } from "../../../host/wire.ts";
 import { initialTerminalGrid, retainTerminalWatch, setTerminalMetadata, terminalCommandValue } from "./terminal";
 import { terminalRuntime } from "../goat2/terminal/terminalRuntime";
@@ -63,6 +64,9 @@ export class ThreadTerminals {
   private holdSyncQueued = false;
   private readonly holds = new Map<string, () => void>();
   private stopClient: (() => void) | null = null;
+  private stopRemotePanels: (() => void) | null = null;
+  private remotePanelsCap: boolean | null = null;
+  private deferredRemoteList = false;
   private connected = false;
 
   constructor(private readonly client: HostClient, readonly threadId: string) {}
@@ -88,10 +92,35 @@ export class ThreadTerminals {
   private start() {
     const generation = ++this.generation;
     this.connected = false;
+    this.deferredRemoteList = false;
+    this.remotePanelsCap = null;
+    const isRemote = threadKeyParts(this.threadId) !== null;
+    const watchesCap = isRemote && typeof this.client.watchRemotePanelsCapability === "function";
+    const maybeList = () => {
+      if (this.client.getSnapshot().connection !== "open") return;
+      if (watchesCap && this.remotePanelsCap === null) {
+        this.deferredRemoteList = true;
+        return;
+      }
+      this.deferredRemoteList = false;
+      this.list(generation);
+    };
+    if (watchesCap) {
+      this.stopRemotePanels = this.client.watchRemotePanelsCapability((enabled) => {
+        const prev = this.remotePanelsCap;
+        this.remotePanelsCap = enabled;
+        if (enabled !== null && this.connected && (this.deferredRemoteList || (prev !== true && enabled === true && this.state.summaries === null))) {
+          maybeList();
+        }
+      });
+    }
     const onHost = () => {
       const open = this.client.getSnapshot().connection === "open";
-      if (open && !this.connected) this.list(generation);
-      if (!open) this.listing = false;
+      if (open && !this.connected) maybeList();
+      if (!open) {
+        this.listing = false;
+        this.deferredRemoteList = false;
+      }
       this.connected = open;
     };
     this.stopClient = this.client.subscribe(onHost);
@@ -138,6 +167,10 @@ export class ThreadTerminals {
     this.generation++;
     this.stopClient?.();
     this.stopClient = null;
+    this.stopRemotePanels?.();
+    this.stopRemotePanels = null;
+    this.remotePanelsCap = null;
+    this.deferredRemoteList = false;
     this.listing = false;
     this.openedDuringList.clear();
     for (const release of this.holds.values()) release();

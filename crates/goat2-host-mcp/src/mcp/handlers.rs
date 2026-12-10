@@ -280,6 +280,10 @@ async fn run_handler(
             )
             .await
         }
+        "thread.set_model" => {
+            host.thread_set_model(caller, decode!(args, e, api::ThreadSetModelArgs))
+                .await
+        }
         "thread.resend" => {
             host.thread_resend(caller, decode!(args, e, api::ThreadResendArgs))
                 .await

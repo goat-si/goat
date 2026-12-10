@@ -381,3 +381,47 @@ export function resolveRemoteBrowserAddressInput(
   const searchUrl = parseHttpUrl(searchUrlTemplate.replaceAll("%s", encodeURIComponent(trimmed)));
   return searchUrl ? { ok: true, url: searchUrl } : { ok: false };
 }
+
+export type RemoteBrowserNoPictureState =
+  | "connecting"
+  | "offline"
+  | "relay-off"
+  | "waiting"
+  | "closed"
+  | "private"
+  | "paused"
+  | "stopped"
+  | "unsupported"
+  | "capture-failed";
+
+export function remoteBrowserNoPictureState(reason: string): RemoteBrowserNoPictureState {
+  switch (reason) {
+    case "unsupported":
+      return "unsupported";
+    case "windowUnknown":
+      return "waiting";
+    case "windowGone":
+      return "closed";
+    case "private":
+      return "private";
+    case "paused":
+      return "paused";
+    case "stopped":
+      return "stopped";
+    default:
+      return "capture-failed";
+  }
+}
+
+export function remoteBrowserErrorMessage(result: unknown, fallback: string): string {
+  if (result instanceof Error && result.message.trim().length > 0) return result.message.trim();
+  if (result && typeof result === "object" && "error" in result) {
+    const err = (result as { error?: { message?: string; reason?: string; code?: string } }).error;
+    if (err?.reason === "bad_frame") {
+      return "Update the GOAT 2 host to open or navigate remote browser tabs.";
+    }
+    const text = err?.message?.trim() || err?.reason?.trim() || err?.code?.trim();
+    if (text) return text;
+  }
+  return fallback;
+}

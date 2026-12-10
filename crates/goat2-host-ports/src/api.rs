@@ -1298,6 +1298,17 @@ pub trait McpHost: Send + Sync + 'static {
         caller: &Caller,
         args: goat2_contracts::ThreadOrganizeInput,
     ) -> SurfaceResult;
+    /// Change an existing thread's model and/or reasoning options while keeping its conversation
+    /// and worktree (`thread.set_model`).
+    async fn thread_set_model(&self, caller: &Caller, args: ThreadSetModelArgs) -> SurfaceResult {
+        let _ = (caller, args);
+        SurfaceResult::err(
+            ErrorCode::FailedPrecondition,
+            "not_available",
+            "thread.set_model is not available on this host",
+            false,
+        )
+    }
     async fn authorize_thread_fork(
         &self,
         caller: &Caller,

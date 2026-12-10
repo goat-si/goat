@@ -68,8 +68,9 @@ export function useComposerSkillSources(input: ComposerSkillSourcesInput): Compo
       syncGlobalSkillsSettingsFromHost(activeClient, next);
     },
   });
+  const targetMachine = threadMachine ?? machine;
   const globalSkillsFeed = useGlobalSkillsFeed(client);
-  const ownerSkillsScope = useOwnerSkillsScope(client, threadMachine, threadId);
+  const ownerSkillsScope = useOwnerSkillsScope(client, targetMachine, threadId);
   const composerSkillsFeed = useComposerSkillCatalogFeed(client, localCwd, ownerSkillsScope);
 
   // Lazy-refresh skill catalogs (30s TTL).
@@ -77,15 +78,15 @@ export function useComposerSkillSources(input: ComposerSkillSourcesInput): Compo
   useEffect(() => {
     if (!client) return;
     if (load && globalSkillsOverride === undefined && composerSkillsOverride === undefined) {
-      // A remote thread: its machine's catalog (remoteSkills), else this one's without the thread (refused here).
+      // A remote thread (or new thread aimed at a remote machine): its machine's catalog (remoteSkills), else this one's without the thread (refused here).
       void ensureComposerSkillCatalogLoaded(client, localCwd, {
         threadId: machine && ownerSkillsScope === undefined ? null : threadId,
         maxAgeMs: COMPOSER_SKILL_CATALOG_TTL_MS,
-        ...(ownerSkillsScope !== undefined ? { scope: ownerSkillsScope, machine: threadMachine } : {}),
+        ...(ownerSkillsScope !== undefined ? { scope: ownerSkillsScope, machine: targetMachine } : {}),
       });
       void ensureGlobalSkillsLoaded(client, { maxAgeMs: WORKSPACE_CACHE_TTL_MS });
     }
-  }, [load, client, localCwd, threadId, ownerSkillsScope, globalSkillsOverride, composerSkillsOverride]);
+  }, [load, client, localCwd, threadId, ownerSkillsScope, targetMachine, globalSkillsOverride, composerSkillsOverride]);
 
   // A thread on another machine (or a new thread aimed at one) runs that machine's skills, never this host's skill files.
   // With remoteSkills its own catalog replaces this one; otherwise only provider skills (the thread machine's catalog)

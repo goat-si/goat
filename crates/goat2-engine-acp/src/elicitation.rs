@@ -318,7 +318,7 @@ pub fn parse_elicitation_form(
     let field_of = |id: &str| fields.iter().find(|(f, _)| f == id).map(|(_, f)| f);
     let mut companions = HashMap::new();
     for (id, field) in &fields {
-        if !matches!(field, Field::Choice { .. }) || required.contains(id) {
+        if !matches!(field, Field::Choice { .. } | Field::MultiChoice { .. }) {
             continue;
         }
         let companion = [format!("{id}__other"), format!("{id}_other")]
@@ -344,7 +344,8 @@ pub fn parse_elicitation_form(
             || companions.contains_key(&id)
             || (allow_other
                 && matches!(field, Some(Field::Choice { .. }))
-                && field_of(&format!("{id}__other")).is_none());
+                && field_of(&format!("{id}__other")).is_none()
+                && field_of(&format!("{id}_other")).is_none());
         let multi = matches!(field, Some(Field::MultiChoice { .. }));
         let required_flag = match &field {
             Some(Field::MultiChoice { min, .. }) if *min > 0 && required.contains(&id) => {
@@ -384,18 +385,58 @@ impl ElicitationForm {
                 continue;
             }
             let answer = answers.get(id);
-            let typed = answer.and_then(|a| typed_answer(field, a));
             let companion = self.companions.get(id);
+            if let (Some(companion), Field::MultiChoice { values, min, max }) = (companion, field) {
+                let items: Vec<&str> = match answer {
+                    Some(Value::Array(arr)) => arr.iter().filter_map(Value::as_str).collect(),
+                    Some(Value::String(s)) => vec![s.as_str()],
+                    _ => Vec::new(),
+                };
+                let mut known = Vec::new();
+                let mut custom = Vec::new();
+                for item in items {
+                    if values.iter().any(|a| a == item) {
+                        if !known.iter().any(|k: &Value| k.as_str() == Some(item)) {
+                            known.push(Value::String(item.to_owned()));
+                        }
+                    } else if !item.trim().is_empty() {
+                        custom.push(item.trim().to_owned());
+                    }
+                }
+                let total = (known.len() + usize::from(!custom.is_empty())) as u64;
+                if total == 0 {
+                    if self.required.contains(id) {
+                        return None;
+                    }
+                    continue;
+                }
+                if total < *min || max.is_some_and(|limit| total > limit) {
+                    if self.required.contains(id) {
+                        return None;
+                    }
+                    continue;
+                }
+                if !known.is_empty() {
+                    out.insert(id.clone(), Value::Array(known));
+                }
+                if !custom.is_empty() {
+                    out.insert(companion.clone(), Value::String(custom.join(", ")));
+                }
+                continue;
+            }
+            let typed = answer.and_then(|a| typed_answer(field, a));
             if let Some(typed) = typed {
                 out.insert(id.clone(), typed);
-            } else if let (Some(companion), Some(Value::String(text))) = (companion, answer) {
+            } else if let (Some(companion), Some(Value::String(text))) = (companion, answer)
+                && !text.trim().is_empty()
+            {
                 out.insert(companion.clone(), Value::String(text.clone()));
             } else if self.allow_other
                 && matches!(field, Field::Choice { .. })
                 && !self
                     .fields
                     .iter()
-                    .any(|(f, _)| *f == format!("{id}__other"))
+                    .any(|(f, _)| *f == format!("{id}__other") || *f == format!("{id}_other"))
                 && answer
                     .and_then(Value::as_str)
                     .is_some_and(|s| !s.trim().is_empty())
@@ -526,5 +567,69 @@ mod tests {
             .map(|o| o.label.as_str())
             .collect();
         assert_eq!(labels, vec!["\"dev-a\"", "\"dev-b\"", "Production"]);
+    }
+
+    #[test]
+    fn required_choice_and_multichoice_fold_other_companions() {
+        let form = parse_elicitation_form(
+            &json!({
+                "type": "object",
+                "properties": {
+                    "q1": {
+                        "type": "string",
+                        "title": "Mode",
+                        "oneOf": [
+                            {"const": "1", "title": "Fast"},
+                            {"const": "2", "title": "Thorough"}
+                        ]
+                    },
+                    "q1_other": {"type": "string", "title": "Other"},
+                    "q2": {
+                        "type": "array",
+                        "title": "Targets",
+                        "items": {
+                            "anyOf": [
+                                {"const": "a", "title": "Web"},
+                                {"const": "b", "title": "Mobile"}
+                            ]
+                        }
+                    },
+                    "q2_other": {"type": "string", "title": "Other"}
+                },
+                "required": ["q1", "q2"]
+            }),
+            "Pick",
+            false,
+        )
+        .unwrap();
+        assert_eq!(form.questions.len(), 2, "q1_other and q2_other must fold");
+        assert_eq!(form.questions[0].allow_custom_answer, None);
+        assert_eq!(form.questions[1].allow_custom_answer, None);
+
+        // Blank custom text for required q1 must be rejected.
+        assert_eq!(
+            form.content(json!({"q1": "   ", "q2": ["a"]}).as_object().unwrap()),
+            None
+        );
+        // Custom text for required q1 + mixed known & custom for q2 both survive.
+        let content = form
+            .content(
+                json!({"q1": "Custom mode", "q2": ["a", "Desktop"]})
+                    .as_object()
+                    .unwrap(),
+            )
+            .expect("valid mixed answer");
+        assert_eq!(content.get("q1"), None);
+        assert_eq!(content.get("q1_other"), Some(&json!("Custom mode")));
+        assert_eq!(content.get("q2"), Some(&json!(["a"])));
+        assert_eq!(content.get("q2_other"), Some(&json!("Desktop")));
+
+        // Custom-only array on required MultiChoice also succeeds.
+        let custom_only = form
+            .content(json!({"q1": "1", "q2": ["Desktop"]}).as_object().unwrap())
+            .expect("custom-only multi answer");
+        assert_eq!(custom_only.get("q1"), Some(&json!("1")));
+        assert_eq!(custom_only.get("q2"), None);
+        assert_eq!(custom_only.get("q2_other"), Some(&json!("Desktop")));
     }
 }

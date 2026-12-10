@@ -141,7 +141,7 @@ it("opens a URL from closed state, takes control, maps object-contain coordinate
     liveViewNavigate: async (input: Record<string, unknown>) => {
       navigated.push(input);
       const control: LiveViewControlState = {
-        threadId: THREAD_ID,
+        threadId: REMOTE_KEY,
         surface: "browser",
         tabId: "tab-live-1",
         controller: "none",
@@ -155,7 +155,7 @@ it("opens a URL from closed state, takes control, maps object-contain coordinate
     },
     liveViewTakeControl: async () => {
       const control: LiveViewControlState = {
-        threadId: THREAD_ID,
+        threadId: REMOTE_KEY,
         surface: "browser",
         tabId: "tab-live-1",
         controller: "you",
@@ -169,7 +169,7 @@ it("opens a URL from closed state, takes control, maps object-contain coordinate
     },
     liveViewReleaseControl: async () => {
       const control: LiveViewControlState = {
-        threadId: THREAD_ID,
+        threadId: REMOTE_KEY,
         surface: "browser",
         tabId: "tab-live-1",
         controller: "agent",

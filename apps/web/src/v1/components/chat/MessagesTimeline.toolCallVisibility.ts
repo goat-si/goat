@@ -124,6 +124,44 @@ export function entriesShownForToolCallVisibility(
   const terminalIds = deriveTerminalAssistantMessageIds(entries);
   const steerAnswerIds = deriveInFlightSteerAnswerIds(entries);
   const retainedReplyIds = retainedReplyEntryIds(entries);
+  const trailingZenReplyIds = new Set<string>();
+  for (let index = 0; index < entries.length; index += 1) {
+    const entry = entries[index];
+    if (
+      !entry ||
+      entry.kind !== "message" ||
+      entry.message.role !== "assistant" ||
+      !terminalIds.has(entry.message.id) ||
+      index >= answeringFrom ||
+      (answeringRunId !== null && entry.message.runId === answeringRunId)
+    ) {
+      continue;
+    }
+    const runId = entry.message.runId ?? null;
+    const terminalAttemptId = entry.attempt?.id ?? null;
+    for (let prevIndex = index - 1; prevIndex >= 0; prevIndex -= 1) {
+      const prev = entries[prevIndex];
+      if (!prev || timelineEntryIsSteer(prev) || timelineEntryStartsResponse(prev)) break;
+      if (prev.attempt?.status === "superseded") break;
+      if ((prev.attempt?.id ?? null) !== terminalAttemptId) break;
+      if (prev.kind === "message") {
+        if (prev.message.role !== "assistant" || prev.message.streaming) break;
+        if ((prev.message.runId ?? null) !== runId) break;
+        if (
+          prev.projectedItem?.item.type === "assistant_message" &&
+          prev.projectedItem.item.phase === "commentary"
+        ) {
+          break;
+        }
+        trailingZenReplyIds.add(prev.id);
+        continue;
+      }
+      if (prev.kind === "work" && prev.entry.itemType === "reasoning") {
+        continue;
+      }
+      break;
+    }
+  }
   return entries.filter((entry, index) => {
     if (entry.kind !== "message") return workShownAsFinalAnswerOnly(entry);
     const { message } = entry;
@@ -132,6 +170,7 @@ export function entriesShownForToolCallVisibility(
       message.id === input.revealedMessageId ||
       steerAnswerIds.has(message.id) ||
       retainedReplyIds.has(entry.id) ||
+      trailingZenReplyIds.has(entry.id) ||
       (terminalIds.has(message.id) &&
         index < answeringFrom &&
         (answeringRunId === null || message.runId !== answeringRunId))

@@ -1950,3 +1950,173 @@ fn two_step_shell_tool_call_then_command_line_update_never_latches_is_screen() {
         "decoy shell key must never bypass screen redaction: {out2:?}"
     );
 }
+
+#[test]
+fn consecutive_message_ids_without_intervening_tool_coalesce_into_final_answer() {
+    let mut p = projector();
+    let mut out = Vec::new();
+    p.apply(
+        &chunk(
+            "agent_message_chunk",
+            "### 1. Summary\n\nDetailed reply.\n\n",
+            Some("step-42"),
+        ),
+        &mut out,
+    );
+    p.apply(
+        &chunk(
+            "agent_message_chunk",
+            "\n\nDeployment complete.",
+            Some("step-45"),
+        ),
+        &mut out,
+    );
+    p.finish(TurnItemStatus::Completed, &mut out);
+
+    let completed: Vec<(&str, Option<goat2_contracts::AssistantMessagePhase>)> = out
+        .iter()
+        .filter_map(|e| match e {
+            EngineEvent::ItemCompleted { item, .. } => match &item.body {
+                TurnItemBody::AssistantMessage { text, phase, .. } => {
+                    Some((text.as_str(), phase.clone()))
+                }
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    assert_eq!(completed.len(), 1, "expected 1 coalesced reply: {out:?}");
+    assert_eq!(
+        completed[0].0,
+        "### 1. Summary\n\nDetailed reply.\n\nDeployment complete."
+    );
+    assert_eq!(
+        completed[0].1,
+        Some(goat2_contracts::AssistantMessagePhase::FinalAnswer)
+    );
+
+    let streamed: String = out
+        .iter()
+        .filter_map(|e| match e {
+            EngineEvent::TextDelta { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(streamed, completed[0].0);
+}
+
+#[test]
+fn late_tool_call_update_for_started_tool_does_not_split_open_unnamed_reply() {
+    let mut p = projector();
+    let mut out = Vec::new();
+    p.apply(
+        &json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "bg-1",
+            "kind": "execute",
+            "title": "deploy",
+            "status": "in_progress"
+        }),
+        &mut out,
+    );
+    p.apply(
+        &chunk("agent_message_chunk", "Main report. ", None),
+        &mut out,
+    );
+    p.apply(
+        &json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "bg-1",
+            "status": "completed",
+            "rawOutput": {"stdout": "ok"}
+        }),
+        &mut out,
+    );
+    p.apply(
+        &chunk("agent_message_chunk", "Deploy finished.", None),
+        &mut out,
+    );
+    p.finish(TurnItemStatus::Completed, &mut out);
+
+    let completed: Vec<(&str, Option<goat2_contracts::AssistantMessagePhase>)> = out
+        .iter()
+        .filter_map(|e| match e {
+            EngineEvent::ItemCompleted { item, .. } => match &item.body {
+                TurnItemBody::AssistantMessage { text, phase, .. } => {
+                    Some((text.as_str(), phase.clone()))
+                }
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        completed.len(),
+        1,
+        "late tool_call_update must not split reply: {out:?}"
+    );
+    assert_eq!(completed[0].0, "Main report. Deploy finished.");
+    assert_eq!(
+        completed[0].1,
+        Some(goat2_contracts::AssistantMessagePhase::FinalAnswer)
+    );
+}
+
+#[test]
+fn completed_turn_stamps_final_answer_even_when_reply_ends_with_url_or_bracket() {
+    for reply in [
+        "Deployed to https://example.com/path.",
+        "Interval is [0, 1)",
+    ] {
+        let mut p = projector();
+        let mut out = Vec::new();
+        p.apply(&chunk("agent_message_chunk", reply, None), &mut out);
+        p.finish(TurnItemStatus::Completed, &mut out);
+        let phase = out.iter().find_map(|e| match e {
+            EngineEvent::ItemCompleted { item, .. } => match &item.body {
+                TurnItemBody::AssistantMessage { phase, .. } => phase.clone(),
+                _ => None,
+            },
+            _ => None,
+        });
+        assert_eq!(
+            phase,
+            Some(goat2_contracts::AssistantMessagePhase::FinalAnswer),
+            "reply {reply:?} lost FinalAnswer"
+        );
+    }
+}
+
+#[test]
+fn v2_array_agent_message_and_leading_whitespace_guard() {
+    let mut p = projector();
+    let mut out = Vec::new();
+    p.apply(&chunk("agent_message_chunk", "  \n\n", None), &mut out);
+    assert!(
+        !out.iter()
+            .any(|e| matches!(e, EngineEvent::TextDelta { .. })),
+        "leading whitespace-only chunk must not emit orphaned TextDelta: {out:?}"
+    );
+    p.apply(
+        &json!({
+            "sessionUpdate": "agent_message",
+            "content": [
+                {"type": "text", "text": "Part A"},
+                {"type": "text", "text": "Part B"}
+            ]
+        }),
+        &mut out,
+    );
+    p.finish(TurnItemStatus::Completed, &mut out);
+    let items = texts(&out, false);
+    assert_eq!(items.len(), 1, "{out:?}");
+    assert!(items[0].1.contains("Part A") && items[0].1.contains("Part B"));
+    let streamed: String = out
+        .iter()
+        .filter_map(|e| match e {
+            EngineEvent::TextDelta { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(streamed, items[0].1);
+}

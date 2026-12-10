@@ -126,6 +126,8 @@ export abstract class HostClientThreads extends HostClientCommands {
   remoteThreadCommands(): boolean | null { return this.hostFlags.remoteThreadCommandsSupported; }
   /** host_status remoteSkills: a remote thread's skills are read from its machine. */
   remoteSkills(): boolean | null { return this.hostFlags.remoteSkillsSupported; }
+  /** host_status remoteSkillsMcp: a remote machine's global skills (threadless rescan_global_skills). */
+  remoteSkillsMcp(): boolean { return this.hostFlags.remoteSkillsMcp; }
   /** host_status remoteSideChatFork (GOAT 1: SideChatSurface.tsx:92-105, useForkThread.ts:80-82 @ 916b5ccc1b2). */
   remoteSideChatFork(): boolean | null { return this.hostFlags.remoteSideChatForkSupported; }
   /** host_status remoteMoreThreadCommands: pinned reorder and held-turn stop. */

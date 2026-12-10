@@ -2,6 +2,7 @@
 // input queue are the shared core (@goat2/client workspaceCommands.ts); this layer keeps the watches and dispatch.
 import type { ClientFrame } from "@goat2/contracts-rs";
 import { createWorkspaceCommands, writeTerminalInput, type WorkspaceCommands } from "../workspaceCommands.ts";
+import { terminalScopeKey } from "../commandDispatch.ts";
 import { effectiveThreadCwd, isLegacyWorktreeCard, LEGACY_WORKTREE_UPDATE_REASON } from "../threadCwd.ts";
 import type { CommandBody, FrameOf } from "../wire.ts";
 import { type WorkspaceFileScope, newId, type TerminalGrid, type TerminalWatch, type WorkspaceWatch, capWatch } from "../clientSharedTypes.ts";
@@ -22,9 +23,10 @@ export abstract class HostClientWorkspace extends HostClientThreads {
       workspaceScope: (scope) => this.workspaceScope(scope),
       resolveTerminalScope: (terminalId, scope) => this.resolveTerminalScope(terminalId, scope),
       recordTerminalScope: (terminalId, target) => this.recordTerminalScope(terminalId, target),
-      forgetTerminal: (terminalId) => {
-        this.terminalInput.delete(terminalId);
-        this.terminalScopes.delete(terminalId);
+      forgetTerminal: (terminalId, machine) => {
+        const inputKey = machine ? `${machine.nodeId}\u0000${terminalId}` : terminalId;
+        this.terminalInput.delete(inputKey);
+        this.terminalScopes.delete(terminalScopeKey(terminalId, machine));
       },
       vcsTimeoutMs: () => this.vcsTimeoutMs,
       cards: () => this.snapshot.state.cards,
@@ -124,10 +126,14 @@ export abstract class HostClientWorkspace extends HostClientThreads {
   }
 
   resizeTerminal(terminalId: string, grid: TerminalGrid, scope?: WorkspaceFileScope) {
+    const resolved = this.openTerminalScope(terminalId, scope);
+    const targetNodeId = resolved.machine?.nodeId ?? null;
     for (const watch of this.terminalWatches) {
-      if (watch.terminalId === terminalId) watch.grid = grid;
+      if (watch.terminalId !== terminalId) continue;
+      const watchNodeId = this.resolveTerminalScope(watch.terminalId, watch.scope).machine?.nodeId ?? null;
+      if (watchNodeId === targetNodeId) watch.grid = grid;
     }
-    this.send({ type: "terminal_resize", terminalId, ...grid, ...this.openTerminalScope(terminalId, scope) });
+    this.send({ type: "terminal_resize", terminalId, ...grid, ...resolved });
   }
 
   /** Fire-and-forget client surface presence heartbeat; cached and replayed on reconnect. */
