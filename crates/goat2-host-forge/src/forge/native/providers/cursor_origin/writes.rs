@@ -363,4 +363,43 @@ mod tests {
         );
         server.finish().unwrap();
     }
+    #[tokio::test]
+    async fn draft_ready_and_reopen_match_recorded_actions() {
+        let base = "/v1/origin/repos/acme/web/pulls/7";
+        let server = ReplayServer::start(
+            vec![
+                Exchange::new("PATCH", base, 200)
+                    .expect_json(json!({"draft":true}))
+                    .json(json!({})),
+                Exchange::new("PATCH", base, 200)
+                    .expect_json(json!({"draft":false}))
+                    .json(json!({})),
+                Exchange::new("PATCH", base, 200)
+                    .expect_json(json!({"state":"open"}))
+                    .json(json!({})),
+            ],
+            "test-token",
+        )
+        .await;
+        let pool = ClientPool::new(ForgeHttpConfig::default()).with_transport(server.origin());
+        let call = Call {
+            cwd: ".".into(),
+            host: "origin.cursor.com".into(),
+            repository: "acme/web".into(),
+            origin: "https://origin.cursor.com".into(),
+            token: SecretValue::new("test-token"),
+            identity: None,
+            fence: None,
+            clock: Clock::default(),
+        };
+        for name in ["draft", "ready", "reopen"] {
+            assert!(
+                action(&pool, &call, 7, json!({"action":name}).as_object().unwrap())
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        server.finish().unwrap();
+    }
 }

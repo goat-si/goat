@@ -165,6 +165,8 @@ pub(super) async fn diff(pool: &ClientPool, call: &Call, input: &DiffInput) -> V
     };
     let (files, truncated): (Vec<model::File>, _) = pages(pool, call, &path, "files").await?;
     if version.is_some() {
+        // v1 uses the version comparison only to decide whether to cache this patch.
+        // The native provider has no patch cache, so the comparison has no observable use.
         match reads::pull(pool, call, input.number).await {
             Err(super::super::v1_bridge::V1Error::Provider(failure))
                 if matches!(

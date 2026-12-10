@@ -243,4 +243,30 @@ mod tests {
         let input: Vec<model::Check> = serde_json::from_value(json!([{ "name":"a", "status":"completed", "conclusion":"failure" }, { "name":"b", "status":"queued" }])).unwrap();
         assert_eq!(checks(input, true).1, json!("failing"));
     }
+    #[tokio::test]
+    async fn detail_uses_checks_and_prepared_merge_against_base_tip() {
+        let server = ReplayServer::start(vec![
+            Exchange::new("GET", "/v1/origin/repos/acme/web/pulls/7", 200).json(json!({"number":7,"title":"Change","state":"open","webUrl":"https://cursor.com/codebase/acme/web/pull/7","head":{"ref":"feature","sha":"head"},"base":{"ref":"main"},"version":{"headSha":"head","potentialMergeCommit":{"baseSha":"base","state":"prepared"}}})),
+            Exchange::new("GET", "/v1/origin/repos/acme/web", 200).json(json!({"name":"web","allowMergeCommit":false})),
+            Exchange::new("GET", "/v1/origin/repos/acme/web/commits/head/check-runs?pageSize=100", 200).json(json!({"checkRuns":[{"name":"test","status":"completed","conclusion":"success"}]})),
+            Exchange::new("GET", "/v1/origin/repos/acme/web/git/ref/heads%2Fmain", 200).json(json!({"object":{"sha":"base"}})),
+        ], "test-token").await;
+        let pool = ClientPool::new(ForgeHttpConfig::default()).with_transport(server.origin());
+        let call = Call {
+            cwd: ".".into(),
+            host: "origin.cursor.com".into(),
+            repository: "acme/web".into(),
+            origin: "https://origin.cursor.com".into(),
+            token: SecretValue::new("test-token"),
+            identity: None,
+            fence: None,
+            clock: Clock::default(),
+        };
+        let value = detail(&pool, &call, 7).await.unwrap();
+        assert_eq!(value["mergeability"], "mergeable");
+        assert_eq!(value["checksState"], "passing");
+        assert_eq!(value["checks"][0]["status"], "success");
+        assert_eq!(value["mergeCapabilities"]["merge"], false);
+        server.finish().unwrap();
+    }
 }

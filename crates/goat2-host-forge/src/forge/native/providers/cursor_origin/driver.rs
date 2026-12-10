@@ -193,15 +193,40 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[tokio::test]
-    async fn missing_and_present_status() {
+    async fn fake_cli_present_missing_and_failing_status() {
+        use std::os::unix::fs::PermissionsExt;
+        struct Scratch(std::path::PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let root = std::env::var_os("HOME")
+            .map(std::path::PathBuf::from)
+            .unwrap()
+            .join(".cache/goat2/scratch/forge-b5");
+        let path = root.join(format!("origin-status-{}", std::process::id()));
+        std::fs::create_dir(&path).unwrap();
+        let scratch = Scratch(path);
+        let executable = scratch.0.join("origin-fake");
+        let set_program = |script: &str| {
+            std::fs::write(&executable, script).unwrap();
+            std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+        };
+        let path = executable.to_str().unwrap();
+        let cwd = scratch.0.to_str().unwrap();
         assert_eq!(
-            status("/definitely/not/an/origin-cli", ".").await["status"],
+            status(&format!("{path}-missing"), cwd).await["status"],
             "missing"
         );
-        assert_eq!(status("true", ".").await["status"], "available");
-        assert_eq!(status("false", ".").await["status"], "missing");
+        set_program("#!/bin/sh\n[ \"$1\" = --version ] && [ \"$NO_COLOR\" = 1 ]\n");
+        assert_eq!(status(path, cwd).await["status"], "available");
+        set_program("#!/bin/sh\nexit 1\n");
+        assert_eq!(status(path, cwd).await["status"], "missing");
     }
+
     #[test]
     fn admit_requires_matching_provider_host_and_nonblank_token() {
         use crate::forge::credentials::{CredentialMetadata, CredentialSnapshot};
