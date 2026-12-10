@@ -615,12 +615,28 @@ fn main() {
                 exit(0);
             }
             // Signed in by env, or (per-instance homes) by a marker file in CLAUDE_CONFIG_DIR.
-            let logged_in = std::env::var("GOAT2_FAKE_CLAUDE_LOGGED_IN").is_ok()
-                || std::env::var_os("CLAUDE_CONFIG_DIR").is_some_and(|dir| {
-                    std::path::Path::new(&dir)
-                        .join("goat2-fake-signed-in")
-                        .exists()
-                });
+            let logged_in = if std::env::var_os("FAKE_CLAUDE_CHECK_HOST_ENV").is_some() {
+                [
+                    "GOAT2_HOST_TOKEN",
+                    "GOAT2_PASSKEY_BRIDGE_TOKEN",
+                    "GOAT2_PASSKEY_BRIDGE_SOCKET",
+                    "GOAT2_PASSKEY_HELPER",
+                    "GOAT2_DATA_DIR",
+                    "GOAT2_APP_OWNER_ID",
+                    "GOAT2_FORGE_HELPER_ENTRY",
+                    "ELECTRON_RUN_AS_NODE",
+                    "GOAT_THREAD_ID",
+                ]
+                .iter()
+                .all(|name| std::env::var_os(name).is_none())
+            } else {
+                std::env::var("GOAT2_FAKE_CLAUDE_LOGGED_IN").is_ok()
+                    || std::env::var_os("CLAUDE_CONFIG_DIR").is_some_and(|dir| {
+                        std::path::Path::new(&dir)
+                            .join("goat2-fake-signed-in")
+                            .exists()
+                    })
+            };
             println!(
                 "{}",
                 json!({"loggedIn": logged_in, "authMethod": if logged_in {"claude.ai"} else {"none"}, "apiProvider": "firstParty"})
