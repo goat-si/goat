@@ -1,6 +1,8 @@
-//! The flag's wiring: `GOAT2_HEADLESS_CDP_DIRECT=1` hosts build `BrowserHelperClient::new_direct`, and the
-//! fallback port routes headless tab calls through it to the direct backend (no Node child).
+//! The backend choice: real hosts build `BrowserHelperClient::new_direct` unless
+//! `GOAT2_HEADLESS_CDP_DIRECT=0`, fake-engine hosts keep the Node helper path unless `=1`, and the
+//! fallback port routes headless tab calls through the direct client to the direct backend (no Node child).
 
+use super::HeadlessBackend::{DirectCdp, NodeHelper};
 use super::test_support::Server;
 use crate::screen::browser_helper::{
     BrowserHelperClient, BrowserHelperConfig, BrowserHelperReadiness, FallbackTabPort,
@@ -14,13 +16,53 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 #[test]
-fn the_flag_is_on_only_for_one() {
+fn real_hosts_default_to_direct_and_zero_brings_back_the_node_helper() {
     use std::ffi::OsStr;
-    assert!(super::direct_enabled(Some(OsStr::new("1"))));
-    for off in ["0", "", "true", "yes"] {
-        assert!(!super::direct_enabled(Some(OsStr::new(off))), "{off}");
+    let backend = super::headless_backend;
+    // Real hosts: direct by default and for any value but "0".
+    assert_eq!(backend(None, true), DirectCdp);
+    for value in ["1", "", "true", "yes", "off"] {
+        assert_eq!(backend(Some(OsStr::new(value)), true), DirectCdp, "{value}");
     }
-    assert!(!super::direct_enabled(None));
+    assert_eq!(backend(Some(OsStr::new("0")), true), NodeHelper);
+    // Fake-engine test hosts: the Node helper path unless "1" opts them in.
+    assert_eq!(backend(None, false), NodeHelper);
+    for value in ["0", "", "true"] {
+        assert_eq!(
+            backend(Some(OsStr::new(value)), false),
+            NodeHelper,
+            "{value}"
+        );
+    }
+    assert_eq!(backend(Some(OsStr::new("1")), false), DirectCdp);
+}
+
+#[test]
+fn the_host_config_follows_the_backend_choice() {
+    use std::ffi::OsStr;
+    if std::env::var_os(crate::screen::browser_helper::ENV_BROWSER_HELPER).as_deref()
+        == Some(OsStr::new("0"))
+    {
+        eprintln!("NOT RUN: GOAT2_BROWSER_HELPER=0 switches every headless backend off");
+        return;
+    }
+    let data = std::env::temp_dir().join("goat2-direct-cdp-host-config-test");
+    // A real host with the variable unset runs the direct backend: no Node child to start.
+    let (config, direct) = BrowserHelperConfig::for_headless_host(true, &data, None).unwrap();
+    assert!(direct);
+    assert!(config.program.as_os_str().is_empty());
+    assert!(BrowserHelperClient::new_direct(config).is_direct());
+    // "0" never yields the direct backend: the Node helper when one is found, else nothing.
+    let zero = BrowserHelperConfig::for_headless_host(true, &data, Some(OsStr::new("0")));
+    if let Some((config, direct)) = zero {
+        assert!(!direct);
+        assert!(!config.program.as_os_str().is_empty());
+        assert!(!BrowserHelperClient::new(config).is_direct());
+    }
+    // "1" opts a fake-engine host into the direct backend.
+    let (_, direct) =
+        BrowserHelperConfig::for_headless_host(false, &data, Some(OsStr::new("1"))).unwrap();
+    assert!(direct);
 }
 
 #[test]

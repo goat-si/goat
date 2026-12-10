@@ -180,9 +180,27 @@ impl BrowserHelperConfig {
         config.map(|config| config.with_default_data_dir(data_dir))
     }
 
-    /// The configuration of the direct CDP backend (`GOAT2_HEADLESS_CDP_DIRECT=1`): the same explicit
-    /// executable, cache root and `GOAT2_BROWSER_HELPER=0` switch as the Node helper. `program` and
-    /// `args` stay empty: the direct backend starts no helper child, it runs the browser itself.
+    /// The headless fallback a host runs and whether it is the direct CDP backend
+    /// ([crate::direct_cdp::headless_backend] of `flag`, the `GOAT2_HEADLESS_CDP_DIRECT` variable).
+    /// `None` when the chosen backend is switched off or (Node helper) not found.
+    pub fn for_headless_host(
+        real_engine: bool,
+        data_dir: &Path,
+        flag: Option<&OsStr>,
+    ) -> Option<(Self, bool)> {
+        match crate::direct_cdp::headless_backend(flag, real_engine) {
+            crate::direct_cdp::HeadlessBackend::DirectCdp => {
+                Self::for_direct_cdp(data_dir).map(|config| (config, true))
+            }
+            crate::direct_cdp::HeadlessBackend::NodeHelper => {
+                Self::for_host(real_engine, data_dir).map(|config| (config, false))
+            }
+        }
+    }
+
+    /// The configuration of the direct CDP backend (the default headless backend of real hosts): the
+    /// same explicit executable, cache root and `GOAT2_BROWSER_HELPER=0` switch as the Node helper.
+    /// `program` and `args` stay empty: the direct backend starts no helper child, it runs the browser itself.
     pub fn for_direct_cdp(data_dir: &Path) -> Option<Self> {
         if std::env::var_os(ENV_BROWSER_HELPER).as_deref() == Some(OsStr::new("0")) {
             return None;

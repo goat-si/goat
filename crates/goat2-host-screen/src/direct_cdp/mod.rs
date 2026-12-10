@@ -1,8 +1,9 @@
 //! Direct Rust CDP backend for headless agent tabs (`DirectCdpTabPort`, Phase 2A).
 //!
-//! Behind `GOAT2_HEADLESS_CDP_DIRECT=1` the headless browser fallback drives Chromium itself over
-//! the DevTools WebSocket instead of spawning the Node `apps/browser-helper` daemon. The Node helper
-//! stays the default until the direct backend reaches full parity.
+//! The headless browser fallback of a real host drives Chromium itself over the DevTools WebSocket
+//! instead of spawning the Node `apps/browser-helper` daemon ([headless_backend]).
+//! `GOAT2_HEADLESS_CDP_DIRECT=0` brings the Node helper back while the helper is retired
+//! (docs/design/devlog/2026-12-11-browser-helper-retirement.md).
 //!
 //! Security invariants (fail closed):
 //! - Every navigation, subrequest and redirect hop passes [egress] (no private, metadata or
@@ -55,10 +56,30 @@ pub(crate) mod transport;
 mod wiring_tests;
 pub(crate) mod witness;
 
-/// Turns the direct CDP backend on for the headless fallback when set to `"1"`.
+/// Chooses the headless fallback's backend: `"0"` asks for the Node helper, `"1"` for the direct
+/// backend, anything else (or unset) leaves the host's default ([headless_backend]).
 pub const ENV_HEADLESS_CDP_DIRECT: &str = "GOAT2_HEADLESS_CDP_DIRECT";
 
-/// Whether `value` (the [ENV_HEADLESS_CDP_DIRECT] variable) turns the direct backend on.
-pub fn direct_enabled(value: Option<&std::ffi::OsStr>) -> bool {
-    value == Some(std::ffi::OsStr::new("1"))
+/// The backend serving the headless browser fallback (no Electron desktop attached).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HeadlessBackend {
+    /// [DirectCdpTabPort]: Chromium driven from Rust, no Node child.
+    DirectCdp,
+    /// The Node `apps/browser-helper` daemon (the transition escape hatch).
+    NodeHelper,
+}
+
+/// The headless backend a host runs, from `flag` (the [ENV_HEADLESS_CDP_DIRECT] variable).
+///
+/// Real hosts run the direct backend; `"0"` is the explicit fallback to the Node helper. Fake-engine
+/// test hosts keep the Node helper path, which serves them only with an explicit
+/// `GOAT2_BROWSER_HELPER_ENTRY`, so turning the default on gives no test host a browser it did
+/// not ask for; `"1"` opts such a host into the direct backend.
+pub fn headless_backend(flag: Option<&std::ffi::OsStr>, real_engine: bool) -> HeadlessBackend {
+    match flag.and_then(std::ffi::OsStr::to_str) {
+        Some("0") => HeadlessBackend::NodeHelper,
+        Some("1") => HeadlessBackend::DirectCdp,
+        _ if real_engine => HeadlessBackend::DirectCdp,
+        _ => HeadlessBackend::NodeHelper,
+    }
 }
