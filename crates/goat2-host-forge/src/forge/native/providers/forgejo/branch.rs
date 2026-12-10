@@ -62,7 +62,7 @@ pub(super) fn head_in_repository(pull: &PullRequest, repository: &str) -> bool {
 }
 
 /// JavaScript's `encodeURIComponent` for API path segments and head filters.
-fn encode_component(value: &str) -> String {
+pub(super) fn encode_component(value: &str) -> String {
     let mut out = String::new();
     for byte in value.bytes() {
         if byte.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&byte) {

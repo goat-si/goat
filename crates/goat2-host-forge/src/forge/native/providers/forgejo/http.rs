@@ -2,10 +2,8 @@
 
 use serde_json::Value;
 
-use super::super::super::super::{
-    ForgeAuth, ForgeHttpError, ForgeMethod, ForgeRequest, ForgeResponse,
-};
 use super::super::v1_bridge::{Call, ClientPool, Failure, FailureReason, V1Error, V1Result};
+use crate::forge::native::{ForgeAuth, ForgeHttpError, ForgeMethod, ForgeRequest, ForgeResponse};
 
 /// `requestFj` status-to-reason mapping. Redirects are deliberately not followed: the shared
 /// client refuses them to keep credentials on the admitted origin. Unfollowable redirects and

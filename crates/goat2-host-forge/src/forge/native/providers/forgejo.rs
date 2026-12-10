@@ -14,7 +14,12 @@ mod capabilities;
 mod driver;
 mod http;
 mod json;
+mod provider;
 mod required_checks;
+
+pub(crate) struct ForgejoProvider {
+    pool: super::v1_bridge::ClientPool,
+}
 
 /// `requestFj`, `ForgejoCli.ts:423-428`: configure the client pool with this body limit.
 pub(crate) const MAX_BODY_BYTES: usize = 8 * 1024 * 1024;
