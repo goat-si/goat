@@ -12,7 +12,8 @@ use goat2_engine_api::{
 use serde_json::{Map, Value, json};
 
 use super::Inner;
-use super::state::{State, Turn};
+use super::state::{State, Turn, Wake};
+use crate::jsonl::WriteCancel;
 use crate::muse::attachments::{build_input_parts, build_text_parts};
 use crate::muse::wire::{MspError, mint_command_id};
 
@@ -125,7 +126,10 @@ pub(super) async fn start_turn(
         }
         state.starting = true;
         state.start_stopped = false;
-        inner.start_stop.send_replace(false);
+        // A fresh write cancel for this start (the previous one may be cancelled).
+        if let Ok(mut cancel) = inner.start_cancel.lock() {
+            *cancel = Arc::new(WriteCancel::new());
+        }
         state.preamble.clone()
     };
     let result = admit(inner, &inputs, settings, gate, preamble).await;
@@ -176,6 +180,7 @@ async fn admit(
         let mut turn = Turn::new(id.clone(), id.clone(), false);
         if let Some(wake) = state.wake.take() {
             inner.emit(json!({ "type": "continuation_withdrawn", "key": wake.offer }));
+            turn.adopted_wake = Some(wake.id.clone());
             turn.joined.insert(wake.id);
             turn.queue.extend(wake.events);
         }
@@ -211,7 +216,7 @@ async fn admit(
             params,
             Some(id.clone()),
             gate,
-            Some(inner.start_stop.subscribe()),
+            Some(start_cancel(inner)),
         )
         .await;
     let ack = match answer {
@@ -252,9 +257,36 @@ fn stop_admitted(inner: &Arc<Inner>, turn_id: &str) {
 
 /// index.ts `startTurn` `catch`: a refusal is declined, anything else may have reached Muse.
 fn admission_failed(inner: &Arc<Inner>, error: &MspError, sent: bool) -> TurnStartResult {
+    let never_sent = matches!(
+        error,
+        MspError::Cancelled | MspError::SendRefused | MspError::NotSent(_)
+    );
     {
         let mut state = inner.lock();
-        state.active = None;
+        let turn = state.active.take();
+        // Nothing reached Muse: a held wake this start adopted is offered again (its native turn still
+        // runs), and what arrived meanwhile is handled as if no turn were starting.
+        if never_sent && let Some(turn) = turn {
+            if let Some(id) = turn.adopted_wake.clone()
+                && state.wake.is_none()
+                && !state.closed
+            {
+                let offer = format!("continuation:{}", uuid::Uuid::new_v4());
+                state.wake = Some(Wake {
+                    id,
+                    offer: offer.clone(),
+                    events: Vec::new(),
+                });
+                inner.emit(json!({
+                    "type": "continuation_requested",
+                    "key": offer,
+                    "text": "Background work completed",
+                }));
+            }
+            for (method, params) in turn.queue {
+                inner.notify(&mut state, &method, params);
+            }
+        }
     }
     if error.looks_like_auth() {
         inner.emit(json!({ "type": "auth_required", "turnId": null, "url": null, "message": "Muse requires sign-in" }));
@@ -273,6 +305,15 @@ fn admission_failed(inner: &Arc<Inner>, error: &MspError, sent: bool) -> TurnSta
         inner.lock().uncertain = true;
         unknown("Muse turn admission is unknown")
     }
+}
+
+/// The current start's write cancel.
+fn start_cancel(inner: &Arc<Inner>) -> Arc<WriteCancel> {
+    inner
+        .start_cancel
+        .lock()
+        .map(|cancel| Arc::clone(&cancel))
+        .unwrap_or_else(|poisoned| Arc::clone(&poisoned.into_inner()))
 }
 
 /// index.ts `startContinuation`: run the held wake turn under a GOAT turn id.
@@ -402,7 +443,7 @@ pub(super) async fn interrupt(inner: &Arc<Inner>, turn_id: &str) -> Result<(), E
             None => {
                 state.start_stopped = true;
                 // A turn/start still waiting for its write (a send permit, a retry pause) is given up.
-                inner.start_stop.send_replace(true);
+                start_cancel(inner).cancel();
             }
         }
         return Ok(());

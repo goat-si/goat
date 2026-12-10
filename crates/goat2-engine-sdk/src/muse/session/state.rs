@@ -30,6 +30,8 @@ pub(super) struct Turn {
     pub(super) completed: HashSet<String>,
     /// Further Muse turns that run inside this GOAT turn (a held wake, a queued turn).
     pub(super) joined: HashSet<String>,
+    /// The held wake turn this start adopted (its offer was withdrawn); offered again if the start sends nothing.
+    pub(super) adopted_wake: Option<String>,
     /// Model-request retries, in first-seen order.
     pub(super) retries: Vec<(String, Value)>,
     pub(super) done: watch::Sender<bool>,
@@ -48,6 +50,7 @@ impl Turn {
             deltas: BoundedDelta::default(),
             completed: HashSet::new(),
             joined: HashSet::new(),
+            adopted_wake: None,
             retries: Vec::new(),
             done: watch::channel(false).0,
         }

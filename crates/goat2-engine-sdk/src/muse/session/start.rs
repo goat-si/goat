@@ -257,7 +257,7 @@ pub(crate) async fn start_session(
         state: Mutex::new(state),
         events: raw_tx,
         stream: Mutex::new(stage),
-        start_stop: tokio::sync::watch::channel(false).0,
+        start_cancel: Mutex::new(Arc::new(crate::jsonl::WriteCancel::new())),
         scrubber: Scrubber::new(secrets),
         process: tokio::sync::Mutex::new(Some(process)),
         pgid,

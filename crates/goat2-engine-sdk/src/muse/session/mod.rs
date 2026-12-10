@@ -68,9 +68,9 @@ struct Inner {
     events: mpsc::UnboundedSender<Inbound>,
     /// The helper's streaming stage (Bearer hold-back) in front of the translator.
     stream: Mutex<DeltaStage>,
-    /// Raised by an unnamed interrupt during a start (session/state.rs start_stopped): a `turn/start` not yet
-    /// written is given up.
-    start_stop: tokio::sync::watch::Sender<bool>,
+    /// The current start's write cancel (session/state.rs start_stopped): an unnamed interrupt abandons a
+    /// `turn/start` not yet written, synchronously with the writer.
+    start_cancel: Mutex<Arc<crate::jsonl::WriteCancel>>,
     /// The helper's event redaction (redact.ts redactEvent) on everything the stage lets out.
     scrubber: Scrubber,
     process: tokio::sync::Mutex<Option<ChildProcess>>,
@@ -137,7 +137,7 @@ impl Inner {
         params: Map<String, Value>,
         command_id: Option<String>,
         gate: Option<Arc<dyn SendGate>>,
-        cancel: Option<tokio::sync::watch::Receiver<bool>>,
+        cancel: Option<Arc<crate::jsonl::WriteCancel>>,
     ) -> Result<Value, MspError> {
         let mut body = Map::new();
         body.insert("sessionId".into(), json!(self.engine_ref));

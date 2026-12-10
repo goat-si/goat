@@ -20,7 +20,9 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::process::{ChildStdin, ChildStdout};
 use tokio::sync::mpsc;
 
-use crate::jsonl::{CANCELLED_BEFORE_WRITE, CallError, Connection, Dialect, Inbound, RemoteError};
+use crate::jsonl::{
+    CANCELLED_BEFORE_WRITE, CallError, Connection, Dialect, Inbound, RemoteError, WriteCancel,
+};
 
 /// The kind a response that breaks the JSON-RPC response rules completes its call with.
 const PROTOCOL_KIND: &str = "protocolError";
@@ -278,19 +280,9 @@ pub(crate) struct CommandOptions {
     pub(crate) timeout: Duration,
     /// P0-01.8: a record that carries GOAT memory is written only under a permit of this gate.
     pub(crate) gate: Option<Arc<dyn SendGate>>,
-    /// Gives the command up while nothing of it was written yet (a retry pause included) once this turns
-    /// true ([MspError::Cancelled]); after a write began it no longer matters.
-    pub(crate) cancel: Option<tokio::sync::watch::Receiver<bool>>,
-}
-
-/// Completes once `cancel` is true; never when there is none or its sender is gone.
-async fn cancelled(cancel: Option<tokio::sync::watch::Receiver<bool>>) {
-    if let Some(mut cancel) = cancel
-        && cancel.wait_for(|stopped| *stopped).await.is_ok()
-    {
-        return;
-    }
-    std::future::pending::<()>().await;
+    /// Abandons the command while nothing of it was written yet (a retry pause included) when cancelled
+    /// ([MspError::Cancelled]); after a write began it no longer matters.
+    pub(crate) cancel: Option<Arc<WriteCancel>>,
 }
 
 impl CommandOptions {
@@ -413,7 +405,7 @@ impl MspClient {
             let frame = Self::frame(&id, method, Some(params.clone()));
             let key = format!("s:{id}");
             // A memory-gated record waits for its permit; anything else is bounded and never queues behind it.
-            let cancel = cancelled(options.cancel.clone());
+            let cancel = options.cancel.as_deref();
             let answer = match &options.gate {
                 Some(gate) => {
                     self.connection
@@ -442,9 +434,12 @@ impl MspClient {
                     let wait = retry_delay(attempt)
                         .min(deadline.saturating_duration_since(tokio::time::Instant::now()));
                     // The refused attempt admitted nothing: a cancel during the pause gives the command up.
-                    tokio::select! {
-                        () = tokio::time::sleep(wait) => {}
-                        () = cancelled(options.cancel.clone()) => return Err(MspError::Cancelled),
+                    match options.cancel.as_deref() {
+                        Some(cancel) => tokio::select! {
+                            () = tokio::time::sleep(wait) => {}
+                            () = cancel.cancelled() => return Err(MspError::Cancelled),
+                        },
+                        None => tokio::time::sleep(wait).await,
                     }
                     attempt += 1;
                 }

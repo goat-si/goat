@@ -40,6 +40,80 @@ pub const MAX_RECORD_BYTES: usize =
 /// [Connection::call_bounded_until]) whose cancel won before its write began: nothing was written.
 pub const CANCELLED_BEFORE_WRITE: &str = "cancelled before the write began";
 
+/// Cancels a cancellable call ([Connection::call_gated_until], [Connection::call_bounded_until])
+/// synchronously: [Self::cancel] abandons the registered record at once if its write has not begun (the
+/// writer then skips it, whoever wins the next permit or dequeue), and every record registered afterwards
+/// is abandoned as it registers. One token per logical send (e.g. one turn start with its retries).
+pub struct WriteCancel {
+    state: Mutex<(bool, Option<Arc<AtomicU8>>)>,
+    signal: watch::Sender<bool>,
+}
+
+impl Default for WriteCancel {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl WriteCancel {
+    pub fn new() -> Self {
+        Self {
+            state: Mutex::new((false, None)),
+            signal: watch::channel(false).0,
+        }
+    }
+
+    /// Abandon the registered record unless its write already began; wake its caller.
+    pub fn cancel(&self) {
+        if let Ok(mut guard) = self.state.lock() {
+            guard.0 = true;
+            if let Some(record) = &guard.1 {
+                let _ =
+                    record.compare_exchange(WAITING, ABANDONED, Ordering::SeqCst, Ordering::SeqCst);
+            }
+        }
+        self.signal.send_replace(true);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.state.lock().map(|guard| guard.0).unwrap_or(true)
+    }
+
+    /// Track a record about to be queued; abandon it now if the token is already cancelled.
+    fn register(&self, record: &Arc<AtomicU8>) {
+        if let Ok(mut guard) = self.state.lock() {
+            if guard.0 {
+                let _ =
+                    record.compare_exchange(WAITING, ABANDONED, Ordering::SeqCst, Ordering::SeqCst);
+            }
+            guard.1 = Some(Arc::clone(record));
+        }
+    }
+
+    /// Completes once [Self::cancel] ran.
+    pub async fn cancelled(&self) {
+        let mut signal = self.signal.subscribe();
+        let _ = signal.wait_for(|cancelled| *cancelled).await;
+    }
+}
+
+/// [WriteCancel::cancelled] when there is a token; never otherwise.
+async fn cancel_signal(cancel: Option<&WriteCancel>) {
+    match cancel {
+        Some(cancel) => cancel.cancelled().await,
+        None => std::future::pending().await,
+    }
+}
+
+/// The reason a record the writer dropped unwritten gets: the token's, when it was cancelled.
+fn unwritten(cancel: Option<&WriteCancel>, state: &AtomicU8) -> String {
+    if state.load(Ordering::SeqCst) == ABANDONED && cancel.is_some_and(WriteCancel::is_cancelled) {
+        CANCELLED_BEFORE_WRITE.to_string()
+    } else {
+        "engine input closed".to_string()
+    }
+}
+
 /// How long [Connection::close_input] waits for the writer to end. A write stuck on a child that
 /// stopped reading its stdin keeps the writer (and a send permit it holds) until the child exits,
 /// so a stop gives up here and goes on to the kill.
@@ -436,20 +510,20 @@ impl Connection {
         record: &Value,
         timeout: Duration,
     ) -> Result<Value, CallError> {
-        self.call_bounded_until(id, record, timeout, std::future::pending())
-            .await
+        self.call_bounded_until(id, record, timeout, None).await
     }
 
-    /// [Self::call_bounded] that also gives up when `cancel` completes before the write begins (never
-    /// written: [CallError::NotSent] with [CANCELLED_BEFORE_WRITE]); after that `cancel` no longer matters.
+    /// [Self::call_bounded] whose record `cancel` can abandon before its write begins (never written:
+    /// [CallError::NotSent] with [CANCELLED_BEFORE_WRITE]); after that `cancel` no longer matters.
     pub async fn call_bounded_until(
         &self,
         id: String,
         record: &Value,
         timeout: Duration,
-        cancel: impl Future<Output = ()>,
+        cancel: Option<&WriteCancel>,
     ) -> Result<Value, CallError> {
-        tokio::pin!(cancel);
+        let signal = cancel_signal(cancel);
+        tokio::pin!(signal);
         let mut armed = true;
         let deadline = tokio::time::Instant::now() + timeout;
         let (tx, rx) = oneshot::channel();
@@ -468,6 +542,9 @@ impl Connection {
             }
         };
         let state = Arc::new(AtomicU8::new(WAITING));
+        if let Some(cancel) = cancel {
+            cancel.register(&state);
+        }
         let (ack, written) = oneshot::channel();
         if !self.enqueue(Out::Plain {
             bytes,
@@ -495,10 +572,10 @@ impl Connection {
                         self.forget(&id);
                         return Err(CallError::Transport(format!("writing to engine failed: {error}")));
                     }
-                    // The writer ended before this record: it was never written.
+                    // The writer dropped this record unwritten (cancelled) or ended before it.
                     Err(_) => {
                         self.forget(&id);
-                        return Err(CallError::NotSent("engine input closed".to_string()));
+                        return Err(CallError::NotSent(unwritten(cancel, &abandon.state)));
                     }
                 },
                 () = tokio::time::sleep_until(deadline) => {
@@ -508,7 +585,7 @@ impl Connection {
                     }
                     return Err(CallError::Timeout(timeout));
                 }
-                () = &mut cancel, if armed => {
+                () = &mut signal, if armed => {
                     if abandon.abandon() {
                         return Err(CallError::NotSent(CANCELLED_BEFORE_WRITE.to_string()));
                     }
@@ -544,22 +621,22 @@ impl Connection {
         gate: Arc<dyn SendGate>,
         timeout: Duration,
     ) -> Result<Value, CallError> {
-        self.call_gated_until(id, record, gate, timeout, std::future::pending())
-            .await
+        self.call_gated_until(id, record, gate, timeout, None).await
     }
 
-    /// [Self::call_gated] that also gives up when `cancel` completes before the write begins: the record is
-    /// then never written ([CallError::NotSent] with [CANCELLED_BEFORE_WRITE]). Once the write began, `cancel`
-    /// no longer matters and the call goes on as [Self::call_gated].
+    /// [Self::call_gated] whose record `cancel` can abandon before its write begins (also when it lands
+    /// while this call is not polled): it is then never written ([CallError::NotSent] with
+    /// [CANCELLED_BEFORE_WRITE]). Once the write began, `cancel` no longer matters.
     pub async fn call_gated_until(
         &self,
         id: String,
         record: &Value,
         gate: Arc<dyn SendGate>,
         timeout: Duration,
-        cancel: impl Future<Output = ()>,
+        cancel: Option<&WriteCancel>,
     ) -> Result<Value, CallError> {
-        tokio::pin!(cancel);
+        let signal = cancel_signal(cancel);
+        tokio::pin!(signal);
         let mut armed = true;
         let deadline = tokio::time::Instant::now() + timeout;
         let (tx, mut rx) = oneshot::channel();
@@ -578,6 +655,9 @@ impl Connection {
             }
         };
         let state = Arc::new(AtomicU8::new(WAITING));
+        if let Some(cancel) = cancel {
+            cancel.register(&state);
+        }
         let (verdict_tx, mut verdict) = oneshot::channel();
         let out = Out::Gated(Gated {
             bytes,
@@ -610,7 +690,7 @@ impl Connection {
                             "writing to engine failed: {error}"
                         )));
                     }
-                    Err(_) => return not_sent(self, "engine input closed".to_string()),
+                    Err(_) => return not_sent(self, unwritten(cancel, &abandon.0)),
                 },
                 // The engine's output ended (or an answer came) before the writer's verdict.
                 answer = &mut rx => {
@@ -633,7 +713,7 @@ impl Connection {
                     self.forget(&id);
                     return Err(CallError::Timeout(timeout));
                 }
-                () = &mut cancel, if armed => {
+                () = &mut signal, if armed => {
                     if abandon.abandon() {
                         return not_sent(self, CANCELLED_BEFORE_WRITE.to_string());
                     }

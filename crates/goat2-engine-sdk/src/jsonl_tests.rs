@@ -388,3 +388,58 @@ async fn closing_the_input_gives_up_on_a_stuck_write() {
         .expect("close_input is bounded");
     stuck.abort();
 }
+
+/// A gate that hands out its permit only once released.
+struct Releasable(Arc<tokio::sync::Notify>);
+
+#[async_trait::async_trait]
+impl SendGate for Releasable {
+    async fn acquire(&self) -> Result<SendPermit, SendRefused> {
+        self.0.notified().await;
+        Ok(SendPermit::new(()))
+    }
+}
+
+#[tokio::test]
+async fn a_cancel_while_the_call_is_not_polled_still_keeps_the_record_unwritten() {
+    let (stdin, child_in) = tokio::io::duplex(1 << 16);
+    let (_child_out, stdout) = tokio::io::duplex(1 << 16);
+    let (connection, _inbound) = Connection::start_io(stdin, stdout, Answers);
+    let release = Arc::new(tokio::sync::Notify::new());
+    let gate: Arc<dyn SendGate> = Arc::new(Releasable(Arc::clone(&release)));
+    let cancel = WriteCancel::new();
+    let record = json!({"id":"held"});
+    let call = connection.call_gated_until(
+        "held".into(),
+        &record,
+        gate,
+        Duration::from_secs(30),
+        Some(&cancel),
+    );
+    tokio::pin!(call);
+    // One poll queues the record; the writer waits at the gate.
+    assert!(futures_poll_once(&mut call).await.is_none());
+    // Cancel, then release the permit while the call is not polled: the writer must skip the record.
+    cancel.cancel();
+    release.notify_one();
+    connection.send(&json!({"id":"after"})).await.unwrap();
+    let mut lines = tokio::io::BufReader::new(child_in).lines();
+    assert_eq!(
+        lines.next_line().await.unwrap().unwrap(),
+        r#"{"id":"after"}"#
+    );
+    let result = call.await;
+    assert_eq!(
+        result,
+        Err(CallError::NotSent(CANCELLED_BEFORE_WRITE.to_string()))
+    );
+}
+
+/// Poll a future once (None while pending).
+async fn futures_poll_once<F: Future + Unpin>(future: &mut F) -> Option<F::Output> {
+    std::future::poll_fn(|cx| match std::pin::Pin::new(&mut *future).poll(cx) {
+        std::task::Poll::Ready(output) => std::task::Poll::Ready(Some(output)),
+        std::task::Poll::Pending => std::task::Poll::Ready(None),
+    })
+    .await
+}
