@@ -43,6 +43,7 @@
   "list_windows",
   "menu_bar_extras",
   "move_cursor",
+  "move_window_to_current_space",
   "page",
   "parse_visual_regions",
   "press_key",
@@ -62,6 +63,7 @@
   "start_recording",
   "start_session",
   "stop_recording",
+  "type_secret",
   "type_text",
   "verify_state",
   "zoom"

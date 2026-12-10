@@ -3535,3 +3535,107 @@ srv.close()
     assert!(driver_a.shutdown().await, "clean shared session A shutdown");
     assert!(driver_b.shutdown().await, "clean shared session B shutdown");
 }
+
+/// The production manifest allows the host-only `type_secret` (so the driver admits the host's
+/// own secret fill), yet neither agent call path sends it: both refuse before anything reaches
+/// the driver, while an ordinary allowed tool still goes through.
+#[cfg(unix)]
+#[tokio::test]
+async fn host_only_type_secret_is_in_the_manifest_but_refused_on_agent_paths() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::Builder::new()
+        .prefix("cua-host-only-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let calls = dir.path().join("calls.log");
+    let exe = dir.path().join("host-only-mcp-driver");
+    let script = format!(
+        r#"#!/usr/bin/env python3
+import json, sys
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    method = msg.get("method")
+    req_id = msg.get("id")
+    if method == "initialize":
+        send({{"jsonrpc": "2.0", "id": req_id, "result": {{
+            "protocolVersion": "2025-03-26",
+            "capabilities": {{"tools": {{}}}},
+            "serverInfo": {{"name": "cua-driver", "version": {ver:?}}}
+        }}}})
+    elif method == "tools/list":
+        send({{"jsonrpc": "2.0", "id": req_id, "result": {{"tools": []}}}})
+    elif method == "tools/call":
+        name = msg.get("params", {{}}).get("name")
+        with open({calls:?}, "a") as f:
+            f.write(str(name) + "\n")
+        send({{"jsonrpc": "2.0", "id": req_id, "result": {{
+            "content": [{{"type": "text", "text": "ok"}}],
+            "structuredContent": {{"ok": True}},
+            "isError": False
+        }}}})
+"#,
+        calls = calls.display().to_string(),
+        ver = pin::DRIVER_VERSION,
+    );
+    std::fs::write(&exe, script).unwrap();
+    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let launch = DriverLaunch {
+        executable: exe,
+        state_dir: dir.path().join("cua"),
+        helper: None,
+    };
+    let manifest_text = manifest::capability_manifest(&[], None);
+    assert!(manifest::manifest_allows_tool(
+        &manifest_text,
+        "type_secret"
+    ));
+    let driver = CuaDriver::start_with_transport_and_phase(
+        &launch,
+        DriverTransport::McpStdio,
+        &manifest_text,
+        DriverCallbacks::default(),
+        &[],
+        None,
+    )
+    .await
+    .expect("start fake mcp driver");
+
+    let raw = driver
+        .call_raw(
+            "type_secret",
+            json!({"text": "CANARY-AGENT-PATH", "host_authority": "x".repeat(40)}),
+        )
+        .await;
+    assert!(
+        matches!(raw, Err(CuaError::NotAllowed { ref tool }) if tool == "type_secret"),
+        "{raw:?}"
+    );
+    let envelope = driver
+        .call_envelope(
+            "type_secret",
+            json!({"text": "CANARY-AGENT-PATH", "host_authority": "x".repeat(40)}),
+            tokio::time::Instant::now() + Duration::from_secs(5),
+        )
+        .await;
+    assert_eq!(envelope.envelope["status"], json!("not_started"));
+    assert_eq!(
+        envelope.envelope["result"]["structuredContent"]["detail"],
+        json!("outside_manifest")
+    );
+    driver
+        .call_raw("check_permissions", json!({}))
+        .await
+        .expect("an allowed tool still reaches the driver");
+
+    let sent = std::fs::read_to_string(&calls).unwrap();
+    assert_eq!(sent.lines().collect::<Vec<_>>(), ["check_permissions"]);
+    driver.shutdown().await;
+}
