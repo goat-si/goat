@@ -76,6 +76,7 @@ export function useProtectedSecret(
     return initial.visible && initial.focused;
   });
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const [approved, setApproved] = useState<ProtectedSecretState | null>(null);
 
   // oxlint-disable-next-line goat/react-effect-budget -- Re-arms the 500ms clickjacking guard when a protected secret surface becomes active or deactivates.
   useEffect(() => {
@@ -163,7 +164,27 @@ export function useProtectedSecret(
   }, [active]);
 
   const armed = active && surfaceFocused && state.phase !== "arming";
-  const revealed = active && surfaceFocused && state.revealed;
+  const requested = active && surfaceFocused && state.revealed;
+  const setCapture = typeof window === "undefined" ? undefined : window.goat2Desktop?.setSecretCapture;
+  const revealed = requested && (!setCapture || approved === state);
+  // oxlint-disable-next-line goat/react-effect-budget -- Holds desktop capture protection only for the lifetime of a revealed value.
+  useEffect(() => {
+    if (!requested || !setCapture) return;
+    const token = crypto.randomUUID();
+    let live = true;
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      void setCapture(false, token).catch(() => console.warn("Could not clear screen capture protection."));
+    };
+    void setCapture(true, token).then((result) => {
+      if (!live) return;
+      if (result && typeof result.applied === "boolean") setApproved(state);
+      else { release(); setState((prev) => maskProtectedSecret(prev, Date.now())); }
+    }, () => { if (live) { release(); setState((prev) => maskProtectedSecret(prev, Date.now())); } });
+    return () => { live = false; release(); };
+  }, [requested, setCapture, state]);
   const remainingAutoHideSeconds = revealed
     ? Math.max(1, Math.ceil(remainingAutoHideMs(state, nowMs) / 1000))
     : 0;
