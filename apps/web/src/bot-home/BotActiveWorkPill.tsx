@@ -4,6 +4,7 @@
 import { useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { useWebT } from "../i18n/index.ts";
 import type { BotActiveWorkItem } from "./botActiveWork.ts";
+import { SlackLogo } from "./BotChromeChips.tsx";
 
 function prefersReducedMotion(): boolean {
   return typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -48,6 +49,7 @@ export function BotActiveWorkPill({ items, onOpenTask, onOpenWork }: {
         onClick={() => (many ? setOpen((v) => !v) : onOpenTask(first.key))}
       >
         <span className="bot-active-work-dot" data-bot-active-work-dot="" aria-hidden="true" />
+        {first.slack ? <SlackLogo size={11} /> : null}
         <span className="bot-active-work-text">{label}</span>
       </button>
       {showPicker ? (
@@ -58,11 +60,13 @@ export function BotActiveWorkPill({ items, onOpenTask, onOpenWork }: {
               type="button"
               className="bot-active-work-item"
               data-bot-active-work-item={item.key}
+              data-bot-active-work-slack={item.slack ? "true" : undefined}
               onClick={() => {
                 close(false);
                 onOpenTask(item.key);
               }}
             >
+              {item.slack ? <SlackLogo size={11} /> : null}
               {titleOf(item)}
             </button>
           ))}

@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
 import Svg, { Path } from "react-native-svg";
 import { withUniwind } from "uniwind";
@@ -180,6 +181,34 @@ export function MobileBotSvgIcon(props: {
   );
 }
 
+/** Slack's brand colours, part of its mark (a brand asset is the one place a fixed colour belongs). */
+const SLACK_MARK: ReadonlyArray<{ readonly d: string; readonly fill: string }> = [
+  { fill: "#E01E5A", d: "M25.8 77.6c0 7.1-5.8 12.9-12.9 12.9S0 84.7 0 77.6s5.8-12.9 12.9-12.9h12.9v12.9zm6.5 0c0-7.1 5.8-12.9 12.9-12.9s12.9 5.8 12.9 12.9v32.3c0 7.1-5.8 12.9-12.9 12.9s-12.9-5.8-12.9-12.9V77.6z" },
+  { fill: "#36C5F0", d: "M45.2 25.8c-7.1 0-12.9-5.8-12.9-12.9S38.1 0 45.2 0s12.9 5.8 12.9 12.9v12.9H45.2zm0 6.5c7.1 0 12.9 5.8 12.9 12.9s-5.8 12.9-12.9 12.9H12.9C5.8 58.1 0 52.3 0 45.2s5.8-12.9 12.9-12.9h32.3z" },
+  { fill: "#2EB67D", d: "M97 45.2c0-7.1 5.8-12.9 12.9-12.9s12.9 5.8 12.9 12.9-5.8 12.9-12.9 12.9H97V45.2zm-6.5 0c0 7.1-5.8 12.9-12.9 12.9s-12.9-5.8-12.9-12.9V12.9C64.7 5.8 70.5 0 77.6 0s12.9 5.8 12.9 12.9v32.3z" },
+  { fill: "#ECB22E", d: "M77.6 97c7.1 0 12.9 5.8 12.9 12.9s-5.8 12.9-12.9 12.9-12.9-5.8-12.9-12.9V97h12.9zm0-6.5c-7.1 0-12.9-5.8-12.9-12.9s5.8-12.9 12.9-12.9h32.3c7.1 0 12.9 5.8 12.9 12.9s-5.8 12.9-12.9 12.9H77.6z" },
+];
+
+/** Slack's logo (the four-colour hash mark), the same mark the web app shows; decorative, the text beside it says Slack. */
+export function MobileSlackLogo(props: { readonly size?: number; readonly testID?: string }) {
+  const size = props.size ?? 16;
+  return (
+    <Svg
+      testID={props.testID}
+      width={size}
+      height={size}
+      viewBox="0 0 122.8 122.8"
+      accessible={false}
+      accessibilityElementsHidden
+      importantForAccessibility="no-hide-descendants"
+    >
+      {SLACK_MARK.map((part) => (
+        <Path key={part.fill} d={part.d} fill={part.fill} />
+      ))}
+    </Svg>
+  );
+}
+
 /**
  * Quiet monochrome hairline chip for status, machine, model, or cadence metadata.
  * Neutral surface + 1px border, optional 14px SVG glyph or semantic status dot.
@@ -232,6 +261,8 @@ export function MobileBotMetaChip(props: {
 export function MobileBotActionChip(props: {
   readonly label: string;
   readonly icon?: MobileBotSvgIconName;
+  /** A brand mark before the label in place of a glyph (Slack's logo on Connect Slack). */
+  readonly leading?: ReactNode;
   readonly onPress?: (() => void) | undefined;
   readonly disabled?: boolean;
   readonly accessibilityLabel?: string;
@@ -247,6 +278,7 @@ export function MobileBotActionChip(props: {
       onPress={props.onPress}
       className="min-h-[44px] flex-row items-center justify-center gap-1.5 self-start rounded-full border border-border bg-grouped-card px-3.5 py-2 active:opacity-75"
     >
+      {props.leading ?? null}
       {props.icon ? (
         <MobileBotSvgIcon name={props.icon} size={15} colorClassName="accent-icon" />
       ) : null}

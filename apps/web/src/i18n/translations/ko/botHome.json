@@ -1,4 +1,7 @@
 {
+  "botHome.activity.channelsTitle": "Slack 및 채널",
+  "botHome.activity.slack": "Slack",
+  "botHome.activity.summaryLabel": "활동 요약",
   "botHome.cancelReply": "답장 취소",
   "botHome.computerBlocked": "확인 필요",
   "botHome.computerGoatOff": "GOAT 꺼짐",

@@ -67,6 +67,25 @@ export function mobileSlackNeedsSetup(config: SlackConnectionConfig | null): boo
   return config === null || !config.hasAppToken || !config.hasBotToken;
 }
 
+export type MobileSlackAccessMode = "full-access" | "auto" | "auto-accept-edits" | "approval-required";
+
+export type MobileSlackAccess =
+  | { readonly kind: "linked_only" }
+  | { readonly kind: "workspace"; readonly mode: MobileSlackAccessMode | "other" };
+
+const ACCESS_MODES: ReadonlySet<string> = new Set<MobileSlackAccessMode>(["full-access", "auto", "auto-accept-edits", "approval-required"]);
+
+function isAccessMode(mode: string): mode is MobileSlackAccessMode {
+  return ACCESS_MODES.has(mode);
+}
+
+/** Who may use the bot from Slack and with what mode, as the computer's settings say (the desktop saves Full Access by default). */
+export function mobileSlackAccess(config: SlackConnectionConfig): MobileSlackAccess {
+  if (config.authMode !== "workspace") return { kind: "linked_only" };
+  const mode = config.unlinkedRuntimeModeCeiling;
+  return { kind: "workspace", mode: isAccessMode(mode) ? mode : "other" };
+}
+
 const STATUS_TEXT: Readonly<Record<SlackConnectionStatus, string>> = {
   disabled: "Off",
   connecting: "Connecting",

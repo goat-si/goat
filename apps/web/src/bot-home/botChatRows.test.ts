@@ -45,6 +45,17 @@ describe("botChatRows (owner: the bot chat shows messages and decision items onl
     const rows = [row("message", "m1"), event("handoff", "handoff"), event("asks", "human_handoff"), event("secret", "secret_request")];
     expect(botChatRows(rows).map((r) => r.id)).toEqual(["m1", "asks", "secret"]);
   });
+  it("keeps only named person-facing events: an unknown or untyped event never reaches the bot chat (owner 2026-12-10)", () => {
+    const rows = [
+      row("message", "m1"),
+      event("tool", "dynamic_tool"),
+      event("future", "some_new_engine_event"),
+      event("stop-asked", "run_interrupt_request"),
+      row("event", "untyped", { projectedItem: {} }),
+      event("stopped", "run_interrupt_result"),
+    ];
+    expect(botChatRows(rows).map((r) => r.id)).toEqual(["m1", "stopped"]);
+  });
   it("leaves out what other threads sent the bot (owner 2026-12-06), keeping the person's own and Slack messages", () => {
     const message = (id: string, fields: Record<string, unknown>) => row("message", id, { message: { role: "user", text: "hi", ...fields } });
     const rows = [

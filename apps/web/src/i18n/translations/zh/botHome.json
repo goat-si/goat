@@ -1,4 +1,7 @@
 {
+  "botHome.activity.channelsTitle": "Slack 与频道",
+  "botHome.activity.slack": "Slack",
+  "botHome.activity.summaryLabel": "活动概览",
   "botHome.cancelReply": "取消回复",
   "botHome.computerBlocked": "需要关注",
   "botHome.computerGoatOff": "GOAT 已关闭",

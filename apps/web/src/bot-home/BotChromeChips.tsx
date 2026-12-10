@@ -87,13 +87,29 @@ export function ChannelChromeIcon({ size = 15 }: { readonly size?: number }) {
   );
 }
 
-/** Monochrome channel-hash glyph for the Connect Slack suggestion badge. */
-export function SlackBadgeIcon({ size = 16 }: { readonly size?: number }) {
+/** Slack's brand colours, part of its mark (brand assets are the one place a fixed colour belongs). */
+export const SLACK_MARK_COLORS = { red: "#E01E5A", blue: "#36C5F0", green: "#2EB67D", yellow: "#ECB22E" } as const;
+
+/** Slack's four-colour hash mark, the same on the web and the phone (MobileBotSvgChips SlackLogoMark). */
+export const SLACK_MARK_PATHS: ReadonlyArray<{ readonly d: string; readonly color: keyof typeof SLACK_MARK_COLORS }> = [
+  { color: "red", d: "M25.8 77.6c0 7.1-5.8 12.9-12.9 12.9S0 84.7 0 77.6s5.8-12.9 12.9-12.9h12.9v12.9zm6.5 0c0-7.1 5.8-12.9 12.9-12.9s12.9 5.8 12.9 12.9v32.3c0 7.1-5.8 12.9-12.9 12.9s-12.9-5.8-12.9-12.9V77.6z" },
+  { color: "blue", d: "M45.2 25.8c-7.1 0-12.9-5.8-12.9-12.9S38.1 0 45.2 0s12.9 5.8 12.9 12.9v12.9H45.2zm0 6.5c7.1 0 12.9 5.8 12.9 12.9s-5.8 12.9-12.9 12.9H12.9C5.8 58.1 0 52.3 0 45.2s5.8-12.9 12.9-12.9h32.3z" },
+  { color: "green", d: "M97 45.2c0-7.1 5.8-12.9 12.9-12.9s12.9 5.8 12.9 12.9-5.8 12.9-12.9 12.9H97V45.2zm-6.5 0c0 7.1-5.8 12.9-12.9 12.9s-12.9-5.8-12.9-12.9V12.9C64.7 5.8 70.5 0 77.6 0s12.9 5.8 12.9 12.9v32.3z" },
+  { color: "yellow", d: "M77.6 97c7.1 0 12.9 5.8 12.9 12.9s-5.8 12.9-12.9 12.9-12.9-5.8-12.9-12.9V97h12.9zm0-6.5c-7.1 0-12.9-5.8-12.9-12.9s5.8-12.9 12.9-12.9h32.3c7.1 0 12.9 5.8 12.9 12.9s-5.8 12.9-12.9 12.9H77.6z" },
+];
+
+/** Slack's logo (the four-colour hash mark), decorative: the text beside it names Slack. */
+export function SlackLogo({ size = 16 }: { readonly size?: number }) {
   return (
-    <ChromeSvg size={size}>
-      <path d="M10 4 8 20M16 4l-2 16M4 9h16M3.5 15h16" />
-    </ChromeSvg>
+    <svg width={size} height={size} viewBox="0 0 122.8 122.8" aria-hidden="true" focusable="false" data-slack-logo="" style={{ display: "block", flexShrink: 0 }}>
+      {SLACK_MARK_PATHS.map((path) => <path key={path.color} d={path.d} fill={SLACK_MARK_COLORS[path.color]} />)}
+    </svg>
   );
+}
+
+/** The Connect Slack suggestion badge: Slack's own logo. */
+export function SlackBadgeIcon({ size = 16 }: { readonly size?: number }) {
+  return <SlackLogo size={size} />;
 }
 
 /** Monochrome scheduled-cycle glyph for the Create a routine suggestion badge. */

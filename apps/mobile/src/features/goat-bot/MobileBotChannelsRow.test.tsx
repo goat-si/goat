@@ -13,9 +13,10 @@ vi.mock("react-native", () => ({
   ),
 }));
 vi.mock("./MobileBotSvgChips", () => ({
-  MobileBotSvgIcon: () => null,
-  MobileBotActionChip: (p: { label: string; onPress?: () => void; testID?: string }) => (
-    <button type="button" data-testid={p.testID} onClick={p.onPress}>{p.label}</button>
+  MobileBotSvgIcon: (p: { name: string }) => <i data-icon={p.name} />,
+  MobileSlackLogo: (p: { testID?: string }) => <i data-slack-logo="" data-testid={p.testID} />,
+  MobileBotActionChip: (p: { label: string; leading?: ReactNode; icon?: string; onPress?: () => void; testID?: string }) => (
+    <button type="button" data-testid={p.testID} data-icon={p.icon} onClick={p.onPress}>{p.leading}{p.label}</button>
   ),
 }));
 vi.mock("../settings/useMobileSlackChannel", () => ({
@@ -43,6 +44,15 @@ it("says Slack is set up on the desktop and Connect Slack opens Settings › Cha
   expect(button?.textContent).toBe("Connect Slack");
   await act(async () => button?.click());
   expect(onOpen).toHaveBeenCalledTimes(1);
+  await view.unmount();
+});
+
+it("marks the row and Connect Slack with Slack's logo, never the generic message glyph", async () => {
+  state.value = { kind: "desktop_only", computer: "Studio" };
+  const view = await render(<MobileBotChannelsRow environmentId={null} onOpenChannels={() => {}} />);
+  expect(view.el.querySelector('[data-testid="bot-channels-icon-slack"]')?.hasAttribute("data-slack-logo")).toBe(true);
+  expect(view.el.querySelector('[data-testid="bot-channels-open"] [data-slack-logo]')).not.toBeNull();
+  expect(view.el.querySelector('[data-icon="message"]')).toBeNull();
   await view.unmount();
 });
 

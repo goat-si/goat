@@ -786,3 +786,8 @@
     animation: none;
   }
 }
+.bot-active-work-item[data-bot-active-work-slack="true"] {
+  align-items: center;
+  display: flex;
+  gap: 6px;
+}

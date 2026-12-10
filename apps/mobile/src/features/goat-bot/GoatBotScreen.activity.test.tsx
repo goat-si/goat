@@ -256,174 +256,18 @@ it("shows no live progress line while the bot's computer is offline (kept activi
   }
 });
 
-it("in a task's view, shows a counted line directly above the reply its work led to, which opens to the steps", async () => {
+it("in a task's view, shows the conversation only: no steps line above a reply and no worker steps read (owner 2026-12-10)", async () => {
   setup();
   taskView();
   await steps(WORKER, workerWork);
   const view = await mount(<GoatBotScreen visible taskId={TASK} />);
   try {
-    const button = line(view.container);
-    expect(button?.textContent).toBe("Read 1 file and ran 2 commands");
-    expect(cell(view.container, "r2")?.contains(button)).toBe(true);
-    expect(view.container.querySelectorAll("button[data-hint]")).toHaveLength(1);
-    expect(button?.getAttribute("aria-expanded")).toBe("false");
-    await press(button);
-    expect(line(view.container)?.getAttribute("aria-expanded")).toBe("true");
-    expect(line(view.container)?.getAttribute("data-hint")).toBe("Hides the steps");
-    expect(cell(view.container, "r2")?.textContent).toContain("vp test c2");
-    // The open steps sit indented under their line, with no rail down one side (FE-SIDE-ACCENT-01).
-    expect(cell(view.container, "r2")?.querySelector('[data-class*="border-l"]')).toBeNull();
-    await press(line(view.container));
-    expect(line(view.container)?.getAttribute("aria-expanded")).toBe("false");
-    expect(cell(view.container, "r2")?.textContent).not.toContain("vp test c2");
-  } finally {
-    await view.unmount();
-  }
-});
-
-it("in a task's view, reads the steps only while it shows, and lets go while an image covers it, keeping open lines open", async () => {
-  setup();
-  taskView();
-  await steps(WORKER, workerWork);
-  const view = await mount(<GoatBotScreen visible={false} taskId={TASK} />);
-  try {
+    // The task's steps open in its Peek from Home; the chat keeps the replies.
+    expect(line(view.container)).toBeNull();
+    expect(view.container.textContent).not.toContain("Read 1 file");
+    expect(view.container.textContent).not.toContain("vp test c2");
+    expect(cell(view.container, "r2")).not.toBeNull();
     expect(threadReads.held).not.toContain(key(WORKER));
-    expect(line(view.container)).toBeNull();
-    await view.rerender(<GoatBotScreen visible taskId={TASK} />);
-    expect(threadReads.held).toEqual([key(WORKER)]);
-    await press(line(view.container));
-    expect(line(view.container)?.getAttribute("aria-expanded")).toBe("true");
-
-    await act(async () => chatFiles.opener?.open({ relativePath: "chart.png" }));
-    expect(view.container.querySelector('[role="dialog"]')).not.toBeNull();
-    expect(threadReads.released).toEqual([key(WORKER)]);
-    expect(line(view.container)).toBeNull();
-    const close = [...view.container.querySelectorAll("button")].find(
-      (button) => button.textContent === "Close",
-    );
-    await press(close ?? null);
-    expect(threadReads.held).toEqual([key(WORKER), key(WORKER)]);
-    expect(line(view.container)?.getAttribute("aria-expanded")).toBe("true");
-
-    // Another screen pushed over the task, then popped.
-    await view.rerender(<GoatBotScreen visible={false} taskId={TASK} />);
-    expect(threadReads.released).toHaveLength(2);
-    await view.rerender(<GoatBotScreen visible taskId={TASK} />);
-    expect(line(view.container)?.getAttribute("aria-expanded")).toBe("true");
-  } finally {
-    await view.unmount();
-  }
-});
-
-it("in a task's view, keeps a line open when its cell scrolls away and back, keeps each conversation's open lines, and updates it when only the steps change", async () => {
-  setup();
-  taskView();
-  await steps(WORKER, workerWork);
-  const view = await mount(<GoatBotScreen visible taskId={TASK} />);
-  try {
-    await press(line(view.container));
-    list.unmounted.add("r2");
-    await view.rerender(<GoatBotScreen visible taskId={TASK} />);
-    expect(line(view.container)).toBeNull();
-    list.unmounted.delete("r2");
-    await view.rerender(<GoatBotScreen visible taskId={TASK} />);
-    expect(line(view.container)?.getAttribute("aria-expanded")).toBe("true");
-
-    // A new step arrives while the rows stay the same objects: the list still redraws the line.
-    await steps(WORKER, [...workerWork, ran("c3", 7, WORKER)]);
-    expect(line(view.container)?.textContent).toBe("Read 1 file and ran 3 commands");
-
-    // Another conversation starts closed, and opening a line there keeps this one's open.
-    screenSession.threadId = "bot-2";
-    await view.rerender(<GoatBotScreen visible taskId={TASK} />);
-    expect(line(view.container)?.getAttribute("aria-expanded")).toBe("false");
-    await press(line(view.container));
-    screenSession.threadId = "bot";
-    await view.rerender(<GoatBotScreen visible taskId={TASK} />);
-    expect(line(view.container)?.getAttribute("aria-expanded")).toBe("true");
-  } finally {
-    await view.unmount();
-  }
-});
-
-it("in a task's view, never mounts a reply's row again when its line arrives, or when the app goes to the background and back", async () => {
-  setup();
-  taskView();
-  const view = await mount(<GoatBotScreen visible foreground taskId={TASK} />);
-  try {
-    const mounts = chatFiles.cardMounts;
-    expect(mounts).toBeGreaterThan(0);
-    expect(line(view.container)).toBeNull();
-    await steps(WORKER, workerWork);
-    expect(line(view.container)?.textContent).toBe("Read 1 file and ran 2 commands");
-    // In the background the worker is let go of, and taken again on return.
-    const held = threadReads.held.length;
-    const released = threadReads.released.length;
-    await view.rerender(<GoatBotScreen visible foreground={false} taskId={TASK} />);
-    expect(threadReads.released).toHaveLength(released + 1);
-    expect(line(view.container)).toBeNull();
-    await view.rerender(<GoatBotScreen visible foreground taskId={TASK} />);
-    expect(threadReads.held).toHaveLength(held + 1);
-    expect(line(view.container)).not.toBeNull();
-    expect(chatFiles.cardMounts).toBe(mounts);
-  } finally {
-    await view.unmount();
-  }
-});
-
-it("in a task's view, puts the worker's steps above the next row it draws: not the hidden card, not an earlier attempt's late outcome", async () => {
-  setup();
-  screenSession.supportsTaskThreads = true;
-  const items = [
-    said("u1", 0),
-    replied("r-start", 2, "t1", 2),
-    chip("t1", 6, worker, { kind: "work", status: "running", createdAt: 1, generation: 2 }),
-    replied("r-old", 7, "t1", 1),
-    replied("r2", 20, "t1", 2),
-  ];
-  conversation(items, "t1");
-  const workerSteps = [ran("w1", 5, WORKER)];
-  await steps(WORKER, workerSteps);
-  // Placed among every row, the card itself would take the line.
-  const unfiltered = goatBotActivityPlacement({
-    rows: screenSession.rows,
-    sources: goatBotActivitySources({
-      visibleTurnItems: items,
-      botEnvironmentId: EnvironmentId.make("env"),
-      taskId: "t1",
-      boundedSnapshots: true,
-    }),
-    steps: [goatBotSourceSteps(workerSteps, false)],
-    rowTurns: goatBotActivityRowTurns(items),
-  });
-  const card = screenSession.rows.find((row) => row.kind === "task");
-  expect(card && unfiltered.beforeRow.has(card.id)).toBe(true);
-  const view = await mount(<GoatBotScreen visible taskId={TASK} />);
-  try {
-    expect(threadReads.held).toEqual([key(WORKER)]);
-    expect(cell(view.container, "r2")?.contains(line(view.container))).toBe(true);
-    expect(cell(view.container, "r-old")?.querySelector("button[data-hint]")).toBeNull();
-  } finally {
-    await view.unmount();
-  }
-});
-
-it("in a task's view, names collapsed earlier work in plain text that does not open", async () => {
-  setup();
-  taskView();
-  await steps(WORKER, [
-    projected({
-      ...base(WORKER, "anchor", 3),
-      type: "reasoning",
-      text: "Hmm",
-      streaming: false,
-      deferredWork: { cursor: "c", itemCount: 151, lastOrdinal: 150 },
-    }),
-  ]);
-  const view = await mount(<GoatBotScreen visible taskId={TASK} />);
-  try {
-    expect(cell(view.container, "r2")?.textContent).toContain("Earlier work");
-    expect(line(view.container)).toBeNull();
   } finally {
     await view.unmount();
   }

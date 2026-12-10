@@ -1,4 +1,7 @@
 {
+  "botHome.activity.channelsTitle": "Slack и каналы",
+  "botHome.activity.slack": "Slack",
+  "botHome.activity.summaryLabel": "Сводка активности",
   "botHome.cancelReply": "Отменить ответ",
   "botHome.computerBlocked": "Требует внимания",
   "botHome.computerGoatOff": "GOAT выключен",
