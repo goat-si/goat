@@ -1,7 +1,7 @@
 //! The host's unnamed interrupt stops the start the engine holds when it lands (goat2-host-core host_runs.rs
 //! `spawn_start_interrupt`): a start already sent is interrupted once Muse admits it, one not yet sent is declined.
 mod muse_native_support;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use goat2_contracts::RuntimeMode;
 use goat2_engine_api::{EngineEvent, EngineFactory, TurnOutcome, TurnStartResult};
@@ -11,13 +11,14 @@ use serde_json::json;
 
 /// Bounded readiness wait: the fake logged `method` (it is now holding its answer).
 async fn wait_for_frame(fixture: &Fixture, method: &str) {
-    // discipline-allow: test-wall-clock the readiness wait AGENTS.md asks for: bounded at 10 s before any short deadline
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while fixture.frames(method).is_empty() {
-        assert!(Instant::now() < deadline, "no {method} within 10 s");
-        // discipline-allow: test-fixed-sleep poll interval of that bounded readiness wait; nothing is read back after a sleep
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while fixture.frames(method).is_empty() {
+            // discipline-allow: test-fixed-sleep poll interval of the bounded readiness wait AGENTS.md asks for; nothing is read back after a sleep
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("no {method} within 10 s"));
 }
 
 #[tokio::test]
