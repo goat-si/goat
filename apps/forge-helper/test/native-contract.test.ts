@@ -30,6 +30,9 @@ const originPull = { number: 7, title: "Change", state: "open", body: "Body",
   webUrl: "https://cursor.com/codebase/acme/web/pull/7",
   head: { ref: "feature", sha: "head" }, base: { ref: "main", sha: "base" },
   author: { user: { handle: "alice" } }, updatedAt: "2026-01-01T00:00:00Z" };
+const forgejoDetail = [{ json: pull }, { json: { full_name: "acme/web", permissions: { push: true, admin: false } } },
+  { json: { login: "me" } }, { json: [] }, { json: {} }];
+const forgejoActivity = [{ json: [] }, { json: [] }, { json: [] }, { json: [] }, { json: { login: "me" } }];
 type Answer = { status?: number; json?: unknown; body?: string; headers?: Record<string, string> };
 type Scenario = { name: string; method: string; provider?: "gitcafe" | "cursor-origin"; extra?: Record<string, unknown>; answers: Answer[]; error?: string; list?: boolean };
 const scenarios: Scenario[] = [
@@ -41,9 +44,20 @@ const scenarios: Scenario[] = [
   { name: "pr-get-malformed", method: "pr.get", error: "transport", answers: [{ body: "{broken" }] },
   { name: "redirect-pr-get", method: "pr.get", answers: [{ status: 302, headers: { location: "/renamed" } }, { json: pull }] },
   { name: "pr-diff-success", method: "pr.diff", answers: [{ body: "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\n" }] },
+  { name: "pr-detail-success", method: "pr.detail", answers: forgejoDetail },
+  { name: "pr-checkout-info-success", method: "pr.checkout_info", answers: forgejoDetail },
+  { name: "pr-timeline-empty", method: "pr.timeline", answers: forgejoActivity },
+  { name: "pr-update-comment-outside-pr", method: "pr.update_comment", extra: { commentId: "999", kind: "issue-comment", body: "Changed" }, error: "write_precondition", answers: forgejoActivity },
+  { name: "pr-merge-hold-success", method: "pr.merge_hold", answers: forgejoDetail },
+  { name: "pr-run-action-close", method: "pr.run_action", extra: { action: "close" }, answers: [{ json: { ...pull, state: "closed" } }] },
+  { name: "pr-run-action-reopen", method: "pr.run_action", extra: { action: "reopen" }, answers: [{ json: pull }] },
+  { name: "pr-run-action-merge", method: "pr.run_action", extra: { action: "merge", mergeMethod: "squash" }, answers: [{ json: { full_name: "acme/web" } }, { json: {} }] },
+  { name: "pr-run-action-update-branch", method: "pr.run_action", extra: { action: "update-branch", updateMethod: "merge" }, answers: [{ json: {} }] },
   { name: "pr-comment-success", method: "pr.comment", extra: { body: "Hello" }, answers: [{ json: {} }] },
   { name: "pr-comment-500", method: "pr.comment", extra: { body: "Hello" }, error: "result_unknown", answers: [{ status: 500, body: "error" }] },
   { name: "pr-update-success", method: "pr.update", extra: { title: "Updated" }, answers: [{ json: {} }] },
+  { name: "pr-request-reviewers-success", method: "pr.request_reviewers", extra: { reviewers: [{ id: "alice", kind: "user" }], requested: true }, answers: [{ json: {} }] },
+  { name: "pr-submit-review-success", method: "pr.submit_review", extra: { verdict: "approve", body: "Looks good", comments: [] }, answers: [{ json: pull }, { json: {} }] },
   { name: "pr-set-file-viewed-unavailable", method: "pr.set_file_viewed", extra: { path: "a.txt", viewed: true }, error: "result_unknown", answers: [] },
   { name: "pr-list-all", method: "pr.list", list: true, answers: [{ json: [pull] }, { json: [] }] },
   { name: "pr-list-authored", method: "pr.list", list: true, extra: { involvement: "authored" }, answers: [{ json: { login: "me" } }, { json: [pull] }, { json: [] }] },
@@ -56,6 +70,8 @@ const scenarios: Scenario[] = [
   { provider: "gitcafe", name: "pr-get-malformed", method: "pr.get", error: "transport", answers: [{ body: "{broken" }] },
   { provider: "gitcafe", name: "redirect-pr-get", method: "pr.get", answers: [{ status: 302, headers: { location: "/renamed" } }, { json: cafePull }] },
   { provider: "gitcafe", name: "pr-set-file-viewed-unavailable", method: "pr.set_file_viewed", extra: { path: "a.txt", viewed: true }, error: "result_unknown", answers: [] },
+  { provider: "gitcafe", name: "pr-comment-success", method: "pr.comment", extra: { body: "Hello" }, answers: [{ json: { id: "comment_1" } }] },
+  { provider: "gitcafe", name: "pr-comment-500", method: "pr.comment", extra: { body: "Hello" }, error: "result_unknown", answers: [{ status: 500, body: "error" }] },
   { provider: "cursor-origin", name: "pr-get-success", method: "pr.get", answers: [{ json: originPull }] },
   { provider: "cursor-origin", name: "pr-get-404", method: "pr.get", error: "not_found", answers: [{ status: 404, body: "missing" }] },
   { provider: "cursor-origin", name: "pr-get-401", method: "pr.get", error: "unavailable", answers: [{ status: 401, body: "unauthorized" }] },
@@ -64,6 +80,11 @@ const scenarios: Scenario[] = [
   { provider: "cursor-origin", name: "pr-get-malformed", method: "pr.get", error: "transport", answers: [{ body: "{broken" }] },
   { provider: "cursor-origin", name: "redirect-pr-get", method: "pr.get", answers: [{ status: 302, headers: { location: "/renamed" } }, { json: originPull }] },
   { provider: "cursor-origin", name: "pr-set-file-viewed-unavailable", method: "pr.set_file_viewed", extra: { path: "a.txt", viewed: true }, error: "result_unknown", answers: [] },
+  { provider: "cursor-origin", name: "pr-comment-success", method: "pr.comment", extra: { body: "Hello" }, answers: [{ json: {} }] },
+  { provider: "cursor-origin", name: "pr-comment-500", method: "pr.comment", extra: { body: "Hello" }, error: "result_unknown", answers: [{ status: 500, body: "error" }] },
+  { provider: "cursor-origin", name: "pr-update-success", method: "pr.update", extra: { title: "Updated" }, answers: [{ json: {} }] },
+  { provider: "cursor-origin", name: "pr-submit-review-success", method: "pr.submit_review", extra: { verdict: "approve", body: "Looks good", comments: [] }, answers: [{ json: {} }] },
+  { provider: "cursor-origin", name: "pr-reply-thread-success", method: "pr.reply_thread", extra: { threadId: "thread_1", body: "Reply" }, answers: [{ json: {} }] },
 ];
 
 for (const scenario of scenarios) {
