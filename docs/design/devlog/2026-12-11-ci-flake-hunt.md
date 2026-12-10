@@ -15,7 +15,7 @@ Still live on the baseline (test file unchanged since the failure, no later fix)
 | `goat2-host-core` Slack `shutdown_during_the_restart_delay_never_starts_the_bridge_again` | #5093 rebase | product bug, below |
 | `goat2-host` `auto_settle_env.rs:137` | 48393107043 | fixed before the baseline by `e3cb83e359` |
 | web `V1FilesSurface` save tests | 48415816347, 48351913076 | test bug, see web entry |
-| web `V1FilesSurface` open-file test | found by the loaded stress here | see web entry |
+| web `V1FilesSurface` open-file and thread-tabs tests | found by the loaded stress here | cold module loads inside a test budget, see web entry |
 | web `CheckLog`, `perf/subagentsScale`, `perf/threadsScreenRenders` | 48483915485, 48557002673 | cause unproven, open |
 
 Already fixed on the baseline: cua `window_yield`/`d017` stale references (#4873, #5083), host-core
@@ -52,6 +52,11 @@ for the restart to be pending, then releases shutdown and asserts one `slack/sta
 - Slack test with the fence: 100/100; whole `channels::slack_runtime` module (40 tests) 20/20.
 - `restore_setup_race` 20/20 and `auto_settle_env` quiet-time test 20/20 on the lead branch (the host
   entry has the 50/50 and the old test's 8/20).
+- `V1FilesSurface.browser.test.tsx`, whole file (22 tests), 20 sequential runs each under 16 busy loops:
+  baseline-equivalent `d309366490` 16/20 (all 4 failures the open-file read); final head 20/20 and 18/20.
+  The 2 failed runs (back to back, then recovered) failed to import the test file from the vitest
+  browser server before any test ran (`Failed to fetch dynamically imported module`, no optimizer
+  activity, `.vite` cache untouched): the shared host, not the test. Both save tests passed in every run.
 - `cargo fmt --check`, `cargo clippy -p goat2-host-core --all-targets -- -D warnings` and
   `-p goat2-host`: pass. `pnpm check:ratchets`: exit 0, `host-core-src-lines` 152023 / 152090.
   `node scripts/check-discipline.ts 98e8121096 HEAD`: 0 findings.
