@@ -20,6 +20,7 @@ use sha2::{Digest, Sha256};
 
 const VERSION: &str = chromium::PINNED_VERSION;
 const INSTALLING: &str = "GOAT is installing its headless browser. Try again in a minute.";
+const AUTO_INSTALL_OFF: &str = "GOAT's headless browser is not installed and its automatic download is turned off (GOAT2_BROWSER_AUTO_INSTALL=0).";
 const MAX_UNPACKED: u64 = 1024 * 1024 * 1024;
 
 #[derive(Clone, Copy)]
@@ -99,19 +100,128 @@ fn cached_executable(roots: &[PathBuf], release: Release) -> Option<PathBuf> {
         .find(|path| runnable(path))
 }
 
+type InstallResult = Result<PathBuf, String>;
+
 #[derive(Clone)]
 enum State {
-    Installing,
+    /// The one install running for this cache root; its result is published on the channel.
+    Installing(tokio::sync::watch::Receiver<Option<InstallResult>>),
     Done(PathBuf),
     Failed(String),
 }
 static INSTALLS: OnceLock<Mutex<HashMap<PathBuf, State>>> = OnceLock::new();
 
+fn installs() -> Result<std::sync::MutexGuard<'static, HashMap<PathBuf, State>>, String> {
+    INSTALLS
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .map_err(|_| "Browser installer state is unavailable.".to_string())
+}
+
+/// Starts the one background install into `cache_root` (the caller holds the state lock and saw no install
+/// running). The task runs to its end even when every waiter gives up, so a slow download is never cut short.
+fn start_install(
+    states: &mut HashMap<PathBuf, State>,
+    cache_root: PathBuf,
+    release: Release,
+    url: String,
+) -> tokio::sync::watch::Receiver<Option<InstallResult>> {
+    let (done, receiver) = tokio::sync::watch::channel(None);
+    states.insert(cache_root.clone(), State::Installing(receiver.clone()));
+    tokio::spawn(async move {
+        let result = install(&cache_root, release, &url)
+            .await
+            .map_err(|e| format!("GOAT could not install its headless browser: {e}"));
+        if let Ok(mut states) = installs() {
+            states.insert(
+                cache_root,
+                match &result {
+                    Ok(path) => State::Done(path.clone()),
+                    Err(error) => State::Failed(error.clone()),
+                },
+            );
+        }
+        let _ = done.send(Some(result));
+    });
+    receiver
+}
+
+/// The pinned release for this build and the cache roots, in lookup order (the first is where an install goes).
+fn pinned_release_and_roots(data_dir: &Path) -> Result<(Release, Vec<PathBuf>), String> {
+    let release = release(std::env::consts::OS, std::env::consts::ARCH).ok_or_else(|| {
+        format!(
+            "GOAT's headless browser is not available on {}-{}.",
+            std::env::consts::OS,
+            std::env::consts::ARCH
+        )
+    })?;
+    let roots = chromium::cache_roots(
+        data_dir,
+        std::env::var_os(chromium::ENV_CACHE_DIR).as_deref(),
+    );
+    Ok((release, roots))
+}
+
+fn install_root(roots: Vec<PathBuf>) -> Result<PathBuf, String> {
+    let Some(cache_root) = roots.into_iter().next() else {
+        return Err("GOAT has no folder for its headless browser.".to_owned());
+    };
+    if !cache_root.is_absolute() {
+        return Err("GOAT could not resolve its headless browser folder.".to_owned());
+    }
+    Ok(cache_root)
+}
+
+/// Installs the pinned `chrome-headless-shell` into the first cache root once and waits for it: the headless
+/// browser helper calls this on first use when it found no explicit, system or cached browser. A cached pinned
+/// shell is returned without any download; concurrent callers (and a running html.preview install) share one
+/// download. Refuses without touching the network when `GOAT2_BROWSER_AUTO_INSTALL=0`.
+pub async fn ensure_headless_shell(data_dir: &Path) -> Result<PathBuf, String> {
+    let (release, roots) = pinned_release_and_roots(data_dir)?;
+    ensure_in(
+        roots,
+        release,
+        release.url(),
+        chromium::auto_install_enabled(),
+    )
+    .await
+}
+
+async fn ensure_in(
+    roots: Vec<PathBuf>,
+    release: Release,
+    url: String,
+    auto_install: bool,
+) -> Result<PathBuf, String> {
+    if let Some(path) = cached_executable(&roots, release) {
+        return Ok(path);
+    }
+    if !auto_install {
+        return Err(AUTO_INSTALL_OFF.to_owned());
+    }
+    let cache_root = install_root(roots)?;
+    let mut receiver = {
+        let mut states = installs()?;
+        match states.get(&cache_root) {
+            Some(State::Installing(receiver)) => receiver.clone(),
+            Some(State::Done(path)) if runnable(path) => return Ok(path.clone()),
+            _ => start_install(&mut states, cache_root, release, url),
+        }
+    };
+    let result = receiver
+        .wait_for(Option::is_some)
+        .await
+        .map_err(|_| "The browser install stopped before it finished.".to_owned())?
+        .clone();
+    result.unwrap_or_else(|| Err("The browser install stopped before it finished.".to_owned()))
+}
+
 /// Uses `GOAT2_BROWSER_HELPER_EXECUTABLE` when set (a missing path is an error, as in the browser
 /// helper), else a system browser, else the pinned shell in the `GOAT2_CHROME_HEADLESS_SHELL_DIR` root
 /// or the data directory's root. Otherwise starts one background install per cache root (into the
-/// first root, the one the browser helper is told about) and immediately returns a retryable
-/// message; failures remain visible.
+/// first root, the one the browser helper is told about; shared with [ensure_headless_shell]) and
+/// immediately returns a retryable message; failures remain visible. `GOAT2_BROWSER_AUTO_INSTALL=0`
+/// refuses instead of downloading.
 pub async fn executable(data_dir: &Path) -> Result<PathBuf, String> {
     #[cfg(any(test, feature = "test-support"))]
     if let Some(path) = std::env::var_os("GOAT2_TEST_CHROME").map(PathBuf::from) {
@@ -136,32 +246,17 @@ pub async fn executable(data_dir: &Path) -> Result<PathBuf, String> {
     if let Some(path) = chromium::system_browser() {
         return Ok(path);
     }
-    let release = release(std::env::consts::OS, std::env::consts::ARCH).ok_or_else(|| {
-        format!(
-            "GOAT's headless browser is not available on {}-{}.",
-            std::env::consts::OS,
-            std::env::consts::ARCH
-        )
-    })?;
-    let roots = chromium::cache_roots(
-        data_dir,
-        std::env::var_os(chromium::ENV_CACHE_DIR).as_deref(),
-    );
+    let (release, roots) = pinned_release_and_roots(data_dir)?;
     if let Some(path) = cached_executable(&roots, release) {
         return Ok(path);
     }
-    let Some(cache_root) = roots.into_iter().next() else {
-        return Err("GOAT has no folder for its headless browser.".to_owned());
-    };
-    if !cache_root.is_absolute() {
-        return Err("GOAT could not resolve its headless browser folder.".to_owned());
+    if !chromium::auto_install_enabled() {
+        return Err(AUTO_INSTALL_OFF.to_owned());
     }
-    let installs = INSTALLS.get_or_init(|| Mutex::new(HashMap::new()));
-    let mut states = installs
-        .lock()
-        .map_err(|_| "Browser installer state is unavailable.".to_string())?;
+    let cache_root = install_root(roots)?;
+    let mut states = installs()?;
     match states.get(&cache_root) {
-        Some(State::Installing) => return Err(INSTALLING.to_string()),
+        Some(State::Installing(_)) => return Err(INSTALLING.to_string()),
         Some(State::Done(path)) if runnable(path) => return Ok(path.clone()),
         Some(State::Failed(error)) => {
             let error = error.clone();
@@ -170,17 +265,8 @@ pub async fn executable(data_dir: &Path) -> Result<PathBuf, String> {
         }
         _ => {}
     }
-    states.insert(cache_root.clone(), State::Installing);
-    tokio::spawn(async move {
-        let result = install(&cache_root, release).await;
-        let state = match result {
-            Ok(path) => State::Done(path),
-            Err(e) => State::Failed(format!("GOAT could not install its headless browser: {e}")),
-        };
-        if let Ok(mut states) = installs.lock() {
-            states.insert(cache_root, state);
-        }
-    });
+    let url = release.url();
+    drop(start_install(&mut states, cache_root, release, url));
     Err(INSTALLING.to_string())
 }
 
@@ -279,7 +365,26 @@ pub async fn remove_stale_dirs(root: &Path, prefix: &str) -> std::io::Result<()>
     Ok(())
 }
 
-async fn install(cache_root: &Path, release: Release) -> Result<PathBuf, String> {
+/// Downloads, verifies and publishes the release, then removes its staging folder (download and partial unpack)
+/// before returning, whether the install worked or not.
+async fn install(cache_root: &Path, release: Release, url: &str) -> Result<PathBuf, String> {
+    let mut staging = None;
+    let result = install_staged(cache_root, release, url, &mut staging).await;
+    if let Some(staging) = staging.take() {
+        let removed = staging.0.clone();
+        // Disarm the drop fallback: this removal is awaited.
+        std::mem::forget(staging);
+        let _ = tokio::task::spawn_blocking(move || std::fs::remove_dir_all(removed)).await;
+    }
+    result
+}
+
+async fn install_staged(
+    cache_root: &Path,
+    release: Release,
+    url: &str,
+    staging_slot: &mut Option<Staging>,
+) -> Result<PathBuf, String> {
     let executable = release.executable(cache_root);
     let destination = executable
         .parent()
@@ -303,7 +408,7 @@ async fn install(cache_root: &Path, release: Release) -> Result<PathBuf, String>
     staging_dir
         .create(&staging_path)
         .map_err(|e| format!("Cannot create staging directory: {e}"))?;
-    let staging = Staging(staging_path);
+    let staging = staging_slot.insert(Staging(staging_path));
     let archive_path = staging.0.join("download.zip");
     let mut file = tokio::fs::OpenOptions::new()
         .write(true)
@@ -316,7 +421,7 @@ async fn install(cache_root: &Path, release: Release) -> Result<PathBuf, String>
         .build()
         .map_err(|e| e.to_string())?;
     let mut response = client
-        .get(release.url())
+        .get(url)
         .send()
         .await
         .map_err(|e| format!("Browser download failed: {e}"))?
@@ -712,7 +817,158 @@ mod tests {
             return;
         };
         let release = release(std::env::consts::OS, std::env::consts::ARCH).unwrap();
-        let installed = install(Path::new(&dir), release).await.unwrap();
+        let installed = install(Path::new(&dir), release, &release.url())
+            .await
+            .unwrap();
         assert!(runnable(&installed));
+    }
+
+    /// A local HTTP server that answers every GET with `body` and counts the requests (no internet).
+    async fn serve(body: Vec<u8>) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::AsyncReadExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!(
+            "http://{}/chrome-headless-shell-linux64.zip",
+            listener.local_addr().unwrap()
+        );
+        let hits = std::sync::Arc::new(AtomicUsize::new(0));
+        let counted = hits.clone();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                counted.fetch_add(1, Ordering::SeqCst);
+                let body = body.clone();
+                tokio::spawn(async move {
+                    let mut request = Vec::new();
+                    let mut buf = [0u8; 1024];
+                    while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                        match socket.read(&mut buf).await {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => request.extend_from_slice(&buf[..n]),
+                        }
+                    }
+                    // Slow enough that concurrent callers overlap with the one download.
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                    let head = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = socket.write_all(head.as_bytes()).await;
+                    let _ = socket.write_all(&body).await;
+                    let _ = socket.shutdown().await;
+                });
+            }
+        });
+        (url, hits)
+    }
+
+    /// A pinned-shaped release for a fixture zip: the real linux64 layout with the fixture's size and digest.
+    fn fixture_release(zip: &[u8], sha256: Option<&str>) -> Release {
+        let digest: String = Sha256::digest(zip)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        Release {
+            platform: "linux64",
+            binary: "chrome-headless-shell",
+            bytes: zip.len() as u64,
+            sha256: Box::leak(sha256.map(str::to_owned).unwrap_or(digest).into_boxed_str()),
+        }
+    }
+
+    fn fixture_zip() -> Vec<u8> {
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        zip.start_file(
+            "chrome-headless-shell-linux64/chrome-headless-shell",
+            SimpleFileOptions::default().unix_permissions(0o755),
+        )
+        .unwrap();
+        zip.write_all(b"#!/bin/sh\nexit 0\n").unwrap();
+        zip.finish().unwrap().into_inner()
+    }
+
+    fn leftovers(root: &Path) -> Vec<String> {
+        let platform = root.join("linux64");
+        std::fs::read_dir(&platform)
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn ensure_downloads_once_for_concurrent_callers_then_reuses_the_cache() {
+        use std::sync::atomic::Ordering;
+        let zip = fixture_zip();
+        let (url, hits) = serve(zip.clone()).await;
+        let release = fixture_release(&zip, None);
+        let tmp = tempfile::tempdir().unwrap();
+        let roots = vec![tmp.path().join("cache")];
+        let calls = (0..4).map(|_| ensure_in(roots.clone(), release, url.clone(), true));
+        let results = futures_util::future::join_all(calls).await;
+        let installed = release.executable(&roots[0]);
+        for result in results {
+            assert_eq!(result.unwrap(), installed);
+        }
+        assert!(runnable(&installed));
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            1,
+            "one download for four callers"
+        );
+        assert_eq!(
+            ensure_in(roots.clone(), release, url, true).await.unwrap(),
+            installed
+        );
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            1,
+            "a cached shell is never fetched again"
+        );
+        assert_eq!(
+            leftovers(&roots[0]),
+            [VERSION],
+            "no staging folder left behind"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn ensure_fails_closed_on_a_digest_mismatch_and_leaves_no_files() {
+        let zip = fixture_zip();
+        let (url, _) = serve(zip.clone()).await;
+        let release = fixture_release(&zip, Some(&"0".repeat(64)));
+        let tmp = tempfile::tempdir().unwrap();
+        let roots = vec![tmp.path().join("cache")];
+        let error = ensure_in(roots.clone(), release, url, true)
+            .await
+            .unwrap_err();
+        assert!(error.contains("SHA-256"), "{error}");
+        assert!(!runnable(&release.executable(&roots[0])));
+        assert!(
+            leftovers(&roots[0]).is_empty(),
+            "{:?}",
+            leftovers(&roots[0])
+        );
+    }
+
+    #[tokio::test]
+    async fn ensure_refuses_without_a_download_when_auto_install_is_off() {
+        use std::sync::atomic::Ordering;
+        let zip = fixture_zip();
+        let (url, hits) = serve(zip.clone()).await;
+        let release = fixture_release(&zip, None);
+        let tmp = tempfile::tempdir().unwrap();
+        let roots = vec![tmp.path().join("cache")];
+        let error = ensure_in(roots.clone(), release, url, false)
+            .await
+            .unwrap_err();
+        assert!(error.contains("GOAT2_BROWSER_AUTO_INSTALL=0"), "{error}");
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+        assert!(!roots[0].exists());
     }
 }

@@ -182,6 +182,18 @@ impl BrowserHelperConfig {
                 .is_some_and(has_verified_chrome_headless_shell_in_dir)
     }
 
+    /// [Self::has_browser_binary] without the system and Playwright locations: the explicit executable or the
+    /// GOAT cache only (tests on machines that have Chrome installed).
+    #[cfg(test)]
+    pub(super) fn has_explicit_or_cached_browser(&self) -> bool {
+        if let Some(path) = &self.executable_path {
+            return path.is_file();
+        }
+        self.chrome_headless_shell_dir
+            .as_deref()
+            .is_some_and(has_verified_chrome_headless_shell_in_dir)
+    }
+
     pub(super) fn helper_files_present(&self) -> bool {
         let program_ok = if self.program.is_absolute() || self.program.components().count() > 1 {
             self.program.is_file()

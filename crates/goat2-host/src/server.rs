@@ -406,11 +406,25 @@ async fn start_inner(
         crate::screen::browser_helper::BrowserHelperConfig::from_env()
     };
     if let Some(browser_cfg) = browser_helper_cfg {
-        opts.browser_helper = Some(std::sync::Arc::new(
-            crate::screen::browser_helper::BrowserHelperClient::new(
-                browser_cfg.with_default_data_dir(&data_dir),
-            ),
-        ));
+        let helper = crate::screen::browser_helper::BrowserHelperClient::new(
+            browser_cfg.with_default_data_dir(&data_dir),
+        );
+        if real_engine {
+            // No system Chrome/Chromium and no cached shell: download the pinned, SHA-256-checked
+            // chrome-headless-shell once into <data_dir>/tools/chrome-headless-shell on the first openTab
+            // (GOAT2_BROWSER_AUTO_INSTALL=0 turns it off). Fake-engine test hosts never download.
+            let install_dir = data_dir.clone();
+            helper.set_browser_installer(std::sync::Arc::new(move || {
+                let install_dir = install_dir.clone();
+                Box::pin(async move {
+                    goat2_host_assets::html_render::browser_install::ensure_headless_shell(
+                        &install_dir,
+                    )
+                    .await
+                })
+            }));
+        }
+        opts.browser_helper = Some(std::sync::Arc::new(helper));
     }
     if real_engine {
         let shared_daemon = crate::device::shared_native_phone_daemon(&data_dir);
