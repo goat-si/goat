@@ -13,6 +13,7 @@ mod attachments;
 mod capabilities;
 mod config_content;
 mod forms;
+mod goat_entry;
 mod model_ref;
 mod permissions;
 mod runtime;
