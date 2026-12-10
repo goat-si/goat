@@ -12,19 +12,26 @@
 //   check-request  EVENT_NAME, INPUT_SHA, INPUT_TAG, INPUT_VERSION, INPUT_CHANNEL, INPUT_DRY_RUN, INPUT_PARENT_RUN_ID,
 //                  INPUT_REQUEST_ID, GITHUB_SHA, GITHUB_REF -> sha, short_sha, version, channel, tag, dry_run,
 //                  parent_run_id, request_id, parent_run_attempt (the Windows run's prepare job).
-//   check-parent   --run-json <GET actions/runs/<id>>; SHA, PARENT_RUN_ID, PARENT_RUN_ATTEMPT, GITHUB_REPOSITORY: the
-//                  requesting run is an in-progress goat2-release.yml run of this repository, commit and attempt.
+//   request        --out <file>; SHA, TAG, VERSION, CHANNEL, DRY_RUN, PARENT_RUN_ID, REQUEST_ID: the request record the
+//                  release run uploads (artifact windows-signing-request-<request id>) before it dispatches.
+//   check-parent   --run-json <GET actions/runs/<id>>, --jobs-json <GET actions/runs/<id>/jobs>, optional
+//                  --request-json <the request record>; SHA, PARENT_RUN_ID, PARENT_RUN_ATTEMPT, GITHUB_REPOSITORY (and
+//                  TAG, VERSION, CHANNEL, DRY_RUN, REQUEST_ID with --request-json): the requesting run is an in-progress
+//                  goat2-release.yml run of this repository, commit and attempt, its windows_signpath job is still
+//                  running, and the record it uploaded asks for exactly this build.
 //   find-child     --runs-json <GET .../goat2-windows-release.yml/runs>; REQUEST_ID, SHA -> run_id=<id> (the one run
 //                  whose run-name ends with " [<request id>]").
 //   check-child    --run-json <GET actions/runs/<id>>; SHA, REQUEST_ID, DISPATCH_REF, WINDOWS_RUN_ID, GITHUB_REPOSITORY:
-//                  the finished run is the dispatched goat2-windows-release.yml run and it succeeded.
+//                  the finished run is the dispatched goat2-windows-release.yml run -> conclusion=<its conclusion> (a
+//                  failed run is not refused here, so its evidence can still be counted; the workflow fails on it).
 //   write          --assets-dir, --reports-dir, --out; MATRIX_KEY, SHA, TAG, VERSION, CHANNEL, DRY_RUN, PARENT_RUN_ID,
 //                  REQUEST_ID, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, SIGNPATH_MODE, SIGNPATH_POLICY, SIGNPATH_TRUST and the
 //                  env of windows-signing.ts result: the leg's handoff manifest.
 //   verify         --handoff, --assets-dir, --reports-dir, --key; SHA, TAG, VERSION, CHANNEL, DRY_RUN, PARENT_RUN_ID,
 //                  REQUEST_ID, WINDOWS_RUN_ID: the downloaded files are exactly the manifest's, byte for byte.
-//   count          --handoff <win-x64> --handoff <win-arm64>; GOAT2_SIGNPATH_ENABLED, GOAT2_SIGNPATH_REQUIRED, DRY_RUN ->
-//                  signpath_signed_count=N/6, signed_count, signed_total, blocking.
+//   count          --handoff <manifest> per leg, --missing <key> per leg that handed over nothing (a failed Windows run
+//                  only); GOAT2_SIGNPATH_ENABLED, GOAT2_SIGNPATH_REQUIRED, DRY_RUN -> signpath_signed_count=N/6,
+//                  signed_count, signed_total, blocking. A missing leg counts 0/3.
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { appendFile, lstat, readdir, readFile, writeFile } from "node:fs/promises";
@@ -33,6 +40,9 @@ import * as rt from "./release-types.ts";
 import { isSigningEnforced, signingResult } from "./windows-signing.ts";
 
 export const HANDOFF_SCHEMA = "goat2-windows-handoff-v1";
+export const REQUEST_SCHEMA = "goat2-windows-request-v1";
+/** goat2-release.yml's job that dispatches and waits for the Windows run; the Windows run signs only while it runs. */
+export const WINDOWS_SIGNPATH_JOB_NAME = "Windows (GitHub-hosted SignPath run)";
 export const WINDOWS_WORKFLOW_PATH = ".github/workflows/goat2-windows-release.yml";
 export const RELEASE_WORKFLOW_PATH = ".github/workflows/goat2-release.yml";
 export const WINDOWS_KEYS = ["win-x64", "win-arm64"] as const;
@@ -260,6 +270,54 @@ export function checkParentRun(run: unknown, expected: ParentExpectation): strin
   return problems;
 }
 
+export interface SigningRequest extends ReleaseBinding {
+  readonly schema: string;
+}
+
+/** The record goat2-release.yml uploads before it dispatches: what it asks the Windows run to build and sign. */
+export function buildRequest(raw: RawBinding): { request?: SigningRequest; problems: string[] } {
+  const parsed = parseBinding(raw);
+  if (!parsed.binding) return { problems: parsed.problems };
+  const { parentRunAttempt: _attempt, ...binding } = parsed.binding;
+  return { request: { schema: REQUEST_SCHEMA, ...binding }, problems: [] };
+}
+
+/**
+ * The request record in the parent run asks for exactly this build. Only a job of the parent run can upload it, so a
+ * hand-made dispatch (another tag, dry_run or request id against a running release) has no matching record.
+ */
+export function checkRequestRecord(record: unknown, expected: RawBinding): string[] {
+  if (!isRecord(record)) return ["the request record is not a JSON object"];
+  const parsed = parseBinding(expected);
+  if (!parsed.binding) return parsed.problems.map((problem) => "this run's " + problem);
+  const problems: string[] = [];
+  if (record["schema"] !== REQUEST_SCHEMA) problems.push("request record schema is " + shown(record["schema"], /^[a-z0-9-]{1,40}$/u) + ", expected " + REQUEST_SCHEMA);
+  const want: Record<string, string | boolean> = {
+    sha: parsed.binding.sha,
+    tag: parsed.binding.tag,
+    version: parsed.binding.version,
+    channel: parsed.binding.channel,
+    dryRun: parsed.binding.dryRun,
+    parentRunId: parsed.binding.parentRunId,
+    requestId: parsed.binding.requestId,
+  };
+  for (const [field, value] of Object.entries(want)) {
+    if (record[field] !== value) problems.push("the release run asked for " + field + " " + shown(String(record[field]), /^[0-9A-Za-z.-]{1,80}$/u) + ", this run has " + String(value));
+  }
+  return problems;
+}
+
+/** The parent's windows_signpath job is still running: it dispatched this run and still waits for it. */
+export function checkParentJobs(jobs: unknown): string[] {
+  const list = isRecord(jobs) ? jobs["jobs"] : undefined;
+  if (!Array.isArray(list)) return ["the requesting run's job list has no jobs array"];
+  const matches = list.filter((job) => isRecord(job) && job["name"] === WINDOWS_SIGNPATH_JOB_NAME);
+  if (matches.length !== 1) return ["expected one job \"" + WINDOWS_SIGNPATH_JOB_NAME + "\" in the requesting run, found " + matches.length];
+  const status = (matches[0] as Record<string, unknown>)["status"];
+  if (status !== "in_progress") return ["the requesting run's job \"" + WINDOWS_SIGNPATH_JOB_NAME + "\" is " + shown(status, /^[a-z_]{1,20}$/u) + ", expected in_progress"];
+  return [];
+}
+
 export interface ChildExpectation {
   readonly sha: string;
   readonly requestId: string;
@@ -268,7 +326,7 @@ export interface ChildExpectation {
   readonly repository: string;
 }
 
-/** The finished run is the goat2-windows-release.yml run this release dispatched, from this repository, and it succeeded. */
+/** The finished run is the goat2-windows-release.yml run this release dispatched, from this repository. */
 export function checkChildRun(run: unknown, expected: ChildExpectation): string[] {
   if (!isRecord(run)) return ["the Windows run is not a JSON object"];
   const r = run as RunJson;
@@ -285,8 +343,14 @@ export function checkChildRun(run: unknown, expected: ChildExpectation): string[
     problems.push("run-name does not end with [" + expected.requestId + "]");
   }
   if (r.status !== "completed") problems.push(mismatch("status", r.status, "completed", /^[a-z_]{1,20}$/u));
-  else if (r.conclusion !== "success") problems.push("the Windows run ended as " + shown(r.conclusion, /^[a-z_]{1,20}$/u) + ", expected success (its job summaries say why)");
+  if (typeof r.conclusion !== "string" || !/^[a-z_]{1,20}$/u.test(r.conclusion)) problems.push("the Windows run has no conclusion");
   return problems;
+}
+
+/** The child's conclusion as an output value ("success", "failure", "cancelled", ...), validated. */
+export function childConclusion(run: unknown): string {
+  const conclusion = isRecord(run) ? run["conclusion"] : undefined;
+  return typeof conclusion === "string" && /^[a-z_]{1,20}$/u.test(conclusion) ? conclusion : "unknown";
 }
 
 /** The single dispatched run among a workflow's runs: run-name ending " [<request id>]" on the release commit. */
@@ -497,16 +561,23 @@ export interface SignatureCount {
 }
 
 /** signpath_signed_count over both legs; blocking when enforced (dry run, or GOAT2_SIGNPATH_REQUIRED on) and short. */
-export function countSignatures(manifests: readonly unknown[], policy: CountPolicy): { count?: SignatureCount; problems: string[] } {
+export function countSignatures(
+  manifests: readonly unknown[],
+  policy: CountPolicy,
+  /** Legs of a failed Windows run that handed over nothing; each counts 0/3. */
+  missing: readonly string[] = [],
+): { count?: SignatureCount; problems: string[] } {
   const problems: string[] = [];
-  if (manifests.length !== WINDOWS_KEYS.length) problems.push("expected " + WINDOWS_KEYS.length + " handoff manifests, got " + manifests.length);
   for (const manifest of manifests) problems.push(...manifestProblems(manifest));
+  for (const key of missing) if (!isWindowsKey(key)) problems.push("missing leg is not win-x64 or win-arm64");
   if (problems.length > 0) return { problems };
   const legs = manifests as readonly HandoffManifest[];
-  const keys = legs.map((leg) => leg.key).sort();
-  if (keys.join(",") !== [...WINDOWS_KEYS].sort().join(",")) return { problems: ["expected one manifest each for " + WINDOWS_KEYS.join(" and ") + ", got " + keys.join(", ")] };
+  const keys = [...legs.map((leg) => leg.key), ...missing].sort();
+  if (keys.join(",") !== [...WINDOWS_KEYS].sort().join(",")) {
+    return { problems: ["expected each of " + WINDOWS_KEYS.join(" and ") + " once (handed over or missing), got " + (keys.join(", ") || "none")] };
+  }
   const signedCount = legs.reduce((sum, leg) => sum + leg.signing.signedCount, 0);
-  const total = legs.reduce((sum, leg) => sum + leg.signing.total, 0);
+  const total = legs.reduce((sum, leg) => sum + leg.signing.total, 0) + missing.length * SIGNED_PARTS_PER_LEG;
   const enforced = isSigningEnforced(policy);
   const lines = [
     "signpath_signed_count=" + signedCount + "/" + total,
@@ -514,6 +585,7 @@ export function countSignatures(manifests: readonly unknown[], policy: CountPoli
       const unsigned = (["binaries", "desktopExe", "installer"] as const).filter((part) => !leg.signing[part]);
       return leg.key + ": " + leg.signing.signedCount + "/" + leg.signing.total + " signed" + (unsigned.length > 0 ? "; unsigned: " + unsigned.join(", ") : "");
     }),
+    ...missing.map((key) => key + ": 0/" + SIGNED_PARTS_PER_LEG + " signed; no handoff (the leg failed before writing one)"),
   ];
   return { count: { signedCount, total, enforced, blocking: enforced && signedCount < total, lines }, problems };
 }
@@ -633,14 +705,26 @@ export async function runCli(argv: readonly string[], io: HandoffCliIo): Promise
       io.write("Windows release request " + r.requestId + ": " + r.tag + " at " + r.sha + "\n");
       return 0;
     }
+    if (command === "request") {
+      const flags = parseFlags(rest, ["--out"]);
+      const built = buildRequest(bindingFromEnv(env));
+      if (!built.request) refuse(built.problems);
+      await writeFile(flag(flags, "--out"), JSON.stringify(built.request, null, 2) + "\n");
+      io.write("Windows signing request " + built.request.requestId + ": " + built.request.tag + " at " + built.request.sha + "\n");
+      return 0;
+    }
     if (command === "check-parent") {
-      const flags = parseFlags(rest, ["--run-json"]);
+      const flags = parseFlags(rest, ["--run-json", "--jobs-json"], ["--request-json"]);
       const problems = checkParentRun(await readRunJson(flag(flags, "--run-json")), {
         sha: envOf(env, "SHA"),
         parentRunId: envOf(env, "PARENT_RUN_ID"),
         parentRunAttempt: envOf(env, "PARENT_RUN_ATTEMPT"),
         repository: envOf(env, "GITHUB_REPOSITORY"),
       });
+      problems.push(...checkParentJobs(await readRunJson(flag(flags, "--jobs-json"))));
+      const requestPaths = flags.get("--request-json") ?? [];
+      if (requestPaths.length > 1) refuse(["expected --request-json at most once"]);
+      if (requestPaths[0] !== undefined) problems.push(...checkRequestRecord(await readManifest(requestPaths[0]), bindingFromEnv(env)));
       if (problems.length > 0) refuse(problems);
       io.write("requesting run " + envOf(env, "PARENT_RUN_ID") + " checked\n");
       return 0;
@@ -654,7 +738,8 @@ export async function runCli(argv: readonly string[], io: HandoffCliIo): Promise
     }
     if (command === "check-child") {
       const flags = parseFlags(rest, ["--run-json"]);
-      const problems = checkChildRun(await readRunJson(flag(flags, "--run-json")), {
+      const run = await readRunJson(flag(flags, "--run-json"));
+      const problems = checkChildRun(run, {
         sha: envOf(env, "SHA"),
         requestId: envOf(env, "REQUEST_ID"),
         dispatchRef: envOf(env, "DISPATCH_REF"),
@@ -662,7 +747,10 @@ export async function runCli(argv: readonly string[], io: HandoffCliIo): Promise
         repository: envOf(env, "GITHUB_REPOSITORY"),
       });
       if (problems.length > 0) refuse(problems);
-      io.write("Windows run " + envOf(env, "WINDOWS_RUN_ID") + " checked\n");
+      const conclusion = childConclusion(run);
+      await writeOutputs(io, { conclusion });
+      if (conclusion === "success") io.write("Windows run " + envOf(env, "WINDOWS_RUN_ID") + " checked: success\n");
+      else io.write("::warning::the Windows run " + envOf(env, "WINDOWS_RUN_ID") + " ended as " + conclusion + "; counting what it handed over before this job fails\n");
       return 0;
     }
     if (command === "write") {
@@ -703,13 +791,13 @@ export async function runCli(argv: readonly string[], io: HandoffCliIo): Promise
       return 0;
     }
     if (command === "count") {
-      const flags = parseFlags(rest, [], ["--handoff"]);
+      const flags = parseFlags(rest, [], ["--handoff", "--missing"]);
       const manifests = await Promise.all((flags.get("--handoff") ?? []).map((path) => readManifest(path)));
-      const result = countSignatures(manifests, {
-        enabled: envOf(env, "GOAT2_SIGNPATH_ENABLED"),
-        required: envOf(env, "GOAT2_SIGNPATH_REQUIRED"),
-        dryRun: envOf(env, "DRY_RUN"),
-      });
+      const result = countSignatures(
+        manifests,
+        { enabled: envOf(env, "GOAT2_SIGNPATH_ENABLED"), required: envOf(env, "GOAT2_SIGNPATH_REQUIRED"), dryRun: envOf(env, "DRY_RUN") },
+        flags.get("--missing") ?? [],
+      );
       if (!result.count) refuse(result.problems);
       const c = result.count;
       await writeOutputs(io, {
@@ -726,7 +814,7 @@ export async function runCli(argv: readonly string[], io: HandoffCliIo): Promise
       for (const line of c.lines.slice(1)) io.write(line + "\n");
       return 0;
     }
-    throw new HandoffError("expected subcommand dispatch-ref, check-request, check-parent, find-child, check-child, write, verify or count");
+    throw new HandoffError("expected subcommand dispatch-ref, check-request, request, check-parent, find-child, check-child, write, verify or count");
   } catch (error) {
     const message = error instanceof HandoffError ? error.message : error instanceof Error ? error.message : String(error);
     io.write("::error::windows-handoff " + shown(command, /^[a-z-]{1,20}$/u) + ": " + message.replace(/[\r\n]+/gu, " ") + "\n");

@@ -69,6 +69,7 @@ jobs:
       dry_run: ${{ steps.request.outputs.dry_run }}
       parent_run_id: ${{ steps.request.outputs.parent_run_id }}
       request_id: ${{ steps.request.outputs.request_id }}
+      parent_run_attempt: ${{ steps.request.outputs.parent_run_attempt }}
     steps:
       - name: Checkout this run's commit
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -112,18 +113,37 @@ jobs:
             exit 1
           fi
 
-      # Only an in-progress goat2-release.yml run of this commit and attempt may request a signed Windows build.
+      # The request record goat2-release.yml's windows_signpath job uploaded before it dispatched this run. Only a job of
+      # that run can upload it, so a hand-made dispatch (another tag, dry_run or request id) finds no matching record.
+      - name: Download the release run's signing request
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: windows-signing-request-${{ steps.request.outputs.request_id }}
+          path: ${{ runner.temp }}/request
+          run-id: ${{ steps.request.outputs.parent_run_id }}
+          repository: ${{ github.repository }}
+          github-token: ${{ github.token }}
+
+      # Only an in-progress goat2-release.yml run of this commit and attempt, whose windows_signpath job still waits, may
+      # request a signed Windows build, and only the build its request record names.
       - name: Check the requesting release run
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           SHA: ${{ steps.request.outputs.sha }}
+          TAG: ${{ steps.request.outputs.tag }}
+          VERSION: ${{ steps.request.outputs.version }}
+          CHANNEL: ${{ steps.request.outputs.channel }}
+          DRY_RUN: ${{ steps.request.outputs.dry_run }}
           PARENT_RUN_ID: ${{ steps.request.outputs.parent_run_id }}
           PARENT_RUN_ATTEMPT: ${{ steps.request.outputs.parent_run_attempt }}
+          REQUEST_ID: ${{ steps.request.outputs.request_id }}
         run: |
           set -euo pipefail
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PARENT_RUN_ID" > "$RUNNER_TEMP/parent-run.json"
-          node scripts/release/windows-handoff.ts check-parent --run-json "$RUNNER_TEMP/parent-run.json"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PARENT_RUN_ID/jobs?filter=latest&per_page=100" > "$RUNNER_TEMP/parent-jobs.json"
+          node scripts/release/windows-handoff.ts check-parent --run-json "$RUNNER_TEMP/parent-run.json" \
+            --jobs-json "$RUNNER_TEMP/parent-jobs.json" --request-json "$RUNNER_TEMP/request/windows-signing-request.json"
 
   # Cross-builds the Windows host binaries on GitHub-hosted ubuntu-24.04 (pinned cargo-xwin, static CRT) with the steps
   # of goat2-release.yml host_xbuild. With vars.GOAT2_WINDOWS_HOSTED_XBUILD 'off' the job is skipped and the Windows legs
@@ -398,6 +418,7 @@ jobs:
       DRY_RUN: ${{ needs.prepare.outputs.dry_run }}
       PARENT_RUN_ID: ${{ needs.prepare.outputs.parent_run_id }}
       REQUEST_ID: ${{ needs.prepare.outputs.request_id }}
+      PARENT_RUN_ATTEMPT: ${{ needs.prepare.outputs.parent_run_attempt }}
       PLATFORM: ${{ matrix.platform }}
       ARCH: ${{ matrix.arch }}
       MATRIX_KEY: ${{ matrix.key }}
@@ -644,6 +665,17 @@ jobs:
             echo "::error::the staged speech engine did not load through goat2-host --speech-worker"
             exit 1
           fi
+
+      # No signing request without a release run waiting for it: if goat2-release.yml's windows_signpath job was cancelled,
+      # timed out or failed after the dispatch, this leg stops here instead of asking SignPath (and an approver) to sign.
+      - name: Check the release run still waits for this build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PARENT_RUN_ID" > "$RUNNER_TEMP/parent-run.json"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PARENT_RUN_ID/jobs?filter=latest&per_page=100" > "$RUNNER_TEMP/parent-jobs.json"
+          node scripts/release/windows-handoff.ts check-parent --run-json "$RUNNER_TEMP/parent-run.json" --jobs-json "$RUNNER_TEMP/parent-jobs.json"
 
       # Windows Authenticode signing through SignPath Foundation (docs/operations/windows-signpath.md), modeled on the
       # opencodex release workflow that runbook names. Each signing step continues on error, and windows-signing.ts swaps

@@ -1180,6 +1180,53 @@ NodeTest.test("goat2-release.yml: windows_signpath dispatches, checks and hands 
   }
 });
 
+NodeTest.test("the Windows run signs only what a waiting goat2-release.yml run asked for (request record, live parent job)", () => {
+  const releaseYml = NodeFS.readFileSync(RELEASE_YML_URL, "utf8");
+  const windowsYml = NodeFS.readFileSync(WINDOWS_YML_URL, "utf8");
+  const signpathJob = releaseJobBlock(releaseYml, "windows_signpath");
+  // The child looks for the parent's job by this name (scripts/release/windows-handoff.ts WINDOWS_SIGNPATH_JOB_NAME).
+  const handoffSource = NodeFS.readFileSync(new URL("./release/windows-handoff.ts", import.meta.url), "utf8");
+  const jobName = /export const WINDOWS_SIGNPATH_JOB_NAME = "([^"]+)";/.exec(handoffSource)?.[1];
+  NodeAssert.equal(jobField(signpathJob, "    ", "name"), jobName);
+
+  const parentSteps = [...jobSteps(signpathJob).keys()];
+  const record = parentSteps.indexOf("Record the Windows signing request");
+  const upload = parentSteps.indexOf("Upload the Windows signing request");
+  const dispatch = parentSteps.indexOf("Dispatch the GitHub-hosted Windows run");
+  NodeAssert.ok(record >= 0 && record < upload && upload < dispatch, parentSteps.join(" | "));
+  const uploadStep = jobSteps(signpathJob).get("Upload the Windows signing request") ?? "";
+  NodeAssert.match(uploadStep, /\n          name: windows-signing-request-\$\{\{ github\.run_id \}\}-\$\{\{ github\.run_attempt \}\}\n/);
+  NodeAssert.match(signpathJob, /\n      REQUEST_ID: \$\{\{ github\.run_id \}\}-\$\{\{ github\.run_attempt \}\}\n/);
+
+  const prepare = workflowJobs(windowsYml).get("prepare") ?? "";
+  const prepareSteps = jobSteps(prepare);
+  const download = prepareSteps.get("Download the release run's signing request") ?? "";
+  NodeAssert.match(download, /\n          name: windows-signing-request-\$\{\{ steps\.request\.outputs\.request_id \}\}\n/);
+  NodeAssert.match(download, /\n          run-id: \$\{\{ steps\.request\.outputs\.parent_run_id \}\}\n/);
+  const check = prepareSteps.get("Check the requesting release run") ?? "";
+  NodeAssert.match(check, /check-parent --run-json "\$RUNNER_TEMP\/parent-run\.json" \\\n\s+--jobs-json "\$RUNNER_TEMP\/parent-jobs\.json" --request-json "\$RUNNER_TEMP\/request\/windows-signing-request\.json"/);
+  const prepareNames = [...prepareSteps.keys()];
+  NodeAssert.ok(prepareNames.indexOf("Check the request") < prepareNames.indexOf("Download the release run's signing request"));
+
+  // Each leg asks SignPath only while the parent still waits.
+  const legNames = [...jobSteps(workflowJobs(windowsYml).get("desktop_windows") ?? "").keys()];
+  const recheck = legNames.indexOf("Check the release run still waits for this build");
+  NodeAssert.ok(recheck >= 0 && recheck < legNames.indexOf("Plan Windows signing"), legNames.join(" | "));
+
+  // A failed Windows run is counted before this job fails; a leg may be missing only then.
+  const steps = jobSteps(signpathJob);
+  NodeAssert.match(steps.get("Check the Windows run") ?? "", /\n        id: check\n/);
+  for (const [name, text] of steps) {
+    if (name.startsWith("Download Windows ")) NodeAssert.match(text, /\n        continue-on-error: \$\{\{ steps\.check\.outputs\.conclusion != 'success' \}\}\n/, name);
+    else NodeAssert.doesNotMatch(text, /continue-on-error/, name);
+  }
+  NodeAssert.match(steps.get("Count the SignPath signatures") ?? "", /elif \[ "\$CHILD_CONCLUSION" != "success" \]; then\n\s+legs\+=\(--missing "\$key"\)/);
+  NodeAssert.match(steps.get("Fail when the Windows run failed") ?? "", /\n        if: steps\.check\.outputs\.conclusion != 'success'\n/);
+  const names = [...steps.keys()];
+  NodeAssert.ok(names.indexOf("Count the SignPath signatures") < names.indexOf("Fail when the Windows run failed"));
+  NodeAssert.ok(names.indexOf("Fail when the Windows run failed") < names.findIndex((name) => name.startsWith("Hand ")));
+});
+
 const ACTIONLINT = NodeChild.spawnSync("actionlint", ["-version"]).status === 0;
 
 NodeTest.test("actionlint reports nothing on the release workflows", { skip: ACTIONLINT ? false : "actionlint is not installed" }, () => {

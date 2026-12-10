@@ -7,9 +7,15 @@ import {
   HANDOFF_SCHEMA,
   MAX_HANDOFF_BYTES,
   RELEASE_WORKFLOW_PATH,
+  REQUEST_SCHEMA,
+  WINDOWS_SIGNPATH_JOB_NAME,
   WINDOWS_WORKFLOW_PATH,
+  buildRequest,
   checkChildRun,
+  checkParentJobs,
   checkParentRun,
+  checkRequestRecord,
+  childConclusion,
   checkRequest,
   chooseDispatchRef,
   countSignatures,
@@ -152,6 +158,56 @@ describe("checkParentRun", () => {
   });
 });
 
+describe("request record and the parent's windows_signpath job", () => {
+  const signpathJob = { name: WINDOWS_SIGNPATH_JOB_NAME, status: "in_progress" };
+  it("accepts the record the release run uploaded for exactly this build", () => {
+    const record = buildRequest(NIGHTLY).request;
+    assert.equal(record?.schema, REQUEST_SCHEMA);
+    assert.deepEqual(checkRequestRecord(record, NIGHTLY), []);
+  });
+  it("refuses a hand-made dispatch whose tag, dry run, version, channel, commit or request differ from the record", () => {
+    const record = buildRequest(NIGHTLY).request;
+    const cases: Array<[string, RawBinding]> = [
+      ["published instead of the dry run", { ...NIGHTLY, tag: "goat2-v0.1.0-nightly.20261211.4", dryRun: "false" }],
+      ["another version", { ...NIGHTLY, tag: "goat2-dryrun-v0.1.0-nightly.20261211.5", version: "0.1.0-nightly.20261211.5" }],
+      ["stable", STABLE],
+      ["another commit", { ...NIGHTLY, sha: OTHER_SHA }],
+      ["another attempt", { ...NIGHTLY, requestId: "4242-3" }],
+    ];
+    for (const [label, binding] of cases) assert.ok(checkRequestRecord(record, binding).length > 0, label);
+    assert.ok(checkRequestRecord({ ...record, schema: "goat2-windows-request-v0" }, NIGHTLY).length > 0);
+    assert.ok(checkRequestRecord(null, NIGHTLY).length > 0);
+  });
+  it("requires the parent's windows_signpath job to be running", () => {
+    assert.deepEqual(checkParentJobs({ jobs: [{ name: "Desktop macOS arm64", status: "in_progress" }, signpathJob] }), []);
+    assert.ok(checkParentJobs({ jobs: [{ ...signpathJob, status: "completed" }] }).length > 0);
+    assert.ok(checkParentJobs({ jobs: [] }).length > 0);
+    assert.ok(checkParentJobs({ jobs: [signpathJob, signpathJob] }).length > 0);
+    assert.ok(checkParentJobs({}).length > 0);
+  });
+  it("check-parent refuses through the CLI when the record does not match", async () => {
+    await withDir(async (dir) => {
+      const runJson = join(dir, "run.json");
+      const jobsJson = join(dir, "jobs.json");
+      const requestJson = join(dir, "request.json");
+      await writeFile(runJson, JSON.stringify({ id: 4242, path: RELEASE_WORKFLOW_PATH, repository: { full_name: REPO }, head_sha: SHA, status: "in_progress", run_attempt: 2 }));
+      await writeFile(jobsJson, JSON.stringify({ jobs: [signpathJob] }));
+      const env = {
+        SHA, TAG: NIGHTLY.tag, VERSION: NIGHTLY.version, CHANNEL: "nightly", DRY_RUN: "true", PARENT_RUN_ID: "4242", REQUEST_ID: "4242-2",
+        PARENT_RUN_ATTEMPT: "2", GITHUB_REPOSITORY: REPO,
+      };
+      assert.equal(await runCli(["request", "--out", requestJson], io(env)), 0);
+      const args = ["check-parent", "--run-json", runJson, "--jobs-json", jobsJson, "--request-json", requestJson];
+      assert.equal(await runCli(args, io(env)), 0);
+      assert.equal(await runCli(["check-parent", "--run-json", runJson, "--jobs-json", jobsJson], io(env)), 0, "the request record is optional for the re-check before signing");
+      const forged = io({ ...env, TAG: "goat2-v0.1.0-nightly.20261211.4", DRY_RUN: "false" });
+      assert.equal(await runCli(args, forged), 1);
+      assert.match(forged.lines.join(""), /the release run asked for tag goat2-dryrun-v0\.1\.0-nightly\.20261211\.4/u);
+      assert.equal(await runCli(["check-parent", "--run-json", runJson], io(env)), 1, "the job list is required");
+    });
+  });
+});
+
 describe("checkChildRun and findChildRun", () => {
   const run = {
     id: 777, path: WINDOWS_WORKFLOW_PATH, event: "workflow_dispatch", repository: { full_name: REPO }, head_repository: { full_name: REPO },
@@ -161,9 +217,27 @@ describe("checkChildRun and findChildRun", () => {
   it("accepts the dispatched run that succeeded", () => {
     assert.deepEqual(checkChildRun(run, expected), []);
   });
-  it("refuses a failed or unfinished run and any run that is not the one dispatched", () => {
+  it("reports a failed run's conclusion without refusing it, so its evidence can still be counted", async () => {
+    assert.deepEqual(checkChildRun({ ...run, conclusion: "failure" }, expected), []);
+    assert.equal(childConclusion({ ...run, conclusion: "failure" }), "failure");
+    assert.equal(childConclusion({ ...run, conclusion: "x\nmode=sign" }), "unknown");
+    await withDir(async (dir) => {
+      const runJson = join(dir, "run.json");
+      const out = join(dir, "out");
+      await writeFile(runJson, JSON.stringify({ ...run, conclusion: "failure" }));
+      await writeFile(out, "");
+      const env = { SHA, REQUEST_ID: "4242-2", DISPATCH_REF: "goat2", WINDOWS_RUN_ID: "777", GITHUB_REPOSITORY: REPO, GITHUB_OUTPUT: out };
+      const handle = io(env);
+      assert.equal(await runCli(["check-child", "--run-json", runJson], handle), 0);
+      assert.deepEqual(await readOutputs(out), { conclusion: "failure" });
+      assert.match(handle.lines.join(""), /^::warning::the Windows run 777 ended as failure/u);
+      await writeFile(runJson, JSON.stringify({ ...run, head_sha: OTHER_SHA }));
+      assert.equal(await runCli(["check-child", "--run-json", runJson], io(env)), 1);
+    });
+  });
+
+  it("refuses an unfinished run and any run that is not the one dispatched", () => {
     const cases: Array<[string, Record<string, unknown>]> = [
-      ["failure", { conclusion: "failure" }],
       ["in progress", { status: "in_progress", conclusion: null }],
       ["workflow", { path: RELEASE_WORKFLOW_PATH }],
       ["event", { event: "push" }],
@@ -175,7 +249,6 @@ describe("checkChildRun and findChildRun", () => {
       ["id", { id: 778 }],
     ];
     for (const [label, bad] of cases) assert.ok(checkChildRun({ ...run, ...bad }, expected).length > 0, label);
-    assert.match(checkChildRun({ ...run, conclusion: "failure" }, expected).join(" "), /ended as failure, expected success/u);
   });
   it("finds exactly one run for a request on the release commit", () => {
     const other = { ...run, id: 778, display_title: "GOAT 2 Windows x [4242-1]" };
@@ -370,6 +443,18 @@ describe("countSignatures", () => {
       assert.equal(result.count?.total, 6, label);
       assert.equal(result.count?.blocking, blocking, label);
     }
+  });
+
+  it("counts a leg that handed over nothing as 0/3", () => {
+    const result = countSignatures([leg("win-x64", all)], { enabled: "on", required: "", dryRun: "true" }, ["win-arm64"]);
+    assert.deepEqual(result.problems, []);
+    assert.equal(result.count?.signedCount, 3);
+    assert.equal(result.count?.total, 6);
+    assert.equal(result.count?.blocking, true);
+    assert.match(result.count?.lines.join("\n") ?? "", /win-arm64: 0\/3 signed; no handoff/u);
+    assert.ok(countSignatures([leg("win-x64", all)], { enabled: "on", required: "", dryRun: "true" }, ["win-x64"]).problems.length > 0, "a leg is either handed over or missing");
+    assert.ok(countSignatures([], { enabled: "on", required: "", dryRun: "true" }, ["win-x64", "linux-x64"]).problems.length > 0);
+    assert.equal(countSignatures([], { enabled: "on", required: "", dryRun: "true" }, ["win-x64", "win-arm64"]).count?.signedCount, 0);
   });
 
   it("needs one manifest per Windows leg", () => {

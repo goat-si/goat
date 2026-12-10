@@ -1422,6 +1422,21 @@ jobs:
           fi
           GOAT2_TIP_SHA="$goat2_tip" node scripts/release/windows-handoff.ts dispatch-ref
 
+      # What this run asks the Windows run to build; the Windows run refuses to sign unless its inputs match this record.
+      - name: Record the Windows signing request
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/request"
+          node scripts/release/windows-handoff.ts request --out "$RUNNER_TEMP/request/windows-signing-request.json"
+
+      - name: Upload the Windows signing request
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: windows-signing-request-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/request/windows-signing-request.json
+          retention-days: 1
+          if-no-files-found: error
+
       - name: Dispatch the GitHub-hosted Windows run
         id: dispatch
         env:
@@ -1481,14 +1496,17 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$WINDOWS_RUN_ID" > "$RUNNER_TEMP/windows-run.json"
 
       # The run that finished is the one this job dispatched: same workflow file, event, repository, commit, ref and
-      # request id, and it succeeded (a refused SignPath request on a dry run fails it).
+      # request id. A failed run is not refused here: what it handed over is still verified and counted (N/6 in this
+      # job's summary) before step "Fail when the Windows run failed" fails this job.
       - name: Check the Windows run
+        id: check
         env:
           DISPATCH_REF: ${{ steps.ref.outputs.ref }}
           WINDOWS_RUN_ID: ${{ steps.dispatch.outputs.run_id }}
         run: node scripts/release/windows-handoff.ts check-child --run-json "$RUNNER_TEMP/windows-run.json"
 
       - name: Download Windows x64 assets from the Windows run
+        continue-on-error: ${{ steps.check.outputs.conclusion != 'success' }}
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: win-x64-assets
@@ -1498,6 +1516,7 @@ jobs:
           github-token: ${{ github.token }}
 
       - name: Download Windows x64 reports from the Windows run
+        continue-on-error: ${{ steps.check.outputs.conclusion != 'success' }}
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: win-x64-reports
@@ -1507,6 +1526,7 @@ jobs:
           github-token: ${{ github.token }}
 
       - name: Download Windows x64 handoff from the Windows run
+        continue-on-error: ${{ steps.check.outputs.conclusion != 'success' }}
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: win-x64-handoff
@@ -1516,6 +1536,7 @@ jobs:
           github-token: ${{ github.token }}
 
       - name: Download Windows arm64 assets from the Windows run
+        continue-on-error: ${{ steps.check.outputs.conclusion != 'success' }}
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: win-arm64-assets
@@ -1525,6 +1546,7 @@ jobs:
           github-token: ${{ github.token }}
 
       - name: Download Windows arm64 reports from the Windows run
+        continue-on-error: ${{ steps.check.outputs.conclusion != 'success' }}
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: win-arm64-reports
@@ -1534,6 +1556,7 @@ jobs:
           github-token: ${{ github.token }}
 
       - name: Download Windows arm64 handoff from the Windows run
+        continue-on-error: ${{ steps.check.outputs.conclusion != 'success' }}
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: win-arm64-handoff
@@ -1542,13 +1565,20 @@ jobs:
           repository: ${{ github.repository }}
           github-token: ${{ github.token }}
 
+      # Every handed-over leg is verified; a leg may be missing only when the Windows run failed (it is then counted 0/3).
       - name: Verify the Windows handoff manifests
         env:
           WINDOWS_RUN_ID: ${{ steps.dispatch.outputs.run_id }}
+          CHILD_CONCLUSION: ${{ steps.check.outputs.conclusion }}
         run: |
           set -euo pipefail
           for key in win-x64 win-arm64; do
-            node scripts/release/windows-handoff.ts verify --key "$key" --handoff "windows/$key/handoff/$key-handoff.json" \
+            handoff="windows/$key/handoff/$key-handoff.json"
+            if [ ! -f "$handoff" ] && [ "$CHILD_CONCLUSION" != "success" ]; then
+              echo "::warning::$key handed over nothing (the Windows run ended as $CHILD_CONCLUSION)"
+              continue
+            fi
+            node scripts/release/windows-handoff.ts verify --key "$key" --handoff "$handoff" \
               --assets-dir "windows/$key/assets" --reports-dir "windows/$key/reports"
           done
 
@@ -1557,9 +1587,28 @@ jobs:
         env:
           GOAT2_SIGNPATH_ENABLED: ${{ vars.GOAT2_SIGNPATH_ENABLED }}
           GOAT2_SIGNPATH_REQUIRED: ${{ vars.GOAT2_SIGNPATH_REQUIRED }}
+          CHILD_CONCLUSION: ${{ steps.check.outputs.conclusion }}
         run: |
-          node scripts/release/windows-handoff.ts count \
-            --handoff windows/win-x64/handoff/win-x64-handoff.json --handoff windows/win-arm64/handoff/win-arm64-handoff.json
+          set -euo pipefail
+          legs=()
+          for key in win-x64 win-arm64; do
+            handoff="windows/$key/handoff/$key-handoff.json"
+            if [ -f "$handoff" ]; then
+              legs+=(--handoff "$handoff")
+            elif [ "$CHILD_CONCLUSION" != "success" ]; then
+              legs+=(--missing "$key")
+            fi
+          done
+          node scripts/release/windows-handoff.ts count "${legs[@]}"
+
+      - name: Fail when the Windows run failed
+        if: steps.check.outputs.conclusion != 'success'
+        env:
+          CHILD_CONCLUSION: ${{ steps.check.outputs.conclusion }}
+          WINDOWS_RUN_ID: ${{ steps.dispatch.outputs.run_id }}
+        run: |
+          echo "::error::the Windows run $WINDOWS_RUN_ID ended as $CHILD_CONCLUSION; its job summaries say why (signpath_signed_count above counts what it handed over)"
+          exit 1
 
       - name: Fail when SignPath did not sign all six parts
         if: steps.count.outputs.blocking == 'true'
