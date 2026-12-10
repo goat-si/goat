@@ -44,7 +44,10 @@ fn unset_never_starts_the_forge_helper_and_zero_falls_back_to_it() {
     let fake_node = scratch.path().join("fake-node");
     std::fs::write(
         &fake_node,
-        format!("#!/bin/sh\necho started >> '{}'\nexit 1\n", marker.display()),
+        format!(
+            "#!/bin/sh\necho started >> '{}'\nexit 1\n",
+            marker.display()
+        ),
     )
     .unwrap();
     use std::os::unix::fs::PermissionsExt as _;
@@ -69,7 +72,10 @@ fn unset_never_starts_the_forge_helper_and_zero_falls_back_to_it() {
     run(async {
         let data = tempfile::tempdir().unwrap();
         let (host, mut ws, server) = start_host(data.path()).await;
-        assert!(host.forge().serves_forge(), "native forge serves by default");
+        assert!(
+            host.forge().serves_forge(),
+            "native forge serves by default"
+        );
         exercise_forge(&mut ws, data.path()).await;
         host.shutdown().await;
         server.abort();
@@ -186,4 +192,3 @@ async fn recv_until(ws: &mut Ws, pred: impl Fn(&Value) -> bool) -> Value {
         }
     }
 }
-
