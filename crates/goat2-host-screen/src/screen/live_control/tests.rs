@@ -535,10 +535,7 @@ async fn tab_op_locks_prunes_closed_and_released_tabs_without_breaking_serializa
             .await
             .expect("take_control");
         if i % 2 == 0 {
-            table
-                .release_control(&hub, conn, &tid, Some(&tab))
-                .await
-                .expect("release_control");
+            table.release_thread_for_connection(hub.clone(), conn, &tid, Some(&tab));
         } else {
             let tab_ref = ScreenTabRef {
                 thread_id: ThreadId::new(format!("env:t-prune-{i}")),
@@ -563,6 +560,7 @@ struct NavFakePort {
     open_fails: AtomicBool,
     sent_ops: Mutex<Vec<String>>,
     owners_tx: tokio::sync::broadcast::Sender<TabOwner>,
+    block_navigate: Mutex<Option<(Arc<Notify>, Arc<Notify>)>>,
 }
 
 impl NavFakePort {
@@ -575,6 +573,7 @@ impl NavFakePort {
             open_fails: AtomicBool::new(false),
             sent_ops: Mutex::new(Vec::new()),
             owners_tx,
+            block_navigate: Mutex::new(None),
         })
     }
 }
@@ -642,6 +641,11 @@ impl BrowserLiveFramePort for NavFakePort {
                     .lock()
                     .unwrap()
                     .push(format!("human_navigate:{}", url.as_str()));
+                let block = self.block_navigate.lock().unwrap().clone();
+                if let Some((started, finish)) = block {
+                    started.notify_one();
+                    finish.notified().await;
+                }
                 if !self.human_navigate_supported.load(Ordering::SeqCst) {
                     return TabSend::Answered(ScreenTabOutcome::Refused {
                         reason: ScreenTabRefusalReason::UnsupportedOp,
@@ -707,6 +711,85 @@ impl BrowserLiveFramePort for NavFakePort {
     fn subscribe_desktop_owners(&self) -> Option<tokio::sync::broadcast::Receiver<TabOwner>> {
         Some(self.owners_tx.subscribe())
     }
+}
+
+#[tokio::test]
+async fn release_control_revokes_during_slow_navigation() {
+    let port = NavFakePort::new(true, true);
+    let started = Arc::new(Notify::new());
+    let finish = Arc::new(Notify::new());
+    *port.block_navigate.lock().unwrap() = Some((started.clone(), finish.clone()));
+    let hub = BrowserLiveFramesHub::new(port.clone());
+    let tid = ThreadId::new("t-slow-nav");
+    let conn = hub.alloc_control_conn_id();
+    let alive = Arc::new(AtomicBool::new(true));
+    hub.take_control(conn, alive.clone(), &tid, Some("tab-1"), None)
+        .await
+        .expect("take control");
+    let nav_hub = hub.clone();
+    let nav_tid = tid.clone();
+    let navigation = tokio::spawn(async move {
+        nav_hub
+            .navigate_tab(
+                conn,
+                alive,
+                &nav_tid,
+                Some("tab-1"),
+                ScreenRelayUrl::new("https://example.com").unwrap(),
+                false,
+            )
+            .await
+    });
+    tokio::time::timeout(Duration::from_secs(10), started.notified())
+        .await
+        .expect("navigation started");
+    let released = tokio::time::timeout(
+        Duration::from_millis(500),
+        hub.release_control(conn, &tid, Some("tab-1")),
+    )
+    .await;
+    if released.is_ok() {
+        let err = hub
+            .send_input(
+                conn,
+                &tid,
+                Some("tab-1"),
+                LiveViewInputEvent::Probe { x: 1, y: 2 },
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "not_in_control");
+        assert!(!hub.is_human_takeover(&tid, "tab-1"));
+    }
+    finish.notify_one();
+    navigation
+        .await
+        .expect("navigation task")
+        .expect("navigation reply");
+    assert!(
+        released.is_ok(),
+        "release waited for an in-flight navigation"
+    );
+    let next = hub.alloc_control_conn_id();
+    hub.take_control(
+        next,
+        Arc::new(AtomicBool::new(true)),
+        &tid,
+        Some("tab-1"),
+        None,
+    )
+    .await
+    .expect("next viewer takes control");
+    let ops = port.sent_ops.lock().unwrap();
+    let release_pos = ops
+        .iter()
+        .position(|op| op == "release")
+        .expect("queued cleanup");
+    let next_take_pos = ops.iter().rposition(|op| op == "take").expect("next take");
+    assert!(
+        release_pos < next_take_pos,
+        "old cleanup must precede the next takeover"
+    );
 }
 
 #[test]
