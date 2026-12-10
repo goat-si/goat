@@ -161,7 +161,7 @@ describe("startMobileDirectReRace (Part 8 TS-4)", () => {
     f.deps.pen.forgetRelayWinners = () => {
       f.calls.push("forget");
       return new Promise<void>((resolve) => {
-        answerForget = resolve;
+        answerForget ??= resolve;
       });
     };
     const race = startMobileDirectReRace(f.deps);
@@ -192,6 +192,26 @@ describe("startMobileDirectReRace (Part 8 TS-4)", () => {
     f.state.tailnet = true;
     f.path("satisfied|wifi,other|other:utun4,wifi:en0");
     await f.advance(DIRECT_RE_RACE_DEBOUNCE_MS);
+    expect(f.calls).toEqual(["forget", "wakeup"]);
+    race.dispose();
+  });
+
+  // localTailnet, networkPathSummary and expo-network's state are native calls on the same shared queues: with them
+  // stuck, the path the native monitor reports must still be observed and re-raced within a bound.
+  it("re-races on a native path change while the path reads are stuck behind a blocked queue", async () => {
+    const f = fakes();
+    const stuck = () => new Promise<never>(() => {});
+    f.deps.pen.localTailnet = stuck;
+    f.deps.pen.networkPathSummary = stuck;
+    f.deps.network.current = stuck;
+    const race = startMobileDirectReRace(f.deps);
+    await f.advance(3_000);
+    f.path("satisfied|wifi,other|other:utun4,wifi:en0");
+    await f.advance(3_000 + DIRECT_RE_RACE_DEBOUNCE_MS);
+    expect(f.calls).toEqual(["forget", "wakeup"]);
+    // A read that timed out keeps the last value, so later stuck reads alone change nothing.
+    f.foreground();
+    await f.advance(60_000);
     expect(f.calls).toEqual(["forget", "wakeup"]);
     race.dispose();
   });
