@@ -39,10 +39,22 @@ pub(crate) async fn start(
     ))
 }
 
-/// probe.ts `probeOpenCode2` standalone: it selects the generation itself and its 25-second budget
-/// starts here.
-pub(crate) async fn probe(params: ProbeParams) -> Result<ProbeReport, EngineError> {
-    probe::probe(params, probe::Deps::default()).await
+/// probe.ts `probeOpenCode2` as the index.ts dispatch calls it (index.ts:191-198): with the
+/// generation the dispatch already selected (no second `--version`) and the 25-second budget
+/// counted from `started`, before that selection ran. (probe.ts's own `selectBinary` fallback is
+/// [probe::probe] with no selection; only its tests use it.)
+pub(crate) async fn probe(
+    params: ProbeParams,
+    selected: crate::select::Probed,
+    started: tokio::time::Instant,
+) -> Result<ProbeReport, EngineError> {
+    let deps = probe::Deps {
+        selected: Some(selected),
+        started_at: Some(std::time::Duration::ZERO),
+        clock: std::sync::Arc::new(probe::RealClock::since(started)),
+        ..probe::Deps::default()
+    };
+    probe::probe(params, deps).await
 }
 
 /// textGeneration.ts `generateOpenCode2Text`.

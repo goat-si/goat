@@ -260,7 +260,7 @@ pub(super) async fn generate_with(
         startup,
     )
     .await;
-    let answer = match started {
+    match started {
         Ok(runtime) => {
             let location = scratch.0.clone();
             with_runtime_keeping(runtime, &params, &location, deadline, Some(scratch)).await
@@ -270,8 +270,7 @@ pub(super) async fn generate_with(
             drop(scratch);
             Err(transport(FAILED))
         }
-    };
-    answer
+    }
 }
 
 /// What the generation ended with.

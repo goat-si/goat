@@ -277,7 +277,7 @@ impl Fixture {
 }
 
 fn status(report: &ProbeReport) -> String {
-    serde_json::to_value(&report.probe.status)
+    serde_json::to_value(report.probe.status)
         .unwrap()
         .as_str()
         .unwrap()

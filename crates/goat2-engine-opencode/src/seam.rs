@@ -6,7 +6,8 @@
 //! generation through three entry points with the same shape in [crate::v1] and [crate::v2]:
 //!
 //! - `start(StartParams, Arc<dyn Sink>) -> Result<Box<dyn Backend>, EngineError>`
-//! - `probe(ProbeParams) -> ProbeReport`
+//! - `probe(ProbeParams) -> ProbeReport` (OpenCode 2 also takes the dispatch's selection and its
+//!   start time, as index.ts passed `select` and `startedAt` to `probeOpenCode2`)
 //! - `generate_text(TextParams) -> Result<serde_json::Value, EngineError>`
 //!
 //! The vocabulary is the one `apps/engine-helper` engines used towards their host

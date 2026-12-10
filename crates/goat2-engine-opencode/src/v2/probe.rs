@@ -74,6 +74,11 @@ impl RealClock {
     pub(super) fn new() -> Self {
         Self(Instant::now())
     }
+
+    /// A clock whose origin is `origin` (the dispatch's start, before selection).
+    pub(super) fn since(origin: Instant) -> Self {
+        Self(origin)
+    }
 }
 
 #[async_trait]
