@@ -72,9 +72,11 @@ main-queue sync, `runBlocking`, sleeps, semaphores or latches (guard below).
   change the signature, while the summary from the native monitor's event still counts at once. The forget only gives
   direct candidates a head start, so a later dial loses nothing it needs. A plain Wi-Fi/cellular type change still
   wakes at once through expo-network (`platform.ts:201-208`); F3 matters for VPN and Tailscale changes.
-- F5 caps the selection's highlighting at `MAX_CHAT_HIGHLIGHT_CHARACTERS`; a larger selection renders plain rows. The
-  sheet still renders every selected row (one Text each); bounding the preview's row count needs a new UI string that
-  would conflict with PR #5024's translation edits, so it stays a P2 follow-up.
+- F3 also lets the native monitor's event decide connectivity when the network read timed out, so a stale "offline"
+  answer cannot hold the re-race back; the cached answers are recorded only by the latest refresh (review round 2).
+- F5 caps the selection's highlighting at `MAX_CHAT_HIGHLIGHT_CHARACTERS` (a larger selection renders plain rows), and
+  the sheet's preview is a fixed-row `FlatList` that mounts about ten rows plus its window instead of every selected row
+  (review round 2). Small selections render as before.
 - No edits in the files of PR #5025, PR #5024 or the cc-03 lane, or in `scripts/ratchets.json`.
 
 ## Commits
@@ -89,10 +91,12 @@ main-queue sync, `runBlocking`, sleeps, semaphores or latches (guard below).
   park a thread; every JS caller of `highlightCode`/`highlightCommand`/`tokenizeCode` lists its bound. GoatPen keeps its
   own guard from PR #5025. Mutation check: a new sync `Function`, a `DispatchQueue.main.sync` and an unlisted highlight
   caller each fail it.
-
 - `634c4026e1b` red: stuck path reads and large review selections (fails on the previous head: no re-race with the
   reads stuck; a 5,000-line selection is lexed)
 - `5d103a4d572` fix: bound the re-race path reads and review-selection highlighting
+- `57e071e1abb` red: stale offline read, multi-thousand-line comment preview (fails on `a7ed9e11900`: no wakeup; 5,000
+  rows mounted)
+- `dde55ac75da` fix: trust the native path event over a stale read; virtualize the comment preview
 
 ## Review
 
@@ -100,6 +104,12 @@ Round 1 (Codex `gpt-6.1-terra` xhigh, on `ed3e9475b9c`): FAIL with two P1s, both
 were unbounded, and review selections were highlighted with no bound. P2 notes taken: the late-forget test resolved the
 wrong promise (fixed); the guard's regex scanner can miss unusual spacing or aliased imports (accepted: it is an
 inventory ratchet, and the unit tests cover the caps themselves).
+
+Round 2 (same reviewer, on `a7ed9e11900`): FAIL with two P1s, fixed in `dde55ac75da`: a timed-out network read kept a
+stale "offline" that outvoted the native monitor's "satisfied" event, and the comment sheet still mounted every selected
+row. Its note that a superseded read could overwrite the cache is fixed in the same commit. Pre-existing and unchanged: when
+the native event supersedes the first read, the first observed signature only seeds (P3). The two-round limit is reached;
+the round 2 fixes were verified by red/green tests and the full suite, without a third review.
 
 ## Verification
 
