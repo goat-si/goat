@@ -14,7 +14,8 @@
 pub mod capabilities;
 pub mod catalog;
 pub mod helper;
-mod helper_redaction;
+/// Redaction of helper-compatible engine events and diagnostics.
+pub mod helper_redaction;
 mod jsonl;
 pub mod muse;
 pub mod pi;
