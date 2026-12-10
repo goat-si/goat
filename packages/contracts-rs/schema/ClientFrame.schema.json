@@ -5459,7 +5459,6 @@
           "type": "boolean"
         },
         "clearUserToken": {
-          "default": false,
           "description": "Removes only the user token (search stops working; the bot keeps running).",
           "type": "boolean"
         },

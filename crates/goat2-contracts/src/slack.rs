@@ -267,7 +267,7 @@ pub struct SlackCredentialsInput {
     #[ts(optional)]
     pub user_token: Option<crate::secret::SecretPlaintext>,
     /// Removes only the user token (search stops working; the bot keeps running).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[ts(optional, as = "Option<bool>")]
     pub clear_user_token: bool,
     #[serde(default)]
