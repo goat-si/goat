@@ -28,6 +28,8 @@ const PAGE = `<!doctype html>
   <div id="status"></div>
   <input id="field" type="text" style="width:200px" />
   <div id="inert" style="width:200px;height:40px">Inert text</div>
+  <div contenteditable="true" style="-webkit-text-security: disc">hunter2-masked-credential</div>
+  <p>Session: tok3n-abcdef123456</p>
   <script>
     document.getElementById("toggle").addEventListener("click", function () {
       var modal = document.createElement("div");
@@ -175,6 +177,8 @@ describe("Desktop browser path on real Chrome: in-page waitFor and single-hop ve
       threadKey: "env:thread",
       tabs: { ...(runner ? { runInPage: runner.runInPage } : {}), probeElementState: dom.probeElementState, hasOpenDialog: () => false },
       fence: { isFenced: async () => false },
+      // The masking already knows this cookie value (DeliverySession learns cookies on every read).
+      sessions: { knownValues: () => ["tok3n-abcdef123456"] },
       live: () => ({ tab: tabRecord, state: { navStatus: { kind: "Idle" } } }),
     } as unknown as ActionContext;
     const actions = createAutomationActions(ctx);
@@ -241,6 +245,17 @@ describe("Desktop browser path on real Chrome: in-page waitFor and single-hop ve
       { ...(missing.outcome as { value: Record<string, unknown> }).value, elapsedMs: 0 },
       { status: "timeout", met: false, url: pageUrl, title: "Desktop Auto Wait", navPhase: "loaded", elapsedMs: 0, reason: "selector_not_found", selectorMatched: false },
     );
+  });
+
+  it("never answers a text wait from masked text or a known secret, and refuses value-attribute selectors", async () => {
+    const masked = await timedWait({ text: "hunter2-masked" }, 150);
+    assert.equal((masked.outcome as { value: { status: string } }).value.status, "timeout");
+    observes = 0;
+    const guess = await timedWait({ text: "tok3n-abcdef" }, 150);
+    assert.equal((guess.outcome as { value: { status: string } }).value.status, "timeout");
+    assert.ok(observes > 0, "a secret-overlapping text wait goes to the masked observe() path");
+    const valueSelector = await run("wait_for", { condition: { target: { kind: "selector", selector: 'input[value^="a"]' } }, timeoutMs: 150 });
+    assert.deepEqual(valueSelector, { kind: "refused", reason: "params_not_allowed" });
   });
 
   it("confirms a CSS-selector click that adds a sibling, typing and a key press, and stays unverifiable on a no-op", async () => {

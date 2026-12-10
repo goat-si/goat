@@ -1,7 +1,7 @@
 // wait_for for headless tabs. A DOM condition (CSS selector of any element, or text) waits inside the page
 // (MutationObserver + animation frame, see @goat2/secret-redaction pageWitness.ts) instead of polling observe();
 // role selectors, element refs, points and value conditions keep the observe() poll.
-import type { PageWaitArgs, PageWaitResult } from "@goat2/secret-redaction";
+import { redactText, selectorReadsValueAttribute, textOverlapsSecret, type PageWaitArgs, type PageWaitResult } from "@goat2/secret-redaction";
 import { evaluateCondition, parseRoleSelector, type ScreenTabCondition, type ScreenTabOutcome, type TabNavPhase } from "./observation.ts";
 import { sleepWithAbort } from "./screenshotRedaction.ts";
 import type { LiveTabHandle } from "./tabActions.ts";
@@ -83,22 +83,31 @@ export async function executeWaitFor(input: {
   /** One full check (status + observe()), the poll step for conditions the page cannot check. */
   readonly checkFull: () => Promise<Checked>;
   readonly isSecretFenced: () => Promise<boolean>;
+  /** Values the masking knows for this tab (filled secrets, sensitive field values, cookies). */
+  readonly knownSecrets: () => Promise<ReadonlyArray<string>>;
 }): Promise<ScreenTabOutcome> {
   const { tab, condition, deadline, monotonicNow, signal, expired } = input;
   const started = monotonicNow();
   const waitBudget = Math.min(input.timeoutMs ?? DEFAULT_WAIT_FOR_MS, Math.max(0, deadline - started));
   const until = started + waitBudget;
   const left = () => Math.min(until, deadline) - monotonicNow();
+  if (condition.target?.kind === "selector" && selectorReadsValueAttribute(condition.target.selector)) return { kind: "refused", reason: "params_not_allowed" };
   const args = inPageWaitArgs(condition);
   const page = tab.page;
-  // After a secret fill, a text wait could test the page for a filled value, so it keeps observe()'s fence.
-  if (args !== null && typeof page.waitConditionInPage === "function" && !(args.text !== undefined && (await input.isSecretFenced()))) {
+  // A text wait answered in the page must not test it for a secret: after a fill, or for a needle that overlaps a
+  // value the masking knows, it stays on observe()'s masked path.
+  const textFenced = async (): Promise<boolean> =>
+    args?.text !== undefined &&
+    ((await input.isSecretFenced()) || textOverlapsSecret(args.text, await input.knownSecrets(), redactText));
+  if (args !== null && typeof page.waitConditionInPage === "function" && !(await textFenced())) {
     let diag: PageWaitResult | null = null;
     let failures = 0;
-    while (left() > 0) {
+    // The first round always runs, so a zero timeout still checks once.
+    for (let first = true; first || left() > 0; first = false) {
       if (expired()) return { kind: "refused", reason: "expired" };
       const status = await statusCheck(tab, condition);
       if (!status.met) {
+        if (left() <= 0) break;
         if (!(await sleepWithAbort(Math.min(STATUS_POLL_MS, Math.max(1, left())), signal))) return { kind: "refused", reason: "expired" };
         continue;
       }
@@ -113,6 +122,11 @@ export async function executeWaitFor(input: {
       }
       diag = res;
       if (!res.met) break;
+      // A secret filled while the wait ran fences its answer too: the observe() poll below decides instead.
+      if (await textFenced()) {
+        failures = MAX_IN_PAGE_FAILURES + 1;
+        break;
+      }
       const again = await statusCheck(tab, condition);
       if (again.met) return metValue(again, monotonicNow() - started);
     }

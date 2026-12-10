@@ -48,6 +48,9 @@ export interface PageActiveElement {
   readonly textHash?: string;
   readonly selectionStart?: number;
   readonly selectionEnd?: number;
+  /** The same field's filled flag and value hash when it last got focus (no hash for a sensitive field). */
+  readonly focusFilled?: boolean;
+  readonly focusValueHash?: string;
 }
 
 export interface PageWitnessArgs {
@@ -94,37 +97,91 @@ const PAGE_WAIT_FUNCTION = `function (args) {
     if (name === "editable") return el.isContentEditable === true || ((el.tagName === "INPUT" || el.tagName === "TEXTAREA") && !el.readOnly && !el.disabled);
     return false;
   }
+  var hintRe = /(?:passw(?:or)?d|passwd|passcode|secret|token|otp|totp|2fa|mfa|verification[-_ ]?code|security[-_ ]?code|pin[-_ ]?code|cvv|cvc|csc|card[-_ ]?num|credit[-_ ]?card|ssn|social[-_ ]?security|api[-_ ]?key|private[-_ ]?key|비밀\\s*번호|패스워드|암호|인증\\s*번호|보안\\s*문자|보안\\s*코드|주민\\s*(?:등록\\s*)?번호|카드\\s*번호|유효\\s*기간|계좌\\s*번호|생년\\s*월일)/i;
+  var sensitiveCache = new Map();
+  // A masked or credential-labelled editable region's text never counts (observe() omits it too).
+  function sensitiveEl(el) {
+    if (sensitiveCache.has(el)) return sensitiveCache.get(el);
+    var st = getComputedStyle(el);
+    var sec = String(st.getPropertyValue("-webkit-text-security") || "").trim().toLowerCase();
+    var editable = el.isContentEditable === true || attr(el, "role") === "textbox";
+    var hints = [el.id || "", attr(el, "name") || "", attr(el, "aria-label") || "", attr(el, "placeholder") || "", attr(el, "title") || ""].join(" ");
+    var out = (sec !== "" && sec !== "none") || (editable && hintRe.test(hints));
+    if (!out && el.parentElement) out = sensitiveEl(el.parentElement);
+    sensitiveCache.set(el, out);
+    return out;
+  }
+  // Rendered text outside sensitive regions, inline runs joined as innerText joins them (one space between blocks).
+  function safeText(root) {
+    var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    var parts = [];
+    var lastBlock = null;
+    var blockOf = function (el) {
+      var cur = el;
+      while (cur && cur !== root) {
+        var d = getComputedStyle(cur).display;
+        if (d !== "inline" && d !== "contents") return cur;
+        cur = cur.parentElement;
+      }
+      return root;
+    };
+    var shown = new Map();
+    for (var node = walker.nextNode(), count = 0; node && count < 50000; node = walker.nextNode(), count += 1) {
+      var parent = node.parentElement;
+      if (!parent || parent.tagName === "SCRIPT" || parent.tagName === "STYLE" || parent.tagName === "NOSCRIPT") continue;
+      if (!shown.has(parent)) shown.set(parent, typeof parent.checkVisibility === "function" ? parent.checkVisibility({ visibilityProperty: true }) : true);
+      if (!shown.get(parent) || sensitiveEl(parent)) continue;
+      var block = blockOf(parent);
+      if (lastBlock !== null && block !== lastBlock) parts.push(" ");
+      lastBlock = block;
+      parts.push(node.nodeValue || "");
+    }
+    return norm(parts.join(""));
+  }
   function textPresent() {
     var root = document.body || document.documentElement;
     if (!root) return false;
-    if (norm(root.innerText || "").indexOf(needle) !== -1) return true;
+    sensitiveCache = new Map();
+    // innerText is the cheap negative; a positive is confirmed without the text of sensitive regions.
+    if (norm(root.innerText || "").indexOf(needle) !== -1 && safeText(root).indexOf(needle) !== -1) return true;
     var named = document.querySelectorAll("[aria-label],input[type=submit],input[type=button],input[type=reset],img[alt]");
     for (var i = 0; i < named.length && i < 5000; i += 1) {
       var el = named[i];
       var label = el.tagName === "INPUT" ? el.value : el.tagName === "IMG" ? attr(el, "alt") : attr(el, "aria-label");
-      if (label && norm(label).indexOf(needle) !== -1 && visible(el)) return true;
+      if (label && norm(label).indexOf(needle) !== -1 && visible(el) && !sensitiveEl(el)) return true;
     }
     return false;
   }
   function check() {
     var matched;
     if (typeof args.selector === "string") {
-      var el = null;
-      try { el = document.querySelector(args.selector); } catch (e) { return { met: false, final: true, selectorMatched: false, reason: "invalid_selector" }; }
+      var all;
+      try { all = document.querySelectorAll(args.selector); } catch (e) { return { met: false, final: true, selectorMatched: false, reason: "invalid_selector" }; }
       var want = args.state;
-      matched = el !== null;
-      if (!el) {
+      matched = all.length > 0;
+      if (!matched) {
         if (want !== "hidden" && want !== "detached") return { met: false, selectorMatched: false, reason: "selector_not_found" };
       } else {
         if (want === "detached") return { met: false, selectorMatched: true, reason: "still_attached" };
-        if (want === "visible" && !visible(el)) return { met: false, selectorMatched: true, reason: "not_visible" };
-        if (want === "hidden" && visible(el)) return { met: false, selectorMatched: true, reason: "still_visible" };
-        if (typeof want === "string" && want !== "visible" && want !== "hidden" && want !== "attached" && !hasState(el, want)) {
-          return { met: false, selectorMatched: true, reason: "state_mismatch" };
+        var anyVisible = false;
+        var anyState = false;
+        for (var k = 0; k < all.length && k < 1000; k += 1) {
+          var el = all[k];
+          var vis = visible(el);
+          if (vis) anyVisible = true;
+          if (want === "visible" && !vis) continue;
+          if (typeof want === "string" && want !== "visible" && want !== "hidden" && want !== "attached" && !hasState(el, want)) continue;
+          if (typeof args.enabled === "boolean" && isEnabled(el) !== args.enabled) continue;
+          if (typeof args.checked === "boolean" && isChecked(el) !== args.checked) continue;
+          if (typeof args.selected === "boolean" && isSelected(el) !== args.selected) continue;
+          anyState = true;
         }
-        if (typeof args.enabled === "boolean" && isEnabled(el) !== args.enabled) return { met: false, selectorMatched: true, reason: "state_mismatch" };
-        if (typeof args.checked === "boolean" && isChecked(el) !== args.checked) return { met: false, selectorMatched: true, reason: "state_mismatch" };
-        if (typeof args.selected === "boolean" && isSelected(el) !== args.selected) return { met: false, selectorMatched: true, reason: "state_mismatch" };
+        // hidden: no matching element is visible; every other state: some matching element satisfies all of it.
+        if (want === "hidden") {
+          if (anyVisible) return { met: false, selectorMatched: true, reason: "still_visible" };
+        } else if (!anyState) {
+          return { met: false, selectorMatched: true, reason: want === "visible" && !anyVisible ? "not_visible" : "state_mismatch" };
+        }
       }
     }
     if (needle !== null && !textPresent()) return { met: false, selectorMatched: matched, reason: "text_not_found" };
@@ -175,6 +232,7 @@ const PAGE_WAIT_FUNCTION = `function (args) {
 
 const PAGE_WITNESS_FUNCTION = `function (args) {
   var key = "__goat2ActionWitness";
+  var hintRe = /(?:passw(?:or)?d|passwd|passcode|secret|token|otp|totp|2fa|mfa|verification[-_ ]?code|security[-_ ]?code|pin[-_ ]?code|cvv|cvc|csc|card[-_ ]?num|credit[-_ ]?card|ssn|social[-_ ]?security|api[-_ ]?key|private[-_ ]?key|비밀\\s*번호|패스워드|암호|인증\\s*번호|보안\\s*문자|보안\\s*코드|주민\\s*(?:등록\\s*)?번호|카드\\s*번호|유효\\s*기간|계좌\\s*번호|생년\\s*월일)/i;
   var now = function () { return typeof performance !== "undefined" ? performance.now() : Date.now(); };
   var w = globalThis[key];
   if (!w) {
@@ -195,9 +253,20 @@ const PAGE_WITNESS_FUNCTION = `function (args) {
       w.lastAt = now();
       notify();
     }).observe(document, { subtree: true, childList: true, attributes: true });
-    var onEvent = function () { w.ev += 1; notify(); };
+    // Only events on the focused element count: an unrelated widget's timer proves nothing about the action.
+    var onEvent = function (e) {
+      var a = deepActive();
+      var path = typeof e.composedPath === "function" ? e.composedPath() : [e.target];
+      if (a && path.indexOf(a) !== -1) w.ev += 1;
+      notify();
+    };
     ["input", "change", "toggle"].forEach(function (type) { document.addEventListener(type, onEvent, true); });
-    document.addEventListener("focusin", notify, true);
+    // The focused field's state when focus arrived: a typed field that got focus during the action compares to it.
+    document.addEventListener("focusin", function () {
+      var a = deepActive();
+      w.snap = a ? { el: a, d: describe(a) } : null;
+      notify();
+    }, true);
     globalThis[key] = w;
   }
   function hashText(str) {
@@ -209,10 +278,22 @@ const PAGE_WITNESS_FUNCTION = `function (args) {
     }
     return h1.toString(16).padStart(8, "0") + h2.toString(16).padStart(8, "0");
   }
-  function active() {
+  function deepActive() {
     var el = document.activeElement;
     while (el && el.shadowRoot && el.shadowRoot.activeElement) el = el.shadowRoot.activeElement;
-    if (!el || el === document.body || el === document.documentElement) return null;
+    return !el || el === document.body || el === document.documentElement ? null : el;
+  }
+  function active() {
+    var el = deepActive();
+    if (!el) return null;
+    var out = describe(el);
+    if (w.snap && w.snap.el === el) {
+      if (typeof w.snap.d.filled === "boolean") out.focusFilled = w.snap.d.filled;
+      if (typeof w.snap.d.valueHash === "string") out.focusValueHash = w.snap.d.valueHash;
+    }
+    return out;
+  }
+  function describe(el) {
     var getAttr = function (name) { return typeof el.getAttribute === "function" ? (el.getAttribute(name) || "") : ""; };
     var tag = (el.tagName || "").toUpperCase();
     var type = tag === "INPUT" ? String(el.type || getAttr("type") || "text").toLowerCase() : "";
@@ -222,7 +303,6 @@ const PAGE_WITNESS_FUNCTION = `function (args) {
     var sec = String(style.getPropertyValue("-webkit-text-security") || "").trim().toLowerCase();
     var hints = [el.name || "", el.id || "", getAttr("aria-label"), getAttr("placeholder"), getAttr("title")];
     if (el.labels) for (var li = 0; li < el.labels.length; li += 1) hints.push(el.labels[li].textContent || "");
-    var hintRe = /(?:passw(?:or)?d|passwd|passcode|secret|token|otp|totp|2fa|mfa|verification[-_ ]?code|security[-_ ]?code|pin[-_ ]?code|cvv|cvc|csc|card[-_ ]?num|credit[-_ ]?card|ssn|social[-_ ]?security|api[-_ ]?key|private[-_ ]?key|비밀\\s*번호|패스워드|암호|인증\\s*번호|보안\\s*문자|보안\\s*코드|주민\\s*(?:등록\\s*)?번호|카드\\s*번호|유효\\s*기간|계좌\\s*번호|생년\\s*월일)/i;
     var sensitive = !(tag === "INPUT" && plain[type]) &&
       (type === "password" || (sec !== "" && sec !== "none") || ac.indexOf("password") !== -1 || ac.indexOf("cc-") !== -1 || ac === "one-time-code" || hintRe.test(hints.join(" ")));
     if (!w.ids.has(el)) { w.ids.set(el, w.nextId); w.nextId += 1; }
@@ -315,6 +395,8 @@ function parseActive(raw: unknown): PageActiveElement | null | undefined {
     ...(hash(obj["textHash"]) ? { textHash: obj["textHash"] } : {}),
     ...(isCount(obj["selectionStart"]) ? { selectionStart: obj["selectionStart"] } : {}),
     ...(isCount(obj["selectionEnd"]) ? { selectionEnd: obj["selectionEnd"] } : {}),
+    ...(typeof obj["focusFilled"] === "boolean" ? { focusFilled: obj["focusFilled"] } : {}),
+    ...(hash(obj["focusValueHash"]) ? { focusValueHash: obj["focusValueHash"] } : {}),
   };
 }
 
@@ -335,15 +417,17 @@ export function parsePageActionWitness(raw: unknown): PageActionWitness | null {
 }
 
 /**
- * Evidence two witness reads prove for an action: a replaced document, input/change/toggle events, or structural DOM
- * mutations on a page that was quiet before the action. type_text never confirms on mutations alone.
+ * Evidence two witness reads prove for an action: a replaced document, input/change/toggle events on the focused
+ * element, or structural DOM mutations on a page that was quiet before the action. type_text never confirms on these
+ * side effects: only its field's own value proves the text landed (witnessActiveEvidence).
  */
 export function witnessMutationEvidence(op: string, before: PageActionWitness | null | undefined, after: PageActionWitness | null | undefined): ReadonlyArray<string> {
   if (!before || !after) return [];
   if (before.docId !== after.docId) return op === "type_text" ? [] : ["observed:navigation"];
+  if (op === "type_text") return [];
   const evidence: string[] = [];
   if (op !== "hover" && after.eventSeq > before.eventSeq) evidence.push("observed:input_event");
-  if (op !== "type_text" && after.mutSeq > before.mutSeq && before.quietMs >= WITNESS_QUIET_MS) evidence.push("observed:dom_mutated");
+  if (after.mutSeq > before.mutSeq && before.quietMs >= WITNESS_QUIET_MS) evidence.push("observed:dom_mutated");
   return evidence;
 }
 
@@ -355,13 +439,16 @@ export function witnessActiveEvidence(op: string, before: PageActionWitness | nu
   if (a === undefined || b === undefined) return [];
   const evidence: string[] = [];
   const typing = op === "type_text";
-  if (a === null || b === null) {
-    if (a === null && b !== null && op !== "type_text") evidence.push("observed:focus_changed");
-    return evidence;
-  }
-  const focusMoved = a.focusId !== undefined && b.focusId !== undefined && a.focusId !== b.focusId;
+  if (b === null) return evidence;
+  const focusMoved = a === null || (a.focusId !== undefined && b.focusId !== undefined && a.focusId !== b.focusId);
   if (focusMoved && !typing) evidence.push("observed:focus_changed");
-  if (!focusMoved) {
+  // Typing into a field focused during the action: its value now against its value when focus arrived.
+  if (focusMoved && typing &&
+    ((b.focusFilled !== undefined && b.filled !== undefined && b.focusFilled !== b.filled) ||
+      (b.focusValueHash !== undefined && b.valueHash !== undefined && b.focusValueHash !== b.valueHash))) {
+    evidence.push("observed:value_changed");
+  }
+  if (!focusMoved && a !== null) {
     if ((a.checked !== b.checked || a.expanded !== b.expanded) && !typing) evidence.push("observed:state_changed");
     const valueMoved =
       (a.filled !== undefined && b.filled !== undefined && a.filled !== b.filled) ||
@@ -371,4 +458,28 @@ export function witnessActiveEvidence(op: string, before: PageActionWitness | nu
     if (!typing && a.textHash !== undefined && b.textHash !== undefined && a.textHash !== b.textHash) evidence.push("observed:dom_changed");
   }
   return evidence;
+}
+
+/** Shortest known secret value the overlap check considers; shorter values match ordinary page text. */
+const MIN_SECRET_CHARS = 4;
+
+/**
+ * Whether a text wait's needle overlaps a known secret value (it is part of one or contains one) or matches a
+ * redaction rule. Such a wait stays on the masked observe() path: answered in the page, a run of growing guesses
+ * would read a secret the page shows one character at a time.
+ */
+export function textOverlapsSecret(needle: string, secrets: ReadonlyArray<string>, redact: (text: string) => string): boolean {
+  const wanted = needle.replace(/\s+/g, " ").trim();
+  if (wanted.length === 0) return false;
+  if (redact(wanted) !== wanted) return true;
+  return secrets.some((raw) => {
+    const value = raw.replace(/\s+/g, " ").trim();
+    if (value.length < MIN_SECRET_CHARS) return false;
+    return wanted.includes(value) || (wanted.length >= MIN_SECRET_CHARS && value.includes(wanted));
+  });
+}
+
+/** A selector comparing an element's value attribute (input[value^="…"]) could read a field's value back; refused. */
+export function selectorReadsValueAttribute(selector: string): boolean {
+  return /\[\s*value\s*[~|^$*]?=/i.test(selector);
 }

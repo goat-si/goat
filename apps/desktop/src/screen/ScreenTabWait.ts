@@ -1,7 +1,7 @@
 // wait_for for Desktop browser tabs (S2-05). A DOM condition (CSS selector of any element, or text) waits inside
 // the page (port.waitInPage: MutationObserver + animation frame in an isolated world) instead of polling observe()
 // every 100 ms; role selectors, element refs, points and value conditions keep the observe() poll.
-import type { PageWaitArgs, PageWaitResult } from "@goat2/secret-redaction";
+import { selectorReadsValueAttribute, type PageWaitArgs, type PageWaitResult } from "@goat2/secret-redaction";
 import type { AgentTabRef, AutomationPort } from "../preview/automation/AutomationPort.ts";
 import {
   checkCondition,
@@ -103,10 +103,12 @@ async function waitInPage(input: {
   const left = () => Math.min(until, deadline) - now();
   let diag: PageWaitResult | null = null;
   let failures = 0;
-  while (left() > 0) {
+  // The first round always runs, so a zero timeout still checks once.
+  for (let first = true; first || left() > 0; first = false) {
     const status = await statusCheck(port, tabRef, condition);
     if ("kind" in status) return status;
     if (!status.met) {
+      if (left() <= 0) break;
       await sleep(Math.min(STATUS_POLL_MS, Math.max(1, left())));
       continue;
     }
@@ -150,6 +152,7 @@ export async function serveWaitForOp(input: {
   if (!condition || (timeoutMs !== undefined && (!Number.isSafeInteger(timeoutMs) || (timeoutMs as number) < 0))) {
     return refused("params_not_allowed");
   }
+  if (condition.target?.kind === "selector" && selectorReadsValueAttribute(condition.target.selector)) return refused("params_not_allowed");
   const started = now();
   const waitBudget = Math.min(typeof timeoutMs === "number" ? timeoutMs : input.defaultTimeoutMs, Math.max(0, deadline - started));
   const until = started + waitBudget;

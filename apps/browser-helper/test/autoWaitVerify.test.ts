@@ -18,6 +18,11 @@ const PAGE = `<!doctype html>
   <div id="status"></div>
   <input id="field" type="text" />
   <div id="inert">Inert text</div>
+  <div contenteditable="true" style="-webkit-text-security: disc">hunter2-masked-credential</div>
+  <p>Session: tok3n-abcdef123456</p>
+  <span class="twin" style="display: none">Twin</span><span class="twin">Twin</span>
+  <button id="plain" type="button">Plain</button>
+  <input id="ticker" type="text" />
   <div style="margin-top: 3000px">Far below the fold</div>
   <script>
     document.getElementById("toggle").addEventListener("click", function () {
@@ -27,6 +32,8 @@ const PAGE = `<!doctype html>
       document.getElementById("status").appendChild(modal);
     });
     // discipline-allow: test-fixed-sleep the fixture page itself inserts an element later; the test waits on it with waitFor
+    // An unrelated widget keeps firing input events on its own field.
+    setInterval(function () { document.getElementById("ticker").dispatchEvent(new Event("input", { bubbles: true })); }, 5);
     setTimeout(function () {
       var late = document.createElement("section");
       late.setAttribute("data-testid", "late");
@@ -65,7 +72,7 @@ describe.skipIf(!browserAvailable)("headless in-page waitFor and action witness"
 
   beforeAll(async () => {
     server = NodeHttp.createServer((req, res) => {
-      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8", "set-cookie": "session=tok3n-abcdef123456; Path=/" });
       res.end(req.url === "/second" ? "<!doctype html><title>Second</title><p>Second page</p>" : PAGE);
     });
     await new Promise<void>((resolve) => server?.listen(0, "127.0.0.1", () => resolve()));
@@ -117,6 +124,23 @@ describe.skipIf(!browserAvailable)("headless in-page waitFor and action witness"
     expect(missing.ms).toBeLessThan(1000);
   });
 
+  it("never answers a text wait from masked text or a known secret, and refuses value-attribute selectors", async () => {
+    const masked = await call({ op: "wait_for", condition: { text: "hunter2-masked" }, timeoutMs: 150 });
+    expect(masked).toMatchObject({ kind: "ok", value: { status: "timeout", met: false } });
+    // The cookie value shown on the page is masked by observe(), so a guess at it is never met.
+    const cookieGuess = await call({ op: "wait_for", condition: { text: "tok3n-abcdef" }, timeoutMs: 150 });
+    expect(cookieGuess).toMatchObject({ kind: "ok", value: { status: "timeout", met: false } });
+    const valueSelector = await call({ op: "wait_for", condition: { target: { kind: "selector", selector: 'input[value^="a"]' } }, timeoutMs: 150 });
+    expect(valueSelector).toEqual({ kind: "refused", reason: "params_not_allowed" });
+  });
+
+  it("checks once at timeoutMs 0 and matches any element of a selector", async () => {
+    const zero = await call({ op: "wait_for", condition: { target: { kind: "selector", selector: '[data-testid="panel"]' } }, timeoutMs: 0 });
+    expect(zero).toMatchObject({ kind: "ok", value: { status: "met", met: true } });
+    const twin = await call({ op: "wait_for", condition: { target: { kind: "selector", selector: ".twin" }, state: "visible" }, timeoutMs: 500 });
+    expect(twin).toMatchObject({ kind: "ok", value: { status: "met", met: true } });
+  });
+
   it("accepts the load, domContentLoaded and networkIdle load states", async () => {
     for (const loadState of ["load", "domContentLoaded", "networkIdle"]) {
       const res = await call({ op: "wait_for", condition: { loadState }, timeoutMs: 1000 });
@@ -138,12 +162,20 @@ describe.skipIf(!browserAvailable)("headless in-page waitFor and action witness"
     expect(verification(noop)).toBeUndefined();
 
     const typed = await call({ op: "type_text", target: { kind: "selector", selector: "#field" }, text: "abc" });
-    expect(verification(typed)?.evidence).toContain("observed:input_event");
+    // The field got focus during the action; its value now differs from its value when focus arrived.
+    expect(verification(typed)?.evidence).toEqual(["observed:value_changed"]);
     const typedMore = await call({ op: "type_text", text: "def" });
-    expect(verification(typedMore)?.evidence).toEqual(expect.arrayContaining(["observed:value_changed", "observed:input_event"]));
+    expect(verification(typedMore)?.evidence).toEqual(["observed:value_changed"]);
 
     const pressed = await call({ op: "press_key", key: "ArrowLeft" });
     expect(verification(pressed)?.evidence).toContain("observed:value_changed");
+
+    // Typing into a button lands nothing; the ticker's input events elsewhere do not confirm it.
+    const focusPlain = await call({ op: "click", target: { kind: "selector", selector: "#plain" } });
+    expect(focusPlain.kind).toBe("ok");
+    const typedNowhere = await call({ op: "type_text", text: "zzz" });
+    expect(typedNowhere.kind).toBe("ok");
+    expect(verification(typedNowhere)).toBeUndefined();
 
     const navigated = await call({ op: "navigate", url: `${baseUrl}/second` });
     expect(verification(navigated)?.evidence).toEqual(expect.arrayContaining(["observed:url_changed", "observed:navigation"]));

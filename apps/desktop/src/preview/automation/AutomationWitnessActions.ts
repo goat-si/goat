@@ -8,6 +8,8 @@ import {
   pageWitnessExpression,
   parsePageActionWitness,
   parsePageWaitResult,
+  redactText,
+  textOverlapsSecret,
   type PageActionWitness,
   type PageActiveElement,
   type PageWaitArgs,
@@ -119,10 +121,21 @@ export function createWitnessActions(ctx: ActionContext): {
       const checked = ctx.live(ref);
       if ("kind" in checked) return checked;
       if (!ctx.tabs.runInPage) return refusal("unavailable", "In-page waits are not wired on this desktop build.");
-      // After a secret fill a text wait could test the page for the filled value, so it keeps observe()'s fence.
-      if (args.text !== undefined && (await fenced(ref, checked))) {
-        return refusal("redaction_refused", "Text waits are unavailable after filling a secret until the filled page navigates to a new document or closes.");
-      }
+      // A text wait answered in the page must not test it for a secret: after a fill, or for a needle that overlaps a
+      // value the masking knows (field values, filled secrets, cookies), the wait stays on the masked observe() path.
+      const textRefusal = async (): Promise<AutomationRefusal | null> => {
+        if (args.text === undefined) return null;
+        if (await fenced(ref, checked)) {
+          return refusal("redaction_refused", "Text waits are unavailable after filling a secret until the filled page navigates to a new document or closes.");
+        }
+        const known = ctx.sessions.knownValues(ctx.threadKey);
+        if ("kind" in known) return known;
+        const cookies = ctx.tabs.readCookies ? ((await ctx.tabs.readCookies(ref.tabId)) ?? []) : [];
+        const values = [...known, ...cookies.map((cookie) => cookie.value)];
+        return textOverlapsSecret(args.text, values, redactText) ? refusal("redaction_refused", "This text overlaps a secret value, so it is checked on the masked page read.") : null;
+      };
+      const before = await textRefusal();
+      if (before) return before;
       const left = options?.deadlineAt !== undefined ? Math.floor(options.deadlineAt - deadlineClock()) : MAX_PAGE_WAIT_MS;
       if (left <= 0) return refusal("expired", "The deadline passed before the browser acted.");
       const timeoutMs = Math.max(0, Math.min(args.timeoutMs, left, MAX_PAGE_WAIT_MS));
@@ -131,7 +144,13 @@ export function createWitnessActions(ctx: ActionContext): {
       if (ran === "devtools_open") return refusal("devtools_open", "DevTools holds this tab's debugger.");
       if (ran === "unavailable") return null;
       primeWitness(ref);
-      return parsePageWaitResult(ran.value);
+      const result = parsePageWaitResult(ran.value);
+      // A secret filled while the wait ran fences its answer too.
+      if (result?.met === true && args.text !== undefined) {
+        const afterRun = await textRefusal();
+        if (afterRun) return afterRun;
+      }
+      return result;
     },
   };
 }

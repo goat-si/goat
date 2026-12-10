@@ -818,6 +818,10 @@ async function dispatchTabOpCore(
         tab, condition, timeoutMs, deadline, monotonicNow, ...(signal ? { signal } : {}), expired,
         checkFull: () => checkTabCondition(tab, condition),
         isSecretFenced: () => isTabSecretFenced(tab),
+        knownSecrets: async () => {
+          const secrets = await readDynamicSecrets(tab);
+          return secrets ? [...secrets.sensitiveValues, ...secrets.cookies.map((cookie) => cookie.value)] : [];
+        },
       });
     }
 
