@@ -1002,6 +1002,7 @@ pub mod drive {
             "GOAT2_SPEECH_HELPER_ENTRY",
             "GOAT2_SPEECH_HELPER_NODE",
             "GOAT2_SPEECH_HELPER_RUN_AS_NODE",
+            "GOAT2_SPEECH_ENGINE_DIR",
             "GOAT2_CUA_HELPER",
             "GOAT2_CUA_DRIVER",
             "ELECTRON_RUN_AS_NODE",

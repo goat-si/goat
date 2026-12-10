@@ -34,6 +34,16 @@ fn main() {
         }
     }
 
+    // `goat2-host --speech-worker <engine dir>`: the out-of-process speech engine the speech service starts
+    // per dictation (goat2_host_speech::worker). It touches no host state.
+    {
+        use goat2_host_speech::worker;
+        let mut argv = std::env::args_os().skip(1);
+        if argv.next().as_deref() == Some(std::ffi::OsStr::new(worker::WORKER_FLAG)) {
+            std::process::exit(worker::run_from_args(argv));
+        }
+    }
+
     // Capture the Desktop passkey bridge socket & per-session bearer token into process-local
     // memory and immediately scrub them from the process environment before any exec, thread, or
     // Tokio runtime spawn so child engines/terminals can never inherit them.
@@ -230,6 +240,8 @@ fn main() {
     // Memory runs Bekko embeddings in `goat2-host --memory-embed-worker`, started on demand and
     // stopped when idle, so ONNX Runtime memory never stays in this process.
     goat2_host_memory::embed_helper::install_self_exec_worker();
+    // Speech runs its native engine in `goat2-host --speech-worker`, one process per dictation.
+    goat2_host_speech::install_self_exec_worker();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .on_thread_start(user_initiated_qos)

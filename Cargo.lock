@@ -2168,6 +2168,7 @@ dependencies = [
  "goat2-engine-api",
  "goat2-host-kit",
  "libc",
+ "libloading",
  "reqwest",
  "serde",
  "serde_json",
