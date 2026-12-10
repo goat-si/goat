@@ -53,7 +53,12 @@ impl Sink for RecordingSink {
     fn continuation_requested(&self, _: &str, _: &str) {}
     fn continuation_withdrawn(&self, _: &str) {}
     fn auth_required(&self, _: Option<&str>, _: Option<&str>, _: &str, _: Option<&str>) {}
-    fn token_usage(&self, _: Option<&str>, _: ThreadTokenUsageSnapshot) {}
+    fn token_usage(&self, _: Option<&str>, usage: ThreadTokenUsageSnapshot) {
+        self.records
+            .lock()
+            .unwrap()
+            .push(json!({"kind":"usage","value":usage}));
+    }
     fn subagent_update(
         &self,
         _: Option<&str>,
@@ -115,6 +120,65 @@ fn recovery_rejects_conflicting_completed_text() {
     assert!(
         projection
             .recover_text("m", true, 0, "different", true)
+            .is_err()
+    );
+}
+
+#[test]
+fn compaction_clears_prior_usage_and_reports_new_usage() {
+    let sink = Arc::new(RecordingSink::default());
+    let mut projection = Projection::new(sink.clone(), "turn".into());
+    let event = |id, kind, data| json!({"id":id,"type":kind,"data":data});
+    let tokens = json!({"input":10,"output":3,"reasoning":2,"cache":{"read":4,"write":5}});
+    projection
+        .handle(&event("s1", "session.step.ended", json!({"tokens":tokens})))
+        .unwrap();
+    projection
+        .handle(&event("evt_c", "session.compaction.started", json!({})))
+        .unwrap();
+    projection
+        .handle(&event(
+            "s2",
+            "session.compaction.ended",
+            json!({"text":"summary"}),
+        ))
+        .unwrap();
+    projection.finish(Some(100), false).unwrap();
+    let records = sink.records.lock().unwrap();
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0]["type"], "compaction");
+    assert_eq!(records[0]["status"], "completed");
+    assert_eq!(records[0]["summary"], "summary");
+    drop(records);
+    projection
+        .handle(&event(
+            "s3",
+            "session.step.ended",
+            json!({"tokens":{"input":2,"output":1,"reasoning":0,"cache":{"read":1,"write":0}}}),
+        ))
+        .unwrap();
+    projection.finish(Some(100), false).unwrap();
+    let records = sink.records.lock().unwrap();
+    assert_eq!(records[1]["kind"], "usage");
+    assert_eq!(records[1]["value"]["usedTokens"], 4);
+    assert_eq!(records[1]["value"]["maxTokens"], 100);
+}
+
+#[test]
+fn recovered_compaction_replay_must_match() {
+    let sink = Arc::new(RecordingSink::default());
+    let mut projection = Projection::new(sink, "turn".into());
+    projection.recover_compaction("msg_c", 0, "completed", Some("original"));
+    assert!(
+        projection
+            .handle(&json!({"id":"evt_c","type":"session.compaction.started","data":{}}))
+            .unwrap()
+    );
+    assert!(
+        projection
+            .handle(
+                &json!({"id":"end","type":"session.compaction.ended","data":{"text":"different"}})
+            )
             .is_err()
     );
 }
