@@ -25,5 +25,6 @@ export * from "./videoInput.ts";
 export * from "./prWatchWake.ts";
 export * from "./exhaustive.ts";
 export * from "./artifactPins.ts";
-
+export * from "./protectedSecret.ts";
+export * from "./sandboxHardening.ts";
 export * from "./usageLimitRecovery.ts";
