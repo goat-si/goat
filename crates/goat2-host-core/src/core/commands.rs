@@ -1341,6 +1341,9 @@ async fn locked_admission<'a>(
             | Command::WatchThreadPullRequest { .. }
             | Command::RunStorageCleanup { .. }
             | Command::RespondWorktreeCleanupPreview { .. }
+            // Downloads and verifies the pinned driver (up to minutes on a slow link); the install
+            // runs one at a time on its own lock, never under the command lock.
+            | Command::ComputerUseInstallDriver { .. }
             // Pen 2 remote machine open/interest may dial a remote peer: never under the command lock.
             | Command::OpenMachine { .. }
             | Command::RetryMachine { .. }
