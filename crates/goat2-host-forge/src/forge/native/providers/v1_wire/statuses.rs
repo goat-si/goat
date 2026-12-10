@@ -24,7 +24,7 @@ const GITLAB_DETAIL: &str =
 
 /// One finished version probe.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(super) struct ProbeOutput {
+pub(in crate::forge::native::providers) struct ProbeOutput {
     /// The program ran and exited 0 within the limit.
     pub success: bool,
     pub stdout: String,
@@ -32,7 +32,9 @@ pub(super) struct ProbeOutput {
 
 /// Runs a program the way the helper's process port did; injectable for tests.
 #[async_trait]
-pub(super) trait Prober: Send + Sync {
+pub(in crate::forge::native::providers) trait Prober:
+    Send + Sync
+{
     async fn run(
         &self,
         program: &Path,
@@ -46,11 +48,11 @@ pub(super) trait Prober: Send + Sync {
 }
 
 /// The real process port.
-pub(super) struct SystemProber;
+pub(in crate::forge::native::providers) struct SystemProber;
 
 /// No CLI installed (contract replays: the helper was recorded with an empty PATH).
 #[cfg(test)]
-pub(super) struct NoCli;
+pub(in crate::forge::native::providers) struct NoCli;
 
 #[cfg(test)]
 #[async_trait]
@@ -209,7 +211,7 @@ async fn gitlab(prober: &dyn Prober) -> Value {
 }
 
 /// The full provider list with `own` in `kind`'s place.
-pub(super) async fn list_with(
+pub(in crate::forge::native::providers) async fn list_with(
     prober: &dyn Prober,
     kind: NativeProvider,
     own: Value,
@@ -254,3 +256,56 @@ pub(super) async fn list_with(
 #[cfg(test)]
 #[path = "statuses_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+pub(in crate::forge::native::providers) mod test_support {
+    use super::*;
+
+    pub struct Scripted(pub bool);
+
+    #[async_trait]
+    impl Prober for Scripted {
+        async fn run(
+            &self,
+            program: &Path,
+            _: &[&str],
+            _: &Path,
+            _: &[(&str, &str)],
+            _: usize,
+        ) -> ProbeOutput {
+            if !self.0 {
+                return ProbeOutput::default();
+            }
+            let stdout = match program.file_name().and_then(|s| s.to_str()) {
+                Some("gh") => "gh version 2.42.1\n",
+                Some("glab") => "glab version 1.42.0\n",
+                _ => "origin 1.2.3\n",
+            };
+            ProbeOutput {
+                success: true,
+                stdout: stdout.to_owned(),
+            }
+        }
+        fn resolve(&self, command: &str) -> Option<PathBuf> {
+            self.0.then(|| PathBuf::from(format!("/fake/{command}")))
+        }
+    }
+
+    pub fn assert_list(list: &Value, own_kind: &str, installed: bool) {
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../../../../tests/fixtures/forge-contract/v1-wire/provider-statuses.json"
+        ))
+        .unwrap();
+        let expected = fixture[if installed { "installed" } else { "missing" }]
+            .as_array()
+            .unwrap();
+        let actual = list.as_array().expect("status list");
+        assert_eq!(actual.len(), 7);
+        for (item, reference) in actual.iter().zip(expected) {
+            assert_eq!(item["kind"], reference["kind"]);
+            if item["kind"] != own_kind {
+                assert_eq!(item, reference, "{}", item["kind"]);
+            }
+        }
+    }
+}

@@ -17,7 +17,7 @@ mod markdown_syntax;
 mod patch_paths;
 mod rules;
 pub(super) mod schema;
-mod statuses;
+pub(super) mod statuses;
 
 #[cfg(test)]
 mod backend_tests;
