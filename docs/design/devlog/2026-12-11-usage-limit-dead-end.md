@@ -47,5 +47,6 @@ could not dismiss, retry or send.
 - Reviews: Terra round 1 (1 P1 partial-admission hold, 3 P2), all fixed; round 2 zero P0/P1 (one P2 fixed).
 
 NOT RUN: iOS Simulator evidence (this Mac has no Xcode; run on a Mac with Xcode); full `cargo test -p goat2-host`;
-`cargo check --workspace`. Mobile unit suites `markdownMedia`, `markdownHtml`, `AppSymbol` fail in this worktree
-path with and without the change (environmental, files untouched).
+`cargo check --workspace`. Mobile unit suites `markdownMedia`, `markdownHtml` and `AppSymbol` (files this branch does not touch) fail in
+this worktree; on a base e3500f3a40 checkout under `~/Developer` `AppSymbol` fails too and the markdown suites pass, so
+they depend on the checkout, not on this change.
