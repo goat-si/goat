@@ -228,31 +228,12 @@ pub(crate) async fn mint_peer_workspace_asset(
         .await?
         .ok_or_else(|| command_error(Reason::NotAvailable, "Thread has no workspace folder."))?;
     let canonical = ws.canonical_cwd;
-    let internal = host.files_internal_dir();
     let assets = host.inner.files.assets().clone();
     let thread_id = thread_id.clone();
-    // The file reasons as the Files viewer gives them (a boxed error keeps the closure's Result small).
     tokio::task::spawn_blocking(move || {
-        if crate::assets::is_absolute_media_path(&relative_path) {
-            return assets
-                .mint_thread_media_file(&thread_id, &relative_path)
-                .map_err(|_| {
-                    Box::new(
-                        crate::files::file_io::FileFailure::WorkspacePathOutsideRoot
-                            .to_command_error(),
-                    )
-                });
-        }
-        crate::files::file_io::resolve_asset_file(&canonical, &relative_path, internal.as_deref())
-            .map_err(|failure| Box::new(failure.to_command_error()))?;
         assets
-            .mint(crate::assets::AssetSource::WorkspaceFile {
-                cwd: canonical,
-                relative_path,
-            })
-            .map_err(|_| {
-                Box::new(crate::files::file_io::FileFailure::OperationFailed.to_command_error())
-            })
+            .mint_workspace_asset(&canonical, &relative_path, Some(&thread_id))
+            .map_err(|failure| Box::new(failure.to_command_error()))
     })
     .await
     .map_err(|e| command_error(Reason::Internal, e.to_string()))?
@@ -278,9 +259,18 @@ async fn execute_workspace_panel(
                 })?;
             let service = host.files();
             let internal = host.files_internal_dir();
+            let scope = crate::files::policy::ThreadInternalScope::from_card(
+                thread_id,
+                host.store().card(thread_id).as_ref(),
+            );
             let canonical = ws.canonical_cwd;
             let listing = tokio::task::spawn_blocking(move || {
-                service.list_excluding(&canonical, &directory_path, internal.as_deref())
+                service.list_excluding_with_scope(
+                    &canonical,
+                    &directory_path,
+                    internal.as_deref(),
+                    Some(&scope),
+                )
             })
             .await
             .map_err(|e| command_error(Reason::Internal, e.to_string()))?
@@ -321,13 +311,18 @@ async fn execute_workspace_panel(
                 })?;
             let canonical = ws.canonical_cwd;
             let internal = host.files_internal_dir();
+            let scope = crate::files::policy::ThreadInternalScope::from_card(
+                thread_id,
+                host.store().card(thread_id).as_ref(),
+            );
             let file = tokio::task::spawn_blocking(move || {
-                crate::files::file_io::read(
+                crate::files::file_io::read_with_scope(
                     &canonical,
                     &relative_path,
                     allow_missing.unwrap_or(false),
                     range,
                     internal.as_deref(),
+                    Some(&scope),
                     budget,
                 )
             })

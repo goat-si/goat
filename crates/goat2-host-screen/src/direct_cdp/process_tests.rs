@@ -24,6 +24,7 @@ fn launch_args_force_the_proxy_and_turn_local_dns_off() {
         "--remote-debugging-address=127.0.0.1",
         "--user-data-dir=/p",
         "--disable-breakpad",
+        "--block-new-web-contents",
         "--proxy-server=socks5://127.0.0.1:9",
         "--proxy-bypass-list=<-loopback>",
         "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
@@ -99,6 +100,9 @@ fn group_members(pgid: u32) -> usize {
 
 /// Real browser smoke: the browser answers Browser.getVersion and leave zero processes
 /// behind after shutdown and after a plain drop. Skips (with a note) where no browser exists.
+/// The sandbox follows the host's switch ([sandbox_disabled]), as the direct port's launches do:
+/// a machine whose kernel refuses Chromium's sandbox (Ubuntu 23.10+ AppArmor user-namespace rule,
+/// the lidge CI runners) sets GOAT2_BROWSER_HELPER_SANDBOX=0 there and here alike.
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn real_browser_launches_answers_and_leaves_no_orphans() {
@@ -106,13 +110,16 @@ async fn real_browser_launches_answers_and_leaves_no_orphans() {
         eprintln!("NOT RUN: no Chromium on this machine");
         return;
     };
+    let host_spec = LaunchSpec {
+        sandbox: !sandbox_disabled(&|key| std::env::var_os(key)),
+        ..spec(executable)
+    };
     {
         for graceful in [true, false] {
             let deadline = Instant::now() + Duration::from_secs(30);
-            let (process, connection, _events) =
-                BrowserProcess::launch(&spec(executable.clone()), deadline)
-                    .await
-                    .unwrap_or_else(|e| panic!("{e}"));
+            let (process, connection, _events) = BrowserProcess::launch(&host_spec, deadline)
+                .await
+                .unwrap_or_else(|e| panic!("{e}"));
             let version = connection
                 .call(None, "Browser.getVersion", json!({}), deadline)
                 .await

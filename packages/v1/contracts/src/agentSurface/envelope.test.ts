@@ -3,7 +3,6 @@ import * as Schema from "effect/Schema";
 
 import { OrchestratorMcpFailure } from "../orchestratorMcpFailure.ts";
 import { SecretRequestError } from "../secretRequest.ts";
-import { WorktreeMcpFailure } from "../worktreeMcp.ts";
 import {
   AgentSurfaceResult,
   type CallContext,
@@ -17,7 +16,6 @@ import {
 const isResult = Schema.is(AgentSurfaceResult);
 const encodeOrchestratorFailure = Schema.encodeSync(OrchestratorMcpFailure);
 const encodeSecretError = Schema.encodeSync(SecretRequestError);
-const encodeWorktreeFailure = Schema.encodeSync(WorktreeMcpFailure);
 
 const read: CallContext = { effect: "read" };
 const write: CallContext = { effect: "write" };
@@ -112,9 +110,7 @@ describe("fromToolResult", () => {
     });
     expect(
       failed(
-        encodeWorktreeFailure(
-          new WorktreeMcpFailure({ code: "handoff_in_progress", message: "busy" }),
-        ),
+        { _tag: "WorktreeMcpFailure", code: "handoff_in_progress", message: "busy" },
         write,
       ).code,
     ).toBe("conflict");

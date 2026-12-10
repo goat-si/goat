@@ -152,6 +152,10 @@
       "types": "./src/shared/mediaPreview.ts",
       "import": "./src/shared/mediaPreview.ts"
     },
+    "./media-path": {
+      "types": "./src/mediaPath.ts",
+      "import": "./src/mediaPath.ts"
+    },
     "./image-mime": {
       "types": "./src/shared/image.ts",
       "import": "./src/shared/image.ts"
@@ -159,6 +163,10 @@
     "./video-mime": {
       "types": "./src/shared/video.ts",
       "import": "./src/shared/video.ts"
+    },
+    "./motion": {
+      "types": "./src/motion/index.ts",
+      "import": "./src/motion/index.ts"
     },
     "./testing/embeddedScriptTokens": {
       "types": "./src/testing/embeddedScriptTokensScenario.ts",

@@ -52,6 +52,18 @@ fn send(tx: &Tx, frame: HostFrame) {
     }
 }
 
+fn thread_internal_scope(
+    host: &dyn WsHost,
+    thread_id: Option<&ThreadId>,
+) -> Option<super::policy::ThreadInternalScope> {
+    let tid = thread_id?;
+    let card = host.store().card(tid);
+    Some(super::policy::ThreadInternalScope::from_card(
+        tid,
+        card.as_ref(),
+    ))
+}
+
 /// Enforces fail-closed thread worktree resolution (commit 6f7dd55) for thread-scoped workspace
 /// reads so a preparing, failed, or missing worktree thread never reads or mints assets from the
 /// project's main checkout. Blocking: run inside `spawn_blocking`.
@@ -142,8 +154,14 @@ pub(crate) fn handle(
             tokio::spawn(async move {
                 let listed = tokio::task::spawn_blocking(move || {
                     check_thread_read_cwd(host.as_ref(), thread_id.as_ref(), &cwd)?;
+                    let scope = thread_internal_scope(host.as_ref(), thread_id.as_ref());
                     service
-                        .list_excluding(&cwd, &directory_path, internal.as_deref())
+                        .list_excluding_with_scope(
+                            &cwd,
+                            &directory_path,
+                            internal.as_deref(),
+                            scope.as_ref(),
+                        )
                         .map_err(|e| Box::new(e.to_command_error()))
                 })
                 .await;
@@ -201,12 +219,14 @@ pub(crate) fn handle(
                 };
                 let read = tokio::task::spawn_blocking(move || {
                     check_thread_read_cwd(host.as_ref(), thread_id.as_ref(), cwd.as_str())?;
-                    super::file_io::read(
+                    let scope = thread_internal_scope(host.as_ref(), thread_id.as_ref());
+                    super::file_io::read_with_scope(
                         cwd.as_str(),
                         &relative_path,
                         allow_missing.unwrap_or(false),
                         range,
                         internal.as_deref(),
+                        scope.as_ref(),
                         budget,
                     )
                     .map_err(|failure| Box::new(failure.to_command_error()))
@@ -263,43 +283,11 @@ pub(crate) fn handle(
                     );
                     return;
                 };
-                let internal = host.files_internal_dir();
                 let minted = tokio::task::spawn_blocking(move || {
                     check_thread_read_cwd(host.as_ref(), thread_id.as_ref(), cwd.as_str())?;
-                    if crate::assets::is_absolute_media_path(&relative_path) {
-                        let tid = thread_id.ok_or_else(|| {
-                            Box::new(
-                                super::file_io::FileFailure::WorkspacePathOutsideRoot
-                                    .to_command_error(),
-                            )
-                        })?;
-                        return assets
-                            .mint_thread_media_file(&tid, &relative_path)
-                            .map_err(|_| {
-                                Box::new(
-                                    super::file_io::FileFailure::WorkspacePathOutsideRoot
-                                        .to_command_error(),
-                                )
-                            });
-                    }
-                    // Resolved here for the v1 reason a refusal carries; mint resolves again with the
-                    // same rules but keeps only "outside", so both checks stay.
-                    super::file_io::resolve_asset_file(
-                        cwd.as_str(),
-                        &relative_path,
-                        internal.as_deref(),
-                    )
-                    .map_err(|failure| Box::new(failure.to_command_error()))?;
                     assets
-                        .mint(crate::assets::AssetSource::WorkspaceFile {
-                            cwd: cwd.as_str().to_owned(),
-                            relative_path,
-                        })
-                        .map_err(|_| {
-                            Box::new(
-                                super::file_io::FileFailure::OperationFailed.to_command_error(),
-                            )
-                        })
+                        .mint_workspace_asset(cwd.as_str(), &relative_path, thread_id.as_ref())
+                        .map_err(|failure| Box::new(failure.to_command_error()))
                 })
                 .await;
                 send(

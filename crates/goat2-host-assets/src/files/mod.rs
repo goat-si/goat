@@ -11,6 +11,7 @@ pub mod git_status;
 pub mod ignore_rules;
 pub mod list;
 pub mod paths;
+pub mod policy;
 pub mod search;
 pub mod watch;
 
@@ -69,6 +70,16 @@ impl FilesService {
         internal: Option<&std::path::Path>,
     ) -> Result<goat2_contracts::WorkspaceListing, FilesError> {
         list::list_excluding(&self.ignore, cwd, directory_path, internal)
+    }
+
+    pub fn list_excluding_with_scope(
+        &self,
+        cwd: &str,
+        directory_path: &str,
+        internal: Option<&std::path::Path>,
+        scope: Option<&policy::ThreadInternalScope>,
+    ) -> Result<goat2_contracts::WorkspaceListing, FilesError> {
+        list::list_excluding_with_scope(&self.ignore, cwd, directory_path, internal, scope)
     }
 
     /// The workspace's changed paths for the tree's colours: see [git_status::git_status].

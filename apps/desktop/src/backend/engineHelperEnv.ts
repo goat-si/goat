@@ -1,11 +1,7 @@
 // The SDK engine helper (lane P2-S, apps/engine-helper: Cursor, OpenCode, Muse, and the Slack sidecars)
 // ships in the packaged app as Contents/Resources/engine-helper/{package.json,dist,node_modules}, SDKs
 // unbundled. The host starts one helper per thread on the Node the app ships beside it
-// (helperNodeRuntime.ts), so the app's binary never runs as Node for it. A bundle without that runtime
-// falls back to the app's own Electron binary as Node, the way GOAT v1 runs its server (v1
-// apps/desktop/src/backend/DesktopBackendConfiguration.ts: process.execPath with ELECTRON_RUN_AS_NODE);
-// then the host sets ELECTRON_RUN_AS_NODE on the helper child only (GOAT2_ENGINE_HELPER_RUN_AS_NODE,
-// goat2-engine-sdk HelperLaunch::from_env) and the RunAsNode fuse has to stay on.
+// (helperNodeRuntime.ts), so the app's binary never runs as Node for it. A missing runtime fails closed.
 import { join } from "node:path";
 
 import { bundledHelperNodePath } from "./helperNodeRuntime.ts";
@@ -39,14 +35,10 @@ export function applyEngineHelperEnv(env: NodeJS.ProcessEnv, location: EngineHel
   for (const name of ENGINE_HELPER_ENV_NAMES) delete env[name];
   const entry = join(location.resourcesPath, "engine-helper", "dist", "main.js");
   if (!location.exists(entry)) return null;
-  env.GOAT2_ENGINE_HELPER_ENTRY = entry;
   const node = bundledHelperNodePath(location.resourcesPath, location.platform);
-  if (location.exists(node)) {
-    env.GOAT2_ENGINE_HELPER_NODE = node;
-  } else {
-    env.GOAT2_ENGINE_HELPER_NODE = location.execPath;
-    env.GOAT2_ENGINE_HELPER_RUN_AS_NODE = "1";
-  }
+  if (!location.exists(node)) throw new Error(`Bundled Node runtime is missing: ${node}`);
+  env.GOAT2_ENGINE_HELPER_ENTRY = entry;
+  env.GOAT2_ENGINE_HELPER_NODE = node;
   return entry;
 }
 

@@ -77,6 +77,10 @@ pub(crate) fn launch_args(spec: &LaunchSpec, profile_dir: &Path) -> Vec<std::ffi
         "--hide-scrollbars".into(),
         "--disable-dev-shm-usage".into(),
         "--disable-gpu".into(),
+        // Headless window.open makes no target: a popup paused for the guard blocks its opener's
+        // renderer in chrome-headless-shell, and closing it never completes. The guard still
+        // closes any popup a browser without this switch makes.
+        "--block-new-web-contents".into(),
         format!("--proxy-server={}", spec.proxy_url).into(),
         "--proxy-bypass-list=<-loopback>".into(),
         "--force-webrtc-ip-handling-policy=disable_non_proxied_udp".into(),
@@ -165,14 +169,14 @@ impl std::fmt::Debug for BrowserProcess {
 fn new_profile_dir() -> std::io::Result<PathBuf> {
     use rand::RngCore;
     let dir = std::env::temp_dir().join(format!("goat2-cdp-{:016x}", rand::rng().next_u64()));
-    let builder = std::fs::DirBuilder::new();
+    // Only Unix narrows the mode; elsewhere the builder is used as made.
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
-    let builder = {
+    {
         use std::os::unix::fs::DirBuilderExt;
-        let mut builder = builder;
         builder.mode(0o700);
-        builder
-    };
+    }
     builder.create(&dir)?;
     Ok(dir)
 }

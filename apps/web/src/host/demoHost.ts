@@ -44,6 +44,18 @@ export function createDemoHost(params: URLSearchParams, fakeScene: string | null
   const fake = new FakeHost(world, { connect: scene === "12P-1" || scene === "1N65-1" ? "never" : "open", latency, now: () => (frozen && scene !== "composer-attachments" ? DEMO_NOW : new Date()).toISOString() });
   if (scene === "composer-attachments") fake.enableComposerAttachments();
   if (scene === "disk-usage") fake.enableDiskUsageScene();
+  if (scene === "pr-watch") {
+    // The billing thread with an open pull request linked: the ≡ details card's PR popover offers Watch for changes.
+    const pr = world.forgePullRequests?.items.find((item) => item.state === "open");
+    if (pr) fake.linkDemoPullRequest("t-billing", pr);
+  }
+  if (scene === "storage-measure") {
+    // Settings > Storage > GOAT folders (measure_storage): free space plus a measurement of the host's own folders.
+    fake.setDiskUsageSceneLevel("ok");
+    const gib = 1024 ** 3;
+    const categories = { threads: Math.round(2.4 * gib), worktrees: Math.round(11.8 * gib), assets: Math.round(0.6 * gib), logs: 210 * 1024 ** 2, index: 96 * 1024 ** 2, voice_models: Math.round(1.5 * gib), caches: 340 * 1024 ** 2 };
+    fake.serveStorageMeasurement({ status: "complete", categories, threads: {}, totalBytes: Object.values(categories).reduce((a, b) => a + b, 0), recoverableBytes: null });
+  }
   if (scene === "usage-fleet-offline") {
     // P3-2: the host's fleet usage feed keeps an offline machine's last readings on the Usage page. Usage ages its
     // readings by the real clock, so they are stamped from it too.

@@ -73,7 +73,9 @@ type HostError = { readonly code?: string; readonly reason?: string; readonly me
 const failureOf = (error: HostError): ProjectFileFailure => {
   if (error?.reason && FAILURES.has(error.reason)) return error.reason as ProjectFileFailure;
   if (error?.reason === "not_a_file" || error?.reason === "is_directory") return "path_not_file";
-  if (error?.reason === "outside_workspace") return "workspace_path_outside_root";
+  if (error?.reason === "outside_workspace" || error?.reason === "sensitive_path_blocked") {
+    return "workspace_path_outside_root";
+  }
   if (
     (error?.code === "not_found" || error?.reason === "not_found") &&
     error?.reason !== "thread_not_found"
@@ -94,6 +96,7 @@ const FILE_ERROR_REASONS = new Set([
   "not_a_file",
   "is_directory",
   "outside_workspace",
+  "sensitive_path_blocked",
 ]);
 
 function connected(): HostClient {
