@@ -17,6 +17,7 @@
   "mux.pane.zoomed": "Agrandi ({index}/{total}) · {shortcut}",
   "mux.quickTerminal.failed": "Impossible d’ouvrir un terminal.",
   "mux.quickTerminal.label": "Nouveau terminal",
+  "mux.quickTerminal.newChat": "Nouveau terminal dans ce nouveau chat",
   "mux.quickTerminal.unavailable": "Ouvrez d’abord une discussion : les terminaux s’exécutent dans son dossier.",
   "mux.spaces.cap": "GOAT garde au plus 8 Spaces.",
   "mux.spaces.capAction": "Dissoudre le Space le plus ancien et diviser",

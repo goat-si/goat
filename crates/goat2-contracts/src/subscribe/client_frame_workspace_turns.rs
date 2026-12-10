@@ -122,7 +122,7 @@ macro_rules! client_frame_workspace_turns {
                 #[schemars(length(min = 1, max = 256))]
                 client_request_id: String,
                 cwd: crate::ProjectText,
-                #[schemars(length(min = 1, max = 512), regex(pattern = r"^[^\x00]*$"))]
+                #[schemars(length(min = 1, max = 4096), regex(pattern = r"^[^\x00]*$"))]
                 relative_path: String,
                 /// An absent file answers `exists: false` with empty contents instead of a refusal.
                 #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -186,7 +186,7 @@ macro_rules! client_frame_workspace_turns {
                 #[ts(optional)]
                 #[schemars(with = "ClosedMachineRef")]
                 machine: Option<crate::MachineRef>,
-                #[schemars(length(min = 1, max = 512), regex(pattern = r"^[^\x00]*$"))]
+                #[schemars(length(min = 1, max = 4096), regex(pattern = r"^[^\x00]*$"))]
                 relative_path: String,
                 contents: String,
                 #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -246,7 +246,7 @@ macro_rules! client_frame_workspace_turns {
                 #[schemars(length(min = 1, max = 256))]
                 client_request_id: String,
                 cwd: crate::ProjectText,
-                #[schemars(length(min = 1, max = 512), regex(pattern = r"^[^\x00]*$"))]
+                #[schemars(length(min = 1, max = 4096), regex(pattern = r"^[^\x00]*$"))]
                 relative_path: String,
                 #[serde(
                     default,

@@ -5,8 +5,8 @@
 /** The Pen service origin requests to the host are made against (hostedPenTransport.ts PEN_SERVICE_HTTP_ORIGIN). */
 export const HOSTED_HTTP_ORIGIN = "http://goat2.pen";
 
-/** Maximum asset payload buffered into a browser Blob URL over the hosted Pen tunnel (50 MiB). */
-export const HOSTED_ASSET_MAX_BYTES = 50 * 1024 * 1024;
+/** Maximum asset payload buffered into a browser Blob URL over the hosted Pen tunnel (64 MiB). */
+export const HOSTED_ASSET_MAX_BYTES = 64 * 1024 * 1024;
 
 /** Bounded blob LRU size (> combined upper cache capacities: assetUrls 256 + longLived 200 + surfaceIcons 256 = 712). */
 const MAX_HOSTED_ASSET_BLOBS = 768;
@@ -144,7 +144,7 @@ export function hostedHttp(): HostedHttp | null {
   return fetcher === null ? null : { fetch: fetcher, base: HOSTED_HTTP_ORIGIN };
 }
 
-/** HTTP to the connected host for larger media/asset payloads (up to 50 MiB), falling back to `hostedHttp()`. */
+/** HTTP to the connected host for larger media/asset payloads (up to 64 MiB), falling back to `hostedHttp()`. */
 export function hostedAssetHttp(): HostedHttp | null {
   const fetcher = assetSource?.() ?? source?.() ?? null;
   return fetcher === null ? null : { fetch: fetcher, base: HOSTED_HTTP_ORIGIN };
@@ -183,7 +183,7 @@ export function parseSafeHostedBlobMime(rawContentType: string | null | undefine
 /**
  * Fetches a host-minted `/api/assets/...` path over the open Pen E2EE session and returns a same-origin `blob:` URL
  * backed by a bounded LRU cache. Fails closed (`null`) when disconnected, on unsafe MIME types (e.g. HTML/SVG),
- * oversized payloads (> 50 MiB), or when the hosted session epoch changes mid-flight.
+ * oversized payloads (> 64 MiB), or when the hosted session epoch changes mid-flight.
  */
 export async function fetchHostedAssetBlobUrl(relativeUrl: string): Promise<string | null> {
   const normalizedPath = normalizeHostedAssetPath(relativeUrl);

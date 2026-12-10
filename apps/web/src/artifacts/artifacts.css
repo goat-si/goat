@@ -122,7 +122,40 @@
   opacity: 0.6;
 }
 
-:is(.artifact-segment, .artifact-restore, .artifact-version-picker select):focus-visible {
+/* Pin is a neutral secondary control: ink text on the well, pressed state shown by a filled surface. */
+.artifact-pin {
+  align-items: center;
+  background: transparent;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  color: var(--fg-secondary);
+  cursor: pointer;
+  display: inline-flex;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  gap: 5px;
+  height: 26px;
+  padding: 0 9px;
+  transition: background-color 90ms ease-out, color 90ms ease-out;
+}
+
+.artifact-pin[aria-pressed="true"] {
+  background: var(--surface-row-selected);
+  color: var(--fg-primary);
+}
+
+.artifact-pin:hover:not(:disabled) {
+  color: var(--fg-primary);
+  transition-duration: 0ms;
+}
+
+.artifact-pin:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+:is(.artifact-segment, .artifact-restore, .artifact-pin, .artifact-version-picker select):focus-visible {
   outline: 2px solid var(--goat2-focus-ring);
   outline-offset: 2px;
 }
