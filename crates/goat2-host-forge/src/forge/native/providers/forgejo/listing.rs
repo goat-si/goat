@@ -204,6 +204,53 @@ mod tests {
     use crate::secrets::SecretValue;
 
     #[tokio::test]
+    async fn regular_list_matches_recorded_helper_contract() {
+        use crate::forge::native::replay::{ContractFixture, run_contract};
+        for recorded in [
+            include_str!("fixture-list-all.json"),
+            include_str!("fixture-list-cursor.json"),
+        ] {
+            let fixture = ContractFixture::parse(recorded).unwrap();
+            run_contract(&fixture, "fixture-token", |target| async move {
+                let provider = ForgejoProvider::new(
+                    ClientPool::new(ForgeHttpConfig::default()).with_transport(&target.origin),
+                );
+                let call = Call {
+                    cwd: "/repo".into(),
+                    host: "forgejo.example".into(),
+                    repository: "acme/web".into(),
+                    origin: "https://forgejo.example".into(),
+                    token: target.token,
+                    identity: None,
+                    fence: None,
+                    clock: Clock::fixed("2026-01-01T00:00:00.000Z"),
+                };
+                let request = PullRequestListRef {
+                    cwd: call.cwd.clone().into(),
+                    host: call.host.clone(),
+                    repository: call.repository.clone(),
+                    query: None,
+                    author: None,
+                    draft: None,
+                    review: None,
+                    checks: None,
+                    labels: None,
+                    state: PullRequestListState::Open,
+                    involvement: PullRequestInvolvement::All,
+                    limit: u8::try_from(target.params["limit"].as_u64().unwrap()).unwrap(),
+                    cursor: target
+                        .params
+                        .get("cursor")
+                        .map(|v| serde_json::from_value(v.clone()).unwrap()),
+                };
+                provider.list_reads(&call, &request, "fixture-scope").await
+            })
+            .await
+            .unwrap();
+        }
+    }
+
+    #[tokio::test]
     async fn branch_discovery_replays_filtered_request_and_maps_row() {
         let pull = json!({"number":7,"title":"work","body":null,"html_url":"https://example.test/o/r/pulls/7","user":null,"state":"open","merged":false,"head":{"ref":"topic","sha":"head","repo":{"full_name":"o/r"}},"base":{"ref":"main","sha":"base","repo":{"full_name":"o/r"}},"created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z","closed_at":null,"merged_at":null,"labels":null});
         let server = ReplayServer::start(vec![Exchange::new("GET", "/api/v1/repos/o/r/pulls?state=open&sort=recentupdate&limit=50&head=topic&page=1", 200).expect_header("authorization", "token fixture-token").json(json!([pull]))], "fixture-token").await;
