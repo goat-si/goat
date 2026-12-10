@@ -1,10 +1,526 @@
-//! Wait ops (being built; answers unsupported_op until it lands).
+//! verify_state and wait_for (parity with apps/browser-helper/src/conditions.ts and tabWait.ts).
+//!
+//! A CSS-selector or text condition waits inside the page (MutationObserver + animation frame in the
+//! isolated world) instead of polling observe(); role selectors, refs, points and state checks keep the
+//! observe() poll. A text needle that overlaps a value the masking knows (a cookie, a masked field)
+//! never gets an in-page answer: it stays on observe()'s masked path. wait_for_function is not served
+//! by the headless helper either (unsupported_op).
 
-use super::outcome::refused;
+use super::ops_input::{Target, parse_role_selector, parse_target};
+use super::outcome::{ok_value, refused};
+use super::scripts::{self, PageWaitArgs};
 use super::tab::TabHandle;
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
+use std::time::Duration;
+use tokio::time::Instant;
 
-pub(crate) async fn run(handle: &TabHandle, op: &str, request: &Map<String, Value>) -> Value {
-    let _ = (handle, op, request);
-    refused("unsupported_op")
+const STATUS_POLL_MS: u64 = 50;
+const MAX_IN_PAGE_FAILURES: u32 = 20;
+const MIN_SECRET_CHARS: usize = 4;
+const LOAD_STATES: &[&str] = &[
+    "idle",
+    "loading",
+    "loaded",
+    "failed",
+    "load",
+    "domContentLoaded",
+    "networkIdle",
+];
+
+/// A parsed verify_state / wait_for condition (conditions.ts parseCondition).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct Condition {
+    pub(crate) text: Option<String>,
+    pub(crate) url_includes: Option<String>,
+    pub(crate) url_glob: Option<String>,
+    pub(crate) load_state: Option<String>,
+    pub(crate) target: Option<Target>,
+    pub(crate) enabled: Option<bool>,
+    pub(crate) checked: Option<bool>,
+    pub(crate) selected: Option<bool>,
+    pub(crate) state: Option<String>,
 }
+
+pub(crate) fn parse_condition(raw: Option<&Value>) -> Option<Condition> {
+    let obj = raw?.as_object()?;
+    let string = |k: &str| -> Option<Option<String>> {
+        match obj.get(k) {
+            None => Some(None),
+            Some(Value::String(s)) => Some(Some(s.clone())),
+            Some(_) => None,
+        }
+    };
+    let boolean = |k: &str| -> Option<Option<bool>> {
+        match obj.get(k) {
+            None => Some(None),
+            Some(Value::Bool(b)) => Some(Some(*b)),
+            Some(_) => None,
+        }
+    };
+    let load_state = string("loadState")?;
+    if load_state
+        .as_deref()
+        .is_some_and(|s| !LOAD_STATES.contains(&s))
+    {
+        return None;
+    }
+    let target = match obj.get("target") {
+        None => None,
+        Some(raw) => Some(parse_target(Some(raw))?),
+    };
+    Some(Condition {
+        text: string("text")?,
+        url_includes: string("urlIncludes")?,
+        url_glob: string("urlGlob")?,
+        load_state,
+        target,
+        enabled: boolean("enabled")?,
+        checked: boolean("checked")?,
+        selected: boolean("selected")?,
+        state: string("state")?,
+    })
+}
+
+/// `*` and `?` glob over the whole value (conditions.ts globMatches).
+pub(crate) fn glob_matches(pattern: &str, value: &str) -> bool {
+    let (p, v): (Vec<char>, Vec<char>) = (pattern.chars().collect(), value.chars().collect());
+    let (mut pi, mut vi, mut star, mut mark) = (0, 0, None, 0);
+    while vi < v.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == v[vi]) {
+            pi += 1;
+            vi += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star = Some(pi);
+            mark = vi;
+            pi += 1;
+        } else if let Some(s) = star {
+            pi = s + 1;
+            mark += 1;
+            vi = mark;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
+fn load_state_met(nav_phase: &str, expected: &str) -> bool {
+    match expected {
+        "load" | "domContentLoaded" | "networkIdle" => nav_phase == "loaded",
+        other => nav_phase == other,
+    }
+}
+
+/// Whether a text needle overlaps a known secret (pageWitness.ts textOverlapsSecret); an unreadable
+/// secret list counts as an overlap.
+pub(crate) fn text_overlaps_secret(needle: &str, secrets: Option<&[String]>) -> bool {
+    let squash = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let wanted = squash(needle);
+    if wanted.is_empty() {
+        return false;
+    }
+    let Some(secrets) = secrets else { return true };
+    if super::redact::redact_observed_text(&wanted) != wanted {
+        return true;
+    }
+    secrets.iter().any(|raw| {
+        let value = squash(raw);
+        value.chars().count() >= MIN_SECRET_CHARS
+            && (wanted.contains(&value) || value.contains(&wanted))
+    })
+}
+
+/// The status part of a checked condition.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Checked {
+    pub(crate) met: bool,
+    pub(crate) url: String,
+    pub(crate) title: String,
+    pub(crate) nav_phase: String,
+}
+
+/// conditions.ts evaluateCondition over a status and an optional observation.
+pub(crate) fn evaluate_condition(
+    status: (&str, &str, &str),
+    condition: &Condition,
+    observation: Option<&Value>,
+    selector_node: Option<u64>,
+) -> Checked {
+    let (url, title, nav_phase) = status;
+    let mut met = condition
+        .load_state
+        .as_deref()
+        .is_none_or(|s| load_state_met(nav_phase, s));
+    met = met
+        && condition
+            .url_includes
+            .as_deref()
+            .is_none_or(|u| url.contains(u));
+    met = met
+        && condition
+            .url_glob
+            .as_deref()
+            .is_none_or(|g| glob_matches(g, url));
+    let elements: Vec<&Value> = observation
+        .and_then(|o| o["elements"].as_array())
+        .map(|a| a.iter().collect())
+        .unwrap_or_default();
+    if met && let (Some(needle), Some(obs)) = (&condition.text, observation) {
+        let in_title = obs["title"]
+            .as_str()
+            .is_some_and(|t| t.contains(needle.as_str()));
+        let in_elements = elements.iter().any(|e| {
+            e["text"]
+                .as_str()
+                .is_some_and(|t| t.contains(needle.as_str()))
+                || e["name"]
+                    .as_str()
+                    .is_some_and(|t| t.contains(needle.as_str()))
+        });
+        met = in_title || in_elements;
+    }
+    if met && let (Some(target), Some(_)) = (&condition.target, observation) {
+        let element = match target {
+            Target::Ref(id) => elements
+                .iter()
+                .find(|e| e["backendNodeId"].as_u64() == Some(*id))
+                .copied(),
+            Target::Selector(s) => match parse_role_selector(s) {
+                Some((role, name)) => elements
+                    .iter()
+                    .find(|e| {
+                        e["role"].as_str().map(str::to_ascii_lowercase).as_deref()
+                            == Some(role.as_str())
+                            && name.as_ref().is_none_or(|n| {
+                                e["name"].as_str() == Some(n.as_str())
+                                    || e["text"].as_str() == Some(n.as_str())
+                            })
+                    })
+                    .copied(),
+                None => selector_node.and_then(|id| {
+                    elements
+                        .iter()
+                        .find(|e| e["backendNodeId"].as_u64() == Some(id))
+                        .copied()
+                }),
+            },
+            Target::Point(x, y) => elements
+                .iter()
+                .find(|e| {
+                    let b = &e["bounds"];
+                    match (
+                        b["x"].as_f64(),
+                        b["y"].as_f64(),
+                        b["width"].as_f64(),
+                        b["height"].as_f64(),
+                    ) {
+                        (Some(bx), Some(by), Some(w), Some(h)) => {
+                            *x >= bx && *x <= bx + w && *y >= by && *y <= by + h
+                        }
+                        _ => false,
+                    }
+                })
+                .copied(),
+        };
+        met = match element {
+            None => matches!(condition.state.as_deref(), Some("hidden" | "detached")),
+            Some(el) => {
+                let states: Vec<&str> = el["states"]
+                    .as_array()
+                    .map(|a| a.iter().filter_map(Value::as_str).collect())
+                    .unwrap_or_default();
+                let has = |s: &str| states.contains(&s);
+                let mut ok = condition
+                    .enabled
+                    .is_none_or(|want| has("disabled") != want);
+                if ok && let Some(want) = condition.checked {
+                    let checked = el["field"]["checked"]
+                        .as_bool()
+                        .unwrap_or_else(|| has("checked"));
+                    ok = checked == want;
+                }
+                ok = ok
+                    && condition
+                        .selected
+                        .is_none_or(|want| has("selected") == want);
+                if ok && let Some(state) = condition.state.as_deref() {
+                    ok = match state {
+                        "visible" => !has("offscreen") && !has("occluded"),
+                        "hidden" => has("offscreen") || has("occluded"),
+                        "detached" => false,
+                        "attached" => true,
+                        other => has(other),
+                    };
+                }
+                ok
+            }
+        };
+    }
+    Checked {
+        met,
+        url: url.to_owned(),
+        title: title.to_owned(),
+        nav_phase: nav_phase.to_owned(),
+    }
+}
+
+fn status_of(handle: &TabHandle) -> Option<(String, String, String)> {
+    handle.with_tab(|t| {
+        (
+            super::redact::redact_url(&t.url),
+            super::redact::redact_observed_text(&t.title),
+            t.nav_phase.to_owned(),
+        )
+    })
+}
+
+async fn status_check(handle: &TabHandle, condition: &Condition) -> Option<Checked> {
+    let (url, title, phase) = status_of(handle)?;
+    let status_only = Condition {
+        load_state: condition.load_state.clone(),
+        url_includes: condition.url_includes.clone(),
+        url_glob: condition.url_glob.clone(),
+        ..Default::default()
+    };
+    Some(evaluate_condition(
+        (&url, &title, &phase),
+        &status_only,
+        None,
+        None,
+    ))
+}
+
+async fn check_full(handle: &TabHandle, condition: &Condition) -> Option<Checked> {
+    let (url, title, phase) = status_of(handle)?;
+    let needs_observe = condition.text.is_some() || condition.target.is_some();
+    let mut observation = None;
+    let mut selector_node = None;
+    if needs_observe {
+        let limits = super::redact::lower_limits(None);
+        observation = Some(
+            super::ops::observe_value(handle, &limits, None)
+                .await
+                .ok()?
+                .0,
+        );
+        if let Some(Target::Selector(s)) = &condition.target
+            && parse_role_selector(s).is_none()
+        {
+            selector_node = handle
+                .call_world(scripts::QUERY_SELECTOR_FN, &[json!(s)])
+                .await
+                .ok()
+                .and_then(|v| v.as_u64());
+        }
+    }
+    Some(evaluate_condition(
+        (&url, &title, &phase),
+        condition,
+        observation.as_ref(),
+        selector_node,
+    ))
+}
+
+fn in_page_args(condition: &Condition) -> Option<PageWaitArgs> {
+    let selector = match &condition.target {
+        None => None,
+        Some(Target::Selector(s)) if parse_role_selector(s).is_none() => Some(s.clone()),
+        Some(_) => return None,
+    };
+    if selector.is_none() && condition.text.is_none() {
+        return None;
+    }
+    let has_target = selector.is_some();
+    Some(PageWaitArgs {
+        selector,
+        text: condition.text.clone(),
+        state: condition.state.clone().filter(|_| has_target),
+        enabled: condition.enabled.filter(|_| has_target),
+        checked: condition.checked.filter(|_| has_target),
+        selected: condition.selected.filter(|_| has_target),
+        timeout_ms: 0,
+    })
+}
+
+fn met_value(checked: &Checked, elapsed: Duration) -> Value {
+    ok_value(
+        json!({"status": "met", "met": true, "url": checked.url, "title": checked.title, "navPhase": checked.nav_phase, "elapsedMs": elapsed.as_millis() as u64}),
+        false,
+    )
+}
+
+fn timeout_value(
+    checked: &Checked,
+    elapsed: Duration,
+    diag: Option<&scripts::PageWaitResult>,
+) -> Value {
+    let mut value = json!({"status": "timeout", "met": false, "url": checked.url, "title": checked.title, "navPhase": checked.nav_phase, "elapsedMs": elapsed.as_millis() as u64});
+    if let Some(diag) = diag {
+        if let Some(reason) = &diag.reason {
+            value["reason"] = json!(reason);
+        }
+        if let Some(matched) = diag.selector_matched {
+            value["selectorMatched"] = json!(matched);
+        }
+    }
+    ok_value(value, false)
+}
+
+async fn wait_for(handle: &TabHandle, condition: &Condition, timeout_ms: Option<u64>) -> Value {
+    let started = Instant::now();
+    let budget = Duration::from_millis(
+        timeout_ms
+            .unwrap_or(scripts::DEFAULT_WAIT_FOR_MS)
+            .min(scripts::MAX_PAGE_WAIT_MS),
+    );
+    let until = (started + budget).min(handle.deadline);
+    let left = || until.saturating_duration_since(Instant::now());
+    let expired = || Instant::now() >= handle.deadline;
+    if let Some(Target::Selector(s)) = &condition.target
+        && scripts::wait_selector_reads_attribute_text(s)
+    {
+        return refused("params_not_allowed");
+    }
+    let args = in_page_args(condition);
+    let text_fenced = |known: Option<Vec<String>>| {
+        args.as_ref()
+            .and_then(|a| a.text.as_deref())
+            .is_some_and(|t| text_overlaps_secret(t, known.as_deref()))
+    };
+    if let Some(args) = args.clone()
+        && !text_fenced(super::ops::known_secrets(handle).await)
+    {
+        let mut diag = None;
+        let mut failures = 0;
+        let mut first = true;
+        while first || !left().is_zero() {
+            first = false;
+            if expired() {
+                return refused("expired");
+            }
+            let Some(status) = status_check(handle, condition).await else {
+                return refused("tab_closed");
+            };
+            if !status.met {
+                if left().is_zero() {
+                    break;
+                }
+                tokio::time::sleep(left().min(Duration::from_millis(STATUS_POLL_MS))).await;
+                continue;
+            }
+            let mut call = args.clone();
+            call.timeout_ms = left().as_millis() as u64;
+            let call_args = [serde_json::to_value(&call).unwrap_or(Value::Null)];
+            let wait = handle.call_world(scripts::PAGE_WAIT_FN, &call_args);
+            let res = tokio::time::timeout(left() + Duration::from_millis(100), wait)
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .and_then(|v| scripts::parse_page_wait_result(&v));
+            if expired() {
+                return refused("expired");
+            }
+            let Some(res) = res else {
+                failures += 1;
+                if failures > MAX_IN_PAGE_FAILURES {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+                continue;
+            };
+            let met = res.met;
+            diag = Some(res);
+            if !met {
+                break;
+            }
+            if text_fenced(super::ops::known_secrets(handle).await) {
+                failures = MAX_IN_PAGE_FAILURES + 1;
+                break;
+            }
+            if let Some(again) = status_check(handle, condition).await
+                && again.met
+            {
+                return met_value(&again, started.elapsed());
+            }
+        }
+        if expired() {
+            return refused("expired");
+        }
+        if failures <= MAX_IN_PAGE_FAILURES {
+            let last = if args.text.is_some() {
+                check_full(handle, condition).await
+            } else {
+                status_check(handle, condition).await
+            };
+            let Some(last) = last else {
+                return refused("tab_closed");
+            };
+            if last.met && args.text.is_some() {
+                return met_value(&last, started.elapsed());
+            }
+            return timeout_value(
+                &Checked { met: false, ..last },
+                started.elapsed(),
+                diag.as_ref(),
+            );
+        }
+    }
+    let max_polls = budget.as_millis() as u64 / 100 + 2;
+    let mut polls = 0;
+    loop {
+        if expired() {
+            return refused("expired");
+        }
+        let Some(checked) = check_full(handle, condition).await else {
+            return refused("tab_closed");
+        };
+        if checked.met {
+            return met_value(&checked, started.elapsed());
+        }
+        polls += 1;
+        if left().is_zero() || polls >= max_polls {
+            return timeout_value(&checked, started.elapsed(), None);
+        }
+        tokio::time::sleep(left().min(Duration::from_millis(100))).await;
+    }
+}
+
+/// Runs one wait op.
+pub(crate) async fn run(handle: &TabHandle, op: &str, request: &Map<String, Value>) -> Value {
+    match op {
+        "verify_state" => {
+            let Some(condition) = parse_condition(request.get("condition")) else {
+                return refused("params_not_allowed");
+            };
+            match check_full(handle, &condition).await {
+                Some(c) => ok_value(
+                    json!({"met": c.met, "url": c.url, "title": c.title, "navPhase": c.nav_phase}),
+                    false,
+                ),
+                None => refused("unavailable"),
+            }
+        }
+        "wait_for" => {
+            let condition = parse_condition(request.get("condition"));
+            let timeout = match request.get("timeoutMs") {
+                None => Some(None),
+                Some(v) => v.as_u64().map(Some),
+            };
+            let (Some(condition), Some(timeout)) = (condition, timeout) else {
+                return refused("params_not_allowed");
+            };
+            if Instant::now() >= handle.deadline {
+                return refused("expired");
+            }
+            wait_for(handle, &condition, timeout).await
+        }
+        _ => refused("unsupported_op"),
+    }
+}
+
+#[cfg(test)]
+#[path = "ops_wait_tests.rs"]
+mod tests;

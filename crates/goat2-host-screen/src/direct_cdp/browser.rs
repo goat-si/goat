@@ -510,7 +510,7 @@ impl Browser {
                     unknown_effect: false,
                     kept: None,
                     dialog: None,
-                    emulated: false,
+                    emulation: None,
                     world: None,
                     op_lock: Arc::new(tokio::sync::Mutex::new(())),
                     changed: Arc::new(Notify::new()),

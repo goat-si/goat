@@ -16,12 +16,17 @@
 #![allow(dead_code)]
 
 pub(crate) mod browser;
+pub(crate) mod dynamic_secrets;
 pub(crate) mod egress;
+pub(crate) mod evaluate_guard;
 pub(crate) mod events;
 pub(crate) mod guard;
 pub(crate) mod ops;
+pub(crate) mod ops_emulate;
+pub(crate) mod ops_evaluate;
 pub(crate) mod ops_extra;
 pub(crate) mod ops_input;
+pub(crate) mod ops_keys;
 pub(crate) mod ops_nav;
 pub(crate) mod ops_wait;
 pub(crate) mod outcome;
@@ -32,7 +37,10 @@ pub(crate) mod redact;
 pub(crate) mod scripts;
 pub(crate) mod socks;
 pub(crate) mod tab;
+#[cfg(test)]
+pub(crate) mod test_support;
 pub(crate) mod transport;
+pub(crate) mod witness;
 
 /// Turns the direct CDP backend on for the headless fallback when set to `"1"`.
 pub const ENV_HEADLESS_CDP_DIRECT: &str = "GOAT2_HEADLESS_CDP_DIRECT";

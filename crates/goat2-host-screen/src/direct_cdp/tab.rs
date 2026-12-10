@@ -68,7 +68,8 @@ pub(crate) struct TabEntry {
     pub(crate) unknown_effect: bool,
     pub(crate) kept: Option<Option<String>>,
     pub(crate) dialog: Option<PendingDialog>,
-    pub(crate) emulated: bool,
+    /// What is emulated now (tabExtraActions.ts TabEmulationState), None when nothing is.
+    pub(crate) emulation: Option<serde_json::Map<String, Value>>,
     /// Isolated world execution context for the current document, when created.
     pub(crate) world: Option<(String, i64)>,
     /// Serializes ops on this tab.

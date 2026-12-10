@@ -21,6 +21,20 @@ pub(crate) async fn dispatch(
     request: &Map<String, Value>,
     upload_roots: &[PathBuf],
 ) -> Value {
+    super::witness::with_action_witness(
+        handle,
+        op,
+        dispatch_core(handle, op, request, upload_roots),
+    )
+    .await
+}
+
+async fn dispatch_core(
+    handle: &TabHandle,
+    op: &str,
+    request: &Map<String, Value>,
+    upload_roots: &[PathBuf],
+) -> Value {
     match op {
         "navigate" => super::ops_nav::navigate(handle, request).await,
         "history" => super::ops_nav::history(handle, request).await,
@@ -74,7 +88,10 @@ pub(crate) async fn observe_value(
         }
         handle.call_world(scripts::OBSERVE_FN, &[opts]).await?
     };
-    let (mut observation, truncated) = redact::finalize_observation(&raw, limits, &[]);
+    // Cookie values and masked field values are redacted out of everything observed (the helper's
+    // dynamic redactor); unreadable ones leave the static rules only, as in observeTab.
+    let secrets = known_secrets(handle).await.unwrap_or_default();
+    let (mut observation, truncated) = redact::finalize_observation(&raw, limits, &secrets);
     if let Value::Object(map) = &mut observation {
         map.insert("ref".into(), tab_ref);
         map.insert("surfaceGeneration".into(), json!(surface));
@@ -147,6 +164,35 @@ async fn read_page(handle: &TabHandle, request: &Map<String, Value>) -> Value {
         Err(OpError::Expired) => refused("expired"),
         Err(_) => refused("unavailable"),
     }
+}
+
+/// Values the masking knows for the tab: its context's cookie values and the values of fields the
+/// redaction hides. None when they cannot be read (callers then fail closed).
+pub(crate) async fn known_secrets(handle: &TabHandle) -> Option<Vec<String>> {
+    let context = handle.with_tab(|t| t.context.id.clone())?;
+    let cookies = handle
+        .browser
+        .conn
+        .call(
+            None,
+            "Storage.getCookies",
+            json!({"browserContextId": context}),
+            handle.deadline,
+        )
+        .await
+        .ok()?;
+    let mut values: Vec<String> = cookies["cookies"]
+        .as_array()?
+        .iter()
+        .filter_map(|c| c["value"].as_str().map(str::to_owned))
+        .collect();
+    let collected = collect(handle).await?;
+    for field in &collected.collection.fields {
+        if !collected.decision.show.contains(&field.index) {
+            values.push(field.value.clone());
+        }
+    }
+    Some(values)
 }
 
 /// One collection: the parsed boxes and the decision over them.

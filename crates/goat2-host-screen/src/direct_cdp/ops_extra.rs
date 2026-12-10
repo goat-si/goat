@@ -121,6 +121,8 @@ pub(crate) async fn run(handle: &TabHandle, op: &str, request: &Map<String, Valu
     match op {
         "clear_storage" => clear_storage(handle, request).await,
         "dialog" => dialog(handle, request).await,
+        "emulate" | "pdf" => super::ops_emulate::run(handle, op, request).await,
+        "evaluate" => super::ops_evaluate::run(handle, request).await,
         _ => refused("unsupported_op"),
     }
 }

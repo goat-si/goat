@@ -1,83 +1,673 @@
-//! Input operations for the direct CDP tab.
+//! Input ops (parity with apps/browser-helper/src/tabActions.ts and tabDrag.ts): click, hover,
+//! type_text, press_key, scroll, set_value, drag, select, select_text, through CDP `Input.*` on
+//! the tab session and the isolated-world element registry (element refs are ids assigned by the
+//! observe walker in the same world).
+//!
+//! Effect semantics follow the TS: a refusal before anything touched the page, `unknown
+//! lost_channel` once the effect may have started (scrolling an element into view counts).
 
+use super::ops_keys::{key_def, modifier_key, modifier_mask};
 use super::outcome::{dispatched_ok, lost_channel, refused};
-use super::scripts::{self, PageWitnessArgs};
-use super::tab::TabHandle;
+use super::scripts;
+use super::tab::{OpError, TabHandle};
 use serde_json::{Map, Value, json};
+use tokio::time::Instant;
 
-fn valid_text(text: &str) -> bool {
-    text.encode_utf16().count() <= 65_536
+const MAX_TEXT_UNITS: usize = 65_536;
+const MAX_KEY_CHARS: usize = 64;
+const MAX_DRAG_POINTS: usize = 64;
+
+/// Whether the op already touched the page (tabActions.ts EffectState).
+#[derive(Default)]
+struct Effect {
+    started: bool,
 }
 
-async fn witness(handle: &TabHandle, args: PageWitnessArgs) -> Option<scripts::PageActionWitness> {
-    let args = serde_json::to_value(args).ok()?;
-    let value = tokio::time::timeout(
-        std::time::Duration::from_millis(300),
-        handle.call_world(scripts::PAGE_WITNESS_FN, &[args]),
-    )
-    .await
-    .ok()?
-    .ok()?;
-    scripts::parse_page_action_witness(&value)
+impl Effect {
+    fn fail(&self, reason: &str) -> Value {
+        if self.started {
+            lost_channel()
+        } else {
+            refused(reason)
+        }
+    }
 }
 
+/// A parsed request target (conditions.ts parseTarget).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Target {
+    Ref(u64),
+    Selector(String),
+    Point(f64, f64),
+}
+
+pub(crate) fn parse_target(raw: Option<&Value>) -> Option<Target> {
+    let raw = raw?.as_object()?;
+    match raw.get("kind")?.as_str()? {
+        "ref" => {
+            let id = raw.get("elementRef")?.get("backendNodeId")?.as_u64()?;
+            (id > 0).then_some(Target::Ref(id))
+        }
+        "selector" => {
+            let s = raw.get("selector")?.as_str()?;
+            (!s.is_empty() && s.len() <= 2048).then(|| Target::Selector(s.to_owned()))
+        }
+        "point" => {
+            let p = raw.get("point")?;
+            let (x, y) = (p.get("x")?.as_f64()?, p.get("y")?.as_f64()?);
+            (x.is_finite() && y.is_finite()).then_some(Target::Point(x, y))
+        }
+        _ => None,
+    }
+}
+
+/// `role=button[name="Go"]` (conditions.ts parseRoleSelector).
+pub(crate) fn parse_role_selector(selector: &str) -> Option<(String, Option<String>)> {
+    let rest = selector.trim().strip_prefix("role=")?;
+    let (role, tail) = match rest.find('[') {
+        Some(i) => (&rest[..i], Some(&rest[i..])),
+        None => (rest, None),
+    };
+    if role.is_empty()
+        || !role
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        return None;
+    }
+    let role = role.to_ascii_lowercase();
+    let Some(tail) = tail else {
+        return Some((role, None));
+    };
+    let inner = tail.strip_prefix("[name=")?.strip_suffix(']')?;
+    let inner = inner.strip_suffix(" s").unwrap_or(inner).trim_end();
+    let name: String = serde_json::from_str(inner).ok()?;
+    Some((role, Some(name)))
+}
+
+fn parse_modifiers(raw: Option<&Value>) -> Option<Vec<String>> {
+    let Some(raw) = raw else {
+        return Some(Vec::new());
+    };
+    raw.as_array()?
+        .iter()
+        .map(|m| {
+            let m = m.as_str()?;
+            modifier_key(m).map(|_| m.to_owned())
+        })
+        .collect()
+}
+
+fn expired(handle: &TabHandle) -> bool {
+    Instant::now() >= handle.deadline
+}
+
+/// The observe-walker id of a ref, role selector or CSS selector target.
+async fn resolve_node(handle: &TabHandle, target: &Target) -> Result<u64, Value> {
+    match target {
+        Target::Ref(id) => Ok(*id),
+        Target::Selector(selector) => {
+            if let Some((role, name)) = parse_role_selector(selector) {
+                let limits = super::redact::lower_limits(None);
+                let (observation, _) = super::ops::observe_value(handle, &limits, None)
+                    .await
+                    .map_err(|_| refused("field_mismatch"))?;
+                return observation["elements"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|e| {
+                        e["role"].as_str().map(str::to_ascii_lowercase).as_deref()
+                            == Some(role.as_str())
+                            && name.as_ref().is_none_or(|n| {
+                                e["name"].as_str() == Some(n.as_str())
+                                    || e["text"].as_str() == Some(n.as_str())
+                            })
+                    })
+                    .and_then(|e| e["backendNodeId"].as_u64())
+                    .ok_or_else(|| refused("field_mismatch"));
+            }
+            match handle
+                .call_world(scripts::QUERY_SELECTOR_FN, &[json!(selector)])
+                .await
+            {
+                Ok(Value::Number(n)) => n.as_u64().ok_or_else(|| refused("field_mismatch")),
+                Ok(_) | Err(OpError::Failed) => Err(refused("field_mismatch")),
+                Err(OpError::Expired) => Err(refused("expired")),
+                Err(OpError::Closed) => Err(refused("tab_closed")),
+            }
+        }
+        Target::Point(..) => Err(refused("params_not_allowed")),
+    }
+}
+
+/// The CSS viewport point of a target; scrolling an element into view starts the effect.
+async fn resolve_point(
+    handle: &TabHandle,
+    target: &Target,
+    effect: &mut Effect,
+) -> Result<(f64, f64), Value> {
+    if let Target::Point(x, y) = target {
+        return Ok((*x, *y));
+    }
+    let id = match resolve_node(handle, target).await {
+        Ok(id) => id,
+        Err(refusal) => {
+            return Err(if effect.started {
+                lost_channel()
+            } else {
+                refusal
+            });
+        }
+    };
+    if expired(handle) {
+        return Err(effect.fail("expired"));
+    }
+    let center = handle
+        .call_world(scripts::CENTER_BY_ID_FN, &[json!(id)])
+        .await;
+    effect.started = true;
+    match center {
+        Ok(v) => match (
+            v.get("x").and_then(Value::as_f64),
+            v.get("y").and_then(Value::as_f64),
+        ) {
+            (Some(x), Some(y)) => Ok((x, y)),
+            _ => Err(refused("field_mismatch")),
+        },
+        Err(_) => Err(lost_channel()),
+    }
+}
+
+async fn mouse(
+    handle: &TabHandle,
+    kind: &str,
+    x: f64,
+    y: f64,
+    extra: Value,
+) -> Result<(), OpError> {
+    let mut params = json!({"type": kind, "x": x, "y": y});
+    if let (Value::Object(p), Value::Object(e)) = (&mut params, extra) {
+        p.extend(e);
+    }
+    handle
+        .cdp("Input.dispatchMouseEvent", params)
+        .await
+        .map(|_| ())
+}
+
+async fn key_event(handle: &TabHandle, kind: &str, key: &str, mask: i64) -> Result<(), OpError> {
+    let def = key_def(key).ok_or(OpError::Failed)?;
+    let mut params = json!({
+        "type": kind,
+        "key": def.key,
+        "code": def.code,
+        "windowsVirtualKeyCode": def.key_code,
+        "nativeVirtualKeyCode": def.key_code,
+        "modifiers": mask,
+    });
+    // Typed text only without Ctrl/Meta (those are shortcuts, not text).
+    if kind == "keyDown"
+        && mask & (2 | 4) == 0
+        && let Some(text) = def.text
+    {
+        params["type"] = json!("keyDown");
+        params["text"] = json!(text);
+        params["unmodifiedText"] = params["text"].clone();
+    } else if kind == "keyDown" {
+        params["type"] = json!("rawKeyDown");
+    }
+    handle
+        .cdp("Input.dispatchKeyEvent", params)
+        .await
+        .map(|_| ())
+}
+
+async fn press_combo(handle: &TabHandle, key: &str, modifiers: &[String]) -> Result<(), OpError> {
+    let mut mask = 0;
+    for m in modifiers {
+        let name = modifier_key(m).ok_or(OpError::Failed)?;
+        mask |= modifier_mask(std::slice::from_ref(m));
+        key_event(handle, "keyDown", name, mask).await?;
+    }
+    let pressed = async {
+        key_event(handle, "keyDown", key, mask).await?;
+        key_event(handle, "keyUp", key, mask).await
+    }
+    .await;
+    for m in modifiers.iter().rev() {
+        if let Some(name) = modifier_key(m) {
+            mask &= !modifier_mask(std::slice::from_ref(m));
+            let _ = key_event(handle, "keyUp", name, mask).await;
+        }
+    }
+    pressed
+}
+
+async fn click_at(
+    handle: &TabHandle,
+    x: f64,
+    y: f64,
+    button: &str,
+    count: u64,
+    modifiers: &[String],
+) -> Result<(), OpError> {
+    let mask = modifier_mask(modifiers);
+    for m in modifiers {
+        if let Some(name) = modifier_key(m) {
+            key_event(handle, "keyDown", name, mask).await?;
+        }
+    }
+    let clicked = async {
+        mouse(handle, "mouseMoved", x, y, json!({"modifiers": mask})).await?;
+        for n in 1..=count {
+            let e = json!({"button": button, "clickCount": n, "modifiers": mask});
+            mouse(handle, "mousePressed", x, y, e.clone()).await?;
+            mouse(handle, "mouseReleased", x, y, e).await?;
+        }
+        Ok(())
+    }
+    .await;
+    for m in modifiers.iter().rev() {
+        if let Some(name) = modifier_key(m) {
+            let _ = key_event(handle, "keyUp", name, 0).await;
+        }
+    }
+    clicked
+}
+
+fn text_param(request: &Map<String, Value>) -> Option<String> {
+    let text = request.get("text")?.as_str()?;
+    (text.encode_utf16().count() <= MAX_TEXT_UNITS).then(|| text.to_owned())
+}
+
+/// The viewport center in CSS pixels.
+async fn viewport_center(handle: &TabHandle) -> (f64, f64) {
+    let metrics = handle.cdp("Page.getLayoutMetrics", json!({})).await.ok();
+    let size = |key: &str| {
+        metrics
+            .as_ref()
+            .and_then(|m| m.pointer(&format!("/cssVisualViewport/{key}")))
+            .and_then(Value::as_f64)
+    };
+    let (w, h) = (
+        size("clientWidth").unwrap_or(f64::from(super::tab::DEFAULT_VIEWPORT.0)),
+        size("clientHeight").unwrap_or(f64::from(super::tab::DEFAULT_VIEWPORT.1)),
+    );
+    ((w / 2.0).round(), (h / 2.0).round())
+}
+
+fn parse_points(raw: &Value) -> Option<Vec<(f64, f64)>> {
+    let items = raw.as_array()?;
+    if items.len() < 2 || items.len() > MAX_DRAG_POINTS {
+        return None;
+    }
+    items
+        .iter()
+        .map(|p| {
+            let (x, y) = (p.get("x")?.as_f64()?, p.get("y")?.as_f64()?);
+            (x.is_finite() && y.is_finite()).then(|| (x.round(), y.round()))
+        })
+        .collect()
+}
+
+async fn drag(handle: &TabHandle, request: &Map<String, Value>) -> Value {
+    let steps = match request.get("steps") {
+        None => None,
+        Some(v) => match v.as_u64() {
+            Some(n) if (1..=MAX_DRAG_POINTS as u64).contains(&n) => Some(n),
+            _ => return refused("params_not_allowed"),
+        },
+    };
+    let explicit = match request.get("path") {
+        None => None,
+        Some(raw) => match parse_points(raw) {
+            Some(points) => Some(points),
+            None => return refused("params_not_allowed"),
+        },
+    };
+    let mut effect = Effect::default();
+    let points = match &explicit {
+        Some(points) => points.clone(),
+        None => {
+            let (Some(from), Some(to)) = (
+                parse_target(request.get("from")),
+                parse_target(request.get("to")),
+            ) else {
+                return refused("params_not_allowed");
+            };
+            let start = match resolve_point(handle, &from, &mut effect).await {
+                Ok(p) => p,
+                Err(o) => return o,
+            };
+            if expired(handle) {
+                return effect.fail("expired");
+            }
+            let end = match resolve_point(handle, &to, &mut effect).await {
+                Ok(p) => p,
+                Err(o) => return o,
+            };
+            vec![start, end]
+        }
+    };
+    let steps = steps.unwrap_or(if points.len() > 2 { 1 } else { 4 });
+    if expired(handle) {
+        return effect.fail("expired");
+    }
+    effect.started = true;
+    let result = async {
+        let (fx, fy) = points[0];
+        mouse(handle, "mouseMoved", fx, fy, json!({})).await?;
+        mouse(
+            handle,
+            "mousePressed",
+            fx,
+            fy,
+            json!({"button": "left", "clickCount": 1}),
+        )
+        .await?;
+        let mut last = points[0];
+        for &next in &points[1..] {
+            for s in 1..=steps {
+                let t = s as f64 / steps as f64;
+                let (x, y) = (
+                    last.0 + (next.0 - last.0) * t,
+                    last.1 + (next.1 - last.1) * t,
+                );
+                mouse(
+                    handle,
+                    "mouseMoved",
+                    x,
+                    y,
+                    json!({"button": "left", "buttons": 1}),
+                )
+                .await?;
+            }
+            last = next;
+        }
+        mouse(
+            handle,
+            "mouseReleased",
+            last.0,
+            last.1,
+            json!({"button": "left", "clickCount": 1}),
+        )
+        .await
+    }
+    .await;
+    match result {
+        Ok(()) => dispatched_ok(&handle.request_id, None),
+        Err(OpError::Expired) => effect.fail("expired"),
+        Err(_) => lost_channel(),
+    }
+}
+
+/// Runs one input op.
 pub(crate) async fn run(
     handle: &TabHandle,
     op: &str,
     request: &Map<String, Value>,
     _upload_roots: &[std::path::PathBuf],
 ) -> Value {
-    if op != "type_text" {
-        return refused("unsupported_op");
-    }
-    let Some(text) = request
-        .get("text")
-        .and_then(Value::as_str)
-        .filter(|s| valid_text(s))
-    else {
-        return refused("params_not_allowed");
-    };
-    // Targeted typing is refused until target resolution is implemented.
-    if request.contains_key("target") {
-        return refused("unsupported_op");
-    }
-    let before = witness(
-        handle,
-        PageWitnessArgs {
-            read_active_element: Some(true),
-            ..Default::default()
-        },
-    )
-    .await;
-    if tokio::time::Instant::now() >= handle.deadline {
-        return refused("expired");
-    }
-    if handle
-        .cdp("Input.insertText", json!({"text": text}))
-        .await
-        .is_err()
-    {
-        return lost_channel();
-    }
-    let mut outcome = dispatched_ok(&handle.request_id, None);
-    if let Some(before) = before {
-        let after = witness(
-            handle,
-            PageWitnessArgs {
-                since_mut_seq: Some(before.mut_seq),
-                since_event_seq: Some(before.event_seq),
-                settle_ms: Some(scripts::ACTION_SETTLE_MS),
-                read_active_element: Some(true),
-            },
-        )
-        .await;
-        if let Some(after) = after {
-            let mut evidence = scripts::witness_mutation_evidence(op, &before, &after);
-            evidence.extend(scripts::witness_active_evidence(op, &before, &after));
-            scripts::attach_evidence(&mut outcome, &evidence);
+    let mut effect = Effect::default();
+    match op {
+        "click" => {
+            let target = parse_target(request.get("target"));
+            let button = request.get("button").map_or(Some("left"), Value::as_str);
+            let count = request.get("count").map_or(Some(1), Value::as_u64);
+            let modifiers = parse_modifiers(request.get("modifiers"));
+            let (
+                Some(target),
+                Some(button @ ("left" | "right")),
+                Some(count @ 1..=3),
+                Some(modifiers),
+            ) = (target, button, count, modifiers)
+            else {
+                return refused("params_not_allowed");
+            };
+            let (x, y) = match resolve_point(handle, &target, &mut effect).await {
+                Ok(p) => p,
+                Err(o) => return o,
+            };
+            if expired(handle) {
+                return effect.fail("expired");
+            }
+            match click_at(handle, x, y, button, count, &modifiers).await {
+                Ok(()) => dispatched_ok(&handle.request_id, None),
+                Err(_) => lost_channel(),
+            }
         }
+        "hover" => {
+            let Some(target) = parse_target(request.get("target")) else {
+                return refused("params_not_allowed");
+            };
+            let (x, y) = match resolve_point(handle, &target, &mut effect).await {
+                Ok(p) => p,
+                Err(o) => return o,
+            };
+            if expired(handle) {
+                return effect.fail("expired");
+            }
+            match mouse(handle, "mouseMoved", x, y, json!({})).await {
+                Ok(()) => dispatched_ok(&handle.request_id, None),
+                Err(_) => lost_channel(),
+            }
+        }
+        "type_text" => {
+            let Some(text) = text_param(request) else {
+                return refused("params_not_allowed");
+            };
+            let target = match request.get("target") {
+                None => None,
+                Some(raw) => match parse_target(Some(raw)) {
+                    Some(t) => Some(t),
+                    None => return refused("params_not_allowed"),
+                },
+            };
+            if let Some(target) = target {
+                let (x, y) = match resolve_point(handle, &target, &mut effect).await {
+                    Ok(p) => p,
+                    Err(o) => return o,
+                };
+                if expired(handle) {
+                    return effect.fail("expired");
+                }
+                effect.started = true;
+                if click_at(handle, x, y, "left", 1, &[]).await.is_err() {
+                    return lost_channel();
+                }
+            }
+            if expired(handle) {
+                return effect.fail("expired");
+            }
+            match handle.cdp("Input.insertText", json!({"text": text})).await {
+                Ok(_) => dispatched_ok(&handle.request_id, None),
+                Err(_) => lost_channel(),
+            }
+        }
+        "press_key" => {
+            let key = request.get("key").and_then(Value::as_str);
+            let modifiers = parse_modifiers(request.get("modifiers"));
+            let (Some(key), Some(modifiers)) = (key, modifiers) else {
+                return refused("params_not_allowed");
+            };
+            if key.is_empty() || key.chars().count() > MAX_KEY_CHARS || key_def(key).is_none() {
+                return refused("params_not_allowed");
+            }
+            if expired(handle) {
+                return refused("expired");
+            }
+            match press_combo(handle, key, &modifiers).await {
+                Ok(()) => dispatched_ok(&handle.request_id, None),
+                Err(_) => lost_channel(),
+            }
+        }
+        "scroll" => {
+            let delta = |k: &str| {
+                request
+                    .get(k)
+                    .map_or(Some(0.0), Value::as_f64)
+                    .filter(|d| d.is_finite())
+            };
+            let target = match request.get("target") {
+                None => None,
+                Some(raw) => match parse_target(Some(raw)) {
+                    Some(t) => Some(t),
+                    None => return refused("params_not_allowed"),
+                },
+            };
+            let (Some(dx), Some(dy)) = (delta("deltaX"), delta("deltaY")) else {
+                return refused("params_not_allowed");
+            };
+            let (x, y) = match &target {
+                Some(t) => match resolve_point(handle, t, &mut effect).await {
+                    Ok(p) => p,
+                    Err(o) => return o,
+                },
+                None => viewport_center(handle).await,
+            };
+            if expired(handle) {
+                return effect.fail("expired");
+            }
+            match mouse(
+                handle,
+                "mouseWheel",
+                x,
+                y,
+                json!({"deltaX": dx, "deltaY": dy}),
+            )
+            .await
+            {
+                Ok(()) => dispatched_ok(&handle.request_id, None),
+                Err(_) => lost_channel(),
+            }
+        }
+        "set_value" => {
+            let (Some(target), Some(text)) =
+                (parse_target(request.get("target")), text_param(request))
+            else {
+                return refused("params_not_allowed");
+            };
+            if let Target::Point(x, y) = target {
+                if expired(handle) {
+                    return refused("expired");
+                }
+                let select_all = if cfg!(target_os = "macos") {
+                    "meta"
+                } else {
+                    "ctrl"
+                };
+                let typed = async {
+                    click_at(handle, x, y, "left", 1, &[]).await?;
+                    press_combo(handle, "a", &[select_all.to_owned()]).await?;
+                    press_combo(handle, "Backspace", &[]).await?;
+                    if !text.is_empty() {
+                        handle
+                            .cdp("Input.insertText", json!({"text": text}))
+                            .await?;
+                    }
+                    Ok::<(), OpError>(())
+                }
+                .await;
+                return match typed {
+                    Ok(()) => dispatched_ok(&handle.request_id, None),
+                    Err(_) => lost_channel(),
+                };
+            }
+            let id = match resolve_node(handle, &target).await {
+                Ok(id) => id,
+                Err(o) => return o,
+            };
+            if expired(handle) {
+                return refused("expired");
+            }
+            match handle
+                .call_world(
+                    scripts::SET_VALUE_BY_ID_FN,
+                    &[json!({"backendNodeId": id, "text": text})],
+                )
+                .await
+            {
+                Ok(Value::String(s)) if s == "ok" => dispatched_ok(&handle.request_id, None),
+                Ok(_) => refused("field_mismatch"),
+                Err(_) => lost_channel(),
+            }
+        }
+        "select" => {
+            let target = parse_target(request.get("target"));
+            let value = request.get("value");
+            let label = request.get("label");
+            let valid = |v: Option<&Value>| v.is_none_or(Value::is_string);
+            let Some(target) = target
+                .filter(|_| valid(value) && valid(label) && (value.is_some() || label.is_some()))
+            else {
+                return refused("params_not_allowed");
+            };
+            let id = match resolve_node(handle, &target).await {
+                Ok(id) => id,
+                Err(o) => return o,
+            };
+            if expired(handle) {
+                return refused("expired");
+            }
+            let args = json!({"backendNodeId": id, "value": value.cloned().unwrap_or(Value::Null), "label": label.cloned().unwrap_or(Value::Null)});
+            match handle
+                .call_world(scripts::SELECT_OPTION_BY_ID_FN, &[args])
+                .await
+            {
+                Ok(Value::String(s)) if s == "ok" => dispatched_ok(&handle.request_id, None),
+                Ok(Value::String(s)) if s == "field_mismatch" => refused("field_mismatch"),
+                Ok(_) => refused("params_not_allowed"),
+                Err(_) => lost_channel(),
+            }
+        }
+        "select_text" => {
+            let target = parse_target(request.get("target"));
+            let text = request
+                .get("text")
+                .and_then(Value::as_str)
+                .filter(|t| !t.is_empty());
+            let occurrence = request.get("occurrence").map_or(Some(0), Value::as_u64);
+            let affix = |k: &str| request.get(k).map_or(Some(""), Value::as_str);
+            let selection = request.get("selection").map_or(Some("text"), Value::as_str);
+            let (
+                Some(target),
+                Some(text),
+                Some(occurrence),
+                Some(prefix),
+                Some(suffix),
+                Some(selection @ ("text" | "cursor_before" | "cursor_after")),
+            ) = (
+                target,
+                text,
+                occurrence,
+                affix("prefix"),
+                affix("suffix"),
+                selection,
+            )
+            else {
+                return refused("params_not_allowed");
+            };
+            let id = match resolve_node(handle, &target).await {
+                Ok(id) => id,
+                Err(o) => return o,
+            };
+            if expired(handle) {
+                return refused("expired");
+            }
+            let args = json!({"backendNodeId": id, "text": text, "occurrence": occurrence, "prefix": prefix, "suffix": suffix, "selection": selection});
+            match handle
+                .call_world(scripts::SELECT_TEXT_BY_ID_FN, &[args])
+                .await
+            {
+                Ok(Value::String(s)) if s == "ok" => dispatched_ok(&handle.request_id, None),
+                Ok(_) => refused("params_not_allowed"),
+                Err(_) => lost_channel(),
+            }
+        }
+        "drag" => drag(handle, request).await,
+        _ => refused("unsupported_op"),
     }
-    outcome
 }
 
 #[cfg(test)]
