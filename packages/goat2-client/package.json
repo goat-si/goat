@@ -47,6 +47,10 @@
     "./testing/embeddedScriptTokens": {
       "types": "./src/testing/embeddedScriptTokensScenario.ts",
       "import": "./src/testing/embeddedScriptTokensScenario.ts"
+    },
+    "./testing/coreParity": {
+      "types": "./src/testing/coreParityScenario.ts",
+      "import": "./src/testing/coreParityScenario.ts"
     }
   },
   "scripts": {
