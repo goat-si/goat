@@ -508,25 +508,37 @@ impl Sidecar {
         if self.check_lease_expiry() || !self.is_lease_active() {
             return;
         }
-        if let Some(id) = &envelope_id {
-            let (seen, in_flight) = {
-                let state = self.lock();
+        // Check, route and claim under one lock (the helper does all of it before its first
+        // await): a duplicate delivered meanwhile sees the claim and waits for redelivery.
+        let (decision, already_seen) = {
+            let mut state = self.lock();
+            if let Some(id) = &envelope_id {
+                if state.seen_envelopes.contains(id) {
+                    (None, true)
+                } else if state.in_flight.contains(id) {
+                    return;
+                } else {
+                    let decision = route_slack_event(&payload, &state.routing, &state.tracked);
+                    if matches!(
+                        decision,
+                        RoutingDecision::Route(_) | RoutingDecision::Revocation { .. }
+                    ) {
+                        state.in_flight.insert(id.clone());
+                    }
+                    (Some(decision), false)
+                }
+            } else {
                 (
-                    state.seen_envelopes.contains(id),
-                    state.in_flight.contains(id),
+                    Some(route_slack_event(&payload, &state.routing, &state.tracked)),
+                    false,
                 )
-            };
-            if seen {
+            }
+        };
+        let Some(decision) = decision else {
+            if already_seen && let Some(id) = &envelope_id {
                 self.send_ack(generation, &out, id);
-                return;
             }
-            if in_flight {
-                return;
-            }
-        }
-        let decision = {
-            let state = self.lock();
-            route_slack_event(&payload, &state.routing, &state.tracked)
+            return;
         };
         let signal = match &decision {
             RoutingDecision::Ignore(_) => {
@@ -564,29 +576,28 @@ impl Sidecar {
             }
             return;
         }
-        if let Some(id) = &envelope_id {
-            self.lock().in_flight.insert(id.clone());
-        }
+        let claim = InFlight {
+            sidecar: &self,
+            envelope_id: envelope_id.as_deref(),
+        };
         let handed = self
             .hand_off_decision(decision, envelope_id.as_deref())
             .await;
-        if let Some(id) = &envelope_id {
-            self.lock().in_flight.remove(id);
-        }
         if let Err(message) = handed {
+            drop(claim);
             // No ACK and no dedup record: Slack redelivers.
             if self.is_lease_active() {
                 self.emit_error("inbound_handoff_failed", &message, true);
             }
             return;
         }
-        let Some(id) = envelope_id else {
+        let active = !self.check_lease_expiry() && self.is_lease_active();
+        let Some(id) = claim.settle(active) else {
             return;
         };
-        if self.check_lease_expiry() || !self.is_lease_active() {
-            return;
+        if active {
+            self.send_ack(generation, &out, id);
         }
-        self.record_and_ack(generation, &out, &id);
     }
 
     /// Hands a message (or a revocation) to the host within the ACK window.
@@ -633,6 +644,35 @@ impl Sidecar {
                 let reason = self.lock().disconnected_reason.clone().unwrap_or_else(|| "lease_lost".into());
                 Err(SlackError::shutdown(&reason).redacted())
             }
+        }
+    }
+}
+
+/// An envelope claimed for a host handoff: released on failure or cancellation, or turned into a
+/// dedup record in the same lock once the host committed it (no window for a second handoff).
+struct InFlight<'a> {
+    sidecar: &'a Sidecar,
+    envelope_id: Option<&'a str>,
+}
+
+impl<'a> InFlight<'a> {
+    /// Releases the claim; records the envelope as seen when `commit`. Returns the envelope id.
+    fn settle(mut self, commit: bool) -> Option<&'a str> {
+        let id = self.envelope_id.take()?;
+        let max = self.sidecar.max_dedup;
+        let mut state = self.sidecar.lock();
+        state.in_flight.remove(id);
+        if commit {
+            state.seen_envelopes.record(id, max);
+        }
+        Some(id)
+    }
+}
+
+impl Drop for InFlight<'_> {
+    fn drop(&mut self) {
+        if let Some(id) = self.envelope_id.take() {
+            self.sidecar.lock().in_flight.remove(id);
         }
     }
 }

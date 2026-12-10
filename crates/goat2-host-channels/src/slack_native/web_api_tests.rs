@@ -107,3 +107,20 @@ fn checked_urls_are_rerouted_only_through_the_test_seam() {
         "http://127.0.0.1:9/a/b"
     );
 }
+
+#[tokio::test]
+async fn network_errors_never_carry_the_url_they_were_sent_to() {
+    let client = reqwest::Client::new();
+    let err = client
+        .post("http://127.0.0.1:1/upload/v1/abc?sig=SIGNEDSECRET")
+        .send()
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("SIGNEDSECRET"),
+        "reqwest names the URL itself"
+    );
+    let text = net_error(err);
+    assert!(!text.contains("SIGNEDSECRET"), "{text}");
+    assert!(!text.contains("127.0.0.1:1"), "{text}");
+}

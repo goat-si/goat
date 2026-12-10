@@ -15,7 +15,8 @@ use super::error::SlackError;
 use super::token::SecretToken;
 use super::validate::js_trim;
 use super::web_api::{
-    ApiCtx, Body, Customize, FILE_TIMEOUT, HttpMethod, require_slack_id, require_text, require_ts,
+    ApiCtx, Body, Customize, FILE_TIMEOUT, HttpMethod, net_error, require_slack_id, require_text,
+    require_ts,
 };
 
 /// The tool methods (`SLACK_TOOL_METHODS`).
@@ -514,7 +515,10 @@ async fn upload(ctx: &ApiCtx, params: &Params) -> Result<Map<String, Value>, Sla
         .send()
         .await
         .map_err(|err| {
-            ctx.network_failure(SlackError::other(format!("the upload failed: {err}")))
+            ctx.network_failure(SlackError::other(format!(
+                "the upload failed: {}",
+                net_error(err)
+            )))
         })?;
     if !sent.status().is_success() {
         let status = sent.status().as_u16();

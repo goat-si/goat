@@ -7,7 +7,7 @@ use reqwest::header::{AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE, LOCATION, RET
 
 use super::attachments::{DEFAULT_MAX_ATTACHMENT_BYTES, is_allowed_slack_download_url};
 use super::error::SlackError;
-use super::web_api::{ApiCtx, FILE_TIMEOUT};
+use super::web_api::{ApiCtx, FILE_TIMEOUT, net_error};
 
 const MAX_DOWNLOAD_REDIRECTS: usize = 3;
 /// Rate-limit lane for file hops (tier 4).
@@ -70,7 +70,7 @@ pub async fn download_file(
                 }
                 async move {
                     let answer = request.send().await.map_err(|err| {
-                        ctx.network_failure(SlackError::download("network_error", &err.to_string()))
+                        ctx.network_failure(SlackError::download("network_error", &net_error(err)))
                     })?;
                     if answer.status().as_u16() == 429 {
                         let header = answer
@@ -163,7 +163,7 @@ async fn read_capped(mut response: reqwest::Response, max: u64) -> Result<Vec<u8
         let chunk = response
             .chunk()
             .await
-            .map_err(|err| SlackError::download("network_error", &err.to_string()))?;
+            .map_err(|err| SlackError::download("network_error", &net_error(err)))?;
         let Some(chunk) = chunk else {
             return Ok(out);
         };

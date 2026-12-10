@@ -237,12 +237,17 @@ impl ApiCtx {
             self.network_failure(SlackError::api(
                 method,
                 "network_error",
-                &err.to_string(),
+                &net_error(err),
                 None,
             ))
         })?;
         read_web_api_answer(method, response).await
     }
+}
+
+/// A network error's text without the URL it was sent to (a file or upload URL is a credential).
+pub fn net_error(err: reqwest::Error) -> String {
+    redact_slack_tokens(&err.without_url().to_string())
 }
 
 /// `URLSearchParams` of a body: strings as they are, anything else as JSON.
@@ -294,7 +299,7 @@ async fn read_web_api_answer(
     }
     let parsed = match response.text().await {
         Ok(text) => serde_json::from_str::<Value>(&text).map_err(|e| e.to_string()),
-        Err(err) => Err(err.to_string()),
+        Err(err) => Err(net_error(err)),
     };
     let payload = parsed.map_err(|err| {
         SlackError::api(
@@ -362,7 +367,7 @@ pub async fn auth_test(http: &SlackHttp, bot_token: &SecretToken) -> Result<Auth
     let response = request
         .send()
         .await
-        .map_err(|err| SlackError::auth("network_error", &err.to_string()))?;
+        .map_err(|err| SlackError::auth("network_error", &net_error(err)))?;
     let record = match read_web_api_answer("auth.test", response).await {
         Ok(record) => record,
         // Same wording as the helper: "auth.test failed: <code>", "... with HTTP <n>", "... invalid JSON".
@@ -420,7 +425,7 @@ pub async fn connections_open(
     let response = request
         .send()
         .await
-        .map_err(|err| SlackError::api(METHOD, "network_error", &err.to_string(), None))?;
+        .map_err(|err| SlackError::api(METHOD, "network_error", &net_error(err), None))?;
     let record = match read_web_api_answer(METHOD, response).await {
         Ok(record) => record,
         // An `ok: false` answer reads "apps.connections.open rejected: <code>" as in the helper.

@@ -481,3 +481,55 @@ async fn stop_and_close_end_connections_and_the_runtime() {
     );
     h.assert_no_secret();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_duplicate_delivered_during_a_handoff_is_never_handed_off_twice() {
+    let mut h = Harness::new().await;
+    h.start(json!({})).await;
+    for round in 0..20 {
+        let id = format!("dup-{round}");
+        let envelope = events_api(
+            &id,
+            &format!("Ev{round:04}D"),
+            dm("same", &format!("1700000100.{round:06}")),
+        );
+        // Slack retries an envelope it has no ACK for: both copies race on the runtime's threads.
+        h.mock.push(envelope.clone());
+        h.mock.push(envelope);
+        let (handoff, first) = h.inbound().await;
+        assert_eq!(first["envelopeId"], id.as_str());
+        h.ok(
+            "slack/inbound_result",
+            json!({ "handoffId": handoff, "ok": true }),
+        )
+        .await;
+    }
+    // The next handoff is the next message: no copy of a duplicate was handed off twice. (A copy
+    // that arrives after the commit is ACKed again, as Slack expects; one that arrives during the
+    // handoff is left for redelivery.)
+    h.mock.push(events_api(
+        "after",
+        "Ev9999",
+        dm("after", "1700000200.000001"),
+    ));
+    let (handoff, next) = h.inbound().await;
+    assert_eq!(next["envelopeId"], "after");
+    h.ok(
+        "slack/inbound_result",
+        json!({ "handoffId": handoff, "ok": true }),
+    )
+    .await;
+    let mut acked = std::collections::BTreeMap::<String, u32>::new();
+    loop {
+        let ack = h.mock.next_ack().await;
+        let id = ack["envelope_id"].as_str().unwrap_or_default().to_owned();
+        if id == "after" {
+            break;
+        }
+        *acked.entry(id).or_default() += 1;
+    }
+    for round in 0..20 {
+        let count = acked.get(&format!("dup-{round}")).copied().unwrap_or(0);
+        assert!((1..=2).contains(&count), "dup-{round} ACKed {count} times");
+    }
+}
