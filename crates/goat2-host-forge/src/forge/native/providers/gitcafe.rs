@@ -8,10 +8,13 @@ use std::sync::Arc;
 
 use super::super::{NativeContext, NativeForgeBackend};
 
+mod activity;
 mod admission;
+mod diff;
 mod http;
 mod json;
 mod mapping;
+mod read;
 mod viewer;
 
 pub(crate) use http::MAX_BODY_BYTES;

@@ -176,10 +176,10 @@ pub(crate) fn to_change_request(
             let actor = to_actor(raw, host)?;
             if !actor.is_null() {
                 logins.push(string(&actor, "login")?.to_owned());
-                if string(raw, "kind")? == "github" {
-                    if let Some(link) = raw.get("linkedProfile").filter(|x| !x.is_null()) {
-                        logins.push(nonempty(link, "handle")?.to_owned());
-                    }
+                if string(raw, "kind")? == "github"
+                    && let Some(link) = raw.get("linkedProfile").filter(|x| !x.is_null())
+                {
+                    logins.push(nonempty(link, "handle")?.to_owned());
                 }
             }
         }
@@ -254,10 +254,12 @@ pub(crate) fn reaction_content(emoji: &str) -> Option<&'static str> {
     }
 }
 /// `toReactions`, gitCafePullRequestJson.ts:442. The tuple is (pull reactions, comment reactions).
+type CommentReactions = HashMap<String, Vec<Value>>;
+
 pub(crate) fn to_reactions(
     data: &Value,
     host: &str,
-) -> MappingResult<(Vec<Value>, HashMap<String, Vec<Value>>)> {
+) -> MappingResult<(Vec<Value>, CommentReactions)> {
     let mut reactions = Vec::new();
     let mut by_comment: HashMap<String, Vec<Value>> = HashMap::new();
     for item in page(data)? {
