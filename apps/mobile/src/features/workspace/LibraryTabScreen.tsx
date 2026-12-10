@@ -34,6 +34,8 @@ import { MobileBotLibrary } from "../goat-bot/MobileBotLibrary";
 import { MobileBotMemory } from "../goat-bot/MobileBotMemory";
 import type { MobileNoteWording, MobileNoteWordings } from "../goat-bot/mobileNoteWordings";
 import { HostMemoryBrowser } from "../library/HostMemoryBrowser";
+import { ArtifactsBrowser } from "../artifacts/ArtifactsBrowser";
+import { submittedThreadParams } from "../threads/thread-route-state";
 import { openSettings } from "../settings/settings-navigation";
 import {
   isMobilePreviewDemoAllowed,
@@ -51,7 +53,7 @@ import {
   resolveWorkspaceTabBottomClearance,
 } from "./workspace-tabs-state";
 
-type LibrarySegment = "files" | "memory";
+type LibrarySegment = "files" | "memory" | "artifacts";
 const LIBRARY_MACHINE_KEY = "goat.library.machine.v1";
 
 interface LibraryRowSpec {
@@ -258,7 +260,9 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
   const pathLabel =
     segment === "memory"
       ? `~/.goat2/memory · ${machineLabel}`
-      : demoEnabled
+      : segment === "artifacts"
+        ? `${gt("Artifacts")} · ${machineLabel}`
+        : demoEnabled
         ? `~/Developer/goat2 · ${machineLabel}`
         : environmentProjects[0]
           ? `${environmentProjects[0].workspaceRoot} · ${machineLabel}`
@@ -329,11 +333,19 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
         <View className="mx-4 mb-3 flex-row items-center gap-2 rounded-xl border border-input-border bg-input px-3 py-2">
           <SymbolView name="magnifyingglass" size={15} tintColorClassName="accent-icon-muted" />
           <TextInput
-            accessibilityLabel={segment === "memory" ? gt("Search memory") : gt("Search projects")}
+            accessibilityLabel={
+              segment === "memory"
+                ? gt("Search memory")
+                : segment === "artifacts"
+                  ? gt("Search artifacts")
+                  : gt("Search projects")
+            }
             placeholder={
               segment === "memory"
                 ? gt("Filter memory files")
-                : gt("Filter projects by name or path")
+                : segment === "artifacts"
+                  ? gt("Filter artifacts by title")
+                  : gt("Filter projects by name or path")
             }
             value={searchQuery}
             onChangeText={setSearchQuery}
@@ -367,6 +379,7 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
           [
             ["files", gt("Files")],
             ["memory", gt("Memory")],
+            ["artifacts", gt("Artifacts")],
           ] as const
         ).map(([key, label]) => {
           const active = segment === key;
@@ -461,6 +474,29 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
                 <SymbolView name="chevron.right" size={12} tintColorClassName="accent-icon-muted" />
               </Pressable>
             ))}
+          </View>
+        ) : segment === "artifacts" ? (
+          <View className="gap-4 px-4 pt-1">
+            {activeEnvironment !== null ? (
+              <ArtifactsBrowser
+                environmentId={activeEnvironment.environmentId}
+                machineLabel={activeEnvironment.environmentLabel}
+                connected={activeConnected}
+                searchQuery={searchQuery}
+                onSelectThread={(thread) =>
+                  navigation.navigate("Thread", submittedThreadParams(thread.environmentId, thread.id))
+                }
+              />
+            ) : remoteMachine ? (
+              <Text className="text-sm text-foreground-muted">
+                {gt("Artifacts are not available for this machine.")}
+              </Text>
+            ) : (
+              renderPairMachineCard(
+                gt("Artifacts live on your machine"),
+                gt("Pair a machine to read the pages, diagrams and reports your agents saved there."),
+              )
+            )}
           </View>
         ) : segment === "files" ? (
           <View className="gap-4 px-4 pt-1">

@@ -1,0 +1,212 @@
+// @vitest-environment jsdom
+import { EnvironmentId } from "@goat/contracts";
+import * as Cause from "effect/Cause";
+import { AsyncResult } from "effect/reactivity";
+import { act, type ReactNode } from "react";
+import { createRoot } from "react-dom/client";
+import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
+
+const mocks = vi.hoisted(() => ({
+  list: vi.fn(),
+  get: vi.fn(),
+  read: vi.fn(),
+  pin: vi.fn(),
+  cmds: { list: Symbol("list"), get: Symbol("get"), read: Symbol("read"), pin: Symbol("pin") },
+  kv: new Map<string, string>(),
+}));
+
+vi.mock("react-native", () => ({
+  View: (props: { children?: ReactNode; testID?: string; accessibilityLabel?: string }) => (
+    <div data-testid={props.testID} aria-label={props.accessibilityLabel}>
+      {props.children}
+    </div>
+  ),
+  Pressable: (props: {
+    children?: ReactNode;
+    testID?: string;
+    accessibilityLabel?: string;
+    disabled?: boolean;
+    onPress?: () => void;
+  }) => (
+    <button
+      type="button"
+      data-testid={props.testID}
+      aria-label={props.accessibilityLabel}
+      disabled={props.disabled}
+      onClick={props.onPress}
+    >
+      {props.children}
+    </button>
+  ),
+}));
+vi.mock("../../components/ui/AppActivityIndicator", () => ({ AppActivityIndicator: () => <span /> }));
+vi.mock("../../components/ui/AppSymbol", () => ({
+  SymbolView: (props: { name: string }) => <span data-symbol={props.name} />,
+}));
+vi.mock("../../components/ui/AppText", () => ({
+  AppText: (props: { children?: ReactNode; testID?: string }) => <span data-testid={props.testID}>{props.children}</span>,
+}));
+vi.mock("../../i18n/safeGT", () => ({
+  useSafeGT: () => (source: string, vars?: Record<string, unknown>) =>
+    vars ? source.replace(/\{([a-zA-Z0-9_]+)\}/g, (m, k: string) => (vars[k] === undefined ? m : String(vars[k]))) : source,
+}));
+vi.mock("@goat/client-runtime/state/runtime", () => ({
+  createEnvironmentCommand: (_runtime: unknown, spec: unknown) => spec,
+}));
+vi.mock("../../connection/runtime", () => ({ connectionAtomRuntime: {} }));
+vi.mock("../../persistence/hot-shell-store", () => ({
+  defaultHotShellKvStore: {
+    getStringSync: (k: string) => mocks.kv.get(k) ?? null,
+    setStringSync: (k: string, v: string) => void mocks.kv.set(k, v),
+    deleteKeySync: (k: string) => void mocks.kv.delete(k),
+    clearAllSync: () => mocks.kv.clear(),
+  },
+}));
+vi.mock("./artifactsClient", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./artifactsClient")>();
+  return {
+    ...actual,
+    listArtifactsCommand: mocks.cmds.list,
+    getArtifactCommand: mocks.cmds.get,
+    readArtifactTextCommand: mocks.cmds.read,
+    setArtifactPinnedCommand: mocks.cmds.pin,
+  };
+});
+vi.mock("../../state/use-atom-command", () => ({
+  useAtomCommand: (cmd: symbol) =>
+    cmd === mocks.cmds.list ? mocks.list : cmd === mocks.cmds.get ? mocks.get : cmd === mocks.cmds.read ? mocks.read : mocks.pin,
+}));
+vi.mock("../goat-bot/GoatBotMarkdown", () => ({
+  GoatBotMarkdown: (props: { text: string }) => <p data-testid="artifact-markdown">{props.text}</p>,
+}));
+vi.mock("../threads/LiveVisualWebView", () => ({
+  LiveVisualWebView: (props: { html: string }) => <iframe data-testid="artifact-sandbox" title={props.html} />,
+}));
+vi.mock("../threads/NativeChartCard", () => ({ NativeChartCard: () => <div data-testid="artifact-chart" /> }));
+
+import { ArtifactsBrowser } from "./ArtifactsBrowser";
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+
+const ENV = EnvironmentId.make("env-mac");
+const A = {
+  artifactId: "art_a",
+  title: "Launch plan",
+  kind: "markdown",
+  latestVersion: 2,
+  latestVersionId: "artv_2",
+  updatedAtMs: 20,
+  createdAtMs: 1,
+};
+const B = { ...A, artifactId: "art_b", title: "Board", kind: "html", latestVersion: 1, latestVersionId: "artv_b1", updatedAtMs: 10 };
+const v = (n: number, pinned = false, id = "art_a") => ({
+  artifactId: id,
+  version: n,
+  versionId: "artv_" + n,
+  contentSha256: "sha" + n,
+  rawBytes: 3,
+  pinned,
+  change: "patch",
+  createdAtMs: n,
+});
+
+async function render(connected: boolean) {
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  await act(async () => {
+    root.render(
+      <ArtifactsBrowser environmentId={ENV} machineLabel="Mac Studio" connected={connected} searchQuery="" onSelectThread={() => undefined} />,
+    );
+  });
+  return { host, unmount: () => act(() => root.unmount()) };
+}
+
+const q = (host: HTMLElement, id: string) => host.querySelector(`[data-testid="${id}"]`);
+
+async function click(el: Element | null) {
+  if (!el) throw new Error("missing element");
+  await act(async () => {
+    (el as HTMLElement).click();
+  });
+}
+
+describe("ArtifactsBrowser", () => {
+  beforeEach(() => {
+    mocks.kv.clear();
+    for (const fn of [mocks.list, mocks.get, mocks.read, mocks.pin]) fn.mockReset();
+  });
+
+  it("lists live artifacts, opens one, switches versions and caches what it read", async () => {
+    mocks.list.mockResolvedValue(AsyncResult.success([B, A]));
+    mocks.get.mockResolvedValue(AsyncResult.success({ artifact: A, versions: [v(2), v(1, true)] }));
+    mocks.read.mockImplementation(async ({ input }: { input: { version: number } }) =>
+      AsyncResult.success({ artifact: A, version: v(input.version), text: "text v" + input.version }),
+    );
+    const { host, unmount } = await render(true);
+    expect(q(host, "artifact-source-live")).not.toBeNull();
+    const recent = q(host, "artifacts-recent")?.textContent ?? "";
+    expect(recent.indexOf("Launch plan")).toBeLessThan(recent.indexOf("Board"));
+
+    await click(q(host, "artifact-row-art_a"));
+    expect(q(host, "artifact-markdown")?.textContent).toBe("text v2");
+    expect(q(host, "artifact-source-live")).not.toBeNull();
+    await click(q(host, "artifact-version-1"));
+    expect(q(host, "artifact-markdown")?.textContent).toBe("text v1");
+    expect(mocks.read).toHaveBeenLastCalledWith({ environmentId: ENV, input: { artifactId: "art_a", version: 1 } });
+    unmount();
+
+    // Reopened offline: the list, versions and the read texts come from the cache, marked as cached.
+    const offline = await render(false);
+    expect(q(offline.host, "artifact-source-cached")).not.toBeNull();
+    expect(q(offline.host, "artifact-source-live")).toBeNull();
+    // art_a had a pinned version when it was read, so it now sits under Pinned.
+    expect(q(offline.host, "artifacts-pinned")?.textContent).toContain("Launch plan");
+    await click(q(offline.host, "artifact-row-art_a"));
+    expect(q(offline.host, "artifact-markdown")?.textContent).toBe("text v2");
+    expect(q(offline.host, "artifact-source-cached")).not.toBeNull();
+    expect((q(offline.host, "artifact-pin-toggle") as HTMLButtonElement).disabled).toBe(true);
+    offline.unmount();
+  });
+
+  it("asks to connect when nothing was cached before going offline", async () => {
+    const { host, unmount } = await render(false);
+    expect(q(host, "artifacts-error")?.textContent).toContain("Connect to Mac Studio to browse artifacts");
+    expect(mocks.list).not.toHaveBeenCalled();
+    unmount();
+  });
+
+  it("disables pinning at 25 pins and shows the host refusal text", async () => {
+    const full = Array.from({ length: 26 }, (_, i) => v(26 - i, 26 - i <= 25));
+    mocks.list.mockResolvedValue(AsyncResult.success([A]));
+    mocks.get.mockResolvedValue(AsyncResult.success({ artifact: A, versions: full }));
+    mocks.read.mockResolvedValue(AsyncResult.success({ artifact: A, version: v(26), text: "t" }));
+    const { host, unmount } = await render(true);
+    await click(q(host, "artifact-row-art_a"));
+    expect((q(host, "artifact-pin-toggle") as HTMLButtonElement).disabled).toBe(true);
+    expect(q(host, "artifact-pin-note")?.textContent).toContain("25 versions are pinned");
+
+    // A pinned version can be unpinned; a refusal from the host is shown in words.
+    mocks.pin.mockResolvedValue(
+      AsyncResult.failure(Cause.fail({ code: "failed_precondition", reason: "pinned_version_limit_exceeded", message: "x" })),
+    );
+    await click(q(host, "artifact-version-25"));
+    await click(q(host, "artifact-pin-toggle"));
+    expect(mocks.pin).toHaveBeenCalledWith({ environmentId: ENV, input: { artifactId: "art_a", version: 25, pinned: false } });
+    expect(q(host, "artifact-pin-error")?.textContent).toContain("already has 25 pinned versions");
+    unmount();
+  });
+
+  it("renders html in the sandboxed visual view", async () => {
+    mocks.list.mockResolvedValue(AsyncResult.success([B]));
+    mocks.get.mockResolvedValue(AsyncResult.success({ artifact: B, versions: [v(1, false, "art_b")] }));
+    mocks.read.mockResolvedValue(AsyncResult.success({ artifact: B, version: v(1, false, "art_b"), text: "<p>hi</p>" }));
+    const { host, unmount } = await render(true);
+    await click(q(host, "artifact-row-art_b"));
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    expect(q(host, "artifact-sandbox")?.getAttribute("title")).toBe("<p>hi</p>");
+    unmount();
+  });
+});
+

@@ -1,0 +1,92 @@
+import type { HotShellKvStore } from "../../persistence/hot-shell-store";
+import type { ArtifactDetail, ArtifactRecord } from "./artifactsClient";
+
+// Offline copies of what this phone already read from a machine, in the hot-shell key-value store.
+// Versions are immutable, so a text is keyed by artifact, version id and content hash and never goes
+// stale; only its lifetime in the cache is bounded. Shown offline with a "Cached copy" badge.
+
+const PREFIX = "artifacts:v1";
+/** Texts kept per machine; the least recently read go first. */
+export const ARTIFACT_CACHE_MAX_TEXTS = 40;
+/** Largest text kept (the host caps a version at 1 MiB). */
+export const ARTIFACT_CACHE_MAX_TEXT_BYTES = 1024 * 1024;
+
+export interface Cached<T> {
+  readonly value: T;
+  readonly savedAtMs: number;
+}
+
+interface TextIndex {
+  readonly keys: ReadonlyArray<string>;
+}
+
+function parse<T>(raw: string | null): T | null {
+  if (raw === null) return null;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return null;
+  }
+}
+
+export interface ArtifactCache {
+  readonly readList: () => Cached<ReadonlyArray<ArtifactRecord>> | null;
+  readonly writeList: (list: ReadonlyArray<ArtifactRecord>, now: number) => void;
+  readonly readDetail: (artifactId: string) => Cached<ArtifactDetail> | null;
+  readonly writeDetail: (detail: ArtifactDetail, now: number) => void;
+  readonly readText: (artifactId: string, versionId: string, sha: string) => Cached<string> | null;
+  readonly writeText: (artifactId: string, versionId: string, sha: string, text: string, now: number) => void;
+  /** Ids of artifacts whose cached versions include a pinned one. */
+  readonly pinnedIds: (list: ReadonlyArray<ArtifactRecord>) => ReadonlySet<string>;
+}
+
+export function createArtifactCache(kv: HotShellKvStore, environmentId: string): ArtifactCache {
+  const base = PREFIX + ":" + environmentId;
+  const listKey = base + ":list";
+  const detailKey = (id: string) => base + ":detail:" + id;
+  const textKey = (id: string, versionId: string, sha: string) => base + ":text:" + id + ":" + versionId + ":" + sha;
+  const indexKey = base + ":text-index";
+  const safe = (fn: () => void) => {
+    try {
+      fn();
+    } catch {
+      // A full or unavailable store only loses the offline copy; the live view is unaffected.
+    }
+  };
+  const read = <T>(key: string): Cached<T> | null => {
+    try {
+      return parse<Cached<T>>(kv.getStringSync(key));
+    } catch {
+      return null;
+    }
+  };
+  const cache: ArtifactCache = {
+    readList: () => read<ReadonlyArray<ArtifactRecord>>(listKey),
+    writeList: (list, now) => safe(() => kv.setStringSync(listKey, JSON.stringify({ value: list, savedAtMs: now }))),
+    readDetail: (id) => read<ArtifactDetail>(detailKey(id)),
+    writeDetail: (detail, now) =>
+      safe(() => kv.setStringSync(detailKey(detail.artifact.artifactId), JSON.stringify({ value: detail, savedAtMs: now }))),
+    readText: (id, versionId, sha) => read<string>(textKey(id, versionId, sha)),
+    writeText: (id, versionId, sha, text, now) =>
+      safe(() => {
+        if (text.length > ARTIFACT_CACHE_MAX_TEXT_BYTES) return;
+        const key = textKey(id, versionId, sha);
+        const index = parse<TextIndex>(kv.getStringSync(indexKey))?.keys ?? [];
+        const keys = [...index.filter((k) => k !== key), key];
+        const evicted = keys.slice(0, Math.max(0, keys.length - ARTIFACT_CACHE_MAX_TEXTS));
+        for (const old of evicted) kv.deleteKeySync(old);
+        kv.setStringSync(key, JSON.stringify({ value: text, savedAtMs: now }));
+        kv.setStringSync(indexKey, JSON.stringify({ keys: keys.slice(evicted.length) }));
+      }),
+    pinnedIds: (list) => {
+      const ids = new Set<string>();
+      for (const record of list) {
+        const detail = read<ArtifactDetail>(detailKey(record.artifactId));
+        if (detail?.value.versions.some((v) => v.pinned)) ids.add(record.artifactId);
+      }
+      return ids;
+    },
+  };
+  return cache;
+}
+

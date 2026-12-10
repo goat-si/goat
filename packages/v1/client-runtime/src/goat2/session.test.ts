@@ -1568,7 +1568,6 @@ it("registers artifact commands and returns the host's values", async () => {
     artifact_list: { artifactList: { artifacts: [], nextCursor: null } },
     artifact_get: { artifactDetail: { artifact: { title: "A" }, versions: [] } },
     artifact_read_text: { artifactText: { text: "one" } },
-    artifact_render_open: { artifactRender: { url: "/render" } },
     artifact_set_pinned: { artifactDetail: { artifact: { title: "A" }, versions: [{ pinned: true }] } },
   };
   const host = makeHostDouble({ command: (frame) => ({ type: "command_result", ok: true, value: values[frame.type as keyof typeof values] as never }) });
@@ -1576,7 +1575,6 @@ it("registers artifact commands and returns the host's values", async () => {
     ["goat2.artifactList", {}],
     ["goat2.artifactGet", { artifactId: "a" }],
     ["goat2.artifactReadText", { artifactId: "a", version: 1 }],
-    ["goat2.artifactRenderOpen", { artifactId: "a", version: 1, shell: { kind: "mobile" } }],
     ["goat2.artifactSetPinned", { artifactId: "a", version: 1, pinned: true }],
   ] as const;
   const result = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {

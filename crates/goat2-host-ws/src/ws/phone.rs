@@ -1252,10 +1252,14 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         ClientFrame::SubscribeArtifacts { machine: None, .. }
         | ClientFrame::ArtifactList { machine: None, .. }
         | ClientFrame::ArtifactGet { machine: None, .. }
-        | ClientFrame::ArtifactSetPinned { machine: None, .. }
         | ClientFrame::ArtifactReadText { machine: None, .. }
         | ClientFrame::ArtifactRenderOpen { machine: None, .. } => {
             PhoneFramePolicy::Scope("orchestration:read")
+        }
+        // Pinning a version on this host (mobile Artifacts, 2026-12-10) holds it from retention: a
+        // write, so it needs the operate scope a read-only pairing lacks. The text never changes.
+        ClientFrame::ArtifactSetPinned { machine: None, .. } => {
+            PhoneFramePolicy::Scope("orchestration:operate")
         }
         ClientFrame::SubscribeArtifacts {
             machine: Some(_), ..
@@ -2219,7 +2223,6 @@ mod tests {
         let reads = [
             json!({"type":"artifact_list"}),
             json!({"type":"artifact_get","artifactId":id}),
-            json!({"type":"artifact_set_pinned","artifactId":id,"version":1,"pinned":true}),
             json!({"type":"artifact_read_text","artifactId":id}),
             json!({"type":"artifact_render_open","artifactId":id,"shell":shell}),
         ];
@@ -2252,6 +2255,27 @@ mod tests {
                 "{sample}"
             );
         }
+        // A pin is a retention write: operate scope on this host, desktop-only for another machine.
+        let pin = json!({"type":"artifact_set_pinned","artifactId":id,"version":1,"pinned":true});
+        let local_pin = frame(pin.clone());
+        assert_eq!(
+            phone_frame_policy(&local_pin),
+            PhoneFramePolicy::Scope("orchestration:operate")
+        );
+        assert!(!phone_frame_allowed_for_scopes(
+            &local_pin,
+            &["orchestration:read"]
+        ));
+        assert!(phone_frame_allowed_for_scopes(
+            &local_pin,
+            &["orchestration:operate"]
+        ));
+        let mut remote_pin = pin;
+        remote_pin["machine"] = json!({"nodeId":"peer","name":"Peer"});
+        assert_eq!(
+            phone_frame_policy(&frame(remote_pin)),
+            PhoneFramePolicy::LocalUiOnly
+        );
         for sample in [
             json!({"type":"artifact_create","title":"a","kind":"html","text":"a"}),
             json!({"type":"artifact_promote","threadId":"t","path":"a"}),

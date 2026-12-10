@@ -819,7 +819,7 @@ export const registerGoat2SkillsMethods = () => ({
 
 /** Commands used by the mobile artifact library; missing payloads are protocol errors. */
 export const registerGoat2ArtifactMethods = () => {
-  const command = (wire: Wire, input: unknown, type: string, key: "artifactList" | "artifactDetail" | "artifactText" | "artifactRender") =>
+  const command = (wire: Wire, input: unknown, type: string, key: "artifactList" | "artifactDetail" | "artifactText") =>
     wire.command({ ...(input as object ?? {}), type } as CommandBody).pipe(
       Effect.flatMap((value) => {
         const result = value?.[key];
@@ -830,7 +830,6 @@ export const registerGoat2ArtifactMethods = () => {
     "goat2.artifactList": (wire: Wire, input: unknown) => command(wire, input, "artifact_list", "artifactList"),
     "goat2.artifactGet": (wire: Wire, input: unknown) => command(wire, input, "artifact_get", "artifactDetail"),
     "goat2.artifactReadText": (wire: Wire, input: unknown) => command(wire, input, "artifact_read_text", "artifactText"),
-    "goat2.artifactRenderOpen": (wire: Wire, input: unknown) => command(wire, input, "artifact_render_open", "artifactRender"),
     "goat2.artifactSetPinned": (wire: Wire, input: unknown) => command(wire, input, "artifact_set_pinned", "artifactDetail"),
   };
 };
