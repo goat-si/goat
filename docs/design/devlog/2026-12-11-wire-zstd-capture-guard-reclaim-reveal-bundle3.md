@@ -45,11 +45,15 @@ Baseline: `origin/goat2` at `338698197c` (2026-12-11). Read in code at that comm
   `setContentProtection(true)` (`{applied: false}` on Linux, which has no content protection, so the
   value shows there as before). The web hook keeps the value masked until that answer and fails
   closed on a refusal or error. Holds are per-reveal tokens counted per window.
-  Review round 1 (P1) changed the clear rule: blur, hide and minimize no longer drop protection at
-  once (the renderer had not masked yet); the renderer masks and releases, and a 1 s fallback timer
-  clears a hold it never releases. A crashed renderer's last frame stays protected until the next
-  document loads; navigation drops the old document's holds on load or after the grace period; a
-  closed window or destroyed web contents clear at once.
+  The clear rule went through both review rounds (P1 each time): the main process never drops
+  protection on blur, hide or minimize, and there is no timer, because only the renderer knows when
+  a frame without the value is on screen. The renderer masks (hide, auto-hide, blur, visibility
+  loss, unmount), waits two animation frames so the masked frame has been presented, then releases.
+  After a renderer crash or a main-frame navigation the old frame may stay painted, so the old
+  document's holds are dropped only when the next document loads (or fails to load); a reveal in the
+  new document keeps protection. A closed window or destroyed web contents clear at once. The cost:
+  a renderer that hangs while a secret is shown keeps its window protected until it recovers,
+  reloads or closes, which only blocks capture of that window.
 - Android: `goat-native-controls` gains `setSecureWindow` (async on the main queue, rejects with
   `ERR_NO_ACTIVITY`). The JS guard counts holders, shares one pending native call and runs native
   calls in order; the value shows once `FLAG_SECURE` is set and re-masks if the call fails. iOS has no
@@ -71,8 +75,6 @@ Baseline: `origin/goat2` at `338698197c` (2026-12-11). Read in code at that comm
   wrapper and text nodes when it stops being the tail, until the selection is released.
 - `ChatMarkdown.tsx` and `TimelineAssistantRows.tsx` are adapted lifts: their pins in
   `scripts/v1-lift.d/markdown.txt` and `timeline.txt` were refreshed with the adaptation noted.
-- Implementation slices and the review ran on Codex `gpt-6.1-terra` at high reasoning effort, per
-  the lane brief.
 
 ## Active Branches/SHAs
 
@@ -82,7 +84,8 @@ Baseline: `origin/goat2` at `338698197c` (2026-12-11). Read in code at that comm
 
 Commits: `377896b215` wire compression, `1991b13638` streaming tail reveal, `c7a21d101c` capture
 guard, `4c7c4989bf` idle reclaim, `d2cba5d472` desktop clear order (review P1), `129a0ff998`
-selection hold (review P2), the idle-reclaim admission fix (review P1/P2) and this devlog.
+selection hold (review P2), `f823ce3d79` idle-reclaim admission (review P1/P2), `8f55c2184e` this
+devlog, then the round-2 capture clear rule (review P1) and devlog corrections.
 
 ## Verification Proofs
 
@@ -95,30 +98,48 @@ Red before each fix (observed, each on the tree just before its fix):
   kept after renewed inactivity), `idle_reclaim_bounds_a_hung_capture_stop` failed (zero capture stops,
   then "hung capture stop is abandoned after six seconds"); the admission test failed with the
   admitted call losing its driver.
-- Desktop guard tests failed 0/9 before the guard; the blur test failed on the round-1 guard
-  ("protection must outlast the masked frame"). Web `useProtectedSecret.test.tsx` failed with the value
-  shown while protection was pending or refused; the mobile guard test failed with the clearing call
-  before the pending acquire completed.
+- Desktop: the 9 guard tests failed against a guard that applied nothing (expected `[true]`, got
+  `[]`); the round-1 blur test failed on the first guard ("protection must outlast the masked
+  frame"); the round-2 test (blur, crash, then one second) failed on the round-1 guard with
+  protection `[true, false]` ("a stalled or crashed frame may still show the secret"). Web
+  `useProtectedSecret.test.tsx` failed with the value shown while protection was pending or refused,
+  and the round-2 test failed with the release sent before any frame was presented; the mobile guard
+  test failed with the clearing call before the pending acquire completed.
 - `StreamingMarkdownReveal.test.tsx`: 3 failed before the reveal (no tail spans, selection lost);
   2 failed before the selection-hold fix (`selected.isConnected` false on new block and stream end).
 
 Green: recorded on the final head in the PR description (Rust fmt/clippy/tests for both crates,
 desktop suite, touched web and mobile tests including `freezeGuard` and `reactCompilerCoverage`,
-`pnpm -r typecheck`, ratchets, parity, i18n, `v1-lift --check`, discipline check), plus the 50-run
-CPU-load proof of the idle-reclaim tests on an idle Linux lane machine.
+`pnpm -r typecheck`, ratchets, parity, i18n, `v1-lift --check`, discipline check).
 
-NOT RUN: Android native build and an on-device `FLAG_SECURE` capture check; a real desktop screen
-recorder against content protection on macOS and Windows; host checks on Windows and Linux beyond the
-load proof; a manual visual check of the streaming reveal in the app.
+Load proof (observed, at `8f55c2184e`; the Rust code did not change after it): on an idle 4-core
+Linux x86_64 lane machine with one busy loop per core, `RUST_TEST_THREADS=4 cargo test -p
+goat2-host-cua idle_reclaim_` (10 tests) passed 50 of 50 sequential runs, 0.5-1.3 s each; the busy
+loops were reaped.
+
+NOT RUN: Android native build and an on-device `FLAG_SECURE` capture check; the iOS Simulator
+screenshot for the PR evidence check (the paired harness started and opened the pairing link, but
+agent device access was off for the lane thread, a setting only a person can change, so no screen
+was driven or captured); a real desktop screen recorder against content protection on macOS and
+Windows; host checks on Windows and Linux beyond the load proof; a manual visual check of the
+streaming reveal in the app.
 
 ## Open Gaps
 
 1. P2: an Android build and device check of `setSecureWindow` (Kotlin compiled only through review).
    Next step: the Android emulator lane builds the head and checks a screenshot of a revealed secret
    is black.
-2. P3: the idle-reclaim loop body is one long async block that rustfmt leaves as written; split it
+2. P2: mobile simulator evidence for the PR (see NOT RUN). The seeded harness has no thread with a
+   secret request or handoff, so a fixture turn that raises one is also needed to show the changed
+   screen populated.
+3. P2 (review round 2): the streaming tail reveal holds only a selection that lies inside the tail
+   paragraph; a selection that spans paragraphs, or a tail that turns from plain into rich Markdown
+   while selected, can still lose its nodes.
+4. P3: on Android the release clears `FLAG_SECURE` right after the masked render is committed, not
+   after the masked frame is presented; mirror the web two-frame wait if that shows up on a device.
+5. P3: the idle-reclaim loop body is one long async block that rustfmt leaves as written; split it
    into named steps when the module is next touched.
-3. P3: compression and hashing run on the request task; move them to a blocking thread if large
+6. P3: compression and hashing run on the request task; move them to a blocking thread if large
    diagnostics snapshots show up in request latency.
-4. P3: every inactive `StreamingWordReveal` now listens for `selectionchange` (a containment check per
+7. P3: every inactive `StreamingWordReveal` now listens for `selectionchange` (a containment check per
    event).
