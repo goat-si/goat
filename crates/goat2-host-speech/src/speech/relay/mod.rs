@@ -281,9 +281,9 @@ enum ClientControlFrame {
         locale: Option<String>,
         #[serde(default)]
         vad: Option<crate::speech::VadSessionOptions>,
-        /// Overrides whether this session acquires the host's cooperative audio capture lock.
-        /// Defaults to `true` on local host `/ws/speech/{id}` connections and `false` on remote
-        /// streams (`?remoteAudio=true` or paired-phone proxy sessions).
+        /// Requests host cooperative audio capture locking on remote streams (`?remoteAudio=true`
+        /// or paired-phone proxy sessions). Local host `/ws/speech/{id}` connections always enforce
+        /// the host audio lock and cannot disable it via `acquireAudioLock: false`.
         #[serde(default, rename = "acquireAudioLock")]
         acquire_audio_lock: Option<bool>,
         #[serde(default, rename = "captureKind")]

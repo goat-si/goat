@@ -343,7 +343,7 @@ async fn run_session_inner(
                                         continue;
                                     }
                                 };
-                                if acquire_audio_lock.unwrap_or(default_acquire_audio_lock)
+                                if (default_acquire_audio_lock || acquire_audio_lock == Some(true))
                                     && let Err(code) = try_acquire_ws_audio_lock(
                                         &service,
                                         &session_id,

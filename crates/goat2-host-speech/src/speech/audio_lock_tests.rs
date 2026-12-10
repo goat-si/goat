@@ -324,3 +324,86 @@ async fn ws_relay_acquire_audio_lock_prevents_collision_and_releases_on_close() 
     let _ = ws3.close(None).await;
     server.abort();
 }
+
+#[tokio::test]
+async fn ws_relay_local_start_cannot_bypass_audio_lock() {
+    let tmp = tempfile::tempdir().unwrap();
+    let service = SpeechService::with_components(
+        tmp.path().to_path_buf(),
+        "lock-bypass-tok".into(),
+        std::sync::Arc::new(LocalRelaySpeechBackend),
+        AccelerationStateMachine::new(AccelerationPreference::Cpu, false, "cpu"),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let app = router(service.clone());
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    // Session 1 holds the host cooperative audio capture lock.
+    let (mut ws1, _) = tokio_tungstenite::connect_async(format!(
+        "ws://127.0.0.1:{port}/ws/speech/local-holder?token=lock-bypass-tok"
+    ))
+    .await
+    .unwrap();
+    ws1.send(ClientMsg::Text(
+        json!({"type": "start", "sampleRateHz": 16000})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let ready = tokio::time::timeout(Duration::from_secs(5), ws1.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let ClientMsg::Text(ready_txt) = ready else {
+        panic!("expected Ready text frame for session 1");
+    };
+    assert!(matches!(
+        serde_json::from_str::<SpeechServerEvent>(&ready_txt).unwrap(),
+        SpeechServerEvent::Ready { .. }
+    ));
+
+    // Session 2 is a local connection attempting to disable locking via `acquireAudioLock: false`.
+    // Local capture lock enforcement is host-authoritative, so this MUST fail with audio_capture_busy.
+    let (mut ws2, _) = tokio_tungstenite::connect_async(format!(
+        "ws://127.0.0.1:{port}/ws/speech/local-bypass?token=lock-bypass-tok"
+    ))
+    .await
+    .unwrap();
+    ws2.send(ClientMsg::Text(
+        json!({
+            "type": "start",
+            "sampleRateHz": 16000,
+            "acquireAudioLock": false
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let reply = tokio::time::timeout(Duration::from_secs(5), ws2.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let ClientMsg::Text(reply_txt) = reply else {
+        panic!("expected Error text frame for bypass attempt");
+    };
+    match serde_json::from_str::<SpeechServerEvent>(&reply_txt).unwrap() {
+        SpeechServerEvent::Error { code, message } => {
+            assert_eq!(code, "audio_capture_busy");
+            assert!(message.contains("local-holder"), "message={message}");
+        }
+        other => {
+            panic!("expected audio_capture_busy Error on acquireAudioLock=false, got {other:?}")
+        }
+    }
+
+    let _ = ws1.close(None).await;
+    let _ = ws2.close(None).await;
+    server.abort();
+}
