@@ -7,7 +7,7 @@ import { goat2PerfHook } from "../../../../host/perfHook.ts";
 import { threadKey } from "../../../../host/threadIdentity.ts";
 import { cardSnoozed } from "../../../../host/cardSnooze.ts";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
-import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useRenderPhase } from "../../../../lib/renderPhase.ts";
 import { useLatestRef } from "../../../../lib/useLatest.ts";
 import { usePublishFoldedOutOfSight } from "./useFoldedOutOfSight.ts";
@@ -419,13 +419,14 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   // The same keys keep the same array and collision function (PERF-P0-05): dnd-kit's SortableContext and DndContext
   // hand every row a new context value when either changes, which re-rendered every row on each card frame.
   const pinnedSortableKeys = (isGroupedNonActivity || virtualized ? pinnedRows : pinnedWindow.shown).map(keyOf).join("\n");
-  const pinnedSortable = useMemo(() => (pinnedSortableKeys === "" ? [] : pinnedSortableKeys.split("\n")), [pinnedSortableKeys]);
+  // React Compiler caches both on pinnedSortableKeys.
+  const pinnedSortable = pinnedSortableKeys === "" ? [] : pinnedSortableKeys.split("\n");
   // Only another shown pinned row is a target: every other row is a sortable that never drags (GOAT 2 has no drag
   // into or out of Pinned yet).
-  const pinnedCollision = useCallback<CollisionDetection>((args) => {
+  const pinnedCollision: CollisionDetection = (args) => {
     const pinnedSortableSet = new Set(pinnedSortable);
     return closestCenter({ ...args, droppableContainers: args.droppableContainers.filter((c) => pinnedSortableSet.has(String(c.id))) });
-  }, [pinnedSortable]);
+  };
   // v1 handleThreadDragEnd, plan "reorder-pinned" (Sidebar.tsx:1796-1945, planPinnedReorder): the moved row gets a
   // key between its new neighbours, or the shown pins get spread keys when there is no room; the writes go one by one
   // and stop at the first refusal.
