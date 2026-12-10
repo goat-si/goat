@@ -1,0 +1,275 @@
+use super::*;
+
+/// Starts engine processes. One process per thread.
+#[async_trait]
+pub trait EngineFactory: Send + Sync + 'static {
+    async fn start(&self, spec: SessionSpec) -> Result<EngineHandle, EngineError>;
+    /// Whether [Self::start_gated] passes the session's instructions through its gate. Default
+    /// false: the gate would be ignored (fails open), so the host passes none and relies on its
+    /// own check before the call. A driver flips this only together with its override.
+    fn send_gate_support(&self) -> bool {
+        false
+    }
+    /// [Self::start] for a session whose instructions carry GOAT memory: the driver passes the
+    /// write of those instructions (launch arguments, `thread/start`, `session/new`, ...)
+    /// through `gate` ([SendGate]). The default ignores the gate (a driver that has not adopted it
+    /// relies on the host's own check before the call).
+    async fn start_gated(
+        &self,
+        spec: SessionSpec,
+        gate: Option<std::sync::Arc<dyn SendGate>>,
+    ) -> Result<EngineHandle, EngineError> {
+        let _ = gate;
+        self.start(spec).await
+    }
+    /// Fork a native thread without starting a session or sending input. `Unsupported` guarantees
+    /// no native thread was created and no turn or input was sent, so fallback is safe. Every
+    /// other error may leave the outcome uncertain.
+    async fn fork(&self, spec: NativeForkSpec) -> Result<EngineRef, EngineError> {
+        let _ = spec;
+        Err(EngineError::Unsupported("fork".into()))
+    }
+    /// Prepare the interactive CLI for an already-owned native session, without starting it.
+    /// `engine` is the thread's engine settings, so the CLI resumes with the configuration GOAT's
+    /// engine runs with. May touch the file system (an instance home): call it off the runtime.
+    fn terminal_resume(
+        &self,
+        _target: &ProviderTarget,
+        _session: &EngineRef,
+        _engine: &EngineConfig,
+    ) -> Result<TerminalLaunch, EngineError> {
+        Err(EngineError::Unsupported("terminal_resume".into()))
+    }
+    /// v1 capability flags for this driver kind; the host chooses steer vs interrupt-restart and
+    /// whether to call [EngineSession::set_config] from them.
+    fn capabilities(&self) -> ProviderCapabilities;
+    /// Whether this probed provider supports the interaction-mode control.
+    fn supports_plan_mode(&self, _probe: &ProviderProbeResult) -> bool {
+        false
+    }
+    /// Every approval this driver raises for a GOAT tool names its target tool (server, tool, call
+    /// id) from sources the driver checked against each other, or is refused; an approval no source
+    /// routes to an MCP tool at all shows no tool and is never a screen approval. So the host may
+    /// let its sessions run screen cells.
+    ///
+    /// The host queries this trait method directly (rather than maintaining a hardcoded driver
+    /// allowlist) across all engines (Codex, Claude, ACP including Antigravity/Grok/fx/registry,
+    /// Pi/OmO, OpenCode, Muse, and Cursor). Defaults to `false` (fail-closed) for unknown or
+    /// third-party factories until they enforce verified, scrubbed screen approval identity
+    /// (P2-B, docs/gaps/acp-screen-identity.md). A factory that serves several agents must answer
+    /// for the agent it starts (e.g. the ACP factory is built per agent flavor; helper factories
+    /// answer per `EngineDriver`). Read once per start: a running session keeps its token.
+    fn screen_approval_identity(&self) -> bool {
+        false
+    }
+    /// Install, version, sign-in state and models, without starting a session. The host probes
+    /// every registered provider through this, without knowing the driver crate.
+    async fn probe(&self) -> Result<ProviderProbeResult, EngineError> {
+        Err(EngineError::Unsupported("probe".into()))
+    }
+    /// [Self::probe] for one provider instance (its launch settings and home: a second
+    /// account's sign-in state differs from the first). The host probes every instance through
+    /// this, the default one included. Default: [Self::probe].
+    async fn probe_instance(
+        &self,
+        target: &ProviderTarget,
+    ) -> Result<ProviderProbeResult, EngineError> {
+        let _ = target;
+        self.probe().await
+    }
+    /// Discover cwd-specific inventories. Unsupported drivers retain machine inventories.
+    async fn probe_workspace(
+        &self,
+        target: &ProviderTarget,
+        cwd: &str,
+    ) -> Result<WorkspaceProbeResult, EngineError> {
+        let _ = (target, cwd);
+        Err(EngineError::Unsupported("probe_workspace".into()))
+    }
+    /// [Self::probe_instance] with what the person asked of this check ([ProbeOptions]). The
+    /// host probes through this, so a driver that honours an option overrides it; one without
+    /// such a need keeps the default, which ignores the options and calls
+    /// [Self::probe_instance].
+    async fn probe_instance_with(
+        &self,
+        target: &ProviderTarget,
+        options: &ProbeOptions,
+    ) -> Result<ProviderProbeResult, EngineError> {
+        let _ = options;
+        self.probe_instance(target).await
+    }
+
+    /// [Self::probe_instance_with] plus an optional usage-limits update ([ProbeUsageUpdate]).
+    /// Strictly additive: the default delegates to [Self::probe_instance_with] and reports
+    /// [ProbeUsageUpdate::Unchanged], so existing drivers keep working unchanged.
+    async fn probe_instance_full(
+        &self,
+        target: &ProviderTarget,
+        options: &ProbeOptions,
+    ) -> Result<ProbeOutcome, EngineError> {
+        let probe = self.probe_instance_with(target, options).await?;
+        Ok(ProbeOutcome {
+            probe,
+            usage: ProbeUsageUpdate::Unchanged,
+        })
+    }
+
+    /// The model endpoint this instance routes through when it is not the provider's own service
+    /// (a local model proxy or a gateway): the base URL the last probe of `target` read, or None
+    /// when it uses the provider's default route, has not been probed, or the driver cannot tell.
+    /// The host checks that the endpoint answers and reports it as route health (P1 backlog
+    /// 2026-12-03: a worker's model proxy did not come back after a reboot while the provider
+    /// still looked ready). Default: None.
+    fn model_route(&self, target: &ProviderTarget) -> Option<String> {
+        let _ = target;
+        None
+    }
+
+    /// One-shot structured text generation with a provider instance (v1 `ProviderInstance
+    /// .textGeneration`, apps/server/src/textGeneration/*): the model answers `request.prompt` with
+    /// one JSON value matching `request.output_schema`, outside any thread and without tools that
+    /// act. The host uses it for thread titles (P5-T). A driver without it answers
+    /// [EngineError::Unsupported].
+    ///
+    /// Rules for every driver:
+    /// - The driver returns the parsed JSON value. The host validates it against
+    ///   `output_schema` before using it (v1 decodes with the schema); a driver that also
+    ///   validates may say so, but the host never relies on it.
+    /// - An error never quotes the prompt, the model's raw output or `cwd`: it is fixed text;
+    ///   provider stderr (which can echo the prompt) goes, scrubbed, only to the host's local
+    ///   diagnostics log, which the error may name by id.
+    /// - Dropping the returned future ends the work: the provider process (group) is killed and
+    ///   any temporary files are removed.
+    async fn generate_text(
+        &self,
+        target: &ProviderTarget,
+        request: TextGenerationRequest,
+    ) -> Result<serde_json::Value, EngineError> {
+        let _ = (target, request);
+        Err(EngineError::Unsupported("generate_text".into()))
+    }
+
+    /// What [Self::generate_text] for `target` can reach, derived from the launch the driver
+    /// would make now (GOAT Artifacts P3 `IsolatedTextCompletion`). An artifact's AI bridge runs
+    /// only on a driver that answers `Some` with no tools, no MCP servers, no file or shell access
+    /// and no hooks, in a private empty working directory ([TextCompletionIsolation::is_tool_free]).
+    /// Default `None`: the driver proves nothing, so the bridge refuses it.
+    fn text_completion_isolation(
+        &self,
+        target: &ProviderTarget,
+    ) -> Option<TextCompletionIsolation> {
+        let _ = target;
+        None
+    }
+
+    /// [Self::generate_text] for the Artifacts AI bridge (P3): the driver derives
+    /// [TextCompletionIsolation] again from the exact launch it is about to make and refuses with
+    /// [EngineError::Unsupported], before starting anything, when that launch is not tool-free (so a
+    /// proof given at admission cannot go stale before the call). Default: unsupported.
+    async fn generate_text_isolated(
+        &self,
+        target: &ProviderTarget,
+        request: TextGenerationRequest,
+    ) -> Result<serde_json::Value, EngineError> {
+        let _ = (target, request);
+        Err(EngineError::Unsupported("generate_text_isolated".into()))
+    }
+
+    // Provider sign-in and install (v1 providerAuth.* / providerInstall.*, provider wire). The
+    // driver owns the provider-specific steps; the host routes commands, shows the latest state
+    // on the provider entry and re-probes after a success. Stream rule for every flow: the
+    // returned value is the state at start; every later phase change goes on `updates`; the
+    // driver drops the sender after a terminal phase (succeeded, failed, cancelled). The host
+    // never invents phases and drops a flow on restart (v1 marks it failed). An
+    // `authorizationUrl` stays in host memory and on the providers frame, never in a log.
+
+    /// v1 provider setup flags: whether GOAT can sign in to or install this provider.
+    fn setup(&self) -> ProviderSetup {
+        ProviderSetup {
+            can_authenticate: false,
+            can_install: false,
+            documentation_url: None,
+        }
+    }
+    /// The sign-in methods the provider offers for this instance.
+    async fn auth_methods(
+        &self,
+        target: &ProviderTarget,
+    ) -> Result<Vec<ProviderAuthMethod>, EngineError> {
+        let _ = target;
+        Err(EngineError::Unsupported("auth_methods".into()))
+    }
+    /// Start a sign-in. Every state returned or sent carries `target.instance_id`. Each start
+    /// returns a new `flow_id`: the host tells flows apart by it (an older flow's late update
+    /// never touches the new one), and `auth_respond` answers must carry the same id.
+    async fn auth_start(
+        &self,
+        target: &ProviderTarget,
+        method_id: Option<String>,
+        updates: mpsc::UnboundedSender<ProviderAuthState>,
+    ) -> Result<ProviderAuthState, EngineError> {
+        let _ = (target, method_id, updates);
+        Err(EngineError::Unsupported("auth_start".into()))
+    }
+    /// Answer what a running sign-in flow waits for (v1 `provider.auth.respond`): the
+    /// `ProviderAuthInteraction` with id `interaction_id` on flow `flow_id`, e.g. an API key
+    /// for `Credentials`. Stream rule as for [Self::auth_start]: the returned value is the state
+    /// after the answer; later phases go on the flow's `updates` from its start. A kind the
+    /// driver does not use is refused with `Unsupported`.
+    ///
+    /// Credential values and terminal data are secrets: the host passes them straight through
+    /// and drops them; a driver never logs them, stores them outside the provider's own
+    /// credential store, or echoes them in a state, event or error.
+    async fn auth_respond(
+        &self,
+        target: &ProviderTarget,
+        flow_id: &str,
+        interaction_id: &str,
+        response: goat2_contracts::ProviderAuthResponse,
+    ) -> Result<ProviderAuthState, EngineError> {
+        let _ = (target, flow_id, interaction_id, response);
+        Err(EngineError::Unsupported("auth_respond".into()))
+    }
+    async fn auth_cancel(
+        &self,
+        target: &ProviderTarget,
+        flow_id: &str,
+    ) -> Result<ProviderAuthState, EngineError> {
+        let _ = (target, flow_id);
+        Err(EngineError::Unsupported("auth_cancel".into()))
+    }
+    /// Finish a browser sign-in of flow `flow_id` whose interaction `accepts_callback` with the
+    /// address the browser was sent back to (v1 `provider.auth.complete`). The address carries the
+    /// sign-in code: a secret, as for [Self::auth_respond]. Stream rule as for [Self::auth_respond].
+    async fn auth_complete(
+        &self,
+        target: &ProviderTarget,
+        flow_id: &str,
+        callback_url: &str,
+    ) -> Result<ProviderAuthState, EngineError> {
+        let _ = (target, flow_id, callback_url);
+        Err(EngineError::Unsupported("auth_complete".into()))
+    }
+    async fn auth_logout(&self, target: &ProviderTarget) -> Result<ProviderAuthState, EngineError> {
+        let _ = target;
+        Err(EngineError::Unsupported("auth_logout".into()))
+    }
+    /// Install or update the provider. Each start returns a new `operation_id`, which the host
+    /// uses to tell operations apart (per driver: `ProviderInstallState.driver` is this
+    /// factory's kind).
+    async fn install_start(
+        &self,
+        launch: Option<&LaunchSpec>,
+        updates: mpsc::UnboundedSender<ProviderInstallState>,
+    ) -> Result<ProviderInstallState, EngineError> {
+        let _ = (launch, updates);
+        Err(EngineError::Unsupported("install_start".into()))
+    }
+    async fn install_cancel(
+        &self,
+        operation_id: &str,
+    ) -> Result<ProviderInstallState, EngineError> {
+        let _ = operation_id;
+        Err(EngineError::Unsupported("install_cancel".into()))
+    }
+}
