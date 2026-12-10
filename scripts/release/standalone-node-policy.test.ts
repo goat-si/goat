@@ -16,6 +16,6 @@ test("Windows release smoke tests launch each installed helper with bundled Node
   assert.ok(start >= 0 && end > start);
   const smoke = workflow.slice(start, end);
   assert.match(smoke, /cd "\$install_dir\/resources\/engine-helper"/u);
-  assert.equal((smoke.match(/\$install_dir\/resources\/node\/node\.exe/gu) ?? []).length, 2);
-  assert.doesNotMatch(smoke, /ELECTRON_RUN_AS_NODE/u);
+  assert.equal((smoke.match(/\$install_dir\/resources\/node\/node\.exe/gu) ?? []).length, 1);
+  assert.doesNotMatch(smoke, /ELECTRON_RUN_AS_NODE|forge-helper/u);
 });
