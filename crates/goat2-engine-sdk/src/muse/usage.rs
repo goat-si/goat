@@ -139,6 +139,34 @@ mod tests {
         assert!(date(&json!(8640000000000001u64)).is_none());
     }
     #[test]
+    fn subscription_rejects_malformed_values_from_muse_fixture() {
+        let good = json!({"observedAtMs":1796032800000u64,"tier":"pro","window":{"usedPercent":118.5,"windowDurationMins":299.6,"resetsAtMs":1796050800000u64},"weekly":{"usedPercent":24.5,"resetsAtMs":1796601600000u64}});
+        let snapshot = parse_subscription_usage(&good, "muse-main");
+        assert_eq!(
+            snapshot.as_ref().map(|v| &v["windows"][0]["usedPercent"]),
+            Some(&json!(100.0))
+        );
+        assert_eq!(
+            snapshot
+                .as_ref()
+                .map(|v| &v["windows"][0]["windowDurationMins"]),
+            Some(&json!(300))
+        );
+        for (field, value) in [
+            ("usedPercent", json!(-1)),
+            ("windowDurationMins", json!(0.4)),
+            ("windowDurationMins", json!(9007199254741091u64)),
+        ] {
+            let mut invalid = good.clone();
+            invalid["window"][field] = value;
+            assert_eq!(parse_subscription_usage(&invalid, "muse-main"), None);
+        }
+        let mut invalid = good;
+        invalid["observedAtMs"] = Value::Null;
+        assert_eq!(parse_subscription_usage(&invalid, "muse-main"), None);
+    }
+
+    #[test]
     fn token_counts_join_only_after_context() {
         let mut u = ThreadUsage::default();
         assert!(

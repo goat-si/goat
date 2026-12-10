@@ -410,3 +410,44 @@ pub(crate) fn question_request_item(
     }
     (value, shown)
 }
+
+#[cfg(test)]
+mod answer_tests {
+    use super::*;
+    use goat2_contracts::RequestOutcome;
+    use serde_json::json;
+    fn answer(raw: Value) -> goat2_engine_api::RequestAnswer {
+        goat2_engine_api::RequestAnswer {
+            outcome: RequestOutcome::Answered,
+            text: None,
+            answers: json!({"shown":raw}).as_object().cloned(),
+        }
+    }
+    #[test]
+    fn handles_map_to_labels_with_notes_and_validate_utf16() {
+        let q = ShownQuestion {
+            handle: "shown".into(),
+            native: json!({"id":"native","options":[{"label":"Yes"},{"label":"No"}],"selection":{"mode":"single"}}),
+            options: vec![
+                ("h1".into(), json!({"label":"Yes"})),
+                ("h2".into(), json!({"label":"No"})),
+            ],
+        };
+        assert_eq!(
+            question_answers(std::slice::from_ref(&q), &answer(json!(["h1", "note"]))),
+            Ok(json!([{"questionId":"native","selectedLabel":"Yes","note":"note"}]))
+        );
+        assert_eq!(
+            question_answers(std::slice::from_ref(&q), &answer(json!(["h1", "h2"]))),
+            Err(AnswerInvalid)
+        );
+        assert_eq!(
+            question_answers(std::slice::from_ref(&q), &answer(json!("😀".repeat(251)))),
+            Err(AnswerInvalid)
+        );
+        assert_eq!(
+            question_answers(&[q], &answer(json!("😀".repeat(250)))),
+            Ok(json!([{"questionId":"native","freeText":"😀".repeat(250)}]))
+        );
+    }
+}

@@ -78,7 +78,10 @@ pub(crate) fn extract_goat_tool_name<'a>(
         }
     }
     match lower.as_str() {
-        "goat_screen_run" | "goat_call" | "goat_run" | "goat_code_run" => Some(trimmed),
+        "goat_screen_run" => Some("goat_screen_run"),
+        "goat_call" => Some("goat_call"),
+        "goat_run" => Some("goat_run"),
+        "goat_code_run" => Some("goat_code_run"),
         _ => None,
     }
 }
@@ -223,6 +226,40 @@ mod tests {
             extract_goat_tool_name("mcp__goat__thread_send", None),
             Some("thread_send")
         );
+    }
+
+    #[test]
+    fn prefixes_never_cache_dispatchers_or_foreign_servers() {
+        for action in [
+            "goat_screen_run",
+            "goat-thread-screen_goat_screen_run",
+            "goat.goat_screen_run",
+            "goat/goat_screen_run",
+            "goat_call",
+            "goat-thread-screen_goat_call",
+            "goat.goat_call",
+            "goat/goat_call",
+            "goat-thread-screen_goat_run",
+            "goat.goat_run",
+            "goat-thread-screen_goat_code_run",
+            "goat/goat_code_run",
+        ] {
+            assert!(is_non_cacheable_goat_approval(&[action], None), "{action}");
+        }
+        assert!(!is_non_cacheable_goat_approval(
+            &["mcp__other__goat_screen_run"],
+            None
+        ));
+        assert_eq!(extract_goat_tool_name("GOAT_CALL", None), Some("goat_call"));
+        let payload = json!({"path":"screen.run","args":{"code":"SOURCE_CANARY","invocationToken":"TOKEN_CANARY"}});
+        let kind = detect_goat_screen_call(&["goat_goat_call"], &[&payload], &[], None);
+        assert_eq!(kind, Some(ScreenCallKind::GoatCall));
+        let formatted = format!(
+            "{:?}",
+            format_goat_screen_approval(ScreenCallKind::GoatCall, "call-screen-2")
+        );
+        assert!(!formatted.contains("SOURCE_CANARY"));
+        assert!(!formatted.contains("TOKEN_CANARY"));
     }
 
     #[test]
