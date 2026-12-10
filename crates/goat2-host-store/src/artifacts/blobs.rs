@@ -30,6 +30,17 @@ pub(super) fn tmp_path(root: &Path, intent_id: &str) -> PathBuf {
 }
 
 /// `blobs/sha256/<ab>/<cd>/<sha>.zst`.
+/// The two shard directories (`<sha[2..4]>` and its parent `<sha[0..2]>`) holding a final blob.
+fn shard_dirs(fin: &Path) -> io::Result<(&Path, &Path)> {
+    let cd = fin
+        .parent()
+        .ok_or_else(|| io::Error::other("blob path has no shard directory"))?;
+    let ab = cd
+        .parent()
+        .ok_or_else(|| io::Error::other("blob path has no shard parent directory"))?;
+    Ok((cd, ab))
+}
+
 pub(super) fn final_path(root: &Path, sha: &str) -> PathBuf {
     sha_dir(root)
         .join(&sha[0..2])
@@ -169,8 +180,7 @@ pub(super) fn write_tmp(path: &Path, bytes: &[u8]) -> io::Result<()> {
 /// this call renamed.
 pub(super) fn publish(root: &Path, tmp: &Path, sha: &str) -> io::Result<bool> {
     let fin = final_path(root, sha);
-    let cd = fin.parent().expect("final path has a parent");
-    let ab = cd.parent().expect("final path has a grandparent");
+    let (cd, ab) = shard_dirs(&fin)?;
     ensure_dir_durable(ab)?;
     ensure_dir_durable(cd)?;
     match fs::symlink_metadata(&fin) {
@@ -190,8 +200,7 @@ pub(super) fn publish(root: &Path, tmp: &Path, sha: &str) -> io::Result<bool> {
 /// the directory chain itself, so it never depends on another writer having finished.
 pub(super) fn sync_chain(root: &Path, sha: &str) -> io::Result<()> {
     let fin = final_path(root, sha);
-    let cd = fin.parent().expect("final path has a parent");
-    let ab = cd.parent().expect("final path has a grandparent");
+    let (cd, ab) = shard_dirs(&fin)?;
     sync_dir(cd)?;
     sync_dir(ab)?;
     sync_dir(&sha_dir(root))
