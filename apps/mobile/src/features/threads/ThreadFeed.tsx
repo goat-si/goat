@@ -121,6 +121,8 @@ export {
 } from "./thread-feed/IsolatedFeedEntry";
 export { quantizeMobileWidgetVisibilityBucket };
 
+// A hook's return value is frozen to the compiler, so ThreadFeed's later
+// hooks can't drag this derivation into an uncached scope.
 function useThreadFeedPresentation(
   props: ThreadFeedProps,
   expandedTurnIds: ReadonlySet<RunId>,
