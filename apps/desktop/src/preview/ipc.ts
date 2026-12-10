@@ -34,6 +34,7 @@ export interface PreviewSessionsIpcPort {
     readonly environmentId: string;
     readonly profileId?: string | undefined;
     readonly incognito?: boolean | undefined;
+    readonly tabNonce?: string | undefined;
   }): Promise<unknown>;
   clearCookies(partitions?: ReadonlyArray<string>): Promise<void>;
   clearCache(partitions?: ReadonlyArray<string>): Promise<void>;
@@ -200,7 +201,17 @@ const decodeClearData = (channel: string, payload: unknown): DesktopPreviewClear
   if ((profileId !== undefined || incognito === true) && environmentId === undefined) {
     throw new PreviewIpcPayloadError(channel, "environmentId is required when profileId or incognito is specified");
   }
-  return { environmentId, profileId, incognito };
+  const tabNonce = decodeTabNonce(channel, input["tabNonce"]);
+  return { environmentId, profileId, incognito, ...(tabNonce !== undefined ? { tabNonce } : {}) };
+};
+
+/** An incognito tab's own id (1..256 characters): it selects that tab's in-memory partition. */
+const decodeTabNonce = (channel: string, raw: unknown): string | undefined => {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== "string" || raw.length === 0 || raw.length > 256) {
+    throw new PreviewIpcPayloadError(channel, "tabNonce must be a string of 1 to 256 characters");
+  }
+  return raw;
 };
 
 const resolveClearPartitions = async (
@@ -221,8 +232,9 @@ const resolveClearPartitions = async (
     environmentId,
     profileId: input.profileId,
     incognito: input.incognito,
+    tabNonce: input.tabNonce,
   });
-  const scope = resolvePartitionScope(environmentId, input.profileId, input.incognito);
+  const scope = resolvePartitionScope(environmentId, input.profileId, input.incognito, input.tabNonce);
   return [scope.partition];
 };
 
@@ -240,8 +252,9 @@ export const previewWebviewConfig = (input?: {
   readonly environmentId?: string | undefined;
   readonly profileId?: string | undefined;
   readonly incognito?: boolean | undefined;
+  readonly tabNonce?: string | undefined;
 }): DesktopPreviewWebviewConfig => {
-  const scope = resolvePartitionScope(input?.environmentId ?? "default", input?.profileId, input?.incognito);
+  const scope = resolvePartitionScope(input?.environmentId ?? "default", input?.profileId, input?.incognito, input?.tabNonce);
   return {
     partition: scope.partition,
     webPreferences: PREVIEW_WEBVIEW_PREFERENCES,
@@ -431,9 +444,10 @@ const handlers = (
         const incognito = input["incognito"];
         if (incognito !== undefined && typeof incognito !== "boolean")
           throw new PreviewIpcPayloadError(channel, "incognito must be a boolean");
+        const tabNonce = decodeTabNonce(channel, input["tabNonce"]);
         // Ensure the partition session and its permission/download/UA handlers exist before `<webview>` attaches.
-        await ports.sessions?.getSession({ environmentId, profileId, incognito });
-        return previewWebviewConfig({ environmentId, profileId, incognito });
+        await ports.sessions?.getSession({ environmentId, profileId, incognito, tabNonce });
+        return previewWebviewConfig({ environmentId, profileId, incognito, tabNonce });
       },
     ],
     [

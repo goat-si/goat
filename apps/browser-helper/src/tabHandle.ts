@@ -11,6 +11,7 @@ import {
 } from "./observation.ts";
 import type { PageDialogHandle, PageLike } from "./pageAdapter.ts";
 import { refused, type LiveTabHandle } from "./tabActions.ts";
+import type { TabEmulationState } from "./tabExtraActions.ts";
 import { readDocIdentity, readNavigationHistory, type TabGuardStore } from "./tabGuards.ts";
 import { maybeEmitTabFavicon } from "./tabFavicon.ts";
 import { scrubPopupUrl } from "./tabPopups.ts";
@@ -40,6 +41,10 @@ export interface ManagedTabRecord {
   openerTabId?: string;
   adopted?: boolean;
   opChain: Promise<void>;
+  /** What the agent emulates on the tab now (emulate op); reset when the cell ends. */
+  emulation?: TabEmulationState | null;
+  /** The throwaway context of an incognito tab, closed with the tab. */
+  ephemeralContext?: { close(): Promise<void> };
 }
 
 export async function buildManagedTabSummary(
@@ -132,6 +137,10 @@ export function createLiveTabHandle(input: {
     page: tab.page,
     allowLoopbackEgress,
     guards,
+    emulation: {
+      get current() { return tab.emulation ?? null; },
+      set current(next) { tab.emulation = next; },
+    },
     bumpSurfaceGeneration() { tab.surfaceGeneration += 1; },
     get surfaceGeneration() { return tab.surfaceGeneration; },
     get navPhase() { return tab.navPhase; },

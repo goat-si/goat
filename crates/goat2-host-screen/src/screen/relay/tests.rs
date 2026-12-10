@@ -606,6 +606,7 @@ async fn foreign_and_closed_tabs_are_refused_before_sending() {
         interactive_only: None,
         full_page: None,
         scope: None,
+        query: None,
     };
     let refused = |send: TabSend| match send {
         TabSend::Answered(ScreenTabOutcome::Refused { reason, .. }) => Some(reason),
@@ -1173,6 +1174,7 @@ async fn a_replaced_page_makes_older_generations_stale_before_sending() {
         interactive_only: None,
         full_page: None,
         scope: None,
+        query: None,
     };
     assert!(matches!(
         relay.send(&ThreadId::new("t"), observe(1), soon()).await,
@@ -1237,6 +1239,7 @@ async fn a_tab_gone_stale_while_queued_is_refused_before_writing() {
                 interactive_only: None,
                 full_page: None,
                 scope: None,
+                query: None,
             };
             relay.send(&ThreadId::new("t"), observe, soon()).await
         })

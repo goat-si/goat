@@ -5,16 +5,18 @@ const DEFAULT_DRAG_MAX_STEPS = 24;
 const DEFAULT_DRAG_STEP_SPACING_PX = 12;
 export const MAX_DRAG_POINTS = 64;
 
-export function parsePointArray(raw: unknown): ReadonlyArray<{ readonly x: number; readonly y: number }> | null {
+export function parsePointArray(raw: unknown): ReadonlyArray<{ readonly x: number; readonly y: number; readonly coordinateSpace?: "css" | "screenshot" }> | null {
   if (!Array.isArray(raw) || raw.length < 2 || raw.length > MAX_DRAG_POINTS) return null;
-  const out: Array<{ readonly x: number; readonly y: number }> = [];
+  const out: Array<{ readonly x: number; readonly y: number; readonly coordinateSpace?: "css" | "screenshot" }> = [];
   for (const item of raw) {
     if (typeof item !== "object" || item === null) return null;
     const rec = item as Record<string, unknown>;
     if (typeof rec["x"] !== "number" || !Number.isFinite(rec["x"]) || typeof rec["y"] !== "number" || !Number.isFinite(rec["y"])) {
       return null;
     }
-    out.push({ x: rec["x"], y: rec["y"] });
+    const space = rec["coordinateSpace"];
+    if (space !== undefined && space !== "css" && space !== "screenshot") return null;
+    out.push({ x: rec["x"], y: rec["y"], ...(space !== undefined ? { coordinateSpace: space } : {}) });
   }
   return out;
 }

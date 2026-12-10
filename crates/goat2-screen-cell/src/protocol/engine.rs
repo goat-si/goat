@@ -177,6 +177,8 @@ impl Drop for Engine {
         self.ctx.as_ref().unwrap().with(|ctx| {
             let _ = ctx.globals().remove("screen");
             let _ = ctx.globals().remove("sleep");
+            let _ = ctx.globals().remove("setTimeout");
+            let _ = ctx.globals().remove("clearTimeout");
             let _ = ctx.globals().remove("console");
             let _ = ctx.globals().remove("goat");
         });
@@ -185,6 +187,7 @@ impl Drop for Engine {
         self.receipt.take();
         self.reset_results.take();
         self.read_results.take();
+        self.read_emitted.take();
         self.scope.take();
         self.ctx.take();
         self.trusted.take();
@@ -294,7 +297,7 @@ impl Engine {
             notify_bytes: 0,
             notifications_truncated: false,
         }));
-        let (dispatch, receipt, reset_results, read_results, screen, sleep_fn, console, goat, scope) = trusted.with(|ctx| -> rquickjs::Result<_> {
+        let (dispatch, receipt, reset_results, read_results, read_emitted, screen, sleep_fn, timers, console, goat, scope) = trusted.with(|ctx| -> rquickjs::Result<_> {
             strip_dangerous_globals(&ctx)?;
             let b=bridge.clone();
             let host=Function::new(ctx.clone(), move |ctx: Ctx<'_>, method:String, args:Option<String>, binding:Option<u64>| {
@@ -534,23 +537,34 @@ impl Engine {
                 b.timers.insert(id, wake_at);
                 Ok(id)
             })?;
+            let b=bridge.clone();
+            // Cancels one pending timer of this cell; an id that already fired or never existed is a no-op.
+            let native_clear_sleep=Function::new(ctx.clone(), move |id: f64| -> bool {
+                id.is_finite() && id >= 0.0 && b.borrow_mut().timers.remove(&(id as u64)).is_some()
+            })?;
             let guest = Array::new(ctx.clone())?; guest.set(0, guest_object.restore(&ctx)?)?; guest.set(1, guest_array.restore(&ctx)?)?; guest.set(2, guest_state.restore(&ctx)?)?; guest.set(3, guest_promise.restore(&ctx)?)?; guest.set(4, guest_error.restore(&ctx)?)?;
-            let native_fns = Array::new(ctx.clone())?; native_fns.set(0, host)?; native_fns.set(1, goat_host)?; native_fns.set(2, goat_can_batch)?; native_fns.set(3, goat_notify)?; native_fns.set(4, native_sleep)?;
-            let install:Function=ctx.eval(format!("(__natives,__log,__hostGroup,__platform,__bytes,__guest,__inputFits) => {{ const __native = __natives[0], __goatNative = __natives[1], __goatCanBatch = __natives[2], __goatNotify = __natives[3], __nativeSleep = __natives[4]; const __guestObjectPrototype = __guest[0], __guestArrayPrototype = __guest[1], __guestState = __guest[2], __guestPromise = __guest[3], __guestError = __guest[4]; const pending = new Map(); const receipts = new WeakMap(); const partials = new WeakMap(); const __rememberPartial = Function.prototype.call.bind(WeakMap.prototype.set, partials); const __readPartial = Function.prototype.call.bind(WeakMap.prototype.get, partials); const __rememberReceipt = Function.prototype.call.bind(WeakMap.prototype.set, receipts); const __readReceipt = Function.prototype.call.bind(WeakMap.prototype.get, receipts); const __host = (method,args,key) => {{ const id=__native(method,args,key); return new Promise((resolve,reject)=>pending.set(id,[resolve,reject])); }}; const __goatHost = (method,path,args,parallel,callLine) => {{ const id=__goatNative(method,path,args,parallel,callLine); return new Promise((resolve,reject)=>pending.set(id,[resolve,reject])); }}; const __sleep = (ms) => {{ if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0) throw new ScreenError('invalid_argument', 'sleep(ms) requires a finite non-negative number of milliseconds; nothing was sent.', true); const id=__nativeSleep(ms); return new Promise((resolve,reject)=>pending.set(id,[() => resolve(undefined),reject])); }}; {NOTES}\n{PRELUDE}\n{GOAT_PRELUDE}\n return [(id,ok,payload,bindingKey) => {{ const pair=pending.get(id); if(pair) {{ pending.delete(id); if (ok) pair[0]({{payload,bindingKey,callId:id}}); else pair[1]({{payload,callId:id}}); }} }}, (error) => {{ const partial = __readPartial(error); return partial === undefined ? __readReceipt(error) : 'partial:' + partial; }}, () => {{ __screenResults.length = 0; }}, () => {{ try {{ return __screenResults.length ? __jsonStringify(__screenResults) : ''; }} catch (_) {{ return ''; }} }}]; }}"))?; let platform = if cfg!(target_os = "macos") { "darwin" } else { std::env::consts::OS }; let functions: Array=install.call((native_fns,log,group,platform,bytes,guest,input_fits))?; let dispatch: Function=functions.get(0)?; let receipt: Function=functions.get(1)?; let reset_results: Function=functions.get(2)?; let read_results: Function=functions.get(3)?;
+            let native_fns = Array::new(ctx.clone())?; native_fns.set(0, host)?; native_fns.set(1, goat_host)?; native_fns.set(2, goat_can_batch)?; native_fns.set(3, goat_notify)?; native_fns.set(4, native_sleep)?; native_fns.set(5, native_clear_sleep)?;
+            let install:Function=ctx.eval(format!("(__natives,__log,__hostGroup,__platform,__bytes,__guest,__inputFits) => {{ const __native = __natives[0], __goatNative = __natives[1], __goatCanBatch = __natives[2], __goatNotify = __natives[3], __nativeSleep = __natives[4], __nativeClearSleep = __natives[5]; const __guestObjectPrototype = __guest[0], __guestArrayPrototype = __guest[1], __guestState = __guest[2], __guestPromise = __guest[3], __guestError = __guest[4]; const pending = new Map(); const receipts = new WeakMap(); const partials = new WeakMap(); const __rememberPartial = Function.prototype.call.bind(WeakMap.prototype.set, partials); const __readPartial = Function.prototype.call.bind(WeakMap.prototype.get, partials); const __rememberReceipt = Function.prototype.call.bind(WeakMap.prototype.set, receipts); const __readReceipt = Function.prototype.call.bind(WeakMap.prototype.get, receipts); const __host = (method,args,key) => {{ const id=__native(method,args,key); return new Promise((resolve,reject)=>pending.set(id,[resolve,reject])); }}; const __goatHost = (method,path,args,parallel,callLine) => {{ const id=__goatNative(method,path,args,parallel,callLine); return new Promise((resolve,reject)=>pending.set(id,[resolve,reject])); }}; const __sleep = (ms) => {{ if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0) throw new ScreenError('invalid_argument', 'sleep(ms) requires a finite non-negative number of milliseconds; nothing was sent.', true); const id=__nativeSleep(ms); return new Promise((resolve,reject)=>pending.set(id,[() => resolve(undefined),reject])); }}; {NOTES}\n{PRELUDE}\n{GOAT_PRELUDE}\n return [(id,ok,payload,bindingKey) => {{ const pair=pending.get(id); if(pair) {{ pending.delete(id); if (ok) pair[0]({{payload,bindingKey,callId:id}}); else pair[1]({{payload,callId:id}}); }} }}, (error) => {{ const partial = __readPartial(error); return partial === undefined ? __readReceipt(error) : 'partial:' + partial; }}, () => {{ __screenResults.length = 0; __resetCellTimers(); }}, () => {{ try {{ return __screenResults.length ? __jsonStringify(__screenResults) : ''; }} catch (_) {{ return ''; }} }}, () => {{ try {{ return __screenEmitted.length ? __jsonStringify(__screenEmitted) : ''; }} catch (_) {{ return ''; }} }}]; }}"))?; let platform = if cfg!(target_os = "macos") { "darwin" } else { std::env::consts::OS }; let functions: Array=install.call((native_fns,log,group,platform,bytes,guest,input_fits))?; let dispatch: Function=functions.get(0)?; let receipt: Function=functions.get(1)?; let reset_results: Function=functions.get(2)?; let read_results: Function=functions.get(3)?; let read_emitted: Function=functions.get(4)?;
             let screen: Value = ctx.globals().get("screen")?;
             let sleep_fn: Value = ctx.globals().get("sleep")?;
+            let timers = Array::new(ctx.clone())?;
+            timers.set(0, ctx.globals().get::<_, Value>("setTimeout")?)?;
+            timers.set(1, ctx.globals().get::<_, Value>("clearTimeout")?)?;
             let console: Value = ctx.globals().get("console")?;
             let goat: Value = ctx.globals().get("goat")?;
             let scope: rquickjs::Object = ctx.eval(CELL_SCOPE)?;
             ctx.eval::<(), _>(include_str!("../freeze_intrinsics.js"))?;
-            Ok((Persistent::save(&ctx,dispatch), Persistent::save(&ctx,receipt), Persistent::save(&ctx,reset_results), Persistent::save(&ctx,read_results), Persistent::save(&ctx,screen), Persistent::save(&ctx,sleep_fn), Persistent::save(&ctx,console), Persistent::save(&ctx,goat), Persistent::save(&ctx,scope)))
+            Ok((Persistent::save(&ctx,dispatch), Persistent::save(&ctx,receipt), Persistent::save(&ctx,reset_results), Persistent::save(&ctx,read_results), Persistent::save(&ctx,read_emitted), Persistent::save(&ctx,screen), Persistent::save(&ctx,sleep_fn), Persistent::save(&ctx,timers), Persistent::save(&ctx,console), Persistent::save(&ctx,goat), Persistent::save(&ctx,scope)))
         })?;
         ctx.with(|ctx| -> rquickjs::Result<()> {
             ctx.globals().set("screen", screen.restore(&ctx)?)?;
             ctx.globals().set("sleep", sleep_fn.restore(&ctx)?)?;
+            let timers = timers.restore(&ctx)?;
+            ctx.globals().set("setTimeout", timers.get::<Value>(0)?)?;
+            ctx.globals().set("clearTimeout", timers.get::<Value>(1)?)?;
             ctx.globals().set("console", console.restore(&ctx)?)?;
             ctx.globals().set("goat", goat.restore(&ctx)?)?;
-            // After screen, sleep, console and goat, so all count as the runtime's own names.
+            // After screen, sleep, the timers, console and goat, so all count as the runtime's own names.
             ctx.eval::<(), _>(KEEP_DECLARATIONS)?;
             Ok(())
         })?;
@@ -569,6 +583,7 @@ impl Engine {
             receipt: Some(receipt),
             reset_results: Some(reset_results),
             read_results: Some(read_results),
+            read_emitted: Some(read_emitted),
             scope: Some(scope),
             poisoned: false,
         })

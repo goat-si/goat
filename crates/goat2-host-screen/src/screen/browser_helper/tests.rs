@@ -302,6 +302,7 @@ async fn fallback_cross_thread_tab_ref_refused_before_spawning_helper() {
                 interactive_only: None,
                 full_page: None,
                 scope: None,
+                query: None,
                 tab_ref: foreign_tab,
                 limits: None,
             },
@@ -502,6 +503,7 @@ async fn fallback_tab_owner_affinity_prevents_cross_backend_routing() {
                 interactive_only: None,
                 full_page: None,
                 scope: None,
+                query: None,
                 tab_ref: desktop_tab,
                 limits: None,
             },
@@ -580,6 +582,7 @@ async fn fallback_tab_owner_affinity_prevents_cross_backend_routing() {
                 interactive_only: None,
                 full_page: None,
                 scope: None,
+                query: None,
                 tab_ref: helper_tab.clone(),
                 limits: None,
             },
@@ -641,6 +644,7 @@ async fn fallback_tab_owner_affinity_prevents_cross_backend_routing() {
                 interactive_only: None,
                 full_page: None,
                 scope: None,
+                query: None,
                 tab_ref: helper_tab_2,
                 limits: None,
             },
@@ -672,7 +676,7 @@ async fn fallback_refuses_a_profile_tab_on_the_helper_before_spawning_it() {
     let helper = Arc::new(BrowserHelperClient::new(cfg));
     let port = FallbackTabPort::new(make_relay(false), Some(helper));
     let profile: goat2_contracts::screen_relay::ScreenTabProfile =
-        serde_json::from_value(json!({"incognito": true})).unwrap();
+        serde_json::from_value(json!({"profileId": "work"})).unwrap();
     let sent = port
         .send(
             &ThreadId::new("t1"),
@@ -692,7 +696,7 @@ async fn fallback_refuses_a_profile_tab_on_the_helper_before_spawning_it() {
                 receipt: None,
             })
         ),
-        "a profile tab never falls back to the helper's default profile: {sent:?}"
+        "a named profile tab never falls back to the helper's default profile: {sent:?}"
     );
     assert!(!marker.exists(), "refused before touching the helper");
     port.shutdown().await;

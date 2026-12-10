@@ -1,7 +1,9 @@
 // HTML5 draggable="true" & CDP Input.dispatchDragEvent parity for @goat2/browser-helper (B-P2).
 // Probes draggable="true" side-effect-free (throwOnSideEffect: true) and supplements pointer drag
 // with allowlisted text/plain dragEnter -> dragOver -> drop CDP events when needed.
+import type { ScreenTabOutcome, ScreenTabTarget } from "./observation.ts";
 import type { PageLike } from "./pageAdapter.ts";
+import { dispatchedOk, refused } from "./tabActions.ts";
 
 export interface DragPoint {
   readonly x: number;
@@ -156,3 +158,68 @@ export async function dispatchHtml5DragEvents(
     userGesture: true,
   });
 }
+
+/** One drag: press at the first point, move through every point, release at the last. */
+export async function executeDragOp(input: {
+  readonly page: PageLike;
+  readonly request: Readonly<Record<string, unknown>>;
+  readonly requestId: string;
+  readonly expired: () => boolean;
+  readonly parseTarget: (raw: unknown) => ScreenTabTarget | null;
+  readonly resolvePoint: (target: ScreenTabTarget, state: { effectStarted: boolean }) => Promise<DragPoint | ScreenTabOutcome>;
+}): Promise<ScreenTabOutcome> {
+  const { page, request, requestId, expired } = input;
+  const rawSteps = request["steps"];
+  if (rawSteps !== undefined && !(typeof rawSteps === "number" && Number.isSafeInteger(rawSteps) && rawSteps >= 1 && rawSteps <= MAX_DRAG_POINTS)) {
+    return refused("params_not_allowed");
+  }
+  const steps = typeof rawSteps === "number" ? rawSteps : undefined;
+  const explicitPath = request["path"] === undefined ? undefined : parsePointArray(request["path"]);
+  if (request["path"] !== undefined && !explicitPath) return refused("params_not_allowed");
+  const state = { effectStarted: false };
+  const fail = (reason: string): ScreenTabOutcome => (state.effectStarted ? { kind: "unknown", reason: "lost_channel" } : refused(reason));
+  let points: ReadonlyArray<DragPoint>;
+  if (explicitPath) {
+    points = explicitPath;
+  } else {
+    const from = input.parseTarget(request["from"]);
+    const to = input.parseTarget(request["to"]);
+    if (!from || !to) return refused("params_not_allowed");
+    const start = await input.resolvePoint(from, state);
+    if ("kind" in start) return start;
+    if (expired()) return fail("expired");
+    const end = await input.resolvePoint(to, state);
+    if ("kind" in end) return end;
+    points = [start, end];
+  }
+  const first = points[0];
+  const last = points[points.length - 1];
+  if (!first || !last) return refused("params_not_allowed");
+  if (expired()) return fail("expired");
+  const html5Drag = await detectHtml5DragSource(page, first, request);
+  if (expired()) return fail("expired");
+  state.effectStarted = true;
+  try {
+    if (typeof page.mouseDragPath === "function" && (explicitPath !== undefined || steps !== undefined)) {
+      const done = await page.mouseDragPath(points, { steps: steps ?? (points.length > 2 ? 1 : 4), shouldStop: expired });
+      if (done === "stopped") return fail("expired");
+    } else if (points.length > 2) {
+      for (let idx = 0; idx < points.length - 1; idx += 1) {
+        if (idx > 0 && expired()) return fail("expired");
+        const segFrom = points[idx];
+        const segTo = points[idx + 1];
+        if (segFrom && segTo) await page.mouseDrag(segFrom, segTo);
+      }
+    } else {
+      await page.mouseDrag(first, last);
+    }
+    if (html5Drag !== null) {
+      if (expired()) return fail("expired");
+      await dispatchHtml5DragEvents(page, first, last, html5Drag);
+    }
+    return dispatchedOk(requestId);
+  } catch {
+    return { kind: "unknown", reason: "lost_channel" };
+  }
+}
+

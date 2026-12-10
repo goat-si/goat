@@ -40,6 +40,14 @@ const REGISTRY_PRELUDE = `
  * isolated-world WeakMap/Map registry (without mutating DOM attributes or exposing main-world state),
  * masks sensitive fields, and never reads raw text values from text-entry controls.
  */
+/** observe({ query }): the fields an element must all match (case-insensitive substrings). Only role is
+ * matched in the page; name and text are matched on the redacted observation. */
+export interface DomObserveQuery {
+  readonly text?: string;
+  readonly role?: string;
+  readonly name?: string;
+}
+
 export const DOM_OBSERVE_SCRIPT = `(function(opts) {
 ${REGISTRY_PRELUDE}
 
@@ -292,6 +300,14 @@ ${REGISTRY_PRELUDE}
   }
 
   var maxElements = opts.maxElements || 4096;
+  // observe({ query }): the role part is matched here, so elements of other roles never leave the page.
+  // Name and text are matched only after secret redaction (tabExtraActions.ts filterObservedByQuery):
+  // matching raw page text here would tell a caller whether a redacted value contains a guess.
+  var query = opts && opts.query && typeof opts.query === "object" ? opts.query : null;
+  var qRole = query && typeof query.role === "string" && query.role.trim() ? query.role.trim().toLowerCase() : null;
+  function matchesQuery(entry) {
+    return qRole === null || String(entry.role || "").toLowerCase().indexOf(qRole) !== -1;
+  }
   var currentFrameId = (opts && typeof opts.frameId === "string" && opts.frameId) ? opts.frameId : "main";
   var offsetX = (opts && typeof opts.offsetX === "number" && isFinite(opts.offsetX)) ? opts.offsetX : 0;
   var offsetY = (opts && typeof opts.offsetY === "number" && isFinite(opts.offsetY)) ? opts.offsetY : 0;
@@ -359,7 +375,7 @@ ${REGISTRY_PRELUDE}
         continue;
       }
 
-      if (elements.length >= maxElements) {
+      if (!query && elements.length >= maxElements) {
         omittedCap += 1;
         current = walker.nextNode();
         continue;
@@ -418,6 +434,15 @@ ${REGISTRY_PRELUDE}
         if (tag === "A" && current.href) entry.href = current.href;
       }
 
+      if (!matchesQuery(entry)) {
+        current = walker.nextNode();
+        continue;
+      }
+      if (elements.length >= maxElements) {
+        omittedCap += 1;
+        current = walker.nextNode();
+        continue;
+      }
       elements.push(entry);
       current = walker.nextNode();
     }

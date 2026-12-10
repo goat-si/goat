@@ -1657,13 +1657,13 @@ async fn browser_cursor_high_dpi_normalizes_point_by_screenshot_and_ref_by_css_a
         "const t = await screen.openTab({url:'http://localhost:3000'}); \
              const obs = await t.observe({ screenshot: true }); \
              await t.hover(obs.ref(1)); \
-             await t.click({ x: 1280, y: 800 }); \
+             await t.click({ x: 1280, y: 800, coordinateSpace: 'screenshot' }); \
              await t.screenshot({ region: { x: 100, y: 100, width: 200, height: 100 } }); \
-             await t.click({ x: 1280, y: 800 }); \
+             await t.click({ x: 1280, y: 800, coordinateSpace: 'screenshot' }); \
              const obs2 = await t.observe(); \
              await t.hover(obs2.ref(1)); \
              await t.navigate('http://localhost:3000/next'); \
-             await t.click({ x: 640, y: 400 }); \
+             await t.click({ x: 640, y: 400, coordinateSpace: 'screenshot' }); \
              return true;",
     )
     .await;
@@ -4777,7 +4777,9 @@ async fn post_evaluate_unknown_preserves_evaluation_failed_and_redaction_codes_w
 
 #[tokio::test]
 async fn tab_observe_selector_diff_scroll_coords_drag_path_and_over_16_calls_in_one_cell() {
-    use goat2_contracts::screen_relay::{ScreenTabPoint, ScreenTabTarget};
+    use goat2_contracts::screen_relay::{
+        ScreenTabCoordinateSpace, ScreenTabPoint, ScreenTabTarget,
+    };
     let relay = relay();
     let captured_observe = Arc::new(std::sync::Mutex::new(Vec::<Option<String>>::new()));
     let captured_scroll = Arc::new(std::sync::Mutex::new(Vec::<(
@@ -4913,14 +4915,14 @@ async fn tab_observe_selector_diff_scroll_coords_drag_path_and_over_16_calls_in_
                 point: ScreenTabPoint {
                     x: 311,
                     y: 263,
-                    coordinate_space: None,
+                    coordinate_space: Some(ScreenTabCoordinateSpace::Css),
                 },
             },
             ScreenTabTarget::Point {
                 point: ScreenTabPoint {
                     x: 524,
                     y: 263,
-                    coordinate_space: None,
+                    coordinate_space: Some(ScreenTabCoordinateSpace::Css),
                 },
             },
         )]
@@ -6384,4 +6386,167 @@ async fn blocked_browser_host_is_refused_before_the_port_and_read_live() {
         allowed.frame
     );
     assert_eq!(port.sends(), 1, "the list is read at each call");
+}
+
+/// Browser-Lean-B: the prelude and host carry observe queries, CSS points, drag steps and paths,
+/// setViewport and clearStorage to the desktop as checked requests, and refuse bad input unsent.
+fn sent_ops(desktop: &FakeDesktop, op: &str) -> Vec<Value> {
+    desktop
+        .requests()
+        .into_iter()
+        .map(|(_, _, request)| serde_json::to_value(&request).unwrap())
+        .filter(|v| v["op"] == op)
+        .collect()
+}
+
+#[tokio::test]
+async fn tab_observe_query_reaches_the_desktop_as_a_fresh_filtered_read() {
+    let relay = relay();
+    let desktop = FakeDesktop::attach(&relay, desktop);
+    let s = supervisor(&relay, None);
+    let res = cell(
+        &s,
+        "turn-query",
+        "c-query",
+        r#"
+            const t = await screen.openTab({url: 'http://localhost:3000'});
+            await t.observe();
+            await t.observe({ query: 'Sign in' });
+            await t.observe({ query: { role: 'button', name: 'Go' } });
+            const bad = [];
+            for (const o of [{ query: {} }, { query: { text: '' } }, { query: { label: 'x' } }, { query: 'x', diff: true }]) {
+                try { await t.observe(o); bad.push('sent'); } catch (e) { bad.push([e.code, e.nothingSent]); }
+            }
+            return bad;
+        "#,
+    )
+    .await;
+    assert_eq!(res.frame["status"], "completed", "{}", res.frame);
+    let refused = json!(["invalid_argument", true]);
+    assert_eq!(
+        res.frame["value"],
+        json!([refused, refused, refused, refused])
+    );
+    let observes = sent_ops(&desktop, "observe");
+    assert_eq!(observes.len(), 3, "{observes:?}");
+    assert!(observes[0].get("query").is_none());
+    assert_eq!(observes[1]["query"], json!({"text": "Sign in"}));
+    assert_eq!(
+        observes[2]["query"],
+        json!({"role": "button", "name": "Go"})
+    );
+    for read in &observes[1..] {
+        assert!(
+            read.get("mode").is_none() && read.get("diff").is_none(),
+            "a query read is fresh: {read}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn tab_points_survive_an_observe_and_css_points_need_no_screenshot() {
+    let relay = relay();
+    let desktop = FakeDesktop::attach(&relay, desktop);
+    let s = supervisor(&relay, None);
+    let res = cell(
+        &s,
+        "turn-points",
+        "c-points",
+        r#"
+            const t = await screen.openTab({url: 'http://localhost:3000'});
+            await t.click({ x: 10, y: 20 });
+            await t.click({ x: 11, y: 21 }, { count: 2 });
+            await t.screenshot();
+            await t.observe();
+            await t.click([5, 6]);
+            await t.drag({ x: 1, y: 2 }, { x: 30, y: 40 }, { steps: 8 });
+            await t.drag({ path: [{ x: 1, y: 1 }, { x: 5, y: 9 }, { x: 9, y: 1 }], steps: 3 });
+            let typed;
+            try { await t.type('hi', { x: 1, y: 1 }); typed = 'sent'; } catch (e) { typed = e.code; }
+            return typed;
+        "#,
+    )
+    .await;
+    assert_eq!(res.frame["status"], "completed", "{}", res.frame);
+    assert_eq!(res.frame["value"], "invalid_argument");
+    let clicks = sent_ops(&desktop, "click");
+    assert_eq!(clicks.len(), 3, "{clicks:?}");
+    assert_eq!(
+        clicks[0]["target"],
+        json!({"kind":"point","point":{"x":10,"y":20,"coordinateSpace":"css"}})
+    );
+    assert_eq!(clicks[1]["count"], 2);
+    assert_eq!(
+        clicks[2]["target"]["point"]["coordinateSpace"], "screenshot",
+        "the screenshot point is still valid after a read"
+    );
+    let drags = sent_ops(&desktop, "drag");
+    assert_eq!(drags.len(), 2, "{drags:?}");
+    assert_eq!(
+        drags[0]["from"],
+        json!({"kind":"point","point":{"x":1,"y":2,"coordinateSpace":"css"}})
+    );
+    assert_eq!(
+        drags[0]["to"],
+        json!({"kind":"point","point":{"x":30,"y":40,"coordinateSpace":"css"}})
+    );
+    assert_eq!(drags[0]["steps"], 8);
+    assert_eq!(drags[1]["steps"], 3);
+    assert_eq!(
+        drags[1]["path"],
+        json!([{"x":1,"y":1,"coordinateSpace":"css"},{"x":5,"y":9,"coordinateSpace":"css"},{"x":9,"y":1,"coordinateSpace":"css"}])
+    );
+}
+
+#[tokio::test]
+async fn tab_set_viewport_and_clear_storage_send_checked_requests() {
+    let relay = relay();
+    let desktop = FakeDesktop::attach(&relay, desktop);
+    let s = supervisor(&relay, None);
+    let res = cell(
+        &s,
+        "turn-viewport",
+        "c-viewport",
+        r#"
+            const t = await screen.openTab({url: 'http://localhost:3000'});
+            await t.setViewport(390, 844, { isMobile: true, hasTouch: true });
+            await t.clearStorage();
+            await t.clearStorage({ storages: ['cookies', 'session_storage'] });
+            const bad = [];
+            for (const o of [{ storages: [] }, { storages: ['cookies', 'cookies'] }, { storages: ['passwords'] }, { origin: 'https://x.test' }]) {
+                try { await t.clearStorage(o); bad.push('sent'); } catch (e) { bad.push([e.code, e.nothingSent]); }
+            }
+            try { await t.setViewport(50, 50); bad.push('sent'); } catch (e) { bad.push(e.code); }
+            try { await t.setViewport(390, 844, { zoom: 2 }); bad.push('sent'); } catch (e) { bad.push(e.code); }
+            return bad;
+        "#,
+    )
+    .await;
+    assert_eq!(res.frame["status"], "completed", "{}", res.frame);
+    let refused = json!(["invalid_argument", true]);
+    assert_eq!(
+        res.frame["value"],
+        json!([
+            refused,
+            refused,
+            refused,
+            refused,
+            "invalid_argument",
+            "invalid_argument"
+        ])
+    );
+    let emulates = sent_ops(&desktop, "emulate");
+    assert_eq!(
+        emulates[0]["emulation"],
+        json!({"viewport":{"width":390,"height":844,"isMobile":true,"hasTouch":true}})
+    );
+    assert_eq!(
+        emulates.last().unwrap()["emulation"],
+        json!({"reset": true}),
+        "the cell end resets it"
+    );
+    let clears = sent_ops(&desktop, "clear_storage");
+    assert_eq!(clears.len(), 2, "{clears:?}");
+    assert!(clears[0].get("storages").is_none());
+    assert_eq!(clears[1]["storages"], json!(["cookies", "session_storage"]));
 }

@@ -271,6 +271,44 @@ pub(super) fn reset_partial_results(engine: &Engine) {
     }
 }
 
+/// Most imageRefs one cell may emit with screen.emitImage, and the longest one kept.
+const MAX_EMITTED_IMAGES: usize = 16;
+const MAX_IMAGE_REF_CHARS: usize = 128;
+
+/// The imageRefs a completed cell passed to screen.emitImage, in order, bounded and deduplicated.
+/// The host attaches only those that name a screenshot this cell captured.
+pub(super) fn read_emitted_images(engine: &Engine) -> Option<Vec<String>> {
+    let read_fn = engine.read_emitted.as_ref()?;
+    let raw = engine.trusted.as_ref()?.with(|ctx| {
+        let func = read_fn.clone().restore(&ctx).ok()?;
+        match func.call::<_, String>(()) {
+            Ok(text) => Some(text),
+            Err(err) => {
+                if matches!(err, rquickjs::Error::Exception) {
+                    let _ = ctx.catch();
+                }
+                None
+            }
+        }
+    })?;
+    let items: Vec<Json> = serde_json::from_str(&raw).ok()?;
+    let mut refs: Vec<String> = Vec::new();
+    for item in items {
+        let Some(text) = item.as_str() else { continue };
+        if text.is_empty()
+            || text.chars().count() > MAX_IMAGE_REF_CHARS
+            || refs.iter().any(|r| r == text)
+        {
+            continue;
+        }
+        refs.push(text.to_owned());
+        if refs.len() == MAX_EMITTED_IMAGES {
+            break;
+        }
+    }
+    (!refs.is_empty()).then_some(refs)
+}
+
 pub(super) fn read_partial_results(engine: &Engine) -> Option<Vec<Json>> {
     let read_fn = engine.read_results.as_ref()?;
     let raw = engine.trusted.as_ref()?.with(|ctx| {
@@ -447,12 +485,15 @@ pub(super) fn evaluate(
                 let due_timers: Vec<u64> = {
                     let now = Instant::now();
                     let mut b = engine.bridge.borrow_mut();
-                    let ready: Vec<u64> = b
+                    // Due timers fire in wake order (then creation order), like a browser's timer queue.
+                    let mut due: Vec<(Instant, u64)> = b
                         .timers
                         .iter()
                         .filter(|(_, wake)| **wake <= now)
-                        .map(|(tid, _)| *tid)
+                        .map(|(tid, wake)| (*wake, *tid))
                         .collect();
+                    due.sort_unstable();
+                    let ready: Vec<u64> = due.into_iter().map(|(_, tid)| tid).collect();
                     for tid in &ready {
                         b.timers.remove(tid);
                     }
@@ -809,6 +850,11 @@ pub(super) fn evaluate(
     b.pending.clear();
     b.timers.clear();
     drop(b);
+    if result["status"] == "completed"
+        && let Some(refs) = read_emitted_images(engine)
+    {
+        result["emittedImageRefs"] = json!(refs);
+    }
     if result["status"] != "completed"
         && let Some(partial) = read_partial_results(engine)
     {

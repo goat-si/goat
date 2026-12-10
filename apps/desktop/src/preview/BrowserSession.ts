@@ -50,6 +50,8 @@ export interface BrowserSessionScopeInput {
   readonly environmentId: string;
   readonly profileId?: string | undefined;
   readonly incognito?: boolean | undefined;
+  /** Incognito only: the tab's own id, so every incognito tab gets its own in-memory partition. */
+  readonly tabNonce?: string | undefined;
 }
 
 export interface BrowserSessionLike {
@@ -161,12 +163,14 @@ const sha256Hex = (bytes: Uint8Array): string => createHash("sha256").update(byt
 /**
  * Resolves the Electron partition string and persistence flags for a preview browser profile.
  * Default profile retains `persist:goat2-browser` so existing logins stay intact.
- * Incognito profiles omit the `persist:` prefix so Chromium keeps them strictly in-memory.
+ * Incognito profiles omit the `persist:` prefix so Chromium keeps them strictly in-memory; with a tab nonce each
+ * incognito tab gets its own partition, so two incognito tabs share no cookie or storage.
  */
 export const resolvePartitionScope = (
   environmentId: string,
   profileId?: string,
   incognito?: boolean,
+  tabNonce?: string,
 ): BrowserPartitionScope => {
   const normalizedProfile = profileId?.trim();
   if (incognito === true || normalizedProfile === INCOGNITO_BROWSER_PROFILE_ID) {
@@ -174,7 +178,8 @@ export const resolvePartitionScope = (
       normalizedProfile !== undefined && normalizedProfile.length > 0
         ? normalizedProfile
         : INCOGNITO_BROWSER_PROFILE_ID;
-    const digest = sha256Hex(encodeScopeForDigest(JSON.stringify([environmentId, scopeProfile]))).slice(0, 20);
+    const scope = tabNonce === undefined ? [environmentId, scopeProfile] : [environmentId, scopeProfile, tabNonce];
+    const digest = sha256Hex(encodeScopeForDigest(JSON.stringify(scope))).slice(0, 20);
     return {
       partition: `${GOAT2_BROWSER_EPHEMERAL_PARTITION_PREFIX}${digest}`,
       persistent: false,
@@ -566,7 +571,7 @@ export function createBrowserSessionManager<TSession extends BrowserSessionLike 
     [...sessions.entries()].filter(([partition]) => partitions === undefined || partitions.includes(partition));
 
   const getSession = (input: BrowserSessionScopeInput): Promise<TSession> => {
-    const { partition } = resolvePartitionScope(input.environmentId, input.profileId, input.incognito);
+    const { partition } = resolvePartitionScope(input.environmentId, input.profileId, input.incognito, input.tabNonce);
     const cached = sessions.get(partition);
     if (cached !== undefined) return Promise.resolve(cached.session);
     return sessionCreateLock.run(async () => {
@@ -702,7 +707,7 @@ export function createBrowserSessionManager<TSession extends BrowserSessionLike 
   };
 
   return {
-    resolvePartition: (input) => resolvePartitionScope(input.environmentId, input.profileId, input.incognito),
+    resolvePartition: (input) => resolvePartitionScope(input.environmentId, input.profileId, input.incognito, input.tabNonce),
     isPartition: isBrowserPartition,
     getSession,
     getSessionByPartition: (partition) => {

@@ -31,16 +31,8 @@ import {
   type ManagedTabRecord as ManagedTab,
 } from "./tabHandle.ts";
 import { managedPopupTabId, popupRootTabId, resolveOpenerTabId } from "./tabPopups.ts";
-import {
-  EFFECTING_OPS,
-  KNOWN_OPS,
-  dispatchedOk,
-  executeTabOp,
-  fitsValueBudget,
-  isAllowedNavigationUrl,
-  refused,
-  type LiveTabHandle,
-} from "./tabActions.ts";
+import { EFFECTING_OPS, KNOWN_OPS, dispatchedOk, executeTabOp, fitsValueBudget, isAllowedNavigationUrl, refused, type LiveTabHandle } from "./tabActions.ts";
+import { filterQueryReply, openProfileOf } from "./tabExtraActions.ts";
 export const DEFAULT_MAX_TABS_PER_THREAD = 8;
 export const DEFAULT_MAX_TABS_TOTAL = 32;
 export const DEFAULT_IDLE_TIMEOUT_MS = 5 * 60 * 1000;
@@ -524,7 +516,8 @@ export class TabManager {
   ): Promise<TabRequestResult> {
     const result = await this.dispatchOperationUnfenced(op, requestId, threadKey, request, deadline, signal, requestUploadRoots);
     // Every reply passes the thread's delivery fence before it is recorded or sent (deliverySession.ts).
-    const outcome = fenceReply(op, EFFECTING_OPS.has(op), result.outcome, (texts) => this.guards.admitDelivery(threadKey, texts));
+    // An observe query's name/text part runs after the fence on the delivered values (tabExtraActions.ts).
+    const outcome = filterQueryReply(op, request, fenceReply(op, EFFECTING_OPS.has(op), result.outcome, (texts) => this.guards.admitDelivery(threadKey, texts)));
     return { ...result, outcome };
   }
   private async dispatchOperationUnfenced(
@@ -537,7 +530,7 @@ export class TabManager {
     requestUploadRoots?: ReadonlyArray<string>,
   ): Promise<TabRequestResult> {
     if (signal.aborted) return { outcome: refused("expired") };
-    if (op === "open") return this.handleOpen(requestId, threadKey, request, deadline, signal);
+    if (op === "open" || op === "open_with_profile") return this.handleOpen(requestId, threadKey, request, deadline, signal);
     if (op === "list_tabs") return { outcome: await this.handleListTabs(threadKey) };
     if (op === "select_tab") return { outcome: await this.handleSelectTab(threadKey, request) };
     const rawRef = request["tabRef"];
@@ -729,6 +722,13 @@ export class TabManager {
     this.pendingContexts.set(threadKey, creating);
     return creating;
   }
+  private async newEphemeralContext(browser: BrowserLike, threadKey: string): Promise<BrowserContextLike> {
+    const created = await browser.newContext({ viewport: { ...DEFAULT_VIEWPORT }, allowLoopbackEgress: this.allowLoopbackEgress });
+    if (this.disposed || this.browser !== browser) { await created.close().catch(() => undefined); throw new Error("browser_disconnected"); }
+    this.receiptLedger.markThreadActive(threadKey);
+    created.onPopup?.((popupPage, openerPage) => this.registerPopupPage(threadKey, popupPage, openerPage, created));
+    return created;
+  }
   private async handleOpen(
     requestId: string,
     threadKey: string,
@@ -742,6 +742,8 @@ export class TabManager {
     if (typeof url !== "string" || !isAllowedNavigationUrl(url, { allowLoopback: this.allowLoopbackEgress })) {
       return { outcome: refused("params_not_allowed") };
     }
+    const profile = openProfileOf(request);
+    if (typeof profile === "object") return { outcome: profile };
     if (isExpired()) {
       return { outcome: refused("expired") };
     }
@@ -757,6 +759,7 @@ export class TabManager {
     };
     let tabCreated = false;
     let tab: ManagedTab;
+    let ephemeral: BrowserContextLike | undefined;
     try {
       if (isExpired()) {
         return { outcome: refused("expired") };
@@ -782,7 +785,8 @@ export class TabManager {
       if (isExpired()) {
         return { outcome: refused("expired") };
       }
-      const context = await this.ensureContext(ensured.browser, threadKey);
+      // An incognito tab gets its own context: no cookie or storage is shared, and it closes with the tab.
+      const context = profile === "incognito" ? (ephemeral = await this.newEphemeralContext(ensured.browser, threadKey)) : await this.ensureContext(ensured.browser, threadKey);
       if (isExpired()) {
         return { outcome: refused("expired") };
       }
@@ -802,6 +806,7 @@ export class TabManager {
         lastUrl: url, lastTitle: "", history: [url], historyIndex: 0, navigatingByHelper: true,
         kept: false, keptAt: 0, keptReason: undefined, pendingDialog: null,
         logs: [], nextLogSeq: 1, droppedLogs: 0, lastUsedAt: this.wallNow(), closed: false, opChain: Promise.resolve(),
+        ...(ephemeral ? { ephemeralContext: ephemeral } : {}),
       };
       this.wirePageEvents(tab);
       this.tabs.set(tabId, tab);
@@ -811,6 +816,7 @@ export class TabManager {
     } finally {
       releaseSlot();
       if (!tabCreated) {
+        await ephemeral?.close().catch(() => undefined);
         await this.closeEmptyContext(threadKey);
       }
     }
@@ -895,6 +901,9 @@ export class TabManager {
       await dialog.dismiss().catch(() => undefined);
     }
     await tab.page.close().catch(() => undefined);
+    // An incognito context closes with its last page (the tab or a popup it opened).
+    const ephemeral = tab.ephemeralContext;
+    if (ephemeral && ![...this.tabs.values()].some((other) => other.ephemeralContext === ephemeral)) await ephemeral.close().catch(() => undefined);
     await this.closeEmptyContext(tab.threadKey);
   }
   private async closeEmptyContext(threadKey: string): Promise<void> {
@@ -956,7 +965,7 @@ export class TabManager {
       buildSummary: (tab) => this.buildSummary(tab),
     });
   }
-  private registerPopupPage(threadKey: string, page: PageLike, openerPage?: PageLike | null): void {
+  private registerPopupPage(threadKey: string, page: PageLike, openerPage?: PageLike | null, ephemeral?: BrowserContextLike): void {
     if (this.disposed || page.isClosed()) return;
     if (this.tabs.size + this.pendingOpensTotal >= this.maxTabsTotal || this.countTabsForThread(threadKey) + (this.pendingOpensByThread.get(threadKey) ?? 0) >= this.maxTabsPerThread) {
       void page.close().catch(() => undefined);
@@ -971,7 +980,7 @@ export class TabManager {
       navigatingByHelper: false, kept: false, keptAt: 0, keptReason: undefined,
       pendingDialog: null, logs: [], nextLogSeq: 1, droppedLogs: 0,
       lastUsedAt: this.wallNow(), closed: false, isPopup: true, adopted: false,
-      ...(openerTabId !== undefined ? { openerTabId: popupRootTabId(openerTabId) } : {}), opChain: Promise.resolve(),
+      ...(openerTabId !== undefined ? { openerTabId: popupRootTabId(openerTabId) } : {}), opChain: Promise.resolve(), ...(ephemeral ? { ephemeralContext: ephemeral } : {}),
     };
     this.wirePageEvents(tab);
     this.tabs.set(tabId, tab);

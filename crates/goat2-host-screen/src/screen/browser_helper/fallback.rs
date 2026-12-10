@@ -44,6 +44,7 @@ pub(crate) fn request_tab(request: &ScreenTabRequest) -> Option<&ScreenTabRef> {
         | ScreenTabRequest::ExportHar { tab_ref, .. }
         | ScreenTabRequest::Route { tab_ref, .. }
         | ScreenTabRequest::Unroute { tab_ref, .. }
+        | ScreenTabRequest::ClearStorage { tab_ref, .. }
         | ScreenTabRequest::FillSecret { tab_ref, .. }
         | ScreenTabRequest::FillLogin { tab_ref, .. }
         | ScreenTabRequest::FillCard { tab_ref, .. } => Some(tab_ref),
@@ -519,16 +520,16 @@ impl TabPort for FallbackTabPort {
             return TabSend::Unavailable;
         };
 
-        // The headless helper has no credential fill ops and no browser profiles; refuse before a secret value or a
-        // profile tab leaves the host (a profile tab never falls back to the helper's default profile).
+        // The headless helper has no credential fill ops and no named browser profiles; refuse before a secret value
+        // or a named-profile tab leaves the host (a profile tab never falls back to the helper's default profile). An
+        // incognito tab goes through: the helper opens it in its own throwaway context.
         if matches!(backend, TabBackend::Helper)
-            && matches!(
+            && (matches!(
                 request,
                 ScreenTabRequest::FillSecret { .. }
                     | ScreenTabRequest::FillLogin { .. }
                     | ScreenTabRequest::FillCard { .. }
-                    | ScreenTabRequest::OpenWithProfile { .. }
-            )
+            ) || matches!(&request, ScreenTabRequest::OpenWithProfile { profile, .. } if profile.incognito != Some(true)))
         {
             return TabSend::Answered(ScreenTabOutcome::Refused {
                 reason: ScreenTabRefusalReason::UnsupportedOp,

@@ -274,6 +274,7 @@ const preview: DesktopPreviewBridge = Object.freeze({
       environmentId,
       ...(profileId !== undefined ? { profileId } : {}),
       ...(options?.incognito !== undefined ? { incognito: options.incognito } : {}),
+      ...(options?.tabNonce !== undefined ? { tabNonce: options.tabNonce } : {}),
     }),
   clearCookies: (input?: DesktopPreviewClearDataInput) =>
     ipcRenderer.invoke(C.PREVIEW_CLEAR_COOKIES_CHANNEL, input),

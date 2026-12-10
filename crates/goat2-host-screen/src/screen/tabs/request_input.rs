@@ -1,5 +1,6 @@
 //! Building the desktop request for the navigation, observe, input and wait tab methods.
 use super::*;
+use goat2_contracts::screen_relay::{ScreenTabDragPath, ScreenTabDragSteps, ScreenTabObserveQuery};
 
 /// The request for one of the navigation, observe, input and wait methods on a resolved tab.
 /// `Err` carries the refusal reply when an argument is invalid (nothing was sent).
@@ -128,6 +129,22 @@ pub(super) fn input_request(
                     ));
                 }
             }
+            let query = match args.get("query") {
+                None => None,
+                Some(Value::String(text)) => {
+                    serde_json::from_value::<ScreenTabObserveQuery>(json!({ "text": text })).ok()
+                }
+                Some(v) => serde_json::from_value::<ScreenTabObserveQuery>(v.clone()).ok(),
+            };
+            if args.get("query").is_some() && (query.is_none() || want_diff) {
+                return Err((
+                    invalid_arg(
+                        "observe query is a nonempty string or { text, role, name } of nonempty strings, on a fresh observation (no diff); nothing was sent.",
+                        "Pass tab.observe({ query: \"Sign in\" }) or tab.observe({ query: { role: \"button\", name: \"Sign in\" } }).",
+                    ),
+                    false,
+                ));
+            }
             *observe_meta = Some(ObserveMeta {
                 interactive_only: interactive_only.unwrap_or(false),
                 full_page: full_page.unwrap_or(false),
@@ -141,6 +158,7 @@ pub(super) fn input_request(
                 interactive_only,
                 full_page,
                 scope,
+                query,
             }
         }
         TabMethod::Logs => {
@@ -446,7 +464,7 @@ pub(super) fn input_request(
                     false,
                 ));
             };
-            let Ok(_steps) = parse_drag_steps(args.get("steps")) else {
+            let Ok(steps) = parse_drag_steps(args.get("steps")) else {
                 return Err((
                     invalid_arg(
                         "drag steps must be an integer from 1 to 64; nothing was sent.",
@@ -501,6 +519,8 @@ pub(super) fn input_request(
                 tab_ref: tab_ref.clone(),
                 from,
                 to,
+                steps: steps.and_then(ScreenTabDragSteps::new),
+                path: path.and_then(ScreenTabDragPath::new),
             }
         }
         TabMethod::SelectText => {

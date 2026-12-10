@@ -1,7 +1,7 @@
 // BD-201: Non-sensitive child frame walking (same-origin, about:blank/srcdoc, safe cross-origin)
 // and per-frame backendNodeId epoch routing for @goat2/browser-helper pageAdapter.ts.
 import type { Frame, Page } from "playwright-core";
-import { DOM_OBSERVE_SCRIPT } from "./domScripts.ts";
+import { DOM_OBSERVE_SCRIPT, type DomObserveQuery } from "./domScripts.ts";
 import {
   isSensitiveOopifOrigin,
   type ObservationDraftElement,
@@ -101,8 +101,9 @@ export function createChildFrameTracker(worldIdStride: number, nextEpoch: () => 
     readonly maxElements: number;
     readonly frames: ObservedFrame[];
     readonly elements: ObservationDraftElement[];
+    readonly query?: DomObserveQuery | undefined;
   }): Promise<number> => {
-    const { page, topUrl, maxElements, frames, elements } = input;
+    const { page, topUrl, maxElements, frames, elements, query } = input;
     const topOrigin = originOfFrameUrl(topUrl);
     const mainFrame = page.mainFrame();
     const allFrames = page.frames();
@@ -205,6 +206,7 @@ export function createChildFrameTracker(worldIdStride: number, nextEpoch: () => 
             offsetX: box?.x ?? 0,
             offsetY: box?.y ?? 0,
             skipInlineIframes: true,
+            query,
           })})`,
         )) as RawObserveResult | null;
         if (isCrossOrigin) observedCrossOrigin += 1;

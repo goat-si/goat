@@ -528,6 +528,7 @@ fn request_tab(request: &ScreenTabRequest) -> Option<&ScreenTabRef> {
         | ScreenTabRequest::ExportHar { tab_ref, .. }
         | ScreenTabRequest::Route { tab_ref, .. }
         | ScreenTabRequest::Unroute { tab_ref, .. }
+        | ScreenTabRequest::ClearStorage { tab_ref, .. }
         | ScreenTabRequest::FillSecret { tab_ref, .. }
         | ScreenTabRequest::FillLogin { tab_ref, .. }
         | ScreenTabRequest::FillCard { tab_ref, .. } => Some(tab_ref),

@@ -76,13 +76,13 @@ export function agentProfileRefusal(tabs: Pick<AutomationTabSource, "guestPartit
 }
 
 /** Whether a guest's actual partition is the one the profile asked for (never the default for another profile). */
-export function partitionMatchesProfile(partition: string, threadKey: string, profile: AgentTabProfile): boolean {
+export function partitionMatchesProfile(partition: string, threadKey: string, profile: AgentTabProfile, tabNonce?: string): boolean {
   if (!isBrowserPartition(partition)) return false;
   if (profile.profileId === "default" && profile.incognito !== true) return partition === GOAT2_BROWSER_PARTITION;
   const environmentId = parseThreadKey(threadKey)?.environmentId;
   if (environmentId === undefined) return false;
-  // Exactly the partition the renderer resolves for this profile ("incognito": the hashed in-memory partition).
-  return partition === resolvePartitionScope(environmentId, rendererProfileId(profile), profile.incognito === true).partition;
+  // Exactly the partition the renderer resolves for this profile ("incognito": the tab's own hashed in-memory partition).
+  return partition === resolvePartitionScope(environmentId, rendererProfileId(profile), profile.incognito === true, profile.incognito === true ? tabNonce : undefined).partition;
 }
 
 /**
@@ -99,7 +99,7 @@ export async function landAgentTabInProfile(input: {
   readonly close: () => void;
 }): Promise<AutomationRefusal | null> {
   const actual = input.tabs.guestPartition?.(input.runtimeTabId) ?? null;
-  if (actual === null || !partitionMatchesProfile(actual, input.threadKey, input.profile)) {
+  if (actual === null || !partitionMatchesProfile(actual, input.threadKey, input.profile, input.runtimeTabId)) {
     input.close();
     return refusal("method_not_allowed", "The tab did not open in the requested browser profile, so it was closed before the page loaded.");
   }

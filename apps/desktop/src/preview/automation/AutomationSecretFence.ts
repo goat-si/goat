@@ -40,6 +40,8 @@ export function filterDraftElements<
     readonly backendNodeId: number;
     readonly parentBackendNodeId: number | null;
     readonly role: string;
+    readonly name?: string;
+    readonly text?: string;
     readonly field?: unknown;
     readonly href?: string;
     readonly states?: ReadonlyArray<string>;
@@ -96,6 +98,22 @@ export function filterDraftElements<
     out = out.filter((el) => !(el.states?.includes("offscreen") ?? false));
   }
   return out;
+}
+
+/** observe({ query }) on the delivered observation (finalized and admitted as a whole, so masked first):
+ * withheld elements never match name or text. */
+export function filterObservationByQuery<T extends { readonly elements: ReadonlyArray<{ readonly role: string; readonly name?: string | undefined; readonly text?: string | undefined; readonly omitted?: string | undefined }> }>(
+  observation: T,
+  query: { readonly text?: string; readonly role?: string; readonly name?: string } | undefined,
+): T {
+  if (!query || (query.text === undefined && query.name === undefined && query.role === undefined)) return observation;
+  const has = (value: string | undefined, needle: string | undefined): boolean =>
+    needle === undefined || (value ?? "").toLowerCase().includes(needle.toLowerCase());
+  const elements = observation.elements.filter((el) =>
+    has(el.role, query.role) &&
+    ((query.text === undefined && query.name === undefined) || el.omitted === undefined) &&
+    has(el.name, query.name) && has((el.name ?? "") + " " + (el.text ?? ""), query.text));
+  return { ...observation, elements };
 }
 
 export interface DocIdentity {

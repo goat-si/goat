@@ -1,7 +1,8 @@
-import type {
-  DesktopPreviewColorScheme,
-  PreviewViewportSetting,
-  ScopedThreadRef,
+import {
+  INCOGNITO_BROWSER_PROFILE_ID,
+  type DesktopPreviewColorScheme,
+  type PreviewViewportSetting,
+  type ScopedThreadRef,
 } from "@goat/contracts";
 import { useShallow } from "zustand/react/shallow";
 import { useEffect, useEffectEvent, useRef, useState, useSyncExternalStore } from "react";
@@ -96,7 +97,12 @@ export function HostedBrowserWebview(props: {
   } = props;
   const clientSettingsHydrated = useClientSettingsHydrated();
   const t = useWebT();
-  const config = usePreviewWebviewConfig(threadRef.environmentId, profileId);
+  // An incognito tab is keyed by its own id: its in-memory partition is shared with no other tab.
+  const config = usePreviewWebviewConfig(
+    threadRef.environmentId,
+    profileId,
+    profileId === INCOGNITO_BROWSER_PROFILE_ID ? runtimeTabId : undefined,
+  );
   const [initialSrc] = useState(() => initialUrl ?? "about:blank");
   const tabLeaseRef = useRef<AcquiredDesktopTab | null>(null);
   const wrapperRef = useRef<HTMLDivElement | null>(null);

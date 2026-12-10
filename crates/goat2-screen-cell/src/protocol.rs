@@ -224,6 +224,8 @@ struct Engine {
     receipt: Option<Persistent<Function<'static>>>,
     reset_results: Option<Persistent<Function<'static>>>,
     read_results: Option<Persistent<Function<'static>>>,
+    /// Reads the imageRefs the cell passed to screen.emitImage (trusted array, JSON or '').
+    read_emitted: Option<Persistent<Function<'static>>>,
     /// {plainCell, sloppyProbe, keptCell} from CELL_SCOPE, in the trusted context.
     scope: Option<Persistent<rquickjs::Object<'static>>>,
     bridge: Rc<RefCell<Bridge>>,
