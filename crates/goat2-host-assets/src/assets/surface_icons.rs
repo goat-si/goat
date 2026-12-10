@@ -56,7 +56,7 @@ impl SurfaceIconStore {
         let cached = self
             .bundle_to_hash
             .lock()
-            .expect("surface icon bundle cache")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(bundle_path)
             .cloned()?;
         let path = self.cache_dir.join(format!("{cached}.png"));
@@ -71,7 +71,7 @@ impl SurfaceIconStore {
         let mut map = self
             .bundle_to_hash
             .lock()
-            .expect("surface icon bundle cache");
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if map.len() >= MAX_CACHE_ENTRIES && !map.contains_key(&bundle_path) {
             map.clear();
         }
