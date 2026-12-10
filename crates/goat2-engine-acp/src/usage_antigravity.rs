@@ -408,10 +408,19 @@ pub async fn probe_antigravity_usage(
             "Managed ACP server does not support /usage; install the agy CLI",
         );
     }
-    let (_, env) = crate::probe::support::command_environments(&command);
+    let (_, mut env) = crate::probe::support::command_environments(&command);
+    let storage = factory.flavor().antigravity_credential_storage();
     let profile = factory.flavor().account_profile();
-    let profile_opt = (!profile.as_os_str().is_empty()).then_some(profile.as_path());
-    let cwd = profile_opt.filter(|p| p.is_dir());
+    let profile_opt =
+        if storage == crate::agents::antigravity_auth::AntigravityCredentialStorage::SystemCli {
+            env.remove("GEMINI_HOME");
+            None
+        } else {
+            (!profile.as_os_str().is_empty()).then_some(profile.as_path())
+        };
+    let cwd = (!profile.as_os_str().is_empty())
+        .then_some(profile.as_path())
+        .filter(|p| p.is_dir());
     let (run, failure_detail) = run_usage_for_profile_with(
         &runtime.executable,
         &env,
@@ -919,6 +928,110 @@ mod tests {
         assert_eq!(
             unauth_detail.as_deref(),
             Some("Antigravity is not signed in for this profile")
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn probe_antigravity_usage_matches_system_cli_and_isolated_storage_targets() {
+        use crate::agents::antigravity::{Antigravity, AntigravityInstallation, AntigravityLaunch};
+        use crate::agents::antigravity_auth::{
+            AntigravityAuthConfig, AntigravityCredentialStorage, AntigravityProfile,
+        };
+        use goat2_contracts::{
+            ProviderInstanceId, ServerProviderAuth, ServerProviderAuthStatus, ServerProviderState,
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let json_path = dir.path().join("usage.json");
+        std::fs::write(&json_path, recorded().to_string()).unwrap();
+        let call_log = dir.path().join("usage-calls.log");
+        let agy = fake_agy(
+            dir.path(),
+            "1.5.28",
+            &format!(
+                "echo \"ARGS=$* | FORCE=${{AGY_CLI_FORCE_FILE_TOKEN_STORAGE:-}} | GEMINI_HOME=${{GEMINI_HOME:-}}\" >> '{}'; cat '{}'",
+                call_log.display(),
+                json_path.display()
+            ),
+        );
+        let ready_probe = ProviderProbeResult {
+            installed: true,
+            status: ServerProviderState::Ready,
+            auth: ServerProviderAuth {
+                auth_type: Some("oauth-personal".into()),
+                label: Some("Google account".into()),
+                can_logout: Some(true),
+                ..crate::probe::support::auth_status(ServerProviderAuthStatus::Authenticated)
+            },
+            models: Vec::new(),
+            slash_commands: None,
+            skills: None,
+            version: Some("1.5.28".into()),
+            installed_version: None,
+            cli: None,
+            binary_path: Some(agy.display().to_string()),
+            checked_at: "2026-12-10T00:00:00Z".into(),
+            message: None,
+            catalog_freshness: None,
+            catalog_fetched_at: None,
+        };
+
+        for (storage, expect_isolated) in [
+            (AntigravityCredentialStorage::SystemCli, false),
+            (AntigravityCredentialStorage::IsolatedProfile, true),
+        ] {
+            let profile_dir = dir.path().join(if expect_isolated {
+                "isolated"
+            } else {
+                "system"
+            });
+            let profile = AntigravityProfile::new(&profile_dir, String::new());
+            let auth = AntigravityAuthConfig {
+                credential_storage: storage,
+                ..Default::default()
+            };
+            profile.prepare(&auth).unwrap();
+            let flavor = std::sync::Arc::new(Antigravity {
+                auth,
+                launch: Some(AntigravityLaunch {
+                    installation: AntigravityInstallation::external(agy.clone()),
+                    profile,
+                    runtime_temp_directory: None,
+                    base_env: Some(std::collections::HashMap::new()),
+                }),
+                ..Antigravity::default()
+            });
+            let factory = AcpEngineFactory::new(flavor);
+            let config = factory.probe_config().clone();
+            let update = probe_antigravity_usage(
+                &factory,
+                &config,
+                &ProviderInstanceId::new("antigravity"),
+                &ready_probe,
+                Duration::from_secs(15),
+            )
+            .await;
+            assert!(
+                matches!(update, ProbeUsageUpdate::Snapshot(ref s) if s.windows.len() == 4),
+                "expected 4 usage windows for {storage:?}, got {update:?}"
+            );
+        }
+
+        let log = std::fs::read_to_string(&call_log).unwrap();
+        let lines: Vec<&str> = log.lines().collect();
+        assert_eq!(lines.len(), 2, "expected 2 usage calls: {log}");
+        assert!(
+            lines[0].starts_with("ARGS=usage --json | FORCE= | GEMINI_HOME="),
+            "SystemCli usage must omit --gemini_dir, FORCE_FILE, and GEMINI_HOME: {}",
+            lines[0]
+        );
+        assert!(
+            lines[1].contains("--gemini_dir")
+                && lines[1].contains("FORCE=1")
+                && lines[1].contains("GEMINI_HOME="),
+            "IsolatedProfile usage must scope --gemini_dir, FORCE_FILE=1, and GEMINI_HOME: {}",
+            lines[1]
         );
     }
 }

@@ -305,11 +305,22 @@ impl Providers {
                                     | settings::GROK_LEGACY_SUB
                                     | settings::GROK_PRIVATE_INFERENCE
                                     | settings::GROK_OCX_PASSTHROUGH
-                            ) || v.trim().eq_ignore_ascii_case("true")
+                                    | settings::USE_SYSTEM_LOGIN
+                            ) || (k.as_str() != settings::USE_SYSTEM_LOGIN
+                                && v.trim().eq_ignore_ascii_case("true"))
                         })
                         .map(|(k, _)| k.clone())
                         .collect();
                     names.extend(instance.secret_config.iter().cloned());
+                    if instance.driver == crate::engine::acp::ANTIGRAVITY
+                        && instance.instance_id == instance.driver
+                        && crate::engine::acp::antigravity_uses_system_login(
+                            &self.data_dir,
+                            &instance.config,
+                        )
+                    {
+                        names.insert(settings::USE_SYSTEM_LOGIN.to_owned());
+                    }
                     if instance.driver == crate::engine::acp::GROK {
                         let slot_store =
                             goat2_engine_acp::agents::grok_slots::GrokSlotStore::under_data_dir(
