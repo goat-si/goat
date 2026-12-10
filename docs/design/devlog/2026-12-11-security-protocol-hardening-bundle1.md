@@ -71,8 +71,9 @@ forge test gate.
 - The Slack Web API client uses `Policy::none()`; a 3xx is an error and the bearer never reaches
   the redirect target.
 - Socket Mode keeps ACK-after-commit (an early ACK would lose a message the host failed to
-  commit). The handoff wait is capped at the 2.5 s default, so the ACK-or-redeliver decision is
-  always inside Slack's window. Dedup across a redelivery or restart is the host's: it admits each
+  commit). The handoff wait is capped at the 2.5 s default, which leaves about 0.5 s of Slack's 3 s
+  window for routing before the wait starts and for the socket send after it; no configured
+  handoff timeout can stretch it further. Dedup across a redelivery or restart is the host's: it admits each
   message once under its team/channel/ts key before the ACK
   (`crates/goat2-host-core/src/channels/slack_runtime/flow.rs`).
 - The system-to-profile token sync keeps the profile copy when both carry the same non-empty
@@ -125,6 +126,10 @@ Linux runs, load or flake proofs, `goat2-host-core` Slack runtime tests.
 
 ## Open Gaps
 
+- P2 (review round 1): the hunk menu's in-flight guard is per mounted file menu. An Undo from one
+  file's toast and an action in another file's menu (or in a menu remounted after a refresh) can
+  still overlap; each patch still runs `git apply --check` first. Next step: hold the guard at the
+  Changes panel or repository level and test it across unmount and remount.
 - P2: the profile token sync cannot tell a rotated refresh token for the same account from an
   account switch; it prefers the system copy then. Next step: compare an account identifier if the
   token file carries one.
