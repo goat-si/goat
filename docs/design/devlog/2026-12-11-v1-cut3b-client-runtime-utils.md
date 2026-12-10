@@ -47,3 +47,22 @@ Out of bounds: `work-log/`, `apps/web/src/v1/seam/**`, `packages/v1/shared`, `pa
    tests left behind and the touched mobile tests.
 4. Terra (`gpt-6.1-terra`, high) review until no P0/P1; push and open a PR against `goat2` (no merge).
 
+
+## Implementation (2026-12-11)
+
+- Moved ZIP directory, image attachment sizing, delayed status, Markdown image, and clock utilities into client subpaths. The v1 clock re-exports the same module so server clock and deadline state remains shared.
+- Split workspace file reading and queued-edit decisions into client subpaths; the v1 file-read wrapper retains the contract-specific error check and the queued-edit atom store remains in v1.
+- Kept three text-paste functions in v1 beside its re-export after the orphan-export ratchet detected that the moved exports have no production consumers outside v1. The other text-paste utilities moved to the client.
+- Repointed mobile imports and mocks. The remaining v1 file-preview and queued-run-edit imports require the contract-aware wrapper and atom store, respectively.
+- Local implementation commits: `8199259d86`, `291418d4a1`. The locally observed `origin/goat2` advanced to `98e812109617`; the implementation remains based on `e7efde8e5697` as assigned.
+
+## Verification
+
+- `pnpm --filter @goat2/client test`: 127 files, 1,277 tests passed; `pnpm --filter @goat2/client typecheck`: exit 0.
+- In `packages/v1/client-runtime`, `pnpm typecheck`: exit 0; `pnpm exec vp test run src/filePreview.test.ts src/queuedRunEdit.test.ts src/zip/boundedZip.test.ts src/textPaste.test.ts`: 4 files, 21 tests passed.
+- In `apps/mobile`, `pnpm typecheck`: exit 0; `pnpm exec vp test run --project unit --project react` on the three changed test files: 3 files, 31 tests passed. `vp test related --run --project unit --project react` on 22 changed production files: 144 files, 1,836 passed, 1 skipped; emitted dependency sourcemap warnings.
+- `python3 scripts/v1-lift.py --check`: 1,574 lifted, 231 bridges, 69 externals, 0 problems.
+- `node scripts/check-discipline.ts origin/goat2 HEAD`: 0 findings before this devlog update.
+- The first `node scripts/check-ratchets.ts` found 301 / 300 orphan exports; the three affected functions were retained in v1. A fresh ratchet run is in progress.
+
+NOT RUN: simulator or emulator proof, full workspace typecheck, parity and i18n gates, independent review, full CI. Mobile runtime changes require simulator evidence before a PR can land.
