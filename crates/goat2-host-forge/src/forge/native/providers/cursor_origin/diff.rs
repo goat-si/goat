@@ -6,6 +6,53 @@ use crate::forge::native::ForgeMethod;
 use serde_json::{Value, json};
 use std::collections::HashSet;
 
+/// One page of a list: its items and the next page token (`OriginPullRequestProvider.ts:147`).
+pub(super) async fn page<T: serde::de::DeserializeOwned>(
+    pool: &ClientPool,
+    call: &Call,
+    path: &str,
+    field: &str,
+    token: Option<&str>,
+) -> V1Result<(Vec<T>, Option<String>)> {
+    let query = match token {
+        Some(value) => format!(
+            "pageSize=100&pageToken={}",
+            url::form_urlencoded::byte_serialize(value.as_bytes()).collect::<String>()
+        ),
+        None => "pageSize=100".to_owned(),
+    };
+    let value: Value = transport::api(
+        pool,
+        call,
+        ForgeMethod::Get,
+        &format!("{path}?{query}"),
+        None,
+    )
+    .await?;
+    let obj = value
+        .as_object()
+        .ok_or_else(|| Failure::new(FailureReason::Failed))?;
+    let mut items = Vec::new();
+    match obj.get(field) {
+        Some(Value::Array(array)) => {
+            for value in array {
+                items.push(
+                    serde_json::from_value(value.clone())
+                        .map_err(|_| Failure::new(FailureReason::Failed))?,
+                );
+            }
+        }
+        Some(Value::Null) | None => {}
+        _ => return Err(Failure::new(FailureReason::Failed).into()),
+    }
+    let next = match obj.get("nextPageToken") {
+        Some(Value::String(value)) if !value.is_empty() => Some(value.clone()),
+        Some(Value::String(_)) | Some(Value::Null) | None => None,
+        _ => return Err(Failure::new(FailureReason::Failed).into()),
+    };
+    Ok((items, next))
+}
+
 /// `OriginPullRequestProvider.ts:147`: read up to ten pages, stopping on repeated tokens.
 pub(super) async fn pages<T: serde::de::DeserializeOwned>(
     pool: &ClientPool,
@@ -13,53 +60,34 @@ pub(super) async fn pages<T: serde::de::DeserializeOwned>(
     path: &str,
     field: &str,
 ) -> V1Result<(Vec<T>, bool)> {
-    let mut items = Vec::new();
+    let first = page(pool, call, path, field, None).await?;
+    rest(pool, call, path, field, first).await
+}
+
+/// The pages after a first page already read (`items`, its next token): up to ten pages in all,
+/// truncated when a token repeats or the tenth page still names a next one. The v1 provider reads
+/// several lists at once, so every first page leaves before any later page; callers that read
+/// several lists take their first pages, then continue each, to send requests in that order.
+pub(super) async fn rest<T: serde::de::DeserializeOwned>(
+    pool: &ClientPool,
+    call: &Call,
+    path: &str,
+    field: &str,
+    (mut items, mut token): (Vec<T>, Option<String>),
+) -> V1Result<(Vec<T>, bool)> {
     let mut tokens = HashSet::new();
-    let mut token: Option<String> = None;
-    for _ in 0..10 {
-        let query = match &token {
-            Some(value) => format!(
-                "pageSize=100&pageToken={}",
-                url::form_urlencoded::byte_serialize(value.as_bytes()).collect::<String>()
-            ),
-            None => "pageSize=100".to_owned(),
-        };
-        let value: Value = transport::api(
-            pool,
-            call,
-            ForgeMethod::Get,
-            &format!("{path}?{query}"),
-            None,
-        )
-        .await?;
-        let obj = value
-            .as_object()
-            .ok_or_else(|| Failure::new(FailureReason::Failed))?;
-        match obj.get(field) {
-            Some(Value::Array(array)) => {
-                for value in array {
-                    items.push(
-                        serde_json::from_value(value.clone())
-                            .map_err(|_| Failure::new(FailureReason::Failed))?,
-                    );
-                }
-            }
-            Some(Value::Null) | None => {}
-            _ => return Err(Failure::new(FailureReason::Failed).into()),
-        }
-        token = match obj.get("nextPageToken") {
-            Some(Value::String(value)) if !value.is_empty() => Some(value.clone()),
-            Some(Value::String(_)) | Some(Value::Null) | None => None,
-            _ => return Err(Failure::new(FailureReason::Failed).into()),
-        };
-        let Some(next) = &token else {
+    for _ in 1..10 {
+        let Some(next) = token else {
             return Ok((items, false));
         };
         if !tokens.insert(next.clone()) {
             return Ok((items, true));
         }
+        let (more, following) = page(pool, call, path, field, Some(&next)).await?;
+        items.extend(more);
+        token = following;
     }
-    Ok((items, true))
+    Ok((items, token.is_some()))
 }
 
 /// `originPullRequests.ts:387`: render Git-style quoted paths.
