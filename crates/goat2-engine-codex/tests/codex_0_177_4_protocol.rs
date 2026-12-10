@@ -116,6 +116,7 @@ for line in sys.stdin:
     let spec = SessionSpec::new(
         ThreadId::from("thr-codex-meta"),
         EngineConfig {
+            additional_workspace_roots: None,
             interaction_mode: None,
             provider_instance_id: ProviderInstanceId::from("codex"),
             model_selection: ModelSelection {

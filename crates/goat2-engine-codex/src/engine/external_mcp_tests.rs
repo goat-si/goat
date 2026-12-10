@@ -10,6 +10,7 @@ fn sample_spec(servers: Vec<ResolvedExternalMcpServer>, resume: Option<EngineRef
         ..SessionSpec::new(
             ThreadId::from("thr-mcp-1"),
             EngineConfig {
+                additional_workspace_roots: None,
                 interaction_mode: None,
                 provider_instance_id: ProviderInstanceId::from("codex"),
                 model_selection: ModelSelection {
@@ -486,6 +487,7 @@ fn launch_for_propagates_safe_skill_env_and_drops_secrets() {
     let mut spec = SessionSpec::new(
         ThreadId::new("th-skills"),
         EngineConfig {
+            additional_workspace_roots: None,
             interaction_mode: None,
             provider_instance_id: ProviderInstanceId::new("codex"),
             model_selection: goat2_contracts::ModelSelection {
@@ -847,4 +849,23 @@ async fn open_thread_sends_skills_extra_roots_set_before_start_and_resume() {
     );
 
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn additional_workspace_roots_reach_codex_start_and_resume_with_primary_first() {
+    let previous = EngineRef {
+        driver: EngineDriver::Codex,
+        id: "previous".into(),
+    };
+    for resume in [None, Some(previous)] {
+        let mut spec = sample_spec(Vec::new(), resume);
+        spec.engine.additional_workspace_roots =
+            Some(vec!["/work/shared tools".into(), "/work/docs".into()]);
+        let expected = json!([spec.engine.cwd, "/work/shared tools", "/work/docs"]);
+        let frames = run_open_thread_with_skill_roots_mock(spec, Ok(json!({}))).await;
+        assert_eq!(
+            frames.last().unwrap()["params"]["runtimeWorkspaceRoots"],
+            expected
+        );
+    }
 }

@@ -89,6 +89,7 @@ async fn open_host() -> (tempfile::TempDir, Host) {
 
 async fn start_thread(host: &Host, key: &str, cwd: &str) -> ThreadId {
     host.command(ClientFrame::StartThread {
+        additional_workspace_roots: None,
         context_records: None,
         interaction_mode: None,
         attachments: None,

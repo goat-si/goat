@@ -247,6 +247,7 @@ fn start_frame(
     project_id: Option<ProjectId>,
 ) -> ClientFrame {
     ClientFrame::StartThread {
+        additional_workspace_roots: None,
         req_id: key.into(),
         client_request_id: key.into(),
         kind: ThreadKind::User,

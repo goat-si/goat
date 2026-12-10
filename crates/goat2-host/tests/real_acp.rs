@@ -45,6 +45,7 @@ async fn one_turn(factory: &dyn EngineFactory, driver: &str, model: String) {
         provider_catalog_epoch: 0,
         thread_id: format!("real-{driver}").into(),
         engine: EngineConfig {
+            additional_workspace_roots: None,
             interaction_mode: None,
             provider_instance_id: driver.into(),
             model_selection: selection.clone(),

@@ -412,6 +412,7 @@ pub(super) fn created() -> ThreadCreated {
         parent: None,
         launched_by: None,
         engine: EngineConfig {
+            additional_workspace_roots: None,
             interaction_mode: None,
             provider_instance_id: "codex".into(),
             model_selection: test_selection(),
@@ -9979,6 +9980,7 @@ async fn branched_fresh_replay_includes_old_active_branch_after_twelve_newer_run
         client_request_id: None,
         request_hash: None,
         engine: EngineConfig {
+            additional_workspace_roots: None,
             interaction_mode: None,
             provider_instance_id: ProviderInstanceId::new("codex"),
             model_selection: ModelSelection {
@@ -10151,6 +10153,7 @@ async fn branched_fresh_replay_preserves_old_active_branch_past_desktop_and_comp
         client_request_id: None,
         request_hash: None,
         engine: EngineConfig {
+            additional_workspace_roots: None,
             provider_instance_id: ProviderInstanceId::new("codex"),
             model_selection: ModelSelection {
                 instance_id: ProviderInstanceId::new("codex"),
@@ -10518,6 +10521,7 @@ async fn live_branch_switch_after_600_lines_resets_trimmed_compact_subscriber() 
                 client_request_id: None,
                 request_hash: None,
                 engine: EngineConfig {
+                    additional_workspace_roots: None,
                     provider_instance_id: ProviderInstanceId::new("codex"),
                     model_selection: ModelSelection {
                         instance_id: ProviderInstanceId::new("codex"),

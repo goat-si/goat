@@ -427,6 +427,7 @@ pub fn locked_down_ephemeral_thread_params(model: Option<String>) -> ThreadStart
     ThreadStartParams {
         model,
         cwd: None,
+        runtime_workspace_roots: None,
         approval_policy: Some(json!("untrusted")),
         sandbox: Some("read-only".into()),
         config: Some(config),

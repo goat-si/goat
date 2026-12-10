@@ -187,6 +187,7 @@ fn a_restore_paused_after_its_checks_starts_no_setup_script_once_its_thread_is_d
         .unwrap();
         let reply = host
             .command(ClientFrame::StartThread {
+                additional_workspace_roots: None,
                 context_records: None,
                 interaction_mode: None,
                 req_id: "start-1".into(),

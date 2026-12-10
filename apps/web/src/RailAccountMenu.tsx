@@ -3,6 +3,7 @@
 // Settings with shortcut hint, Keyboard shortcuts, live 3-way Theme picker synced with Settings › Appearance via
 // useTheme(), and a clickable build row opening Settings › About); the full 14-item Settings sidebar lives inside
 // Settings mode.
+import { RAIL_REORDER_KEYS } from "./ui-state/workspaceRailOrder.ts";
 import { useState, useSyncExternalStore } from "react";
 import type { FleetMachine } from "@goat2/contracts-rs";
 import { findLocalFleetMachine } from "./fleet/localMachine";
@@ -366,9 +367,14 @@ export function RailAccountMenu({
           <TooltipTrigger
             render={
               <MenuTrigger
+                // A press can become a rail drag. Let Base UI toggle on the completed click or keyboard activation.
+                onPointerDown={(event) => event.preventBaseUIHandler()}
+                onMouseDown={(event) => event.preventBaseUIHandler()}
                 render={
                   <button
                     type="button"
+                    data-rail-hover-target=""
+                    aria-keyshortcuts={RAIL_REORDER_KEYS}
                     aria-label={translate("rail.account.triggerAria")}
                     data-active={active || undefined}
                     aria-current={active ? "page" : undefined}
@@ -380,6 +386,7 @@ export function RailAccountMenu({
           >
             <span
               aria-hidden
+              data-rail-account-avatar=""
               style={avatarStyle}
               className={`${avatarClass} ${initial ? "size-4/5" : "size-5.5"}`}
             >

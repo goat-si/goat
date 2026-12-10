@@ -35,9 +35,12 @@ function mount(options: { readonly threadId: string; readonly available: boolean
     state = useThreadComposerState({
       threadId: options.threadId,
       editorRef,
-      ...(options.side ? { sideChatDraft: { draft: sideText, setDraft: (next) => { sideText = typeof next === "function" ? next(sideText) : next; } } } : {}),
-      onPasteUpload: (chip) => uploaded.push(chip.id),
-      onReleasePasteUpload: (chipId) => released.push(chipId),
+      ...(!options.side
+        ? {
+            onPasteUpload: (chip) => uploaded.push(chip.id),
+            onReleasePasteUpload: (chipId) => released.push(chipId),
+          }
+        : {}),
       pasteUploadsAvailable: props.available,
     });
     return null;

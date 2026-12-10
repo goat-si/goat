@@ -58,6 +58,7 @@ fn base_spec(cwd: &std::path::Path) -> SessionSpec {
     SessionSpec::new(
         ThreadId::from("thr-diag-test"),
         EngineConfig {
+            additional_workspace_roots: None,
             interaction_mode: None,
             provider_instance_id: ProviderInstanceId::new("codex"),
             model_selection: selection(),

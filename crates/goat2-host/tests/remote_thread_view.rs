@@ -500,6 +500,7 @@ async fn start_thread(host: &Host) -> ThreadId {
 /// Windows).
 async fn start_thread_in(host: &Host, cwd: &str) -> ThreadId {
     host.command(ClientFrame::StartThread {
+        additional_workspace_roots: None,
         attachments: None,
         context_records: None,
         interaction_mode: None,
@@ -1740,6 +1741,7 @@ async fn workspace_controls_apply_and_replay_on_the_owner() {
                 request_hash: None,
                 follow_up_mode: goat2_contracts::FollowUpMode::Steer,
                 engine: goat2_contracts::EngineConfig {
+                    additional_workspace_roots: None,
                     interaction_mode: None,
                     provider_instance_id: "codex".into(),
                     model_selection: ModelSelection {
@@ -2038,6 +2040,7 @@ async fn running_thread_with_caller(owner: &TestHost) -> (ThreadId, Caller) {
     let id = owner
         .host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             attachments: None,
             context_records: None,
             interaction_mode: None,
@@ -3603,6 +3606,7 @@ async fn finished_thread(owner: &TestHost) -> ThreadId {
     let id = owner
         .host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             attachments: None,
             context_records: None,
             interaction_mode: None,
@@ -4087,6 +4091,7 @@ async fn a_remote_thread_s_resend_hold_reaches_the_view_and_is_answered_on_its_m
         .b
         .host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             attachments: None,
             context_records: None,
             interaction_mode: None,
@@ -4212,6 +4217,7 @@ async fn a_remote_thread_s_held_codex_turn_is_stopped_on_its_machine() {
         .b
         .host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             attachments: None,
             context_records: None,
             interaction_mode: None,
@@ -4299,6 +4305,7 @@ async fn a_remote_thread_s_held_codex_turn_is_stopped_on_its_machine() {
 
 async fn start_remote_child(host: &Host, parent: &ThreadId) -> ThreadId {
     host.command(ClientFrame::StartThread {
+        additional_workspace_roots: None,
         attachments: None,
         context_records: None,
         interaction_mode: None,

@@ -664,6 +664,7 @@ async fn start_inner(
         "pgid": own_pgid(),
         "instance": instance,
         "version": version(),
+        "desktopHostCompatibility": goat2_host_kit::build_info::desktop_host_compatibility(),
         "ownerId": owner_id,
         "startedAtMs": started_at_ms,
         "dataDir": cfg.data_dir.display().to_string(),

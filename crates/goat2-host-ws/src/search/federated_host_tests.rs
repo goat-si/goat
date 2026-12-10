@@ -73,6 +73,7 @@ fn seed_local_index(entries: &[(&str, &str, &str)]) -> (tempfile::TempDir, Arc<S
                     client_request_id: None,
                     request_hash: None,
                     engine: EngineConfig {
+                        additional_workspace_roots: None,
                         interaction_mode: None,
                         provider_instance_id: "codex".into(),
                         model_selection: ModelSelection {

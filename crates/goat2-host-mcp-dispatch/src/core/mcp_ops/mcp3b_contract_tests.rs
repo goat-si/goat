@@ -1209,6 +1209,7 @@ async fn mcp_plan_probe_does_not_block_stop_or_other_command() {
                 parent: None,
                 launched_by: None,
                 engine: EngineConfig {
+                    additional_workspace_roots: None,
                     interaction_mode: None,
                     provider_instance_id: "codex".into(),
                     model_selection: ModelSelection {
@@ -1388,6 +1389,7 @@ fn make_host_with_plan(
             parent: None,
             launched_by: None,
             engine: EngineConfig {
+                additional_workspace_roots: None,
                 interaction_mode: None,
                 provider_instance_id: "codex".into(),
                 model_selection: ModelSelection {
@@ -1549,6 +1551,7 @@ fn make_child(
             }),
             launched_by: None,
             engine: EngineConfig {
+                additional_workspace_roots: None,
                 interaction_mode: None,
                 provider_instance_id: "codex".into(),
                 model_selection: ModelSelection {
@@ -1584,6 +1587,7 @@ fn make_top_level(
             parent: None,
             launched_by: None,
             engine: EngineConfig {
+                additional_workspace_roots: None,
                 interaction_mode: None,
                 provider_instance_id: "codex".into(),
                 model_selection: ModelSelection {
@@ -1659,6 +1663,7 @@ async fn escalation_fixture() -> (tempfile::TempDir, Host, ThreadId, ThreadId, C
             parent: None,
             launched_by: None,
             engine: EngineConfig {
+                additional_workspace_roots: None,
                 interaction_mode: None,
                 provider_instance_id: "codex".into(),
                 model_selection: ModelSelection {
@@ -3111,6 +3116,7 @@ async fn plan_worker_can_only_send_to_direct_parent() {
             }),
             launched_by: None,
             engine: EngineConfig {
+                additional_workspace_roots: None,
                 interaction_mode: Some(goat2_contracts::ProviderInteractionMode::Plan),
                 provider_instance_id: "codex".into(),
                 model_selection: ModelSelection {
@@ -3940,6 +3946,7 @@ async fn task_cancel_cancels_slot_waiting_task_and_prevents_it_from_starting() {
             parent: None,
             launched_by: None,
             engine: EngineConfig {
+                additional_workspace_roots: None,
                 interaction_mode: None,
                 provider_instance_id: "codex".into(),
                 model_selection: ModelSelection {
@@ -4311,6 +4318,7 @@ fn make_thread_with_details(
             parent: None,
             launched_by: None,
             engine: EngineConfig {
+                additional_workspace_roots: None,
                 interaction_mode: None,
                 provider_instance_id: "codex".into(),
                 model_selection: ModelSelection {
@@ -4841,6 +4849,7 @@ async fn outside_client_send_organize_and_interrupt_serialize_with_target_mode_r
             parent: None,
             launched_by: None,
             engine: EngineConfig {
+                additional_workspace_roots: None,
                 interaction_mode: None,
                 provider_instance_id: "codex".into(),
                 model_selection: goat2_contracts::ModelSelection {
@@ -5016,6 +5025,7 @@ async fn outside_client_interrupt_serializes_with_change_thread_and_fence_await(
                 parent: None,
                 launched_by: None,
                 engine: EngineConfig {
+                    additional_workspace_roots: None,
                     interaction_mode: None,
                     provider_instance_id: "codex".into(),
                     model_selection: goat2_contracts::ModelSelection {
@@ -5208,6 +5218,7 @@ async fn watch_for_inbox_is_tracked_aborted_on_shutdown_and_refused_after_shutdo
             parent: None,
             launched_by: None,
             engine: EngineConfig {
+                additional_workspace_roots: None,
                 interaction_mode: None,
                 provider_instance_id: "codex".into(),
                 model_selection: goat2_contracts::ModelSelection {
@@ -5305,6 +5316,7 @@ async fn p2_2_refresh_send_inbox_reattaches_local_external_mailbox_watcher_after
             parent: None,
             launched_by: None,
             engine: EngineConfig {
+                additional_workspace_roots: None,
                 interaction_mode: None,
                 provider_instance_id: "codex".into(),
                 model_selection: goat2_contracts::ModelSelection {
@@ -5894,6 +5906,7 @@ async fn p1_5b_watch_for_external_mailbox_dedups_and_releases_on_shutdown() {
             parent: None,
             launched_by: None,
             engine: EngineConfig {
+                additional_workspace_roots: None,
                 interaction_mode: None,
                 provider_instance_id: "codex".into(),
                 model_selection: goat2_contracts::ModelSelection {

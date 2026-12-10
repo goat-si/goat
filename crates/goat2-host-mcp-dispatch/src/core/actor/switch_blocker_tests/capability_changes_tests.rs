@@ -43,6 +43,7 @@ async fn dynamic_capability_delta_injects_cua_and_screen_code_on_enable_and_pres
 
     let resp = host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             interaction_mode: None,
             attachments: None,
             context_records: None,
@@ -369,6 +370,7 @@ async fn start_claude_code_mode_thread(
 
     let _resp = host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             interaction_mode: None,
             attachments: None,
             context_records: None,

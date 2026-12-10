@@ -5,6 +5,7 @@
 // #5686: the same staged files are written to IndexedDB (structured-cloned File/Blob data, not expiring object URLs),
 // so a desktop quit and relaunch finds them with the persisted text draft. Persistence is best-effort and local to the
 // browser profile; removal and send write an empty draft, which deletes the record.
+import { setUpdateDraftBlocker } from "./desktop/updateDraftGuard";
 import type { DesktopSnapShotContext } from "./env.d.ts";
 import type { HostClient } from "./host/client.ts";
 import type { ComposerFileAttachment, ComposerImageAttachment } from "./composerDraftStore";
@@ -81,6 +82,7 @@ function ensureHeld(client: HostClient): { readonly drafts: Map<string, Readonly
       if (!old) return;
       draftsByClient.delete(client);
       knownClients.delete(client);
+      setUpdateDraftBlocker("unsent-attachments", draftsByClient.size > 0);
       old.uninstallHost();
       for (const entries of old.drafts.values()) for (const { attachment, previewUrl } of entries) {
         forgetOwnerUpload(attachment.id);
@@ -107,11 +109,13 @@ function removeHeldDraft(client: HostClient, key: string): boolean {
 
 function adoptPersistedDraft(client: HostClient, key: string, entries: ReadonlyArray<ComposerAttachmentDraftEntry>): void {
   ensureHeld(client).drafts.set(key, entries);
+  setUpdateDraftBlocker("unsent-attachments", draftsByClient.size > 0);
   notify();
 }
 
 function removePersistedDraft(client: HostClient, key: string): boolean {
   const removed = removeHeldDraft(client, key);
+  setUpdateDraftBlocker("unsent-attachments", draftsByClient.size > 0);
   if (removed) notify();
   return removed;
 }
@@ -144,6 +148,7 @@ export function writeComposerAttachmentDraft(
     ensureHeld(client).drafts.set(key, entries);
   }
   persistDraft(client, key, entries);
+  setUpdateDraftBlocker("unsent-attachments", draftsByClient.size > 0);
   if (entries.length === 0 && !removed) return;
   notify();
 }
@@ -200,6 +205,7 @@ export async function __releaseComposerAttachmentDraftsForTests(options?: {
   draftsByClient.clear();
   sendingByClient.clear();
   knownClients.clear();
+  setUpdateDraftBlocker("unsent-attachments", false);
   resetDraftPersistenceForTests();
   if (options?.clearPersistence !== false) await clearDraftPersistence();
   notify();

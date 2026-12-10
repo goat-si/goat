@@ -74,6 +74,7 @@ fn spec(
         ..SessionSpec::new(
             "t".into(),
             EngineConfig {
+                additional_workspace_roots: None,
                 interaction_mode: None,
                 provider_instance_id: "agent".into(),
                 model_selection: model.clone(),
@@ -4975,6 +4976,7 @@ async fn live_antigravity_defuses_untrusted_goal_while_preserving_authored_goal(
         provider_catalog_epoch: 0,
         thread_id: tid.into(),
         engine: EngineConfig {
+            additional_workspace_roots: None,
             interaction_mode: None,
             provider_instance_id: "antigravity".into(),
             model_selection: model.clone(),
