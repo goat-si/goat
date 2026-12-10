@@ -88,7 +88,10 @@ impl AssetService {
             .iter()
             .map(|b| format!("{b:02x}"))
             .collect();
-        let mut claims = self.remote_claims.lock().expect("remote asset claims");
+        let mut claims = self
+            .remote_claims
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         claims.retain(|_, c| c.expires_at_ms > now);
         if claims.len() >= MAX_REMOTE_CLAIMS
             && let Some(oldest) = claims
@@ -115,7 +118,10 @@ impl AssetService {
     }
 
     fn remote_claim(&self, token: &str) -> Option<RemoteClaim> {
-        let claims = self.remote_claims.lock().expect("remote asset claims");
+        let claims = self
+            .remote_claims
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         claims
             .get(token)
             .filter(|c| c.expires_at_ms > now_ms())
