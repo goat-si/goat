@@ -681,12 +681,14 @@ async fn an_unknown_reset_expires_on_a_backoff_auto_resumes_and_yields_to_a_know
     let id = start_user_thread(&t, "ul-unknown-thread", Some("keep going")).await;
     eventually("run 1 active", || running(&t, &id)).await;
 
+    let before = goat2_host::thread_actions::now_ms();
     emit_usage_limited(&t, &id, "Usage limit reached", None);
     emit_usage_limited(&t, &id, "Usage limit reached", None);
     eventually("one usage limit open", || {
         open_usage_limits(&t, &id).len() == 1
     })
     .await;
+    let after = goat2_host::thread_actions::now_ms();
     let first = open_usage_limits(&t, &id).remove(0);
     assert!(
         first
@@ -695,14 +697,11 @@ async fn an_unknown_reset_expires_on_a_backoff_auto_resumes_and_yields_to_a_know
             .is_some_and(|c| c.contains("did not say when this limit resets")),
         "{first:?}"
     );
-    let opened_ms =
-        goat2_host::thread_actions::parse_ms(first.opened_at.as_deref().unwrap()).unwrap();
     let expires_ms =
         goat2_host::thread_actions::parse_ms(first.expires_at.as_deref().unwrap()).unwrap();
     assert!(
-        (300..=500).contains(&(expires_ms - opened_ms)),
-        "first look about 400 ms after it opened: {}",
-        expires_ms - opened_ms
+        (before + 400..=after + 400).contains(&expires_ms),
+        "first look 400 ms after the notice: {before}..{after} -> {expires_ms}"
     );
     assert_eq!(
         t.host.store().card(&id).unwrap().snoozed_until,
@@ -721,20 +720,19 @@ async fn an_unknown_reset_expires_on_a_backoff_auto_resumes_and_yields_to_a_know
     .await;
 
     // Run 2 hits the limit again: the next look is twice as late.
+    let before = goat2_host::thread_actions::now_ms();
     emit_usage_limited(&t, &id, "Usage limit reached", None);
     eventually("second guess open", || {
         open_usage_limits(&t, &id).len() == 1
     })
     .await;
+    let after = goat2_host::thread_actions::now_ms();
     let second = open_usage_limits(&t, &id).remove(0);
-    let opened_ms =
-        goat2_host::thread_actions::parse_ms(second.opened_at.as_deref().unwrap()).unwrap();
     let expires_ms =
         goat2_host::thread_actions::parse_ms(second.expires_at.as_deref().unwrap()).unwrap();
     assert!(
-        (700..=900).contains(&(expires_ms - opened_ms)),
-        "second look about 800 ms after it opened: {}",
-        expires_ms - opened_ms
+        (before + 800..=after + 800).contains(&expires_ms),
+        "second look twice as late: {before}..{after} -> {expires_ms}"
     );
 
     // The provider names the reset: the guess is replaced once, by a request without the mark.
@@ -799,4 +797,76 @@ async fn a_usage_limit_written_without_an_expiry_is_auto_resumed() {
     })
     .await;
     assert_eq!(withdrawn_usage_limits(&t, &id).len(), 1);
+}
+
+/// goat-si/goat#5084: the host's own usage snapshot names a reset only when every exhausted window
+/// has one (GOAT 1 codexUsageLimitResetAt). One spent window without a reset leaves the reset
+/// unknown: GOAT's next look, not the other window's earlier reset.
+#[tokio::test]
+async fn the_host_snapshot_reset_waits_for_every_exhausted_window() {
+    let t = setup(manual()).await;
+    set_usage_limit_settings(&t, "ul-host-snap", Some(false), Some(false)).await;
+    let id = start_user_thread(&t, "ul-host-snap-thread", Some("go")).await;
+    eventually("run 1 active", || running(&t, &id)).await;
+    let instance = t
+        .host
+        .store()
+        .card(&id)
+        .unwrap()
+        .engine
+        .provider_instance_id;
+    let soon = future_rfc3339(3_600_000);
+    let later = future_rfc3339(7_200_000);
+    let snapshot = |checked_at: &str, second_reset: Option<&str>| {
+        serde_json::from_value::<goat2_contracts::ProviderUsageSnapshot>(serde_json::json!({
+            "providerInstanceId": instance.as_str(),
+            "checkedAt": checked_at,
+            "windows": [
+                {"id": "primary", "label": "5h", "kind": "session", "usedPercent": 100.0, "resetsAt": soon},
+                {"id": "secondary", "label": "Weekly", "kind": "weekly", "usedPercent": 100.0, "resetsAt": second_reset},
+            ],
+        }))
+        .unwrap()
+    };
+    let emit_usage = |checked_at: &str, second_reset: Option<&str>| {
+        assert!(t.fake.emit(
+            &id,
+            EngineEvent::ProviderUsage {
+                usage: snapshot(checked_at, second_reset),
+            },
+        ));
+    };
+    emit_usage("2026-11-30T00:00:01Z", None);
+    eventually("snapshot recorded", || {
+        t.host
+            .provider_usage(instance.as_str())
+            .is_some_and(|u| u.checked_at == "2026-11-30T00:00:01Z")
+    })
+    .await;
+    emit_usage_limited(&t, &id, "Usage limit reached", None);
+    eventually("usage limit open", || open_usage_limits(&t, &id).len() == 1).await;
+    let open = open_usage_limits(&t, &id).remove(0);
+    assert!(open.context.is_some(), "reset unknown: {open:?}");
+    assert_ne!(open.expires_at.as_deref(), Some(soon.as_str()));
+
+    // Both spent windows name their reset: the later one is the reset, replacing the guess.
+    emit_usage("2026-11-30T00:00:02Z", Some(later.as_str()));
+    eventually("snapshot updated", || {
+        t.host
+            .provider_usage(instance.as_str())
+            .is_some_and(|u| u.checked_at == "2026-11-30T00:00:02Z")
+    })
+    .await;
+    emit_usage_limited(&t, &id, "Usage limit reached", None);
+    eventually("known reset replaces the guess", || {
+        let open = open_usage_limits(&t, &id);
+        open.len() == 1
+            && open[0].context.is_none()
+            && open[0]
+                .expires_at
+                .as_deref()
+                .and_then(goat2_host::thread_actions::parse_ms)
+                == goat2_host::thread_actions::parse_ms(&later)
+    })
+    .await;
 }

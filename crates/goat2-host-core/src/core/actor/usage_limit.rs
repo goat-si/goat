@@ -225,7 +225,8 @@ impl Actor {
     }
 
     /// Resolve a normalized RFC 3339 reset time from an explicit provider timestamp, falling back
-    /// to the latest future `resets_at` among exhausted windows in the host's live usage snapshot.
+    /// to the host's live usage snapshot: the latest `resets_at` among its exhausted windows when
+    /// every one of them has one and it is still ahead, else unknown.
     pub(super) fn resolve_usage_limit_reset_at(
         &self,
         explicit: Option<&str>,
@@ -251,16 +252,19 @@ impl Actor {
         ) {
             return None;
         }
-        snapshot
+        // Every exhausted window must reset before a resume can run (GOAT 1
+        // codexUsageLimitResetAt): one without a readable reset leaves the reset unknown.
+        let mut latest: Option<i64> = None;
+        for w in snapshot
             .windows
             .iter()
             .filter(|w| w.exhausted.unwrap_or(w.used_percent >= 100.0))
-            .filter_map(|w| {
-                let at = w.resets_at.as_deref()?;
-                let ms = crate::thread_actions::rules::parse_ms(at)?;
-                (ms > now_ms).then_some(ms)
-            })
-            .max()
+        {
+            let ms = crate::thread_actions::rules::parse_ms(w.resets_at.as_deref()?)?;
+            latest = Some(latest.map_or(ms, |best| best.max(ms)));
+        }
+        latest
+            .filter(|ms| *ms > now_ms)
             .map(crate::thread_actions::format_ms)
     }
 

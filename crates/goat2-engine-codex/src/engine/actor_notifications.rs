@@ -441,9 +441,8 @@ impl Actor {
                     && owned.turn_id == n.turn_id
                 {
                     let now = now_ms();
-                    let zone = crate::reset_text::codex_time_zone(&self.options.env_set);
                     let (mut failure, retry) =
-                        crate::retry::retry(&n.error, owned.retry_attempt, now, &zone);
+                        crate::retry::retry(&n.error, owned.retry_attempt, now, &self.codex_zone);
                     owned.retry_attempt = Some(retry.attempt);
                     let turn_id = owned.host_turn.clone();
                     let is_usage_limit =
@@ -497,10 +496,9 @@ impl Actor {
         err: &crate::protocol::client::TurnError,
         now_ms: i64,
     ) -> Option<String> {
-        self.usage.usage_limit_reset_at(now_ms).or_else(|| {
-            let zone = crate::reset_text::codex_time_zone(&self.options.env_set);
-            crate::retry::text_reset_at(err, now_ms, &zone)
-        })
+        self.usage
+            .usage_limit_reset_at(now_ms)
+            .or_else(|| crate::retry::text_reset_at(err, now_ms, &self.codex_zone))
     }
 
     /// v1 CodexAdapterV2.ts item/started (916b5ccc1b2): a command, MCP or dynamic tool, web

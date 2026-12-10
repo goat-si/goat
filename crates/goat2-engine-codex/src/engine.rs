@@ -392,6 +392,9 @@ const FOREIGN_TURN_READ_FAILURES: u8 = 3;
 const GOAL_PAUSE_BOUND: Duration = Duration::from_millis(500);
 
 struct Actor {
+    /// The time zone the Codex process prints reset times in ([crate::reset_text::codex_time_zone]
+    /// of its launch environment).
+    codex_zone: jiff::tz::TimeZone,
     /// Marks the instance when Codex refuses its credentials on a turn.
     rejected: Arc<crate::auth::Rejections>,
     instance: String,

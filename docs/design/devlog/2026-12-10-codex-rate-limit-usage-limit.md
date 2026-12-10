@@ -94,4 +94,16 @@ Terra (high) pre-build audit of the plan above: GO-WITH-FIXES, five P1 and four 
 - P2 restart: the streak is in memory; after a restart the first look is five minutes again (accepted
   limit). The first look is `HostOptions::usage_limit_recheck` (5 min, tests shorten it); the cap is 12×.
 
+## C-gate round 1 (2026-12-10)
 
+Terra (high) review of 637ba0cd933: NO-GO, two P1, one P2, one P3, all fixed:
+
+- P1 the actor read the factory's options for `TZ`, but an instance's launch environment reaches only
+  the `Launch`: the zone is now taken from the launch the session really starts
+  (`engine/start.rs`) and kept on the actor; an engine test sets `TZ` through the instance launch.
+- P1 the host's own snapshot fallback still took the latest of the exhausted windows that had a reset:
+  it now follows the same all-windows rule (one exhausted window without a reset = unknown), with a host
+  test.
+- P2 the backoff assertions compared request timestamps with 100 ms tolerances; they now bound the
+  expiry by wall-clock readings taken before and after the notice.
+- P3 trailing blank line in this file.
