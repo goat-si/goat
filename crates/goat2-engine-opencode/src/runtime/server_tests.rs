@@ -130,6 +130,40 @@ exec sleep 30
     }
 
     #[tokio::test]
+    async fn cancelling_a_launch_stops_and_reaps_the_child_first() {
+        let dir = tempfile::tempdir().unwrap();
+        // Never announces; writes its pid so the test knows it started before cancelling.
+        let binary = script(
+            dir.path(),
+            "opencode",
+            "echo $$ > \"$PWD/pid.tmp\"; mv \"$PWD/pid.tmp\" \"$PWD/pid\"; exec sleep 30",
+        );
+        let pid_file = dir.path().join("pid");
+        let started = {
+            let pid_file = pid_file.clone();
+            async move {
+                for _ in 0..200 {
+                    if pid_file.exists() {
+                        return;
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                panic!("the fake child never started");
+            }
+        };
+        let error = launch_owned_until(options(dir.path(), binary), started)
+            .await
+            .unwrap_err();
+        assert_eq!(error, LaunchError::Cancelled);
+        let pid: u32 = std::fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert!(!goat2_engine_sdk::process::group_exists(pid));
+    }
+
+    #[tokio::test]
     async fn an_exit_of_its_own_is_reported_and_close_is_not() {
         let dir = tempfile::tempdir().unwrap();
         // Announces, then exits once the test removes the gate file.

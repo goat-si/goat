@@ -153,6 +153,8 @@ pub(crate) enum LaunchError {
     Exited,
     #[error("OpenCode server did not start in time")]
     Timeout,
+    #[error("OpenCode server start was cancelled")]
+    Cancelled,
 }
 
 /// A running server this session owns.
@@ -295,6 +297,7 @@ async fn await_announcement(
     stdout: &mut tokio::process::ChildStdout,
     options: &OwnedLaunch,
     port: u16,
+    cancel: &mut (impl std::future::Future<Output = ()> + Unpin),
 ) -> Result<String, LaunchError> {
     let pattern = announcement(options.strict_announcement).ok_or(LaunchError::Spawn)?;
     let deadline = tokio::time::Instant::now() + options.startup_timeout;
@@ -304,6 +307,7 @@ async fn await_announcement(
         let read = tokio::select! {
             read = stdout.read(&mut buffer) => read,
             _ = tokio::time::sleep_until(deadline) => return Err(LaunchError::Timeout),
+            _ = &mut *cancel => return Err(LaunchError::Cancelled),
         };
         match read {
             Ok(0) | Err(_) => {
@@ -335,6 +339,17 @@ async fn await_announcement(
 
 /// Start an owned server and wait until it announces its URL.
 pub(crate) async fn launch_owned(options: OwnedLaunch) -> Result<OwnedServer, LaunchError> {
+    launch_owned_until(options, std::future::pending()).await
+}
+
+/// [launch_owned] that also stops waiting when `cancel` resolves: the child is shut down (its
+/// process group stopped and reaped) before [LaunchError::Cancelled] returns, as the OpenCode 2
+/// launcher did on its abort signal (opencode2/runtime.ts:129-154 `abort` then `await close()`).
+pub(crate) async fn launch_owned_until(
+    options: OwnedLaunch,
+    cancel: impl std::future::Future<Output = ()>,
+) -> Result<OwnedServer, LaunchError> {
+    let mut cancel = std::pin::pin!(cancel);
     for attempt in 0..MAX_ATTEMPTS {
         let port = free_port()?;
         let launch = command(&options, port);
@@ -343,7 +358,7 @@ pub(crate) async fn launch_owned(options: OwnedLaunch) -> Result<OwnedServer, La
             process.kill_group();
             return Err(LaunchError::Spawn);
         };
-        match await_announcement(&mut process, &mut stdout, &options, port).await {
+        match await_announcement(&mut process, &mut stdout, &options, port, &mut cancel).await {
             Ok(url) => return Ok(own(process, stdout, url, options.password.clone())),
             Err(error) => {
                 // shutdown() waits (bounded) for the stderr reader, so the last words are in the tail.
