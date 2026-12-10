@@ -565,6 +565,18 @@ macro_rules! host_frame_status {
                 #[ts(optional)]
                 #[schemars(with = "crate::PoolMainBot")]
                 pool_main: Option<crate::PoolMainBot>,
+                /// The Pool's brain as this machine's replica shows it ([crate::PoolBrainStatus]): who answers
+                /// for the main bot now, the primary computer and the failover notice. Sent while the Pool switch
+                /// is on and this machine is in a Pool with a running control record; then the host also answers
+                /// `pool_primary_set`. Omitted otherwise, as a host before this field sends.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "crate::PoolBrainStatus")]
+                pool_brain: Option<crate::PoolBrainStatus>,
                 /// True when this host answers `identity_read` and `identity_set` (owner and machine name, first run).
                 /// Omitted when false, as a host before this field sends.
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]

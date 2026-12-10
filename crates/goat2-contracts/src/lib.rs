@@ -65,6 +65,7 @@ pub mod notifications;
 pub mod panel;
 pub mod peer;
 pub mod phone;
+pub mod pool_brain;
 pub mod pool_replica;
 pub mod pr_checkout;
 pub mod preview_frames;
@@ -181,6 +182,7 @@ pub use phone::{
     AUTH_STANDARD_CLIENT_SCOPES, MAX_PHONE_SCOPES, MAX_PHONES, PhoneCapacity, PhoneInvite,
     PhonePairingOutcome, PhoneRow, PhoneTrustLevel, valid_scope,
 };
+pub use pool_brain::{PoolBrainStatus, PoolFailoverNotice, PoolPrimaryResult};
 pub use preview_frames::*;
 pub use probe::*;
 pub use project::*;

@@ -994,6 +994,7 @@ pub(crate) fn start(host: &Host) {
             };
             let Some(node) = cp.is_active().then(|| cp.node()).flatten() else {
                 set_held(&h, None);
+                super::pool_view::set_brain(&h, None);
                 // A stand-in stops answering at once.
                 super::pool_sync::kick(&h);
                 continue;
@@ -1010,6 +1011,7 @@ pub(crate) fn start(host: &Host) {
             };
             if !(journal.enrolled || journal.main.is_some()) {
                 // Not in a Pool yet: nothing to answer for.
+                super::pool_view::set_brain(&h, None);
                 continue;
             }
             let me = BrainCtx {
@@ -1017,9 +1019,13 @@ pub(crate) fn start(host: &Host) {
                 node: node.id(),
                 role: brain_role(&journal),
             };
-            if let Err(err) = keep_once(&h, &NodeBrain(node), &me, now_ms(), &Instant::now).await {
+            if let Err(err) =
+                keep_once(&h, &NodeBrain(node.clone()), &me, now_ms(), &Instant::now).await
+            {
                 tracing::warn!(%err, "pool brain: not renewed this time");
             }
+            // host_status.poolBrain: who answers now, the primary computer, failover.
+            super::pool_view::refresh_brain(&h, &node, &me.machine, true).await;
             // Back from a stand-in, the main bot takes in its replica before anything else.
             super::pool_sync::absorb_now(&h).await;
             // The stand-in follows the brain, and the holder sends its replica.

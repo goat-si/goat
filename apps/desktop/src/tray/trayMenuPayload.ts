@@ -10,6 +10,8 @@ export interface TrayBot {
   name: string;
   role: 'main' | 'member';
   pinned?: boolean;
+  /** The machine the bot runs on when it is not this one (the Pool's main bot on another desktop). */
+  machine?: string;
 }
 export interface TrayMenuPayload {
   needsYou: number;
@@ -17,6 +19,8 @@ export interface TrayMenuPayload {
   recentThreads: TrayThread[];
   computerUse?: TrayComputerUse | null;
   bots?: TrayBot[];
+  /** The Pool's failover line, already worded by the renderer (W2-Pool Step 3). */
+  poolNotice?: string;
 }
 export type TrayAction =
   | { kind: 'inbox' | 'new-thread' | 'stop-all-computer-use' }
@@ -78,17 +82,26 @@ export function parseTrayMenuPayload(value: unknown): TrayMenuPayload | null {
       if (!isNonEmptyId(b.botId) || !isNonEmptyId(b.threadId) ||
           typeof b.name !== 'string' || b.name.length > 1000 ||
           (b.role !== 'main' && b.role !== 'member') ||
-          (b.pinned !== undefined && typeof b.pinned !== 'boolean')) {
+          (b.pinned !== undefined && typeof b.pinned !== 'boolean') ||
+          (b.machine !== undefined && (typeof b.machine !== 'string' || b.machine.length > 200))) {
         return null;
       }
+      const machine = typeof b.machine === 'string' ? b.machine.replace(/[\x00-\x1f\x7f]/gu, ' ').trim() : '';
       bots.push({
         botId: b.botId,
         threadId: b.threadId,
         name: b.name,
         role: b.role,
         ...(b.pinned !== undefined ? { pinned: b.pinned } : {}),
+        ...(machine ? { machine } : {}),
       });
     }
+  }
+
+  let poolNotice: string | undefined;
+  if (v.poolNotice !== undefined) {
+    if (typeof v.poolNotice !== 'string' || v.poolNotice.length > 200) return null;
+    poolNotice = v.poolNotice.replace(/[\x00-\x1f\x7f]/gu, ' ').trim() || undefined;
   }
 
   return {
@@ -97,5 +110,6 @@ export function parseTrayMenuPayload(value: unknown): TrayMenuPayload | null {
     recentThreads: threads,
     ...(computerUse !== undefined ? { computerUse } : {}),
     ...(bots !== undefined ? { bots } : {}),
+    ...(poolNotice !== undefined ? { poolNotice } : {}),
   };
 }

@@ -22,6 +22,7 @@ import {
 import { BotLibrary } from "./BotLibrary.tsx";
 import { BotOverviewBody } from "./BotOverviewBody.tsx";
 import { HostBotOverviewComputers } from "./BotOverviewComputers.tsx";
+import { HostPoolPrimaryCard } from "./PoolPrimaryCard.tsx";
 import { HostBotOverviewRoutines } from "./BotOverviewRoutines.tsx";
 import { BotOverviewTasks } from "./BotOverviewTasks.tsx";
 import { suggestions, type SuggestionId } from "./botSuggestions.ts";
@@ -269,6 +270,8 @@ export function BotInspector({
               <div data-inspector-section="computers" style={{ display: "flex", flexDirection: "column" }}>
                 <HostBotOverviewComputers onManageMachines={onOpenMachines} />
               </div>
+              {/* W2-Pool Step 3: the primary computer (only with host_status.poolBrain). */}
+              {bot.role === "main" ? <HostPoolPrimaryCard /> : null}
               {suggested.length > 0 ? (
                 <section aria-labelledby={ids + "suggested-title"} data-inspector-section="suggested" className="bh-inspector-section">
                   <div className="bh-section-header">

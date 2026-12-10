@@ -209,6 +209,7 @@
   "desktop.trayBots": "Bots",
   "desktop.trayEscapeUnavailableWayland": "Atalho global de parada não está disponível no Wayland — use Parar na bandeja",
   "desktop.trayMainBot": "Bot principal",
+  "desktop.trayMainBotOn": "Bot principal · {machine}",
   "desktop.trayMore": "Mais",
   "desktop.trayNeedsYouOne": "Precisa de você {count}",
   "desktop.trayNeedsYouOther": "Precisa de você {count}",

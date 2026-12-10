@@ -1,0 +1,6 @@
+{
+  "type": "pool_primary_set",
+  "reqId": "r",
+  "clientRequestId": "c",
+  "primary": "dev-b"
+}

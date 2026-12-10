@@ -53,6 +53,7 @@ import type { PhonePairingOutcome } from "./PhonePairingOutcome.ts";
 import type { PhonePushTarget } from "./PhonePushTarget.ts";
 import type { PhoneRow } from "./PhoneRow.ts";
 import type { PhoneTrustLevel } from "./PhoneTrustLevel.ts";
+import type { PoolBrainStatus } from "./PoolBrainStatus.ts";
 import type { PoolMainBot } from "./PoolMainBot.ts";
 import type { PreviewFrameEvent } from "./PreviewFrameEvent.ts";
 import type { Project } from "./Project.ts";
@@ -505,6 +506,13 @@ botTools?: boolean,
  * Omitted otherwise, as a host before this field sends.
  */
 poolMain?: PoolMainBot,
+/**
+ * The Pool's brain as this machine's replica shows it ([crate::PoolBrainStatus]): who answers
+ * for the main bot now, the primary computer and the failover notice. Sent while the Pool switch
+ * is on and this machine is in a Pool with a running control record; then the host also answers
+ * `pool_primary_set`. Omitted otherwise, as a host before this field sends.
+ */
+poolBrain?: PoolBrainStatus,
 /**
  * True when this host answers `identity_read` and `identity_set` (owner and machine name, first run).
  * Omitted when false, as a host before this field sends.
