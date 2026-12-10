@@ -499,6 +499,7 @@
   display: flex;
   align-items: center;
   gap: 6px;
+  box-sizing: border-box;
   height: 36px;
   padding: 0 6px;
   border-bottom: 1px solid var(--border-subtle);
