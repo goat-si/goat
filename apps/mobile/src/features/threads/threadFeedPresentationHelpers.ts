@@ -1,5 +1,5 @@
 import type { ChatAttachment, ChatFileAttachment, ChatImageAttachment } from "@goat/contracts";
-import { imageMimeType } from "@goat/shared/image";
+import { imageMimeType } from "@goat2/client/image-mime";
 
 // Virtualization remounts old rows; only newly created content should replay an entrance.
 const FRESH_ENTRY_WINDOW_MS = 3_000;

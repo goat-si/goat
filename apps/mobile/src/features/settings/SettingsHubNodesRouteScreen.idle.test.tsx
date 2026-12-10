@@ -11,8 +11,8 @@ import { useSyncExternalStore, act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 
-vi.mock("@goat/shared/goatConnect", async (original) => ({
-  ...(await original<typeof import("@goat/shared/goatConnect")>()),
+vi.mock("@goat2/client/goat-connect", async (original) => ({
+  ...(await original<typeof import("@goat2/client/goat-connect")>()),
   isGoatConnectEnabled: () => true,
 }));
 

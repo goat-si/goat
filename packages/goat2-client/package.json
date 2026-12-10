@@ -220,6 +220,86 @@
       "types": "./src/shared/video.ts",
       "import": "./src/shared/video.ts"
     },
+    "./goat-connect": {
+      "types": "./src/shared/goatConnect.ts",
+      "import": "./src/shared/goatConnect.ts"
+    },
+    "./mobile-app-identity": {
+      "types": "./src/shared/mobileAppIdentity.ts",
+      "import": "./src/shared/mobileAppIdentity.ts"
+    },
+    "./mobile-pairing-link": {
+      "types": "./src/shared/mobilePairingLink.ts",
+      "import": "./src/shared/mobilePairingLink.ts"
+    },
+    "./delimited-preview": {
+      "types": "./src/shared/delimitedPreview.ts",
+      "import": "./src/shared/delimitedPreview.ts"
+    },
+    "./brand-channels": {
+      "types": "./src/shared/brandChannels.ts",
+      "import": "./src/shared/brandChannels.ts"
+    },
+    "./diff-cut-lines": {
+      "types": "./src/shared/diffCutLines.ts",
+      "import": "./src/shared/diffCutLines.ts"
+    },
+    "./image-dimensions": {
+      "types": "./src/shared/imageDimensions.ts",
+      "import": "./src/shared/imageDimensions.ts"
+    },
+    "./project-favicon": {
+      "types": "./src/shared/projectFavicon.ts",
+      "import": "./src/shared/projectFavicon.ts"
+    },
+    "./speech-recommendation": {
+      "types": "./src/shared/speechRecommendation.ts",
+      "import": "./src/shared/speechRecommendation.ts"
+    },
+    "./string": {
+      "types": "./src/shared/String.ts",
+      "import": "./src/shared/String.ts"
+    },
+    "./text-direction": {
+      "types": "./src/shared/textDirection.ts",
+      "import": "./src/shared/textDirection.ts"
+    },
+    "./third-party-licenses": {
+      "types": "./src/shared/thirdPartyLicenses.ts",
+      "import": "./src/shared/thirdPartyLicenses.ts"
+    },
+    "./chat-list": {
+      "types": "./src/shared/chatList.ts",
+      "import": "./src/shared/chatList.ts"
+    },
+    "./favicon": {
+      "types": "./src/shared/favicon.ts",
+      "import": "./src/shared/favicon.ts"
+    },
+    "./host-classification": {
+      "types": "./src/shared/hostClassification.ts",
+      "import": "./src/shared/hostClassification.ts"
+    },
+    "./goat-mark": {
+      "types": "./src/shared/goatMark.ts",
+      "import": "./src/shared/goatMark.ts"
+    },
+    "./markdown-frontmatter": {
+      "types": "./src/shared/markdownFrontmatter.ts",
+      "import": "./src/shared/markdownFrontmatter.ts"
+    },
+    "./motion-tokens": {
+      "types": "./src/shared/motionTokens.ts",
+      "import": "./src/shared/motionTokens.ts"
+    },
+    "./proposed-plan-text": {
+      "types": "./src/shared/proposedPlanText.ts",
+      "import": "./src/shared/proposedPlanText.ts"
+    },
+    "./relay-url": {
+      "types": "./src/shared/relayUrl.ts",
+      "import": "./src/shared/relayUrl.ts"
+    },
     "./thread-sort": {
       "types": "./src/shared/threadSort.ts",
       "import": "./src/shared/threadSort.ts"
@@ -247,6 +327,14 @@
     "./search-ranking": {
       "types": "./src/shared/searchRanking.ts",
       "import": "./src/shared/searchRanking.ts"
+    },
+    "./standing-instructions": {
+      "types": "./src/shared/standingInstructions.ts",
+      "import": "./src/shared/standingInstructions.ts"
+    },
+    "./thread-search": {
+      "types": "./src/shared/threadSearch.ts",
+      "import": "./src/shared/threadSearch.ts"
     },
     "./filesystem-browse": {
       "types": "./src/shared/filesystemBrowse.ts",

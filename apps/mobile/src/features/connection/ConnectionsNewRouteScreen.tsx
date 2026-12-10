@@ -16,7 +16,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { diagnosePairingFailure, type PairingDiagnosis } from "@goat/client-runtime/connection";
 import { managedRelaySessionAtom } from "@goat/client-runtime/relay";
 import { settlePromise } from "@goat/client-runtime/state/runtime";
-import { isGoatConnectEnabled } from "@goat/shared/goatConnect";
+import { isGoatConnectEnabled } from "@goat2/client/goat-connect";
 import { useEffect, useRef, useState, type ComponentRef } from "react";
 import { Keyboard, Linking, Platform, View } from "react-native";
 import { KeyboardAvoidingView } from "react-native-keyboard-controller";

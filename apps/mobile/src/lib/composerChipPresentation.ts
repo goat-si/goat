@@ -1,6 +1,6 @@
 import { formatAttachmentSize } from "@goat/client-runtime/state/attachments";
-import { imageMimeType } from "@goat/shared/image";
-import { videoMimeType } from "@goat/shared/video";
+import { imageMimeType } from "@goat2/client/image-mime";
+import { videoMimeType } from "@goat2/client/video-mime";
 
 import { BoundedLruCache } from "./boundedLruCache";
 import type { CONTEXT_CHIP_ICON_SOURCES } from "./contextChipIcons.generated";

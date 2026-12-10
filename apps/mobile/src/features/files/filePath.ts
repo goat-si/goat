@@ -1,7 +1,7 @@
 import type { FilesystemEntryMetadata } from "@goat/contracts";
 import { expandHomeWithCwd, isHomeRelativePath } from "@goat2/client";
-import { filePreviewDelimiter } from "@goat/shared/delimitedPreview";
-import { isWorkspaceAudioPreviewPath, isWorkspaceVideoPreviewPath } from "@goat/shared/filePreview";
+import { filePreviewDelimiter } from "@goat2/client/delimited-preview";
+import { isWorkspaceAudioPreviewPath, isWorkspaceVideoPreviewPath } from "@goat2/client/file-preview";
 import { isAbsolutePath, isWindowsAbsolutePath } from "@goat2/client/path";
 
 // One rule for absolute paths on every surface (@goat2/client shared/path.ts); callers import it from here.

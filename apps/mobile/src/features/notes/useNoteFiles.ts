@@ -2,7 +2,7 @@ import { resolveNoteFilePath } from "@goat/client-runtime/notes";
 import { resolveAssetUrl } from "@goat/client-runtime/state/assets";
 import { squashAtomCommandFailure } from "@goat/client-runtime/state/runtime";
 import type { EnvironmentId } from "@goat/contracts";
-import { hostPreviewMimeTypeFromExtension } from "@goat/shared/filePreview";
+import { hostPreviewMimeTypeFromExtension } from "@goat2/client/file-preview";
 import * as Option from "effect/Option";
 import { useEffect, useEffectEvent, useLayoutEffect, useRef } from "react";
 import * as Dialog from "../../components/ui/Dialog";
