@@ -2139,6 +2139,13 @@ export const client_frame__pong = {
   "type": "pong"
 } satisfies ClientFrame;
 
+export const client_frame__pool_primary_set = {
+  "clientRequestId": "c",
+  "primary": "dev-b",
+  "reqId": "r",
+  "type": "pool_primary_set"
+} satisfies ClientFrame;
+
 export const client_frame__prepare_acp_registry_agent = {
   "agentId": "a",
   "clientRequestId": "c",
