@@ -65,7 +65,8 @@ export function installReviewHost(client: HostClient) {
   let wasOpen = client.getSnapshot().connection === "open";
   const stopWatching = client.subscribe(() => {
     const open = client.getSnapshot().connection === "open";
-    if (open && !wasOpen) queueMicrotask(retryFailedReviewReads);
+    // Retried only while this client is still the installed host (an uninstall before the microtask runs skips it).
+    if (open && !wasOpen) queueMicrotask(() => { if (host === client) retryFailedReviewReads(); });
     wasOpen = open;
   });
   return () => {

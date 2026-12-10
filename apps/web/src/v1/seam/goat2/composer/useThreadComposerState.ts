@@ -202,10 +202,12 @@ export function useThreadComposerState(input: {
     [sideChatDraft, setPersistedDraft],
   );
 
-  // Prompt history cursor, tagged with the thread/bot scope it browses: another scope's cursor counts as none.
-  // Editing away from the recalled entry also leaves history browsing: stepPromptHistory ignores a cursor whose
-  // recalledText is not the current text.
-  const historyCursorRef = useRef<{ readonly scopeKey: string | null; readonly cursor: PromptHistoryCursor } | null>(null);
+  // Prompt history cursor, tagged with the thread/bot scope it browses. Leaving that scope, or editing the text away
+  // from the recalled entry, ends history browsing for good: the render that sees it lets the cursor go.
+  const [historyCursor, setHistoryCursor] = useState<{ readonly scopeKey: string | null; readonly cursor: PromptHistoryCursor } | null>(null);
+  if (historyCursor !== null && (historyCursor.scopeKey !== historyScopeKey || historyCursor.cursor.recalledText !== draft)) {
+    setHistoryCursor(null);
+  }
 
   const handleLargePaste = useCallback(
     (pastedText: string) => {
@@ -333,7 +335,7 @@ export function useThreadComposerState(input: {
   };
 
   const clearAfterSend = (sentText: string, sentPastes: ReadonlyArray<LargePasteChip> = []) => {
-    historyCursorRef.current = null;
+    setHistoryCursor(null);
     const sentIds = new Set(sentPastes.map((p) => p.id));
     const clearLiveEditorIfMatching = () => {
       if (
@@ -394,12 +396,12 @@ export function useThreadComposerState(input: {
     const step = stepPromptHistory({
       direction,
       entries,
-      cursor: historyCursorRef.current?.scopeKey === historyScopeKey ? historyCursorRef.current.cursor : null,
+      cursor: historyCursor?.scopeKey === historyScopeKey ? historyCursor.cursor : null,
       currentText: draftRef.current,
       currentLargePastes: pastesRef.current,
     });
     if (!step) return false;
-    historyCursorRef.current = { scopeKey: historyScopeKey, cursor: step.cursor };
+    setHistoryCursor(step.cursor === null ? null : { scopeKey: historyScopeKey, cursor: step.cursor });
     setDraftWithPastes(step.text, step.largePastes);
     requestAnimationFrame(() => {
       editorRef.current?.focusAtEnd();
@@ -435,7 +437,7 @@ export function useThreadComposerState(input: {
     }
     const result = stashPromptAction({ prompt: text, largePastes: pastes });
     if (!result.written) return false;
-    historyCursorRef.current = null;
+    setHistoryCursor(null);
     setDraftWithPastes("", []);
     return true;
   };
@@ -450,7 +452,7 @@ export function useThreadComposerState(input: {
       hasCurrentDraft ? { prompt: currentText, largePastes: currentPastes } : null,
     );
     if (!result.written || !result.entry) return;
-    historyCursorRef.current = null;
+    setHistoryCursor(null);
     setDraftWithPastes(result.entry.prompt, result.entry.largePastes);
     setStashMenuOpen(false);
     requestAnimationFrame(() => {

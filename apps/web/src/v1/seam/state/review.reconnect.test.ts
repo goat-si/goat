@@ -54,5 +54,21 @@ describe("installReviewHost reconnect retry", () => {
     expect(h.listeners.size).toBe(0);
     unmount();
   });
+
+  it("skips a queued retry when the host is uninstalled before it runs", async () => {
+    const h = fakeClient();
+    const stopHost = installReviewHost(h.client);
+    const atom = reviewEnvironment.diffPreview({ environmentId: "goat2", input: input("t-reconnect-uninstall") } as never);
+    const unmount = appAtomRegistry.mount(atom);
+    await vi.waitFor(() => expect(AsyncResult.isFailure(appAtomRegistry.get(atom))).toBe(true));
+    expect(h.vcsDiff).toHaveBeenCalledTimes(1);
+
+    h.setConnection("open");
+    stopHost();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(h.vcsDiff).toHaveBeenCalledTimes(1);
+    unmount();
+  });
 });
 

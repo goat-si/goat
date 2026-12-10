@@ -100,6 +100,7 @@ function createElapsedClock() {
   const mountedAt = Date.now();
   let elapsedMs = 0;
   return {
+    mountedAt,
     read: () => elapsedMs,
     subscribe: (onChange: () => void) => {
       const timer = window.setInterval(() => {
@@ -149,7 +150,7 @@ export function DeveloperSettingsScreen({ data, onSnapshotCopied }: DeveloperSet
   const handleCopySnapshot = () => {
     const json = serializeRedactedDiagnosticSnapshot({
       ...data,
-      sessionUptimeMs: data.sessionUptimeMs ?? Math.max(0, Date.now() - mountedAt),
+      sessionUptimeMs: data.sessionUptimeMs ?? Math.max(0, Date.now() - clock.mountedAt),
     });
     copyToClipboard(json, json);
   };
