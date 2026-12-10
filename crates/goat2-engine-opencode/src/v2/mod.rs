@@ -10,11 +10,19 @@ use goat2_engine_api::EngineError;
 use crate::seam::{Backend, ProbeParams, ProbeReport, Sink, StartParams, TextParams};
 
 mod attachments;
+mod capabilities;
 mod config_content;
+mod events;
 mod forms;
+mod goat_entry;
 mod model_ref;
 mod permissions;
+mod project;
 mod runtime;
+mod session;
+#[cfg(test)]
+mod test_support;
+mod timing;
 mod usage;
 
 pub(crate) async fn start(
