@@ -16,6 +16,7 @@ mod forms;
 mod goat_entry;
 mod model_ref;
 mod permissions;
+mod project;
 mod runtime;
 mod usage;
 
