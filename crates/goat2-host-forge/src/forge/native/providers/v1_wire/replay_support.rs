@@ -1,5 +1,12 @@
 //! Contract replay for [WireBackend] (tests only): a fixture's `rpc.params` carry the helper's
 //! `credential` object; it becomes the admitted credential and the rest is the native RPC.
+//!
+//! Besides `{{token}}` and `{{origin}}` (filled by `native/replay.rs`), these fixtures may write
+//! `{{host}}` for the loopback server's authority (`127.0.0.1:<port>`, the PR key's `host`): it is
+//! filled into the params here, and an answer string equal to that authority is compared as
+//! `{{host}}`. Wall-clock `syncedAt` stamps are compared as `{{syncedAt}}`.
+
+use std::sync::Arc;
 
 use serde_json::Value;
 
@@ -15,6 +22,41 @@ pub(in super::super) const TOKEN: &str = "replay-wire-token-CANARY";
 
 /// A placeholder for the wall-clock `syncedAt` stamps the helper writes; fixtures store it.
 pub(in super::super) const SYNCED_AT: &str = "{{syncedAt}}";
+/// The loopback server's `host:port`.
+pub(in super::super) const HOST: &str = "{{host}}";
+
+/// `http://127.0.0.1:<port>` → `127.0.0.1:<port>`.
+pub(in super::super) fn authority_of(origin: &str) -> String {
+    origin
+        .split_once("://")
+        .map_or(origin, |(_, rest)| rest)
+        .trim_end_matches('/')
+        .to_owned()
+}
+
+/// Fill `{{host}}` inside every string of `value`.
+pub(in super::super) fn fill_host(value: &mut Value, authority: &str) {
+    match value {
+        Value::String(text) if text.contains(HOST) => *text = text.replace(HOST, authority),
+        Value::Array(items) => items.iter_mut().for_each(|item| fill_host(item, authority)),
+        Value::Object(map) => map.values_mut().for_each(|item| fill_host(item, authority)),
+        _ => {}
+    }
+}
+
+/// Write every answer string that is exactly `authority` back as `{{host}}`.
+pub(in super::super) fn unfill_host(value: &mut Value, authority: &str) {
+    match value {
+        Value::String(text) if text == authority => *text = HOST.to_owned(),
+        Value::Array(items) => items
+            .iter_mut()
+            .for_each(|item| unfill_host(item, authority)),
+        Value::Object(map) => map
+            .values_mut()
+            .for_each(|item| unfill_host(item, authority)),
+        _ => {}
+    }
+}
 
 /// The admitted credential a fixture's params describe.
 pub(in super::super) fn admitted_from(params: &Value) -> Result<Admitted, ForgeError> {
@@ -73,18 +115,21 @@ pub(in super::super) async fn run_wire_fixture<P, F>(
 ) -> Result<(), String>
 where
     P: WireProvider,
-    F: FnOnce(&str) -> WireBackend<P>,
+    F: FnOnce(&str) -> Arc<WireBackend<P>>,
 {
     let method = fixture.rpc.method.clone();
     run_contract(fixture, TOKEN, |target: ReplayTarget| async move {
         let backend = make(&target.origin);
-        let credential = admitted_from(&target.params)?;
+        let authority = authority_of(&target.origin);
         let mut params = target.params.clone();
+        fill_host(&mut params, &authority);
+        let credential = admitted_from(&params)?;
         if let Some(object) = params.as_object_mut() {
             object.remove("credential");
         }
         let mut answer = backend.rpc(&method, params, &credential).await?;
         normalize_synced_at(&mut answer);
+        unfill_host(&mut answer, &authority);
         Ok(answer)
     })
     .await
