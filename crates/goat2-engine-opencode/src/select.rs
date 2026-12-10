@@ -131,6 +131,51 @@ pub(crate) async fn external(server: &ExternalServer) -> Result<Probed, &'static
     Err("The server did not identify itself as OpenCode.")
 }
 
+/// The installed CLI's generation: `<binary> <args> --version` in `cwd` with the instance env,
+/// 10 s, 64 KiB of stdout (local branch of `selectOpenCodeRuntime`, select.ts:72-94; the helper's
+/// fixed error text so neither the command line nor its output leaks).
+pub(crate) async fn local(
+    launch: Option<&goat2_engine_api::LaunchSpec>,
+    cwd: Option<&std::path::Path>,
+) -> Result<Probed, &'static str> {
+    const FAILED: &str = "Unable to determine OpenCode version from `opencode --version` output.";
+    use tokio::io::AsyncReadExt as _;
+    let program = launch
+        .and_then(|spec| spec.binary.clone())
+        .filter(|binary| !binary.as_os_str().is_empty())
+        .unwrap_or_else(|| "opencode".into());
+    let mut command = goat2_engine_sdk::process::Launch::new(program).without_host_identity();
+    if let Some(spec) = launch {
+        command.args.extend(spec.args.iter().map(Into::into));
+        command
+            .env_set
+            .extend(spec.env.iter().map(|(k, v)| (k.into(), v.into())));
+    }
+    command.args.push("--version".into());
+    command.cwd = cwd.map(std::path::Path::to_path_buf);
+    let mut child = goat2_engine_sdk::process::ChildProcess::spawn(&command).map_err(|_| FAILED)?;
+    let Some(stdout) = child.take_stdout() else {
+        child.kill_group();
+        return Err(FAILED);
+    };
+    let read = async {
+        let mut bytes = Vec::new();
+        stdout
+            .take(64 * 1024)
+            .read_to_end(&mut bytes)
+            .await
+            .map_err(|_| FAILED)?;
+        let _ = child.wait().await;
+        Ok::<_, &'static str>(String::from_utf8_lossy(&bytes).into_owned())
+    };
+    let stdout = tokio::time::timeout(Duration::from_secs(10), read).await;
+    child.shutdown().await;
+    let stdout = stdout.map_err(|_| FAILED)??;
+    classify_cli(&stdout)
+        .or_else(|| classify_cli(&child.stderr_tail()))
+        .ok_or(FAILED)
+}
+
 #[cfg(test)]
 #[path = "select_tests.rs"]
 mod tests;

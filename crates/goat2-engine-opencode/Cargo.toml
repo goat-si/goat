@@ -19,6 +19,7 @@ goat2-engine-api.workspace = true
 goat2-engine-sdk.workspace = true
 goat2-secret-redaction.workspace = true
 jiff.workspace = true
+
 rand.workspace = true
 regex.workspace = true
 reqwest.workspace = true
@@ -38,6 +39,7 @@ libc.workspace = true
 windows-sys.workspace = true
 
 [dev-dependencies]
+futures-util.workspace = true
 axum.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

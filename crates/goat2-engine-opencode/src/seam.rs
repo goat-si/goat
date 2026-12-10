@@ -57,13 +57,24 @@ impl std::fmt::Debug for ExternalServer {
 
 /// One input with the saved file of each attachment resolved by the host's attachment resolver
 /// (`None` when it could not be found), as the helper's `turn.start` inputs carried them.
-#[derive(Debug, Clone)]
+/// `Debug` prints the id, kind and sizes only: never the text or a file path.
+#[derive(Clone)]
 pub(crate) struct Input {
     pub input_id: InputId,
     pub text: String,
     /// `/compact` style inputs keep their classification from goat2-engine-api.
     pub kind: goat2_engine_api::EngineInputKind,
     pub attachments: Vec<(ChatAttachment, Option<PathBuf>)>,
+}
+
+impl std::fmt::Debug for Input {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Input")
+            .field("input_id", &self.input_id)
+            .field("text_bytes", &self.text.len())
+            .field("attachments", &self.attachments.len())
+            .finish_non_exhaustive()
+    }
 }
 
 /// The settings one turn (or an in-session switch) runs with.

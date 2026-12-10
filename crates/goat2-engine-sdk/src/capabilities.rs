@@ -32,6 +32,11 @@ pub fn for_driver(driver: &EngineDriver) -> Option<ProviderCapabilities> {
     Some(parse(json))
 }
 
+/// The OpenCode 1.x flags (`opencode.json`), what [for_driver] answers for OpenCode.
+pub fn opencode() -> ProviderCapabilities {
+    parse(OPENCODE)
+}
+
 /// The OpenCode 2.x flags (v1 `provider-opencode/src/server/v2/capabilities.ts:3-96`, the literal the
 /// helper's `engines/opencode2/capabilities.ts` starts from): the native OpenCode driver reports
 /// them for a 2.x server and sets its version-specific flags on top.
