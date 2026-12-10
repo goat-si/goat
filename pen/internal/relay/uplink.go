@@ -236,6 +236,10 @@ func (u *Uplink) runOnce(ctx context.Context) error {
 		}
 		return err
 	}
+	// Every way out closes the socket. coder/websocket closes it by itself only for a close frame or a context that
+	// ends during a read; a read or write that fails on the network (the relay's connection cut without a close)
+	// returns with the connection still open, which kept one (CLOSED) socket per drop until a GC finalized it.
+	defer ws.CloseNow()
 	typ, challenge, err := ws.Read(dctx)
 	dcancel()
 	if err != nil {
