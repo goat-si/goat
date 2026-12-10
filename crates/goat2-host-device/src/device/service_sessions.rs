@@ -497,18 +497,27 @@ impl DeviceService {
                 })
                 .cloned()
                 .ok_or_else(|| DeviceError::not_found(host, &booted_id))?;
-            // A simulator discovery lists stopped right after the boot was stopped by someone else
-            // (the refresh pruned its record); it is not recorded again.
-            if !device.physical && (device.platform == DevicePlatform::Android || device.booted) {
+            if !device.physical {
                 let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-                let records = inner.state.booted_by.get_or_insert_with(Vec::new);
-                records.retain(|r| !(r.host_id == host && r.device_id == booted_id));
-                records.push(DeviceBootRecord {
-                    host_id: host.to_owned(),
-                    device_id: booted_id,
-                    device_name: device.name.clone(),
-                    thread_id: input.thread_id.clone(),
-                });
+                // A simulator that discovery now lists stopped was stopped by someone else right
+                // after the boot (discovery pruned its record): it is not recorded again. Read
+                // under the same lock as the write, so no discovery lands in between.
+                let running = device.platform == DevicePlatform::Android
+                    || inner
+                        .state
+                        .devices
+                        .iter()
+                        .any(|d| d.host_id == host && d.id == booted_id && d.booted);
+                if running {
+                    let records = inner.state.booted_by.get_or_insert_with(Vec::new);
+                    records.retain(|r| !(r.host_id == host && r.device_id == booted_id));
+                    records.push(DeviceBootRecord {
+                        host_id: host.to_owned(),
+                        device_id: booted_id,
+                        device_name: device.name.clone(),
+                        thread_id: input.thread_id.clone(),
+                    });
+                }
             }
             if device.platform == DevicePlatform::Android && !device.physical {
                 self.record_android_avd_alias(host, &pre_boot_id, &device.id);
