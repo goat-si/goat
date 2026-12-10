@@ -2,6 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 import * as sharedPath from "@goat2/client/path";
 
 import {
+  fileBreadcrumbs,
   fileRoutePathSegments,
   isAudioPreviewFile,
   isAbsolutePath,
@@ -9,8 +10,22 @@ import {
   needsWorkspaceFileContents,
   resolveFileLinkPath,
   resolveMarkdownFileLinkPath,
+  resolveWorkspaceFilePath,
   resolveWorkspaceRelativeFilePath,
 } from "./filePath";
+
+describe("fileBreadcrumbs", () => {
+  it.each([
+    ["/Users/u/docs/doc.md", ["/Users", "/Users/u", "/Users/u/docs", "/Users/u/docs/doc.md"]],
+    ["C:/Users/u/doc.md", ["C:/", "C:/Users", "C:/Users/u", "C:/Users/u/doc.md"]],
+    ["C:\\Users\\u\\doc.md", ["C:\\", "C:\\Users", "C:\\Users\\u", "C:\\Users\\u\\doc.md"]],
+    ["docs/doc.md", ["docs", "docs/doc.md"]],
+  ])("preserves roots in %s", (path, paths) => {
+    const crumbs = fileBreadcrumbs("Project", path);
+    expect(crumbs.slice(1).map((crumb) => crumb.path)).toEqual(paths);
+    expect(crumbs.at(-1)?.kind).toBe("file");
+  });
+});
 
 describe("absolute path classification", () => {
   it("is @goat2/client's rule, not a phone copy", () => {
@@ -28,9 +43,12 @@ describe("resolveFileLinkPath", () => {
     expect(fileRoutePathSegments(expected).join("/")).toBe(expected);
   });
 
-  it("does not turn an unresolved home into a workspace path", () => {
-    expect(resolveFileLinkPath("/repo", "~/notes.md")).toBeNull();
-    expect(resolveFileLinkPath(null, "~/notes.md")).toBeNull();
+  it("preserves unresolved home paths for host expansion without prefixing workspace root", () => {
+    expect(resolveFileLinkPath("/repo", "~/notes.md")).toBe("~/notes.md");
+    expect(resolveFileLinkPath(null, "~/notes.md")).toBe("~/notes.md");
+    expect(resolveWorkspaceFilePath("/repo", "~/notes.md")).toBe("~/notes.md");
+    expect(resolveWorkspaceRelativeFilePath("/repo", "~/notes.md")).toBeNull();
+    expect(resolveFileLinkPath("/repo", "~/../secret.txt")).toBeNull();
     expect(resolveFileLinkPath("/repo", "../notes.md")).toBeNull();
   });
 });

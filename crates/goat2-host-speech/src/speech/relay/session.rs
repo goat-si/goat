@@ -12,8 +12,9 @@ use tokio::sync::{mpsc, watch};
 
 use crate::http_guard::constant_time_token_eq;
 use crate::speech::{
+    AudioCaptureKind, AudioCaptureLock, AudioLockError, AudioLockOwner, EnergyVad,
     SPEECH_PCM_BACKPRESSURE_MAX_BYTES, SessionRegisterError, SpeechBackend, SpeechBackendError,
-    SpeechService, SpeechSessionConfig,
+    SpeechService, SpeechSessionConfig, VadSessionOptions,
 };
 
 use super::http::validate_locale;
@@ -114,9 +115,19 @@ pub(super) async fn upgrade(
         }
     };
 
+    let default_acquire_audio_lock = !auth.remote_audio;
     ws.max_message_size(MAX_WS_FRAME_BYTES)
         .max_frame_size(MAX_WS_FRAME_BYTES)
-        .on_upgrade(move |socket| run_session(socket, service, backend, session_id, session_guard))
+        .on_upgrade(move |socket| {
+            run_session(
+                socket,
+                service,
+                backend,
+                session_id,
+                session_guard,
+                default_acquire_audio_lock,
+            )
+        })
 }
 
 async fn run_session(
@@ -125,25 +136,61 @@ async fn run_session(
     backend: Arc<dyn SpeechBackend>,
     session_id: String,
     session_guard: crate::speech::ActiveSessionGuard,
+    default_acquire_audio_lock: bool,
 ) {
-    run_session_with_cancel(socket, service, backend, session_id, session_guard, None).await;
+    run_session_inner(
+        socket,
+        service,
+        backend,
+        session_id,
+        session_guard,
+        None,
+        default_acquire_audio_lock,
+    )
+    .await;
 }
 
+/// Runs a speech relay session with an external cancellation channel (used by paired-phone remote
+/// audio proxies, which capture on the remote device and therefore do not acquire the host's local
+/// microphone lock unless explicitly requested on `start`).
 pub async fn run_session_with_cancel(
+    socket: WebSocket,
+    service: Arc<SpeechService>,
+    backend: Arc<dyn SpeechBackend>,
+    session_id: String,
+    session_guard: crate::speech::ActiveSessionGuard,
+    extra_cancel: Option<watch::Receiver<bool>>,
+) {
+    run_session_inner(
+        socket,
+        service,
+        backend,
+        session_id,
+        session_guard,
+        extra_cancel,
+        false,
+    )
+    .await;
+}
+
+async fn run_session_inner(
     socket: WebSocket,
     service: Arc<SpeechService>,
     backend: Arc<dyn SpeechBackend>,
     session_id: String,
     _session_guard: crate::speech::ActiveSessionGuard,
     mut extra_cancel: Option<watch::Receiver<bool>>,
+    default_acquire_audio_lock: bool,
 ) {
     let (mut ws_sink, mut ws_stream) = socket.split();
     let (out_tx, mut out_rx) =
         mpsc::channel::<SpeechServerEvent>(SPEECH_SERVER_EVENT_CHANNEL_CAPACITY);
     let queue = PcmBackpressureQueue::new(SPEECH_PCM_BACKPRESSURE_MAX_BYTES);
     let config_slot = Arc::new(Mutex::new(SpeechSessionConfig::default()));
+    let vad_slot: Arc<Mutex<Option<VadSessionOptions>>> = Arc::new(Mutex::new(None));
     let (cancel_tx, cancel_rx) = watch::channel(false);
     let mut shutdown_rx = service.subscribe_shutdown();
+    let mut _audio_lock: Option<AudioCaptureLock> = None;
 
     let consumer_task = tokio::spawn(run_consumer(
         service.clone(),
@@ -151,6 +198,7 @@ pub async fn run_session_with_cancel(
         session_id.clone(),
         queue.clone(),
         config_slot.clone(),
+        vad_slot.clone(),
         out_tx.clone(),
         cancel_rx,
     ));
@@ -225,7 +273,13 @@ pub async fn run_session_with_cancel(
                 match incoming {
                     Some(Ok(Message::Text(text))) => {
                         match serde_json::from_str::<ClientControlFrame>(&text) {
-                            Ok(ClientControlFrame::Start { sample_rate_hz, locale }) => {
+                            Ok(ClientControlFrame::Start {
+                                sample_rate_hz,
+                                locale,
+                                vad,
+                                acquire_audio_lock,
+                                capture_kind,
+                            }) => {
                                 if started {
                                     if matches!(
                                         try_enqueue_server_event(
@@ -289,10 +343,30 @@ pub async fn run_session_with_cancel(
                                         continue;
                                     }
                                 };
+                                if (default_acquire_audio_lock || acquire_audio_lock == Some(true))
+                                    && let Err(code) = try_acquire_ws_audio_lock(
+                                        &service,
+                                        &session_id,
+                                        capture_kind.unwrap_or(AudioCaptureKind::Dictation),
+                                        &mut _audio_lock,
+                                        &mut ws_sink,
+                                    )
+                                    .await
+                                {
+                                    close_reason = Some(code);
+                                    let _ = cancel_tx.send(true);
+                                    queue.cancel();
+                                    break;
+                                }
                                 {
                                     let mut cfg = config_slot.lock().unwrap_or_else(|p| p.into_inner());
                                     cfg.sample_rate_hz = rate;
                                     cfg.locale = locale.clone();
+                                }
+                                if let Some(vad_opts) = vad
+                                    && vad_opts.enabled
+                                {
+                                    *vad_slot.lock().unwrap_or_else(|p| p.into_inner()) = Some(vad_opts);
                                 }
                                 started = true;
                                 let accel = service.fallback().active_backend().label().to_owned();
@@ -392,6 +466,22 @@ pub async fn run_session_with_cancel(
                             continue;
                         }
                         if !started {
+                            if default_acquire_audio_lock
+                                && _audio_lock.is_none()
+                                && let Err(code) = try_acquire_ws_audio_lock(
+                                    &service,
+                                    &session_id,
+                                    AudioCaptureKind::Dictation,
+                                    &mut _audio_lock,
+                                    &mut ws_sink,
+                                )
+                                .await
+                            {
+                                close_reason = Some(code);
+                                let _ = cancel_tx.send(true);
+                                queue.cancel();
+                                break;
+                            }
                             started = true;
                         }
                         match queue.try_push(payload.to_vec()) {
@@ -491,16 +581,56 @@ pub async fn run_session_with_cancel(
     let _ = tokio::time::timeout(WS_CLOSE_SEND_TIMEOUT, ws_sink.close()).await;
 }
 
+async fn try_acquire_ws_audio_lock(
+    service: &SpeechService,
+    session_id: &str,
+    kind: AudioCaptureKind,
+    slot: &mut Option<AudioCaptureLock>,
+    ws_sink: &mut futures_util::stream::SplitSink<WebSocket, Message>,
+) -> Result<(), &'static str> {
+    let owner = AudioLockOwner::current_process(session_id.to_owned(), kind);
+    match service.try_acquire_audio_capture_lock(owner) {
+        Ok(lock) => {
+            *slot = Some(lock);
+            Ok(())
+        }
+        Err(err) => {
+            let code = match err {
+                AudioLockError::Busy { .. } => "audio_capture_busy",
+                AudioLockError::InvalidPath { .. } | AudioLockError::Io { .. } => {
+                    "audio_lock_error"
+                }
+            };
+            let error_event = SpeechServerEvent::Error {
+                code: code.to_owned(),
+                message: err.to_string(),
+            };
+            if let Ok(text) = serde_json::to_string(&error_event) {
+                let _ = tokio::time::timeout(
+                    WS_CLOSE_SEND_TIMEOUT,
+                    ws_sink.send(Message::Text(text.into())),
+                )
+                .await;
+            }
+            Err(code)
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)] // -- internal consumer task wiring shared session channels
 async fn run_consumer(
     service: Arc<SpeechService>,
     backend: Arc<dyn SpeechBackend>,
     session_id: String,
     queue: Arc<PcmBackpressureQueue>,
     config_slot: Arc<Mutex<SpeechSessionConfig>>,
+    vad_slot: Arc<Mutex<Option<VadSessionOptions>>>,
     out_tx: mpsc::Sender<SpeechServerEvent>,
     mut cancel_rx: watch::Receiver<bool>,
 ) {
     let mut total_bytes: u64 = 0;
+    let mut vad_runtime: Option<(EnergyVad, VadSessionOptions)> = None;
+    let mut vad_initialized = false;
 
     loop {
         let work = tokio::select! {
@@ -515,13 +645,64 @@ async fn run_consumer(
                     .lock()
                     .unwrap_or_else(|p| p.into_inner())
                     .clone();
-                let chunk_len = data.len() as u64;
+                if !vad_initialized {
+                    vad_initialized = true;
+                    if let Some(opts) = vad_slot.lock().unwrap_or_else(|p| p.into_inner()).clone() {
+                        let vad_cfg = opts.to_vad_config(cfg.sample_rate_hz);
+                        vad_runtime = Some((EnergyVad::new(vad_cfg), opts));
+                    }
+                }
+
+                let mut trimmed_payload: Option<Vec<u8>> = None;
+                let mut raw_cutoff: Option<usize> = None;
+                let mut auto_finish = false;
+                if let Some((vad, opts)) = vad_runtime.as_mut() {
+                    let summary =
+                        vad.push_pcm16_with_options(&data, opts.auto_finish_on_end_of_speech);
+                    let rms_dbfs = summary.peak_dbfs().round() as i32;
+                    for event in summary.events {
+                        let _ = send_critical_event(
+                            &out_tx,
+                            SpeechServerEvent::Vad {
+                                session_id: session_id.clone(),
+                                event,
+                                rms_dbfs,
+                            },
+                            &mut cancel_rx,
+                        )
+                        .await;
+                    }
+                    if summary.end_of_speech && opts.auto_finish_on_end_of_speech {
+                        auto_finish = true;
+                        raw_cutoff = Some(summary.processed_bytes.min(data.len()));
+                    }
+                    if opts.trim_silence {
+                        trimmed_payload = Some(summary.voiced_pcm16);
+                    }
+                }
+
+                let effective_chunk: &[u8] = match trimmed_payload.as_deref() {
+                    Some(voiced) => voiced,
+                    None => match raw_cutoff {
+                        Some(end) => &data[..end],
+                        None => &data,
+                    },
+                };
+                if effective_chunk.is_empty() {
+                    drop(guard);
+                    if auto_finish {
+                        queue.request_finish_now();
+                    }
+                    continue;
+                }
+
+                let chunk_len = effective_chunk.len() as u64;
                 let res = transcribe_with_fallback(
                     &service,
                     backend.as_ref(),
                     &session_id,
                     &cfg,
-                    &data,
+                    effective_chunk,
                     Some(&out_tx),
                     &mut cancel_rx,
                 )
@@ -574,12 +755,64 @@ async fn run_consumer(
                         return;
                     }
                 }
+                if auto_finish {
+                    queue.request_finish_now();
+                }
             }
             QueueWork::Finish => {
                 let cfg = config_slot
                     .lock()
                     .unwrap_or_else(|p| p.into_inner())
                     .clone();
+                if let Some((vad, opts)) = vad_runtime.as_mut()
+                    && opts.trim_silence
+                {
+                    let tail = vad.flush_remainder();
+                    if !tail.is_empty() {
+                        let tail_len = tail.len() as u64;
+                        match transcribe_with_fallback(
+                            &service,
+                            backend.as_ref(),
+                            &session_id,
+                            &cfg,
+                            &tail,
+                            Some(&out_tx),
+                            &mut cancel_rx,
+                        )
+                        .await
+                        {
+                            Ok(_) => {
+                                total_bytes = total_bytes.saturating_add(tail_len);
+                            }
+                            Err(ConsumerStop::Cancelled) => {
+                                backend.cancel_session(&session_id).await;
+                                return;
+                            }
+                            Err(ConsumerStop::Error(msg)) => {
+                                backend.cancel_session(&session_id).await;
+                                let _ = send_critical_event(
+                                    &out_tx,
+                                    SpeechServerEvent::Error {
+                                        code: "transcription_failed".to_owned(),
+                                        message: msg,
+                                    },
+                                    &mut cancel_rx,
+                                )
+                                .await;
+                                let _ = send_critical_event(
+                                    &out_tx,
+                                    SpeechServerEvent::Closed {
+                                        session_id: session_id.clone(),
+                                        reason: "error".to_owned(),
+                                    },
+                                    &mut cancel_rx,
+                                )
+                                .await;
+                                return;
+                            }
+                        }
+                    }
+                }
                 match finish_with_fallback(
                     &service,
                     backend.as_ref(),

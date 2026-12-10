@@ -19,9 +19,11 @@
 pub mod agent_files;
 pub mod app_icons;
 mod dimensions;
+mod host_media;
 mod html_list;
 pub mod surface_icons;
 mod thread_media;
+pub use host_media::is_absolute_or_home_media_path;
 pub use thread_media::is_absolute_media_path;
 mod http;
 pub mod remote;
@@ -77,15 +79,22 @@ pub const MAX_THREAD_HTML: usize = crate::html_render::MAX_PAGE_BYTES;
 pub const MAX_WORKSPACE_FILE: u64 = 64 * 1024 * 1024;
 /// Files served from memory at once (workspace files up to [MAX_WORKSPACE_FILE], kept pages up to 25 MiB); more wait for a retry.
 const MAX_WORKSPACE_READS: usize = 4;
+/// Remote asset streams served concurrently (1 MiB chunks streamed over peer link; higher cap prevents
+/// transient 503 Busy when Markdown tables load multiple remote images simultaneously).
+const MAX_REMOTE_ASSET_READS: usize = 16;
 
-/// One of the [MAX_WORKSPACE_READS] slots, given back when dropped.
+/// One of the bounded concurrent read slots, given back when dropped.
 struct WorkspaceRead<'a>(&'a std::sync::atomic::AtomicUsize);
 impl<'a> WorkspaceRead<'a> {
     fn take(count: &'a std::sync::atomic::AtomicUsize) -> Option<Self> {
+        Self::take_with_limit(count, MAX_WORKSPACE_READS)
+    }
+
+    fn take_with_limit(count: &'a std::sync::atomic::AtomicUsize, limit: usize) -> Option<Self> {
         use std::sync::atomic::Ordering;
         count
             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
-                (n < MAX_WORKSPACE_READS).then_some(n + 1)
+                (n < limit).then_some(n + 1)
             })
             .ok()
             .map(|_| Self(count))
@@ -97,19 +106,19 @@ impl Drop for WorkspaceRead<'_> {
     }
 }
 
-/// A [WorkspaceRead] slot a streamed response holds until its body ends.
-struct OwnedWorkspaceRead(Arc<AssetService>);
-impl WorkspaceRead<'_> {
-    fn take_owned(assets: &Arc<AssetService>) -> Option<OwnedWorkspaceRead> {
-        let slot = WorkspaceRead::take(&assets.workspace_reads)?;
+/// A remote streaming read slot held until its body ends.
+struct OwnedRemoteRead(Arc<AssetService>);
+impl OwnedRemoteRead {
+    fn take_owned(assets: &Arc<AssetService>) -> Option<Self> {
+        let slot = WorkspaceRead::take_with_limit(&assets.remote_reads, MAX_REMOTE_ASSET_READS)?;
         std::mem::forget(slot);
-        Some(OwnedWorkspaceRead(assets.clone()))
+        Some(Self(assets.clone()))
     }
 }
-impl Drop for OwnedWorkspaceRead {
+impl Drop for OwnedRemoteRead {
     fn drop(&mut self) {
         self.0
-            .workspace_reads
+            .remote_reads
             .fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
     }
 }
@@ -119,8 +128,8 @@ const MAX_CLAIMS: usize = 4096;
 /// Strict opaque-origin CSP for served HTML widgets (Part 12 Visualize): zero external network
 /// egress, no `allow-same-origin`, no popups/downloads/frames/objects/workers.
 pub const HTML_CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src blob: data:; worker-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; sandbox allow-scripts allow-forms";
-/// v1 http.ts:75.
-pub const XML_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
+/// Sandboxed SVG documents may use inline styles and embedded data images only.
+pub const XML_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src 'none'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; sandbox";
 const INDEX_FILE: &str = "assets.json";
 
 /// Safe media MIME types that a thread blob may hold and serve inline (raster images, video,
@@ -339,6 +348,18 @@ pub enum AssetSource {
         cwd: String,
         relative_path: String,
     },
+    /// Owner-authorized local media/document file pinned to its canonical path and (on Unix)
+    /// `(dev, ino)` so symlink swaps cannot pivot to secrets between mint and serve.
+    HostMediaFile {
+        canonical_path: PathBuf,
+        #[cfg(unix)]
+        dev: u64,
+        #[cfg(unix)]
+        ino: u64,
+        mime: String,
+        thread_id: Option<ThreadId>,
+        allowed_network_root: Option<PathBuf>,
+    },
     NativeAppIcon {
         cache_filename: String,
     },
@@ -438,6 +459,7 @@ struct Index {
 
 struct Claim {
     source: AssetSource,
+    file_revision: Option<String>,
     expires_at_ms: u64,
 }
 
@@ -454,6 +476,7 @@ pub struct AssetService {
     /// Serializes index read-modify-write (one host, few writers).
     index_lock: Mutex<()>,
     workspace_reads: std::sync::atomic::AtomicUsize,
+    remote_reads: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
     test_body_bytes_read: Arc<std::sync::atomic::AtomicU64>,
 }
@@ -583,7 +606,56 @@ fn if_range_matches(if_range: Option<&str>, etag: Option<&str>) -> bool {
     }
 }
 
+/// Matches an HTTP `If-None-Match` header against a strong ETag (RFC 9110 §13.1.2).
+fn if_none_match_matches(if_none_match: Option<&str>, etag: Option<&str>) -> bool {
+    let (Some(raw), Some(tag)) = (if_none_match, etag) else {
+        return false;
+    };
+    let trimmed = raw.trim();
+    if trimmed == "*" {
+        return true;
+    }
+    trimmed.split(',').any(|candidate| {
+        let candidate = candidate.trim();
+        let normalized = candidate.strip_prefix("W/").unwrap_or(candidate);
+        normalized == tag
+    })
+}
+
 const STREAM_CHUNK_SIZE: usize = 64 * 1024;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod xml_csp_regression_tests {
+    use super::XML_CSP;
+
+    #[test]
+    fn xml_csp_directives_are_explicit_and_sandboxed() {
+        let directives: std::collections::HashMap<_, Vec<_>> = XML_CSP
+            .split(';')
+            .map(|directive| {
+                let mut words = directive.split_whitespace();
+                (words.next().unwrap(), words.collect())
+            })
+            .collect();
+        for (name, expected) in [
+            ("default-src", vec!["'none'"]),
+            ("style-src", vec!["'unsafe-inline'"]),
+            ("img-src", vec!["data:"]),
+            ("font-src", vec!["'none'"]),
+            ("connect-src", vec!["'none'"]),
+            ("object-src", vec!["'none'"]),
+            ("base-uri", vec!["'none'"]),
+            ("form-action", vec!["'none'"]),
+            ("sandbox", vec![]),
+        ] {
+            assert_eq!(
+                directives.get(name),
+                Some(&expected),
+                "incorrect CSP directive: {name}"
+            );
+        }
+    }
+}

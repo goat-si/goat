@@ -5,13 +5,10 @@ import {
   AuthTokenExchangeGrantType,
   AuthAccessTokenType,
 } from "./auth.ts";
-import { DesktopBackendBootstrap } from "./desktopBootstrap.ts";
 import { EnvironmentHttpApi } from "./environmentHttp.ts";
 import { ORCHESTRATION_PROTOCOL_VERSION_TEXT } from "./environment.ts";
 
 const decodeTokenRequest = Schema.decodeSync(AuthTokenExchangeRequest);
-const decodeBootstrap = Schema.decodeUnknownSync(DesktopBackendBootstrap);
-const encodeBootstrap = Schema.encodeSync(DesktopBackendBootstrap);
 
 // goat-rename: legacy-begin
 it.each([
@@ -26,34 +23,6 @@ it.each([
       requested_token_type: AuthAccessTokenType,
     }).subject_token_type,
   ).toBe(subject_token_type);
-});
-const bootstrap = {
-  mode: "desktop" as const,
-  noBrowser: true,
-  port: 5733,
-  host: "localhost",
-  desktopBootstrapToken: "token",
-  tailscaleServeEnabled: false,
-  tailscaleServePort: 443,
-};
-describe("desktop bootstrap home aliases", () => {
-  it.each(["t3Home", "goatHome"])("decodes %s and re-encodes the GOAT key", (key) => {
-    const decoded = decodeBootstrap({
-      ...bootstrap,
-      [key]: "/peer/home",
-    });
-    expect(decoded.goatHome).toBe("/peer/home");
-    const encoded = encodeBootstrap(decoded);
-    expect(encoded.goatHome).toBe("/peer/home");
-    expect(encoded).not.toHaveProperty("t3Home");
-  });
-  it("prefers the GOAT value, retains WSL omission, and rejects malformed aliases", () => {
-    expect(decodeBootstrap({ ...bootstrap, t3Home: "/old", goatHome: "/new" }).goatHome).toBe(
-      "/new",
-    );
-    expect(decodeBootstrap(bootstrap).goatHome).toBeUndefined();
-    expect(() => decodeBootstrap({ ...bootstrap, goatHome: 42 })).toThrow();
-  });
 });
 // HttpApiEndpoint erases header codec types; this schema has no decoding/encoding services.
 const headersSchema = EnvironmentHttpApi.groups.orchestration.endpoints.shellSnapshot

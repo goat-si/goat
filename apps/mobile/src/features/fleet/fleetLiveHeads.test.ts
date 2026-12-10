@@ -117,4 +117,18 @@ describe("mobileLiveHeadRows", () => {
     })!.machines;
     expect(mobileLiveHeadRows([{ environmentId: HUB, localNodeId: LIVE_SCENARIO_LOCAL.nodeId, machines }], [], null)).toEqual([]);
   });
+
+  // Owner report 2026-12-10 (phone Threads screenshot): a peer's running "Review: …" subagent listed as a top-level
+  // "Other machines" row while its parent thread was already listed. A subagent head never gets a row of its own.
+  it("never lists a subagent as its own row, even when its parent's shell is loaded", () => {
+    const snapshot = peerSnapshot(HUB, LIVE_SCENARIO_LOCAL.nodeId);
+    const rows = mobileLiveHeadRows([snapshot], [peerShell("t-build")], null);
+    expect(rows.map((row) => row.threadId)).toEqual(["t-ask"]);
+    expect(rows.some((row) => row.title.startsWith("Subagent"))).toBe(false);
+    // Unloaded, the child still folds under its live parent's row.
+    expect(mobileLiveHeadRows([snapshot], [], null).map((row) => [row.threadId, row.foldedChildren])).toEqual([
+      ["t-ask", 0],
+      ["t-build", 1],
+    ]);
+  });
 });

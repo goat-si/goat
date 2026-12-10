@@ -1,0 +1,27 @@
+//! Tests for artifact control frames.
+use super::*;
+use serde_json::json;
+
+#[test]
+fn artifact_control_is_closed_and_cannot_name_a_machine() {
+    let examples = [
+        json!({"type":"artifact_list"}),
+        json!({"type":"artifact_get","artifactId":"art_00000000000000000000000000000000"}),
+        json!({"type":"artifact_read_text","artifactId":"art_00000000000000000000000000000000"}),
+        json!({"type":"artifact_create","title":"a","kind":"html","text":"x"}),
+        json!({"type":"artifact_promote","threadId":"t","path":"a"}),
+        json!({"type":"artifact_restore","artifactId":"art_00000000000000000000000000000000","version":1,"expectedVersion":1}),
+    ];
+    for mut frame in examples {
+        frame["reqId"] = json!("r");
+        frame["clientRequestId"] = json!("c");
+        let request = |frame| json!({"reqId":"r","body":{"op":"ui_thread_control","frame":frame}});
+        assert!(
+            serde_json::from_value::<PeerRpcRequest>(request(frame.clone())).is_ok(),
+            "{frame}"
+        );
+        frame["machine"] = json!({"nodeId":"peer","name":"Peer"});
+        assert!(serde_json::from_value::<PeerRpcRequest>(request(frame)).is_err());
+    }
+    assert!(crate::peer::MESH_CAPABILITIES.contains(&crate::peer::MESH_CAP_UI_THREAD_ARTIFACTS));
+}

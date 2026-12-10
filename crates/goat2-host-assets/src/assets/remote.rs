@@ -14,8 +14,9 @@ use futures_util::future::BoxFuture;
 use goat2_contracts::mcp_app::AssetUrl;
 
 use super::{
-    AssetError, AssetService, MAX_WORKSPACE_FILE, ROUTE_PREFIX, RangeAsk, TOKEN_TTL, WorkspaceRead,
-    if_range_matches, now_ms, parse_range, refusal, response_headers, with_cors,
+    AssetError, AssetService, MAX_WORKSPACE_FILE, OwnedRemoteRead, ROUTE_PREFIX, RangeAsk,
+    TOKEN_TTL, WorkspaceRead, if_range_matches, now_ms, parse_range, refusal, response_headers,
+    with_cors,
 };
 
 /// Most bytes this host asks the owner for in one request (the peer op's own limit).
@@ -214,7 +215,7 @@ pub(super) async fn serve_remote(
     let Some(reader) = assets.remote_reader.get().cloned() else {
         return Some(refusal(StatusCode::NOT_FOUND));
     };
-    let Some(slot) = WorkspaceRead::take_owned(assets) else {
+    let Some(slot) = OwnedRemoteRead::take_owned(assets) else {
         return Some(status_for(&AssetError::Busy));
     };
     let mut session = match reader.open(claim.node_id.clone()).await {

@@ -1,11 +1,62 @@
 //! Finds each provider's session logs and stores under the configured roots.
 
-use std::collections::HashSet;
-use std::path::Path;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+
+use chrono::{DateTime, Duration, NaiveDate, Utc};
 
 use crate::providers::usage_ledger::types::{UsageLedgerConfig, UsageProvider};
 
 use super::{DiscoveredFile, FileFormat};
+
+/// Optional directory mtime cache for skipping unchanged historical `YYYY/MM/DD` directories
+/// on incremental scans (`full_sweep = false`).
+pub(crate) struct DirScanCache<'a> {
+    pub(crate) known: &'a HashMap<String, (i64, u32)>,
+    pub(crate) next: &'a mut HashMap<String, (i64, u32)>,
+    pub(crate) skipped_prefixes: &'a mut Vec<PathBuf>,
+    pub(crate) full_sweep: bool,
+    pub(crate) today_utc: NaiveDate,
+}
+
+fn dir_mtime(path: &Path) -> Option<(i64, u32)> {
+    let modified = std::fs::metadata(path).ok()?.modified().ok()?;
+    let dt: DateTime<Utc> = modified.into();
+    Some((dt.timestamp(), dt.timestamp_subsec_nanos()))
+}
+
+/// True when `dir` ends with a `YYYY/MM/DD` calendar path strictly older than `today_utc - 2 days`.
+fn is_historical_dated_dir(dir: &Path, today_utc: NaiveDate) -> bool {
+    let Some(day_str) = dir.file_name().and_then(|s| s.to_str()) else {
+        return false;
+    };
+    let Some(month_dir) = dir.parent() else {
+        return false;
+    };
+    let Some(month_str) = month_dir.file_name().and_then(|s| s.to_str()) else {
+        return false;
+    };
+    let Some(year_dir) = month_dir.parent() else {
+        return false;
+    };
+    let Some(year_str) = year_dir.file_name().and_then(|s| s.to_str()) else {
+        return false;
+    };
+    if year_str.len() != 4 || month_str.len() != 2 || day_str.len() != 2 {
+        return false;
+    }
+    let (Ok(y), Ok(m), Ok(d)) = (
+        year_str.parse::<i32>(),
+        month_str.parse::<u32>(),
+        day_str.parse::<u32>(),
+    ) else {
+        return false;
+    };
+    let Some(date) = NaiveDate::from_ymd_opt(y, m, d) else {
+        return false;
+    };
+    date < today_utc - Duration::days(2)
+}
 
 /// Returns `true` when `root` was cleanly walked or does not exist (`NotFound`),
 /// and `false` when `root` failed to read (e.g. transient permission/IO error).
@@ -15,6 +66,7 @@ pub(super) fn discover_jsonl_files(
     max_depth: usize,
     seen_keys: &mut HashSet<String>,
     out: &mut Vec<DiscoveredFile>,
+    mut dir_cache: Option<&mut DirScanCache<'_>>,
 ) -> bool {
     let root_meta = match std::fs::metadata(root) {
         Ok(meta) => meta,
@@ -35,6 +87,18 @@ pub(super) fn discover_jsonl_files(
     let mut stack = vec![(root_canon.clone(), 0usize)];
     let mut root_read_ok = true;
     while let Some((dir, depth)) = stack.pop() {
+        if depth > 0
+            && let Some(cache) = dir_cache.as_deref_mut()
+            && is_historical_dated_dir(&dir, cache.today_utc)
+            && let Some(mtime) = dir_mtime(&dir)
+        {
+            let dir_key = dir.to_string_lossy().into_owned();
+            cache.next.insert(dir_key.clone(), mtime);
+            if !cache.full_sweep && cache.known.get(&dir_key) == Some(&mtime) {
+                cache.skipped_prefixes.push(dir);
+                continue;
+            }
+        }
         let read_dir = match std::fs::read_dir(&dir) {
             Ok(rd) => rd,
             Err(err) => {
@@ -81,17 +145,16 @@ pub(super) fn discover_jsonl_files(
                     }
                 }
             } else if file_type.is_dir() && depth < max_depth {
-                let dir_canon = std::fs::canonicalize(&path).unwrap_or(path);
-                if visited_dirs.insert(dir_canon.clone()) {
-                    stack.push((dir_canon, depth + 1));
+                // `dir` is already canonical and `entry` is not a symlink, so `path` is canonical.
+                if visited_dirs.insert(path.clone()) {
+                    stack.push((path, depth + 1));
                 }
             } else if file_type.is_file() && is_jsonl_file(&path) {
-                let canon = std::fs::canonicalize(&path).unwrap_or(path);
-                let key = canon.to_string_lossy().into_owned();
+                let key = path.to_string_lossy().into_owned();
                 if seen_keys.insert(key.clone()) {
                     out.push(DiscoveredFile {
                         key,
-                        path: canon,
+                        path,
                         provider,
                         format: FileFormat::Jsonl,
                     });
@@ -131,6 +194,69 @@ fn is_in_conversations_dir(path: &Path, root_canon: &Path) -> bool {
     rel.parent()
         .and_then(|p| p.file_name())
         .is_some_and(|name| name == "conversations")
+}
+
+/// Returns `true` when any path component looks like an auth, OAuth, credential, secret, or
+/// browser/editor state file/directory. Checked BEFORE `stat`/`open` (and on canonical symlink
+/// targets) so the usage ledger never reads internal credential or account stores.
+fn is_sensitive_auth_path(path: &Path) -> bool {
+    const SENSITIVE_MARKERS: &[&str] = &[
+        "auth",
+        "oauth",
+        "credential",
+        "secret",
+        "keychain",
+        "cookie",
+        "passwd",
+        "password",
+        "login",
+        "account",
+        "identity",
+        "vscdb",
+        "globalstorage",
+        "localstorage",
+        "antigravity_state",
+        "jetski_state",
+        "conversation_summaries",
+    ];
+    path.components().any(|comp| {
+        let Some(name) = comp.as_os_str().to_str() else {
+            return false;
+        };
+        let lower = name.to_ascii_lowercase();
+        SENSITIVE_MARKERS
+            .iter()
+            .any(|marker| lower.contains(marker))
+    })
+}
+
+fn is_skipped_antigravity_subdir(name: &std::ffi::OsStr) -> bool {
+    matches!(
+        name.to_str(),
+        Some(
+            "brain"
+                | "log"
+                | "worktrees"
+                | "presence"
+                | "annotations"
+                | "cache"
+                | "bin"
+                | "lib"
+                | "crashes"
+                | "sidecar_data"
+                | "plugin_data"
+                | "mcp"
+                | "knowledge"
+                | "implicit"
+                | "daemon"
+                | "updater"
+                | "voice_chats"
+                | "persistent_terminals"
+                | "chapter_titles"
+                | "scratch"
+                | "builtin"
+        )
+    )
 }
 
 fn discover_antigravity_root(
@@ -181,6 +307,9 @@ fn discover_antigravity_root(
             let path = entry.path();
 
             let classify = |candidate: &Path| -> Option<FileFormat> {
+                if is_sensitive_auth_path(candidate) {
+                    return None;
+                }
                 if allow_jsonl && is_jsonl_file(candidate) {
                     Some(FileFormat::Jsonl)
                 } else if is_db_file(candidate)
@@ -193,11 +322,15 @@ fn discover_antigravity_root(
                 }
             };
 
+            if is_sensitive_auth_path(&path) {
+                continue;
+            }
+
             if file_type.is_symlink() {
                 let Ok(target) = std::fs::canonicalize(&path) else {
                     continue;
                 };
-                if !target.starts_with(&root_canon) {
+                if !target.starts_with(&root_canon) || is_sensitive_auth_path(&target) {
                     continue;
                 }
                 let Ok(target_meta) = std::fs::metadata(&target) else {
@@ -218,22 +351,25 @@ fn discover_antigravity_root(
                     }
                 }
             } else if file_type.is_dir() && depth < max_depth {
-                let dir_canon = std::fs::canonicalize(&path).unwrap_or(path);
-                if visited_dirs.insert(dir_canon.clone()) {
-                    stack.push((dir_canon, depth + 1));
+                if require_conversations_dir_for_db
+                    && is_skipped_antigravity_subdir(entry.file_name().as_os_str())
+                {
+                    continue;
                 }
-            } else if file_type.is_file() {
-                let canon = std::fs::canonicalize(&path).unwrap_or(path);
-                if let Some(format) = classify(&canon) {
-                    let key = canon.to_string_lossy().into_owned();
-                    if seen_keys.insert(key.clone()) {
-                        out.push(DiscoveredFile {
-                            key,
-                            path: canon,
-                            provider: UsageProvider::Antigravity,
-                            format,
-                        });
-                    }
+                if visited_dirs.insert(path.clone()) {
+                    stack.push((path, depth + 1));
+                }
+            } else if file_type.is_file()
+                && let Some(format) = classify(&path)
+            {
+                let key = path.to_string_lossy().into_owned();
+                if seen_keys.insert(key.clone()) {
+                    out.push(DiscoveredFile {
+                        key,
+                        path,
+                        provider: UsageProvider::Antigravity,
+                        format,
+                    });
                 }
             }
         }
@@ -259,12 +395,12 @@ pub(super) fn discover_antigravity_files(
     }
 
     let mut ok = true;
-    // 1. `<home_dir>/.antigravity` (JSONL and `.db` conversation DBs).
+    // 1. `<home_dir>/.antigravity` (JSONL and `conversations/*.db`; auth/credential paths excluded).
     ok &= discover_antigravity_root(
         &config.home_dir.join(".antigravity"),
         config.max_dir_depth,
         true,
-        false,
+        true,
         seen_keys,
         out,
     );
@@ -317,8 +453,20 @@ pub(super) fn discover_gemini_files(
     seen_keys: &mut HashSet<String>,
     out: &mut Vec<DiscoveredFile>,
 ) -> bool {
-    let root = config.effective_gemini_dir();
-    let root_meta = match std::fs::metadata(&root) {
+    let mut ok = true;
+    for root in config.effective_gemini_dirs() {
+        ok &= discover_gemini_root(&root, config, seen_keys, out);
+    }
+    ok
+}
+
+fn discover_gemini_root(
+    root: &Path,
+    config: &UsageLedgerConfig,
+    seen_keys: &mut HashSet<String>,
+    out: &mut Vec<DiscoveredFile>,
+) -> bool {
+    let root_meta = match std::fs::metadata(root) {
         Ok(meta) => meta,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return true,
         Err(err) => {
@@ -330,7 +478,7 @@ pub(super) fn discover_gemini_files(
         return false;
     }
 
-    let root_canon = std::fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
+    let root_canon = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     let skip_antigravity_subdir = config.antigravity_logs_dir.is_none();
     let allow_all_json = config.gemini_logs_dir.is_some();
 
@@ -401,27 +549,25 @@ pub(super) fn discover_gemini_files(
                     }
                 }
             } else if file_type.is_dir() && depth < config.max_dir_depth {
-                let dir_canon = std::fs::canonicalize(&path).unwrap_or(path);
-                if visited_dirs.insert(dir_canon.clone()) {
-                    stack.push((dir_canon, depth + 1));
+                if visited_dirs.insert(path.clone()) {
+                    stack.push((path, depth + 1));
                 }
             } else if file_type.is_file() {
-                let canon = std::fs::canonicalize(&path).unwrap_or(path);
-                let format = if is_jsonl_file(&canon) {
+                let format = if is_jsonl_file(&path) {
                     Some(FileFormat::Jsonl)
-                } else if is_json_file(&canon)
-                    && (allow_all_json || is_gemini_session_json_path(&canon, &root_canon))
+                } else if is_json_file(&path)
+                    && (allow_all_json || is_gemini_session_json_path(&path, &root_canon))
                 {
                     Some(FileFormat::GeminiJson)
                 } else {
                     None
                 };
                 if let Some(format) = format {
-                    let key = canon.to_string_lossy().into_owned();
+                    let key = path.to_string_lossy().into_owned();
                     if seen_keys.insert(key.clone()) {
                         out.push(DiscoveredFile {
                             key,
-                            path: canon,
+                            path,
                             provider: UsageProvider::Gemini,
                             format,
                         });
@@ -439,8 +585,20 @@ pub(super) fn discover_opencode_files(
     seen_keys: &mut HashSet<String>,
     out: &mut Vec<DiscoveredFile>,
 ) -> bool {
-    let root = config.effective_opencode_dir();
-    let root_meta = match std::fs::metadata(&root) {
+    let mut ok = true;
+    for root in config.effective_opencode_dirs() {
+        ok &= discover_opencode_root(&root, config, seen_keys, out);
+    }
+    ok
+}
+
+fn discover_opencode_root(
+    root: &Path,
+    config: &UsageLedgerConfig,
+    seen_keys: &mut HashSet<String>,
+    out: &mut Vec<DiscoveredFile>,
+) -> bool {
+    let root_meta = match std::fs::metadata(root) {
         Ok(meta) => meta,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return true,
         Err(err) => {
@@ -452,7 +610,7 @@ pub(super) fn discover_opencode_files(
         return false;
     }
 
-    let root_canon = std::fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
+    let root_canon = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     let mut root_ok = true;
 
     // 1. SQLite databases matching `opencode*.db` directly in `<opencode_dir>`.
@@ -493,12 +651,11 @@ pub(super) fn discover_opencode_files(
                         }
                     }
                 } else if file_type.is_file() {
-                    let canon = std::fs::canonicalize(&path).unwrap_or(path);
-                    let key = canon.to_string_lossy().into_owned();
+                    let key = path.to_string_lossy().into_owned();
                     if seen_keys.insert(key.clone()) {
                         out.push(DiscoveredFile {
                             key,
-                            path: canon,
+                            path,
                             provider: UsageProvider::OpenCode,
                             format: FileFormat::OpenCodeSqlite,
                         });
@@ -562,17 +719,15 @@ pub(super) fn discover_opencode_files(
                                 }
                             }
                         } else if file_type.is_dir() && depth < config.max_dir_depth {
-                            let dir_canon = std::fs::canonicalize(&path).unwrap_or(path);
-                            if visited_dirs.insert(dir_canon.clone()) {
-                                stack.push((dir_canon, depth + 1));
+                            if visited_dirs.insert(path.clone()) {
+                                stack.push((path, depth + 1));
                             }
                         } else if file_type.is_file() && is_json_file(&path) {
-                            let canon = std::fs::canonicalize(&path).unwrap_or(path);
-                            let key = canon.to_string_lossy().into_owned();
+                            let key = path.to_string_lossy().into_owned();
                             if seen_keys.insert(key.clone()) {
                                 out.push(DiscoveredFile {
                                     key,
-                                    path: canon,
+                                    path,
                                     provider: UsageProvider::OpenCode,
                                     format: FileFormat::OpenCodeJson,
                                 });
@@ -606,6 +761,7 @@ pub(super) fn discover_cursor_files(
             config.max_dir_depth,
             seen_keys,
             out,
+            None,
         );
         let acp_ok =
             discover_cursor_acp_store_dbs(&root.join("acp-sessions"), &root, seen_keys, out);
@@ -659,12 +815,11 @@ pub(super) fn discover_cursor_files(
                         }
                     }
                 } else if file_type.is_file() && is_jsonl_file(&path) {
-                    let canon = std::fs::canonicalize(&path).unwrap_or(path);
-                    let key = canon.to_string_lossy().into_owned();
+                    let key = path.to_string_lossy().into_owned();
                     if seen_keys.insert(key.clone()) {
                         out.push(DiscoveredFile {
                             key,
-                            path: canon,
+                            path,
                             provider: UsageProvider::Cursor,
                             format: FileFormat::Jsonl,
                         });
@@ -693,6 +848,7 @@ pub(super) fn discover_cursor_files(
             config.max_dir_depth,
             seen_keys,
             out,
+            None,
         );
     }
 
@@ -780,4 +936,83 @@ fn discover_cursor_acp_store_dbs(
     }
 
     true
+}
+
+/// Discovers Grok JSONL usage logs while skipping large non-usage transcripts (`chat_history.jsonl`,
+/// `prompt_history.jsonl`, `rewind_points.jsonl`).
+pub(super) fn discover_grok_files(
+    config: &UsageLedgerConfig,
+    seen_keys: &mut HashSet<String>,
+    out: &mut Vec<DiscoveredFile>,
+    dir_cache: Option<&mut DirScanCache<'_>>,
+) -> bool {
+    let start_len = out.len();
+    let ok = discover_jsonl_files(
+        &config.effective_grok_dir(),
+        UsageProvider::Grok,
+        config.max_dir_depth,
+        seen_keys,
+        out,
+        dir_cache,
+    );
+    let mut write_idx = start_len;
+    for read_idx in start_len..out.len() {
+        let is_non_usage = out[read_idx]
+            .path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| {
+                matches!(
+                    n,
+                    "chat_history.jsonl" | "prompt_history.jsonl" | "rewind_points.jsonl"
+                )
+            });
+        if is_non_usage {
+            seen_keys.remove(&out[read_idx].key);
+        } else {
+            if write_idx != read_idx {
+                out.swap(write_idx, read_idx);
+            }
+            write_idx += 1;
+        }
+    }
+    out.truncate(write_idx);
+    ok
+}
+
+/// Discovers Muse `session.jsonl` transcripts under `<muse_home>/sessions`.
+pub(super) fn discover_muse_files(
+    config: &UsageLedgerConfig,
+    seen_keys: &mut HashSet<String>,
+    out: &mut Vec<DiscoveredFile>,
+    dir_cache: Option<&mut DirScanCache<'_>>,
+) -> bool {
+    let start_len = out.len();
+    let ok = discover_jsonl_files(
+        &config.effective_muse_dir(),
+        UsageProvider::Other,
+        config.max_dir_depth,
+        seen_keys,
+        out,
+        dir_cache,
+    );
+    let mut write_idx = start_len;
+    for read_idx in start_len..out.len() {
+        let is_session = out[read_idx]
+            .path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n == "session.jsonl");
+        if is_session {
+            out[read_idx].format = FileFormat::MuseJsonl;
+            if write_idx != read_idx {
+                out.swap(write_idx, read_idx);
+            }
+            write_idx += 1;
+        } else {
+            seen_keys.remove(&out[read_idx].key);
+        }
+    }
+    out.truncate(write_idx);
+    ok
 }

@@ -60,11 +60,10 @@ impl ProvisionalClaimGuard {
         }
     }
 
-    pub(super) fn disarm(&mut self) -> std::sync::Arc<SharedServiceEntry> {
+    /// Keeps the claim: returns its entry, or `None` when the claim was already disarmed.
+    pub(super) fn disarm(&mut self) -> Option<std::sync::Arc<SharedServiceEntry>> {
         self.session_id = None;
-        self.entry
-            .take()
-            .expect("provisional claim already disarmed")
+        self.entry.take()
     }
 
     pub(super) async fn release(mut self, send_close_session: bool) {
@@ -370,7 +369,9 @@ impl HelperServiceManager {
         };
         match opened {
             Ok(descriptor) => {
-                let entry = provisional.disarm();
+                let Some(entry) = provisional.disarm() else {
+                    return Err("shared helper service claim was already released".to_owned());
+                };
                 Ok(SharedHelperSessionLease {
                     descriptor,
                     entry,

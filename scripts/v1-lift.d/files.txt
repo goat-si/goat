@@ -42,7 +42,7 @@ apps/web/src/components/files/fileContentRevision.ts
 apps/web/src/components/files/fileEditorDismissal.ts
 apps/web/src/components/files/fileLineReveal.ts
 apps/web/src/components/files/fileLinkReveal.ts
-adapted:apps/web/src/components/files/filePreviewMode.ts de96a5ef6b99a3382e0ad3d972a72f01b4fa9f9d5e7a4f5ee73d114bfaf059be  # GOAT 2 S4b (IMG_3236): map all file read failure tags to clear messages via shared seam formatter
+adapted:apps/web/src/components/files/filePreviewMode.ts e6d93e6fbd5d2b7d607a3488bb4459a595cd0c05f1b51763f4237e501a8dd969  # GOAT 2 S4b + 2026-12-11: map file read failures via seam formatter and skip query strings on blob:/data: URLs
 apps/web/src/components/files/selectRenderedContent.ts
 adapted:apps/web/src/components/files/useFileSaveCoordinator.ts 979eed98cdd27cb96b3ba072661c031467c537dd8a0bf3ccc2cbc37ca77661d7  # GOAT 2 DF3 2367d73141 (P0): workspace file writes are thread-bound; the save sends its threadId and refuses without a thread
 apps/web/src/components/media/MediaActions.tsx

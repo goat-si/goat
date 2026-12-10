@@ -2019,10 +2019,18 @@ fn antigravity_sqlite_wal_protobuf_reads_live_wal_dedups_and_avoids_thinking_dou
             .unwrap();
     }
 
-    // 4. Non-conversation summary index DB (neither `gen_metadata` nor `steps`) -> ignored cleanly.
+    // 4a. Summary index DB (`conversation_summaries.db`) is skipped before stat/open.
     {
         let idx_conn = Connection::open(primary_dir.join("conversation_summaries.db")).unwrap();
         idx_conn
+            .execute_batch("CREATE TABLE summaries (id INTEGER PRIMARY KEY, title TEXT);")
+            .unwrap();
+    }
+
+    // 4b. Other non-conversation DB inside `conversations/` (neither `gen_metadata` nor `steps`) -> ignored cleanly.
+    {
+        let other_conn = Connection::open(primary_dir.join("misc_index.db")).unwrap();
+        other_conn
             .execute_batch("CREATE TABLE summaries (id INTEGER PRIMARY KEY, title TEXT);")
             .unwrap();
     }
@@ -2666,4 +2674,355 @@ fn pi_and_omo_session_dirs_follow_their_environment_variables() {
     .unwrap();
     let settings = UsageLedgerConfig::new(&home, None).with_env(env(&[]));
     assert_eq!(settings.effective_omo_dir(), home.join("omo-elsewhere"));
+}
+
+#[test]
+fn codex_scans_archived_sessions_respects_codex_home_dedups_copies_and_parses_cache_write_and_token_usage_record()
+ {
+    let dir = TempDir::new().unwrap();
+    let home = dir.path().join("home");
+    let custom_codex = dir.path().join("custom-codex-home");
+    let data_dir = dir.path().join("data");
+    fs::create_dir_all(custom_codex.join("sessions/2026/12")).unwrap();
+    fs::create_dir_all(custom_codex.join("archived_sessions")).unwrap();
+    fs::create_dir_all(data_dir.join("providers/codex/profile-a/sessions")).unwrap();
+
+    // Session 1: uses `token_usage_record` for model (`anthropic/claude-opus-5-5`) + `event_msg:token_count`
+    // with `cache_write_input_tokens` (subset of `input_tokens`).
+    let rollout_active = [
+        r#"{"timestamp":"2026-12-10T16:34:58Z","ordinal":1,"type":"session_meta","payload":{"id":"sess-codex-cw"}}"#,
+        r#"{"timestamp":"2026-12-10T16:35:00Z","ordinal":2,"type":"token_usage_record","payload":{"session_id":"sess-codex-cw","model":"anthropic/claude-opus-5-5","usage":{"input_tokens":100367,"cached_input_tokens":0,"cache_write_input_tokens":100363,"output_tokens":366,"reasoning_output_tokens":210,"total_tokens":100733}}}"#,
+        r#"{"timestamp":"2026-12-10T16:35:00Z","ordinal":3,"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":100367,"cached_input_tokens":0,"cache_write_input_tokens":100363,"output_tokens":366,"reasoning_output_tokens":210,"total_tokens":100733},"last_token_usage":{"input_tokens":100367,"cached_input_tokens":0,"cache_write_input_tokens":100363,"output_tokens":366,"reasoning_output_tokens":210,"total_tokens":100733}}}}"#,
+        r#"{"timestamp":"2026-12-10T16:36:00Z","ordinal":4,"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":205225,"cached_input_tokens":100363,"cache_write_input_tokens":104856,"output_tokens":3590,"reasoning_output_tokens":909,"total_tokens":208815},"last_token_usage":{"input_tokens":104858,"cached_input_tokens":100363,"cache_write_input_tokens":4493,"output_tokens":3224,"reasoning_output_tokens":699,"total_tokens":108082}}}}"#,
+    ]
+    .join("\n")
+        + "\n";
+    let active_path = custom_codex.join("sessions/2026/12/rollout-active.jsonl");
+    fs::write(&active_path, &rollout_active).unwrap();
+    // Duplicate copy in `archived_sessions` (different inode) must NOT double-count!
+    fs::write(
+        custom_codex.join("archived_sessions/rollout-active.jsonl"),
+        &rollout_active,
+    )
+    .unwrap();
+
+    // Session 2: only exists in `archived_sessions` with `gpt-6.1-terra`.
+    let rollout_archived = [
+        r#"{"timestamp":"2026-12-09T10:00:00Z","ordinal":1,"type":"session_meta","payload":{"id":"sess-archived-only"}}"#,
+        r#"{"timestamp":"2026-12-09T10:00:01Z","ordinal":2,"type":"turn_context","payload":{"model":"gpt-6.1-terra"}}"#,
+        r#"{"timestamp":"2026-12-09T10:00:02Z","ordinal":3,"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":1000,"cached_input_tokens":400,"cache_write_input_tokens":0,"output_tokens":200,"reasoning_output_tokens":50,"total_tokens":1200}}}}"#,
+    ]
+    .join("\n")
+        + "\n";
+    fs::write(
+        custom_codex.join("archived_sessions/rollout-archived.jsonl"),
+        &rollout_archived,
+    )
+    .unwrap();
+
+    // Session 3: inside `<data_dir>/providers/codex/profile-a/sessions`.
+    let rollout_profile = [
+        r#"{"timestamp":"2026-12-09T11:00:00Z","ordinal":1,"type":"turn_context","payload":{"model":"gpt-6.1-terra"}}"#,
+        r#"{"timestamp":"2026-12-09T11:00:02Z","ordinal":2,"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":500,"cached_input_tokens":100,"output_tokens":50,"reasoning_output_tokens":0,"total_tokens":550}}}}"#,
+    ]
+    .join("\n")
+        + "\n";
+    fs::write(
+        data_dir.join("providers/codex/profile-a/sessions/rollout-profile.jsonl"),
+        &rollout_profile,
+    )
+    .unwrap();
+
+    let codex_home_str = custom_codex.to_string_lossy().into_owned();
+    let cfg = UsageLedgerConfig::new(&home, Some(data_dir))
+        .with_env(|key| (key == "CODEX_HOME").then(|| codex_home_str.clone()));
+    let mut ledger = UsageLedger::open(cfg);
+    ledger.scan().unwrap();
+
+    let now = chrono::DateTime::parse_from_rfc3339("2026-12-10T18:00:00Z")
+        .unwrap()
+        .with_timezone(&chrono::Utc);
+    let snap = ledger.snapshot_at(now);
+    // Session 1 (2 turns, NOT 4 from copy!) + Session 2 (1 turn) + Session 3 (1 turn) = 4 events.
+    assert_eq!(snap.all.totals.event_count, 4);
+
+    // Verify Session 1 (`anthropic/claude-opus-5-5`) non-overlapping split:
+    // Turn 1: fresh=4, cache_read=0, cache_write=100363, output=156, reasoning=210 => total=100733
+    // Turn 2 delta: input_delta=104858, cached_delta=100363, cw_delta=4493 => fresh=2, output=2525, reasoning=699 => total=108082
+    // Combined Session 1: fresh=6, cache_read=100363, cache_write=104856, output=2681, reasoning=909 => total=208815
+    let opus = snap
+        .all
+        .by_model
+        .iter()
+        .find(|m| m.model == "anthropic/claude-opus-5-5")
+        .expect("anthropic/claude-opus-5-5 attributed from token_usage_record");
+    assert_eq!(opus.aggregate.event_count, 2);
+    assert_eq!(opus.aggregate.input_tokens, 6);
+    assert_eq!(opus.aggregate.cache_read_tokens, 100_363);
+    assert_eq!(opus.aggregate.cache_write_tokens, 104_856);
+    assert_eq!(opus.aggregate.output_tokens, 2_681);
+    assert_eq!(opus.aggregate.reasoning_tokens, 909);
+    assert_eq!(opus.aggregate.total_tokens, 208_815);
+    assert!(
+        opus.aggregate.effective_cost_usd > 0.0,
+        "anthropic/claude-opus-5-5 should be priced via normalized slug"
+    );
+
+    // Verify Session 2 (archived_sessions) + Session 3 (profile home) both counted under `gpt-6.1-terra`.
+    let terra = snap
+        .all
+        .by_model
+        .iter()
+        .find(|m| m.model == "gpt-6.1-terra")
+        .expect("gpt-6.1-terra from archived_sessions and profile");
+    assert_eq!(terra.aggregate.event_count, 2);
+    assert_eq!(terra.aggregate.total_tokens, 1_200 + 550);
+}
+
+#[test]
+fn all_providers_external_logs_and_env_overrides_are_discovered_and_parsed() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("home");
+    let data_dir = temp.path().join("data");
+    let claude_a = temp.path().join("claude-a");
+    let claude_b = temp.path().join("claude-b");
+    let gemini_home = temp.path().join("gemini-home");
+    let opencode_custom = temp.path().join("opencode-custom");
+    let cursor_custom = temp.path().join("cursor-custom");
+    let grok_custom = temp.path().join("grok-custom");
+    let muse_custom = temp.path().join("muse-custom");
+
+    // 1. Claude: CLAUDE_CONFIG_DIR (comma-separated) + ~/.config/claude/projects + subagent dedup.
+    fs::create_dir_all(claude_a.join("projects/p1/s1/subagents")).unwrap();
+    fs::create_dir_all(claude_b.join("projects/p2")).unwrap();
+    fs::create_dir_all(home.join(".config/claude/projects/p3")).unwrap();
+    let claude_msg = r#"{"type":"assistant","timestamp":"2026-12-10T10:00:00Z","sessionId":"s1","requestId":"req-1","message":{"id":"msg-1","model":"claude-sonnet-4-5","usage":{"input_tokens":100,"cache_read_input_tokens":500,"cache_creation_input_tokens":200,"cache_creation":{"ephemeral_5m_input_tokens":150,"ephemeral_1h_input_tokens":50},"output_tokens":80}}}"#;
+    fs::write(
+        claude_a.join("projects/p1/s1/subagents/agent-1.jsonl"),
+        format!("{claude_msg}\n"),
+    )
+    .unwrap();
+    // Duplicate of same message in claude-b must dedup cleanly.
+    fs::write(
+        claude_b.join("projects/p2/dup.jsonl"),
+        format!("{claude_msg}\n"),
+    )
+    .unwrap();
+    fs::write(
+        home.join(".config/claude/projects/p3/xdg.jsonl"),
+        r#"{"type":"assistant","timestamp":"2026-12-10T10:05:00Z","sessionId":"s3","requestId":"req-3","message":{"id":"msg-3","model":"claude-sonnet-4-5","usage":{"input_tokens":50,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"output_tokens":25}}}"#.to_owned() + "\n",
+    )
+    .unwrap();
+
+    // 2. Gemini CLI via GEMINI_CLI_HOME.
+    fs::create_dir_all(gemini_home.join(".gemini/tmp/hash1/chats")).unwrap();
+    fs::write(
+        gemini_home.join(".gemini/tmp/hash1/chats/chat-1.json"),
+        r#"{"sessionId":"gem-1","model":"gemini-2.5-pro","messages":[{"role":"model","id":"g1","timestamp":"2026-12-10T11:00:00Z","tokens":{"input":300,"cached":100,"output":40,"thoughts":10}}]}"#,
+    )
+    .unwrap();
+
+    // 3. OpenCode via OPENCODE_DATA_DIR.
+    fs::create_dir_all(opencode_custom.join("storage/message/s1")).unwrap();
+    fs::write(
+        opencode_custom.join("storage/message/s1/m1.json"),
+        r#"{"id":"oc-1","role":"assistant","sessionID":"oc-sess","modelID":"gpt-5.4","time":{"created":1796904000000},"tokens":{"input":120,"output":30,"reasoning":0,"cache":{"read":40,"write":10}}}"#,
+    )
+    .unwrap();
+
+    // 4. Cursor via CURSOR_CONFIG_DIR.
+    fs::create_dir_all(cursor_custom.join("usage")).unwrap();
+    fs::write(
+        cursor_custom.join("usage/u1.jsonl"),
+        r#"{"id":"cur-1","sessionId":"cur-sess","model":"claude-sonnet-4-5","timestamp":"2026-12-10T12:00:00Z","usage":{"inputTokens":90,"cacheReadTokens":10,"outputTokens":20}}"#.to_owned() + "\n",
+    )
+    .unwrap();
+
+    // 5. Grok via GROK_HOME: real `_x.ai/session/update` `turn_completed` with `modelUsage` + `costUsdTicks`,
+    //    plus non-usage `chat_history.jsonl` that must be skipped.
+    fs::create_dir_all(grok_custom.join("sessions/proj/gs1")).unwrap();
+    fs::write(
+        grok_custom.join("sessions/proj/gs1/chat_history.jsonl"),
+        r#"{"type":"user","content":"ignore me"}"#.to_owned() + "\n",
+    )
+    .unwrap();
+    fs::write(
+        grok_custom.join("sessions/proj/gs1/updates.jsonl"),
+        r#"{"method":"_x.ai/session/update","timestamp":1796907600,"params":{"sessionId":"grok-s1","_meta":{"agentTimestampMs":1796907600000},"update":{"sessionUpdate":"turn_completed","prompt_id":"p-1","usage":{"inputTokens":35271,"outputTokens":93,"totalTokens":35364,"cachedReadTokens":23424,"cacheCreationTokens":0,"reasoningTokens":45,"costUsdTicks":61138800,"modelUsage":{"grok-4.6-build":{"inputTokens":35271,"outputTokens":93,"totalTokens":35364,"cachedReadTokens":23424,"cacheCreationTokens":0,"reasoningTokens":45,"costUsdTicks":61138800}}}}}}"#.to_owned() + "\n",
+    )
+    .unwrap();
+
+    // 6. Muse via MUSE_HOME (`session.jsonl` `model_completed` + `automated_review_completed`).
+    fs::create_dir_all(muse_custom.join("sessions/m1")).unwrap();
+    fs::write(
+        muse_custom.join("sessions/m1/session.jsonl"),
+        r#"{"schema_version":1,"record_type":"event","payload_type":"runtime.session","payload_schema_version":1,"id":"mu-1","recorded_at":1796911200000000,"stream":{"kind":"session","id":"muse-s1"},"payload":{"event":{"kind":"model_completed","model":"gpt-5.4","usage":{"input_tokens":500,"cache_read_tokens":200,"cache_write_tokens":50,"output_tokens":100,"reasoning_tokens":30}}}}"#.to_owned() + "\n",
+    )
+    .unwrap();
+
+    let claude_env = format!(
+        "{}, {}",
+        claude_a.to_string_lossy(),
+        claude_b.to_string_lossy()
+    );
+    let env_map: Vec<(&str, String)> = vec![
+        ("CLAUDE_CONFIG_DIR", claude_env),
+        (
+            "GEMINI_CLI_HOME",
+            gemini_home.to_string_lossy().into_owned(),
+        ),
+        (
+            "OPENCODE_DATA_DIR",
+            opencode_custom.to_string_lossy().into_owned(),
+        ),
+        (
+            "CURSOR_CONFIG_DIR",
+            cursor_custom.to_string_lossy().into_owned(),
+        ),
+        ("GROK_HOME", grok_custom.to_string_lossy().into_owned()),
+        ("MUSE_HOME", muse_custom.to_string_lossy().into_owned()),
+    ];
+    let cfg = UsageLedgerConfig::new(&home, Some(data_dir.clone())).with_env(|k| {
+        env_map
+            .iter()
+            .find(|(ek, _)| *ek == k)
+            .map(|(_, v)| v.clone())
+    });
+
+    let mut ledger = UsageLedger::open(cfg.clone());
+    ledger.scan().unwrap();
+
+    // 7. Persisted direct event (e.g. custom ACP / fx engine) must survive DB reopen!
+    let direct_ts = chrono::DateTime::parse_from_rfc3339("2026-12-10T14:00:00Z")
+        .unwrap()
+        .with_timezone(&chrono::Utc);
+    ledger.record_event(UsageEvent {
+        provider: UsageProvider::Other,
+        model: "custom-acp-model".to_owned(),
+        session_id: "thr_custom_1".to_owned(),
+        dedup_key: Some("host-run:thr_custom_1:run_1".to_owned()),
+        timestamp: Some(direct_ts),
+        tokens: TokenCounts {
+            input_tokens: 700,
+            cache_read_tokens: 100,
+            cache_write_tokens: 0,
+            cache_write_5m_tokens: None,
+            cache_write_1h_tokens: None,
+            output_tokens: 200,
+            reasoning_tokens: 0,
+        },
+        reported_cost_usd: Some(0.05),
+    });
+    let snap_before_reopen = ledger.snapshot_at(direct_ts);
+    drop(ledger);
+
+    // Reopen fresh from SQLite: every provider + persisted direct event must match bit-for-bit.
+    let reopened = UsageLedger::open(cfg);
+    let snap = reopened.snapshot_at(direct_ts);
+    assert_eq!(snap, snap_before_reopen);
+
+    // Claude: 2 unique events (msg-1 deduped across claude_a & claude_b + msg-3 from ~/.config/claude)
+    let claude_row = snap
+        .all
+        .by_provider
+        .iter()
+        .find(|p| p.provider == UsageProvider::Claude)
+        .expect("Claude provider present");
+    assert_eq!(claude_row.aggregate.event_count, 2);
+    assert_eq!(claude_row.aggregate.total_tokens, 880 + 75);
+
+    // Gemini via GEMINI_CLI_HOME: 200 fresh + 100 cached + 40 out + 10 thoughts = 350
+    let gemini_row = snap
+        .all
+        .by_provider
+        .iter()
+        .find(|p| p.provider == UsageProvider::Gemini)
+        .expect("Gemini provider present");
+    assert_eq!(gemini_row.aggregate.total_tokens, 350);
+
+    // OpenCode via OPENCODE_DATA_DIR: 120 + 40 + 10 + 30 = 200
+    let oc_row = snap
+        .all
+        .by_provider
+        .iter()
+        .find(|p| p.provider == UsageProvider::OpenCode)
+        .expect("OpenCode provider present");
+    assert_eq!(oc_row.aggregate.total_tokens, 200);
+
+    // Cursor via CURSOR_CONFIG_DIR: 90 + 10 + 20 = 120
+    let cur_row = snap
+        .all
+        .by_provider
+        .iter()
+        .find(|p| p.provider == UsageProvider::Cursor)
+        .expect("Cursor provider present");
+    assert_eq!(cur_row.aggregate.total_tokens, 120);
+
+    // Grok via GROK_HOME updates.jsonl `turn_completed`:
+    // fresh=35271-23424=11847, cached=23424, reasoning=45, output=93-45=48 => total=35364
+    // costUsdTicks=61138800 / 1e10 = $0.00611388
+    let grok_row = snap
+        .all
+        .by_provider
+        .iter()
+        .find(|p| p.provider == UsageProvider::Grok)
+        .expect("Grok provider present");
+    assert_eq!(grok_row.aggregate.event_count, 1);
+    assert_eq!(grok_row.aggregate.input_tokens, 11_847);
+    assert_eq!(grok_row.aggregate.cache_read_tokens, 23_424);
+    assert_eq!(grok_row.aggregate.output_tokens, 48);
+    assert_eq!(grok_row.aggregate.reasoning_tokens, 45);
+    assert_eq!(grok_row.aggregate.total_tokens, 35_364);
+    assert!(
+        (grok_row.aggregate.reported_cost_usd.unwrap_or(0.0) - 0.00611388).abs() < 1e-9,
+        "expected exact Grok costUsdTicks USD conversion, got {:?}",
+        grok_row.aggregate.reported_cost_usd
+    );
+
+    // Other: Muse (250 fresh + 200 cr + 50 cw + 70 out + 30 reas = 600) + persisted direct (1000) = 1600
+    let other_row = snap
+        .all
+        .by_provider
+        .iter()
+        .find(|p| p.provider == UsageProvider::Other)
+        .expect("Muse + persisted direct events under Other");
+    assert_eq!(other_row.aggregate.event_count, 2);
+    assert_eq!(other_row.aggregate.total_tokens, 1_600);
+}
+
+#[test]
+fn antigravity_never_discovers_or_reads_auth_or_credential_files() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("home");
+    let ag_root = home.join(".antigravity");
+    let gemini_ag = home.join(".gemini/antigravity");
+    fs::create_dir_all(ag_root.join("conversations")).unwrap();
+    fs::create_dir_all(gemini_ag.join("conversations")).unwrap();
+    fs::create_dir_all(ag_root.join("auth")).unwrap();
+
+    // Synthetic files with sensitive auth/credential names containing valid usage JSONL — MUST NEVER be opened or scanned!
+    let valid_usage = r#"{"id":"secret-1","sessionId":"s-auth","model":"gemini-3-pro","timestamp":"2026-12-10T10:00:00Z","usage":{"inputTokens":999,"outputTokens":111}}"#.to_owned() + "\n";
+    fs::write(ag_root.join("auth.jsonl"), &valid_usage).unwrap();
+    fs::write(ag_root.join("oauth_tokens.jsonl"), &valid_usage).unwrap();
+    fs::write(ag_root.join("credentials.jsonl"), &valid_usage).unwrap();
+    fs::write(ag_root.join("auth/account.jsonl"), &valid_usage).unwrap();
+    fs::write(ag_root.join("auth.db"), b"not-a-db").unwrap();
+    fs::write(gemini_ag.join("conversations/auth.db"), b"not-a-db").unwrap();
+    fs::write(gemini_ag.join("conversation_summaries.db"), b"not-a-db").unwrap();
+
+    // Symlink named `normal.jsonl` pointing to `credentials.jsonl` inside root must ALSO be rejected!
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(
+        ag_root.join("credentials.jsonl"),
+        ag_root.join("normal.jsonl"),
+    )
+    .unwrap();
+
+    let mut ledger = UsageLedger::in_memory(UsageLedgerConfig::new(&home, None));
+    let stats = ledger.scan().unwrap();
+    assert_eq!(
+        stats.files_discovered, 0,
+        "auth/credential files and symlinks to them must never be discovered"
+    );
+    assert_eq!(stats.events_added, 0);
 }

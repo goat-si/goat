@@ -37,7 +37,7 @@ impl TerminalService {
     pub(super) fn registered(&self, address: &str) -> Option<Arc<Attached>> {
         self.registry
             .lock()
-            .expect("registry")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .attached
             .get(address)
             .filter(|a| a.ready.load(Ordering::Acquire))
@@ -60,7 +60,10 @@ impl TerminalService {
             Err(TerminalError::Core(HcError::Rpc { kind, .. })) if kind == "not_found" => None,
             Err(e) => {
                 if matches!(e, TerminalError::NotOwned(_)) {
-                    self.registry.lock().expect("registry").revoke(address);
+                    self.registry
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .revoke(address);
                 }
                 return Err(e);
             }
@@ -112,7 +115,10 @@ impl TerminalService {
         rows: u16,
     ) -> Result<Subscription, TerminalError> {
         let attached = self.attach(address, cols, rows).await?;
-        let state = attached.state.lock().expect("terminal state");
+        let state = attached
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         Ok(Subscription {
             read: attached.read_locked(&state, from, max_bytes),
             exited: state.exited.clone(),
@@ -156,7 +162,10 @@ impl TerminalService {
             Some(attached) => attached,
             None => self.attach(address, cols.max(1), rows.max(1)).await?,
         };
-        let state = attached.state.lock().expect("terminal state");
+        let state = attached
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let end_position = state.history.position();
         Ok((attached.read_locked(&state, from, max_bytes), end_position))
     }
@@ -194,12 +203,18 @@ impl TerminalService {
         self.owned_record(&client, address).await?;
         brain_holds()?;
         {
-            let mut gens = self.generations.lock().expect("generations");
+            let mut gens = self
+                .generations
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let entry = gens.entry(address.to_owned()).or_insert(0);
             *entry = entry.saturating_add(1);
         }
         if let Some(attached) = self.registered(address) {
-            let mut state = attached.state.lock().expect("terminal state");
+            let mut state = attached
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             state.history.clear();
             state.epoch = self.next_epoch.fetch_add(1, Ordering::Relaxed);
             let at = TerminalCursor {

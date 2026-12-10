@@ -40,6 +40,7 @@
     "@goat/source-control-github": "workspace:*",
     "@goat/source-control-gitlab": "workspace:*",
     "@goat/source-control-testing": "workspace:*",
+    "@goat2/client": "workspace:*",
     "@goat2/contracts-rs": "workspace:*",
     "@types/node": "catalog:",
     "graphql": "16.11.0",

@@ -31,6 +31,7 @@ import {
   readSavedInstallPolicySync,
   type FileUpdateStorage,
 } from "./FileUpdateStorage.ts";
+import { createFileFeedSerialStore } from "./feedSerial.ts";
 import {
   detectUpdateEnvironment,
   resolveMacAppBundlePath,
@@ -488,6 +489,7 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
   const updatesDir = join(options.userDataDir, "updates");
   const cacheDir = join(updatesDir, "cache");
   const storage = createFileUpdateStorage(updatesDir, options.appVersion);
+  const feedSerialStore = createFileFeedSerialStore(updatesDir);
   const bundlePath = resolveDesktopBundlePath({
     platform,
     isPackaged: options.isPackaged,
@@ -518,6 +520,9 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
   );
   const channelLocked = !options.isDevChannel && isDesktopUpdateChannelLocked(channelBundleId);
 
+  if (environment.installationReason === "translocated") {
+    options.log?.("updates: running from macOS AppTranslocation; self-update disabled until moved to Applications");
+  }
   const releaseKeyResolution = resolveDesktopReleasePublicKeys({
     isPackaged: options.isPackaged,
     resourcesPath: options.resourcesPath,
@@ -646,6 +651,7 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
     ...(bundlePath !== undefined ? { bundlePath } : {}),
     requireSignature: true,
     requireSignedManifest: options.isPackaged,
+    admitFeedSerial: (params) => feedSerialStore.admitFeedSerial(params),
     trustedPublicKeysPem: releaseKeyResolution.ok ? releaseKeyResolution.keysPem : [],
     ...(releaseKeyResolution.ok ? {} : { trustedPublicKeysError: () => releasePublicKeyError(releaseKeyResolution) }),
     verifyDownloadedArtifact: async (downloadedFile) => {

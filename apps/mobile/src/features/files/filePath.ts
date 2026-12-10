@@ -1,6 +1,6 @@
 import type { FilesystemEntryMetadata } from "@goat/contracts";
+import { expandHomeWithCwd, isHomeRelativePath } from "@goat2/client";
 import { filePreviewDelimiter } from "@goat/shared/delimitedPreview";
-import { resolvePathLinkTarget } from "@goat/shared/fileLinks";
 import { isWorkspaceAudioPreviewPath, isWorkspaceVideoPreviewPath } from "@goat/shared/filePreview";
 import { isAbsolutePath, isWindowsAbsolutePath } from "@goat2/client/path";
 
@@ -39,6 +39,9 @@ export function resolveWorkspaceFilePath(cwd: string, relativePath: string): str
   if (isAbsolutePath(relativePath)) {
     return relativePath;
   }
+  if (isHomeRelativePath(relativePath)) {
+    return expandHomeWithCwd(relativePath, cwd);
+  }
 
   const separator: "/" | "\\" = isWindowsPathStyle(cwd) ? "\\" : "/";
   return joinPath(cwd, relativePath, separator);
@@ -66,10 +69,11 @@ export function resolveFileLinkPath(
   workspaceRoot: string | null | undefined,
   targetPath: string,
 ): string | null {
-  if (targetPath.startsWith("~/") || targetPath.startsWith("~\\")) {
-    if (!workspaceRoot) return null;
-    const expanded = resolvePathLinkTarget(targetPath, workspaceRoot);
-    return isAbsolutePath(expanded) ? expanded : null;
+  if (isHomeRelativePath(targetPath)) {
+    if (targetPath.split(/[\\/]/).includes("..")) {
+      return null;
+    }
+    return expandHomeWithCwd(targetPath, workspaceRoot);
   }
   return isAbsolutePath(targetPath) ? targetPath : normalizeRelativePath(targetPath);
 }
@@ -79,7 +83,7 @@ export function resolveMarkdownFileLinkPath(
   markdownDirectory: string,
   targetPath: string,
 ): string | null {
-  if (targetPath.startsWith("~/") || targetPath.startsWith("~\\")) {
+  if (isHomeRelativePath(targetPath)) {
     return resolveFileLinkPath(workspaceRoot, targetPath);
   }
   return resolveWorkspaceFilePath(markdownDirectory, targetPath);
@@ -90,7 +94,7 @@ export function resolveWorkspaceRelativeFilePath(
   targetPath: string,
 ): string | null {
   const resolved = resolveFileLinkPath(workspaceRoot, targetPath);
-  if (resolved === null) return null;
+  if (resolved === null || isHomeRelativePath(resolved)) return null;
   targetPath = resolved;
   if (!isAbsolutePath(targetPath)) return targetPath;
   if (!workspaceRoot) {
@@ -130,12 +134,17 @@ export function isMarkdownPreviewFile(path: string): boolean {
 }
 
 export function fileBreadcrumbs(projectName: string, relativePath: string): FileBreadcrumb[] {
-  const parts = relativePath.split("/").filter(Boolean);
+  const absolute = isAbsolutePath(relativePath);
+  const windows = absolute && /^[A-Za-z]:[\\/]/.test(relativePath);
+  const separator = windows && relativePath[2] === "\\" ? "\\" : "/";
+  const parts = relativePath.split(windows ? /[\\/]/ : /\//).filter(Boolean);
   return [
     { label: projectName, path: "", kind: "project" },
     ...parts.map((part, index) => ({
       label: part,
-      path: parts.slice(0, index + 1).join("/"),
+      path: windows && index === 0
+        ? part + separator
+        : (absolute && !windows ? "/" : "") + parts.slice(0, index + 1).join(separator),
       kind: index === parts.length - 1 ? ("file" as const) : ("directory" as const),
     })),
   ];
