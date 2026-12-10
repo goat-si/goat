@@ -233,6 +233,7 @@ fn fixture_zip() -> Vec<u8> {
     zip.finish().unwrap().into_inner()
 }
 
+#[cfg(unix)]
 fn leftovers(root: &Path) -> Vec<String> {
     let platform = root.join("linux64");
     std::fs::read_dir(&platform)
