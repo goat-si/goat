@@ -608,7 +608,7 @@ pub fn capability_manifest(applications: &[AdmittedApp], tools: Option<&[&str]>)
                 AdmittedApp::Executable { executable, names } => format!(
                     "    - executable: {} # names: {}",
                     q(executable),
-                    serde_json::Value::from(names.clone()).to_string()
+                    serde_json::Value::from(names.clone())
                 ),
             });
             if tools.contains(&"launch_app") {
