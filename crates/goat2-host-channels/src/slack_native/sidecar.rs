@@ -19,6 +19,9 @@ use super::routing::RoutingConfig;
 use super::token::SecretToken;
 use super::web_api::{ApiCtx, SlackHttp};
 
+/// How long an inbound message waits for the host's commit before it is left un-ACKed. Slack
+/// redelivers an envelope it has not seen ACKed within 3 s, so this is also the longest wait a
+/// connection accepts: a longer configured handoff timeout is cut to it.
 pub const DEFAULT_ACK_TIMEOUT: Duration = Duration::from_millis(2_500);
 const DEFAULT_MAX_ENVELOPE_DEDUP: usize = 1_000;
 
@@ -201,7 +204,9 @@ impl Sidecar {
             limiter: Arc::new(RateLimiter::default()),
             hooks,
             emit_agent_events: options.emit_agent_events,
-            ack_timeout: options.ack_timeout.max(Duration::from_millis(1)),
+            ack_timeout: options
+                .ack_timeout
+                .clamp(Duration::from_millis(1), DEFAULT_ACK_TIMEOUT),
             reconnect: options.reconnect,
             max_dedup: DEFAULT_MAX_ENVELOPE_DEDUP,
             state: Mutex::new(State {
