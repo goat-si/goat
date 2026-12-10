@@ -49,6 +49,13 @@ const questionItem = item("t", "r1", "it-q", T, {
 });
 
 describe("dockRequests", () => {
+  it("does not dock usage-limit recovery as a question", () => {
+    const result = dockRequests([{ requestId: "usage_limit:1:r1", runId: null, itemId: null, kind: "usage_limit", summary: "Rate limited", at: T }], {});
+    expect(result.userInputs).toEqual([]);
+    expect(result.approvals).toEqual([]);
+    expect(result.unloaded.size).toBe(0);
+  });
+
   it("loads a runless goat_ask question by its item and request identities", () => {
     const waiting = item("t", "r1", "item_req_ask", T, { type: "user_input_request", requestId: "req_ask", questions: [{ id: "release", header: "Release", question: "Which release?", options: [{ label: "Hold", description: "Wait" }] }] });
     let state: HostState = { ...emptyState(), threads: { t: emptyThread("t", "s1") } };

@@ -463,7 +463,7 @@ impl DeviceService {
                 operations::boot_device(self.host.http(), &ready.origin, host, &device).await;
             self.set_booting_device(host, &device.id, None);
             let booted_id = boot_res?;
-            if device.platform == DevicePlatform::Android {
+            if !device.physical {
                 let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
                 let records = inner.state.booted_by.get_or_insert_with(Vec::new);
                 records.retain(|r| {
@@ -497,16 +497,35 @@ impl DeviceService {
                 })
                 .cloned()
                 .ok_or_else(|| DeviceError::not_found(host, &booted_id))?;
-            if device.platform == DevicePlatform::Android {
+            if !device.physical {
                 let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-                let records = inner.state.booted_by.get_or_insert_with(Vec::new);
-                records.retain(|r| !(r.host_id == host && r.device_id == booted_id));
-                records.push(DeviceBootRecord {
-                    host_id: host.to_owned(),
-                    device_id: booted_id,
-                    device_name: device.name.clone(),
-                    thread_id: input.thread_id.clone(),
-                });
+                // A simulator keeps GOAT's ownership only while the record written right after the
+                // boot is still there and it is still listed running: a discovery that saw it
+                // stopped pruned that record, and a later boot is the person's. Read under the same
+                // lock as the write, so no discovery lands in between.
+                let still_owned = device.platform == DevicePlatform::Android
+                    || (inner
+                        .state
+                        .booted_by
+                        .as_deref()
+                        .unwrap_or(&[])
+                        .iter()
+                        .any(|r| r.host_id == host && r.device_id == booted_id)
+                        && inner
+                            .state
+                            .devices
+                            .iter()
+                            .any(|d| d.host_id == host && d.id == booted_id && d.booted));
+                if still_owned {
+                    let records = inner.state.booted_by.get_or_insert_with(Vec::new);
+                    records.retain(|r| !(r.host_id == host && r.device_id == booted_id));
+                    records.push(DeviceBootRecord {
+                        host_id: host.to_owned(),
+                        device_id: booted_id,
+                        device_name: device.name.clone(),
+                        thread_id: input.thread_id.clone(),
+                    });
+                }
             }
             if device.platform == DevicePlatform::Android && !device.physical {
                 self.record_android_avd_alias(host, &pre_boot_id, &device.id);
@@ -627,9 +646,9 @@ impl DeviceService {
     /// Shutdown half of `device.close({ shutdown: true })`, run under `close_lock` before the
     /// closing sessions are dropped, so a failed shutdown leaves them open for a retry.
     ///
-    /// The closing thread may stop an emulator a person started (`emulator -avd`) only while it
-    /// is that emulator's only holder; a device shared with another thread keeps the existing
-    /// rule (simulators and GOAT-booted emulators only), and a physical device is always refused
+    /// The closing thread may stop a simulator or emulator a person started only while it is
+    /// the device's only holder; a device shared with another thread must be GOAT-booted, and
+    /// a physical device is always refused
     /// by `prepare_shutdown_device`. Devices being stopped sit in `shutdown_gate` until the
     /// shutdown ends and session admission refuses them, so no thread can open one between the
     /// holder check and the shutdown; a holder that registered before the gate closed makes the

@@ -1,6 +1,7 @@
 //! GOAT 2 Claude driver: drives the `claude` CLI over its stream-json control protocol and
 //! implements `goat2-engine-api`. Behaviour is lifted from GOAT v1's `ClaudeAdapterV2`; see each
 //! module's header for the v1 sources and `docs/PROVENANCE.md`.
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
 pub mod auth;
 pub mod capabilities;

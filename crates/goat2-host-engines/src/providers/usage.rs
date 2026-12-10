@@ -163,8 +163,12 @@ impl Providers {
     ) {
         usage.status_detail = sanitize_usage_status_detail(usage.status_detail);
         usage.account_id = None;
-        usage.windows.clear();
-        usage.status = Some(goat2_contracts::ProviderUsageStatus::Unavailable);
+        if usage.windows.is_empty() {
+            usage.status = Some(goat2_contracts::ProviderUsageStatus::Unavailable);
+        } else if usage.status == Some(goat2_contracts::ProviderUsageStatus::Stale) {
+            usage.status = None;
+            usage.status_detail = None;
+        }
         if session_instance != Some(&usage.provider_instance_id) {
             tracing::debug!(
                 "routed usage for another provider instance than the session's dropped"

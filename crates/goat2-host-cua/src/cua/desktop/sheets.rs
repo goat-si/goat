@@ -14,9 +14,17 @@ use super::tree_text::{JS_S, Listed, number, spans_lines};
 use super::windows::WindowEntry;
 
 const SHEET_IDS: [&str; 2] = ["PathTextField", "GoToWindow"];
+#[allow(
+    clippy::expect_used,
+    reason = "literal pattern; literal_pattern_tests forces it to compile"
+)]
 static LINE_HEAD: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(r"^[{JS_S}]*(?:- )?\[([0-9]+)\] ([A-Za-z0-9_]+)")).expect("valid regex")
 });
+#[allow(
+    clippy::expect_used,
+    reason = "literal pattern; literal_pattern_tests forces it to compile"
+)]
 static TREE_ID: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
         r"^[{JS_S}]\[id=(PathTextField|GoToWindow)[{JS_S}\]]"
@@ -60,7 +68,7 @@ fn sheet_lines(markdown: &str) -> (Vec<String>, HashMap<usize, Vec<LineAt>>) {
             .or_default()
             .push(LineAt {
                 line,
-                rest_at: head.get(0).expect("match").end(),
+                rest_at: head.get_match().end(),
                 role: role.as_str().to_owned(),
             });
     }
@@ -123,7 +131,7 @@ fn tree_id_of(
 }
 
 fn quote(text: &str) -> String {
-    serde_json::to_string(text).expect("string serializes")
+    serde_json::Value::from(text).to_string()
 }
 
 /// Names Go to Folder's path field and sheet by their ids when the driver labels them with their
@@ -289,4 +297,13 @@ pub fn pick_opened_sheet<'a>(
         None
     };
     (opened, pick)
+}
+
+#[cfg(test)]
+mod literal_pattern_tests {
+    #[test]
+    fn literal_patterns_compile() {
+        std::sync::LazyLock::force(&super::LINE_HEAD);
+        std::sync::LazyLock::force(&super::TREE_ID);
+    }
 }

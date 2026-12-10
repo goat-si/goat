@@ -1,4 +1,4 @@
-import { classifyLocalDropPath } from "@goat2/client";
+import { classifyLocalDropPath, isMacOsEphemeralDragTempPath } from "@goat2/client";
 import { webT } from "../../../../i18n/index.ts";
 import { getDesktopPathForFile } from "../../../../desktop/useDesktopBridges.ts";
 import { createMentionChipAttrs, type ComposerChipInsertion } from "./composerChipNodes.tsx";
@@ -15,10 +15,14 @@ function isMediaDropFile(file: Pick<File, "name" | "type">): boolean {
   return /\.(?:png|jpe?g|gif|webp|heic|heif|svg|dng|mp3|wav|m4a|ogg|flac)$/i.test(file.name);
 }
 
-/** GOAT 1 folderDrop.ts:53-59: an unavailable native path must not become a guessed name. */
+/**
+ * GOAT 1 folderDrop.ts:53-59: an unavailable native path must not become a guessed name. A macOS
+ * drag/paste temp folder (`TemporaryItems/NSIRD_*`) disappears after the transfer, so it never becomes a chip.
+ */
 export function droppedFolderChip(folder: File): ComposerChipInsertion | null {
   const path = getDesktopPathForFile(folder);
-  return path === null ? null : { type: "composer-mention", attrs: createMentionChipAttrs(path, "directory") };
+  if (path === null || isMacOsEphemeralDragTempPath(path)) return null;
+  return { type: "composer-mention", attrs: createMentionChipAttrs(path, "directory") };
 }
 
 export function notifyFileAttachmentsUnavailable(reason?: string | null): void {
@@ -81,10 +85,11 @@ export function addComposerFolders({
   for (const folder of folders) {
     const chip = droppedFolderChip(folder);
     if (!chip) {
+      const path = getDesktopPathForFile(folder);
       toastManager.add({
         type: "error",
         title: webT("composer.folderPathFailed", { name: folder.name }),
-        description: webT("composer.folderPathHint"),
+        description: webT(path !== null && isMacOsEphemeralDragTempPath(path) ? "composer.folderEphemeralHint" : "composer.folderPathHint"),
       });
     } else if (!editor) {
       toastManager.add({
