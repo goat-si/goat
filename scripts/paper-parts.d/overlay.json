@@ -210,12 +210,6 @@
   "replace": "\"var(--goat2-muted, #5D5D5D)\""
  },
  {
-  "part": "RailActivity",
-  "find": "\"#5D5D5D\"",
-  "nth": 0,
-  "replace": "\"var(--goat2-muted, #5D5D5D)\""
- },
- {
   "part": "RailInbox",
   "find": "\"#5D5D5D\"",
   "nth": 0,

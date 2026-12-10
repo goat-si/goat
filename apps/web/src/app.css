@@ -259,8 +259,6 @@ code, pre, kbd, samp { font-family: var(--font-mono, "SF Mono", "SFMono-Regular"
 [data-active="false"] { background-color: transparent !important; box-shadow: none !important; }
 [data-selected="true"]:not(mark) { background-color: var(--goat2-selected-strong) !important; box-shadow: var(--goat2-selected-shadow) !important; }
 [role="button"]:not([aria-disabled="true"]) { cursor: default; }
-[data-planned] { cursor: default; }
-[data-planned] svg { opacity: 0.55; }
 [data-spin] { animation: goat2-spin 0.9s linear infinite; transform-origin: 50% 50%; }
 @keyframes goat2-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { [data-spin] { animation: none; } }
@@ -286,11 +284,11 @@ html[data-reduced-motion="true"] *::after {
   [data-desktop] [data-right-panel-tabbar] > * { -webkit-app-region: initial; }
 }
 [data-desktop] [data-topbar] [role="button"], [data-desktop] [data-topbar] [role="tab"], [data-desktop] [data-topbar] button, [data-desktop] [data-topbar] a, [data-desktop] [data-topbar] input,
-[data-desktop] [data-topbar] [data-planned], [data-desktop] [data-topbar] [data-no-drag],
+[data-desktop] [data-topbar] [data-no-drag],
 [data-desktop] [data-topbar-left-drag] [role="button"], [data-desktop] [data-topbar-left-drag] button, [data-desktop] [data-topbar-left-drag] a, [data-desktop] [data-topbar-left-drag] input,
-[data-desktop] [data-topbar-left-drag] [data-planned], [data-desktop] [data-topbar-left-drag] [data-no-drag],
+[data-desktop] [data-topbar-left-drag] [data-no-drag],
 [data-desktop] [data-thread-titlebar-controls] [role="button"], [data-desktop] [data-thread-titlebar-controls] button, [data-desktop] [data-thread-titlebar-controls] a,
-[data-desktop] [data-thread-titlebar-controls] input, [data-desktop] [data-thread-titlebar-controls] [data-planned], [data-desktop] [data-thread-titlebar-controls] [data-no-drag] { -webkit-app-region: no-drag; }
+[data-desktop] [data-thread-titlebar-controls] input, [data-desktop] [data-thread-titlebar-controls] [data-no-drag] { -webkit-app-region: no-drag; }
 /* P3-W: the right panel's tab row sits in the title bar and moves the window too (v1 RightPanelTabs.tsx drag-region,
    which keys off v1's desktopBridge that GOAT 2's shell does not set). Tabs, buttons and an overflowing tab list stay
    clickable and scrollable (v1 makes the scroll area no-drag only while it overflows). */

@@ -14,7 +14,7 @@ import { botRows, type BotRowData } from "../host/store.ts";
 import { BotChatTabs } from "../bot-home/BotChatTabs.tsx";
 import { activeBotChat, rememberBotChat, useRememberedBotChat } from "../bot-home/botChatTabs.ts";
 import { botNavigationIds, stepBotId } from "../ui-state/botNavigation.ts";
-import { hiddenProps } from "../planned/Planned.tsx";
+import { hiddenProps } from "../ui-state/hiddenControl.ts";
 import { addToRail, moveRailItem, removeFromRail, resetRailPrefs, setRailItemShown, useUi, type UiState, type UiStore } from "../ui-state/uiState.ts";
 import { useResponsiveSidebar } from "../ui-state/useNarrowViewport.ts";
 import { bindUiHistory } from "../ui-state/history.ts";

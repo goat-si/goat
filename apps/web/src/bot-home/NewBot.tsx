@@ -7,7 +7,7 @@ import { COLORS, resolveFaceColorKey, SHAPES } from "@goat2/bot-face";
 import type { BotFace as Face } from "@goat2/contracts-rs";
 import { V1BotFaceAt } from "@v1/surfaces";
 import * as P from "../paper/parts.tsx";
-import { hiddenProps } from "../planned/Planned.tsx";
+import { hiddenProps } from "../ui-state/hiddenControl.ts";
 import { useClient } from "../host/HostProvider.tsx";
 import { useProviderEntries, useProvidersRefused } from "../providers/context.tsx";
 import { ModelChip, selectionToSend, startableSelection, type Selection } from "../providers/ModelChip.tsx";

@@ -1,21 +1,16 @@
 // Seam (lane P3-F): replaces v1 apps/web/src/components/files/OfficeFilePreview.tsx @916b5cc. v1 renders Word,
-// Excel and PowerPoint files with @betteroffice/* in a worker; those viewers are a later P3-F slice, so the panel
-// says office preview is planned (structure/60_planned.md `files-office`) instead of showing a fake page.
+// Excel and PowerPoint files with @betteroffice/* in a worker; GOAT 2 has not lifted those viewers, so the panel
+// shows the same "no preview" state as any other format without a viewer and the subheader's Save button opens it
+// elsewhere.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
 import type { OfficePreviewKind } from "@goat/shared/filePreview";
-import { Planned } from "../../../../planned/Planned.tsx";
-import { PLANNED } from "../../../../planned/registry.ts";
+import { NoFilePreview } from "./NoFilePreview.tsx";
 
-export function OfficeFilePreview(_props: {
+export function OfficeFilePreview(props: {
   readonly src: string;
   readonly name: string;
   readonly kind: OfficePreviewKind;
   readonly sizeBytes?: number;
 }) {
-  return (
-    <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 px-6 text-center">
-      <Planned id="files-office" />
-      <p className="max-w-xs text-muted-foreground text-sm">{PLANNED["files-office"].what}</p>
-    </div>
-  );
+  return <NoFilePreview name={props.name} />;
 }

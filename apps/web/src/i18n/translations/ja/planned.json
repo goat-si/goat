@@ -1,8 +1,0 @@
-{
-  "planned.activity": "各ボットの活動をフィードで表示",
-  "planned.aria": "予定: {what}",
-  "planned.files-archive": "zip アーカイブと SQLite ファイルの内容をリストする",
-  "planned.files-office": "Word、Excel、PowerPoint ファイルをプレビューする",
-  "planned.tooltip": "{what} · まだ利用できません",
-  "planned.undecided": "未定"
-}

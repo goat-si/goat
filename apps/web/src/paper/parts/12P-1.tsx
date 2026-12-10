@@ -3,7 +3,7 @@
 import type { ReactNode } from "react";
 
 // @paper-parts-body
-// @paper-parts-segment 58
+// @paper-parts-segment 57
 /** 12P-1 0.0.1.1.1.0.0.0.4 */
 export function SentMessage({ text, face, status, actions }: { text: ReactNode; face: ReactNode; status: ReactNode; actions: ReactNode }) {
   return (

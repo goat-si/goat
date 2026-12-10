@@ -4,7 +4,7 @@ import type { ReactNode } from "react";
 import type { El } from "../parts.tsx";
 
 // @paper-parts-body
-// @paper-parts-segment 60
+// @paper-parts-segment 59
 /** 2PU-1 0.0 */
 export function NewBotBackdrop({ children, root }: { children: ReactNode; root: El }) {
   return (
@@ -14,7 +14,7 @@ export function NewBotBackdrop({ children, root }: { children: ReactNode; root: 
   );
 }
 
-// @paper-parts-segment 61
+// @paper-parts-segment 60
 /** 2PU-1 0.0.0 */
 export function NewBotDialog({ preview, shuffle, upload, close, nameInput, purposeInput, modelPicker, shapes, colors, cancel, create, error }: { preview: ReactNode; shuffle: El; upload: El; close: El; nameInput: ReactNode; purposeInput: ReactNode; modelPicker?: ReactNode; shapes: ReactNode; colors: ReactNode; cancel: El; create: El; error: ReactNode }) {
   return (
@@ -103,7 +103,7 @@ export function NewBotDialog({ preview, shuffle, upload, close, nameInput, purpo
   );
 }
 
-// @paper-parts-segment 62
+// @paper-parts-segment 61
 /** 2PU-1 0.0.0.3.1 */
 export function ShapeGrid({ children }: { children: ReactNode }) {
   return (
@@ -113,7 +113,7 @@ export function ShapeGrid({ children }: { children: ReactNode }) {
   );
 }
 
-// @paper-parts-segment 63
+// @paper-parts-segment 62
 /** 2PU-1 0.0.0.3.1.0 */
 export function ShapeOption({ face, root }: { face: ReactNode; root: El }) {
   return (
@@ -123,7 +123,7 @@ export function ShapeOption({ face, root }: { face: ReactNode; root: El }) {
   );
 }
 
-// @paper-parts-segment 64
+// @paper-parts-segment 63
 /** 2PU-1 0.0.0.3.1.1 */
 export function ShapeOptionSelected({ face, root }: { face: ReactNode; root: El }) {
   return (
@@ -133,7 +133,7 @@ export function ShapeOptionSelected({ face, root }: { face: ReactNode; root: El 
   );
 }
 
-// @paper-parts-segment 65
+// @paper-parts-segment 64
 /** 2PU-1 0.0.0.4.1 */
 export function ColorRow({ children }: { children: ReactNode }) {
   return (
@@ -143,7 +143,7 @@ export function ColorRow({ children }: { children: ReactNode }) {
   );
 }
 
-// @paper-parts-segment 66
+// @paper-parts-segment 65
 /** 2PU-1 0.0.0.4.1.0 */
 export function ColorOption({ swatch, root }: { swatch: ReactNode; root: El }) {
   return (
@@ -153,7 +153,7 @@ export function ColorOption({ swatch, root }: { swatch: ReactNode; root: El }) {
   );
 }
 
-// @paper-parts-segment 67
+// @paper-parts-segment 66
 /** 2PU-1 0.0.0.4.1.8 */
 export function ColorOptionSelected({ swatch, root }: { swatch: ReactNode; root: El }) {
   return (

@@ -4,7 +4,6 @@ import * as P from "../paper/parts.tsx";
 import { RailArtifacts } from "../artifacts/RailArtifacts.tsx";
 import { ArtifactsIcon } from "../artifacts/ArtifactIcons.tsx";
 import { type BotRowData } from "../host/store.ts";
-import { plannedProps } from "../planned/Planned.tsx";
 import { useUi } from "../ui-state/uiState.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { cardNeedsYouCount } from "../requests/needsYouCount.ts";
@@ -46,17 +45,6 @@ export function useRailDestinationMeta({ artifactsAvailable, inbox, locale, setU
     onOpen: () => void;
     renderRailItem: (trigger: P.El) => ReactNode;
   }> = {
-    activity: {
-      label: webTForLocale("nav.activity", undefined, locale),
-      live: false,
-      icon: (
-        <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-        </svg>
-      ),
-      onOpen: () => {},
-      renderRailItem: (trigger) => <P.RailActivity key="activity" button={railTrigger(plannedProps("activity"), trigger)} />,
-    },
     decisions: {
       label: webTForLocale("nav.inbox", undefined, locale),
       ...(inbox.count > 0 ? { tooltip: webTForLocale("nav.inboxWaitingTitle", { count: inbox.count }, locale) } : {}),

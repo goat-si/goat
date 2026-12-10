@@ -1,5 +1,5 @@
 // The typed boundary of @v1/hint-tooltip, the one seam component GOAT 2 code may import outside @v1/surfaces: GOAT 2
-// files that seam code itself imports (providers/ui.tsx, providers/ModelChip.tsx, planned/Planned.tsx) cannot import
+// files that seam code itself imports (providers/ui.tsx, providers/ModelChip.tsx) cannot import
 // the surfaces barrel without an import cycle through it. GOAT 2's tsconfig resolves @v1/hint-tooltip here, vite and
 // tsconfig.v1.paths.json to HintTooltip.tsx, which implements these declarations. Declarations only.
 import type { ComponentType, ReactElement, ReactNode } from "react";

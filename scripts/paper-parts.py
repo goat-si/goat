@@ -280,7 +280,6 @@ P("RailMainBot", B, RAIL + ".0", "#0D0D0D", "face: ReactNode; badge: ReactNode; 
 P("RailBadge", B, RAIL + ".0.1", "8.5px", "count: ReactNode", texts={"2": "{count}"})
 P("RailHome", B, RAIL + ".1", "M15 21v-8", "button: object", attrs={"": "{...button}"})
 P("RailMore", B, RAIL + ".2", 'cx="19"', "button: object", attrs={"": "{...button}"})
-P("RailActivity", B, RAIL + ".4", "M22 12h-2.48", "button: object", attrs={"": "{...button}"})
 P("RailInbox", B, RAIL + ".5", "22 12 16 12", "button: object", drop=["1"], attrs={"": "{...button}"})
 P("RailUsage", B, RAIL + ".6", "M5 21v-6", "button: object", attrs={"": "{...button}"})
 P("RailPulls", B, RAIL + ".7", "M13 6h3", "button: object", attrs={"": "{...button}"})

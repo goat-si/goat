@@ -23,4 +23,16 @@ describe("rail Pull Requests destination", () => {
     expect(html).not.toContain("aria-disabled");
     expect(html).toContain('aria-label="Pull requests"');
   });
+
+  // The bots' Activity feed is not built (Part 10): the rail and the More popover offer no Activity destination.
+  it("offers no Activity destination", () => {
+    const meta = useRailDestinationMeta({
+      artifactsAvailable: false,
+      inbox: { count: 0 } as never,
+      locale: "en" as never,
+      setUi: vi.fn(),
+      ui: { mode: "threads" } as never,
+    } as Parameters<typeof useRailDestinationMeta>[0]);
+    expect(Object.keys(meta)).not.toContain("activity");
+  });
 });

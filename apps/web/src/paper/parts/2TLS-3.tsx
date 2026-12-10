@@ -3,7 +3,7 @@
 import type { El } from "../parts.tsx";
 
 // @paper-parts-body
-// @paper-parts-segment 45
+// @paper-parts-segment 44
 /** 2TLS-3 0.0.1.1.2.1.2.3 */
 export function ComposerSend({ button }: { button: El }) {
   return (

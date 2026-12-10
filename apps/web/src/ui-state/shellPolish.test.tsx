@@ -350,10 +350,9 @@ describe("G23 Item C: narrow-window (< 768px) auto-collapse + overlay drawer", (
 });
 
 describe("G23 Item D: railPrefs + unified RailMorePopover", () => {
-  it("hides disabled Planned destinations and Fleet (now inside Settings) by default, keeps live + memory shown, and supports forge pullRequests context", () => {
+  it("hides Routines and Fleet (now inside Settings) by default, offers no Activity destination until Part 10 builds it, keeps live + memory shown, and supports forge pullRequests context", () => {
     const store = new UiStore({}, "goat2-test-rail-defaults");
     expect(resolveGoat2RailDestinations(store.get().railPrefs)).toEqual([
-      { id: "activity", shown: false },
       { id: "decisions", shown: true },
       { id: "usage", shown: true },
       { id: "pullRequests", shown: false },
@@ -366,7 +365,6 @@ describe("G23 Item D: railPrefs + unified RailMorePopover", () => {
 
     // When forge is enabled, pullRequests defaults to shown without marking the rail customized.
     expect(resolveGoat2RailDestinations(store.get().railPrefs, { pullRequestsSupported: true })).toEqual([
-      { id: "activity", shown: false },
       { id: "decisions", shown: true },
       { id: "usage", shown: true },
       { id: "pullRequests", shown: true },
@@ -396,7 +394,6 @@ describe("G23 Item D: railPrefs + unified RailMorePopover", () => {
   it("supports show/hide, reorder up/down, reset via UiStore, and bot pin/unpin", () => {
     const store = new UiStore({}, "goat2-test-rail-prefs");
     expect(resolveGoat2RailDestinations(store.get().railPrefs).map((d) => d.id)).toEqual([
-      "activity",
       "decisions",
       "usage",
       "pullRequests",
@@ -420,7 +417,6 @@ describe("G23 Item D: railPrefs + unified RailMorePopover", () => {
     store.set((s) => moveRailItem(s, "fleet", -1));
     store.set((s) => moveRailItem(s, "fleet", -1));
     expect(resolveGoat2RailDestinations(store.get().railPrefs).map((d) => d.id)).toEqual([
-      "activity",
       "decisions",
       "usage",
       "pullRequests",
@@ -433,7 +429,6 @@ describe("G23 Item D: railPrefs + unified RailMorePopover", () => {
     // Persisted reload keeps exact railPrefs
     const reloaded = new UiStore({}, "goat2-test-rail-prefs");
     expect(resolveGoat2RailDestinations(reloaded.get().railPrefs).map((d) => [d.id, d.shown])).toEqual([
-      ["activity", false],
       ["decisions", false],
       ["usage", false],
       ["pullRequests", false],
@@ -443,11 +438,10 @@ describe("G23 Item D: railPrefs + unified RailMorePopover", () => {
       ["artifacts", false],
     ]);
 
-    // Reset restores defaults (live + memory shown; disabled Planned & Fleet hidden)
+    // Reset restores defaults (live + memory shown; Routines & Fleet hidden)
     store.set(() => resetRailPrefs());
     expect(isGoat2RailCustomized(store.get().railPrefs)).toBe(false);
     expect(resolveGoat2RailDestinations(store.get().railPrefs).map((d) => [d.id, d.shown])).toEqual([
-      ["activity", false],
       ["decisions", true],
       ["usage", true],
       ["pullRequests", false],
@@ -498,7 +492,7 @@ describe("G23 Item D: railPrefs + unified RailMorePopover", () => {
               onPinBot,
               onUnpinBot,
               destinations: [
-                { id: "activity", label: "Activity", shown: true, live: false, icon: createElement("span"), onOpen: () => {} },
+                { id: "memory", label: "Memory", shown: true, live: true, icon: createElement("span"), onOpen: () => {} },
                 { id: "decisions", label: "Inbox", shown: false, live: true, badgeCount: 3, icon: createElement("span"), onOpen: onOpenInbox },
                 { id: "usage", label: "Usage", shown: false, live: false, icon: createElement("span"), onOpen: () => {} },
                 { id: "fleet", label: "Fleet", shown: true, live: true, icon: createElement("span"), onOpen: () => {} },
@@ -566,7 +560,7 @@ describe("G23 Item D: railPrefs + unified RailMorePopover", () => {
     act(() => document.body.querySelector<HTMLButtonElement>('[data-rail-move-up="fleet"]')!.click());
     expect(onMoveDestination).toHaveBeenCalledWith("fleet", -1);
 
-    expect(document.body.querySelector<HTMLButtonElement>('[data-rail-move-up="activity"]')?.disabled).toBe(true);
+    expect(document.body.querySelector<HTMLButtonElement>('[data-rail-move-up="memory"]')?.disabled).toBe(true);
 
     act(() => document.body.querySelector<HTMLButtonElement>("[data-rail-reset]")!.click());
     expect(onResetDestinations).toHaveBeenCalledTimes(1);
