@@ -29,7 +29,7 @@ pub(crate) fn is_record(value: &serde_json::Value) -> bool {
     value.is_object()
 }
 
-/// apps/engine-helper/src/usageLimitsCommon.ts:32: decode a response already bounded by runtime HTTP.
+/// apps/engine-helper/src/usageLimitsCommon.ts:30: decode a response already bounded by runtime HTTP.
 /// Callers must also set Request::max_bytes before receiving, so oversized bodies never accumulate.
 pub(crate) fn read_bounded_json(
     body: &[u8],

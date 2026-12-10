@@ -1,7 +1,7 @@
 //! Screen approval detection, ported from apps/engine-helper/src/screenApproval.ts.
 use serde_json::Value;
 
-/// apps/engine-helper/src/screenApproval.ts:10: remove controls and bound approval labels.
+/// apps/engine-helper/src/screenApproval.ts:9: remove controls and bound approval labels.
 pub(crate) fn sanitize_approval_part(text: &str) -> String {
     let clean: String = text
         .chars()
@@ -21,7 +21,7 @@ pub(crate) fn sanitize_approval_part(text: &str) -> String {
         .collect();
     format!("{prefix}...")
 }
-/// apps/engine-helper/src/screenApproval.ts:29: recognize GOAT's own tool namespace.
+/// apps/engine-helper/src/screenApproval.ts:28: recognize GOAT's own tool namespace.
 pub(crate) fn extract_goat_tool_name<'a>(
     raw: &'a str,
     goat_server: Option<&str>,
@@ -60,7 +60,7 @@ pub(crate) fn extract_goat_tool_name<'a>(
     }
     None
 }
-/// apps/engine-helper/src/screenApproval.ts:81: unwrap GOAT call envelopes, bounded to eight levels.
+/// apps/engine-helper/src/screenApproval.ts:72: unwrap GOAT call envelopes, bounded to eight levels.
 pub(crate) fn extract_goat_call_target(input: &Value) -> Option<String> {
     fn inner(input: &Value, depth: usize) -> Option<String> {
         if depth > 8 {
@@ -93,17 +93,17 @@ pub(crate) fn extract_goat_call_target(input: &Value) -> Option<String> {
     }
     inner(input, 0)
 }
-/// apps/engine-helper/src/screenApproval.ts:115: exact screen route matching.
+/// apps/engine-helper/src/screenApproval.ts:101: exact screen route matching.
 pub(crate) fn is_screen_target_path(target: &str) -> bool {
     matches!(target.trim(), "screen.run" | "goat_screen_run")
 }
-/// apps/engine-helper/src/screenApproval.ts:121: screen request classification.
+/// apps/engine-helper/src/screenApproval.ts:107: screen request classification.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum GoatScreenCallKind {
     Direct,
     GoatCall,
 }
-/// apps/engine-helper/src/screenApproval.ts:123: identify direct or dispatched screen calls.
+/// apps/engine-helper/src/screenApproval.ts:109: identify direct or dispatched screen calls.
 pub(crate) fn detect_goat_screen_call(
     candidates: &[&str],
     inputs: &[Value],
@@ -129,7 +129,7 @@ pub(crate) fn detect_goat_screen_call(
     }
     None
 }
-/// apps/engine-helper/src/screenApproval.ts:169: never cache approval for GOAT runners.
+/// apps/engine-helper/src/screenApproval.ts:149: never cache approval for GOAT runners.
 pub(crate) fn is_non_cacheable_goat_approval(candidates: &[&str], server: Option<&str>) -> bool {
     candidates
         .iter()
@@ -140,7 +140,7 @@ pub(crate) fn is_non_cacheable_goat_approval(candidates: &[&str], server: Option
                 .any(|known| tool.eq_ignore_ascii_case(known))
         })
 }
-/// apps/engine-helper/src/screenApproval.ts:185: fixed approval copy without raw tool inputs.
+/// apps/engine-helper/src/screenApproval.ts:170: fixed approval copy without raw tool inputs.
 pub(crate) fn format_goat_screen_approval(kind: GoatScreenCallKind, call_id: &str) -> Value {
     let tool = match kind {
         GoatScreenCallKind::Direct => "goat.goat_screen_run",

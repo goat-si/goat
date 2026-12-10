@@ -5,13 +5,13 @@ use serde_json::{Value, json};
 pub(crate) const MAX_TOOL_IMAGES: usize = 8;
 const MAX_IMAGE_BASE64: usize = (10 * 1024 * 1024usize).div_ceil(3) * 4;
 const MAX_ROW_BASE64: usize = (32 * 1024 * 1024usize).div_ceil(3) * 4;
-/// apps/engine-helper/src/toolImages.ts:13: image bytes and sniffed raster type.
+/// apps/engine-helper/src/toolImages.ts:11: image bytes and sniffed raster type.
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct ToolImageBlock {
     pub mime_type: &'static str,
     pub data: String,
 }
-/// apps/engine-helper/src/toolImages.ts:32: validate base64 and determine type by magic bytes.
+/// apps/engine-helper/src/toolImages.ts:30: validate base64 and determine type by magic bytes.
 pub(crate) fn image_block_from_base64(value: &str) -> Option<ToolImageBlock> {
     let data = if value
         .get(..5)
@@ -68,7 +68,7 @@ pub(crate) fn image_block_from_base64(value: &str) -> Option<ToolImageBlock> {
         data: data.to_owned(),
     })
 }
-/// apps/engine-helper/src/toolImages.ts:46: cap count and combined encoded size.
+/// apps/engine-helper/src/toolImages.ts:42: cap count and combined encoded size.
 pub(crate) fn bounded_image_blocks<'a>(
     values: impl IntoIterator<Item = &'a str>,
     max_chars: usize,
@@ -89,7 +89,7 @@ pub(crate) fn bounded_image_blocks<'a>(
     }
     images
 }
-/// apps/engine-helper/src/toolImages.ts:63: append image blocks after text.
+/// apps/engine-helper/src/toolImages.ts:57: append image blocks after text.
 pub(crate) fn with_tool_images(text: Option<&str>, images: &[ToolImageBlock]) -> Option<Value> {
     if images.is_empty() {
         return text.map(|s| json!(s));

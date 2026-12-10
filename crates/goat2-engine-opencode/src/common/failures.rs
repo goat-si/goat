@@ -10,7 +10,7 @@ pub(crate) enum FailureCategory {
     Billing,
     ModelNotFound,
 }
-/// apps/engine-helper/src/failures.ts:61: fields used only for classification.
+/// apps/engine-helper/src/failures.ts:53: fields used only for classification.
 #[derive(Default)]
 pub(crate) struct FailureSignal<'a> {
     pub status: Option<u16>,
@@ -30,7 +30,7 @@ fn patterns() -> &'static [Regex; 4] {
         p.map(|p| Regex::new(&format!(r"(?i)(?:^|[\s,;:!?(])(?:{p})(?:$|[\s,;:!?)]|\.(?:\s|$))")).unwrap_or_else(|_| unreachable!("fixed regex")))
     })
 }
-/// apps/engine-helper/src/failures.ts:61: classify bounded text without returning it.
+/// apps/engine-helper/src/failures.ts:53: classify bounded text without returning it.
 pub(crate) fn failure_category(signal: &FailureSignal<'_>) -> Option<FailureCategory> {
     let text: String = String::from_utf16_lossy(
         &signal
@@ -71,7 +71,7 @@ pub(crate) fn failure_category(signal: &FailureSignal<'_>) -> Option<FailureCate
     }
     None
 }
-/// apps/engine-helper/src/failures.ts:76: fixed user-facing failure text.
+/// apps/engine-helper/src/failures.ts:67: fixed user-facing failure text.
 pub(crate) fn safe_failure(
     engine: &str,
     category: FailureCategory,
