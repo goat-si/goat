@@ -26,7 +26,9 @@
 //!
 //! Settings (host environment, read at each check): `GOAT2_AGENT_MEMORY_MAX` (unset: `80%` of physical
 //! RAM; `off` disables; else `<n>[K|M|G|T]` or `1%`..`100%`) and `GOAT2_AGENT_MEMORY_HIGH` (unset: `70%`
-//! when the maximum is the default, none when the maximum is set; `off`: none). The limits apply to
+//! when the maximum is the default, none when the maximum is set; `off`: none). A byte size below
+//! 64M is refused (no agent starts in it). A value that is not a usable size leaves agents without a
+//! limit and the state [LimitState::Unavailable] with the reason, never "off". The limits apply to
 //! each agent on its own; they are a safety net against one runaway, not a budget for all agents
 //! together, and not a security boundary (the scope is delegated to the user's own manager).
 
@@ -65,8 +67,8 @@ pub enum LimitState {
     Available,
     /// Turned off by a setting, or not wanted here (a host inside an agent scope).
     Disabled,
-    /// Wanted, but this machine cannot do it now (no cgroup v2, user bus or memory controller, or
-    /// the manager refused or did not answer).
+    /// Wanted, but this host cannot do it now (no cgroup v2, user bus or memory controller, the
+    /// manager refused or did not answer, or the setting is not a usable size).
     Unavailable,
     /// Not Linux.
     Unsupported,
@@ -278,6 +280,8 @@ mod policy {
     pub(super) const DEFAULT_MAX: &str = "80%";
     pub(super) const DEFAULT_HIGH: &str = "70%";
     pub(super) const UNIT_PREFIX: &str = "goat2-agent-";
+    /// The smallest byte budget accepted: below it an agent is OOM-killed or throttled at start.
+    pub(super) const MIN_BYTES: u64 = 64 << 20;
 
     /// A systemd memory size: bytes, or a share of physical RAM in units of 0.01 %.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -315,6 +319,17 @@ mod policy {
             Ok(Self::Bytes(bytes))
         }
 
+        /// [Self::parse] for a setting: a byte size must be at least [MIN_BYTES].
+        fn parse_budget(text: &str) -> Result<Self, String> {
+            match Self::parse(text)? {
+                Self::Bytes(bytes) if bytes < MIN_BYTES => Err(format!(
+                    "{:?} is below the 64M an agent needs to start (use e.g. 80% or 16G)",
+                    text.trim()
+                )),
+                size => Ok(size),
+            }
+        }
+
         /// The `StartTransientUnit` property for `name` (`MemoryMax`, `MemoryHigh`): `t` bytes, or the
         /// `...Scale` form systemd uses for percentages (`u32::MAX` is 100 %).
         pub(super) fn property(self, name: &str) -> [String; 3] {
@@ -350,7 +365,7 @@ mod policy {
     }
 
     /// The settings from `GOAT2_AGENT_MEMORY_MAX` and `GOAT2_AGENT_MEMORY_HIGH`. `Ok(None)`: turned off.
-    /// `Err`: a value that is not a size (limits stay off; the reason says which).
+    /// `Err`: a value that is not a usable size (agents get no limit; the reason says which).
     pub(super) fn config(max: Option<&str>, high: Option<&str>) -> Result<Option<Config>, String> {
         let max_set = max.is_some_and(|m| !m.trim().is_empty());
         let max_text = if max_set {
@@ -361,7 +376,8 @@ mod policy {
         if is_off(max_text) {
             return Ok(None);
         }
-        let max = Size::parse(max_text).map_err(|e| format!("GOAT2_AGENT_MEMORY_MAX: {e}"))?;
+        let max =
+            Size::parse_budget(max_text).map_err(|e| format!("GOAT2_AGENT_MEMORY_MAX: {e}"))?;
         let high_text = match high.map(str::trim).filter(|h| !h.is_empty()) {
             Some(text) if is_off(text) => None,
             Some(text) => Some(text),
@@ -370,7 +386,7 @@ mod policy {
         };
         let high = match high_text {
             Some(text) => Some((
-                Size::parse(text).map_err(|e| format!("GOAT2_AGENT_MEMORY_HIGH: {e}"))?,
+                Size::parse_budget(text).map_err(|e| format!("GOAT2_AGENT_MEMORY_HIGH: {e}"))?,
                 text.to_owned(),
             )),
             None => None,
@@ -753,7 +769,9 @@ mod imp {
                 Ok(None) => {
                     return Self::off(LimitState::Disabled, "GOAT2_AGENT_MEMORY_MAX is off", None);
                 }
-                Err(reason) => return Self::off(LimitState::Disabled, reason, None),
+                // A limit was asked for and cannot be given: a warning in diagnostics, and every
+                // agent counted as running without one (an "off" here would hide a typo).
+                Err(reason) => return Self::off(LimitState::Unavailable, reason, None),
             };
             let unavailable =
                 |reason: &str| Self::off(LimitState::Unavailable, reason, Some(config.clone()));
@@ -1295,18 +1313,26 @@ mod imp {
             assert_eq!(off.state, LimitState::Disabled);
             assert!(off.reason.is_some() && !off.transient);
 
-            let invalid = Probe::run(&Machine {
-                max: Some("lots".into()),
-                ..machine(None)
-            });
-            assert_eq!(invalid.state, LimitState::Disabled);
-            assert!(
-                invalid
-                    .reason
-                    .as_deref()
-                    .unwrap_or_default()
-                    .contains("GOAT2_AGENT_MEMORY_MAX")
-            );
+            // A value that is not a usable budget asked for a limit the host cannot give: that is
+            // unavailable (a warning, and every agent counted as running without one), never "off".
+            for (max, high, var) in [
+                ("lots", None, "GOAT2_AGENT_MEMORY_MAX"),
+                ("16GB", None, "GOAT2_AGENT_MEMORY_MAX"),
+                ("512", None, "GOAT2_AGENT_MEMORY_MAX"),
+                ("16G", Some("4K"), "GOAT2_AGENT_MEMORY_HIGH"),
+            ] {
+                let invalid = Probe::run(&Machine {
+                    max: Some(max.into()),
+                    high: high.map(Into::into),
+                    ..machine(None)
+                });
+                assert_eq!(invalid.state, LimitState::Unavailable, "{max}: {invalid:?}");
+                assert!(!invalid.transient, "{max}: a setting does not fix itself");
+                assert!(
+                    invalid.reason.as_deref().unwrap_or_default().contains(var),
+                    "{max}: {invalid:?}"
+                );
+            }
 
             if !Path::new(CGROUP_ROOT).join("cgroup.controllers").is_file() {
                 // No cgroup v2 here: that is itself the fallback under test.
@@ -1348,6 +1374,41 @@ mod imp {
                     .starts_with("systemd refused")
             );
             assert!(refused.transient);
+        }
+
+        /// A headless machine (a VM or container login without a systemd user session) often has
+        /// a runtime folder but no user bus in it: the real busctl cannot reach a manager, so the
+        /// host says why and checks again later.
+        #[test]
+        fn a_runtime_dir_without_a_user_bus_is_unavailable_and_retried() {
+            let Some(busctl) = ["/usr/bin/busctl", "/bin/busctl"]
+                .iter()
+                .find(|p| Path::new(p).is_file())
+            else {
+                let probe = Probe::run(&machine(None));
+                assert_eq!(probe.state, LimitState::Unavailable, "{probe:?}");
+                return;
+            };
+            if !Path::new(CGROUP_ROOT).join("cgroup.controllers").is_file() || inside_agent_scope()
+            {
+                return; // Covered by falls_back_with_a_reason: no check runs here.
+            }
+            let runtime = tempfile::tempdir().unwrap();
+            let probe = Probe::run(&Machine {
+                runtime_dir: Some(runtime.path().to_str().unwrap().to_owned()),
+                bus_address: None,
+                ..machine(Some(busctl))
+            });
+            assert_eq!(probe.state, LimitState::Unavailable, "{probe:?}");
+            assert!(probe.transient, "{probe:?}");
+            assert!(
+                probe
+                    .reason
+                    .as_deref()
+                    .unwrap_or_default()
+                    .starts_with("systemd refused"),
+                "{probe:?}"
+            );
         }
 
         /// An unresponsive manager never holds up a start: every placement returns unsettled at
@@ -1601,6 +1662,26 @@ mod tests {
             policy::config(None, Some("x"))
                 .unwrap_err()
                 .contains("GOAT2_AGENT_MEMORY_HIGH")
+        );
+        // A budget no agent can start in (a byte count meant as megabytes, a throttle of a few
+        // kilobytes) is refused with the floor named, never applied.
+        for (max, high, var) in [
+            (Some("512"), None, "GOAT2_AGENT_MEMORY_MAX"),
+            (Some("63M"), None, "GOAT2_AGENT_MEMORY_MAX"),
+            (Some("16G"), Some("4K"), "GOAT2_AGENT_MEMORY_HIGH"),
+        ] {
+            let err = policy::config(max, high).unwrap_err();
+            assert!(
+                err.contains(var) && err.contains("64M"),
+                "{max:?}/{high:?}: {err}"
+            );
+        }
+        let floor = policy::config(Some("64M"), Some("64m")).unwrap().unwrap();
+        assert_eq!(floor.max, Size::Bytes(64 << 20));
+        assert_eq!(floor.high.map(|(s, _)| s), Some(Size::Bytes(64 << 20)));
+        assert_eq!(
+            policy::config(Some("1%"), None).unwrap().unwrap().max,
+            Size::Permyriad(100)
         );
     }
 
