@@ -367,7 +367,9 @@ fn save_path_security_blocks_traversal_secrets_symlinks_data_dir_and_phone() {
         runtime_mode: RuntimeMode::FullAccess,
         ..policy.clone()
     };
-    let ok_abs = tmp.path().join("exports/hero.png");
+    // macOS keeps temp folders under /var, a link to /private/var: name the real folder so the
+    // link check judges only the path the test controls.
+    let ok_abs = tmp.path().canonicalize().unwrap().join("exports/hero.png");
     assert!(validate_output_path(ok_abs.to_str().unwrap(), &full_policy).is_ok());
     let in_data = data.join("host.json");
     assert!(validate_output_path(in_data.to_str().unwrap(), &full_policy).is_err());

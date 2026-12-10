@@ -450,7 +450,10 @@ function remoteSignedOut(installed: boolean): ServerProviderEntry[] {
   } as ServerProviderEntry : entry);
 }
 
-describe("Settings > Providers on another machine: sign-in and install run there", () => {
+// Each flow waits through up to three waitForUi steps (5 s each) plus the protected secret's real
+// 500 ms arming delay. The test timeout sits above that sum so a slow step fails with the
+// expectation it waited on, not a bare 5 s TestTimeoutError (ci:full 48662363407).
+describe("Settings > Providers on another machine: sign-in and install run there", { timeout: 20_000 }, () => {
   it("signs in to Mac B's provider from this window: the step goes to Mac B and its device code and link show here", async () => {
     const opened: string[] = [];
     vi.spyOn(window, "open").mockImplementation(((url?: string | URL) => { opened.push(String(url)); return null; }) as typeof window.open);

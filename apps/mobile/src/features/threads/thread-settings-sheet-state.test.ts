@@ -105,6 +105,7 @@ vi.mock("react-native", async () => {
   };
 });
 vi.mock("expo", () => ({ requireNativeModule: vi.fn(), requireOptionalNativeModule: vi.fn() }));
+vi.mock("../media-gen/MobileMediaGenSheet", () => ({ MobileMediaGenSheetHost: () => null }));
 vi.mock("expo-crypto", () => ({
   EncryptionKey: class {
     readonly native = true;
