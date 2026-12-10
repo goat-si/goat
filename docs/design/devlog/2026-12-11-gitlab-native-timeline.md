@@ -10,6 +10,6 @@ The port follows `packages/v1/source-control-gitlab/src/server/GitLabPullRequest
 
 ## Verification
 
-The contract recorder produced 12 synthetic timeline scenarios twice with identical fixture bytes. A focused replay passed; the latest GitLab suite on the working tree passed the timeline and scoped-commit tests (33 passed) but failed `backend_tests::an_invalidated_fence_sends_nothing` and `backend_tests::a_summary_read_through_forge_service_matches_the_helper`. An earlier run also failed `diff_tests::diff_and_contents_contracts` (`contents-binary`), which passed on the latest run.
+The contract recorder produced 17 synthetic timeline scenarios twice with identical fixture bytes. A focused replay passed; the latest GitLab suite on the working tree passed the timeline and scoped-commit tests (33 passed) but failed `backend_tests::an_invalidated_fence_sends_nothing` and `backend_tests::a_summary_read_through_forge_service_matches_the_helper`. An earlier run also failed `diff_tests::diff_and_contents_contracts` (`contents-binary`), which passed on the latest run.
 
 NOT RUN: whole-workspace tests and cross-platform checks. This lane did not push or merge.
