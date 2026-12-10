@@ -233,7 +233,101 @@ const SECRET_EXTENSIONS: &[&str] = &[
 
 const ENV_ALLOWED: &[&str] = &[".env.example", ".env.sample", ".env.template"];
 
-const BROWSER_SECRET_FILES: &[&str] = &["cookies", "login data", "login data for account"];
+const BROWSER_SECRET_FILES: &[&str] = &[
+    "cookies",
+    "login data",
+    "login data for account",
+    "web data",
+    "local state",
+];
+const FIREFOX_SECRET_FILES: &[&str] = &[
+    "logins.json",
+    "key4.db",
+    "key3.db",
+    "cookies.sqlite",
+    "signons.sqlite",
+];
+
+fn is_coding_credential(parts: &[String]) -> bool {
+    let suffixes: &[&[&str]] = &[
+        &[".codex", "auth.json"],
+        &[".claude", ".credentials.json"],
+        &[".gemini", "oauth_creds.json"],
+        &[".local", "share", "opencode", "auth.json"],
+    ];
+    suffixes.iter().any(|suffix| {
+        parts.len() >= suffix.len()
+            && parts[parts.len() - suffix.len()..]
+                .iter()
+                .map(String::as_str)
+                .eq(suffix.iter().copied())
+    }) || parts.windows(3).any(|w| {
+        w[0] == ".gemini"
+            && w[1].starts_with("antigravity")
+            && matches!(
+                w[2].as_str(),
+                "antigravity-oauth-token" | "jetski-standalone-oauth-token"
+            )
+    })
+}
+
+fn is_home_private_dir(path: &Path, parts: &[String]) -> bool {
+    if !path.has_root() {
+        return false;
+    }
+    match parts {
+        [first, dir, ..] if first == "root" => matches!(dir.as_str(), ".cursor" | ".grok"),
+        [first, _, dir, ..] if first == "home" || first == "users" => {
+            matches!(dir.as_str(), ".cursor" | ".grok")
+        }
+        _ => false,
+    }
+}
+
+fn is_browser_secret(parts: &[String]) -> bool {
+    let chromium = [
+        &["appdata", "local", "google", "chrome", "user data"][..],
+        &["appdata", "local", "microsoft", "edge", "user data"],
+        &[
+            "appdata",
+            "local",
+            "bravesoftware",
+            "brave-browser",
+            "user data",
+        ],
+        &["appdata", "local", "chromium", "user data"],
+        &[".config", "google-chrome"],
+        &[".config", "chromium"],
+        &[".config", "bravesoftware"],
+        &[".config", "microsoft-edge"],
+        &["library", "application support", "google", "chrome"],
+        &["library", "application support", "microsoft edge"],
+        &["library", "application support", "bravesoftware"],
+        &["library", "application support", "chromium"],
+    ];
+    let firefox = [
+        &["appdata", "roaming", "mozilla", "firefox"][..],
+        &[".mozilla", "firefox"],
+        &["library", "application support", "firefox"],
+    ];
+    for roots in [
+        (&chromium[..], BROWSER_SECRET_FILES),
+        (&firefox[..], FIREFOX_SECRET_FILES),
+    ] {
+        for root in roots.0 {
+            for (i, window) in parts.windows(root.len()).enumerate() {
+                if window.iter().map(String::as_str).eq(root.iter().copied())
+                    && parts[i + root.len()..]
+                        .iter()
+                        .any(|s| roots.1.contains(&s.as_str()))
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
 
 fn is_env_secret_name(seg: &str) -> bool {
     (seg == ".env" || seg.starts_with(".env.")) && !ENV_ALLOWED.contains(&seg)
@@ -335,6 +429,12 @@ pub fn is_sensitive_path(path: &Path, purpose: AccessPurpose) -> bool {
     }
     let parts = normalized_normal_segments(path);
     let block_env = purpose != AccessPurpose::WorkspaceDocumentRead;
+    if is_coding_credential(&parts)
+        || is_home_private_dir(path, &parts)
+        || is_browser_secret(&parts)
+    {
+        return true;
+    }
 
     for (i, part) in parts.iter().enumerate() {
         let seg = part.as_str();
@@ -404,6 +504,139 @@ pub fn is_secret_path_strict(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn coding_credentials_are_blocked_for_every_purpose() {
+        let paths = [
+            "/Users/u/.codex/auth.json",
+            "/tmp/.CODEX/AUTH.JSON.",
+            "/tmp/.codex/auth.json::$DATA",
+            "/tmp/.claude/.credentials.json",
+            "/tmp/.gemini/oauth_creds.json",
+            "/tmp/.gemini/antigravity/antigravity-oauth-token",
+            "/tmp/.gemini/antigravity-extra/jetski-standalone-oauth-token",
+            "/tmp/.local/share/opencode/auth.json",
+            "/Users/u/.cursor/rules/a.mdc",
+            "/home/u/.grok/config",
+            "/root/.cursor/config",
+        ];
+        let purposes = [
+            AccessPurpose::WorkspaceDocumentRead,
+            AccessPurpose::ExternalDocumentRead,
+            AccessPurpose::MediaAsset,
+            AccessPurpose::WorkspaceConfined,
+        ];
+        let mut failures = Vec::new();
+        for path in paths {
+            for purpose in purposes {
+                if !is_sensitive_path(Path::new(path), purpose) {
+                    failures.push(format!("{path}: {purpose:?}"));
+                }
+            }
+        }
+        assert!(failures.is_empty(), "unblocked credentials: {failures:?}");
+        for path in [
+            "/repo/.cursor/rules/x.mdc",
+            "/repo/.grok/config",
+            "/tmp/.codex/settings.json",
+            "/tmp/.gemini/other/oauth_creds.json",
+            "repo/.cursor/rules/x.mdc",
+        ] {
+            for purpose in purposes {
+                assert!(
+                    !is_sensitive_path(Path::new(path), purpose),
+                    "unexpected block: {path}"
+                );
+            }
+        }
+        #[cfg(windows)]
+        assert!(is_sensitive_path(
+            Path::new(r"C:\Users\u\.cursor\config"),
+            AccessPurpose::MediaAsset
+        ));
+    }
+
+    #[test]
+    fn browser_profile_secrets_are_blocked() {
+        let chromium_roots = [
+            "/Users/u/AppData/Local/Google/Chrome/User Data",
+            "/Users/u/AppData/Local/Microsoft/Edge/User Data",
+            "/Users/u/AppData/Local/BraveSoftware/Brave-Browser/User Data",
+            "/Users/u/AppData/Local/Chromium/User Data",
+            "/home/u/.config/google-chrome",
+            "/home/u/.config/chromium",
+            "/home/u/.config/BraveSoftware",
+            "/home/u/.config/microsoft-edge",
+            "/Users/u/Library/Application Support/Google/Chrome",
+        ];
+        let firefox_roots = [
+            "/Users/u/AppData/Roaming/Mozilla/Firefox",
+            "/home/u/.mozilla/firefox",
+            "/Users/u/Library/Application Support/Firefox",
+        ];
+        let mut failures = Vec::new();
+        for (roots, names) in [
+            (
+                &chromium_roots[..],
+                &[
+                    "Cookies",
+                    "Network/Cookies",
+                    "Login Data",
+                    "Login Data For Account",
+                    "Web Data",
+                    "Local State",
+                ][..],
+            ),
+            (
+                &firefox_roots[..],
+                &[
+                    "logins.json",
+                    "key4.db",
+                    "key3.db",
+                    "cookies.sqlite",
+                    "signons.sqlite",
+                ][..],
+            ),
+        ] {
+            for root in roots {
+                for name in names {
+                    let path = format!("{root}/Default/{name}");
+                    for purpose in [
+                        AccessPurpose::ExternalDocumentRead,
+                        AccessPurpose::MediaAsset,
+                    ] {
+                        if !is_sensitive_path(Path::new(&path), purpose) {
+                            failures.push(format!("{path}: {purpose:?}"));
+                        }
+                    }
+                }
+                for name in ["Bookmarks", "Preferences"] {
+                    let path = format!("{root}/Default/{name}");
+                    for purpose in [
+                        AccessPurpose::ExternalDocumentRead,
+                        AccessPurpose::MediaAsset,
+                    ] {
+                        assert!(
+                            !is_sensitive_path(Path::new(&path), purpose),
+                            "unexpected block: {path}"
+                        );
+                    }
+                }
+            }
+        }
+        assert!(is_sensitive_path(
+            Path::new("/home/u/.config/chromium/Local State"),
+            AccessPurpose::MediaAsset
+        ));
+        assert!(!is_sensitive_path(
+            Path::new("/tmp/cookies"),
+            AccessPurpose::MediaAsset
+        ));
+        assert!(
+            failures.is_empty(),
+            "unblocked browser secrets: {failures:?}"
+        );
+    }
 
     #[test]
     fn sensitive_policy_blocks_credentials_and_ntfs_suffix_tricks() {
