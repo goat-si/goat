@@ -647,7 +647,7 @@ impl AttachmentUploads {
     fn thread_lock(&self, thread_id: &ThreadId) -> Arc<Mutex<()>> {
         self.locks
             .lock()
-            .expect("upload locks")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .entry(thread_id.as_str().to_string())
             .or_default()
             .clone()
