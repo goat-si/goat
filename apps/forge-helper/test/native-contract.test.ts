@@ -6,6 +6,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { createServer } from "../src/server.ts";
 import { createV1Driver, parseV1Settings } from "../src/drivers/registry.ts";
+import { listScopeHash } from "../src/list-cursor.ts";
 
 const token = "fixture-canary";
 const root = new URL("../../../crates/goat2-host-forge/tests/fixtures/forge-contract/", import.meta.url);
@@ -82,6 +83,9 @@ const scenarios: Scenario[] = [
   { name: "pr-set-file-viewed-unavailable", method: "pr.set_file_viewed", extra: { path: "a.txt", viewed: true }, error: "result_unknown", answers: [] },
   { name: "pr-list-all", method: "pr.list", list: true, answers: [{ json: [pull] }, { json: [] }] },
   { name: "pr-list-authored", method: "pr.list", list: true, extra: { involvement: "authored" }, answers: [{ json: { login: "me" } }, { json: [pull] }, { json: [] }] },
+  { name: "pr-list-cursor", method: "pr.list", list: true, extra: { limit: 1, cursor: { delivered: 1,
+    updatedBefore: "2026-01-01T00:00:00.000Z", seenAt: [7], scopeHash: listScopeHash({ scopeId: "fixture-scope", state: "open", involvement: "all" }) } },
+  answers: [{ json: [pull] }, { json: [{ ...pull, number: 8, html_url: `${origin}/acme/web/pulls/8` }] }] },
   { name: "pr-list-head", method: "pr.list", list: true, extra: { query: "head:feature" }, answers: [{ json: [pull] }] },
   { name: "pr-list-head-fallback", method: "pr.list", list: true, extra: { query: "head:feature" }, answers: [{ json: [{ ...pull, head: { ...pull.head, ref: "other" } }] }, { json: [pull] }] },
   { provider: "gitcafe", name: "pr-get-success", method: "pr.get", answers: [{ json: cafePull }] },
