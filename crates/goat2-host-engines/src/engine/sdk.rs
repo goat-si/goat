@@ -161,6 +161,7 @@ pub fn sdk_factories_native(
             "cursor".into(),
             Arc::new(
                 goat2_engine_cursor::factory::CursorFactory::new(binary)
+                    .with_data_dir(data_dir.to_path_buf())
                     .with_attachment_resolver(resolver.clone()),
             ),
         );
