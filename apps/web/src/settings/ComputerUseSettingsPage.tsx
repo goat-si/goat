@@ -132,6 +132,10 @@ export function ComputerUseSettingsMain({
       setPendingEnabled(null);
       setToggleSaving(false);
       setToggleError(null);
+      // A prompt outcome belongs to the machine it ran on.
+      setLastPrompt(null);
+      setWaitingPane(null);
+      setSetupError(null);
     },
     onLiveFrame: (next, liveClient) => {
       if (!isRemoteScopeRef.current) {
@@ -520,7 +524,11 @@ export function ComputerUseSettingsMain({
           onOpenInputMonitoring={() => {
             void desktopBridge?.openSystemSettings?.("input-monitoring");
           }}
-          onCheckAgain={() => triggerCheckRef.current?.({ showBusy: true, force: true })}
+          onCheckAgain={() => {
+            // A helper that was missing or silent is asked again on the next Allow.
+            setLastPrompt((prev) => (prev?.outcome === "requested" ? prev : null));
+            triggerCheckRef.current?.({ showBusy: true, force: true });
+          }}
           onOpenGuide={canOpenGuide ? handleOpenGuide : null}
           onCopy={canCopyClipboard ? handleCopyCommand : null}
           copiedId={copiedCommandId}

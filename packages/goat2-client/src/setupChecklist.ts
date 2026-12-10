@@ -169,6 +169,30 @@ function grantsMissing(permissions: ComputerUsePermissions | null): boolean {
   return permissions?.accessibility === "missing" || permissions?.screenRecording === "missing";
 }
 
+/** A live read shows a working helper (newer than any failed prompt). */
+function liveHelperAnswers(permissions: ComputerUsePermissions | null): boolean {
+  return (
+    permissions !== null &&
+    trimmed((permissions as ComputerUsePermissionsPayload).helperPath) !== null &&
+    permissions.state !== "helper_unreachable" &&
+    permissions.state !== "driver_unavailable"
+  );
+}
+
+/**
+ * The last Allow outcome, reconciled with the latest live read: a helper that answers now outweighs
+ * an earlier no_helper or helper_unreachable, and live grants decide what is still missing.
+ */
+function reconcilePrompt(
+  permissions: ComputerUsePermissions | null,
+  lastPrompt: PermissionPromptOutcome | null,
+): PermissionPromptOutcome | null {
+  if ((lastPrompt?.outcome === "no_helper" || lastPrompt?.outcome === "helper_unreachable") && liveHelperAnswers(permissions)) {
+    return null;
+  }
+  return lastPrompt;
+}
+
 /**
  * Why a macOS grant is still off, in one line: the helper has no switch yet (Allow adds it), the
  * switch is on for a stale entry or another copy, or GOAT 2 runs without its helper. Null when
@@ -176,9 +200,10 @@ function grantsMissing(permissions: ComputerUsePermissions | null): boolean {
  */
 export function deriveMacPermissionCause(
   permissions: ComputerUsePermissions | null,
-  lastPrompt: PermissionPromptOutcome | null,
+  rawPrompt: PermissionPromptOutcome | null,
   t: SetupChecklistTranslate,
 ): MacPermissionCause | null {
+  const lastPrompt = reconcilePrompt(permissions, rawPrompt);
   const name = trimmed(permissions?.grantee?.name) ?? "GOAT 2 Computer Use";
   const bundleId =
     (lastPrompt?.outcome === "requested" ? lastPrompt.bundleId : null) ?? trimmed(permissions?.grantee?.bundleId);
@@ -197,9 +222,12 @@ export function deriveMacPermissionCause(
   if (lastPrompt?.outcome === "helper_unreachable" || permissions?.state === "helper_unreachable") {
     return make("helper_unreachable", t("settings.computerUse.setup.cause.helperUnreachable"), false);
   }
-  const promptStillMissing =
-    lastPrompt?.outcome === "requested" && !(lastPrompt.accessibility && lastPrompt.screenRecording);
-  if (!grantsMissing(permissions) && !promptStillMissing) return null;
+  // Live grants win once a read exists; the prompt's own flags count only before the first read.
+  const stillMissing =
+    permissions !== null
+      ? grantsMissing(permissions)
+      : lastPrompt?.outcome === "requested" && !(lastPrompt.accessibility && lastPrompt.screenRecording);
+  if (!stillMissing) return null;
   if (lastPrompt?.outcome !== "requested") {
     return make("not_registered", t("settings.computerUse.setup.cause.notRegistered", { name }), true);
   }
@@ -279,7 +307,7 @@ export function deriveComputerUseSetupChecklist(
   const payload = permissions as ComputerUsePermissionsPayload | null;
   const helperPath = trimmed(payload?.helperPath);
   const name = trimmed(permissions?.grantee?.name) ?? "GOAT 2 Computer Use";
-  const prompt = input.lastPrompt;
+  const prompt = reconcilePrompt(permissions, input.lastPrompt);
   const helperRow: SetupRow = (() => {
     const base = { id: "helper", title: t("settings.computerUse.setup.helper.title"), optional: false };
     if (prompt?.outcome === "no_helper") {
@@ -287,7 +315,7 @@ export function deriveComputerUseSetupChecklist(
         ...base,
         status: "blocked",
         detail: t(prompt.standaloneHost ? "settings.computerUse.setup.helper.standalone" : "settings.computerUse.setup.helper.missing"),
-        action: null,
+        action: remote ? null : "check_again",
       };
     }
     if (permissions === null) {

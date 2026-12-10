@@ -112,7 +112,8 @@ describe("ComputerUseSetupDialog", () => {
   });
 
   it("names a standalone goat2-host and another copy of the helper", () => {
-    const standalone = render({ lastPrompt: { outcome: "no_helper", standaloneHost: true } });
+    const helperless = { ...perms("missing", "missing"), helperPath: undefined, helperSource: undefined } as unknown as ComputerUsePermissions;
+    const standalone = render({ permissions: helperless, lastPrompt: { outcome: "no_helper", standaloneHost: true } });
     expect(row(standalone.el, "helper")?.dataset["setupStatus"]).toBe("blocked");
     expect(standalone.el.querySelector("[data-setup-cause]")?.getAttribute("data-setup-cause")).toBe("standalone_host");
     act(() => root?.unmount());
@@ -130,6 +131,19 @@ describe("ComputerUseSetupDialog", () => {
     });
     expect(dup.el.querySelector("[data-setup-cause]")?.getAttribute("data-setup-cause")).toBe("duplicate_copies");
     expect(dup.el.querySelector("[data-setup-other-copies]")?.textContent).toContain("GOAT Computer Use.app");
+  });
+
+  it("a parent re-render (a permissions poll with a new onClose) keeps keyboard focus where it is", () => {
+    const { el, props } = render();
+    const allowScreen = row(el, "screen_recording")?.querySelector("button");
+    allowScreen?.focus();
+    expect(document.activeElement).toBe(allowScreen);
+    const nextClose = vi.fn();
+    act(() => root?.render(<ComputerUseSetupDialog {...props} onClose={nextClose} permissions={perms("missing", "missing")} />));
+    expect(document.activeElement).toBe(allowScreen);
+    act(() => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })));
+    expect(nextClose).toHaveBeenCalledTimes(1);
+    expect(props.onClose).not.toHaveBeenCalled();
   });
 
   it("another Mac: read-only rows pending there, no local buttons and no recovery", () => {

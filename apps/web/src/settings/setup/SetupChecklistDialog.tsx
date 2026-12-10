@@ -5,6 +5,7 @@
 import { useEffect, useId, useRef, type ReactNode } from "react";
 import type { SetupRowStatus } from "@goat2/client";
 import { Button, FAINT, INK, MUTED, text } from "../../providers/ui.tsx";
+import { useLatestRef } from "../../lib/useLatest.ts";
 import { AlertTriangleIcon, CheckIcon } from "../memory/memoryIcons.tsx";
 import { attachModalFocusTrap } from "../memory/memoryPageHelpers.ts";
 import "./setupChecklist.css";
@@ -73,6 +74,9 @@ export function SetupChecklistDialog(props: SetupChecklistDialogProps) {
   const titleId = useId();
   const subtitleId = useId();
   const dialogRef = useRef<HTMLDivElement | null>(null);
+  // The latest onClose without re-running the trap: a parent re-render (a permissions poll) must
+  // not move keyboard focus back to the first control.
+  const onCloseRef = useLatestRef(onClose);
 
   // oxlint-disable-next-line goat/react-effect-budget -- Modal focus entry, Tab trap, Escape close and focus restore while the setup checklist is open.
   useEffect(() => {
@@ -81,7 +85,7 @@ export function SetupChecklistDialog(props: SetupChecklistDialogProps) {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.preventDefault();
-        onClose();
+        onCloseRef.current();
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -89,7 +93,7 @@ export function SetupChecklistDialog(props: SetupChecklistDialogProps) {
       window.removeEventListener("keydown", onKeyDown);
       detachFocus?.();
     };
-  }, [open, onClose]);
+  }, [open, onCloseRef]);
 
   if (!open) return null;
 

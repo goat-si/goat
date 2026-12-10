@@ -130,6 +130,32 @@ describe("deriveMacPermissionCause", () => {
   });
 });
 
+describe("stale Allow outcomes give way to live reads", () => {
+  it("a helper that answers now clears an earlier no_helper or helper_unreachable", () => {
+    const live = helperPerms("missing", "granted");
+    for (const stale of [{ outcome: "no_helper", standaloneHost: false }, { outcome: "helper_unreachable" }] as const) {
+      const list = deriveComputerUseSetupChecklist(
+        { platform: "macos", permissions: live, remote: false, waitingPane: null, lastPrompt: stale },
+        t,
+      );
+      expect(list.rows[0]?.status).toBe("ready");
+      expect(deriveMacPermissionCause(live, stale, t)?.kind).toBe("not_registered");
+    }
+  });
+
+  it("a blocked helper row offers Check again on this machine", () => {
+    const list = deriveComputerUseSetupChecklist(
+      { platform: "macos", permissions: perms({}), remote: false, waitingPane: null, lastPrompt: { outcome: "no_helper", standaloneHost: false } },
+      t,
+    );
+    expect(list.rows[0]).toMatchObject({ status: "blocked", action: "check_again" });
+  });
+
+  it("grants turned on after Allow end the stale-entry diagnosis and its tccutil commands", () => {
+    expect(deriveMacPermissionCause(helperPerms("granted", "granted"), requested({ accessibility: false }), t)).toBeNull();
+  });
+});
+
 describe("readPermissionPromptOutcome", () => {
   it("accepts only well-formed answers", () => {
     expect(readPermissionPromptOutcome(requested())).toEqual(requested());
