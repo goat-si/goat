@@ -205,8 +205,7 @@ async fn a_metadata_less_resume_keeps_a_native_deny_added_after_the_base() {
     let update = fake.updates_of(SESSION).pop().unwrap();
     let edit = rules(&update)
         .into_iter()
-        .filter(|rule| rule["permission"] == "edit" && rule["pattern"] == "*")
-        .last();
+        .rfind(|rule| rule["permission"] == "edit" && rule["pattern"] == "*");
     assert_eq!(edit.unwrap()["action"], "deny");
     second.shutdown().await;
 }

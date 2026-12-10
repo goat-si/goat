@@ -135,7 +135,7 @@ impl Inner {
         let accepted_steer = steer_accepted(turn);
         let admission = &mut turn.admission;
         if !admission.accepted
-            || (!admission.observed && !(signal == Signal::Idle && accepted_steer))
+            || !(admission.observed || (signal == Signal::Idle && accepted_steer))
         {
             return;
         }
@@ -721,13 +721,11 @@ impl Inner {
         loop {
             {
                 let st = self.lock();
-                if st.s.closed
-                    || !st
-                        .s
-                        .queues
+                let queued =
+                    st.s.queues
                         .get(&serial)
-                        .is_some_and(|q| !q.events.is_empty())
-                {
+                        .is_some_and(|q| !q.events.is_empty());
+                if st.s.closed || !queued {
                     break;
                 }
             }

@@ -93,6 +93,7 @@ async fn a_background_prompt_is_offered_held_and_replayed_once() {
         h.continuation(&key).await,
         TurnStartResult::Accepted { .. }
     ));
+    h.sink.finished().await;
     h.settle().await;
     assert_eq!(h.sink.outcomes(), vec![TurnOutcome::Done]);
     assert_eq!(h.sink.text(), "hello");
@@ -188,8 +189,7 @@ async fn a_user_turn_takes_held_work_before_native_idle() {
     assert_eq!(h.fake.count("prompt"), 0);
     h.fake.set_status(&h.engine_ref(), "idle");
     h.idle().await;
-    h.settle().await;
-    assert_eq!(h.fake.count("prompt"), 1);
+    h.eventually(|h| h.fake.count("prompt") == 1).await;
     assert!(h.sink.events().contains(&Ev::Withdrawn { key }));
     assert_eq!(h.exits(), 0);
     h.shutdown().await;
@@ -252,8 +252,7 @@ async fn a_deferred_turn_answers_a_background_question_before_its_prompt() {
     h.offer("background").await;
     let turn = h.turn("hold").await;
     h.send("question.asked", json!({"id": "deferred-question", "sessionID": h.engine_ref(), "questions": [{"header": "Color", "question": "Choose", "options": []}]})).await;
-    h.settle().await;
-    assert!(h.sink.events().iter().any(|event| matches!(event, Ev::Opened { key, turn: owner, .. } if key == "deferred-question" && *owner == turn)));
+    h.eventually(|h| h.sink.events().iter().any(|event| matches!(event, Ev::Opened { key, turn: owner, .. } if key == "deferred-question" && *owner == turn))).await;
     assert_eq!(h.fake.count("prompt"), 0);
     h.session
         .answer_request(
@@ -267,8 +266,7 @@ async fn a_deferred_turn_answers_a_background_question_before_its_prompt() {
         .await
         .unwrap();
     h.idle().await;
-    h.settle().await;
-    assert_eq!(h.fake.count("prompt"), 1);
+    h.eventually(|h| h.fake.count("prompt") == 1).await;
     h.shutdown().await;
 }
 
@@ -302,13 +300,13 @@ async fn a_turn_taking_a_background_prompt_before_busy_is_accepted_without_block
     ));
     h.busy().await;
     h.send("question.asked", json!({"id": "q-pre-offer", "sessionID": h.engine_ref(), "questions": [{"header": "Q", "question": "Confirm?", "options": []}]})).await;
-    h.settle().await;
-    assert!(
+    h.eventually(|h| {
         h.sink
             .events()
             .iter()
             .any(|event| matches!(event, Ev::Opened { key, .. } if key == "q-pre-offer"))
-    );
+    })
+    .await;
     assert_eq!(h.fake.count("prompt"), 0);
     h.shutdown().await;
 }
@@ -327,8 +325,7 @@ async fn a_deferred_prompt_waits_through_a_later_buffered_busy_cycle() {
     h.settle().await;
     assert_eq!(h.fake.count("prompt"), 0);
     h.idle().await;
-    h.settle().await;
-    assert_eq!(h.fake.count("prompt"), 1);
+    h.eventually(|h| h.fake.count("prompt") == 1).await;
     h.shutdown().await;
 }
 
@@ -401,6 +398,7 @@ async fn a_later_background_execution_is_offered_after_a_replayed_idle() {
         h.continuation(&first).await,
         TurnStartResult::Accepted { .. }
     ));
+    h.eventually(|h| h.offers().len() >= 2).await;
     h.settle().await;
     let offers = h.offers();
     assert_eq!(offers.len(), 2, "{:?}", h.sink.events());
@@ -465,7 +463,8 @@ async fn a_detached_child_stays_running_until_its_session_ends() {
     ));
     h.send("session.idle", json!({"sessionID": "child-1"}))
         .await;
-    h.settle().await;
+    h.eventually(|h| h.sink.count(|event| matches!(event, Ev::Subagent { .. })) == 2)
+        .await;
     let states: Vec<TurnItemStatus> = h
         .sink
         .events()
@@ -489,7 +488,7 @@ async fn a_detached_childs_late_result_belongs_to_its_finished_parent_turn() {
     h.task("late-task", "late-child", "result").await;
     h.fake.set_status(&h.engine_ref(), "idle");
     h.idle().await;
-    h.settle().await;
+    h.eventually(|h| h.sink.count(is_finished) == 1).await;
     let terminal = h
         .sink
         .position(|event| matches!(event, Ev::Finished { turn: owner, .. } if *owner == turn))
@@ -542,7 +541,8 @@ async fn a_child_deletion_cannot_overtake_its_buffered_spawn() {
     let TurnStartResult::Accepted { turn_id } = starting.await.unwrap() else {
         panic!("not admitted")
     };
-    h.settle().await;
+    h.eventually(|h| !h.task_item(&turn_id, "queued-task").is_empty())
+        .await;
     assert_eq!(
         h.task_item(&turn_id, "queued-task")[0]["status"],
         "interrupted"
@@ -560,7 +560,8 @@ async fn a_held_wake_keeps_the_deletion_of_a_child_named_only_by_its_task() {
     let TurnStartResult::Accepted { turn_id } = h.continuation(&key).await else {
         panic!("not admitted")
     };
-    h.settle().await;
+    h.eventually(|h| !h.task_item(&turn_id, "held-task").is_empty())
+        .await;
     assert_eq!(
         h.task_item(&turn_id, "held-task")[0]["status"],
         "interrupted"
@@ -581,7 +582,8 @@ async fn a_buffered_child_deletion_before_the_offer_survives_replay() {
     let TurnStartResult::Accepted { turn_id } = h.continuation(&key).await else {
         panic!("not admitted")
     };
-    h.settle().await;
+    h.eventually(|h| !h.task_item(&turn_id, "preoffer-task").is_empty())
+        .await;
     assert_eq!(
         h.task_item(&turn_id, "preoffer-task")[0]["status"],
         "interrupted"
@@ -625,6 +627,8 @@ async fn a_held_wake_keeps_a_detached_childs_terminal_when_a_user_turn_takes_it(
         h.start_turn("hold").await,
         TurnStartResult::Accepted { .. }
     ));
+    h.eventually(|h| !h.task_item(&turn, "late-task").is_empty())
+        .await;
     h.settle().await;
     assert_eq!(h.task_item(&turn, "late-task").len(), 1);
     h.shutdown().await;

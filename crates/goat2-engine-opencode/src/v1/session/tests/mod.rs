@@ -495,6 +495,18 @@ impl Harness {
         self.routed().await;
     }
 
+    /// Wait (bounded) until ‹done› holds: for results of spawned work.
+    async fn eventually(&self, done: impl Fn(&Harness) -> bool) {
+        let wait = async {
+            while !done(self) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        tokio::time::timeout(WAIT, wait)
+            .await
+            .unwrap_or_else(|_| panic!("condition not reached; events: {:#?}", self.sink.events()));
+    }
+
     async fn start_turn(&self, text: &str) -> TurnStartResult {
         self.session.start_turn(input(text), settings()).await
     }

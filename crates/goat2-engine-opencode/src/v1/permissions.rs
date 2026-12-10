@@ -138,7 +138,7 @@ pub(super) fn child_permission_rules(
         .flat_map(|rules| [rules.clone(), inherited_only(rules)])
         .filter(|rules| !rules.is_empty())
         .collect();
-    blocks.sort_by(|a, b| b.len().cmp(&a.len()));
+    blocks.sort_by_key(|rules| std::cmp::Reverse(rules.len()));
     let mut local = Vec::new();
     let mut offset = 0;
     while offset < native.len() {
@@ -233,7 +233,7 @@ pub(super) fn resume_permission_rules(
         .and_then(parse_base);
     let mut candidates: Vec<Vec<Rule>> = previous.clone();
     candidates.extend(current);
-    candidates.sort_by(|a, b| b.len().cmp(&a.len()));
+    candidates.sort_by_key(|rules| std::cmp::Reverse(rules.len()));
     let mut recorded: Option<Vec<Rule>> = None;
     let mut kept: Vec<Rule> = native.to_vec();
     let mut dropped = false;
@@ -257,7 +257,7 @@ pub(super) fn resume_permission_rules(
         .iter()
         .map(permission_rules)
         .collect();
-        known.sort_by(|a, b| b.len().cmp(&a.len()));
+        known.sort_by_key(|rules| std::cmp::Reverse(rules.len()));
         if let Some(found) = known
             .iter()
             .find(|candidate| starts_with(native, candidate, 0))
