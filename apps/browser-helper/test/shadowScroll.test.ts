@@ -69,4 +69,19 @@ describe("dispatchWheelWithShadowFallback (B012)", () => {
     expect(stub.wheelCalls).toBe(1);
     expect(stub.fallbackCalls).toBe(0);
   });
+
+  it("does NOT fall back when an initial 0px read is followed by probe failures (no stale lastValidAfter)", async () => {
+    let calls = 0;
+    const stub = fakeScrollPage({
+      scrollOffsetsAtPoint: async () => {
+        calls += 1;
+        if (calls === 1) return zero;
+        return null;
+      },
+    });
+    await dispatchWheelWithShadowFallback(stub.page, { x: 100, y: 120 }, 0, 240, zero, () => false);
+    expect(stub.wheelCalls).toBe(1);
+    expect(stub.fallbackCalls).toBe(0);
+    expect(calls).toBeGreaterThanOrEqual(2);
+  });
 });

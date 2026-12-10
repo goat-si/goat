@@ -129,11 +129,11 @@ export async function dispatchWheelWithShadowFallback(
   if ((deltaX === 0 && deltaY === 0) || beforeOffsets === null || expired()) return;
   if (typeof page.scrollOffsetsAtPoint !== "function" || typeof page.scrollAtPoint !== "function") return;
   const startedAt = Date.now();
-  let lastValidAfter: { readonly windowX: number; readonly windowY: number; readonly innerLeft: number; readonly innerTop: number } | null = null;
+  let latestAfter: { readonly windowX: number; readonly windowY: number; readonly innerLeft: number; readonly innerTop: number } | null = null;
   for (;;) {
     const afterOffsets = await page.scrollOffsetsAtPoint(pt.x, pt.y).catch(() => null);
+    latestAfter = afterOffsets;
     if (afterOffsets !== null) {
-      lastValidAfter = afterOffsets;
       const moved =
         afterOffsets.windowX !== beforeOffsets.windowX ||
         afterOffsets.windowY !== beforeOffsets.windowY ||
@@ -145,8 +145,8 @@ export async function dispatchWheelWithShadowFallback(
     if (elapsed >= WHEEL_SETTLE_MAX_MS || expired()) break;
     await new Promise((resolve) => setTimeout(resolve, Math.min(WHEEL_SETTLE_POLL_MS, WHEEL_SETTLE_MAX_MS - elapsed)));
   }
-  // Never fall back when the post-wheel probe failed (lastValidAfter === null); only fall back on positively observed 0px movement.
-  if (lastValidAfter !== null && !expired()) {
+  // Never fall back when the latest post-wheel probe failed (latestAfter === null); only fall back on positively observed 0px movement.
+  if (latestAfter !== null && !expired()) {
     await page.scrollAtPoint(pt.x, pt.y, deltaX, deltaY).catch(() => false);
   }
 }

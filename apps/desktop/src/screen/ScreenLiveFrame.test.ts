@@ -74,7 +74,7 @@ test("live_frame: fail-closed redaction, human-owner gating, byte/width caps, an
       goBack: async () => undefined,
       goForward: async () => undefined,
       cdp: async () => ({
-        send: async () => ({}),
+        send: async (method) => (method === "DOM.getDocument" ? { root: { nodeId: 1 } } : {}),
         onEvent: () => () => undefined,
         onDetach: () => () => undefined,
         devtoolsOpen: () => false,
@@ -255,7 +255,7 @@ test("live_frame: serializes through withOriginGate against concurrent fill_card
       mainFrameLoaderId: async () => loaderId,
       mainFrameHistoryEntryId: async () => historyEntryId,
       cdp: async () => ({
-        send: async () => ({}),
+        send: async (method) => (method === "DOM.getDocument" ? { root: { nodeId: 1 } } : {}),
         onEvent: () => () => undefined,
         onDetach: () => () => undefined,
         devtoolsOpen: () => false,

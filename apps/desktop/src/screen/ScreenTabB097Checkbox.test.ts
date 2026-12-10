@@ -93,6 +93,7 @@ test("B097: checkbox_click_settles_and_verifies_checked_state_on_first_attempt a
         onEvent: () => () => undefined,
         onDetach: () => () => undefined,
         send: async (method, params) => {
+          if (method === "DOM.getDocument") return { root: { nodeId: 1 } };
           if (method === "Page.getLayoutMetrics") {
             return { cssLayoutViewport: { pageX: 0, pageY: scrollY, clientWidth: 1000, clientHeight: 800 } };
           }
@@ -249,6 +250,7 @@ test("B097 review regressions: no retry without affirmative wrong checked state;
         onEvent: () => () => undefined,
         onDetach: () => () => undefined,
         send: async (method, params) => {
+          if (method === "DOM.getDocument") return { root: { nodeId: 1 } };
           // Root scroll NEVER moves (always 0, 0), simulating an inner scrollable container.
           if (method === "Page.getLayoutMetrics") {
             return { cssLayoutViewport: { pageX: 0, pageY: 0, clientWidth: 1000, clientHeight: 800 } };

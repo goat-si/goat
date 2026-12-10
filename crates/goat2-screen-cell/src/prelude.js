@@ -932,7 +932,15 @@ const __target = (binding, note, owner, extraProps = {}) => {
     }
     const image = shot();
     if (!tab) return { x: target[0], y: target[1], regionId: image.regionId };
-    return { point: { observationId: image.observationId, regionId: image.regionId, x: target[0], y: target[1] } };
+    return {
+      point: {
+        observationId: image.observationId,
+        regionId: image.regionId,
+        x: target[0],
+        y: target[1],
+        coordinateSpace: 'screenshot',
+      },
+    };
   };
   // A misnamed key beside role and name or a window point (clickCount) would otherwise be dropped
   // unseen, so it is refused before any read or input.

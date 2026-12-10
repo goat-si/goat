@@ -758,4 +758,95 @@ test("B029/B031 review regressions: hung CDP or missing DOM root is bounded and 
   }));
   assert.ok("kind" in missingRoot.res && missingRoot.res.kind === "unknown" && missingRoot.res.reason === "lost_channel");
   assert.ok(missingRoot.elapsed < 400, `missing DOM root must be bounded by readyBudget, took ${missingRoot.elapsed}ms`);
+
+  // Case D: empty {} doc, cdp=null, cdp="unavailable", and cdp="devtools_open" ALL fail closed (never return ready ref)
+  for (const unverified of [
+    async () => ({ devtoolsOpen: () => false, onEvent: () => () => undefined, onDetach: () => () => undefined, send: async () => ({}) }),
+    async () => null as never,
+    async () => "unavailable" as never,
+    async () => "devtools_open" as never,
+  ]) {
+    const out = await runReadinessCase(unverified);
+    assert.ok("kind" in out.res && out.res.kind === "unknown" && out.res.reason === "lost_channel");
+  }
+
+  // Case E: profile open ledger stays pending until profile landing + DOM readiness finish;
+  // replay after readiness failure NEVER returns a blank tab and NEVER opens a duplicate tab.
+  const { GOAT2_BROWSER_PARTITION } = await import("../previewContracts.ts");
+  const states = new Map<string, DesktopPreviewTabState>();
+  const subs = new Set<(id: string, state: DesktopPreviewTabState) => void>();
+  let openCalls = 0;
+  let closeCalls = 0;
+  let navigateCalls = 0;
+  const profilePorts = createAutomationPorts({
+    epoch: EPOCH,
+    newTabId: () => `t-prof-${openCalls}`,
+    openWaitMs: 500,
+    openCommitWaitMs: 50,
+    renderer: {
+      open({ threadKey, tabId, url }) {
+        openCalls += 1;
+        const runtimeTabId = runtimeTabIdFor(threadKey, tabId)!;
+        queueMicrotask(() => {
+          const st: DesktopPreviewTabState = {
+            tabId: runtimeTabId,
+            webContentsId: 950 + openCalls,
+            navStatus: { kind: "Success", url, title: "" },
+            canGoBack: false,
+            canGoForward: false,
+            zoomFactor: 1,
+            pictureInPicture: false,
+            colorScheme: "system",
+            audioMuted: false,
+            audible: false,
+            controller: "none",
+            capturing: false,
+            updatedAt: "2026-12-10T00:00:00.000Z",
+          };
+          states.set(runtimeTabId, st);
+          for (const l of subs) l(runtimeTabId, st);
+        });
+        return true;
+      },
+      close: () => {
+        closeCalls += 1;
+        return true;
+      },
+    },
+    tabs: {
+      state: (id) => states.get(id) ?? null,
+      subscribe: (l) => (subs.add(l), () => subs.delete(l)),
+      navigate: async () => {
+        navigateCalls += 1;
+      },
+      goBack: async () => undefined,
+      goForward: async () => undefined,
+      observeSources: async () => "unavailable",
+      guestPartition: () => GOAT2_BROWSER_PARTITION,
+      hasPartition: () => true,
+      cdp: async () => ({
+        devtoolsOpen: () => false,
+        onEvent: () => () => undefined,
+        onDetach: () => () => undefined,
+        send: async () => ({ root: undefined }),
+      }),
+    },
+  });
+  const profPort = profilePorts.portFor(THREAD);
+  const firstOpen = await profPort.openAgentTab({
+    requestId: `${EPOCH}.b029:95`,
+    url: "https://example.com/profile-page",
+    profile: { profileId: "default" },
+  });
+  assert.ok("kind" in firstOpen && firstOpen.kind === "unknown" && firstOpen.reason === "lost_channel");
+  assert.equal(navigateCalls, 1, "profile open must validate partition and navigate before DOM readiness check");
+  assert.equal(closeCalls, 1, "unready tab must be closed rather than leaked");
+  const replayOpen = await profPort.openAgentTab({
+    requestId: `${EPOCH}.b029:95`,
+    url: "https://example.com/profile-page",
+    profile: { profileId: "default" },
+  });
+  assert.ok("kind" in replayOpen && replayOpen.kind === "unknown", "replay after readiness failure must not falsely succeed with blank/unready tab");
+  assert.equal(openCalls, 1, "replay must not open a duplicate tab");
+  profilePorts.destroy();
 });

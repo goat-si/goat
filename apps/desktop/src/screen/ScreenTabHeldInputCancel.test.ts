@@ -98,6 +98,7 @@ function harness(options?: {
         onEvent: (l: (method: string, params: unknown) => void) => (cdpListeners.add(l), () => cdpListeners.delete(l)),
         onDetach: () => () => undefined,
         send: async (method: string, params?: Record<string, unknown>) => {
+          if (method === "DOM.getDocument") return { root: { nodeId: 1 } };
           const call = { method, params: params ?? {} };
           sent.push(call);
           onSend?.(call);

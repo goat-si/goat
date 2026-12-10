@@ -1,6 +1,12 @@
 // B029/B031 post-openTab DOM readiness, B097 scroll-settle, and B021/B061 per-tab agent activity tracking helpers.
 import type { AgentTab } from "./AutomationAgentTab.ts";
-import { deadlineClock } from "./AutomationPort.ts";
+import { landAgentTabInProfile, type AgentTabProfile } from "./AutomationLeapfrogActions.ts";
+import {
+  deadlineClock,
+  type AgentTabRef,
+  type AutomationReceipt,
+  type AutomationRefusal,
+} from "./AutomationPort.ts";
 import type { AutomationTabSource } from "./AutomationPortsContract.ts";
 import type { LiveSession, SessionLookup } from "./AutomationDomHelpers.ts";
 
@@ -93,37 +99,29 @@ export async function settleAfterScrollFrame(sessionFor: SessionLookup, tabId: s
 export async function waitForDomDocumentReady(input: {
   readonly tabs: AutomationTabSource;
   readonly runtimeTabId: string;
-  readonly startedAt: number;
-  readonly openWaitMs: number;
   readonly openCommitWaitMs: number;
   readonly deadlineAt?: number;
   readonly isCancelled: () => boolean;
 }): Promise<"ready" | "not_ready"> {
-  if (input.isCancelled() || input.tabs.state(input.runtimeTabId)?.navStatus.kind === "LoadFailed") return "ready";
-  const remainingOpen = Math.max(0, input.openWaitMs - Math.max(0, deadlineClock() - input.startedAt));
+  if (input.isCancelled()) return "not_ready";
+  if (input.tabs.state(input.runtimeTabId)?.navStatus.kind === "LoadFailed") return "ready";
   const remainingDeadline =
     input.deadlineAt === undefined ? input.openCommitWaitMs : Math.max(0, Math.floor(input.deadlineAt - deadlineClock()));
-  if (input.deadlineAt !== undefined && remainingDeadline <= 0) return "not_ready";
-  const readyBudget = Math.min(DOM_READY_MAX_WAIT_MS, input.openCommitWaitMs, remainingOpen, remainingDeadline);
-  if (readyBudget <= 0) return "ready";
+  const readyBudget = Math.min(DOM_READY_MAX_WAIT_MS, input.openCommitWaitMs, remainingDeadline);
+  if (readyBudget <= 0) return "not_ready";
   const readyUntil = deadlineClock() + readyBudget;
   const cdpRes = await raceTimeout(input.tabs.cdp(input.runtimeTabId), readyBudget).catch(() => null);
   if (cdpRes === null || cdpRes.timedOut) return "not_ready";
   const session = cdpRes.value;
-  if (session === null || typeof session !== "object" || session.devtoolsOpen()) return "ready";
+  if (session === null || typeof session !== "object" || session.devtoolsOpen()) return "not_ready";
   while (!input.isCancelled() && !session.devtoolsOpen()) {
     const remaining = Math.floor(readyUntil - deadlineClock());
     if (remaining <= 0) return "not_ready";
     try {
       const sendRes = await raceTimeout(session.send("DOM.getDocument", { depth: 0 }), remaining);
       if (sendRes.timedOut) return "not_ready";
-      const doc = sendRes.value as { root?: { nodeId?: unknown; backendNodeId?: unknown } } | null | undefined;
-      if (doc && typeof doc === "object" && !("root" in doc) && Object.keys(doc).length === 0) return "ready";
-      const rootNodeId = doc?.root?.nodeId;
-      const rootBackendId = doc?.root?.backendNodeId;
-      if ((typeof rootNodeId === "number" && rootNodeId > 0) || (typeof rootBackendId === "number" && rootBackendId > 0)) {
-        return "ready";
-      }
+      const doc = sendRes.value as { root?: { nodeId?: unknown } } | null | undefined;
+      if (typeof doc?.root?.nodeId === "number" && doc.root.nodeId > 0) return "ready";
     } catch {
       // Transient document-not-ready error; retry within remaining readiness budget.
     }
@@ -131,7 +129,86 @@ export async function waitForDomDocumentReady(input: {
     if (left <= 0) return "not_ready";
     await new Promise((resolve) => setTimeout(resolve, Math.min(DOM_READY_RETRY_DELAY_MS, left)));
   }
-  return "ready";
+  return "not_ready";
+}
+
+/** Finalizes an attached agent tab: waits for initial commit, lands profile partition/nav, verifies DOM readiness, and settles the open ledger once. */
+export async function finalizeAgentTabOpen(input: {
+  readonly settled: AgentTab;
+  readonly requestId: string;
+  readonly runtimeTabId: string;
+  readonly threadKey: string;
+  readonly url: string;
+  readonly profile?: AgentTabProfile;
+  readonly startedAt: number;
+  readonly openWaitMs: number;
+  readonly openCommitWaitMs: number;
+  readonly deadlineAt?: number;
+  readonly tabs: AutomationTabSource;
+  readonly pendingInitialCommits: Map<string, () => void>;
+  readonly isInitialNavSettled: () => boolean;
+  readonly isCancelled: () => boolean;
+  readonly refOf: () => AgentTabRef;
+  readonly now: () => number;
+  readonly closeUnready: () => void;
+  readonly settleOpen: (outcome: AgentTabRef | AutomationRefusal, alive?: boolean) => void;
+}): Promise<AgentTabRef | AutomationRefusal | Extract<AutomationReceipt, { kind: "unknown" }>> {
+  const { settled, requestId, runtimeTabId, openWaitMs, openCommitWaitMs, deadlineAt } = input;
+  if (!settled.closed && !input.isCancelled() && !input.isInitialNavSettled()) {
+    const left = Math.min(
+      openCommitWaitMs,
+      Math.max(0, openWaitMs - Math.max(0, deadlineClock() - input.startedAt)),
+      deadlineAt === undefined ? openCommitWaitMs : Math.max(0, Math.floor(deadlineAt - deadlineClock()) - 500),
+    );
+    if (left > 0) {
+      let commitTimer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+        new Promise<void>((resolve) => input.pendingInitialCommits.set(runtimeTabId, resolve)),
+        new Promise<void>((resolve) => (commitTimer = setTimeout(resolve, left))),
+      ]);
+      clearTimeout(commitTimer);
+      input.pendingInitialCommits.delete(runtimeTabId);
+    }
+  }
+  const ref = input.refOf();
+  if (settled.closed) {
+    input.settleOpen(ref, false);
+    return { kind: "unknown", requestId, ref, at: input.now(), reason: "not_in_ledger" };
+  }
+  const landed = input.profile
+    ? await landAgentTabInProfile({
+        tabs: input.tabs,
+        runtimeTabId,
+        threadKey: input.threadKey,
+        profile: input.profile,
+        url: input.url,
+        deadlineAt,
+        close: input.closeUnready,
+      })
+    : null;
+  if (landed) {
+    input.settleOpen(landed);
+    return landed;
+  }
+  if (settled.closed) {
+    input.settleOpen(ref, false);
+    return { kind: "unknown", requestId, ref, at: input.now(), reason: "not_in_ledger" };
+  }
+  const domReady = await waitForDomDocumentReady({
+    tabs: input.tabs,
+    runtimeTabId,
+    openCommitWaitMs,
+    ...(deadlineAt !== undefined ? { deadlineAt } : {}),
+    isCancelled: () => settled.closed || input.isCancelled(),
+  });
+  if (domReady === "not_ready") {
+    const wasClosed = settled.closed;
+    if (!wasClosed) input.closeUnready();
+    input.settleOpen(ref, false);
+    return { kind: "unknown", requestId, ref, at: input.now(), reason: wasClosed ? "not_in_ledger" : "lost_channel" };
+  }
+  input.settleOpen(ref, !settled.closed);
+  return settled.closed ? { kind: "unknown", requestId, ref, at: input.now(), reason: "not_in_ledger" } : ref;
 }
 
 /** Tracks per-tab active CDP leases and stepsInFlight transitions for 60 Hz renderingActive + throttling holds. */

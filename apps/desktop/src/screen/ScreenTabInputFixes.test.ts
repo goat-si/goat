@@ -80,6 +80,7 @@ test("BD-208 & BD-207: agent click + insertText never self-locks via HUMAN_INPUT
         onEvent: () => () => undefined,
         onDetach: () => () => undefined,
         send: async (method, params) => {
+          if (method === "DOM.getDocument") return { root: { nodeId: 1 } };
           cdpCalls.push({ method, params });
           // Reproduce BD-208: CDP mousePressed triggers trusted pointerdown -> guestPreload emits HUMAN_INPUT_CHANNEL
           // both synchronously in-flight and asynchronously 15ms after CDP resolves.
@@ -279,6 +280,7 @@ test("BD-209: AutomationPorts surfaces masked ObservedDialog from intercepted -r
         onEvent: () => () => undefined,
         onDetach: () => () => undefined,
         send: async (method) => {
+          if (method === "DOM.getDocument") return { root: { nodeId: 1 } };
           cdpSent.push(method);
           return {};
         },
@@ -365,6 +367,7 @@ test("BD-207 press_key target focus, BD-215 scroll coords & timeout/0px fallback
         onEvent: () => () => undefined,
         onDetach: () => () => undefined,
         send: async (method, params) => {
+          if (method === "DOM.getDocument") return { root: { nodeId: 1 } };
           cdpCalls.push({ method, params });
           if (method === "DOM.getContentQuads") return { quads: [[50, 40, 250, 40, 250, 80, 50, 80]] };
           if (method === "Page.getLayoutMetrics") {
@@ -560,6 +563,7 @@ test("HTML5 drag: slow/failing probeDraggable never poisons unknown-effect latch
         onEvent: () => () => undefined,
         onDetach: () => () => undefined,
         send: async (method) => {
+          if (method === "DOM.getDocument") return { root: { nodeId: 1 } };
           if ((method === "Input.dispatchDragEvent" || method === "Runtime.evaluate") && failDragEvent) {
             throw new Error("drag dispatch lost channel");
           }
@@ -644,7 +648,7 @@ test("BR-UNKNOWN-01: per-tab unknown-effect latch blocks new mutating requestIds
         devtoolsOpen: () => false,
         onEvent: () => () => undefined,
         onDetach: () => () => undefined,
-        send: async () => ({}),
+        send: async (method) => (method === "DOM.getDocument" ? { root: { nodeId: 1 } } : {}),
       }),
     },
   });
@@ -772,6 +776,7 @@ test("BD-209-R1: clicking a confirm()/prompt() trigger settles in <=1.5s with re
         onEvent: () => () => undefined,
         onDetach: () => () => undefined,
         send: async (method, params) => {
+          if (method === "DOM.getDocument") return { root: { nodeId: 1 } };
           if (method === "DOM.getContentQuads") {
             return { quads: [[10, 10, 90, 10, 90, 40, 10, 40]] };
           }
@@ -887,6 +892,7 @@ test("BT-E03a & BT-E06b: HTML5 drag uses Input.setInterceptDrags + Input.dragInt
         },
         onDetach: () => () => undefined,
         send: async (method, params) => {
+          if (method === "DOM.getDocument") return { root: { nodeId: 1 } };
           cdpCalls.push({ method, params });
           if (method === "Input.setInterceptDrags") {
             interceptEnabled = params["enabled"] === true;

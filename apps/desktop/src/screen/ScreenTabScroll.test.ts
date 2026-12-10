@@ -84,6 +84,7 @@ test("scroll waits for an animated wheel to finish and never stacks the scrollBy
         onEvent: () => () => undefined,
         onDetach: () => () => undefined,
         send: async (method, params) => {
+          if (method === "DOM.getDocument") return { root: { nodeId: 1 } };
           if (method === "Page.getLayoutMetrics") {
             return { cssLayoutViewport: { pageX: 0, pageY: windowY(), clientWidth: 1000, clientHeight: 800 } };
           }
@@ -188,6 +189,7 @@ test("B012: inner container scroll confirms observed:scroll_changed with window.
         onEvent: () => () => undefined,
         onDetach: () => () => undefined,
         send: async (method, params) => {
+          if (method === "DOM.getDocument") return { root: { nodeId: 1 } };
           if (method === "Page.getLayoutMetrics") {
             return { cssLayoutViewport: { pageX: 0, pageY: 0, clientWidth: 1000, clientHeight: 800 } };
           }

@@ -10,6 +10,7 @@ import type { DesktopPreviewTabState } from "../preview/previewContracts.ts";
 import type { PreviewPort } from "../preview/previewPort.ts";
 import type { AgentTabRef } from "../preview/automation/AutomationPort.ts";
 import { createAutomationPorts, runtimeTabIdFor } from "../preview/automation/AutomationPorts.ts";
+import { readyCdpStub } from "../preview/automation/testing/automationPorts.test.harness.ts";
 import { makeArtifactPort, makeCaptureGuest, makeFakeCdp, pngImage, TOP_FRAME } from "../test-fixtures/captureTestkit.ts";
 import { flush } from "../test-fixtures/previewTestkit.ts";
 import { serveRequest } from "./ScreenRelay.ts";
@@ -357,6 +358,7 @@ test("all 22 new ops work over AutomationPorts + ScreenRelay with masking, ledge
         onEvent: () => () => undefined,
         onDetach: () => () => undefined,
         send: async (method, params) => {
+          if (method === "DOM.getDocument") return { root: { nodeId: 1 } };
           sentCdp.push({ method, params });
           if (method === "DOM.getContentQuads") return { quads: [[10, 20, 110, 20, 110, 60, 10, 60]] };
           if (method === "Page.getLayoutMetrics") return { cssLayoutViewport: { pageX: 0, pageY: 0, clientWidth: 800, clientHeight: 600 } };
@@ -616,7 +618,7 @@ test("evaluate post-dispatch timeout settles as unknown (never claims nothingSen
           text: "Eval body",
           secretValue: "fresh-password-secret-888",
         }),
-      cdp: async () => null,
+      cdp: async () => readyCdpStub(),
       evaluateExpression: async () => "expired",
     },
   });
@@ -776,7 +778,7 @@ test("P1-2 & P1-3: evaluate refreshes fresh secrets on never-observed tab, masks
           text: "Body",
           secretValue: "fresh-password-secret-888",
         }),
-      cdp: async () => null,
+      cdp: async () => readyCdpStub(),
       evaluateExpression: async () => ({ value: evalPayload }),
     },
   });
@@ -917,6 +919,7 @@ test("Retina 2x and >1280px screenshot points scale accurately to CSS pixels for
         onEvent: () => () => undefined,
         onDetach: () => () => undefined,
         send: async (method, params) => {
+          if (method === "DOM.getDocument") return { root: { nodeId: 1 } };
           if (method === "Input.dispatchMouseEvent") mouseEvents.push(params ?? {});
           return {};
         },
@@ -931,7 +934,7 @@ test("Retina 2x and >1280px screenshot points scale accurately to CSS pixels for
   // Case 1: unresized 2x Retina PNG (800x536 pixels for 400x268 CSS viewport) -> scale = 2.0 for screenshot-pixel points only
   const shot1 = await serveRequest(port, reqId(401), { op: "screenshot", tabRef: ref }, 60_000, () => 0);
   assert.equal(shot1.kind, "ok");
-  const shotPt = (x: number, y: number) => ({ observationId: "obs-1", regionId: "reg-1", x, y });
+  const shotPt = (x: number, y: number) => ({ x, y, coordinateSpace: "screenshot" as const });
   assert.equal((await serveRequest(port, reqId(402), { op: "click", tabRef: ref, target: { kind: "point", point: shotPt(140, 100) } }, 60_000, () => 0)).kind, "ok");
   const clickPress = mouseEvents.find((ev) => ev["type"] === "mousePressed");
   assert.deepEqual([clickPress?.["x"], clickPress?.["y"]], [70, 50]);

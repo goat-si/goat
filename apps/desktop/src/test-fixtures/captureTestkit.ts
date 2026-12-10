@@ -181,6 +181,7 @@ export const makeFakeCdp = (page: {
             ? page.frames.find((frame) => frame.parentId === undefined)
             : frameOf(page.childSessions?.find((child) => child.sessionId === sessionId)?.targetId ?? "");
         const documentOf = (frame: FakeFrame): object => ({
+          nodeId: 1,
           backendNodeId: 1,
           shadowRoots: (frame.shadowRoots ?? []).map((backendNodeId) => ({ backendNodeId })),
           children: page.frames

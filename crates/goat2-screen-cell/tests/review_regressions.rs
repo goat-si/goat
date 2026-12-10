@@ -1189,11 +1189,11 @@ fn v1_tab_legacy_point_and_screenshot_point_retirement() {
         ),
         (
             "right_click",
-            json!({"point":{"observationId":"obs","regionId":"region","x":40,"y":50}}),
+            json!({"point":{"coordinateSpace":"screenshot","observationId":"obs","regionId":"region","x":40,"y":50}}),
         ),
         (
             "click",
-            json!({"point":{"observationId":"obs","regionId":"region","x":20,"y":30}}),
+            json!({"point":{"coordinateSpace":"screenshot","observationId":"obs","regionId":"region","x":20,"y":30}}),
         ),
         ("press_key", json!({"key":"Enter"})),
     ] {
@@ -2491,7 +2491,7 @@ fn prelude_scroll_accepts_target_object_and_rejects_conflicts() {
     assert_eq!(s_pt["method"], "scroll", "{s_pt}");
     assert_eq!(
         s_pt["args"][0]["point"],
-        json!({"observationId":"obs-img","regionId":"reg-1","x":400,"y":300}),
+        json!({"coordinateSpace":"screenshot","observationId":"obs-img","regionId":"reg-1","x":400,"y":300}),
         "{s_pt}"
     );
     assert_eq!(s_pt["args"][0]["deltaX"], 60, "{s_pt}");

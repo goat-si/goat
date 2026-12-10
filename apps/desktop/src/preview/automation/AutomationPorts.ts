@@ -12,7 +12,7 @@ import { buildObservationDraft } from "./ObservationDraftBuilder.ts";
 import { createAutomationActions } from "./AutomationActions.ts";
 import { createAgentScopeKeeper, type AgentScopeFields } from "./AutomationAgentScope.ts";
 import { createInspectActions } from "./AutomationInspectActions.ts";
-import { agentProfileRefusal, createLeapfrogActions, landAgentTabInProfile, rendererProfileId } from "./AutomationLeapfrogActions.ts";
+import { agentProfileRefusal, createLeapfrogActions, rendererProfileId } from "./AutomationLeapfrogActions.ts";
 import { createNetworkRecorder } from "./AutomationNetworkRecorder.ts";
 import { createAutomationCollabGuards } from "./AutomationCollabGuards.ts";
 import { enableLeaseFocusEmulation, focusEmulationClaim, maskPendingDialogForThread, observeOpenDialogFastPath, raceCdpSendWithDialog, releaseLeaseFocusEmulation, runWithDragIntercept } from "./AutomationLeaseHelpers.ts";
@@ -26,7 +26,7 @@ import { CONSOLE_KINDS, consoleText, cut, LOG_TIMESTAMP_THRESHOLD_MS, MAX_TRACKE
 
 import type { AgentTab } from "./AutomationAgentTab.ts";
 import { createAgentTabSleep } from "./AutomationAgentTabSleep.ts";
-import { createAgentActivityTracker, waitForDomDocumentReady } from "./AutomationTabReadiness.ts";
+import { createAgentActivityTracker, finalizeAgentTabOpen } from "./AutomationTabReadiness.ts";
 
 export { MAX_AGENT_TABS, MAX_AGENT_TABS_PER_THREAD, parseThreadKey, runtimeTabIdFor, type AgentTabRenderer, type AutomationCdpSession, type AutomationTabSource, type ObserveSources } from "./AutomationPortsContract.ts";
 
@@ -435,11 +435,20 @@ export function createAutomationPorts(deps: {
         const loopbackOrigin = canonicalLoopbackOrigin(checkedUrl.normalized);
         const tab: AgentTab = { threadKey, tabId, seen: false, generation: 1, surfaceGeneration: 0, controller: "agent", humanInputActive: false, webContentsId: null, url: null, authorizedLoopbackOrigin: loopbackOrigin, inFlightAgentNavOrigin: loopbackOrigin, closed: false, kept: false, lastTouchAt: now() };
         agentTabs.set(runtimeTabId, tab);
-        const opened = new Promise<AgentTab>((resolve) => pendingOpens.set(runtimeTabId, resolve)).then((settled) => {
-          const ref = refOf(runtimeTabId, settled);
-          threadLedger().settleOpen(requestId, ref, !settled.closed);
-          return settled;
-        });
+        const startedAt = deadlineClock();
+        const attached = new Promise<AgentTab>((resolve) => pendingOpens.set(runtimeTabId, resolve));
+        const completed = attached.then((settled) =>
+          finalizeAgentTabOpen({
+            settled, requestId, runtimeTabId, threadKey, url, startedAt, openWaitMs, openCommitWaitMs,
+            ...(profile ? { profile } : {}), ...(deadlineAt !== undefined ? { deadlineAt } : {}),
+            tabs: deps.tabs, pendingInitialCommits, now,
+            isInitialNavSettled: () => isInitialNavSettled(deps.tabs.state(runtimeTabId)),
+            isCancelled: () => destroyed || disposed,
+            refOf: () => refOf(runtimeTabId, settled),
+            closeUnready: () => { deps.renderer.close({ threadKey, tabId }); finalizeClosedTab(runtimeTabId, settled, deps.tabs.state(runtimeTabId)); },
+            settleOpen: (outcome, alive) => threadLedger().settleOpen(requestId, outcome, alive),
+          }),
+        );
         // A profile tab opens on about:blank and loads the page only after its partition was read back (AutomationLeapfrogActions.ts).
         if (deps.renderer.open({ threadKey, tabId, url: profile ? "about:blank" : url, ...(profile ? { profileId: rendererProfileId(profile) } : {}), ...(deadlineAt === undefined ? {} : { deadlineAt }) }) === false) {
           // Main dropped it: the deadline passed before anything reached the renderer (lane G P3 on 9b56f62c).
@@ -450,10 +459,9 @@ export function createAutomationPorts(deps: {
           threadLedger().settleOpen(requestId, expired);
           return expired;
         }
-        const startedAt = deadlineClock();
         let timer: ReturnType<typeof setTimeout> | undefined;
         const waited = await Promise.race([
-          opened,
+          attached,
           new Promise<null>((resolve) => (timer = setTimeout(() => resolve(null), openWaitMs))),
         ]);
         clearTimeout(timer);
@@ -467,24 +475,10 @@ export function createAutomationPorts(deps: {
             threadLedger().settleOpen(requestId, refOf(runtimeTabId, tab), false);
             return { kind: "unknown", requestId, reason: "not_in_ledger" };
           }
-          // Created but not attached yet: unknown; the open still settles when it attaches (no second tab on a retry).
+          // Created but not attached yet: unknown; completed settles ledger only after profile landing + DOM readiness.
           return { kind: "unknown", requestId, reason: "lost_channel" };
         }
-        if (!waited.closed && !destroyed && !disposed && !isInitialNavSettled(deps.tabs.state(runtimeTabId))) {
-          const left = Math.min(openCommitWaitMs, Math.max(0, openWaitMs - Math.max(0, deadlineClock() - startedAt)), deadlineAt === undefined ? openCommitWaitMs : Math.max(0, Math.floor(deadlineAt - deadlineClock()) - 500));
-          if (left > 0) {
-            let commitTimer: ReturnType<typeof setTimeout> | undefined;
-            await Promise.race([new Promise<void>((r) => pendingInitialCommits.set(runtimeTabId, r)), new Promise<void>((r) => (commitTimer = setTimeout(r, left)))]);
-            clearTimeout(commitTimer);
-            pendingInitialCommits.delete(runtimeTabId);
-          }
-        }
-        const domReady = await waitForDomDocumentReady({ tabs: deps.tabs, runtimeTabId, startedAt, openWaitMs, openCommitWaitMs, ...(deadlineAt !== undefined ? { deadlineAt } : {}), isCancelled: () => waited.closed || destroyed || disposed });
-        const ref = refOf(runtimeTabId, waited);
-        if (domReady === "not_ready" && !waited.closed) return { kind: "unknown", requestId, ref, at: now(), reason: "lost_channel" };
-        const landed = profile && !waited.closed ? await landAgentTabInProfile({ tabs: deps.tabs, runtimeTabId, threadKey, profile, url, deadlineAt, close: () => { deps.renderer.close({ threadKey, tabId }); finalizeClosedTab(runtimeTabId, waited, deps.tabs.state(runtimeTabId)); } }) : null;
-        if (landed) return landed;
-        return waited.closed ? { kind: "unknown", requestId, ref, at: now(), reason: "not_in_ledger" } : ref;
+        return await completed;
       },
       async closeAgentTab(requestId, ref, options) {
         const checked = liveWithOwner(ref, false, true); // a sleeping tab closes without waking

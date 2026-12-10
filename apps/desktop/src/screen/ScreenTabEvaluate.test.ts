@@ -4,6 +4,7 @@ import { test } from "node:test";
 import { createAutomationDomHelpers } from "../preview/automation/AutomationDomHelpers.ts";
 import { newAutomationEpoch, type AgentTabRef } from "../preview/automation/AutomationPort.ts";
 import { createAutomationPorts, runtimeTabIdFor } from "../preview/automation/AutomationPorts.ts";
+import { readyCdpStub } from "../preview/automation/testing/automationPorts.test.harness.ts";
 import type { DesktopPreviewTabState } from "../preview/previewContracts.ts";
 import { serveRequest } from "./ScreenRelay.ts";
 
@@ -74,7 +75,7 @@ test("BT-E05 & BD-216-R1: evaluate distinguishes SyntaxError/runtime throw from 
         ax: [],
         cookies: [{ name: "sid", value: "zebra42horse", httpOnly: true }],
       }),
-      cdp: async () => null,
+      cdp: async () => readyCdpStub(),
       evaluateExpression: (tabId, expression, timeoutMs) => helpers.evaluateExpression(tabId, expression, timeoutMs),
     },
   });
@@ -200,7 +201,7 @@ test("BT-E05 & BD-216-R1: evaluate distinguishes SyntaxError/runtime throw from 
           };
         };
       })(),
-      cdp: async () => null,
+      cdp: async () => readyCdpStub(),
       evaluateExpression: async () => ({ value: "submitted" }),
     },
   });
