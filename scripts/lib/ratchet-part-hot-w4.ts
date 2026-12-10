@@ -5,7 +5,8 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
-import { countLines, isProductionRust, isTestCode, rustTestItemSpans } from "./ratchet-source.ts";
+import ts from "typescript";
+import { countLines, isProductionRust, isTestCode, rustTestItemSpans, scriptKindFor } from "./ratchet-source.ts";
 import type { RatchetFinding, RatchetId } from "./ratchets.ts";
 
 export const PART_HOT_W4_RATCHET_IDS = [
@@ -159,6 +160,8 @@ export function v1SeamImports(file: string, text: string): SeamImport[] {
 }
 
 const PKG_V1_SPECIFIER = /^@goat\/(?:shared|client-runtime)(?:\/|$)/u;
+/** Calls whose first string argument names a module: require, and the vi/jest module mocks and actual loaders. */
+const MODULE_CALLS = new Set(["require", "mock", "doMock", "unmock", "importActual", "importMock", "requireActual", "requireMock"]);
 
 /** A production seam source file v1-seam-pkg-v1-imports counts: .ts/.tsx (and js) under apps/web/src/v1/seam, tests excluded. */
 export function isV1SeamSource(file: string): boolean {
@@ -166,20 +169,36 @@ export function isV1SeamSource(file: string): boolean {
 }
 
 /**
- * The packages/v1 workspace packages (@goat/shared, @goat/client-runtime and their subpaths) one seam file imports,
- * re-exports or loads with import(...): one finding per file at its first such line, or null (D-2026-12-10-B freeze).
+ * The packages/v1 workspace packages (@goat/shared, @goat/client-runtime and their subpaths) one seam file depends on:
+ * imports and re-exports (type-only too), import x = require(...), import("..."), typeof import("..."), require(...)
+ * and vi/jest module mocks. Parsed with TypeScript, so comments and string contents never count. One finding per file
+ * at its first such line, or null (D-2026-12-10-B freeze).
  */
 export function v1SeamPkgV1ImportFinding(file: string, text: string): RatchetFinding | null {
-  if (!isV1SeamSource(file)) return null;
-  let line = 0;
+  if (!isV1SeamSource(file) || !/@goat\/(?:shared|client-runtime)/u.test(text)) return null;
+  const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, scriptKindFor(file));
+  let first = Number.POSITIVE_INFINITY;
   const specifiers = new Set<string>();
-  for (const match of text.matchAll(IMPORT_PATTERN)) {
-    const specifier = match[1] ?? match[2] ?? match[3] ?? "";
-    if (!PKG_V1_SPECIFIER.test(specifier)) continue;
-    if (line === 0) line = countChar(text.slice(0, match.index), "\n") + 1;
-    specifiers.add(specifier);
-  }
-  return line === 0 ? null : finding("v1-seam-pkg-v1-imports", file, line, [...specifiers].join(", "));
+  const note = (node: ts.Node | undefined) => {
+    if (!node || !ts.isStringLiteralLike(node) || !PKG_V1_SPECIFIER.test(node.text)) return;
+    first = Math.min(first, node.getStart(source));
+    specifiers.add(node.text);
+  };
+  const visit = (node: ts.Node): void => {
+    if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) note(node.moduleSpecifier);
+    else if (ts.isExternalModuleReference(node)) note(node.expression);
+    else if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)) note(node.argument.literal);
+    else if (ts.isCallExpression(node)) {
+      const callee = node.expression;
+      const name = ts.isIdentifier(callee) ? callee.text : ts.isPropertyAccessExpression(callee) ? callee.name.text : "";
+      if (callee.kind === ts.SyntaxKind.ImportKeyword || MODULE_CALLS.has(name)) note(node.arguments[0]);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  if (specifiers.size === 0) return null;
+  const line = source.getLineAndCharacterOfPosition(first).line + 1;
+  return finding("v1-seam-pkg-v1-imports", file, line, [...specifiers].join(", "));
 }
 
 function listFiles(repoRoot: string, ...paths: string[]): string[] {

@@ -154,6 +154,27 @@ test('v1-seam-pkg-v1-imports counts a non-test seam file importing @goat/shared 
   assert.equal(v1SeamPkgV1ImportFinding('apps/web/src/v1/seam/x.ts', 'import "@goat/client-runtime";')?.line, 1);
 });
 
+test('v1-seam-pkg-v1-imports sees require, import-equals, import types, module mocks and multi-line imports', () => {
+  const hit = (source: string) => v1SeamPkgV1ImportFinding('apps/web/src/v1/seam/x.ts', source)?.detail ?? null;
+  assert.equal(hit('const shared = require("@goat/shared");'), '@goat/shared');
+  assert.equal(hit('import runtime = require("@goat/client-runtime");'), '@goat/client-runtime');
+  assert.equal(hit('type T = typeof import("@goat/shared/thread");'), '@goat/shared/thread');
+  assert.equal(hit('vi.mock("@goat/client-runtime/state", () => ({}));'), '@goat/client-runtime/state');
+  assert.equal(hit(['import {', '  a, // "quoted; comment"', '  b,', '} from "@goat/shared";'].join('\n')), '@goat/shared');
+  assert.equal(v1SeamPkgV1ImportFinding('apps/web/src/v1/seam/x.tsx', 'const v = <div />;\nimport("@goat/shared");')?.line, 2);
+});
+
+test('v1-seam-pkg-v1-imports ignores import-looking comments and string contents', () => {
+  const source = [
+    '// import { a } from "@goat/shared";',
+    '/* export { b } from "@goat/client-runtime"; */',
+    'const doc = "import { c } from \'@goat/shared\'";',
+    'const tpl = `require("@goat/client-runtime")`;',
+    'const name = "@goat/shared";',
+  ].join('\n');
+  assert.equal(v1SeamPkgV1ImportFinding('apps/web/src/v1/seam/x.ts', source), null);
+});
+
 test('v1-seam-pkg-v1-imports ignores test files, other folders and other packages', () => {
   const source = 'import { a } from "@goat/shared";';
   for (const file of [
