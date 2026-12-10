@@ -916,10 +916,6 @@ function formatElementLine(el: ObservedElement): string {
   return parts.join(" ");
 }
 
-export function renderObservationLines(observation: Observation): string[] {
-  return observation.elements.map(formatElementLine);
-}
-
 export interface ObservationDiff {
   readonly full: boolean;
   readonly baseSurfaceGeneration: number | null;

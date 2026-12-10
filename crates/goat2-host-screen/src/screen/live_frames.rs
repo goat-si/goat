@@ -464,14 +464,14 @@ impl BrowserLiveFramesHub {
 
     /// Releases a paired-person takeover lease ("Give back"), restoring agent access.
     pub async fn release_control(
-        &self,
+        self: &Arc<Self>,
         conn_id: u64,
         thread_id: &ThreadId,
         tab_id: Option<&str>,
     ) -> Result<goat2_contracts::LiveViewControlState, LiveViewControlError> {
-        self.control
-            .release_control(self, conn_id, thread_id, tab_id)
-            .await
+        Ok(self
+            .control
+            .release_thread_for_connection(Arc::clone(self), conn_id, thread_id, tab_id))
     }
 
     /// Synchronously clears matching takeover leases held by `conn_id` for `thread_id` (and

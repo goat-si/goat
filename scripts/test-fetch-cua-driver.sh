@@ -71,7 +71,8 @@ echo "\$0|token=\${GH_TOKEN:+set}\${GITHUB_TOKEN:+set}|\$*" >> "$WORK/gh.log"
 case "\$1 \${2:-}" in
   "--version ") echo "gh version 2.106.1 (fake)" ;;
   "attestation verify")
-    [[ "\${3:-}" == --help ]] && { echo "  --bundle string  --source-digest string  --signer-workflow string"; exit 0; }
+    [[ "\${3:-}" == --help ]] && {
+      echo "  --bundle string  --source-digest string  --source-ref string  --signer-workflow string"; exit 0; }
     exit "\${FAKE_ATTEST_RC:-0}" ;;
   *) echo "fake gh: unexpected \$*" >&2; exit 9 ;;
 esac
@@ -86,6 +87,10 @@ echo "\$0|\$*" >> "$WORK/oldgh.log"
 echo "unknown command \"\$1\" for \"gh\"" >&2; exit 1
 EOF
 chmod +x "$WORK/oldgh/gh"
+# An installed gh that verifies bundles but predates --source-ref: same fake, its help without that flag.
+mkdir -p "$WORK/nosrcref"
+sed 's/  --source-ref string//' "$WORK/fake-gh" > "$WORK/nosrcref/gh"
+chmod +x "$WORK/nosrcref/gh"
 
 # Windows stand-ins. uname reports MINGW64/x86_64. cygpath -w adds a WIN: prefix the fakes below strip, so they
 # prove they got the Windows form; cygpath -u maps SYSTEMROOT='D:\WinRoot' to $WORK/win. tar.exe under it plays
@@ -208,9 +213,10 @@ run() {
 no_tmp_left() { [[ -z "$(ls -A "$WORK/rt")" ]]; }
 # driver_urls: the three release assets, each fetched once from the public mirror, in this order.
 driver_urls() { printf '%s\n' "$REL_URL/$DRIVER_ARCHIVE" "$REL_URL/SHA256SUMS" "$REL_URL/$BUNDLE"; }
-# verify_line <gh path regex>: the one attestation verify call, offline from the bundle and with no token.
+# verify_line <gh path regex>: the one attestation verify call, offline from the bundle and with no token, pinned
+# to the commit, the release tag's ref and goat-cu's workflow.
 verify_line() {
-  echo "^$1\|token=\|attestation verify $DRIVER_ARCHIVE --bundle $BUNDLE -R goat-si/goat-cu --source-digest [0-9a-f]{40} --signer-workflow goat-si/goat-cu/.github/workflows/goat-ci.yml\$"
+  echo "^$1\|token=\|attestation verify $DRIVER_ARCHIVE --bundle $BUNDLE -R goat-si/goat-cu --source-digest [0-9a-f]{40} --source-ref refs/tags/$TAG --signer-workflow goat-si/goat-cu/.github/workflows/goat-ci.yml\$"
 }
 NOGH="$WORK/curlbin:$SYS"
 URL="https://github.com/cli/cli/releases/download/v2.106.1/$GH_ASSET"
@@ -299,6 +305,20 @@ grep -Eq "$(verify_line "$WORK/rt/goat2-gh\.[^/]*/x/$GH_INNER")" "$WORK/gh.log" 
   && ok "the old gh was only probed, never trusted with the check" || fail "old gh log: $(cat "$WORK/oldgh.log")"
 no_tmp_left && ok "temp dir removed" || fail "left in RUNNER_TEMP: $(ls -A "$WORK/rt")"
 
+use_driver windows-x86_64
+
+echo "# 3c. a gh on PATH that verifies bundles but has no --source-ref: the pinned gh does the check"
+use_driver linux-x86_64
+T=$(tree t3c fake)
+run "$T" "$WORK/nosrcref:$NOGH"
+[[ $rc -eq 0 ]] && ok "exits 0" || fail "exit $rc: $(cat "$WORK/err")"
+[[ "$(cat "$WORK/curl.log")" == "$(printf '%s\n' "$URL"; driver_urls)" ]] && ok "fetched the pinned gh, then the release" \
+  || fail "curl log: $(cat "$WORK/curl.log")"
+grep -Eq "$(verify_line "$WORK/rt/goat2-gh\.[^/]*/x/$GH_INNER")" "$WORK/gh.log" \
+  && ok "the downloaded gh ran the verify pinned to the tag ref" || fail "gh log: $(cat "$WORK/gh.log")"
+grep -Eq "^$WORK/nosrcref/gh\|token=[a-z]*\|attestation verify --help\$" "$WORK/gh.log" \
+  && [[ "$(grep -c "^$WORK/nosrcref/gh" "$WORK/gh.log")" -eq 1 ]] \
+  && ok "the PATH gh without --source-ref was only probed" || fail "gh log: $(cat "$WORK/gh.log")"
 use_driver windows-x86_64
 WINPATH="$FAKEWIN/uname:$FAKEWIN/cygpath:$WORK/curlbin"
 

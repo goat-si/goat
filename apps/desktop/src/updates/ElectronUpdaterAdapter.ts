@@ -5,47 +5,19 @@ import { lstat, mkdir, open, readFile, rm, stat, writeFile } from "node:fs/promi
 import { resolve } from "node:path";
 import { compareSemverVersions, parseSemver } from "./semver.ts";
 import { PARTIAL_DOWNLOAD_KEEP_MS, pruneUpdateCache, renameWithTransientRetry } from "./updateCache.ts";
+import { admitAdapterFeedSerial, type AdmitFeedSerialParams } from "./feedSerial.ts";
+import { detectCurrentOsVersion, isOsVersionCompatible, resolveOfferMinOs } from "./minOs.ts";
 import {
-  DEFAULT_MAX_IN_MEMORY_ED25519_BYTES,
-  assertManifestArtifactVersionConsistency,
-  assertManifestChannelConsistency,
-  assertSignedFeedFields,
-  captureBundleSnapshot,
-  createCanonicalManifestPayload,
-  digestHexEqual,
-  hashFileOnDisk,
-  isArtifactFingerprintSwapped,
-  isBundleSnapshotSwapped,
-  isLoopbackHost,
-  keysRequireInMemoryEd25519,
-  parseContentRange,
-  parseSha512Hex,
-  parseSignatureBytes,
-  readBoundedJsonResponse,
-  resolveArtifactFileName,
-  resolveContainedPath,
-  validateFeedUrl,
-  validateSafeFileName,
-  verifyDetachedSignatureBytes,
-  verifyDetachedSignatureFile,
-  type ArtifactFingerprint,
-  type BundleSnapshot,
-  type ValidateFeedUrlOptions,
+  DEFAULT_MAX_IN_MEMORY_ED25519_BYTES, assertManifestArtifactVersionConsistency, assertManifestChannelConsistency,
+  assertSignedFeedFields, captureBundleSnapshot, createCanonicalManifestPayload, digestHexEqual, hashFileOnDisk,
+  isArtifactFingerprintSwapped, isBundleSnapshotSwapped, isLoopbackHost, keysRequireInMemoryEd25519,
+  normalizeUpdateChannelName, parseContentRange, parseSha512Hex, parseSignatureBytes, readBoundedJsonResponse,
+  resolveArtifactFileName, resolveContainedPath, validateFeedUrl, validateSafeFileName,
+  verifyDetachedSignatureBytes, verifyDetachedSignatureFile,
+  type ArtifactFingerprint, type BundleSnapshot, type ValidateFeedUrlOptions,
 } from "./updateIntegrity.ts";
-export {
-  MAX_UPDATE_MANIFEST_BYTES,
-  validateFeedUrl,
-  type ValidateFeedUrlOptions,
-} from "./updateIntegrity.ts";
-import type {
-  DownloadedUpdateInfo,
-  QuitAndInstallOutcome,
-  QuitAndInstallRequest,
-  UpdateInfo,
-  UpdaterEvent,
-  UpdaterListener,
-  UpdaterPort,
-} from "./UpdaterPort.ts";
+export { MAX_UPDATE_MANIFEST_BYTES, validateFeedUrl, type ValidateFeedUrlOptions } from "./updateIntegrity.ts";
+import type { DownloadedUpdateInfo, QuitAndInstallOutcome, QuitAndInstallRequest, UpdateInfo, UpdaterEvent, UpdaterListener, UpdaterPort } from "./UpdaterPort.ts";
 
 export interface NativeAutoUpdaterLike {
   quitAndInstall(): void | Promise<void>;
@@ -60,11 +32,16 @@ export interface UpdateFeedArtifact {
   readonly signatureAlgorithm?: string;
   readonly size?: number;
   readonly fileName?: string;
+  readonly minOs?: string;
+  readonly minimumSystemVersion?: string;
 }
 
 export interface UpdateFeedManifest {
   readonly version: string;
   readonly channel?: string;
+  readonly serial?: number;
+  readonly minOs?: string;
+  readonly minimumSystemVersion?: string;
   readonly expiresAt?: string;
   readonly manifestSignature?: string;
   readonly manifestSignatureAlgorithm?: string;
@@ -88,6 +65,7 @@ export interface ElectronUpdaterAdapterOptions {
   readonly isPackaged?: boolean;
   readonly platform?: NodeJS.Platform;
   readonly arch?: string;
+  readonly osVersion?: string | null;
   readonly fetch?: typeof globalThis.fetch;
   readonly requestTimeoutMs?: number;
   readonly downloadTimeoutMs?: number;
@@ -124,6 +102,12 @@ export interface ElectronUpdaterAdapterOptions {
   ) => QuitAndInstallOutcome | Promise<QuitAndInstallOutcome>;
   /** Cached files an installer of an earlier app process may still read (kept by every cache prune). */
   readonly protectedCacheFiles?: () => Promise<readonly string[]>;
+  /** Optional persistent per-channel monotonic feed serial store (anti-rollback / anti-replay). */
+  readonly readFeedSerial?: (channel: string) => Promise<number | null>;
+  readonly writeFeedSerial?: (channel: string, serial: number) => Promise<void>;
+  /** Atomic under-lock compare-and-advance admission for cross-process rollback protection. */
+  readonly admitFeedSerial?: (params: AdmitFeedSerialParams) => Promise<number | null>;
+  readonly requireFeedSerial?: boolean;
 }
 
 interface PendingOffer {
@@ -138,6 +122,7 @@ interface PendingOffer {
   readonly signatureAlgorithm: string | null;
   readonly expectedSize: number;
   readonly targetFileName: string;
+  readonly minOs: string | null;
   readonly info: UpdateInfo;
 }
 
@@ -256,6 +241,7 @@ function parseOfferFromManifest(
   });
   assertManifestArtifactVersionConsistency(version, targetFileName, resolvedArtifactUrl);
 
+  const minOs = resolveOfferMinOs(rawManifest, artifact);
   const info: UpdateInfo = {
     version,
     ...(rawManifest["releaseNotes"] !== undefined ? { releaseNotes: rawManifest["releaseNotes"] } : {}),
@@ -277,6 +263,7 @@ function parseOfferFromManifest(
     signatureAlgorithm,
     expectedSize,
     targetFileName,
+    minOs,
     info,
   };
 }
@@ -315,6 +302,7 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
   private readonly maxDownloadBytes: number;
   private readonly maxEd25519Bytes: number;
   private readonly listeners = new Map<UpdaterEvent, Set<UpdaterListener>>();
+  private readonly lastSeenFeedSerial = new Map<string, number>();
 
   private pendingOffer: PendingOffer | null = null;
   private lastDownloaded: {
@@ -518,19 +506,27 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
       }
       this.verifyManifestEnvelopeIfRequired(manifestJson);
       assertSignedFeedFields(manifestJson, this.options.now?.(), this.options.requireSignedManifest === true);
-
-      const offer = parseOfferFromManifest(
-        manifestJson,
-        manifestUrl,
-        this.platform,
-        this.arch,
-        transitionPolicy,
-        this.channel,
-        this.allowPrerelease,
-      );
+      const offer = parseOfferFromManifest(manifestJson, manifestUrl, this.platform, this.arch, transitionPolicy, this.channel, this.allowPrerelease);
       const parsedOffer = parseSemver(offer.version);
-      if (parsedOffer === null) {
-        throw new UpdateDiagnostic("updateDiagnostic24");
+      if (parsedOffer === null) throw new UpdateDiagnostic("updateDiagnostic24");
+      // Atomically validate serial >= persisted floor and advance only when the offer is installable.
+      await admitAdapterFeedSerial({
+        channelKey: normalizeUpdateChannelName(this.channel),
+        rawSerial: manifestJson["serial"],
+        required: this.options.requireFeedSerial === true,
+        canAdvance: !(this.options.requireSignature === true && offer.signature === null) && offer.expectedSize <= this.maxDownloadBytes,
+        memMap: this.lastSeenFeedSerial,
+        ...(this.options.admitFeedSerial !== undefined ? { admitFeedSerial: this.options.admitFeedSerial } : {}),
+        ...(this.options.readFeedSerial !== undefined ? { readFeedSerial: this.options.readFeedSerial } : {}),
+        ...(this.options.writeFeedSerial !== undefined ? { writeFeedSerial: this.options.writeFeedSerial } : {}),
+      });
+      if (offer.minOs !== null) {
+        const currentOs = this.options.osVersion !== undefined ? this.options.osVersion : detectCurrentOsVersion(this.platform);
+        if (!isOsVersionCompatible(currentOs, offer.minOs)) {
+          this.pendingOffer = null;
+          this.emit("update-not-available", offer.info);
+          return { updateInfo: offer.info };
+        }
       }
       if (!this.allowPrerelease && parsedOffer.prerelease.length > 0) {
         this.pendingOffer = null;

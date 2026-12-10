@@ -308,6 +308,10 @@ export abstract class FakeHostThreadCommands extends FakeHostStartCommands {
           if (resolved) t.card.effectiveCwd = resolved;
           else delete t.card.effectiveCwd;
         }
+        const open = this.openRequestIds(t);
+        for (const entry of t.lines.filter((entry) => entry.type === "request.opened" && entry.kind === "usage_limit" && open.has(entry.requestId))) {
+          if (entry.type === "request.opened") this.append(t, { type: "request.resolved", requestId: entry.requestId, outcome: "withdrawn" });
+        }
         const inputId = `in-${frame.clientRequestId}`;
         // As the host: with no active run and nothing older waiting the input is admitted to start the next run
         // (startsRun); a person's input runs alone, so behind a run or a start in flight it waits in the queue.
@@ -327,6 +331,16 @@ export abstract class FakeHostThreadCommands extends FakeHostStartCommands {
         if (!t) return this.fail("thread_not_found", "No such thread.");
         const open = this.openRequestIds(t);
         if (!open.has(frame.requestId)) return this.fail("request_not_found", "That request is no longer open.");
+        const limit = t.lines.find((entry) => entry.type === "request.opened" && entry.requestId === frame.requestId && entry.kind === "usage_limit");
+        if (limit) {
+          if (frame.outcome !== "cancel") return this.fail("invalid_request", "Usage limit requests can only be dismissed.");
+          for (const entry of t.lines.filter((entry) => entry.type === "request.opened" && entry.kind === "usage_limit" && open.has(entry.requestId))) {
+            if (entry.type === "request.opened") this.append(t, { type: "request.resolved", requestId: entry.requestId, outcome: "cancel", text: "dismissed" });
+          }
+          const stillOpen = this.openRequestIds(t).size > 0;
+          this.touch(t, { status: stillOpen ? "needs_you" : this.activeRun(t) ? "running" : "idle", needsYou: stillOpen ? t.card.needsYou : null });
+          return this.ok({ threadId: t.card.id, requestId: frame.requestId });
+        }
         // Check the answer against the waiting item's choices, as the engine would.
         const waiting = t.lines.flatMap((l) => (l.type === "item.completed" && isKnownTurnItem(l.item) && (l.item.type === "approval_request" || l.item.type === "user_input_request") && l.item.requestId === frame.requestId ? [l.item] : []))[0];
         if (waiting?.type === "approval_request") {

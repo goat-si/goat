@@ -18,6 +18,39 @@ export const INSTALLATION_NOTICE_IDS = [
 
 export type InstallationNoticeId = (typeof INSTALLATION_NOTICE_IDS)[number];
 
+const DOWNLOAD_BLOCKED_NOTICE_IDS: ReadonlySet<InstallationNoticeId> = new Set([
+  "updateInstallTranslocated",
+  "updateInstallReadOnly",
+  "updateInstallWindowsCustomFolder",
+  "updateInstallLinuxFlatpak",
+  "updateInstallLinuxSnap",
+  "updateInstallLinuxNix",
+  "updateInstallLinuxReadOnly",
+]);
+
+export function isDownloadBlockedNoticeId(noticeId: InstallationNoticeId | undefined): boolean {
+  return noticeId !== undefined && DOWNLOAD_BLOCKED_NOTICE_IDS.has(noticeId);
+}
+
+export function buildBlockedInstallationDownloadPatch(
+  noticeId: InstallationNoticeId,
+  message: string,
+  manualDownloadVersion: string,
+): Partial<DesktopUpdateState> {
+  return {
+    status: "error_translocated_or_readonly",
+    stagingPhase: null,
+    stagedVersion: null,
+    preStaged: false,
+    downloadPercent: null,
+    progress: null,
+    message,
+    errorContext: "download",
+    errorDetail: { context: "environment", code: noticeId, message, manualDownloadVersion },
+    canRetry: false,
+  };
+}
+
 const RELOCALIZABLE_UPDATE_TEXT_IDS = [
   "updateArtifactSwap",
   "updateBackgroundError",
@@ -31,9 +64,12 @@ const RELOCALIZABLE_UPDATE_TEXT_IDS = [
   "updateDownloadFailed",
 ] as const;
 
-export function resolveInstallationNoticeId(notice: string | undefined): InstallationNoticeId | undefined {
+export function resolveInstallationNoticeId(
+  notice: string | undefined,
+  translate: (id: InstallationNoticeId) => string = desktopText,
+): InstallationNoticeId | undefined {
   if (!notice) return undefined;
-  return INSTALLATION_NOTICE_IDS.find((id) => DESKTOP_TEXT_EN[id] === notice);
+  return INSTALLATION_NOTICE_IDS.find((id) => DESKTOP_TEXT_EN[id] === notice || translate(id) === notice);
 }
 
 export function relocalizeUpdateMessage(

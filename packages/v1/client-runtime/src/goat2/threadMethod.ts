@@ -11,7 +11,7 @@ import {
   type OrchestrationV2TurnItem,
   type ThreadId,
 } from "@goat/contracts";
-import { threadCursorEquals } from "@goat2/client";
+import { threadCursorEquals, usageLimitRecovery, type UsageLimitRecovery } from "@goat2/client";
 import {
   isKnownTurnItem,
   type LogLine,
@@ -294,6 +294,48 @@ const unregisterActiveController = (wire: Goat2Wire, threadId: string, controlle
     byThread.delete(threadId);
   }
 };
+
+// The phone follows the existing thread subscription; it must not start a second controller.
+const recoveryListeners = new WeakMap<Goat2Wire, Map<string, Set<(state: Goat2ThreadState | null) => void>>>();
+
+function notifyRecovery(wire: Goat2Wire, threadId: string, state: Goat2ThreadState | null) {
+  for (const listener of recoveryListeners.get(wire)?.get(threadId) ?? []) listener(state);
+}
+
+export function recoveryForGoat2ThreadState(state: Goat2ThreadState): UsageLimitRecovery | null {
+  const requests = new Map((state.checkpointFold?.openRequests ?? []).map((request) => [request.requestId, request]));
+  const foldSeq = state.checkpointFold === null ? 0 : (state.checkpointFoldSeq ?? state.cursor?.seq ?? 0);
+  for (const line of state.lines) {
+    if (line.seq <= foldSeq) continue;
+    if (line.type === "checkpoint") {
+      requests.clear();
+      for (const request of line.fold.openRequests) requests.set(request.requestId, request);
+    }
+    if (line.type === "request.opened") requests.set(line.requestId, line);
+    if (line.type === "request.resolved") requests.delete(line.requestId);
+  }
+  return usageLimitRecovery([...requests.values()], state.lines);
+}
+
+/** The thread's usage-limit recovery: null when there is none, undefined while no live subscription holds the thread. */
+export function subscribeGoat2UsageLimitRecovery(wire: Goat2Wire, input: { threadId: string }) {
+  return Stream.callback<UsageLimitRecovery | null | undefined, never>((queue) => Effect.acquireRelease(
+    Effect.sync(() => {
+      let byThread = recoveryListeners.get(wire);
+      if (!byThread) { byThread = new Map(); recoveryListeners.set(wire, byThread); }
+      let listeners = byThread.get(input.threadId);
+      if (!listeners) { listeners = new Set(); byThread.set(input.threadId, listeners); }
+      const publish = (state: Goat2ThreadState | null) => {
+        if (!state) { Queue.offerUnsafe(queue, undefined); return; }
+        Queue.offerUnsafe(queue, recoveryForGoat2ThreadState(state));
+      };
+      listeners.add(publish);
+      publish(activeThreadControllers.get(wire)?.get(input.threadId)?.getState() ?? null);
+      return () => { listeners.delete(publish); if (listeners.size === 0) byThread.delete(input.threadId); };
+    }),
+    (cleanup) => Effect.sync(cleanup),
+  ));
+}
 
 const MIN_PAGE_LIMIT = 1;
 const MAX_PAGE_LIMIT = 256;
@@ -906,6 +948,7 @@ export function subscribeGoat2Thread(
           dirtyTextItemIds.clear();
         };
         const syncThreadRegistry = (nextState: Goat2ThreadState, projection: OrchestrationV2ThreadProjection) => {
+          if (!ephemeral) notifyRecovery(wire, input.threadId, nextState);
           const lastSeq = nextState.lines[nextState.lines.length - 1]?.seq ?? nextState.cursor?.seq;
           if (lastSeq !== undefined && lastSeq > 0) recordGoat2ThreadSeq(wire, input.threadId, lastSeq);
           // S5c-C2: a refused bot run and what each reply ran on, for the phone's model dock and reply captions.
@@ -1075,6 +1118,8 @@ export function subscribeGoat2Thread(
             cancelTextFlush();
             if (ephemeral) return;
             unregisterActiveController(wire, input.threadId, controller);
+            // Another live subscription of the thread may still hold it: its state stays the answer.
+            notifyRecovery(wire, input.threadId, activeThreadControllers.get(wire)?.get(input.threadId)?.getState() ?? null);
             const key = liveThreadKey(envId, input.threadId);
             const count = (liveThreadSubscriptions.get(key) ?? 1) - 1;
             if (count > 0) liveThreadSubscriptions.set(key, count);

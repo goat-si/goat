@@ -188,6 +188,12 @@ impl LiveControlTable {
                     None
                 }
             };
+            let Some(lease_id) = own_lease else {
+                return Err(LiveViewControlError::new(
+                    "not_in_control",
+                    "Take control before navigating this browser tab.",
+                ));
+            };
 
             let sent = hub
                 .port()
@@ -235,67 +241,7 @@ impl LiveControlTable {
                     reason: ScreenTabRefusalReason::UnsupportedOp,
                     ..
                 }) => {
-                    if own_lease.is_none() {
-                        let nav_sent = hub
-                            .port()
-                            .send_live_frame(
-                                thread_id,
-                                ScreenTabRequest::Navigate {
-                                    tab_ref: tab_ref.clone(),
-                                    url: url.clone(),
-                                },
-                                Instant::now() + NAVIGATE_OP_DEADLINE,
-                            )
-                            .await;
-                        match nav_sent {
-                            TabSend::Answered(ScreenTabOutcome::Ok { value, .. }) => {
-                                let (viewport_width, viewport_height) =
-                                    parse_viewport_dims(value.as_ref().map(|v| v.as_value()));
-                                hub.wake_viewers_for_thread(thread_id);
-                                let generation = self.next_lease_id.fetch_add(1, Ordering::AcqRel);
-                                return Ok(LiveViewControlState {
-                                    thread_id: thread_id.clone(),
-                                    surface: PreviewFrameSurface::Browser,
-                                    tab_id: ScreenRelayTabId::new(tab_ref.tab_id.as_str()),
-                                    controller: LiveViewController::None,
-                                    can_operate: true,
-                                    generation,
-                                    viewport_width,
-                                    viewport_height,
-                                });
-                            }
-                            TabSend::Answered(ScreenTabOutcome::Refused { reason, .. }) => {
-                                if matches!(
-                                    reason,
-                                    ScreenTabRefusalReason::TabClosed
-                                        | ScreenTabRefusalReason::StaleGeneration
-                                        | ScreenTabRefusalReason::NotOwner
-                                ) {
-                                    hub.port()
-                                        .forget_live_tab(thread_id, tab_ref.tab_id.as_str());
-                                }
-                                if !matches!(
-                                    reason,
-                                    ScreenTabRefusalReason::UserInControl
-                                        | ScreenTabRefusalReason::StaleGeneration
-                                        | ScreenTabRefusalReason::TabClosed
-                                        | ScreenTabRefusalReason::NotOwner
-                                        | ScreenTabRefusalReason::Unavailable
-                                ) {
-                                    return Err(navigation_refusal_error(&reason));
-                                }
-                            }
-                            TabSend::Unavailable => {}
-                            TabSend::Answered(_) | TabSend::NotSent | TabSend::NoAnswer => {
-                                return Err(LiveViewControlError::new(
-                                    "not_available",
-                                    "Remote browser tab did not respond to navigation.",
-                                ));
-                            }
-                        }
-                    } else if let Some(lease_id) = own_lease {
-                        replace_old_lease = Some((key.clone(), lease_id));
-                    }
+                    replace_old_lease = Some((key.clone(), lease_id));
                 }
                 TabSend::Answered(ScreenTabOutcome::Refused { reason, .. }) => {
                     if matches!(

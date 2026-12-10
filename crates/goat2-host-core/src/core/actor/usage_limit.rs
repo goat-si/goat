@@ -5,8 +5,9 @@ use super::*;
 
 pub(crate) use goat2_host_ports::core::usage_limit::{
     USAGE_LIMIT_REQ_PREFIX, USAGE_LIMIT_RESET_UNKNOWN_CONTEXT, active_usage_limit_request,
-    exhausted_windows_reset_ms, is_retry_input_for, parse_usage_limit_request_id,
-    parse_usage_limit_run_id, retry_input_id, retry_origin_run_of_input, usage_limit_due_ms,
+    exhausted_windows_reset_ms, is_retry_input_for, latest_failed_run,
+    parse_usage_limit_request_id, parse_usage_limit_run_id, recorded_usage_limit_for,
+    retry_guard_events, retry_input_id, retry_origin_run_of_input, usage_limit_due_ms,
     usage_limit_recheck_ms, usage_limit_request_opened, usage_limit_reset_unknown,
     usage_limit_summary,
 };
@@ -81,13 +82,49 @@ impl Actor {
 
     /// The run id eligible for manual `RetryThread` due to an open run-scoped `UsageLimit`
     /// request while the actor is idle.
-    pub(super) fn usage_limited_retryable_run(&self) -> Option<RunId> {
+    pub(super) fn usage_limited_retryable_run(
+        &self,
+        expected: Option<&RunId>,
+    ) -> Result<Option<RunId>, Refusal> {
+        let Some(fold) = self.host.inner.store.fold(&self.id) else {
+            return Ok(None);
+        };
+        let request = active_usage_limit_request(&fold.open_requests);
         if !matches!(self.phase, Phase::Idle) {
-            return None;
+            if request.is_some_and(|r| parse_usage_limit_run_id(&r.request_id).is_none()) {
+                return Err(Refusal::new(
+                    Reason::NotAllowed,
+                    "A session usage limit can be retried only when the thread is idle and its latest run failed.",
+                ));
+            }
+            return Ok(None);
         }
-        let fold = self.host.inner.store.fold(&self.id)?;
-        let req = active_usage_limit_request(&fold.open_requests)?;
-        parse_usage_limit_run_id(&req.request_id)
+        if let Some(run) = request.and_then(|r| parse_usage_limit_run_id(&r.request_id)) {
+            return Ok(Some(run));
+        }
+        if request.is_none()
+            && (expected.is_none()
+                || !pending_in(&fold).is_empty()
+                || !fold.open_requests.is_empty()
+                || !fold.held_inputs.is_empty())
+        {
+            return Ok(None);
+        }
+        let lines = self
+            .host
+            .store()
+            .read_after(&self.id, 0)
+            .map_err(|_| Refusal::new(Reason::Internal, "could not read the thread's log"))?;
+        let latest = latest_failed_run(&lines);
+        if request.is_some() && latest.is_none() {
+            return Err(Refusal::new(
+                Reason::NotAllowed,
+                "The usage limit has no latest failed run to retry; send a new message instead.",
+            ));
+        }
+        Ok(latest.filter(|run| {
+            request.is_some() || (expected == Some(run) && recorded_usage_limit_for(&lines, run))
+        }))
     }
 
     /// Resolve a normalized RFC 3339 reset time from an explicit provider timestamp, falling back
@@ -381,6 +418,19 @@ impl Actor {
             .collect();
         if inputs.is_empty() {
             return Ok(false);
+        }
+        let fold = self
+            .host
+            .inner
+            .store
+            .fold(&self.id)
+            .ok_or_else(fenced_refusal)?;
+        let guard =
+            retry_guard_events(&lines, &fold.open_requests, &origin_run_id).ok_or_else(|| {
+                Refusal::new(Reason::Internal, "usage limit request generation exhausted")
+            })?;
+        if !guard.is_empty() && self.append(guard).is_none() {
+            return Err(fenced_refusal());
         }
         let pending: Vec<InputAccepted> = inputs
             .into_iter()

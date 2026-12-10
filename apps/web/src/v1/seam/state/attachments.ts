@@ -5,7 +5,7 @@ import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { timelineHostAtom } from "../goat2/timeline/hostItems";
 import { GOAT2_ENVIRONMENT_ID } from "../goat2/environment";
 import type { HostClient } from "../../../host/client.ts";
-import { HOSTED_HTTP_ORIGIN, hostedHttp } from "../../../hosted/hostedHttp.ts";
+import { HOSTED_HTTP_ORIGIN, hostedAssetHttp } from "../../../hosted/hostedHttp.ts";
 
 const HOSTED_UPLOAD_TIMEOUT_MS = 5 * 60_000;
 const HOSTED_ORIGIN_PREFIX = `${HOSTED_HTTP_ORIGIN}/`;
@@ -44,7 +44,7 @@ export const attachmentEnvironment = {
     readonly onProgress: (progress: number) => void;
   }): { readonly done: Promise<void>; readonly abort: () => void } | null {
     if (!input.url.startsWith(HOSTED_ORIGIN_PREFIX)) return null;
-    const hosted = hostedHttp();
+    const hosted = hostedAssetHttp();
     if (!hosted) {
       return {
         done: Promise.reject(new Error("Upload failed")),

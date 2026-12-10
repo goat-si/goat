@@ -45,7 +45,7 @@ import {
 } from "./commandMethod.ts";
 import { registerGoat2DecisionMethods } from "./decisionMethod.ts";
 import type { HostFrame } from "./frames.ts";
-import { encodeRemoteMachineThreadId, rememberRemoteMachine, REMOTE_MACHINE_ID_PREFIX } from "./remoteThreadIdentity.ts";
+import { encodeRemoteMachineThreadId, rememberRemoteMachine, REMOTE_MACHINE_ID_PREFIX, wireThread } from "./remoteThreadIdentity.ts";
 import { enableGoat2Push } from "./push.ts";
 import {
   isPromiseLike,
@@ -72,6 +72,7 @@ import {
   GOAT2_LOAD_EARLIER_THREAD_HISTORY_METHOD,
   loadEarlierGoat2ThreadHistory,
   subscribeGoat2Thread,
+  subscribeGoat2UsageLimitRecovery,
   type LoadEarlierGoat2ThreadHistoryInput,
 } from "./threadMethod.ts";
 import {
@@ -1039,6 +1040,16 @@ export function subscribeGoat2Shell(
 }
 
 export const registerGoat2Methods = () => ({
+  "goat2.subscribeUsageLimitRecovery": (wire: Wire, input: unknown) =>
+    subscribeGoat2UsageLimitRecovery(wire, input as { threadId: string }),
+  "goat2.retryUsageLimit": (wire: Wire, input: unknown) => {
+    const { threadId, runId } = input as { threadId: string; runId: string };
+    return wire.command({ type: "retry_thread", ...wireThread(threadId, wire), expectedRunId: runId });
+  },
+  "goat2.dismissUsageLimit": (wire: Wire, input: unknown) => {
+    const { threadId, requestId } = input as { threadId: string; requestId: string };
+    return wire.command({ type: "resolve_request", ...wireThread(threadId, wire), requestId, outcome: "cancel" });
+  },
   [ORCHESTRATION_V2_WS_METHODS.subscribeShell]: (wire: Wire, input: unknown) =>
     subscribeGoat2Shell(wire, input as OrchestrationV2SubscribeShellInput, { includeRemote: true }),
   [ORCHESTRATION_V2_WS_METHODS.subscribeThread]: (wire: Wire, input: unknown) =>
