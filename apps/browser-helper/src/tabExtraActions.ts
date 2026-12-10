@@ -259,8 +259,9 @@ export function openProfileOf(request: Readonly<Record<string, unknown>>): "defa
   return refused("params_not_allowed");
 }
 
-/** observe({ query }) on the redacted observation: an element whose withheld or redacted content held
- * the guess never matches, so a query cannot probe a secret. */
+/** observe({ query }) on the delivered observation: the reply was redacted and admitted by the thread's
+ * delivery fence as a whole first, so neither the fence verdict nor which elements come back depends on a
+ * guess; an element whose withheld or redacted content held the guess never matches. */
 export function filterObservedByQuery(obs: Observation, query: DomObserveQuery | undefined): Observation {
   if (!query || (query.text === undefined && query.name === undefined && query.role === undefined)) return obs;
   const has = (value: string | undefined, needle: string | undefined): boolean =>
@@ -270,4 +271,13 @@ export function filterObservedByQuery(obs: Observation, query: DomObserveQuery |
     return has(el.role, query.role) && has(el.name, query.name) && has((el.name ?? "") + " " + (el.text ?? ""), query.text);
   });
   return { ...obs, elements };
+}
+
+/** The reply of an observe with a query, filtered after the delivery fence; any other reply is unchanged. */
+export function filterQueryReply(op: string, request: Readonly<Record<string, unknown>>, outcome: ScreenTabOutcome): ScreenTabOutcome {
+  if (op !== "observe" || outcome.kind !== "ok") return outcome;
+  const query = parseObserveQuery(request["query"]);
+  const value = outcome.value as Observation | undefined;
+  if (!query || !value || !Array.isArray(value.elements)) return outcome;
+  return { ...outcome, value: filterObservedByQuery(value, query) };
 }

@@ -32,7 +32,7 @@ import {
 } from "./tabHandle.ts";
 import { managedPopupTabId, popupRootTabId, resolveOpenerTabId } from "./tabPopups.ts";
 import { EFFECTING_OPS, KNOWN_OPS, dispatchedOk, executeTabOp, fitsValueBudget, isAllowedNavigationUrl, refused, type LiveTabHandle } from "./tabActions.ts";
-import { openProfileOf } from "./tabExtraActions.ts";
+import { filterQueryReply, openProfileOf } from "./tabExtraActions.ts";
 export const DEFAULT_MAX_TABS_PER_THREAD = 8;
 export const DEFAULT_MAX_TABS_TOTAL = 32;
 export const DEFAULT_IDLE_TIMEOUT_MS = 5 * 60 * 1000;
@@ -516,7 +516,8 @@ export class TabManager {
   ): Promise<TabRequestResult> {
     const result = await this.dispatchOperationUnfenced(op, requestId, threadKey, request, deadline, signal, requestUploadRoots);
     // Every reply passes the thread's delivery fence before it is recorded or sent (deliverySession.ts).
-    const outcome = fenceReply(op, EFFECTING_OPS.has(op), result.outcome, (texts) => this.guards.admitDelivery(threadKey, texts));
+    // An observe query's name/text part runs after the fence on the delivered values (tabExtraActions.ts).
+    const outcome = filterQueryReply(op, request, fenceReply(op, EFFECTING_OPS.has(op), result.outcome, (texts) => this.guards.admitDelivery(threadKey, texts)));
     return { ...result, outcome };
   }
   private async dispatchOperationUnfenced(

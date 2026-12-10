@@ -244,11 +244,11 @@ describe("headless incognito tabs", () => {
   });
 });
 
-describe("headless observe query never probes a secret", () => {
-  it("matches name and text only after redaction", async () => {
+describe("headless observe query after the delivery fence", () => {
+  it("never finds an element by text that redaction withheld", async () => {
     const secret = "Zq9sessionTOKENvalue77";
     const url = "https://shop.example.com/";
-    const tab = handle(mockPage({
+    const page = mockPage({
       collectDynamicSecrets: async () => ({ cookies: [{ name: "sid", value: secret }], sensitiveValues: [] }),
       collectObservationDraft: async (input) => ({
         ref: input.ref, surfaceGeneration: 1, url, title: "Shop",
@@ -258,18 +258,36 @@ describe("headless observe query never probes a secret", () => {
           { frameId: "main", backendNodeId: 2, parentBackendNodeId: null, role: "button", name: "Sign out", bounds: { x: 0, y: 20, width: 10, height: 10 } },
         ],
       }),
-    }));
+    }, url);
+    const browser: BrowserLike = {
+      newContext: async (): Promise<BrowserContextLike> => ({ newPage: async () => page, close: async () => undefined }),
+      close: async () => undefined,
+      isConnected: () => true,
+      onDisconnected: () => undefined,
+    };
+    const tabs = new TabManager({
+      executablePath: "/usr/bin/chromium",
+      browserLauncher: async () => browser,
+      egressProxyFactory: async () => ({ port: 1080, proxyUrl: "socks5://127.0.0.1:1080", close: async () => undefined }),
+      discoveryOptions: { env: {}, platform: "darwin", existsSync: () => true },
+    });
+    let seq = 0;
+    const send = (request: Record<string, unknown>) => tabs.handleTabRequest({ id: tabs.epoch + ".c:" + String(++seq), threadKey: "local:t1", request });
+    const opened = await send({ op: "open", url });
+    const tabRef = (opened.outcome as { tabRef?: unknown }).tabRef;
     const ids = async (query: Record<string, string>) => {
-      const out = await run(tab, { op: "observe", query });
-      assert.equal(out.kind, "ok");
-      return ((out as { value?: { elements?: Array<{ backendNodeId: number; text?: string }> } }).value?.elements ?? []).map((e) => e.backendNodeId);
+      const out = (await send({ op: "observe", tabRef, query })).outcome;
+      assert.equal(out.kind, "ok", JSON.stringify(out));
+      return ((out as { value?: { elements?: Array<{ backendNodeId: number }> } }).value?.elements ?? []).map((e) => e.backendNodeId);
     };
     assert.deepEqual(await ids({ text: "Zq9sess" }), [], "a guess at the redacted cookie finds nothing");
     assert.deepEqual(await ids({ text: secret }), []);
     assert.deepEqual(await ids({ text: "your session" }), [1], "the redacted element is still found by its visible text");
     assert.deepEqual(await ids({ role: "button", name: "sign" }), [2]);
+    await tabs.shutdown();
   });
 });
+
 
 describe("headless incognito popups", () => {
   it("keeps the incognito context until its last page closes", async () => {

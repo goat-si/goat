@@ -812,12 +812,15 @@ export function createAutomationPorts(deps: {
         const dialog = deps.tabs.hasOpenDialog?.(ref.tabId) === true ? (deps.tabs.observedDialog?.(ref.tabId) ?? null) : null;
         const baseDraft = dialog !== null ? { ...draft, dialog } : draft;
         const filteredDraft =
-          scopeNodeId !== undefined || options?.interactiveOnly === true || options?.fullPage === false || options?.query !== undefined
-            ? { ...baseDraft, elements: filterDraftElements(baseDraft.elements, { ...(options?.query ? { query: options.query } : {}), ...(scopeNodeId !== undefined ? { scopeNodeId } : {}), ...(options?.interactiveOnly !== undefined ? { interactiveOnly: options.interactiveOnly } : {}), ...(options?.fullPage !== undefined ? { fullPage: options.fullPage } : {}) }) }
+          scopeNodeId !== undefined || options?.interactiveOnly === true || options?.fullPage === false
+            ? { ...baseDraft, elements: filterDraftElements(baseDraft.elements, { ...(scopeNodeId !== undefined ? { scopeNodeId } : {}), ...(options?.interactiveOnly !== undefined ? { interactiveOnly: options.interactiveOnly } : {}), ...(options?.fullPage !== undefined ? { fullPage: options.fullPage } : {}) }) }
             : baseDraft;
-        const observation = filterObservationByQuery(finalizeObservation(filteredDraft, masking, limits), options?.query);
-        const delivery = sessions.admit(threadKey, observationSlots(observation));
+        const finalized = finalizeObservation(filteredDraft, masking, limits);
+        // The whole observation is masked and admitted first, so neither the delivery verdict nor which elements
+        // come back depends on a query guess; the query then picks from the delivered values.
+        const delivery = sessions.admit(threadKey, observationSlots(finalized));
         if ("kind" in delivery) return delivery;
+        const observation = filterObservationByQuery(finalized, options?.query);
         collabGuards.markObserved(ref.tabId, observation.elements);
         return { ...observation, delivery };
       },
