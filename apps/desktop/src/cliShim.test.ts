@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import {
+  closeSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readdirSync,
   readFileSync,
   readlinkSync,
@@ -10,6 +13,7 @@ import {
   symlinkSync,
   utimesSync,
   writeFileSync,
+  writeSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -23,6 +27,16 @@ import {
   syncCliShims,
   syncCliShimsAtStartup,
 } from "./cliShim.ts";
+
+/**
+ * A FIFO a fake shim reads its go line from. Opened read-write here, which never blocks (a write-only open waits for a
+ * reader), so a shim that never runs fails the test instead of hanging it; the line waits in the FIFO until the shim
+ * reads it.
+ */
+function openGate(path: string): number {
+  execFileSync("mkfifo", [path]);
+  return openSync(path, "r+");
+}
 
 function makeTempEnv(): { root: string; localBin: string; bundledBin: string; cleanup: () => void } {
   const root = mkdtempSync(join(tmpdir(), "goat2-clishim-test-"));
@@ -345,15 +359,15 @@ describe("cliShim startup sync", () => {
 
   // P4-A: the startup sync runs in Electron's main process after the first paint; a regular-file shim's `version`
   // (up to 2 s per flag) must run as a child the event loop does not wait on, or the app's windows freeze meanwhile.
-  it("reads a slow regular-file shim's version without blocking the event loop", { skip: process.platform === "win32" }, async () => {
+  it("reads a regular-file shim's version without blocking the event loop", { skip: process.platform === "win32", timeout: 20_000 }, async () => {
     const env = makeChannelEnv();
+    let gate: number | undefined;
     try {
+      // The shim answers only once the test releases it through a FIFO: no timing in the test.
+      const go = join(env.root, "go");
+      gate = openGate(go);
       const shim = join(env.localBin, "goat2-host");
-      writeFileSync(shim, "#!/bin/sh\nsleep 0.4\necho '{\"version\":\"9.9.9\"}'\n", { mode: 0o755 });
-      let ticked = false;
-      const timer = setTimeout(() => {
-        ticked = true;
-      }, 50);
+      writeFileSync(shim, `#!/bin/sh\nread _ < '${go}'\necho '{"version":"9.9.9"}'\n`, { mode: 0o755 });
       const lines: string[] = [];
       const pending = syncCliShimsAtStartup({
         packaged: true,
@@ -365,11 +379,15 @@ describe("cliShim startup sync", () => {
         runningServiceHost: false,
         log: (line) => lines.push(line),
       });
-      assert.equal(ticked, false, "the call returns before the version probe ends");
-      const outcome = await pending;
-      clearTimeout(timer);
-      assert.equal(ticked, true, "timers ran while the shim's version was running");
-      assert.equal(outcome, "synced");
+      let settled = false;
+      void pending.then(() => {
+        settled = true;
+      });
+      // Timers run while the shim's version waits; a synchronous probe would hold the loop here.
+      await new Promise((tick) => setTimeout(tick, 20));
+      assert.equal(settled, false, "the sync waits for the version without holding the event loop");
+      writeSync(gate, "go\n");
+      assert.equal(await pending, "synced");
       assert.ok(
         lines.some((line) => line.includes("goat2-host version 9.9.9 != bundled 1.0.0")),
         `the version read in the background decides the diagnostic: ${lines.join(" | ")}`,
@@ -377,21 +395,22 @@ describe("cliShim startup sync", () => {
       // A regular file is never replaced.
       assert.equal(readFileSync(shim, "utf8").includes("9.9.9"), true);
     } finally {
+      if (gate !== undefined) closeSync(gate);
       env.cleanup();
     }
   });
 
-  it("reads the running-service guard after the background version reads", { skip: process.platform === "win32" }, async () => {
+  it("reads the running-service guard after the background version reads", { skip: process.platform === "win32", timeout: 20_000 }, async () => {
     const env = makeChannelEnv();
+    let gate: number | undefined;
     try {
-      // A stale goat2-host link the sync would move, and a slow regular-file goat2-pen that keeps the reads busy.
+      // A stale goat2-host link the sync would move, and a regular-file goat2-pen whose version waits on a FIFO.
+      const go = join(env.root, "go");
+      gate = openGate(go);
       symlinkSync(join(env.bin(DEV), "goat2-host"), join(env.localBin, "goat2-host"));
-      writeFileSync(join(env.localBin, "goat2-pen"), "#!/bin/sh\nsleep 0.4\necho 1.0.0\n", { mode: 0o755 });
+      writeFileSync(join(env.localBin, "goat2-pen"), `#!/bin/sh\nread _ < '${go}'\necho 1.0.0\n`, { mode: 0o755 });
       let serviceAttached = false;
-      const attach = setTimeout(() => {
-        serviceAttached = true;
-      }, 100);
-      const outcome = await syncCliShimsAtStartup({
+      const pending = syncCliShimsAtStartup({
         packaged: true,
         platform: "darwin",
         channel: "nightly",
@@ -401,10 +420,13 @@ describe("cliShim startup sync", () => {
         runningServiceHost: () => serviceAttached,
         log: () => {},
       });
-      clearTimeout(attach);
-      assert.equal(outcome, "synced");
+      // A service host attaches while the version reads run.
+      serviceAttached = true;
+      writeSync(gate, "go\n");
+      assert.equal(await pending, "synced");
       assert.equal(readlinkSync(join(env.localBin, "goat2-host")), join(env.bin(DEV), "goat2-host"), "a service attached meanwhile guards it");
     } finally {
+      if (gate !== undefined) closeSync(gate);
       env.cleanup();
     }
   });
@@ -412,10 +434,9 @@ describe("cliShim startup sync", () => {
   it("gives the version probe a closed stdin", { skip: process.platform === "win32" }, async () => {
     const env = makeChannelEnv();
     try {
-      // Prints its version only after stdin ends; an open stdin would hold it to the 2 s timeout.
+      // Prints its version only after stdin ends; with an open stdin the probe times out and reads no version.
       writeFileSync(join(env.localBin, "goat2"), "#!/bin/sh\ncat >/dev/null\necho 7.7.7\n", { mode: 0o755 });
       const lines: string[] = [];
-      const started = performance.now();
       await syncCliShimsAtStartup({
         packaged: true,
         platform: "darwin",
@@ -426,7 +447,6 @@ describe("cliShim startup sync", () => {
         runningServiceHost: false,
         log: (line) => lines.push(line),
       });
-      assert.ok(performance.now() - started < 1_500, "no wait for the probe timeout");
       assert.ok(lines.some((line) => line.includes("goat2 version 7.7.7 != bundled 1.0.0")), lines.join(" | "));
     } finally {
       env.cleanup();
