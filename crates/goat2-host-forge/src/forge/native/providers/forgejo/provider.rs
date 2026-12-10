@@ -1,12 +1,19 @@
 //! Forgejo provider operations.
-use super::super::v1_bridge::{Call, ClientPool, DiffInput, Failure, FailureReason, V1Result};
+use super::super::v1_bridge::{
+    Call, ClientPool, ContentsInput, DiffInput, Failure, FailureReason, Optional, ProviderKind,
+    V1Provider, V1Result,
+};
 use super::{
     ForgejoProvider, api,
     branch::encode_component,
-    http,
+    capabilities, driver, http,
     json::{self, PullRequest, User},
 };
 use crate::forge::native::ForgeMethod;
+use crate::forge::{ForgeError, PullRequestListRef, credentials::CredentialIdentity};
+use crate::secrets::SecretValue;
+use async_trait::async_trait;
+use serde_json::Map;
 use serde_json::{Value, json};
 
 impl ForgejoProvider {
@@ -66,5 +73,172 @@ impl ForgejoProvider {
         let patch = std::str::from_utf8(response.body())
             .map_err(|_| Failure::new(FailureReason::Failed))?;
         Ok(json!({"patch":patch,"truncated":false,"nextCursor":null}))
+    }
+}
+
+#[async_trait]
+impl V1Provider for ForgejoProvider {
+    fn kind(&self) -> ProviderKind {
+        ProviderKind::Forgejo
+    }
+    fn capabilities(&self) -> Value {
+        capabilities::capabilities()
+    }
+    fn supports(&self, member: Optional) -> bool {
+        matches!(
+            member,
+            Optional::Summary
+                | Optional::DiffFileContents
+                | Optional::UpdateChangeRequest
+                | Optional::UpdateComment
+                | Optional::LabelCandidates
+                | Optional::SetLabels
+        )
+    }
+    fn forge_error(&self, failure: Failure, list: bool) -> ForgeError {
+        driver::forge_error(failure, list)
+    }
+    fn admit(
+        &self,
+        identity: &CredentialIdentity,
+        token: &SecretValue,
+        host: &str,
+        repository: Option<&str>,
+    ) -> Result<String, ForgeError> {
+        driver::admit(identity, token, host, repository)
+    }
+    fn check_link(
+        &self,
+        origin: &str,
+        repository: &str,
+        number: u32,
+        url: &str,
+    ) -> Result<(), ForgeError> {
+        driver::check_link(origin, repository, number, url)
+    }
+    async fn status(&self, _cwd: &str, call: Option<&Call>) -> V1Result<Value> {
+        self.status_probe(call).await
+    }
+    async fn viewer(&self, call: &Call) -> V1Result<String> {
+        self.get_viewer(call).await
+    }
+    async fn summary(&self, call: &Call, number: u32) -> V1Result<Value> {
+        self.get_summary(call, number).await
+    }
+    async fn change_request(&self, call: &Call, number: u32) -> V1Result<Value> {
+        self.detail_read(call, number).await
+    }
+    async fn activity(&self, call: &Call, number: u32) -> V1Result<Value> {
+        self.activity_read(call, number).await
+    }
+    async fn viewer_permissions(
+        &self,
+        call: &Call,
+        number: u32,
+        _include_update_branch: bool,
+    ) -> V1Result<Value> {
+        self.permissions(call, number).await
+    }
+    async fn diff(&self, call: &Call, input: &DiffInput) -> V1Result<Value> {
+        self.get_diff(call, input).await
+    }
+    async fn diff_file_contents(&self, call: &Call, input: &ContentsInput) -> V1Result<Value> {
+        self.contents_read(call, input).await
+    }
+    async fn run_action(
+        &self,
+        call: &Call,
+        number: u32,
+        input: &Map<String, Value>,
+    ) -> V1Result<Option<Value>> {
+        self.action(call, number, input).await
+    }
+    async fn update_change_request(
+        &self,
+        call: &Call,
+        number: u32,
+        input: &Map<String, Value>,
+    ) -> V1Result<()> {
+        self.update_pr(call, number, input).await
+    }
+    async fn comment(&self, call: &Call, number: u32, body: &str) -> V1Result<()> {
+        self.add_comment(call, number, body).await
+    }
+    async fn update_comment(
+        &self,
+        call: &Call,
+        _number: u32,
+        input: &Map<String, Value>,
+    ) -> V1Result<()> {
+        self.edit_comment(call, input).await
+    }
+    async fn submit_review(
+        &self,
+        call: &Call,
+        number: u32,
+        input: &Map<String, Value>,
+    ) -> V1Result<()> {
+        self.review(call, number, input).await
+    }
+    async fn reply_to_thread(
+        &self,
+        _call: &Call,
+        _number: u32,
+        _thread_id: &str,
+        _body: &str,
+    ) -> V1Result<()> {
+        Err(Failure::new(FailureReason::Failed).into())
+    }
+    async fn set_thread_resolution(
+        &self,
+        _call: &Call,
+        _number: u32,
+        _thread_id: &str,
+        _resolved: bool,
+    ) -> V1Result<()> {
+        Err(Failure::new(FailureReason::Failed).into())
+    }
+    async fn set_reaction(
+        &self,
+        call: &Call,
+        number: u32,
+        input: &Map<String, Value>,
+    ) -> V1Result<()> {
+        self.reaction(call, number, input).await
+    }
+    async fn reviewer_candidates(
+        &self,
+        call: &Call,
+        number: u32,
+        _query: Option<&str>,
+    ) -> V1Result<Value> {
+        self.reviewers(call, number).await
+    }
+    async fn set_reviewer_request(
+        &self,
+        call: &Call,
+        number: u32,
+        input: &Map<String, Value>,
+    ) -> V1Result<()> {
+        self.reviewer_request(call, number, input).await
+    }
+    async fn label_candidates(&self, call: &Call, number: u32) -> V1Result<Value> {
+        self.labels(call, number).await
+    }
+    async fn set_labels(
+        &self,
+        call: &Call,
+        number: u32,
+        input: &Map<String, Value>,
+    ) -> V1Result<()> {
+        self.set_labels_read(call, number, input).await
+    }
+    async fn list(
+        &self,
+        call: &Call,
+        request: &PullRequestListRef,
+        scope_id: &str,
+    ) -> Result<Value, ForgeError> {
+        self.list_reads(call, request, scope_id).await
     }
 }

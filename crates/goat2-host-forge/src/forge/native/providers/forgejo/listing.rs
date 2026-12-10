@@ -38,20 +38,27 @@ impl ForgejoProvider {
         if request.query.is_some() || request.involvement == PullRequestInvolvement::Reviewing {
             return Err(ForgeError::BadRequest);
         }
-        let mut query = url::form_urlencoded::Serializer::new(String::new());
+        let viewer = if request.involvement == PullRequestInvolvement::Authored {
+            Some(self.get_viewer(call).await.map_err(to_error)?)
+        } else {
+            None
+        };
         let state = match request.state {
             PullRequestListState::All => "all",
             PullRequestListState::Open => "open",
             PullRequestListState::Closed | PullRequestListState::Merged => "closed",
         };
-        query
-            .append_pair("state", state)
-            .append_pair("sort", "recentupdate");
-        if request.involvement == PullRequestInvolvement::Authored {
-            let viewer = self.get_viewer(call).await.map_err(to_error)?;
-            query.append_pair("poster", &viewer);
-        }
-        let path = format!("{}/pulls?{}", Self::repo_path(call), query.finish());
+        let query = {
+            let mut query = url::form_urlencoded::Serializer::new(String::new());
+            query
+                .append_pair("state", state)
+                .append_pair("sort", "recentupdate");
+            if let Some(viewer) = viewer {
+                query.append_pair("poster", &viewer);
+            }
+            query.finish()
+        };
+        let path = format!("{}/pulls?{}", Self::repo_path(call), query);
         let first_path = format!("{path}&limit=50&page=1");
         let response = http::request_list_first(&self.pool, call, &first_path)
             .await
