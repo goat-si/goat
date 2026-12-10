@@ -1,0 +1,26 @@
+{
+  "name": "azure-devops pr-list-query-unavailable",
+  "provider": "azure-devops",
+  "rpc": {
+    "method": "pr.list",
+    "params": {
+      "cwd": "/",
+      "host": "{{host}}",
+      "repository": "coll/proj/_git/repo",
+      "scopeId": "scope",
+      "state": "open",
+      "involvement": "all",
+      "limit": 10,
+      "query": "fix",
+      "credential": {
+        "provider": "azure-devops",
+        "origin": "{{origin}}",
+        "account": "person@example.test",
+        "sourceFingerprint": "fixture",
+        "value": "{{token}}"
+      }
+    },
+    "error": "unavailable"
+  },
+  "exchanges": []
+}

@@ -152,7 +152,7 @@ for (const scenario of selected) {
     if (scenario.expect && (reply.error?.code ?? "result") !== scenario.expect) throw new Error(`${scenario.name}: expected ${scenario.expect}, got ${JSON.stringify(reply.error ?? reply.result).slice(0, 300)}`);
     if (scenario.wrong && !reply.error) throw new Error(`${scenario.name}: helper accepted the wrong number`);
     const rpc = { method, params };
-    if ((scenario.success || scenario.write) && !scenario.wrong && reply.error) throw new Error(`${scenario.name}: helper failed: ${reply.error.code}`);
+    if ((scenario.success || scenario.write) && !scenario.wrong && !scenario.expect && reply.error) throw new Error(`${scenario.name}: helper failed: ${reply.error.code}`);
     if (reply.error) rpc.error = ["bad_request", "result_unknown"].includes(reply.error.code) ? "transport" : reply.error.code;
     else if (Object.hasOwn(reply, "result")) rpc.result = reply.result;
     else throw new Error("helper returned neither result nor error");

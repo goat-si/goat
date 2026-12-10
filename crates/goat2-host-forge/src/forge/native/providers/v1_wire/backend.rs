@@ -360,7 +360,8 @@ async fn answer<P: WireProvider + ?Sized>(
             let cwd = params.get("cwd").and_then(Value::as_str);
             let own = provider.status(cwd, credential).await?;
             let list = statuses::provider_list(provider.kind(), own, cwd).await?;
-            if contains_secret(&list, credential.value()) {
+            // The helper server checks every entry (`isProviderStatus`) as the host does.
+            if contains_secret(&list, credential.value()) || validate_providers(list.clone()).is_err() {
                 return Err(ForgeError::Transport);
             }
             Ok(list)
