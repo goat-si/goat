@@ -13,7 +13,7 @@ import { AccessibilityInfo, Platform, Pressable, Text, View } from "react-native
 
 import { GoatWordmark } from "../../components/GoatWordmark";
 import { GoatBotProgressFace } from "./GoatBotFace";
-import { GoatBotMessageActions, GoatBotMessageCopyButton } from "./GoatBotMessageActions";
+import { GoatBotMessageActions } from "./GoatBotMessageActions";
 import { goatBotPicture, goatBotPictureFontSize } from "./goatBotAvatarPicture";
 import { GoatBotShimmerText } from "./GoatBotShimmerText";
 import { useScaledTextRole } from "../settings/appearance/useScaledTextRole";
@@ -127,7 +127,7 @@ export function GoatBotCard(props: {
   return (
     <GoatBotMessageActions
       text={props.actionsText}
-      className={props.wide ? "self-stretch" : "self-start"}
+      alignSelf={props.wide ? "stretch" : "flex-start"}
       style={{ maxWidth }}
     >
       {card}
@@ -199,37 +199,26 @@ export function GoatBotReplyQuote(props: { readonly text: string }) {
 type GoatBotUserRow = Extract<GoatBotRow, { kind: "user" }>;
 
 /**
- * The time under the last message of a bot group, like the person's; phones have no hover. A reply
- * with words also gets a quiet one-tap Copy beside it, under every message of the group.
+ * The time under the last message of a bot group, like the person's; phones have no hover. Copy
+ * lives in the bubble's long press menu, so nothing else sits under a reply.
  */
 export function GoatBotBotCaption(props: {
   readonly at: string;
   readonly groupPosition: GoatBotGroupPosition;
-  /** The reply's words for its Copy button; absent or blank, no button. */
-  readonly copyText?: string | undefined;
 }) {
   const caption = useScaledTextRole("caption");
   const time = goatBotTime(props.at);
   const showsTime =
     time !== "" && (props.groupPosition === "last" || props.groupPosition === "single");
-  const copyText = props.copyText?.trim() ? props.copyText : undefined;
-  if (!showsTime && copyText === undefined) return null;
-  const timeText = showsTime ? (
+  if (!showsTime) return null;
+  return (
     <Text
       className="text-foreground-muted"
-      style={copyText === undefined ? { ...caption, marginLeft: 14 } : caption}
+      style={{ ...caption, marginLeft: 14 }}
       accessibilityLabel={`Sent at ${time}`}
     >
       {time}
     </Text>
-  ) : null;
-  if (copyText === undefined) return timeText;
-  // The button's box is wider than its icon: pulled left so the icon lines up with the time or text.
-  return (
-    <View className="flex-row items-center" style={{ marginLeft: showsTime ? 14 : 0 }}>
-      {timeText}
-      <GoatBotMessageCopyButton text={copyText} />
-    </View>
   );
 }
 

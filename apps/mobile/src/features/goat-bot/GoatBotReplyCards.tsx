@@ -1,5 +1,4 @@
 import {
-  hasGoatBotMarkdown,
   type GoatBotGroupPosition,
   type GoatBotReplyRepository,
 } from "@goat/client-runtime/goatBot";
@@ -17,9 +16,12 @@ import {
   splitGoatBotReply,
 } from "./goatBotReplyParts";
 
-/** Words the chat draws as plain text take the message long press; Markdown keeps its native one. */
+/**
+ * Every card with words, plain or Markdown, takes the message long press. A live visual keeps its
+ * page's own touches.
+ */
 const plainWords = (text: string) =>
-  text.trim() !== "" && !hasGoatBotMarkdown(text) ? text : undefined;
+  text.trim() !== "" && !hasGoatBotLiveVisual(text) ? text : undefined;
 
 /**
  * A bot reply as cards: its words, then each table in a card of its own, then the words after it.
@@ -43,8 +45,8 @@ export const GoatBotReplyCards = memo(function GoatBotReplyCards(props: {
   readonly collapsible?: boolean;
   readonly streaming?: boolean;
   /**
-   * Each card of plain words takes a long press for Copy, Select text and Share. A card the native
-   * Markdown view draws keeps its own long press, which selects text and opens link menus.
+   * Each card of words, plain or Markdown, takes a long press for the platform menu with Copy,
+   * Select text and Share; links inside keep their own taps.
    */
   readonly messageActions?: boolean;
 }) {

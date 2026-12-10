@@ -1,7 +1,5 @@
-import { useState, type ReactNode } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import {
-  ActionSheetIOS,
-  Alert,
   Modal,
   Platform,
   Pressable,
@@ -15,43 +13,27 @@ import {
   type ViewStyle,
 } from "react-native";
 
-import { SymbolView } from "../../components/ui/AppSymbol";
 import * as Dialog from "../../components/ui/Dialog";
-import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
+import { Menu } from "../../components/ui/Menu";
+import { useSafeGT } from "../../i18n/safeGT";
 import { useScaledTextRole } from "../settings/appearance/useScaledTextRole";
-import { triggerGoatBotSelectionHaptic } from "./goatBotHaptics";
 import { MobileSheetSafeArea } from "./MobileSheetSafeArea";
 import { useGoatBotCopyFeedback } from "./useGoatBotCopyFeedback";
 
 type GoatBotMessageAction = "copy" | "select" | "share";
 
 const SPOKEN = { target: "message", copied: "Message copied", failed: "Couldn't copy the message" };
-const MENU: ReadonlyArray<{ readonly action: GoatBotMessageAction; readonly title: string }> = [
-  { action: "copy", title: "Copy" },
-  { action: "select", title: "Select text" },
-  { action: "share", title: "Share" },
-];
-/** What a screen reader offers on a message: the same three choices its long press shows. */
-const MESSAGE_ACCESSIBILITY_ACTIONS = MENU.map((item) => ({ name: item.action, label: item.title }));
-/** The Copy button copies on activate; the rest of the menu is its other actions. */
-const COPY_BUTTON_ACCESSIBILITY_ACTIONS = [
-  { name: "activate" },
-  ...MESSAGE_ACCESSIBILITY_ACTIONS.filter((action) => action.name !== "copy"),
-];
-// A real 44pt (iOS) / 48dp (Android) box: hitSlop cannot reach past the caption row it sits in.
-const copyButtonSize = () => (Platform.OS === "android" ? 48 : 44);
 
 function isMessageAction(name: string): name is GoatBotMessageAction {
   return name === "copy" || name === "select" || name === "share";
 }
 
 /**
- * A message's Copy, Select text and Share: the platform menu that offers them, the copy with its
- * spoken result, and the sheet that shows the whole text for selecting part of it.
+ * A message's Copy, Select text and Share: the copy with its spoken result, the share sheet, and
+ * the sheet that shows the whole text for selecting part of it.
  */
 function useGoatBotMessageActions(text: string) {
-  const { copied, copy } = useGoatBotCopyFeedback(SPOKEN);
-  const { themeAppearance } = useAppearancePreferences();
+  const { copy } = useGoatBotCopyFeedback(SPOKEN);
   const [selecting, setSelecting] = useState(false);
   const perform = (action: GoatBotMessageAction) => {
     if (action === "copy") {
@@ -66,44 +48,16 @@ function useGoatBotMessageActions(text: string) {
       );
     }
   };
-  const open = () => {
-    triggerGoatBotSelectionHaptic();
-    if (Platform.OS === "ios") {
-      ActionSheetIOS.showActionSheetWithOptions(
-        {
-          options: [...MENU.map((item) => item.title), "Cancel"],
-          cancelButtonIndex: MENU.length,
-          userInterfaceStyle: themeAppearance === "dark" ? "dark" : "light",
-        },
-        (index) => {
-          const item = MENU[index];
-          if (item) perform(item.action);
-        },
-      );
-      return;
-    }
-    // Android's dialog holds three buttons, one per choice; a tap outside or Back cancels.
-    Alert.alert(
-      "Message",
-      undefined,
-      MENU.map((item) => ({ text: item.title, onPress: () => perform(item.action) })),
-      { cancelable: true },
-    );
-  };
-  const onAccessibilityAction = (event: AccessibilityActionEvent) => {
-    const name = event.nativeEvent.actionName;
-    if (name === "activate") perform("copy");
-    else if (isMessageAction(name)) perform(name);
-  };
   const sheet = (
     <GoatBotSelectTextSheet text={text} open={selecting} onClose={() => setSelecting(false)} />
   );
-  return { copied, open, perform, onAccessibilityAction, sheet };
+  return { perform, sheet };
 }
 
 /**
- * A message bubble whose long press opens Copy, Select text and Share, as messengers do. Nested
- * links and buttons keep their own presses: the innermost touchable takes the gesture. With an
+ * A message bubble whose long press opens the platform's own message menu (Copy, Select text,
+ * Share), as messengers do: on iOS the bubble lifts over a blurred chat with the menu under it.
+ * There is no inline Copy button. Nested links and buttons keep their own taps. With an
  * accessibility label the bubble is one element with the same three actions; without one its
  * contents stay separate, so the links in a bot's words stay reachable.
  */
@@ -111,55 +65,49 @@ export function GoatBotMessageActions(props: {
   readonly text: string;
   readonly children: ReactNode;
   readonly accessibilityLabel?: string | undefined;
-  readonly className?: string;
+  /** Where the bubble sits in its row; the menu's view is the row's child, so it carries this. */
+  readonly alignSelf?: "flex-start" | "flex-end" | "stretch" | undefined;
   readonly style?: StyleProp<ViewStyle>;
 }) {
+  const gt = useSafeGT();
   const actions = useGoatBotMessageActions(props.text);
   const grouped = props.accessibilityLabel !== undefined;
-  return (
-    <>
-      <Pressable
-        testID="goat-bot-message"
-        accessible={grouped}
-        accessibilityLabel={props.accessibilityLabel}
-        accessibilityActions={grouped ? MESSAGE_ACCESSIBILITY_ACTIONS : undefined}
-        onAccessibilityAction={grouped ? actions.onAccessibilityAction : undefined}
-        onLongPress={actions.open}
-        className={props.className}
-        style={props.style}
-      >
-        {props.children}
-      </Pressable>
-      {actions.sheet}
-    </>
+  const menuActions = useMemo(
+    () => [
+      { id: "copy", title: gt("Copy"), image: "doc.on.doc" },
+      { id: "select", title: gt("Select text"), image: "character.cursor.ibeam" },
+      { id: "share", title: gt("Share"), image: "square.and.arrow.up" },
+    ],
+    [gt],
   );
-}
-
-/**
- * The quiet Copy under a bot reply: one tap copies the whole reply and shows a check; a long press
- * opens the rest of the message menu, and screen readers reach it as the button's actions.
- */
-export function GoatBotMessageCopyButton(props: { readonly text: string }) {
-  const actions = useGoatBotMessageActions(props.text);
-  const size = copyButtonSize();
+  const accessibilityActions = useMemo(
+    () => menuActions.map((item) => ({ name: item.id, label: item.title })),
+    [menuActions],
+  );
+  const onAccessibilityAction = (event: AccessibilityActionEvent) => {
+    const name = event.nativeEvent.actionName;
+    if (isMessageAction(name)) actions.perform(name);
+  };
   return (
     <>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={actions.copied ? "Copied" : "Copy message"}
-        accessibilityActions={COPY_BUTTON_ACCESSIBILITY_ACTIONS}
-        onAccessibilityAction={actions.onAccessibilityAction}
-        onPress={() => actions.perform("copy")}
-        onLongPress={actions.open}
-        className="items-center justify-center active:opacity-50"
-        style={{ width: size, height: size }}
+      <Menu
+        shouldOpenOnLongPress
+        actions={menuActions}
+        onPressAction={({ nativeEvent }) => {
+          if (isMessageAction(nativeEvent.event)) actions.perform(nativeEvent.event);
+        }}
+        style={[props.alignSelf ? { alignSelf: props.alignSelf } : undefined, props.style]}
       >
-        <SymbolView
-          name={actions.copied ? "checkmark" : "doc.on.doc"}
-          size={13}
-          tintColorClassName="accent-icon-muted"
-        />
-      </Pressable>
+        <Pressable
+          testID="goat-bot-message"
+          accessible={grouped}
+          accessibilityLabel={props.accessibilityLabel}
+          accessibilityActions={grouped ? accessibilityActions : undefined}
+          onAccessibilityAction={grouped ? onAccessibilityAction : undefined}
+        >
+          {props.children}
+        </Pressable>
+      </Menu>
       {actions.sheet}
     </>
   );

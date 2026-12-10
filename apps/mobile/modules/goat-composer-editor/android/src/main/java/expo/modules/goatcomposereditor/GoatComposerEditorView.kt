@@ -90,6 +90,8 @@ class GoatComposerEditorView(context: Context, appContext: AppContext) : ExpoVie
   private var autoCorrect = true
   private var spellCheck = true
   private var nativeEventCount = 0
+  /** The owner's last replacement this view applied; every edit event reports it. */
+  private var lastAppliedReplaceRevision = 0
 
   init {
     editor.setBackgroundColor(Color.TRANSPARENT)
@@ -142,6 +144,7 @@ class GoatComposerEditorView(context: Context, appContext: AppContext) : ExpoVie
         payload + mapOf(
           "value" to editor.text.toString(),
           "eventCount" to nativeEventCount,
+          "replaceRevision" to lastAppliedReplaceRevision,
           "selection" to currentSelectionPayload(),
         )
       )
@@ -186,6 +189,7 @@ class GoatComposerEditorView(context: Context, appContext: AppContext) : ExpoVie
         mapOf(
           "value" to editor.text.toString(),
           "eventCount" to nativeEventCount,
+          "replaceRevision" to lastAppliedReplaceRevision,
           "text" to text,
           "selection" to currentSelectionPayload(start, end),
         ),
@@ -225,6 +229,7 @@ class GoatComposerEditorView(context: Context, appContext: AppContext) : ExpoVie
               "value" to nextValue,
               "selection" to selection,
               "eventCount" to nativeEventCount,
+              "replaceRevision" to lastAppliedReplaceRevision,
             ),
           )
           scheduleContentSizeEmit()
@@ -254,12 +259,22 @@ class GoatComposerEditorView(context: Context, appContext: AppContext) : ExpoVie
     } catch (_: Exception) {
       return
     }
-    val mostRecentEventCount = document.optInt("mostRecentEventCount", -1)
-    if (mostRecentEventCount < nativeEventCount) return
-
     val value = document.optString("value")
     val currentText = editor.text.toString()
-    if (document.optBoolean("isNativeEcho") && currentText != value) return
+    val replaceRevision = document.optInt("replaceRevision", lastAppliedReplaceRevision)
+    val replacing = replaceRevision != lastAppliedReplaceRevision
+    if (
+      !shouldApplyControlledDocument(
+        replacing = replacing,
+        mostRecentEventCount = document.optInt("mostRecentEventCount", -1),
+        nativeEventCount = nativeEventCount,
+        isNativeEcho = document.optBoolean("isNativeEcho"),
+        echoMatchesText = currentText == value,
+      )
+    ) {
+      return
+    }
+    lastAppliedReplaceRevision = replaceRevision
 
     val nextTokensJson = document.optString("tokensJson", "[]")
     val nextTokens = if (nextTokensJson == tokensJson) tokens else parseTokens(nextTokensJson)
@@ -280,7 +295,9 @@ class GoatComposerEditorView(context: Context, appContext: AppContext) : ExpoVie
         clearComposingSpansForControlledReset(editor.text)
         editor.setText(value)
         lastEmittedValue = value
-        if (composing) {
+        // A replacement (Send) also resets the keyboard, so its next keystroke cannot join a
+        // syllable or prediction from the sent text.
+        if (composing || replacing) {
           val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
           imm?.restartInput(editor)
         }
@@ -516,6 +533,7 @@ class GoatComposerEditorView(context: Context, appContext: AppContext) : ExpoVie
         "value" to editor.text.toString(),
         "selection" to currentSelectionPayload(start, end),
         "eventCount" to nativeEventCount,
+        "replaceRevision" to lastAppliedReplaceRevision,
       ),
     )
   }
@@ -673,6 +691,23 @@ internal fun hasActiveComposingSpan(editable: Editable?): Boolean =
 
 internal fun clearComposingSpansForControlledReset(editable: Editable?) {
   editable?.let { BaseInputConnection.removeComposingSpans(it) }
+}
+
+/**
+ * A payload older than the view's own edits is stale, unless it is the owner's replacement (Send
+ * clearing the box): that wins over native events JS has not seen yet, which JS then drops by the
+ * replacement revision they report.
+ */
+internal fun shouldApplyControlledDocument(
+  replacing: Boolean,
+  mostRecentEventCount: Int,
+  nativeEventCount: Int,
+  isNativeEcho: Boolean,
+  echoMatchesText: Boolean,
+): Boolean {
+  if (replacing) return true
+  if (mostRecentEventCount < nativeEventCount) return false
+  return !isNativeEcho || echoMatchesText
 }
 
 internal fun shouldEmitPureSelectionChange(currentText: String, lastEmittedValue: String): Boolean =

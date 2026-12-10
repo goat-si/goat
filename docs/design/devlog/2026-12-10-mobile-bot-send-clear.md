@@ -51,3 +51,46 @@ Review: Codex gpt-6.1-terra xhigh round 1 REQUEST_CHANGES (one P1, fixed above).
 
 NOT RUN: iOS Simulator / device run of the bot chat; Android emulator run (the Android editor
 needed no native change; its JS wrapper shares the revision fix).
+
+## Follow-up: the clear still lost on a real iPhone (base f75b908dc5f)
+
+Report: an iPhone screenshot after #5021. Korean text sent, the message showed `Read`, the Send
+button was grey (React's text was empty), and the native box still held the sent words with the
+caret after them.
+
+### Root cause
+
+#5021 kept `replaceRevision` in JS. The payload still went out stamped with the latest revision JS
+had acknowledged, and both native editors reject a payload older than their own event counter
+(`GoatComposerEditorView.swift` and `GoatComposerEditorView.kt` `setControlledDocumentJson`). Any
+native event raised while the Send render crossed the bridge (a caret move, a Korean keyboard
+callback) put native one revision ahead, so it dropped `value: ""`. When that event then reached
+JS it also ended the one-shot replacement, so nothing ever re-sent the clear.
+
+### Fix
+
+- The controlled payload carries `replaceRevision` (0 when the owner never replaces). Native applies
+  a payload whose revision differs from the last one it applied unconditionally, skipping the
+  revision and echo guards, and records it.
+- Every native edit event reports the replacement it had applied. JS drops an event that reports
+  an older replacement than the one it rendered (`acknowledgeComposerNativeEvent`), so a pre-clear
+  event can neither bring the sent text back nor end the replacement. Builds that omit the field
+  are accepted as before.
+- iOS: a replacement tells the keyboard the document changed (`inputDelegate` will/did change),
+  unmarks any composition, empties `text` for a clear, then rebuilds (restoring typing
+  attributes). Android: a replacement restarts the input connection even without composing spans.
+- Composers that never pass `replaceRevision` (ThreadComposer) send 0 throughout and keep the old
+  behavior.
+
+### Proof (RED on f75b908dc5f, GREEN on the fix)
+
+- `apps/mobile/modules/goat-composer-editor/tests/ios/main.swift`: a clear stamped behind an
+  unrendered caret event (base left `됐다 너한태 내가 뭘바라겠냐`), a clear behind a composing syllable,
+  a later stale render of the sent text, and events after the clear reporting the revision.
+- `apps/mobile/src/native/GoatComposerEditor.ios.test.tsx`: the device sequence through the JS
+  wrapper with a fake native that follows the Swift rules (base left the sent text in native).
+- `apps/mobile/src/native/composerEditorRevision.test.ts`: pre-replacement events are dropped.
+- `ComposerImeTest.kt`: `shouldApplyControlledDocument` lets a replacement through a lagging stamp.
+
+NOT RUN: Android Robolectric unit tests (no Gradle Android project in this worktree); device and
+Simulator run of the bot chat.

@@ -22,6 +22,7 @@ import type { GoatBotAnswerTarget } from "./GoatBotAnsweringChip";
 import { GoatBotDayStamp } from "./GoatBotDayStamp";
 import { GoatBotHtmlRenderRow } from "./GoatBotHtmlRender";
 import { GoatBotLinkedText } from "./GoatBotLinkedText";
+import { hasGoatBotLiveVisual } from "./goatBotLiveVisuals";
 import { GoatBotMarkdown } from "./GoatBotMarkdown";
 import { GoatBotMessageActions } from "./GoatBotMessageActions";
 import {
@@ -115,6 +116,8 @@ export const GoatBotTimelineRow = memo(function GoatBotTimelineRow(props: {
         <GoatBotMarkdown
           text={text}
           repository={repository}
+          // The bubble's long press opens the message menu; Select text there picks part of it.
+          selectable={hasGoatBotLiveVisual(text)}
           failed={rowTone === "failure"}
           environmentId={environmentId ?? null}
           onSelectThread={onSelectThread}
@@ -273,8 +276,8 @@ export const GoatBotTimelineRow = memo(function GoatBotTimelineRow(props: {
   const memory = row.memory ? <MemoryReportLink reference={row.memory} /> : null;
   const executionText = props.executionText ?? props.execution?.text;
   const executionLocale = props.executionLocale ?? props.execution?.locale ?? "en";
-  // Plain words take a long press for Copy, Select text and Share; Markdown keeps its native one.
-  const actionsText = row.text.trim() && !hasGoatBotMarkdown(row.text) ? row.text : undefined;
+  // Words, plain or Markdown, take a long press for the menu with Copy, Select text and Share.
+  const actionsText = row.text.trim() && !hasGoatBotLiveVisual(row.text) ? row.text : undefined;
   return (
     <View className="gap-1.5" style={{ marginTop }}>
       {row.firstInGroup && row.proactive ? (
@@ -336,11 +339,7 @@ export const GoatBotTimelineRow = memo(function GoatBotTimelineRow(props: {
       {executionText ? (
         <GoatBotReplyExecutionCaption text={executionText} locale={executionLocale} />
       ) : null}
-      <GoatBotBotCaption
-        at={row.createdAt}
-        groupPosition={row.groupPosition}
-        copyText={streaming ? undefined : row.text}
-      />
+      <GoatBotBotCaption at={row.createdAt} groupPosition={row.groupPosition} />
     </View>
   );
 });

@@ -67,6 +67,8 @@ export interface MarkdownLinkCustomization {
 
 export interface SelectableMarkdownTextProps {
   readonly markdown: string;
+  /** Native text selection under a long press; defaults to on. */
+  readonly selectable?: boolean;
   /** True while the message still streams: its open last fence then shows plain. */
   readonly streaming?: boolean;
   readonly preserveMarkdownSource?: boolean;

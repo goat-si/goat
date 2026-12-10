@@ -13,6 +13,7 @@ interface NativeEvent {
   readonly selection: Selection;
   readonly eventCount: number;
   readonly trailingInlineSource?: string | null;
+  readonly replaceRevision?: number;
 }
 interface Document {
   readonly value: string;
@@ -20,6 +21,7 @@ interface Document {
   readonly tokensJson: string;
   readonly mostRecentEventCount: number;
   readonly isNativeEcho: boolean;
+  readonly replaceRevision?: number;
 }
 
 // Mirrors how GoatComposerEditorView.swift accepts controlled payloads: it keeps its own text,
@@ -29,6 +31,7 @@ const native = vi.hoisted(() => ({
   value: "",
   selection: { start: 0, end: 0 },
   eventCount: 0,
+  replaceRevision: 0,
   tokensJson: "[]",
   writes: [] as string[],
   onChange: null as ((event: { nativeEvent: NativeEvent }) => void) | null,
@@ -46,8 +49,13 @@ function FakeNativeComposer(props: {
   });
   useLayoutEffect(() => {
     const document = JSON.parse(props.controlledDocumentJson) as Document;
-    if (document.mostRecentEventCount < native.eventCount) return;
-    if (document.isNativeEcho && document.value !== native.value) return;
+    // A new replacement (Send clearing the box) wins over native events JS has not seen yet.
+    const replaceRevision = document.replaceRevision ?? native.replaceRevision;
+    if (replaceRevision === native.replaceRevision) {
+      if (document.mostRecentEventCount < native.eventCount) return;
+      if (document.isNativeEcho && document.value !== native.value) return;
+    }
+    native.replaceRevision = replaceRevision;
     // Native rebuilds when a chip's presentation changes, not when typing only shifts its offsets.
     const tokensChanged =
       chipPresentation(document.tokensJson) !== chipPresentation(native.tokensJson);
@@ -130,7 +138,12 @@ function nativeEdit(value: string, caret: number) {
   native.value = value;
   native.selection = { start: caret, end: caret };
   native.eventCount += 1;
-  return { value, selection: native.selection, eventCount: native.eventCount };
+  return {
+    value,
+    selection: native.selection,
+    eventCount: native.eventCount,
+    replaceRevision: native.replaceRevision,
+  };
 }
 
 // Each keystroke: the iOS Korean keyboard deletes the composing syllable, then inserts the next.
@@ -443,6 +456,7 @@ async function sendAfterTyping(
   native.value = "";
   native.selection = { start: 0, end: 0 };
   native.eventCount = 0;
+  native.replaceRevision = 0;
   native.tokensJson = "[]";
   native.writes = [];
   const sendRef = { current: null as (() => void) | null };
@@ -533,6 +547,7 @@ async function afterSendWithLaggingParent(
   native.value = "";
   native.selection = { start: 0, end: 0 };
   native.eventCount = 0;
+  native.replaceRevision = 0;
   native.tokensJson = "[]";
   native.writes = [];
   const sendRef = { current: null as (() => void) | null };
@@ -577,3 +592,57 @@ it("keeps a keystroke when the box returns to the replaced text and React falls 
   ).toBe("b");
 });
 
+
+// The real-device report: Korean text typed, Send tapped, and a caret or keyboard callback that native
+// raised just before the clear reaches React only after it. The Send button turned grey (React's
+// text was empty) while the native box kept the sent words.
+function ObservedSentBox({
+  sendRef,
+  textRef,
+}: {
+  readonly sendRef: { current: (() => void) | null };
+  readonly textRef: { current: string };
+}) {
+  const [box, setBox] = useState({ text: "", sent: 0 });
+  sendRef.current = () => setBox((current) => ({ text: "", sent: current.sent + 1 }));
+  textRef.current = box.text;
+  return (
+    <ComposerEditor
+      value={box.text}
+      replaceRevision={box.sent}
+      onChangeText={(text) => setBox((current) => ({ ...current, text }))}
+      onSelectionChange={() => {}}
+    />
+  );
+}
+
+it("clears the native box on Send while a native caret event is still on its way to React", async () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  native.value = "";
+  native.selection = { start: 0, end: 0 };
+  native.eventCount = 0;
+  native.replaceRevision = 0;
+  native.tokensJson = "[]";
+  native.writes = [];
+  const sendRef = { current: null as (() => void) | null };
+  const textRef = { current: "" };
+  const root = createRoot(document.createElement("div"));
+  await act(async () => root.render(<ObservedSentBox sendRef={sendRef} textRef={textRef} />));
+  try {
+    const sent = "됐다 너한태 내가 뭘바라겠냐";
+    await act(async () => native.onChange?.({ nativeEvent: nativeEdit(sent, sent.length) }));
+    // Native has raised this caret event; React has not handled it yet.
+    const inFlight = nativeEdit(sent, sent.length);
+    await act(async () => sendRef.current?.());
+    expect(native.value).toBe("");
+    await act(async () => native.onSelection?.({ nativeEvent: inFlight }));
+    expect(textRef.current).toBe("");
+    expect(native.value).toBe("");
+    // The next word typed after the clear still reaches React.
+    await act(async () => native.onChange?.({ nativeEvent: nativeEdit("네", 1) }));
+    expect(textRef.current).toBe("네");
+    expect(native.value).toBe("네");
+  } finally {
+    await act(async () => root.unmount());
+  }
+});

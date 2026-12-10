@@ -13,8 +13,15 @@ interface ComposerEditorSelection {
 export function acknowledgeComposerNativeEvent(
   mostRecentEventCount: number,
   incomingEventCount: number,
+  incomingReplaceRevision?: number,
+  replaceRevision = 0,
 ): number | null {
   if (!Number.isSafeInteger(incomingEventCount) || incomingEventCount < mostRecentEventCount) {
+    return null;
+  }
+  // Native raised this event before it applied the owner's latest replacement (Send clearing the
+  // box): it carries the sent text, which must not come back. Older native builds omit the field.
+  if (typeof incomingReplaceRevision === "number" && incomingReplaceRevision < replaceRevision) {
     return null;
   }
   return incomingEventCount;

@@ -3010,5 +3010,6 @@
   "c5b1133604f30c8e": "Aucune machine en ligne trouvée sur ce compte pour le moment. Connectez-vous à GOAT Desktop avec le même compte ou scannez un code QR ci-dessous.",
   "47d5e447fdf4bec7": "Continuer avec Google",
   "984e1563e81133b4": "Ouverture du navigateur…",
-  "05863349d2cedc7c": "Ouvre le navigateur système avec la sécurité PKCE. Les nouveaux téléphones nécessitent une approbation en 1 clic sur Desktop. Le jumelage par code QR ci-dessous fonctionne toujours sans compte."
+  "05863349d2cedc7c": "Ouvre le navigateur système avec la sécurité PKCE. Les nouveaux téléphones nécessitent une approbation en 1 clic sur Desktop. Le jumelage par code QR ci-dessous fonctionne toujours sans compte.",
+  "15d8ad64ebd578a1": "Partager"
 }

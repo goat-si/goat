@@ -432,7 +432,8 @@ it("asks a question in one card with lettered choices and sends the pick to its 
   expect(answerButtons(view.container).map((button) => button.getAttribute("aria-label"))).toEqual(
     ["A. Yes", "B. Later", "Something else"],
   );
-  expect(view.container.querySelector('[aria-label="Copy message"]')).not.toBeNull();
+  // Copy lives in the long press menu: no inline Copy under the question.
+  expect(view.container.querySelector('[aria-label="Copy message"]')).toBeNull();
   await view.click("B. Later");
   // An older server names no question, so the pick goes to the task alone.
   expect(onSend).toHaveBeenCalledWith("Later", "task-1", undefined);

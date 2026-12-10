@@ -19,6 +19,11 @@ const native = vi.hoisted(() => ({
   shares: [] as unknown[],
   announcements: [] as string[],
   opened: [] as string[],
+  menus: [] as Array<{
+    actions: ReadonlyArray<{ id: string; title: string; image?: string }>;
+    longPress: boolean;
+    press: (id: string) => void;
+  }>,
 }));
 const shareFails = vi.hoisted(() => ({ value: false }));
 vi.mock("react-native", async () => {
@@ -128,9 +133,38 @@ vi.mock("./GoatBotTaskRow", () => ({ GoatBotTaskRow: () => null }));
 vi.mock("./GoatBotUserAttachments", () => ({ GoatBotUserAttachments: () => null }));
 // The native Markdown view draws its own selection and link menus; its source stands in for it.
 vi.mock("./GoatBotMarkdown", () => ({
-  GoatBotMarkdown: (props: { text: string }) => <span data-testid="markdown">{props.text}</span>,
+  GoatBotMarkdown: (props: { text: string; selectable?: boolean }) => (
+    <span data-testid="markdown" data-native-selection={String(props.selectable ?? true)}>
+      {props.text}
+    </span>
+  ),
 }));
 vi.mock("./goatBotHaptics", () => ({ triggerGoatBotSelectionHaptic: () => {} }));
+// The platform menu (a lifted bubble with UIContextMenu on iOS, the anchored menu on Android) opens
+// on a long press that no inner link or button took; it records what it offers.
+vi.mock("../../components/ui/Menu", () => ({
+  Menu: (props: {
+    actions: ReadonlyArray<{ id: string; title: string; image?: string }>;
+    shouldOpenOnLongPress?: boolean;
+    onPressAction?: (event: { nativeEvent: { event: string } }) => void;
+    children?: ReactNode;
+  }) => (
+    <div
+      data-testid="message-menu"
+      onContextMenu={(event) => {
+        event.preventDefault();
+        if (!props.shouldOpenOnLongPress) return;
+        native.menus.push({
+          actions: props.actions,
+          longPress: true,
+          press: (id) => props.onPressAction?.({ nativeEvent: { event: id } }),
+        });
+      }}
+    >
+      {props.children}
+    </div>
+  ),
+}));
 vi.mock("../../lib/openExternalUrl", () => ({
   tryOpenExternalUrl: async (url: string) => {
     native.opened.push(url);
@@ -184,6 +218,7 @@ beforeEach(() => {
   native.shares.length = 0;
   native.announcements.length = 0;
   native.opened.length = 0;
+  native.menus.length = 0;
   shareFails.value = false;
   clipboard.copy.mockClear();
   clipboard.copy.mockImplementation(async () => true);
@@ -214,8 +249,16 @@ async function show(row: GoatBotRow, extra: { streaming?: boolean } = {}) {
   });
 }
 const message = () => container.querySelector<A11yNode>('[data-testid="goat-bot-message"]');
-const copyButton = () =>
-  container.querySelector<A11yNode>('[aria-label="Copy message"], [aria-label="Copied"]');
+// Anything that would be an inline Copy under or beside a message.
+const inlineCopy = () =>
+  container.querySelector(
+    '[aria-label="Copy message"], [aria-label="Copied"], [data-symbol="doc.on.doc"], [data-symbol="checkmark"]',
+  );
+const MESSAGE_MENU = [
+  { id: "copy", title: "Copy", image: "doc.on.doc" },
+  { id: "select", title: "Select text", image: "character.cursor.ibeam" },
+  { id: "share", title: "Share", image: "square.and.arrow.up" },
+];
 async function longPress(node: Element | null) {
   expect(node).not.toBeNull();
   await act(async () => {
@@ -228,8 +271,8 @@ async function tap(node: Element | null) {
     node?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
   });
 }
-async function pick(index: number) {
-  await act(async () => native.sheets.at(-1)?.pick(index));
+async function pick(id: string) {
+  await act(async () => native.menus.at(-1)?.press(id));
 }
 async function screenReader(node: A11yNode | null, actionName: string) {
   expect(node?.__a11y).toBeTypeOf("function");
@@ -240,53 +283,82 @@ const byText = (text: string) =>
     (node) => node.textContent === text && node.getAttribute("role") === "button",
   ) ?? null;
 
-it("a long press on a bot reply offers Copy, Select text and Share, and Copy takes the whole reply", async () => {
+it("a long press on a bot reply opens the native menu with Copy, Select text and Share, and Copy takes the whole reply", async () => {
   await show(bot("Ship it today.\nThen tell me."));
   await longPress(message());
-  expect(native.sheets).toHaveLength(1);
-  expect(native.sheets[0]?.options).toEqual(["Copy", "Select text", "Share", "Cancel"]);
-  expect(native.sheets[0]?.cancelButtonIndex).toBe(3);
-  await pick(0);
+  expect(native.menus).toHaveLength(1);
+  expect(native.menus[0]?.actions).toEqual(MESSAGE_MENU);
+  // The platform menu, never an action sheet or a dialog.
+  expect(native.sheets).toHaveLength(0);
+  expect(native.alerts).toHaveLength(0);
+  await pick("copy");
   expect(clipboard.copy).toHaveBeenCalledWith("Ship it today.\nThen tell me.", { target: "message" });
   expect(native.announcements).toContain("Message copied");
   // The bubble's long press is the menu's: the words no longer start a native selection under it.
   expect(container.querySelector('[data-selectable="true"]')).toBeNull();
-  await pick(3);
-  expect(clipboard.copy).toHaveBeenCalledTimes(1);
 });
 
-it("on Android the same choices come in a dialog that a tap outside dismisses, and Share shares the reply", async () => {
+it("no message shows an inline Copy: not a finished reply, a streaming one, a group, nor the person's", async () => {
+  await show(bot("Ship it today."));
+  expect(inlineCopy()).toBeNull();
+  // The time is all that sits under a reply.
+  expect(message()?.parentElement?.parentElement?.textContent).toMatch(/\d/);
+  for (const [row, streaming] of [
+    [bot("Half a rep"), true],
+    [bot("First of two", { groupPosition: "first" }), false],
+    [bot("**Done.** The fix is in."), false],
+    [person("hello there"), false],
+  ] as const) {
+    await act(async () => root?.unmount());
+    await show(row, { streaming });
+    expect(inlineCopy()).toBeNull();
+  }
+});
+
+it("on Android the same menu opens on a long press, and Share shares the reply", async () => {
   native.platform.OS = "android";
   await show(bot("Ship it today."));
   await longPress(message());
-  expect(native.sheets).toHaveLength(0);
-  const dialog = native.alerts[0];
-  expect(dialog?.buttons.map((button) => button.text)).toEqual(["Copy", "Select text", "Share"]);
-  expect(dialog?.options?.cancelable).toBe(true);
-  await act(async () => dialog?.buttons.find((button) => button.text === "Share")?.onPress?.());
+  expect(native.alerts).toHaveLength(0);
+  expect(native.menus[0]?.actions.map((action) => action.title)).toEqual(["Copy", "Select text", "Share"]);
+  await pick("share");
   expect(native.shares).toEqual([{ message: "Ship it today." }]);
 });
 
-it("a long press on the person's own message copies it, and screen readers get the same three actions", async () => {
+it("a long press anywhere on a Markdown reply opens the same menu, and its words leave the native selection to Select text", async () => {
+  const words = "**Done.** The fix is in.";
+  await show(bot(words));
+  const markdown = container.querySelector('[data-testid="markdown"]');
+  expect(markdown?.textContent).toBe(words);
+  expect(markdown?.getAttribute("data-native-selection")).toBe("false");
+  await longPress(markdown);
+  expect(native.menus).toHaveLength(1);
+  expect(native.menus[0]?.actions).toEqual(MESSAGE_MENU);
+  await pick("copy");
+  expect(clipboard.copy).toHaveBeenCalledWith(words, { target: "message" });
+  await pick("select");
+  expect(container.querySelector('[role="dialog"] textarea')?.getAttribute("readonly")).not.toBeNull();
+});
+
+it("a long press on the person's own message opens the menu, and screen readers get the same three actions", async () => {
   await show(person("hello there"));
   const pill = message();
   expect(pill?.getAttribute("aria-label")).toMatch(/^You, .+: hello there$/);
   expect(pill?.getAttribute("data-accessible")).toBe("true");
   expect(pill?.getAttribute("data-actions")).toBe("Copy,Select text,Share");
   await longPress(pill);
-  await pick(0);
+  expect(native.menus[0]?.actions).toEqual(MESSAGE_MENU);
+  await pick("copy");
   expect(clipboard.copy).toHaveBeenLastCalledWith("hello there", { target: "message" });
   await screenReader(pill, "share");
   expect(native.shares).toEqual([{ message: "hello there" }]);
-  // The person's message has no Copy button; the bot's replies carry one.
-  expect(copyButton()).toBeNull();
 });
 
 it("Select text opens the whole message in a sheet where part of it can be selected, and Done closes it", async () => {
   const words = "First line of the plan.\nSecond line with the command.";
   await show(bot(words));
   await longPress(message());
-  await pick(1);
+  await pick("select");
   const sheet = container.querySelector('[role="dialog"]');
   expect(sheet).not.toBeNull();
   // iOS selects a range only in a read-only text view; a selectable Text copies all or nothing there.
@@ -300,9 +372,7 @@ it("Select text opens the whole message in a sheet where part of it can be selec
   native.platform.OS = "android";
   await show(bot(words));
   await longPress(message());
-  await act(async () =>
-    native.alerts.at(-1)?.buttons.find((button) => button.text === "Select text")?.onPress?.(),
-  );
+  await pick("select");
   const selectable = container.querySelector('[role="dialog"] [data-selectable="true"]');
   expect(selectable?.textContent).toBe(words);
 });
@@ -320,70 +390,38 @@ it("a link inside a reply keeps its own tap and long press", async () => {
     "Copy link",
     "Open link",
   ]);
-  expect(native.sheets).toHaveLength(0);
+  expect(native.menus).toHaveLength(0);
   // The rest of the bubble still opens the message menu.
   await longPress(message());
-  expect(native.sheets).toHaveLength(1);
+  expect(native.menus).toHaveLength(1);
 });
 
-it("every bot reply has a quiet one-tap Copy beside its time; a Markdown reply keeps its native long press", async () => {
-  const words = "**Done.** The fix is in.";
-  await show(bot(words));
-  // The native Markdown view selects text and opens link menus on its own long press.
-  expect(container.querySelector('[data-testid="markdown"]')?.textContent).toBe(words);
-  expect(message()).toBeNull();
-  const button = copyButton();
-  expect(button?.getAttribute("role")).toBe("button");
-  expect(button?.querySelector("[data-symbol]")?.getAttribute("data-symbol")).toBe("doc.on.doc");
-  expect(button?.parentElement?.textContent).toMatch(/\d/);
-  await tap(button);
-  expect(clipboard.copy).toHaveBeenCalledWith(words, { target: "message" });
-  expect(native.announcements).toEqual(["Message copied"]);
-  expect(copyButton()?.getAttribute("aria-label")).toBe("Copied");
-  expect(copyButton()?.querySelector("[data-symbol]")?.getAttribute("data-symbol")).toBe("checkmark");
-  // Its long press and its screen reader actions reach the rest of the menu.
-  expect(copyButton()?.getAttribute("data-actions")).toBe("activate,Select text,Share");
-  await longPress(copyButton());
-  expect(native.sheets[0]?.options).toEqual(["Copy", "Select text", "Share", "Cancel"]);
-  await screenReader(copyButton(), "share");
-  expect(native.shares).toEqual([{ message: words }]);
-});
-
-it("says so when the clipboard refuses, and shows no check", async () => {
+it("says so when the clipboard refuses", async () => {
   clipboard.copy.mockImplementation(async () => false);
   await show(bot("Ship it today."));
-  await tap(copyButton());
+  await longPress(message());
+  await pick("copy");
   expect(native.announcements).toEqual(["Couldn't copy the message"]);
-  expect(copyButton()?.getAttribute("aria-label")).toBe("Copy message");
-});
-
-it("shows no Copy button while a reply is still arriving or when it has no words", async () => {
-  await show(bot("Half a rep"), { streaming: true });
-  expect(copyButton()).toBeNull();
-  await act(async () => root?.unmount());
-  await show(bot("   "));
-  expect(copyButton()).toBeNull();
 });
 
 it("a question's words take the long press, and its choices still pick", async () => {
   await show(bot("Ship it now?", { options: ["Yes", "No"] }));
   await tap(container.querySelector('[aria-label="A. Yes"]'));
   expect(onSend).toHaveBeenCalledWith("Yes", undefined, undefined);
-  expect(native.sheets).toHaveLength(0);
+  expect(native.menus).toHaveLength(0);
   await longPress(message());
-  await pick(0);
+  await pick("copy");
   expect(clipboard.copy).toHaveBeenLastCalledWith("Ship it now?", { target: "message" });
 });
 
-
-it("in a reply split around a table, each plain prose card keeps the long press, and the table keeps its own Copy table", async () => {
+it("in a reply split around a table, each prose card keeps the long press, and the table keeps its own Copy table", async () => {
   const words = ["Here are the numbers.", "", "| Day | Runs |", "| --- | --- |", "| Mon | 3 |", "", "That is all for today."].join("\n");
   await show(bot(words));
   const cards = [...container.querySelectorAll<A11yNode>('[data-testid="goat-bot-message"]')];
   expect(cards.map((card) => card.textContent)).toEqual(["Here are the numbers.", "That is all for today."]);
   expect(container.querySelector('[aria-label="Copy table"]')).not.toBeNull();
   await longPress(cards[1] ?? null);
-  await pick(0);
+  await pick("copy");
   expect(clipboard.copy).toHaveBeenLastCalledWith("That is all for today.", { target: "message" });
 });
 
@@ -402,20 +440,11 @@ it("shows a visible error when copying or sharing fails", async () => {
   clipboard.copy.mockImplementation(async () => false);
   await show(bot("Ship it today."));
   await longPress(message());
-  await pick(0);
+  await pick("copy");
   expect(native.alerts.map((alert) => alert.title)).toEqual(["Could not copy"]);
   shareFails.value = true;
   await longPress(message());
-  await pick(2);
+  await pick("share");
   await act(async () => {});
   expect(native.alerts.map((alert) => alert.title)).toEqual(["Could not copy", "Could not share"]);
-});
-
-it("gives the Copy button a real 44pt target, 48dp on Android", async () => {
-  await show(bot("Ship it today."));
-  expect(copyButton()?.getAttribute("data-size")).toBe("44");
-  await act(async () => root?.unmount());
-  native.platform.OS = "android";
-  await show(bot("Ship it today."));
-  expect(copyButton()?.getAttribute("data-size")).toBe("48");
 });
