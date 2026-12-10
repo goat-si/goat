@@ -107,3 +107,11 @@ Terra (high) review of 637ba0cd933: NO-GO, two P1, one P2, one P3, all fixed:
 - P2 the backoff assertions compared request timestamps with 100 ms tolerances; they now bound the
   expiry by wall-clock readings taken before and after the notice.
 - P3 trailing blank line in this file.
+
+## Fast CI on the first PR head (2026-12-10)
+
+`Fast TypeScript checks` failed one ratchet on e029465c843: `host-core-src-lines` 152192 / 152090 (+102).
+The pure usage-limit rules (request and retry-input ids, the active request, the summary, the
+reset-unknown marker, the recheck backoff, the due time and the all-windows snapshot reset) moved to
+`crates/goat2-host-ports/src/core/usage_limit.rs`, re-exported at their old `core::actor::usage_limit`
+paths; the change is now net negative in host-core production lines. No cap was raised.
