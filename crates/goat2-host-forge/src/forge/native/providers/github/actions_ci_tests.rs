@@ -7,15 +7,31 @@ async fn recorded_ci_actions() {
 }
 
 #[test]
-fn workflow_yaml_subset_fails_closed() {
-    use super::{strict_json, strict_yaml};
-    let simple = b"name: Deploy\non:\n  workflow_dispatch:\n    inputs:\n      environment:\n        type: choice\n        required: true\n        options:\n          - dev\n          - prod\n";
-    let parsed = strict_yaml::parse(simple).unwrap();
+fn dispatch_values_follow_validate_dispatch_inputs() {
+    use serde_json::{Map, Value, json};
+    let source = "name: Deploy\non:\n  workflow_dispatch:\n    inputs:\n      environment:\n        type: choice\n        required: true\n        options:\n          - dev\n          - prod\n      dry:\n        type: boolean\n        default: false\n      count:\n        type: number\n";
+    let fields = super::super::super::ci::dispatch_inputs(source)
+        .unwrap()
+        .unwrap();
+    let values = |v: Value| -> Map<String, Value> { v.as_object().unwrap().clone() };
+    let check = |v: Value| super::dispatch::validate_for_tests(&fields, &values(v));
     assert_eq!(
-        parsed["on"]["workflow_dispatch"]["inputs"]["environment"]["options"][1],
-        "prod"
+        check(json!({"environment": "prod", "dry": "", "count": "0x10"})),
+        Some(values(json!({"environment": "prod", "count": "0x10"})))
     );
-    assert!(strict_yaml::parse(b"on: workflow_dispatch\non: push\n").is_none());
-    assert!(strict_yaml::parse(b"on: &x workflow_dispatch\n").is_none());
-    assert!(strict_json::parse(br#"{"on":"workflow_dispatch","on":"push"}"#).is_none());
+    for refused in [
+        json!({}),
+        json!({"environment": "staging"}),
+        json!({"environment": "dev", "dry": "yes"}),
+        json!({"environment": "dev", "count": "Infinity"}),
+        json!({"environment": "dev", "other": "x"}),
+        json!({"environment": 1}),
+    ] {
+        assert_eq!(check(refused.clone()), None, "{refused}");
+    }
+    assert_eq!(
+        super::super::super::ci::dispatch_inputs("on: push\n"),
+        Ok(None)
+    );
+    assert!(super::super::super::ci::dispatch_inputs("on: &x workflow_dispatch\n").is_err());
 }

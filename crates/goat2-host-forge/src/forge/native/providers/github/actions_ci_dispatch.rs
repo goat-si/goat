@@ -49,120 +49,96 @@ async fn get(cx: &Ctx, path: String) -> Result<Value, ForgeError> {
 fn valid_short(value: &str, max: usize) -> bool {
     value.encode_utf16().count() <= max && !value.chars().any(char::is_control)
 }
+/// The values to dispatch for one workflow file (helper `listDispatchWorkflows` +
+/// `validateDispatchInputs`): `None` refuses (not dispatchable, unreadable, or invalid values).
 fn inputs(source: &[u8], values: &Map<String, Value>) -> Option<Map<String, Value>> {
-    if source.len() > 65536 {
-        return None;
-    }
-    let document =
-        super::strict_json::parse(source).or_else(|| super::strict_yaml::parse(source))?;
-    let on = document.as_object()?.get("on")?;
-    let fields = if on.as_str() == Some("workflow_dispatch")
-        || on
-            .as_array()
-            .is_some_and(|a| a.iter().any(|v| v == "workflow_dispatch"))
+    let source = std::str::from_utf8(source).ok()?;
+    let fields = super::super::super::ci::dispatch_inputs(source).ok()??;
+    validate_inputs(&fields, values)
+}
+
+/// `validateDispatchInputs`: only declared names, required values present unless defaulted,
+/// short strings, and booleans, choices and numbers in their form; empty values are dropped.
+fn validate_inputs(fields: &[Value], values: &Map<String, Value>) -> Option<Map<String, Value>> {
+    if values.len() > 10
+        || values
+            .keys()
+            .any(|key| !fields.iter().any(|field| field["name"] == key.as_str()))
     {
-        None
-    } else {
-        let dispatch = on.as_object()?.get("workflow_dispatch")?;
-        if dispatch.is_null() {
-            None
-        } else {
-            let object = dispatch.as_object()?;
-            match object.get("inputs") {
-                None | Some(Value::Null) => None,
-                Some(v) => Some(v.as_object()?),
-            }
-        }
-    };
-    let mut result = Map::new();
-    let empty = Map::new();
-    let fields = fields.unwrap_or(&empty);
-    if fields.len() > 10 || values.keys().any(|k| !fields.contains_key(k)) {
         return None;
     }
-    for (name, raw) in fields {
-        let mut chars = name.bytes();
-        if name.len() > 100
-            || !chars
-                .next()
-                .is_some_and(|c| c.is_ascii_alphabetic() || c == b'_')
-            || !chars.all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
-        {
-            return None;
-        }
-        let field = raw.as_object()?;
-        let kind = field
-            .get("type")
-            .map(Value::as_str)
-            .unwrap_or(Some("string"))?;
-        if !["string", "boolean", "choice", "number", "environment"].contains(&kind) {
-            return None;
-        }
-        if field
-            .get("description")
-            .is_some_and(|v| v.as_str().is_none_or(|s| !valid_short(s, 512)))
-            || field.get("required").is_some_and(|v| !v.is_boolean())
-        {
-            return None;
-        }
-        let options = field.get("options");
-        if kind == "choice" {
-            let options = options?.as_array()?;
-            let mut seen = std::collections::HashSet::new();
-            if options.is_empty()
-                || options.len() > 50
-                || !options.iter().all(|v| {
-                    v.as_str()
-                        .is_some_and(|s| !s.is_empty() && valid_short(s, 256) && seen.insert(s))
-                })
-            {
-                return None;
-            }
-        } else if options.is_some() {
-            return None;
-        }
-        let default = match field.get("default") {
-            None | Some(Value::Null) => None,
-            Some(Value::String(v)) => Some(v.clone()),
-            Some(Value::Bool(v)) => Some(v.to_string()),
-            Some(Value::Number(v)) => Some(v.to_string()),
-            _ => return None,
-        };
-        let check = |v: &str| {
-            valid_short(v, 1024)
-                && match kind {
-                    "boolean" => v == "true" || v == "false",
-                    "choice" => options
-                        .and_then(Value::as_array)
-                        .is_some_and(|a| a.iter().any(|o| o.as_str() == Some(v))),
-                    "number" => {
-                        !v.trim().is_empty() && v.trim().parse::<f64>().is_ok_and(f64::is_finite)
-                    }
-                    _ => true,
-                }
-        };
-        if default.as_deref().is_some_and(|v| !check(v)) {
-            return None;
-        }
+    let mut result = Map::new();
+    for field in fields {
+        let name = field["name"].as_str()?;
+        let kind = field["type"].as_str()?;
+        let required = field["required"] == true;
+        let defaulted = field.get("defaultValue").is_some_and(|v| !v.is_null());
         match values.get(name) {
             None => {
-                if field.get("required") == Some(&Value::Bool(true)) && default.is_none() {
+                if required && !defaulted {
                     return None;
                 }
             }
-            Some(Value::String(v)) if v.is_empty() => {
-                if field.get("required") == Some(&Value::Bool(true)) && default.is_none() {
+            Some(Value::String(value)) if value.is_empty() => {
+                if required && !defaulted {
                     return None;
                 }
             }
-            Some(Value::String(v)) if check(v) => {
-                result.insert(name.clone(), json!(v));
+            Some(Value::String(value)) => {
+                let valid = valid_short(value, 1024)
+                    && match kind {
+                        "boolean" => value == "true" || value == "false",
+                        "choice" => field["options"]
+                            .as_array()
+                            .is_some_and(|o| o.iter().any(|v| v.as_str() == Some(value))),
+                        "number" => !value.trim().is_empty() && js_number(value),
+                        _ => true,
+                    };
+                if !valid {
+                    return None;
+                }
+                result.insert(name.to_owned(), json!(value));
             }
-            _ => return None,
+            Some(_) => return None,
         }
     }
     Some(result)
 }
+
+#[cfg(test)]
+pub(super) fn validate_for_tests(
+    fields: &[Value],
+    values: &Map<String, Value>,
+) -> Option<Map<String, Value>> {
+    validate_inputs(fields, values)
+}
+
+/// `Number.isFinite(Number(value))` for a trimmed, non-empty string.
+fn js_number(value: &str) -> bool {
+    let trimmed = value.trim();
+    let hex =
+        |digits: &str, radix| !digits.is_empty() && u128::from_str_radix(digits, radix).is_ok();
+    if let Some(digits) = trimmed
+        .strip_prefix("0x")
+        .or_else(|| trimmed.strip_prefix("0X"))
+    {
+        return hex(digits, 16);
+    }
+    if let Some(digits) = trimmed
+        .strip_prefix("0o")
+        .or_else(|| trimmed.strip_prefix("0O"))
+    {
+        return hex(digits, 8);
+    }
+    if let Some(digits) = trimmed
+        .strip_prefix("0b")
+        .or_else(|| trimmed.strip_prefix("0B"))
+    {
+        return hex(digits, 2);
+    }
+    !trimmed.contains(['i', 'I', 'n', 'N']) && trimmed.parse::<f64>().is_ok_and(f64::is_finite)
+}
+
 pub(super) async fn dispatch(
     cx: &Ctx,
     target: &Target<'_>,

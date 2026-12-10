@@ -12,10 +12,6 @@ mod deploy;
 mod dispatch;
 #[path = "actions_ci_runs.rs"]
 mod runs;
-#[path = "actions_ci_json.rs"]
-mod strict_json;
-#[path = "actions_ci_yaml.rs"]
-mod strict_yaml;
 
 pub(super) async fn run(
     cx: &Ctx,

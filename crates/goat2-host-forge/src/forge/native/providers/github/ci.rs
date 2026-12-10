@@ -5,6 +5,8 @@ use crate::forge::ForgeError;
 use serde_json::{Value, json};
 #[path = "ci_deployments.rs"]
 mod deployments;
+#[path = "ci_json.rs"]
+mod json;
 #[path = "ci_log.rs"]
 mod log;
 #[cfg(test)]
@@ -14,6 +16,20 @@ mod tests;
 mod workflows;
 #[path = "ci_yaml.rs"]
 mod yaml;
+
+/// `parseDispatchWorkflow`: a workflow file's `workflow_dispatch` inputs in the helper's
+/// `WorkflowInput` shape, `Ok(None)` when the workflow cannot be dispatched by hand, `Err` for a
+/// file the helper's strict YAML parse refuses. Shared by `includeWorkflows` and dispatch-workflow.
+pub(crate) fn dispatch_inputs(source: &str) -> Result<Option<Vec<Value>>, ()> {
+    if source.len() > 65536 {
+        return Err(());
+    }
+    if source.trim_start().starts_with('{') {
+        let document = json::parse(source.as_bytes()).ok_or(())?;
+        return yaml::validate_json(&document);
+    }
+    yaml::parse(source)
+}
 
 pub(crate) async fn rpc_workflow_runs(cx: &Ctx, params: &Value) -> Result<Value, ForgeError> {
     let mut base = params.clone();

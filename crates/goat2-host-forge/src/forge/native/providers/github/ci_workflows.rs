@@ -249,7 +249,7 @@ pub(super) async fn dispatch_list(
                 return None;
             }
             let source = std::str::from_utf8(&bytes).ok()?;
-            super::yaml::parse(source).ok()
+            super::dispatch_inputs(source).ok()
         })();
         let fields = match parsed {
             None => {

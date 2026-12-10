@@ -1,4 +1,5 @@
-//! Strict JSON subset of YAML: duplicate keys and oversized or deeply nested trees fail closed.
+//! Strict JSON subset of YAML (a workflow file written as JSON, which the helper's YAML 1.2 parse
+//! accepts): duplicate keys and oversized or deeply nested trees fail closed.
 use serde::de::{Deserialize, Deserializer, Error, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Number, Value};
 use std::fmt;
