@@ -14,6 +14,20 @@ import {
   type ProtectedSecretState,
 } from "@goat2/client";
 
+/**
+ * Runs once a frame painted after this call has been presented (two animation frames), so OS
+ * capture protection is only dropped after the masked value is on screen. A hidden document gets
+ * no frames, so the release waits until it is visible again, which is safe. Without animation
+ * frames (no rendering) there is nothing to wait for.
+ */
+function afterMaskedFramePresented(run: () => void): void {
+  if (typeof requestAnimationFrame !== "function") {
+    run();
+    return;
+  }
+  requestAnimationFrame(() => requestAnimationFrame(run));
+}
+
 export interface UseProtectedSecretOptions {
   /** Whether the protected surface is currently mounted and interactive. */
   readonly active?: boolean | undefined;
@@ -176,7 +190,9 @@ export function useProtectedSecret(
     const release = () => {
       if (released) return;
       released = true;
-      void setCapture(false, token).catch(() => console.warn("Could not clear screen capture protection."));
+      afterMaskedFramePresented(() => {
+        void setCapture(false, token).catch(() => console.warn("Could not clear screen capture protection."));
+      });
     };
     void setCapture(true, token).then((result) => {
       if (!live) return;

@@ -28,9 +28,11 @@ it("acquires on reveal and releases on hide and unmount", async () => {
   expect(container.textContent).toBe("shown");
   expect(setSecretCapture).toHaveBeenLastCalledWith(true, expect.any(String));
   await act(async () => container.querySelector("button")!.click());
+  await act(async () => vi.advanceTimersByTime(50));
   expect(setSecretCapture).toHaveBeenLastCalledWith(false, expect.any(String));
   await act(async () => container.querySelector("button")!.click());
   await act(async () => root.unmount());
+  await act(async () => vi.advanceTimersByTime(50));
   expect(setSecretCapture.mock.calls.map((call) => call[0])).toEqual([true, false, true, false]);
 });
 
@@ -49,6 +51,7 @@ it("waits for protection and never reveals after a pending request is hidden", a
   expect(container.textContent).toBe("hidden");
   await act(async () => container.querySelector("button")!.click());
   await act(async () => resolve({ applied: true }));
+  await act(async () => vi.advanceTimersByTime(50));
   expect(container.textContent).toBe("hidden");
   expect(setSecretCapture.mock.calls.map((call) => call[0])).toEqual([true, false]);
   await act(async () => root.unmount());
@@ -138,4 +141,28 @@ it("reveals safely in a browser without a desktop bridge", async () => {
   await act(async () => container.querySelector("button")!.click());
   expect(container.textContent).toBe("shown");
   await act(async () => root.unmount());
+});
+
+it("keeps protection until a frame without the value has been presented", async () => {
+  vi.useFakeTimers();
+  vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  const frames: Array<() => void> = [];
+  vi.stubGlobal("requestAnimationFrame", (callback: () => void) => { frames.push(callback); return frames.length; });
+  const setSecretCapture = vi.fn(async (_active: boolean, _token: string) => ({ applied: true }));
+  Object.defineProperty(window, "goat2Desktop", { configurable: true, value: { setSecretCapture } });
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  await act(async () => root.render(<Surface />));
+  await act(async () => vi.advanceTimersByTime(500));
+  await act(async () => container.querySelector("button")!.click());
+  expect(container.textContent).toBe("shown");
+  await act(async () => container.querySelector("button")!.click());
+  expect(container.textContent).toBe("hidden");
+  expect(setSecretCapture.mock.calls.map((call) => call[0])).toEqual([true]);
+  frames.shift()!();
+  expect(setSecretCapture.mock.calls.map((call) => call[0])).toEqual([true]);
+  frames.shift()!();
+  expect(setSecretCapture.mock.calls.map((call) => call[0])).toEqual([true, false]);
+  await act(async () => root.unmount());
+  vi.unstubAllGlobals();
 });

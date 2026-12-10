@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { it } from "node:test";
-import { handleSecretCapture, SECRET_CAPTURE_CLEAR_GRACE_MS, SecretCaptureGuard, type SecretCaptureTimers } from "./SecretCaptureGuard.ts";
+import { handleSecretCapture, SecretCaptureGuard } from "./SecretCaptureGuard.ts";
 
 function windowFixture() {
   const win = new EventEmitter() as EventEmitter & { webContents: EventEmitter; isDestroyed(): boolean; setContentProtection(value: boolean): void };
@@ -10,27 +10,6 @@ function windowFixture() {
   const calls: boolean[] = [];
   win.setContentProtection = (value) => calls.push(value);
   return { win: win as unknown as Electron.BrowserWindow, events: win, calls };
-}
-
-/** Manual timers: run() fires every pending callback whose delay is the grace period. */
-function manualTimers() {
-  const pending = new Map<number, { callback: () => void; ms: number }>();
-  let next = 0;
-  const timers: SecretCaptureTimers = {
-    set: (callback, ms) => {
-      pending.set(++next, { callback, ms });
-      return next;
-    },
-    clear: (handle) => pending.delete(handle as number),
-  };
-  const run = () => {
-    for (const [id, entry] of [...pending]) {
-      pending.delete(id);
-      assert.equal(entry.ms, SECRET_CAPTURE_CLEAR_GRACE_MS);
-      entry.callback();
-    }
-  };
-  return { timers, run, pending };
 }
 
 it("acknowledges only after applying protection and refuses untrusted requests", () => {
@@ -60,122 +39,82 @@ it("counts reveals and ignores excess releases", () => {
   assert.deepEqual(calls, [true, false]);
 });
 
-for (const event of ["blur", "hide", "minimize"] as const) {
-  it(`keeps protection on ${event} until the renderer, having masked, releases`, () => {
-    const { timers, pending } = manualTimers();
-    const guard = new SecretCaptureGuard(timers);
+for (const event of ["blur", "hide", "minimize", "focus", "show", "restore"] as const) {
+  it(`keeps protection through ${event} until the renderer, having masked, releases`, () => {
+    const guard = new SecretCaptureGuard();
     const { win, events, calls } = windowFixture();
     guard.acquire(win, "a");
     events.emit(event);
-    assert.deepEqual(calls, [true], "protection must outlast the masked frame");
+    assert.deepEqual(calls, [true], "only the renderer knows when the masked frame is on screen");
     guard.release(win, "a");
     assert.deepEqual(calls, [true, false]);
-    assert.equal(pending.size, 0, "the fallback is cancelled once cleared");
-  });
-
-  it(`clears after the grace period when the renderer never releases on ${event}`, () => {
-    const { timers, run } = manualTimers();
-    const guard = new SecretCaptureGuard(timers);
-    const { win, events, calls } = windowFixture();
-    guard.acquire(win, "a");
-    events.emit(event);
-    run();
-    assert.deepEqual(calls, [true, false]);
-    guard.release(win, "a");
-    guard.acquire(win, "b");
-    assert.deepEqual(calls, [true, false, true], "a later reveal protects again");
   });
 }
 
-for (const event of ["focus", "show", "restore"] as const) {
-  it(`cancels the blur fallback on ${event}`, () => {
-    const { timers, pending } = manualTimers();
-    const guard = new SecretCaptureGuard(timers);
-    const { win, events, calls } = windowFixture();
-    guard.acquire(win, "a");
-    events.emit("blur");
-    events.emit(event);
-    assert.equal(pending.size, 0);
-    assert.deepEqual(calls, [true]);
-  });
-}
-
-it("does not release a new reveal when a stale holder releases after a forced clear", () => {
-  const { timers, run } = manualTimers();
-  const guard = new SecretCaptureGuard(timers);
+it("clears at once when the window is closed", () => {
+  const guard = new SecretCaptureGuard();
   const { win, events, calls } = windowFixture();
-  guard.acquire(win, "old");
-  events.emit("blur");
-  run();
-  guard.acquire(win, "new");
-  guard.release(win, "old");
-  assert.deepEqual(calls, [true, false, true]);
-  guard.release(win, "new");
-  assert.deepEqual(calls, [true, false, true, false]);
+  guard.acquire(win);
+  events.emit("closed");
+  assert.deepEqual(calls, [true, false]);
 });
 
-for (const event of ["closed"] as const) {
-  it(`clears at once when the window is ${event}`, () => {
-    const guard = new SecretCaptureGuard(manualTimers().timers);
-    const { win, events, calls } = windowFixture();
-    guard.acquire(win);
-    events.emit(event);
-    assert.deepEqual(calls, [true, false]);
-  });
-}
-
 it("clears at once when the web contents are destroyed", () => {
-  const guard = new SecretCaptureGuard(manualTimers().timers);
+  const guard = new SecretCaptureGuard();
   const { win, events, calls } = windowFixture();
   guard.acquire(win);
   events.webContents.emit("destroyed");
   assert.deepEqual(calls, [true, false]);
 });
 
-it("keeps a crashed renderer's last frame protected until the next document loads", () => {
-  const { timers, pending } = manualTimers();
-  const guard = new SecretCaptureGuard(timers);
+it("keeps a crashed renderer's last frame protected, even after blur, until the next document loads", () => {
+  const guard = new SecretCaptureGuard();
   const { win, events, calls } = windowFixture();
   guard.acquire(win, "a");
+  events.emit("blur");
   events.webContents.emit("render-process-gone");
   assert.deepEqual(calls, [true]);
-  assert.equal(pending.size, 0, "a crash arms no timer: the last frame stays on screen");
   events.webContents.emit("did-finish-load");
   assert.deepEqual(calls, [true, false]);
 });
 
-it("drops the old document's holds after navigation, on load or after the grace period", () => {
-  const loaded = manualTimers();
-  const guard = new SecretCaptureGuard(loaded.timers);
+it("keeps the old document protected through a slow navigation until it loads or fails", () => {
+  const loaded = new SecretCaptureGuard();
   const first = windowFixture();
-  guard.acquire(first.win, "a");
+  loaded.acquire(first.win, "a");
   first.events.webContents.emit("did-navigate");
   assert.deepEqual(first.calls, [true]);
   first.events.webContents.emit("did-finish-load");
   assert.deepEqual(first.calls, [true, false]);
-  assert.equal(loaded.pending.size, 0);
 
-  const slow = manualTimers();
-  const guard2 = new SecretCaptureGuard(slow.timers);
+  const failed = new SecretCaptureGuard();
   const second = windowFixture();
-  guard2.acquire(second.win, "a");
+  failed.acquire(second.win, "a");
   second.events.webContents.emit("did-navigate");
-  slow.run();
+  second.events.webContents.emit("did-fail-load", {}, -3, "aborted", "about:blank", false);
+  assert.deepEqual(second.calls, [true], "a subframe failure is not the next document");
+  second.events.webContents.emit("did-fail-load", {}, -3, "aborted", "about:blank", true);
   assert.deepEqual(second.calls, [true, false]);
 });
 
 it("keeps protection for a reveal made in the new document", () => {
-  const { timers, run } = manualTimers();
-  const guard = new SecretCaptureGuard(timers);
+  const guard = new SecretCaptureGuard();
   const { win, events, calls } = windowFixture();
   guard.acquire(win, "old");
   events.webContents.emit("did-navigate");
   guard.acquire(win, "new");
   events.webContents.emit("did-finish-load");
-  run();
   assert.deepEqual(calls, [true], "the new document's reveal stays protected");
   guard.release(win, "old");
   assert.deepEqual(calls, [true]);
   guard.release(win, "new");
   assert.deepEqual(calls, [true, false]);
+});
+
+it("a load without a navigation keeps the current document's holds", () => {
+  const guard = new SecretCaptureGuard();
+  const { win, events, calls } = windowFixture();
+  guard.acquire(win, "a");
+  events.webContents.emit("did-finish-load");
+  assert.deepEqual(calls, [true]);
 });
