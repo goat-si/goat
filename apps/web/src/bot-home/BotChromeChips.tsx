@@ -140,34 +140,6 @@ export function EditChromeIcon({ size = 13 }: { readonly size?: number }) {
   );
 }
 
-export function SlidersChromeIcon({ size = 16 }: { readonly size?: number }) {
-  return (
-    <ChromeSvg size={size}>
-      <path d="M4 7h4M12 7h8M4 12h10M18 12h2M4 17h6M14 17h6" />
-      <circle cx="10" cy="7" r="2" />
-      <circle cx="16" cy="12" r="2" />
-      <circle cx="12" cy="17" r="2" />
-    </ChromeSvg>
-  );
-}
-
-export function HomeTabIcon({ size = 14 }: { readonly size?: number }) {
-  return (
-    <ChromeSvg size={size}>
-      <path d="M4 10.5 12 4l8 6.5V19a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 19v-8.5Z" />
-      <path d="M9.5 20.5v-6h5v6" />
-    </ChromeSvg>
-  );
-}
-
-export function LibraryTabIcon({ size = 14 }: { readonly size?: number }) {
-  return (
-    <ChromeSvg size={size}>
-      <path d="M4 7.5A1.5 1.5 0 0 1 5.5 6h4l1.8 2H18.5A1.5 1.5 0 0 1 20 9.5v9a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 18.5v-11Z" />
-    </ChromeSvg>
-  );
-}
-
 /** Open-book glyph for the separate Memory card in Library so memory is visually distinct from files. */
 export function MemoryBookIcon({ size = 16 }: { readonly size?: number }) {
   return (

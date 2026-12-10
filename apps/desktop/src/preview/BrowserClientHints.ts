@@ -105,8 +105,6 @@ export function applyGlobalBrowserUserAgent(deps: {
   };
 }
 
-export const getGoogleAuthUserAgent = (): string | null => capturedGoogleAuthUserAgent;
-
 /** Test-only helper to reset captured process UA state between isolated tests. */
 export const resetGlobalBrowserUserAgentForTests = (): void => {
   capturedGoogleAuthUserAgent = null;

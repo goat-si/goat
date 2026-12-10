@@ -67,18 +67,6 @@ function clampWindowBoundsToDisplay(
   };
 }
 
-export function windowBoundsEqual(
-  left: DesktopAppSettings.DesktopWindowBounds,
-  right: DesktopAppSettings.DesktopWindowBounds,
-): boolean {
-  return (
-    left.x === right.x &&
-    left.y === right.y &&
-    left.width === right.width &&
-    left.height === right.height
-  );
-}
-
 function displayMatching(
   bounds: DisplayBounds,
   displays: readonly DisplayBounds[],
