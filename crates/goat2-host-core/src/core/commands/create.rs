@@ -123,7 +123,7 @@ pub(crate) fn change_fence(host: &Host, thread_id: &ThreadId) -> Arc<tokio::sync
 }
 
 /// Refusal text for a `botWorkKind` argument from a caller that is not a bot's thread.
-pub(crate) const BOT_WORK_KIND_NOT_A_BOT: &str =
+pub const BOT_WORK_KIND_NOT_A_BOT: &str =
     "botWorkKind is only for work a bot's thread starts; leave it out";
 
 /// Whether `card` is a bot's thread for [bot_work_kind_for] (S1b), from provenance the host
@@ -133,7 +133,7 @@ pub(crate) const BOT_WORK_KIND_NOT_A_BOT: &str =
 /// thread the host stamped with a `botWorkKind` when a bot's thread started it (here or on a
 /// peer that checked its caller). A card's `botId` alone does not count: a person's
 /// `start_thread` may set it on a user thread.
-pub(crate) fn is_bot_work_caller(host: &Host, card: &ThreadCard) -> bool {
+pub fn is_bot_work_caller(host: &Host, card: &ThreadCard) -> bool {
     card.bot_work_kind.is_some()
         || crate::bot::registry::is_bot_thread(host, &card.id)
         || (card.kind == ThreadKind::Bot
@@ -150,7 +150,7 @@ pub(crate) fn is_bot_work_caller(host: &Host, card: &ThreadCard) -> bool {
 /// worktree (`worktree`, false for Scratch), else `general`. Another caller records nothing,
 /// and naming a kind is refused with [BOT_WORK_KIND_NOT_A_BOT]. Never read from the title or
 /// the provider.
-pub(crate) fn bot_work_kind_for(
+pub fn bot_work_kind_for(
     bot_caller: bool,
     requested: Option<goat2_contracts::BotWorkKindKnown>,
     worktree: bool,
@@ -184,7 +184,7 @@ pub(crate) fn create_thread_with_workspace(
     create_thread_with_workspace_and_capabilities(host, id, t, workspace, None)
 }
 
-pub(crate) fn create_thread_with_workspace_and_capabilities(
+pub fn create_thread_with_workspace_and_capabilities(
     host: &Host,
     id: Option<ThreadId>,
     mut t: NewThread,

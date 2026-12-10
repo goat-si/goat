@@ -56,7 +56,11 @@ pub fn path(host: &Host) -> PathBuf {
 /// Run `f` on the host's ledger (loaded on first use). A ledger file that cannot be read is
 /// kept aside as `bot-work-ledger.json.bad` and the ledger starts empty.
 fn book(host: &Host) -> std::sync::MutexGuard<'_, Book> {
-    let mut book = host.bot_services().work.lock().expect("work ledger");
+    let mut book = host
+        .bot_services()
+        .work
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if !book.loaded {
         book.loaded = true;
         let file = path(host);
@@ -78,7 +82,11 @@ pub fn with<T>(host: &Host, f: impl FnOnce(&mut WorkLedger) -> T) -> T {
 /// Write the host's ledger now.
 pub fn save(host: &Host) -> std::io::Result<()> {
     let file = path(host);
-    let mut book = host.bot_services().work.lock().expect("work ledger");
+    let mut book = host
+        .bot_services()
+        .work
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if !book.loaded {
         return Ok(());
     }
@@ -173,7 +181,7 @@ pub(crate) fn admission_on(host: &Host) -> bool {
 fn admission_on_in_test(host: &Host) -> bool {
     ADMISSION_ON
         .lock()
-        .expect("admission switch")
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .contains(&host.options().data_dir)
 }
 

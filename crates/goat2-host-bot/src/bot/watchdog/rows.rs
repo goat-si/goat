@@ -193,7 +193,7 @@ pub(crate) fn publish_rows(host: &Host) {
         .bot_services()
         .work_rows_sent
         .lock()
-        .expect("work rows");
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     bots.extend(sent.keys().cloned());
     for bot in bots {
         let rows = work_rows(host, &bot);

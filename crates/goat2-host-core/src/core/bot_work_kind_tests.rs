@@ -170,33 +170,6 @@ async fn bot_caller(host: &Host, key: &str) -> Caller {
     active(host, &thread, ThreadKind::Bot)
 }
 
-/// [bot_caller] whose run is real, bound by the bot's actor: a synthetic run is gone once the
-/// actor handles any message (it syncs its runtime after each), such as a child's result while
-/// the bot still spawns.
-async fn running_bot_caller(host: &Host, key: &str) -> Caller {
-    let thread = bot_thread(host, key).await;
-    person_says(host, &thread, &format!("run-{key}"), "work").await;
-    wait_for_active_caller(host, &thread, ThreadKind::Bot).await
-}
-
-/// A person's follow-up `text` to `thread`, under client request id `key`.
-async fn person_says(host: &Host, thread: &ThreadId, key: &str, text: &str) {
-    host.command(ClientFrame::SendInput {
-        machine: None,
-        context_records: None,
-        req_id: format!("req-{key}"),
-        client_request_id: format!("cid-{key}"),
-        thread_id: thread.clone(),
-        text: text.into(),
-        mode: goat2_contracts::InputMode::Followup,
-        attachments: None,
-        workspace_strategy: None,
-        model_override: None,
-    })
-    .await
-    .expect("the person's message is accepted");
-}
-
 async fn bot_thread(host: &Host, key: &str) -> ThreadId {
     let reply = host
         .command(ClientFrame::CreateBot {
@@ -277,104 +250,6 @@ fn refused_invalid(result: &SurfaceResult) {
         .unwrap_or_else(|| panic!("expected refusal, got {result:?}"));
     assert_eq!(error.reason, "invalid_params", "{result:?}");
     assert!(error.message.contains("botWorkKind"), "{result:?}");
-}
-
-#[cfg(any())] // WAVEB-S3-TMP
-#[tokio::test]
-async fn requested_capabilities_are_captured_on_local_spawn_paths() {
-    use goat2_contracts::bot::BotSessionCapabilities as Caps;
-    let (host, dir) = make_host().await;
-    let bot = running_bot_caller(&host, "capability-ceiling").await;
-    // Six spawns below; the bot's default lane limit (4) would queue the later ones.
-    let bot_id = crate::bot::registry::bot_of_thread(&host, &bot.thread_id)
-        .unwrap()
-        .bot_id;
-    crate::bot::work_ledger::with(&host, |ledger| ledger.set_max_lanes(&bot_id, 8));
-    let requested = Caps::INCOGNITO_CAPABILITIES;
-
-    let mut start_args = start("start with a ceiling", None);
-    start_args.capabilities = Some(requested);
-    let started = started_card(&host, &host.thread_start(&bot, start_args).await);
-    assert_eq!(
-        crate::bot::capabilities::effective_thread_capabilities(&host, &started.id),
-        requested
-    );
-
-    let task_args: TaskCreateArgs = serde_json::from_value(serde_json::json!({
-        "task": "task with a ceiling", "capabilities": requested
-    }))
-    .unwrap();
-    let task = started_card(&host, &host.task_create(&bot, task_args).await);
-    assert_eq!(
-        crate::bot::capabilities::effective_thread_capabilities(&host, &task.id),
-        requested
-    );
-
-    let mut launch_args = launch("launch with a ceiling", dir.path(), None);
-    launch_args.capabilities = Some(requested);
-    let launched = started_card(&host, &host.thread_launch(&bot, launch_args).await);
-    assert_eq!(
-        crate::bot::capabilities::effective_thread_capabilities(&host, &launched.id),
-        requested
-    );
-    let parent = crate::bot::registry::bot_of_thread(&host, &bot.thread_id).unwrap();
-    crate::bot::registry::update_bot(&host, &parent.bot_id, |profile| {
-        profile.capabilities = Some(Caps::NO_PERSONAL_CAPABILITIES)
-    })
-    .unwrap();
-    // The bot's actor handles messages while the bot spawns: its children's results (this
-    // narrowing restarts the sessions of children still starting, P0-01.8) or, here at a fixed
-    // point, a person's message. The caller's run is the actor's own, so it outlives them.
-    person_says(&host, &bot.thread_id, "mid-spawns", "keep going").await;
-    let mut wider = start("cannot widen parent", None);
-    wider.capabilities = Some(Caps::PERSONAL_CAPABILITIES);
-    let child = started_card(&host, &host.thread_start(&bot, wider).await);
-    let task_args: TaskCreateArgs = serde_json::from_value(serde_json::json!({
-        "task": "task cannot widen parent", "capabilities": Caps::PERSONAL_CAPABILITIES
-    }))
-    .unwrap();
-    let child_task = started_card(&host, &host.task_create(&bot, task_args).await);
-    let mut launch_args = launch("launch cannot widen parent", dir.path(), None);
-    launch_args.capabilities = Some(Caps::PERSONAL_CAPABILITIES);
-    let child_launch = started_card(&host, &host.thread_launch(&bot, launch_args).await);
-    let widened: Vec<_> = [
-        ("thread.start", &child),
-        ("task.create", &child_task),
-        ("thread.launch", &child_launch),
-    ]
-    .into_iter()
-    .filter_map(|(path, child)| {
-        (crate::bot::capabilities::stored_spawn_ceiling(&host, &child.id)
-            != Some(Caps::NO_PERSONAL_CAPABILITIES))
-        .then_some(path)
-    })
-    .collect();
-    assert!(
-        widened.is_empty(),
-        "spawn paths persisted a wider ceiling: {widened:?}"
-    );
-    for child in [&child, &child_task, &child_launch] {
-        assert_eq!(
-            crate::bot::capabilities::stored_spawn_ceiling(&host, &child.id),
-            Some(Caps::NO_PERSONAL_CAPABILITIES)
-        );
-        assert_eq!(
-            crate::bot::capabilities::effective_thread_capabilities(&host, &child.id),
-            Caps::NO_PERSONAL_CAPABILITIES
-        );
-    }
-    crate::bot::registry::update_bot(&host, &parent.bot_id, |profile| {
-        profile.capabilities = Some(Caps::PERSONAL_CAPABILITIES)
-    })
-    .unwrap();
-    for child in [&child, &child_task, &child_launch] {
-        assert_eq!(
-            crate::bot::capabilities::effective_thread_capabilities(&host, &child.id),
-            Caps::NO_PERSONAL_CAPABILITIES,
-            "spawned child widened after parent changed"
-        );
-    }
-    host.shutdown().await;
 }
 
 fn start(task: &str, kind: Option<BotWorkKindKnown>) -> ThreadStartMcpInput {

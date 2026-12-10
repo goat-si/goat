@@ -175,8 +175,8 @@ pub fn read_journal(data_dir: &Path) -> std::io::Result<JoinJournal> {
 /// synced, so a crash leaves either the old or the new journal.
 pub fn write_journal(data_dir: &Path, journal: &JoinJournal) -> std::io::Result<()> {
     let path = journal_path(data_dir);
-    let dir = path.parent().expect("journal has a folder");
-    std::fs::create_dir_all(dir)?;
+    let dir = data_dir.join("pool");
+    std::fs::create_dir_all(&dir)?;
     let mut journal = journal.clone();
     journal.v = JOURNAL_VERSION;
     let bytes = serde_json::to_vec_pretty(&journal).map_err(std::io::Error::other)?;

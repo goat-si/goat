@@ -38,17 +38,12 @@ fn read(host: &Host) -> Result<Vec<Entry>, String> {
 }
 fn save(host: &Host, entries: &[Entry]) -> Result<(), String> {
     let path = path(host);
-    std::fs::create_dir_all(path.parent().expect("proposal directory"))
-        .map_err(|e| e.to_string())?;
+    let proposal_dir = host.options().data_dir.join("bots/proposals");
+    std::fs::create_dir_all(&proposal_dir).map_err(|e| e.to_string())?;
     #[cfg(unix)]
-    std::fs::File::open(
-        path.parent()
-            .expect("proposal directory")
-            .parent()
-            .expect("bots directory"),
-    )
-    .and_then(|dir| dir.sync_all())
-    .map_err(|e| e.to_string())?;
+    std::fs::File::open(host.options().data_dir.join("bots"))
+        .and_then(|dir| dir.sync_all())
+        .map_err(|e| e.to_string())?;
     let tmp = path.with_extension(format!("{}.tmp", crate::util::new_id("w")));
     let bytes = serde_json::to_vec_pretty(entries).map_err(|e| e.to_string())?;
     (|| -> std::io::Result<()> {
@@ -61,7 +56,7 @@ fn save(host: &Host, entries: &[Entry]) -> Result<(), String> {
         drop(file);
         std::fs::rename(&tmp, &path)?;
         #[cfg(unix)]
-        std::fs::File::open(path.parent().expect("proposal directory"))?.sync_all()?;
+        std::fs::File::open(&proposal_dir)?.sync_all()?;
         Ok(())
     })()
     .inspect_err(|_| {
@@ -301,8 +296,7 @@ pub(crate) async fn propose(host: &Host, caller: &Caller, args: BotProposeArgs) 
         entries.retain(|e| {
             e.bot_creation_pending
                 || chrono::DateTime::parse_from_rfc3339(&e.proposal.expires_at)
-                    .expect("validated expiry")
-                    > now
+                    .is_ok_and(|expiry| expiry > now)
         });
         if entries.len() != previous_len {
             save(host, &entries).map_err(internal)?;

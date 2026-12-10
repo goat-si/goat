@@ -80,7 +80,9 @@ pub(crate) async fn notes_change(
         None => crate::util::new_id("note"),
     });
     let saved = {
-        let _writer = NOTES_LOCK.lock().expect("notes lock");
+        let _writer = NOTES_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         notes::append(
             &path,
             &args.note,

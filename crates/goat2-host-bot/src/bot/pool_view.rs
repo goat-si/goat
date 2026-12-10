@@ -22,8 +22,14 @@ pub use goat2_host_core::bot::pool_view::PrimarySetError;
 pub(crate) fn for_clients(host: &Host) -> Option<PoolMainBot> {
     let state = host.bot_services();
     let on = state.pool_on.load(Ordering::Relaxed);
-    on.then(|| state.pool_main_view.lock().expect("pool main view").clone())
-        .flatten()
+    on.then(|| {
+        state
+            .pool_main_view
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    })
+    .flatten()
 }
 
 /// The main a journal names on another machine. Ids a client could not read are left out (and
@@ -53,7 +59,10 @@ pub(crate) fn refresh(host: &Host) -> bool {
         None => None,
     };
     let previous = std::mem::replace(
-        &mut *state.pool_main_view.lock().expect("pool main view"),
+        &mut *state
+            .pool_main_view
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
         next.clone(),
     );
     let changed = previous != next;
@@ -71,7 +80,7 @@ pub(crate) fn brain_for_clients(host: &Host) -> Option<PoolBrainStatus> {
         state
             .pool_brain_view
             .lock()
-            .expect("pool brain view")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
     })
     .flatten()
@@ -135,7 +144,10 @@ pub(crate) fn confirm_failover(
 pub(crate) fn set_brain(host: &Host, next: Option<PoolBrainStatus>) -> bool {
     let state = host.bot_services();
     let previous = std::mem::replace(
-        &mut *state.pool_brain_view.lock().expect("pool brain view"),
+        &mut *state
+            .pool_brain_view
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
         next.clone(),
     );
     let changed = previous != next;
@@ -172,7 +184,7 @@ pub(crate) async fn refresh_brain(host: &Host, node: &ControlNode, me: &str, kee
             .bot_services()
             .pool_failover_seen
             .lock()
-            .expect("pool failover seen");
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if keeper {
             confirm_failover(&mut seen, status)
         } else {

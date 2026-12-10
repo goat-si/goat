@@ -446,10 +446,18 @@ fn persist(host: &Host, now: bool) {
     if now {
         if let Err(err) = work_ledger::save(host) {
             tracing::warn!(target: "goat2_host_core::bot::watchdog", %err, "bot work ledger not written");
-            host.bot_services().work.lock().expect("work ledger").dirty = true;
+            host.bot_services()
+                .work
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .dirty = true;
         }
     } else {
-        host.bot_services().work.lock().expect("work ledger").dirty = true;
+        host.bot_services()
+            .work
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .dirty = true;
     }
 }
 
@@ -559,7 +567,12 @@ pub fn tick(host: &Host, now_ms: i64) -> Vec<WatchdogAlert> {
         l.prune(now_ms);
         alerts
     });
-    let dirty = host.bot_services().work.lock().expect("work ledger").dirty;
+    let dirty = host
+        .bot_services()
+        .work
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .dirty;
     persist(host, dirty || !alerts.is_empty());
     publish_rows(host);
     alerts
@@ -924,7 +937,12 @@ pub(crate) fn start_supervisor(host: &Host) {
 
 /// Hook (host shutdown): progress clocks reach the disk.
 pub(crate) fn shutdown(host: &Host) {
-    let dirty = host.bot_services().work.lock().expect("work ledger").dirty;
+    let dirty = host
+        .bot_services()
+        .work
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .dirty;
     if dirty && let Err(err) = work_ledger::save(host) {
         tracing::warn!(target: "goat2_host_core::bot::watchdog", %err, "bot work ledger not written at shutdown");
     }

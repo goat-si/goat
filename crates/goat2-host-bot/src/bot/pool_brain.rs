@@ -373,12 +373,20 @@ pub(crate) fn brain_role(journal: &JoinJournal) -> PoolRole {
 }
 
 pub(crate) fn set_held(host: &Host, held: Option<HeldBrain>) {
-    *host.bot_services().brain.lock().expect("brain") = held;
+    *host
+        .bot_services()
+        .brain
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = held;
 }
 
 /// The brain this machine holds, as last granted (None when it holds none).
 pub fn held(host: &Host) -> Option<HeldBrain> {
-    host.bot_services().brain.lock().expect("brain").clone()
+    host.bot_services()
+        .brain
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
 }
 
 /// Milliseconds since the Unix epoch (the record's clock is the leaders' clocks).
@@ -415,7 +423,7 @@ pub(crate) async fn keep_once(
         .bot_services()
         .brain_takeover
         .lock()
-        .expect("brain takeover");
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let waited_ms = match (&view.lease, waiting) {
         (Some(l), Some((fence, since))) if l.fence == fence && l.holder_machine != me.machine => {
             u64::try_from(mono().saturating_duration_since(since).as_millis()).unwrap_or(u64::MAX)
@@ -436,7 +444,7 @@ pub(crate) async fn keep_once(
             .bot_services()
             .brain_takeover
             .lock()
-            .expect("brain takeover");
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         match &answer {
             // Counted from this answer: it is after the old holder's last live confirmation.
             Response::PoolBrain {
@@ -563,7 +571,7 @@ pub(crate) fn set_permit(host: &Host, thread: &ThreadId, permit: Option<Option<B
         .bot_services()
         .brain_permits
         .lock()
-        .expect("brain permits");
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     match permit {
         Some(p) => {
             permits.insert(thread.clone(), p);
@@ -614,7 +622,7 @@ fn reusable_permit(host: &Host, thread: &ThreadId, machine: &str) -> Option<Brai
         .bot_services()
         .brain_permits
         .lock()
-        .expect("brain permits")
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .get(thread)
         .copied()
         .flatten()?;
@@ -686,7 +694,7 @@ pub(crate) fn output_still_valid(host: &Host, thread: &ThreadId) -> Result<(), B
         .bot_services()
         .brain_permits
         .lock()
-        .expect("brain permits")
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .get(thread)
         .copied();
     match permit {
@@ -718,7 +726,7 @@ pub(crate) fn output_permit(
         .bot_services()
         .brain_permits
         .lock()
-        .expect("brain permits")
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .get(thread)
         .copied();
     match permit {
@@ -749,7 +757,7 @@ pub(crate) fn dispatch_fence(
         .bot_services()
         .brain_permits
         .lock()
-        .expect("brain permits")
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .get(thread)
         .copied();
     let permit = match permit {

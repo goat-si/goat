@@ -13,6 +13,8 @@ pub use goat2_host_core::bot::{
 };
 
 pub mod brief;
+#[cfg(test)]
+mod capabilities_moved_tests;
 pub mod chat_tabs;
 pub mod guards;
 pub mod mcp;
@@ -30,6 +32,8 @@ mod runtime_mode_tests;
 pub(crate) mod waits;
 pub mod waits_ssrf;
 pub mod watchdog;
+#[cfg(test)]
+mod work_kind_moved_tests;
 pub mod work_ledger;
 #[cfg(test)]
 mod work_ledger_tests;
