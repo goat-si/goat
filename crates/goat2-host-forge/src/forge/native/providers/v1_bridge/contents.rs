@@ -25,10 +25,10 @@ pub(crate) async fn contents<P: V1Provider>(
     let mut cursor: Option<String> = None;
     let mut seen = HashSet::new();
     loop {
-        if let Some(current) = &cursor {
-            if seen.len() >= 100 || !seen.insert(current.clone()) {
-                return Err(ForgeError::PayloadTooLarge.into());
-            }
+        if let Some(current) = &cursor
+            && (seen.len() >= 100 || !seen.insert(current.clone()))
+        {
+            return Err(ForgeError::PayloadTooLarge.into());
         }
         let (matched, next) = if provider.supports(Optional::DiffFilePaths) {
             let page = provider

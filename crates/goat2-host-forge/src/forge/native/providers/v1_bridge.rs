@@ -29,6 +29,7 @@ use crate::secrets::SecretValue;
 
 pub(super) mod contents;
 pub(super) mod credential_guard;
+pub(super) mod diff;
 pub(super) mod diff_frame;
 pub(super) mod diff_paths;
 pub(super) mod list_cursor;

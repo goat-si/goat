@@ -119,10 +119,10 @@ pub(crate) fn parse_diff_file_paths(patch: &str) -> Vec<(Option<String>, Option<
     let mut entry: Option<(Option<String>, Option<String>, bool)> = None;
     let close = |entry: &mut Option<(Option<String>, Option<String>, bool)>,
                  result: &mut Vec<_>| {
-        if let Some((old, new, _)) = entry.take() {
-            if old.is_some() || new.is_some() {
-                result.push((old, new));
-            }
+        if let Some((old, new, _)) = entry.take()
+            && (old.is_some() || new.is_some())
+        {
+            result.push((old, new));
         }
     };
     for line in patch.split('\n') {
