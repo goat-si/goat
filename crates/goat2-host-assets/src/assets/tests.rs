@@ -984,3 +984,28 @@ fn poisoned_asset_claims_can_mint_and_open() {
     let token = minted.relative_url.split('/').nth(3).unwrap();
     assert!(assets.open_for_http(token, None, None).is_ok());
 }
+
+#[test]
+fn poisoned_asset_index_returns_storage_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
+    let thread = ThreadId::new("thr-poison-index");
+    create_test_thread(&store, &thread, "index", "/tmp");
+    let assets = AssetService::new(dir.path().join("threads"), Arc::new(store), None);
+    std::thread::scope(|scope| {
+        let index = &assets.index_lock;
+        assert!(
+            scope
+                .spawn(move || {
+                    let _guard = index.lock().unwrap();
+                    panic!("poison index lock");
+                })
+                .join()
+                .is_err()
+        );
+    });
+    assert!(matches!(
+        assets.list_html(&thread, None, 10),
+        Err(AssetError::Storage)
+    ));
+}
