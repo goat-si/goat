@@ -106,7 +106,23 @@ function networkStatus(state: Network.NetworkState): "unknown" | "offline" | "on
   return "unknown";
 }
 
-const layerConnectivity = Connectivity.layer({
+/**
+ * Called each time the app comes back: a return to the foreground, and a wake from sleep while GOAT stayed in the
+ * foreground (the wake-watch clock jump below sends no app-state event). The network can change while the phone sleeps
+ * without an event reaching JavaScript, so the connectivity status and the direct re-race read the path again here.
+ */
+const resumeListeners = new Set<() => void>();
+
+function notifyResumeListeners(): void {
+  for (const listener of [...resumeListeners]) listener();
+}
+
+function onResume(listener: () => void): { remove(): void } {
+  resumeListeners.add(listener);
+  return { remove: () => void resumeListeners.delete(listener) };
+}
+
+export const layerConnectivity = Connectivity.layer({
   status: Effect.tryPromise({
     try: () => Network.getNetworkStateAsync(),
     catch: () => undefined,
@@ -123,10 +139,8 @@ const layerConnectivity = Connectivity.layer({
         const networkSubscription = Network.addNetworkStateListener((state) => {
           Queue.offerUnsafe(queue, networkStatus(state));
         });
-        const appStateSubscription = AppState.addEventListener("change", (state) => {
-          if (state !== "active") {
-            return;
-          }
+        // A missed "online" event while the phone slept would otherwise leave the supervisor parked offline.
+        const resumeSubscription = onResume(() => {
           void Network.getNetworkStateAsync()
             .then((current) => {
               if (active) {
@@ -139,7 +153,7 @@ const layerConnectivity = Connectivity.layer({
           close: () => {
             active = false;
             networkSubscription.remove();
-            appStateSubscription.remove();
+            resumeSubscription.remove();
           },
         };
       }),
@@ -170,9 +184,6 @@ function syncActiveAccountRoomsNetworkState(state: MobileAccountRoomNetworkState
     )
     .catch(() => undefined);
 }
-
-/** Called by the app-state wakeup below each time the app comes to the foreground (the re-race reads the path again). */
-const foregroundListeners = new Set<() => void>();
 
 /** A native call that answers fallback instead of throwing (a native build or test double without the function). */
 function nativeCall<T>(call: () => Promise<T>, fallback: T): Promise<T> {
@@ -224,10 +235,7 @@ const networkPathChanges = Stream.callback<"network-changed">((queue) =>
               current: () => Network.getNetworkStateAsync().then((state) => ({ type: String(state.type), isConnected: state.isConnected })),
               listen: (listener) => Network.addNetworkStateListener((state) => listener({ type: String(state.type), isConnected: state.isConnected })),
             },
-            onForeground: (listener) => {
-              foregroundListeners.add(listener);
-              return { remove: () => void foregroundListeners.delete(listener) };
-            },
+            onForeground: onResume,
             onRun: networkChanged,
             timers: { setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>) },
             now: Date.now,
@@ -287,6 +295,7 @@ export const layerWakeups = Wakeups.layer({
                   resetPenSocketBackoffOnNetworkChange();
                   resetPenHttpAfterResume({ startedBeforeMs: previousTickMs });
                   syncActiveAccountRoomsNetworkState("foreground");
+                  notifyResumeListeners();
                   Queue.offerUnsafe(queue, "application-active-long");
                 }
               }, FOREGROUND_WAKE_WATCH_INTERVAL_MS);
@@ -319,7 +328,7 @@ export const layerWakeups = Wakeups.layer({
                 return;
               }
               if (state === "active") {
-                for (const listener of [...foregroundListeners]) listener();
+                notifyResumeListeners();
                 const nowMs = Date.now();
                 syncActiveAccountRoomsNetworkState("foreground");
                 const handoff = foregroundHandoff || isForegroundHandoffActive();
