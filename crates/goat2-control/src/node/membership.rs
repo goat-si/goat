@@ -15,7 +15,7 @@ impl ControlNode {
     /// The host serves peers on the new lineage only after `cluster.json` is written: an old
     /// member that reached a half-made record would mark itself superseded by a lineage that a
     /// crash then discards.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)] // reason: inputs define the public recovery operation
     pub async fn start_new_home<T: ControlTransport, L: RaftLogStorage<TypeConfig>>(
         node: NodeConfig,
         machine: &str,

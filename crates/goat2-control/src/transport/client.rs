@@ -59,7 +59,7 @@ pub struct WatchUpdate {
 }
 
 /// Shared forwarding helper used by both [`ControlClient`] and [`crate::ControlNode`].
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // reason: forwarding preserves the caller and lineage context
 pub(crate) async fn forward_propose_via(
     transport: &dyn DynTransport,
     from: NodeId,
