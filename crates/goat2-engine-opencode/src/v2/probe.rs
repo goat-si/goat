@@ -445,6 +445,7 @@ async fn run(
 }
 
 /// probe.ts:265-366: everything that reads the running server.
+// discipline-allow: suppression-reason one argument per probe.ts dependency (clock, budget, select, readers); a struct would only rename them
 #[allow(clippy::too_many_arguments)]
 async fn inventory_and_lists(
     params: &ProbeParams,
@@ -553,6 +554,7 @@ async fn inventory_and_lists(
 
 /// probe.ts:315-350: the server's limits, else (404/405/html only) the legacy Go credentials,
 /// never for an external server unless a reader was injected.
+// discipline-allow: suppression-reason one argument per probe.ts usage input (clock, budget, server, readers); a struct would only rename them
 #[allow(clippy::too_many_arguments)]
 async fn usage(
     params: &ProbeParams,

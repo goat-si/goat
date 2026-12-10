@@ -608,6 +608,7 @@ async fn eventually(done: impl Fn() -> bool) -> bool {
         if done() {
             return true;
         }
+        // discipline-allow: test-fixed-sleep bounded poll until the condition holds or the deadline passes
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     done()

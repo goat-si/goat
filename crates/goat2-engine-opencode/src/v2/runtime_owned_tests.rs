@@ -69,6 +69,7 @@ impl Child {
             if port_file.exists() {
                 break;
             }
+            // discipline-allow: test-fixed-sleep bounded poll (10 s) for the fake child's port file before any deadline is armed
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
         let port: u16 = self.read("port").parse().expect("the fake child started");

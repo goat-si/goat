@@ -271,6 +271,7 @@ async fn the_read_is_bounded() {
     let app = Router::new().route(
         "/api/experimental/usage/limits",
         get(|| async {
+            // discipline-allow: test-fixed-sleep a mock route slower than the 5 s usage bound is the case under test
             tokio::time::sleep(Duration::from_secs(30)).await;
             "late"
         }),

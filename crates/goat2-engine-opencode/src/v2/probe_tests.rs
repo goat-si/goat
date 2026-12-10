@@ -53,6 +53,7 @@ impl Clock for ManualClock {
     fn now(&self) -> Duration {
         *self.now.lock().unwrap()
     }
+    // discipline-allow: test-fixed-sleep a manual clock: records the duration and advances virtual time, never waits
     async fn sleep(&self, duration: Duration) {
         self.sleeps.lock().unwrap().push(duration);
         self.advance(duration);
@@ -539,6 +540,7 @@ async fn a_failed_model_read_cancels_the_concurrent_provider_read_and_closes_the
             dropped = true;
             break;
         }
+        // discipline-allow: test-fixed-sleep bounded poll for the mock's cancellation flag
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
     assert!(dropped, "the provider read was cancelled");
@@ -711,6 +713,7 @@ async fn a_startup_that_outlives_its_budget_is_a_warning_and_its_server_is_close
         let inner = inner.clone();
         Box::pin(async move {
             // Arrives after the 300 ms left in the budget.
+            // discipline-allow: test-fixed-sleep a launcher slower than the remaining budget is the case under test
             tokio::time::sleep(Duration::from_millis(800)).await;
             inner(request).await
         })

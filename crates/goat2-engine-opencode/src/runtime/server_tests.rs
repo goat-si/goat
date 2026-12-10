@@ -174,6 +174,7 @@ exec sleep 30
                     if pid_file.exists() {
                         return;
                     }
+                    // discipline-allow: test-fixed-sleep bounded poll (10 s) for the child's ready file before any deadline is armed
                     tokio::time::sleep(Duration::from_millis(50)).await;
                 }
                 panic!("the fake child never started");

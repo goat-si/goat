@@ -205,6 +205,7 @@ fn async_stream_like(
 ) -> impl futures_util::Stream<Item = Result<axum::body::Bytes, std::io::Error>> {
     futures_util::stream::unfold(chunks.into_iter(), |mut rest| async move {
         let (delay, text) = rest.next()?;
+        // discipline-allow: test-fixed-sleep mock server pacing between body chunks; nothing is read back after it
         tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
         Some((Ok(axum::body::Bytes::from_static(text.as_bytes())), rest))
     })

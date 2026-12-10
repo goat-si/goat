@@ -54,6 +54,7 @@ async fn mock() -> (Http, tokio::task::JoinHandle<()>) {
         .route(
             "/slow",
             get(|| async {
+                // discipline-allow: test-fixed-sleep a mock route that never answers in time is the case under test
                 tokio::time::sleep(Duration::from_secs(30)).await;
                 axum::Json(json!({}))
             }),
