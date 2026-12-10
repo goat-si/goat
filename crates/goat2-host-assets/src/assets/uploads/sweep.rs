@@ -92,7 +92,9 @@ impl AttachmentUploads {
         };
         let now = self.now();
         let lock = self.thread_lock(thread_id);
-        let _guard = lock.lock().expect("upload record");
+        let _guard = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let blobs = thread_dir.join(BLOB_DIR);
         let blobs_real = std::fs::symlink_metadata(&blobs).is_ok_and(|m| m.is_dir());
         if let Ok(mut record) = Self::read_record(&thread_dir) {
@@ -105,7 +107,9 @@ impl AttachmentUploads {
                 };
                 // Lock order: the draft area (held here), then the thread.
                 let lock = self.thread_lock(bound);
-                let _guard = lock.lock().expect("upload record");
+                let _guard = lock
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 Self::read_record(&dir)
                     .is_ok_and(|r| r.uploads.get(id).is_some_and(|u| u.blob.is_some()))
             };

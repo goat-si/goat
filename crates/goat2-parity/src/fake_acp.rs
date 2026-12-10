@@ -1,5 +1,5 @@
 //! Strict, ordered replay of a recorded ACP agent session, after GOAT 1's
-//! packages/v1/provider-acp/test-support/server/scripts/acp-replay-agent.ts (916b5ccc1b2).
+//! apps/server/scripts/acp-replay-agent.ts (916b5ccc1b2).
 //!
 //! The transcript uses this crate's ndjson replay records (crate::transcript) with ACP logical
 //! frames, as in v1: `{"kind": "request" | "notification" | "response", "method", "params"?,

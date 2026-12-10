@@ -75,7 +75,7 @@ function defaultElectron45Wire(): number[] {
 
 function lockedWire(overrides: Partial<Record<number, number>> = {}): Record<number, number> {
   return {
-    [FuseV1Options.RunAsNode]: FuseState.ENABLE,
+    [FuseV1Options.RunAsNode]: FuseState.DISABLE,
     [FuseV1Options.EnableCookieEncryption]: FuseState.ENABLE,
     [FuseV1Options.EnableNodeOptionsEnvironmentVariable]: FuseState.DISABLE,
     [FuseV1Options.EnableNodeCliInspectArguments]: FuseState.DISABLE,
@@ -257,10 +257,10 @@ describe("@electron/fuses 6 security locks + Decision B1 RunAsNode", () => {
   it("builds the exact 6 security locks and keeps Decision B1 RunAsNode configurable", () => {
     const defaultPolicy = parseElectronFuseEnv({});
     assert.equal(defaultPolicy.allowDevInspect, false);
-    assert.equal(defaultPolicy.runAsNode, true);
+    assert.equal(defaultPolicy.runAsNode, false);
 
     const cfg = buildElectronFuseConfig(defaultPolicy);
-    assert.equal(cfg[FuseV1Options.RunAsNode], true);
+    assert.equal(cfg[FuseV1Options.RunAsNode], false);
     assert.equal(cfg[FuseV1Options.EnableCookieEncryption], true);
     assert.equal(cfg[FuseV1Options.EnableNodeOptionsEnvironmentVariable], false);
     assert.equal(cfg[FuseV1Options.EnableNodeCliInspectArguments], false);
@@ -280,6 +280,7 @@ describe("@electron/fuses 6 security locks + Decision B1 RunAsNode", () => {
     assert.equal(verifyFuseWireStates(lockedWire()).ok, true);
 
     const singleViolations: ReadonlyArray<readonly [string, number, number]> = [
+      ["RunAsNode", FuseV1Options.RunAsNode, FuseState.ENABLE],
       ["EnableCookieEncryption", FuseV1Options.EnableCookieEncryption, FuseState.DISABLE],
       ["EnableNodeOptionsEnvironmentVariable", FuseV1Options.EnableNodeOptionsEnvironmentVariable, FuseState.ENABLE],
       ["EnableNodeCliInspectArguments", FuseV1Options.EnableNodeCliInspectArguments, FuseState.ENABLE],
@@ -562,23 +563,22 @@ describe("bundled Node helpers and the RunAsNode fuse", () => {
     assert.equal(shipped.ok, true, shipped.issues.join("\n"));
   });
 
-  it("with the fuse off, a helper that still starts on the app's binary is refused even beside a shipped Node", () => {
-    const audit = verifyHelperRuntimes(resources(["engine-helper", "forge-helper", "browser-helper"], true), FuseState.DISABLE, "darwin");
-    assert.equal(audit.ok, false);
-    const text = audit.issues.join("\n");
-    assert.match(text, /forge-helper starts on the app's binary as Node/u);
-    assert.match(text, /browser-helper starts on the app's binary as Node/u);
-    assert.doesNotMatch(text, /engine-helper/u);
+  it("with the fuse off, all helpers use the shipped Node", () => {
+    const helpers = ["engine-helper", "forge-helper", "browser-helper"];
+    const missing = verifyHelperRuntimes(resources(helpers, false), FuseState.DISABLE, "darwin");
+    for (const helper of helpers) assert.ok(missing.issues.some((issue) => issue.startsWith(`${helper} needs`)));
+    const shipped = verifyHelperRuntimes(resources(helpers, true), FuseState.DISABLE, "darwin");
+    assert.equal(shipped.ok, true, shipped.issues.join("\n"));
   });
 
   it("an app with no Node helpers can turn the fuse off", () => {
     assert.equal(verifyHelperRuntimes(resources([], false), FuseState.DISABLE, "darwin").ok, true);
   });
 
-  it("only the engine helper starts on the shipped Node today", () => {
+  it("all three helpers start on the shipped Node", () => {
     assert.deepEqual(
       BUNDLED_NODE_HELPERS.filter((h) => h.onShippedNode).map((h) => h.dir),
-      ["engine-helper"],
+      ["engine-helper", "forge-helper", "browser-helper"],
     );
   });
 });

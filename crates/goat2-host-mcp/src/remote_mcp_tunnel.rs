@@ -126,7 +126,7 @@ pub(super) struct RuntimeSlot {
 /// Host-owned coordinator for opt-in Remote MCP Connect (`mcp.trygoat.ai`).
 pub struct RemoteMcpController {
     data_dir: PathBuf,
-    http: reqwest::Client,
+    http: Result<reqwest::Client, String>,
     runtime: Arc<Mutex<RuntimeSlot>>,
     overrides: Arc<Mutex<RemoteMcpTestOverrides>>,
     config_op_mu: tokio::sync::Mutex<()>,
@@ -139,7 +139,7 @@ impl RemoteMcpController {
             .redirect(reqwest::redirect::Policy::none())
             .timeout(AUTH_PROXY_TIMEOUT)
             .build()
-            .expect("build remote mcp reqwest client");
+            .map_err(|error| error.to_string());
         Self {
             data_dir,
             http,
@@ -461,7 +461,7 @@ impl RemoteMcpController {
         }
 
         let resp = self
-            .http
+            .http_client()?
             .post(&endpoint)
             .bearer_auth(&token)
             .json(&req_payload)
@@ -531,7 +531,7 @@ impl RemoteMcpController {
         let endpoint = format!("{auth_url}/v1/mcp/grants/{grant_id}/revoke");
 
         let resp = self
-            .http
+            .http_client()?
             .post(&endpoint)
             .bearer_auth(&token)
             .json(&json!({}))
@@ -591,7 +591,7 @@ impl RemoteMcpController {
         let auth_url = self.resolve_auth_url();
         let endpoint = format!("{auth_url}/v1/mcp/grants/revoke-all");
         let resp = self
-            .http
+            .http_client()?
             .post(&endpoint)
             .bearer_auth(&token)
             .json(&json!({ "nodeId": node_id }))
@@ -625,13 +625,25 @@ impl RemoteMcpController {
         }))
     }
 
+    fn http_client(&self) -> Result<&reqwest::Client, RemoteMcpHttpError> {
+        self.http.as_ref().map_err(|error| {
+            RemoteMcpHttpError::unavailable(
+                "auth_service_unreachable",
+                format!("Failed to initialize auth service client: {error}"),
+            )
+        })
+    }
+
     async fn fetch_grants_best_effort(&self, node_id: &str, token: &str) -> Vec<Value> {
         let auth_url = self.resolve_auth_url();
         let Ok(mut url) = Url::parse(&format!("{auth_url}/v1/mcp/grants")) else {
             return Vec::new();
         };
         url.query_pairs_mut().append_pair("nodeId", node_id);
-        let Ok(resp) = self.http.get(url).bearer_auth(token).send().await else {
+        let Ok(http) = self.http_client() else {
+            return Vec::new();
+        };
+        let Ok(resp) = http.get(url).bearer_auth(token).send().await else {
             return Vec::new();
         };
         if !resp.status().is_success() {

@@ -11,9 +11,7 @@ fn optional_true<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<bool>,
     }
 }
 fn true_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
-    serde_json::json!({"const":true})
-        .try_into()
-        .expect("valid schema")
+    schemars::json_schema!({"const": true})
 }
 macro_rules! payload {
  ($name:ident { $($(#[$attr:meta])* $field:ident : $ty:ty),* $(,)? }) => {

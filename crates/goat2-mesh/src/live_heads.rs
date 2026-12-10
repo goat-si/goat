@@ -197,7 +197,9 @@ pub fn live_heads_hash<'a>(
     h.update(overflow.to_be_bytes());
     for head in heads {
         let bytes = serde_json::to_vec(head).expect("a LiveHead always serializes");
-        let len = u32::try_from(bytes.len()).expect("a LiveHead is far below 4 GiB");
+        // A head inside a size-capped mesh frame is far below 4 GiB; saturating keeps every real hash
+        // byte-identical and turns an impossible oversize head into a hash mismatch instead of a panic.
+        let len = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
         h.update(len.to_be_bytes());
         h.update(&bytes);
     }

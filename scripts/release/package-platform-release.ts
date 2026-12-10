@@ -626,6 +626,10 @@ export async function packagePlatformRelease(
     }
 
     const runtimeDir = resolve(options.serverRuntimeDir);
+    await copyLinkFreeHelperTree(join(runtimeDir, "node"), join(resourcesDir, "node"), runtimeDir, "desktop Node runtime");
+    const desktopNode = join(resourcesDir, rt.serverNodeRelPath(platform));
+    await assertPlatformBinaryArch(desktopNode, platform, arch, "desktop Node runtime");
+    if (platform === "linux") await chmod(desktopNode, 0o755);
     const ortRel = rt.serverOrtRelPath(platform);
     if (ortRel !== null) {
       const ortSrc = join(runtimeDir, ortRel);
