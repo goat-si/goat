@@ -490,9 +490,9 @@ describe("Slice U1 — Pre-staging, swap.lock, TOCTOU & Cross-OS", () => {
         spawnDetached: async (_file, args) => {
           // args layout: ["-c", SCRIPT, "goat2-update-helper", $1..$16(swapGen)..]
           const swapGen = args[18] as string;
-          setTimeout(() => {
+          queueMicrotask(() => {
             writeFileSync(join(stagingDir, "helper.ready"), `${swapGen}:77777\n`, "utf8");
-          }, 30);
+          });
           return 999999; // transient client pid
         },
       },

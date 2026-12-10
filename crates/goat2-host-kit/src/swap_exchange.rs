@@ -52,19 +52,17 @@ mod unix_impl {
     }
 
     impl StatStamp {
-        // libc::stat field integer widths differ between macOS and Linux (e.g. st_dev i32 vs u64, st_mode u16 vs u32).
-        #[allow(clippy::unnecessary_cast)]
         fn from_stat(st: &libc::stat) -> Self {
             Self {
-                dev: st.st_dev as u64,
-                ino: st.st_ino as u64,
-                size: st.st_size as i64,
-                mode: st.st_mode as u32,
-                uid: st.st_uid as u32,
-                mtime_sec: st.st_mtime as i64,
-                mtime_nsec: st.st_mtime_nsec as i64,
-                ctime_sec: st.st_ctime as i64,
-                ctime_nsec: st.st_ctime_nsec as i64,
+                dev: u64::try_from(st.st_dev).unwrap_or(0),
+                ino: u64::from(st.st_ino),
+                size: i64::from(st.st_size),
+                mode: u32::from(st.st_mode),
+                uid: u32::from(st.st_uid),
+                mtime_sec: i64::from(st.st_mtime),
+                mtime_nsec: i64::from(st.st_mtime_nsec),
+                ctime_sec: i64::from(st.st_ctime),
+                ctime_nsec: i64::from(st.st_ctime_nsec),
             }
         }
     }
