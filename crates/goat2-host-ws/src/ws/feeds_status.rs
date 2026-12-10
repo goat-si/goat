@@ -803,3 +803,7 @@ mod account_join_feed_tests {
         assert!(visible_account_join_approvals(false, &host).is_empty());
     }
 }
+
+#[cfg(test)]
+#[path = "feeds_status_poison_tests.rs"]
+mod poison_tests;
