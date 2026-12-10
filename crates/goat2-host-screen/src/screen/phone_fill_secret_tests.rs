@@ -65,7 +65,8 @@ struct Vault {
 
 impl Vault {
     fn new() -> Self {
-        let scratch = std::path::PathBuf::from(std::env::var_os("HOME").unwrap())
+        let scratch = std::env::home_dir()
+            .expect("home dir")
             .join(".cache/goat2/scratch/r3-phone-fill-secret");
         std::fs::create_dir_all(&scratch).unwrap();
         let dir = tempfile::tempdir_in(&scratch).unwrap();

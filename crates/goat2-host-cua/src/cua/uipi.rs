@@ -150,6 +150,20 @@ pub fn preflight(window_id: u64, bound_pid: u64) -> Option<UipiRefusal> {
     }
 }
 
+/// Whether this host process runs elevated (`TokenElevation`). The driver runs as the host's
+/// child with the host's token, so this is the driver's elevation too. `None` off Windows or
+/// when the token cannot be read.
+pub fn host_elevated() -> Option<bool> {
+    #[cfg(windows)]
+    {
+        win::own_facts().map(|facts| facts.elevated)
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
 #[cfg(windows)]
 mod win {
     use super::{TargetProbe, TokenFacts};

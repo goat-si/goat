@@ -1431,8 +1431,61 @@ fn windows_preflight_blocks_elevated_unknown_elevation_secure_desktop_and_discon
     .unwrap();
     let healthy_diag =
         probe_windows_preflight_with_status(None, None, healthy_status.windows.as_deref());
-    assert!(!healthy_diag.has_blocking());
+    // The host's own token counts too: on an elevated runner the healthy driver answer still blocks.
+    let host_elevated = crate::cua::uipi::host_elevated() == Some(true);
+    assert_eq!(healthy_diag.has_blocking(), host_elevated);
     assert!(!healthy_diag.secure_desktop);
+}
+
+#[test]
+fn windows_elevation_counts_the_hosts_own_token_before_the_driver_answers() {
+    let r = resolve_elevation;
+    // An elevated host blocks whatever the driver says or before it says anything.
+    assert_eq!(r(None, None, None, Some(true), false), Some(true));
+    assert_eq!(
+        r(Some(false), Some(false), None, Some(true), true),
+        Some(true)
+    );
+    // Any answer of "elevated" blocks, even against another source's "not elevated".
+    assert_eq!(r(Some(true), None, None, Some(false), true), Some(true));
+    assert_eq!(r(None, Some(true), None, Some(false), true), Some(true));
+    assert_eq!(
+        r(Some(false), None, Some(true), Some(false), true),
+        Some(true)
+    );
+    assert_eq!(r(None, None, Some(true), None, false), Some(true));
+    // The driver's own "not elevated" passes.
+    assert_eq!(r(Some(false), None, None, Some(false), true), Some(false));
+    // A driver that answered without its elevation stays unknown: no other "not elevated"
+    // (the driver source, the helper, the host token) stands in for it.
+    assert_eq!(r(None, None, Some(false), Some(false), true), None);
+    assert_eq!(r(None, Some(false), Some(false), Some(false), true), None);
+    // Before the driver answers, an unelevated host token adds no proof either.
+    assert_eq!(r(None, None, None, Some(false), false), None);
+    assert_eq!(r(None, None, None, None, false), None);
+    assert_eq!(r(None, Some(false), None, Some(false), false), None);
+    assert_eq!(r(None, None, Some(false), Some(false), false), Some(false));
+
+    let blocked = evaluate_windows_preflight(&WindowsPreflightSnapshot {
+        elevated: r(None, None, None, Some(true), false),
+        ..WindowsPreflightSnapshot::default()
+    });
+    assert!(blocked.has_blocking());
+    assert!(blocked.diagnostic_note().unwrap().contains("Administrator"));
+}
+
+/// Live on this Windows machine: the preflight reads the host's own token, and the probe with no
+/// driver answer blocks exactly when this process runs elevated.
+#[cfg(windows)]
+#[test]
+fn windows_live_preflight_reads_the_hosts_own_elevation() {
+    let host = crate::cua::uipi::host_elevated().expect("own token is readable on Windows");
+    let diag = probe_windows_preflight(None, None);
+    let elevation_blocked = diag
+        .blocking_issues
+        .iter()
+        .any(|issue| issue.contains("Administrator"));
+    assert_eq!(elevation_blocked, host);
 }
 
 #[test]

@@ -63,7 +63,7 @@ impl SandboxedWinChild {
     pub fn is_alive(&self) -> io::Result<bool> {
         // SAFETY: valid process handle.
         let wait = unsafe { WaitForSingleObject(self.process.raw(), 0) };
-        Ok(wait == WAIT_TIMEOUT)
+        process_alive_from_wait(wait)
     }
 
     pub fn kill_sync(&self) {
@@ -77,6 +77,22 @@ impl SandboxedWinChild {
 
 pub(super) fn to_wide_nul(s: &OsStr) -> Vec<u16> {
     s.encode_wide().chain(std::iter::once(0)).collect()
+}
+
+/// Reads a zero-timeout `WaitForSingleObject` on the cell's process handle: running on
+/// `WAIT_TIMEOUT`, exited on `WAIT_OBJECT_0`. Any other answer (`WAIT_FAILED`) is an error, as
+/// `try_wait` errors on Unix, so a failed check is never mistaken for an exited cell.
+pub fn process_alive_from_wait(wait: u32) -> io::Result<bool> {
+    match wait {
+        WAIT_TIMEOUT => Ok(true),
+        WAIT_OBJECT_0 => Ok(false),
+        other => {
+            let os = io::Error::last_os_error();
+            Err(io::Error::other(format!(
+                "waiting on the screen cell process failed (wait result {other:#x}): {os}"
+            )))
+        }
+    }
 }
 
 pub(super) fn create_non_inheritable_pipe() -> io::Result<(OwnedHandle, OwnedHandle)> {

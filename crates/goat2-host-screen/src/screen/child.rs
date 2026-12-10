@@ -324,7 +324,7 @@ impl ScreenChild {
             let wait = unsafe {
                 windows_sys::Win32::System::Threading::WaitForSingleObject(self.process.raw(), 0)
             };
-            Ok(wait == windows_sys::Win32::Foundation::WAIT_TIMEOUT)
+            super::win_sandbox::platform::process_alive_from_wait(wait)
         }
     }
 

@@ -2846,6 +2846,90 @@ async fn windows_job_object_terminates_child_and_grandchild_and_tracks_exit_code
     assert!(!lifecycle.is_alive());
 }
 
+/// A driver whose own process exits while a process it started (a UI Automation helper) still
+/// runs in its Job Object is not stopped: liveness counts the whole job, and a stop terminates
+/// the survivors instead of reporting the stop as confirmed.
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_job_liveness_counts_descendants_that_outlive_the_driver() {
+    let mut child = tokio::process::Command::new("cmd.exe");
+    child
+        .raw_arg("/C ping -n 2 127.0.0.1 >NUL & start /B ping -n 60 127.0.0.1 >NUL")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let mut child = child.spawn().expect("spawn Windows child");
+    let liveness = std::sync::Arc::new(std::sync::Mutex::new(child.stdin.take()));
+    let lifecycle = win_process::WinChildLifecycle::attach_raw_handle(
+        child.raw_handle().expect("raw handle"),
+        liveness,
+        None,
+    )
+    .expect("attach to Job Object");
+
+    // The driver process exiting is the proof that its descendant was started.
+    let status = tokio::time::timeout(Duration::from_secs(10), child.wait())
+        .await
+        .expect("driver process exits after starting its descendant")
+        .expect("wait status");
+    assert!(status.success());
+    assert!(!lifecycle.is_leader_running());
+    assert!(
+        lifecycle.is_alive(),
+        "a descendant still running in the Job Object keeps the driver alive"
+    );
+
+    let (abort_tx, _) = tokio::sync::watch::channel(false);
+    let mut kill = DriverKillHandle {
+        cancel_token: None,
+        pid: child.id(),
+        is_process_group: false,
+        win_lifecycle: Some(lifecycle.clone()),
+        daemon_liveness_stdin: None,
+        daemon_endpoint: None,
+        abort_tx,
+        overlay_tx: None,
+        shared_session_handle: None,
+    };
+    assert!(kill.is_alive());
+    kill.kill_now_with_grace(Duration::from_millis(50));
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while kill.is_alive() && std::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(
+        !kill.is_alive(),
+        "the stop terminates the descendant left in the Job Object"
+    );
+}
+
+/// Exit code 259 is also STILL_ACTIVE: a driver that exits with it must still read as exited.
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_driver_exiting_with_code_259_reads_as_exited() {
+    let mut child = tokio::process::Command::new("cmd.exe");
+    child
+        .raw_arg("/C exit 259")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let mut child = child.spawn().expect("spawn Windows child");
+    let liveness = std::sync::Arc::new(std::sync::Mutex::new(child.stdin.take()));
+    let lifecycle = win_process::WinChildLifecycle::attach_raw_handle(
+        child.raw_handle().expect("raw handle"),
+        liveness,
+        None,
+    )
+    .expect("attach to Job Object");
+    let status = tokio::time::timeout(Duration::from_secs(10), child.wait())
+        .await
+        .expect("driver process exits")
+        .expect("wait status");
+    assert_eq!(status.code(), Some(259));
+    assert!(!lifecycle.is_leader_running());
+    assert!(!lifecycle.is_alive());
+}
+
 #[test]
 fn wayland_opt_in_injects_only_on_pure_wayland_non_gnome50() {
     // Pure Wayland (no DISPLAY) on KDE/Sway/GNOME 49 injects CUA_DRIVER_RS_ENABLE_WAYLAND=1.

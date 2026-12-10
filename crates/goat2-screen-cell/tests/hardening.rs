@@ -1,9 +1,14 @@
+#[cfg(not(windows))]
 use std::{
     io::{BufRead, BufReader, Write},
-    process::{Child, ChildStdin, Command, Stdio},
+    process::{Child, ChildStdin},
     sync::mpsc::{self, Receiver},
     thread,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{SystemTime, UNIX_EPOCH},
+};
+use std::{
+    process::{Command, Stdio},
+    time::{Duration, Instant},
 };
 
 #[cfg(unix)]
@@ -12,12 +17,18 @@ use goat2_screen_cell::{STACK_BYTES, ScreenCell, Status};
 use rquickjs::{Context, Runtime};
 use serde_json::{Value, json};
 
+// On Windows the cell runs only inside the AppContainer and Job Object that goat2-host-screen
+// creates for it, and a bare binary refuses at boot (`TokenIsAppContainer`); see
+// `windows_bare_cell_refuses_to_run_outside_the_host_sandbox` in tests/isolation.rs. On Windows
+// the sandboxed cell is driven end to end by goat2-host-screen's win_sandbox tests.
+#[cfg(not(windows))]
 struct ChildProcess {
     child: Child,
     input: ChildStdin,
     frames: Receiver<Value>,
 }
 
+#[cfg(not(windows))]
 impl ChildProcess {
     fn new() -> Self {
         let mut child = Command::new(env!("CARGO_BIN_EXE_goat2-screen-cell"))
@@ -92,6 +103,7 @@ impl ChildProcess {
     }
 }
 
+#[cfg(not(windows))]
 impl Drop for ChildProcess {
     fn drop(&mut self) {
         let _ = self.child.kill();
@@ -99,6 +111,7 @@ impl Drop for ChildProcess {
     }
 }
 
+#[cfg(not(windows))]
 fn deadline(delta_ms: u64) -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -152,6 +165,7 @@ fn stack_cap_constant_and_runtime_limit_are_256_kib() {
     );
 }
 
+#[cfg(not(windows))]
 #[test]
 fn child_enforces_256_kib_stack_cap_and_rejects_higher_stack_limit() {
     let mut p = ChildProcess::new();
@@ -249,6 +263,7 @@ fn sync_cpu_slice_aborts_infinite_loop_well_before_wall_deadline_in_lib() {
     );
 }
 
+#[cfg(not(windows))]
 #[test]
 fn child_sync_cpu_slice_aborts_infinite_loop_well_before_wall_deadline() {
     let mut p = ChildProcess::new();
@@ -288,6 +303,7 @@ fn child_sync_cpu_slice_aborts_infinite_loop_well_before_wall_deadline() {
     assert_eq!(out["value"], 99, "{out}");
 }
 
+#[cfg(not(windows))]
 #[test]
 fn child_async_host_wait_is_not_aborted_by_60ms_sync_cpu_slice() {
     let mut p = ChildProcess::new();
@@ -362,6 +378,7 @@ fn dangerous_globals_deleted_in_screen_cell() {
     assert_eq!(after_reset.value, Some(json!(true)), "{after_reset:?}");
 }
 
+#[cfg(not(windows))]
 #[test]
 fn dangerous_globals_deleted_in_child_guest_and_trusted_realms() {
     let mut p = ChildProcess::new();

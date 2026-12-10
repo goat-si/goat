@@ -221,6 +221,77 @@ async fn sandboxed_child_completes_the_handshake_on_windows() {
     );
 }
 
+/// A failed liveness wait is an error, never an exited cell: the supervisor then reports the
+/// failure instead of silently replacing a cell it could not check.
+#[cfg(windows)]
+#[test]
+fn a_failed_cell_liveness_wait_is_an_error_not_an_exit() {
+    use windows_sys::Win32::Foundation::{WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT};
+    assert!(platform::process_alive_from_wait(WAIT_TIMEOUT).unwrap());
+    assert!(!platform::process_alive_from_wait(WAIT_OBJECT_0).unwrap());
+    assert!(platform::process_alive_from_wait(WAIT_FAILED).is_err());
+}
+
+/// Live containment boundary, read by the host from the real cell's job: kill on job close, one
+/// active process, no breakaway, every UI limit; and a killed cell reads as exited.
+#[cfg(windows)]
+#[test]
+fn sandboxed_cell_job_keeps_kill_on_close_one_process_and_ui_limits() {
+    use windows_sys::Win32::System::JobObjects::{
+        JOB_OBJECT_LIMIT_ACTIVE_PROCESS, JOB_OBJECT_LIMIT_BREAKAWAY_OK,
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK,
+        JOBOBJECT_BASIC_UI_RESTRICTIONS, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JobObjectBasicUIRestrictions, JobObjectExtendedLimitInformation, QueryInformationJobObject,
+    };
+    // winnt.h JOB_OBJECT_UILIMIT_ALL: all eight UI limit flags.
+    const JOB_OBJECT_UILIMIT_ALL: u32 = 0xFF;
+    let helper = crate::screen::test_support::ensure_helper();
+    let child = platform::spawn_sandboxed(&helper).expect("sandboxed spawn");
+    // SAFETY: zeroed plain-data Win32 structs filled by QueryInformationJobObject on the live job.
+    let (limits, ui) = unsafe {
+        let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+        let ok = QueryInformationJobObject(
+            child.job.raw(),
+            JobObjectExtendedLimitInformation,
+            (&mut limits as *mut JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+            std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            std::ptr::null_mut(),
+        );
+        assert_ne!(ok, 0, "{}", std::io::Error::last_os_error());
+        let mut ui: JOBOBJECT_BASIC_UI_RESTRICTIONS = std::mem::zeroed();
+        let ok = QueryInformationJobObject(
+            child.job.raw(),
+            JobObjectBasicUIRestrictions,
+            (&mut ui as *mut JOBOBJECT_BASIC_UI_RESTRICTIONS).cast(),
+            std::mem::size_of::<JOBOBJECT_BASIC_UI_RESTRICTIONS>() as u32,
+            std::ptr::null_mut(),
+        );
+        assert_ne!(ok, 0, "{}", std::io::Error::last_os_error());
+        (limits, ui)
+    };
+    let flags = limits.BasicLimitInformation.LimitFlags;
+    assert_ne!(flags & JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, 0, "{flags:#x}");
+    assert_ne!(flags & JOB_OBJECT_LIMIT_ACTIVE_PROCESS, 0, "{flags:#x}");
+    assert_eq!(limits.BasicLimitInformation.ActiveProcessLimit, 1);
+    assert_eq!(
+        flags & (JOB_OBJECT_LIMIT_BREAKAWAY_OK | JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK),
+        0,
+        "{flags:#x}"
+    );
+    assert_eq!(
+        ui.UIRestrictionsClass & JOB_OBJECT_UILIMIT_ALL,
+        JOB_OBJECT_UILIMIT_ALL
+    );
+
+    assert!(child.is_alive().unwrap(), "the sandboxed cell started");
+    child.kill_sync();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while child.is_alive().unwrap() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(!child.is_alive().unwrap(), "the killed cell exited");
+}
+
 /// Each spawn registers its own profile and deletes it with the child's job.
 #[cfg(windows)]
 #[test]

@@ -5,13 +5,15 @@ use std::time::Duration;
 
 type Handle = *mut c_void;
 
-const STILL_ACTIVE: u32 = 259;
+const JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION_CLASS: u32 = 1;
 const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS: u32 = 9;
 const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x0000_2000;
 const DUPLICATE_SAME_ACCESS: u32 = 0x0000_0002;
 const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
 const PROCESS_TERMINATE: u32 = 0x0001;
 const PROCESS_SET_QUOTA: u32 = 0x0100;
+const SYNCHRONIZE: u32 = 0x0010_0000;
+const WAIT_OBJECT_0: u32 = 0;
 
 #[repr(C)]
 struct IoCounters {
@@ -46,6 +48,19 @@ struct JobObjectExtendedLimitInformation {
     peak_job_memory_used: usize,
 }
 
+#[repr(C)]
+#[derive(Default)]
+struct JobObjectBasicAccountingInformation {
+    total_user_time: i64,
+    total_kernel_time: i64,
+    this_period_total_user_time: i64,
+    this_period_total_kernel_time: i64,
+    total_page_fault_count: u32,
+    total_processes: u32,
+    active_processes: u32,
+    total_terminated_processes: u32,
+}
+
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn CreateJobObjectW(lp_job_attributes: *mut c_void, lp_name: *const u16) -> Handle;
@@ -56,8 +71,15 @@ unsafe extern "system" {
         cb_job_object_information_length: u32,
     ) -> i32;
     fn AssignProcessToJobObject(h_job: Handle, h_process: Handle) -> i32;
+    fn QueryInformationJobObject(
+        h_job: Handle,
+        job_object_information_class: u32,
+        lp_job_object_information: *mut c_void,
+        cb_job_object_information_length: u32,
+        lp_return_length: *mut u32,
+    ) -> i32;
     fn TerminateJobObject(h_job: Handle, u_exit_code: u32) -> i32;
-    fn GetExitCodeProcess(h_process: Handle, lp_exit_code: *mut u32) -> i32;
+    fn WaitForSingleObject(h_handle: Handle, dw_milliseconds: u32) -> u32;
     fn OpenProcess(dw_desired_access: u32, b_inherit_handle: i32, dw_process_id: u32) -> Handle;
     fn GetCurrentProcess() -> Handle;
     fn DuplicateHandle(
@@ -171,7 +193,10 @@ impl WinChildLifecycle {
         // SAFETY: opens our own direct child process for job assignment and exit-code polling.
         let raw = unsafe {
             OpenProcess(
-                PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | PROCESS_SET_QUOTA,
+                PROCESS_QUERY_LIMITED_INFORMATION
+                    | PROCESS_TERMINATE
+                    | PROCESS_SET_QUOTA
+                    | SYNCHRONIZE,
                 0,
                 pid,
             )
@@ -193,11 +218,49 @@ impl WinChildLifecycle {
         }))
     }
 
+    /// True while the driver process itself has not exited. Reads the process object's signal
+    /// state: an exit code of 259 (`STILL_ACTIVE`) cannot be told apart from a running process.
+    /// A failed wait reads as running, so an unknown state never passes for an exit.
+    pub(super) fn is_leader_running(&self) -> bool {
+        // SAFETY: `self.process.0` is an open owned process handle with SYNCHRONIZE access.
+        let wait = unsafe { WaitForSingleObject(self.process.0, 0) };
+        // Only WAIT_OBJECT_0 confirms the exit; WAIT_TIMEOUT and WAIT_FAILED read as running.
+        wait != WAIT_OBJECT_0
+    }
+
+    /// True while any process in the driver's Job Object still runs: the driver and every
+    /// process it started (such as its UI Automation helper). A stop is confirmed only when this
+    /// is false. A failed job query reads as alive, so the stop stays unconfirmed.
     pub(super) fn is_alive(&self) -> bool {
-        let mut exit_code: u32 = 0;
-        // SAFETY: `self.process.0` is an open owned process handle.
-        let queried = unsafe { GetExitCodeProcess(self.process.0, &mut exit_code) } != 0;
-        queried && exit_code == STILL_ACTIVE
+        match self.active_processes() {
+            Ok(count) => count > 0,
+            Err(err) => {
+                tracing::warn!(
+                    target: "goat2_host::cua::driver",
+                    os_error = err.raw_os_error(),
+                    "querying the driver Job Object failed; treating the driver as alive"
+                );
+                true
+            }
+        }
+    }
+
+    fn active_processes(&self) -> io::Result<u32> {
+        let mut info = JobObjectBasicAccountingInformation::default();
+        // SAFETY: `self.job.0` is an open Job Object and `info` has the exact Win32 ABI size.
+        let ok = unsafe {
+            QueryInformationJobObject(
+                self.job.0,
+                JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION_CLASS,
+                (&mut info as *mut JobObjectBasicAccountingInformation).cast::<c_void>(),
+                std::mem::size_of::<JobObjectBasicAccountingInformation>() as u32,
+                std::ptr::null_mut(),
+            )
+        };
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(info.active_processes)
     }
 
     pub(super) fn close_liveness_stdin(&self) {

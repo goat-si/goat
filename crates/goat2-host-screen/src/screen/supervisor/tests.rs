@@ -21,8 +21,9 @@ fn write_script(path: &std::path::Path, body: &str) {
 #[tokio::test]
 async fn text_busy_spawn_is_retried_but_other_errors_are_not() {
     use std::sync::atomic::{AtomicUsize, Ordering};
-    let scratch =
-        PathBuf::from(std::env::var_os("HOME").unwrap()).join(".cache/goat2/scratch/screen_run_1c");
+    let scratch = std::env::home_dir()
+        .expect("home dir")
+        .join(".cache/goat2/scratch/screen_run_1c");
     std::fs::create_dir_all(&scratch).unwrap();
     let dir = tempfile::tempdir_in(scratch).unwrap();
     let script = dir.path().join("busy");
@@ -753,8 +754,9 @@ async fn ephemeral_repl_sessions_are_pruned_from_threads_after_eviction_and_idle
 #[cfg(unix)]
 #[tokio::test]
 async fn cancelled_or_dropped_stalled_startup_is_reaped() {
-    let scratch =
-        PathBuf::from(std::env::var_os("HOME").unwrap()).join(".cache/goat2/scratch/screen_run_1c");
+    let scratch = std::env::home_dir()
+        .expect("home dir")
+        .join(".cache/goat2/scratch/screen_run_1c");
     std::fs::create_dir_all(&scratch).unwrap();
     let dir = tempfile::tempdir_in(scratch).unwrap();
     let script = dir.path().join("stalled-child");
