@@ -122,8 +122,8 @@ url = "2"
 uuid = { version = "1", features = ["v4"] }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Networking_WinSock", "Win32_System_Threading", "Win32_System_JobObjects", "Win32_Security", "Win32_System_SystemInformation", "Win32_System_Registry"] }
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
-# Native forge HTTP client (crates/goat2-host-forge/src/forge/native/http.rs): token header buffers wiped on drop.
-# Already in the lockfile through rustls; no new crate enters the build.
+# Native forge HTTP client (crates/goat2-host-forge/src/forge/native/http.rs) and native Slack runtime
+# (crates/goat2-host-channels): secret buffers wiped on drop. Already in the lockfile through rustls.
 zeroize = "1.9"
 
 # Code moved out of goat2-host turns pub(crate) items pub (PART_HOT section 6); these lints would then flag
