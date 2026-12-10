@@ -7,7 +7,7 @@
 //! 2. Manage the opt-in outbound WebSocket bridge to `wss://<gateway_host>/host/connect` (or
 //!    loopback `ws://` for local tests), authenticated with the host's Ed25519 Pen entitlement JWT.
 //! 3. Dispatch incoming `{ requestId, grantId, scope, body }` JSON-RPC 2.0 envelopes into the local
-//!    `goat2_host_mcp::RemoteMcpDispatcher` under `RemoteExternalMcp`, enforcing `<= 256 KiB`
+//!    `crate::RemoteMcpDispatcher` under `RemoteExternalMcp`, enforcing `<= 256 KiB`
 //!    request cap, `<= 8 MiB` response cap, `<= 4` concurrent in-flight semaphore, 30s timeout, and
 //!    strict method allowlist (`initialize | notifications/initialized | ping | tools/list | tools/call`).
 //! 4. Immediately tear down any active tunnel when `enabled` flips `false`, `revoke-all` is called,
@@ -22,6 +22,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::RemoteMcpDispatcher;
 use base64::Engine as _;
 use goat2_host_kit::auth::remote_mcp::{
     REMOTE_MCP_GATEWAY_URL_ENV, validate_trusted_remote_mcp_gateway_url,
@@ -31,7 +32,6 @@ use goat2_host_kit::auth::{
     REMOTE_MCP_ENCRYPTION_NOTICE, RemoteMcpScope, redact_remote_mcp_tokens,
     validate_remote_mcp_base_url,
 };
-use goat2_host_mcp::RemoteMcpDispatcher;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
@@ -40,8 +40,7 @@ use url::Url;
 
 use crate::api::{McpHost, RemoteMcpHttpError};
 
-#[path = "remote_mcp_ws_loop.rs"]
-pub(super) mod ws_loop;
+pub mod ws_loop;
 
 /// Maximum concurrent in-flight Remote MCP requests per host (`#363`).
 pub const REMOTE_MCP_MAX_IN_FLIGHT: usize = 4;
@@ -111,8 +110,8 @@ pub struct RemoteMcpTestOverrides {
     pub connect_timeout: Option<Duration>,
     pub ping_interval: Option<Duration>,
     pub pong_timeout: Option<Duration>,
-    #[cfg(test)]
-    pub(super) in_flight_hook: Option<Arc<ws_loop::TestInFlightHook>>,
+    #[cfg(any(test, feature = "test-support"))]
+    pub in_flight_hook: Option<Arc<ws_loop::TestInFlightHook>>,
 }
 
 pub(super) struct RuntimeSlot {
@@ -739,10 +738,7 @@ fn load_config_from_disk(data_dir: &Path) -> Option<RemoteMcpConfig> {
     Some(cfg)
 }
 
-pub(crate) fn write_config_atomic_0600(
-    data_dir: &Path,
-    config: &RemoteMcpConfig,
-) -> std::io::Result<()> {
+pub fn write_config_atomic_0600(data_dir: &Path, config: &RemoteMcpConfig) -> std::io::Result<()> {
     fs::create_dir_all(data_dir)?;
     let encoded = serde_json::to_vec_pretty(config)
         .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;

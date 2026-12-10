@@ -24,8 +24,8 @@ mod card_overlay;
 mod child_plan;
 #[cfg(test)]
 mod command_tail_tests;
+pub use goat2_host_mcp::external_mailbox;
 use goat2_host_ports::core::disk_schedule;
-pub mod external_mailbox;
 #[cfg(test)]
 mod external_mailbox_tests;
 mod facade_access;
@@ -80,7 +80,7 @@ pub use goat2_host_ports::core::provider_wait;
 mod providers_host;
 pub(crate) mod queue_policy;
 mod queued_start;
-pub mod remote_mcp_tunnel;
+pub use goat2_host_mcp::remote_mcp_tunnel;
 #[cfg(test)]
 mod remote_mcp_tunnel_tests;
 pub mod repository_keys;

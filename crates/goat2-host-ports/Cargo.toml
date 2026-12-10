@@ -64,6 +64,10 @@ tracing.workspace = true
 url.workspace = true
 uuid.workspace = true
 
+# O_NOFOLLOW reads of workspace docs (mcp::docs).
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
 [dev-dependencies]
 goat2-host-device = { workspace = true, features = ["test-support"] }
 goat2-host-terminal = { workspace = true, features = ["test-support"] }

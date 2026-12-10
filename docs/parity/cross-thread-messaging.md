@@ -78,7 +78,7 @@ This ordering predates the lane; making the two writes one transaction is a sepa
 
 `goat_describe` for `thread.send`, `thread.read` and `thread.status` (`crates/goat2-host-mcp-catalog/src/registry.json`,
 `crates/goat2-host-mcp-catalog/src/catalog/remote_dispatch.json`), the bundled guide `bundled/threads-and-tasks.md`
-(`crates/goat2-host-core/src/mcp/docs.rs`) and the orchestration rule "Messaging" (`crates/goat2-host-core/src/core/instructions.rs`)
+(`crates/goat2-host-ports/src/mcp/docs.rs`) and the orchestration rule "Messaging" (`crates/goat2-host-core/src/core/instructions.rs`)
 now say: any other thread, here or with `host` on another machine, not only children or launches; refused above the
 caller's runtime mode; a stopped thread takes messages only from its parent or launcher or the person; worker members
 reach only what they launched; interrupt and stop stay with the parent or launcher. The

@@ -15,7 +15,8 @@ workspace = true
 layer = 5
 
 [features]
-# Test helpers for goat2-host tests: `Service::for_test` for the facade's router tests that open a whole `Host`.
+# Test helpers for goat2-host tests: `Service::for_test` for the facade's router tests that open a whole `Host`,
+# and the Remote MCP WebSocket loop's in-flight hook driven by goat2-host-core's tunnel tests.
 test-support = []
 
 [dependencies]
@@ -28,10 +29,13 @@ goat2-host-engines.workspace = true
 goat2-host-gateway.workspace = true
 goat2-host-kit.workspace = true
 goat2-host-mcp-catalog.workspace = true
+# Pen node id for the Remote MCP Connect bridge (remote_mcp_tunnel::query_pen_node_id).
+goat2-host-peer.workspace = true
 goat2-host-ports.workspace = true
 goat2-host-screen.workspace = true
 goat2-host-search.workspace = true
 goat2-host-secrets.workspace = true
+goat2-mesh.workspace = true
 async-trait.workspace = true
 axum.workspace = true
 base64.workspace = true
@@ -39,13 +43,19 @@ futures-util.workspace = true
 hmac.workspace = true
 libc.workspace = true
 rand.workspace = true
+# Remote MCP Connect grants proxy (remote_mcp_tunnel) and the MCP OAuth gateway.
 reqwest.workspace = true
+ring.workspace = true
 rmcp.workspace = true
+# External MCP session mailboxes (external_mailbox, `<dataDir>/external_mailboxes.sqlite`).
+rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+# Outbound Remote MCP WebSocket bridge (remote_mcp_tunnel::ws_loop).
+tokio-tungstenite = { workspace = true, features = ["rustls-tls-webpki-roots"] }
 tracing.workspace = true
 url.workspace = true
 uuid.workspace = true
@@ -59,7 +69,6 @@ goat2-host-mcp-catalog = { workspace = true, features = ["test-support"] }
 goat2-host-ports = { workspace = true, features = ["test-support"] }
 goat2-host-screen = { workspace = true, features = ["test-support"] }
 jsonschema.workspace = true
-reqwest.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 tracing-subscriber.workspace = true
