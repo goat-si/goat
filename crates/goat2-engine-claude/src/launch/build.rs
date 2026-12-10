@@ -1,0 +1,407 @@
+use super::*;
+
+/// Split launch args into flags the driver folds and the rest, in order (v1 `parseCliArgs` with
+/// `claudeLaunchArgParseOptions`: `--flag value`, `--flag=value`, bare boolean flags).
+pub(super) fn parse_launch_args(args: &[String]) -> Vec<(String, Option<String>, Vec<String>)> {
+    let mut out = Vec::new();
+    let mut index = 0;
+    while index < args.len() {
+        let word = &args[index];
+        index += 1;
+        let Some(flag) = word.strip_prefix("--") else {
+            // A stray positional stays where it was.
+            out.push((String::new(), None, vec![word.clone()]));
+            continue;
+        };
+        if let Some((name, value)) = flag.split_once('=') {
+            out.push((
+                name.to_string(),
+                Some(value.to_string()),
+                vec![word.clone()],
+            ));
+            continue;
+        }
+        let takes_value = index < args.len() && !args[index].starts_with("--");
+        if takes_value && flag != "dangerously-skip-permissions" {
+            let value = args[index].clone();
+            index += 1;
+            out.push((
+                flag.to_string(),
+                Some(value.clone()),
+                vec![word.clone(), value],
+            ));
+        } else {
+            out.push((flag.to_string(), None, vec![word.clone()]));
+        }
+    }
+    out
+}
+
+/// Build the process launch. Errors carry v1's wording and mean nothing was started.
+pub fn build_launch(
+    options: &LaunchOptions,
+    request: &LaunchRequest<'_>,
+) -> Result<(Launch, LaunchFolds, PermissionMode), String> {
+    let mut folds = LaunchFolds::default();
+    let mut passthrough: Vec<String> = Vec::new();
+    let mut add_dirs: Vec<String> = Vec::new();
+    let mut settings = Map::new();
+    let mut thinking_display: Option<String> = None;
+    let mut launch_append: Option<String> = None;
+    // `--settings` files, so a project-owned one never approves project MCP servers.
+    let mut settings_files: Vec<PathBuf> = Vec::new();
+    for (name, value, words) in parse_launch_args(&options.launch_args) {
+        match name.as_str() {
+            "permission-mode" => {
+                folds.permission_mode = value.as_deref().and_then(PermissionMode::parse);
+            }
+            "dangerously-skip-permissions" => {
+                if value.is_none() || value.as_deref() == Some("true") {
+                    folds.permission_mode = folds
+                        .permission_mode
+                        .or(Some(PermissionMode::BypassPermissions));
+                }
+            }
+            "append-system-prompt" => match value {
+                Some(text) => launch_append = Some(text),
+                None => {
+                    return Err("The --append-system-prompt launch argument has no text. Add it after the flag in the Claude launch arguments, then send the message again.".to_string());
+                }
+            },
+            "append-system-prompt-file" => {
+                let file = value.unwrap_or_default();
+                if file.is_empty() {
+                    return Err("The --append-system-prompt-file launch argument has no file path. Add it after the flag in the Claude launch arguments, then send the message again.".to_string());
+                }
+                let path = resolve_path(request.cwd, &file);
+                let text = std::fs::read_to_string(&path).map_err(|_| {
+                    format!(
+                        "Claude could not read the --append-system-prompt-file launch argument at {}. Fix the path in the Claude launch arguments, then send the message again.",
+                        path.display()
+                    )
+                })?;
+                let text = text
+                    .strip_suffix("\r\n")
+                    .or_else(|| text.strip_suffix('\n'))
+                    .unwrap_or(&text)
+                    .to_string();
+                folds.append_system_prompt.insert(0, text);
+            }
+            "settings" => {
+                let raw = value.unwrap_or_default();
+                let trimmed = raw.trim();
+                let parsed: Option<Value> = if trimmed.starts_with('{') {
+                    serde_json::from_str(trimmed).ok()
+                } else if trimmed.is_empty() {
+                    None
+                } else {
+                    let file = resolve_path(request.cwd, trimmed);
+                    settings_files.push(file.clone());
+                    std::fs::read_to_string(file)
+                        .ok()
+                        .and_then(|text| serde_json::from_str(&text).ok())
+                };
+                match parsed {
+                    Some(Value::Object(map)) => settings.extend(map),
+                    _ => {
+                        return Err("Claude could not read the --settings launch argument as a JSON object. Fix it in the Claude launch arguments, then send the message again.".to_string());
+                    }
+                }
+            }
+            "add-dir" => add_dirs.extend(value),
+            "thinking-display" => thinking_display = value,
+            _ => passthrough.extend(words),
+        }
+    }
+    if let Some(text) = launch_append.filter(|text| !text.is_empty()) {
+        folds.append_system_prompt.push(text);
+    }
+    folds.append_system_prompt.retain(|text| !text.is_empty());
+
+    let permission_mode = folds.permission_mode.unwrap_or(request.permission_mode);
+    // When `CLAUDE_CODE_AUTO_COMPACT_WINDOW` is valid in the instance launch environment, fold
+    // `{ autoCompactWindow: N, env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: "N" } }` into `--settings`
+    // (preserving existing user `--settings` JSON keys), matching GOAT v1
+    // `ClaudeAdapterV2.ts:645-667` so Claude CLI compaction and `usage::resolve_auto_compact_window`
+    // stay 100% in sync.
+    if let Some(window) = options
+        .env
+        .iter()
+        .rev()
+        .find(|(k, _)| k == "CLAUDE_CODE_AUTO_COMPACT_WINDOW")
+        .and_then(|(_, v)| valid_auto_compact_window(v))
+    {
+        settings.insert("autoCompactWindow".to_string(), json!(window));
+        let mut env_obj = settings
+            .remove("env")
+            .and_then(|v| match v {
+                Value::Object(map) => Some(map),
+                _ => None,
+            })
+            .unwrap_or_default();
+        env_obj.insert(
+            "CLAUDE_CODE_AUTO_COMPACT_WINDOW".to_string(),
+            json!(window.to_string()),
+        );
+        settings.insert("env".to_string(), Value::Object(env_obj));
+    }
+    folds.settings = settings.clone();
+    let model = request.model;
+    for (key, value) in &model.settings {
+        settings.insert(key.clone(), json!(value));
+    }
+    // v1 puts the cap in the flag-tier settings env as well as the process env
+    // (ClaudeAdapterV2.ts:8994, 9042), so a user settings env cannot lift it.
+    if let SubagentPolicy::Cap(limit) = request.subagents {
+        let mut env_obj = match settings.remove("env") {
+            Some(Value::Object(map)) => map,
+            _ => Map::new(),
+        };
+        env_obj.insert(
+            CLAUDE_MAX_CONCURRENT_SUBAGENTS.into(),
+            json!(limit.to_string()),
+        );
+        settings.insert("env".into(), Value::Object(env_obj));
+    }
+    // v1 resolveToolSearchOverride (ClaudeAdapterV2.ts:2352-2362, 560-574): Claude Code's `auto`
+    // tool search sends every MCP schema in full while they fit under a share of the context
+    // window, which GOAT's tools do on 1M models, so an `auto` setting becomes `true`.
+    if tool_search_override(resolve_tool_search(&settings, request.cwd, options).as_deref()) {
+        let mut env_obj = match settings.remove("env") {
+            Some(Value::Object(map)) => map,
+            _ => Map::new(),
+        };
+        env_obj.insert("ENABLE_TOOL_SEARCH".into(), json!("true"));
+        settings.insert("env".into(), Value::Object(env_obj));
+    }
+    // GOAT 2 keeps attachments beside the host's stored tool outputs, so the folder is added for
+    // reading only: deny rules win over allow rules and every permission mode (Claude Code
+    // permission rules; an absolute path is written `//path`).
+    if !options.read_only_dirs.is_empty() {
+        let mut permissions = match settings.remove("permissions") {
+            Some(Value::Object(map)) => map,
+            _ => Map::new(),
+        };
+        let mut deny = match permissions.remove("deny") {
+            Some(Value::Array(rules)) => rules,
+            _ => Vec::new(),
+        };
+        for dir in &options.read_only_dirs {
+            let path = dir.to_string_lossy();
+            let rooted = format!("/{}", path.trim_end_matches('/'));
+            for tool in ["Edit", "Write"] {
+                deny.push(json!(format!("{tool}({rooted}/**)")));
+            }
+        }
+        permissions.insert("deny".into(), Value::Array(deny));
+        settings.insert("permissions".into(), Value::Object(permissions));
+    }
+    // v1: thinking summaries unless thinking is off or the launch args omit them.
+    let summaries = model.thinking_enabled() && thinking_display.as_deref() != Some("omitted");
+    // PERF-P0-09: a session folder's `.mcp.json` servers start only when the person approved
+    // them (crate::project_mcp). With `managed-mcp.json` Claude takes only the managed servers.
+    if !crate::text_generation::has_managed_mcp_config() {
+        let gate = project_mcp_gate(options, request.cwd, &folds.settings, &settings_files);
+        crate::project_mcp::apply(gate, &mut settings, &mut passthrough);
+    }
+
+    let mut args: Vec<String> = [
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--input-format",
+        "stream-json",
+    ]
+    .map(String::from)
+    .to_vec();
+    if summaries {
+        args.extend(
+            ["--thinking", "adaptive", "--thinking-display", "summarized"].map(String::from),
+        );
+        settings.insert("showThinkingSummaries".into(), json!(true));
+    } else if let Some(display) = &thinking_display {
+        args.extend(["--thinking-display".to_string(), display.clone()]);
+    }
+    if let Some(effort) = &model.effort {
+        args.extend(["--effort".to_string(), effort.clone()]);
+    }
+    if !model.api_model_id.is_empty() {
+        args.extend(["--model".to_string(), model.api_model_id.clone()]);
+    }
+    args.extend(["--permission-prompt-tool", "stdio"].map(String::from));
+    if let SessionIdentity::Resume(id) = request.identity {
+        args.push(format!("--resume={id}"));
+    }
+    if request.mcp_url.is_some() {
+        args.extend([
+            "--allowedTools".to_string(),
+            GOAT_MCP_READ_ONLY_ALLOWED_TOOLS.to_string(),
+        ]);
+    }
+    args.extend(["--tools", "default"].map(String::from));
+    if request.subagents == SubagentPolicy::Off {
+        args.extend(["--disallowedTools", "Agent,Task"].map(String::from));
+    }
+    args.extend([
+        "--permission-mode".to_string(),
+        permission_mode.as_str().to_string(),
+    ]);
+    if permission_mode == PermissionMode::BypassPermissions {
+        args.push("--allow-dangerously-skip-permissions".to_string());
+    }
+    args.push("--include-partial-messages".to_string());
+    if !request.cwd.is_empty() {
+        args.extend(["--add-dir".to_string(), request.cwd.to_string()]);
+    }
+    for dir in add_dirs {
+        args.extend(["--add-dir".to_string(), dir]);
+    }
+    if let SessionIdentity::New(id) = request.identity {
+        args.push(format!("--session-id={id}"));
+    }
+    args.extend(passthrough);
+    if !settings.is_empty() {
+        args.extend([
+            "--settings".to_string(),
+            Value::Object(settings).to_string(),
+        ]);
+    }
+
+    let mut launch = Launch::new(options.binary.clone());
+    launch.args = args.into_iter().map(OsString::from).collect();
+    if !request.cwd.is_empty() {
+        launch.cwd = Some(PathBuf::from(request.cwd));
+    }
+    launch.nice = options.nice;
+    launch.kill_grace = options.kill_grace;
+    launch.env_remove = REMOVED_ENV
+        .iter()
+        .chain(REMOVED_HOST_IDENTITY.iter())
+        .chain(goat2_engine_api::process::HOST_RUNTIME_ENV_KEYS.iter())
+        .map(OsString::from)
+        .collect();
+    launch.env_remove_prefixes = REMOVED_ENV_PREFIXES.map(String::from).to_vec();
+    let mut env: Vec<(String, String)> = vec![
+        // v1 ClaudeHome.ts:76, kept verbatim ("goat-rename: legacy").
+        ("CLAUDE_CODE_ENTRYPOINT".into(), "t3-code".into()),
+    ];
+    if matches!(request.identity, SessionIdentity::Resume(_))
+        && std::env::var_os("MCP_CONNECTION_NONBLOCKING").is_none()
+        && !options
+            .env
+            .iter()
+            .any(|(k, _)| k == "MCP_CONNECTION_NONBLOCKING")
+    {
+        env.push(("MCP_CONNECTION_NONBLOCKING".into(), "0".into()));
+    }
+    env.extend(options.env.iter().cloned());
+    if let SubagentPolicy::Cap(limit) = request.subagents {
+        env.push((CLAUDE_MAX_CONCURRENT_SUBAGENTS.into(), limit.to_string()));
+    }
+    if let Some(url) = request.mcp_url {
+        env.extend(proxy_bypass(url, &options.env));
+    }
+    launch.env_set = env
+        .into_iter()
+        .map(|(k, v)| (OsString::from(k), OsString::from(v)))
+        .collect();
+    Ok((launch, folds, permission_mode))
+}
+
+/// The interactive `claude` for a session GOAT's engine owns: the same launch as
+/// [build_launch] (model, effort, permission mode, merged `--settings`, `--add-dir`, the instance's
+/// launch arguments) without what only the stream-json engine uses: `--output-format`,
+/// `--input-format`, `--verbose`, `--include-partial-messages`, `--permission-prompt-tool`,
+/// `--thinking`, `--thinking-display`, GOAT's `--tools default` and `--resume=`. The launch
+/// arguments' appended system prompt (sent at initialize by the engine) becomes
+/// `--append-system-prompt`; `--resume <id>` goes last.
+pub fn terminal_resume_args(
+    options: &LaunchOptions,
+    cwd: &str,
+    model: &CompiledModel,
+    permission_mode: PermissionMode,
+    session_id: &str,
+) -> Result<Vec<OsString>, String> {
+    let identity = SessionIdentity::Resume(session_id.to_owned());
+    let (launch, folds, _) = build_launch(
+        options,
+        &LaunchRequest {
+            cwd,
+            model,
+            permission_mode,
+            identity: &identity,
+            mcp_url: None,
+            subagents: SubagentPolicy::Default,
+        },
+    )?;
+    let mut out = Vec::new();
+    let mut words = launch.args.into_iter().peekable();
+    while let Some(word) = words.next() {
+        let Some(text) = word.to_str() else {
+            out.push(word);
+            continue;
+        };
+        match text {
+            "--verbose" | "--include-partial-messages" => {}
+            "--output-format"
+            | "--input-format"
+            | "--permission-prompt-tool"
+            | "--thinking"
+            | "--thinking-display" => {
+                words.next();
+            }
+            "--tools" if words.peek().is_some_and(|value| value == "default") => {
+                words.next();
+            }
+            _ if text.starts_with("--resume=") => {}
+            _ => out.push(word),
+        }
+    }
+    if !folds.append_system_prompt.is_empty() {
+        out.extend([
+            "--append-system-prompt".into(),
+            folds.append_system_prompt.join("\n\n").into(),
+        ]);
+    }
+    out.extend(["--resume".into(), session_id.into()]);
+    Ok(out)
+}
+
+/// Base-10 integer in `100_000..=1_000_000` with no sign or leading zeros (matching GOAT v1
+/// The project MCP gate for one launch: the session folder (the CLI's own working directory when
+/// none is set) and the Claude home the instance environment, else the host, points at.
+pub(super) fn project_mcp_gate(
+    options: &LaunchOptions,
+    cwd: &str,
+    launch_settings: &Map<String, Value>,
+    settings_files: &[PathBuf],
+) -> crate::project_mcp::ProjectMcpGate {
+    let current = std::env::current_dir().ok();
+    let folder = match (cwd.is_empty(), current.as_deref()) {
+        (true, Some(current)) => current.to_path_buf(),
+        (false, Some(current)) => current.join(cwd),
+        (false, None) if Path::new(cwd).is_absolute() => PathBuf::from(cwd),
+        // Nowhere to look: fail closed.
+        _ => return crate::project_mcp::ProjectMcpGate::Strict,
+    };
+    let config_dir = options
+        .env
+        .iter()
+        .rev()
+        .find(|(k, _)| k == "CLAUDE_CONFIG_DIR")
+        .map(|(_, v)| v.clone())
+        .or_else(|| std::env::var("CLAUDE_CONFIG_DIR").ok())
+        .filter(|dir| !dir.trim().is_empty())
+        .map(|dir| resolve_path(cwd, &dir));
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let files =
+        crate::project_mcp::ClaudeHomeFiles::resolve(config_dir.as_deref(), home.as_deref());
+    let project_owned = settings_files
+        .iter()
+        .any(|file| crate::project_mcp::inside_project(&folder, file));
+    crate::project_mcp::gate(
+        &folder,
+        files.as_ref(),
+        (!project_owned).then_some(launch_settings),
+    )
+}
