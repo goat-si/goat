@@ -166,8 +166,9 @@ fn retitle(title: String) -> Vec<LogEvent> {
 type Ws =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
-/// The next frame other than the host's heartbeat: each ping is answered and skipped
-/// ([crate::ws::test_ping]) and counted in `pings`.
+/// The next frame other than the host's heartbeat (answered and skipped, [crate::ws::test_ping],
+/// counted in `pings`) and `computer_use_state`, which a local UI connection gets from a task
+/// spawned at connect, so on a loaded machine it can follow `cards_caught_up`; neither is a card.
 async fn next_json(ws: &mut Ws, pings: &mut usize) -> Value {
     loop {
         let msg = tokio::time::timeout(Duration::from_secs(10), ws.next())
@@ -175,12 +176,11 @@ async fn next_json(ws: &mut Ws, pings: &mut usize) -> Value {
             .expect("frame in time")
             .expect("open")
             .expect("ok");
-        if let Message::Text(text) = msg {
-            let frame: Value = serde_json::from_str(&text).unwrap();
-            if crate::ws::test_ping::answered_ping(ws, &frame).await {
-                *pings += 1;
-                continue;
-            }
+        let Message::Text(text) = msg else { continue };
+        let frame: Value = serde_json::from_str(&text).unwrap();
+        if crate::ws::test_ping::answered_ping(ws, &frame).await {
+            *pings += 1;
+        } else if frame["type"] != "computer_use_state" {
             return frame;
         }
     }

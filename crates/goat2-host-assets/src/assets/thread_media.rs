@@ -445,13 +445,177 @@ impl AssetService {
         })
     }
 
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    pub(super) fn open_thread_media_file(
+        &self,
+        thread_id: &ThreadId,
+        raw: &str,
+    ) -> Result<(File, String), AssetError> {
+        use super::{
+            MAX_WORKSPACE_FILE, content_type_for_path, normalize_safe_media_mime, sha256_hex,
+            sniff_media_mime, thread_folder,
+        };
+        use goat2_contracts::EngineDriver;
+        use std::io::{Read, Seek, SeekFrom};
+        use std::path::Path;
+
+        if !is_absolute_media_path(raw)
+            || raw.starts_with("\\\\")
+            || raw.starts_with("//")
+            || raw.starts_with("\\/")
+            || raw.starts_with("/\\")
+            || raw.chars().any(char::is_control)
+            || raw.split(['/', '\\']).any(|s| s == "." || s == "..")
+        {
+            return Err(AssetError::Outside);
+        }
+        let card = self.store.card(thread_id).ok_or(AssetError::Outside)?;
+        let folder = thread_folder(&self.threads_dir, thread_id).ok_or(AssetError::Outside)?;
+        let tid = folder
+            .file_name()
+            .ok_or(AssetError::Outside)?
+            .to_string_lossy()
+            .into_owned();
+        let mut anchors = vec![(self.threads_dir.as_path(), vec![tid, "blobs".into()], true)];
+        if let (Some(internal), Some(engine_ref)) = (&self.internal_dir, &card.engine_ref) {
+            let id = &engine_ref.id;
+            let uuid = id.len() == 36
+                && id.bytes().enumerate().all(|(i, b)| {
+                    if [8, 13, 18, 23].contains(&i) {
+                        b == b'-'
+                    } else {
+                        b.is_ascii_hexdigit()
+                    }
+                });
+            if engine_ref.driver == EngineDriver::Antigravity && uuid {
+                anchors.push((
+                    internal.as_path(),
+                    vec![
+                        "providers".into(),
+                        "antigravity".into(),
+                        sha256_hex(card.engine.provider_instance_id.as_str().as_bytes()),
+                        "antigravity-acp".into(),
+                        "brain".into(),
+                        id.to_ascii_lowercase(),
+                    ],
+                    false,
+                ));
+            }
+        }
+        fn check_anchor_tail(
+            target_fold: &str,
+            base_fold: &str,
+            prefix: &[String],
+            blobs: bool,
+        ) -> Option<bool> {
+            let rest = target_fold
+                .strip_prefix(base_fold.trim_end_matches('\\'))
+                .and_then(|r| r.strip_prefix('\\'))?;
+            let parts: Vec<&str> = rest.split('\\').filter(|s| !s.is_empty()).collect();
+            if parts.len() <= prefix.len()
+                || !parts
+                    .iter()
+                    .zip(prefix)
+                    .all(|(a, b)| a.eq_ignore_ascii_case(b))
+            {
+                return None;
+            }
+            let tail = &parts[prefix.len()..];
+            if blobs && (tail.len() != 1 || tail[0].starts_with('.')) {
+                return Some(false);
+            }
+            if tail.iter().any(|p| p.eq_ignore_ascii_case(".git"))
+                || (tail.len() >= 2
+                    && tail[0].eq_ignore_ascii_case(".system_generated")
+                    && (tail[1].eq_ignore_ascii_case("logs")
+                        || tail[1].eq_ignore_ascii_case("subagents")))
+            {
+                return Some(false);
+            }
+            Some(true)
+        }
+
+        // Pre-canonicalize lexical anchor check (matches Unix branch; avoids touching paths
+        // outside the thread's own anchors before verifying containment).
+        let requested_fold = super::agent_files::strip_verbatim(raw)
+            .replace('/', "\\")
+            .to_lowercase();
+        let mut matched_anchor: Option<(std::path::PathBuf, Vec<String>, bool)> = None;
+        for (base, prefix, blobs) in anchors {
+            let Ok(real_base_raw) = base.canonicalize() else {
+                continue;
+            };
+            let real_base = std::path::PathBuf::from(super::agent_files::strip_verbatim(
+                &real_base_raw.to_string_lossy(),
+            ));
+            let lexical_base_fold = super::agent_files::strip_verbatim(
+                &crate::files::paths::lexical(base).to_string_lossy(),
+            )
+            .replace('/', "\\")
+            .to_lowercase();
+            let real_base_fold = real_base
+                .to_string_lossy()
+                .replace('/', "\\")
+                .to_lowercase();
+            let check = check_anchor_tail(&requested_fold, &lexical_base_fold, &prefix, blobs)
+                .or_else(|| check_anchor_tail(&requested_fold, &real_base_fold, &prefix, blobs));
+            match check {
+                Some(true) => {
+                    matched_anchor = Some((real_base, prefix, blobs));
+                    break;
+                }
+                Some(false) => return Err(AssetError::Outside),
+                None => continue,
+            }
+        }
+        let Some((real_base, prefix, blobs)) = matched_anchor else {
+            return Err(AssetError::Outside);
+        };
+        let canonical = std::fs::canonicalize(raw).map_err(|_| AssetError::Outside)?;
+        let clean = std::path::PathBuf::from(super::agent_files::strip_verbatim(
+            &canonical.to_string_lossy(),
+        ));
+        let real_base_fold = real_base
+            .to_string_lossy()
+            .replace('/', "\\")
+            .to_lowercase();
+        let target_fold = clean.to_string_lossy().replace('/', "\\").to_lowercase();
+        if check_anchor_tail(&target_fold, &real_base_fold, &prefix, blobs) != Some(true) {
+            return Err(AssetError::Outside);
+        }
+        // `clean` is already proven inside the thread's own `blobs/` or Antigravity `brain/<uuid>`
+        // anchor, so pass `internal_check: None` (otherwise `InternalGuard` blocks `threads/<tid>/blobs/*`).
+        let (mut file, file_len, verified_path) =
+            super::host_media::open_windows_handle_verified(&clean, None, None)?;
+        if file_len == 0 || file_len > MAX_WORKSPACE_FILE {
+            return Err(AssetError::Outside);
+        }
+        let mime = normalize_safe_media_mime(content_type_for_path(Path::new(&verified_path)))
+            .ok_or(AssetError::Outside)?;
+        let mut header = [0; 512];
+        let mut n = 0;
+        while n < header.len() {
+            match file.read(&mut header[n..]) {
+                Ok(0) => break,
+                Ok(read) => n += read,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => return Err(AssetError::Outside),
+            }
+        }
+        if sniff_media_mime(&header[..n]) != Some(mime) {
+            return Err(AssetError::Outside);
+        }
+        file.seek(SeekFrom::Start(0))
+            .map_err(|_| AssetError::Outside)?;
+        Ok((file, mime.to_owned()))
+    }
+
+    #[cfg(not(any(unix, windows)))]
     pub(super) fn open_thread_media_file(
         &self,
         _thread_id: &ThreadId,
         _requested_path: &str,
     ) -> Result<(File, String), AssetError> {
-        // Windows needs a handle-relative, reparse-safe walk, as in files/anchored.rs.
         Err(AssetError::Outside)
     }
 

@@ -4,9 +4,9 @@ import * as Option from "effect/Option";
 import { AsyncResult } from "effect/reactivity";
 import { useSyncExternalStore } from "react";
 
-import { appAtomRegistry } from "../../../state/atom-registry";
-import { readEnvironmentScope } from "../../../state/session";
-import { terminalEnvironment } from "../../../state/terminal";
+import { appAtomRegistry } from "../../state/atom-registry";
+import { readEnvironmentScope } from "../../state/session";
+import { terminalEnvironment } from "../../state/terminal";
 
 export interface MachineTerminalSummary {
   readonly environmentId: EnvironmentId;

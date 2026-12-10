@@ -9,6 +9,7 @@ export * from "./exports/composer.ts";
 export * from "./exports/computerUse.ts";
 export * from "./exports/connection.ts";
 export * from "./exports/fleet.ts";
+export * from "./exports/media.ts";
 export * from "./exports/memory.ts";
 export * from "./exports/mux.ts";
 export * from "./exports/terminal.ts";

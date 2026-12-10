@@ -1,4 +1,5 @@
 import type { AssetResource, EnvironmentId, ThreadId } from "@goat/contracts";
+import { isHomeRelativePath } from "@goat2/client";
 import { useMemo } from "react";
 
 import { useAssetUrlState, useRefreshAssetUrl } from "../../state/assets";
@@ -33,7 +34,8 @@ export function useWorkspaceFileAssetUrlState(props: {
         _tag:
           isVideoPreviewFile(absolutePath) ||
           isAudioPreviewFile(absolutePath) ||
-          isAbsolutePath(relativePath)
+          isAbsolutePath(relativePath) ||
+          isHomeRelativePath(relativePath)
             ? "media-file"
             : "workspace-file",
         threadId: props.threadId,

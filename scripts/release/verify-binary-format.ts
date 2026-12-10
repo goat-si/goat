@@ -475,6 +475,9 @@ export function checkInfoPlistProblems(
   if (expected.bundleId !== undefined && info["CFBundleIdentifier"] !== expected.bundleId) {
     problems.push(`CFBundleIdentifier mismatch (expected ${expected.bundleId}, got ${String(info["CFBundleIdentifier"])})`);
   }
+  if (info["LSMinimumSystemVersion"] !== rt.MACOS_MAX_MINOS_VERSION_STRING) {
+    problems.push(`LSMinimumSystemVersion must be ${rt.MACOS_MAX_MINOS_VERSION_STRING} (got ${String(info["LSMinimumSystemVersion"])})`);
+  }
   if (info["CFBundleShortVersionString"] !== expected.version) {
     problems.push(`CFBundleShortVersionString mismatch (expected ${expected.version}, got ${String(info["CFBundleShortVersionString"])})`);
   }

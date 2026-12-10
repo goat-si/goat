@@ -191,8 +191,6 @@ export const ChannelDeliveryReceipt = Schema.Struct({
 });
 export type ChannelDeliveryReceipt = typeof ChannelDeliveryReceipt.Type;
 
-export { ChannelTaskReportInput } from "./channelTaskReport.ts";
-
 /** Creates a one-time code that links an external account to this server's owner. */
 export const ChannelIdentityLinkCreateInput = Schema.Struct({
   connectionId: TrimmedNonEmptyString,

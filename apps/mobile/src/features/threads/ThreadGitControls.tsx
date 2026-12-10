@@ -119,7 +119,28 @@ type ThreadGitControlsProps = ThreadGitMenuProps & {
   /** Asks to close these terminals (the caller confirms); absent where terminals cannot close. */
   readonly onCloseTerminals?: (terminalIds: ReadonlyArray<string>) => void;
   readonly onRunProjectScript: (script: ProjectScript) => Promise<void>;
+  /**
+   * Phones (usesOneTapTerminalButton): the header's [>_] is this one button to the thread's terminal screen, its glyph
+   * filled while a terminal runs; the terminal screen's own menu switches, opens and closes terminals, and project
+   * scripts sit in the thread's [...] menu. Absent (iPad) the [>_] keeps its Terminal menu.
+   */
+  readonly terminalButton?: TerminalButton;
 };
+
+export interface TerminalButton {
+  /** The thread's terminals still running or starting. */
+  readonly liveCount: number;
+  readonly onPress: () => void;
+}
+
+/** Filled glyph (selected on Android) while a terminal runs: one monochrome state, no extra chrome. */
+export function terminalButtonActive(button: TerminalButton): boolean {
+  return button.liveCount > 0;
+}
+
+export function terminalButtonLabel(button: TerminalButton, gt: SafeGTFn): string {
+  return button.liveCount > 0 ? gt("Open terminal ({count} running)", { count: button.liveCount }) : gt("Open terminal");
+}
 
 function terminalSessionSubtitle(session: TerminalMenuSession) {
   return [
@@ -332,74 +353,87 @@ function useThreadGitHeaderActionItems(props: ThreadGitControlsProps): ThreadGit
   const gt = useSafeGT();
   const model = useThreadGitControlModel(props);
   const closeEntries = terminalCloseEntries(props, gt);
+  const button = props.terminalButton;
 
   return {
-    terminal: {
-      accessibilityLabel: gt("Open terminal"),
-      disabled: !props.canOpenTerminal,
-      icon: { name: "terminal", type: "sfSymbol" },
-      identifier: "thread-right-terminal",
-      label: gt("Terminal"),
-      menu: {
-        items: [
-          ...props.projectScripts.map((script) => ({
-            description: script.command,
-            disabled: !props.canOperateTerminal,
-            icon: { name: projectScriptMenuIcon(script.icon), type: "sfSymbol" as const },
-            label: projectScriptMenuLabel(script),
-            onPress: () => void props.onRunProjectScript(script),
-            type: "action" as const,
-          })),
-          ...(props.projectScripts.length === 0
-            ? [
-                {
-                  description: gt("This project has no saved scripts yet"),
-                  disabled: true,
-                  icon: { name: "play", type: "sfSymbol" as const },
-                  label: gt("No project scripts"),
-                  onPress: () => {},
-                  type: "action" as const,
-                },
-              ]
-            : []),
-          ...props.terminalSessions.map((session) => ({
-            description: terminalSessionSubtitle(session),
-            icon: { name: "terminal", type: "sfSymbol" as const },
-            label: session.displayLabel,
-            onPress: () => props.onOpenTerminal(session.terminalId),
-            type: "action" as const,
-          })),
-          {
-            description: gt("Start another shell for this thread"),
-            disabled: !props.canOperateTerminal,
-            icon: { name: "plus", type: "sfSymbol" },
-            label: gt("Open new terminal"),
-            onPress: props.onOpenNewTerminal,
-            type: "action",
+    terminal: button
+      ? {
+          accessibilityLabel: terminalButtonLabel(button, gt),
+          disabled: !props.canOpenTerminal,
+          icon: { name: terminalButtonActive(button) ? "terminal.fill" : "terminal", type: "sfSymbol" },
+          identifier: "thread-right-terminal",
+          label: gt("Terminal"),
+          onPress: button.onPress,
+          sharesBackground: true,
+          type: "button",
+          variant: "plain",
+        }
+      : {
+          accessibilityLabel: gt("Open terminal"),
+          disabled: !props.canOpenTerminal,
+          icon: { name: "terminal", type: "sfSymbol" },
+          identifier: "thread-right-terminal",
+          label: gt("Terminal"),
+          menu: {
+            items: [
+              ...props.projectScripts.map((script) => ({
+                description: script.command,
+                disabled: !props.canOperateTerminal,
+                icon: { name: projectScriptMenuIcon(script.icon), type: "sfSymbol" as const },
+                label: projectScriptMenuLabel(script),
+                onPress: () => void props.onRunProjectScript(script),
+                type: "action" as const,
+              })),
+              ...(props.projectScripts.length === 0
+                ? [
+                    {
+                      description: gt("This project has no saved scripts yet"),
+                      disabled: true,
+                      icon: { name: "play", type: "sfSymbol" as const },
+                      label: gt("No project scripts"),
+                      onPress: () => {},
+                      type: "action" as const,
+                    },
+                  ]
+                : []),
+              ...props.terminalSessions.map((session) => ({
+                description: terminalSessionSubtitle(session),
+                icon: { name: "terminal", type: "sfSymbol" as const },
+                label: session.displayLabel,
+                onPress: () => props.onOpenTerminal(session.terminalId),
+                type: "action" as const,
+              })),
+              {
+                description: gt("Start another shell for this thread"),
+                disabled: !props.canOperateTerminal,
+                icon: { name: "plus", type: "sfSymbol" },
+                label: gt("Open new terminal"),
+                onPress: props.onOpenNewTerminal,
+                type: "action",
+              },
+              ...(closeEntries
+                ? [
+                    {
+                      icon: { name: "xmark", type: "sfSymbol" as const },
+                      items: closeEntries.map((entry) => ({
+                        description: entry.subtitle,
+                        destructive: true,
+                        label: entry.label,
+                        onPress: entry.onPress,
+                        type: "action" as const,
+                      })),
+                      label: gt("Close terminal"),
+                      type: "submenu" as const,
+                    },
+                  ]
+                : []),
+            ],
+            title: gt("Terminal"),
           },
-          ...(closeEntries
-            ? [
-                {
-                  icon: { name: "xmark", type: "sfSymbol" as const },
-                  items: closeEntries.map((entry) => ({
-                    description: entry.subtitle,
-                    destructive: true,
-                    label: entry.label,
-                    onPress: entry.onPress,
-                    type: "action" as const,
-                  })),
-                  label: gt("Close terminal"),
-                  type: "submenu" as const,
-                },
-              ]
-            : []),
-        ],
-        title: gt("Terminal"),
-      },
-      sharesBackground: true,
-      type: "menu",
-      variant: "plain",
-    },
+          sharesBackground: true,
+          type: "menu",
+          variant: "plain",
+        },
     files: {
       accessibilityLabel: gt("Open files"),
       disabled: !props.canOpenFiles,
@@ -510,7 +544,15 @@ export function ThreadGitControls(props: ThreadGitControlsProps) {
           separateBackground
         />
       ) : null}
-      {showActionControls ? (
+      {showActionControls && props.terminalButton ? (
+        <Toolbar.Button
+          accessibilityLabel={terminalButtonLabel(props.terminalButton, gt)}
+          icon={terminalButtonActive(props.terminalButton) ? "terminal.fill" : "terminal"}
+          disabled={!props.canOpenTerminal}
+          onPress={props.terminalButton.onPress}
+          separateBackground
+        />
+      ) : showActionControls ? (
         <Toolbar.Menu
           accessibilityLabel={gt("Open terminal")}
           icon="terminal"
