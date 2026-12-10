@@ -360,7 +360,7 @@ impl MspClient {
         let id = self.next_id();
         let frame = Self::frame(&id, method, params);
         self.connection
-            .call_gated(format!("s:{id}"), &frame, open_gate(), timeout)
+            .call_bounded(format!("s:{id}"), &frame, timeout)
             .await
             .map_err(MspError::from_call)
     }
@@ -388,12 +388,16 @@ impl MspClient {
             let id = self.next_id();
             let frame = Self::frame(&id, method, Some(params.clone()));
             let key = format!("s:{id}");
-            let gate = options.gate.clone().unwrap_or_else(open_gate);
-            let answer = self
-                .connection
-                .call_gated(key, &frame, gate, remaining)
-                .await
-                .map_err(MspError::from_call);
+            // A memory-gated record waits for its permit; anything else is bounded and never queues behind it.
+            let answer = match &options.gate {
+                Some(gate) => {
+                    self.connection
+                        .call_gated(key, &frame, Arc::clone(gate), remaining)
+                        .await
+                }
+                None => self.connection.call_bounded(key, &frame, remaining).await,
+            }
+            .map_err(MspError::from_call);
             match answer {
                 Ok(ack) => {
                     if let Some(echo) = ack.get("commandId")
@@ -428,23 +432,6 @@ impl MspClient {
     pub(crate) async fn close_input(&self) {
         self.connection.close_input().await;
     }
-}
-
-/// A gate that always permits: every MSP request goes through [Connection::call_gated], whose one deadline
-/// covers the queue, the write and the answer, and whose record is never written once its caller stopped
-/// waiting before the write began (a plain [Connection::call] times out only after its write, and a queued
-/// plain record is still written later, even at shutdown).
-struct OpenGate;
-
-#[async_trait::async_trait]
-impl SendGate for OpenGate {
-    async fn acquire(&self) -> Result<goat2_engine_api::SendPermit, goat2_engine_api::SendRefused> {
-        Ok(goat2_engine_api::SendPermit::new(()))
-    }
-}
-
-fn open_gate() -> Arc<dyn SendGate> {
-    Arc::new(OpenGate)
 }
 
 fn dropped(reason: &str) -> MspInbound {

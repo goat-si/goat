@@ -109,6 +109,9 @@ enum Out {
         bytes: Vec<u8>,
         ack: oneshot::Sender<std::io::Result<()>>,
         permit: Option<SendPermit>,
+        /// [Connection::call_bounded]: the record's progress, so a caller that stops waiting before the
+        /// write begins keeps it from ever being written. None for every other plain record.
+        state: Option<Arc<AtomicU8>>,
     },
     Gated(Gated),
 }
@@ -310,7 +313,12 @@ impl Connection {
         }
         let bytes = encode(record)?;
         let (ack, written) = oneshot::channel();
-        if !self.enqueue(Out::Plain { bytes, ack, permit }) {
+        if !self.enqueue(Out::Plain {
+            bytes,
+            ack,
+            permit,
+            state: None,
+        }) {
             return Err(CallError::Transport("engine input closed".to_string()));
         }
         match written.await {
@@ -374,6 +382,83 @@ impl Connection {
             return Err(error);
         }
         match tokio::time::timeout(timeout, rx).await {
+            Ok(Ok(result)) => result,
+            Ok(Err(_)) => Err(CallError::Transport(
+                "engine connection dropped".to_string(),
+            )),
+            Err(_) => {
+                self.forget(&id);
+                Err(CallError::Timeout(timeout))
+            }
+        }
+    }
+
+    /// [Self::call] under one deadline that covers the queue, the write and the answer. A record whose
+    /// caller stops waiting (the deadline passes, the call is dropped) before its write begins is never
+    /// written ([CallError::NotSent]); one whose write began times out as [CallError::Timeout]. It never
+    /// waits behind gated records waiting for their permit. Plain [Self::call] times out only after its
+    /// write, and its queued record is written whenever the writer gets to it (the native Muse driver needs
+    /// the bounded form: a host that stops reading must not hold a command, nor run it after the session
+    /// gave up).
+    pub async fn call_bounded(
+        &self,
+        id: String,
+        record: &Value,
+        timeout: Duration,
+    ) -> Result<Value, CallError> {
+        let deadline = tokio::time::Instant::now() + timeout;
+        let (tx, rx) = oneshot::channel();
+        if let Ok(mut pending) = self.pending.lock() {
+            pending.insert(id.clone(), tx);
+        }
+        if let Some(reason) = self.down_reason() {
+            self.forget(&id);
+            return Err(CallError::NotSent(reason));
+        }
+        let bytes = match encode(record) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                self.forget(&id);
+                return Err(error);
+            }
+        };
+        let state = Arc::new(AtomicU8::new(WAITING));
+        let (ack, written) = oneshot::channel();
+        if !self.enqueue(Out::Plain {
+            bytes,
+            ack,
+            permit: None,
+            state: Some(Arc::clone(&state)),
+        }) {
+            self.forget(&id);
+            return Err(CallError::NotSent("engine input closed".to_string()));
+        }
+        // Dropped with this call (its caller went away): never written unless already begun.
+        let abandon = Abandon(state);
+        tokio::select! {
+            biased;
+            outcome = written => match outcome {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => {
+                    self.forget(&id);
+                    return Err(CallError::Transport(format!("writing to engine failed: {error}")));
+                }
+                // The writer ended before this record: it was never written.
+                Err(_) => {
+                    self.forget(&id);
+                    return Err(CallError::NotSent("engine input closed".to_string()));
+                }
+            },
+            () = tokio::time::sleep_until(deadline) => {
+                self.forget(&id);
+                if abandon.abandon() {
+                    return Err(CallError::NotSent(format!("not written within {timeout:?}")));
+                }
+                return Err(CallError::Timeout(timeout));
+            }
+        }
+        drop(abandon);
+        match tokio::time::timeout_at(deadline, rx).await {
             Ok(Ok(result)) => result,
             Ok(Err(_)) => Err(CallError::Transport(
                 "engine connection dropped".to_string(),
@@ -583,7 +668,15 @@ async fn write_records<W: AsyncWrite + Unpin>(
                 }
             }
             out = queue.recv() => match out {
-                Some(Out::Plain { bytes, ack, permit }) => {
+                Some(Out::Plain { bytes, ack, permit, state }) => {
+                    if let Some(state) = state
+                        && state
+                            .compare_exchange(WAITING, WRITING, Ordering::SeqCst, Ordering::SeqCst)
+                            .is_err()
+                    {
+                        // Its caller stopped waiting before the write began: never written.
+                        continue;
+                    }
                     let written = write_record(&mut stdin, &bytes).await;
                     // Across the write and its flush only.
                     drop(permit);
@@ -628,6 +721,84 @@ mod tests {
                 Ok(record.get("result")?.clone()),
             ))
         }
+    }
+
+    /// A gate that never permits (a memory pause that does not end).
+    struct Closed;
+
+    #[async_trait::async_trait]
+    impl SendGate for Closed {
+        async fn acquire(&self) -> Result<SendPermit, SendRefused> {
+            std::future::pending().await
+        }
+    }
+
+    #[tokio::test]
+    async fn bounded_calls_pass_a_gated_record_waiting_for_its_permit() {
+        let (stdin, child_in) = tokio::io::duplex(1 << 16);
+        let (mut child_out, stdout) = tokio::io::duplex(1 << 16);
+        let (connection, _inbound) = Connection::start_io(stdin, stdout, Answers);
+        let gated = tokio::spawn({
+            let connection = Arc::clone(&connection);
+            async move {
+                connection
+                    .call_gated(
+                        "g".into(),
+                        &json!({"id":"g"}),
+                        Arc::new(Closed),
+                        Duration::from_secs(30),
+                    )
+                    .await
+            }
+        });
+        let bounded = tokio::spawn({
+            let connection = Arc::clone(&connection);
+            async move {
+                connection
+                    .call_bounded("b".into(), &json!({"id":"b"}), Duration::from_secs(10))
+                    .await
+            }
+        });
+        let mut lines = tokio::io::BufReader::new(child_in).lines();
+        let first = lines.next_line().await.unwrap().unwrap();
+        assert_eq!(first, r#"{"id":"b"}"#);
+        child_out
+            .write_all(br#"{"id":"b","result":1}"#)
+            .await
+            .unwrap();
+        child_out.write_all(b"\n").await.unwrap();
+        assert_eq!(bounded.await.unwrap(), Ok(json!(1)));
+        gated.abort();
+    }
+
+    #[tokio::test]
+    async fn a_bounded_call_abandoned_before_its_write_is_never_written() {
+        // A child that reads nothing: the first record fills the pipe and holds the writer.
+        let (stdin, mut child_in) = tokio::io::duplex(64);
+        let (_child_out, stdout) = tokio::io::duplex(1024);
+        let (connection, _inbound) = Connection::start_io(stdin, stdout, Answers);
+        let big = json!({"id":"first","pad":"x".repeat(256)});
+        let small = json!({"id":"second"});
+        // join! polls in order: "first" is queued (synchronously, on its first poll) before "second".
+        let (first, second) = tokio::join!(
+            connection.call_bounded("first".into(), &big, Duration::from_millis(200)),
+            connection.call_bounded("second".into(), &small, Duration::from_millis(200)),
+        );
+        assert!(matches!(second, Err(CallError::NotSent(_))), "{second:?}");
+        assert!(matches!(first, Err(CallError::Timeout(_))), "{first:?}");
+        // Now the child reads everything to EOF: only the first record was ever written.
+        let closer = tokio::spawn({
+            let connection = Arc::clone(&connection);
+            async move { connection.close_input().await }
+        });
+        let mut seen = String::new();
+        tokio::time::timeout(Duration::from_secs(5), child_in.read_to_string(&mut seen))
+            .await
+            .expect("the writer ends after the queue")
+            .expect("readable");
+        closer.await.unwrap();
+        assert!(seen.contains(r#""first""#), "{seen}");
+        assert!(!seen.contains(r#""second""#), "{seen}");
     }
 
     #[tokio::test]

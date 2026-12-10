@@ -116,7 +116,9 @@ fn secret_name(key: &str) -> bool {
 fn environment_secrets(launch: &MuseLaunch) -> Vec<String> {
     std::env::vars()
         .chain(launch.env.iter().cloned())
-        .filter(|(key, value)| secret_name(key) && value.trim().chars().count() >= MIN_SECRET_LEN)
+        .filter(|(key, value)| {
+            secret_name(key) && value.trim().encode_utf16().count() >= MIN_SECRET_LEN
+        })
         .map(|(_, value)| value)
         .collect()
 }
@@ -374,6 +376,20 @@ async fn open_session(
 #[cfg(test)]
 mod tests {
     use super::bearer_header_token;
+
+    #[test]
+    fn secret_lengths_are_counted_in_utf16_units_like_the_helper() {
+        let launch = super::MuseLaunch {
+            env: vec![
+                ("MUSE_TOKEN".into(), "🔑🔑🔑🔑".into()),
+                ("OTHER_TOKEN".into(), "abc".into()),
+            ],
+            ..Default::default()
+        };
+        let secrets = super::environment_secrets(&launch);
+        assert!(secrets.contains(&"🔑🔑🔑🔑".to_string()));
+        assert!(!secrets.contains(&"abc".to_string()));
+    }
 
     #[test]
     fn bearer_header_tokens_follow_the_helper_pattern() {

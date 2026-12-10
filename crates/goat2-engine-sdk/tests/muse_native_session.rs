@@ -218,7 +218,12 @@ async fn approval_round_trip_decides_requested_choice_and_closes_handle() {
                 _ => {}
             }
         };
-        assert!(key.starts_with("approval:") && !key.contains("a1"));
+        // A GOAT handle (a UUID), never Muse's own approval id "a1".
+        assert!(
+            key.strip_prefix("approval:")
+                .is_some_and(|handle| uuid::Uuid::parse_str(handle).is_ok()),
+            "{key}"
+        );
         handle
             .session
             .answer_request(
@@ -371,7 +376,11 @@ async fn wake_is_offered_and_replayed_under_the_continuation_turn() {
             _ => {}
         }
     };
-    assert!(key.starts_with("continuation:") && !key.contains("wake"));
+    assert!(
+        key.strip_prefix("continuation:")
+            .is_some_and(|handle| uuid::Uuid::parse_str(handle).is_ok()),
+        "{key}"
+    );
     let TurnStartResult::Accepted { turn_id } = handle
         .session
         .start_continuation(&key, vec![], &settings(RuntimeMode::ApprovalRequired))
