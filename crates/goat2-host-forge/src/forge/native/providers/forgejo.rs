@@ -16,6 +16,7 @@ mod http;
 mod json;
 mod listing;
 mod provider;
+mod reads;
 mod required_checks;
 mod writes;
 
