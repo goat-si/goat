@@ -168,14 +168,23 @@ impl Policy {
 
 /// The policy [POLICY_ENV] asks for: None when unset or blank, an error for any other value.
 pub fn policy_from_env() -> Result<Option<Policy>, String> {
-    match std::env::var(POLICY_ENV) {
-        Ok(raw) if raw.trim().is_empty() => Ok(None),
-        Ok(raw) => Policy::parse(&raw).map(Some),
-        Err(std::env::VarError::NotPresent) => Ok(None),
-        Err(std::env::VarError::NotUnicode(_)) => {
-            Err(format!("{POLICY_ENV} must be prefer or require"))
-        }
+    policy_from_value(std::env::var_os(POLICY_ENV).as_deref())
+}
+
+/// [policy_from_env] for one value of [POLICY_ENV] (None = unset). A value that is not exactly
+/// prefer or require, including one that is not Unicode, is an error: the caller refuses to update
+/// rather than fall back to the build's default.
+fn policy_from_value(raw: Option<&std::ffi::OsStr>) -> Result<Option<Policy>, String> {
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    let raw = raw
+        .to_str()
+        .ok_or_else(|| format!("{POLICY_ENV} must be prefer or require"))?;
+    if raw.trim().is_empty() {
+        return Ok(None);
     }
+    Policy::parse(raw).map(Some)
 }
 
 /// The policy a build of `channel` applies, given an explicit request (`--mldsa65-policy` or

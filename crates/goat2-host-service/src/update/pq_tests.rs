@@ -325,6 +325,40 @@ fn trust_follows_the_build_channel_and_the_requested_policy() {
     assert!(resolve_trust(None, None, Some(b"not a key"), None).is_err());
 }
 
+/// GOAT2_RELEASE_MLDSA65_POLICY: unset or blank leaves the build's default; any value other than
+/// prefer or require (a typo, "off", another case, non-Unicode bytes) is an error, never a default.
+#[test]
+fn the_policy_variable_fails_closed_on_anything_unexpected() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    assert_eq!(policy_from_value(None).unwrap(), None);
+    for blank in ["", "  ", "\n"] {
+        assert_eq!(policy_from_value(Some(OsStr::new(blank))).unwrap(), None);
+    }
+    assert_eq!(
+        policy_from_value(Some(OsStr::new("prefer"))).unwrap(),
+        Some(Policy::Prefer)
+    );
+    assert_eq!(
+        policy_from_value(Some(OsStr::new(" require\n"))).unwrap(),
+        Some(Policy::Require)
+    );
+    for bad in [
+        "off",
+        "Require",
+        "PREFER",
+        "requier",
+        "0",
+        "false",
+        "prefer require",
+    ] {
+        let err = policy_from_value(Some(OsStr::new(bad))).unwrap_err();
+        assert!(err.contains(POLICY_ENV), "{bad:?}: {err}");
+    }
+    let not_unicode = OsStr::from_bytes(b"requir\xff");
+    assert!(policy_from_value(Some(not_unicode)).is_err());
+}
+
 /// The phase table: Ed25519 has already passed; this is the ML-DSA-65 half for every input.
 #[test]
 fn check_applies_the_two_phase_table() {
