@@ -32,6 +32,7 @@ import {
   serveFillLoginOp,
   serveFillSecretOp,
   serveHumanInputOp,
+  serveHumanNavigateOp,
   serveHumanReleaseControlOp,
   serveHumanTakeControlOp,
   serveLiveFrameOp,
@@ -101,6 +102,7 @@ export const READ_OPS: ReadonlySet<string> = new Set([
   "human_take_control",
   "human_release_control",
   "human_input",
+  "human_navigate",
   "verify_state",
   "list_tabs",
   "select_tab",
@@ -892,6 +894,8 @@ export async function serveExtendedTabOp(input: {
       return serveHumanReleaseControlOp(input);
     case "human_input":
       return serveHumanInputOp(input);
+    case "human_navigate":
+      return serveHumanNavigateOp(input);
     case "fetch":
       return serveFetchOp(input);
     case "emulate":

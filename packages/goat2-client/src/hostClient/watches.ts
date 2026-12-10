@@ -2,12 +2,12 @@
 // Command bodies, subscription lifecycles and frames live in @goat2/client (watchCommands.ts); this layer plugs this client in.
 import { type HostCapabilityField } from "../computerUsePermissions.ts";
 import { remoteThreadOp, type KeybindingEntry, type LiveViewControlState, type LiveViewInputEvent, type MachineRef, type PreviewFrameEvent, type PullRequestDetail, type PullRequestRef } from "@goat2/contracts-rs";
-import { LIVE_VIEW_DISCONNECTED_ERROR, LIVE_VIEW_INPUT_TIMEOUT_ERROR, attachWatch, createPreviewFrameWatch, createPullRequestWatch, createVcsBranchWatch, createVcsStatusWatch, keybindingsSaveBody, listDesktopAppsBody, liveViewControlBody, liveViewControlOf, liveViewInputFrame, notifyListeners, openWatchSubscription, previewFramesSubscribeFrame, pullRequestSubscribeFrame, stopComputerUseBody, subscribePanelWatch, vcsBranchSubscribeFrame, vcsStatusSubscribeFrame, type PanelGate, type WatchError, type WatchLifecyclePort } from "../watchCommands.ts";
+import { LIVE_VIEW_DISCONNECTED_ERROR, LIVE_VIEW_INPUT_TIMEOUT_ERROR, attachWatch, createPreviewFrameWatch, createPullRequestWatch, createVcsBranchWatch, createVcsStatusWatch, keybindingsSaveBody, listDesktopAppsBody, liveViewControlBody, liveViewControlOf, liveViewInputFrame, liveViewNavigateBody, notifyListeners, openWatchSubscription, previewFramesSubscribeFrame, pullRequestSubscribeFrame, stopComputerUseBody, subscribePanelWatch, vcsBranchSubscribeFrame, vcsStatusSubscribeFrame, type PanelGate, type WatchError, type WatchLifecyclePort } from "../watchCommands.ts";
 import { awaitHostAnswer, type PendingAnswerPort } from "../settingsCommands.ts";
 import { type CommandResult } from "../wire.ts";
 import type { ThreadId } from "@goat2/contracts-rs";
 import { newId } from "../clientSharedTypes.ts";
-import { type PullRequestWatch, type VcsStatusUpdateEvent, type VcsBranchUpdateEvent, type VcsStatusWatch, type VcsBranchWatch, type PreviewFrameSubscribeInput, type LiveViewTargetInput, type PreviewFrameWatch } from "../watchCommands.ts";
+import { type PullRequestWatch, type VcsStatusUpdateEvent, type VcsBranchUpdateEvent, type VcsStatusWatch, type VcsBranchWatch, type PreviewFrameSubscribeInput, type LiveViewNavigateInput, type LiveViewTargetInput, type PreviewFrameWatch } from "../watchCommands.ts";
 import { HostClientFeeds } from "./feeds.ts";
 import type { NotificationDismissedFrame } from "./state.ts";
 import { type PullRequestRefreshesFeed } from "../pullRequestRefreshes.ts";
@@ -151,6 +151,15 @@ export abstract class HostClientWatches extends HostClientFeeds {
   liveViewReleaseControl(input: LiveViewTargetInput): Promise<CommandResult> { return this.liveViewControl("live_view_release_control", input); }
   private async liveViewControl(type: "live_view_take_control" | "live_view_release_control", input: LiveViewTargetInput): Promise<CommandResult> {
     const result = await this.command(liveViewControlBody(type, this.resolveThreadTarget(input.threadId, input.machine ?? undefined), input));
+    const control = liveViewControlOf(result);
+    if (control) this.notifyLiveViewControlListeners(control);
+    return result;
+  }
+  /** Open a new tab or navigate an existing browser tab from a remote/hosted live view. */
+  async liveViewNavigate(input: LiveViewNavigateInput): Promise<CommandResult> {
+    const result = await this.command(
+      liveViewNavigateBody(this.resolveThreadTarget(input.threadId, input.machine ?? undefined), input),
+    );
     const control = liveViewControlOf(result);
     if (control) this.notifyLiveViewControlListeners(control);
     return result;

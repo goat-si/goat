@@ -441,14 +441,24 @@ export function useLiveViewControl(
   return useSyncExternalStore(
     subscribe,
     () => {
-      if (!client || !key) return null;
+      if (!client || !key || !target) return null;
       const bucket = liveViewBuckets.get(client);
       if (!bucket) return null;
-      return (
-        bucket.states.get(key) ??
-        (target?.tabId ? bucket.states.get(liveViewControlKey(target.threadId, target.surface)) : undefined) ??
-        null
-      );
+      const exact = bucket.states.get(key);
+      if (exact) return exact;
+      if (target.tabId) {
+        return bucket.states.get(liveViewControlKey(target.threadId, target.surface)) ?? null;
+      }
+      // When target.tabId is omitted (e.g. "active tab"), match the highest-generation control
+      // state for (threadId, surface) so host-returned tabIds remain visible to the caller.
+      const prefix = `${target.threadId}\0${target.surface}\0`;
+      let best: LiveViewControlState | null = null;
+      for (const [entryKey, entry] of bucket.states) {
+        if (entryKey.startsWith(prefix) && (best === null || entry.generation >= best.generation)) {
+          best = entry;
+        }
+      }
+      return best;
     },
     () => null,
   );

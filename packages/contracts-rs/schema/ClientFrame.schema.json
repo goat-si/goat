@@ -4728,6 +4728,12 @@
       "pattern": "^[^\\s:]+:\\S+$",
       "type": "string"
     },
+    "ScreenRelayUrl": {
+      "description": "A url for open / navigate, at most 8192 characters, no control characters.",
+      "maxLength": 8192,
+      "minLength": 1,
+      "type": "string"
+    },
     "ScreenRelayValue": {
       "description": "A bounded JSON payload (observe / logs results in P3-B's own schema). Its serialized size\nstays under [SCREEN_RELAY_VALUE_MAX_BYTES] on read and write. Debug prints only its size\n(page content and logs stay out of debug output)."
     },
@@ -6971,6 +6977,48 @@
         "threadId",
         "surface",
         "event"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Open a new browser tab or navigate the active browser tab for a thread from an\ninteractive live-view surface (desktop remote browser panel or hosted web; never\nexposed to MCP/agents or paired phones).",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "openNewTab": {
+          "type": "boolean"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "tabId": {
+          "$ref": "#/$defs/ScreenRelayTabId"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "live_view_navigate",
+          "type": "string"
+        },
+        "url": {
+          "$ref": "#/$defs/ScreenRelayUrl"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId",
+        "url"
       ],
       "type": "object"
     },

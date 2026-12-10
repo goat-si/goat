@@ -380,6 +380,33 @@ fn live_view_control_and_input_round_trip_redact_debug_and_validate_bounds() {
         release
     );
 
+    let navigate = ClientFrame::LiveViewNavigate {
+        req_id: "req-nav-1".into(),
+        client_request_id: "cr-nav-1".into(),
+        thread_id: ThreadId::new("t-1"),
+        machine: None,
+        tab_id: Some(ScreenRelayTabId::new("tab-7").expect("tab id")),
+        url: goat2_contracts::screen_relay::ScreenRelayUrl::new("https://example.com/login")
+            .expect("valid url"),
+        open_new_tab: Some(false),
+    };
+    assert_eq!(
+        navigate.client_request_id(),
+        None,
+        "LiveViewNavigate is handled by WS live-view routing, not host.command_from_connection"
+    );
+    let nav_wire = serde_json::to_value(&navigate).expect("serialize navigate");
+    assert!(client_validator.is_valid(&nav_wire));
+    assert_eq!(
+        serde_json::from_value::<ClientFrame>(nav_wire).expect("round-trip navigate"),
+        navigate
+    );
+    let bad_nav = json!({"type":"live_view_navigate","reqId":"r","clientRequestId":"c","threadId":"t","url":"","openNewTab":null});
+    assert!(
+        serde_json::from_value::<ClientFrame>(bad_nav).is_err(),
+        "empty url / null openNewTab must fail"
+    );
+
     let secret_text = LiveViewInputText::new("my-super-secret-passphrase").expect("valid text");
     let debug_out = format!("{secret_text:?}");
     assert!(

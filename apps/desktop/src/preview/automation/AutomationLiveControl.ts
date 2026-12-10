@@ -182,6 +182,7 @@ export interface AutomationLiveControlContext {
   readonly getSession: (runtimeTabId: string) => Promise<AutomationCdpSession | null>;
   readonly isDisposed: () => boolean;
   readonly emitState: (runtimeTabId: string, tab: LiveControlAgentTab, state: DesktopPreviewTabState) => void;
+  readonly validateNavigationUrl?: (url: string) => Promise<{ readonly normalized: string } | AutomationRefusal>;
 }
 
 interface HeldInputState {
@@ -484,6 +485,29 @@ export function createAutomationLiveControl(ctx: AutomationLiveControlContext) {
             await session.send("Page.reload", { ignoreCache: event.ignoreCache === true });
             return {};
         }
+      });
+    },
+
+    humanNavigate(
+      ref: AgentTabRef,
+      url: string,
+      options?: { readonly deadlineAt?: number },
+    ): Promise<HumanTakeControlResult | AutomationRefusal> {
+      return enqueueTab(ref.tabId, async () => {
+        const resolved = resolveOwnedTab(ref);
+        if ("kind" in resolved) return resolved;
+        const { tab, state } = resolved;
+        // Never hijack a tab currently controlled by the local desktop user.
+        if (state.controller === "human" || (tab.controller === "human" && tab.remoteHumanTakeover !== true)) {
+          return refusal("user_in_control", "The person at the desktop has control of this tab.");
+        }
+        if (ctx.validateNavigationUrl) {
+          const checked = await ctx.validateNavigationUrl(url);
+          if ("kind" in checked) return checked;
+        }
+        await ctx.tabs.navigate(ref.tabId, url, options?.deadlineAt);
+        const session = await ctx.getSession(ref.tabId).catch(() => null);
+        return session ? readViewportCssSize(session) : {};
       });
     },
   };

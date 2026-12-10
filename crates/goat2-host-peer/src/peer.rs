@@ -135,6 +135,11 @@ pub const MESH_CAP_UI_REMOTE_BROWSER_PREVIEW: &str = "ui_remote_panels.browser_p
 /// `live_view_input` over an active `/mesh/panel_stream` live-view subscription, with RAII
 /// disconnect/revocation release.
 pub const MESH_CAP_UI_REMOTE_LIVE_VIEW_CONTROL: &str = "ui_remote_panels.live_view_control/1";
+/// Peer serves paired-person `live_view_navigate` (open or navigate a remote browser tab) over
+/// an active `/mesh/panel_stream` browser live-view subscription. Older peers advertising only
+/// [MESH_CAP_UI_REMOTE_LIVE_VIEW_CONTROL] decode `ClientFrame` closed and would reject the new
+/// variant, so a host sends `live_view_navigate` only to peers advertising this capability.
+pub const MESH_CAP_UI_REMOTE_BROWSER_NAVIGATE: &str = "ui_remote_panels.browser_navigate/1";
 /// Peer takes a person's Add project from another machine's UI (lane RP, owner P0 2026-12-07):
 /// `browse_directory`, `open_project_folder` and `create_project` as `PeerRpcBody::UiProjects` on
 /// `/mesh/rpc`, run on this machine's own folders and projects. Needs [PeerCapability::ControlThreads].
@@ -396,6 +401,7 @@ pub const MESH_CAPABILITIES: &[&str] = &[
     MESH_CAP_UI_REMOTE_PREVIEW,
     MESH_CAP_UI_REMOTE_BROWSER_PREVIEW,
     MESH_CAP_UI_REMOTE_LIVE_VIEW_CONTROL,
+    MESH_CAP_UI_REMOTE_BROWSER_NAVIGATE,
     MESH_CAP_UI_REMOTE_ADD_PROJECT,
     MESH_CAP_UI_REMOTE_PROJECTS,
     MESH_CAP_UI_MCP_APPS,

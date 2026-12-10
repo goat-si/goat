@@ -132,7 +132,29 @@ impl MobileLiveView {
             ClientFrame::LiveViewTakeControl { .. }
             | ClientFrame::LiveViewReleaseControl { .. }
             | ClientFrame::LiveViewInput { .. } => self == Self::Full,
+            // Rule 6: paired phones never navigate browser live view by URL.
+            ClientFrame::LiveViewNavigate { .. } => false,
             _ => true,
+        }
+    }
+
+    /// Client-aware live-view admission: preserves paired-phone Rule 6 and view-only defaults,
+    /// while admitting owner `account_verified` hosted-web sessions for browser live control and
+    /// URL navigation (still subject to `live_access` and `orchestration:operate`).
+    pub fn admits_for_client(self, frame: &ClientFrame, account_verified: bool) -> bool {
+        if !account_verified {
+            return self.admits(frame);
+        }
+        match frame {
+            ClientFrame::LiveViewNavigate { .. } => self != Self::Off,
+            ClientFrame::LiveViewTakeControl { surface, .. }
+            | ClientFrame::LiveViewReleaseControl { surface, .. }
+            | ClientFrame::LiveViewInput { surface, .. } => {
+                self == Self::Full
+                    || (self == Self::BrowserView
+                        && *surface == goat2_contracts::PreviewFrameSurface::Browser)
+            }
+            _ => self.admits(frame),
         }
     }
 }
@@ -682,7 +704,10 @@ impl PhoneSession {
         let Some((_trust_level, scopes)) = client_session_grant(&self.phones, &self.client) else {
             return false;
         };
-        if !self.mobile_live_view.admits(frame) {
+        if !self
+            .mobile_live_view
+            .admits_for_client(frame, self.client.account_verified)
+        {
             return false;
         }
         phone_frame_allowed_for_scopes(frame, &scopes)
@@ -827,6 +852,12 @@ async fn phone_connection(
                 hello
                     .capabilities
                     .push(goat2_contracts::LIVE_ACCESS_CAPABILITY.to_owned());
+            }
+            if client.account_verified
+                && app.mobile_live_view == MobileLiveView::BrowserView
+                && !hello.capabilities.iter().any(|c| c == "live_view_control")
+            {
+                hello.capabilities.push("live_view_control".to_owned());
             }
             hello
         },
@@ -1460,7 +1491,8 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         // Allowed when GOAT2_MOBILE_LIVE_VIEW is enabled: paired-person live-view takeover & input
         | ClientFrame::LiveViewTakeControl { .. }
         | ClientFrame::LiveViewReleaseControl { .. }
-        | ClientFrame::LiveViewInput { .. } => PhoneFramePolicy::Scope("orchestration:operate"),
+        | ClientFrame::LiveViewInput { .. }
+        | ClientFrame::LiveViewNavigate { .. } => PhoneFramePolicy::Scope("orchestration:operate"),
 
         // Verdict 49: allowed on phone socket ONLY when toggling `enabled` and leaving every other
         // mutable field omitted. Destructure every field explicitly (no `..`) so any newly added
@@ -3576,6 +3608,34 @@ mod mobile_live_view_mode_tests {
                 .iter()
                 .all(|cap| !cap.contains("preview") && !cap.contains("live_view"))
         );
+
+        // Paired phones (account_verified=false) are ALWAYS refused live_view_navigate (Rule 6),
+        // even under MobileLiveView::Full.
+        let nav = frame(json!({
+            "type": "live_view_navigate",
+            "reqId": "r-nav",
+            "clientRequestId": "c-nav",
+            "threadId": "t-1",
+            "url": "https://example.com"
+        }));
+        let take_desktop = frame(json!({
+            "type": "live_view_take_control",
+            "reqId": "r-d",
+            "clientRequestId": "c-d",
+            "threadId": "t-1",
+            "surface": "desktop"
+        }));
+        assert!(!MobileLiveView::Full.admits(&nav));
+        assert!(!MobileLiveView::Full.admits_for_client(&nav, false));
+        assert!(!MobileLiveView::BrowserView.admits_for_client(&take, false));
+
+        // Account-verified hosted web under BrowserView is admitted for browser control & navigate,
+        // NOT desktop CUA, and Off still blocks everything.
+        assert!(MobileLiveView::BrowserView.admits_for_client(&nav, true));
+        assert!(MobileLiveView::BrowserView.admits_for_client(&take, true));
+        assert!(!MobileLiveView::BrowserView.admits_for_client(&take_desktop, true));
+        assert!(!MobileLiveView::Off.admits_for_client(&nav, true));
+        assert!(!MobileLiveView::Off.admits_for_client(&take, true));
     }
 
     #[test]

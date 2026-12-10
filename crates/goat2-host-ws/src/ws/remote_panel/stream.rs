@@ -19,9 +19,9 @@ use crate::api::{Reason, command_error};
 use crate::mcp::remote_dispatch::PeerDialer;
 use crate::remote_links::{HelloCheck, read_hello, ws_config};
 use crate::ws::peer::{
-    MESH_CAP_UI_REMOTE_BROWSER_PREVIEW, MESH_CAP_UI_REMOTE_LIVE_VIEW_CONTROL,
-    MESH_CAP_UI_REMOTE_PANELS, MESH_CAP_UI_REMOTE_PREVIEW, MESH_CAP_UI_REMOTE_VCS_STATUS,
-    PEER_PANEL_STREAM_PATH, PeerIo,
+    MESH_CAP_UI_REMOTE_BROWSER_NAVIGATE, MESH_CAP_UI_REMOTE_BROWSER_PREVIEW,
+    MESH_CAP_UI_REMOTE_LIVE_VIEW_CONTROL, MESH_CAP_UI_REMOTE_PANELS, MESH_CAP_UI_REMOTE_PREVIEW,
+    MESH_CAP_UI_REMOTE_VCS_STATUS, PEER_PANEL_STREAM_PATH, PeerIo,
 };
 use crate::ws::peer_open::{OpenRefusal, open_capable};
 use crate::ws::{Sub, Tx, WsHost, error, send};
@@ -714,6 +714,32 @@ pub(in crate::ws) fn handle_ui_frame(
                 surface,
                 tab_id,
                 event,
+            };
+            route_remote_live_view_control(conn, tx, &machine, req_id, key, peer_frame, false);
+            None
+        }
+        ClientFrame::LiveViewNavigate {
+            req_id,
+            client_request_id,
+            thread_id,
+            tab_id,
+            url,
+            open_new_tab,
+            ..
+        } => {
+            let key = (
+                machine.node_id.clone(),
+                thread_id.as_str().to_owned(),
+                PreviewFrameSurface::Browser,
+            );
+            let peer_frame = ClientFrame::LiveViewNavigate {
+                req_id: req_id.clone(),
+                client_request_id,
+                thread_id,
+                machine: None,
+                tab_id,
+                url,
+                open_new_tab,
             };
             route_remote_live_view_control(conn, tx, &machine, req_id, key, peer_frame, false);
             None

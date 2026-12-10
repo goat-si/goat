@@ -1768,6 +1768,16 @@ export const client_frame__live_view_input = {
   "type": "live_view_input"
 } satisfies ClientFrame;
 
+export const client_frame__live_view_navigate = {
+  "clientRequestId": "cr-nav-1",
+  "openNewTab": false,
+  "reqId": "req-nav-1",
+  "tabId": "tab-7",
+  "threadId": "t-1",
+  "type": "live_view_navigate",
+  "url": "https://example.com"
+} satisfies ClientFrame;
+
 export const client_frame__live_view_release_control = {
   "clientRequestId": "lvc-rel-1",
   "reqId": "req-rel-1",

@@ -478,3 +478,114 @@ test("R2-P1-1: end-to-end GuestInput + TabStore absorbs async remote CDP echoes 
   detachInput();
   ports.destroy();
 });
+
+test("human_navigate navigates in-place without releasing remote takeover or hijacking local desktop user", async () => {
+  const navigated: Array<{ tabId: string; url: string }> = [];
+  const states = new Map<string, DesktopPreviewTabState>();
+  const listeners = new Set<(id: string, state: DesktopPreviewTabState) => void>();
+  let activeRuntimeTabId = "";
+  const emit = (id: string, state: DesktopPreviewTabState) => {
+    states.set(id, state);
+    for (const l of listeners) l(id, state);
+  };
+  const ports = createAutomationPorts({
+    epoch: EPOCH,
+    tabs: {
+      state: (tabId) => states.get(tabId) ?? null,
+      subscribe: (listener) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+      navigate: async (tabId, url) => {
+        navigated.push({ tabId, url });
+      },
+      goBack: async () => undefined,
+      goForward: async () => undefined,
+      cdp: async () => ({
+        send: async (method: string) => {
+          if (method === "DOM.getDocument") return { root: { nodeId: 1 } };
+          if (method === "Page.getLayoutMetrics") {
+            return { cssVisualViewport: { clientWidth: 1280, clientHeight: 800 } };
+          }
+          return {};
+        },
+        onEvent: () => () => undefined,
+        onDetach: () => () => undefined,
+        devtoolsOpen: () => false,
+      }),
+      observeSources: async () => "unavailable",
+    },
+    renderer: {
+      open: ({ threadKey, tabId, url }) => {
+        const runtimeId = runtimeTabIdFor(threadKey, tabId)!;
+        activeRuntimeTabId = runtimeId;
+        emit(runtimeId, {
+          tabId: runtimeId,
+          webContentsId: 901,
+          controller: "agent",
+          navStatus: { kind: "Success", url, title: "Init" },
+          canGoBack: false,
+          canGoForward: false,
+          zoomFactor: 1,
+          pictureInPicture: false,
+          colorScheme: "system",
+          audioMuted: false,
+          audible: false,
+          capturing: false,
+          updatedAt: "2026-12-10T00:00:00.000Z",
+        });
+        return true;
+      },
+      close: () => true,
+    },
+  });
+  const port = ports.portFor(THREAD);
+  const openOutcome = await serveRequest(
+    port,
+    reqId(201),
+    { op: "open", url: "https://example.com" },
+    60_000,
+    () => 0,
+  );
+  assert.equal(openOutcome.kind, "ok");
+  const tabRef = openOutcome.tabRef!;
+
+  // Take remote human control, then call human_navigate -> navigates in-place while keeping control!
+  assert.equal(
+    (await serveRequest(port, reqId(202), { op: "human_take_control", tabRef }, 60_000, () => 0)).kind,
+    "ok",
+  );
+  const navOutcome = await serveRequest(
+    port,
+    reqId(203),
+    { op: "human_navigate", tabRef, url: "https://docs.rs/tokio" },
+    60_000,
+    () => 0,
+  );
+  assert.equal(navOutcome.kind, "ok");
+  assert.deepEqual(navigated, [{ tabId: activeRuntimeTabId, url: "https://docs.rs/tokio" }]);
+
+  // Remote takeover is still active: human_input still succeeds after human_navigate!
+  const reloadOutcome = await serveRequest(
+    port,
+    reqId(204),
+    { op: "human_input", tabRef, event: { type: "reload" } },
+    60_000,
+    () => 0,
+  );
+  assert.equal(reloadOutcome.kind, "ok");
+
+  // Local desktop user taking control blocks human_navigate fail-closed (never hijacks local user).
+  const current = states.get(activeRuntimeTabId)!;
+  emit(activeRuntimeTabId, { ...current, controller: "human" });
+  const bumpedRef = { ...tabRef, generation: tabRef.generation + 1 };
+  const refusedOutcome = await serveRequest(
+    port,
+    reqId(205),
+    { op: "human_navigate", tabRef: bumpedRef, url: "https://example.org" },
+    60_000,
+    () => 0,
+  );
+  assert.deepEqual(refusedOutcome, { kind: "refused", reason: "user_in_control" });
+  ports.destroy();
+});
