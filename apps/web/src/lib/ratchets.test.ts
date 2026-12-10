@@ -59,6 +59,7 @@ function emptyMeasured(): Record<RatchetId, RatchetFinding[]> {
     "web-v1-lift-outward-imports": [],
     "host-client-lines": [],
     "goat2-client-impure-imports": [],
+    "v1-seam-pkg-v1-imports": [],
   };
 }
 
