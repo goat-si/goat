@@ -34,6 +34,21 @@ import { useTerminalSummariesAcross } from "../terminal/useTerminalSummariesAcro
  * typed path), both already filled in, so Open terminal is one more tap. Terminals run inside a chat on the host, so the
  * terminal joins the machine's most recent chat in that folder, else its most recent chat, or creates an empty chat.
  */
+/**
+ * Runs Open terminal's chat creation and turns any failure into its message. Kept outside the component because React
+ * Compiler cannot lower a throw inside try/catch or a finally clause.
+ */
+async function settleChatCreation<T>(
+  create: () => Promise<T>,
+  fallbackMessage: string,
+): Promise<{ readonly ok: true; readonly value: T } | { readonly ok: false; readonly message: string }> {
+  try {
+    return { ok: true, value: await create() };
+  } catch (error) {
+    return { ok: false, message: error instanceof Error ? error.message : fallbackMessage };
+  }
+}
+
 export function NewChatOrTerminalSheet(props: { readonly onNewChat: () => void; readonly onClose: () => void }) {
   const gt = useSafeGT();
   const navigation = useNavigation();
@@ -236,20 +251,21 @@ export function NewChatOrTerminalSheet(props: { readonly onNewChat: () => void; 
                   creatingRef.current = true;
                   setCreating(true);
                   setCreationError(null);
-                  try {
+                  const created = await settleChatCreation(async () => {
                     const modelSelection = resolveNewTaskModelSelection({ draftSelection: null, projectDefaultSelection: null, stickySelection: null, modelOptions: buildModelOptions(serverConfig, null, undefined, null) });
                     if (modelSelection === null) throw new Error(gt("No models available"));
                     const result = await createThread({ environmentId: machineId as EnvironmentId, input: { threadId: ThreadId.make(uuidv4()), projectId: ProjectId.make(`goat2-folder:${targetCwd}`), title: gt("New chat"), modelSelection, runtimeMode: DEFAULT_RUNTIME_MODE, interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE, branch: null, worktreePath: null, creationSource: "mobile" } });
                     if (result._tag === "Failure") throw squashAtomCommandFailure(result);
                     if (!result.value.threadId) throw new Error(gt("An error occurred."));
-                    targetId = result.value.threadId;
-                  } catch (error) {
-                    setCreationError(error instanceof Error ? error.message : gt("An error occurred."));
+                    return result.value.threadId;
+                  }, gt("An error occurred."));
+                  creatingRef.current = false;
+                  setCreating(false);
+                  if (!created.ok) {
+                    setCreationError(created.message);
                     return;
-                  } finally {
-                    creatingRef.current = false;
-                    setCreating(false);
                   }
+                  targetId = created.value;
                 }
                 props.onClose();
                 openTerminalInThread(navigation as never, {

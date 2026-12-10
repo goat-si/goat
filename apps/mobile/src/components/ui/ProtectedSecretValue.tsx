@@ -1,4 +1,6 @@
 import { sanitizeAccessibleSecretLabel, shouldConcealFromAssistiveTree } from "@goat2/client";
+import * as Clipboard from "expo-clipboard";
+import * as Haptics from "expo-haptics";
 import { useEffect, useRef, useState } from "react";
 import { Platform, Pressable, View } from "react-native";
 
@@ -25,6 +27,14 @@ export interface ProtectedSecretValueProps {
  * - Raw secret text stays concealed from passive assistive-tree readers (`accessibilityElementsHidden`
  *   and `importantForAccessibility="no-hide-descendants"`), never interpolated into labels.
  */
+/** Resolves whether the clipboard took the value; an unavailable or refused clipboard is `false`. */
+function writeSecretToClipboard(value: string): Promise<boolean> {
+  return Clipboard.setStringAsync(value).then(
+    () => true,
+    () => false,
+  );
+}
+
 export function ProtectedSecretValue(props: ProtectedSecretValueProps) {
   const gt = useSafeGT();
   const active = props.editable !== false && props.value.length > 0;
@@ -36,8 +46,6 @@ export function ProtectedSecretValue(props: ProtectedSecretValueProps) {
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const copyInFlightRef = useRef(false);
   const mountedRef = useRef(true);
-  const liveStateRef = useRef({ active, armed: revealMeta.armed, value: props.value });
-  liveStateRef.current = { active, armed: revealMeta.armed, value: props.value };
 
   useEffect(() => {
     mountedRef.current = true;
@@ -51,21 +59,15 @@ export function ProtectedSecretValue(props: ProtectedSecretValueProps) {
   const concealFromAx = shouldConcealFromAssistiveTree(revealed, props.value.length > 0);
   const copyDisabled = !active || !revealMeta.armed;
 
-  const handleCopy = async () => {
-    if (copyDisabled || copyInFlightRef.current) return;
+  const handleCopy = () => {
+    // The write starts in this press, with this render's armed state and value; nothing awaits before it.
+    if (copyDisabled || copyInFlightRef.current || !mountedRef.current) return;
     const snapshot = props.value;
     copyInFlightRef.current = true;
-    try {
-      const [Clipboard, Haptics] = await Promise.all([
-        import("expo-clipboard"),
-        import("expo-haptics"),
-      ]);
-      const current = liveStateRef.current;
-      if (!mountedRef.current || !current.active || !current.armed || current.value !== snapshot) {
-        return;
-      }
-      await Clipboard.setStringAsync(snapshot);
-      if (!mountedRef.current) return;
+    // A promise chain rather than try/finally: React Compiler cannot lower a finally clause.
+    void writeSecretToClipboard(snapshot).then((written) => {
+      copyInFlightRef.current = false;
+      if (!written || !mountedRef.current) return;
       void Haptics.selectionAsync().catch(() => {});
       setCopied(true);
       if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
@@ -73,11 +75,7 @@ export function ProtectedSecretValue(props: ProtectedSecretValueProps) {
         if (mountedRef.current) setCopied(false);
         copyTimerRef.current = null;
       }, COPY_FEEDBACK_MS);
-    } catch {
-      // Clipboard write unavailable or refused.
-    } finally {
-      copyInFlightRef.current = false;
-    }
+    });
   };
 
   return (
@@ -114,7 +112,7 @@ export function ProtectedSecretValue(props: ProtectedSecretValueProps) {
         />
         {props.allowCopy ? (
           <Pressable
-            onPress={() => void handleCopy()}
+            onPress={handleCopy}
             disabled={copyDisabled}
             hitSlop={6}
             accessibilityRole="button"

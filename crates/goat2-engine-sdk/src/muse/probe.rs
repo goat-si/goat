@@ -22,23 +22,14 @@ pub(crate) async fn probe(launch: &MuseLaunch) -> ProviderProbeResult {
         cli: None,
         binary_path: None,
         status: ServerProviderState::Error,
-        auth: ServerProviderAuth {
-            status: ServerProviderAuthStatus::Unknown,
-            auth_type: None,
-            label: None,
-            email: None,
-            action: None,
-            can_logout: None,
-            subscription_sharing: None,
-            profile_id: None,
-            workspace_id: None,
-            endpoint: None,
-        },
+        auth: ServerProviderAuth::with_status(ServerProviderAuthStatus::Unknown),
         models: Vec::new(),
         slash_commands: None,
         skills: None,
         checked_at: goat2_engine_api::now_rfc3339(),
         message: None,
+        catalog_freshness: None,
+        catalog_fetched_at: None,
     };
     let mut child = match ChildProcess::spawn(&launch.command(None, &["--version"])) {
         Ok(child) => child,
@@ -297,7 +288,7 @@ fn models(catalog: &Value) -> Option<Vec<ServerProviderModel>> {
             supports_text_generation: None,
             capabilities: Some(ModelCapabilities {
                 option_descriptors: Some(descriptors),
-                video_input: None,
+                ..ModelCapabilities::default()
             }),
         });
     }
