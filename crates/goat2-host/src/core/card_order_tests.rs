@@ -166,8 +166,10 @@ fn retitle(title: String) -> Vec<LogEvent> {
 type Ws =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
-/// The next frame other than the host's heartbeat: each ping is answered and skipped
-/// ([crate::ws::test_ping]) and counted in `pings`.
+/// The next frame other than the host's heartbeat and connection state: each ping is answered and
+/// skipped ([crate::ws::test_ping]) and counted in `pings`. A local UI connection also gets the
+/// host's `computer_use_state` from a task spawned at connect, which a loaded machine can run
+/// after `subscribe_cards` has answered; it carries no card, so it is skipped too.
 async fn next_json(ws: &mut Ws, pings: &mut usize) -> Value {
     loop {
         let msg = tokio::time::timeout(Duration::from_secs(10), ws.next())
@@ -179,6 +181,9 @@ async fn next_json(ws: &mut Ws, pings: &mut usize) -> Value {
             let frame: Value = serde_json::from_str(&text).unwrap();
             if crate::ws::test_ping::answered_ping(ws, &frame).await {
                 *pings += 1;
+                continue;
+            }
+            if frame["type"] == "computer_use_state" {
                 continue;
             }
             return frame;

@@ -137,6 +137,8 @@ impl std::fmt::Debug for BrowserProcess {
 fn new_profile_dir() -> std::io::Result<PathBuf> {
     use rand::RngCore;
     let dir = std::env::temp_dir().join(format!("goat2-cdp-{:016x}", rand::rng().next_u64()));
+    // Only Unix narrows the mode; elsewhere the builder is used as made.
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
     {
