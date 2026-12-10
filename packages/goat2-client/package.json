@@ -195,6 +195,22 @@
     "./memory-browsing": {
       "types": "./src/shared/memoryBrowsing.ts",
       "import": "./src/shared/memoryBrowsing.ts"
+    },
+    "./search-ranking": {
+      "types": "./src/shared/searchRanking.ts",
+      "import": "./src/shared/searchRanking.ts"
+    },
+    "./model-search": {
+      "types": "./src/shared/modelSearch.ts",
+      "import": "./src/shared/modelSearch.ts"
+    },
+    "./composer-model-mentions": {
+      "types": "./src/shared/composerModelMentions.ts",
+      "import": "./src/shared/composerModelMentions.ts"
+    },
+    "./provider-instance-ids": {
+      "types": "./src/shared/providerInstanceIds.ts",
+      "import": "./src/shared/providerInstanceIds.ts"
     }
   },
   "scripts": {

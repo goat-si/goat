@@ -1,0 +1,3 @@
+# Cut 3D: pure model and composer helpers moved to @goat2/client.
+adapted:packages/shared/src/searchRanking.ts 72488bbcdaa5c952ea2769b5b8d4ae1461d45663e148b281951731eca4f3cff1
+adapted:packages/client-runtime/src/providerInstanceIds.ts 36d8f95707490a7acb70df6316ee5960b89136bb6ea4f8f6dadeb3707c8a1571

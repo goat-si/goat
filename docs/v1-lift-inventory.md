@@ -4986,6 +4986,7 @@ Lifted files: 1541. Bridges: 231. Externals: 69.
 | packages/client-runtime/src/operations/projects.ts | ../state/models.ts | LIFT | packages/client-runtime/src/state/models.ts |
 | packages/client-runtime/src/operations/projects.ts | ../sourceControlClients.ts | LIFT | packages/client-runtime/src/sourceControlClients.ts |
 | packages/client-runtime/src/operations/projects.ts | ../sourceControlClients.ts | LIFT | packages/client-runtime/src/sourceControlClients.ts |
+| packages/client-runtime/src/providerInstanceIds.ts | @goat2/client/provider-instance-ids | EXTERNAL | @goat2/client |
 | packages/client-runtime/src/providerUpdateRequiredModels.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
 | packages/client-runtime/src/providerUpdateRequiredModels.ts | @goat/shared/semver | LIFT | packages/shared/src/semver.ts |
 | packages/client-runtime/src/providerWorkspaceRefreshKey.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
@@ -7023,6 +7024,7 @@ Lifted files: 1541. Bridges: 231. Externals: 69.
 | packages/shared/src/schemaJson.ts | effect/SchemaGetter | EXTERNAL | effect |
 | packages/shared/src/schemaJson.ts | effect/SchemaIssue | EXTERNAL | effect |
 | packages/shared/src/schemaJson.ts | effect/SchemaTransformation | EXTERNAL | effect |
+| packages/shared/src/searchRanking.ts | @goat2/client/search-ranking | EXTERNAL | @goat2/client |
 | packages/shared/src/serverSettings.ts | ./sourceControlHostSettings.ts | LIFT | packages/shared/src/sourceControlHostSettings.ts |
 | packages/shared/src/serverSettings.ts | @goat/contracts/settings | LIFT | packages/contracts/src/settings.ts |
 | packages/shared/src/serverSettings.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |

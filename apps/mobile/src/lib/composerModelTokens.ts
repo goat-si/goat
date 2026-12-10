@@ -1,7 +1,7 @@
 import {
   collectComposerModelMentions,
   type ComposerModelMentionOccurrence,
-} from "@goat/client-runtime/composer-model-mentions";
+} from "@goat2/client/composer-model-mentions";
 
 export function collectComposerModelTokens(
   text: string,
