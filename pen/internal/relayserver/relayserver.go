@@ -170,6 +170,9 @@ type Server struct {
 	// RequireEntitlement refuses uplinks without a verified relay-allowed entitlement
 	// (anonymous zero-relay gate). Also active whenever Entitlements != nil && !AllowAnonymousUplink.
 	RequireEntitlement bool
+	// NoAuthRefresh turns the in-band entitlement renewal off (authrefresh.go): the relay then neither advertises
+	// AuthRefreshCap nor takes a renewal, as a relay from before contract v1.21 (tests of the node's fallback).
+	NoAuthRefresh bool
 	// AllowAnonymousUplink, when true with Entitlements != nil (and RequireEntitlement == false),
 	// permits uplinks without an entitlement to fall back to per-nodeID billing.
 	AllowAnonymousUplink bool
@@ -945,6 +948,12 @@ func (s *Server) entitlementNow() time.Time {
 }
 
 func (s *Server) verifyEntitlementToken(r *http.Request, token string) (*Entitlement, error) {
+	return s.verifyEntitlementTokenFor(token, s.requestOrigin(r))
+}
+
+// verifyEntitlementTokenFor verifies token as presented on a socket whose request origin is origin (the audience an
+// aud claim must name).
+func (s *Server) verifyEntitlementTokenFor(token, origin string) (*Entitlement, error) {
 	if s.Entitlements == nil {
 		return nil, ErrEntitlementUntrusted
 	}
@@ -963,7 +972,7 @@ func (s *Server) verifyEntitlementToken(r *http.Request, token string) (*Entitle
 	// If the token carries an audience claim and the verifier did not already enforce a fixed
 	// ExpectedAudience, bind aud against the relay's origin.
 	if ent.Audience != "" && s.Entitlements.ExpectedAudience == "" {
-		if origin := s.requestOrigin(r); origin != "" && ent.Audience != origin {
+		if origin != "" && ent.Audience != origin {
 			return nil, ErrEntitlementAudience
 		}
 	}
@@ -1022,17 +1031,24 @@ func (s *Server) verifyUplinkEntitlement(r *http.Request, nodeID string) (*Entit
 	if !ent.CanRelay() {
 		return nil, http.StatusForbidden, 0, "relay disabled for entitlement"
 	}
-	if s.multiTenantEntitlement() {
-		if !ent.HasUplinkScope() {
+	if !s.uplinkScopeOK(ent) {
+		if s.multiTenantEntitlement() {
 			return nil, 0, wire.CodeRelayAuth, "entitlement uplink scope required"
 		}
-	} else if !ent.AllowsScope("relay", "uplink", "relay:uplink") {
 		return nil, http.StatusForbidden, 0, "entitlement scope denied"
 	}
 	if ent.NodeID == "" || ent.NodeID != nodeID {
 		return nil, http.StatusForbidden, 0, "entitlement node mismatch"
 	}
 	return ent, 0, 0, ""
+}
+
+// uplinkScopeOK reports whether ent's scopes let it hold an uplink.
+func (s *Server) uplinkScopeOK(ent *Entitlement) bool {
+	if s.multiTenantEntitlement() {
+		return ent.HasUplinkScope()
+	}
+	return ent.AllowsScope("relay", "uplink", "relay:uplink")
 }
 
 // RevokeEntitlement records jti in the server's EntitlementVerifier (when configured) and
@@ -1288,6 +1304,10 @@ type sock struct {
 	idle        *time.Timer
 	entExpiry   *time.Timer
 	jwtExpiry   *time.Timer
+	// entGen counts the entitlements an uplink ran on (an in-band renewal adds one); an expiry timer acts only for
+	// the generation it was armed for. lastAuthRefresh is when the uplink last asked for a renewal. rm.mu guards both.
+	entGen          uint64
+	lastAuthRefresh time.Time
 	// uplink
 	authed    bool
 	origin    string
@@ -1517,10 +1537,12 @@ func (rm *room) armEntitlementExpiry(k *sock) bool {
 		rm.fail(k, wire.CodeRelayAuth)
 		return false
 	}
+	gen := k.entGen
 	k.entExpiry = time.AfterFunc(rem, func() {
 		rm.mu.Lock()
 		defer rm.mu.Unlock()
-		if !k.closed {
+		// A renewal that replaced the entitlement meanwhile armed its own timer: this one may have fired already.
+		if !k.closed && k.entGen == gen {
 			rm.fail(k, wire.CodeRelayAuth)
 		}
 	})
@@ -1757,12 +1779,19 @@ func (rm *room) authenticate(k *sock, answer []byte) {
 	if f := rm.srv.Hooks.OnUplink; f != nil {
 		f(rm.nodeID)
 	}
+	if rm.srv.authRefreshOffered(k) {
+		k.out.text(AuthRefreshCap)
+	}
 }
 
 func (rm *room) onText(k *sock, text string) {
 	if text == "ping" {
 		k.idle.Reset(rm.srv.Limits.IdleTimeout)
 		k.out.text("pong")
+		return
+	}
+	if strings.HasPrefix(text, authRefreshPrefix) && k.role == roleNode && k.authed && rm.srv.authRefreshOffered(k) {
+		rm.renewUplinkAuth(k, text)
 		return
 	}
 	if !strings.HasPrefix(text, "a:") {

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -74,6 +75,8 @@ type Uplink struct {
 	kick chan struct{}
 	mu   sync.Mutex
 	drop context.CancelFunc
+	// cur is the authenticated socket's demuxer while one is up (RefreshAuth); mu guards it.
+	cur *mux
 }
 
 // NewUplinkInto builds an uplink whose sessions arrive on accept (shared by several uplinks).
@@ -273,7 +276,17 @@ func (u *Uplink) runOnce(ctx context.Context) error {
 	})
 	defer deadline.Stop()
 	m := &mux{ws: ws, ctx: lctx, sessions: map[uint32]*muxConn{}, heard: func() { deadline.Reset(2 * every) },
-		relay: u.RelayURL, onPong: u.OnPong}
+		relay: u.RelayURL, onPong: u.OnPong, authWait: map[string]chan string{}}
+	u.mu.Lock()
+	u.cur = m
+	u.mu.Unlock()
+	defer func() {
+		u.mu.Lock()
+		if u.cur == m {
+			u.cur = nil
+		}
+		u.mu.Unlock()
+	}()
 	if u.OnState != nil {
 		u.OnState(true)
 		defer u.OnState(false)
@@ -311,6 +324,12 @@ type mux struct {
 	relay  string
 	onPong func(time.Duration)
 	pingAt atomic.Int64
+
+	// authCap is set once the relay offered in-band entitlement renewal (wire.AuthRefreshCap); authSeq numbers the
+	// renewals and authWait holds each one's waiter by sequence number (under mu).
+	authCap  atomic.Bool
+	authSeq  atomic.Uint64
+	authWait map[string]chan string
 
 	mu       sync.Mutex
 	sessions map[uint32]*muxConn
@@ -351,10 +370,16 @@ func (m *mux) readLoop(accept chan Conn, received int) error {
 		}
 		m.heard()
 		if typ != websocket.MessageBinary {
-			if string(p) == "pong" && m.onPong != nil {
+			text := string(p)
+			switch {
+			case text == "pong" && m.onPong != nil:
 				if at := m.pingAt.Swap(0); at != 0 {
 					m.onPong(time.Since(time.Unix(0, at)))
 				}
+			case text == wire.AuthRefreshCap:
+				m.authCap.Store(true)
+			case strings.HasPrefix(text, wire.AuthRefreshOK), strings.HasPrefix(text, wire.AuthRefreshNo):
+				m.authReply(text)
 			}
 			continue
 		}
@@ -478,4 +503,73 @@ func (c *muxConn) Close(code uint16) error {
 	c.m.mu.Unlock()
 	c.in.drop(ErrClosed)
 	return c.m.write(wire.CloseFrame(c.sid, code))
+}
+
+// ErrAuthRefreshUnsupported is RefreshAuth's answer when no socket is up or its relay offered no in-band renewal (a
+// relay from before contract v1.21): the caller renews by replacing the socket instead.
+var ErrAuthRefreshUnsupported = errors.New("relay: no in-band entitlement renewal on this uplink")
+
+// AuthRefreshOffered reports whether the uplink's current socket may renew its entitlement in band.
+func (u *Uplink) AuthRefreshOffered() bool {
+	u.mu.Lock()
+	m := u.cur
+	u.mu.Unlock()
+	return m != nil && m.authCap.Load()
+}
+
+// RefreshAuth hands the relay a renewed entitlement token on the live socket (contract "Relay entitlement", v1.21):
+// nil once the relay took it, so the socket, and every session it carries, outlives the token it dialed with. A relay
+// that refuses the token answers why, and the socket keeps running on its current token. Later dials send whatever
+// Entitlement returns, as before.
+func (u *Uplink) RefreshAuth(ctx context.Context, token string) error {
+	token = strings.TrimSpace(token)
+	if token == "" || strings.ContainsAny(token, "\r\n:") {
+		return errors.New("relay: not an entitlement token")
+	}
+	u.mu.Lock()
+	m := u.cur
+	u.mu.Unlock()
+	if m == nil || !m.authCap.Load() {
+		return ErrAuthRefreshUnsupported
+	}
+	seq := strconv.FormatUint(m.authSeq.Add(1), 10)
+	reply := make(chan string, 1)
+	m.mu.Lock()
+	m.authWait[seq] = reply
+	m.mu.Unlock()
+	defer func() {
+		m.mu.Lock()
+		delete(m.authWait, seq)
+		m.mu.Unlock()
+	}()
+	if err := m.ws.Write(m.ctx, websocket.MessageText, []byte(wire.AuthRefreshPrefix+seq+":"+token)); err != nil {
+		return fmt.Errorf("relay: entitlement renewal: %w", err)
+	}
+	select {
+	case text := <-reply:
+		if strings.HasPrefix(text, wire.AuthRefreshOK) {
+			return nil
+		}
+		_, reason, _ := strings.Cut(strings.TrimPrefix(text, wire.AuthRefreshNo), ":")
+		return fmt.Errorf("relay refused the renewed entitlement: %s", printableReason(reason))
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-m.ctx.Done():
+		return ErrAuthRefreshUnsupported
+	}
+}
+
+// authReply hands an auth-ok or auth-no to the renewal waiting for its sequence number.
+func (m *mux) authReply(text string) {
+	rest := strings.TrimPrefix(strings.TrimPrefix(text, wire.AuthRefreshOK), wire.AuthRefreshNo)
+	seq, _, _ := strings.Cut(rest, ":")
+	m.mu.Lock()
+	ch := m.authWait[seq]
+	m.mu.Unlock()
+	if ch != nil {
+		select {
+		case ch <- text:
+		default:
+		}
+	}
 }

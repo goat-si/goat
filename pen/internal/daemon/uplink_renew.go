@@ -3,8 +3,11 @@ package daemon
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"slices"
 	"time"
+
+	"github.com/goat-si/goat/apps/pen/internal/relay"
 )
 
 // Uplink renewal after a routine entitlement refresh.
@@ -82,7 +85,8 @@ func (d *Daemon) renewUplinksRun(run, ctx context.Context) {
 	if ctx.Err() != nil {
 		return
 	}
-	want := tokenDigest(d.entitlementToken())
+	tok := d.entitlementToken()
+	want := tokenDigest(tok)
 	d.upMu.Lock()
 	if d.halted != "" {
 		d.upMu.Unlock()
@@ -104,6 +108,11 @@ func (d *Daemon) renewUplinksRun(run, ctx context.Context) {
 		if sl.get() != "up" || sl.dialedDigest() == want {
 			continue
 		}
+		// A relay that takes in-band renewals (contract v1.21) gets the token on the live socket: no new socket, and
+		// the sessions the uplink carries go on. Others, and a renewal the relay refuses, replace the socket.
+		if d.renewInBand(ctx, sl, tok, want) {
+			continue
+		}
 		if renewed > 0 {
 			t := time.NewTimer(d.uplinkRenewGap())
 			select {
@@ -117,6 +126,27 @@ func (d *Daemon) renewUplinksRun(run, ctx context.Context) {
 			renewed++
 		}
 	}
+}
+
+// inBandRenewTimeout bounds the wait for a relay's answer to an in-band renewal.
+const inBandRenewTimeout = 10 * time.Second
+
+// renewInBand hands sl's relay tok on its live socket; true once the relay took it.
+func (d *Daemon) renewInBand(ctx context.Context, sl *uplinkSlot, tok string, want [32]byte) bool {
+	if !sl.up.AuthRefreshOffered() {
+		return false
+	}
+	rctx, cancel := context.WithTimeout(ctx, inBandRenewTimeout)
+	defer cancel()
+	if err := sl.up.RefreshAuth(rctx, tok); err != nil {
+		if !errors.Is(err, relay.ErrAuthRefreshUnsupported) && ctx.Err() == nil {
+			d.opt.Logf("%s: in-band entitlement renewal failed (%v); renewing the uplink socket", sl.url, err)
+		}
+		return false
+	}
+	sl.setDialed(want)
+	d.opt.Logf("%s: uplink renewed in band with the refreshed entitlement", sl.url)
+	return true
 }
 
 // renewSlot replaces old with a fresh uplink to the same relay once the relay took the fresh one; false when old is

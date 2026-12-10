@@ -31,7 +31,88 @@ func entitledRelay(t *testing.T, pub ed25519.PublicKey) *relaytest.Server {
 	return rs
 }
 
+// legacyRelay is entitledRelay as a relay from before contract v1.21: it takes no in-band renewal, so the node
+// renews by replacing the uplink socket.
+func legacyRelay(t *testing.T, pub ed25519.PublicKey) *relaytest.Server {
+	t.Helper()
+	rs := relaytest.NewUnstarted()
+	rs.Relay.Entitlements = &relayserver.EntitlementVerifier{
+		ExpectedRoom: "mesh_rotate",
+		Keys:         map[string]ed25519.PublicKey{"k1": pub},
+		Issuer:       "https://auth.example",
+	}
+	rs.Relay.RequireEntitlement = true
+	rs.Relay.NoAuthRefresh = true
+	rs.Start()
+	t.Cleanup(rs.Close)
+	return rs
+}
+
+// uplinksOfferAuthRefresh reports whether every uplink's relay offered in-band renewal.
+func (d *Daemon) uplinksOfferAuthRefresh() bool {
+	d.upMu.Lock()
+	defer d.upMu.Unlock()
+	for _, sl := range d.slots {
+		if !sl.up.AuthRefreshOffered() {
+			return false
+		}
+	}
+	return len(d.slots) > 0
+}
+
+// On relays that take in-band renewals, an allowed -> allowed refresh renews every uplink on its live socket: no
+// relay sees a new uplink (so none replaces the old one and ends its sessions), and each runs on the new token.
+func TestAllowedEntitlementRefreshRenewsUplinksInBandWithoutNewSockets(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	pub, priv := genEntKey(t)
+	rs1, rs2 := entitledRelay(t, pub), entitledRelay(t, pub)
+	st := shortDir(t)
+	id := identity(t, st, rs1.URL, "hub")
+	if err := st.SaveConfig(state.Config{Relays: []string{rs1.URL, rs2.URL}, Name: "hub"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mesh.Found(st, id, "hub", 1); err != nil {
+		t.Fatal(err)
+	}
+	tokA := rotateToken(t, priv, id.NodeID(), "jti_inband_a")
+	tokB := rotateTokenUntil(t, priv, id.NodeID(), "jti_inband_b", time.Now().Add(55*time.Minute))
+	n := startDaemonNoWait(t, ctx, Options{Store: st, ZeroRelayAnonymous: true, UplinkRenewGap: 50 * time.Millisecond})
+	n.d.SetLocalAccountState(&LocalAccountState{AccountID: "acct_rotate_01", EntitlementRaw: []byte(tokA)})
+	for _, rs := range []*relaytest.Server{rs1, rs2} {
+		if err := rs.WaitOnline(ctx, n.d.NodeID()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waitCondition(t, 5*time.Second, n.d.uplinksOfferAuthRefresh)
+	rs1.DrainUplinks(n.d.NodeID())
+	rs2.DrainUplinks(n.d.NodeID())
+
+	if !n.d.applyRefreshedEntitlement("acct_rotate_01", "https://auth.example", tokB) {
+		t.Fatal("refresh refused")
+	}
+	waitCondition(t, 5*time.Second, func() bool { return n.d.uplinksRenewedTo(tokB) })
+	for i, rs := range []*relaytest.Server{rs1, rs2} {
+		if got := rs.UplinkSockets(n.d.NodeID()); got != 1 {
+			t.Fatalf("relay %d holds %d uplink sockets, want the one renewed in place", i+1, got)
+		}
+		short, stop := context.WithTimeout(ctx, 300*time.Millisecond)
+		err := rs.NextUplink(short, n.d.NodeID())
+		stop()
+		if err == nil {
+			t.Fatalf("relay %d saw a new uplink authenticate: the refresh replaced the socket", i+1)
+		}
+	}
+}
+
 func rotateToken(t *testing.T, priv ed25519.PrivateKey, nodeID, jti string) string {
+	t.Helper()
+	return rotateTokenUntil(t, priv, nodeID, jti, time.Now().Add(30*time.Minute))
+}
+
+// rotateTokenUntil is rotateToken expiring at exp.
+func rotateTokenUntil(t *testing.T, priv ed25519.PrivateKey, nodeID, jti string, exp time.Time) string {
 	t.Helper()
 	tok, err := relayserver.SignEntitlement(priv, "k1", relayserver.Entitlement{
 		Room:         "mesh_rotate",
@@ -42,7 +123,7 @@ func rotateToken(t *testing.T, priv ed25519.PrivateKey, nodeID, jti string) stri
 		Tier:         "pro",
 		RelayAllowed: true,
 		IssuedAt:     time.Now().Unix(),
-		ExpiresAt:    time.Now().Add(30 * time.Minute).Unix(),
+		ExpiresAt:    exp.Unix(),
 		Issuer:       "https://auth.example",
 	})
 	if err != nil {
@@ -59,7 +140,7 @@ func TestAllowedEntitlementRefreshRenewsUplinksOneRelayAtATimeWithoutGoingOfflin
 	defer cancel()
 
 	pub, priv := genEntKey(t)
-	rs1, rs2 := entitledRelay(t, pub), entitledRelay(t, pub)
+	rs1, rs2 := legacyRelay(t, pub), legacyRelay(t, pub)
 
 	st := shortDir(t)
 	id := identity(t, st, rs1.URL, "hub")
@@ -176,7 +257,7 @@ func TestAnEntitlementRefreshDuringARenewalSupersedesItWithoutTakingARelayOfflin
 	defer cancel()
 
 	pub, priv := genEntKey(t)
-	rs1, rs2 := entitledRelay(t, pub), entitledRelay(t, pub)
+	rs1, rs2 := legacyRelay(t, pub), legacyRelay(t, pub)
 	st := shortDir(t)
 	id := identity(t, st, rs1.URL, "hub")
 	if err := st.SaveConfig(state.Config{Relays: []string{rs1.URL, rs2.URL}, Name: "hub"}); err != nil {
@@ -264,7 +345,7 @@ func TestARenewalUplinkTheRelayTakesAfterItWasGivenUpDoesNotStrandTheRelay(t *te
 	defer cancel()
 
 	pub, priv := genEntKey(t)
-	rs1 := entitledRelay(t, pub)
+	rs1 := legacyRelay(t, pub)
 	st := shortDir(t)
 	id := identity(t, st, rs1.URL, "hub")
 	if _, err := mesh.Found(st, id, "hub", 1); err != nil {
