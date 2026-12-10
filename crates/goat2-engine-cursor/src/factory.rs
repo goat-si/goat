@@ -11,7 +11,11 @@ use goat2_engine_api::{
     ProviderTarget, SendGate, SessionSpec, TerminalLaunch, TextGenerationRequest,
     WorkspaceProbeResult,
 };
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    sync::{Arc, OnceLock},
+    time::Duration,
+};
 use tokio::sync::mpsc;
 
 pub struct CursorFactory {
@@ -19,14 +23,29 @@ pub struct CursorFactory {
     auth: crate::auth::CursorAuth,
     /// The program for instances whose launch names none (`GOAT2_CURSOR_BIN`).
     binary: Option<PathBuf>,
+    /// The host's data dir (GOAT's stored Cursor browser sign-ins), shared with the flavor.
+    data_dir: Arc<OnceLock<PathBuf>>,
 }
 impl CursorFactory {
     pub fn new(binary: Option<PathBuf>) -> Self {
+        let flavor = crate::flavor::Cursor::new(binary.clone());
+        let data_dir = Arc::clone(&flavor.data_dir);
         Self {
-            inner: AcpEngineFactory::new(Arc::new(crate::flavor::Cursor::new(binary.clone()))),
+            inner: AcpEngineFactory::new(Arc::new(flavor)),
             auth: crate::auth::CursorAuth::new(),
             binary,
+            data_dir,
         }
+    }
+    /// The host's private data dir, where the engine helper kept GOAT's Cursor browser sign-ins
+    /// (`provider-auth/<instance>/cursor.json`), so they keep working on this driver
+    /// (crate::stored_sign_in). Set once; a second call is ignored.
+    pub fn with_data_dir(self, data_dir: PathBuf) -> Self {
+        let _ = self.data_dir.set(data_dir);
+        self
+    }
+    fn data_dir(&self) -> Option<&Path> {
+        self.data_dir.get().map(PathBuf::as_path)
     }
     /// `target` with the factory's program filled in where its launch names none, so the CLI
     /// commands the factory runs itself (probe, sign-in) use the same program as sessions.
@@ -106,7 +125,7 @@ impl EngineFactory for CursorFactory {
         &self,
         target: &ProviderTarget,
     ) -> Result<ProviderProbeResult, EngineError> {
-        Ok(crate::probe::probe(&self.effective(target)).await)
+        Ok(crate::probe::probe_with(&self.effective(target), self.data_dir()).await)
     }
     async fn probe_instance_with(
         &self,
@@ -127,7 +146,13 @@ impl EngineFactory for CursorFactory {
         } else if probe.status == ServerProviderState::Error {
             ProbeUsageUpdate::Unchanged
         } else {
-            crate::usage::read_usage_limits(target, &probe.checked_at, Duration::from_secs(6)).await
+            crate::usage::read_usage_limits_with(
+                target,
+                self.data_dir(),
+                &probe.checked_at,
+                Duration::from_secs(6),
+            )
+            .await
         };
         Ok(ProbeOutcome { probe, usage })
     }
@@ -192,7 +217,9 @@ impl EngineFactory for CursorFactory {
         self.auth.cancel(&self.effective(target), flow_id).await
     }
     async fn auth_logout(&self, target: &ProviderTarget) -> Result<ProviderAuthState, EngineError> {
-        self.auth.logout(&self.effective(target)).await
+        self.auth
+            .logout_with(&self.effective(target), self.data_dir())
+            .await
     }
 }
 

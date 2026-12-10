@@ -181,7 +181,9 @@ fn main() -> io::Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let scenario = std::env::var("FAKE_CURSOR_SCENARIO").unwrap_or_default();
     let grok = std::env::var("FAKE_CURSOR_IDENTITY").is_ok_and(|v| v == "grok");
-    log(&json!({"argv": args, "configDir": std::env::var("CURSOR_CONFIG_DIR").ok()}))?;
+    log(
+        &json!({"argv": args, "configDir": std::env::var("CURSOR_CONFIG_DIR").ok(), "apiKey": std::env::var("CURSOR_API_KEY").ok()}),
+    )?;
     if args == ["--mcp-bridge"] {
         let (Some(endpoint), Some(authorization)) = (
             env("GOAT_ACP_MCP_ENDPOINT"),

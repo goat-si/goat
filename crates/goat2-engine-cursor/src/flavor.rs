@@ -8,11 +8,15 @@ use goat2_engine_acp::{
 };
 use goat2_engine_api::{EngineError, SessionSpec};
 use serde_json::{Map, Value, json};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
 
 #[derive(Debug, Default)]
 pub struct Cursor {
     pub binary_path: Option<PathBuf>,
+    /// The host's data dir, where GOAT's stored Cursor browser sign-ins live
+    /// (crate::stored_sign_in), shared with the factory that sets it.
+    pub data_dir: Arc<OnceLock<PathBuf>>,
     /// The session's todo list (one flavor per session: [AcpFlavor::with_target]).
     pub todos: crate::ext::Todos,
 }
@@ -23,6 +27,9 @@ impl Cursor {
             binary_path,
             ..Self::default()
         }
+    }
+    fn data_dir(&self) -> Option<&Path> {
+        self.data_dir.get().map(PathBuf::as_path)
     }
 }
 
@@ -72,6 +79,19 @@ impl AcpFlavor for Cursor {
             let isolated = self.launch(spec)?;
             command.env.retain(|(name, _)| name != "CURSOR_CONFIG_DIR");
             command.env.extend(isolated.env);
+        }
+        // The instance's Cursor credential (crate::stored_sign_in): the host's key or token stay
+        // behind for another backend, and GOAT's stored browser sign-in serves an instance without a
+        // key, set after the instance's own environment.
+        if let Some(target) = spec.instance.as_ref() {
+            let scope = crate::stored_sign_in::Scope::from_env(target, self.data_dir());
+            command
+                .env_remove
+                .extend(scope.remove.iter().map(|name| (*name).to_owned()));
+            if let Some((name, value)) = scope.child_env() {
+                command.env.retain(|(n, _)| n != name);
+                command.env.push((name.to_owned(), value.to_owned()));
+            }
         }
         Ok(())
     }
@@ -132,10 +152,12 @@ impl AcpFlavor for Cursor {
     fn with_target(
         &self,
         _target: &goat2_engine_api::ProviderTarget,
-    ) -> Result<Option<std::sync::Arc<dyn AcpFlavor>>, EngineError> {
-        Ok(Some(std::sync::Arc::new(Self::new(
-            self.binary_path.clone(),
-        ))))
+    ) -> Result<Option<Arc<dyn AcpFlavor>>, EngineError> {
+        Ok(Some(Arc::new(Self {
+            binary_path: self.binary_path.clone(),
+            data_dir: Arc::clone(&self.data_dir),
+            todos: crate::ext::Todos::default(),
+        })))
     }
     /// Cursor's MCP calls (`rawInput: {providerIdentifier, toolName, args}`) as the driver's MCP
     /// wrapper, so approvals for GOAT's tools name their tool (crate::mcp_identity).

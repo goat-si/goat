@@ -33,6 +33,7 @@ pub mod factory;
 pub mod flavor;
 pub mod mcp_identity;
 pub mod probe;
+pub mod stored_sign_in;
 pub mod subagents;
 pub mod usage;
 
