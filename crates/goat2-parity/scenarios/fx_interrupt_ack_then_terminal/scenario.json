@@ -1,0 +1,146 @@
+{
+  "v": 1,
+  "name": "fx_interrupt_ack_then_terminal",
+  "summary": "fx interrupt ack then terminal",
+  "spec": [
+    "docs/lanes/PART2.md#p2-d-parity",
+    "docs/design/devlog/2026-12-09-acp-flavor-tool-search.md"
+  ],
+  "v1Refs": [
+    "packages/provider-fx/src/server/acpSupport.ts:216",
+    "packages/provider-core/src/server/orchestrationInstructions.ts:60"
+  ],
+  "streams": {
+    "fx": {
+      "engine": {
+        "acp": {
+          "flavor": "fx"
+        }
+      },
+      "transcript": "transcripts/fx.ndjson",
+      "provenance": {
+        "source": "crates/goat2-parity/scenarios/fx_interrupt_ack_then_terminal/transcripts/fx.ndjson",
+        "commit": "none",
+        "sourceSha256": "b6132413e7d12d9e730d4964b576747eb71980fa7bdb0b8b7338e1c23cad6a12",
+        "sha256": "b6132413e7d12d9e730d4964b576747eb71980fa7bdb0b8b7338e1c23cad6a12",
+        "authored": {
+          "date": "2026-12-10",
+          "follows": [
+            "packages/v1/provider-acp/test-support/server/scripts/acp-replay-agent.ts:1",
+            "crates/goat2-engine-acp/src/agents/fx.rs:233",
+            "crates/goat2-engine-acp/src/mcp.rs:202",
+            "crates/goat2-engine-acp/src/engine/launch.rs:26"
+          ],
+          "reason": "No recorded fx ACP session exists (recording needs a person with a signed-in fx CLI, docs/design/devlog/2026-12-09-acp-flavor-tool-search.md step 4). The frames follow what GOAT 2's fx driver sends and what fx 0.0.13 answers; a recorded session replaces this file with provenance.recorded."
+        }
+      }
+    }
+  },
+  "threads": {
+    "t1": {
+      "kind": "user",
+      "stream": "fx"
+    }
+  },
+  "steps": [
+    {
+      "do": "send",
+      "id": "send1",
+      "thread": "t1",
+      "input": "i1",
+      "text": "Do not answer immediately. Keep working until GOAT stops you.",
+      "mode": "start"
+    },
+    {
+      "do": "await",
+      "id": "running",
+      "thread": "t1",
+      "until": "run_status",
+      "run": "r1",
+      "status": "running"
+    },
+    {
+      "do": "interrupt",
+      "id": "interrupt",
+      "thread": "t1",
+      "run": "r1"
+    }
+  ],
+  "expect": {
+    "complete": true,
+    "exhaustive": [
+      "thread.created",
+      "input.accepted",
+      "input.refused",
+      "queue.changed",
+      "run.started",
+      "steer.applied",
+      "run.finished",
+      "request.opened",
+      "needs.count",
+      "child.started",
+      "child.reported",
+      "parent.woken",
+      "tool.result",
+      "host.restarted"
+    ],
+    "threads": {
+      "t1": [
+        {
+          "id": "e1",
+          "kind": "thread.created",
+          "thread": "t1",
+          "threadKind": "user",
+          "model": "parity-replay",
+          "runtimeMode": "full-access",
+          "provider": "fx",
+          "cwd": "<workspace>"
+        },
+        {
+          "id": "e2",
+          "kind": "input.accepted",
+          "thread": "t1",
+          "input": "i1",
+          "from": "user",
+          "mode": "start",
+          "text": "Do not answer immediately. Keep working until GOAT stops you."
+        },
+        {
+          "id": "e3",
+          "kind": "run.started",
+          "thread": "t1",
+          "run": "r1",
+          "inputs": [
+            "i1"
+          ]
+        },
+        {
+          "id": "e4",
+          "kind": "run.finished",
+          "thread": "t1",
+          "run": "r1",
+          "status": "interrupted"
+        }
+      ]
+    },
+    "happensBefore": [
+      [
+        "e2",
+        "e3"
+      ],
+      [
+        "e3",
+        "e4"
+      ]
+    ]
+  },
+  "targets": {
+    "v1": {
+      "status": "pending",
+      "reason": "No v1 ACP replay driver in this crate yet (devlog 2026-12-09-acp-flavor-tool-search.md step 4); v1 also sends Grok's search_tool sentence to every ACP agent (packages/provider-core/src/server/orchestrationInstructions.ts:60), where GOAT 2 sends it only with tool search."
+    },
+    "goat2": {
+      "status": "supported"
+    }
+  }
+}

@@ -23,6 +23,12 @@ pub enum Record {
         /// Demo fixtures only; v1 recordings never carry it.
         #[serde(rename = "hostTextContains", default)]
         host_text_contains: Option<Vec<String>>,
+        /// ACP recordings (crate::fake_acp): strings the frame GOAT sends must carry somewhere in
+        /// its text, and strings it must not carry anywhere.
+        #[serde(rename = "textContains", default)]
+        text_contains: Option<Vec<String>>,
+        #[serde(rename = "textExcludes", default)]
+        text_excludes: Option<Vec<String>>,
     },
     #[serde(rename = "emit_inbound")]
     EmitInbound {
@@ -120,6 +126,20 @@ pub fn parse(bytes: &[u8]) -> Result<Vec<Record>, TranscriptError> {
                 return Err(TranscriptError::Invalid {
                     line: i + 1,
                     message: "hostTextContains must name at least one nonempty string".into(),
+                });
+            }
+            Record::ExpectOutbound {
+                text_contains,
+                text_excludes,
+                ..
+            } if [text_contains, text_excludes]
+                .into_iter()
+                .flatten()
+                .any(|want| want.is_empty() || want.iter().any(|s| s.is_empty())) =>
+            {
+                return Err(TranscriptError::Invalid {
+                    line: i + 1,
+                    message: "textContains and textExcludes must name nonempty strings".into(),
                 });
             }
             _ => {}

@@ -1,0 +1,11 @@
+{"type":"transcript_start","provider":"fx","protocol":"acp","version":"fx 0.0.13 (written for GOAT 2)","scenario":"fx_prompt_error_fails_run","metadata":{"model":"parity-replay","description":"fx answers GOAT's prompt with a JSON-RPC internal error; the run fails with that error and opens no request."}}
+{"type":"expect_outbound","label":"initialize","frame":{"kind":"request","method":"initialize","params":"<any>"}}
+{"type":"emit_inbound","label":"initialize","frame":{"kind":"response","method":"initialize","result":{"protocolVersion":1,"agentCapabilities":{"loadSession":false,"promptCapabilities":{},"mcpCapabilities":{"http":true,"sse":false}},"authMethods":[]}}}
+{"type":"expect_outbound","label":"session/new","frame":{"kind":"request","method":"session/new","params":"<any>"}}
+{"type":"emit_inbound","label":"session/new","frame":{"kind":"response","method":"session/new","result":{"sessionId":"fx-parity-1","modes":{"currentModeId":"full-access","availableModes":[{"id":"ask","name":"Ask"},{"id":"auto","name":"Auto"},{"id":"full-access","name":"Full access"}]}}}}
+{"type":"expect_outbound","label":"mode","frame":{"kind":"request","method":"session/set_config_option","params":{"sessionId":"fx-parity-1","configId":"mode","value":"full-access"}}}
+{"type":"emit_inbound","label":"mode","frame":{"kind":"response","method":"session/set_config_option","result":{"configOptions":[]}}}
+{"type":"expect_outbound","label":"model","frame":{"kind":"request","method":"session/set_config_option","params":{"sessionId":"fx-parity-1","configId":"model","value":"parity-replay"}}}
+{"type":"emit_inbound","label":"model","frame":{"kind":"response","method":"session/set_config_option","result":{"configOptions":[]}}}
+{"type":"expect_outbound","label":"session/prompt","frame":{"kind":"request","method":"session/prompt","params":{"sessionId":"fx-parity-1","prompt":[{"type":"text","text":"<any>"},{"type":"text","text":"Respond with the following text: fx parity error"}]}}}
+{"type":"emit_inbound","label":"session/prompt","frame":{"kind":"response","method":"session/prompt","error":{"code":-32603,"message":"Internal error","data":{"details":"fx parity: model backend unavailable"}}}}

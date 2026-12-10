@@ -72,6 +72,8 @@ pub struct StepContext<'a> {
     pub workspace: &'a str,
     /// The recording's model, for threads that do not inherit one.
     pub model: &'a str,
+    /// The provider instance of the recording's engine (`codex`, or the ACP flavor's).
+    pub instance: &'a str,
 }
 
 /// Translate a command step using IDs previously observed in the host log.
@@ -95,7 +97,7 @@ pub fn command_for_step(step: &Step, ctx: &StepContext<'_>) -> Result<Option<Cli
             .ok_or_else(|| format!("unknown thread {alias}"))
     };
     let selection = |model: &str| ModelSelection {
-        instance_id: "codex".into(),
+        instance_id: ctx.instance.into(),
         model: model.into(),
         options: None,
     };
@@ -495,8 +497,8 @@ pub mod drive {
     use crate::{
         goat2_map::{AliasMap, alias_stamps},
         scenario::{
-            AutoSettleAfter, AwaitCond, HostStop, LoadedScenario, SendMode, Step, step_id,
-            terminal_step,
+            AcpFlavor, AutoSettleAfter, AwaitCond, Engine, HostStop, LoadedScenario, SendMode,
+            Step, step_id, terminal_step,
         },
         trace::{ObservedEvent, ObservedTrace, Outcome, StreamReport, TerminalRefusal, TraceEvent},
     };
@@ -518,6 +520,8 @@ pub mod drive {
     use tungstenite::{Message, WebSocket, stream::MaybeTlsStream};
 
     const STEP_TIMEOUT: Duration = Duration::from_secs(60);
+    /// The MCP bridge program an ACP session is told about (never run by the replay agent).
+    const ACP_BRIDGE: &str = "goat2-acp-mcp-bridge";
     /// How long a host gets to stop by itself after its stdin closes (restart_host `clean`).
     const CLEAN_STOP: Duration = Duration::from_secs(10);
     /// How long the host must stay silent before the runner counts it as done (after a restart
@@ -1105,6 +1109,7 @@ pub mod drive {
     fn start_host(
         base: &Path,
         transcript: Option<&Path>,
+        acp: Option<AcpFlavor>,
         auto_settle_after: Option<&AutoSettleAfter>,
     ) -> Result<Host, String> {
         let host_bin = std::env::var_os("GOAT2_HOST_BIN")
@@ -1113,9 +1118,13 @@ pub mod drive {
         let fake = std::env::var_os("GOAT2_PARITY_FAKE_BIN")
             .map(PathBuf::from)
             .unwrap_or_else(|| sibling("goat2-parity-fake-codex"));
+        let fake_acp = std::env::var_os("GOAT2_PARITY_FAKE_ACP_BIN")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| sibling("goat2-parity-fake-acp"));
         for (what, path) in [
             ("goat2-host", &host_bin),
             ("goat2-parity-fake-codex", &fake),
+            ("goat2-parity-fake-acp", &fake_acp),
         ] {
             if !path.is_file() {
                 return Err(format!(
@@ -1147,10 +1156,26 @@ pub mod drive {
             None => command.env_remove("GOAT2_AUTO_SETTLE_AFTER_SECS"),
         };
         // Without a recording no engine turn may start; a fake that is started anyway fails.
-        command.env(
-            "GOAT2_PARITY_FAKE_TRANSCRIPT",
-            transcript.map_or_else(|| base.join("no-recording.ndjson"), Path::to_path_buf),
-        );
+        // An ACP recording goes to the replay agent, which the host runs as that flavor's
+        // program; the fake codex then has none (it still answers title jobs).
+        let none = base.join("no-recording.ndjson");
+        let (codex_transcript, acp_transcript) = match acp {
+            Some(_) => (none.clone(), transcript.map_or(none, Path::to_path_buf)),
+            None => (transcript.map_or(none.clone(), Path::to_path_buf), none),
+        };
+        command
+            .env("GOAT2_PARITY_FAKE_TRANSCRIPT", codex_transcript)
+            .env("GOAT2_PARITY_ACP_TRANSCRIPT", acp_transcript)
+            .env("GOAT2_PARITY_ACP_DIR", base.join("acp"));
+        // The recording's flavor runs the replay agent, never a real CLI found on PATH. GOAT
+        // hands an agent without HTTP MCP its stdio MCP bridge (goat2-engine-acp mcp.rs
+        // `mcp_servers_for`), as the app does from beside goat2-host: the replay agent never runs
+        // it, so the path only has to be stable for a recording to name it.
+        if let Some(flavor) = acp {
+            command
+                .env(flavor.bin_env(), &fake_acp)
+                .env("GOAT2_ACP_MCP_BRIDGE", base.join("acp").join(ACP_BRIDGE));
+        }
         command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -1218,7 +1243,7 @@ pub mod drive {
         if !found {
             report
                 .outbound_mismatches
-                .push("the fake codex never started (no session reached the engine)".into());
+                .push("the fake engine never started (no session reached the engine)".into());
         } else {
             for claim in 0..expected {
                 if !dir.join(format!("report-{claim}.json")).is_file() {
@@ -1297,6 +1322,7 @@ pub mod drive {
         ));
         std::fs::create_dir_all(base.join("workspace")).map_err(|e| e.to_string())?;
         std::fs::create_dir_all(base.join("fake")).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(base.join("acp")).map_err(|e| e.to_string())?;
         std::fs::create_dir_all(base.join("hc/state")).map_err(|e| e.to_string())?;
         install_core_sentinel(&base)?;
         let result = run_in(&scenario, &base);
@@ -1313,6 +1339,11 @@ pub mod drive {
         let workspace = base.join("workspace");
         let workspace_text = workspace.to_string_lossy().into_owned();
         let stream = scenario.scenario.streams.iter().next();
+        let engine = stream.map_or(Engine::Codex, |(_, s)| s.engine.clone());
+        let acp = match &engine {
+            Engine::Acp { flavor } => Some(*flavor),
+            Engine::Codex => None,
+        };
         let mut model = "gpt-5.4".to_owned();
         let mut transcript = None;
         if let Some((_, stream)) = stream {
@@ -1343,7 +1374,7 @@ pub mod drive {
         let mut taken: Vec<(String, String)> = Vec::new();
         let first_start = wall_ms();
         let mut session = Session {
-            host: Some(start_host(base, transcript.as_deref(), None)?),
+            host: Some(start_host(base, transcript.as_deref(), acp, None)?),
             host_starts: vec![first_start],
             ..Session::default()
         };
@@ -1427,6 +1458,7 @@ pub mod drive {
                 session.host = Some(start_host(
                     base,
                     transcript.as_deref(),
+                    acp,
                     auto_settle_after_secs.as_ref(),
                 )?);
                 session.cards_caught_up = false;
@@ -1582,6 +1614,7 @@ pub mod drive {
                     requests: &requests,
                     workspace: &workspace_text,
                     model: &model,
+                    instance: engine.instance_id(),
                 },
             ) {
                 Ok(Some(frame)) => frame,
@@ -1774,8 +1807,13 @@ pub mod drive {
                 .push((position, rank, key, item));
         }
         drop(session);
-        let stream_report = transcript.as_ref().map(|path| {
-            crate::fake_codex::claim_count(path).map(|n| fake_reports(&base.join("fake"), n))
+        let stream_report = transcript.as_ref().map(|path| match acp {
+            Some(_) => {
+                crate::fake_acp::claim_count(path).map(|n| fake_reports(&base.join("acp"), n))
+            }
+            None => {
+                crate::fake_codex::claim_count(path).map(|n| fake_reports(&base.join("fake"), n))
+            }
         });
         let mut merged: Vec<(Key, usize, usize, Vec<TraceEvent>)> = Vec::new();
         let mut incomplete = false;
@@ -2029,6 +2067,7 @@ mod tests {
             requests,
             workspace: "/work",
             model: "model",
+            instance: "codex",
         };
         command_for_step(step, &ctx).map(|f| serde_json::to_value(f.unwrap()).unwrap())
     }

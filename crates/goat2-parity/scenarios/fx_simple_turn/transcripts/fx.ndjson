@@ -1,0 +1,13 @@
+{"type":"transcript_start","provider":"fx","protocol":"acp","version":"fx 0.0.13 (written for GOAT 2)","scenario":"fx_simple_turn","metadata":{"model":"parity-replay","description":"One fx turn: GOAT's prompt carries the MCP bridge hint and no search_tool sentence, the answer streams in two chunks, then end_turn."}}
+{"type":"expect_outbound","label":"initialize","frame":{"kind":"request","method":"initialize","params":"<any>"}}
+{"type":"emit_inbound","label":"initialize","frame":{"kind":"response","method":"initialize","result":{"protocolVersion":1,"agentCapabilities":{"loadSession":false,"promptCapabilities":{},"mcpCapabilities":{"http":true,"sse":false}},"authMethods":[]}}}
+{"type":"expect_outbound","label":"session/new","frame":{"kind":"request","method":"session/new","params":"<any>"}}
+{"type":"emit_inbound","label":"session/new","frame":{"kind":"response","method":"session/new","result":{"sessionId":"fx-parity-1","modes":{"currentModeId":"full-access","availableModes":[{"id":"ask","name":"Ask"},{"id":"auto","name":"Auto"},{"id":"full-access","name":"Full access"}]}}}}
+{"type":"expect_outbound","label":"mode","frame":{"kind":"request","method":"session/set_config_option","params":{"sessionId":"fx-parity-1","configId":"mode","value":"full-access"}}}
+{"type":"emit_inbound","label":"mode","frame":{"kind":"response","method":"session/set_config_option","result":{"configOptions":[]}}}
+{"type":"expect_outbound","label":"model","frame":{"kind":"request","method":"session/set_config_option","params":{"sessionId":"fx-parity-1","configId":"model","value":"parity-replay"}}}
+{"type":"emit_inbound","label":"model","frame":{"kind":"response","method":"session/set_config_option","result":{"configOptions":[]}}}
+{"type":"expect_outbound","label":"session/prompt","frame":{"kind":"request","method":"session/prompt","params":{"sessionId":"fx-parity-1","prompt":[{"type":"text","text":"<any>"},{"type":"text","text":"Respond with the following text: fx parity ok"}]}},"textContains":["goat_describe","\"$GOAT_ACP_MCP_CALL\" acp-mcp-call"],"textExcludes":["search_tool"]}
+{"type":"emit_inbound","label":"agent_message_chunk","frame":{"kind":"notification","method":"session/update","params":{"sessionId":"fx-parity-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"fx parity "}}}}}
+{"type":"emit_inbound","label":"agent_message_chunk","frame":{"kind":"notification","method":"session/update","params":{"sessionId":"fx-parity-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"ok (streamed)"}}}}}
+{"type":"emit_inbound","label":"session/prompt","frame":{"kind":"response","method":"session/prompt","result":{"stopReason":"end_turn"}}}

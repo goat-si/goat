@@ -45,6 +45,22 @@ pub struct Provenance {
     /// `source` then names the recording driver in this crate and `sourceSha256` equals `sha256`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recorded: Option<Recording>,
+    /// Set for an ACP session written by hand for GOAT 2 while no recording of the provider
+    /// exists (recording needs a person with the signed-in CLI): `source` then names the
+    /// transcript itself in this crate, `sourceSha256` equals `sha256`, and no v1 target may
+    /// claim support for the scenario.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authored: Option<Authored>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Authored {
+    /// Writing date, `YYYY-MM-DD`.
+    pub date: String,
+    /// Code whose wire behaviour the frames follow (`path:line`), at least one.
+    pub follows: Vec<String>,
+    /// Why the session is written by hand and what would replace it.
+    pub reason: String,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -57,10 +73,46 @@ pub struct Recording {
     /// What was scrubbed from the frames before committing.
     pub scrubbed: String,
 }
+/// The engine a stream's recording answers for: `"codex"` (Codex app-server frames, replayed by
+/// crate::fake_codex) or `{"acp": {"flavor": ...}}` (ACP logical frames, replayed by
+/// crate::fake_acp as that provider's agent).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Engine {
     Codex,
+    Acp { flavor: AcpFlavor },
+}
+/// GOAT 2's built-in ACP providers the runner can stand in for (goat2-host-engines
+/// engine/acp/builtin.rs: the program comes from `GOAT2_<FLAVOR>_BIN`). Grok, Antigravity and
+/// registry agents follow: Grok's probe opens an ACP session of its own and its launch needs
+/// isolated auth slots, so the replay agent cannot stand in for it unchanged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AcpFlavor {
+    Fx,
+}
+impl AcpFlavor {
+    /// The provider instance id (and driver) GOAT 2 registers for it.
+    pub fn instance_id(self) -> &'static str {
+        match self {
+            Self::Fx => "fx",
+        }
+    }
+    /// The host variable naming its program.
+    pub fn bin_env(self) -> &'static str {
+        match self {
+            Self::Fx => "GOAT2_FX_BIN",
+        }
+    }
+}
+impl Engine {
+    /// The provider instance a thread on this engine starts with.
+    pub fn instance_id(&self) -> &'static str {
+        match self {
+            Self::Codex => "codex",
+            Self::Acp { flavor } => flavor.instance_id(),
+        }
+    }
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -699,7 +751,41 @@ impl LoadedScenario {
             {
                 return Err(format!("untransformed source hash differs: {name}"));
             }
-            if stream.provenance.recorded.is_some() {
+            if let Some(authored) = &stream.provenance.authored {
+                if stream.provenance.transform.is_some() || stream.provenance.recorded.is_some() {
+                    return Err(format!(
+                        "a written session is neither a transform nor a recording: {name}"
+                    ));
+                }
+                if !matches!(stream.engine, Engine::Acp { .. }) {
+                    return Err(format!("only ACP sessions are written by hand: {name}"));
+                }
+                let own = format!(
+                    "crates/goat2-parity/scenarios/{}/{}",
+                    root.file_name().unwrap_or_default().to_string_lossy(),
+                    stream.transcript
+                );
+                if stream.provenance.source != own {
+                    return Err(format!("a written session names itself ({own}): {name}"));
+                }
+                if authored.follows.is_empty()
+                    || authored.follows.iter().any(|f| f.trim().is_empty())
+                    || authored.reason.trim().is_empty()
+                {
+                    return Err(format!(
+                        "a written session cites what it follows and why: {name}"
+                    ));
+                }
+                if scenario
+                    .targets
+                    .get("v1")
+                    .is_some_and(|t| t.status == SupportStatus::Supported)
+                {
+                    return Err(format!(
+                        "v1 cannot be supported on a session written for GOAT 2: {name}"
+                    ));
+                }
+            } else if stream.provenance.recorded.is_some() {
                 if stream.provenance.transform.is_some() {
                     return Err(format!("a recording is not a transform: {name}"));
                 }
@@ -728,6 +814,9 @@ impl LoadedScenario {
                 .map_err(|e| e.to_string())?;
             }
             let records = transcript::parse(&bytes).map_err(|e| e.to_string())?;
+            if let Engine::Acp { .. } = stream.engine {
+                crate::fake_acp::sessions(&bytes).map_err(|e| format!("{name}: {e}"))?;
+            }
             outbound_counts.insert(name.clone(), transcript::outbound_count(&records));
         }
         for (name, thread) in &scenario.threads {
