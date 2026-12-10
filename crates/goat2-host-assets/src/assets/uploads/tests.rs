@@ -630,3 +630,28 @@ fn poisoned_upload_lock_registry_keeps_existing_locks() {
     });
     assert!(Arc::ptr_eq(&existing, &service.thread_lock(&thread)));
 }
+
+#[tokio::test]
+async fn poisoned_publish_registry_keeps_existing_locks() {
+    let (_dir, service, thread, _) = fixture();
+    let url = service.create(Some(&thread), "id", request()).unwrap();
+    let token = url.relative_url.rsplit('/').next().unwrap().to_owned();
+    std::thread::scope(|scope| {
+        let registry = &service.publish_locks;
+        assert!(
+            scope
+                .spawn(move || {
+                    let _guard = registry.lock().unwrap();
+                    panic!("poison publish registry");
+                })
+                .join()
+                .is_err()
+        );
+    });
+    assert!(
+        service
+            .put(token, Some(3), axum::body::Body::from("abc"))
+            .await
+            .is_ok()
+    );
+}
