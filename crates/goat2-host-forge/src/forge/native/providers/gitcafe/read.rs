@@ -54,6 +54,11 @@ pub(super) async fn pages<T: DeserializeOwned>(
         };
         let page: Value =
             read::<super::json::Page<T>>(pool, call, &format!("{path}?{query}")).await?;
+        // GitCafeCommits adds required envelope fields beyond the common page shape.
+        if path.ends_with("/commits") {
+            serde_json::from_value::<super::json::GitCafeCommits>(page.clone())
+                .map_err(|_| failed())?;
+        }
         let batch = page["items"].as_array().ok_or_else(failed)?;
         let empty = batch.is_empty();
         items.extend(batch.iter().cloned());
@@ -113,6 +118,48 @@ mod tests {
                 .await
                 .unwrap(),
             json!({"items":["one","two"],"next":"x y"})
+        );
+        server.finish().unwrap();
+    }
+
+    #[tokio::test]
+    async fn commit_pages_require_commit_envelope() {
+        let server = ReplayServer::start(
+            vec![
+                Exchange::new("GET", "/api/repos/a/b/pulls/1/commits?limit=100", 200)
+                    .json(json!({"items":[],"next":null})),
+                Exchange::new("GET", "/api/repos/a/b/pulls/1/commits?limit=100", 200)
+                    .json(json!({"items":[],"next":null,"headOid":"h","truncated":false})),
+            ],
+            "test-token",
+        )
+        .await;
+        let pool = ClientPool::new(ForgeHttpConfig {
+            read_retries: 0,
+            system_proxy: false,
+            ..ForgeHttpConfig::default()
+        })
+        .with_transport(server.origin());
+        let call = Call {
+            cwd: String::new(),
+            host: "git.cafe".into(),
+            repository: "a/b".into(),
+            origin: "https://git.cafe".into(),
+            token: SecretValue::new("test-token"),
+            identity: None,
+            fence: None,
+            clock: Clock::default(),
+        };
+        assert!(
+            pages::<super::super::json::Commit>(&pool, &call, "/repos/a/b/pulls/1/commits")
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            pages::<super::super::json::Commit>(&pool, &call, "/repos/a/b/pulls/1/commits")
+                .await
+                .unwrap(),
+            json!({"items":[],"next":null})
         );
         server.finish().unwrap();
     }

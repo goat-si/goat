@@ -386,4 +386,69 @@ mod tests {
             .unwrap();
         server.finish().unwrap();
     }
+
+    #[tokio::test]
+    async fn resolution_uses_root_version_and_skips_when_unchanged() {
+        let comment = json!({"id":"root","threadId":"root","version":4,"author":{"kind":"local","actorId":"a","handle":"author","displayName":null,"avatarUrl":null},"body":"hi","createdAt":"time","path":"a","line":1,"side":"right","commitOid":"head","resolvedAt":null});
+        let server = ReplayServer::start(
+            vec![
+                Exchange::new("GET", "/api/repos/a/b/pulls/3/comments?limit=100", 200)
+                    .json(json!({"items":[comment.clone()],"next":null})),
+                Exchange::new("POST", "/api/repos/a/b/pulls/3/comments/root/resolve", 200)
+                    .expect_json(json!({"expectedVersion":4}))
+                    .json(json!({"id":"root"})),
+                Exchange::new("GET", "/api/repos/a/b/pulls/3/comments?limit=100", 200)
+                    .json(json!({"items":[comment],"next":null})),
+            ],
+            "test-token",
+        )
+        .await;
+        let pool = ClientPool::new(ForgeHttpConfig {
+            read_retries: 0,
+            system_proxy: false,
+            ..ForgeHttpConfig::default()
+        })
+        .with_transport(server.origin());
+        let call = Call {
+            cwd: String::new(),
+            host: "git.cafe".into(),
+            repository: "a/b".into(),
+            origin: "https://git.cafe".into(),
+            token: SecretValue::new("test-token"),
+            identity: None,
+            fence: None,
+            clock: Clock::default(),
+        };
+        resolve(&pool, &call, 3, "root", true).await.unwrap();
+        resolve(&pool, &call, 3, "root", false).await.unwrap();
+        server.finish().unwrap();
+    }
+
+    #[tokio::test]
+    async fn submit_review_rejects_inline_comments_without_a_request() {
+        let server = ReplayServer::start(vec![], "test-token").await;
+        let pool = ClientPool::new(ForgeHttpConfig {
+            read_retries: 0,
+            system_proxy: false,
+            ..ForgeHttpConfig::default()
+        })
+        .with_transport(server.origin());
+        let call = Call {
+            cwd: String::new(),
+            host: "git.cafe".into(),
+            repository: "a/b".into(),
+            origin: "https://git.cafe".into(),
+            token: SecretValue::new("test-token"),
+            identity: None,
+            fence: None,
+            clock: Clock::default(),
+        };
+        let input = json!({"verdict":"comment","body":"","comments":[{"body":"inline"}]});
+        assert!(
+            submit_review(&pool, &call, 3, input.as_object().unwrap())
+                .await
+                .is_err()
+        );
+        server.finish().unwrap();
+    }
 }

@@ -234,4 +234,41 @@ mod tests {
         );
         server.finish().unwrap();
     }
+
+    #[tokio::test]
+    async fn toggle_uses_current_ids_and_pull_version() {
+        let pull = json!({"id":"p","number":3,"title":"Title","state":"open","draft":false,"sourceBranch":"branch","targetBranch":"main","headOid":null,"author":{"kind":"local","actorId":"a","handle":"author","displayName":null,"avatarUrl":null},"createdAt":"x","updatedAt":"y","version":7,"description":null,"closedAt":null,"mergedAt":null,"sourceRepo":null,"capabilities":{"comment":true,"review":true,"merge":true,"edit":true,"moderate":false}});
+        let server = ReplayServer::start(
+            vec![
+                Exchange::new("GET", "/api/repos/a/b/pulls/3", 200).json(pull),
+                Exchange::new("GET", "/api/repos/a/b/pulls/3/reviewers?limit=100", 200)
+                    .json(json!({"items":[{"id":"one"}],"next":null})),
+                Exchange::new("PUT", "/api/repos/a/b/pulls/3/reviewers", 200)
+                    .expect_json(json!({"expectedVersion":7,"actorIds":["one","two"]}))
+                    .json(json!({"version":8})),
+            ],
+            "test-token",
+        )
+        .await;
+        let pool = ClientPool::new(ForgeHttpConfig {
+            read_retries: 0,
+            system_proxy: false,
+            ..ForgeHttpConfig::default()
+        })
+        .with_transport(server.origin());
+        let call = Call {
+            cwd: String::new(),
+            host: "git.cafe".into(),
+            repository: "a/b".into(),
+            origin: "https://git.cafe".into(),
+            token: SecretValue::new("test-token"),
+            identity: None,
+            fence: None,
+            clock: Clock::default(),
+        };
+        toggle(&pool, &call, 3, "reviewers", &["two".into()], true)
+            .await
+            .unwrap();
+        server.finish().unwrap();
+    }
 }
