@@ -7,6 +7,14 @@ import {
   type DesktopNotificationLike,
   type DesktopNotificationRequest,
 } from "./desktopNotificationService.ts";
+import {
+  launchDetached,
+  openDesktopNotificationSettings,
+  probeDesktopNotificationStatus,
+  runProbe,
+  type Launch,
+  type ProbeRun,
+} from "./desktopNotificationStatus.ts";
 
 export interface NotificationContents {
   readonly id: number;
@@ -36,6 +44,14 @@ export interface NotificationIpcDeps<W extends NotificationWindow> {
   readonly isAppUrl: (url: string) => boolean;
   readonly reveal: (win: W) => void;
   readonly log: (line: string) => void;
+  /** N-3: Electron's Notification.isSupported(), the Windows AppUserModelID and the OS URL opener. */
+  readonly supported: () => boolean;
+  readonly appUserModelId: string;
+  readonly openExternal: (url: string) => Promise<void>;
+  /** Test seams; production runs the real programs. */
+  readonly run?: ProbeRun;
+  readonly launch?: Launch;
+  readonly currentDesktop?: string;
 }
 export interface NotificationClick {
   readonly id: string;
@@ -130,5 +146,21 @@ export function installDesktopNotificationIpc<W extends NotificationWindow>(ipc:
     if (!usable(event.sender)) return;
     for (const click of pending.splice(0)) event.sender.send(IPC_CHANNELS.NOTIFICATION_CLICK, click);
   });
+  // N-3: Settings › Notifications reads what the OS allows and opens the OS notification settings.
+  ipc.handle(IPC_CHANNELS.NOTIFICATION_STATUS, (event: IpcEvent) =>
+    d.trusted(event as never)
+      ? probeDesktopNotificationStatus({ platform: d.platform, supported: d.supported(), appUserModelId: d.appUserModelId, run: d.run ?? runProbe })
+      : null,
+  );
+  ipc.handle(IPC_CHANNELS.OPEN_NOTIFICATION_SETTINGS, (event: IpcEvent) =>
+    d.trusted(event as never)
+      ? openDesktopNotificationSettings({
+          platform: d.platform,
+          currentDesktop: d.currentDesktop ?? process.env.XDG_CURRENT_DESKTOP,
+          openExternal: d.openExternal,
+          launch: d.launch ?? launchDetached,
+        })
+      : false,
+  );
   return service;
 }

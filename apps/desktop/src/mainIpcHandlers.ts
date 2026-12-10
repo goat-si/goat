@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname } from "node:path";
-import { app, BrowserWindow, dialog, nativeImage, Notification, type IpcMain } from "electron";
+import { app, BrowserWindow, dialog, nativeImage, Notification, shell, type IpcMain } from "electron";
 import { DesktopPowerGuard, isPowerSaveBlockMode, validatePowerSaveKey } from "./app/DesktopPowerGuard.ts";
 import {
   classifyIncomingDeepLink,
@@ -46,6 +46,7 @@ export interface MainIpcBindings {
   readonly reveal: (win: Electron.BrowserWindow) => void;
   readonly subsystemsInstalled: () => boolean;
   readonly applicationUrl: string;
+  readonly appUserModelId: string;
 }
 
 export function createMainIpcHandlers(b: MainIpcBindings) {
@@ -451,9 +452,12 @@ export function createMainIpcHandlers(b: MainIpcBindings) {
         isAppUrl: (url) => b.isAppUrl(url),
         reveal: (win) => b.reveal(win),
         log: (line) => b.log(line),
+        supported: () => Notification.isSupported(),
+        appUserModelId: b.appUserModelId,
+        openExternal: (url) => shell.openExternal(url),
       }),
     );
-    for (const channel of [IPC_CHANNELS.NOTIFICATION_SHOW, IPC_CHANNELS.NOTIFICATION_CLOSE, IPC_CHANNELS.NOTIFICATION_DISMISS]) {
+    for (const channel of [IPC_CHANNELS.NOTIFICATION_SHOW, IPC_CHANNELS.NOTIFICATION_CLOSE, IPC_CHANNELS.NOTIFICATION_DISMISS, IPC_CHANNELS.NOTIFICATION_STATUS, IPC_CHANNELS.OPEN_NOTIFICATION_SETTINGS]) {
       ipcMain.handle(channel, async (event, payload) => (await loaded, listeners.get(channel)?.(event as never, payload)));
     }
     ipcMain.on(IPC_CHANNELS.NOTIFICATION_CLICK_READY, (event) => {

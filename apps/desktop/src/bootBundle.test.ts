@@ -48,6 +48,8 @@ describe("desktop boot bundle", async () => {
       "hostEngineGroups.ts",
       // Reached only through the Restart GOAT host command on an attached host (mainReady.ts).
       "app/restartAttachedHost.ts",
+      // Reached only through Settings › Notifications' status row and its Open settings button (mainIpcHandlers.ts).
+      "notifications/desktopNotificationStatus.ts",
     ]) {
       assert.equal(boot.modules.has(lazy), false, lazy + " is in the boot chunk again");
     }

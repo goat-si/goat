@@ -14,6 +14,8 @@ export const IPC_CHANNELS = Object.freeze({
   NOTIFICATION_CLOSE: "goat2:notification-close",
   NOTIFICATION_DISMISS: "goat2:notification-dismiss",
   NOTIFICATION_SHOW: "goat2:notification-show",
+  NOTIFICATION_STATUS: "goat2:notification-status",
+  OPEN_NOTIFICATION_SETTINGS: "goat2:open-notification-settings",
   SNAPSHOT_EVENT: "goat2:snapshot-event",
   SNAPSHOT_GET_STATE: "goat2:snapshot-get-state",
   SNAPSHOT_UPDATE_SETTINGS: "goat2:snapshot-update-settings",
