@@ -110,3 +110,17 @@ area; the coordinator asked for them on this PR.
   bounded wait failed the existing `direct_test.go` cases (the first dial missed the relays the node told the phone),
   which is why reads wait up to 300 ms.
 - iOS `ioQueue` is `attributes: .concurrent` (`GoatPenModule.swift:82`); the guard asserts it.
+
+### Review round 2 (Codex gpt-6.1-terra xhigh on 479938dd73a): BLOCK, fixed
+- P1: `Hints`/`RelayHints` still wrote the file themselves when eviction dropped an entry, so a dial could wait for
+  another write or the load; `ObserveDialResult` could wait for both after the dial. Fix: a dial's read and result
+  only record the change and write in the background (`persistLater`); `ObserveDial`'s 4401 forget no longer waits
+  for the load. RED against 479938dd73a: `TestDirectAddrCacheDialPathNeverWaitsForTheFile` (both cases blocked 1 s+).
+- P2: a write taken while the file was still being read could overwrite what the read merged, and a node this run
+  emptied could come back from the file. Fix: the writer encodes the entries as they are when it runs (after the
+  read), and nodes this run stored, dropped or forgot (or a Clear) are kept from the file. RED against 479938dd73a:
+  `TestDirectAddrCacheFileReadLateKeepsWhatThisRunChanged` (the emptied node came back, in memory and after a reload).
+- P2: the `closeIdleForNode` comment claimed the dial retries a 4429; these opens do not. The comment now says what
+  happens (the race keeps its other paths; a failed open goes to the app's reconnect backoff) and the wait is 1 s so
+  a live cellular close fits inside it.
+- No third review round: AGENTS.md caps reviews at two.

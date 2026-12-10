@@ -37,9 +37,10 @@ const (
 	// monotonic clock may stop while the wall clock runs): sockets rarely survive one, so the session is dropped.
 	tunnelPoolSleepGap = 2 * time.Second
 	// tunnelPoolCloseIdleWait bounds how long a dial waits for the node's idle sessions to close (closeIdleForNode). A
-	// live path closes in a round trip; a path that died while the app was in the background answers nothing, and its
-	// close handshake would hold the dial for seconds while freeing no slot the node still counts.
-	tunnelPoolCloseIdleWait = 500 * time.Millisecond
+	// live path closes in a round trip, well inside it even on a slow cellular link; a path that died while the app was
+	// in the background answers nothing, and its close handshake (5 s + 5 s) would hold the dial while freeing no slot
+	// the node still counts.
+	tunnelPoolCloseIdleWait = time.Second
 )
 
 var (
@@ -521,8 +522,9 @@ func (p *sessionPool) evict() int {
 // closeIdleForNode closes every idle session the phone key id holds to node, all at once, and waits for them up to
 // tunnelPoolCloseIdleWait. A dial that needs a phone slot of its own (the phone's WebSocket, a pairing) calls it first:
 // an idle HTTP session must not be the slot that makes the node refuse that dial (contract "Phone slots": 4 per phone
-// key, and a racing dial holds one per path). A close still running after the wait goes on behind the dial; if the
-// node still counts that slot it answers 4429 (busy), which the dial retries.
+// key, and a racing dial holds one per path). A close still running after the wait goes on behind the dial. If the
+// node still counts that slot when the dial reaches it, that path answers 4429 (busy) while the race keeps its other
+// paths, and an open that fails anyway is retried by the app's reconnect backoff, as any refused open is.
 func (p *sessionPool) closeIdleForNode(id *mobile.Identity, node *mobile.Node) {
 	prefix := id.NoisePub() + "|" + node.NodeID() + "|"
 	var closing []idleClose

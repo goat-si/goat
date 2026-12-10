@@ -1008,17 +1008,10 @@ func TestCloseIdleForNodeDoesNotWaitForAStuckClose(t *testing.T) {
 		t.Fatal("the idle session was never closed")
 	}
 	close(stuck.release)
-	deadline := time.Now().Add(10 * time.Second)
-	for {
+	waitFor(t, "the stuck session to be uncounted after its close returned", func() bool {
 		p.mu.Lock()
+		defer p.mu.Unlock()
 		_, held := p.nodes[key]
-		p.mu.Unlock()
-		if !held {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the stuck session was never uncounted after its close returned")
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+		return !held
+	})
 }

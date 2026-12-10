@@ -106,20 +106,21 @@ type DirectAddrCache struct {
 	inflight map[string]bool
 	lastAsk  map[string]time.Time
 	wg       sync.WaitGroup
-	saveSeq  uint64 // numbers each snapshot taken for the file, under mu
+	saveSeq  uint64 // counts the changes the file must take, under mu
+	// While the file is still being read (NewDirectAddrCacheLoading): loading is set, touched names the nodes this run
+	// changed or dropped and cleared records a Clear, so the read never brings back what this run removed or replaced.
+	loading bool
+	touched map[string]bool
+	cleared bool
 
 	// The file is written outside mu, so the reads every dial makes never wait for storage: one write at a time
-	// (fileMu), and a snapshot older than the one last written is dropped.
+	// (fileMu), each writing the entries as they are when it runs, and none when a later write already covered its
+	// change. Writes a dial's read or result causes run in the background (persistLater, counted by persists).
 	fileMu   sync.Mutex
 	wroteSeq uint64
+	persists sync.WaitGroup
 	// loaded is closed once the file has been read; writes wait for it, so they never replace a file not yet read.
 	loaded chan struct{}
-}
-
-// directSnapshot is the file's next content (nil data: remove the file), numbered in the order it was taken.
-type directSnapshot struct {
-	seq  uint64
-	data []byte
 }
 
 type directEntry struct {
@@ -151,14 +152,15 @@ func NewDirectAddrCache(path string) *DirectAddrCache {
 
 // NewDirectAddrCacheLoading is NewDirectAddrCache that returns at once and reads the file in the background, for a
 // caller that must not wait for storage (the native module while it is created). A read (Hints, RelayHints, Len)
-// waits for the file up to directLoadWait and then answers from what it has; Forget and Clear wait for it, so they
-// apply to what the file held. What this run learned before the file was read wins over the file.
+// waits for the file up to directLoadWait and then answers from what it has. What this run stored, dropped, forgot or
+// cleared before the file was read wins over the file, and the file is written again once it has been read.
 func NewDirectAddrCacheLoading(path string) *DirectAddrCache {
 	c := newDirectAddrCache(path)
 	if path == "" {
 		close(c.loaded)
 		return c
 	}
+	c.loading, c.touched = true, map[string]bool{}
 	now := c.now
 	go func() {
 		defer close(c.loaded)
@@ -166,11 +168,12 @@ func NewDirectAddrCacheLoading(path string) *DirectAddrCache {
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		for k, e := range stored {
-			if _, ok := c.entries[k]; !ok {
+			if _, ok := c.entries[k]; !ok && !c.cleared && !c.touched[k] {
 				c.entries[k] = e
 			}
 		}
 		c.evictLocked()
+		c.loading, c.touched, c.cleared = false, nil, false
 	}()
 	return c
 }
@@ -181,16 +184,12 @@ func newDirectAddrCache(path string) *DirectAddrCache {
 		loaded: make(chan struct{})}
 }
 
-// waitLoaded returns once the file has been read, or after limit (a negative limit waits as long as it takes).
+// waitLoaded returns once the file has been read, or after limit.
 func (c *DirectAddrCache) waitLoaded(limit time.Duration) {
 	select {
 	case <-c.loaded:
 		return
 	default:
-	}
-	if limit < 0 {
-		<-c.loaded
-		return
 	}
 	t := time.NewTimer(limit)
 	defer t.Stop()
@@ -254,10 +253,10 @@ func fresh(ms int64, now time.Time) bool {
 func (c *DirectAddrCache) RelayHints(nodeID, noisePub string) string {
 	c.waitLoaded(directLoadWait)
 	c.mu.Lock()
-	snap := c.evictAndSnapshotLocked()
+	change := c.evictAndMarkLocked()
 	e, ok := c.entries[nodeID]
 	c.mu.Unlock()
-	c.persist(snap)
+	c.persistLater(change)
 	if !ok || e.Key != noisePub {
 		return ""
 	}
@@ -279,52 +278,77 @@ func (c *DirectAddrCache) DialRelays(nodeID, noisePub, saved string) string {
 	return strings.Join(out, "\n")
 }
 
-// snapshotLocked numbers and encodes the entries for the file; persist writes it once mu is released. Nil without a
-// file.
-func (c *DirectAddrCache) snapshotLocked() *directSnapshot {
+// markLocked records a change the file must take and returns its number for persist (0 without a file).
+func (c *DirectAddrCache) markLocked() uint64 {
 	if c.path == "" {
-		return nil
+		return 0
 	}
 	c.saveSeq++
-	snap := &directSnapshot{seq: c.saveSeq}
+	return c.saveSeq
+}
+
+// touchLocked keeps the file's entry for nodeID from coming back when the file is read after this change.
+func (c *DirectAddrCache) touchLocked(nodeID string) {
+	if c.loading {
+		c.touched[nodeID] = true
+	}
+}
+
+// encodeLocked is the file's content for the entries (nil: remove the file).
+func (c *DirectAddrCache) encodeLocked() ([]byte, error) {
 	if len(c.entries) == 0 {
-		return snap
+		return nil, nil
 	}
 	f := directFile{V: 1}
 	for _, e := range c.entries {
 		f.Nodes = append(f.Nodes, e)
 	}
 	slices.SortFunc(f.Nodes, func(a, b directEntry) int { return strings.Compare(a.Node, b.Node) })
-	b, err := json.Marshal(f)
-	if err != nil {
-		return nil
-	}
-	snap.data = b
-	return snap
+	return json.Marshal(f)
 }
 
-// evictAndSnapshotLocked drops expired entries and returns the file's new content when that changed anything.
-func (c *DirectAddrCache) evictAndSnapshotLocked() *directSnapshot {
+// evictAndMarkLocked drops expired entries and returns the change for the file when that dropped anything.
+func (c *DirectAddrCache) evictAndMarkLocked() uint64 {
 	if c.evictLocked() {
-		return c.snapshotLocked()
+		return c.markLocked()
 	}
-	return nil
+	return 0
 }
 
-// persist writes a snapshot to the file, outside mu (best effort: a cache that cannot be written still works in
-// memory). A snapshot older than the last one written is dropped, so writes racing each other leave the newest.
-func (c *DirectAddrCache) persist(snap *directSnapshot) {
-	if snap == nil {
+// persist writes the entries to the file for change, outside mu (best effort: a cache that cannot be written still
+// works in memory). It writes them as they are when it runs, after the file was read, so a later change or what the
+// read merged is never lost to an earlier write; a change a later write already covered writes nothing.
+func (c *DirectAddrCache) persist(change uint64) {
+	if change == 0 {
 		return
 	}
 	<-c.loaded
 	c.fileMu.Lock()
 	defer c.fileMu.Unlock()
-	if snap.seq <= c.wroteSeq {
+	if change <= c.wroteSeq {
 		return
 	}
-	c.wroteSeq = snap.seq
-	_ = c.writeFile(c.path, snap.data)
+	c.mu.Lock()
+	upTo := c.saveSeq
+	data, err := c.encodeLocked()
+	c.mu.Unlock()
+	if err != nil {
+		return
+	}
+	c.wroteSeq = upTo
+	_ = c.writeFile(c.path, data)
+}
+
+// persistLater is persist in the background, for a dial's read or result: a dial never waits for storage.
+func (c *DirectAddrCache) persistLater(change uint64) {
+	if change == 0 {
+		return
+	}
+	c.persists.Add(1)
+	go func() {
+		defer c.persists.Done()
+		c.persist(change)
+	}()
 }
 
 // writeDirectFile writes data to path atomically with mode 0600 (a temp file renamed over it), or removes path when
@@ -379,10 +403,10 @@ func (c *DirectAddrCache) evictLocked() bool {
 func (c *DirectAddrCache) Hints(nodeID, noisePub string) string {
 	c.waitLoaded(directLoadWait)
 	c.mu.Lock()
-	snap := c.evictAndSnapshotLocked()
+	change := c.evictAndMarkLocked()
 	e, ok := c.entries[nodeID]
 	c.mu.Unlock()
-	c.persist(snap)
+	c.persistLater(change)
 	if !ok || e.Key != noisePub {
 		return ""
 	}
@@ -393,36 +417,43 @@ func (c *DirectAddrCache) Hints(nodeID, noisePub string) string {
 func (c *DirectAddrCache) Len() int {
 	c.waitLoaded(directLoadWait)
 	c.mu.Lock()
-	snap := c.evictAndSnapshotLocked()
+	change := c.evictAndMarkLocked()
 	n := len(c.entries)
 	c.mu.Unlock()
-	c.persist(snap)
+	c.persistLater(change)
 	return n
 }
 
-// Forget drops a node's entry (the phone unpaired it, or the node refused this phone); an ask in flight is not stored.
+// Forget drops a node's entry (the phone unpaired it, or the node refused this phone) and writes the file; an ask in
+// flight is not stored.
 func (c *DirectAddrCache) Forget(nodeID string) {
-	c.waitLoaded(-1)
+	c.persist(c.forget(nodeID))
+}
+
+// forget is Forget without the file write; it returns the change for persist.
+func (c *DirectAddrCache) forget(nodeID string) uint64 {
 	c.mu.Lock()
+	defer c.mu.Unlock()
 	c.epoch++
-	var snap *directSnapshot
-	if _, ok := c.entries[nodeID]; ok {
+	c.touchLocked(nodeID)
+	if _, ok := c.entries[nodeID]; ok || c.loading {
 		delete(c.entries, nodeID)
-		snap = c.snapshotLocked()
+		return c.markLocked()
 	}
-	c.mu.Unlock()
-	c.persist(snap)
+	return 0
 }
 
 // Clear drops every entry and removes the file; asks in flight are not stored.
 func (c *DirectAddrCache) Clear() {
-	c.waitLoaded(-1)
 	c.mu.Lock()
 	c.epoch++
 	c.entries = map[string]directEntry{}
-	snap := c.snapshotLocked()
+	if c.loading {
+		c.cleared = true
+	}
+	change := c.markLocked()
 	c.mu.Unlock()
-	c.persist(snap)
+	c.persist(change)
 }
 
 // Epoch is the cache's generation, raised by every Forget and Clear. Read it before a dial and pass it to ObserveDial,
@@ -461,7 +492,7 @@ func (c *DirectAddrCache) ObserveDial(epoch int64, id *Identity, node *Node, pat
 	switch path {
 	case "":
 		if closeCode == CloseCodeNotAdmitted {
-			c.Forget(node.nodeID)
+			c.persistLater(c.forget(node.nodeID))
 		}
 		return
 	case relay.DirectLabel:
@@ -505,9 +536,10 @@ func (c *DirectAddrCache) dropRaced(epoch int64, nodeID string, raced []string) 
 			} else {
 				c.entries[nodeID] = e
 			}
-			snap := c.snapshotLocked()
+			c.touchLocked(nodeID)
+			change := c.markLocked()
 			c.mu.Unlock()
-			c.persist(snap)
+			c.persistLater(change)
 			return true
 		}
 	}
@@ -540,14 +572,14 @@ func (c *DirectAddrCache) askLater(epoch int64, id *Identity, node *Node, key st
 	}()
 }
 
-// storeAnswer records a node's answer to askLater and returns the file's new content (nil: nothing to write).
-func (c *DirectAddrCache) storeAnswer(epoch int64, node *Node, key string, addrs, offered []string, err error) *directSnapshot {
+// storeAnswer records a node's answer to askLater and returns the change for persist (0: nothing to write).
+func (c *DirectAddrCache) storeAnswer(epoch int64, node *Node, key string, addrs, offered []string, err error) uint64 {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	delete(c.inflight, node.nodeID)
 	if err != nil || epoch != c.epoch {
 		// No answer (an older node, a refusal, no path): the phone stays on what it has.
-		return nil
+		return 0
 	}
 	now := c.now()
 	relaysAt := now.UnixMilli()
@@ -559,23 +591,28 @@ func (c *DirectAddrCache) storeAnswer(epoch int64, node *Node, key string, addrs
 		}
 	}
 	if len(addrs) == 0 && len(offered) == 0 {
-		if _, ok := c.entries[node.nodeID]; ok {
+		c.touchLocked(node.nodeID)
+		if _, ok := c.entries[node.nodeID]; ok || c.loading {
 			delete(c.entries, node.nodeID)
-			return c.snapshotLocked()
+			return c.markLocked()
 		}
-		return nil
+		return 0
 	}
 	if len(addrs) > maxDirectCandidates {
 		addrs = addrs[:maxDirectCandidates]
 	}
 	c.entries[node.nodeID] = directEntry{Node: node.nodeID, Key: key, Addrs: addrs, Relays: offered, At: now.UnixMilli(),
 		RelaysAt: relaysAt}
+	c.touchLocked(node.nodeID)
 	c.evictLocked()
-	return c.snapshotLocked()
+	return c.markLocked()
 }
 
-// wait returns when no ask is in flight (tests).
-func (c *DirectAddrCache) wait() { c.wg.Wait() }
+// wait returns when no ask and no background write is in flight (tests).
+func (c *DirectAddrCache) wait() {
+	c.wg.Wait()
+	c.persists.Wait()
+}
 
 // maxAskTimes bounds lastAsk.
 const maxAskTimes = 4 * directCacheMaxNodes

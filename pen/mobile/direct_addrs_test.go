@@ -577,6 +577,7 @@ func TestTheCacheIsBoundedExpiresAndIsClearedOnUnpair(t *testing.T) {
 	if reloaded.Len() != 0 {
 		t.Fatalf("Len() after the TTL = %d", reloaded.Len())
 	}
+	reloaded.wait() // a read writes the file in the background: a dial never waits for storage
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatalf("an empty cache left its file: %v", err)
 	}
