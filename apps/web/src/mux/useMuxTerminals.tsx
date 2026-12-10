@@ -352,7 +352,7 @@ export function useMuxTerminals(input: {
           onClose: close,
           onRetry: () => refreshTerminalWatch(entity.threadKey, entity.terminalId),
           onAttachLastLines: () => { insertTerminalText(entity.threadKey, entity.terminalId, lastTerminalLines(terminalOutputTail(entity.threadKey, entity.terminalId), 50)); },
-          onDismissNotice: () => setNotices((all) => { const { [key]: _gone, ...rest } = all; return rest; }),
+          onDismissNotice: () => setNotices((all) => Object.fromEntries(Object.entries(all).filter(([k]) => k !== key))),
           onRestart: () => {
             const folder = splitCwd(terminalRuntimeOf(entity.threadKey, entity.terminalId).cwd, entity.cwd);
             void launchMuxTerminalDetailed(client, entity.threadKey, folder === "~" ? null : folder).then((opened) => {
