@@ -42,8 +42,9 @@ const originDetail = [{ json: originNoHead }, { json: { name: "web" } }];
 const originActivity = [{ json: { comments: [] } }, { json: { reviews: [] } }, { json: { commits: [] } }, { json: originNoHead }];
 const diff = "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\n";
 const commitSha = "0123456789abcdef0123456789abcdef01234567";
+const cafeWithHead = { ...cafePull, headOid: commitSha, observedBaseOid: "89abcdef0123456789abcdef0123456789abcdef" };
 type Answer = { status?: number; json?: unknown; body?: string; headers?: Record<string, string> };
-type Scenario = { name: string; method: string; provider?: "gitcafe" | "cursor-origin"; extra?: Record<string, unknown>; answers: Answer[]; error?: string; list?: boolean };
+type Scenario = { name: string; method: string; provider?: "gitcafe" | "cursor-origin"; extra?: Record<string, unknown>; answers: Answer[]; error?: string; list?: boolean; fixedRandom?: boolean };
 const scenarios: Scenario[] = [
   { name: "pr-get-success", method: "pr.get", answers: [{ json: pull }] },
   { name: "pr-get-404", method: "pr.get", error: "not_found", answers: [{ status: 404, body: "missing" }] },
@@ -106,6 +107,10 @@ const scenarios: Scenario[] = [
   { provider: "gitcafe", name: "pr-capabilities-success", method: "pr.capabilities", answers: [{ json: cafePull }, ...cafeDetail] },
   { provider: "gitcafe", name: "pr-routing-identity-unavailable", method: "pr.routing_identity", error: "unavailable", answers: [] },
   ...(["close", "reopen", "ready", "draft"] as const).map((action): Scenario => ({ provider: "gitcafe", name: `pr-run-action-${action}`, method: "pr.run_action", extra: { action }, answers: [{ json: cafePull }, { json: {} }] })),
+  // The helper uses a random requestId; fixing the RNG makes its wire recording repeatable.
+  // Native replay needs a deterministic UUID seam or a UUID-aware request matcher.
+  { provider: "gitcafe", name: "pr-run-action-merge", method: "pr.run_action", extra: { action: "merge", mergeMethod: "squash" }, fixedRandom: true, answers: [{ json: cafeWithHead }, { json: { id: "merge_1", state: "completed" } }] },
+  { provider: "gitcafe", name: "pr-submit-review-success", method: "pr.submit_review", extra: { verdict: "approve", body: "Looks good", comments: [] }, fixedRandom: true, answers: [{ json: cafeWithHead }, { json: { id: "review_1" } }] },
   { provider: "gitcafe", name: "pr-update-success", method: "pr.update", extra: { title: "Updated" }, answers: [{ json: cafePull }, { json: { version: 5 } }] },
   { provider: "gitcafe", name: "pr-update-comment-success", method: "pr.update_comment", extra: { commentId: "comment_1", kind: "issue-comment", body: "Updated" }, answers: [{ json: { id: "comment_1", version: 2 } }, { json: { id: "comment_1" } }] },
   { provider: "gitcafe", name: "pr-reply-thread-success", method: "pr.reply_thread", extra: { threadId: "thread_1", body: "Reply" }, answers: [{ json: { id: "reply_1" } }] },
@@ -156,6 +161,8 @@ for (const scenario of scenarios) {
     const credentialOrigin = provider === "gitcafe" ? "https://git.cafe" : provider === "cursor-origin" ? "https://origin.cursor.com" : origin;
     const upstream = provider === "cursor-origin" ? "https://api.cursor.com" : credentialOrigin;
     const previousFetch = globalThis.fetch;
+    const previousRandom = Math.random;
+    if (scenario.fixedRandom) Math.random = () => 0.25;
     const exchanges: unknown[] = [];
     let next = 0;
     globalThis.fetch = async (input, init) => {
@@ -208,6 +215,6 @@ for (const scenario of scenarios) {
       const path = fileURLToPath(new URL(`${provider}/${scenario.name}.json`, root));
       if (process.env.GOAT2_RECORD_FORGE_FIXTURES === "1") { await mkdir(fileURLToPath(new URL(`${provider}/`, root)), { recursive: true }); await writeFile(path, serialized); }
       else assert.equal(await readFile(path, "utf8"), serialized);
-    } finally { await server.close(); globalThis.fetch = previousFetch; }
+    } finally { await server.close(); globalThis.fetch = previousFetch; Math.random = previousRandom; }
   });
 }
