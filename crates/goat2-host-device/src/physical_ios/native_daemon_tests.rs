@@ -1506,7 +1506,7 @@ fn write_fake_serve(dir: &Path, mode: &FakeServe<'_>) -> PathBuf {
         r#"#!/usr/bin/env python3
 import json, os, socket, sys
 with open({marker:?}, "a") as f:
-    f.write("start\n")
+    f.write("start %d\n" % os.getpid())
 if not {ready}:
     sys.exit(3)
 args = sys.argv[1:]
@@ -1550,6 +1550,52 @@ fn starts(marker: &Path) -> usize {
     std::fs::read_to_string(marker)
         .map(|s| s.lines().count())
         .unwrap_or(0)
+}
+
+/// The pid (= process group, it is started with process_group(0)) of the latest fake daemon.
+fn last_daemon_pid(marker: &Path) -> i32 {
+    let text = std::fs::read_to_string(marker).unwrap();
+    let line = text.lines().last().expect("a daemon started");
+    line.trim_start_matches("start ").parse().expect("pid")
+}
+
+/// A9 zero-orphan quit: the daemon leads its own process group and has a null stdin, so when a
+/// quit runs past the app's grace and the host is SIGKILLed (no Drop, no device teardown), nothing
+/// ends it. Its group is recorded (owned_groups -> host.json engineGroups, which the app and the
+/// next host start kill) for exactly as long as it runs. Red before: never recorded.
+#[tokio::test]
+async fn supervisor_records_the_daemon_group_while_it_runs() {
+    use goat2_engine_api::owned_groups::snapshot;
+    let dir = tempfile::tempdir().unwrap();
+    let marker = dir.path().join("starts");
+    let exe = write_fake_serve(
+        dir.path(),
+        &FakeServe::Ready {
+            ws_addr: "127.0.0.1:45996",
+            marker: &marker,
+        },
+    );
+    let daemon = test_daemon(&exe, dir.path());
+    daemon.ensure_running().await.unwrap();
+    let first = last_daemon_pid(&marker);
+    assert!(
+        snapshot().contains(&first),
+        "the running daemon's group is recorded"
+    );
+    daemon.stop().await;
+    assert!(
+        !snapshot().contains(&first),
+        "released once the daemon is stopped"
+    );
+    daemon.ensure_running().await.unwrap();
+    let second = last_daemon_pid(&marker);
+    assert_ne!(first, second);
+    assert!(
+        snapshot().contains(&second),
+        "a restarted daemon is recorded again"
+    );
+    daemon.shutdown().await;
+    assert!(!snapshot().contains(&second), "released on shutdown");
 }
 
 #[tokio::test]

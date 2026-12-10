@@ -14,6 +14,7 @@ pub mod conpty;
 pub mod fs_gate;
 pub mod install_lock;
 pub mod node_inspector;
+pub mod owned_groups;
 #[cfg(windows)]
 pub mod owner_acl;
 pub mod path_env;

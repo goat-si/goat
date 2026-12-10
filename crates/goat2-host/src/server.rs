@@ -162,6 +162,8 @@ pub struct Running {
     keep_awake: tokio::task::JoinHandle<()>,
     port_guard: PortGuard,
     snapshots: Arc<HostJsonSnapshots>,
+    /// Keeps owned helper groups (phone daemon, speech helper) flowing into host.json (group_feed.rs).
+    _owned_groups: goat2_engine_api::owned_groups::Subscription,
     _drain_listener: DrainListenerGuard,
     /// Detach / stop requests from the app (`/lifecycle`).
     pub lifecycle: Arc<crate::lifecycle::Lifecycle>,
@@ -537,25 +539,7 @@ async fn start_inner(
     };
     write_host_json(&host_json, &base).map_err(|e| format!("host.json: {e}"))?;
     let snapshots = Arc::new(HostJsonSnapshots::new(host_json.clone(), base));
-    {
-        let snapshots = snapshots.clone();
-        host.on_engine_groups(move |seq, groups| {
-            // Identities are read from the kernel off the async runtime.
-            let snapshots = snapshots.clone();
-            std::thread::spawn(move || {
-                let records: Vec<GroupRecord> = groups
-                    .into_iter()
-                    .filter_map(|pgid| {
-                        Some(GroupRecord {
-                            pgid,
-                            identity: process_identity(pgid)?,
-                        })
-                    })
-                    .collect();
-                snapshots.write(seq, records);
-            });
-        });
-    }
+    let owned_groups = group_feed::start(&host, snapshots.clone());
 
     let (gateway_router, gateway_store) =
         crate::gateway::production(&host, ui_token.clone()).map_err(|e| format!("gateway: {e}"))?;
@@ -827,6 +811,7 @@ async fn start_inner(
         keep_awake,
         port_guard,
         snapshots,
+        _owned_groups: owned_groups,
         _drain_listener: drain_listener,
         lifecycle,
         speech,
@@ -848,6 +833,7 @@ pub fn with_tcp_nodelay(
     listener.tap_io(enable_tcp_nodelay as fn(&mut tokio::net::TcpStream))
 }
 
+mod group_feed;
 mod open_files;
 mod start_support;
 pub use open_files::*;

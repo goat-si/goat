@@ -149,6 +149,9 @@ struct Running {
     tree: goat2_engine_api::spawn_guard::ProcessTree,
     endpoint: DaemonWsEndpoint,
     drain: tokio::task::JoinHandle<()>,
+    /// Records the daemon's process group in host.json while it runs: its stdin is null, so if the
+    /// host is SIGKILLed before it ends the daemon, the app or the next host start must (A9).
+    _group: Option<goat2_engine_api::owned_groups::OwnedGroup>,
 }
 
 /// Ends everything the daemon started, not only the daemon: the Windows job, and on Unix its
@@ -477,6 +480,7 @@ impl NativeDaemon {
                 goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())
             })
             .map_err(|e| unavailable(format!("failed to start agent-iphone: {e}")))?;
+        let group = goat2_engine_api::owned_groups::register_child(&child);
 
         match self.await_ready(&mut child).await {
             Ok((endpoint, drain)) => Ok(Running {
@@ -484,6 +488,7 @@ impl NativeDaemon {
                 tree,
                 endpoint,
                 drain,
+                _group: group,
             }),
             Err(err) => {
                 end_tree(&child, &tree);

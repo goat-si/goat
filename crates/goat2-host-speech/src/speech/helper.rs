@@ -49,6 +49,9 @@ struct HelperProc {
     /// The engine's pid, which leads its Unix process group; Windows ends the job instead.
     #[cfg(unix)]
     pid: Option<u32>,
+    /// Records the engine's process group in host.json while it lives: on EOF the engine finishes
+    /// its queued requests first, so a stuck one would keep it alive after a SIGKILLed host (A9).
+    _group: Option<goat2_engine_api::owned_groups::OwnedGroup>,
 }
 
 impl HelperProc {
@@ -238,6 +241,7 @@ impl HelperSpeechBackend {
             tree,
             #[cfg(unix)]
             pid: child.id(),
+            _group: goat2_engine_api::owned_groups::register_child(&child),
         });
         let stdin = child
             .stdin
