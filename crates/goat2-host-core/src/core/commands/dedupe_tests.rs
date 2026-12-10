@@ -3380,3 +3380,132 @@ async fn p6a4_update_settings_persists_agent_browser_access_and_policy_follows()
         "{on_disk}"
     );
 }
+
+// P5-09 review R2: a clean_worktree_build_artifacts whose caller goes away mid-run leaves the
+// removal running under its lease and caches a non-retryable unknown outcome, so a same-key retry
+// after the removal ended never removes again (a rebuilt target/ stays).
+#[tokio::test]
+async fn cancelled_build_output_clean_answers_unknown_and_never_reruns() {
+    use crate::api::WsHost;
+    use crate::core::HostOptions;
+    use crate::engine::fake::{FakeEngine, FakeScript};
+    use crate::stall::StallRecorder;
+    use crate::store::LaneAStore;
+
+    let git = |cwd: &std::path::Path, args: &[&str]| {
+        let out = goat2_host_testkit::git()
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t.invalid",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .current_dir(cwd)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}");
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let root = dir.path().join("project");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::create_dir_all(&data).unwrap();
+    git(&root, &["init", "-q", "-b", "main"]);
+    std::fs::write(root.join("README.md"), "x").unwrap();
+    git(&root, &["add", "."]);
+    git(&root, &["commit", "-q", "-m", "init"]);
+    let root = root.canonicalize().unwrap();
+    std::fs::write(root.join(".git/info/exclude"), "target/\n").unwrap();
+    std::fs::write(
+        data.join("projects.json"),
+        serde_json::json!({"version": 1, "projects": [{
+            "id": "p-cancel", "title": "p", "workspaceRoot": root.to_string_lossy(),
+            "defaultModelSelection": null, "scripts": [],
+            "createdAt": "2026-11-30T00:00:00.000Z", "updatedAt": "2026-11-30T00:00:00.000Z",
+            "archivedAt": null, "deletedAt": null
+        }]})
+        .to_string(),
+    )
+    .unwrap();
+    let wt = data.join("worktrees/project/cancel");
+    std::fs::create_dir_all(wt.parent().unwrap()).unwrap();
+    git(
+        &root,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "cancel",
+            &wt.to_string_lossy(),
+        ],
+    );
+    let wt = wt.canonicalize().unwrap();
+    for i in 0..2000 {
+        let deps = wt.join(format!("target/debug/deps/d{}", i % 50));
+        std::fs::create_dir_all(&deps).unwrap();
+        std::fs::write(deps.join(format!("f{i}")), "x").unwrap();
+    }
+    let (store, _) = LaneAStore::open(&data).unwrap();
+    let host = Host::open(
+        HostOptions::new(data.clone(), 1, "token".into(), "/tmp".into()),
+        Arc::new(store),
+        Arc::new(FakeEngine::new(FakeScript::default())),
+        StallRecorder::open(&data).unwrap(),
+    )
+    .unwrap();
+    host.start(&[]).await.unwrap();
+    let frame = || -> Command {
+        serde_json::from_value(serde_json::json!({
+            "type": "clean_worktree_build_artifacts", "reqId": "r",
+            "clientRequestId": "clean-cancel", "path": wt.to_string_lossy()
+        }))
+        .unwrap()
+    };
+    let first = tokio::spawn({
+        let host = host.clone();
+        let frame = frame();
+        async move { host.command(frame).await }
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !host
+        .inner
+        .in_flight
+        .lock()
+        .unwrap()
+        .contains_key("clean-cancel")
+    {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the clean never started"
+        );
+        tokio::task::yield_now().await;
+    }
+    first.abort();
+    assert!(first.await.unwrap_err().is_cancelled());
+    // Whatever the removal did, it ends under its lease; then a build makes target/ again.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while crate::worktree::lease::try_share(&wt).is_err() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the removal never ended"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    std::fs::create_dir_all(wt.join("target/rebuilt")).unwrap();
+    let retry = host.command(frame()).await.unwrap_err();
+    assert_eq!(retry.reason, "unknown_outcome", "{retry:?}");
+    assert!(!retry.retryable);
+    assert!(
+        retry.message.contains("Build output may have been removed"),
+        "{retry:?}"
+    );
+    assert!(
+        wt.join("target/rebuilt").exists(),
+        "a retry never removes again"
+    );
+    host.shutdown().await;
+}
