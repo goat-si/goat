@@ -148,10 +148,10 @@ impl Provider {
         key: &Key<'_>,
     ) -> CliResult<PullRequest> {
         let pull_request = scope.get_pull_request(key.number).await?;
-        if let Some(location) = &pull_request.location {
-            if let Ok(mut locations) = self.locations.lock() {
-                locations.remember(key.location_key(), location.clone());
-            }
+        if let Some(location) = &pull_request.location
+            && let Ok(mut locations) = self.locations.lock()
+        {
+            locations.remember(key.location_key(), location.clone());
         }
         Ok(pull_request)
     }
@@ -188,10 +188,10 @@ impl Provider {
             .lock()
             .ok()
             .and_then(|mut cache| cache.recall(&cache_key));
-        if let (Some(wanted), Some(held)) = (iteration, &held) {
-            if held.iter().any(|candidate| candidate.id == wanted) {
-                return Ok(Some((location, held.clone())));
-            }
+        if let (Some(wanted), Some(held)) = (iteration, &held)
+            && held.iter().any(|candidate| candidate.id == wanted)
+        {
+            return Ok(Some((location, held.clone())));
         }
         let iterations = scope.list_iterations(&location, key.number).await?;
         if let Ok(mut cache) = self.iterations.lock() {

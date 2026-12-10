@@ -45,8 +45,8 @@ fn quote_rest(text: &str) -> Option<String> {
         return None;
     }
     let after = &text[start + 1..];
-    Some(if after.starts_with(' ') {
-        after[1..].to_owned()
+    Some(if let Some(stripped) = after.strip_prefix(' ') {
+        stripped.to_owned()
     } else if after.starts_with('\t') {
         strip_columns(after, 1)
     } else {
@@ -125,10 +125,10 @@ impl Parser {
 
     /// Close the first container past the matched ones (a leaf of a matched container stays open).
     fn close_after(&mut self, path: &[usize], keep: usize) {
-        if let Some(&first_unmatched) = path.get(keep + 1) {
-            if is_container(&self.blocks[first_unmatched].kind) {
-                self.close(first_unmatched);
-            }
+        if let Some(&first_unmatched) = path.get(keep + 1)
+            && is_container(&self.blocks[first_unmatched].kind)
+        {
+            self.close(first_unmatched);
         }
     }
 
@@ -196,34 +196,34 @@ impl Parser {
                 opened = true;
                 continue;
             }
-            if let Some(prefix) = footnote_start(&text) {
-                if !paragraph_here {
-                    if !opened {
-                        self.close_after(&path, matched);
-                    }
-                    let (_, start) = indentation(&text);
-                    let label = &text[start + 2..prefix - 2];
-                    self.footnotes.insert(normalize_label(label));
-                    container = self.add(container, Kind::Footnote);
-                    text = text[prefix..].trim_start_matches([' ', '\t']).to_owned();
-                    opened = true;
-                    continue;
+            if let Some(prefix) = footnote_start(&text)
+                && !paragraph_here
+            {
+                if !opened {
+                    self.close_after(&path, matched);
                 }
+                let (_, start) = indentation(&text);
+                let label = &text[start + 2..prefix - 2];
+                self.footnotes.insert(normalize_label(label));
+                container = self.add(container, Kind::Footnote);
+                text = text[prefix..].trim_start_matches([' ', '\t']).to_owned();
+                opened = true;
+                continue;
             }
-            if !thematic_break(&text) {
-                if let Some(content) = list_marker(&text, paragraph_here) {
-                    if !opened {
-                        self.close_after(&path, matched);
-                    }
-                    let blank_start = is_blank(&strip_columns(&text, content.min(text.len())));
-                    container = self.add(container, Kind::Item { indent: content });
-                    if blank_start {
-                        self.blocks[container].lines.push("blank".to_owned());
-                    }
-                    text = strip_columns(&text, content);
-                    opened = true;
-                    continue;
+            if !thematic_break(&text)
+                && let Some(content) = list_marker(&text, paragraph_here)
+            {
+                if !opened {
+                    self.close_after(&path, matched);
                 }
+                let blank_start = is_blank(&strip_columns(&text, content.min(text.len())));
+                container = self.add(container, Kind::Item { indent: content });
+                if blank_start {
+                    self.blocks[container].lines.push("blank".to_owned());
+                }
+                text = strip_columns(&text, content);
+                opened = true;
+                continue;
             }
             break;
         }
@@ -311,15 +311,15 @@ impl Parser {
             }
             return;
         }
-        if let Some(level) = setext_level(text) {
-            if let Some(id) = paragraph {
-                self.take_definitions(id);
-                if !self.blocks[id].lines.is_empty() {
-                    self.blocks[id].kind = Kind::Heading;
-                    self.blocks[id].open = false;
-                    let _ = level;
-                    return;
-                }
+        if let Some(level) = setext_level(text)
+            && let Some(id) = paragraph
+        {
+            self.take_definitions(id);
+            if !self.blocks[id].lines.is_empty() {
+                self.blocks[id].kind = Kind::Heading;
+                self.blocks[id].open = false;
+                let _ = level;
+                return;
             }
         }
         if let Some(content) = atx_heading(text) {
@@ -341,16 +341,16 @@ impl Parser {
             );
             return;
         }
-        if let Some((end, can_interrupt)) = html_start(text) {
-            if paragraph.is_none() || can_interrupt {
-                self.close_tip(tip);
-                let html = self.add(container, Kind::Html(end));
-                self.blocks[html].lines.push(text.to_owned());
-                if html_ends(end, text) {
-                    self.close(html);
-                }
-                return;
+        if let Some((end, can_interrupt)) = html_start(text)
+            && (paragraph.is_none() || can_interrupt)
+        {
+            self.close_tip(tip);
+            let html = self.add(container, Kind::Html(end));
+            self.blocks[html].lines.push(text.to_owned());
+            if html_ends(end, text) {
+                self.close(html);
             }
+            return;
         }
         if thematic_break(text) {
             self.close_tip(tip);

@@ -239,15 +239,15 @@ impl Direct<'_> {
                     self.send(ForgeMethod::Post, &format!("{pr}/comments"), Some(body))
                         .await?;
                 }
-                if let Some(text) = input.get("body").and_then(Value::as_str) {
-                    if !super::super::v1_wire::js_trim(text).is_empty() {
-                        self.send(
-                            ForgeMethod::Post,
-                            &format!("{pr}/comments"),
-                            Some(comment(&json!(text))),
-                        )
-                        .await?;
-                    }
+                if let Some(text) = input.get("body").and_then(Value::as_str)
+                    && !super::super::v1_wire::js_trim(text).is_empty()
+                {
+                    self.send(
+                        ForgeMethod::Post,
+                        &format!("{pr}/comments"),
+                        Some(comment(&json!(text))),
+                    )
+                    .await?;
                 }
                 match input.get("verdict").and_then(Value::as_str) {
                     Some("approve") => {

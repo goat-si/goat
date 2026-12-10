@@ -141,7 +141,7 @@ fn header_paths(rest: &str) -> (Option<String>, Option<String>) {
         let Some(end) = quoted_end(rest) else {
             return (None, None);
         };
-        if rest[end + 1..].chars().next() != Some(' ') {
+        if !rest[end + 1..].starts_with(' ') {
             return (None, None);
         }
         return (

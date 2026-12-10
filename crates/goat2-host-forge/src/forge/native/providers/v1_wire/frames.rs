@@ -252,10 +252,10 @@ pub(super) fn frame_diff(
         let mut candidate = rest.clone();
         candidate.insert("patch".to_owned(), json!(slice));
         candidate.insert("nextCursor".to_owned(), next_cursor);
-        if offset == 0 {
-            if let Some(omitted) = &omitted {
-                candidate.insert("omittedFileStats".to_owned(), omitted.clone());
-            }
+        if offset == 0
+            && let Some(omitted) = &omitted
+        {
+            candidate.insert("omittedFileStats".to_owned(), omitted.clone());
         }
         let candidate = Value::Object(candidate);
         if frame_bytes(&candidate)? > MAX_FRAME_LENGTH {
@@ -348,28 +348,27 @@ pub(in super::super) fn list_cursor_at(
     let boundary = boundary.ok_or(ForgeError::PayloadTooLarge)?;
     let cursor = params.get("cursor").filter(|cursor| cursor.is_object());
     let mut seen_at: Vec<u64> = Vec::new();
-    if let Some(cursor) = cursor {
-        if cursor.get("updatedBefore").and_then(Value::as_str) == Some(boundary) {
-            for number in cursor
-                .get("seenAt")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_u64)
-            {
-                if !seen_at.contains(&number) {
-                    seen_at.push(number);
-                }
+    if let Some(cursor) = cursor
+        && cursor.get("updatedBefore").and_then(Value::as_str) == Some(boundary)
+    {
+        for number in cursor
+            .get("seenAt")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_u64)
+        {
+            if !seen_at.contains(&number) {
+                seen_at.push(number);
             }
         }
     }
     for item in items {
-        if item.get("updatedAt").and_then(Value::as_str) == Some(boundary) {
-            if let Some(number) = item.get("number").and_then(Value::as_u64) {
-                if !seen_at.contains(&number) {
-                    seen_at.push(number);
-                }
-            }
+        if item.get("updatedAt").and_then(Value::as_str) == Some(boundary)
+            && let Some(number) = item.get("number").and_then(Value::as_u64)
+            && !seen_at.contains(&number)
+        {
+            seen_at.push(number);
         }
     }
     if seen_at.len() > 128 {

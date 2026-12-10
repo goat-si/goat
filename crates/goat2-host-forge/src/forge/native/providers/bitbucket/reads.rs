@@ -276,10 +276,10 @@ impl Api {
         number: i64,
         commit: Option<&str>,
     ) -> ApiResult<(String, bool)> {
-        if let Some(commit) = commit {
-            if !(7..=64).contains(&commit.len()) || !commit.bytes().all(|b| b.is_ascii_hexdigit()) {
-                return Err(ApiError::Failed);
-            }
+        if let Some(commit) = commit
+            && (!(7..=64).contains(&commit.len()) || !commit.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            return Err(ApiError::Failed);
         }
         let url = match commit {
             None => format!("{}/pullrequests/{number}/diff", repo.path),

@@ -222,13 +222,14 @@ impl AzureDevOps {
             "scopeId": params.get("scopeId"), "host": host, "repository": repository,
             "items": items, "truncated": page.truncated, "continues": true,
         });
-        if page.truncated && !fetched.is_empty() {
-            if let Some(object) = result.as_object_mut() {
-                object.insert(
-                    "nextCursor".into(),
-                    list_cursor_at(params, &fetched, page.cursor_advance, None)?,
-                );
-            }
+        if page.truncated
+            && !fetched.is_empty()
+            && let Some(object) = result.as_object_mut()
+        {
+            object.insert(
+                "nextCursor".into(),
+                list_cursor_at(params, &fetched, page.cursor_advance, None)?,
+            );
         }
         Ok(result)
     }

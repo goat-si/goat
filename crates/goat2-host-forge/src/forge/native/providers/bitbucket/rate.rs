@@ -106,17 +106,18 @@ impl RateLimits {
         let Ok(mut entries) = self.entries.lock() else {
             return;
         };
-        if let Some(previous) = entries.get(key).copied() {
-            if previous.generation == lease && previous.retry_at <= now {
-                entries.insert(
-                    key.to_owned(),
-                    Entry {
-                        attempt: 0,
-                        generation: previous.generation,
-                        retry_at: 0,
-                    },
-                );
-            }
+        if let Some(previous) = entries.get(key).copied()
+            && previous.generation == lease
+            && previous.retry_at <= now
+        {
+            entries.insert(
+                key.to_owned(),
+                Entry {
+                    attempt: 0,
+                    generation: previous.generation,
+                    retry_at: 0,
+                },
+            );
         }
     }
 }

@@ -218,10 +218,10 @@ pub(super) fn html_start(text: &str) -> Option<(HtmlEnd, bool)> {
     let rest = &text[start..];
     let lower = rest.to_ascii_lowercase();
     for tag in ["script", "pre", "style", "textarea"] {
-        if let Some(after) = lower.strip_prefix(&format!("<{tag}")) {
-            if after.is_empty() || after.starts_with([' ', '\t', '>']) {
-                return Some((HtmlEnd::Tag(tag), true));
-            }
+        if let Some(after) = lower.strip_prefix(&format!("<{tag}"))
+            && (after.is_empty() || after.starts_with([' ', '\t', '>']))
+        {
+            return Some((HtmlEnd::Tag(tag), true));
         }
     }
     if rest.starts_with("<!--") {

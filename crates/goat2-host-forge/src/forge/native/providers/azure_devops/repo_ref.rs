@@ -121,12 +121,11 @@ pub(super) fn for_key(origin: &str, host: &str, repository: &str) -> Option<Repo
         .filter(|p| !p.is_empty())
         .map(decode_segment)
         .collect();
-    let project_index = if cloud {
-        1
-    } else if visual
-        && parts
-            .first()
-            .is_some_and(|p| p.eq_ignore_ascii_case("defaultcollection"))
+    let project_index = if cloud
+        || (visual
+            && parts
+                .first()
+                .is_some_and(|p| p.eq_ignore_ascii_case("defaultcollection")))
     {
         1
     } else {

@@ -463,10 +463,10 @@ impl<'a> Scope<'a> {
         let entries =
             read_blob_zip(&zip, BLOB_MAX_BYTES, BLOB_BATCH_MAX_BYTES).ok_or(CliError::Read)?;
         for (id, bytes) in entries {
-            if requested.iter().any(|(held, _)| *held == id) {
-                if let Some(content) = blob_content(&bytes) {
-                    contents.insert(id, content);
-                }
+            if requested.iter().any(|(held, _)| *held == id)
+                && let Some(content) = blob_content(&bytes)
+            {
+                contents.insert(id, content);
             }
         }
         Ok(contents)

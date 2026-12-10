@@ -291,7 +291,7 @@ fn inline_destination(text: &str) -> Option<usize> {
     let skip = |text: &str, at: usize| at + (text[at..].len() - text[at..].trim_start().len());
     at = skip(text, at);
     if text[at..].starts_with('<') {
-        let end = text[at + 1..].find(|c: char| c == '>' || c == '\n' || c == '<')?;
+        let end = text[at + 1..].find(['>', '\n', '<'])?;
         if !text[at + 1 + end..].starts_with('>') {
             return None;
         }
@@ -322,16 +322,15 @@ fn inline_destination(text: &str) -> Option<usize> {
     }
     let before_title = at;
     at = skip(text, at);
-    if at > before_title {
-        if let Some(quote) = text[at..]
+    if at > before_title
+        && let Some(quote) = text[at..]
             .chars()
             .next()
             .filter(|c| matches!(c, '"' | '\'' | '('))
-        {
-            let close = if quote == '(' { ')' } else { quote };
-            let end = text[at + 1..].find(close)?;
-            at = skip(text, at + 1 + end + 1);
-        }
+    {
+        let close = if quote == '(' { ')' } else { quote };
+        let end = text[at + 1..].find(close)?;
+        at = skip(text, at + 1 + end + 1);
     }
     text[at..].starts_with(')').then_some(at + 1)
 }

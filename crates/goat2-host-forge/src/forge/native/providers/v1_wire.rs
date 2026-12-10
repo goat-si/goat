@@ -15,6 +15,7 @@ mod markdown_inline;
 mod markdown_lines;
 mod markdown_syntax;
 mod patch_paths;
+mod rules;
 pub(super) mod schema;
 mod statuses;
 
@@ -30,7 +31,7 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use serde_json::Value;
 
-pub(super) use backend::{WireBackend, is_write_method};
+pub(super) use backend::WireBackend;
 #[allow(unused_imports)]
 pub(super) use frames::{
     MAX_FRAME_LENGTH, exclude_seen_at_boundary, js_trim, list_cursor_at, list_scope_hash,
@@ -44,6 +45,7 @@ pub(super) use mapping::{
 pub(super) use patch_paths::{
     DiffFilePaths, parse_diff_file_paths, quote_git_patch_path, unquote_git_patch_path,
 };
+pub(super) use rules::is_write_method;
 
 use super::super::{ForgeHttpClient, ForgeHttpConfig, NativeProvider};
 use crate::forge::{
