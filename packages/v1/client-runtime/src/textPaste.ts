@@ -1,9 +1,8 @@
-// Moved to @goat2/client (Cut 3B): text-paste; v1 callers keep this path.
-export * from "@goat2/client/text-paste";
-
-import { PASTED_TEXT_ATTACHMENT_THRESHOLD_BYTES, type PastedTextDisposition } from "@goat2/client/text-paste";
+export const PASTED_TEXT_ATTACHMENT_THRESHOLD_BYTES = 32 * 1024;
 
 const textEncoder = new TextEncoder();
+
+export type PastedTextDisposition = "attachment" | "inline";
 
 /** Non-Latin layouts (Cyrillic, Greek) report the typed letter; fall back to the physical key. */
 function isVKey(event: { readonly key: string; readonly code?: string }): boolean {
@@ -12,12 +11,7 @@ function isVKey(event: { readonly key: string; readonly code?: string }): boolea
 }
 
 export function isPasteAsTextShortcut(
-  event: {
-    readonly key: string;
-    readonly metaKey: boolean;
-    readonly ctrlKey: boolean;
-    readonly altKey: boolean;
-    readonly shiftKey: boolean;
+  event: Pick<KeyboardEvent, "key" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey"> & {
     readonly code?: string;
   },
   macPlatform: boolean,
@@ -60,3 +54,8 @@ export function wouldTextPasteExceedLimit(input: {
   const end = Math.max(start, Math.min(input.valueLength, input.selection.end));
   return input.valueLength - (end - start) + input.textLength > input.maxLength;
 }
+
+// Moved to @goat2/client (Cut 3B). The large-paste policy above stays here: it is the phone's side of the
+// large-paste-policy parity pair in scripts/surface-parity.json.
+export { nextPastedTextFileName } from "@goat2/client/composer-paste";
+export { replaceTextSelection } from "@goat2/client/text-paste";

@@ -5151,7 +5151,7 @@ Lifted files: 1574. Bridges: 231. Externals: 69.
 | packages/client-runtime/src/state/turnItemPresentation.ts | ./models.ts | LIFT | packages/client-runtime/src/state/models.ts |
 | packages/client-runtime/src/state/userInputDraft.ts | @goat2/client/user-input-draft | EXTERNAL | @goat2/client |
 | packages/client-runtime/src/storageMigration.ts | @goat/contracts/legacyT3Names | LIFT | packages/contracts/src/legacyT3Names.ts |
-| packages/client-runtime/src/textPaste.ts | @goat2/client/text-paste | EXTERNAL | @goat2/client |
+| packages/client-runtime/src/textPaste.ts | @goat2/client/composer-paste | EXTERNAL | @goat2/client |
 | packages/client-runtime/src/textPaste.ts | @goat2/client/text-paste | EXTERNAL | @goat2/client |
 | packages/client-runtime/src/threadPullRequestCompatibility.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
 | packages/client-runtime/src/threadPullRequestCompatibility.ts | ./state/models.ts | LIFT | packages/client-runtime/src/state/models.ts |

@@ -1,20 +1,3 @@
-export const PASTED_TEXT_ATTACHMENT_THRESHOLD_BYTES = 32 * 1024;
-
-export type PastedTextDisposition = "attachment" | "inline";
-
-export function nextPastedTextFileName(existingNames: ReadonlyArray<string>): string {
-  const names = new Set(existingNames.map((name) => name.toLowerCase()));
-  if (!names.has("pasted-text.txt")) {
-    return "pasted-text.txt";
-  }
-  for (let sequence = 2; ; sequence += 1) {
-    const candidate = `pasted-text-${sequence}.txt`;
-    if (!names.has(candidate)) {
-      return candidate;
-    }
-  }
-}
-
 export function replaceTextSelection(input: {
   readonly value: string;
   readonly selection: { readonly start: number; readonly end: number };
