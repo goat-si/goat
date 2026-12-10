@@ -296,12 +296,14 @@ export function withSnoozeWhen(
 
 export function formatSnoozePresetLabel(locale = "en") {
   const relative = new Intl.RelativeTimeFormat(locale);
-  return (preset: SnoozePresetSetting, daysAhead: number, label: string): string => {
+  return (preset: HostSnoozePreset, daysAhead: number, label: string): string => {
     if (preset.kind === "after") {
       const { amount, unit } = splitMinutes(preset.minutes);
       const text = relative.format(amount, unit);
       return text.charAt(0).toLocaleUpperCase(locale) + text.slice(1);
     }
+    // A host's day this build has no name for keeps the shared English label (the menu leaves such presets out).
+    if (!isSnoozePresetDay(preset.day)) return label;
     if (daysAhead === 7 && preset.day !== "monday") {
       return webT("ux.snooze.nextWeekday", { weekday: webT(WHEN_KEYS[preset.day]) });
     }
