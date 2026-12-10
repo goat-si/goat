@@ -465,4 +465,56 @@ describe("ProviderDetail browser sign-in with a terminal fallback (Claude)", () 
     expect(labels).not.toContain("Open browser");
     expect(labels).toEqual(expect.arrayContaining(["Send", "Cancel"]));
   });
+
+  it("shows Antigravity agy CLI login sync toggle, honest note, and Change account for the default instance", async () => {
+    const call = vi.fn().mockResolvedValue({});
+    const agy: ServerProviderEntry = {
+      ...baseEntry("antigravity"),
+      enabled: true,
+      config: ["useSystemLogin"],
+      probe: {
+        ...baseEntry("antigravity").probe,
+        installed: true,
+        status: "ready",
+        auth: {
+          status: "authenticated",
+          type: "oauth-personal",
+          label: "Google AI Pro",
+          email: "alice@example.com",
+          canLogout: true,
+        },
+      },
+    };
+    const dom = mountDetail(agy, makePort(call), { openDetails: true });
+    expect(dom.textContent).toContain("a•••@example.com · Google AI Pro");
+    expect(dom.textContent).toContain("Shared with your system agy CLI login.");
+    expect(dom.textContent).toContain("The Antigravity desktop app uses a separate sign-in.");
+    expect(dom.textContent).toContain("Change account");
+
+    const toggle = dom.querySelector<HTMLButtonElement>('button[role="switch"][aria-label="Sync with system agy CLI login"]');
+    expect(toggle).not.toBeNull();
+    expect(toggle!.getAttribute("aria-checked")).toBe("true");
+    await act(async () => {
+      toggle!.click();
+      await Promise.resolve();
+    });
+    expect(call).toHaveBeenCalledWith(
+      "goat2.setProviderInstance",
+      expect.objectContaining({
+        instanceId: "antigravity",
+        driver: "antigravity",
+        config: { useSystemLogin: "false" },
+      }),
+    );
+
+    // Added Antigravity account hides the system-CLI sync toggle and isolated note.
+    act(() => activeRoot!.unmount());
+    activeRoot = null;
+    activeHost!.remove();
+    activeHost = null;
+    const extraAgy: ServerProviderEntry = { ...agy, instanceId: "antigravity-2", config: [] };
+    const extraDom = mountDetail(extraAgy, makePort(call), { openDetails: true });
+    expect(extraDom.querySelector('button[role="switch"][aria-label="Sync with system agy CLI login"]')).toBeNull();
+    expect(extraDom.textContent).not.toContain("Shared with your system agy CLI login.");
+  });
 });

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 import * as sharedPath from "@goat2/client/path";
 
 import {
+  fileBreadcrumbs,
   fileRoutePathSegments,
   isAudioPreviewFile,
   isAbsolutePath,
@@ -12,6 +13,19 @@ import {
   resolveWorkspaceFilePath,
   resolveWorkspaceRelativeFilePath,
 } from "./filePath";
+
+describe("fileBreadcrumbs", () => {
+  it.each([
+    ["/Users/u/docs/doc.md", ["/Users", "/Users/u", "/Users/u/docs", "/Users/u/docs/doc.md"]],
+    ["C:/Users/u/doc.md", ["C:/", "C:/Users", "C:/Users/u", "C:/Users/u/doc.md"]],
+    ["C:\\Users\\u\\doc.md", ["C:\\", "C:\\Users", "C:\\Users\\u", "C:\\Users\\u\\doc.md"]],
+    ["docs/doc.md", ["docs", "docs/doc.md"]],
+  ])("preserves roots in %s", (path, paths) => {
+    const crumbs = fileBreadcrumbs("Project", path);
+    expect(crumbs.slice(1).map((crumb) => crumb.path)).toEqual(paths);
+    expect(crumbs.at(-1)?.kind).toBe("file");
+  });
+});
 
 describe("absolute path classification", () => {
   it("is @goat2/client's rule, not a phone copy", () => {

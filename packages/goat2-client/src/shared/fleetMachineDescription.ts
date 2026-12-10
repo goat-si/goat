@@ -2,7 +2,7 @@ import { englishFleetText, type FleetText } from "./fleetText.ts";
 import { BOAT_MACHINE_STATUS_LABEL, type BoatMachineIdentity } from "./cloudMachines.ts";
 
 /** A host's hardware shape, as packages/v1/contracts/src/environment.ts (EnvironmentMachineKind) lists them. */
-export type FleetMachineKind =
+export type FleetHardwareKind =
   | "server"
   | "cloud"
   | "linux"
@@ -12,12 +12,12 @@ export type FleetMachineKind =
   | "mac-studio";
 
 /** A host's OS (ExecutionEnvironmentPlatformOs). */
-export type FleetMachineOs = "darwin" | "linux" | "windows" | "unknown";
+export type FleetHostOs = "darwin" | "linux" | "windows" | "unknown";
 
 /** The fields of a Fleet machine that name it. */
 export interface FleetMachineIdentityInput {
-  readonly os: FleetMachineOs | null;
-  readonly machineKind: FleetMachineKind | null;
+  readonly os: FleetHostOs | null;
+  readonly machineKind: FleetHardwareKind | null;
   readonly subtitle: string | null;
   readonly boat: BoatMachineIdentity | null;
   readonly viaLabel?: string | null | undefined;
@@ -30,14 +30,14 @@ export interface FleetMachineWorkInput {
   readonly reported: number;
 }
 
-const MAC_MODELS: Partial<Record<FleetMachineKind, string>> = {
+const MAC_MODELS: Partial<Record<FleetHardwareKind, string>> = {
   laptop: "MacBook",
   "mac-mini": "Mac mini",
   "mac-studio": "Mac Studio",
   desktop: "iMac",
 };
 
-const KIND_NOUNS: Record<FleetMachineKind, string | null> = {
+const KIND_NOUNS: Record<FleetHardwareKind, string | null> = {
   laptop: "laptop",
   desktop: "desktop",
   server: "server",
@@ -47,7 +47,7 @@ const KIND_NOUNS: Record<FleetMachineKind, string | null> = {
   "mac-studio": "workstation",
 };
 
-const OS_NAMES: Partial<Record<FleetMachineOs, string>> = {
+const OS_NAMES: Partial<Record<FleetHostOs, string>> = {
   darwin: "Mac",
   linux: "Linux",
   windows: "Windows",
@@ -58,8 +58,8 @@ const OS_NAMES: Partial<Record<FleetMachineOs, string>> = {
  * server" or "Windows laptop". Null when the server has reported neither.
  */
 function describeMachine(
-  os: FleetMachineOs | null,
-  kind: FleetMachineKind | null,
+  os: FleetHostOs | null,
+  kind: FleetHardwareKind | null,
   gt: FleetText,
 ): string | null {
   if (os === "darwin") return (kind && MAC_MODELS[kind]) ?? "Mac";

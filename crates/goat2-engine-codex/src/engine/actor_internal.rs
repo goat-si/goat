@@ -3,15 +3,27 @@
 use super::*;
 
 impl Actor {
-    /// Hand the host the account's limits when they changed and the session's route makes them
-    /// the instance's ([read_usage]).
+    /// Hand the host the account's limits when they changed and the session's route allows them
+    /// ([read_usage]): native OpenAI sessions report as `ProviderUsage`; routed sessions report
+    /// live post-turn `account/rateLimits/updated` readings from the routed endpoint's own
+    /// response headers as `ProviderUsageRouted` (with `account_id: None`).
     pub(super) fn report_usage(&mut self) {
-        if self.usage_route != UsageRouteState::Native {
-            return;
-        }
         let instance = goat2_contracts::ProviderInstanceId::new(self.instance.clone());
-        if let Some(usage) = self.usage.changed(&instance, now_ms()) {
-            self.emit(EngineEvent::ProviderUsage { usage });
+        match self.usage_route {
+            UsageRouteState::Native => {
+                if let Some(usage) = self.usage.changed(&instance, now_ms()) {
+                    self.emit(EngineEvent::ProviderUsage { usage });
+                }
+            }
+            UsageRouteState::Routed => {
+                if let Some(mut usage) = self.usage.changed(&instance, now_ms())
+                    && !usage.windows.is_empty()
+                {
+                    usage.account_id = None;
+                    self.emit(EngineEvent::ProviderUsageRouted { usage });
+                }
+            }
+            UsageRouteState::Pending | UsageRouteState::Unread => {}
         }
     }
 
@@ -682,6 +694,11 @@ impl Actor {
                 self.send_configured_turn_start(attempt, summary);
             }
             Internal::UsageRead { generation, read } => {
+                // `account/rateLimits/read` always queries the native ChatGPT backend, never a
+                // custom/routed endpoint: drop it once the session is known to be routed.
+                if self.usage_route == UsageRouteState::Routed {
+                    return;
+                }
                 // A failed or timed-out read changes nothing (no status field yet, lane C C5-17).
                 if let Some(read) = read {
                     self.usage.on_read(generation, read);
@@ -694,9 +711,12 @@ impl Actor {
                     self.report_usage();
                 }
                 Some(crate::probe::UsageRoute::Routed(named)) => {
-                    // What the host holds for this instance may be the sign-in's limits (an
-                    // earlier session, another project's session): shown over them while this
-                    // session lives, so no banner or ring shows limits that do not gate it.
+                    // Discard any pre-route sign-in reading (from `account/rateLimits/read` or
+                    // startup updates) before advertising the routed state; live post-turn
+                    // `account/rateLimits/updated` notifications from the routed endpoint's own
+                    // response headers can then populate windows cleanly without leaking the
+                    // local sign-in's limits.
+                    self.usage.clear();
                     self.usage_route = UsageRouteState::Routed;
                     let instance = goat2_contracts::ProviderInstanceId::new(self.instance.clone());
                     self.emit(EngineEvent::ProviderUsageRouted {

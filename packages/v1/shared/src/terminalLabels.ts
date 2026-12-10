@@ -1,41 +1,11 @@
+// Moved to @goat2/client (Cut 3E): terminal-labels; v1 callers keep this path.
+export * from "@goat2/client/terminal-labels";
+
 import type { TerminalSummary } from "@goat/contracts";
-
-function terminalNumber(terminalId: string): string | undefined {
-  return /^term(?:inal)?-(\d+)(?:-[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12})?$/i.exec(
-    terminalId,
-  )?.[1];
-}
-
-export function getTerminalLabel(terminalId: string): string {
-  const numericSuffix = terminalNumber(terminalId);
-  if (numericSuffix) {
-    return `Terminal ${numericSuffix}`;
-  }
-
-  return terminalId;
-}
-
-export function resolveTerminalSessionLabel(
-  terminalId: string,
-  summary: Pick<TerminalSummary, "label"> | null | undefined,
-): string {
-  const trimmed = summary?.label?.trim();
-  if (trimmed && trimmed.length > 0) {
-    return trimmed;
-  }
-  return getTerminalLabel(terminalId);
-}
-
-/** Append a UUID when metadata is unavailable to avoid reusing unseen host sessions. */
-export function nextTerminalId(
-  existingTerminalIds: ReadonlyArray<string>,
-  uniqueSuffix?: string,
-): string {
-  const usedNumbers = new Set(existingTerminalIds.map(terminalNumber));
-  let nextIndex = 1;
-  while (usedNumbers.has(String(nextIndex))) {
-    nextIndex += 1;
-  }
-
-  return `term-${nextIndex}${uniqueSuffix === undefined ? "" : `-${uniqueSuffix}`}`;
-}
+import type { resolveTerminalSessionLabel } from "@goat2/client/terminal-labels";
+type Assert<T extends true> = T;
+export type ContractFitsClient = Assert<
+  TerminalSummary extends NonNullable<Parameters<typeof resolveTerminalSessionLabel>[1]>
+    ? true
+    : false
+>;

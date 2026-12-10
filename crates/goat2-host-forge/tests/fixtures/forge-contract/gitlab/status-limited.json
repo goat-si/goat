@@ -1,0 +1,23 @@
+{
+  "name": "status-limited",
+  "provider": "gitlab",
+  "rpc": {
+    "method": "forge.providers",
+    "params": {},
+    "error": "rate_limited"
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/user"
+      },
+      "response": {
+        "status": 429,
+        "json": {
+          "message": "Too Many Requests"
+        }
+      }
+    }
+  ]
+}

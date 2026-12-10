@@ -12,6 +12,7 @@ use goat2_contracts::{EngineDriver, ProviderCapabilities};
 
 const CURSOR: &str = include_str!("capabilities/cursor.json");
 const OPENCODE: &str = include_str!("capabilities/opencode.json");
+const OPENCODE2: &str = include_str!("capabilities/opencode2.json");
 const MUSE: &str = include_str!("capabilities/muse.json");
 const PI: &str = include_str!("capabilities/pi.json");
 
@@ -29,6 +30,23 @@ pub fn for_driver(driver: &EngineDriver) -> Option<ProviderCapabilities> {
         _ => return None,
     };
     Some(parse(json))
+}
+
+/// The OpenCode 1.x flags (`opencode.json`), what [for_driver] answers for OpenCode.
+pub fn opencode() -> ProviderCapabilities {
+    parse(OPENCODE)
+}
+
+/// The OpenCode 2.x flags (v1 `provider-opencode/src/server/v2/capabilities.ts:3-96`, the literal the
+/// helper's `engines/opencode2/capabilities.ts` starts from): the native OpenCode driver reports
+/// them for a 2.x server and sets its version-specific flags on top.
+pub fn opencode2() -> ProviderCapabilities {
+    parse(OPENCODE2)
+}
+
+/// The v1 Muse flags (the native Muse driver, crate::muse).
+pub fn muse() -> ProviderCapabilities {
+    parse(MUSE)
 }
 
 #[cfg(test)]
@@ -50,7 +68,7 @@ mod tests {
     /// The type adds only v1's own decoding defaults (`sessions.executionLocation` etc.).
     #[test]
     fn v1_literals_round_trip_unchanged() {
-        for json in [CURSOR, OPENCODE, MUSE, PI] {
+        for json in [CURSOR, OPENCODE, OPENCODE2, MUSE, PI] {
             let original: Value = serde_json::from_str(json).unwrap();
             let typed = parse(json);
             let back = serde_json::to_value(&typed).unwrap();

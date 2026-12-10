@@ -523,7 +523,9 @@ impl Inner {
                 state.session_id.clone(),
             )
         };
-        let mode = if matches!(
+        let mode = if settings.interaction_mode == goat2_contracts::ProviderInteractionMode::Plan {
+            PermissionMode::Plan
+        } else if matches!(
             settings.runtime_mode,
             goat2_contracts::RuntimeMode::Unknown(_)
         ) {

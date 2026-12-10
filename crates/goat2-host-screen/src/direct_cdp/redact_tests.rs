@@ -1,5 +1,27 @@
 use super::*;
 #[test]
+fn short_secret_in_text_and_screenshot() {
+    for secret in ["x", "ab", "abc", "abcdefgh"] {
+        let secrets = vec![secret.to_string()];
+        let text = format!("Your PIN is {secret}!");
+        assert_eq!(clean(&text, &secrets, false), "Your PIN is [REDACTED]!");
+        let frame = CollectedFrame {
+            texts: vec![CollectedText {
+                index: 1,
+                text,
+                at: Some((0.0, 0.0, 10.0)),
+            }],
+            ..Default::default()
+        };
+        assert_eq!(decide_screenshot_frame(&frame, &secrets).mask, vec![1]);
+    }
+    assert_eq!(clean("about", &["ab".into()], false), "about");
+    assert!(!matches_secret("about", &["ab".into()]));
+    // A blank value masks nothing: it would only shred the spacing of every text run.
+    assert_eq!(clean("x . . y", &[" ".into()], false), "x . . y");
+    assert!(!matches_secret("x . . y", &[" ".into()]));
+}
+#[test]
 fn sensitive_subframes_are_omitted() {
     let raw = json!({"frames":[{"frameId":"main","parentFrameId":null},{"frameId":"child","parentFrameId":"main","url":"https://login.example.org/"}],"elements":[{"frameId":"child","backendNodeId":2,"role":"text","text":"private"}]});
     let (out, _) = finalize_observation(&raw, &ObserveLimits::default(), &[]);

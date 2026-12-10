@@ -1,14 +1,9 @@
 // GOAT 2: split out of components/CommandPalette.tsx (the adapted v1 lift), code moved unchanged.
-import {
-  canCreateProjectInEnvironment,
-  getCloneDirectoryLeafName,
-  getAddProjectInitialQuery,
-} from "@goat/client-runtime/operations/projects";
-import { connectionStatusText } from "@goat/client-runtime/connection";
-import {
-  createBrowseNavigationCoordinator,
-  getFilesystemBrowsePath,
-} from "@goat/client-runtime/state/filesystem";
+import { getCloneDirectoryLeafName, getAddProjectInitialQuery } from "@goat/client-runtime/operations/projects";
+import { canCreateProjectInEnvironment } from "@goat2/client/connection-phase";
+import { connectionStatusText } from "../../../packages/client-runtime/src/connection/index.ts";
+import { getFilesystemBrowsePath } from "../../../packages/client-runtime/src/state/filesystem.ts";
+import { createBrowseNavigationCoordinator } from "@goat2/client/filesystem-browse";
 import {
   AuthOrchestrationOperateScope,
   type EnvironmentId,

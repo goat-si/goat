@@ -3,12 +3,11 @@
 // syncing across both lifted [data-v1] tokens and GOAT 2 --goat2-* shell chrome variables.
 import {
   BUILT_IN_THEMES,
-  GOAT_DARK_THEME_COLORS,
-  GOAT_LIGHT_THEME_COLORS,
   getThemeColorsForAppearance,
   type ThemeAppearance,
   type ThemeDefinition,
-} from "@goat/shared/themePalettes";
+} from "@goat2/client/theme-palettes";
+import { GOAT_DARK_THEME_COLORS, GOAT_LIGHT_THEME_COLORS } from "./themePaletteColors.ts";
 import { isVsCodeThemeFile, parseThemeImport, parseVsCodeThemeFile } from "../../vscodeThemeImport.ts";
 import { THEME_FILE_VERSION } from "../themePalette.ts";
 import { THEME_CSS_MAX_LENGTH } from "@goat/contracts";

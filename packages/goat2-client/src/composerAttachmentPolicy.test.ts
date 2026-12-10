@@ -6,11 +6,20 @@ import {
   cyrb53Bytes,
   deduplicateAttachmentBatch,
   isMacOsEphemeralDragTempPath,
+  isOnlyMacOsEphemeralTempPaths,
   isUncOrNetworkPath,
   summarizeComposerContextBudget,
 } from "./composerAttachmentPolicy.ts";
 
 describe("cyrb53 and attachment deduplication", () => {
+  it("keeps a file whose content hash differs even when its metadata matches", () => {
+    const item = { type: "file" as const, name: "a.txt", mimeType: "text/plain", sizeBytes: 4, lastModified: 1000 };
+    const existing = [{ ...item, contentHash: "first" }];
+    const incoming = [{ ...item, contentHash: "second" }, { ...item, contentHash: undefined }, { ...item, contentHash: "first" }];
+    const result = deduplicateAttachmentBatch(existing, incoming, composerAttachmentDedupKeys);
+    expect(result.accepted).toEqual(incoming.slice(0, 2));
+    expect(result.duplicates).toEqual([incoming[2]]);
+  });
   it("produces deterministic 53-bit hashes for strings and byte arrays", () => {
     expect(cyrb53("hello world")).toBe(cyrb53("hello world"));
     expect(cyrb53("hello world")).not.toBe(cyrb53("hello world!"));
@@ -39,6 +48,25 @@ describe("cyrb53 and attachment deduplication", () => {
 });
 
 describe("classifyLocalDropPath (zero-copy workspace vs drag-temp / UNC / remote)", () => {
+  it("blocks ephemeral folders", () => {
+    expect(classifyLocalDropPath({filePath: "/var/folders/ab/cd/T/TemporaryItems/NSIRD_x/folder", workspaceCwd: null, isRemoteThread: false, isDirectory: true})).toEqual({kind: "blocked_ephemeral_folder", reason: "ephemeral_drag_temp"});
+  });
+
+  it("recognizes only absolute ephemeral paths and local file URLs", () => {
+    const path = "/var/folders/ab/cd/T/TemporaryItems/NSIRD_x/my file.png";
+    expect(isOnlyMacOsEphemeralTempPaths(` ${path} \nfile:///var/folders/ab/cd/T/TemporaryItems/NSIRD_x/my%20file.png`)).toBe(true);
+    for (const text of ["", " ", "/work/file.png", "/var/folders/ab/cd/T/TemporaryItems/other/file", `${path}\nhello`, "TemporaryItems/NSIRD_x/file", "file://remote/var/folders/ab/cd/T/TemporaryItems/NSIRD_x/file", "file:///var/folders/ab/cd/T/TemporaryItems/NSIRD_x/%ZZ"]) {
+      expect(isOnlyMacOsEphemeralTempPaths(text)).toBe(false);
+    }
+  });
+
+  it("requires ephemeral paths to name the pasted files when names are given", () => {
+    const path = "/var/folders/ab/cd/T/TemporaryItems/NSIRD_x/my file.png";
+    expect(isOnlyMacOsEphemeralTempPaths(path, ["my file.png"])).toBe(true);
+    expect(isOnlyMacOsEphemeralTempPaths(`${path}\n/var/folders/ab/cd/T/TemporaryItems/NSIRD_y/notes.txt`, ["my file.png"])).toBe(false);
+    expect(isOnlyMacOsEphemeralTempPaths(path, ["other.png"])).toBe(false);
+    expect(isOnlyMacOsEphemeralTempPaths(path, [])).toBe(false);
+  });
   it("routes local workspace non-media files to zero-copy workspace references with strict boundary checks", () => {
     expect(
       classifyLocalDropPath({

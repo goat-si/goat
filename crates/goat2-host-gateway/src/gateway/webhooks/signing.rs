@@ -12,7 +12,7 @@ pub fn compute_webhook_signature(
     encoding: WebhookSignatureEncoding,
     prefix: Option<&str>,
 ) -> String {
-    let mut mac = HmacSha256::new_from_slice(secret.as_bytes()).expect("HMAC accepts any key size");
+    let mut mac = crate::hmac_key::hmac_sha256(secret.as_bytes());
     if let Some(ts) = timestamp {
         mac.update(ts.as_bytes());
         mac.update(b".");
@@ -42,7 +42,7 @@ pub fn compute_github_signature(secret: &WebhookSecret, body: &[u8]) -> String {
 
 /// Pure helper to compute a Slack `X-Slack-Signature` header value (`v0=<hex>` over `"v0:{ts}:{body}"`).
 pub fn compute_slack_signature(secret: &WebhookSecret, timestamp: &str, body: &[u8]) -> String {
-    let mut mac = HmacSha256::new_from_slice(secret.as_bytes()).expect("HMAC accepts any key size");
+    let mut mac = crate::hmac_key::hmac_sha256(secret.as_bytes());
     mac.update(b"v0:");
     mac.update(timestamp.as_bytes());
     mac.update(b":");

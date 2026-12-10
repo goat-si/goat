@@ -39,7 +39,6 @@ export const SETTINGS_SECRETS_PATH = "/settings/secrets";
 export const SETTINGS_ROUTINES_PATH = "/settings/routines";
 export const SETTINGS_NOTIFICATIONS_LEGACY_PATH = "/settings/notifications";
 export const SETTINGS_PERMISSIONS_LEGACY_PATH = "/settings/permissions";
-export const SETTINGS_MACHINES_LEGACY_PATH = SETTINGS_MACHINES_PATH;
 
 export type CanonicalSettingsPath =
   | typeof SETTINGS_GENERAL_PATH

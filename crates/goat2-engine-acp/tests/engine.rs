@@ -283,6 +283,94 @@ fn logged<'a>(log: &'a [Value], method: &str) -> Vec<&'a Value> {
 }
 
 #[tokio::test]
+async fn turn_started_precedes_immediate_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut handle = start(
+        MockFlavor::new(&[]),
+        spec(dir.path(), RuntimeMode::FullAccess),
+    )
+    .await;
+    let run_id = goat2_contracts::RunId::from("run-start-order");
+    let turn_settings = settings(RuntimeMode::FullAccess).with_run_id(Some(run_id.clone()));
+    let TurnStartResult::Accepted { turn_id } =
+        handle.session.start_turn(input("hi"), &turn_settings).await
+    else {
+        panic!("turn not accepted");
+    };
+    let (events, _) = until_finished(&mut handle).await;
+    let starts: Vec<_> = events
+        .iter()
+        .enumerate()
+        .filter_map(|(i, e)| match e {
+            EngineEvent::TurnStarted { run_id, turn } => Some((i, run_id, turn)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(starts.len(), 1, "expected one start: {events:?}");
+    assert_eq!(starts[0].1, &run_id);
+    assert_eq!(starts[0].2.id, turn_id);
+    assert_eq!(
+        starts[0].2.driver,
+        EngineDriver::AcpRegistry {
+            agent_id: "mock".into()
+        }
+    );
+    let first_output = events
+        .iter()
+        .position(|e| {
+            matches!(
+                e,
+                EngineEvent::ItemStarted { .. } | EngineEvent::TextDelta { .. }
+            )
+        })
+        .expect("output");
+    assert!(starts[0].0 < first_output);
+    assert!(handle.session.reports_turn_started());
+    handle.session.shutdown().await;
+}
+
+#[tokio::test]
+async fn no_turn_started_without_run_id_or_for_declined_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut handle = start(
+        MockFlavor::new(&[("GOAT_ACP_HANG_PROMPT_FOREVER", "1")]),
+        spec(dir.path(), RuntimeMode::FullAccess),
+    )
+    .await;
+    let TurnStartResult::Accepted { turn_id } = handle
+        .session
+        .start_turn(input("long"), &settings(RuntimeMode::FullAccess))
+        .await
+    else {
+        panic!("turn not accepted");
+    };
+    loop {
+        let event = next(&mut handle).await;
+        assert!(!matches!(event, EngineEvent::TurnStarted { .. }));
+        if matches!(event, EngineEvent::TextDelta { .. }) {
+            break;
+        }
+    }
+    let turn_settings = settings(RuntimeMode::FullAccess)
+        .with_run_id(Some(goat2_contracts::RunId::from("declined")));
+    assert!(matches!(
+        handle
+            .session
+            .start_turn(input("again"), &turn_settings)
+            .await,
+        TurnStartResult::Declined { .. }
+    ));
+    handle.session.interrupt(&turn_id).await.unwrap();
+    let (events, _) = until_finished(&mut handle).await;
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, EngineEvent::TurnStarted { .. }))
+    );
+    handle.session.shutdown().await;
+}
+
+#[tokio::test]
 async fn one_turn_streams_and_finishes() {
     let dir = tempfile::tempdir().unwrap();
     let log = dir.path().join("log.jsonl");

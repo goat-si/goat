@@ -1,0 +1,129 @@
+{
+  "name": "pr-run-action-update-branch",
+  "provider": "gitcafe",
+  "rpc": {
+    "method": "pr.run_action",
+    "params": {
+      "cwd": "/repo",
+      "host": "git.cafe",
+      "repository": "acme/web",
+      "number": 7,
+      "credential": {
+        "provider": "gitcafe",
+        "origin": "https://git.cafe",
+        "account": "me",
+        "sourceFingerprint": "fixture"
+      },
+      "action": "update-branch",
+      "stackNumber": 3,
+      "expectedStackHeads": [
+        {
+          "number": 7,
+          "headSha": "0123456789abcdef0123456789abcdef01234567"
+        }
+      ]
+    },
+    "result": {}
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/repos/acme/web/pulls/7/stack",
+        "headers": {
+          "authorization": "Bearer {{token}}"
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": [],
+        "json": {
+          "stack": {
+            "id": "stack_one",
+            "number": 3,
+            "revision": 5,
+            "landingBase": "main",
+            "members": [
+              {
+                "pullRequestNumber": 7,
+                "title": "Change",
+                "state": "open",
+                "draft": false,
+                "sourceBranch": "feature",
+                "position": 1
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/repos/acme/web/pulls/7",
+        "headers": {
+          "authorization": "Bearer {{token}}"
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": [],
+        "json": {
+          "id": "pr_one",
+          "number": 7,
+          "title": "Change",
+          "state": "open",
+          "draft": false,
+          "sourceBranch": "feature",
+          "targetBranch": "main",
+          "headOid": "0123456789abcdef0123456789abcdef01234567",
+          "observedBaseOid": "89abcdef0123456789abcdef0123456789abcdef",
+          "mergeRoute": "provider",
+          "author": {
+            "kind": "local",
+            "actorId": "act_one",
+            "handle": "alice",
+            "displayName": null,
+            "avatarUrl": null
+          },
+          "createdAt": "2026-01-01T00:00:00Z",
+          "updatedAt": "2026-01-01T00:00:00Z",
+          "version": 4,
+          "description": "Body",
+          "closedAt": null,
+          "mergedAt": null,
+          "sourceRepo": null,
+          "capabilities": {
+            "comment": true,
+            "review": true,
+            "merge": true,
+            "edit": true,
+            "moderate": true
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/api/repos/acme/web/pulls/stacks/3/restack",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "content-type": "application/json"
+        },
+        "json": {
+          "expectedRevision": 5,
+          "requestId": "40404040-4040-4040-8040-404040404040"
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": [],
+        "json": {
+          "id": "restack_1",
+          "state": "completed"
+        }
+      }
+    }
+  ]
+}

@@ -1,6 +1,7 @@
 //! launch_app, invoke_menu, the screen recording guide, the helper and waiting for grants.
 
 use super::*;
+use std::sync::PoisonError;
 
 impl CuaAppEngine {
     /// Launches an approved app through the pause and lease gates; with `bind: true` the window
@@ -25,6 +26,9 @@ impl CuaAppEngine {
                 "Pass bundle_id (from screen.discover() or the app's bundle), then call again.",
             ));
         };
+        if let Some(error) = crate::cua::desktop::webapp_shim::refusal(Some(&bundle_id)) {
+            return Err(app_error(&error));
+        }
         self.approved(inner, ctx, &bundle_id).await?;
         self.driver_for_thread(inner, Some(&bundle_id), Some(&ctx.thread), ctx.deadline)
             .await?;
@@ -251,7 +255,7 @@ impl CuaAppEngine {
         }
         self.driver_for_thread(inner, Some(&app), Some(&ctx.thread), ctx.deadline)
             .await?;
-        let key = Self::bound_key(ctx).expect("bound above");
+        let key = Self::bound_key(ctx).ok_or_else(super::errors_redaction::not_bound)?;
         let empty = Map::new();
         let tracker_key = (ctx.thread.clone(), ctx.cell_id.clone());
         let (path, bound_pid, bound_window_id) = {
@@ -264,7 +268,9 @@ impl CuaAppEngine {
                 cell_trackers,
                 ..
             } = inner;
-            let bound = bound_map.get_mut(&key).expect("bound above");
+            let bound = bound_map
+                .get_mut(&key)
+                .ok_or_else(super::errors_redaction::not_bound)?;
             bound.apply_input_guard_policy(Some(strict_guards));
             let tracker = cell_trackers.entry(tracker_key).or_default();
             tracker.clipboard.observe(self.pasteboard.change_count());
@@ -415,7 +421,7 @@ impl CuaAppEngine {
             );
             self.grants_missing.store(false, Ordering::SeqCst);
             self.restart_driver.store(true, Ordering::SeqCst);
-            *self.ready.lock().expect("ready cache") = None;
+            *self.ready.lock().unwrap_or_else(PoisonError::into_inner) = None;
             self.desk.close_permissions(&ctx.thread, &ctx.run_id).await;
         };
         let reserve = Duration::from_millis(1500);
@@ -439,7 +445,7 @@ impl CuaAppEngine {
                     "helper grants probe failed: {err}"
                 );
                 self.grants_missing.store(false, Ordering::SeqCst);
-                *self.ready.lock().expect("ready cache") = None;
+                *self.ready.lock().unwrap_or_else(PoisonError::into_inner) = None;
                 return Err(Self::helper_unreachable_error());
             }
         };

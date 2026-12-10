@@ -1,0 +1,132 @@
+{
+  "name": "pr-diff-commit",
+  "provider": "cursor-origin",
+  "rpc": {
+    "method": "pr.diff",
+    "params": {
+      "cwd": "/repo",
+      "host": "origin.cursor.com",
+      "repository": "acme/web",
+      "number": 7,
+      "credential": {
+        "provider": "cursor-origin",
+        "origin": "https://origin.cursor.com",
+        "account": "me",
+        "sourceFingerprint": "fixture"
+      },
+      "commit": "0123456789ab"
+    },
+    "result": {
+      "patch": "",
+      "truncated": false,
+      "nextCursor": null
+    }
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "/v1/origin/repos/acme/web/pulls/7/comments?pageSize=100",
+        "headers": {
+          "authorization": "Bearer {{token}}"
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": [],
+        "json": {
+          "comments": []
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/v1/origin/repos/acme/web/pulls/7/reviews?pageSize=100",
+        "headers": {
+          "authorization": "Bearer {{token}}"
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": [],
+        "json": {
+          "reviews": []
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/v1/origin/repos/acme/web/pulls/7/commits?pageSize=100",
+        "headers": {
+          "authorization": "Bearer {{token}}"
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": [],
+        "json": {
+          "commits": [
+            {
+              "sha": "0123456789abcdef0123456789abcdef01234567",
+              "commit": {
+                "message": "Change"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/v1/origin/repos/acme/web/pulls/7",
+        "headers": {
+          "authorization": "Bearer {{token}}"
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": [],
+        "json": {
+          "number": 7,
+          "title": "Change",
+          "state": "open",
+          "body": "Body",
+          "webUrl": "https://cursor.com/codebase/acme/web/pull/7",
+          "head": {
+            "ref": "feature",
+            "sha": null
+          },
+          "base": {
+            "ref": "main",
+            "sha": "base"
+          },
+          "author": {
+            "user": {
+              "handle": "alice"
+            }
+          },
+          "updatedAt": "2026-01-01T00:00:00Z"
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/v1/origin/repos/acme/web/commits/0123456789abcdef0123456789abcdef01234567/files?pageSize=100",
+        "headers": {
+          "authorization": "Bearer {{token}}"
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": [],
+        "json": {
+          "files": []
+        }
+      }
+    }
+  ]
+}

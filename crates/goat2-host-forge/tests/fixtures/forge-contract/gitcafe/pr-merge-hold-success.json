@@ -1,0 +1,129 @@
+{
+  "name": "pr-merge-hold-success",
+  "provider": "gitcafe",
+  "rpc": {
+    "method": "pr.merge_hold",
+    "params": {
+      "cwd": "/repo",
+      "host": "git.cafe",
+      "repository": "acme/web",
+      "number": 7,
+      "credential": {
+        "provider": "gitcafe",
+        "origin": "https://git.cafe",
+        "account": "me",
+        "sourceFingerprint": "fixture"
+      }
+    },
+    "result": {
+      "reason": null
+    }
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/repos/acme/web/pulls/7",
+        "headers": {
+          "authorization": "Bearer {{token}}"
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": [],
+        "json": {
+          "id": "pr_one",
+          "number": 7,
+          "title": "Change",
+          "state": "open",
+          "draft": false,
+          "sourceBranch": "feature",
+          "targetBranch": "main",
+          "headOid": null,
+          "observedBaseOid": null,
+          "mergeRoute": "provider",
+          "author": {
+            "kind": "local",
+            "actorId": "act_one",
+            "handle": "alice",
+            "displayName": null,
+            "avatarUrl": null
+          },
+          "createdAt": "2026-01-01T00:00:00Z",
+          "updatedAt": "2026-01-01T00:00:00Z",
+          "version": 4,
+          "description": "Body",
+          "closedAt": null,
+          "mergedAt": null,
+          "sourceRepo": null,
+          "capabilities": {
+            "comment": true,
+            "review": true,
+            "merge": true,
+            "edit": true,
+            "moderate": true
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/repos/acme/web/pulls/7/status",
+        "headers": {
+          "authorization": "Bearer {{token}}"
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": [],
+        "json": {
+          "merge": {
+            "conflicts": "none",
+            "fastForward": null,
+            "strategies": []
+          },
+          "checks": {
+            "pending": 0,
+            "failing": 0,
+            "total": 0
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/repos/acme/web/pulls/7/reviewers?limit=100",
+        "headers": {
+          "authorization": "Bearer {{token}}"
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": [],
+        "json": {
+          "items": [],
+          "next": null
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/repos/acme/web/pulls/7/labels?limit=100",
+        "headers": {
+          "authorization": "Bearer {{token}}"
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": [],
+        "json": {
+          "items": [],
+          "next": null
+        }
+      }
+    }
+  ]
+}

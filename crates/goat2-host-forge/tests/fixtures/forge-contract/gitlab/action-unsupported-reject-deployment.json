@@ -1,0 +1,20 @@
+{
+  "name": "action-unsupported-reject-deployment",
+  "provider": "gitlab",
+  "rpc": {
+    "method": "pr.run_action",
+    "params": {
+      "host": "{{host}}",
+      "repository": "team/repo",
+      "number": 7,
+      "action": "reject-deployment",
+      "headSha": "abc123",
+      "runId": 1,
+      "environmentIds": [
+        1
+      ]
+    },
+    "error": "bad_request"
+  },
+  "exchanges": []
+}

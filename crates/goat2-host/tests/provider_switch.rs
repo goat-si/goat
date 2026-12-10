@@ -152,6 +152,153 @@ fn idle(host: &Host, id: &ThreadId) -> bool {
 }
 
 #[tokio::test]
+async fn usage_limit_retry_after_provider_switch_replays_failed_run() {
+    use goat2_host::engine::{EngineEvent, TurnOutcome};
+    let (host, fake, _dir) = setup(FakeScript {
+        auto_finish: false,
+        ..FakeScript::default()
+    })
+    .await;
+    let id = started_thread(&host).await;
+    eventually("active run", || fake.active_turn(&id).is_some()).await;
+    let turn = fake.active_turn(&id).unwrap();
+    let run_id = host.store().fold(&id).unwrap().active_run_id.unwrap();
+    assert!(fake.emit(
+        &id,
+        EngineEvent::UsageLimited {
+            turn_id: Some(turn.clone()),
+            message: "limit".into(),
+            reset_at: None
+        }
+    ));
+    assert!(fake.emit(
+        &id,
+        EngineEvent::TurnFinished {
+            turn_id: turn,
+            outcome: TurnOutcome::Failed {
+                reason: "limit".into()
+            }
+        }
+    ));
+    eventually("failed with limit", || {
+        idle(&host, &id)
+            && host
+                .store()
+                .fold(&id)
+                .unwrap()
+                .open_requests
+                .iter()
+                .any(|r| r.kind == goat2_contracts::RequestKind::UsageLimit)
+    })
+    .await;
+    host.command(change(&id, "usage-limit-switch", "codex-2"))
+        .await
+        .unwrap();
+    host.command(ClientFrame::RetryThread {
+        machine: None,
+        req_id: "r-retry-switch".into(),
+        client_request_id: "retry-switch".into(),
+        thread_id: id.clone(),
+        skip_setup: None,
+        expected_run_id: Some(run_id),
+    })
+    .await
+    .unwrap();
+    eventually("retry on switched provider", || {
+        host.store().fold(&id).unwrap().counters.runs == 2 && fake.active_turn(&id).is_some()
+    })
+    .await;
+    assert_eq!(
+        host.store()
+            .card(&id)
+            .unwrap()
+            .engine
+            .provider_instance_id
+            .as_str(),
+        "codex-2"
+    );
+}
+
+#[tokio::test]
+async fn usage_limit_retry_after_model_change_uses_new_model() {
+    use goat2_host::engine::{EngineEvent, TurnOutcome};
+    let (host, fake, _dir) = setup(FakeScript {
+        auto_finish: false,
+        ..FakeScript::default()
+    })
+    .await;
+    let id = started_thread(&host).await;
+    eventually("active run", || fake.active_turn(&id).is_some()).await;
+    let turn = fake.active_turn(&id).unwrap();
+    assert!(fake.emit(
+        &id,
+        EngineEvent::UsageLimited {
+            turn_id: Some(turn.clone()),
+            message: "limit".into(),
+            reset_at: None
+        }
+    ));
+    assert!(fake.emit(
+        &id,
+        EngineEvent::TurnFinished {
+            turn_id: turn,
+            outcome: TurnOutcome::Failed {
+                reason: "limit".into()
+            }
+        }
+    ));
+    eventually("failed with limit", || {
+        idle(&host, &id)
+            && host
+                .store()
+                .fold(&id)
+                .unwrap()
+                .open_requests
+                .iter()
+                .any(|r| r.kind == goat2_contracts::RequestKind::UsageLimit)
+    })
+    .await;
+    let mut frame = change(&id, "usage-limit-model", "codex");
+    if let ClientFrame::ChangeThread {
+        model_selection: Some(selection),
+        ..
+    } = &mut frame
+    {
+        selection.model = "new-model".into();
+    }
+    host.command(frame).await.unwrap();
+    let run_id = host
+        .store()
+        .read_after(&id, 0)
+        .unwrap()
+        .into_iter()
+        .find_map(|line| match line.event {
+            LogEvent::RunStarted(run) => Some(run.run_id),
+            _ => None,
+        })
+        .unwrap();
+    host.command(ClientFrame::RetryThread {
+        machine: None,
+        req_id: "r-retry-model".into(),
+        client_request_id: "retry-model".into(),
+        thread_id: id.clone(),
+        skip_setup: None,
+        expected_run_id: Some(run_id),
+    })
+    .await
+    .unwrap();
+    eventually("retry on new model", || {
+        fake.calls()
+            .iter()
+            .filter(|call| matches!(call, FakeCall::Turn { thread_id, .. } if thread_id == &id))
+            .count()
+            == 2
+    })
+    .await;
+    assert!(fake.calls().iter().any(|call| matches!(call, FakeCall::Turn { thread_id, model, .. } if thread_id == &id && model == "new-model")));
+}
+
+#[tokio::test]
 async fn switching_provider_clears_goal_in_same_batch_and_after_compaction() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().to_path_buf();

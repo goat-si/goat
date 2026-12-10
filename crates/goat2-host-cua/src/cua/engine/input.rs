@@ -262,7 +262,7 @@ impl CuaAppEngine {
         }
         self.driver_for_thread(inner, Some(&app), Some(&ctx.thread), ctx.deadline)
             .await?;
-        let key = Self::bound_key(ctx).expect("bound above");
+        let key = Self::bound_key(ctx).ok_or_else(super::errors_redaction::not_bound)?;
         let empty = Map::new();
         let args_map = args.as_object().unwrap_or(&empty);
         let verify = args_map.get("verify") == Some(&Value::Bool(true));
@@ -356,7 +356,9 @@ impl CuaAppEngine {
                     .resolve_element(&element)
                     .map(str::to_owned)
             };
-            let bound = bound_map.get_mut(&key).expect("bound above");
+            let bound = bound_map
+                .get_mut(&key)
+                .ok_or_else(super::errors_redaction::not_bound)?;
             bound.apply_input_guard_policy(Some(strict_guards));
             let has_coordinate_args = [
                 "x",
