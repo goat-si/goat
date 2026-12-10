@@ -445,16 +445,15 @@ impl SnapshotReceiver {
             );
         }
 
-        if !inner.transfers.contains_key(&key) {
-            if inner.transfers.len() >= MAX_CONCURRENT_SNAPSHOT_TRANSFERS
-                && let Some(evict_key) = inner
-                    .transfers
-                    .iter()
-                    .min_by_key(|(_, t)| t.last_touched)
-                    .map(|(k, _)| *k)
-            {
-                inner.transfers.remove(&evict_key);
-            }
+        if !inner.transfers.contains_key(&key)
+            && inner.transfers.len() >= MAX_CONCURRENT_SNAPSHOT_TRANSFERS
+            && let Some(evict_key) = inner
+                .transfers
+                .iter()
+                .min_by_key(|(_, t)| t.last_touched)
+                .map(|(k, _)| *k)
+        {
+            inner.transfers.remove(&evict_key);
         }
 
         let entry = inner
