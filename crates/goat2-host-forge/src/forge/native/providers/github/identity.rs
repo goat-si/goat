@@ -19,6 +19,7 @@ const ROUTING_IDENTITY_VIEWER: &str =
 pub(crate) struct RoutingIdentity {
     pub account_id: String,
     pub viewer: String,
+    pub scopes: Option<String>,
 }
 
 #[derive(Default)]
@@ -40,6 +41,7 @@ fn identity_from(id: Option<&Value>, login: Option<&Value>) -> Result<RoutingIde
     Ok(RoutingIdentity {
         account_id: id.to_string(),
         viewer: login.to_owned(),
+        scopes: None,
     })
 }
 
@@ -71,7 +73,13 @@ pub(crate) async fn routing_identity(cx: &Ctx, fresh: bool) -> Result<RoutingIde
     let identity = match cx.rest(rest).await {
         Ok(reply) => {
             let body = reply.json().ok_or(GhError::Invalid)?;
-            identity_from(body.get("id"), body.get("login"))?
+            let mut identity = identity_from(body.get("id"), body.get("login"))?;
+            identity.scopes = reply
+                .headers
+                .get("x-oauth-scopes")
+                .and_then(|s| s.to_str().ok())
+                .map(str::to_owned);
+            identity
         }
         Err(GhError::Failed { status: 403, .. }) => {
             let mut query = Graphql::new(
