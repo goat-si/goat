@@ -270,4 +270,25 @@ mod tests {
             Err(ForgeError::Unavailable)
         );
     }
+    #[test]
+    fn safe_maps_provider_failures_without_details() {
+        for (reason, expected) in [
+            (FailureReason::NotFound, ForgeError::NotFound),
+            (FailureReason::Unauthenticated, ForgeError::Unavailable),
+            (FailureReason::Forbidden, ForgeError::Unavailable),
+            (FailureReason::MissingTool, ForgeError::Unavailable),
+            (FailureReason::Failed, ForgeError::Transport),
+        ] {
+            assert_eq!(forge_error(Failure::new(reason)), expected);
+        }
+        assert_eq!(
+            forge_error(Failure {
+                reason: FailureReason::RateLimited,
+                retry_at: Some(1234)
+            }),
+            ForgeError::RateLimited {
+                retry_at: Some(1234)
+            }
+        );
+    }
 }
