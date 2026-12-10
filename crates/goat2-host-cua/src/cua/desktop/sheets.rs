@@ -123,7 +123,7 @@ fn tree_id_of(
 }
 
 fn quote(text: &str) -> String {
-    serde_json::to_string(text).expect("string serializes")
+    serde_json::Value::from(text).to_string()
 }
 
 /// Names Go to Folder's path field and sheet by their ids when the driver labels them with their

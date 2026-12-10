@@ -233,7 +233,7 @@ fn format_structured_line(entry: &Map<String, Value>, level: usize) -> String {
     let index = entry_natural(entry.get("element_index"));
     let label = entry_str(entry.get("label"));
     let value = entry_str(entry.get("value"));
-    let quote = |t: &str| serde_json::to_string(t).expect("string serializes");
+    let quote = |t: &str| serde_json::Value::from(t).to_string();
     format!(
         "{}- {}{}{}{}",
         "  ".repeat(level.min(64)),

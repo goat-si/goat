@@ -394,7 +394,7 @@ pub fn pair_tree_text(markdown: &str) -> String {
                 && second.role == "AXStaticText"
                 && second.words.as_deref().is_some_and(|w| !w.is_empty())
             {
-                let quote = |s: &str| serde_json::to_string(s).expect("string serializes");
+                let quote = |s: &str| serde_json::Value::from(s).to_string();
                 out.push(format!(
                     "{}- AXStaticText {} = {}",
                     " ".repeat(first.depth),
