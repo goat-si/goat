@@ -63,7 +63,7 @@ mod tests {
     async fn permissions_read_pull_and_map_its_capabilities() {
         use crate::forge::native::replay::ContractFixture;
         let fixture =
-            ContractFixture::parse(include_str!("fixtures/pr-run-action-merge.json")).unwrap();
+            ContractFixture::parse(include_str!("../../../../../tests/fixtures/forge-contract/gitcafe/pr-run-action-merge.json")).unwrap();
         let server = ReplayServer::start(vec![fixture.exchanges[0].clone()], "test-token").await;
         let pool = ClientPool::new(ForgeHttpConfig {
             read_retries: 0,

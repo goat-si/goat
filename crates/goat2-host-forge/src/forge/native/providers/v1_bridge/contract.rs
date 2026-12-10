@@ -336,3 +336,26 @@ where
     }
     failures
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::{pool, replay_dir};
+    use crate::forge::native::providers::gitcafe::{GitCafeProvider, MAX_BODY_BYTES as GITCAFE};
+
+    /// The recorder froze `Math.random`, so every `crypto.randomUUID()` it saw was this one.
+    const RECORDED_UUID: &str = "40404040-4040-4040-8040-404040404040";
+
+    #[tokio::test]
+    async fn gitcafe_answers_every_recorded_helper_rpc_alike() {
+        let failures = replay_dir("gitcafe", "gitcafe", |origin| {
+            GitCafeProvider::with_request_id(
+                pool(origin, GITCAFE),
+                Arc::new(|| RECORDED_UUID.to_owned()),
+            )
+        })
+        .await;
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+}

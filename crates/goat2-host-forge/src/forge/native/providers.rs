@@ -10,10 +10,10 @@ mod azure_devops;
 mod bitbucket;
 mod cursor_origin;
 mod forgejo;
-mod gitcafe;
+pub(crate) mod gitcafe;
 mod github;
 mod gitlab;
-mod v1_bridge;
+pub(crate) mod v1_bridge;
 
 pub(super) fn build(
     provider: NativeProvider,
