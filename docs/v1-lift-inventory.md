@@ -6823,6 +6823,8 @@ Lifted files: 1518. Bridges: 244. Externals: 69.
 | packages/shared/src/backgroundActivitySettings.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
 | packages/shared/src/backgroundActivitySettings.ts | effect/Duration | EXTERNAL | effect |
 | packages/shared/src/changedFileKind.ts | @goat2/client/changed-file-kind | EXTERNAL | @goat2/client |
+| packages/shared/src/changedFileKind.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
+| packages/shared/src/changedFileKind.ts | @goat2/client/changed-file-kind | EXTERNAL | @goat2/client |
 | packages/shared/src/claudeCompaction.ts | @goat2/client/claude-compaction | EXTERNAL | @goat2/client |
 | packages/shared/src/cloneUrl.ts | ./path.ts | LIFT | packages/shared/src/path.ts |
 | packages/shared/src/codexArtifactTemplates.ts | @goat2/client/codex-artifact-templates | EXTERNAL | @goat2/client |
@@ -6889,6 +6891,8 @@ Lifted files: 1518. Bridges: 244. Externals: 69.
 | packages/shared/src/image.ts | @goat2/client/image-mime | EXTERNAL | @goat2/client |
 | packages/shared/src/image.ts | @goat2/client/image-mime | EXTERNAL | @goat2/client |
 | packages/shared/src/inlineSkills.ts | @goat2/client/inline-skills | EXTERNAL | @goat2/client |
+| packages/shared/src/inlineSkills.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
+| packages/shared/src/inlineSkills.ts | @goat2/client/inline-skills | EXTERNAL | @goat2/client |
 | packages/shared/src/keybindings.ts | ./keybindingOptionGlyphs.ts | LIFT | packages/shared/src/keybindingOptionGlyphs.ts |
 | packages/shared/src/keybindings.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
 | packages/shared/src/macosGit.ts | node:child_process | EXTERNAL | node:child_process |
@@ -6945,7 +6949,9 @@ Lifted files: 1518. Bridges: 244. Externals: 69.
 | packages/shared/src/model.ts | effect/Option | EXTERNAL | effect |
 | packages/shared/src/model.ts | effect/Schema | EXTERNAL | effect |
 | packages/shared/src/model.ts | ./Array.ts | LIFT | packages/shared/src/Array.ts |
+| packages/shared/src/opencodexCompat.ts | @goat2/client/opencodex-compat | EXTERNAL | @goat2/client |
 | packages/shared/src/opencodexCompat.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
+| packages/shared/src/opencodexCompat.ts | @goat2/client/opencodex-compat | EXTERNAL | @goat2/client |
 | packages/shared/src/orchestrationTiming.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
 | packages/shared/src/orchestrationV2ManualContinuation.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
 | packages/shared/src/orchestrationV2PendingBackgroundWork.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
@@ -7033,6 +7039,8 @@ Lifted files: 1518. Bridges: 244. Externals: 69.
 | packages/shared/src/shellEnvironmentCapture.ts | ./windowsTelemetryValueSelection.ts | LIFT | packages/shared/src/windowsTelemetryValueSelection.ts |
 | packages/shared/src/sourceControlHostSettings.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
 | packages/shared/src/sourceControlHostSettings.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
+| packages/shared/src/terminalLabels.ts | @goat2/client/terminal-labels | EXTERNAL | @goat2/client |
+| packages/shared/src/terminalLabels.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
 | packages/shared/src/terminalLabels.ts | @goat2/client/terminal-labels | EXTERNAL | @goat2/client |
 | packages/shared/src/terminalOutput.ts | get-east-asian-width | EXTERNAL | get-east-asian-width |
 | packages/shared/src/terminalOutput.ts | ./terminalOutputEscape.ts | LIFT | packages/shared/src/terminalOutputEscape.ts |

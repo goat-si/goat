@@ -199,6 +199,10 @@
     "./inline-skills": {
       "types": "./src/shared/inlineSkills.ts",
       "import": "./src/shared/inlineSkills.ts"
+    },
+    "./opencodex-compat": {
+      "types": "./src/shared/opencodexCompat.ts",
+      "import": "./src/shared/opencodexCompat.ts"
     }
   },
   "scripts": {
