@@ -44,9 +44,13 @@ async fn the_host_token_never_reaches_claude() {
     assert!(start["env"]["GOAT_THREAD_ID"].is_null(), "{start}");
 
     // A probe: a stand-in CLI reports signed in only when none of the host/passkey/runtime variables reached it.
+    #[cfg(unix)]
     let dir = run.dir.join("probe-bin");
+    #[cfg(unix)]
     std::fs::create_dir_all(&dir).unwrap();
+    #[cfg(unix)]
     let cli = dir.join("claude");
+    #[cfg(unix)]
     std::fs::write(
         &cli,
         "#!/bin/sh\nif [ \"$1\" = --version ]; then echo '2.1.332 (Claude Code)'; exit 0; fi\n\
@@ -60,7 +64,22 @@ async fn the_host_token_never_reaches_claude() {
         std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
     let mut options = ClaudeEngineOptions::default();
-    options.launch.binary = PathBuf::from(&cli);
+    #[cfg(unix)]
+    {
+        options.launch.binary = PathBuf::from(&cli);
+    }
+    #[cfg(windows)]
+    {
+        options.launch.binary = PathBuf::from(env!("CARGO_BIN_EXE_goat2-fake-claude"));
+        options
+            .launch
+            .env
+            .push(("FAKE_CLAUDE_CHECK_HOST_ENV".into(), "1".into()));
+        options.launch.env.push((
+            "CLAUDE_CONFIG_DIR".into(),
+            run.dir.join("probe-home").display().to_string(),
+        ));
+    }
     let probe = ClaudeEngineFactory::new(options).probe().await.unwrap();
     assert_eq!(probe.auth.status, ServerProviderAuthStatus::Authenticated);
 }

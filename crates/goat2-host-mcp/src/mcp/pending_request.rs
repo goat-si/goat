@@ -361,7 +361,7 @@ pub async fn list(
                 .iter()
                 .filter(|i| is_question(i))
                 .filter(|i| pending_of(i).is_some_and(|p| p.thread_id != caller.thread_id))
-                .map(launched_question)
+                .filter_map(launched_question)
                 .collect();
             let truncated = collected.truncated || questions.len() > LAUNCHED_MAX;
             let questions: Vec<Value> = questions.into_iter().take(LAUNCHED_MAX).collect();
@@ -381,8 +381,8 @@ pub async fn list(
     }
 }
 
-fn launched_question(item: &DecisionItem) -> Value {
-    let pending = pending_of(item).expect("a question");
+fn launched_question(item: &DecisionItem) -> Option<Value> {
+    let pending = pending_of(item)?;
     let mut q = json!({
         "host": item.machine.as_ref().map(|m| m.node_id.clone()),
         "threadId": pending.thread_id,
@@ -397,7 +397,7 @@ fn launched_question(item: &DecisionItem) -> Value {
     if item.truncated {
         q["truncated"] = json!(true);
     }
-    q
+    Some(q)
 }
 
 /// The item named by `thread`/`request`, if `value` carries exactly that engine request.
@@ -415,8 +415,10 @@ fn status_word(status: DecisionStatus) -> &'static str {
     }
 }
 
-fn rendered(item: &DecisionItem, host: Option<&str>) -> Value {
-    let pending = pending_of(item).expect("a pending request");
+fn rendered(item: &DecisionItem, host: Option<&str>) -> SurfaceResult {
+    let Some(pending) = pending_of(item) else {
+        return unexpected("decision read");
+    };
     let mut value = json!({
         "threadId": pending.thread_id,
         "requestId": pending.request_id,
@@ -447,7 +449,7 @@ fn rendered(item: &DecisionItem, host: Option<&str>) -> Value {
     if item.truncated {
         value["truncated"] = json!(true);
     }
-    value
+    SurfaceResult::ok(value)
 }
 
 /// The open item, or the error `decision.read` gave (`decision_not_found` when it is not open or
@@ -489,7 +491,7 @@ pub async fn read(
         .unwrap_or_else(|| caller.thread_id.to_string());
     let host = args.host.as_deref();
     let missing = match open_item(port, caller, &thread, &args.request_id, host).await {
-        Ok(item) => return SurfaceResult::ok(rendered(&item, host)),
+        Ok(item) => return rendered(&item, host),
         Err(e) if not_found(&e) => e,
         Err(e) => return e,
     };
@@ -516,7 +518,7 @@ pub async fn read(
             .filter(|i| i.id == id)
             .find_map(|i| matching(i, &thread, &args.request_id))
         {
-            return SurfaceResult::ok(rendered(&item, host));
+            return rendered(&item, host);
         }
     }
     if incomplete {

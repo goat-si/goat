@@ -1195,9 +1195,13 @@ async fn workspace_probe_reads_skills_without_a_prompt() {
             .unwrap()
             .as_nanos()
     );
-    let scratch = std::path::PathBuf::from(std::env::var_os("HOME").unwrap())
-        .join(".cache/goat2/scratch/pc-codex")
-        .join(suffix);
+    let scratch = std::path::PathBuf::from(
+        std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .unwrap(),
+    )
+    .join(".cache/goat2/scratch/pc-codex")
+    .join(suffix);
     std::fs::create_dir_all(&scratch).unwrap();
     let markers = Markers(
         scratch.join("ready"),

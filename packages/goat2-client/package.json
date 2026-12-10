@@ -267,6 +267,10 @@
     "./provider-skills": {
       "types": "./src/shared/providerSkills.ts",
       "import": "./src/shared/providerSkills.ts"
+    },
+    "./provider-meta": {
+      "types": "./src/provider-meta/index.ts",
+      "import": "./src/provider-meta/index.ts"
     }
   },
   "scripts": {
