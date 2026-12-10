@@ -57,12 +57,15 @@ export function StorageMeasurementRow({ control }: { readonly control: StorageMe
       {rows.length > 0 ? (
         <div className="mt-2 flex flex-col gap-2 text-xs">
           <ul className="grid grid-cols-[1fr_auto] gap-x-4 gap-y-0.5">
-            {rows.map((row) => (
+            {rows.map((row) => {
+              const key = CATEGORY_KEYS[row.category];
+              return (
               <li key={row.category} className="contents" data-storage-measurement-category={row.category}>
-                <span className="text-muted-foreground">{CATEGORY_KEYS[row.category] ? t(CATEGORY_KEYS[row.category]!) : row.category}</span>
+                <span className="text-muted-foreground">{key ? t(key) : row.category}</span>
                 <span className="tabular-nums">{formatBytes(row.bytes)}</span>
               </li>
-            ))}
+              );
+            })}
           </ul>
           <p className="text-muted-foreground">
             {shown?.status === "partial" ? t("settings.storage.folders.partial") + " " : ""}

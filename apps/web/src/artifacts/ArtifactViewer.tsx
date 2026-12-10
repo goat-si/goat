@@ -249,7 +249,6 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
               data-artifact-pin=""
               aria-pressed={pin.action === "unpin"}
               aria-label={webT(pin.action === "pin" ? "artifacts.viewer.pinAria" : "artifacts.viewer.unpinAria", { version: shown })}
-              title={pin.disabled && pin.reason === "limit" ? webT("artifacts.viewer.pinLimit", { max: ARTIFACT_MAX_PINNED_VERSIONS }) : undefined}
               disabled={pin.disabled || pinning}
               onClick={() => void togglePin()}
             >
@@ -272,6 +271,9 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
           ) : null}
         </div>
         {notice ? <div className="artifact-viewer-notice" role="status" data-artifact-notice="">{notice}</div> : null}
+        {!notice && pin?.disabled && pin.reason === "limit" ? (
+          <div className="artifact-viewer-notice" data-artifact-pin-limit="">{webT("artifacts.viewer.pinLimit", { max: ARTIFACT_MAX_PINNED_VERSIONS })}</div>
+        ) : null}
       </div>
       <div className="artifact-viewer-body" data-artifact-body={tab}>{body}</div>
     </div>
