@@ -243,6 +243,56 @@ async fn an_invalidated_fence_sends_nothing() {
 
 struct Fixed(CredentialSnapshot);
 
+/// Every recorded helper contract, whichever area test also replays it: none is left unreplayed.
+/// The `forge.providers` recordings ran against a fake glab 9.9.9; on Unix the same fake answers
+/// here (elsewhere those are left out, as `cli_auth_tests` is Unix-only).
+#[tokio::test]
+async fn every_recorded_contract_replays() {
+    let names = super::testkit::fixture_names();
+    assert!(names.len() > 100, "only {} fixtures", names.len());
+    let dir = tempfile::tempdir().unwrap();
+    let status_glab = fake_glab(dir.path());
+    let mut failures = Vec::new();
+    for name in &names {
+        let result = if name.starts_with("status-") {
+            match &status_glab {
+                Some(glab) => super::testkit::run_with(name, glab.clone()).await,
+                None => continue,
+            }
+        } else {
+            super::testkit::run(name).await
+        };
+        if let Err(problem) = result {
+            failures.push(problem);
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} of {} failed:\n{}",
+        failures.len(),
+        names.len(),
+        failures.join("\n\n")
+    );
+}
+
+#[cfg(unix)]
+fn fake_glab(dir: &std::path::Path) -> Option<Glab> {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join("glab");
+    std::fs::write(
+        &path,
+        "#!/bin/sh\nif [ \"$1\" = '--version' ]; then printf 'glab version 9.9.9\\n'; else printf 'synthetic-token-1\\n'; fi\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    Some(Glab::at(path))
+}
+
+#[cfg(not(unix))]
+fn fake_glab(_dir: &std::path::Path) -> Option<Glab> {
+    None
+}
+
 /// A credential invalidated after the dispatch was admitted sends nothing: the fence is checked
 /// right before each request, not only at admission.
 #[tokio::test]

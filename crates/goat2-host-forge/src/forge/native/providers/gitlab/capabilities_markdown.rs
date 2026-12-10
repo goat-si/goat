@@ -226,8 +226,10 @@ pub(super) fn has_hold(markdown: &str) -> bool {
 mod tests {
     #[test]
     fn matches_typescript_hold_decisions() {
-        let rows: serde_json::Value =
-            serde_json::from_str(include_str!("markdown-parity.json")).unwrap();
+        let rows: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../../tests/fixtures/forge-contract/gitlab/markdown/markdown-parity.json"
+        ))
+        .unwrap();
         for row in rows.as_array().unwrap() {
             let expected = row["lines"]
                 .as_array()

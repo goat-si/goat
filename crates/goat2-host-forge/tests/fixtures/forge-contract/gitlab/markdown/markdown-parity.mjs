@@ -1,4 +1,4 @@
-// Regenerate with: node crates/goat2-host-forge/src/forge/native/providers/gitlab/markdown-parity.mjs
+// Regenerate with: node --import ./apps/forge-helper/test/support/v1Hooks.ts crates/goat2-host-forge/tests/fixtures/forge-contract/gitlab/markdown/markdown-parity.mjs
 import { writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { resolve } from 'node:path';

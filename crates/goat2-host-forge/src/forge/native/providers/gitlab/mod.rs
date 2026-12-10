@@ -14,9 +14,6 @@
 //! Parity proof: `testkit.rs` replays the fixtures in `tests/fixtures/forge-contract/gitlab/`, which
 //! `recorder/record.ts` records from the real TypeScript helper on the same upstream data.
 
-// Lane scaffold: the workers' modules are filled in parallel; removed at integration.
-#![allow(dead_code)]
-
 use std::{
     collections::HashMap,
     path::PathBuf,
