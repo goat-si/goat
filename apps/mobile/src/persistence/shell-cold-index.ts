@@ -8,12 +8,11 @@
 // one assignment per field, so it stays cheap on Hermes. A chunk whose card objects are unchanged since the last write
 // keeps its encoded string and is not written again.
 //
-// The header starts with a 64-bit hash of itself and lists, per chunk, a token and a 64-bit identity digest of its
-// cards (id, cardSeq, appliedSeq, machine node, field count): what decides whether the header's cursor matches the
-// card set. A chunk that is missing, truncated, stale, from another writer, has a card swapped, renumbered, dropped
-// or a field column removed makes the whole read report "invalid"; the caller then falls back to the legacy key or a
-// full subscribe. Nothing here throws. A full-content hash of every chunk was measured at about 24 ms per 650 KB
-// without a JIT (decode alone: 3.6 ms), so free-text field contents are covered only as the legacy string was.
+// The header starts with a 64-bit hash of itself and lists, per chunk, a token and a 64-bit hash of the chunk's
+// stored string, so a chunk that is missing, truncated, stale, from another writer or changed in any byte (valid
+// JSON or not) makes the whole read report "invalid"; the caller then falls back to the legacy key or a full
+// subscribe. Nothing here throws. The hash is a JS loop (about 12 ms per 650 KB without a JIT), which is why the
+// caller keeps baselines that fit the legacy 512 KiB string in that format and uses this index only past it.
 // Hermes-safe: JSON, Map, Set, Array, Math.imul, Math.random and Date.now only.
 import { utf8ByteLength } from "@goat2/client";
 
@@ -56,7 +55,7 @@ interface MemoChunk {
   readonly cards: ReadonlyArray<unknown>;
   readonly json: string;
   readonly token: string;
-  readonly digest: string;
+  readonly hash: string;
   readonly n: number;
 }
 
@@ -108,7 +107,15 @@ function hashStart(seed: number): HashState {
 function hashFeed(state: HashState, text: string): void {
   let h1 = state.h1;
   let h2 = state.h2;
-  for (let i = 0; i < text.length; i++) {
+  // Two UTF-16 units per step (half the multiplies; the loop is the cost of verifying a chunk).
+  const pairs = text.length - 1;
+  let i = 0;
+  for (; i < pairs; i += 2) {
+    const code = text.charCodeAt(i) | (text.charCodeAt(i + 1) << 16);
+    h1 = Math.imul(h1 ^ code, 2654435761);
+    h2 = Math.imul(h2 ^ code, 1597334677);
+  }
+  if (i < text.length) {
     const code = text.charCodeAt(i);
     h1 = Math.imul(h1 ^ code, 2654435761);
     h2 = Math.imul(h2 ^ code, 1597334677);
@@ -141,28 +148,6 @@ function headerJsonOf(value: string | null): string | null {
 
 function isEncodedField(value: unknown): boolean {
   return value !== undefined && typeof value !== "function";
-}
-
-/**
- * Digest of the identity of a chunk's cards: id, cardSeq, appliedSeq, machine node and the number of fields the
- * index keeps for each card, in order. The writer digests the cards it encodes and the reader the cards it decoded.
- */
-export function shellColdIndexIdentityDigest(cards: ReadonlyArray<unknown>): string {
-  const state = hashStart(cards.length);
-  for (const card of cards) {
-    if (!isPlainObject(card)) {
-      hashFeed(state, "\u0002");
-      continue;
-    }
-    let fields = 0;
-    for (const key of Object.keys(card)) if (isEncodedField(card[key])) fields++;
-    const machine = card.machine;
-    hashFeed(state, String(card.id));
-    hashFeed(state, "\u0001" + String(card.cardSeq) + "\u0001" + String(card.appliedSeq) + "\u0001");
-    if (isPlainObject(machine)) hashFeed(state, String(machine.nodeId));
-    hashFeed(state, "\u0001" + fields + "\u0002");
-  }
-  return hashFinish(state);
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -405,7 +390,7 @@ export function writeShellColdIndex(
         n: slice.length,
         c: encodeShellColdIndexColumns(slice),
       });
-      chunks.push({ cards: slice, json, token, digest: shellColdIndexIdentityDigest(slice), n: slice.length });
+      chunks.push({ cards: slice, json, token, hash: shellColdIndexContentHash(json), n: slice.length });
       dirty.push(index);
     }
     chars += chunks[index]!.json.length;
@@ -414,7 +399,7 @@ export function writeShellColdIndex(
     v: SHELL_COLD_INDEX_VERSION,
     cursor: baseline.cursor,
     n: cards.length,
-    chunks: chunks.map((chunk) => ({ t: chunk.token, n: chunk.n, d: chunk.digest })),
+    chunks: chunks.map((chunk) => ({ t: chunk.token, n: chunk.n, h: chunk.hash })),
     ...(baseline.inbox !== undefined ? { inbox: [...baseline.inbox] } : {}),
   });
   const headerValue = shellColdIndexContentHash(headerJson) + headerJson;
@@ -472,13 +457,13 @@ function readShellColdIndexUnchecked(
       if (
         !isPlainObject(entry) ||
         typeof entry.t !== "string" ||
-        typeof entry.d !== "string" ||
+        typeof entry.h !== "string" ||
         entry.n !== expected
       ) {
         return { status: "invalid" };
       }
       const raw = kv.getStringSync(shellColdIndexChunkKey(environmentId, index));
-      if (raw === null) return { status: "invalid" };
+      if (raw === null || shellColdIndexContentHash(raw) !== entry.h) return { status: "invalid" };
       const chunk: unknown = JSON.parse(raw);
       if (
         !isPlainObject(chunk) ||
@@ -490,12 +475,12 @@ function readShellColdIndexUnchecked(
         return { status: "invalid" };
       }
       const decoded = decodeShellColdIndexColumns(chunk.c, expected);
-      if (decoded === null || shellColdIndexIdentityDigest(decoded) !== entry.d) return { status: "invalid" };
+      if (decoded === null) return { status: "invalid" };
       for (const card of decoded) {
         if (!isValidCard(card)) return { status: "invalid" };
         cards.push(card);
       }
-      memoChunks.push({ cards: decoded, json: raw, token: entry.t, digest: entry.d, n: expected });
+      memoChunks.push({ cards: decoded, json: raw, token: entry.t, hash: entry.h, n: expected });
     }
     memo?.entries.set(environmentId, { chunks: memoChunks, headerValue: headerRaw });
     return {

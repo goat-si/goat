@@ -35,6 +35,7 @@ import {
   MAX_SHELL_COLD_INDEX_BYTES,
   createShellColdIndexMemo,
   deleteShellColdIndex,
+  shellColdIndexHeaderKey,
   readShellColdIndex,
   writeShellColdIndex,
 } from "../persistence/shell-cold-index";
@@ -442,6 +443,28 @@ export function createMobileGoat2CursorPersistence(kv: HotShellKvStore = default
       const cards = Array.isArray(baseline.cards)
         ? baseline.cards
         : [...(baseline.cards as ReadonlyMap<string, unknown>).values()];
+      // Up to the legacy cap the baseline stays one JSON string (one native parse at launch, as before); past it,
+      // where it used to be dropped, it goes to the compact index, whose reader verifies every chunk's hash.
+      const encoded = JSON.stringify({
+        cursor: baseline.cursor,
+        cards,
+        ...(baseline.inbox !== undefined ? { inbox: [...baseline.inbox] } : {}),
+      });
+      const fitsLegacy =
+        encoded.length * 3 <= LEGACY_MAX_SHELL_BASELINE_BYTES ||
+        (encoded.length <= LEGACY_MAX_SHELL_BASELINE_BYTES &&
+          utf8ByteLength(encoded) <= LEGACY_MAX_SHELL_BASELINE_BYTES);
+      if (fitsLegacy) {
+        kv.setStringSync(legacyKey, encoded);
+        legacyCleared.delete(environmentId);
+        if (
+          coldIndexMemo.entries.has(environmentId) ||
+          kv.getStringSync(shellColdIndexHeaderKey(environmentId)) !== null
+        ) {
+          deleteShellColdIndex(kv, environmentId, coldIndexMemo);
+        }
+        return;
+      }
       const written = writeShellColdIndex(
         kv,
         environmentId,
@@ -460,7 +483,7 @@ export function createMobileGoat2CursorPersistence(kv: HotShellKvStore = default
         legacyCleared.add(environmentId);
         return;
       }
-      // The compact index supersedes the legacy string: remove it once per process.
+      // The compact index supersedes the legacy string: remove it once per switch.
       if (!legacyCleared.has(environmentId)) {
         kv.deleteKeySync(legacyKey);
         legacyCleared.add(environmentId);

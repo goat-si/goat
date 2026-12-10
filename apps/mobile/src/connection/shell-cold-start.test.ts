@@ -194,7 +194,7 @@ function median(samples: Array<number>): number {
 }
 
 describe("compact cold-start shell index", () => {
-  it("reads a legacy goat2:shell-baseline snapshot unchanged and moves it into the compact index on the next save", () => {
+  it("reads a legacy goat2:shell-baseline snapshot unchanged, keeps it while it fits, and moves to the index past 512 KiB", () => {
     const kv = countingKv();
     const cards = makeCards(300);
     const cursor = cursorFor(cards);
@@ -212,12 +212,30 @@ describe("compact cold-start shell index", () => {
       machines: ["Mac Studio", "local"],
     });
 
+    // Still under the legacy cap: the same single string as before, no index.
     persistence.saveBaseline(ENV, loaded!);
+    expect(kv.getStringSync(LEGACY_KEY)).toBe(legacy);
+    expect(kv.getStringSync(INDEX_PREFIX + ENV)).toBeNull();
+
+    // The account grows past 512 KiB: the index takes over and the legacy string goes.
+    const grown = makeCards(700);
+    persistence.saveBaseline(ENV, { cursor: cursorFor(grown), cards: grown, inbox: inboxItems });
     expect(kv.getStringSync(INDEX_PREFIX + ENV)).not.toBeNull();
     expect(kv.getStringSync(LEGACY_KEY)).toBeNull();
     // A fresh process (no memo) reads the same cards, unread state, machines and inbox back.
     const reread = createMobileGoat2CursorPersistence(kv).shell.loadBaseline(ENV);
-    expect(reread).toEqual({ cursor, cards: jsonCopy(cards), inbox: inboxItems });
+    expect(reread).toEqual({ cursor: cursorFor(grown), cards: jsonCopy(grown), inbox: inboxItems });
+    expect(summary(reread!.cards as ReadonlyArray<ThreadCard>)).toEqual(summary(grown));
+
+    // ...and shrinks again: back to the single string, index removed.
+    persistence.saveBaseline(ENV, { cursor, cards, inbox: inboxItems });
+    expect(kv.getStringSync(LEGACY_KEY)).toBe(legacy);
+    expect(kv.keys().filter((key) => key.startsWith(INDEX_PREFIX))).toEqual([]);
+    expect(createMobileGoat2CursorPersistence(kv).shell.loadBaseline(ENV)).toEqual({
+      cursor,
+      cards: jsonCopy(cards),
+      inbox: inboxItems,
+    });
   });
 
   it("keeps a 1,200-card baseline past 512 KiB losslessly, in well under half the bytes, without slower parsing", () => {
@@ -345,11 +363,24 @@ describe("compact cold-start shell index", () => {
         chunk.c = chunk.c.filter((col) => col.k !== "id");
         kv.setStringSync(chunkKey(3), JSON.stringify(chunk));
       }],
+      ["unread flipped, JSON still valid", (kv) => {
+        const raw = kv.getStringSync(chunkKey(0))!;
+        kv.setStringSync(chunkKey(0), raw.replace('"k":"unread","p":[0,', '"k":"unread","p":[1,'));
+      }],
+      ["status changed through a valid dictionary index", (kv) => {
+        const chunk = JSON.parse(kv.getStringSync(chunkKey(2))!) as { c: Array<{ k: string; x?: Array<number> }> };
+        const status = chunk.c.find((col) => col.k === "status")!;
+        status.x![0] = (status.x![0]! + 1) % 3;
+        kv.setStringSync(chunkKey(2), JSON.stringify(chunk));
+      }],
     ];
     for (const [label, corrupt] of corruptions) {
       const kv = createMemoryKvBackend();
       createMobileGoat2CursorPersistence(kv).shell.saveBaseline(ENV, { cursor, cards, inbox: [] });
+      const snapshot = () => [0, 1, 2, 3, 4].map((i) => kv.getStringSync(chunkKey(i))).join("|") + kv.getStringSync(INDEX_PREFIX + ENV);
+      const before = snapshot();
       corrupt(kv);
+      expect(snapshot(), label + " (the mutation applied)").not.toBe(before);
       expect(() => createMobileGoat2CursorPersistence(kv).shell.loadBaseline(ENV), label).not.toThrow();
       expect(createMobileGoat2CursorPersistence(kv).shell.loadBaseline(ENV), label).toBeNull();
 
@@ -364,8 +395,8 @@ describe("compact cold-start shell index", () => {
     const kv = createMemoryKvBackend();
     const first = createMobileGoat2CursorPersistence(kv).shell;
     const second = createMobileGoat2CursorPersistence(kv).shell;
-    const cardsA = makeCards(300);
-    const cardsB = makeCards(300).map((card, i) => (i === 10 ? makeCard(10, 9_999) : card));
+    const cardsA = makeCards(600);
+    const cardsB = makeCards(600).map((card, i) => (i === 10 ? makeCard(10, 9_999) : card));
     first.saveBaseline(ENV, { cursor: cursorFor(cardsA), cards: cardsA, inbox: [] });
     const headerA = kv.getStringSync(INDEX_PREFIX + ENV)!;
     second.saveBaseline(ENV, { cursor: cursorFor(cardsB), cards: cardsB, inbox: [] });
