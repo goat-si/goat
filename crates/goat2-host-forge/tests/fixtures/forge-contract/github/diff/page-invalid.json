@@ -1,0 +1,37 @@
+{
+  "name": "diff malformed file page",
+  "provider": "github",
+  "rpc": {
+    "method": "pr.diff",
+    "params": {
+      "cwd": "/synthetic",
+      "host": "github.com",
+      "repository": "acme/web",
+      "number": 7,
+      "cursor": "2"
+    },
+    "error": "transport"
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "/repos/acme/web/pulls/7/files?per_page=30&page=2",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "application/vnd.github+json",
+          "x-github-api-version": "2022-11-28"
+        },
+        "absentHeaders": [
+          "if-none-match"
+        ]
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "message": "not an array"
+        }
+      }
+    }
+  ]
+}

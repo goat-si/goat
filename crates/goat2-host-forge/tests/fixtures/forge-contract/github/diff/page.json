@@ -1,0 +1,47 @@
+{
+  "name": "diff file page",
+  "provider": "github",
+  "rpc": {
+    "method": "pr.diff",
+    "params": {
+      "cwd": "/synthetic",
+      "host": "github.com",
+      "repository": "acme/web",
+      "number": 7,
+      "cursor": "2"
+    },
+    "result": {
+      "patch": "diff --git a/src/a.txt b/src/a.txt\n--- a/src/a.txt\n+++ b/src/a.txt\n@@ -1 +1 @@\n-old\n+new\n",
+      "truncated": false,
+      "nextCursor": null
+    }
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "/repos/acme/web/pulls/7/files?per_page=30&page=2",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "application/vnd.github+json",
+          "x-github-api-version": "2022-11-28"
+        },
+        "absentHeaders": [
+          "if-none-match"
+        ]
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "filename": "src/a.txt",
+            "status": "modified",
+            "additions": 1,
+            "deletions": 1,
+            "patch": "@@ -1 +1 @@\n-old\n+new"
+          }
+        ]
+      }
+    }
+  ]
+}
