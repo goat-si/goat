@@ -100,3 +100,46 @@ async fn titles_never_show_a_field_value() {
     assert!(!waited.unwrap().to_string().contains(SECRET));
     port.shutdown().await;
 }
+
+#[tokio::test]
+async fn urls_never_show_a_field_value() {
+    let Some(port) = port_or_skip() else { return };
+    let server = Server::start(Arc::new(|_| {
+        (
+            "text/html".to_owned(),
+            Vec::new(),
+            format!(r#"<html><head><title>u</title></head><body><input id="pw" type="password" value="{SECRET}"><script>const v = document.getElementById('pw').value; history.replaceState(null, '', '/page?note=' + v + '#' + v); document.title = 'moved';</script></body></html>"#),
+        )
+    }))
+    .await;
+    let tab = open(&port, &server.url("/start")).await;
+    let moved = eventually(|| async {
+        matches!(send(&port, json!({"op": "status", "tabRef": tab})).await,
+            ScreenTabOutcome::Ok { value: Some(v), .. } if v.as_value()["title"] == "moved")
+    })
+    .await;
+    assert!(moved);
+    let (_, status) = ok_parts(send(&port, json!({"op": "status", "tabRef": tab})).await);
+    let status = status.unwrap();
+    assert!(
+        status["url"].as_str().unwrap().contains("/page"),
+        "{status}"
+    );
+    assert!(!status.to_string().contains(SECRET), "{status}");
+    let (_, tabs) = ok_parts(send(&port, json!({"op": "list_tabs"})).await);
+    assert!(!tabs.unwrap().to_string().contains(SECRET));
+    let (_, selected) =
+        ok_parts(send(&port, json!({"op": "select_tab", "tabId": tab["tabId"]})).await);
+    assert!(!selected.unwrap().to_string().contains(SECRET));
+    let (_, verified) = ok_parts(
+        send(
+            &port,
+            json!({"op": "verify_state", "tabRef": tab, "condition": {"urlIncludes": "/page"}}),
+        )
+        .await,
+    );
+    let verified = verified.unwrap();
+    assert_eq!(verified["met"], true);
+    assert!(!verified.to_string().contains(SECRET), "{verified}");
+    port.shutdown().await;
+}

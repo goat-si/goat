@@ -266,14 +266,12 @@ pub(crate) fn evaluate_condition(
 }
 
 async fn status_of(handle: &TabHandle) -> Option<(String, String, String)> {
-    let (url, raw, phase) = handle.with_tab(|t| {
-        (
-            super::redact::redact_url(&t.url),
-            t.title.clone(),
-            t.nav_phase.to_owned(),
-        )
-    })?;
-    Some((url, super::ops_nav::safe_title(handle, &raw).await, phase))
+    let (raw_url, raw_title, phase) =
+        handle.with_tab(|t| (t.url.clone(), t.title.clone(), t.nav_phase.to_owned()))?;
+    // Conditions match the URL and title as they may leave the host, so a condition can never test
+    // for a secret the reply would hide.
+    let (url, title) = super::ops_nav::safe_page_text(handle, &raw_url, &raw_title).await;
+    Some((url, title, phase))
 }
 
 async fn status_check(handle: &TabHandle, condition: &Condition) -> Option<Checked> {

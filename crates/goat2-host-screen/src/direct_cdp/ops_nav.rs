@@ -65,21 +65,26 @@ async fn page_title(handle: &TabHandle) -> String {
     }
 }
 
-/// A page title as it may leave the host: the static rules plus every cookie and sensitive field
-/// value the page holds (a page can put any of them in its title). Without a complete read of those
-/// values the title is withheld.
-pub(crate) async fn safe_title(handle: &TabHandle, raw: &str) -> String {
+/// A page's URL and title as they may leave the host: the static rules plus every cookie and
+/// sensitive field value the page holds (a page can put any of them in its title, a query
+/// parameter or the fragment). Without a complete read of those values both are withheld.
+pub(crate) async fn safe_page_text(
+    handle: &TabHandle,
+    raw_url: &str,
+    raw_title: &str,
+) -> (String, String) {
     let Some(secrets) = super::ops::known_secrets(handle).await else {
-        return crate::secrets::redact::replacement().to_owned();
+        let withheld = crate::secrets::redact::replacement().to_owned();
+        return (withheld.clone(), withheld);
     };
-    let title = redact_observed_text(raw);
+    let (url, title) = (redact_url(raw_url), redact_observed_text(raw_title));
     let snapshot = super::dynamic_secrets::DynamicSecrets {
         cookies: Vec::new(),
         sensitive_values: secrets,
     };
     match super::dynamic_secrets::DynamicSecretRedactor::new(&snapshot) {
-        Some(redactor) => redactor.redact_text(&title),
-        None => title,
+        Some(redactor) => (redactor.redact_text(&url), redactor.redact_text(&title)),
+        None => (url, title),
     }
 }
 
@@ -116,12 +121,13 @@ pub(crate) async fn open_navigate(handle: &TabHandle, url: &str) -> Value {
     }) else {
         return refused("disconnected");
     };
+    let (safe_url, safe_title) = safe_page_text(handle, &final_url, &title).await;
     json!({
         "kind": "ok",
         "tabRef": tab_ref,
         "value": {
-            "url": redact_url(&final_url),
-            "title": safe_title(handle, &title).await,
+            "url": safe_url,
+            "title": safe_title,
             "_verification": {"verdict": "confirmed", "evidence": ["observed:tab_opened"]},
         },
         "receipt": {"kind": "dispatched", "requestId": handle.request_id},
@@ -253,10 +259,15 @@ pub(crate) async fn reload(handle: &TabHandle, request: &Map<String, Value>) -> 
     dispatched_ok(&handle.request_id, None)
 }
 
-fn summary_of(tab: &TabEntry, title: &str, can_back: bool, can_forward: bool) -> Value {
+fn summary_of(
+    tab: &TabEntry,
+    (url, title): (&str, &str),
+    can_back: bool,
+    can_forward: bool,
+) -> Value {
     let mut summary = json!({
         "tabId": tab.tab_id,
-        "url": redact_url(&tab.url),
+        "url": url,
         "title": title,
         "loading": tab.nav_phase == "loading",
         "canGoBack": can_back,
@@ -276,12 +287,12 @@ fn summary_of(tab: &TabEntry, title: &str, can_back: bool, can_forward: bool) ->
 pub(crate) async fn summary(handle: &TabHandle) -> Result<Value, OpError> {
     let (index, ids) = history_state(handle).await.unwrap_or((0, Vec::new()));
     let len = i64::try_from(ids.len()).unwrap_or(0);
-    let raw = handle
-        .with_tab(|t| t.title.clone())
+    let (raw_url, raw_title) = handle
+        .with_tab(|t| (t.url.clone(), t.title.clone()))
         .ok_or(OpError::Closed)?;
-    let title = safe_title(handle, &raw).await;
+    let (url, title) = safe_page_text(handle, &raw_url, &raw_title).await;
     handle
-        .with_tab(|t| summary_of(t, &title, index > 0, index + 1 < len))
+        .with_tab(|t| summary_of(t, (&url, &title), index > 0, index + 1 < len))
         .ok_or(OpError::Closed)
 }
 
@@ -317,11 +328,15 @@ pub(crate) async fn list_tabs(
         let Some(handle) = read_handle(browser, &id, deadline) else {
             continue;
         };
-        let raw = browser
-            .with_tab(&id, |t| t.title.clone())
-            .unwrap_or_default();
-        let title = safe_title(&handle, &raw).await;
-        if let Some(summary) = browser.with_tab(&id, |t| summary_of(t, &title, false, false)) {
+        let Some((raw_url, raw_title)) =
+            browser.with_tab(&id, |t| (t.url.clone(), t.title.clone()))
+        else {
+            continue;
+        };
+        let (url, title) = safe_page_text(&handle, &raw_url, &raw_title).await;
+        if let Some(summary) =
+            browser.with_tab(&id, |t| summary_of(t, (&url, &title), false, false))
+        {
             tabs.push(summary);
         }
     }
@@ -387,18 +402,18 @@ pub(crate) async fn select_tab(
             (
                 tab.tab_id.clone(),
                 tab.tab_ref(),
-                redact_url(&tab.url),
+                tab.url.clone(),
                 tab.title.clone(),
             )
         })
     };
-    let Some((tab_id, tab_ref, url, raw)) = picked else {
+    let Some((tab_id, tab_ref, raw_url, raw_title)) = picked else {
         return refused("tab_closed");
     };
     let Some(handle) = read_handle(browser, &tab_id, deadline) else {
         return refused("tab_closed");
     };
-    let title = safe_title(&handle, &raw).await;
+    let (url, title) = safe_page_text(&handle, &raw_url, &raw_title).await;
     json!({
         "kind": "ok",
         "tabRef": tab_ref,
