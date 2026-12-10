@@ -838,6 +838,8 @@ pub fn check_antigravity_provider_with(
         },
         auth: auth.clone(),
         models: Vec::new(),
+        catalog_freshness: None,
+        catalog_fetched_at: None,
         checked_at: checked_at_now(),
         message: Some(message),
     };
@@ -920,6 +922,15 @@ pub fn check_antigravity_provider_with(
                 ),
                 auth: ServerProviderAuth {
                     auth_type: Some(method.clone()),
+                    source: Some(if uses_credentials {
+                        if method == "agent-platform" {
+                            goat2_contracts::ProviderAuthSource::CloudIam
+                        } else {
+                            goat2_contracts::ProviderAuthSource::ByokApiKey
+                        }
+                    } else {
+                        goat2_contracts::ProviderAuthSource::SubscriptionOauth
+                    }),
                     label: Some(effective_label),
                     email,
                     can_logout: Some(can_logout && !uses_credentials),

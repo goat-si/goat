@@ -11,6 +11,23 @@
     ],
     "entries": [
       {
+        "id": "pool-brain",
+        "owner": "packages/goat2-client/src/appState/poolBrain.ts",
+        "symbols": [
+          "poolMachinesFromFleet",
+          "poolMachineName",
+          "poolPrimaryChoices",
+          "poolPrimarySetFrame",
+          "poolPrimaryOutcomeFromValue",
+          "poolPrimaryFailure",
+          "parseDismissedFailovers",
+          "addDismissedFailover",
+          "visibleFailover",
+          "poolAvailability",
+          "poolBrainKey"
+        ]
+      },
+      {
         "id": "utf8-byte-length",
         "owner": "packages/goat2-client/src/utf8.ts",
         "symbols": [
@@ -194,7 +211,7 @@
     "exclude": [
       "apps/web/src/host/fake-host/"
     ],
-    "trackedBaselineMax": 22,
+    "trackedBaselineMax": 21,
     "operations": {
       "client:account_join_answer": {
         "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): adding, joining, trusting, retrying and forgetting machines happens at a desktop of the fleet"
@@ -346,9 +363,6 @@
         "web": "na: the macOS permission guide is shown by the packaged desktop app only",
         "hosted": "na: the macOS permission guide is shown by the packaged desktop app only",
         "mobile": "na: the macOS permission guide is shown by the packaged desktop app only"
-      },
-      "client:pool_primary_set": {
-        "mobile": "tracked:baseline"
       },
       "client:purge_delete_receipt": {
         "mobile": "tracked:baseline"
@@ -547,7 +561,8 @@
         {
           "surface": "host",
           "paths": [
-            "crates/goat2-contracts/src/machine.rs"
+            "crates/goat2-contracts/src/machine.rs",
+            "crates/goat2-contracts/src/machine/host.rs"
           ],
           "scopes": [
             "MESH_HELLO_MAX_CAPABILITIES",

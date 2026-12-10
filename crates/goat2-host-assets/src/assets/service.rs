@@ -25,6 +25,7 @@ impl AssetService {
             remote_reader: std::sync::OnceLock::new(),
             index_lock: Mutex::new(()),
             workspace_reads: std::sync::atomic::AtomicUsize::new(0),
+            remote_reads: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
             test_body_bytes_read: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         }
@@ -336,6 +337,68 @@ impl AssetService {
         }
         self.gated(thread_id, || {
             self.put_tool_output_image_blob_gated(thread_id, attachment_id, mime, &blob_name, bytes)
+        })?
+    }
+
+    /// Persist a generated image (up to [MAX_GENERATED_IMAGE_BYTES]) or video (up to
+    /// [MAX_GENERATED_VIDEO_BYTES]) under `<thread_dir>/blobs/<attachment_id>.<ext>` and record it
+    /// in `assets.json` as an `AssetSource::ThreadBlob` so `create_asset_url` and HTTP `206` Range
+    /// streaming serve it cross-platform across reconnects, restarts, and paired mobile clients.
+    pub fn put_generated_media_blob(
+        &self,
+        thread_id: &ThreadId,
+        attachment_id: &str,
+        bytes: &[u8],
+    ) -> Result<(&'static str, BlobRef), AssetError> {
+        if !valid_new_attachment_id(attachment_id) {
+            return Err(AssetError::InvalidId);
+        }
+        if bytes.is_empty() {
+            return Err(AssetError::UnsupportedType);
+        }
+        let mime = match sniff_media_mime(bytes) {
+            Some(m @ ("image/png" | "image/jpeg" | "image/gif" | "image/webp")) => {
+                if bytes.len() > MAX_GENERATED_IMAGE_BYTES {
+                    return Err(AssetError::TooLarge);
+                }
+                m
+            }
+            Some(m @ ("video/mp4" | "video/webm" | "video/quicktime")) => {
+                if bytes.len() > MAX_GENERATED_VIDEO_BYTES {
+                    return Err(AssetError::TooLarge);
+                }
+                m
+            }
+            _ => return Err(AssetError::UnsupportedType),
+        };
+        let ext = extension_for(mime);
+        let blob_name = format!("{attachment_id}.{ext}");
+        if !valid_blob_name(&blob_name) {
+            return Err(AssetError::InvalidId);
+        }
+        self.gated(thread_id, || {
+            self.put_tool_output_image_blob_gated(thread_id, attachment_id, mime, &blob_name, bytes)
+        })?
+    }
+
+    /// Read raw bytes of an indexed thread blob (bounded by [MAX_GENERATED_VIDEO_BYTES])
+    /// for host-internal export operations such as saving a generated media blob to a validated path.
+    pub fn read_generated_media_blob(
+        &self,
+        thread_id: &ThreadId,
+        attachment_id: &str,
+    ) -> Result<Vec<u8>, AssetError> {
+        use std::io::Read;
+        self.gated(thread_id, || {
+            let (file, _mime) = self.open_thread_blob_file(thread_id, attachment_id)?;
+            let mut bytes = Vec::new();
+            file.take(MAX_GENERATED_VIDEO_BYTES as u64 + 1)
+                .read_to_end(&mut bytes)
+                .map_err(|_| AssetError::Storage)?;
+            if bytes.len() > MAX_GENERATED_VIDEO_BYTES {
+                return Err(AssetError::TooLarge);
+            }
+            Ok(bytes)
         })?
     }
 

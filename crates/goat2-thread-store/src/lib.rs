@@ -7,6 +7,7 @@
 //! opens the logs of threads whose index row is marked dirty or has an active run.
 //!
 //! See `DESIGN.md` in this crate for the write protocol, startup steps and the cursor contract.
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
 mod blob;
 pub mod contract;

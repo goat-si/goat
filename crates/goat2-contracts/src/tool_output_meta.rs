@@ -664,6 +664,15 @@ pub struct CompactToolOutput {
     #[ts(optional)]
     #[schemars(with = "CompactArtifactRef")]
     pub artifact: Option<CompactArtifactRef>,
+    /// GOAT 2: compact metadata for generated images or videos (`media.*` or native tool capture).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::media_gen::CompactMediaGenRef")]
+    pub media_gen: Option<crate::media_gen::CompactMediaGenRef>,
     /// Keys from a newer build, kept as written. Writers (lane B's port of v1
     /// `compactDynamicToolOutput`) emit only v1's keys, so extras appear only from a newer build;
     /// they count toward the 8 KiB bound, and one that repeats a typed key is refused on write.
@@ -737,9 +746,14 @@ pub fn compact_tool_output_is_writable(value: &CompactToolOutput) -> bool {
         .artifact
         .as_ref()
         .is_none_or(|a| clear(&a.extra, keys::ARTIFACT));
+    let media_gen = value
+        .media_gen
+        .as_ref()
+        .is_none_or(|m| clear(&m.extra, keys::MEDIA_GEN));
     clear(&value.extra, keys::TOP)
         && canonical(&value.status)
         && artifact
+        && media_gen
         && html
         && app
         && thread
@@ -801,18 +815,17 @@ pub fn fit_compact_tool_output(meta: &mut CompactToolOutput) {
         }
     }
     while !compact_tool_output_is_writable(meta) {
-        let Some(calls) = meta
-            .screen_run
-            .as_mut()
-            .and_then(|screen| screen.calls.as_mut())
-        else {
+        let Some(screen) = meta.screen_run.as_mut() else {
+            break;
+        };
+        let Some(calls) = screen.calls.as_mut() else {
             break;
         };
         if calls.pop().is_none() {
             break;
         }
         if calls.is_empty() {
-            meta.screen_run.as_mut().unwrap().calls = None;
+            screen.calls = None;
         }
     }
     if !compact_tool_output_is_writable(meta) {
@@ -843,6 +856,27 @@ mod keys {
         "innerCallsTotal",
         "screenRun",
         "artifact",
+        "mediaGen",
+    ];
+    pub const MEDIA_GEN: &[&str] = &[
+        "jobId",
+        "kind",
+        "operation",
+        "provider",
+        "model",
+        "attachmentId",
+        "savedPath",
+        "mimeType",
+        "width",
+        "height",
+        "durationMs",
+        "sha256",
+        "prompt",
+        "revisedPrompt",
+        "aspectRatio",
+        "referenceCount",
+        "keyframeCount",
+        "status",
     ];
     pub const ARTIFACT: &[&str] = &["artifactId", "version", "kind", "title"];
     pub const HTML: &[&str] = &["attachmentId", "title", "height", "mode"];

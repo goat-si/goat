@@ -363,3 +363,70 @@ async fn ledger_with_an_unsaved_cursor_is_kept() {
     );
     svc.shutdown();
 }
+
+/// Cold restart 0ms stale-while-revalidate: a fresh service instance with an existing SQLite DB
+/// serves the persisted wire snapshot immediately on `query(false)` without waiting for a disk
+/// scan, then tails new files in the background and pushes the delta to subscribers.
+#[tokio::test]
+async fn cold_restart_serves_persisted_snapshot_immediately_then_tails_in_background() {
+    let home = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let now_ts = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
+    write_codex_session(home.path(), "sess-initial", &now_ts, 400, 100);
+
+    let cfg = UsageLedgerConfig::new(home.path(), Some(data.path().to_path_buf()));
+    {
+        let svc1 = UsageLedgerService::with_refresh_interval(cfg.clone(), Duration::from_secs(60));
+        let first = svc1.query(true).await;
+        assert_eq!(first.all.totals.event_count, 1);
+        assert_eq!(first.all.totals.total_tokens, 500);
+        svc1.shutdown();
+    }
+
+    // Write a brand-new session while the service is down.
+    write_codex_session(home.path(), "sess-after-restart", &now_ts, 300, 50);
+
+    // Cold-start a new service and block its background scan with `scan_gate`.
+    let svc2 = UsageLedgerService::with_refresh_interval(cfg, Duration::from_secs(60));
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    *svc2
+        .inner
+        .scan_gate
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = Some(Box::new(move || {
+        let _ = release_rx.recv_timeout(Duration::from_secs(10));
+    }));
+
+    // Even with the disk scan blocked behind `scan_gate`, `query(false)` returns the persisted
+    // snapshot immediately (< 100ms, never waiting on disk scan).
+    let t0 = Instant::now();
+    let instant_snap = tokio::time::timeout(Duration::from_secs(2), svc2.query(false))
+        .await
+        .expect("query(false) returned immediately from persisted SQLite cache");
+    assert_eq!(instant_snap.all.totals.event_count, 1);
+    assert_eq!(instant_snap.all.totals.total_tokens, 500);
+    assert!(
+        t0.elapsed() < Duration::from_millis(250),
+        "cold persisted query took {:?}",
+        t0.elapsed()
+    );
+    assert!(svc2.has_persisted_snapshot());
+    assert!(!svc2.has_scanned(), "disk scan is still gated");
+
+    // Subscribe gets the persisted snapshot immediately, then receives the live delta once unblocked.
+    let mut rx = svc2.subscribe();
+    assert_eq!(rx.borrow_and_update().all.totals.event_count, 1);
+    release_tx.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if rx.borrow_and_update().all.totals.event_count == 2 {
+                break;
+            }
+            rx.changed().await.unwrap();
+        }
+    })
+    .await
+    .expect("background incremental tail published new session delta");
+    assert_eq!(rx.borrow().all.totals.total_tokens, 850);
+    svc2.shutdown();
+}

@@ -1,0 +1,194 @@
+{
+  "name": "summary-rest-malformed",
+  "provider": "gitlab",
+  "rpc": {
+    "method": "pr.get",
+    "params": {
+      "host": "{{host}}",
+      "repository": "team/repo",
+      "number": 7
+    },
+    "error": "transport"
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7?include_diverged_commits_count=true"
+      },
+      "response": {
+        "status": 200,
+        "body": "{bad"
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/api/graphql",
+        "json": {
+          "query": "query($fullPath: ID!, $iids: [String!]) {\n  project(fullPath: $fullPath) {\n    mergeRequests(iids: $iids, first: 100) {\n      nodes { iid diffStatsSummary { additions deletions } }\n    }\n  }\n}",
+          "variables": {
+            "fullPath": "team/repo",
+            "iids": [
+              "7"
+            ]
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "data": {
+            "project": {
+              "mergeRequests": {
+                "nodes": [
+                  {
+                    "iid": "7",
+                    "diffStatsSummary": {
+                      "additions": 3,
+                      "deletions": 1
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      "optional": true
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/api/graphql",
+        "json": {
+          "query": "query($fullPath: ID!, $iids: [String!]) {\n  metadata { enterprise }\n  project(fullPath: $fullPath) {\n    mergeRequests(iids: $iids, first: 100) {\n      nodes { iid approved approvedBy(first: 1) { nodes { username } }\n  reviewers(first: 20) { nodes { username mergeRequestInteraction { reviewState } } }\n  headPipeline { status } }\n    }\n  }\n}",
+          "variables": {
+            "fullPath": "team/repo",
+            "iids": [
+              "7"
+            ]
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "data": {
+            "metadata": {
+              "enterprise": false
+            },
+            "project": {
+              "mergeRequests": {
+                "nodes": [
+                  {
+                    "iid": "7",
+                    "approved": false,
+                    "approvedBy": {
+                      "nodes": []
+                    },
+                    "reviewers": {
+                      "nodes": []
+                    },
+                    "headPipeline": {
+                      "status": "RUNNING"
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      "optional": true
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/api/graphql",
+        "json": {
+          "query": "query($fullPath: ID!, $iid: String!) {\n  project(fullPath: $fullPath) {\n    mergeRequest(iid: $iid) {\n      userPermissions { adminMergeRequest }\n    }\n  }\n}",
+          "variables": {
+            "fullPath": "team/repo",
+            "iid": "7"
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "data": {
+            "project": {
+              "mergeRequest": {
+                "userPermissions": {
+                  "adminMergeRequest": false
+                }
+              }
+            }
+          }
+        }
+      },
+      "optional": true
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/api/graphql",
+        "json": {
+          "query": "query($fullPath: ID!, $iid: String!) {\n  project(fullPath: $fullPath) {\n    mergeRequest(iid: $iid) {\n      headPipeline {\n        path\n        stages(first: 100) {\n          nodes {\n            name\n            status\n            detailedStatus { label detailsPath }\n            jobs(first: 100) {\n              nodes {\n                name status allowFailure retried webPath detailedStatus { label }\n                downstreamPipeline { status path }\n              }\n              pageInfo { hasNextPage }\n            }\n          }\n          pageInfo { hasNextPage }\n        }\n      }\n    }\n  }\n}",
+          "variables": {
+            "fullPath": "team/repo",
+            "iid": "7"
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "data": {
+            "project": {
+              "mergeRequest": {
+                "headPipeline": {
+                  "path": "/team/repo/-/pipelines/11",
+                  "stages": {
+                    "nodes": [],
+                    "pageInfo": {
+                      "hasNextPage": false
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "optional": true
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo"
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "id": 123,
+          "merge_method": "merge",
+          "squash_option": "always"
+        }
+      },
+      "optional": true
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/123/pipelines/11/bridges?per_page=100"
+      },
+      "response": {
+        "status": 200,
+        "json": []
+      },
+      "optional": true
+    }
+  ]
+}

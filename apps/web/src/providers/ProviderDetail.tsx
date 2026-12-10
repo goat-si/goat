@@ -15,6 +15,7 @@ import { useSignInAfterInstall } from "./signInAfterInstall.ts";
 import { SignInTranscript, TerminalLineInput } from "./SignInTerminal.tsx";
 import { getWebLocale, useWebLocale, useWebT, webT, type WebTranslationKey } from "../i18n/index.ts";
 import { safeHttpUrl } from "../lib/safeHttpUrl.ts";
+import { ProtectedSecretValue } from "../components/ProtectedSecretValue.tsx";
 import { useSettingsMachineScope } from "../settings/settingsScope.tsx";
 
 const INSTALLING = new Set(["downloading", "extracting", "verifying"]);
@@ -346,11 +347,16 @@ function AccountSection({ e, onAddAccount, autoSignIn = 0 }: { e: ServerProvider
       );
     } else if (step?.type === "deviceCode") {
       heading = tr("providers.auth.deviceCodeHeading");
-      detail = <div style={{ ...text(18, INK, 600), letterSpacing: "0.08em", fontFamily: "ui-monospace, Menlo, monospace" }}>{step.userCode}</div>;
+      detail = (
+        <ProtectedSecretValue
+          value={step.userCode}
+          label={tr("providers.auth.deviceCodeHeading")}
+          allowCopy
+        />
+      );
       actions = (
         <>
           <Button primary onClick={() => openUrl(step.url)}>{tr("providers.auth.openSignInPage")}</Button>
-          <Button onClick={() => void navigator.clipboard?.writeText(step.userCode)}>{tr("providers.auth.copyCode")}</Button>
           {cancel}
         </>
       );

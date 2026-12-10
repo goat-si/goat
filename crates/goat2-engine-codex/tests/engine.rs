@@ -3226,8 +3226,12 @@ fn image_attachment(id: &str) -> goat2_contracts::ChatAttachment {
 
 #[tokio::test]
 async fn structured_compact_is_sent_as_a_normal_prompt_with_image_and_context() {
-    let dir = std::path::PathBuf::from(std::env::var_os("HOME").unwrap())
-        .join(".cache/goat2/scratch/pc_1535/codex-structured");
+    let dir = std::path::PathBuf::from(
+        std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .unwrap(),
+    )
+    .join(".cache/goat2/scratch/pc_1535/codex-structured");
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("a.png");
     std::fs::write(&file, b"foo").unwrap();
@@ -3239,13 +3243,14 @@ async fn structured_compact_is_sent_as_a_normal_prompt_with_image_and_context() 
         {
             frame["params"]["input"] = json!([
                 {"type":"text", "text_elements":[], "text":format!("{rendered}\n\n[Attached image \"a.png\" is saved at: {}]", file.display())},
-                {"type":"image", "url":"data:image/png;base64,Zm9v"}
+                {"type":"localImage", "path":file}
             ]);
         }
     }
     let resolved = file.clone();
     let mut h = start(&recording, RuntimeMode::ApprovalRequired, None, move |o| {
         o.attachment_resolver = Some(Arc::new(move |_, _, bytes| {
+            assert!(!bytes);
             Some(goat2_engine_codex::attachments::ResolvedAttachment {
                 path: resolved.clone(),
                 bytes: bytes.then(|| std::fs::read(&resolved).unwrap()),
@@ -3288,7 +3293,7 @@ async fn an_image_that_cannot_be_found_declines_before_sending() {
 }
 
 #[tokio::test]
-async fn an_image_attachment_is_sent_as_a_data_url_with_its_path_in_the_text() {
+async fn an_image_attachment_is_sent_as_a_local_image_with_its_path_in_the_text() {
     let dir = std::env::temp_dir().join(format!("goat2-attach-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("a.png");
@@ -3302,7 +3307,7 @@ async fn an_image_attachment_is_sent_as_a_data_url_with_its_path_in_the_text() {
                 {"type": "text", "text_elements": [], "text": format!(
                     "Reply with exactly: GOAT2-OK\n\n[Attached image \"a.png\" is saved at: {}]",
                     file.display())},
-                {"type": "image", "url": "data:image/png;base64,Zm9v"}
+                {"type": "localImage", "path": file}
             ]);
         }
     }
@@ -3310,6 +3315,7 @@ async fn an_image_attachment_is_sent_as_a_data_url_with_its_path_in_the_text() {
     let mut h = start(&t, RuntimeMode::ApprovalRequired, None, move |o| {
         o.attachment_resolver = Some(Arc::new(move |thread, attachment, want_bytes| {
             assert_eq!(thread, &ThreadId::new("goat-thread-1"));
+            assert!(!want_bytes);
             (attachment.id == "att-1").then(|| {
                 goat2_engine_codex::attachments::ResolvedAttachment {
                     path: resolved.clone(),
@@ -8754,10 +8760,20 @@ async fn direct_goal_control_pause_and_clear_call_goal_rpcs_without_synthetic_as
     assert_eq!(cleared.goal, None);
     assert_eq!(cleared.resumed_turn_id, None);
 
-    let events = until(&mut h, |e| {
+    let mut events = until(&mut h, |e| {
         matches!(e, EngineEvent::GoalUpdated { goal: None })
     })
     .await;
+    // marker(2) follows the clear answer in the fake's script, but its usage report and the
+    // GoalUpdated { goal: None } the clear produces reach the host in either order. Wait for both,
+    // so shutdown finds nothing left and the checks below cover every event the session sent.
+    let marker_2 = |e: &EngineEvent| {
+        matches!(e, EngineEvent::ProviderUsage { usage }
+            if usage.windows.iter().any(|w| w.used_percent == 2.0))
+    };
+    if !events.iter().any(marker_2) {
+        events.extend(until(&mut h, marker_2).await);
+    }
     // Zero synthetic turns or assistant messages emitted.
     assert!(
         !events.iter().any(|e| matches!(

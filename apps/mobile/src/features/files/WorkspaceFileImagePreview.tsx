@@ -21,7 +21,7 @@ function ResolvedWorkspaceFileImagePreview(props: {
   const sourceIdentifier = useId();
   const mediaActions = useMediaActions(props.actionsSource);
   const imageSource = useMemo(
-    () => ({ uri: props.uri, cache: "force-cache" as const }),
+    () => ({ uri: props.uri, cache: "default" as const }),
     [props.uri],
   );
 
@@ -67,9 +67,9 @@ function ResolvedWorkspaceFileImagePreview(props: {
             accessibilityRole="button"
             accessibilityLabel="Retry image"
             onPress={props.onRetry}
-            className="min-h-11 justify-center px-4"
+            className="min-h-11 justify-center rounded-md border border-border bg-subtle px-4 active:bg-subtle-strong"
           >
-            <AppText className="text-sm text-foreground">Retry image</AppText>
+            <AppText className="text-sm font-medium text-foreground">Retry image</AppText>
           </Pressable>
         </View>
       ) : null}

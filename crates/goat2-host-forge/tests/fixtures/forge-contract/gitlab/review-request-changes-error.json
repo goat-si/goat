@@ -1,0 +1,58 @@
+{
+  "name": "review-request-changes-error",
+  "provider": "gitlab",
+  "rpc": {
+    "method": "pr.submit_review",
+    "params": {
+      "host": "{{host}}",
+      "repository": "team/repo",
+      "number": 7,
+      "verdict": "request-changes",
+      "body": "please fix",
+      "comments": []
+    },
+    "error": "result_unknown"
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/user"
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "username": "alice"
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/api/graphql",
+        "json": {
+          "query": "mutation($projectPath: ID!, $iid: String!, $reviewers: [String!]!) {\n  mergeRequestSetReviewers(\n    input: { projectPath: $projectPath, iid: $iid, reviewerUsernames: $reviewers, operationMode: APPEND }\n  ) { errors }\n}",
+          "variables": {
+            "projectPath": "team/repo",
+            "iid": "7",
+            "reviewers": [
+              "alice"
+            ]
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "data": {
+            "mergeRequestSetReviewers": {
+              "errors": [
+                "denied"
+              ]
+            }
+          }
+        }
+      }
+    }
+  ]
+}

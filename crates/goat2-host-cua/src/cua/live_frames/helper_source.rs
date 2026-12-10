@@ -3,6 +3,7 @@
 //! `apps/desktop/src/cua/frameFollower.ts:24-137` @ `916b5ccc1b2`).
 
 use std::collections::HashMap;
+use std::sync::PoisonError;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -71,7 +72,10 @@ async fn cleanup_failed_start(
 impl RunningHelperFrames {
     async fn shutdown(mut self, stop_frames_id: u64) {
         self.intentional_stop.store(true, Ordering::Release);
-        *self.in_force_frames_id.lock().expect("in_force") = None;
+        *self
+            .in_force_frames_id
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
         let stop_req = json!({
             "id": "stop",
             "method": "frames",
@@ -102,7 +106,10 @@ impl RunningHelperFrames {
 
     async fn reap_after_exit(mut self) {
         self.intentional_stop.store(true, Ordering::Release);
-        *self.in_force_frames_id.lock().expect("in_force") = None;
+        *self
+            .in_force_frames_id
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
         drop(self.stdin);
         if tokio::time::timeout(Duration::from_secs(1), self.child.wait())
             .await
@@ -148,7 +155,7 @@ impl HelperFrameSource {
     ) -> Result<bool, String> {
         if let Some(running) = guard.as_mut() {
             if running.child.try_wait().ok().flatten().is_none() {
-                *running.sink.lock().expect("frame sink") = Some(sink);
+                *running.sink.lock().unwrap_or_else(PoisonError::into_inner) = Some(sink);
                 return Ok(true);
             }
             if let Some(old) = guard.take() {
@@ -255,7 +262,11 @@ impl HelperFrameSource {
                     continue;
                 };
                 if let Some(id) = value.get("id").and_then(Value::as_str) {
-                    if let Some(tx) = reader_pending.lock().expect("pending").remove(id) {
+                    if let Some(tx) = reader_pending
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .remove(id)
+                    {
                         if let Some(err) = value.get("error") {
                             let msg = err
                                 .get("message")
@@ -274,20 +285,38 @@ impl HelperFrameSource {
                 };
                 // Immediately drop frames from superseded or stopped requests
                 // (v1 `frameFollower.ts:62-63, 113-114`).
-                if *reader_in_force.lock().expect("in_force") != Some(event.frames_id()) {
+                if *reader_in_force
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    != Some(event.frames_id())
+                {
                     continue;
                 }
-                if let Some(tx) = reader_sink.lock().expect("sink").as_ref() {
+                if let Some(tx) = reader_sink
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .as_ref()
+                {
                     let _ = tx.send(event);
                 }
             }
-            for (_, tx) in reader_pending.lock().expect("pending").drain() {
+            for (_, tx) in reader_pending
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .drain()
+            {
                 let _ = tx.send(RpcReply::Closed);
             }
             if !reader_stop.load(Ordering::Acquire) {
-                let exited_frames_id = reader_in_force.lock().expect("in_force").take();
+                let exited_frames_id = reader_in_force
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .take();
                 if let Some(frames_id) = exited_frames_id
-                    && let Some(tx) = reader_sink.lock().expect("sink").as_ref()
+                    && let Some(tx) = reader_sink
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .as_ref()
                 {
                     let _ = tx.send(HelperFrameMessage::SourceExited { frames_id });
                 }
@@ -398,7 +427,10 @@ impl FrameCaptureSource for HelperFrameSource {
         }
         // Supersede any prior request immediately so its in-flight frames drop before the new write.
         if let Some(running) = guard.as_ref() {
-            *running.in_force_frames_id.lock().expect("in_force") = None;
+            *running
+                .in_force_frames_id
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = None;
         }
         let can_frame = self
             .ensure_started(&mut guard, private_mode, sink.clone())
@@ -419,12 +451,12 @@ impl FrameCaptureSource for HelperFrameSource {
                 .ok_or_else(|| "helper frames session missing".to_owned())?;
             let in_force = running.in_force_frames_id.clone();
             let pending = running.pending.clone();
-            *in_force.lock().expect("in_force") = Some(frames_id);
+            *in_force.lock().unwrap_or_else(PoisonError::into_inner) = Some(frames_id);
             let rpc_id = format!("f-{}", self.next_rpc_id.fetch_add(1, Ordering::Relaxed));
             let (ack_tx, ack_rx) = oneshot::channel();
             pending
                 .lock()
-                .expect("pending")
+                .unwrap_or_else(PoisonError::into_inner)
                 .insert(rpc_id.clone(), ack_tx);
             let req = json!({
                 "id": rpc_id,
@@ -474,15 +506,15 @@ impl FrameCaptureSource for HelperFrameSource {
                 // Request superseded while waiting for helper ack: drop pending waiter and clear
                 // in_force immediately without tearing down the clean pipe so the replacement or
                 // stop request runs without waiting for HELPER_RPC_TIMEOUT.
-                pending.lock().expect("pending").remove(&rpc_id);
-                *in_force.lock().expect("in_force") = None;
+                pending.lock().unwrap_or_else(PoisonError::into_inner).remove(&rpc_id);
+                *in_force.lock().unwrap_or_else(PoisonError::into_inner) = None;
                 Err("helper frames request superseded".into())
             }
             res = tokio::time::timeout(HELPER_RPC_TIMEOUT, ack_rx) => {
                 match res {
                     Ok(Ok(RpcReply::Ok)) => Ok(()),
                     Ok(Ok(RpcReply::HelperError(err))) => {
-                        *in_force.lock().expect("in_force") = None;
+                        *in_force.lock().unwrap_or_else(PoisonError::into_inner) = None;
                         Err(err)
                     }
                     Ok(Ok(RpcReply::Closed)) => {

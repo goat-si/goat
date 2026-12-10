@@ -1241,6 +1241,8 @@ mod barrier_tests {
             models: Vec::new(),
             slash_commands: None,
             skills: None,
+            catalog_freshness: None,
+            catalog_fetched_at: None,
         };
         fake.set_probe(Ok(make_probe("a@example.com")));
         providers

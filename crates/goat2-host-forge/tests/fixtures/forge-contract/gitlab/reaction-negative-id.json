@@ -1,0 +1,47 @@
+{
+  "name": "reaction-negative-id",
+  "provider": "gitlab",
+  "rpc": {
+    "method": "pr.set_reaction",
+    "params": {
+      "host": "{{host}}",
+      "repository": "team/repo",
+      "number": 7,
+      "content": "heart",
+      "reacted": false
+    },
+    "error": "result_unknown"
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/user"
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "username": "alice"
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/award_emoji?per_page=100&page=1"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "id": -1,
+            "name": "heart",
+            "user": {
+              "username": "alice"
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

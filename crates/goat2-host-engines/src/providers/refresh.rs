@@ -256,7 +256,7 @@ impl Providers {
                 // The result is written and published as soon as it is in; sign-in methods
                 // come after (a slow methods call must not keep a finished check hidden: item 3
                 // review r5 P2).
-                let (applied, renewed_epoch, account_scope_changed) = {
+                let (applied, renewed_epoch, account_scope_changed, cache_payload) = {
                     let mut state = self.state.lock().expect("providers");
                     if let Some(pending) = pending {
                         pending.lock().expect("pending").remove(&id);
@@ -275,6 +275,7 @@ impl Providers {
                     let applied = state.gens.get(&id) == Some(&generation)
                         || (marker && row_gen < generation);
                     let mut renewed_epoch = None;
+                    let mut cache_payload = None;
                     if applied {
                         // A GOAT-decided slot follows its check: off while the provider is not
                         // installed here, on once it is (#4258). A person's choice is never moved.
@@ -323,7 +324,23 @@ impl Providers {
                         if probe.slash_commands.is_some() || probe.skills.is_some() {
                             state.probe_catalog_epochs.insert(id.clone(), epoch);
                         }
-                        let probe = sanitize_probe(probe);
+                        let mut probe = sanitize_probe(probe);
+                        if probe.installed
+                            && probe.status == ServerProviderState::Ready
+                            && !probe.models.is_empty()
+                        {
+                            probe
+                                .catalog_freshness
+                                .get_or_insert(goat2_contracts::CatalogFreshness::Live);
+                            probe
+                                .catalog_fetched_at
+                                .get_or_insert_with(|| probe.checked_at.clone());
+                            cache_payload = state.catalog_cache.record_probe(
+                                &id,
+                                &probe,
+                                catalog_cache::now_unix_ms(),
+                            );
+                        }
                         let external_signed_out = state.probes.get(&id).is_some_and(|prev| {
                             prev.auth.status == ServerProviderAuthStatus::Authenticated
                         }) && probe.auth.status
@@ -360,12 +377,27 @@ impl Providers {
                             self.forget_registry_sign_in(&mut state, i);
                         }
                         self.update_ready(&mut state);
-                        (applied, renewed_epoch, account_scope_changed)
+                        (applied, renewed_epoch, account_scope_changed, cache_payload)
                     } else {
                         self.update_ready(&mut state);
-                        (false, None, false)
+                        (false, None, false, None)
                     }
                 };
+                if cache_payload.is_some() {
+                    let _write_guard = self.catalog_cache_writer.lock().await;
+                    let latest_payload = self
+                        .state
+                        .lock()
+                        .expect("providers")
+                        .catalog_cache
+                        .snapshot();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        if let Err(err) = latest_payload.write() {
+                            tracing::warn!(%err, "provider catalog cache write failed");
+                        }
+                    })
+                    .await;
+                }
                 let usage_epoch = renewed_epoch.unwrap_or(usage_epoch);
                 if applied {
                     if account_scope_changed {
@@ -710,6 +742,8 @@ pub fn status_only(status: ServerProviderState, message: &str) -> ProviderProbeR
         models: Vec::new(),
         checked_at: crate::util::now_rfc3339(),
         message: Some(message.to_owned()),
+        catalog_freshness: None,
+        catalog_fetched_at: None,
     }
 }
 

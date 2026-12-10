@@ -18,6 +18,10 @@ import {
   isPenHttpUrl,
   isPenTarget,
 } from "../connection/penHttpTunnel";
+import {
+  NonRetryableMarkdownImageError,
+  OfflineMarkdownImageError,
+} from "./useRetryingImageSource";
 
 export function useMarkdownImageSource(props: {
   readonly environmentId: EnvironmentId;
@@ -47,19 +51,22 @@ export function useMarkdownImageSource(props: {
         environmentConnection: mobileMediaConnection(connection),
       });
       if (media?.access === "direct") return { uri: normalizeNativeMarkdownUrl(media.uri) };
-      if (media?.access === "unavailable" && media.reason) throw new Error(media.reason);
+      if (media?.access === "unavailable" && media.reason) {
+        throw new NonRetryableMarkdownImageError(media.reason);
+      }
+      if (captured || media === null || media.access === "unavailable") {
+        throw new NonRetryableMarkdownImageError("Markdown image is unavailable");
+      }
       if (
-        captured ||
         !fileAccess.canReadFiles ||
-        media === null ||
-        media.access === "unavailable" ||
         httpBaseUrl === null ||
         connectionPhase === "offline" ||
         connectionPhase === "error" ||
         connectionPhase === "unsupported" ||
         connectionPhase === "reconnecting"
-      )
-        throw new Error("Markdown image is unavailable");
+      ) {
+        throw new OfflineMarkdownImageError("Markdown image is unavailable while disconnected");
+      }
       const result = await createUrl({ environmentId, input: { resource: media.resource } });
       if (result._tag !== "Success") throw new Error("Could not authorize Markdown image");
       if (Option.isSome(connection) && isPenTarget(connection.value.target)) {
@@ -70,7 +77,9 @@ export function useMarkdownImageSource(props: {
         return { uri: localUri };
       }
       const uri = resolveAssetUrl(httpBaseUrl, result.value.relativeUrl);
-      if (uri === null || isPenHttpUrl(uri)) throw new Error("Markdown image URL is invalid");
+      if (uri === null || isPenHttpUrl(uri)) {
+        throw new NonRetryableMarkdownImageError("Markdown image URL is invalid");
+      }
       return { uri };
     },
     [

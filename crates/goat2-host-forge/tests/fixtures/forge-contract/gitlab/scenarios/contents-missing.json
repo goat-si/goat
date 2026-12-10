@@ -1,0 +1,26 @@
+{
+  "name": "contents-missing",
+  "rpc": {
+    "method": "pr.diff_file_contents",
+    "params": {
+      "host": "gitlab.example.test",
+      "repository": "team/repo",
+      "number": 7,
+      "changeType": "change",
+      "oldPath": "src/file",
+      "newPath": "src/file"
+    }
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "projects/team%2Frepo/merge_requests/7/diffs?per_page=30&page=1"
+      },
+      "response": {
+        "status": 200,
+        "json": []
+      }
+    }
+  ]
+}

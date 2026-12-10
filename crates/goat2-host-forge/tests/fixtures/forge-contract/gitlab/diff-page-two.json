@@ -1,0 +1,30 @@
+{
+  "name": "diff-page-two",
+  "provider": "gitlab",
+  "rpc": {
+    "method": "pr.diff",
+    "params": {
+      "host": "{{host}}",
+      "repository": "team/repo",
+      "number": 7,
+      "cursor": "2"
+    },
+    "result": {
+      "patch": "",
+      "truncated": false,
+      "nextCursor": null
+    }
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/diffs?per_page=30&page=2"
+      },
+      "response": {
+        "status": 200,
+        "json": []
+      }
+    }
+  ]
+}

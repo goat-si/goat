@@ -1246,6 +1246,18 @@ pub fn build_models_with_runtime(
             Some((value.as_str(), Some(shown.as_str()))),
             cfg!(windows),
         );
+        capabilities.context_window_tokens = crate::context_limits::model_limits(&value).max_tokens;
+        capabilities.input_modalities = Some(goat2_contracts::ModelInputModalities {
+            image: Some(true),
+            audio: None,
+            video: capabilities.video_input.is_some().then_some(true),
+            pdf: None,
+        });
+        capabilities.supports_reasoning = capabilities
+            .option_descriptors
+            .as_ref()
+            .is_some_and(|d| !d.is_empty())
+            .then_some(true);
         out.push(ServerProviderModel {
             slug: value,
             name: shown,

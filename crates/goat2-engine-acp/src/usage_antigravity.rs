@@ -973,6 +973,8 @@ mod tests {
             binary_path: Some(agy.display().to_string()),
             checked_at: "2026-12-10T00:00:00Z".into(),
             message: None,
+            catalog_freshness: None,
+            catalog_fetched_at: None,
         };
 
         for (storage, expect_isolated) in [

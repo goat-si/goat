@@ -755,11 +755,25 @@ impl AcpFlavor for Antigravity {
         self.profile_key()
     }
     /// agy offloads a tool's image to its brain folder and leaves the path in the result
-    /// (antigravity_media).
+    /// (antigravity_media). For verified `image-generator` subagent calls, also inspect the
+    /// host-observed child session folder recorded under `.system_generated/subagents/`.
     fn tool_result_images(&self, session_id: &str, tool: &ToolState) -> Vec<Value> {
-        super::antigravity_media::tool_result_images(
-            &self.profile_key(),
-            session_id,
+        let profile = self.profile_key();
+        let child_session =
+            super::antigravity_media::image_generator_subagent_role(tool).and_then(|role| {
+                super::antigravity_transcript::find_child_session_by_role(
+                    &profile, session_id, &role,
+                )
+            });
+        let mut sessions = vec![session_id];
+        if let Some(child) = child_session.as_deref()
+            && !child.eq_ignore_ascii_case(session_id)
+        {
+            sessions.push(child);
+        }
+        super::antigravity_media::tool_result_images_for_sessions(
+            &profile,
+            &sessions,
             &[tool.raw_output.as_ref(), tool.content.as_ref()],
         )
     }

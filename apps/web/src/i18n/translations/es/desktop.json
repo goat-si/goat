@@ -327,6 +327,8 @@
   "desktop.updateDownloadingGeneric": "Ya se está descargando una nueva versión de {name}.",
   "desktop.updateDownloadingVersion": "{name} {version} ya se está descargando.",
   "desktop.updateFeedNoOffer": "La fuente de actualización no informó una actualización disponible o no disponible.",
+  "desktop.updateFeedSerialInvalid": "El número de serie del manifiesto de actualización debe ser un entero positivo.",
+  "desktop.updateFeedSerialRollback": "El número de serie del manifiesto de actualización es anterior al último feed verificado (reversión rechazada).",
   "desktop.updateInstallFailed": "Falló la instalación de la actualización",
   "desktop.updateInstallFailedMessage": "No se pudo instalar la actualización.",
   "desktop.updateInstallLinuxFlatpak": "GOAT está instalado con Flatpak, por lo que Flatpak gestiona las actualizaciones. Ejecuta flatpak update para actualizar GOAT.",

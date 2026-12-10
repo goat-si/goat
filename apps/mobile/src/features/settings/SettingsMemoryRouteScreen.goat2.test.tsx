@@ -274,7 +274,7 @@ async function renderGoat2MemoryEntry(capabilities: string[]) {
   h.registry.set(h.transport(nativeEnv), Option.some({
     client: { "goat2.phoneCapabilities": () => Effect.succeed(capabilities) },
   } as never));
-  const { MemoryEnvironmentEntry } = await import("./SettingsMemoryRouteScreen");
+  const { MemoryEnvironmentEntry } = await import("./SettingsMemoryEntryPoints");
   view = renderNative(h, <MemoryEnvironmentEntry environmentId={nativeEnv} />);
   await view.render();
   // The capability list is read from the live session asynchronously, as on a real host.

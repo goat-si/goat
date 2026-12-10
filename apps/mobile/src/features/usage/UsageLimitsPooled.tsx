@@ -31,6 +31,7 @@ import { SettingsScreen } from "../settings/components/SettingsScreen";
 import { environmentPresentations } from "../../state/presentation";
 import { ResetCredits } from "./UsageLimitsSection";
 import { ZeroSpendCap } from "./UsageLimitDetails";
+import { withInferredRollingAccountKeys } from "./inferredLimitAccounts";
 import { usageProviderKind, useProviderColors } from "./usageProviders";
 
 const DRIVER_LABEL: Partial<Record<string, string>> = {
@@ -107,11 +108,29 @@ function LimitRow({
       ) : null}
       {cells.map(({ pool, window }) => {
         const remaining = remainingPercent(window);
+        const fullLabel = cursorUsageWindowDetails(pool.id, group.pool)?.label ?? pool.label;
+        const sepIdx = fullLabel.lastIndexOf("·");
+        const prefix = sepIdx > 0 ? fullLabel.slice(0, sepIdx).trim() : null;
+        const suffix = sepIdx > 0 ? fullLabel.slice(sepIdx + 1).trim() : null;
         return (
           <View key={`${pool.kind}:${pool.id}`} className="flex-row items-center gap-2">
-            <Text numberOfLines={1} className="w-20 text-xs text-foreground-muted">
-              {cursorUsageWindowDetails(pool.id, group.pool)?.label ?? pool.label}
-            </Text>
+            {prefix && suffix ? (
+              <View className="w-28 flex-row items-center">
+                <Text numberOfLines={1} className="min-w-0 shrink text-xs text-foreground-muted">
+                  {prefix}
+                </Text>
+                <Text numberOfLines={1} className="shrink-0 text-xs text-foreground-muted">
+                  {" · "}
+                </Text>
+                <Text numberOfLines={1} className="shrink-0 text-xs font-goat-medium text-foreground">
+                  {suffix}
+                </Text>
+              </View>
+            ) : (
+              <Text numberOfLines={1} className="w-28 text-xs text-foreground-muted">
+                {fullLabel}
+              </Text>
+            )}
             <View className="h-1 min-w-0 flex-1 overflow-hidden rounded-full bg-subtle">
               <View
                 className="h-full rounded-full"
@@ -268,7 +287,7 @@ export function UsageLimitsSection({
     selectedEnvironmentIds === null
       ? presentations
       : new Map([...presentations].filter(([id]) => selectedEnvironmentIds.has(id)));
-  const { sections, notices } = limitBoard(selected, now);
+  const { sections, notices } = limitBoard(withInferredRollingAccountKeys(selected), now);
   const externalLinks = collectExternalUsageLinks(selected);
   const colors = useProviderColors();
   const environmentIds = selectedEnvironmentIds === null ? null : [...selectedEnvironmentIds];
@@ -367,7 +386,7 @@ export function UsageLimitAccountScreen({ route }: AccountScreenProps) {
       ? presentations
       : new Map([...presentations].filter(([id]) => selectedIds.has(id)));
   // The same group the Limits row came from, so its columns match what the row showed.
-  const group = limitBoard(selected, now)
+  const group = limitBoard(withInferredRollingAccountKeys(selected), now)
     .sections.flatMap((section) => section.groups)
     .find((candidate) => candidate.rows.some((row) => row.account?.key === accountKey));
   const account = group?.rows.find((row) => row.account?.key === accountKey)?.account ?? undefined;

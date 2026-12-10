@@ -7,6 +7,7 @@
 //!
 //! Feature `test-support` exposes the test-only openers (`LaneAStore::open_with_options`,
 //! `LaneAStore::open_unsynced`) to goat2-host's unit tests.
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
 pub mod artifacts;
 mod store;

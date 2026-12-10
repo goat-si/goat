@@ -810,6 +810,16 @@ pub trait AcpFlavor: Send + Sync + 'static {
     fn tool_result_images(&self, _session_id: &str, _tool: &ToolState) -> Vec<Value> {
         Vec::new()
     }
+    /// Workspace-aware variant of [Self::tool_result_images] for flavors whose native media tools
+    /// save files inside the thread's pinned workspace root (so reads stay strictly workspace-bound).
+    fn tool_result_images_in_workspace(
+        &self,
+        session_id: &str,
+        _workspace: Option<(&std::path::Path, &goat2_engine_api::tool_media::PinnedRoot)>,
+        tool: &ToolState,
+    ) -> Vec<Value> {
+        self.tool_result_images(session_id, tool)
+    }
     /// v1 `extractSubagentUpdate`: a tool call that starts or reports an agent-native subagent.
     /// The driver projects it as a subagent instead of a tool.
     fn extract_subagent(&self, _tool: &ToolState) -> Option<SubagentUpdate> {

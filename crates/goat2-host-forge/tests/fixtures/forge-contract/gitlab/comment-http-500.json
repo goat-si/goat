@@ -1,0 +1,31 @@
+{
+  "name": "comment-http-500",
+  "provider": "gitlab",
+  "rpc": {
+    "method": "pr.comment",
+    "params": {
+      "host": "{{host}}",
+      "repository": "team/repo",
+      "number": 7,
+      "body": "hello"
+    },
+    "error": "result_unknown"
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "POST",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/notes",
+        "json": {
+          "body": "hello"
+        }
+      },
+      "response": {
+        "status": 500,
+        "json": {
+          "id": 19
+        }
+      }
+    }
+  ]
+}
