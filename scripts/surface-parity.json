@@ -85,6 +85,15 @@
         ]
       },
       {
+        "id": "artifact-pin-rule",
+        "owner": "packages/goat2-client/src/artifactPins.ts",
+        "symbols": [
+          "ARTIFACT_MAX_PINNED_VERSIONS",
+          "artifactPinToggle",
+          "isArtifactPinLimitReason"
+        ]
+      },
+      {
         "id": "large-paste-threshold",
         "owner": null,
         "pending": "the web composer and the phone runtime each keep the 32 KiB paste threshold until it moves into @goat2/client",
@@ -185,57 +194,52 @@
     "exclude": [
       "apps/web/src/host/fake-host/"
     ],
-    "trackedBaselineMax": 88,
+    "trackedBaselineMax": 31,
     "operations": {
       "client:account_join_answer": {
-        "mobile": "tracked:baseline"
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): adding, joining, trusting, retrying and forgetting machines happens at a desktop of the fleet"
       },
       "client:answer_phone_pairing": {
         "mobile": "na: a phone is paired, listed and removed from the machine's desktop Settings > Machines; a phone never pairs phones"
       },
       "client:approve_worktree_script": {
-        "mobile": "tracked:baseline"
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): approving a setup script or Git hook runs repository code on this computer, so the person reviews the file there"
       },
       "client:artifact_create": {
-        "mobile": "tracked:baseline"
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): artifact content writes stay with the local UI; a phone views artifacts and pins versions"
       },
       "client:artifact_promote": {
-        "mobile": "tracked:baseline"
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): artifact content writes stay with the local UI; a phone views artifacts and pins versions"
       },
       "client:artifact_render_open": {
         "mobile": "tracked:baseline"
       },
       "client:artifact_restore": {
-        "mobile": "tracked:baseline"
-      },
-      "client:artifact_set_pinned": {
-        "desktop": "tracked:baseline",
-        "web": "tracked:baseline",
-        "hosted": "tracked:baseline"
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): artifact content writes stay with the local UI; a phone views artifacts and pins versions"
       },
       "client:cancel_phone_invite": {
         "mobile": "na: a phone is paired, listed and removed from the machine's desktop Settings > Machines; a phone never pairs phones"
       },
       "client:clone_project": {
-        "mobile": "tracked:baseline"
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): project clones and locating a thread across linked peers run at this computer"
       },
       "client:code_join_answer": {
-        "mobile": "tracked:baseline"
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): adding, joining, trusting, retrying and forgetting machines happens at a desktop of the fleet"
       },
       "client:code_join_finish": {
-        "mobile": "tracked:baseline"
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): adding, joining, trusting, retrying and forgetting machines happens at a desktop of the fleet"
       },
       "client:code_join_start": {
-        "mobile": "tracked:baseline"
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): adding, joining, trusting, retrying and forgetting machines happens at a desktop of the fleet"
       },
       "client:create_phone_invite": {
         "mobile": "na: a phone is paired, listed and removed from the machine's desktop Settings > Machines; a phone never pairs phones"
       },
       "client:create_scheduled_task": {
-        "mobile": "tracked:baseline"
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): creating and permanently deleting a scheduled task stay on the desktop (a phone may only switch one on or off)"
       },
       "client:delete_scheduled_task": {
-        "mobile": "tracked:baseline"
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): creating and permanently deleting a scheduled task stay on the desktop (a phone may only switch one on or off)"
       },
       "client:desktop_screen_attach": {
         "web": "na: desktop tab relay; only the desktop app's main process holds the screen relay credential and the browser tabs it drives",
@@ -246,7 +250,7 @@
         "mobile": "tracked:baseline"
       },
       "client:forget_machine": {
-        "mobile": "tracked:baseline"
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): adding, joining, trusting, retrying and forgetting machines happens at a desktop of the fleet"
       },
       "client:get_machine_new_thread_options": {
         "mobile": "tracked:baseline"
@@ -255,22 +259,22 @@
         "mobile": "tracked:baseline"
       },
       "client:identity_read": {
-        "mobile": "tracked:baseline"
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): the owner name and this machine's name are set at this computer (first run, Settings)"
       },
       "client:identity_set": {
-        "mobile": "tracked:baseline"
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): the owner name and this machine's name are set at this computer (first run, Settings)"
       },
       "client:import_from_dev": {
         "mobile": "tracked:baseline"
       },
       "client:keybindings_get": {
-        "mobile": "tracked:baseline"
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): keyboard shortcuts belong to the desktop's Settings > Shortcuts; phones have none"
       },
       "client:keybindings_save": {
-        "mobile": "tracked:baseline"
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): keyboard shortcuts belong to the desktop's Settings > Shortcuts; phones have none"
       },
       "client:lan_lease": {
-        "mobile": "tracked:baseline"
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): adding, joining, trusting, retrying and forgetting machines happens at a desktop of the fleet"
       },
       "client:list_bot_notes": {
         "desktop": "tracked:baseline",
@@ -284,9 +288,9 @@
         "mobile": "tracked:baseline"
       },
       "client:list_bot_work": {
-        "desktop": "tracked:baseline",
-        "web": "tracked:baseline",
-        "hosted": "tracked:baseline",
+        "desktop": "na: the web reads each bot's work rows from bot_work_changed on its cards subscription, which the host replays for every bot in each cards answer (crates/goat2-host-ws/src/ws/cards_answer.rs); BotInspector reads them from the host store",
+        "web": "na: the web reads each bot's work rows from bot_work_changed on its cards subscription, which the host replays for every bot in each cards answer (crates/goat2-host-ws/src/ws/cards_answer.rs); BotInspector reads them from the host store",
+        "hosted": "na: the web reads each bot's work rows from bot_work_changed on its cards subscription, which the host replays for every bot in each cards answer (crates/goat2-host-ws/src/ws/cards_answer.rs); BotInspector reads them from the host store",
         "mobile": "tracked:baseline"
       },
       "client:list_delete_receipts": {
@@ -296,49 +300,46 @@
         "mobile": "tracked:baseline"
       },
       "client:locate_thread": {
-        "mobile": "tracked:baseline"
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): project clones and locating a thread across linked peers run at this computer"
       },
       "client:machine_invite_create": {
-        "mobile": "tracked:baseline"
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): adding, joining, trusting, retrying and forgetting machines happens at a desktop of the fleet"
       },
       "client:machine_join_invite": {
-        "mobile": "tracked:baseline"
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): adding, joining, trusting, retrying and forgetting machines happens at a desktop of the fleet"
       },
       "client:measure_storage": {
-        "desktop": "tracked:baseline",
-        "web": "tracked:baseline",
-        "hosted": "tracked:baseline",
-        "mobile": "tracked:baseline"
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): storage measurement and worktree cleanup previews are answered at the desktop's Settings > Storage"
       },
       "client:memory_approve_pending_l1": {
-        "mobile": "tracked:baseline"
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): memory maintenance and review (sync, compact, reindex, dream runs, pending approvals) stay with the desktop's Settings > Memory"
       },
       "client:memory_cancel_dream": {
-        "mobile": "tracked:baseline"
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): memory maintenance and review (sync, compact, reindex, dream runs, pending approvals) stay with the desktop's Settings > Memory"
       },
       "client:memory_compact": {
-        "mobile": "tracked:baseline"
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): memory maintenance and review (sync, compact, reindex, dream runs, pending approvals) stay with the desktop's Settings > Memory"
       },
       "client:memory_dream_now": {
-        "mobile": "tracked:baseline"
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): memory maintenance and review (sync, compact, reindex, dream runs, pending approvals) stay with the desktop's Settings > Memory"
       },
       "client:memory_dream_pending": {
-        "mobile": "tracked:baseline"
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): memory maintenance and review (sync, compact, reindex, dream runs, pending approvals) stay with the desktop's Settings > Memory"
       },
       "client:memory_dream_resolve": {
-        "mobile": "tracked:baseline"
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): memory maintenance and review (sync, compact, reindex, dream runs, pending approvals) stay with the desktop's Settings > Memory"
       },
       "client:memory_rebuild_index": {
-        "mobile": "tracked:baseline"
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): memory maintenance and review (sync, compact, reindex, dream runs, pending approvals) stay with the desktop's Settings > Memory"
       },
       "client:memory_reject_pending_l1": {
-        "mobile": "tracked:baseline"
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): memory maintenance and review (sync, compact, reindex, dream runs, pending approvals) stay with the desktop's Settings > Memory"
       },
       "client:memory_semantic_action": {
-        "mobile": "tracked:baseline"
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): memory maintenance and review (sync, compact, reindex, dream runs, pending approvals) stay with the desktop's Settings > Memory"
       },
       "client:memory_sync_now": {
-        "mobile": "tracked:baseline"
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): memory maintenance and review (sync, compact, reindex, dream runs, pending approvals) stay with the desktop's Settings > Memory"
       },
       "client:permission_guide_reply": {
         "web": "na: the macOS permission guide is shown by the packaged desktop app only",
@@ -361,13 +362,13 @@
         "mobile": "tracked:baseline"
       },
       "client:respond_worktree_cleanup_preview": {
-        "mobile": "tracked:baseline"
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): storage measurement and worktree cleanup previews are answered at the desktop's Settings > Storage"
       },
       "client:restore_deleted_thread": {
         "mobile": "tracked:baseline"
       },
       "client:retry_machine": {
-        "mobile": "tracked:baseline"
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): adding, joining, trusting, retrying and forgetting machines happens at a desktop of the fleet"
       },
       "client:screen_tab_event": {
         "web": "na: desktop tab relay; only the desktop app's main process holds the screen relay credential and the browser tabs it drives",
@@ -385,7 +386,7 @@
         "mobile": "na: desktop tab relay; only the desktop app's main process holds the screen relay credential and the browser tabs it drives"
       },
       "client:set_machine_enabled": {
-        "mobile": "tracked:baseline"
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): adding, joining, trusting, retrying and forgetting machines happens at a desktop of the fleet"
       },
       "client:set_push": {
         "desktop": "na: push coalescing (set_push) is the phone's low-bandwidth mode; the desktop and web UI socket takes every frame as it happens",
@@ -393,24 +394,24 @@
         "hosted": "na: push coalescing (set_push) is the phone's low-bandwidth mode; the desktop and web UI socket takes every frame as it happens"
       },
       "client:ssh_connect": {
-        "mobile": "tracked:baseline"
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): adding, joining, trusting, retrying and forgetting machines happens at a desktop of the fleet"
       },
       "client:ssh_forget": {
-        "mobile": "tracked:baseline"
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): adding, joining, trusting, retrying and forgetting machines happens at a desktop of the fleet"
       },
       "client:ssh_hosts_list": {
-        "mobile": "tracked:baseline"
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): adding, joining, trusting, retrying and forgetting machines happens at a desktop of the fleet"
       },
       "client:subscribe_fleet_summary": {
-        "desktop": "tracked:baseline",
-        "web": "tracked:baseline",
-        "hosted": "tracked:baseline"
+        "desktop": "na: the desktop and web UI subscribe to the whole fleet (subscribe_fleet, read by apps/web/src/fleet/fleetSnapshot.ts) and read every machine from it; the summary and delta feed is the phone runtime's low-bandwidth projection of the same snapshot",
+        "web": "na: the desktop and web UI subscribe to the whole fleet (subscribe_fleet, read by apps/web/src/fleet/fleetSnapshot.ts) and read every machine from it; the summary and delta feed is the phone runtime's low-bandwidth projection of the same snapshot",
+        "hosted": "na: the desktop and web UI subscribe to the whole fleet (subscribe_fleet, read by apps/web/src/fleet/fleetSnapshot.ts) and read every machine from it; the summary and delta feed is the phone runtime's low-bandwidth projection of the same snapshot"
       },
       "client:tailnet_peers_list": {
-        "mobile": "tracked:baseline"
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): adding, joining, trusting, retrying and forgetting machines happens at a desktop of the fleet"
       },
       "client:trust_machine": {
-        "mobile": "tracked:baseline"
+        "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): adding, joining, trusting, retrying and forgetting machines happens at a desktop of the fleet"
       },
       "client:watch_thread_pull_request": {
         "desktop": "tracked:baseline",
@@ -440,14 +441,14 @@
         "mobile": "na: the macOS permission guide is shown by the packaged desktop app only"
       },
       "host:fleet_delta": {
-        "desktop": "tracked:baseline",
-        "web": "tracked:baseline",
-        "hosted": "tracked:baseline"
+        "desktop": "na: the desktop and web UI subscribe to the whole fleet (subscribe_fleet, read by apps/web/src/fleet/fleetSnapshot.ts) and read every machine from it; the summary and delta feed is the phone runtime's low-bandwidth projection of the same snapshot",
+        "web": "na: the desktop and web UI subscribe to the whole fleet (subscribe_fleet, read by apps/web/src/fleet/fleetSnapshot.ts) and read every machine from it; the summary and delta feed is the phone runtime's low-bandwidth projection of the same snapshot",
+        "hosted": "na: the desktop and web UI subscribe to the whole fleet (subscribe_fleet, read by apps/web/src/fleet/fleetSnapshot.ts) and read every machine from it; the summary and delta feed is the phone runtime's low-bandwidth projection of the same snapshot"
       },
       "host:fleet_summary": {
-        "desktop": "tracked:baseline",
-        "web": "tracked:baseline",
-        "hosted": "tracked:baseline"
+        "desktop": "na: the desktop and web UI subscribe to the whole fleet (subscribe_fleet, read by apps/web/src/fleet/fleetSnapshot.ts) and read every machine from it; the summary and delta feed is the phone runtime's low-bandwidth projection of the same snapshot",
+        "web": "na: the desktop and web UI subscribe to the whole fleet (subscribe_fleet, read by apps/web/src/fleet/fleetSnapshot.ts) and read every machine from it; the summary and delta feed is the phone runtime's low-bandwidth projection of the same snapshot",
+        "hosted": "na: the desktop and web UI subscribe to the whole fleet (subscribe_fleet, read by apps/web/src/fleet/fleetSnapshot.ts) and read every machine from it; the summary and delta feed is the phone runtime's low-bandwidth projection of the same snapshot"
       },
       "host:mesh_hello": {
         "desktop": "na: the first frame of a machine-to-machine peer stream; never sent on a UI or phone socket",

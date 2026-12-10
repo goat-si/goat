@@ -22,3 +22,4 @@ export * from "./onboarding/index.ts";
 export * from "./videoInput.ts";
 export * from "./prWatchWake.ts";
 export * from "./exhaustive.ts";
+export * from "./artifactPins.ts";
