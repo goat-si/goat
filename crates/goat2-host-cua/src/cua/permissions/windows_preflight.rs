@@ -278,6 +278,7 @@ pub fn probe_windows_preflight_with_status(
             .and_then(|s| s.get("elevated"))
             .and_then(Value::as_bool),
         crate::cua::uipi::host_elevated(),
+        windows_status.is_some(),
     );
     let uia_available = windows_status.and_then(|w| w.uia).or_else(|| {
         driver_source
@@ -344,23 +345,27 @@ pub fn probe_windows_preflight_with_status(
     })
 }
 
-/// Merges the driver's, its helper's and the host's own elevation answers (ADR-0023). Any
-/// `Some(true)` blocks. An elevated host token blocks even before the driver answers (the driver
-/// inherits that token). An unelevated host token never stands in for a driver that answered
-/// without its elevation: that stays unknown and fails closed.
+/// Merges the driver's, its helper's, the driver source's and the host's own elevation answers
+/// (ADR-0023). Any `Some(true)` from any of them blocks; an elevated host token blocks even
+/// before the driver answers (the driver inherits that token). When the driver answered
+/// (`driver_reported`) without its elevation, no other "not elevated" stands in for it: the
+/// answer stays unknown and fails closed.
 pub(crate) fn resolve_elevation(
     driver: Option<bool>,
     helper: Option<bool>,
     source: Option<bool>,
     host: Option<bool>,
+    driver_reported: bool,
 ) -> Option<bool> {
-    if host == Some(true) {
+    if [driver, helper, source, host].contains(&Some(true)) {
         return Some(true);
     }
     match (driver, helper) {
-        (Some(true), _) | (_, Some(true)) => Some(true),
-        (Some(false), Some(false) | None) => Some(false),
-        (None, Some(false)) => None,
+        // Only "not elevated" is left here: every "elevated" returned above.
+        (Some(answer), _) => Some(answer),
+        (None, _) if driver_reported => None,
+        // A helper's "not elevated" alone says nothing of the driver.
+        (None, Some(_)) => None,
         (None, None) => source,
     }
 }

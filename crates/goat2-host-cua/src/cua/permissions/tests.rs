@@ -1439,33 +1439,35 @@ fn windows_preflight_blocks_elevated_unknown_elevation_secure_desktop_and_discon
 
 #[test]
 fn windows_elevation_counts_the_hosts_own_token_before_the_driver_answers() {
+    let r = resolve_elevation;
     // An elevated host blocks whatever the driver says or before it says anything.
-    assert_eq!(resolve_elevation(None, None, None, Some(true)), Some(true));
+    assert_eq!(r(None, None, None, Some(true), false), Some(true));
     assert_eq!(
-        resolve_elevation(Some(false), Some(false), None, Some(true)),
+        r(Some(false), Some(false), None, Some(true), true),
         Some(true)
     );
-    // A driver or helper that reports elevated blocks even when the host token reads unelevated.
+    // Any answer of "elevated" blocks, even against another source's "not elevated".
+    assert_eq!(r(Some(true), None, None, Some(false), true), Some(true));
+    assert_eq!(r(None, Some(true), None, Some(false), true), Some(true));
     assert_eq!(
-        resolve_elevation(Some(true), None, None, Some(false)),
+        r(Some(false), None, Some(true), Some(false), true),
         Some(true)
     );
-    assert_eq!(
-        resolve_elevation(None, Some(true), None, Some(false)),
-        Some(true)
-    );
-    // An unelevated host token adds no proof: the driver's missing answer stays unknown.
-    assert_eq!(resolve_elevation(None, None, None, Some(false)), None);
-    assert_eq!(resolve_elevation(None, None, None, None), None);
-    assert_eq!(resolve_elevation(None, None, Some(true), None), Some(true));
-    // A helper-only "not elevated" with no driver answer stays unknown (fail closed downstream).
-    assert_eq!(
-        resolve_elevation(None, Some(false), None, Some(false)),
-        None
-    );
+    assert_eq!(r(None, None, Some(true), None, false), Some(true));
+    // The driver's own "not elevated" passes.
+    assert_eq!(r(Some(false), None, None, Some(false), true), Some(false));
+    // A driver that answered without its elevation stays unknown: no other "not elevated"
+    // (the driver source, the helper, the host token) stands in for it.
+    assert_eq!(r(None, None, Some(false), Some(false), true), None);
+    assert_eq!(r(None, Some(false), Some(false), Some(false), true), None);
+    // Before the driver answers, an unelevated host token adds no proof either.
+    assert_eq!(r(None, None, None, Some(false), false), None);
+    assert_eq!(r(None, None, None, None, false), None);
+    assert_eq!(r(None, Some(false), None, Some(false), false), None);
+    assert_eq!(r(None, None, Some(false), Some(false), false), Some(false));
 
     let blocked = evaluate_windows_preflight(&WindowsPreflightSnapshot {
-        elevated: resolve_elevation(None, None, None, Some(true)),
+        elevated: r(None, None, None, Some(true), false),
         ..WindowsPreflightSnapshot::default()
     });
     assert!(blocked.has_blocking());
