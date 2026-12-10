@@ -102,6 +102,9 @@ pub(super) struct State {
     pub(super) closed: bool,
     pub(super) starting: bool,
     pub(super) uncertain: bool,
+    /// An unnamed interrupt (the host's stop of a start in flight) landed while `starting`: the start is
+    /// declined if `turn/start` has not gone out, or its turn is interrupted as soon as Muse admits it.
+    pub(super) start_stopped: bool,
     /// Shown requests by handle, in shown order.
     pub(super) pending: Vec<(String, Pending)>,
     /// Native key (`approval:<id>` / `question:<id>`) to the handle it is shown under.

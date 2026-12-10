@@ -288,6 +288,7 @@ async fn a_memory_pause_waits_for_a_slow_gated_write() {
     // The pause queued: it holds the fence's free permits and waits for the write's one.
     bounded("the pause to queue", async {
         while fence.try_read().is_ok() {
+            // discipline-allow: test-fixed-sleep moved unchanged from jsonl.rs; a bounded poll for a lock state, no child involved.
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })

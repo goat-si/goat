@@ -124,10 +124,13 @@ pub(super) async fn start_turn(
             return declined("Runtime mode changes require a fresh Muse host");
         }
         state.starting = true;
+        state.start_stopped = false;
         state.preamble.clone()
     };
     let result = admit(inner, &inputs, settings, gate, preamble).await;
-    inner.lock().starting = false;
+    let mut state = inner.lock();
+    state.starting = false;
+    state.start_stopped = false;
     result
 }
 
@@ -165,6 +168,10 @@ async fn admit(
     let id = mint_command_id();
     {
         let mut state = inner.lock();
+        // The host stopped this start before anything carrying it went out: nothing reaches Muse.
+        if state.start_stopped {
+            return declined("Muse turn was stopped before it started");
+        }
         let mut turn = Turn::new(id.clone(), id.clone(), false);
         if let Some(wake) = state.wake.take() {
             inner.emit(json!({ "type": "continuation_withdrawn", "key": wake.offer }));
@@ -214,11 +221,26 @@ async fn admit(
     }
     state.preamble.clear();
     state.preamble_sent = true;
+    let stopped = state.start_stopped;
     if let Some(turn) = state.active.as_mut() {
         turn.admitted = true;
     }
     drain(inner, &mut state, &id);
+    drop(state);
+    if stopped {
+        // The host's stop raced the admission: the start it held is interrupted now.
+        stop_admitted(inner, &id);
+    }
     TurnStartResult::Accepted { turn_id: id }
+}
+
+/// Interrupt an admitted turn in the background (an unnamed interrupt answers at once).
+fn stop_admitted(inner: &Arc<Inner>, turn_id: &str) {
+    let inner = Arc::clone(inner);
+    let turn_id = turn_id.to_string();
+    tokio::spawn(async move {
+        let _ = interrupt(&inner, &turn_id).await;
+    });
 }
 
 /// index.ts `startTurn` `catch`: a refusal is declined, anything else may have reached Muse.
@@ -351,6 +373,28 @@ pub(super) async fn steer(
 
 /// index.ts `interrupt`: stop joined turns, then the turn itself, and wait for its end.
 pub(super) async fn interrupt(inner: &Arc<Inner>, turn_id: &str) -> Result<(), EngineError> {
+    // goat2-host-core host_runs.rs `spawn_start_interrupt`: an interrupt that names no turn applies to the
+    // start the engine holds when it lands.
+    if turn_id.is_empty() {
+        let mut state = inner.lock();
+        if !state.starting {
+            return Ok(());
+        }
+        let admitted = state
+            .active
+            .as_ref()
+            .filter(|turn| turn.admitted)
+            .map(|turn| turn.id.clone());
+        match admitted {
+            // Admitted just now, before the start returned: interrupt that turn.
+            Some(id) => {
+                drop(state);
+                stop_admitted(inner, &id);
+            }
+            None => state.start_stopped = true,
+        }
+        return Ok(());
+    }
     let (joined, native, mut done) = {
         let mut state = inner.lock();
         let Some(turn) = state.active.as_mut().filter(|turn| turn.id == turn_id) else {
