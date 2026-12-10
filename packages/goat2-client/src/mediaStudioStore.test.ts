@@ -137,5 +137,6 @@ describe("media studio store", () => {
     expect(f.lists).toHaveLength(1);
     store.refreshIfStale(6 * 60_000);
     expect(f.lists).toHaveLength(2);
+    expect(f.lists[1]?.query).toBe("?limit=60");
   });
 });

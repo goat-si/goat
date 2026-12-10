@@ -54,11 +54,7 @@ export function useMediaStudioController(): MediaStudioController {
     patch: (patch) => setMediaStudioDraft((d) => ({ ...d, ...patch })),
     fromItem: (item, intent) => setMediaStudioDraft((d) => mediaStudioDraftFromItem(d, item, intent)),
     removeReference: (path) =>
-      setMediaStudioDraft((d) => {
-        const removed = d.references.find((r) => r.path === path);
-        if (removed?.previewUrl?.startsWith("blob:")) URL.revokeObjectURL(removed.previewUrl);
-        return { ...d, references: d.references.filter((r) => r.path !== path), maskPath: d.references[0]?.path === path ? null : d.maskPath };
-      }),
+      setMediaStudioDraft((d) => ({ ...d, references: d.references.filter((r) => r.path !== path), maskPath: d.references[0]?.path === path ? null : d.maskPath })),
     async addReferenceFile(file) {
       try {
         const uploaded = await uploadMediaInputViaApi(file);

@@ -278,56 +278,64 @@ impl MediaGenService {
             .await
             .map_err(|_| MediaGenError::Cancelled("Media service is shutting down.".into()))?;
 
-        let output = match validated.profile.provider {
-            "xai" => {
-                let key = self.require_secret(SECRET_XAI_API_KEY)?;
-                xai::run_video(
-                    &validated,
-                    first_frame.as_ref(),
-                    last_frame.as_ref(),
-                    &keyframes,
-                    &references,
-                    source_video.as_ref(),
-                    &key,
-                    &self.endpoints,
-                )
-                .await?
-            }
-            "google" if validated.profile.model_id.starts_with("veo-") => {
-                let token = self.require_secret(SECRET_VERTEX_ACCESS_TOKEN)?;
-                let project = self.require_secret(SECRET_VERTEX_PROJECT)?;
-                let location = self
-                    .read_allowlisted_secret(SECRET_VERTEX_LOCATION)
-                    .map(|s| s.as_str().to_owned())
-                    .unwrap_or_else(|| "us-central1".to_owned());
-                google::run_video_vertex_veo(
-                    &validated,
-                    first_frame.as_ref(),
-                    last_frame.as_ref(),
-                    &token,
-                    project.as_str(),
-                    &location,
-                    &self.endpoints,
-                )
-                .await?
-            }
-            "google" => {
-                let key = self.require_secret(SECRET_GEMINI_API_KEY)?;
-                google::run_video_omni(
-                    &validated,
-                    first_frame.as_ref(),
-                    last_frame.as_ref(),
-                    &references,
-                    source_video.as_ref(),
-                    &key,
-                    &self.endpoints,
-                )
-                .await?
-            }
-            other => {
-                return Err(MediaGenError::UnsupportedCapability(format!(
-                    "Provider '{other}' does not support video generation."
-                )));
+        // A retry of a request whose output was generated but not stored reuses that output.
+        let recovered = cache_key
+            .as_deref()
+            .and_then(|key| self.idempotency.take_output(key, &fingerprint));
+        let output = if let Some(output) = recovered {
+            output
+        } else {
+            match validated.profile.provider {
+                "xai" => {
+                    let key = self.require_secret(SECRET_XAI_API_KEY)?;
+                    xai::run_video(
+                        &validated,
+                        first_frame.as_ref(),
+                        last_frame.as_ref(),
+                        &keyframes,
+                        &references,
+                        source_video.as_ref(),
+                        &key,
+                        &self.endpoints,
+                    )
+                    .await?
+                }
+                "google" if validated.profile.model_id.starts_with("veo-") => {
+                    let token = self.require_secret(SECRET_VERTEX_ACCESS_TOKEN)?;
+                    let project = self.require_secret(SECRET_VERTEX_PROJECT)?;
+                    let location = self
+                        .read_allowlisted_secret(SECRET_VERTEX_LOCATION)
+                        .map(|s| s.as_str().to_owned())
+                        .unwrap_or_else(|| "us-central1".to_owned());
+                    google::run_video_vertex_veo(
+                        &validated,
+                        first_frame.as_ref(),
+                        last_frame.as_ref(),
+                        &token,
+                        project.as_str(),
+                        &location,
+                        &self.endpoints,
+                    )
+                    .await?
+                }
+                "google" => {
+                    let key = self.require_secret(SECRET_GEMINI_API_KEY)?;
+                    google::run_video_omni(
+                        &validated,
+                        first_frame.as_ref(),
+                        last_frame.as_ref(),
+                        &references,
+                        source_video.as_ref(),
+                        &key,
+                        &self.endpoints,
+                    )
+                    .await?
+                }
+                other => {
+                    return Err(MediaGenError::UnsupportedCapability(format!(
+                        "Provider '{other}' does not support video generation."
+                    )));
+                }
             }
         };
 
@@ -336,7 +344,8 @@ impl MediaGenService {
         } else {
             MediaOperation::GenerateVideo
         };
-        let result = self.persist_output(
+        let stash = cache_key.as_ref().map(|_| output.clone());
+        let result = match self.persist_output(
             ctx,
             MediaKind::Video,
             op,
@@ -350,7 +359,15 @@ impl MediaGenService {
             validated.output_path.as_deref(),
             validated.image_path.as_deref(),
             output,
-        )?;
+        ) {
+            Ok(result) => result,
+            Err(err) => {
+                if let (Some(key), Some(output)) = (cache_key.as_deref(), stash) {
+                    self.idempotency.stash_output(key, &fingerprint, output);
+                }
+                return Err(err);
+            }
+        };
         if let Some(guard) = reservation {
             guard.complete(result.clone());
         }
@@ -438,37 +455,45 @@ impl MediaGenService {
             .await
             .map_err(|_| MediaGenError::Cancelled("Media service is shutting down.".into()))?;
 
-        let output = match validated.profile.provider {
-            "openai" => {
-                let key = self.require_secret(SECRET_OPENAI_API_KEY)?;
-                openai::run_image(
-                    &validated,
-                    &references,
-                    mask.as_ref(),
-                    &key,
-                    &self.endpoints,
-                )
-                .await?
-            }
-            "google" => {
-                let key = self.require_secret(SECRET_GEMINI_API_KEY)?;
-                google::run_image(
-                    &validated,
-                    &references,
-                    mask.as_ref(),
-                    &key,
-                    &self.endpoints,
-                )
-                .await?
-            }
-            "xai" => {
-                let key = self.require_secret(SECRET_XAI_API_KEY)?;
-                xai::run_image(&validated, &references, &key, &self.endpoints).await?
-            }
-            other => {
-                return Err(MediaGenError::UnsupportedCapability(format!(
-                    "Unsupported image provider '{other}'."
-                )));
+        // A retry of a request whose output was generated but not stored reuses that output.
+        let recovered = cache_key
+            .as_deref()
+            .and_then(|key| self.idempotency.take_output(key, &fingerprint));
+        let output = if let Some(output) = recovered {
+            output
+        } else {
+            match validated.profile.provider {
+                "openai" => {
+                    let key = self.require_secret(SECRET_OPENAI_API_KEY)?;
+                    openai::run_image(
+                        &validated,
+                        &references,
+                        mask.as_ref(),
+                        &key,
+                        &self.endpoints,
+                    )
+                    .await?
+                }
+                "google" => {
+                    let key = self.require_secret(SECRET_GEMINI_API_KEY)?;
+                    google::run_image(
+                        &validated,
+                        &references,
+                        mask.as_ref(),
+                        &key,
+                        &self.endpoints,
+                    )
+                    .await?
+                }
+                "xai" => {
+                    let key = self.require_secret(SECRET_XAI_API_KEY)?;
+                    xai::run_image(&validated, &references, &key, &self.endpoints).await?
+                }
+                other => {
+                    return Err(MediaGenError::UnsupportedCapability(format!(
+                        "Unsupported image provider '{other}'."
+                    )));
+                }
             }
         };
 
@@ -478,7 +503,8 @@ impl MediaGenService {
             None
         };
 
-        let result = self.persist_output(
+        let stash = cache_key.as_ref().map(|_| output.clone());
+        let result = match self.persist_output(
             ctx,
             MediaKind::Image,
             operation,
@@ -496,7 +522,15 @@ impl MediaGenService {
                 .map(String::as_str)
                 .or(validated.mask_path.as_deref()),
             output,
-        )?;
+        ) {
+            Ok(result) => result,
+            Err(err) => {
+                if let (Some(key), Some(output)) = (cache_key.as_deref(), stash) {
+                    self.idempotency.stash_output(key, &fingerprint, output);
+                }
+                return Err(err);
+            }
+        };
         if let Some(guard) = reservation {
             guard.complete(result.clone());
         }

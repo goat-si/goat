@@ -71,6 +71,11 @@ export function getMediaStudioDraft(): MediaStudioDraft {
 export function setMediaStudioDraft(next: MediaStudioDraft | ((current: MediaStudioDraft) => MediaStudioDraft)): void {
   const value = typeof next === "function" ? next(draft) : next;
   if (value === draft) return;
+  // Local previews (blob: URLs of picked files) the new draft no longer shows are released.
+  const kept = new Set(value.references.map((r) => r.previewUrl));
+  for (const r of draft.references) {
+    if (r.previewUrl?.startsWith("blob:") && !kept.has(r.previewUrl)) URL.revokeObjectURL(r.previewUrl);
+  }
   draft = value;
   emitDraft();
 }

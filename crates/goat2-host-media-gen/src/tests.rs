@@ -899,12 +899,16 @@ async fn mock_http_openai_google_xai_end_to_end_and_idempotency() {
         "invalid_params"
     );
 
-    // A studio output lives only in the library: when it cannot be recorded the request fails
-    // instead of reporting a result nobody can find.
-    let blobs = data_dir.join("media-gen/library/blobs");
-    std::fs::remove_dir_all(&blobs).unwrap();
-    std::fs::write(&blobs, b"not a folder").unwrap();
+    // A studio output lives only in the library: when its record cannot be written the request
+    // fails instead of reporting a result nobody can find, and a retry with the same key stores the
+    // already generated output again without a second (paid) provider call.
+    let index = data_dir.join("media-gen/library/index.json");
+    let index_backup = std::fs::read(&index).unwrap();
+    std::fs::remove_file(&index).unwrap();
+    std::fs::create_dir(&index).unwrap();
     studio_args.output_path = None;
+    studio_args.client_request_id = Some("studio-retry-1".into());
+    let calls_before = openai_hits.load(Ordering::SeqCst);
     assert_eq!(
         svc.generate_image(&studio, &studio_args)
             .await
@@ -912,7 +916,24 @@ async fn mock_http_openai_google_xai_end_to_end_and_idempotency() {
             .code(),
         "storage_error"
     );
-    std::fs::remove_file(&blobs).unwrap();
+    assert_eq!(openai_hits.load(Ordering::SeqCst), calls_before + 1);
+    std::fs::remove_dir(&index).unwrap();
+    std::fs::write(&index, &index_backup).unwrap();
+    let recovered = svc.generate_image(&studio, &studio_args).await.unwrap();
+    assert_eq!(
+        openai_hits.load(Ordering::SeqCst),
+        calls_before + 1,
+        "retry must not call the provider again"
+    );
+    assert!(
+        library
+            .get(recovered.library_item_id.as_deref().unwrap())
+            .unwrap()
+            .is_some()
+    );
+    let replay = svc.generate_image(&studio, &studio_args).await.unwrap();
+    assert_eq!(replay.library_item_id, recovered.library_item_id);
+    assert_eq!(openai_hits.load(Ordering::SeqCst), calls_before + 1);
 
     server.abort();
 }

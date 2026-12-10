@@ -141,7 +141,8 @@ export function createMediaStudioStore<S extends MediaAbortSignal>(
     for (const listener of listeners) listener();
   }
 
-  async function loadFirst(): Promise<void> {
+  /** `limit` lets a link refresh reload as many items as are shown (up to one 100-item page). */
+  async function loadFirst(limit: number = pageSize): Promise<void> {
     listController?.abort();
     const controller = createAbort();
     listController = controller;
@@ -149,7 +150,7 @@ export function createMediaStudioStore<S extends MediaAbortSignal>(
     const filter = state.filter;
     set({ status: state.items.length > 0 && state.status === "ready" ? "ready" : "loading", error: null });
     try {
-      const page = await api.list(buildMediaLibraryQuery({ filter, limit: pageSize }), controller.signal);
+      const page = await api.list(buildMediaLibraryQuery({ filter, limit }), controller.signal);
       if (epoch !== listEpoch || disposed) return;
       set({ items: page.items, nextCursor: page.nextCursor ?? null, total: page.total, status: "ready", error: null, loadingMore: false });
     } catch (err) {
@@ -219,7 +220,7 @@ export function createMediaStudioStore<S extends MediaAbortSignal>(
       set({ filter, items: state.items.filter((item) => mediaItemMatchesFilter(item, filter)), nextCursor: null, status: "loading" });
       void loadFirst();
     },
-    refresh: loadFirst,
+    refresh: () => loadFirst(),
     async loadMore() {
       if (!state.nextCursor || state.loadingMore || state.status !== "ready") return;
       const epoch = listEpoch;
@@ -235,7 +236,9 @@ export function createMediaStudioStore<S extends MediaAbortSignal>(
       }
     },
     refreshIfStale(nowMs = now()) {
-      if (state.status === "ready" && mediaLibraryUrlsStale(state.items, nowMs)) void loadFirst();
+      if (state.status === "ready" && mediaLibraryUrlsStale(state.items, nowMs)) {
+        void loadFirst(Math.min(100, Math.max(pageSize, state.items.length)));
+      }
     },
     async setSaved(id, saved) {
       const before = state.items.find((item) => item.id === id);
