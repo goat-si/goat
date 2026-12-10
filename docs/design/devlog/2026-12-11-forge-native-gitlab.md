@@ -61,3 +61,23 @@ the helper. Porting unreachable code would leave built-but-unwired paths, so it 
 statuses; a native GitLab backend can answer only GitLab's entry, so with `GOAT2_FORGE_NATIVE=gitlab`
 and a GitLab default credential the provider list shows GitLab alone. The router (shared seam) should
 merge the native entry into the helper's list; left for the seam owner (Step 6).
+
+## W4 action and label continuation
+
+Base `092aa376f21a6dd7f7948e4b9620966ccc57c0c9`. The helper's `validCommand` rejects the
+preliminary rebase for `mergeMethod: rebase`, so the native action returns the same failure without
+sending a request. `gitLabMergeRequestJson.ts` `decodeCommitsJson` skips invalid and undated commit
+entries before the revert counts them; the native revert now does the same. Label reads and revert
+cleanup preserve `GlError::Forge` refusals, including an invalidated credential fence.
+
+The added `action-*` scenarios record draft variants, pinned merges, rebase refusal, unsupported
+actions and revert failures. `action-revert-sole-valid` and `action-merge-rebase` failed replay before
+the fixes. `cargo test -p goat2-host-forge native::providers::gitlab::actions` passed 3 tests after
+the fixes; the earlier full GitLab run also identified unrelated failures in
+`backend_tests::an_invalidated_fence_sends_nothing`,
+`backend_tests::a_summary_read_through_forge_service_matches_the_helper`, and
+`diff_tests::scoped_commits_need_timeline`.
+
+Verification: `cargo fmt --check` and `cargo clippy -p goat2-host-forge --all-targets -- -D warnings` passed. Five runs of `cargo test -p goat2-host-forge native::providers::gitlab::actions` passed (3 tests each). Two recorder runs produced 59 byte-identical fixtures (SHA-256 comparison). Full GitLab suite: 28 passed, 3 failed as listed above.
+
+NOT RUN: full host and workspace checks; this continuation is scoped to the GitLab action and label lane.

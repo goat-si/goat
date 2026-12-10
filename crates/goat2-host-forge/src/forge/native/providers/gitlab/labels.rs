@@ -37,13 +37,10 @@ pub(crate) async fn candidates(call: &Call) -> Result<Value, GlError> {
         reads::project(call)
     );
     let (mr, result) = futures_util::join!(reads::merge_request(call), call.api.get_json(&path));
-    let mr = mr.map_err(|e| {
-        if matches!(e, GlError::Http { status: 401 }) {
-            GlError::Transport
-        } else {
-            e
-        }
-    })?;
+    if let Err(GlError::Forge(error)) = result {
+        return Err(GlError::Forge(error));
+    }
+    let mr = mr?;
     let result = result?;
     let raw = result.as_array().ok_or(GlError::Decode)?;
     let labels: Vec<_> = raw.iter().filter_map(label).collect();
