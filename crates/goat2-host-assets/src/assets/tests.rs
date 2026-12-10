@@ -959,3 +959,28 @@ fn thread_blobs_and_blobs_dir_enforce_owner_only_unix_modes() {
         "existing blob file must be tightened to 0600 on open"
     );
 }
+
+#[test]
+fn poisoned_asset_claims_can_mint_and_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
+    let assets = AssetService::new(dir.path().join("threads"), Arc::new(store), None);
+    let hash = assets
+        .store_surface_icon_png(&app_icons::tests::make_test_png(32, 32))
+        .unwrap();
+    std::thread::scope(|scope| {
+        let claims = &assets.claims;
+        assert!(
+            scope
+                .spawn(move || {
+                    let _guard = claims.lock().unwrap();
+                    panic!("poison asset claims");
+                })
+                .join()
+                .is_err()
+        );
+    });
+    let minted = assets.mint_surface_icon(&hash).unwrap();
+    let token = minted.relative_url.split('/').nth(3).unwrap();
+    assert!(assets.open_for_http(token, None, None).is_ok());
+}
