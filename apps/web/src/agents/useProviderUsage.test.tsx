@@ -144,4 +144,31 @@ describe("useProviderUsage focus/visibility coalescing (Perf #14)", () => {
     expect(latest.stale).toBe(true);
     expect(renders).toBe(baselineRenders + 3);
   });
+
+  it("judges a new reading whose reset already passed against the time now, without waiting for a focus", () => {
+    let latest!: ReturnType<typeof useProviderUsage>;
+    function Probe() {
+      latest = useProviderUsage({ instanceId: "codex", model: "gpt-6-luna" });
+      return null;
+    }
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const show = (resetsAt: string) =>
+      act(() => {
+        root.render(createElement(ProvidersProvider, { port: fakePort(resetsAt), children: createElement(Probe) }));
+      });
+    cleanup = () => {
+      act(() => root.unmount());
+      container.remove();
+    };
+
+    show("2026-11-30T10:05:00.000Z");
+    expect(latest.stale).toBe(false);
+    // The wall clock moves on with no timer firing and no focus; then the host sends a reading that reset at 10:06.
+    vi.setSystemTime(new Date("2026-11-30T10:10:00.000Z"));
+    show("2026-11-30T10:06:00.000Z");
+    expect(latest.resetsAt).toBe("2026-11-30T10:06:00.000Z");
+    expect(latest.stale).toBe(true);
+  });
 });
