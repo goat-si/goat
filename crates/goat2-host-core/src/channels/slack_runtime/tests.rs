@@ -998,23 +998,64 @@ async fn shutdown_after_the_helper_exited_joins_the_bridge_loops_it_ended() {
     assert_released(&h, &rt);
 }
 
+/// Host::shutdown stops engines, checkpoints and bots before the Slack runtime. A restart falling
+/// due in that window (here: at once) never starts a bridge, so a quitting host takes no new lease.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn shutdown_during_the_restart_delay_never_starts_the_bridge_again() {
-    let h = harness().await;
-    handle_command(&h.host, configure(true)).await.unwrap();
-    let rt = runtime(&h.host).unwrap();
-    rt.set_restart_delay(Duration::from_millis(1_500));
-    let first = rt.running_lease(DEFAULT_CONNECTION_ID).unwrap();
-    h.emit(lease_lost_event(first));
-    // The old bridge is down and the restart is waiting.
-    wait_for(|| {
-        rt.running_lease(DEFAULT_CONNECTION_ID)
-            .is_none()
-            .then_some(())
+    let h = harness_with(crate::engine::fake::FakeScript {
+        auto_finish: false,
+        ..Default::default()
     })
     .await;
-    h.host.shutdown().await;
-    tokio::time::sleep(Duration::from_millis(2_500)).await;
+    handle_command(&h.host, configure(true)).await.unwrap();
+    let rt = runtime(&h.host).unwrap();
+    rt.set_restart_delay(Duration::ZERO);
+    // A running engine whose shutdown hangs holds Host::shutdown in its engine phase, before the
+    // Slack runtime's turn, until the engine budget gives it up.
+    let thread = h
+        .host
+        .command(goat2_contracts::ClientFrame::StartThread {
+            context_records: None,
+            interaction_mode: None,
+            attachments: None,
+            machine: None,
+            req_id: "r".into(),
+            client_request_id: "slack-shutdown-hold".into(),
+            kind: ThreadKind::User,
+            title: Some("hold".into()),
+            bot_id: None,
+            parent: None,
+            side_chat_of: None,
+            model_selection: Some(goat2_contracts::ModelSelection {
+                instance_id: "codex".into(),
+                model: "test-model".into(),
+                options: None,
+            }),
+            runtime_mode: Some(goat2_contracts::RuntimeMode::FullAccess),
+            cwd: Some("/tmp".into()),
+            text: Some("hello".into()),
+            mode: None,
+            workspace_strategy: None,
+            project_id: None,
+        })
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+    wait_for(|| h.engine.active_turn(&thread)).await;
+    h.engine.hang_shutdown(&thread);
+    let first = rt.running_lease(DEFAULT_CONNECTION_ID).unwrap();
+    let events = h.events.lock().unwrap().clone().expect("helper started");
+    let host = h.host.clone();
+    let shutdown = tokio::spawn(async move { host.shutdown().await });
+    tokio::time::timeout(Duration::from_secs(30), h.engine.shutdown_hanging(&thread))
+        .await
+        .expect("host shutdown reaches the engines");
+    // The lease is lost now: the bridge goes down and its restart is due at once, seconds before
+    // the engine budget lets shutdown reach the Slack runtime. Nothing here waits on that restart
+    // (it must never come); shutdown returning is the end of the window.
+    let _ = events.send(lease_lost_event(first));
+    shutdown.await.unwrap();
     assert_eq!(h.calls("slack/start").len(), 1, "no start after shutdown");
     assert!(rt.running_lease(DEFAULT_CONNECTION_ID).is_none());
 }
