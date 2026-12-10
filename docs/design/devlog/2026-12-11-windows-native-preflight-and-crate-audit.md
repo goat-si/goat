@@ -62,6 +62,11 @@ Baseline `origin/goat2` bba00f340e (2026-12-11), Windows 11 lane machine, rustc 
   (it removes the race instead of widening a deadline); macOS/Linux runs of the changed tests (CI covers them).
 
 ## Open Gaps
+- Review round 1 (gpt-6.1-terra, high): no P0/P1. P2, fix forward: on Windows `plugin_repo_root`
+  (`crates/goat2-engine-claude/src/skills.rs`) can return a verbatim root for a main checkout and a plain root for a linked
+  worktree whose `.git` file holds an absolute gitdir, so the same repository compares unequal and its project plugins
+  stay hidden across the two. It predates this branch (the workspace was already canonical, project paths lexical). Fix:
+  canonicalize the returned roots on Windows, with a Windows test on a Git-created linked worktree and its main checkout.
 - `crates/goat2-host-screen/src/direct_cdp/process.rs:140` unused_mut on Windows (sibling lane).
 - `bash` from PowerShell resolves to MSYS 1.0 bash 3.1 on this machine; any other ops script using bash 4+ features
   (`<(...)`, `mapfile`, `declare -A`) fails there the same way.
