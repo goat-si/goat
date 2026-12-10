@@ -577,25 +577,6 @@ mod tests {
             );
         }
 
-        // A home reached through a symlink is protected under its real path too.
-        let dir = tempfile::tempdir().unwrap();
-        let real = std::fs::canonicalize(dir.path()).unwrap().join("real/bob");
-        std::fs::create_dir_all(real.join(".ssh")).unwrap();
-        let link = dir.path().join("homes");
-        std::os::unix::fs::symlink(real.parent().unwrap(), &link).unwrap();
-        let linked_home = vec![link.join("bob").to_str().unwrap().to_owned()];
-        let real_str = real.to_str().unwrap();
-        for refused in [
-            real.parent().unwrap().to_str().unwrap().to_owned(),
-            format!("{real_str}/.ssh"),
-            format!("{real_str}/.ssh/sub"),
-        ] {
-            assert!(
-                is_forbidden_write_root_for_homes(&refused, &linked_home),
-                "{refused} must be refused for a symlinked home"
-            );
-        }
-
         // A home of `/` refuses `/` (a static root) and its key stores and data folders, not
         // every path.
         let root_home = vec!["/".to_string()];
@@ -616,9 +597,32 @@ mod tests {
             "/.goat2/worktrees/lane",
             &root_home
         ));
+    }
 
-        // A key store moved into a GOAT worktree (`~/.ssh` a symlink to it) keeps its protection:
-        // the worktree exception never covers key stores.
+    /// Symlinks never move a protected folder out of reach: a home reached through a symlink is
+    /// protected under its real path, and a key store that is a symlink into a GOAT worktree
+    /// keeps its protection (the worktree exception never covers key stores).
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_homes_and_key_stores_keep_their_protection() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = std::fs::canonicalize(dir.path()).unwrap().join("real/bob");
+        std::fs::create_dir_all(real.join(".ssh")).unwrap();
+        let link = dir.path().join("homes");
+        std::os::unix::fs::symlink(real.parent().unwrap(), &link).unwrap();
+        let linked_home = vec![link.join("bob").to_str().unwrap().to_owned()];
+        let real_str = real.to_str().unwrap();
+        for refused in [
+            real.parent().unwrap().to_str().unwrap().to_owned(),
+            format!("{real_str}/.ssh"),
+            format!("{real_str}/.ssh/sub"),
+        ] {
+            assert!(
+                is_forbidden_write_root_for_homes(&refused, &linked_home),
+                "{refused} must be refused for a symlinked home"
+            );
+        }
+
         let dir = tempfile::tempdir().unwrap();
         let home = std::fs::canonicalize(dir.path()).unwrap().join("bob");
         let keys = home.join(".goat2/worktrees/project/keys");
