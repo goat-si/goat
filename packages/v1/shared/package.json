@@ -35,10 +35,6 @@
       "types": "./src/memoryGenerationCapabilities.ts",
       "import": "./src/memoryGenerationCapabilities.ts"
     },
-    "./forkInScope": {
-      "types": "./src/forkInScope.ts",
-      "import": "./src/forkInScope.ts"
-    },
     "./sshRuntimeProtocolComparison": {
       "types": "./src/sshRuntimeProtocolComparison.ts",
       "import": "./src/sshRuntimeProtocolComparison.ts"
@@ -46,10 +42,6 @@
     "./socketFrameParts": {
       "types": "./src/socketFrameParts.ts",
       "import": "./src/socketFrameParts.ts"
-    },
-    "./timedShutdownPhase": {
-      "types": "./src/timedShutdownPhase.ts",
-      "import": "./src/timedShutdownPhase.ts"
     },
     "./collectStreamText": {
       "types": "./src/collectStreamText.ts",
@@ -63,25 +55,13 @@
       "types": "./src/motionTokens.ts",
       "import": "./src/motionTokens.ts"
     },
-    "./toolPriority": {
-      "types": "./src/toolPriority.ts",
-      "import": "./src/toolPriority.ts"
-    },
     "./stallAwareQuiet": {
       "types": "./src/stallAwareQuiet.ts",
       "import": "./src/stallAwareQuiet.ts"
     },
-    "./urlCredentialRedaction": {
-      "types": "./src/urlCredentialRedaction.ts",
-      "import": "./src/urlCredentialRedaction.ts"
-    },
     "./boundedProcessOutput": {
       "types": "./src/boundedProcessOutput.ts",
       "import": "./src/boundedProcessOutput.ts"
-    },
-    "./boundedLines": {
-      "types": "./src/boundedLines.ts",
-      "import": "./src/boundedLines.ts"
     },
     "./goatBotPreviewText": {
       "types": "./src/goatBotPreviewText.ts",
@@ -90,18 +70,6 @@
     "./goatBotNames": {
       "types": "./src/goatBotNames.ts",
       "import": "./src/goatBotNames.ts"
-    },
-    "./opencodexRelease": {
-      "types": "./src/opencodexRelease.ts",
-      "import": "./src/opencodexRelease.ts"
-    },
-    "./actionOutcomeSafety": {
-      "types": "./src/actionOutcomeSafety.ts",
-      "import": "./src/actionOutcomeSafety.ts"
-    },
-    "./envTrampoline": {
-      "types": "./src/envTrampoline.ts",
-      "import": "./src/envTrampoline.ts"
     },
     "./opencodexCompat": {
       "types": "./src/opencodexCompat.ts",
@@ -114,30 +82,6 @@
     "./sshFailure": {
       "types": "./src/sshFailure.ts",
       "import": "./src/sshFailure.ts"
-    },
-    "./sshDestination": {
-      "types": "./src/sshDestination.ts",
-      "import": "./src/sshDestination.ts"
-    },
-    "./cuaDriverRelease": {
-      "types": "./src/cuaDriverRelease.ts",
-      "import": "./src/cuaDriverRelease.ts"
-    },
-    "./computerUseActions": {
-      "types": "./src/computerUseActions.ts",
-      "import": "./src/computerUseActions.ts"
-    },
-    "./computerUseObservation": {
-      "types": "./src/computerUseObservation.ts",
-      "import": "./src/computerUseObservation.ts"
-    },
-    "./computerUseWindows": {
-      "types": "./src/computerUseWindows.ts",
-      "import": "./src/computerUseWindows.ts"
-    },
-    "./cuaDriverManifest": {
-      "types": "./src/cuaDriverManifest.ts",
-      "import": "./src/cuaDriverManifest.ts"
     },
     "./changedFileKind": {
       "types": "./src/changedFileKind.ts",
@@ -211,10 +155,6 @@
       "types": "./src/advertisedEndpoint.ts",
       "import": "./src/advertisedEndpoint.ts"
     },
-    "./agentAwareness": {
-      "types": "./src/agentAwareness.ts",
-      "import": "./src/agentAwareness.ts"
-    },
     "./git": {
       "types": "./src/git.ts",
       "import": "./src/git.ts"
@@ -223,21 +163,9 @@
       "types": "./src/sourceControl.ts",
       "import": "./src/sourceControl.ts"
     },
-    "./logging": {
-      "types": "./src/logging.ts",
-      "import": "./src/logging.ts"
-    },
     "./releaseResource": {
       "types": "./src/releaseResource.ts",
       "import": "./src/releaseResource.ts"
-    },
-    "./observability": {
-      "types": "./src/observability.ts",
-      "import": "./src/observability.ts"
-    },
-    "./otelEnvironment": {
-      "types": "./src/otelEnvironment.ts",
-      "import": "./src/otelEnvironment.ts"
     },
     "./httpObservability": {
       "types": "./src/httpObservability.ts",
@@ -251,10 +179,6 @@
       "types": "./src/shell.ts",
       "import": "./src/shell.ts"
     },
-    "./appImageRuntimeEnv": {
-      "types": "./src/appImageRuntimeEnv.ts",
-      "import": "./src/appImageRuntimeEnv.ts"
-    },
     "./cliPath": {
       "types": "./src/cliPath.ts",
       "import": "./src/cliPath.ts"
@@ -263,37 +187,13 @@
       "types": "./src/semver.ts",
       "import": "./src/semver.ts"
     },
-    "./Net": {
-      "types": "./src/Net.ts",
-      "import": "./src/Net.ts"
-    },
-    "./DrainableWorker": {
-      "types": "./src/DrainableWorker.ts",
-      "import": "./src/DrainableWorker.ts"
-    },
-    "./KeyedCoalescingWorker": {
-      "types": "./src/KeyedCoalescingWorker.ts",
-      "import": "./src/KeyedCoalescingWorker.ts"
-    },
-    "./KeyedLock": {
-      "types": "./src/KeyedLock.ts",
-      "import": "./src/KeyedLock.ts"
-    },
     "./schemaJson": {
       "types": "./src/schemaJson.ts",
       "import": "./src/schemaJson.ts"
     },
-    "./schemaYaml": {
-      "types": "./src/schemaYaml.ts",
-      "import": "./src/schemaYaml.ts"
-    },
     "./toolActivity": {
       "types": "./src/toolActivity.ts",
       "import": "./src/toolActivity.ts"
-    },
-    "./commandActions": {
-      "types": "./src/commandActions.ts",
-      "import": "./src/commandActions.ts"
     },
     "./commandOutput": {
       "types": "./src/commandOutput.ts",
@@ -306,10 +206,6 @@
     "./toolOutput": {
       "types": "./src/toolOutput.ts",
       "import": "./src/toolOutput.ts"
-    },
-    "./appLinks": {
-      "types": "./src/appLinks.ts",
-      "import": "./src/appLinks.ts"
     },
     "./htmlRender": {
       "types": "./src/htmlRender.ts",
@@ -371,10 +267,6 @@
       "types": "./src/dpop.ts",
       "import": "./src/dpop.ts"
     },
-    "./desktopBootstrapToken": {
-      "types": "./src/desktopBootstrapToken.ts",
-      "import": "./src/desktopBootstrapToken.ts"
-    },
     "./dpopCommon": {
       "types": "./src/dpopCommon.ts",
       "import": "./src/dpopCommon.ts"
@@ -411,10 +303,6 @@
       "types": "./src/qrCode.ts",
       "import": "./src/qrCode.ts"
     },
-    "./cliArgs": {
-      "types": "./src/cliArgs.ts",
-      "import": "./src/cliArgs.ts"
-    },
     "./closedPipe": {
       "types": "./src/closedPipe.ts",
       "import": "./src/closedPipe.ts"
@@ -426,10 +314,6 @@
     "./goatConnect": {
       "types": "./src/goatConnect.ts",
       "import": "./src/goatConnect.ts"
-    },
-    "./symlink": {
-      "types": "./src/symlink.ts",
-      "import": "./src/symlink.ts"
     },
     "./path": {
       "types": "./src/path.ts",
@@ -499,10 +383,6 @@
       "types": "./src/terminalLabels.ts",
       "import": "./src/terminalLabels.ts"
     },
-    "./relayClient": {
-      "types": "./src/relayClient.ts",
-      "import": "./src/relayClient.ts"
-    },
     "./relayTracing": {
       "types": "./src/relayTracing.ts",
       "import": "./src/relayTracing.ts"
@@ -539,29 +419,13 @@
       "types": "./src/chatList.ts",
       "import": "./src/chatList.ts"
     },
-    "./nodeRuntime": {
-      "types": "./src/nodeRuntime.ts",
-      "import": "./src/nodeRuntime.ts"
-    },
-    "./AgentScope": {
-      "types": "./src/AgentScope.ts",
-      "import": "./src/AgentScope.ts"
-    },
     "./HostProcess": {
       "types": "./src/HostProcess.ts",
       "import": "./src/HostProcess.ts"
     },
-    "./testing/lazyChildProcessSpawner": {
-      "types": "./src/testing/lazyChildProcessSpawner.ts",
-      "import": "./src/testing/lazyChildProcessSpawner.ts"
-    },
     "./testing/longTempDir": {
       "types": "./src/testing/longTempDir.ts",
       "import": "./src/testing/longTempDir.ts"
-    },
-    "./testing/loopbackHttpServer": {
-      "types": "./src/testing/loopbackHttpServer.ts",
-      "import": "./src/testing/loopbackHttpServer.ts"
     },
     "./testing/nodeServicesWithCrypto": {
       "types": "./src/testing/nodeServicesWithCrypto.ts",
@@ -586,10 +450,6 @@
     "./databaseMigrationLog": {
       "types": "./src/databaseMigrationLog.ts",
       "import": "./src/databaseMigrationLog.ts"
-    },
-    "./devHome": {
-      "types": "./src/devHome.ts",
-      "import": "./src/devHome.ts"
     },
     "./goatHome": {
       "types": "./src/goatHome.ts",
@@ -635,10 +495,6 @@
       "types": "./src/quotaAccountName.ts",
       "import": "./src/quotaAccountName.ts"
     },
-    "./desktopAppControl": {
-      "types": "./src/desktopAppControl.ts",
-      "import": "./src/desktopAppControl.ts"
-    },
     "./thirdPartyLicenses": {
       "types": "./src/thirdPartyLicenses.ts",
       "import": "./src/thirdPartyLicenses.ts"
@@ -646,14 +502,6 @@
     "./claudeCompaction": {
       "types": "./src/claudeCompaction.ts",
       "import": "./src/claudeCompaction.ts"
-    },
-    "./nodeSqliteClient": {
-      "types": "./src/nodeSqliteClient.ts",
-      "import": "./src/nodeSqliteClient.ts"
-    },
-    "./readerAdmission": {
-      "types": "./src/readerAdmission.ts",
-      "import": "./src/readerAdmission.ts"
     },
     "./orchestrationV2BoundedSnapshot": {
       "types": "./src/orchestrationV2BoundedSnapshot.ts",
@@ -702,10 +550,6 @@
     "./cliRelease": {
       "types": "./src/cliRelease.ts",
       "import": "./src/cliRelease.ts"
-    },
-    "./runtimeManifest": {
-      "types": "./src/runtimeManifest.ts",
-      "import": "./src/runtimeManifest.ts"
     },
     "./diffCutLines": {
       "types": "./src/diffCutLines.ts",
@@ -767,10 +611,6 @@
       "types": "./src/markdownWindowsPaths.ts",
       "import": "./src/markdownWindowsPaths.ts"
     },
-    "./generatedImageMarkdown": {
-      "types": "./src/generatedImageMarkdown.ts",
-      "import": "./src/generatedImageMarkdown.ts"
-    },
     "./markdownAssistantInsights": {
       "types": "./src/markdownAssistantInsights.ts",
       "import": "./src/markdownAssistantInsights.ts"
@@ -811,25 +651,9 @@
       "types": "./src/mcpApp.ts",
       "import": "./src/mcpApp.ts"
     },
-    "./atomicWrite": {
-      "types": "./src/atomicWrite.ts",
-      "import": "./src/atomicWrite.ts"
-    },
-    "./mcpResponsePayloads": {
-      "types": "./src/mcpResponsePayloads.ts",
-      "import": "./src/mcpResponsePayloads.ts"
-    },
-    "./processErrorNet": {
-      "types": "./src/processErrorNet.ts",
-      "import": "./src/processErrorNet.ts"
-    },
     "./errorGuards": {
       "types": "./src/errorGuards.ts",
       "import": "./src/errorGuards.ts"
-    },
-    "./PtyAdapter": {
-      "types": "./src/PtyAdapter.ts",
-      "import": "./src/PtyAdapter.ts"
     },
     "./markdownMath": {
       "types": "./src/markdownMath.ts",
