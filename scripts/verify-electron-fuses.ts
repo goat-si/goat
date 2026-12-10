@@ -349,10 +349,33 @@ export function verifyFuseWireStates(
   };
 }
 
-function readInfoPlistAsarIntegrity(
-  infoPlistPath: string,
-  archiveKey: string,
-): { readonly algorithm?: string; readonly hash?: string; readonly error?: string } {
+export interface AsarIntegrityEntry {
+  readonly algorithm?: string;
+  readonly hash?: string;
+  readonly error?: string;
+}
+
+/** Reads Info.plist ElectronAsarIntegrity[archiveKey] from an already parsed Info.plist. */
+export function asarIntegrityFromInfoPlist(parsed: unknown, archiveKey: string): AsarIntegrityEntry {
+  if (typeof parsed !== "object" || parsed === null) {
+    return { error: "Info.plist did not parse to an object" };
+  }
+  const integrityMap = (parsed as Record<string, unknown>).ElectronAsarIntegrity;
+  if (typeof integrityMap !== "object" || integrityMap === null) {
+    return { error: "Info.plist missing ElectronAsarIntegrity dictionary" };
+  }
+  const entry = (integrityMap as Record<string, unknown>)[archiveKey];
+  if (typeof entry !== "object" || entry === null) {
+    return { error: `Info.plist ElectronAsarIntegrity missing entry for ${archiveKey}` };
+  }
+  const record = entry as Record<string, unknown>;
+  return {
+    ...(typeof record.algorithm === "string" ? { algorithm: record.algorithm } : {}),
+    ...(typeof record.hash === "string" ? { hash: record.hash } : {}),
+  };
+}
+
+function readInfoPlistAsarIntegrity(infoPlistPath: string, archiveKey: string): AsarIntegrityEntry {
   if (!existsSync(infoPlistPath)) {
     return { error: `Info.plist not found: ${infoPlistPath}` };
   }
@@ -361,23 +384,7 @@ function readInfoPlistAsarIntegrity(
       const jsonOut = execFileSync("/usr/bin/plutil", ["-convert", "json", "-o", "-", infoPlistPath], {
         encoding: "utf8",
       });
-      const parsed: unknown = JSON.parse(jsonOut);
-      if (typeof parsed !== "object" || parsed === null) {
-        return { error: "Info.plist did not parse to an object" };
-      }
-      const integrityMap = (parsed as Record<string, unknown>).ElectronAsarIntegrity;
-      if (typeof integrityMap !== "object" || integrityMap === null) {
-        return { error: "Info.plist missing ElectronAsarIntegrity dictionary" };
-      }
-      const entry = (integrityMap as Record<string, unknown>)[archiveKey];
-      if (typeof entry !== "object" || entry === null) {
-        return { error: `Info.plist ElectronAsarIntegrity missing entry for ${archiveKey}` };
-      }
-      const record = entry as Record<string, unknown>;
-      return {
-        ...(typeof record.algorithm === "string" ? { algorithm: record.algorithm } : {}),
-        ...(typeof record.hash === "string" ? { hash: record.hash } : {}),
-      };
+      return asarIntegrityFromInfoPlist(JSON.parse(jsonOut), archiveKey);
     } catch (error) {
       return { error: `plutil failed to read Info.plist: ${error instanceof Error ? error.message : String(error)}` };
     }
@@ -417,8 +424,12 @@ function findExcludedAsarPaths(dir: AsarDirectoryEntry, prefix = ""): string[] {
   return hits;
 }
 
-/** Verifies Resources/app.asar exists (with no unpacked Resources/app) and matches Info.plist ElectronAsarIntegrity. */
-export function verifyAsarBundleIntegrity(appPath: string): AsarAuditResult {
+/**
+ * Verifies Resources/app.asar exists (with no unpacked Resources/app and no Electron default_app.asar) and matches
+ * Info.plist ElectronAsarIntegrity. integrity: the entry from an Info.plist the caller already parsed (release
+ * verification reads it through its own runner); without it the bundle's Info.plist is read here.
+ */
+export function verifyAsarBundleIntegrity(appPath: string, integrity?: AsarIntegrityEntry): AsarAuditResult {
   const resolvedApp = resolve(appPath);
   const resourcesDir = join(resolvedApp, "Contents", "Resources");
   const archivePath = join(resourcesDir, "app.asar");
@@ -428,6 +439,9 @@ export function verifyAsarBundleIntegrity(appPath: string): AsarAuditResult {
 
   if (existsSync(unpackedAppDir)) {
     issues.push(`unpacked Resources/app directory still exists alongside OnlyLoadAppFromAsar: ${unpackedAppDir}`);
+  }
+  if (existsSync(join(resourcesDir, "default_app.asar"))) {
+    issues.push("Electron's default_app.asar still ships in Resources");
   }
   if (!existsSync(archivePath)) {
     issues.push(`missing Resources/app.asar archive: ${archivePath}`);
@@ -449,7 +463,7 @@ export function verifyAsarBundleIntegrity(appPath: string): AsarAuditResult {
     return { ok: false, archivePath, issues };
   }
 
-  const plistEntry = readInfoPlistAsarIntegrity(infoPlistPath, "Resources/app.asar");
+  const plistEntry = integrity ?? readInfoPlistAsarIntegrity(infoPlistPath, "Resources/app.asar");
   if (plistEntry.error !== undefined) {
     issues.push(plistEntry.error);
   } else {

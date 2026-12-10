@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { generateKeyPairSync, verify } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -21,18 +22,29 @@ import {
 } from "./verify-binary-format.ts";
 import { DEFAULT_MLDSA65_SIGNING_KEY_ENV, SHA256SUMS_MLDSA65_SIG_FILE, verifyMlDsa65Base64 } from "./mldsa65.ts";
 import { seedServerPieces } from "./release-test-fixtures.ts";
+import { STOCK_ELECTRON_FUSE_WIRE, macAsarIntegrityPlistEntry, stageMacAppFuseFixture } from "./desktop-fuses.ts";
 import { SERVER_ONLY_KEY_PEM, createMockPlatformRunner, seedWindowsStagedApp } from "./verify-platform-test-fixtures.ts";
 
 const TEST_SHA = "0123456789abcdef0123456789abcdef01234567";
 const TEST_SHORT_SHA = "0123456789ab";
 const NIGHTLY_VERSION = "0.2.0-nightly.20261203.1";
 const STABLE_VERSION = "0.2.0";
+// The mock .app's app.asar header hash (stageMacAppFuseFixture packs the same archive every time).
+const MAC_ASAR_HASH = ((): string => {
+  const dir = mkdtempSync(join(tmpdir(), "goat2-mac-asar-hash-"));
+  try {
+    return stageMacAppFuseFixture(join(dir, "probe.app"), buildMinimalMachOBuffer("arm64"));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+})();
 
 function makeValidInfoPlistXml(
   version: string,
   sha: string,
   bundleId: string,
   extra = "",
+  asarHash = MAC_ASAR_HASH,
 ): string {
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -48,6 +60,7 @@ function makeValidInfoPlistXml(
   <false/>
   <key>NSMicrophoneUsageDescription</key>
   <string>GOAT 2 uses this Mac&apos;s microphone for voice input.</string>
+  ${macAsarIntegrityPlistEntry(asarHash)}
   ${extra}
 </dict>
 </plist>`;
@@ -88,6 +101,7 @@ interface MockVerifyConfig {
   readonly dmgPubKeyPem?: string;
   readonly zipPubKeyPem?: string;
   readonly omitAppPen?: boolean;
+  readonly macFuseWire?: string;
 }
 
 async function seedMockAppTree(
@@ -96,6 +110,7 @@ async function seedMockAppTree(
   machOArch: "arm64" | "x64" | "universal",
   pubKeyPem?: string,
   omitPen = false,
+  fuseWire?: string,
 ): Promise<void> {
   const appDir = join(rootDir, "GOAT 2 (Nightly).app");
   await mkdir(join(appDir, "Contents", "Resources", "bin"), { recursive: true });
@@ -109,6 +124,7 @@ async function seedMockAppTree(
     "helper-plist",
   );
   const machBuf = buildMinimalMachOBuffer(machOArch);
+  stageMacAppFuseFixture(appDir, machBuf, fuseWire);
   for (const bin of [...GOAT2_CLI_BINARIES, "hc", ...(omitPen ? [] : [GOAT2_PEN_BINARY])]) {
     await writeFile(join(appDir, "Contents", "Resources", "bin", bin), machBuf);
   }
@@ -132,7 +148,7 @@ function createMockVerifyRunner(
   return async (program, args): Promise<CommandResult> => {
     if (program === "hdiutil" && args[0] === "attach") {
       const mp = args[args.indexOf("-mountpoint") + 1] ?? "";
-      await seedMockAppTree(mp, Boolean(cfg.addDsymInApp), machArch, cfg.dmgPubKeyPem, Boolean(cfg.omitAppPen));
+      await seedMockAppTree(mp, Boolean(cfg.addDsymInApp), machArch, cfg.dmgPubKeyPem, Boolean(cfg.omitAppPen), cfg.macFuseWire);
       state.attached = true;
       return { exitCode: 0, stdout: "", stderr: "" };
     }
@@ -142,7 +158,7 @@ function createMockVerifyRunner(
     }
     if (program === "ditto" && args[0] === "-x") {
       const dest = args[3] ?? "";
-      await seedMockAppTree(dest, false, machArch, cfg.zipPubKeyPem ?? cfg.dmgPubKeyPem, Boolean(cfg.omitAppPen));
+      await seedMockAppTree(dest, false, machArch, cfg.zipPubKeyPem ?? cfg.dmgPubKeyPem, Boolean(cfg.omitAppPen), cfg.macFuseWire);
       if (cfg.zipSymlinkEscape) {
         await symlink("/etc/passwd", join(dest, "GOAT 2 (Nightly).app", "escape-link"));
       }
@@ -407,9 +423,37 @@ describe("verifyMacArtifacts (P1-1, P1-7, R2-P1-2)", () => {
       assert.equal(report.inputs.length, 3);
       assert.ok(report.checks.some((c) => c.includes("Contents/Resources/bin/goat2-pen Mach-O arm64")), "goat2-pen is a Mach-O arm64 binary");
       assert.ok(report.checks.some((c) => c.endsWith("Contents/Resources/bin/goat2-pen codesign")), "goat2-pen's own signature is verified");
+      for (const archive of [".dmg", ".zip"]) {
+        assert.ok(report.checks.some((c) => c.includes(archive) && c.includes("Electron fuses: RunAsNode=ENABLE")), `${archive} app fuses checked`);
+        assert.ok(report.checks.some((c) => c.includes(archive) && c.endsWith(`ASAR integrity: Resources/app.asar SHA256=${MAC_ASAR_HASH}`)), `${archive} app.asar checked`);
+      }
       assert.equal(state.attached, true);
       assert.equal(state.detached, true);
       assert.equal(state.executedCliSmoke, true);
+    } finally {
+      await rm(work, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects a shipped .app with unfused Electron or an app.asar Info.plist does not name", async () => {
+    const work = await mkdtemp(join(tmpdir(), "goat2-verify-fuses-"));
+    try {
+      const dir = join(work, "artifacts");
+      const reportPath = join(work, "reports", "verify-mac-arm64.json");
+      await seedMacArtifactsDir(dir, "nightly", NIGHTLY_VERSION, TEST_SHORT_SHA);
+      const state = { attached: false, detached: false, executedCliSmoke: false };
+      const infoPlistXml = makeValidInfoPlistXml(NIGHTLY_VERSION, TEST_SHA, expectedDesktopBundleId("nightly"), "", "0".repeat(64));
+      await assert.rejects(() =>
+        verifyMacArtifacts(
+          { dir, version: NIGHTLY_VERSION, channel: "nightly", sha: TEST_SHA, team: GOAT2_APPLE_TEAM_ID, requireSigning: true, reportPath },
+          createMockVerifyRunner({ version: NIGHTLY_VERSION, channel: "nightly", sha: TEST_SHA, shortSha: TEST_SHORT_SHA, macFuseWire: STOCK_ELECTRON_FUSE_WIRE, infoPlistXml }, state),
+        ),
+      );
+      const problems = (JSON.parse(await readFile(reportPath, "utf8")) as MacVerifyReport).problems.join("\n");
+      for (const archive of [".dmg", ".zip"]) {
+        assert.match(problems, new RegExp(`\\${archive}: GOAT 2 \\(Nightly\\)\\.app: Electron fuse EnableNodeOptionsEnvironmentVariable: actual ENABLE, expected DISABLE`, "u"));
+        assert.match(problems, new RegExp(`\\${archive}: GOAT 2 \\(Nightly\\)\\.app: ASAR integrity: ElectronAsarIntegrity hash mismatch: Info\\.plist has 0{64}`, "u"));
+      }
     } finally {
       await rm(work, { recursive: true, force: true });
     }

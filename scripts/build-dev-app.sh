@@ -159,6 +159,19 @@ fi
 # the Electron fuse is off, so no other process can attach to the installed Dev app (owner 2026-11-30).
 GOAT2_DEV_INSPECT="${GOAT2_DEV_INSPECT:-}"
 [[ -z "$GOAT2_DEV_INSPECT" || "$GOAT2_DEV_INSPECT" == "1" ]] || { echo "GOAT2_DEV_INSPECT must be unset or 1" >&2; exit 2; }
+if [[ "$GOAT2_DEV_INSPECT" == "1" && "$CHANNEL" != "dev" ]]; then
+  echo "GOAT2_DEV_INSPECT=1 is for Dev builds only: $APP_NAME ($CHANNEL) never accepts a Node inspector" >&2
+  exit 2
+fi
+# Decision B1: the host starts the engine, forge, browser and speech helpers with this app's own Electron binary
+# under ELECTRON_RUN_AS_NODE, so the RunAsNode fuse stays on until a separate Node runtime ships. With it off the
+# binary ignores the switch and starts the app instead of the helper (scripts/prove-electron-fuses.ts, case
+# run-as-node-off), so such a build is refused rather than shipped with every helper broken.
+case "${GOAT2_ELECTRON_RUN_AS_NODE:-}" in
+  "" | 1) ;;
+  0) echo "GOAT2_ELECTRON_RUN_AS_NODE=0 would ship an app whose helpers cannot start (Decision B1): refusing" >&2; exit 2 ;;
+  *) echo "GOAT2_ELECTRON_RUN_AS_NODE must be unset or 1" >&2; exit 2 ;;
+esac
 # One Dev build at a time per machine: the build worktree and its output are shared (review devbuild-2).
 BUILD_LOCK="/tmp/goat2-devbuild.lock"
 # Fixed: install and remote builds always use this folder (review devbuild4-1). There is no override;
@@ -1083,7 +1096,7 @@ cp "$SPEECH_HELPER_DEPLOY/package.json" "$RES/speech-helper/package.json"
 ditto "$SPEECH_HELPER_DEPLOY/dist" "$RES/speech-helper/dist"
 ditto "$SPEECH_HELPER_DEPLOY/node_modules" "$RES/speech-helper/node_modules"
 
-echo "==> Electron fuses (6 security locks; Node inspector off unless GOAT2_DEV_INSPECT=1; B1 RunAsNode configurable)"
+echo "==> Electron fuses (6 security locks; Node inspector off unless a Dev build sets GOAT2_DEV_INSPECT=1; RunAsNode on, Decision B1)"
 node apps/desktop/scripts/set-electron-fuses.ts "$APP"
 
 if [[ -n "$RELEASE_KEY_FILE" && -f "$RELEASE_KEY_FILE" ]]; then
@@ -1150,7 +1163,6 @@ fi
 echo "==> verifying Electron fuses, ASAR integrity, and 4-plist minimal entitlements"
 VERIFY_FUSES_ARGS=(--app "$APP")
 [[ "$GOAT2_DEV_INSPECT" == "1" ]] && VERIFY_FUSES_ARGS+=(--allow-dev-inspect)
-[[ "${GOAT2_ELECTRON_RUN_AS_NODE:-}" == "0" ]] && VERIFY_FUSES_ARGS+=(--expect-run-as-node=disabled)
 node scripts/verify-electron-fuses.ts "${VERIFY_FUSES_ARGS[@]}"
 
 # The signed app's own Electron binary, run as Node (what the host does for each helper), must load

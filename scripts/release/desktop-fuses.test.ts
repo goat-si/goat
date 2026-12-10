@@ -12,12 +12,16 @@ import { readWindowsAsarIntegrity } from "../../apps/desktop/scripts/windows-asa
 import {
   RELEASE_ELECTRON_FUSE_POLICY,
   fuseDesktopExecutable,
+  macAsarIntegrityPlistEntry,
+  STOCK_ELECTRON_FUSE_WIRE,
   stageDesktopAppFixture,
+  stageMacAppFuseFixture,
   verifyDesktopFuses,
+  verifyMacDesktopFuses,
   withElectronFuseWire,
 } from "./desktop-fuses.ts";
-import { cliArchiveFileName, desktopPackageFileName, shortShaOf, type CommandRunner, type CrossPlatform, type PlatformVerifyReport } from "./release-types.ts";
-import { buildMinimalElfBuffer, buildMinimalNsisPeBuffer, buildMinimalPeBuffer } from "./verify-binary-format.ts";
+import { cliArchiveFileName, desktopPackageFileName, parseXmlPlist, shortShaOf, type CommandRunner, type CrossPlatform, type PlatformVerifyReport } from "./release-types.ts";
+import { buildMinimalElfBuffer, buildMinimalMachOBuffer, buildMinimalNsisPeBuffer, buildMinimalPeBuffer } from "./verify-binary-format.ts";
 import { verifyPlatformArtifacts } from "./verify-release-artifacts.ts";
 
 const EXE: Record<CrossPlatform, string> = { linux: "goat2-desktop", windows: "GOAT 2.exe" };
@@ -204,5 +208,67 @@ describe("verify-release-artifacts platform: Electron fuses of the shipped deskt
     const bad = (await report("windows", false)).problems.join("\n");
     assert.match(bad, /installed GOAT 2\.exe: Electron fuse EnableEmbeddedAsarIntegrityValidation: actual DISABLE, expected ENABLE/u);
     assert.match(bad, /installed GOAT 2\.exe: ASAR integrity: no Integrity\/ElectronAsar resource/u);
+  });
+});
+
+describe("macOS .app Electron fuses and ASAR integrity (release verification)", () => {
+  const plistOf = (hash: string): Record<string, unknown> =>
+    parseXmlPlist(`<plist version="1.0"><dict>${macAsarIntegrityPlistEntry(hash)}</dict></plist>`) as Record<string, unknown>;
+  const stage = async (work: string, wire?: string): Promise<{ app: string; hash: string }> => {
+    const app = join(work, "GOAT 2.app");
+    const hash = stageMacAppFuseFixture(app, buildMinimalMachOBuffer("arm64"), wire);
+    return { app, hash };
+  };
+
+  it("passes a release-fused .app whose Info.plist names its app.asar header hash", async () => {
+    const work = await mkdtemp(join(tmpdir(), "goat2-mac-fuses-ok-"));
+    try {
+      const { app, hash } = await stage(work);
+      const report = await verifyMacDesktopFuses(app, plistOf(hash));
+      assert.deepEqual(report.issues, []);
+      assert.ok(report.checks.some((c) => c.startsWith("Electron fuses: RunAsNode=ENABLE, EnableCookieEncryption=ENABLE")));
+      assert.ok(report.checks.includes(`ASAR integrity: Resources/app.asar SHA256=${hash}`));
+    } finally {
+      await rm(work, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses an unfused framework, a swapped app.asar, a missing integrity entry, default_app.asar and Resources/app", async () => {
+    const work = await mkdtemp(join(tmpdir(), "goat2-mac-fuses-bad-"));
+    try {
+      const stock = await stage(join(work, "stock"), STOCK_ELECTRON_FUSE_WIRE);
+      const unfused = await verifyMacDesktopFuses(stock.app, plistOf(stock.hash));
+      for (const name of ["EnableCookieEncryption", "EnableNodeOptionsEnvironmentVariable", "EnableNodeCliInspectArguments", "EnableEmbeddedAsarIntegrityValidation", "OnlyLoadAppFromAsar", "GrantFileProtocolExtraPrivileges"]) {
+        assert.ok(unfused.issues.some((issue) => issue.startsWith(`Electron fuse ${name}: actual`)), `stock wire flags ${name}`);
+      }
+
+      const inspect = await stage(join(work, "inspect"));
+      await setFuses(join(inspect.app, "Contents", "Frameworks", "Electron Framework.framework", "Electron Framework"), [[FuseV1Options.EnableNodeCliInspectArguments, true]]);
+      assert.deepEqual((await verifyMacDesktopFuses(inspect.app, plistOf(inspect.hash))).issues, [
+        "Electron fuse EnableNodeCliInspectArguments: actual ENABLE, expected DISABLE",
+      ]);
+
+      const swapped = await stage(join(work, "swapped"));
+      const src = join(work, "swap-src");
+      await mkdir(src, { recursive: true });
+      await writeFile(join(src, "package.json"), JSON.stringify({ name: "goat2-stable", main: "dist/other.js" }));
+      packDirectoryToAsar(src, join(swapped.app, "Contents", "Resources", "app.asar"));
+      const swappedReport = await verifyMacDesktopFuses(swapped.app, plistOf(swapped.hash));
+      assert.equal(swappedReport.ok, false);
+      assert.match(swappedReport.issues.join("\n"), /ASAR integrity: ElectronAsarIntegrity hash mismatch: Info\.plist has [0-9a-f]{64}, app\.asar header is [0-9a-f]{64}/u);
+
+      const missing = await stage(join(work, "missing"));
+      assert.deepEqual((await verifyMacDesktopFuses(missing.app, {})).issues, ["ASAR integrity: Info.plist missing ElectronAsarIntegrity dictionary"]);
+      assert.deepEqual((await verifyMacDesktopFuses(missing.app, null)).issues, ["ASAR integrity: Info.plist unreadable"]);
+
+      const extras = await stage(join(work, "extras"));
+      await writeFile(join(extras.app, "Contents", "Resources", "default_app.asar"), "stock");
+      await mkdir(join(extras.app, "Contents", "Resources", "app"), { recursive: true });
+      const extrasIssues = (await verifyMacDesktopFuses(extras.app, plistOf(extras.hash))).issues.join("\n");
+      assert.match(extrasIssues, /default_app\.asar still ships/u);
+      assert.match(extrasIssues, /unpacked Resources\/app directory still exists/u);
+    } finally {
+      await rm(work, { recursive: true, force: true });
+    }
   });
 });

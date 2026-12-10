@@ -228,6 +228,22 @@ else
   [[ ! -e /tmp/goat2-devbuild.lock ]] && ok "remote half released the Dev build lock" || fail "remote half left /tmp/goat2-devbuild.lock"
 fi
 
+echo "==> build-dev-app.sh: Electron fuse overrides (Node inspector never in Nightly/Stable; RunAsNode stays on, Decision B1)"
+for channel in nightly stable; do
+  run unlocked goat ok "$FULL_PATH" env GOAT2_DEV_INSPECT=1 bash "$FIX/scripts/build-dev-app.sh" --no-install --channel "$channel" --sign-identity "$GOAT_ID"
+  fast_fail "$channel with GOAT2_DEV_INSPECT=1" "GOAT2_DEV_INSPECT=1 is for Dev builds only"
+done
+run locked none fail "$FULL_PATH" env GOAT2_DEV_INSPECT=1 bash "$FIX/scripts/build-dev-app.sh" --no-install --channel dev
+went_on "dev with GOAT2_DEV_INSPECT=1: the build goes on"
+for channel in dev nightly; do
+  run unlocked goat ok "$FULL_PATH" env GOAT2_ELECTRON_RUN_AS_NODE=0 bash "$FIX/scripts/build-dev-app.sh" --no-install --channel "$channel" --sign-identity "$GOAT_ID"
+  fast_fail "$channel with GOAT2_ELECTRON_RUN_AS_NODE=0" "GOAT2_ELECTRON_RUN_AS_NODE=0 would ship an app whose helpers cannot start"
+done
+run locked none fail "$FULL_PATH" env GOAT2_ELECTRON_RUN_AS_NODE=yes bash "$FIX/scripts/build-dev-app.sh" --no-install --channel dev
+fast_fail "dev with GOAT2_ELECTRON_RUN_AS_NODE=yes" "GOAT2_ELECTRON_RUN_AS_NODE must be unset or 1"
+run locked none fail "$FULL_PATH" env GOAT2_ELECTRON_RUN_AS_NODE=1 bash "$FIX/scripts/build-dev-app.sh" --no-install --channel dev
+went_on "dev with GOAT2_ELECTRON_RUN_AS_NODE=1: the build goes on"
+
 echo "==> build-computer-use-helper.sh signing decision"
 helper locked goat fail --channel nightly
 fast_fail "helper nightly auto, locked keychain" "needs Developer ID signing" "FAIL  login keychain is locked or unreachable"

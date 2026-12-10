@@ -102,6 +102,8 @@ async function verifyAppBundle(
     if (issues.length === 0) ctx.checks.push(`${label}: Info.plist metadata and bundle ID`);
     else for (const issue of issues) ctx.problems.push(`${label}: Info.plist: ${issue}`);
   }
+  const { checkMacDesktopFuses } = await import("./desktop-fuses.ts"); // the Linux/Windows fuse policy, read from the shipped .app
+  await checkMacDesktopFuses({ appPath, infoPlist: infoRes.ok ? infoRes.dict : null, label, problems: ctx.problems, checks: ctx.checks });
 
   const entRes = await readXmlDict(ctx.runner, "codesign", ["-d", "--entitlements", "-", "--xml", appPath]);
   if (!entRes.ok) {
