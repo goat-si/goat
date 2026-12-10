@@ -280,8 +280,6 @@ pub enum OpError {
     Timeout,
     #[error("the registration ended")]
     Closed,
-    #[error("the op could not be serialized")]
-    Serialization,
     #[error("invalid op: {0}")]
     Invalid(&'static str),
 }
@@ -349,7 +347,8 @@ impl Registration {
         if ops.broken {
             return Err(OpError::Closed);
         }
-        let mut bytes = serde_json::to_vec(&line).map_err(|_| OpError::Serialization)?;
+        let mut bytes =
+            serde_json::to_vec(&line).map_err(|_| OpError::Invalid("the op does not serialize"))?;
         bytes.push(b'\n');
         ops.broken = true;
         let Ops { write, answers, .. } = &mut *ops;
