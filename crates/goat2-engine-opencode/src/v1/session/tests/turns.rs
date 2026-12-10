@@ -713,3 +713,74 @@ async fn the_steer_answer_precedes_its_settlement_and_the_terminal() {
     }));
     h.shutdown().await;
 }
+
+/// `1.x generated server password is redacted across reasoning deltas›, through the core's
+/// [crate::sink::EventSink]: the session registers the password ([crate::v1::redact]) and a secret
+/// split across a part and its delta never reaches the host.
+#[tokio::test]
+async fn the_server_password_is_redacted_across_reasoning_deltas_by_the_core_sink() {
+    use crate::sink::EventSink;
+    use goat2_engine_api::EngineEvent;
+    use goat2_engine_sdk::helper_redaction::HelperRedaction;
+
+    let password = "synthetic-server-password";
+    let fake = Fake::start().await;
+    let (sink, mut events) = EventSink::with_clock(
+        ThreadId::new("admission-test"),
+        ProviderInstanceId::new("opencode"),
+        HelperRedaction::from_server_password(None, None),
+        || NOW.to_owned(),
+    );
+    let server: Arc<dyn Server> = Arc::new(TestServer {
+        url: fake.url.clone(),
+        password: password.into(),
+        external: false,
+        exit: watch::channel(false).0,
+        closed: Mutex::new(0),
+    });
+    let http = Http::new(&fake.url, Some(password)).unwrap();
+    let session = Session::create(server, http, params(), sink).await.unwrap();
+    let routed = |session: &Session| {
+        let mut routed = session.inner.routed.subscribe();
+        let pushed = fake.pushed();
+        async move {
+            tokio::time::timeout(WAIT, routed.wait_for(|count| *count >= pushed))
+                .await
+                .expect("events not routed")
+                .expect("session gone");
+        }
+    };
+    assert!(matches!(
+        session.start_turn(input("hold"), settings()).await,
+        TurnStartResult::Accepted { .. }
+    ));
+    routed(&session).await;
+    let id = session.engine_ref();
+    fake.push("message.updated", json!({"sessionID": id, "info": {"id": "assistant", "sessionID": id, "role": "assistant", "time": {}}}));
+    fake.push("message.part.updated", json!({"sessionID": id, "part": {"id": "r", "sessionID": id, "messageID": "assistant", "type": "reasoning", "text": "synthetic-server-"}}));
+    fake.push("message.part.delta", json!({"sessionID": id, "messageID": "assistant", "partID": "r", "field": "text", "delta": "password"}));
+    fake.push("session.idle", json!({"sessionID": id}));
+    routed(&session).await;
+    let mut seen = Vec::new();
+    let finished = tokio::time::timeout(WAIT, async {
+        while let Some(event) = events.recv().await {
+            let done = matches!(event, EngineEvent::TurnFinished { .. });
+            seen.push(event);
+            if done {
+                return;
+            }
+        }
+    })
+    .await;
+    assert!(finished.is_ok(), "no turn_finished: {seen:?}");
+    let reasoning: String = seen
+        .iter()
+        .filter_map(|event| match event {
+            EngineEvent::ContentDelta { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(reasoning, "[redacted]");
+    assert!(!format!("{seen:?}").contains(password));
+    session.shutdown().await;
+}
