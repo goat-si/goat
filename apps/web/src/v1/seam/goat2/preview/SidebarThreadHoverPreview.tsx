@@ -3,7 +3,7 @@
 // Supports pure Fragment attachment via threadKey (preserving strict <ul> > <li> markup),
 // keyboard focus/blur support, mutual exclusion across nested launch-group rows, real per-thread
 // environmentId resolution, and coordinate-free cursor subscriptions.
-import { scopeThreadRef, scopedThreadKey } from "@goat/client-runtime/environment";
+import { scopeThreadRef, scopedThreadKey } from "@goat2/client/scoped-refs";
 import { EnvironmentId, ThreadId } from "@goat/contracts";
 import {
   cloneElement,

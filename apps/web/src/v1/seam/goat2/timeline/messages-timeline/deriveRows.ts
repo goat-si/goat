@@ -9,7 +9,7 @@ import {
 } from "~/seam/goat2/timeline/webI18n";
 import { waitingOnSubagentsLabel } from "@goat/client-runtime/state/subagentRuntime";
 import { IDLE_COMPACTING_LABELS, IDLE_COMPACTION_TITLES } from "@goat/client-runtime/user-message";
-import { fileChangeGroupLineCounts } from "@goat/client-runtime/work-log/line-counts";
+import { fileChangeGroupLineCounts } from "@goat2/client/line-counts";
 import {
   contextCompactionTokenCounts,
   resolveWorkEntryToolPresentation,

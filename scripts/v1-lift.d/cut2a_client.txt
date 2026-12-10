@@ -1,0 +1,8 @@
+# Cut 2A (2026-12-10): pure modules moved to @goat2/client so the web seam imports them from there (v1-seam-pkg-v1-imports).
+# Each packages/v1 file left behind re-exports its @goat2/client subpath, or keeps v1's branded signatures over it
+# (environment/scoped.ts), so v1 callers in the phone and the lifted web keep their imports.
+adapted:packages/client-runtime/src/diffCount.ts 30765e092e9932fe50c8422082ffe27500aba96a53517636a1be1679dfe64bd7
+adapted:packages/client-runtime/src/environment/scoped.ts 8fb38dbbd2f223c6b86bba6448ccbff6a19ba98d7a33acb789cea2ca86fdb99c
+adapted:packages/client-runtime/src/locales.ts 2be14d7cbbeff0714781ffe503cd3280e6f89f148f4a57630910fd64503c3577
+adapted:packages/client-runtime/src/state/userInputDraft.ts 013198ca7cdd42db72bf8e1666f6016ea619a18e60a94d37f62f399580ca87dd
+adapted:packages/client-runtime/src/work-log/lineCounts.ts 6d17e8cdeeec842a4ec1588a6e8a55db6458476324fa7965b97a3c9277448e76

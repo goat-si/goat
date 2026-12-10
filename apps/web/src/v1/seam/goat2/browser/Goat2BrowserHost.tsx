@@ -2,7 +2,8 @@
 // Renders one HostedBrowserWebview per shown browser tab in a fixed runtime-id order (so Electron
 // never destroys a guest due to DOM reordering), keeps pictureInPicture disabled, forwards chosen
 // per-tab profileId partitions, and owns app-lifetime preview bridge and agent cursor listeners.
-import { parseScopedThreadKey, scopeThreadRef, scopedThreadKey } from "@goat/client-runtime/environment";
+import { scopeThreadRef, scopedThreadKey } from "@goat2/client/scoped-refs";
+import { parseScopedThreadKey } from "../scopedThreadKey.ts";
 import {
   type DesktopPreviewOpenLinkEvent,
   FILL_PREVIEW_VIEWPORT,

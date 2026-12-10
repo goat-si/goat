@@ -29,7 +29,7 @@ import type { TerminalContextDraft } from "../lib/terminalContext";
 import type { ReviewCommentContext } from "../reviewCommentContext";
 import * as Schema from "effect/Schema";
 import type { ScopedProjectRef, ScopedThreadRef } from "@goat/contracts";
-import { scopedThreadKey } from "@goat/client-runtime/environment";
+import { scopedThreadKey } from "@goat2/client/scoped-refs";
 import { create } from "zustand";
 import { useSyncExternalStore } from "react";
 import { GOAT2_NEW_THREAD_DRAFT_ID, newThreadDraftSession, setNewThreadWorkspace, subscribeNewThreadDraft, targetNewThread } from "./goat2/newThreadDraft";

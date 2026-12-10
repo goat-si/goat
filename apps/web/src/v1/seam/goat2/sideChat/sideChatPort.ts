@@ -10,7 +10,7 @@ import { localizeHostError } from "../../../../i18n/hostErrors";
 // its composer; shift+Esc goes back to the main composer; closing a tab (its x, mod+W, the tab menu) archives the side
 // chat, asking first when it has a conversation, with "Don't ask again". Listed in docs/PROVENANCE.md (P3-T side chat).
 import type { ScopedThreadRef } from "@goat/contracts";
-import { scopedThreadKey } from "@goat/client-runtime/environment";
+import { scopedThreadKey } from "@goat2/client/scoped-refs";
 import type { EnvironmentThreadShell } from "@goat/client-runtime/state/models";
 import {
   matchesKeybindingShortcut,

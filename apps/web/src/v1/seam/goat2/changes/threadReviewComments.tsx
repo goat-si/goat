@@ -4,7 +4,7 @@ import { useWebT, webT } from "../../../../i18n/index";
 // Changes tab's composerDraftTarget); GOAT 2's host takes no context records yet, so the message carries them as v1's
 // legacy send does for a server that drops records (packages/shared/src/composerContextLegacySend.ts, lifted):
 // one <review_comment> block per comment after the typed text.
-import { scopeThreadRef } from "@goat/client-runtime/environment";
+import { scopeThreadRef } from "@goat2/client/scoped-refs";
 import { ThreadId, type ScopedThreadRef } from "@goat/contracts";
 
 import { reviewCommentContextLabel, reviewCommentContextRecord } from "../../../lib/composerContextRecords";

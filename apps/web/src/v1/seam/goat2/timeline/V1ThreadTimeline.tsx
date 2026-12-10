@@ -13,7 +13,7 @@ import { deriveHandoffTimelineRuns, useThreadStatusLineNode } from "./ThreadStat
 import type { ForkWorktreeOptions, ThreadCard } from "@goat2/contracts-rs";
 import type { InlineSkill } from "../composer/inlineSkills.ts";
 import type { ChatMessage } from "../../../types.ts";
-import { scopedThreadKey, scopeThreadRef } from "@goat/client-runtime/environment";
+import { scopedThreadKey, scopeThreadRef } from "@goat2/client/scoped-refs";
 import { useIncrementalTimelineEntries } from "../../../hooks/useIncrementalTimelineEntries.ts";
 import { useStableCallback } from "../../../hooks/useStableCallback.ts";
 import { HtmlRenderFrame } from "../../../components/chat/HtmlRenderFrame.tsx";

@@ -1,7 +1,7 @@
 // Seam (lane F, wp7 / message markdown, updated FA-P1-5): replaces v1 apps/web/src/state/preview.ts @916b5cc.
 // Routes previewEnvironment.open into GOAT 2's built-in right-panel browser via openUrlInPreview.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
-import { scopeThreadRef } from "@goat/client-runtime/environment";
+import { scopeThreadRef } from "@goat2/client/scoped-refs";
 import { EnvironmentId, ThreadId, type ScopedThreadRef } from "@goat/contracts";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";

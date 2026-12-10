@@ -76,6 +76,34 @@
       "types": "./src/appState/phoneHello.ts",
       "import": "./src/appState/phoneHello.ts"
     },
+    "./scoped-refs": {
+      "types": "./src/shared/scopedRefs.ts",
+      "import": "./src/shared/scopedRefs.ts"
+    },
+    "./remote-reports": {
+      "types": "./src/shared/remoteReports.ts",
+      "import": "./src/shared/remoteReports.ts"
+    },
+    "./user-input-draft": {
+      "types": "./src/shared/userInputDraft.ts",
+      "import": "./src/shared/userInputDraft.ts"
+    },
+    "./thread-link-paste": {
+      "types": "./src/shared/threadLinkPaste.ts",
+      "import": "./src/shared/threadLinkPaste.ts"
+    },
+    "./locales": {
+      "types": "./src/shared/locales.ts",
+      "import": "./src/shared/locales.ts"
+    },
+    "./diff-count": {
+      "types": "./src/shared/diffCount.ts",
+      "import": "./src/shared/diffCount.ts"
+    },
+    "./line-counts": {
+      "types": "./src/shared/lineCounts.ts",
+      "import": "./src/shared/lineCounts.ts"
+    },
     "./testing/embeddedScriptTokens": {
       "types": "./src/testing/embeddedScriptTokensScenario.ts",
       "import": "./src/testing/embeddedScriptTokensScenario.ts"

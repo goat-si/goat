@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it } from "vitest";
 import { findPastedThreadLinks, splitPastedThreadLinks } from "./threadLinkPaste.ts";
 
 describe("findPastedThreadLinks", () => {
