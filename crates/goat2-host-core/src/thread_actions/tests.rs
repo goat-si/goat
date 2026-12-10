@@ -1023,7 +1023,7 @@ fn usage_limit_resume_tracker_schedules_backs_off_clears_and_reseeds() {
     let mut tracker = UsageLimitResumes::default();
     let mut c = card().tap_seq(1, 1);
     let req = RequestId::from("usage_limit:1:run_1");
-    tracker.update(&c, Some((req.clone(), at(NOW + 5_000))));
+    tracker.update(&c, Some((req.clone(), Some(at(NOW + 5_000)), NOW + 5_000)));
     assert_eq!(tracker.next_due(), Some(NOW + 5_000));
     assert!(tracker.due(NOW + 4_999).is_empty());
     assert_eq!(tracker.due(NOW + 5_000).len(), 1);
@@ -1031,12 +1031,15 @@ fn usage_limit_resume_tracker_schedules_backs_off_clears_and_reseeds() {
     // Active run or archived thread clears the entry.
     let mut running = c.clone().tap_seq(2, 2);
     running.active_run_id = Some(goat2_contracts::RunId::from("run_2"));
-    tracker.update(&running, Some((req.clone(), at(NOW + 5_000))));
+    tracker.update(
+        &running,
+        Some((req.clone(), Some(at(NOW + 5_000)), NOW + 5_000)),
+    );
     assert_eq!(tracker.next_due(), None);
 
     // Back to idle with newer seq re-registers and supports retry backoff + clear_retries.
     c = c.tap_seq(3, 3);
-    tracker.update(&c, Some((req.clone(), at(NOW + 1_000))));
+    tracker.update(&c, Some((req.clone(), Some(at(NOW + 1_000)), NOW + 1_000)));
     assert_eq!(tracker.retry_later(&c.id, NOW + 1_000), 1);
     assert_eq!(tracker.next_due(), Some(NOW + 2_000));
     assert!(tracker.due(NOW + 1_500).is_empty());
@@ -1053,11 +1056,86 @@ fn usage_limit_resume_tracker_schedules_backs_off_clears_and_reseeds() {
     kept.id = ThreadId::from("kept-ul");
     let kept_req = RequestId::from("usage_limit:1:run_kept");
     tracker.reseed(vec![kept.clone()], |card| {
-        (card.id == kept.id).then(|| (kept_req.clone(), at(NOW + 9_000)))
+        (card.id == kept.id).then(|| (kept_req.clone(), Some(at(NOW + 9_000)), NOW + 9_000))
     });
     assert_eq!(tracker.next_due(), Some(NOW + 9_000));
     tracker.settled(&kept.id);
     assert_eq!(tracker.next_due(), None);
+}
+
+/// goat-si/goat#5084: a usage limit with no known reset is never tracked forever. GOAT's own
+/// next look (marked context) is due at its expiry and reads as "reset unknown"; a request an
+/// older build wrote without an expiry is due five minutes after it opened (at once when that is
+/// unknown); the backoff doubles up to an hour.
+#[test]
+fn a_usage_limit_without_a_known_reset_is_due_and_reads_as_unknown() {
+    use crate::core::actor::usage_limit::{
+        USAGE_LIMIT_RESET_UNKNOWN_CONTEXT, usage_limit_due_ms, usage_limit_recheck_ms,
+        usage_limit_reset_unknown,
+    };
+    let request = |expires_at: Option<String>, context: Option<&str>, opened_at: Option<String>| {
+        goat2_contracts::RequestOpened {
+            response_mode: None,
+            restart_questions: None,
+            resumed_after_restart: None,
+            computer_use_app: None,
+            opened_at,
+            request_id: RequestId::from("usage_limit:1:run_1"),
+            run_id: None,
+            item_id: None,
+            kind: RequestKind::UsageLimit,
+            summary: "Usage limit reached.".into(),
+            context: context.map(str::to_owned),
+            options: None,
+            recommended: None,
+            item: None,
+            origin: None,
+            expires_at,
+            secret: None,
+            handoff: None,
+            code_cell_approval: None,
+        }
+    };
+    let known = request(Some(at(NOW + 5_000)), None, Some(at(NOW)));
+    assert_eq!(usage_limit_due_ms(&known, 300_000), Some(NOW + 5_000));
+    assert!(!usage_limit_reset_unknown(&known));
+
+    let estimated = request(
+        Some(at(NOW + 300_000)),
+        Some(USAGE_LIMIT_RESET_UNKNOWN_CONTEXT),
+        Some(at(NOW)),
+    );
+    assert_eq!(usage_limit_due_ms(&estimated, 300_000), Some(NOW + 300_000));
+    assert!(usage_limit_reset_unknown(&estimated));
+
+    let legacy = request(None, None, Some(at(NOW)));
+    assert_eq!(usage_limit_due_ms(&legacy, 300_000), Some(NOW + 300_000));
+    assert!(usage_limit_reset_unknown(&legacy));
+    assert_eq!(
+        usage_limit_due_ms(&request(None, None, None), 300_000),
+        Some(0)
+    );
+    assert_eq!(
+        usage_limit_due_ms(&request(Some("soon".into()), None, None), 300_000),
+        None,
+        "an unreadable expiry stays untracked"
+    );
+
+    let steps: Vec<i64> = (0..6).map(|n| usage_limit_recheck_ms(300_000, n)).collect();
+    assert_eq!(
+        steps,
+        [300_000, 600_000, 1_200_000, 2_400_000, 3_600_000, 3_600_000]
+    );
+    assert_eq!(usage_limit_recheck_ms(300_000, u32::MAX), 3_600_000);
+
+    // The tracker schedules a request without an expiry at its due time and hands back None.
+    let mut tracker = super::timers::UsageLimitResumes::default();
+    let c = card().tap_seq(1, 1);
+    tracker.update(&c, Some((legacy.request_id.clone(), None, NOW + 300_000)));
+    assert!(tracker.due(NOW + 299_999).is_empty());
+    let due = tracker.due(NOW + 300_000);
+    assert_eq!(due.len(), 1);
+    assert_eq!(due[0].reset_at, None);
 }
 
 trait TapSeq {

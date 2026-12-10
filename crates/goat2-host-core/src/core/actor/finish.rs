@@ -385,6 +385,10 @@ impl Actor {
                     .wait
                     .given_up()
                     .is_some_and(|f| f.class == goat2_contracts::ProviderFailureClass::UsageLimit));
+        if outcome == RunOutcome::Completed {
+            // A run got through: the next unknown-reset usage limit starts its backoff again.
+            self.usage_limit_recheck_streak = 0;
+        }
         if keep_usage_limit {
             // Keep open RequestKind::UsageLimit across a failed usage-limited run. If this run
             // owns an active usage-limit snooze, refresh snoozedAt in this commit so

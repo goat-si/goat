@@ -956,11 +956,11 @@ pub enum EngineEvent {
         url: Option<String>,
         message: String,
     },
-    /// The engine hit a provider usage limit (Codex `usageLimitExceeded` / `rateLimitExceeded` /
-    /// HTTP 429, Claude `rate_limit_event` rejected / `rate_limit` / HTTP 429, Pi/helper
-    /// `usage_limit`). The host opens a thread-level `RequestKind::UsageLimit` request (`runId`
-    /// null, `expiresAt` = normalized `reset_at` when known) and withdraws it
-    /// (`RequestOutcome::Withdrawn`) when the limit clears.
+    /// The engine hit a provider usage limit (Codex `usageLimitExceeded` only: a Codex rate limit
+    /// is a provider retry; Claude `rate_limit_event` rejected / `rate_limit` / HTTP 429,
+    /// Pi/helper `usage_limit`). The host opens a thread-level `RequestKind::UsageLimit` request
+    /// (`runId` null, `expiresAt` = normalized `reset_at` when known, else the host's next look)
+    /// and withdraws it (`RequestOutcome::Withdrawn`) when the limit clears.
     UsageLimited {
         turn_id: Option<String>,
         message: String,

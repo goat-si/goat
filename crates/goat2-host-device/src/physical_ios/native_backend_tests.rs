@@ -920,6 +920,26 @@ async fn physical_tap_uses_contact_id_1_dwells_and_lifts_even_on_caller_cancel()
         NativeRustIosBackend::with_driver(driver.descriptor.clone(), driver.clone()).await,
     );
 
+    // A touch acts on a known foreground app: the default sensitive-app guard (#5051) refuses
+    // one before anything was observed, and no touch reaches the device.
+    let unobserved = backend
+        .send_input(
+            NATIVE_UDID,
+            PhysicalInputCommand::Tap { x: 0.5, y: 0.5 },
+            1,
+            Orientation::Portrait,
+        )
+        .await;
+    assert_eq!(unobserved.err().map(|e| e.code()), Some("forbidden"));
+    assert!(
+        driver.live_events().is_empty(),
+        "nothing reached the device"
+    );
+    backend
+        .observe(NATIVE_UDID, ObserveOptions::default())
+        .await
+        .unwrap();
+
     let started = std::time::Instant::now();
     backend
         .send_input(

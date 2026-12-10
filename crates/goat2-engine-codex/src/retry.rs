@@ -2,8 +2,14 @@
 //! [ProviderFailure] and [ProviderRetry]. GOAT 1 @ 916b5ccc1b2: CodexAdapterV2.ts:4121-4199,
 //! CodexRetryProgress.ts:11 (the "N/M" in the message), CodexFailureClass.ts:144
 //! (codexRetryFailureClass).
+//!
+//! Departure from GOAT 1 (CodexFailureClass.ts:38-47, which classes `rateLimitExceeded` and a
+//! 429 retry exhaustion as `usage_limit`): only `usageLimitExceeded` is a usage limit. A rate
+//! limit (`rateLimitExceeded`, any HTTP 429) is a short-lived provider failure that Codex
+//! retries and the host times; it never opens a usage-limit request (goat-si/goat#5084).
 
 use goat2_contracts::{ProviderFailure, ProviderFailureClass, ProviderRetry};
+use jiff::tz::TimeZone;
 use serde_json::Value;
 
 use crate::protocol::client::TurnError;
@@ -99,23 +105,46 @@ pub(crate) fn progress(message: &str) -> Option<(u32, u32)> {
     None
 }
 
-/// True when `error` is a Codex usage or rate limit failure (`usageLimitExceeded`,
-/// `rateLimitExceeded`, or HTTP 429).
+/// True when `error` is a Codex usage limit (`usageLimitExceeded`): the plan's allowance is
+/// spent until its reset. A rate limit (`rateLimitExceeded`, HTTP 429) is not one.
 pub(crate) fn is_usage_limit(error: &TurnError) -> bool {
-    let code = error_code(error.codex_error_info.as_ref());
-    matches!(
-        code.as_deref(),
-        Some("usageLimitExceeded" | "rateLimitExceeded")
-    ) || http_status(error.codex_error_info.as_ref()) == Some(429)
+    error_code(error.codex_error_info.as_ref()).as_deref() == Some("usageLimitExceeded")
 }
 
-/// The class of a failure Codex is still retrying (v1 codexRetryFailureClass): a usage or rate
-/// limit, a refused entitlement, a connection (HTTP or response stream) or the provider.
+/// True when `info` is a rate limit: `rateLimitExceeded`, or an upstream HTTP 429.
+fn is_rate_limit(code: Option<&str>, info: Option<&Value>) -> bool {
+    code == Some("rateLimitExceeded") || http_status(info) == Some(429)
+}
+
+/// The text Codex gave for `error`: its details when it has any, else its message.
+pub(crate) fn error_text(error: &TurnError) -> &str {
+    error
+        .additional_details
+        .as_deref()
+        .map(str::trim)
+        .filter(|d| !d.is_empty())
+        .unwrap_or(&error.message)
+}
+
+/// The reset a usage-limit `error` names in its text (details first, then message), read in
+/// `zone` (the Codex process's) at `now_ms`.
+pub(crate) fn text_reset_at(error: &TurnError, now_ms: i64, zone: &TimeZone) -> Option<String> {
+    error
+        .additional_details
+        .as_deref()
+        .and_then(|d| crate::reset_text::message_reset_at_in(d, now_ms, zone))
+        .or_else(|| crate::reset_text::message_reset_at_in(&error.message, now_ms, zone))
+}
+
+/// The class of a failure Codex is still retrying (v1 codexRetryFailureClass, minus rate
+/// limits): a usage limit, a rate limit (a provider error), a refused entitlement, a connection
+/// (HTTP or response stream) or the provider.
 fn class(code: Option<&str>, info: Option<&Value>, message: &str) -> ProviderFailureClass {
-    if matches!(code, Some("usageLimitExceeded" | "rateLimitExceeded"))
-        || http_status(info) == Some(429)
-    {
+    if code == Some("usageLimitExceeded") {
         return ProviderFailureClass::UsageLimit;
+    }
+    if is_rate_limit(code, info) {
+        return ProviderFailureClass::ProviderError;
     }
     if http_status(info) == Some(403)
         || message.contains("MODEL_NOT_IN_PLAN")
@@ -131,24 +160,36 @@ fn class(code: Option<&str>, info: Option<&Value>, message: &str) -> ProviderFai
 }
 
 /// The failure and attempt of one Codex retry notification. `previous` is the last attempt seen
-/// for the turn, counted on when the message names none.
-pub(crate) fn retry(error: &TurnError, previous: Option<u32>) -> (ProviderFailure, ProviderRetry) {
+/// for the turn, counted on when the message names none. A usage limit carries the reset its
+/// text names (read in the Codex process's `zone` at `now_ms`; the caller prefers the account's
+/// rate-limit snapshot); a retry whose text names its wait ("try again in 6.5s") carries it.
+pub(crate) fn retry(
+    error: &TurnError,
+    previous: Option<u32>,
+    now_ms: i64,
+    zone: &TimeZone,
+) -> (ProviderFailure, ProviderRetry) {
     let code = error_code(error.codex_error_info.as_ref());
-    let details = error
+    let class = class(
+        code.as_deref(),
+        error.codex_error_info.as_ref(),
+        &error.message,
+    );
+    let reset_at = (class == ProviderFailureClass::UsageLimit)
+        .then(|| text_reset_at(error, now_ms, zone))
+        .flatten()
+        .map(Some);
+    let retry_delay_ms = error
         .additional_details
         .as_deref()
-        .map(str::trim)
-        .filter(|d| !d.is_empty());
+        .and_then(crate::reset_text::message_retry_delay_ms)
+        .or_else(|| crate::reset_text::message_retry_delay_ms(&error.message));
     let failure = ProviderFailure {
-        class: class(
-            code.as_deref(),
-            error.codex_error_info.as_ref(),
-            &error.message,
-        ),
-        message: details.unwrap_or(&error.message).to_owned(),
+        class,
+        message: error_text(error).to_owned(),
         code,
         retryable: Some(true),
-        reset_at: None,
+        reset_at,
         log: None,
     };
     let (attempt, max_attempts) = match progress(&error.message) {
@@ -160,7 +201,7 @@ pub(crate) fn retry(error: &TurnError, previous: Option<u32>) -> (ProviderFailur
         ProviderRetry {
             attempt,
             max_attempts,
-            retry_delay_ms: None,
+            retry_delay_ms,
         },
     )
 }
@@ -186,6 +227,8 @@ mod tests {
                 json!({"responseStreamDisconnected": {"httpStatusCode": null}}),
             ),
             None,
+            0,
+            &TimeZone::UTC,
         );
         assert_eq!(failure.class, ProviderFailureClass::TransportError);
         assert_eq!(failure.code.as_deref(), Some("responseStreamDisconnected"));
@@ -194,16 +237,11 @@ mod tests {
 
     #[test]
     fn limits_refusals_and_other_errors_are_classed_as_v1_does() {
-        let class_of = |message: &str, info: Value| retry(&err(message, info), None).0.class;
+        let class_of = |message: &str, info: Value| {
+            retry(&err(message, info), None, 0, &TimeZone::UTC).0.class
+        };
         assert_eq!(
             class_of("x", json!("usageLimitExceeded")),
-            ProviderFailureClass::UsageLimit
-        );
-        assert_eq!(
-            class_of(
-                "x",
-                json!({"httpConnectionFailed": {"httpStatusCode": 429}})
-            ),
             ProviderFailureClass::UsageLimit
         );
         assert_eq!(
@@ -223,11 +261,77 @@ mod tests {
         );
     }
 
+    /// Only `usageLimitExceeded` is a usage limit: a rate limit (`rateLimitExceeded`, any HTTP
+    /// 429) is a transient provider failure Codex retries, never a usage limit (GOAT 1 classed
+    /// both as `usage_limit`, CodexFailureClass.ts:38-47).
+    #[test]
+    fn a_rate_limit_is_a_retryable_provider_error_and_not_a_usage_limit() {
+        for info in [
+            json!("rateLimitExceeded"),
+            json!({"httpConnectionFailed": {"httpStatusCode": 429}}),
+            json!({"responseStreamConnectionFailed": {"httpStatusCode": 429}}),
+            json!({"responseTooManyFailedAttempts": {"httpStatusCode": 429}}),
+        ] {
+            let e = err("rate_limit_exceeded", info.clone());
+            let (failure, _) = retry(&e, None, 0, &TimeZone::UTC);
+            assert_eq!(failure.class, ProviderFailureClass::ProviderError, "{info}");
+            assert_eq!(failure.retryable, Some(true), "{info}");
+            assert_eq!(failure.reset_at, None, "{info}");
+            assert!(!is_usage_limit(&e), "{info}");
+        }
+        assert_eq!(
+            retry(
+                &err("x", json!("rateLimitExceeded")),
+                None,
+                0,
+                &TimeZone::UTC
+            )
+            .0
+            .code
+            .as_deref(),
+            Some("rateLimitExceeded")
+        );
+        assert!(is_usage_limit(&err("x", json!("usageLimitExceeded"))));
+    }
+
+    #[test]
+    fn a_usage_limit_retry_carries_the_reset_its_text_names() {
+        // 2026-11-07T03:00:00Z, read in the Codex process's zone (GOAT 1 codexMessageResetAt.test.ts).
+        let failed_at = 1_794_020_400_000;
+        let dhaka = TimeZone::get("Asia/Dhaka").unwrap();
+        let mut e = err("x", json!("usageLimitExceeded"));
+        e.additional_details = Some("You've hit your usage limit. Try again at 3:37 PM.".into());
+        let (failure, _) = retry(&e, None, failed_at, &dhaka);
+        assert_eq!(
+            failure.reset_at,
+            Some(Some("2026-11-07T09:38:00.000Z".into()))
+        );
+        // A rate limit's text is never read as a usage-limit reset.
+        let mut e = err("x", json!("rateLimitExceeded"));
+        e.additional_details = Some("Try again at 3:37 PM.".into());
+        assert_eq!(retry(&e, None, failed_at, &dhaka).0.reset_at, None);
+    }
+
+    #[test]
+    fn a_rate_limit_retry_carries_the_wait_its_text_names() {
+        let mut e = err("Reconnecting... 1/5", json!("rateLimitExceeded"));
+        e.additional_details = Some("Rate limit reached. Please try again in 6.48s.".into());
+        let (_, r) = retry(&e, None, 0, &TimeZone::UTC);
+        assert_eq!(r.retry_delay_ms, Some(6_480));
+        let (_, r) = retry(
+            &err("Reconnecting... 1/5", json!("serverOverloaded")),
+            None,
+            0,
+            &TimeZone::UTC,
+        );
+        assert_eq!(r.retry_delay_ms, None);
+    }
+
     #[test]
     fn without_a_count_the_attempt_counts_on_and_details_win() {
         let mut e = err("Reconnecting...", json!("serverOverloaded"));
         e.additional_details = Some("  upstream overloaded ".into());
-        let (failure, r) = retry(&e, Some(3));
+        let (failure, r) = retry(&e, Some(3), 0, &TimeZone::UTC);
         assert_eq!(failure.message, "upstream overloaded");
         assert_eq!((r.attempt, r.max_attempts), (4, None));
     }
@@ -235,9 +339,19 @@ mod tests {
     #[test]
     fn a_code_this_build_does_not_know_never_leaves_the_driver() {
         let secret = "sk-proj-SECRETSECRETSECRET";
-        let (failure, _) = retry(&err("Reconnecting... 1/5", json!(secret)), None);
+        let (failure, _) = retry(
+            &err("Reconnecting... 1/5", json!(secret)),
+            None,
+            0,
+            &TimeZone::UTC,
+        );
         assert_eq!(failure.code, None);
-        let (failure, _) = retry(&err("x", json!({secret: {"httpStatusCode": 502}})), None);
+        let (failure, _) = retry(
+            &err("x", json!({secret: {"httpStatusCode": 502}})),
+            None,
+            0,
+            &TimeZone::UTC,
+        );
         assert_eq!(failure.code, None);
         assert!(!format!("{failure:?}").contains("SECRET"));
     }
