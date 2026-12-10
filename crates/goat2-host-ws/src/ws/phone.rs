@@ -1248,10 +1248,11 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         // Durable artifacts (ART-UX, owner 2026-12-08): a phone or the owner's hosted web views this
         // host's artifacts (list, versions, text, a render and its storage bridge) through the same
         // Pen session it reads threads with; another machine's artifacts it reads from that machine
-        // itself (1-hop), never through this host. Writes stay with the local UI (the arm below).
+        // itself (1-hop), never through this host. Content writes stay with the local UI (the arm below).
         ClientFrame::SubscribeArtifacts { machine: None, .. }
         | ClientFrame::ArtifactList { machine: None, .. }
         | ClientFrame::ArtifactGet { machine: None, .. }
+        | ClientFrame::ArtifactSetPinned { machine: None, .. }
         | ClientFrame::ArtifactReadText { machine: None, .. }
         | ClientFrame::ArtifactRenderOpen { machine: None, .. } => {
             PhoneFramePolicy::Scope("orchestration:read")
@@ -1263,6 +1264,9 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
             machine: Some(_), ..
         }
         | ClientFrame::ArtifactGet {
+            machine: Some(_), ..
+        }
+        | ClientFrame::ArtifactSetPinned {
             machine: Some(_), ..
         }
         | ClientFrame::ArtifactReadText {
@@ -1765,7 +1769,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::RespondWorktreeCleanupPreview { .. }
         | ClientFrame::SubscribeStorageCleanup { .. }
         // - Durable artifact writes stay with the local UI (ART-UX 2026-12-08: the hosted web and phones
-        //   view artifacts, see the read arm above; they never write them)
+        //   view artifacts and manage retention pins, see the read arm above)
         | ClientFrame::ArtifactCreate { .. }
         | ClientFrame::ArtifactPromote { .. }
         | ClientFrame::ArtifactRestore { .. }
@@ -2215,6 +2219,7 @@ mod tests {
         let reads = [
             json!({"type":"artifact_list"}),
             json!({"type":"artifact_get","artifactId":id}),
+            json!({"type":"artifact_set_pinned","artifactId":id,"version":1,"pinned":true}),
             json!({"type":"artifact_read_text","artifactId":id}),
             json!({"type":"artifact_render_open","artifactId":id,"shell":shell}),
         ];

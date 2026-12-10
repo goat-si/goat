@@ -848,6 +848,19 @@ export const client_frame__artd_artifact_restore = {
   "version": 1
 } satisfies ClientFrame;
 
+export const client_frame__artd_artifact_set_pinned = {
+  "artifactId": "art_0123456789abcdef0123456789abcdef",
+  "clientRequestId": "c",
+  "machine": {
+    "name": "Owner",
+    "nodeId": "owner-1"
+  },
+  "pinned": true,
+  "reqId": "r",
+  "type": "artifact_set_pinned",
+  "version": 1
+} satisfies ClientFrame;
+
 export const client_frame__bot_chat_tab = {
   "action": {
     "op": "open",

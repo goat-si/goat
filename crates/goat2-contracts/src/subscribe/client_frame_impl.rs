@@ -321,6 +321,9 @@ impl ClientFrame {
             | Self::ArtifactPromote {
                 client_request_id, ..
             }
+            | Self::ArtifactSetPinned {
+                client_request_id, ..
+            }
             | Self::ArtifactRestore {
                 client_request_id, ..
             }
