@@ -655,6 +655,30 @@ describe("GhosttyTerminalSurface visibility", () => {
     expect(harness.onData).not.toHaveBeenCalled();
   });
 
+  it("drops input queued behind a paste once input is blocked before it dispatches (GOAT 2 MUX-3 reconnecting)", async () => {
+    const harness = createHarness();
+    const surface = await harness.create({ beforeKey: () => true });
+    paste(surface, "x".repeat(256 * 1024));
+    key(surface, "z", "KeyZ");
+    expect(surface.sendEncodedInput("queued")).toBe(true);
+    surface.setInputBlocked(true);
+    await vi.advanceTimersByTimeAsync(20);
+    expect(harness.onData).not.toHaveBeenCalled();
+    expect(surface.sendEncodedInput("later")).toBe(false);
+  });
+
+  it("refuses a queued bracketed code paste when the program turned bracketed paste off before it dispatched (GOAT 2 MUX-3)", async () => {
+    const harness = createHarness();
+    const surface = await harness.create({ beforeKey: () => true });
+    const mode = vi.spyOn(GhosttyTerminalCore.prototype, "isBracketedPaste").mockReturnValue(true);
+    paste(surface, "x".repeat(256 * 1024));
+    expect(surface.sendEncodedInput("\x1b[200~a\nb\x1b[201~", true)).toBe(true);
+    mode.mockReturnValue(false);
+    await vi.advanceTimersByTimeAsync(20);
+    expect(harness.onData.mock.calls.flat().some((data) => String(data).includes("a\nb"))).toBe(false);
+    expect(surface.sendEncodedInput("\x1b[200~c\x1b[201~", true)).toBe(false);
+  });
+
   it.each(["native", "clipboard"])("pastes once when %s arrives first", async (first) => {
     const harness = createHarness();
     const read = Promise.resolve("echo hi");

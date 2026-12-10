@@ -52,7 +52,7 @@ export interface TerminalSurfaceHandle {
   scrollToBottom(): void;
   hasSelection(): boolean;
   getSelection(): string;
-  sendInput(data: string): boolean;
+  sendInput(data: string, requireBracketedPaste?: boolean): boolean;
   setInputBlocked(blocked: boolean): void;
   isBracketedPaste(): boolean;
   focus(): void;

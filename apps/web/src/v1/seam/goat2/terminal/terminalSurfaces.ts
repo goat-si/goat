@@ -9,8 +9,9 @@ export interface TerminalSurfaceHandle {
   scrollToBottom(): void;
   hasSelection(): boolean;
   getSelection(): string;
-  /** Sends already-encoded input to the PTY in order with typed keys; false when the terminal takes no input now. */
-  sendInput(data: string): boolean;
+  /** Sends already-encoded input to the PTY in order with typed keys; false when the terminal takes no input now.
+   * requireBracketedPaste: dropped at dispatch if the program turned bracketed paste off meanwhile. */
+  sendInput(data: string, requireBracketedPaste?: boolean): boolean;
   /** Blocks keystrokes and draws a hollow cursor (reconnecting: the buffer stays readable and copyable). */
   setInputBlocked(blocked: boolean): void;
   /** The program enabled bracketed paste (DEC mode 2004). */

@@ -13,12 +13,13 @@ import { adjacentTerminalFor } from "./terminalSurfaces.ts";
 export function pasteCodeBlockBesideChat(threadId: string, command: string): "pasted" | "refused" | "no_terminal" {
   const beside = adjacentTerminalFor(threadId);
   if (beside === null) return "no_terminal";
-  const paste = terminalPasteData(command, beside.handle.isBracketedPaste());
+  const bracketed = beside.handle.isBracketedPaste();
+  const paste = terminalPasteData(command, bracketed);
   if (!paste.ok) {
     if (paste.reason === "multiline_unbracketed") toastManager.add({ type: "error", title: webT("mux.terminal.pasteMultiline") });
     return "refused";
   }
-  if (!beside.handle.sendInput(paste.data)) {
+  if (!beside.handle.sendInput(paste.data, bracketed)) {
     toastManager.add({ type: "error", title: webT("mux.terminal.pasteBlocked") });
     return "refused";
   }

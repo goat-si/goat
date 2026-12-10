@@ -889,10 +889,16 @@ export class GhosttyTerminalSurface {
     this.requestRender();
   }
 
-  /** MUX-3: sends already-encoded input (a chat code block's bracketed paste) behind any typed input; false when blocked. */
-  sendEncodedInput(data: string): boolean {
+  /** MUX-3: sends already-encoded input (a chat code block's paste) behind any typed input; false when refused now.
+   * requireBracketedPaste: the data relies on DEC mode 2004, so it is dropped if the program turned the mode off before
+   * it dispatches (a queue behind a long paste). Blocked input is re-checked at dispatch too (queueInput). */
+  sendEncodedInput(data: string, requireBracketedPaste = false): boolean {
     if (this.disposed || this.inputBlocked || data.length === 0) return false;
-    this.sendInput(data);
+    if (requireBracketedPaste && !this.core.isBracketedPaste()) return false;
+    reportInputFailure(this.orderInput(() => {
+      if (requireBracketedPaste && !this.core.isBracketedPaste()) return;
+      return this.options.onData(data);
+    }));
     return true;
   }
 
@@ -914,7 +920,8 @@ export class GhosttyTerminalSurface {
 
   private queueInput(send: () => void | Promise<void>): Promise<void> {
     const sent = (this.pendingInput ?? Promise.resolve()).then(() => {
-      if (!this.disposed) return send();
+      // GOAT 2 (MUX-3): input that waited behind a paste is dropped, never sent, once input was blocked meanwhile.
+      if (!this.disposed && !this.inputBlocked) return send();
     });
     const tail = sent.catch(() => { /* The sender still receives the failure. */ });
     this.pendingInput = tail;

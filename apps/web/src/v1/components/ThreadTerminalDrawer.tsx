@@ -652,9 +652,9 @@ function TerminalSessionViewport({
         scrollToBottom: () => terminal.scrollToBottom(),
         hasSelection: () => terminal.hasSelection(),
         getSelection: () => terminal.getSelection(),
-        sendInput: (data) =>
+        sendInput: (data, requireBracketedPaste) =>
           writableSessionGeneration(readTerminalSession(), hasTerminalWriteAccess()) !== null &&
-          terminal.sendEncodedInput(data),
+          terminal.sendEncodedInput(data, requireBracketedPaste),
         setInputBlocked: (blocked) => terminal.setInputBlocked(blocked),
         isBracketedPaste: () => terminal.isBracketedPaste(),
         focus: () => terminal.focus(),
