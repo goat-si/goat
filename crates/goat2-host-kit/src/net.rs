@@ -23,11 +23,19 @@ pub struct PortGuard {
     _sockets: Vec<tokio::net::TcpSocket>,
 }
 
+/// A new TCP socket for `addr`'s family, made under the spawn lock. macOS has no SOCK_CLOEXEC, so
+/// socket2 marks the socket close-on-exec in a second call; a child spawned on another thread in
+/// between would keep the socket, and with it the port, for its whole life, and the next host on
+/// this port would fail with AddrInUse. Spawns outside `spawn_guard` are not covered (see its docs).
+fn new_socket(addr: SocketAddr) -> std::io::Result<tokio::net::TcpSocket> {
+    goat2_engine_api::spawn_guard::create_locked(|| match addr {
+        SocketAddr::V4(_) => tokio::net::TcpSocket::new_v4(),
+        SocketAddr::V6(_) => tokio::net::TcpSocket::new_v6(),
+    })
+}
+
 fn guard_socket(addr: SocketAddr) -> std::io::Result<tokio::net::TcpSocket> {
-    let socket = match addr {
-        SocketAddr::V4(_) => tokio::net::TcpSocket::new_v4()?,
-        SocketAddr::V6(_) => tokio::net::TcpSocket::new_v6()?,
-    };
+    let socket = new_socket(addr)?;
     // Unix only: on Windows SO_REUSEADDR would let another socket take the port over.
     #[cfg(unix)]
     socket.set_reuseaddr(true)?;
@@ -65,7 +73,8 @@ fn try_bind_exclusive(port: u16) -> std::io::Result<(tokio::net::TcpListener, Po
     let probe = guard_socket(SocketAddr::from((Ipv4Addr::UNSPECIFIED, port)))?;
     let port = probe.local_addr()?.port();
     drop(probe);
-    let socket = tokio::net::TcpSocket::new_v4()?;
+    let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    let socket = new_socket(addr)?;
     let on: i32 = 1;
     // SAFETY: a valid socket handle, an i32 option value and its size.
     let rc = unsafe {
@@ -80,7 +89,7 @@ fn try_bind_exclusive(port: u16) -> std::io::Result<(tokio::net::TcpListener, Po
     if rc != 0 {
         return Err(std::io::Error::last_os_error());
     }
-    socket.bind(SocketAddr::from((Ipv4Addr::LOCALHOST, port)))?;
+    socket.bind(addr)?;
     bound_send_buffer(&socket)?;
     Ok((
         socket.listen(1024)?,
@@ -125,6 +134,61 @@ pub fn bind_exclusive(port: u16) -> Result<(tokio::net::TcpListener, PortGuard),
 #[cfg(test)]
 mod tests {
     use tokio::io::AsyncReadExt;
+
+    /// The host's sockets are made under the spawn lock: macOS has no SOCK_CLOEXEC, so socket2
+    /// sets FD_CLOEXEC in a second call, and a child spawned on another thread in between kept the
+    /// guard or listener socket (and the port) after the host closed it. Seen as AddrInUse in
+    /// `the_port_binds_again_while_the_closed_connection_lingers` beside the keep_awake tests'
+    /// spawns (3 of 20 suite runs on macOS, none with one test thread).
+    #[test]
+    fn the_listener_sockets_are_made_while_no_guarded_spawn_runs() {
+        use std::sync::mpsc::{RecvTimeoutError, channel};
+        use std::time::Duration;
+        let (held_tx, held_rx) = channel();
+        let (release_tx, release_rx) = channel::<()>();
+        let spawner = std::thread::spawn(move || {
+            goat2_engine_api::spawn_guard::spawn_locked(|| {
+                held_tx.send(()).unwrap();
+                release_rx.recv().unwrap();
+            })
+        });
+        held_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the stand-in spawn holds the lock");
+        let (ready_tx, ready_rx) = channel();
+        let (done_tx, done_rx) = channel();
+        let binder = std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_io()
+                .build()
+                .unwrap();
+            let _entered = runtime.enter();
+            ready_tx.send(()).unwrap();
+            let bound = super::bind_exclusive(0)
+                .map(|(listener, _guard)| listener.local_addr().unwrap().port());
+            done_tx.send(bound).unwrap();
+        });
+        ready_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the binder is about to bind");
+        // Without the lock bind_exclusive finishes in about a millisecond.
+        assert_eq!(
+            done_rx
+                .recv_timeout(Duration::from_millis(300))
+                .map(|_| ())
+                .unwrap_err(),
+            RecvTimeoutError::Timeout,
+            "bind_exclusive made its sockets while a guarded spawn was running"
+        );
+        release_tx.send(()).unwrap();
+        spawner.join().unwrap();
+        let port = done_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("bind_exclusive returns once the spawn is done")
+            .expect("binds once the spawn is done");
+        binder.join().unwrap();
+        assert_ne!(port, 0);
+    }
 
     /// fuck-powershell case tcp-tcb-survives-listener: a host that restarts right after it closed its connections
     /// gets its port back. The server side closes first, so its end of the connection still lingers (FIN_WAIT_2 or

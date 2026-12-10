@@ -291,8 +291,13 @@ done and the second remains:
    and the taker has waited one more ttl. Threads the main bot launched are
    separate workers and are not gated.
 2. Replicate the main bot's conversation and memory for live stand-in
-   replies (Step 4). Wire the UI callers for `PoolPrimarySet` and
-   `failover_notice`.
+   replies (Step 4): host side in review (Lane B2,
+   `goat2_pool-standin-replication`). The brain holder pushes a bounded, fenced
+   replica (`pool_replica_push`, `pool.replica/1`) to every desktop; the desktop
+   that takes the brain answers with the `pool-standin` bot seeded from it
+   (`bot/pool_sync.rs`). See
+   `docs/design/devlog/2026-12-10-pool-standin-replication.md`. Still open: the
+   UI callers for `PoolPrimarySet` and `failover_notice` (Lane B3).
 3. Done (Lane B, `goat2_multidesktop-bot-pool-sync`). A desktop that lost the
    main claim is told where the main bot lives (`host_status.poolMain`,
    `bot/pool_view.rs`), and its Bot home opens that machine's main bot

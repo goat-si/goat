@@ -17,6 +17,7 @@ import { serveRequest } from "../../screen/ScreenRelay.ts";
 import type { AgentTabRef } from "./AutomationPort.ts";
 import { scrubPopupUrl } from "./AutomationPopupBridge.ts";
 import { createAutomationPorts, runtimeTabIdFor } from "./AutomationPorts.ts";
+import { readyCdpStub } from "./testing/automationPorts.test.harness.ts";
 import { buildObservationDraft, type DomSnapshot, type FrameTreeNode } from "./ObservationDraftBuilder.ts";
 import {
   collectChildFrameAxNodes,
@@ -287,7 +288,7 @@ test("P0-2 (Inline PDF redaction & DeliverySession): redacts static + dynamic se
           truncated: false,
         };
       },
-      cdp: async () => "unavailable",
+      cdp: async () => readyCdpStub(),
     },
   });
 

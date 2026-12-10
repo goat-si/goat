@@ -174,7 +174,11 @@ pub(super) fn resolve_target_cursor_point(
         .or(viewport);
     match target {
         Some(ScreenTabTarget::Point { point }) => {
-            normalize_tab_point(f64::from(point.x), f64::from(point.y), point_viewport)
+            let dims = match point.coordinate_space {
+                Some(ScreenTabCoordinateSpace::Css) => viewport,
+                Some(ScreenTabCoordinateSpace::Screenshot) | None => point_viewport,
+            };
+            normalize_tab_point(f64::from(point.x), f64::from(point.y), dims)
         }
         Some(ScreenTabTarget::Ref { element_ref }) => {
             let center = stored.and_then(|s| {

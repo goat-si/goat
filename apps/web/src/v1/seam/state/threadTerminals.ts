@@ -14,7 +14,7 @@
 // (adoptDrawerTerminalIds), and a finished terminal keeps its host watch only while a place holds it (keep): a shell that
 // exited on its own in the drawer layout or a tab stays readable there, as in v1.
 import { useLayoutEffect, useSyncExternalStore } from "react";
-import { resolveTerminalSessionLabel } from "@goat/shared/terminalLabels";
+import { resolveTerminalSessionLabel } from "../goat2/terminal/terminalLabels";
 import type { HostClient } from "../../../host/client.ts";
 import type { CommandResult, TerminalSummary } from "../../../host/wire.ts";
 import { initialTerminalGrid, retainTerminalWatch, setTerminalMetadata, terminalCommandValue } from "./terminal";

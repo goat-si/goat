@@ -242,8 +242,9 @@ function mapDomStatus(
 }
 
 export function createAutomationActions(ctx: ActionContext): Pick<AutomationPort, "capture" | "capturePng" | "captureLiveFrame" | "listTabs" | "selectTab" | "claimTab" | "keepTab" | "tabStatus" | "querySelector" | "selectOption" | "selectText" | "uploadFiles" | "evaluate" | "fetchInTab" | "matchElementValue" | "actionProbe" | "probeDraggable" | "fillSecret" | "fillLogin" | "fillCard"> & {
-  scrollAtPoint(ref: AgentTabRef, input: { readonly x: number; readonly y: number; readonly deltaX: number; readonly deltaY: number }): Promise<{ readonly scrolled: boolean } | AutomationRefusal>;
-  scrollOffsetsAtPoint(ref: AgentTabRef, point: { readonly x: number; readonly y: number }): Promise<{ readonly left: number; readonly top: number } | AutomationRefusal>;
+  scrollAtPoint(ref: AgentTabRef, input: { readonly x: number; readonly y: number; readonly deltaX: number; readonly deltaY: number; readonly frameId?: string }): Promise<{ readonly scrolled: boolean } | AutomationRefusal>;
+  scrollOffsetsAtPoint(ref: AgentTabRef, point: { readonly x: number; readonly y: number; readonly frameId?: string }): Promise<{ readonly left: number; readonly top: number } | AutomationRefusal>;
+  settleFrame?(ref: AgentTabRef, frameId?: string): Promise<void>;
 } {
   const refreshSecrets = createSecretRefresher(ctx);
 
@@ -972,6 +973,11 @@ export function createAutomationActions(ctx: ActionContext): Pick<AutomationPort
       const offsets = await ctx.tabs.scrollOffsetsAt(ref.tabId, point);
       if (typeof offsets === "object" && offsets !== null) return offsets;
       return mapDomStatus(offsets, ref.tabId) ?? refusal("unavailable", "Scroll offsets could not be read.");
+    },
+    async settleFrame(ref, frameId) {
+      const checked = ctx.live(ref);
+      if ("kind" in checked || !ctx.tabs.settleAfterScroll) return;
+      await ctx.tabs.settleAfterScroll(ref.tabId, frameId);
     },
 
     ...createSecretFillActions(ctx),

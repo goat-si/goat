@@ -23,6 +23,7 @@ import {
 import { DOM_CENTER_BY_ID_SCRIPT, DOM_CENTER_BY_SELECTOR_SCRIPT, DOM_CHECK_FILE_INPUT_BY_ID_SCRIPT, DOM_FOCUS_EDITABLE_BY_ID_SCRIPT, DOM_GET_ELEMENT_BY_ID_SCRIPT, DOM_OBSERVE_SCRIPT, DOM_QUERY_SELECTOR_SCRIPT, DOM_SELECT_OPTION_BY_ID_SCRIPT, DOM_SELECT_TEXT_BY_ID_SCRIPT } from "./domScripts.ts";
 import type { AgentTabRef, LogKind, ObservationDraft, ObservationDraftElement, ObservedDialog, ObservedFrame } from "./observation.ts";
 import { createChildFrameTracker, type RawObserveResult } from "./pageFrames.ts";
+import { buildShadowScrollAtPointExpression, buildShadowScrollOffsetsExpression, parseShadowScrollOffsets } from "./shadowScroll.ts";
 import { EDITABLE_AT_POINT_SCRIPT } from "./liveControl.ts";
 import { prepareScreenshotRedaction, runWithSubframeSettleRetry } from "./screenshotRedaction.ts";
 
@@ -82,6 +83,11 @@ export interface PageLike {
     },
   ): Promise<void>;
   mouseWheel(x: number, y: number, deltaX: number, deltaY: number): Promise<void>;
+  scrollOffsetsAtPoint?(
+    x: number,
+    y: number,
+  ): Promise<{ readonly windowX: number; readonly windowY: number; readonly innerLeft: number; readonly innerTop: number } | null>;
+  scrollAtPoint?(x: number, y: number, deltaX: number, deltaY: number): Promise<boolean>;
   mouseDrag(
     from: { readonly x: number; readonly y: number },
     to: { readonly x: number; readonly y: number },
@@ -510,6 +516,24 @@ function wrapPlaywrightPage(
     async mouseWheel(x, y, deltaX, deltaY) {
       await page.mouse.move(x, y);
       await page.mouse.wheel(deltaX, deltaY);
+    },
+
+    async scrollOffsetsAtPoint(x, y) {
+      try {
+        const res = await runInIsolatedWorld(buildShadowScrollOffsetsExpression(x, y), true);
+        return parseShadowScrollOffsets(res.value);
+      } catch {
+        return null;
+      }
+    },
+
+    async scrollAtPoint(x, y, deltaX, deltaY) {
+      try {
+        const res = await runInIsolatedWorld(buildShadowScrollAtPointExpression(x, y, deltaX, deltaY), true);
+        return res.value === true;
+      } catch {
+        return false;
+      }
     },
 
     async mouseDrag(from, to) {

@@ -118,6 +118,7 @@ impl CuaAppEngine {
                 implicit_window_bindings: HashSet::new(),
                 bound: HashMap::new(),
                 foreground_ended: HashSet::new(),
+                foreground_window_leases: HashSet::new(),
                 last_driver_resolve_ms: None,
                 stale_targets: HashMap::new(),
                 cell_trackers: HashMap::new(),
@@ -560,6 +561,9 @@ impl CuaAppEngine {
 
         let thread = ThreadId(session_key.to_owned());
         inner.leases.release_thread(&thread);
+        inner
+            .foreground_window_leases
+            .retain(|(t, _, _)| t != &thread);
         self.hide_thread_cursors(&thread, CursorHideReason::Ended);
         let (overlay_hide, mut pending_forgets) = {
             let mut bridge = self

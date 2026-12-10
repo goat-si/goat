@@ -8,7 +8,7 @@ import type { SourceControlProviderKind } from "@goat/contracts";
 import { pullRequestTabReference } from "../../components/pullRequestTabReference";
 import type { EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
 import { useProjects, useServerConfigs, useThreadShells } from "~/state/entities";
-import { visibleThreadPullRequests } from "@goat/shared/threadPullRequests";
+import { visibleThreadPullRequests } from "../goat2/forge/visibleThreadPullRequests";
 import { threadPullRequestKeysEqual } from "@goat/client-runtime/thread-pull-requests";
 import type {
   EnvironmentId,

@@ -323,6 +323,44 @@ describe("DockQueueChrome pager expand-all, deferral, and remote machine routing
     Reflect.deleteProperty(window, "goat2Desktop");
   });
 
+  it("dock and inbox Open Settings ask the helper first and point the guide at the helper, never the main app", async () => {
+    const helperPath = "/Applications/GOAT 2 (Nightly).app/Contents/Helpers/GOAT 2 Computer Use (Nightly).app";
+    const order: string[] = [];
+    const requestComputerUsePermission = vi.fn(async () => {
+      order.push("prompt");
+      return {
+        outcome: "requested",
+        bundleId: "si.goat.desktop.nightly.computer-use",
+        helperPath,
+        accessibility: false,
+        screenRecording: false,
+        otherCopies: [],
+      };
+    });
+    const openPermissionGuide = vi.fn(async (pane: string) => {
+      order.push(`guide:${pane}`);
+      return true;
+    });
+    const navigateFallback = vi.fn();
+    Object.defineProperty(window, "goat2Desktop", {
+      configurable: true,
+      value: { platform: "darwin", requestComputerUsePermission, openPermissionGuide },
+    });
+    openDefaultComputerUseSettings("Accessibility", navigateFallback);
+    await vi.waitFor(() => expect(openPermissionGuide).toHaveBeenCalledTimes(1));
+    expect(order).toEqual(["prompt", "guide:accessibility"]);
+    expect(openPermissionGuide).toHaveBeenCalledWith("accessibility", { bundlePath: helperPath });
+    expect(navigateFallback).not.toHaveBeenCalled();
+
+    // A standalone goat2-host has no helper to point at: Settings > Computer use explains why.
+    requestComputerUsePermission.mockResolvedValueOnce({ outcome: "no_helper", standaloneHost: true } as never);
+    openPermissionGuide.mockClear();
+    openDefaultComputerUseSettings("Screen Recording", navigateFallback);
+    await vi.waitFor(() => expect(navigateFallback).toHaveBeenCalledTimes(1));
+    expect(openPermissionGuide).not.toHaveBeenCalled();
+    Reflect.deleteProperty(window, "goat2Desktop");
+  });
+
   it("releases composer ownership on Not now for question, secret, and signin without mutating or submitting hidden requests", async () => {
     const questionItem = item("t-1", "r1", "it-q", T, {
       type: "user_input_request",

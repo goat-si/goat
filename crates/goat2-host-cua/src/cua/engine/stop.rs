@@ -232,6 +232,7 @@ impl CuaAppEngine {
             .reset_for_new_driver();
         self.hide_all_cursors(CursorHideReason::Ended);
         let released = inner.leases.release_all();
+        inner.foreground_window_leases.clear();
         let now = now_ms();
         {
             let mut pause = self.pause();
@@ -291,6 +292,7 @@ impl CuaAppEngine {
         hide_active_overlay_with_reason(&self.active_kill, "stop_unconfirmed");
         self.hide_all_cursors(CursorHideReason::Ended);
         let released = inner.leases.release_all();
+        inner.foreground_window_leases.clear();
         let now = now_ms();
         {
             let mut pause = self.pause();

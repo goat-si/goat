@@ -2842,6 +2842,10 @@
           "$ref": "#/$defs/ComputerUseApps",
           "description": "Result of listing or revoking always-allowed apps; absent-only."
         },
+        "computerUseDriverInstall": {
+          "$ref": "#/$defs/ComputerUseDriverInstall",
+          "description": "`computer_use_install_driver`: the verified driver now in place. Absent-only; null is\ninvalid."
+        },
         "computerUsePermissions": {
           "$ref": "#/$defs/ComputerUsePermissions",
           "description": "`computer_use_permissions` (C5-38). Absent-only; null is invalid."
@@ -3312,6 +3316,10 @@
         "phoneInvite": {
           "$ref": "#/$defs/PhoneInvite",
           "description": "Result of create_phone_invite (R-D). Holds the invite secret: local UI socket only, never logged. Absent-only."
+        },
+        "poolPrimary": {
+          "$ref": "#/$defs/PoolPrimaryResult",
+          "description": "`pool_primary_set`: the primary computer the Pool's record now names."
         },
         "project": {
           "$ref": "#/$defs/Project",
@@ -4061,6 +4069,73 @@
       ],
       "type": "object"
     },
+    "ComputerUseDisplayServer": {
+      "anyOf": [
+        {
+          "enum": [
+            "x11",
+            "xwayland",
+            "wayland",
+            "headless"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ComputerUseDriverInstall": {
+      "additionalProperties": false,
+      "description": "The answer to `computer_use_install_driver`: the pinned driver version now in place and where\nit came from. Installing never turns computer use on.",
+      "properties": {
+        "driverVersion": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^\\S+$",
+          "type": "string"
+        },
+        "source": {
+          "$ref": "#/$defs/ComputerUseDriverSource"
+        }
+      },
+      "required": [
+        "driverVersion",
+        "source"
+      ],
+      "type": "object"
+    },
+    "ComputerUseDriverSource": {
+      "anyOf": [
+        {
+          "enum": [
+            "bundled",
+            "bundled_materialized",
+            "verified_cache",
+            "installed"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ComputerUseDriverState": {
+      "anyOf": [
+        {
+          "enum": [
+            "installed",
+            "not_installed",
+            "missing"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "ComputerUseGrant": {
       "anyOf": [
         {
@@ -4114,6 +4189,37 @@
           "type": "string"
         }
       ]
+    },
+    "ComputerUseLinuxSession": {
+      "description": "The Linux desktop session checks, probed from the host's own session (display variables,\nD-Bus, `XDG_RUNTIME_DIR`, the AT-SPI bus, the compositor and `/dev/uinput`) whether or not a\ndriver is installed yet. `uinputWritable` is absent where it was not probed (pure Wayland).",
+      "properties": {
+        "atspi": {
+          "$ref": "#/$defs/ComputerUseProbeStatus"
+        },
+        "capture": {
+          "$ref": "#/$defs/ComputerUseProbeStatus"
+        },
+        "displayServer": {
+          "$ref": "#/$defs/ComputerUseDisplayServer"
+        },
+        "input": {
+          "$ref": "#/$defs/ComputerUseProbeStatus"
+        },
+        "session": {
+          "$ref": "#/$defs/ComputerUseProbeStatus"
+        },
+        "uinputWritable": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "displayServer",
+        "session",
+        "atspi",
+        "capture",
+        "input"
+      ],
+      "type": "object"
     },
     "ComputerUsePane": {
       "description": "A system settings pane a person opens to grant a permission: its URL (1..=2048 characters, no\nwhitespace, e.g. `x-apple.systempreferences:...?Privacy_Accessibility`) and display name\n(1..=128 characters, trimmed).",
@@ -4172,6 +4278,10 @@
           "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]+$",
           "type": "string"
         },
+        "driverState": {
+          "$ref": "#/$defs/ComputerUseDriverState",
+          "description": "Whether a driver is installed, and whether this host can install the pinned one itself\n(`computer_use_install_driver`). Absent on older hosts; null is invalid."
+        },
         "enabled": {
           "description": "Persisted computer use toggle (`HostSettings.computerUseEnabled`, default true). Absent on\nolder hosts; null is invalid.",
           "type": "boolean"
@@ -4190,6 +4300,10 @@
         "helperSource": {
           "$ref": "#/$defs/ComputerUseHelperSource",
           "description": "Where the active computer use helper `.app` came from (`shared_goat1_nightly`,\n`shared_goat1`, `installed`, `bundled`). Absent when running without a helper or on older\nhosts; null is invalid."
+        },
+        "linuxSession": {
+          "$ref": "#/$defs/ComputerUseLinuxSession",
+          "description": "Linux only: the desktop session checks, probed with or without a driver. Absent elsewhere\nand on older hosts; null is invalid."
         },
         "needsRestart": {
           "description": "True when applying newly granted permissions requires quitting and reopening GOAT (direct\napp mode without a separate helper). False when the separate helper handles grant refresh\nwithout restarting GOAT. Absent on older hosts; null is invalid.",
@@ -4241,6 +4355,23 @@
             "macos",
             "windows",
             "linux"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ComputerUseProbeStatus": {
+      "anyOf": [
+        {
+          "enum": [
+            "ready",
+            "action_needed",
+            "waiting",
+            "limited",
+            "unavailable"
           ],
           "type": "string"
         },
@@ -14379,6 +14510,79 @@
       ],
       "type": "object"
     },
+    "PoolBrainStatus": {
+      "additionalProperties": false,
+      "description": "`host_status.poolBrain`: the Pool's brain as this machine's replica of the control record shows it. Sent only\nwhile the Pool switch (`GOAT2_POOL`) is on and this machine is in a Pool with a running control record;\nomitted otherwise, as a host before this field sends. Present means the host answers `pool_primary_set`.",
+      "properties": {
+        "answering": {
+          "description": "The machine that holds the live brain lease and so answers for the main bot now; omitted when none does.",
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+          "type": "string"
+        },
+        "failover": {
+          "$ref": "#/$defs/PoolFailoverNotice",
+          "description": "Set while the primary computer is asleep or offline."
+        },
+        "machine": {
+          "description": "This machine.",
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+          "type": "string"
+        },
+        "primary": {
+          "description": "The primary computer in effect: the one named, else (Auto) the Pool main bot's machine; omitted when\nneither is known yet.",
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+          "type": "string"
+        },
+        "primarySet": {
+          "description": "The primary computer the owner named with `pool_primary_set`; omitted for Auto.",
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "machine"
+      ],
+      "type": "object"
+    },
+    "PoolFailoverNotice": {
+      "additionalProperties": false,
+      "description": "The failover notice (goat2-host-core `bot::pool_brain::failover_notice`, as a status): the primary computer\nis asleep or offline as far as the record shows, and `answeredBy` answers for the main bot meanwhile (none\nwhen no machine that may answer is online). A client words it in its own language and keeps a dismissal under\n`id`, which changes with every new brain lease, so a later failover shows again.",
+      "properties": {
+        "answeredBy": {
+          "description": "The machine answering for the main bot meanwhile; omitted when none does.",
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+          "type": "string"
+        },
+        "id": {
+          "description": "Stable for one failover: the asleep machine and the lease generation.",
+          "maxLength": 300,
+          "minLength": 1,
+          "type": "string"
+        },
+        "sleepingMachine": {
+          "description": "The primary computer that is asleep or offline.",
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "sleepingMachine"
+      ],
+      "type": "object"
+    },
     "PoolMainBot": {
       "additionalProperties": false,
       "description": "The Pool's main bot when it lives on another machine (`host_status.poolMain`, W2-Pool). A\ndesktop that lost the Pool's main claim has no main bot of its own: its Bot home opens this\nbot's conversation on that machine instead (its session thread comes from `list_bots` with\nthat machine). Sent only while the Pool switch is on and the main is elsewhere; omitted\notherwise, as a host before this field sends.",
@@ -14399,6 +14603,19 @@
         "botId",
         "nodeId"
       ],
+      "type": "object"
+    },
+    "PoolPrimaryResult": {
+      "additionalProperties": false,
+      "description": "Result of `pool_primary_set`: the primary computer the record now names; omitted for Auto.",
+      "properties": {
+        "primarySet": {
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+          "type": "string"
+        }
+      },
       "type": "object"
     },
     "PreparationFailureReason": {
@@ -20625,6 +20842,14 @@
       },
       "type": "object"
     },
+    "ScreenTabCoordinateSpace": {
+      "description": "Coordinate space of a tab point (`css` viewport pixels vs `screenshot` image pixels).",
+      "enum": [
+        "css",
+        "screenshot"
+      ],
+      "type": "string"
+    },
     "ScreenTabDownloadWaitMs": {
       "description": "waitFor download timeout in milliseconds (0..=120000).",
       "format": "uint32",
@@ -20891,6 +21116,16 @@
       "additionalProperties": false,
       "description": "Viewport point coordinates inside a tab.",
       "properties": {
+        "coordinateSpace": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ScreenTabCoordinateSpace"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "x": {
           "format": "int32",
           "type": "integer"
@@ -30772,6 +31007,10 @@
         "phones": {
           "$ref": "#/$defs/PhoneCapacity",
           "description": "Present when this host serves phones (R-D): R-E's pairing controls stay Planned without it. Absent-only."
+        },
+        "poolBrain": {
+          "$ref": "#/$defs/PoolBrainStatus",
+          "description": "The Pool's brain as this machine's replica shows it ([crate::PoolBrainStatus]): who answers\nfor the main bot now, the primary computer and the failover notice. Sent while the Pool switch\nis on and this machine is in a Pool with a running control record; then the host also answers\n`pool_primary_set`. Omitted otherwise, as a host before this field sends."
         },
         "poolMain": {
           "$ref": "#/$defs/PoolMainBot",

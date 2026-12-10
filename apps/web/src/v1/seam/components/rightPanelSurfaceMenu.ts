@@ -1,7 +1,7 @@
 import { webT } from "../../../i18n/index";
 import { sideChatNumber } from "../goat2/sideChat/sideChatTabs";
 import type { PreviewSessionSnapshot } from "@goat/contracts";
-import { getTerminalLabel } from "@goat/shared/terminalLabels";
+import { getTerminalLabel } from "../goat2/terminal/terminalLabels";
 import { isImeComposingEvent } from "../../../ui-state/ime.ts";
 import type { DesktopPreviewOverlay } from "~/seam/previewStateStore";
 import type { RightPanelSurface } from "~/rightPanelStore";

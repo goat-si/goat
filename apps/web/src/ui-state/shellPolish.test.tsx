@@ -681,7 +681,8 @@ describe("G23 Items A & C + R1 guards: ThreadFrame, FleetSidebar, SideChat gutte
     expect(appSrc).toMatch(/memory:\s*\{[\s\S]*?live:\s*true[\s\S]*?SETTINGS_MEMORY_PATH/);
     expect(appSrc).not.toContain('<P.RailMemory key="memory" button={plannedProps("library-memory")}');
     // R3 P2: V1CommandPalette.onToggleRightPanel routes via toggleBotRightPanel & narrow overlay closes on mode switch / Cmd+W.
-    expect(appSrc).toContain('if (ui.mode !== "bots") closeRightPanelOverlay();');
+    // The mode switch closes it through useModeOverlays (its behavior: app/modeOverlays.test.tsx).
+    expect(appSrc).toContain('useModeOverlays({ botsMode: ui.mode === "bots", modeHasSidebar, splitThreadId, panelOpen: ui.panelOpen, rightPanel: responsiveRightPanel, sidebar: responsiveSidebar });');
     // Keys pressed in the app and chords forwarded out of a focused web page share one deps factory.
     expect(appSrc).toMatch(/const deps = \(\) => \(\{[\s\S]*?toggleBotRightPanel,\s*closeRightPanelOverlay,[^}]*\}\);/);
     expect(appSrc).toContain("dispatchDailyShortcut(e, deps());");

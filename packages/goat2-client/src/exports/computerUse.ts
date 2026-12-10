@@ -1,7 +1,12 @@
 export {
   HostCapabilityFeed,
+  ComputerUseDriverInstallError,
+  canInstallComputerUseDriver,
+  installComputerUseDriver,
   readComputerUsePermissions,
   type ComputerUseDisplayServer,
+  type ComputerUseDriverInstall,
+  type ComputerUseInstallDriverCommand,
   type ComputerUseInputMode,
   type ComputerUsePermissionsPayload,
   type ComputerUsePermissionsReport,
@@ -46,6 +51,27 @@ export {
 export {
   INITIAL_COMPUTER_USE_STATE,
   foldComputerUseState,
+} from "../computerUseState.ts";
+export {
+  deriveComputerUseSetupChecklist,
+  deriveMacPermissionCause,
+  derivePhoneUseSetupChecklist,
+  readPermissionPromptOutcome,
+  type ComputerUseSetupInput,
+  type MacPermissionCause,
+  type MacPermissionCauseKind,
+  type PermissionPromptOutcome,
+  type PhoneSetupDeviceState,
+  type PhoneUseSetupInput,
+  type SetupChecklist,
+  type SetupChecklistTextKey,
+  type SetupChecklistTranslate,
+  type SetupPane,
+  type SetupRow,
+  type SetupRowAction,
+  type SetupRowStatus,
+} from "../setupChecklist.ts";
+export {
   type ComputerUseStateFrame,
   type ComputerUseStateSnapshot,
 } from "../computerUseState.ts";

@@ -645,6 +645,24 @@ pub fn write_record(host: &Host, bot: &BotProfile, record: &SessionRecord) -> st
     write_json(&record_path(host, bot), record)
 }
 
+/// Forgets the brief the bot's session got, so its next message starts a fresh, briefed session
+/// (a Pool stand-in seeded from a newer replica, `pool_sync`).
+pub(crate) fn forget_record(host: &Host, bot: &BotProfile) -> std::io::Result<()> {
+    host.inner
+        .bot
+        .state()
+        .briefed
+        .lock()
+        .expect("briefed")
+        .bots
+        .remove(&bot.session_thread_id);
+    match std::fs::remove_file(record_path(host, bot)) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
 /// The engine session a bot's worker got its worker brief in, if any.
 pub fn worker_briefed(host: &Host, bot: &BotProfile, worker: &ThreadId) -> Option<EngineRef> {
     if let Some(engine_ref) = host
@@ -947,6 +965,25 @@ pub fn tail(host: &Host, thread: &ThreadId, exclude: &[goat2_contracts::InputId]
     newest_first
 }
 
+/// The newest of `said` (oldest first) within the budget of [tail], oldest first: a Pool
+/// stand-in's recent conversation (`pool_sync::replicated_tail`).
+pub(crate) fn within_tail_budget(said: Vec<Said>) -> Vec<Said> {
+    let mut newest_first = Vec::new();
+    let mut used = 0;
+    for entry in said.into_iter().rev() {
+        let len = match &entry {
+            Said::Person(t) | Said::Bot(t) => units(t),
+        };
+        if newest_first.len() == TAIL_MESSAGES || used + len > TAIL_UNITS {
+            break;
+        }
+        used += len;
+        newest_first.push(entry);
+    }
+    newest_first.reverse();
+    newest_first
+}
+
 /// The first message of a new session for `message` (the person's text of the run's first
 /// input), and the record to keep once the engine took it.
 pub fn build(
@@ -1095,7 +1132,11 @@ fn build_with_handoff_options_and_range(
         format!("{}\n{}", notes::NOTES_REPLACED_RULE, filtered_section)
     };
     let kids = children(host, &bot.session_thread_id);
-    let mut recent = tail(host, &bot.session_thread_id, exclude);
+    // A Pool stand-in continues the main bot's replicated conversation.
+    let mut recent = match super::pool_sync::replicated_tail(host, bot, exclude) {
+        Some(said) => within_tail_budget(said),
+        None => tail(host, &bot.session_thread_id, exclude),
+    };
     if handoff.is_some() {
         let values = host.inner.secrets.approval_values();
         for entry in &mut recent {

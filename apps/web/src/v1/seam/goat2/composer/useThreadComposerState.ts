@@ -113,11 +113,13 @@ export function useThreadComposerState(input: {
     ReadonlyArray<ComposerContextRecord>
   >([]);
 
-  // Clear ephemeral side-chat pastes and context records when switching side chat thread.
-  useEffect(() => {
+  // Clear ephemeral side-chat pastes and context records when switching side chat thread, in the render that sees it.
+  const [sideThreadId, setSideThreadId] = useState(threadId);
+  if (sideThreadId !== threadId) {
+    setSideThreadId(threadId);
     setSidePastes([]);
     setSideContextRecords([]);
-  }, [threadId]);
+  }
 
   const draft = sideChatDraft ? sideChatDraft.draft : persisted.text;
   const largePastes = sideChatDraft ? sidePastes : persisted.largePastes;
@@ -200,18 +202,12 @@ export function useThreadComposerState(input: {
     [sideChatDraft, setPersistedDraft],
   );
 
-  // Prompt history cursor (per mounted thread/bot; resets on scope switch).
-  const historyCursorRef = useRef<PromptHistoryCursor | null>(null);
-  useEffect(() => {
-    historyCursorRef.current = null;
-  }, [historyScopeKey]);
-
-  // If the user edits text away from the recalled history entry, exit history browsing.
-  useEffect(() => {
-    if (historyCursorRef.current && historyCursorRef.current.recalledText !== draft) {
-      historyCursorRef.current = null;
-    }
-  }, [draft]);
+  // Prompt history cursor, tagged with the thread/bot scope it browses. Leaving that scope, or editing the text away
+  // from the recalled entry, ends history browsing for good: the render that sees it lets the cursor go.
+  const [historyCursor, setHistoryCursor] = useState<{ readonly scopeKey: string | null; readonly cursor: PromptHistoryCursor } | null>(null);
+  if (historyCursor !== null && (historyCursor.scopeKey !== historyScopeKey || historyCursor.cursor.recalledText !== draft)) {
+    setHistoryCursor(null);
+  }
 
   const handleLargePaste = useCallback(
     (pastedText: string) => {
@@ -257,12 +253,12 @@ export function useThreadComposerState(input: {
     [sideChatDraft, expandPersistedLargePaste],
   );
 
-  const buildSubmitPayload = useCallback((textOverride?: string) => {
+  const buildSubmitPayload = (textOverride?: string) => {
     const base = textOverride ?? draftRef.current;
     return expandCapabilityChipsForSend(expandComposerPayload(base, pastesRef.current));
-  }, []);
+  };
 
-  const snapshotForSend = useCallback(() => {
+  const snapshotForSend = () => {
     const liveText =
       !suspendedRef.current && editorRef.current
         ? editorRef.current.getValue()
@@ -283,7 +279,7 @@ export function useThreadComposerState(input: {
       largePastes: pastesRef.current,
       contextRecords: mergedRecords,
     };
-  }, [editorRef, sideChatDraft, draftKey]);
+  };
 
   const mountedRef = useRef(true);
   useEffect(() => {
@@ -293,137 +289,125 @@ export function useThreadComposerState(input: {
     };
   }, []);
 
-  const restoreAfterFailedSend = useCallback(
-    (snapshot: {
-      readonly text: string;
-      readonly largePastes: ReadonlyArray<LargePasteChip>;
-      readonly contextRecords?: ReadonlyArray<ComposerContextRecord>;
-    }) => {
-      if (sideChatDraft) {
-        if (!mountedRef.current) return;
-        // Only restore if the draft was cleared while sending; never clobber in-flight user edits.
-        if (draftRef.current.trim().length === 0 && snapshot.text.length > 0) {
-          sideChatDraft.setDraft(snapshot.text);
-          if (snapshot.contextRecords && snapshot.contextRecords.length > 0) {
-            setSideContextRecords(pruneStaleTabContextRecords(snapshot.text, snapshot.contextRecords));
-          }
+  const restoreAfterFailedSend = (snapshot: {
+    readonly text: string;
+    readonly largePastes: ReadonlyArray<LargePasteChip>;
+    readonly contextRecords?: ReadonlyArray<ComposerContextRecord>;
+  }) => {
+    if (sideChatDraft) {
+      if (!mountedRef.current) return;
+      // Only restore if the draft was cleared while sending; never clobber in-flight user edits.
+      if (draftRef.current.trim().length === 0 && snapshot.text.length > 0) {
+        sideChatDraft.setDraft(snapshot.text);
+        if (snapshot.contextRecords && snapshot.contextRecords.length > 0) {
+          setSideContextRecords(pruneStaleTabContextRecords(snapshot.text, snapshot.contextRecords));
         }
-        if (pastesRef.current.length === 0 && snapshot.largePastes.length > 0) {
-          setSidePastes(snapshot.largePastes);
-        }
-        return;
       }
-      if (draftKey === null) return;
-      const latest = getComposerDraft(draftKey);
-      // Never clobber in-flight user edits; restore only fields that are currently empty.
-      const restoringText = latest.text.trim().length === 0;
-      const nextText = restoringText ? snapshot.text : latest.text;
-      const nextPastes =
-        latest.largePastes.length === 0 && snapshot.largePastes.length > 0
-          ? snapshot.largePastes
-          : latest.largePastes;
-      const nextContextRecords =
-        restoringText && snapshot.contextRecords && snapshot.contextRecords.length > 0
-          ? pruneStaleTabContextRecords(nextText, snapshot.contextRecords)
-          : (latest.contextRecords ?? []);
-      if (
-        nextText !== latest.text ||
-        nextPastes !== latest.largePastes ||
-        !areContextRecordsEqual(nextContextRecords, latest.contextRecords)
-      ) {
-        setComposerDraft(draftKey, {
-          text: nextText,
-          largePastes: nextPastes,
-          contextRecords: nextContextRecords,
-        });
+      if (pastesRef.current.length === 0 && snapshot.largePastes.length > 0) {
+        setSidePastes(snapshot.largePastes);
       }
-    },
-    [sideChatDraft, draftKey],
-  );
-
-  const clearAfterSend = useCallback(
-    (sentText: string, sentPastes: ReadonlyArray<LargePasteChip> = []) => {
-      historyCursorRef.current = null;
-      const sentIds = new Set(sentPastes.map((p) => p.id));
-      const clearLiveEditorIfMatching = () => {
-        if (
-          mountedRef.current &&
-          !suspendedRef.current &&
-          editorRef.current &&
-          editorRef.current.getValue().trim() === sentText.trim()
-        ) {
-          editorRef.current.setValue("");
-        }
-      };
-      if (sideChatDraft) {
-        const clearedText = draftRef.current.trim() === sentText.trim();
-        sideChatDraft.setDraft((current) => (current.trim() === sentText.trim() ? "" : current));
-        if (clearedText) {
-          draftRef.current = "";
-          contextRecordsRef.current = [];
-        }
-        if (mountedRef.current) {
-          setSidePastes((prev) => prev.filter((p) => !sentIds.has(p.id)));
-          if (clearedText) {
-            setSideContextRecords([]);
-          }
-        }
-        clearLiveEditorIfMatching();
-        return;
-      }
-      // Clear persisted draft directly in store even if the component unmounted while send was in flight.
-      if (draftKey === null) return;
-      const latest = getComposerDraft(draftKey);
-      const remainingPastes = latest.largePastes.filter((p) => !sentIds.has(p.id));
-      const nextText = latest.text.trim() === sentText.trim() ? "" : latest.text;
-      const nextContextRecords =
-        nextText === "" ? [] : pruneStaleTabContextRecords(nextText, latest.contextRecords ?? []);
+      return;
+    }
+    if (draftKey === null) return;
+    const latest = getComposerDraft(draftKey);
+    // Never clobber in-flight user edits; restore only fields that are currently empty.
+    const restoringText = latest.text.trim().length === 0;
+    const nextText = restoringText ? snapshot.text : latest.text;
+    const nextPastes =
+      latest.largePastes.length === 0 && snapshot.largePastes.length > 0
+        ? snapshot.largePastes
+        : latest.largePastes;
+    const nextContextRecords =
+      restoringText && snapshot.contextRecords && snapshot.contextRecords.length > 0
+        ? pruneStaleTabContextRecords(nextText, snapshot.contextRecords)
+        : (latest.contextRecords ?? []);
+    if (
+      nextText !== latest.text ||
+      nextPastes !== latest.largePastes ||
+      !areContextRecordsEqual(nextContextRecords, latest.contextRecords)
+    ) {
       setComposerDraft(draftKey, {
         text: nextText,
-        largePastes: remainingPastes,
+        largePastes: nextPastes,
         contextRecords: nextContextRecords,
       });
-      draftRef.current = nextText;
-      contextRecordsRef.current = nextContextRecords;
-      if (nextText === "") {
-        clearLiveEditorIfMatching();
+    }
+  };
+
+  const clearAfterSend = (sentText: string, sentPastes: ReadonlyArray<LargePasteChip> = []) => {
+    setHistoryCursor(null);
+    const sentIds = new Set(sentPastes.map((p) => p.id));
+    const clearLiveEditorIfMatching = () => {
+      if (
+        mountedRef.current &&
+        !suspendedRef.current &&
+        editorRef.current &&
+        editorRef.current.getValue().trim() === sentText.trim()
+      ) {
+        editorRef.current.setValue("");
       }
-    },
-    [sideChatDraft, draftKey, editorRef],
-  );
+    };
+    if (sideChatDraft) {
+      const clearedText = draftRef.current.trim() === sentText.trim();
+      sideChatDraft.setDraft((current) => (current.trim() === sentText.trim() ? "" : current));
+      if (clearedText) {
+        draftRef.current = "";
+        contextRecordsRef.current = [];
+      }
+      if (mountedRef.current) {
+        setSidePastes((prev) => prev.filter((p) => !sentIds.has(p.id)));
+        if (clearedText) {
+          setSideContextRecords([]);
+        }
+      }
+      clearLiveEditorIfMatching();
+      return;
+    }
+    // Clear persisted draft directly in store even if the component unmounted while send was in flight.
+    if (draftKey === null) return;
+    const latest = getComposerDraft(draftKey);
+    const remainingPastes = latest.largePastes.filter((p) => !sentIds.has(p.id));
+    const nextText = latest.text.trim() === sentText.trim() ? "" : latest.text;
+    const nextContextRecords =
+      nextText === "" ? [] : pruneStaleTabContextRecords(nextText, latest.contextRecords ?? []);
+    setComposerDraft(draftKey, {
+      text: nextText,
+      largePastes: remainingPastes,
+      contextRecords: nextContextRecords,
+    });
+    draftRef.current = nextText;
+    contextRecordsRef.current = nextContextRecords;
+    if (nextText === "") {
+      clearLiveEditorIfMatching();
+    }
+  };
 
-  const recordSent = useCallback(
-    (prompt: string) => {
-      recordSentPrompt(historyScopeKey, collapseCapabilityContextForDraft(prompt));
-    },
-    [historyScopeKey],
-  );
+  const recordSent = (prompt: string) => {
+    recordSentPrompt(historyScopeKey, collapseCapabilityContextForDraft(prompt));
+  };
 
-  const navigateHistory = useCallback(
-    (direction: "backward" | "forward"): boolean => {
-      if (suspended) return false;
-      const recorded = getRecordedPrompts(historyScopeKey);
-      const entries = mergePromptHistoryEntries(
-        timelineRef.current.map(collapseCapabilityContextForDraft),
-        recorded,
-      );
-      const step = stepPromptHistory({
-        direction,
-        entries,
-        cursor: historyCursorRef.current,
-        currentText: draftRef.current,
-        currentLargePastes: pastesRef.current,
-      });
-      if (!step) return false;
-      historyCursorRef.current = step.cursor;
-      setDraftWithPastes(step.text, step.largePastes);
-      requestAnimationFrame(() => {
-        editorRef.current?.focusAtEnd();
-      });
-      return true;
-    },
-    [suspended, historyScopeKey, setDraftWithPastes, editorRef],
-  );
+  const navigateHistory = (direction: "backward" | "forward"): boolean => {
+    if (suspended) return false;
+    const recorded = getRecordedPrompts(historyScopeKey);
+    const entries = mergePromptHistoryEntries(
+      timelineRef.current.map(collapseCapabilityContextForDraft),
+      recorded,
+    );
+    const step = stepPromptHistory({
+      direction,
+      entries,
+      cursor: historyCursor?.scopeKey === historyScopeKey ? historyCursor.cursor : null,
+      currentText: draftRef.current,
+      currentLargePastes: pastesRef.current,
+    });
+    if (!step) return false;
+    setHistoryCursor(step.cursor === null ? null : { scopeKey: historyScopeKey, cursor: step.cursor });
+    setDraftWithPastes(step.text, step.largePastes);
+    requestAnimationFrame(() => {
+      editorRef.current?.focusAtEnd();
+    });
+    return true;
+  };
 
   // Prompt Stash
   const stashEntries = usePromptStashStore((state) => state.entries);
@@ -440,7 +424,7 @@ export function useThreadComposerState(input: {
       context: { terminalFocus: false, editableFocus: true, composerFocus: true },
     }) ?? "";
 
-  const stashCurrentDraft = useCallback((): boolean => {
+  const stashCurrentDraft = (): boolean => {
     if (suspended) return false;
     const text = draftRef.current;
     const pastes = pastesRef.current;
@@ -453,45 +437,35 @@ export function useThreadComposerState(input: {
     }
     const result = stashPromptAction({ prompt: text, largePastes: pastes });
     if (!result.written) return false;
-    historyCursorRef.current = null;
+    setHistoryCursor(null);
     setDraftWithPastes("", []);
     return true;
-  }, [suspended, stashEntries.length, stashPromptAction, setDraftWithPastes]);
+  };
 
-  const restoreStashEntry = useCallback(
-    (entry: PromptStashEntry) => {
-      const currentText = draftRef.current;
-      const currentPastes = pastesRef.current;
-      const hasCurrentDraft = currentText.trim().length > 0 || currentPastes.length > 0;
-      // Atomically swap in storage before modifying the composer so QuotaExceededError never loses the active draft.
-      const result = swapStashAction(
-        entry.id,
-        hasCurrentDraft ? { prompt: currentText, largePastes: currentPastes } : null,
-      );
-      if (!result.written || !result.entry) return;
-      historyCursorRef.current = null;
-      setDraftWithPastes(result.entry.prompt, result.entry.largePastes);
-      setStashMenuOpen(false);
-      requestAnimationFrame(() => {
-        editorRef.current?.focusAtEnd();
-      });
-    },
-    [swapStashAction, setDraftWithPastes, editorRef],
-  );
+  const restoreStashEntry = (entry: PromptStashEntry) => {
+    const currentText = draftRef.current;
+    const currentPastes = pastesRef.current;
+    const hasCurrentDraft = currentText.trim().length > 0 || currentPastes.length > 0;
+    // Atomically swap in storage before modifying the composer so QuotaExceededError never loses the active draft.
+    const result = swapStashAction(
+      entry.id,
+      hasCurrentDraft ? { prompt: currentText, largePastes: currentPastes } : null,
+    );
+    if (!result.written || !result.entry) return;
+    setHistoryCursor(null);
+    setDraftWithPastes(result.entry.prompt, result.entry.largePastes);
+    setStashMenuOpen(false);
+    requestAnimationFrame(() => {
+      editorRef.current?.focusAtEnd();
+    });
+  };
 
-  const deleteStashEntry = useCallback(
-    (entry: PromptStashEntry) => {
-      deleteStashAction(entry.id);
-    },
-    [deleteStashAction],
-  );
+  const deleteStashEntry = (entry: PromptStashEntry) => {
+    deleteStashAction(entry.id);
+  };
 
-  // Close stash menu automatically if stash becomes empty.
-  useEffect(() => {
-    if (stashEntries.length === 0 && stashMenuOpen) {
-      setStashMenuOpen(false);
-    }
-  }, [stashEntries.length, stashMenuOpen]);
+  // Close stash menu automatically if stash becomes empty (settled in the render that sees it empty).
+  if (stashEntries.length === 0 && stashMenuOpen) setStashMenuOpen(false);
 
   const hasContent = draft.trim().length > 0 || largePastes.length > 0;
 

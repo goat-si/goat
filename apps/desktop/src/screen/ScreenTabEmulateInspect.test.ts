@@ -174,6 +174,7 @@ function harness() {
     onEvent: (listener: (method: string, params: unknown) => void) => (listeners.add(listener), () => listeners.delete(listener)),
     onDetach: () => () => undefined,
     send: async (method: string, params: Record<string, unknown>) => {
+      if (method === "DOM.getDocument") return { root: { nodeId: 1 } };
       sent.push({ method, params });
       if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "F1" } } };
       if (method === "Page.createIsolatedWorld") return { executionContextId: 77 };

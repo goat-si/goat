@@ -1,4 +1,4 @@
-import { cp, mkdir, readdir, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, cp, mkdir, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import type { ExecFileResult, InPlaceUpdateDeps } from "../updates/applyVerifiedUpdate.ts";
 
@@ -38,6 +38,8 @@ export interface FakeInPlaceOptions {
   readonly tarExeName?: string;
   /** Linux tarball: whether to include the .sh wrapper. */
   readonly tarWrapper?: boolean;
+  /** Linux tarball: extract a group-writable tree, as tar does under umask 0002. */
+  readonly tarGroupWritable?: boolean;
   /** Windows: whether the fake PowerShell helper writes its ready marker (default) or never does. */
   readonly windowsHelper?: "ready" | "silent";
   /** Windows: the pid the fake helper reports (default FAKE_WINDOWS_HELPER_PID). */
@@ -223,6 +225,12 @@ export function makeFakeInPlaceDeps(options: FakeInPlaceOptions = {}): FakeInPla
         await writeFile(join(top, exe), "new-linux-binary", { mode: 0o755 });
         if (options.tarWrapper !== false) await writeFile(join(top, exe + ".sh"), "#!/bin/sh\n", { mode: 0o755 });
         if (options.escapingLink === true) await symlink("../../..", join(top, "up"));
+        if (options.tarGroupWritable === true) {
+          for (const dir of [top, join(top, "resources")]) await chmod(dir, 0o775);
+          await writeFile(join(top, "resources", "app.asar"), "asar", { mode: 0o664 });
+          await chmod(join(top, "resources", "app.asar"), 0o664);
+          await chmod(join(top, exe), 0o775);
+        }
         return ok();
       }
       throw new Error("unexpected program " + file);

@@ -267,7 +267,14 @@ impl CuaAppEngine {
         let args_map = args.as_object().unwrap_or(&empty);
         let verify = args_map.get("verify") == Some(&Value::Bool(true));
         let wants_foreground = tool == "bring_to_front" || requests_foreground_delivery(args_map);
-        let foreground_granted = if wants_foreground {
+        let active_foreground_lease = target_window_id > 0
+            && inner.foreground_window_leases.contains(&(
+                ctx.thread.clone(),
+                ctx.run_id.clone(),
+                target_window_id,
+            ));
+        let promote_modifier_click = active_foreground_lease && is_modifier_click(tool, args_map);
+        let foreground_granted = if wants_foreground || promote_modifier_click {
             let run_key = (ctx.thread.clone(), ctx.run_id.clone());
             // Explicit (non-full-access) foreground approval is relinquished for the rest of the
             // run when `end_foreground` is called. In a person-started FullAccess turn,
@@ -403,7 +410,13 @@ impl CuaAppEngine {
                 prepared.forwarded.clone()
             };
             apply_input_forwarding(tool, &forwarding_opts, &mut forwarded);
-            apply_foreground_delivery(tool, &mut forwarded, args_map, foreground_granted);
+            apply_foreground_delivery(
+                tool,
+                &mut forwarded,
+                args_map,
+                foreground_granted,
+                active_foreground_lease,
+            );
             let window_point = {
                 let bound_ref: &BoundWindow = bound;
                 let token_of = |el: &Map<String, Value>| resolve(el, bound_ref);
@@ -506,6 +519,13 @@ impl CuaAppEngine {
         }
         .and_then(Value::as_str)
         .map(str::to_owned);
+        if tool == "bring_to_front" {
+            // Clear any prior foreground lease for this run BEFORE dispatching so early returns
+            // (`Err` / unknown outcome or `PassThroughRefusal`) never leave a stale window leased.
+            inner
+                .foreground_window_leases
+                .retain(|(t, r, _)| !(t == &ctx.thread && r == &ctx.run_id));
+        }
         let reply = match self
             .send_input(
                 inner,
@@ -543,6 +563,21 @@ impl CuaAppEngine {
             bound.last_clicked_table_cell = None;
         }
         let mut result = driver_result(tool, &reply);
+        if tool == "bring_to_front"
+            && bound_window_id > 0
+            && driver_error(&reply, Some("bring_to_front"), None).is_none()
+            && result.category == DispatchCategory::Confirmed
+            && replied.and_then(|v| v.get("activated")) == Some(&Value::Bool(true))
+        {
+            if inner.foreground_window_leases.len() >= 4096 {
+                inner.foreground_window_leases.clear();
+            }
+            inner.foreground_window_leases.insert((
+                ctx.thread.clone(),
+                ctx.run_id.clone(),
+                bound_window_id,
+            ));
+        }
         let hit_close = hit_close_button(tool, result.value.as_ref());
         let mut verified_windows_report: Option<Value> = None;
         let mut verify_window_changed = false;

@@ -6,6 +6,7 @@ import { test } from "node:test";
 import type { DesktopPreviewTabState } from "../preview/previewContracts.ts";
 import type { AgentTabRef, AutomationPort } from "../preview/automation/AutomationPort.ts";
 import { createAutomationPorts, runtimeTabIdFor } from "../preview/automation/AutomationPorts.ts";
+import { readyCdpStub } from "../preview/automation/testing/automationPorts.test.harness.ts";
 import { createAutomationDomHelpers, renderFetchedHtml } from "../preview/automation/AutomationDomHelpers.ts";
 import { serveRequest } from "./ScreenRelay.ts";
 import { classifyBrowserActionOutcome } from "./ScreenTabVerify.ts";
@@ -229,7 +230,7 @@ test("S2-01: fetch renders HTML to markdown/text, masks secrets, caps maxChars, 
       goBack: async () => undefined,
       goForward: async () => undefined,
       observeSources: async () => makeRichObserveSources({ secretValue: "page-pass-secret-777" }),
-      cdp: async () => null,
+      cdp: async () => readyCdpStub(),
       fetchInTab: async (_id, url, opts) => {
         if (fetchMode !== "ok") return { kind: "fetch_error", detail: fetchMode };
         return {
@@ -324,7 +325,7 @@ test("S2-01: fill_secret, fill_login, fill_card enforce origin_mismatch, remembe
       goBack: async () => undefined,
       goForward: async () => undefined,
       observeSources: async () => makeRichObserveSources({}),
-      cdp: async () => null,
+      cdp: async () => readyCdpStub(),
       mainFrameLoaderId: async () => loaderId,
       fillSecretField: async (_id, backendNodeId, value) => {
         filledSecrets.push({ ...(backendNodeId !== undefined ? { node: backendNodeId } : {}), len: value.length });
@@ -459,7 +460,7 @@ test("S2-02: logs supports seq, Unix ms (>=1e12), ISO 8601 string, sinceTimestam
       observeSources: async () => makeRichObserveSources({}),
       cdp: async () => ({
         devtoolsOpen: () => false,
-        send: async () => ({}),
+        send: async (method) => (method === "DOM.getDocument" ? { root: { nodeId: 1 } } : {}),
         onEvent: (l) => (cdpListeners.add(l), () => cdpListeners.delete(l)),
         onDetach: () => () => undefined,
       }),
@@ -621,6 +622,7 @@ test("S2-04, S2-05, S2-06, S2-07, S2-08: observe filters, wait_for/click/hover, 
         onEvent: () => () => undefined,
         onDetach: () => () => undefined,
         send: async (method) => {
+          if (method === "DOM.getDocument") return { root: { nodeId: 1 } };
           if (method === "DOM.getContentQuads") return { quads: [[10, 10, 50, 10, 50, 50, 10, 50]] };
           if (method === "Input.dispatchMouseEvent") mouseClicks += 1;
           return {};

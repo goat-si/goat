@@ -205,6 +205,33 @@ fn all_privileged_peer_rpc_requests(cwd: &str) -> Vec<(&'static str, PeerRpcRequ
             ),
         ),
         (
+            "pool_replica_push",
+            PeerRpcRequest::new(
+                "req-pool-replica",
+                PeerRpcBody::PoolReplicaPush {
+                    replica: Box::new(goat2_contracts::pool_replica::PoolReplica {
+                        v: goat2_contracts::pool_replica::POOL_REPLICA_VERSION,
+                        bot_id: "goat".into(),
+                        machine: "worker-node".into(),
+                        fence: 1,
+                        seq: 1,
+                        profile: goat2_contracts::pool_replica::PoolReplicaProfile {
+                            name: "GOAT".into(),
+                            purpose: String::new(),
+                            instructions: None,
+                            face: None,
+                        },
+                        conversation: Vec::new(),
+                        omitted_messages: 0,
+                        memory: None,
+                        memory_omitted: false,
+                        memory_rev: None,
+                        memory_base: None,
+                    }),
+                },
+            ),
+        ),
+        (
             "machine_drain",
             PeerRpcRequest::new(
                 "req-machine-drain",

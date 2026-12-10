@@ -56,7 +56,7 @@ function makeHarness(overrides?: Partial<AutomationTabSource>) {
     },
     cdp: async () => {
       const session: AutomationCdpSession = {
-        send: (method, params) => cdpHandler(method, params),
+        send: async (method, params) => (method === "DOM.getDocument" ? { root: { nodeId: 1 } } : cdpHandler(method, params)),
         onEvent: () => () => undefined,
         onDetach: () => () => undefined,
         devtoolsOpen: () => false,

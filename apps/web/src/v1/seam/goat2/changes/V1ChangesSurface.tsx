@@ -9,7 +9,7 @@ import { findThreadCard } from "../../../../host/threadIdentity.ts";
 import { scopedThreadKey, scopeThreadRef } from "@goat/client-runtime/environment";
 import { isTestChangedFile } from "./changedFileKind";
 import { isKnownTurnItem, type ThreadCard } from "@goat2/contracts-rs";
-import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useClient, useThread, useThreadView } from "../../../../host/HostProvider.tsx";
 import type { DiffFileStat, LogLine } from "../../../../host/wire.ts";
 import { useWebT, type WebTranslationKey } from "../../../../i18n/index.ts";
@@ -32,7 +32,6 @@ import {
 import {
   goat2DiffPreviewInput,
   installReviewHost,
-  retryFailedReviewReads,
   useChangesScopeStore,
   useGoat2DiffList,
 } from "../../state/review";
@@ -312,17 +311,10 @@ export function V1ChangesSurface({ threadId, cwd, visible }: { threadId: string;
   const client = useClient();
   const [rollbackDialog, setRollbackDialog] = useState<CheckpointRollbackDialogRequest | null>(null);
   useLayoutEffect(() => installReviewHost(client), [client]);
-  // Each time the connection opens again, reads that failed while it was down are read again (review r1 P2).
-  const connection = useSyncExternalStore(client.subscribe, () => client.getSnapshot().connection);
-  const wasOpen = useRef(connection === "open");
-  useEffect(() => {
-    const open = connection === "open";
-    if (open && !wasOpen.current) retryFailedReviewReads();
-    wasOpen.current = open;
-  }, [connection]);
+  // installReviewHost also reads again, each time the connection opens again, what failed while it was down (review r1 P2).
   const activeRollbackDialog = rollbackDialog?.threadId === threadId ? rollbackDialog : null;
 
-  const threadRef = useMemo(() => scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadId)), [threadId]);
+  const threadRef = scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadId));
   const threadKey = scopedThreadKey(threadRef);
   const thread = useThread(threadId);
   const view = useThreadView(threadId);

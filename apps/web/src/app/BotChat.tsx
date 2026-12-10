@@ -53,6 +53,7 @@ import { appendSnapShotContextToMessage } from "../desktop/snapShot.ts";
 import { t as webTForLocale, useWebLocale } from "../i18n/index.ts";
 import { useBotModelDock } from "../bot-home/BotModelDock.tsx";
 import { BotStallDock } from "../bot-home/BotStallDock.tsx";
+import { HostPoolFailoverBanner } from "../bot-home/PoolFailoverBanner.tsx";
 import { btn } from "./rail.tsx";
 
 function BotModelPicker({ bot, running, openRequestNonce, welcome }: { bot: BotRowData; running: boolean; openRequestNonce?: number; welcome: ReturnType<typeof useWelcomeBotModel> }) {
@@ -754,6 +755,8 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
       composer={<div style={{ alignItems: "center", backgroundColor: "var(--goat2-canvas, #FFFFFF)", color: "var(--goat2-ink, #0D0D0D)", containerType: "inline-size", display: "flex", flexDirection: "column", minWidth: 0, width: "100%" }}>
         <StatusBanners items={statusBanners} maxWidth={700} paddingInline={24} workspace={bot.card?.workspace?.worktreePath ? <WorkspaceRestoreBanner key={bot.card.id} threadId={bot.card.id} worktreePath={bot.card.workspace.worktreePath} runKey={`${thread.activeRunId ?? ""}:${bot.card.status}`} /> : null} />
         {bot.threadId && <PressureHoldBanner threadId={bot.threadId} machine={bot.card?.machine} />}
+        {/* W2-Pool Step 3: the Pool's failover notice (only with host_status.poolBrain.failover). */}
+        {bot.role === "main" ? <HostPoolFailoverBanner /> : null}
         {modelDock.element}
         <BotStallDock botId={bot.botId} lines={view?.lines} onOpenTask={onOpenTask} />
         {confirmModel && welcome.kind === "preference" && welcome.selected ? <div role="alert" style={{ display: "flex", alignItems: "center", gap: 8, padding: "8px 24px" }}>

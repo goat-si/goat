@@ -885,6 +885,32 @@ pub(super) async fn handle_peer_rpc_body(
             .await
         }
         PeerRpcBody::RemoteApp { .. } => goat2_host_peer::rpc::remote_app_off_socket(),
+        PeerRpcBody::PoolReplicaPush { replica } => {
+            // Another desktop of the Pool replaces this machine's replica of the main bot: full
+            // peers only (checked again here for callers without the stream gate); the Pool fence
+            // is checked by the receiver.
+            if !access.is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::ControlThreads)) {
+                return PeerRpcResponse::err(
+                    req_id,
+                    ErrorCode::PermissionDenied,
+                    "not_allowed",
+                    "Only a full peer may send this machine the Pool main bot's replica",
+                    false,
+                );
+            }
+            match crate::bot::pool_sync::receive(host, &peer.node_id, *replica).await {
+                Ok(ack) => match serde_json::to_value(&ack) {
+                    Ok(value) => SurfaceResult::ok(value),
+                    Err(err) => {
+                        SurfaceResult::err(ErrorCode::Internal, "internal", err.to_string(), false)
+                    }
+                },
+                Err(refusal) => {
+                    let (code, reason, retryable) = refusal.wire();
+                    SurfaceResult::err(code, reason, refusal.to_string(), retryable)
+                }
+            }
+        }
     };
     PeerRpcResponse::from_surface(req_id, result)
 }

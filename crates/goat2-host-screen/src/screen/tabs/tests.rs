@@ -1735,7 +1735,11 @@ async fn browser_cursor_high_dpi_normalizes_point_by_screenshot_and_ref_by_css_a
     };
     let pt = super::resolve_target_cursor_point(
         Some(&goat2_contracts::screen_relay::ScreenTabTarget::Point {
-            point: goat2_contracts::screen_relay::ScreenTabPoint { x: 640, y: 400 },
+            point: goat2_contracts::screen_relay::ScreenTabPoint {
+                x: 640,
+                y: 400,
+                coordinate_space: None,
+            },
         }),
         Some(&stale_tab),
         true,
@@ -4888,7 +4892,11 @@ async fn tab_observe_selector_diff_scroll_coords_drag_path_and_over_16_calls_in_
         *captured_scroll.lock().unwrap(),
         vec![(
             Some(ScreenTabTarget::Point {
-                point: ScreenTabPoint { x: 450, y: 770 },
+                point: ScreenTabPoint {
+                    x: 450,
+                    y: 770,
+                    coordinate_space: None,
+                },
             }),
             Some(0),
             Some(1260),
@@ -4898,12 +4906,102 @@ async fn tab_observe_selector_diff_scroll_coords_drag_path_and_over_16_calls_in_
         *captured_drag.lock().unwrap(),
         vec![(
             ScreenTabTarget::Point {
-                point: ScreenTabPoint { x: 311, y: 263 },
+                point: ScreenTabPoint {
+                    x: 311,
+                    y: 263,
+                    coordinate_space: None,
+                },
             },
             ScreenTabTarget::Point {
-                point: ScreenTabPoint { x: 524, y: 263 },
+                point: ScreenTabPoint {
+                    x: 524,
+                    y: 263,
+                    coordinate_space: None,
+                },
             },
         )]
+    );
+}
+
+#[tokio::test]
+async fn prelude_to_host_preserves_screenshot_coordinate_space_and_keeps_css_xy_unmarked() {
+    use goat2_contracts::screen_relay::{
+        ScreenTabCoordinateSpace, ScreenTabPoint, ScreenTabTarget,
+    };
+    let relay = relay();
+    let captured_clicks = Arc::new(std::sync::Mutex::new(Vec::<ScreenTabTarget>::new()));
+    let captured_scrolls = Arc::new(std::sync::Mutex::new(Vec::<Option<ScreenTabTarget>>::new()));
+    let clicks_cb = Arc::clone(&captured_clicks);
+    let scrolls_cb = Arc::clone(&captured_scrolls);
+    let _desktop = FakeDesktop::attach(&relay, move |req| match req {
+        ScreenTabRequest::Click { target, .. } => {
+            clicks_cb.lock().unwrap().push(target.clone());
+            Some(ok(Some(json!({"ok": true}))))
+        }
+        ScreenTabRequest::Scroll { target, .. } => {
+            scrolls_cb.lock().unwrap().push(target.clone());
+            Some(ok(Some(json!({"ok": true}))))
+        }
+        other => desktop(other),
+    });
+    let s = supervisor(&relay, None);
+
+    let res = cell(
+        &s,
+        "turn-coord",
+        "cell-coord",
+        r#"
+            const t = await screen.openTab({ url: 'https://retina.example/' });
+            await t.screenshot();
+            await t.click([140, 100]);
+            await t.screenshot();
+            await t.scroll({ target: [140, 100], deltaY: 120 });
+            await t.scroll({ x: 140, y: 100, deltaY: 120 });
+            return { ok: true };
+        "#,
+    )
+    .await;
+    assert_eq!(res.frame["status"], json!("completed"), "{}", res.frame);
+    assert_eq!(
+        *captured_clicks.lock().unwrap(),
+        vec![ScreenTabTarget::Point {
+            point: ScreenTabPoint {
+                x: 140,
+                y: 100,
+                coordinate_space: Some(ScreenTabCoordinateSpace::Screenshot),
+            },
+        }]
+    );
+    assert_eq!(
+        *captured_scrolls.lock().unwrap(),
+        vec![
+            Some(ScreenTabTarget::Point {
+                point: ScreenTabPoint {
+                    x: 140,
+                    y: 100,
+                    coordinate_space: Some(ScreenTabCoordinateSpace::Screenshot),
+                },
+            }),
+            Some(ScreenTabTarget::Point {
+                point: ScreenTabPoint {
+                    x: 140,
+                    y: 100,
+                    coordinate_space: None,
+                },
+            }),
+        ]
+    );
+    // Wire serialization check: screenshot point emits coordinateSpace="screenshot", CSS point omits it.
+    let shot_json = serde_json::to_value(&captured_clicks.lock().unwrap()[0]).unwrap();
+    assert_eq!(
+        shot_json,
+        json!({"kind": "point", "point": {"x": 140, "y": 100, "coordinateSpace": "screenshot"}})
+    );
+    let css_json =
+        serde_json::to_value(captured_scrolls.lock().unwrap()[1].as_ref().unwrap()).unwrap();
+    assert_eq!(
+        css_json,
+        json!({"kind": "point", "point": {"x": 140, "y": 100}})
     );
 }
 

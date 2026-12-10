@@ -844,3 +844,54 @@ async fn disabled_screen_code_skill_refuses_screen_run() {
     assert_eq!(value["value"], 7, "{value}");
     host.shutdown().await;
 }
+
+/// Phone Use stands on its own: with no desktop app engine (no Computer Use driver or helper),
+/// `computerUseEnabled` off and the computer-use skill off, the phone-use skill stays on for the
+/// thread, device paths are not refused, and a `screen.phone()` call is never answered with a
+/// Computer Use refusal or told to turn Computer Use on.
+#[tokio::test]
+async fn phone_use_works_with_computer_use_off_and_no_desktop_driver() {
+    let dir = TempDir::new().unwrap();
+    let (host, caller, _client) = helper_only_host(&dir).await;
+    assert!(
+        host.inner.opts.app_engine.is_none(),
+        "no desktop CUA driver"
+    );
+    host.inner
+        .settings
+        .update(|s| {
+            s.computer_use_enabled = false;
+            s.disabled_built_in_skills = vec!["computer-use".into()];
+        })
+        .expect("settings update");
+    let settings = host.inner.settings.get();
+    let mask = crate::core::actor::compute_live_capability_mask(
+        &host, true, true, true, "codex", "codex", &settings,
+    );
+    assert!(!mask.computer_use_enabled);
+    assert!(
+        mask.phone_use_enabled,
+        "phone use does not need computer use"
+    );
+
+    let res = crate::mcp::device_dispatch::handle_host(&host, &caller, "device.list", json!({}))
+        .await
+        .expect("device path handled");
+    if let Some(err) = res.error() {
+        assert!(!err.reason.contains("computer_use"), "{err:?}");
+        assert_ne!(err.reason, "skill_disabled", "{err:?}");
+    }
+
+    let value = run_cell(
+        &host,
+        &caller,
+        r#"try { const phone = await screen.phone(); return await phone.describe(); }
+           catch (e) { return { code: e.code, message: e.message ?? null, nextStep: e.nextStep ?? null }; }"#,
+    )
+    .await;
+    let text = value["value"].to_string().to_ascii_lowercase();
+    assert!(!text.contains("computer use"), "{value}");
+    assert!(!text.contains("computer_use"), "{value}");
+    assert_ne!(value["value"]["code"], "skill_disabled", "{value}");
+    host.shutdown().await;
+}

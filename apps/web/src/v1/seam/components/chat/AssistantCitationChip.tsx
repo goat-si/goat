@@ -4,7 +4,7 @@ import { useWebT } from "../../../../i18n/index.ts";
 // scroll-to-source when mounted or navigate to the cited thread via GOAT 2's router seam, and copy-quote action)
 // without requiring v1's history-paging or composer comment-editor IPCs.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import type { AssistantCitation, ResponseContextRecord } from "@goat/contracts";
 import {
   assistantCitationLabel,
@@ -37,13 +37,6 @@ function useCitationActions(citation: AssistantCitation) {
   const navigate = useNavigate();
   const [copied, setCopied] = useState(false);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  useEffect(
-    () => () => {
-      if (timerRef.current !== null) clearTimeout(timerRef.current);
-    },
-    [],
-  );
 
   const openSource = () => {
     const mounted = findMountedCitationSource(citation);

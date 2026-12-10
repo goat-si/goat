@@ -17,7 +17,7 @@ import {
   parseKeybindingShortcut,
 } from "@goat/shared/keybindings";
 import type { ComposerContextRecord, ThreadCard } from "@goat2/contracts-rs";
-import { useEffect, useMemo } from "react";
+import { useEffect } from "react";
 import { create } from "zustand";
 import type { HostClient } from "../../../../host/client.ts";
 import { useClient } from "../../../../host/HostProvider.tsx";
@@ -483,14 +483,14 @@ export function useSideChats(parentId: string | null, cards: Cards) {
     return () => { offClient(); offStore(); };
   }, [client]);
   // Only side chat cards matter: a key of their ids, titles and live state, so other card frames do nothing here.
-  const key = useMemo(() => {
+  const key = (() => {
     if (parentId === null) return "";
     const parts: string[] = [];
     for (const card of Object.values(sideChatCards(cards, parentId))) {
       if (card.sideChatOf === parentId) parts.push(card.id + "\u0000" + card.title + "\u0000" + (card.archivedAt ?? ""));
     }
     return parts.sort().join("\u0001");
-  }, [cards, parentId]);
+  })();
   useEffect(() => {
     if (parentId === null) return;
     const { cards: now } = client.getSnapshot().state;

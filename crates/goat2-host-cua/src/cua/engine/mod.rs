@@ -58,8 +58,8 @@ use super::desktop::evidence::{
 use super::desktop::guards::{GuardInput, preflight_desktop_batch};
 use super::desktop::host::{ListKey, needs_app_listing, with_holders};
 use super::desktop::input_plan::{
-    apply_foreground_delivery, inspect_batch_member, pointer_state_for, prepare_desktop_input,
-    requests_foreground_delivery, validate_menu_input, without_window_watch,
+    apply_foreground_delivery, inspect_batch_member, is_modifier_click, pointer_state_for,
+    prepare_desktop_input, requests_foreground_delivery, validate_menu_input, without_window_watch,
 };
 use super::desktop::observations::ScreenObservations;
 use super::desktop::observe::{ObserveCall, ObserveDeps, ObserveDriver, forget_reads, run_observe};
@@ -471,6 +471,9 @@ struct Inner {
     /// Runs that explicitly called `end_foreground` to relinquish an explicit (non-full-access)
     /// foreground approval.
     foreground_ended: HashSet<(ThreadId, RunId)>,
+    /// Active per-window foreground leases acquired via a successful `bring_to_front`, cleared on
+    /// `end_foreground`, turn end, stop/pause/revoke, or target drop (`D017`).
+    foreground_window_leases: HashSet<(ThreadId, RunId, u64)>,
     /// Duration (ms) spent in cold driver resolve/startup during the current call, if any.
     last_driver_resolve_ms: Option<u64>,
     /// Per-thread stale/dropped target reasons for actionable rebind guidance (`DF-205`).
@@ -508,6 +511,8 @@ impl Inner {
     ) -> Option<BoundWindow> {
         let removed = self.bound.remove(&(thread.clone(), target_id.to_owned()));
         if let Some(bound) = removed.as_ref() {
+            self.foreground_window_leases
+                .retain(|(t, _, wid)| !(t == thread && *wid == bound.window_id));
             self.stale_targets
                 .entry(thread.clone())
                 .or_default()

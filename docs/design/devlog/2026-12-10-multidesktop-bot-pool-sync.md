@@ -82,12 +82,15 @@ Baseline `origin/goat2` `31e6027c777` (2026-12-10).
 
 1. Stand-in replies: copy the main bot's conversation and memory so a stand-in can answer live
    while the main's machine sleeps (`docs/lanes/goat2_bot_redesign.md`, `GOAT2_POOL=1` item 2,
-   Step 4).
+   Step 4). Host side: Lane B2, `docs/design/devlog/2026-12-10-pool-standin-replication.md`.
 2. UI callers for `PoolPrimarySet` (`crates/goat2-control/src/state.rs:303`) and
    `failover_notice` (`crates/goat2-host-core/src/bot/pool_brain.rs:286`): none in `apps/web`.
+   Lane B3 (`goat2_pool-ui-failover-tray`): `host_status.poolBrain` + `pool_primary_set`, see
+   [2026-12-10-pool-primary-failover-ui.md](./2026-12-10-pool-primary-failover-ui.md).
 3. Rows outside the workspace: tray menu, notifications and the shortcut dispatcher still read
    `botRows` alone, so a notification of the remote main thread opens it as a thread, not in the
    Bot home.
+   Lane B3: tray and notifications follow the Pool main; the shortcut dispatcher and deep links remain.
 4. Known limit (ledger item 1): an effect still running when its permit ends is not called back.
 5. `worker_only_model` needs per-worker provider catalogs in the Pool record.
 6. Turn `GOAT2_POOL` on by default only after 1 and 2, with a live two-desktop run.

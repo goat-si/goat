@@ -12,11 +12,10 @@ import { ITEM_ICON_CLASS, type CommandPaletteActionItem } from "../../components
 import { GitBranchIcon, GitForkIcon } from "../../components/solar";
 import { toastManager } from "../../components/ui/toast";
 import { buildThreadRouteParams } from "../../threadRoutes";
-import { currentPalettePort, usePalettePort } from "../goat2/palette/palettePort";
+import { currentPalettePort, subscribePalettePort, usePalettePort } from "../goat2/palette/palettePort";
 import { forkOperation } from "../goat2/forkOperation";
 import { useNavigate } from "../npm/tanstack-react-router";
 import { useCheckpointRollbackStore } from "../state/checkpointRollback.ts";
-import { useRenderPhase } from "../../../lib/renderPhase.ts";
 import type { HostClient } from "../../../host/client.ts";
 
 const EMPTY: ReadonlyArray<CommandPaletteActionItem> = [];
@@ -88,8 +87,13 @@ export function useForkPaletteItems(
   const checkpointsCache = useCheckpointRollbackStore((state) =>
     activeThread ? state.checkpointsByThread[activeThread.id] : undefined,
   );
-  // The palette port's cards change outside React: read them on every render. The host flag is subscribed to.
-  const portCard = useRenderPhase(() => activeThread === null || hostCard != null ? undefined : port?.cards()[activeThread.id]);
+  // The palette port's cards change outside React with no event of their own: useSyncExternalStore reads this snapshot on
+  // every render (as before) and also on a port swap. The host flag is subscribed to.
+  const portCard = useSyncExternalStore(
+    subscribePalettePort,
+    () => (activeThread === null || hostCard != null ? undefined : port?.cards()[activeThread.id]),
+    () => undefined,
+  );
   const remoteSideChatFork = useSyncExternalStore(
     client ? (onChange) => client.watchHostStatus(() => onChange()) : NO_SUBSCRIBE,
     client ? () => client.remoteSideChatFork() : READ_NULL_FLAG,

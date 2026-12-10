@@ -1,5 +1,5 @@
 import { localizeHostError } from "../../../../i18n/hostErrors";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useWebT } from "../../../../i18n/index.ts";
 import { raise } from "../../../../lib/raise.ts";
 import { useRenderPhase } from "../../../../lib/renderPhase.ts";
@@ -7,6 +7,7 @@ import { runThenCleanup } from "../../../../lib/runThenCleanup.ts";
 import { ComposerVoiceButton, transcribeSpeechAudio } from "../../components/chat/ComposerVoiceButton.tsx";
 import { encodeMonoPcm16Wav, uint8ArrayToBase64 } from "./voiceWav.ts";
 import { hostAuthToken, hostHttpBase } from "../../../../host/hostHttpBase.ts";
+import { subscribeDesktopHostEndpoint } from "../../../../host/desktopHostEndpoint.ts";
 import { startVoiceCapture, voiceCaptureSupported, VoiceCaptureCancelled, type VoiceCapture } from "../../../../voice/voiceCapture.ts";
 import { openSpeechStream, type SpeechStream } from "../../../../voice/speechStream.ts";
 import { StreamingPcmEncoder } from "../../../../voice/streamingPcmEncoder.ts";
@@ -48,6 +49,10 @@ function formatDuration(durationMs: number): string {
 }
 
 /** The host runs on this computer when the page talks to it over loopback (the desktop app). */
+// The host address follows the desktop endpoint (hostHttpBase reads it live): subscribed to its changes.
+const subscribeHostEndpoint = (onChange: () => void) => subscribeDesktopHostEndpoint(() => onChange());
+const readTranscribesLocally = () => transcribesOnThisDevice(hostHttpBase());
+
 function transcribesOnThisDevice(base: string | null): boolean {
   if (!base) return false;
   try {
@@ -352,8 +357,7 @@ export function ComposerVoiceControl({ scopeKey, disabled, onTranscript }: Compo
     };
   }, [pushToTalkEnabled, disabled, phase]);
 
-  // The host address lives outside React: read it on every render, as before this component compiled.
-  const local = useRenderPhase(() => transcribesOnThisDevice(hostHttpBase()));
+  const local = useSyncExternalStore(subscribeHostEndpoint, readTranscribesLocally, readTranscribesLocally);
   const status = phase === "starting"
     ? t("voice.preparing")
     : phase === "listening"

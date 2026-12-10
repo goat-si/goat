@@ -236,3 +236,95 @@ it("wakes the guest before agent input is dispatched", async () => {
   assert.deepEqual(order, ["wake tab injecting=true", "woken", "dispatch"]);
   assert.equal(input.isAgentInjectingInput("tab"), false);
 });
+
+it("B021/B061: background_agent_tab_holds_rendering_active_and_main_window_throttling_during_steps", async () => {
+  const { createPreviewManager } = await import("./Manager.ts");
+  const { runtimeTabIdFor } = await import("./automation/AutomationPorts.ts");
+  const { createBackgroundThrottlingController } = await import("../window/backgroundThrottling.ts");
+  const kit = makeTestPort();
+  const bgThrottling = createBackgroundThrottlingController();
+  let mainThrottled = true;
+  const fakeMainWindow = Object.assign(new EventEmitter(), {
+    isDestroyed: () => false,
+    webContents: {
+      isDestroyed: () => false,
+      setBackgroundThrottling: (allowed: boolean) => {
+        mainThrottled = allowed;
+      },
+      getBackgroundThrottling: () => mainThrottled,
+    },
+  });
+  bgThrottling.attachWindow(fakeMainWindow);
+
+  const guest = makeListenedWebContents(888);
+  let debuggerAttached = false;
+  Object.assign(guest.webContents, {
+    hostWebContents: fakeMainWindow.webContents,
+    setBackgroundThrottling: () => {},
+    isCurrentlyAudible: () => false,
+    isLoadingMainFrame: () => false,
+    getURL: () => "https://example.com/",
+    getTitle: () => "Example",
+    navigationHistory: { canGoBack: () => false, canGoForward: () => false },
+    setZoomFactor: () => {},
+    setAudioMuted: () => {},
+    isDevToolsOpened: () => false,
+    debugger: {
+      isAttached: () => debuggerAttached,
+      attach: () => { debuggerAttached = true; },
+      detach: () => { debuggerAttached = false; },
+      on: () => {},
+      off: () => {},
+      sendCommand: async (method: string) => {
+        if (method === "DOM.getDocument") return { root: { nodeId: 1 } };
+        return {};
+      },
+    },
+  });
+  kit.setFromId((id) => (id === 888 ? (guest.webContents as never) : undefined));
+
+  const manager = createPreviewManager(kit.port, {
+    backgroundThrottling: bgThrottling,
+    egress: { dnsCheck: false },
+  });
+  manager.setMainWindow(fakeMainWindow as never);
+
+  const observedAgentActive: boolean[] = [];
+  manager.subscribeStateChanges((_tabId, state) => {
+    observedAgentActive.push(state.agentActive === true);
+  });
+
+  manager.subscribeAgentTabRequests((req) => {
+    if (req.action === "open") {
+      const runtimeId = runtimeTabIdFor(req.threadKey, req.tabId)!;
+      void manager.createTab(runtimeId).then(() => manager.registerWebview(runtimeId, 888));
+    }
+  });
+
+  const port = manager.automation.portFor("env-1:thr-1");
+  const ref = await port.openAgentTab({ requestId: `${manager.automation.epoch}.bg:1`, url: "https://example.com/" });
+  assert.equal("kind" in ref, false);
+  if ("kind" in ref) return;
+
+  assert.equal(bgThrottling.isUnthrottled(), false, "idle mainWindow starts throttled");
+
+  const lease = await port.cdp(ref);
+  assert.equal("kind" in lease, false);
+  if ("kind" in lease) return;
+
+  assert.equal(bgThrottling.isUnthrottled(), true, "active CDP lease holds mainWindow unthrottled");
+  assert.equal(mainThrottled, false);
+  assert.equal(observedAgentActive.at(-1), true, "active CDP lease marks tab agentActive=true for renderingActive");
+
+  lease.end();
+  assert.equal(bgThrottling.isUnthrottled(), false, "ending CDP lease releases mainWindow backgroundThrottling hold");
+  assert.equal(mainThrottled, true);
+  assert.equal(observedAgentActive.at(-1), true, "agentActive stays true during bounded ~2s post-step grace window");
+
+  // Advance past the 2s grace window -> agentActive drops to false so idle hibernation can proceed
+  kit.clock.advance(2_100);
+  await flush();
+  assert.equal(observedAgentActive.at(-1), false, "agentActive drops to false after bounded post-step grace expires");
+
+  await manager.destroy();
+});

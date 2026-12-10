@@ -1929,3 +1929,36 @@ fn boot_baseline_detects_atomic_inode_swap_before_first_cua_probe() {
         &boot, 4242, &exe_path, None
     ));
 }
+
+/// Live on lidge (pinned cua-driver 0.73.1-goat.9, GNOME on X11): Linux `check_permissions`
+/// answers `accessibility_enabled_env` as a boolean. The answer still reads (it used to fail
+/// whole, so every check after a fresh install said the driver did not answer).
+#[test]
+fn linux_check_permissions_of_the_pinned_driver_reads() {
+    let status: PermissionStatus = serde_json::from_value(json!({
+        "accessibility_enabled_env": false,
+        "atspi": true,
+        "atspi_bus_address": "unix:path=/run/user/1000/at-spi/bus_1",
+        "dbus_session_bus_address": "unix:path=/run/user/1000/bus",
+        "toolkit_accessibility": true,
+        "wayland": false,
+        "wayland_enabled": false,
+        "x11": true,
+        "xsend_event": true
+    }))
+    .expect("the pinned driver's Linux answer reads");
+    let linux = status.linux.as_deref().expect("Linux fields");
+    assert_eq!(linux.atspi, Some(true));
+    assert_eq!(linux.x11, Some(true));
+    assert_eq!(linux.accessibility_enabled_env.as_deref(), Some("0"));
+    assert!(status.is_non_macos_platform());
+
+    // A string still reads as before; a non-string address is dropped, never fatal.
+    let older: PermissionStatus = serde_json::from_value(json!({
+        "x11": true, "accessibility_enabled_env": "1", "atspi_bus_address": false
+    }))
+    .unwrap();
+    let older = older.linux.as_deref().unwrap();
+    assert_eq!(older.accessibility_enabled_env.as_deref(), Some("1"));
+    assert_eq!(older.atspi_bus_address, None);
+}

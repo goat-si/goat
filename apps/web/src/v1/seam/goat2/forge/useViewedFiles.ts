@@ -63,7 +63,8 @@ export function useViewedFiles(port: ForgePort, scope: PrActionScope, scopeKey: 
     if (!entry) { entry = { value: null, error: false, pending: false, uncertain: false, epoch: 0 }; entries.current.set(key, entry); }
     return entry;
   });
-  const { value, error, pending, uncertain, epoch } = useRenderPhase(() => ({ ...current }));
+  // Plain field reads: React Compiler caches allocations and calls, never a destructure, so these run every render.
+  const { value, error, pending, uncertain, epoch } = current;
   const notify = () => render((tick) => tick + 1);
   // ratchet-allow react-effect-hooks -- a fresh scoped read resolves unknown outcomes only when it starts after the write settles.
   useEffect(() => startViewedFilesRead(current, port, scope, enabled, refreshTick, notify), [port, key, enabled, version, refreshTick, epoch]);

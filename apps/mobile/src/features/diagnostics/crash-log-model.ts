@@ -39,12 +39,34 @@ export function parseStartupCrashRecords(
   return records.sort((left, right) => right.timestamp - left.timestamp);
 }
 
-function compactFrame(line: string): string {
+export function compactFrame(line: string): string {
   const match = /^at (.+?) \((.*)\)$/.exec(line);
   if (!match) return line.slice("at ".length);
   const [, name = "", location = ""] = match;
   const file = location.slice(location.lastIndexOf("/") + 1);
   return location === "<anonymous>" ? name : `${name} (${file})`;
+}
+
+const SAME_CRASH_WINDOW_MS = 60_000;
+
+/**
+ * Startup crashes from expo-updates and the fatal errors the app recorded itself, newest first. A
+ * launch crash reaches both logs; the expo-updates record, which carries more detail, stays.
+ */
+export function mergeCrashRecords(
+  startup: ReadonlyArray<StartupCrashRecord>,
+  recorded: ReadonlyArray<StartupCrashRecord>,
+): ReadonlyArray<StartupCrashRecord> {
+  const unique = recorded.filter(
+    (record) =>
+      !startup.some(
+        (known) =>
+          Math.abs(known.timestamp - record.timestamp) <= SAME_CRASH_WINDOW_MS &&
+          (record.description === known.description ||
+            record.description.endsWith(`: ${known.description}`)),
+      ),
+  );
+  return [...startup, ...unique].sort((left, right) => right.timestamp - left.timestamp);
 }
 
 export function formatStartupCrashReport(

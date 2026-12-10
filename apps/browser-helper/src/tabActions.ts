@@ -4,6 +4,7 @@ import { isAllowedNavigationUrl } from "./egressPolicy.ts";
 import { buildReadPage, createDynamicSecretRedactor, evaluateCondition, finalizeLogs, finalizeObservation, findByRoleSelector, lowerObservationLimits, mergeDynamicSecrets, parseCondition, parseRoleSelector, parseTarget, redactText, redactUnknownValue, redactUrl, type AgentTabRef, type AgentTabSummary, type DynamicSecretsSnapshot, type LogEntry, type Observation, type ObservedDialog, type ScreenTabCondition, type ScreenTabOutcome, type ScreenTabTarget, type TabNavPhase } from "./observation.ts";
 import type { ModifierKey, PageDialogHandle, PageLike } from "./pageAdapter.ts";
 import { isTransientNavigationRedactionError, ScreenshotRedactionError, sleepWithAbort } from "./screenshotRedaction.ts";
+import { dispatchWheelWithShadowFallback } from "./shadowScroll.ts";
 import { detectHtml5DragSource, dispatchHtml5DragEvents, parsePointArray } from "./tabDrag.ts";
 import { executeTabFetch } from "./tabFetch.ts";
 import { resolveInlinePdfReadPage } from "./inlinePdf.ts";
@@ -632,9 +633,14 @@ async function dispatchTabOpCore(
         pt = { x: Math.round(vp.width / 2), y: Math.round(vp.height / 2) };
       }
       if (expired()) return failEffect(state, "expired");
+      const beforeOffsets =
+        (deltaX !== 0 || deltaY !== 0) && typeof tab.page.scrollOffsetsAtPoint === "function"
+          ? await tab.page.scrollOffsetsAtPoint(pt.x, pt.y).catch(() => null)
+          : null;
+      if (expired()) return failEffect(state, "expired");
       state.effectStarted = true;
       try {
-        await tab.page.mouseWheel(pt.x, pt.y, deltaX, deltaY);
+        await dispatchWheelWithShadowFallback(tab.page, pt, deltaX, deltaY, beforeOffsets, expired);
         return dispatchedOk(requestId);
       } catch {
         return { kind: "unknown", reason: "lost_channel" };

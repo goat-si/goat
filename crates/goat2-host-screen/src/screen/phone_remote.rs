@@ -399,7 +399,7 @@ fn transport_error(failure: RemotePhoneTransportError, method: RemotePhoneMethod
             "This bot no longer holds the Pool's brain; nothing was sent to the other machine."
         }
         "computer_use_emergency_stopped" => {
-            "Computer use emergency stop is active on this machine; resume it before sending input to another machine's phone. Nothing was sent."
+            "The person's emergency stop is active on this machine; they resume it from the stop banner before input goes to another machine's phone. Nothing was sent."
         }
         "remote_phone_refused" if !failure.sent => {
             "The phone's machine does not let this machine use its phones (a full peer with thread control is needed); nothing was sent."

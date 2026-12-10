@@ -209,6 +209,7 @@
   "desktop.trayBots": "机器人",
   "desktop.trayEscapeUnavailableWayland": "Wayland 上无法使用全局停止快捷键 — 请使用托盘中的停止",
   "desktop.trayMainBot": "主机器人",
+  "desktop.trayMainBotOn": "主机器人 · {machine}",
   "desktop.trayMore": "更多",
   "desktop.trayNeedsYouOne": "需要您处理 {count}",
   "desktop.trayNeedsYouOther": "需要您处理 {count}",

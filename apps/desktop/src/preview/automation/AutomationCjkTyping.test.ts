@@ -58,6 +58,7 @@ function createTypingHarness() {
         tabs.has(id)
           ? {
               send: async (method, params) => {
+                if (method === "DOM.getDocument") return { root: { nodeId: 1 } };
                 sent.push({ method, params });
                 return {};
               },

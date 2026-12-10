@@ -233,6 +233,10 @@ pub fn router(host: Host, lifecycle: Arc<Lifecycle>) -> Router {
         .route("/lifecycle/cua/status", get(cua_status))
         .route("/lifecycle/cua/events", get(cua_events))
         .route("/lifecycle/cua/permissions", get(cua_permissions))
+        .route(
+            "/lifecycle/cua/permissions/request",
+            post(cua_request_permissions),
+        )
         .with_state(App { host, lifecycle })
 }
 
@@ -428,6 +432,16 @@ async fn cua_permissions(State(app): State<App>, headers: HeaderMap) -> Response
         return StatusCode::UNAUTHORIZED.into_response();
     }
     axum::Json(app.host.read_computer_use_permissions().await).into_response()
+}
+
+/// Settings > Computer use Allow (desktop only, this Mac): the helper raises macOS's prompts for
+/// its own missing grants so its switch appears in System Settings. Answers the outcome
+/// (`requested`, `no_helper`, `helper_unreachable` or `unsupported`); granting stays with the person.
+async fn cua_request_permissions(State(app): State<App>, headers: HeaderMap) -> Response {
+    if !authorized(&app, &headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    axum::Json(app.host.request_computer_use_permissions().await).into_response()
 }
 
 /// An idle `/lifecycle/cua/events` stream writes an empty line this often. Node's fetch (undici)
@@ -669,6 +683,7 @@ mod tests {
             (reqwest::Method::GET, "/lifecycle/cua/status"),
             (reqwest::Method::GET, "/lifecycle/cua/events"),
             (reqwest::Method::GET, "/lifecycle/cua/permissions"),
+            (reqwest::Method::POST, "/lifecycle/cua/permissions/request"),
         ] {
             let resp = client
                 .request(method, format!("{base}{path}"))
@@ -688,6 +703,26 @@ mod tests {
         assert_eq!(perms_resp.status(), reqwest::StatusCode::OK);
         let perms_body: goat2_contracts::ComputerUsePermissions = perms_resp.json().await.unwrap();
         assert!(perms_body.checked_at > 0);
+
+        // 1c. POST /lifecycle/cua/permissions/request answers a typed outcome. A test binary runs
+        // outside any .app with no bundled helper, so it never prompts: no_helper on macOS.
+        let request_body: serde_json::Value = client
+            .post(format!("{base}/lifecycle/cua/permissions/request"))
+            .header("Authorization", auth)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        if cfg!(target_os = "macos") {
+            assert_eq!(
+                request_body,
+                json!({"outcome": "no_helper", "standaloneHost": true})
+            );
+        } else {
+            assert_eq!(request_body, json!({"outcome": "unsupported"}));
+        }
 
         // 2. GET /lifecycle/cua/status returns initial CuaActivityState.
         let status_body: CuaActivityState = client

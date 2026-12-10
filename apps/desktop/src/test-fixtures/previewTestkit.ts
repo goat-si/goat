@@ -82,7 +82,9 @@ const makeDebugger = () => ({
   isAttached: () => false,
   attach: mock.fn(),
   detach: mock.fn(),
-  sendCommand: mock.fn(async (_method: string, _params?: unknown): Promise<unknown> => undefined),
+  sendCommand: mock.fn(async (method: string, _params?: unknown): Promise<unknown> =>
+    method === "DOM.getDocument" ? { root: { nodeId: 1 } } : undefined,
+  ),
   on: mock.fn(),
   off: mock.fn(),
 });

@@ -10,6 +10,10 @@ const native = vi.hoisted(() => ({
   allowedRelays: vi.fn(async () => ["wss://relay.example"]),
   evictPenTunnelSessions: vi.fn(async () => 0),
   updateActiveAccountRoomsNetworkState: vi.fn(async () => {}),
+  addNetworkPathListener: vi.fn(() => ({ remove() {} })),
+  networkPathSummary: vi.fn(async (): Promise<string | null> => "wifi"),
+  localTailnet: vi.fn(async (): Promise<boolean | null> => false),
+  forgetRelayWinners: vi.fn(async () => {}),
 }));
 
 const platformHooks = vi.hoisted(() => ({
@@ -89,9 +93,10 @@ vi.mock("../lib/runtime", async () => {
   return { layer: Layer.empty };
 });
 
-import { Wakeups } from "@goat/client-runtime/connection";
+import { Connectivity, Wakeups } from "@goat/client-runtime/connection";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
 import {
   MOBILE_HYBRID_SOCKET_CAP_ENABLED,
@@ -102,6 +107,7 @@ import {
 import { MAX_ACTIVE_MOBILE_SOCKETS, createMobileSocketGovernor } from "./mobile-socket-governor";
 import {
   createMobilePenSocket,
+  layerConnectivity,
   layerWakeups,
   resolvePenSocketGovernor,
 } from "./platform";
@@ -244,6 +250,156 @@ describe("mobile connection platform wakeups and network transitions", () => {
     platformHooks.initialNetworkState = { isConnected: true, type: "WIFI" };
     native.evictPenTunnelSessions.mockReset().mockResolvedValue(0);
     native.updateActiveAccountRoomsNetworkState.mockReset().mockResolvedValue(undefined);
+    native.addNetworkPathListener.mockReset().mockImplementation(() => ({ remove() {} }));
+    native.networkPathSummary.mockReset().mockResolvedValue("wifi");
+    native.localTailnet.mockReset().mockResolvedValue(false);
+    native.forgetRelayWinners.mockReset().mockResolvedValue(undefined);
+  });
+
+  /** The phone sleeps with GOAT in the foreground: the 2 s wake-watch tick sees the wall clock jump 25 s. */
+  async function wakeFromForegroundSleep(): Promise<void> {
+    const dateNowSpy = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 25_000);
+    await vi.advanceTimersByTimeAsync(2_000);
+    dateNowSpy.mockRestore();
+  }
+
+  it("reads the network again on a wake from foreground sleep, so a missed online event does not leave it offline", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-12-10T09:00:00.000Z"));
+      platformHooks.initialNetworkState = { isConnected: false, type: "NONE" };
+      const statuses: Array<string> = [];
+      const fiber = Effect.runFork(
+        Effect.gen(function* () {
+          const connectivity = yield* Connectivity.Connectivity;
+          const wakeups = yield* Wakeups.ConnectionWakeups;
+          yield* Effect.forkChild(Stream.runDrain(wakeups.changes));
+          yield* Stream.runForEach(connectivity.changes, (status) =>
+            Effect.sync(() => {
+              statuses.push(status);
+            }),
+          );
+        }).pipe(Effect.provide(Layer.mergeAll(layerConnectivity, layerWakeups))),
+      );
+      try {
+        await vi.waitFor(() => expect(platformHooks.appStateListeners.size).toBeGreaterThan(0));
+        await vi.advanceTimersByTimeAsync(0);
+        // The network came back while the phone slept, and its event never reached JavaScript.
+        platformHooks.initialNetworkState = { isConnected: true, type: "WIFI" };
+        expect(statuses).toEqual([]);
+
+        await wakeFromForegroundSleep();
+
+        await vi.waitFor(() => expect(statuses).toContain("online"));
+      } finally {
+        await Effect.runPromise(Fiber.interrupt(fiber));
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("re-races direct against relay on a wake from foreground sleep when Tailscale changed meanwhile", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-12-10T10:00:00.000Z"));
+      const received: Array<string> = [];
+      const fiber = Effect.runFork(
+        Effect.gen(function* () {
+          const wakeups = yield* Wakeups.ConnectionWakeups;
+          yield* Stream.runForEach(wakeups.changes, (event) =>
+            Effect.sync(() => {
+              received.push(event);
+            }),
+          );
+        }).pipe(Effect.provide(layerWakeups)),
+      );
+      try {
+        // The re-race starts once the native module loads and seeds the current path (Tailscale off).
+        await vi.waitFor(() => expect(native.localTailnet).toHaveBeenCalled());
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(native.forgetRelayWinners).not.toHaveBeenCalled();
+        expect(received).toEqual([]);
+
+        // Tailscale connected while the phone slept with GOAT in the foreground: no path event arrives.
+        native.localTailnet.mockResolvedValue(true);
+        await wakeFromForegroundSleep();
+        // The re-race debounce (1.5 s) settles.
+        await vi.advanceTimersByTimeAsync(2_000);
+
+        expect(native.forgetRelayWinners).toHaveBeenCalledTimes(1);
+        expect(received).toContain("application-active-long");
+        expect(received).toContain("network-changed");
+      } finally {
+        await Effect.runPromise(Fiber.interrupt(fiber));
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("reads the network again on a return to the foreground when connectivity runs without a wakeups subscriber", async () => {
+    platformHooks.initialNetworkState = { isConnected: false, type: "NONE" };
+    const statuses: Array<string> = [];
+    const fiber = Effect.runFork(
+      Effect.gen(function* () {
+        const connectivity = yield* Connectivity.Connectivity;
+        yield* Stream.runForEach(connectivity.changes, (status) =>
+          Effect.sync(() => {
+            statuses.push(status);
+          }),
+        );
+      }).pipe(Effect.provide(layerConnectivity)),
+    );
+    try {
+      await vi.waitFor(() => expect(platformHooks.appStateListeners.size).toBe(1));
+      platformHooks.initialNetworkState = { isConnected: true, type: "WIFI" };
+      for (const listener of platformHooks.appStateListeners) listener("active");
+      await vi.waitFor(() => expect(statuses).toEqual(["online"]));
+    } finally {
+      await Effect.runPromise(Fiber.interrupt(fiber));
+    }
+  });
+
+  it("reads the path once per re-race and the network once on one wake, however many wakeups subscribers watch", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-12-10T11:00:00.000Z"));
+      platformHooks.initialNetworkState = { isConnected: false, type: "NONE" };
+      const statuses: Array<string> = [];
+      const fiber = Effect.runFork(
+        Effect.gen(function* () {
+          const connectivity = yield* Connectivity.Connectivity;
+          const wakeups = yield* Wakeups.ConnectionWakeups;
+          // Two independent subscribers, like the supervisors of two machines.
+          yield* Effect.forkChild(Stream.runDrain(wakeups.changes));
+          yield* Effect.forkChild(Stream.runDrain(wakeups.changes));
+          yield* Stream.runForEach(connectivity.changes, (status) =>
+            Effect.sync(() => {
+              statuses.push(status);
+            }),
+          );
+        }).pipe(Effect.provide(Layer.mergeAll(layerConnectivity, layerWakeups))),
+      );
+      try {
+        await vi.waitFor(() => expect(native.localTailnet).toHaveBeenCalledTimes(2));
+        await vi.advanceTimersByTimeAsync(5_000);
+        native.localTailnet.mockClear();
+        platformHooks.initialNetworkState = { isConnected: true, type: "WIFI" };
+
+        await wakeFromForegroundSleep();
+        // The second subscriber's wake-watch tick may land on the next interval.
+        await vi.advanceTimersByTimeAsync(2_000);
+
+        // One path read per re-race (two subscribers, two re-races), not one per re-race per subscriber.
+        expect(native.localTailnet).toHaveBeenCalledTimes(2);
+        expect(statuses).toEqual(["online"]);
+      } finally {
+        await Effect.runPromise(Fiber.interrupt(fiber));
+      }
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("emits network-changed, retires tunnels, and updates account room state on WIFI -> offline -> WIFI", async () => {

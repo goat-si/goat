@@ -1284,6 +1284,8 @@ async fn locked_admission<'a>(
             Command::FleetUpdateCheck { .. }
             | Command::IdentityRead { .. }
             | Command::IdentitySet { .. }
+            // Commits through the Pool record's leader (a quorum round trip): never under the command lock.
+            | Command::PoolPrimarySet { .. }
             // Reads Tailscale, Pen (up to 5 s) and probes devices (1.5 s each): never under the command lock.
             | Command::TailnetPeersList { .. }
             // A code join waits on another machine and its person (up to 10 minutes): never under the command lock.
@@ -1341,6 +1343,9 @@ async fn locked_admission<'a>(
             | Command::WatchThreadPullRequest { .. }
             | Command::RunStorageCleanup { .. }
             | Command::RespondWorktreeCleanupPreview { .. }
+            // Downloads and verifies the pinned driver (up to minutes on a slow link); the install
+            // runs one at a time on its own lock, never under the command lock.
+            | Command::ComputerUseInstallDriver { .. }
             // Pen 2 remote machine open/interest may dial a remote peer: never under the command lock.
             | Command::OpenMachine { .. }
             | Command::RetryMachine { .. }
@@ -1725,6 +1730,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::RevokeComputerUseApp { .. }
         | Command::StopComputerUse { .. }
         | Command::ResumeComputerUse { .. }
+        | Command::ComputerUseInstallDriver { .. }
         | Command::CreateAttachmentUploadUrl { .. }
         | Command::CreatePhoneInvite { .. }
         | Command::GetThreadWorkspaceStatus { .. }
@@ -1980,6 +1986,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::TailnetPeersList { .. }
         | Command::IdentityRead { .. }
         | Command::IdentitySet { .. }
+        | Command::PoolPrimarySet { .. }
         | Command::FleetUpdateCheck { .. }
         | Command::FleetUpdateApply { .. }
         | Command::OpencodexSync { .. }
@@ -2717,6 +2724,7 @@ impl WsHost for Host {
             git_text_generation: crate::git_text::ready(self),
             folders_not_responding: crate::core::folders_not_responding(),
             pool_main: crate::bot::pool_view::for_clients(self),
+            pool_brain: crate::bot::pool_view::brain_for_clients(self),
         })
     }
 

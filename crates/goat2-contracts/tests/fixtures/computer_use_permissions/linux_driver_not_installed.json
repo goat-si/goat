@@ -1,0 +1,22 @@
+{
+  "platform": "linux",
+  "state": "driver_unavailable",
+  "accessibility": "unknown",
+  "screenRecording": "unknown",
+  "nextStep": "The computer use driver is not installed on this host yet. Select Install driver in Settings > Computer use (or run `goat2 computer-use install-driver` on this host), then check again. Installing it does not turn computer use on.",
+  "panes": {
+    "accessibility": { "url": "about:blank", "name": "Desktop Accessibility" },
+    "screenRecording": { "url": "about:blank", "name": "Screen Capture" }
+  },
+  "checkedAt": 1764560400000,
+  "enabled": true,
+  "driverState": "not_installed",
+  "linuxSession": {
+    "displayServer": "x11",
+    "session": "ready",
+    "atspi": "ready",
+    "capture": "ready",
+    "input": "limited",
+    "uinputWritable": false
+  }
+}

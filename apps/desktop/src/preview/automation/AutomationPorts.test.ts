@@ -550,3 +550,377 @@ test("I2 fix-forward: destroy ends every live lease", async () => {
   h.ports.destroy();
   assert.equal(h.listenerCount(), 0);
 });
+
+test("B029/B031: immediate_query_selector_after_open_tab_succeeds_without_observe", async () => {
+  const { createAutomationPorts } = await import("./AutomationPorts.ts");
+  const { newAutomationEpoch } = await import("./AutomationPort.ts");
+  const { createAutomationDomHelpers } = await import("./AutomationDomHelpers.ts");
+  const EPOCH = newAutomationEpoch();
+  let getDocCalls = 0;
+  let queryCalls = 0;
+
+  // 1. openAgentTab verifies DOM.getDocument({ depth: 0 }) readiness before resolving
+  const states = new Map<string, DesktopPreviewTabState>();
+  const subs = new Set<(id: string, state: DesktopPreviewTabState) => void>();
+  const ports = createAutomationPorts({
+    epoch: EPOCH,
+    newTabId: () => "t-b029",
+    renderer: {
+      open({ threadKey, tabId, url }) {
+        const runtimeTabId = runtimeTabIdFor(threadKey, tabId)!;
+        queueMicrotask(() => {
+          const st: DesktopPreviewTabState = {
+            tabId: runtimeTabId,
+            webContentsId: 901,
+            navStatus: { kind: "Success", url, title: "Ready" },
+            canGoBack: false,
+            canGoForward: false,
+            zoomFactor: 1,
+            pictureInPicture: false,
+            colorScheme: "system",
+            audioMuted: false,
+            audible: false,
+            controller: "none",
+            capturing: false,
+            updatedAt: "2026-12-10T00:00:00.000Z",
+          };
+          states.set(runtimeTabId, st);
+          for (const listener of subs) listener(runtimeTabId, st);
+        });
+        return true;
+      },
+      close: () => true,
+    },
+    tabs: {
+      state: (id) => states.get(id) ?? null,
+      subscribe: (listener) => {
+        subs.add(listener);
+        return () => subs.delete(listener);
+      },
+      navigate: async () => undefined,
+      goBack: async () => undefined,
+      goForward: async () => undefined,
+      observeSources: async () => "unavailable",
+      cdp: async () => ({
+        devtoolsOpen: () => false,
+        onEvent: () => () => undefined,
+        onDetach: () => () => undefined,
+        send: async (method) => {
+          if (method === "DOM.getDocument") {
+            getDocCalls += 1;
+            if (getDocCalls === 1) throw new Error("Document is not available");
+            return { root: { nodeId: 1 } };
+          }
+          return {};
+        },
+      }),
+    },
+  });
+  const port = ports.portFor(THREAD);
+  const opened = await port.openAgentTab({ requestId: `${EPOCH}.b029:90`, url: "https://example.com/" });
+  assert.equal("kind" in opened, false, "openAgentTab must recover after transient DOM.getDocument error");
+  assert.ok(getDocCalls >= 2, `expected openAgentTab to verify DOM.getDocument readiness (>=2 calls), got ${getDocCalls}`);
+  ports.destroy();
+
+  // 2. AutomationDomHelpers.querySelector retries once on transient document-not-ready error, never on syntax error
+  let transientAttempts = 0;
+  const helpers = createAutomationDomHelpers(async () => ({
+    isDestroyed: () => false,
+    isDevToolsOpened: () => false,
+    send: async (method, params) => {
+      if (method === "DOM.getDocument") {
+        transientAttempts += 1;
+        if (transientAttempts === 1) throw new Error("Cannot find context with specified id");
+        return { root: { nodeId: 5 } };
+      }
+      if (method === "DOM.querySelector") {
+        queryCalls += 1;
+        if (params?.["selector"] === "[[invalid") throw new Error("DOM.querySelector: '[[invalid' is not a valid selector.");
+        return { nodeId: 12 };
+      }
+      if (method === "DOM.describeNode") return { node: { backendNodeId: 77 } };
+      return {};
+    },
+  }));
+
+  const found = await helpers.querySelector("tab-1", "#submit");
+  assert.deepEqual(found, { backendNodeId: 77 });
+  assert.equal(transientAttempts, 2);
+
+  queryCalls = 0;
+  const badSyntax = await helpers.querySelector("tab-1", "[[invalid");
+  assert.equal(badSyntax, "unavailable");
+  assert.equal(queryCalls, 1, "invalid CSS selector must not retry");
+
+  // 3. Non-transient non-selector CDP error must NOT retry
+  let internalAttempts = 0;
+  const strictHelpers = createAutomationDomHelpers(async () => ({
+    isDestroyed: () => false,
+    isDevToolsOpened: () => false,
+    send: async (method) => {
+      if (method === "DOM.getDocument") {
+        internalAttempts += 1;
+        throw new Error("Internal protocol error: invalid state");
+      }
+      return {};
+    },
+  }));
+  const internalRes = await strictHelpers.querySelector("tab-1", "#submit");
+  assert.equal(internalRes, "unavailable");
+  assert.equal(internalAttempts, 1, "non-transient non-selector error must not retry");
+});
+
+test("B029/B031 review regressions: hung CDP or missing DOM root is bounded and returns unknown lost_channel", async () => {
+  const { createAutomationPorts } = await import("./AutomationPorts.ts");
+  const { newAutomationEpoch } = await import("./AutomationPort.ts");
+  const EPOCH = newAutomationEpoch();
+
+  const runReadinessCase = async (cdpImpl: () => Promise<never> | Promise<{
+    send: (method: string, params: Record<string, unknown>) => Promise<unknown>;
+    onEvent: () => () => void;
+    onDetach: () => () => void;
+    devtoolsOpen: () => boolean;
+  }>) => {
+    const states = new Map<string, DesktopPreviewTabState>();
+    const subs = new Set<(id: string, state: DesktopPreviewTabState) => void>();
+    const ports = createAutomationPorts({
+      epoch: EPOCH,
+      newTabId: () => "t-bound",
+      openWaitMs: 500,
+      openCommitWaitMs: 60,
+      renderer: {
+        open({ threadKey, tabId, url }) {
+          const runtimeTabId = runtimeTabIdFor(threadKey, tabId)!;
+          queueMicrotask(() => {
+            const st: DesktopPreviewTabState = {
+              tabId: runtimeTabId,
+              webContentsId: 902,
+              navStatus: { kind: "Success", url, title: "Loaded" },
+              canGoBack: false,
+              canGoForward: false,
+              zoomFactor: 1,
+              pictureInPicture: false,
+              colorScheme: "system",
+              audioMuted: false,
+              audible: false,
+              controller: "none",
+              capturing: false,
+              updatedAt: "2026-12-10T00:00:00.000Z",
+            };
+            states.set(runtimeTabId, st);
+            for (const listener of subs) listener(runtimeTabId, st);
+          });
+          return true;
+        },
+        close: () => true,
+      },
+      tabs: {
+        state: (id) => states.get(id) ?? null,
+        subscribe: (listener) => {
+          subs.add(listener);
+          return () => subs.delete(listener);
+        },
+        navigate: async () => undefined,
+        goBack: async () => undefined,
+        goForward: async () => undefined,
+        observeSources: async () => "unavailable",
+        cdp: cdpImpl,
+      },
+    });
+    const t0 = Date.now();
+    const res = await ports.portFor(THREAD).openAgentTab({ requestId: `${EPOCH}.b029:91`, url: "https://example.com/" });
+    const elapsed = Date.now() - t0;
+    ports.destroy();
+    return { res, elapsed };
+  };
+
+  // Case A: hung tabs.cdp() is strictly bounded by budget and returns unknown lost_channel
+  const hungCdp = await runReadinessCase(() => new Promise<never>(() => undefined));
+  assert.ok("kind" in hungCdp.res && hungCdp.res.kind === "unknown" && hungCdp.res.reason === "lost_channel");
+  assert.ok(hungCdp.elapsed < 400, `hung tabs.cdp must be bounded by readyBudget, took ${hungCdp.elapsed}ms`);
+
+  // Case B: hung DOM.getDocument is strictly bounded by budget and returns unknown lost_channel
+  const hungSend = await runReadinessCase(async () => ({
+    devtoolsOpen: () => false,
+    onEvent: () => () => undefined,
+    onDetach: () => () => undefined,
+    send: () => new Promise<never>(() => undefined),
+  }));
+  assert.ok("kind" in hungSend.res && hungSend.res.kind === "unknown" && hungSend.res.reason === "lost_channel");
+  assert.ok(hungSend.elapsed < 400, `hung DOM.getDocument must be bounded by readyBudget, took ${hungSend.elapsed}ms`);
+
+  // Case C: missing root ({ root: undefined }) times out cleanly and returns unknown lost_channel
+  const missingRoot = await runReadinessCase(async () => ({
+    devtoolsOpen: () => false,
+    onEvent: () => () => undefined,
+    onDetach: () => () => undefined,
+    send: async () => ({ root: undefined }),
+  }));
+  assert.ok("kind" in missingRoot.res && missingRoot.res.kind === "unknown" && missingRoot.res.reason === "lost_channel");
+  assert.ok(missingRoot.elapsed < 400, `missing DOM root must be bounded by readyBudget, took ${missingRoot.elapsed}ms`);
+
+  // Case D: empty {} doc, cdp=null, cdp="unavailable", and cdp="devtools_open" ALL fail closed (never return ready ref)
+  for (const unverified of [
+    async () => ({ devtoolsOpen: () => false, onEvent: () => () => undefined, onDetach: () => () => undefined, send: async () => ({}) }),
+    async () => null as never,
+    async () => "unavailable" as never,
+    async () => "devtools_open" as never,
+  ]) {
+    const out = await runReadinessCase(unverified);
+    assert.ok("kind" in out.res && out.res.kind === "unknown" && out.res.reason === "lost_channel");
+  }
+
+  // Case E: profile open ledger stays pending until profile landing + DOM readiness finish;
+  // replay after readiness failure NEVER returns a blank tab and NEVER opens a duplicate tab.
+  const { GOAT2_BROWSER_PARTITION } = await import("../previewContracts.ts");
+  const states = new Map<string, DesktopPreviewTabState>();
+  const subs = new Set<(id: string, state: DesktopPreviewTabState) => void>();
+  let openCalls = 0;
+  let closeCalls = 0;
+  let navigateCalls = 0;
+  const profilePorts = createAutomationPorts({
+    epoch: EPOCH,
+    newTabId: () => `t-prof-${openCalls}`,
+    openWaitMs: 500,
+    openCommitWaitMs: 50,
+    renderer: {
+      open({ threadKey, tabId, url }) {
+        openCalls += 1;
+        const runtimeTabId = runtimeTabIdFor(threadKey, tabId)!;
+        queueMicrotask(() => {
+          const st: DesktopPreviewTabState = {
+            tabId: runtimeTabId,
+            webContentsId: 950 + openCalls,
+            navStatus: { kind: "Success", url, title: "" },
+            canGoBack: false,
+            canGoForward: false,
+            zoomFactor: 1,
+            pictureInPicture: false,
+            colorScheme: "system",
+            audioMuted: false,
+            audible: false,
+            controller: "none",
+            capturing: false,
+            updatedAt: "2026-12-10T00:00:00.000Z",
+          };
+          states.set(runtimeTabId, st);
+          for (const l of subs) l(runtimeTabId, st);
+        });
+        return true;
+      },
+      close: () => {
+        closeCalls += 1;
+        return true;
+      },
+    },
+    tabs: {
+      state: (id) => states.get(id) ?? null,
+      subscribe: (l) => (subs.add(l), () => subs.delete(l)),
+      navigate: async () => {
+        navigateCalls += 1;
+      },
+      goBack: async () => undefined,
+      goForward: async () => undefined,
+      observeSources: async () => "unavailable",
+      guestPartition: () => GOAT2_BROWSER_PARTITION,
+      hasPartition: () => true,
+      cdp: async () => ({
+        devtoolsOpen: () => false,
+        onEvent: () => () => undefined,
+        onDetach: () => () => undefined,
+        send: async () => ({ root: undefined }),
+      }),
+    },
+  });
+  const profPort = profilePorts.portFor(THREAD);
+  const firstOpen = await profPort.openAgentTab({
+    requestId: `${EPOCH}.b029:95`,
+    url: "https://example.com/profile-page",
+    profile: { profileId: "default" },
+  });
+  assert.ok("kind" in firstOpen && firstOpen.kind === "unknown" && firstOpen.reason === "lost_channel");
+  assert.equal(navigateCalls, 1, "profile open must validate partition and navigate before DOM readiness check");
+  assert.equal(closeCalls, 1, "unready tab must be closed rather than leaked");
+  const replayOpen = await profPort.openAgentTab({
+    requestId: `${EPOCH}.b029:95`,
+    url: "https://example.com/profile-page",
+    profile: { profileId: "default" },
+  });
+  assert.ok("kind" in replayOpen && replayOpen.kind === "unknown", "replay after readiness failure must not falsely succeed with blank/unready tab");
+  assert.equal(openCalls, 1, "replay must not open a duplicate tab");
+  profilePorts.destroy();
+
+  // Case F: disposing/destroying the port while a profile open waits on initial commit must abort BEFORE
+  // landAgentTabInProfile — ZERO external tabs.navigate calls may fire after cancellation.
+  const cancelStates = new Map<string, DesktopPreviewTabState>();
+  const cancelSubs = new Set<(id: string, state: DesktopPreviewTabState) => void>();
+  let cancelNavCalls = 0;
+  let cancelCloseCalls = 0;
+  const cancelPorts = createAutomationPorts({
+    epoch: EPOCH,
+    newTabId: () => "t-cancel-prof",
+    openWaitMs: 500,
+    openCommitWaitMs: 500,
+    renderer: {
+      open({ threadKey, tabId, url }) {
+        const runtimeTabId = runtimeTabIdFor(threadKey, tabId)!;
+        queueMicrotask(() => {
+          const st: DesktopPreviewTabState = {
+            tabId: runtimeTabId,
+            webContentsId: 960,
+            // Stay Loading so finalizeAgentTabOpen pauses on pendingInitialCommits.
+            navStatus: { kind: "Loading", url, title: "" },
+            canGoBack: false,
+            canGoForward: false,
+            zoomFactor: 1,
+            pictureInPicture: false,
+            colorScheme: "system",
+            audioMuted: false,
+            audible: false,
+            controller: "none",
+            capturing: false,
+            updatedAt: "2026-12-10T00:00:00.000Z",
+          };
+          cancelStates.set(runtimeTabId, st);
+          for (const l of cancelSubs) l(runtimeTabId, st);
+        });
+        return true;
+      },
+      close: () => {
+        cancelCloseCalls += 1;
+        return true;
+      },
+    },
+    tabs: {
+      state: (id) => cancelStates.get(id) ?? null,
+      subscribe: (l) => (cancelSubs.add(l), () => cancelSubs.delete(l)),
+      navigate: async () => {
+        cancelNavCalls += 1;
+      },
+      goBack: async () => undefined,
+      goForward: async () => undefined,
+      observeSources: async () => "unavailable",
+      guestPartition: () => GOAT2_BROWSER_PARTITION,
+      hasPartition: () => true,
+      cdp: async () => ({
+        devtoolsOpen: () => false,
+        onEvent: () => () => undefined,
+        onDetach: () => () => undefined,
+        send: async (method) => (method === "DOM.getDocument" ? { root: { nodeId: 1 } } : {}),
+      }),
+    },
+  });
+  const cancelPort = cancelPorts.portFor(THREAD);
+  const openingCancel = cancelPort.openAgentTab({
+    requestId: `${EPOCH}.b029:96`,
+    url: "https://example.com/must-not-navigate",
+    profile: { profileId: "default" },
+  });
+  await flush();
+  cancelPort.dispose();
+  const cancelledRes = await openingCancel;
+  assert.ok("kind" in cancelledRes && cancelledRes.kind === "unknown" && cancelledRes.reason === "lost_channel");
+  assert.equal(cancelNavCalls, 0, "disposed profile open must NEVER dispatch tabs.navigate");
+  assert.equal(cancelCloseCalls, 1, "disposed profile open must close the unready about:blank tab");
+  cancelPorts.destroy();
+});

@@ -22,7 +22,7 @@ export type ThreadCommandType =
   | "remove_worktree" | "get_thread_workspace_status" | "restore_thread_workspace" | "run_storage_cleanup"
   | "create_phone_invite" | "answer_phone_pairing" | "create_attachment_upload_url" | "list_computer_use_apps"
   | "list_desktop_apps" | "revoke_computer_use_app" | "device_settings" | "list_bots" | "fleet_routing"
-  | "computer_use_permissions" | "live_view_take_control" | "live_view_release_control" | "cancel_phone_invite"
+  | "computer_use_permissions" | "computer_use_install_driver" | "live_view_take_control" | "live_view_release_control" | "cancel_phone_invite"
   | "remove_phones" | "browse_directory" | "open_machine" | "set_machine_interest" | "set_machine_enabled"
   | "retry_machine" | "terminal_open_tui" | "terminal_list" | "terminal_close" | "terminal_clear" | "terminal_restart"
   | "list_refs" | "search_threads" | "locate_thread" | "send_input" | "resolve_request" | "work_stall_stop"
@@ -190,6 +190,15 @@ export abstract class FakeHostThreadCommands extends FakeHostStartCommands {
           return this.ok({ computerUsePermissions: this.computerUsePermissionsFixture });
         }
         return this.fail("not_available", "Computer use permissions are not available in this demo.");
+      case "computer_use_install_driver": {
+        // The demo installs at once where its permissions fixture offers the install.
+        const fixture = this.computerUsePermissionsFixture;
+        if (fixture === null || fixture.driverState !== "not_installed") {
+          return this.fail("not_available", "Installing the computer use driver is not available in this demo.");
+        }
+        this.computerUsePermissionsFixture = { ...fixture, driverState: "installed", nextStep: null };
+        return this.ok({ computerUseDriverInstall: { driverVersion: "0.73.1-goat.9", source: "installed" } });
+      }
       case "live_view_take_control":
       case "live_view_release_control":
         return this.fail("not_available", "Live view control is not available in this demo.");

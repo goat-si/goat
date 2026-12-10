@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it, mock } from "node:test";
 import { createManagedPopupRegistry, type ManagedPopupTabRecord } from "../PopupLifecycle.ts";
 import { createAutomationPorts, runtimeTabIdFor } from "./AutomationPorts.ts";
+import { readyCdpStub } from "./testing/automationPorts.test.harness.ts";
 import { createTabStore } from "../TabLife.ts";
 import { makeTestPort } from "../../test-fixtures/previewTestkit.ts";
 import type { AgentTabRef, AgentTabSummary, AutomationPort } from "./AutomationPort.ts";
@@ -88,7 +89,7 @@ describe("B-P1-2: AutomationPopupBridge + ManagedPopupRegistry wiring", () => {
         goBack: async () => undefined,
         goForward: async () => undefined,
         observeSources: async () => "unavailable",
-        cdp: async () => "unavailable",
+        cdp: async () => readyCdpStub(),
         listPopups: (openerTabId) => registry.listPopups(openerTabId),
         getPopup: (popupTabId) => registry.getPopup(popupTabId),
         adoptPopup: (popupTabId) => {
@@ -223,6 +224,7 @@ describe("B-P1-2: AutomationPopupBridge + ManagedPopupRegistry wiring", () => {
     const cdpSession = {
       devtoolsOpen: () => false,
       send: mock.fn(async (method: string) => {
+        if (method === "DOM.getDocument") return { root: { nodeId: 1 } };
         cdpCommands.push(method);
         if (method === "Emulation.setFocusEmulationEnabled" && !focusEmulationResolved) {
           await new Promise<void>((resolve) => {

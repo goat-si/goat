@@ -1559,7 +1559,9 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         } => PhoneFramePolicy::LocalUiOnly,
         ClientFrame::RescanGlobalSkills { .. }
         | ClientFrame::ImportFromDev { .. }
-        | ClientFrame::DismissDevImportOffer { .. } => PhoneFramePolicy::Scope("settings:write"),
+        | ClientFrame::DismissDevImportOffer { .. }
+        // The Pool's primary computer is an owner setting of the Pool (W2-Pool Step 3).
+        | ClientFrame::PoolPrimarySet { .. } => PhoneFramePolicy::Scope("settings:write"),
 
         // Add project (lane RP): on the phone's own host as before; on another machine of the fleet
         // (`machine: Some(_)`) desktop-only, as a phone reaches every machine itself (1-hop) and never
@@ -1770,6 +1772,8 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::ForgetMachine { .. }
         | ClientFrame::TrustMachine { .. }
         | ClientFrame::RevokeComputerUseApp { .. }
+        // Installing the computer use driver is a Settings step at a desktop, here or for another machine.
+        | ClientFrame::ComputerUseInstallDriver { .. }
         | ClientFrame::ResumeComputerUse { .. }
         // - Host-local memory subsystem maintenance
         | ClientFrame::MemorySyncNow { .. }

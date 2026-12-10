@@ -8,6 +8,7 @@ import { DeviceSettingsScreen, V1Boundary, type V1DeviceSettingsTarget } from "@
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import { useWebT } from "../i18n/index.ts";
 import { DevicesSection } from "./DevicesSection.tsx";
+import { PhoneUseSetupDialog } from "./setup/PhoneUseSetupDialog.tsx";
 import { SETTINGS_DEVICES_PATH } from "./SettingsMode.tsx";
 import { useSettingsMachineScope, type ResolvedSettingsMachineScope } from "./settingsScope.tsx";
 import { useSettingsV1Location } from "./useSettingsV1Location.ts";
@@ -40,6 +41,22 @@ const PAIRED_UNAVAILABLE_STYLE: CSSProperties = {
   padding: 16,
 };
 
+const TOP_BUTTON_STYLE: CSSProperties = {
+  display: "inline-flex",
+  alignItems: "center",
+  justifyContent: "center",
+  minHeight: 32,
+  padding: "5px 12px",
+  borderRadius: 8,
+  border: "1px solid var(--goat2-input-border, #DFDFDF)",
+  backgroundColor: "var(--goat2-surface, #FFFFFF)",
+  color: "var(--goat2-ink, #0D0D0D)",
+  fontFamily: '"SF Pro", system-ui, sans-serif',
+  fontSize: 12,
+  fontWeight: 500,
+  cursor: "pointer",
+};
+
 /** The machine the page edits for the scope selector's choice (no scope context = this machine). */
 export function deviceSettingsTarget(scope: ResolvedSettingsMachineScope | null): V1DeviceSettingsTarget {
   if (scope === null) return { kind: "local" };
@@ -69,7 +86,9 @@ export function DevicesSettingsMain({ onOpenFleetControlCenter }: { readonly onO
   const client = useOptionalHostClient();
   const target = deviceSettingsTarget(useSettingsMachineScope()?.scope ?? null);
   const projectTitles = useProjectTitles();
+  const [phoneSetupOpen, setPhoneSetupOpen] = useState(false);
   useSettingsV1Location(SETTINGS_DEVICES_PATH);
+  const canSetUpPhone = client !== null && target.kind === "local";
   const pairedDevicesSlot =
     client && target.kind === "local" ? (
       <section
@@ -92,39 +111,31 @@ export function DevicesSettingsMain({ onOpenFleetControlCenter }: { readonly onO
       data-settings-page="devices"
       style={{ backgroundColor: "var(--background)", display: "flex", flex: "1 1 0%", flexDirection: "column", minHeight: 0, minWidth: 0, height: "100%" }}
     >
-      {onOpenFleetControlCenter ? (
+      {onOpenFleetControlCenter || canSetUpPhone ? (
         <div
           style={{
             display: "flex",
             alignItems: "center",
             justifyContent: "flex-end",
+            gap: 8,
             padding: "12px 24px 0",
             flexShrink: 0,
           }}
         >
-          <button
-            type="button"
-            data-open-fleet-control-center=""
-            onClick={onOpenFleetControlCenter}
-            style={{
-              display: "inline-flex",
-              alignItems: "center",
-              justifyContent: "center",
-              minHeight: 32,
-              padding: "5px 12px",
-              borderRadius: 8,
-              border: "1px solid var(--goat2-input-border, #DFDFDF)",
-              backgroundColor: "var(--goat2-surface, #FFFFFF)",
-              color: "var(--goat2-ink, #0D0D0D)",
-              fontFamily: '"SF Pro", system-ui, sans-serif',
-              fontSize: 12,
-              fontWeight: 500,
-              cursor: "pointer",
-            }}
-          >
-            {webT("fleet.openControlCenter")}
-          </button>
+          {canSetUpPhone ? (
+            <button type="button" data-open-phone-setup="" onClick={() => setPhoneSetupOpen(true)} style={TOP_BUTTON_STYLE}>
+              {webT("settings.devices.phoneSetup.open")}
+            </button>
+          ) : null}
+          {onOpenFleetControlCenter ? (
+            <button type="button" data-open-fleet-control-center="" onClick={onOpenFleetControlCenter} style={TOP_BUTTON_STYLE}>
+              {webT("fleet.openControlCenter")}
+            </button>
+          ) : null}
         </div>
+      ) : null}
+      {client && canSetUpPhone ? (
+        <PhoneUseSetupDialog open={phoneSetupOpen} onClose={() => setPhoneSetupOpen(false)} client={client} />
       ) : null}
       <Suspense fallback={null}>
         <DeviceSettingsScreen target={target} projectTitles={projectTitles} afterDevicesSlot={pairedDevicesSlot} />

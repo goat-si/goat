@@ -1,6 +1,6 @@
 // P5-U: v1's find UI over GOAT 2's paged projection. Text extraction follows
 // apps/server/src/orchestration-v2/ThreadFind.ts:80-147 @ 916b5ccc1b2.
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useRenderPhase } from "../../../../lib/renderPhase.ts";
 import type { OrchestrationV2ProjectedTurnItem } from "@goat/contracts";
 import type { InlineSkill } from "../composer/inlineSkills.ts";
@@ -49,9 +49,12 @@ export function ThreadFind({ enabled, threadKey, historyThreadId = null, items, 
   const [selected, setSelected] = useState<{ entryId: string; occurrence: number } | null>(null);
   const lastAttempt = useRef<number | null>(null);
   const [navigationId, setNavigationId] = useState(0);
-  useEffect(() => { setSelected(null); }, [stored.focusRequestId, threadKey]);
+  // A new focus request or another thread drops the selected match, in the render that sees it.
+  const selectionScope = `${stored.focusRequestId}\0${threadKey}`;
+  const [selectedScope, setSelectedScope] = useState(selectionScope);
+  if (selectedScope !== selectionScope) { setSelectedScope(selectionScope); setSelected(null); }
   useEffect(() => { if (!open) lastAttempt.current = null; }, [open]);
-  const matches = useMemo(() => findProjectedMatches(items, query, cwd, skills), [items, query, cwd, skills]);
+  const matches = findProjectedMatches(items, query, cwd, skills);
   // lastAttempt is set by the load effect below and read on every render, as before this component compiled.
   const failed = useRenderPhase(() => Boolean(pageError) && lastAttempt.current === stored.requestId);
   useEffect(() => { if (open && query.trim() && hasOlder && !loading && connected && !failed) { lastAttempt.current = stored.requestId; onLoadOlder(); } }, [open, query, hasOlder, loading, connected, onLoadOlder, failed, stored.requestId]);

@@ -548,6 +548,7 @@ impl CuaAppEngine {
         if self.desk.take_revoke_all() {
             inner.approvals.drop_cached_allows();
             inner.leases.release_all();
+            inner.foreground_window_leases.clear();
             let all_keys: Vec<(ThreadId, String)> = inner.bound.keys().cloned().collect();
             for (thread, target_id) in all_keys {
                 inner.drop_bound_target(&thread, &target_id, "permission_denied");
@@ -570,6 +571,9 @@ impl CuaAppEngine {
         for (thread, revoked) in self.desk.take_revocations() {
             inner.approvals.revoke(&thread, &revoked);
             inner.leases.release_app(&thread, &revoked);
+            inner
+                .foreground_window_leases
+                .retain(|(t, _, _)| t != &thread);
             self.live_control_state.revoke_app(Some(&thread), &revoked);
             let revoked_key = app_key(&revoked);
             inner.drop_revoked_app_targets(&thread, &revoked_key, "permission_denied");

@@ -62,6 +62,7 @@ test("human_take_control / human_input / human_release_control: exclusive lease,
       },
       cdp: async () => ({
         send: async (method, params) => {
+          if (method === "DOM.getDocument") return { root: { nodeId: 1 } };
           cdpCalls.push({ method, ...(params ? { params } : {}) });
           if (method === "Page.getLayoutMetrics") {
             return { cssVisualViewport: { clientWidth: 1280, clientHeight: 800 } };
@@ -354,6 +355,7 @@ test("R2-P1-1: end-to-end GuestInput + TabStore absorbs async remote CDP echoes 
       goForward: async () => undefined,
       cdp: async () => ({
         send: async (method, params) => {
+          if (method === "DOM.getDocument") return { root: { nodeId: 1 } };
           if (method === "Page.getLayoutMetrics") {
             return { cssVisualViewport: { clientWidth: 1024, clientHeight: 768 } };
           }

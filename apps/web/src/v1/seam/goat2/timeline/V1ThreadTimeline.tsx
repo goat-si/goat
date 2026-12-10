@@ -213,7 +213,8 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
   const mainComposer = useMainComposer(threadId);
   const attachComposerReplyTarget = useComposerReplyTarget(composerFormRef, composerHandleRef);
   // Whether a composer handle is mounted is read on every render, as before this component compiled.
-  const hasActiveComposer = useRenderPhase(() => composerHandleRef.current !== null);
+  // The handle ref is built from this subscribed composer, so whether one is active follows the same store.
+  const hasActiveComposer = mainComposer !== null;
   const [uiState, setUiState] = useState<{
     readonly threadId: string;
     readonly expandedImage: ExpandedImagePreview | null;
@@ -266,19 +267,18 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
     return attachComposerReplyTarget(form);
   }, [attachComposerReplyTarget, composerHandleRef, hasActiveComposer, threadId]);
 
-  const handleCiteAssistantText = useCallback(
-    (citation: AssistantCitation): boolean => {
-      return composerHandleRef.current?.replyToResponse(citation) ?? false;
-    },
-    [composerHandleRef],
-  );
+  const handleCiteAssistantText = (citation: AssistantCitation): boolean =>
+    composerHandleRef.current?.replyToResponse(citation) ?? false;
 
-  // Close the fork popover, edit-from-here popover, and rollback dialog when switching threads.
-  useEffect(() => {
+  // Close the fork popover, edit-from-here popover, and rollback dialog when switching threads (in the render that sees
+  // the new thread, so the old thread's popover never paints over it).
+  const [menusThreadId, setMenusThreadId] = useState(threadId);
+  if (menusThreadId !== threadId) {
+    setMenusThreadId(threadId);
     setForkMenu(null);
     setEditFromHereMenu(null);
     setRollbackDialog(null);
-  }, [threadId]);
+  }
 
   // The expanded inspector & workspace file actions read/write through this host (get_turn_item, workspace_write_file).
   // Optional: a timeline rendered without a host (browser tests) has none, and its inspector says not connected.
@@ -357,8 +357,7 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
   const remoteCheckpoints = useRemoteCheckpointControls(client, isRemoteThread, card?.machine != null);
   // v1 ChatView.tsx:3481 / useChatTerminalActions.ts:308-315: run fenced shell blocks in a drawer terminal.
   const canRunShell = onRunShellCommand !== undefined || (client !== null && Boolean(cwd) && !stopped);
-  const runShellCommand = useCallback(
-    (command: string) => {
+  const runShellCommand = (command: string) => {
       if (onRunShellCommand) return onRunShellCommand(command);
       if (!client || !cwd) return;
       setProjectScriptRunError(threadId, null);
@@ -373,9 +372,7 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
           toastManager.add({ type: "error", title: webT("timeline.toast.runCommandFailed"), description: error });
         }
       });
-    },
-    [client, cwd, onRunShellCommand, threadId, webT],
-  );
+  };
 
   // Lines project once per new line, decoding only the items it changed (DecodeCache); a streamed delta decodes only the streaming items.
   const [decodeCache] = useState(createDecodeCache);
@@ -459,7 +456,7 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
   const historyToolDecorations = useRenderPhase(() => historyProjection.decorations(composed, inherited, toolRowDecorations, threadId));
   // Logs each undecodable item once; new items only arrive with a new projection.
   reportUndecodableItems(threadId, projected.undecodable);
-  const threadRef = useMemo(() => scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadId)), [threadId]);
+  const threadRef = scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadId));
   const threadKey = scopedThreadKey(threadRef);
 
   // ratchet-allow manual-memo-hooks -- prevents O(M) context re-render storm across timeline rows on every streaming token delta
@@ -513,10 +510,7 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
     (isGitRepoProp === false || (hostCheckpoints.loaded && checkpointLoadError === null));
 
   // Wire turn diff summaries (aligned strictly with authoritative host turn numbers) and click-to-open Diff surface.
-  const turnDiffSummaries = useMemo(
-    () => deriveTurnDiffSummaries(projectedLines.visibleTurnItems, projectedLines.runs, cwd, hostCheckpoints.turns),
-    [projectedLines.visibleTurnItems, projectedLines.runs, cwd, hostCheckpoints.turns],
-  );
+  const turnDiffSummaries = deriveTurnDiffSummaries(projectedLines.visibleTurnItems, projectedLines.runs, cwd, hostCheckpoints.turns);
   const timelineTurnDiffSummaries = qualifyForkDiffSummaries(toTimelineTurnDiffSummaries(turnDiffSummaries), composed, childProjection, threadId);
 
   const readyHostTurns = hostCheckpoints.turns.filter((t) => t.status === "ready");

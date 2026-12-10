@@ -76,6 +76,8 @@ export interface DesktopPreviewTabState {
   controller: "human" | "agent" | "none";
   /** A screenshot or stream of the guest is pending, so the client keeps it painting while hidden. */
   capturing: boolean;
+  /** An agent CDP lease or step is active (plus bounded post-step grace); keeps hidden guest painting at 60 Hz. */
+  agentActive?: boolean;
   /** Additive internal IPC signal; absent on older hosts. */
   unresponsive?: boolean;
   /** Loading has continued for at least ten seconds; absent on older hosts. */

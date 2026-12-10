@@ -48,7 +48,7 @@ impl PhoneAccessPolicy for HostPhoneAccessPolicy {
         if self.computer_use_state.borrow().emergency_stopped {
             return PhoneReadiness::NotReady {
                 code: "computer_use_emergency_stopped",
-                next_step: "Computer use emergency stop is active; resume before using phone automation.",
+                next_step: "The person's emergency stop is active on this machine; they resume it from the stop banner before phone automation continues.",
             };
         }
         let state = self.devices.state().await;

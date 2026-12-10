@@ -683,11 +683,23 @@ export function createOopifRouter() {
     };
   };
 
+  const frameOffset = async (
+    tabId: string,
+    debuggerOf: FlattenedDebugger,
+    frameId: string | undefined,
+  ): Promise<{ readonly x: number; readonly y: number }> => {
+    if (frameId === undefined) return { x: 0, y: 0 };
+    const route = routesByTab.get(tabId)?.get(frameId);
+    if (!route) return { x: 0, y: 0 };
+    return readLiveOffset(debuggerOf, route);
+  };
+
   return {
     clearTab,
     clearAll,
     setInProcessFrames,
     setTabRoutes,
+    frameOffset,
     sendForFrame,
     createOopifStitcher,
   };

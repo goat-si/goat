@@ -23,6 +23,7 @@ import type { CodeJoinResult } from "./CodeJoinResult.ts";
 import type { CodeJoinStarted } from "./CodeJoinStarted.ts";
 import type { ComputerUseApps } from "./ComputerUseApps.ts";
 import type { ComputerUseControlState } from "./ComputerUseControlState.ts";
+import type { ComputerUseDriverInstall } from "./ComputerUseDriverInstall.ts";
 import type { ComputerUsePermissions } from "./ComputerUsePermissions.ts";
 import type { DesktopAppsListing } from "./DesktopAppsListing.ts";
 import type { DevImportReport } from "./DevImportReport.ts";
@@ -79,6 +80,7 @@ import type { MemoryStatusSnapshot } from "./MemoryStatusSnapshot.ts";
 import type { ModelSelection } from "./ModelSelection.ts";
 import type { OpenCodexSyncResult } from "./OpenCodexSyncResult.ts";
 import type { PhoneInvite } from "./PhoneInvite.ts";
+import type { PoolPrimaryResult } from "./PoolPrimaryResult.ts";
 import type { Project } from "./Project.ts";
 import type { ProjectCloneActionResult } from "./ProjectCloneActionResult.ts";
 import type { ProjectCloneStarted } from "./ProjectCloneStarted.ts";
@@ -155,7 +157,11 @@ fleetRouting?: unknown,
 /**
  * `list_bots`: that machine's bots, archived ones included.
  */
-bots?: Array<BotProfile>, threadLocation?: ThreadLocation, projectCloneStarted?: ProjectCloneStarted, projectCloneAction?: ProjectCloneActionResult, machineNewThreadOptions?: MachineNewThreadOptions, worktreeInventory?: WorktreeInventory, worktreeRemoval?: WorktreeRemoval, storageCleanupReport?: StorageCleanupReport,
+bots?: Array<BotProfile>,
+/**
+ * `pool_primary_set`: the primary computer the Pool's record now names.
+ */
+poolPrimary?: PoolPrimaryResult, threadLocation?: ThreadLocation, projectCloneStarted?: ProjectCloneStarted, projectCloneAction?: ProjectCloneActionResult, machineNewThreadOptions?: MachineNewThreadOptions, worktreeInventory?: WorktreeInventory, worktreeRemoval?: WorktreeRemoval, storageCleanupReport?: StorageCleanupReport,
 /**
  * `run_storage_cleanup` / `respond_worktree_cleanup_preview`: the run this request started
  * or joined (lane WC). Absent when the request started nothing.
@@ -205,6 +211,11 @@ desktopApps?: DesktopAppsListing,
  * `computer_use_permissions` (C5-38). Absent-only; null is invalid.
  */
 computerUsePermissions?: ComputerUsePermissions,
+/**
+ * `computer_use_install_driver`: the verified driver now in place. Absent-only; null is
+ * invalid.
+ */
+computerUseDriverInstall?: ComputerUseDriverInstall,
 /**
  * Result of `stop_computer_use` and `resume_computer_use`. Absent-only; null is invalid.
  */

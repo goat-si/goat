@@ -421,6 +421,7 @@ async fn host_status_sends_a_lan_connections_change_on_its_own_watch() {
         git_text_generation: false,
         folders_not_responding: Vec::new(),
         pool_main: None,
+        pool_brain: None,
     });
     let lan = |leased: bool| goat2_contracts::LanConnectionsStatus {
         enabled: leased,
@@ -470,6 +471,7 @@ async fn host_status_announces_stall_stop_only_when_the_handler_serves_it() {
         git_text_generation: false,
         folders_not_responding: Vec::new(),
         pool_main: None,
+        pool_brain: None,
     });
     *host.fleet_snapshot.lock().unwrap() = Some(Ok(goat2_contracts::FleetSnapshot {
         machines: Vec::new(),
