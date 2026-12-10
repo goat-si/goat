@@ -1311,6 +1311,7 @@ async fn locked_admission<'a>(
             | Command::StopAgents { .. }
             // git, a snapshot and a folder move (P5-W): never under the command lock.
             | Command::RemoveWorktree { .. }
+            | Command::CleanWorktreeBuildArtifacts { .. }
             | Command::RestoreThreadWorkspace { .. }
             | Command::HandoffWorktree { .. }
             | Command::ChangeThreadWorkspace { .. }
@@ -1396,6 +1397,8 @@ async fn locked_admission<'a>(
                     || matches!(
                         &frame,
                         Command::PullRequestRunAction { .. }
+                            // A dropped caller leaves the removal running under its lease (P5-09).
+                            | Command::CleanWorktreeBuildArtifacts { .. }
                             | Command::PullRequestUpdate { .. }
                             | Command::PullRequestComment { .. }
                             | Command::PullRequestUpdateComment { .. }
@@ -1624,9 +1627,22 @@ impl Drop for FinishInFlight<'_> {
         if self.persist_unknown_on_drop && self.answered.is_some() {
             // Keep the in-flight entry until a command-lock turn has passed: a concurrent retry
             // may already have read the cache and still needs to find this reservation.
+            let cleaning = self
+                .host
+                .inner
+                .in_flight
+                .lock()
+                .expect("in flight")
+                .get(self.key)
+                .is_some_and(|e| {
+                    e.args.get("type").and_then(Value::as_str)
+                        == Some("clean_worktree_build_artifacts")
+                });
             let mut error = command_error(
                 Reason::UnknownOutcome,
-                if self.issue_write {
+                if cleaning {
+                    "Build output may have been removed. Refresh the worktree list before trying again."
+                } else if self.issue_write {
                     "The change may have been applied. Check the issue before trying again."
                 } else {
                     "The change may have been applied. Check the pull request before trying again."
@@ -1736,6 +1752,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::GetThreadWorkspaceStatus { .. }
         | Command::ListWorktrees { .. }
         | Command::RemoveWorktree { .. }
+        | Command::CleanWorktreeBuildArtifacts { .. }
         | Command::RemovePhones { .. }
         | Command::RespondWorktreeCleanupPreview { .. }
         | Command::RestoreThreadWorkspace { .. }

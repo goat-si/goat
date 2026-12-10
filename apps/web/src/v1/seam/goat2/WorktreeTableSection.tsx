@@ -23,14 +23,20 @@ const refusalKey = {
   default_branch: "settings.storage.worktrees.refusal.defaultBranch",
 } as const satisfies Record<WorktreeRefusal, WebTranslationKey>;
 
+/** P5-09: more .dSYM bundles than this in a worktree's target/ means a dev build writes debug info (AGENTS.md section 1). */
+export const DSYM_WARNING_THRESHOLD = 50;
+
 type InventoryActions = {
   readonly remove: ReturnType<typeof useWorktreeInventory>["remove"];
+  readonly cleanBuild: ReturnType<typeof useWorktreeInventory>["cleanBuild"];
   readonly refresh: ReturnType<typeof useWorktreeInventory>["refresh"];
   readonly client: HostClient;
   readonly t: ReturnType<typeof useWebT>;
   readonly setPending: (path: string | null) => void;
   readonly setConfirmation: (confirmation: { row: WorktreeInventoryRow; force: boolean } | null) => void;
+  readonly setCleanConfirmation: (row: WorktreeInventoryRow | null) => void;
   readonly setErrors: (update: (previous: Record<string, string>) => Record<string, string>) => void;
+  readonly setNotices: (update: (previous: Record<string, string>) => Record<string, string>) => void;
   readonly setRemovalUnavailable: (value: boolean) => void;
   readonly fail: (path: string, error: unknown) => void;
 };
@@ -58,18 +64,39 @@ async function restoreInventoryRow(row: WorktreeInventoryRow, threadId: string, 
   finally { setPending(null); }
 }
 
+async function cleanBuildRow(row: WorktreeInventoryRow, { cleanBuild, refresh, t, setPending, setCleanConfirmation, setErrors, setNotices, fail }: InventoryActions) {
+  setCleanConfirmation(null); setPending(row.path);
+  setErrors(previous => ({ ...previous, [row.path]: "" })); setNotices(previous => ({ ...previous, [row.path]: "" }));
+  try {
+    const result = await cleanBuild(row.path);
+    if (!result.ok) {
+      setErrors(previous => ({ ...previous, [row.path]: result.reason === "other" ? result.error.message : t(refusalKey[result.reason]) }));
+      return;
+    }
+    const { bytesFreed, notes } = result.value;
+    const done = bytesFreed === null ? t("settings.storage.worktrees.cleanBuildDoneUnmeasured") : t("settings.storage.worktrees.cleanBuildDone", { size: formatBytes(bytesFreed) });
+    setNotices(previous => ({ ...previous, [row.path]: notes.length > 0 ? `${done} · ${t("settings.storage.worktrees.cleanBuildKept", { notes: notes.join("; ") })}` : done }));
+    await refresh();
+  } catch (error) { fail(row.path, error); }
+  finally { setPending(null); }
+}
+
 function Inventory({ client, removalUnavailable, setRemovalUnavailable }: { client: HostClient; removalUnavailable: boolean; setRemovalUnavailable: (value: boolean) => void }) {
   const gt = useGT();
   const t = useWebT();
   const locale = useLocale();
-  const { state, refresh, remove } = useWorktreeInventory(client);
+  const { state, refresh, remove, cleanBuild } = useWorktreeInventory(client);
   const [confirmation, setConfirmation] = useState<{ row: WorktreeInventoryRow; force: boolean } | null>(null);
+  const [cleanConfirmation, setCleanConfirmation] = useState<WorktreeInventoryRow | null>(null);
   const [pending, setPending] = useState<string | null>(null);
   const [errors, setErrors] = useState<Record<string, string>>({});
+  const [notices, setNotices] = useState<Record<string, string>>({});
   const fail = (path: string, error: unknown) => setErrors(previous => ({ ...previous, [path]: error instanceof Error ? error.message : String(error) }));
-  const actions: InventoryActions = { remove, refresh, client, t, setPending, setConfirmation, setErrors, setRemovalUnavailable, fail };
+  const actions: InventoryActions = { remove, cleanBuild, refresh, client, t, setPending, setConfirmation, setCleanConfirmation, setErrors, setNotices, setRemovalUnavailable, fail };
   const removeRow = (row: WorktreeInventoryRow, force: boolean) => removeInventoryRow(row, force, actions);
   const restoreRow = (row: WorktreeInventoryRow, threadId: string) => restoreInventoryRow(row, threadId, actions);
+  const cleanRow = (row: WorktreeInventoryRow) => cleanBuildRow(row, actions);
+  const folderList = (row: WorktreeInventoryRow) => (row.buildArtifacts?.folders ?? []).map(folder => `${folder}/`).join(", ");
   // Relative times follow the subscribed minute tick, so they move on while the table stays open.
   const nowMs = Date.parse(`${useNowMinute()}:00.000Z`);
   if (state.status === "unavailable" || state.status === "loading") return null;
@@ -80,15 +107,20 @@ function Inventory({ client, removalUnavailable, setRemovalUnavailable }: { clie
     {inventory?.worktrees.map(row => {
       const busy = row.threads.some(thread => thread.busy);
       const thread = row.threads[0];
+      const artifacts = row.buildArtifacts;
+      const dsymWarning = artifacts !== undefined && artifacts.dsymCount > DSYM_WARNING_THRESHOLD;
       const badges = [row.main && t("settings.storage.worktrees.badgeMain"), row.missing && t("settings.storage.worktrees.badgeMissing"), busy && t("settings.storage.worktrees.badgeBusy"), row.dirtyCount !== null && row.dirtyCount > 0 && t("settings.storage.worktrees.badgeUncommitted", { count: row.dirtyCount }), row.aheadCount !== null && row.aheadCount > 0 && t("settings.storage.worktrees.badgeUnpushed", { count: row.aheadCount }), !row.managed && t("settings.storage.worktrees.badgeManual")].filter((value): value is string => typeof value === "string");
-      return <SettingsRow key={row.path} data-worktree-path={row.path} title={row.branch ?? t("settings.storage.worktrees.detached")} status={errors[row.path] ? <span role="alert">{errors[row.path]}</span> : undefined} control={<div className="flex flex-wrap gap-2">
+      return <SettingsRow key={row.path} data-worktree-path={row.path} title={row.branch ?? t("settings.storage.worktrees.detached")} status={errors[row.path] ? <span role="alert">{errors[row.path]}</span> : notices[row.path] ? <span role="status">{notices[row.path]}</span> : undefined} control={<div className="flex flex-wrap gap-2">
         {row.missing && thread && <Button size="xs" variant="outline" disabled={pending !== null} onClick={() => void restoreRow(row, thread.threadId)}>{t("settings.storage.worktrees.restore")}</Button>}
         {!removalUnavailable && !row.main && !busy && <Button size="xs" variant="outline" disabled={pending !== null} onClick={() => setConfirmation({ row, force: false })}>{gt("Remove")}</Button>}
+        {client.cleanWorktreeBuildArtifacts !== undefined && !row.main && !busy && artifacts !== undefined && artifacts.folders.length > 0 && <Button size="xs" variant="outline" data-clean-build disabled={pending !== null} onClick={() => setCleanConfirmation(row)}>{t("settings.storage.worktrees.cleanBuild")}</Button>}
       </div>}>
         <div className="space-y-1 pb-2 text-xs text-muted-foreground">
           <p className="break-all">{row.path}</p>
           <p>{row.threads.map(item => item.title).join(", ") || t("settings.storage.worktrees.noThreads")} · {row.sizeBytes === null ? "–" : formatBytes(row.sizeBytes)}{row.lastUsedAt !== null && <> · {storageRelativeTime(row.lastUsedAt, locale, nowMs)}</>}</p>
-          <div className="flex flex-wrap gap-1">{badges.map(badge => <Badge key={badge} variant="secondary" size="sm">{badge}</Badge>)}</div>
+          {artifacts !== undefined && artifacts.folders.length > 0 && <p data-build-output>{t("settings.storage.worktrees.buildOutput", { size: artifacts.bytes === null ? "–" : formatBytes(artifacts.bytes), folders: folderList(row) })}</p>}
+          <div className="flex flex-wrap gap-1">{badges.map(badge => <Badge key={badge} variant="secondary" size="sm">{badge}</Badge>)}{dsymWarning && <Badge variant="warning" size="sm" data-dsym-warning>{t("settings.storage.worktrees.badgeDsym", { count: artifacts.dsymCount })}</Badge>}</div>
+          {dsymWarning && <p>{t("settings.storage.worktrees.dsymWarning", { threshold: DSYM_WARNING_THRESHOLD })}</p>}
           {row.cleanup?.planned && <p>{row.cleanup.reason}</p>}
         </div>
       </SettingsRow>;
@@ -102,6 +134,9 @@ function Inventory({ client, removalUnavailable, setRemovalUnavailable }: { clie
           ? t("settings.storage.worktrees.confirmDirty")
           : t("settings.storage.worktrees.confirmDirtyCount", { count: confirmation.row.dirtyCount }))
         : t("settings.storage.worktrees.confirmDescription", { path: confirmation?.row.path ?? "" })}</AlertDialogDescription></AlertDialogHeader><AlertDialogFooter><Button variant="outline" onClick={() => setConfirmation(null)}>{gt("Cancel")}</Button><Button variant="destructive" onClick={() => { if (confirmation) void removeRow(confirmation.row, confirmation.force); }}>{confirmation?.force ? t("settings.storage.worktrees.confirmForceAction") : gt("Remove")}</Button></AlertDialogFooter></AlertDialogPopup>
+    </AlertDialog>
+    <AlertDialog open={cleanConfirmation !== null} onOpenChange={open => { if (!open) setCleanConfirmation(null); }}>
+      <AlertDialogPopup><AlertDialogHeader><AlertDialogTitle>{t("settings.storage.worktrees.cleanBuildTitle")}</AlertDialogTitle><AlertDialogDescription>{t("settings.storage.worktrees.cleanBuildDescription", { folders: cleanConfirmation ? folderList(cleanConfirmation) : "", path: cleanConfirmation?.path ?? "" })}</AlertDialogDescription></AlertDialogHeader><AlertDialogFooter><Button variant="outline" onClick={() => setCleanConfirmation(null)}>{gt("Cancel")}</Button><Button variant="destructive" onClick={() => { if (cleanConfirmation) void cleanRow(cleanConfirmation); }}>{t("settings.storage.worktrees.cleanBuildAction")}</Button></AlertDialogFooter></AlertDialogPopup>
     </AlertDialog>
   </SettingsSection>;
 }

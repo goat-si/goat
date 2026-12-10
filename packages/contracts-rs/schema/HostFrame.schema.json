@@ -726,6 +726,11 @@
       ],
       "type": "object"
     },
+    "ArtifactFolder": {
+      "maxLength": 1024,
+      "minLength": 1,
+      "type": "string"
+    },
     "ArtifactId": {
       "description": "A durable artifact (`art_<32 hex>`); stable across versions.",
       "type": "string"
@@ -3691,6 +3696,10 @@
         "workspaceSearchEntries": {
           "$ref": "#/$defs/ProjectSearchEntriesResult",
           "description": "`workspace_search_entries`: matching file and folder names, best first."
+        },
+        "worktreeBuildArtifactsCleanup": {
+          "$ref": "#/$defs/WorktreeBuildArtifactsCleanup",
+          "description": "`clean_worktree_build_artifacts` (P5-09)."
         },
         "worktreeHandoff": {
           "anyOf": [
@@ -29660,6 +29669,80 @@
       ],
       "type": "object"
     },
+    "WorktreeBuildArtifacts": {
+      "description": "P5-09: a worktree's build output, which a build makes again: its top-level `target/` and\n`node_modules/` and the project's `buildOutputs`, each only while git ignores it and tracks\nnothing inside it. A host that does not look for build output leaves the row's field out.",
+      "properties": {
+        "bytes": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SafeInteger"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Bytes they hold on disk (what removing them frees); null when not measured in time."
+        },
+        "dsymCount": {
+          "description": "`.dSYM` debug-info bundles under `target/` (a dev build with debug info on); counting\nstops at 10000.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "folders": {
+          "description": "Repository-relative folders found, at most 40.",
+          "items": {
+            "$ref": "#/$defs/ArtifactFolder"
+          },
+          "maxItems": 40,
+          "type": "array"
+        }
+      },
+      "required": [
+        "folders",
+        "bytes",
+        "dsymCount"
+      ],
+      "type": "object"
+    },
+    "WorktreeBuildArtifactsCleanup": {
+      "description": "The answer to `clean_worktree_build_artifacts`: what was removed and what was kept, and why.",
+      "properties": {
+        "bytesFreed": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SafeInteger"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Bytes the removed folders held; null when they were not measured in time."
+        },
+        "notes": {
+          "description": "One note per folder kept (`<folder>: <reason>`), at most 50.",
+          "items": {
+            "$ref": "#/$defs/InventoryNote"
+          },
+          "maxItems": 50,
+          "type": "array"
+        },
+        "removed": {
+          "items": {
+            "$ref": "#/$defs/ArtifactFolder"
+          },
+          "maxItems": 40,
+          "type": "array"
+        }
+      },
+      "required": [
+        "removed",
+        "bytesFreed",
+        "notes"
+      ],
+      "type": "object"
+    },
     "WorktreeCleanup": {
       "description": "Per-host cleanup mode; an absent override uses host-wide settings.",
       "oneOf": [
@@ -29881,6 +29964,10 @@
             "string",
             "null"
           ]
+        },
+        "buildArtifacts": {
+          "$ref": "#/$defs/WorktreeBuildArtifacts",
+          "description": "P5-09: build output in this worktree; absent from hosts that do not look for it, and from\nmain checkouts and missing folders."
         },
         "cleanup": {
           "anyOf": [

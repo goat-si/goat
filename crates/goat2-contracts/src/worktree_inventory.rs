@@ -60,6 +60,70 @@ impl<'de> Deserialize<'de> for InventoryTitle {
 }
 text!(InventoryReason, 1, 512);
 text!(InventoryNote, 0, 1024);
+text!(ArtifactFolder, 1, 1024);
+
+/// P5-09: a worktree's build output, which a build makes again: its top-level `target/` and
+/// `node_modules/` and the project's `buildOutputs`, each only while git ignores it and tracks
+/// nothing inside it. A host that does not look for build output leaves the row's field out.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeBuildArtifacts {
+    /// Repository-relative folders found, at most 40.
+    #[serde(with = "folders")]
+    #[ts(as = "Vec<ArtifactFolder>")]
+    #[schemars(with = "Vec<ArtifactFolder>", length(max = 40))]
+    pub folders: Vec<ArtifactFolder>,
+    /// Bytes they hold on disk (what removing them frees); null when not measured in time.
+    #[serde(with = "nullable_safe")]
+    #[schemars(with = "crate::serde_util::Nullable<crate::SafeInteger>")]
+    #[ts(as = "Option<crate::SafeInteger>")]
+    pub bytes: Option<crate::SafeInteger>,
+    /// `.dSYM` debug-info bundles under `target/` (a dev build with debug info on); counting
+    /// stops at 10000.
+    pub dsym_count: u32,
+}
+
+/// The answer to `clean_worktree_build_artifacts`: what was removed and what was kept, and why.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeBuildArtifactsCleanup {
+    #[serde(with = "folders")]
+    #[ts(as = "Vec<ArtifactFolder>")]
+    #[schemars(with = "Vec<ArtifactFolder>", length(max = 40))]
+    pub removed: Vec<ArtifactFolder>,
+    /// Bytes the removed folders held; null when they were not measured in time.
+    #[serde(with = "nullable_safe")]
+    #[schemars(with = "crate::serde_util::Nullable<crate::SafeInteger>")]
+    #[ts(as = "Option<crate::SafeInteger>")]
+    pub bytes_freed: Option<crate::SafeInteger>,
+    /// One note per folder kept (`<folder>: <reason>`), at most 50.
+    #[serde(with = "notes")]
+    #[ts(as = "Vec<InventoryNote>")]
+    #[schemars(with = "Vec<InventoryNote>", length(max = 50))]
+    pub notes: Vec<InventoryNote>,
+}
+mod folders {
+    use super::ArtifactFolder;
+    use serde::{Deserialize, Serialize};
+    pub fn serialize<S: serde::Serializer>(v: &[ArtifactFolder], s: S) -> Result<S::Ok, S::Error> {
+        if v.len() > 40 {
+            return Err(serde::ser::Error::custom(
+                "invalid worktree inventory value",
+            ));
+        }
+        v.serialize(s)
+    }
+    pub fn deserialize<'de, D: serde::Deserializer<'de>>(
+        d: D,
+    ) -> Result<Vec<ArtifactFolder>, D::Error> {
+        let v = Vec::<ArtifactFolder>::deserialize(d)
+            .map_err(|_| serde::de::Error::custom("invalid worktree inventory value"))?;
+        if v.len() > 40 {
+            return Err(serde::de::Error::custom("invalid worktree inventory value"));
+        }
+        Ok(v)
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -183,6 +247,16 @@ pub struct WorktreeInventoryRow {
     #[serde(deserialize_with = "crate::serde_util::required_nullable")]
     #[schemars(with = "crate::serde_util::Nullable<WorktreeInventoryCleanup>")]
     pub cleanup: Option<WorktreeInventoryCleanup>,
+    /// P5-09: build output in this worktree; absent from hosts that do not look for it, and from
+    /// main checkouts and missing folders.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "WorktreeBuildArtifacts")]
+    pub build_artifacts: Option<WorktreeBuildArtifacts>,
 }
 
 mod threads {

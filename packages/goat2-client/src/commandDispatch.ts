@@ -88,7 +88,7 @@ export type CommandPlan<T> =
 
 const preconditionFailed = (reason: string, message: string): CommandError => ({ code: "failed_precondition", reason, message, retryable: false });
 /** Commands that stay pending while connected: their answer may take long and must never be dropped. */
-const RETAINED_COMMANDS: ReadonlySet<string> = new Set(["fork_thread", "start_thread", "git_run_action", "remove_worktree", "delete_thread"]);
+const RETAINED_COMMANDS: ReadonlySet<string> = new Set(["fork_thread", "start_thread", "git_run_action", "remove_worktree", "clean_worktree_build_artifacts", "delete_thread"]);
 /** Reads that also go through the generic command path (the thread details panel). */
 const READ_ONLY_COMMANDS: ReadonlySet<string> = new Set(["list_computer_use_apps", "memory_turn_receipt"]);
 

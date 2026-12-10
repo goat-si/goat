@@ -274,6 +274,23 @@ macro_rules! client_frame_machines {
                 #[schemars(with = "bool")]
                 delete_unsaved_branch: Option<bool>,
             },
+            /// P5-09: removes a linked worktree's build output (the folders its inventory row lists in
+            /// `buildArtifacts`; a build makes them again). Keyed: a same-key repeat replays the first
+            /// answer. Refusals: busy and in_use (conflict); main_checkout and project_folder
+            /// (failed_precondition); not_a_worktree (not_found). Path is capped at 4096 UTF-16 units.
+            #[serde(deserialize_with = "closed_clean_worktree_build_artifacts")]
+            #[schemars(extend("additionalProperties" = false))]
+            CleanWorktreeBuildArtifacts {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                #[serde(serialize_with = "crate::worktree_inventory::path::serialize")]
+                #[schemars(with = "crate::ProjectText", extend("maxLength" = 4096))]
+                path: crate::ProjectText,
+            },
             /// A read: the same key asks again, without replay.
             #[serde(deserialize_with = "closed_get_thread_workspace_status")]
             #[schemars(extend("additionalProperties" = false))]

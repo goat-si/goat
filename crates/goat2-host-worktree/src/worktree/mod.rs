@@ -16,6 +16,7 @@
 
 pub mod admin;
 pub mod attach;
+pub mod build_artifacts;
 pub mod carry;
 pub mod cleanup_core;
 pub mod cleanup_fs;

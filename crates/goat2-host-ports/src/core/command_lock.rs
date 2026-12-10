@@ -75,6 +75,7 @@ pub fn command_label(frame: &crate::api::Command) -> &'static str {
         }
         crate::api::Command::ListWorktrees { .. } => "ListWorktrees",
         crate::api::Command::RemoveWorktree { .. } => "RemoveWorktree",
+        crate::api::Command::CleanWorktreeBuildArtifacts { .. } => "CleanWorktreeBuildArtifacts",
         crate::api::Command::GetThreadWorkspaceStatus { .. } => "GetThreadWorkspaceStatus",
         crate::api::Command::RestoreThreadWorkspace { .. } => "RestoreThreadWorkspace",
         crate::api::Command::RevertCheckpoint { .. } => "RevertCheckpoint",

@@ -113,6 +113,13 @@ pub async fn host_list_worktrees(
         std::time::Duration::from_millis(1500),
     )
     .await;
+    // P5-09: the same linked worktrees' build output (folders, bytes within 1 s, .dSYM count).
+    let linked = facts.iter().filter(|f| !f.entry.main && !f.entry.missing);
+    let items = linked
+        .map(|f| (f.entry.path.clone(), f.entry.repository.clone()))
+        .collect();
+    let artifacts =
+        super::build_artifacts::scan_many(&git, items, std::time::Duration::from_secs(1)).await;
     let cleanup_by_path: HashMap<PathBuf, WorktreeInventoryCleanup> =
         if let Some(rules) = super::cleanup_run::rules(&host.inner.settings.get()) {
             let reason = |raw: &str| -> InventoryReason {
@@ -250,6 +257,7 @@ pub async fn host_list_worktrees(
                 .copied()
                 .map(|ms| IsoDateTime(iso(ms))),
             cleanup: cleanup_by_path.get(&e.path).cloned(),
+            build_artifacts: artifacts.get(&e.path).map(|found| found.to_contract()),
         };
         let size = serde_json::to_vec(&row)
             .map(|v| v.len())

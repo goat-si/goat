@@ -3,7 +3,7 @@
 import {
 effectiveThreadCwd
 } from "../threadCwd.ts";
-import { fakeRemoveWorktree } from "../fakeWorktreeInventory.ts";
+import { fakeCleanBuildArtifacts, fakeRemoveWorktree } from "../fakeWorktreeInventory.ts";
 import { ATTACHMENT_UPLOAD_URL_TTL_MS,isKnownTurnItem } from "@goat2/contracts-rs";
 import { listFakeRefs } from "../fakeRefs.ts";
 import { searchFakeThreads } from "../fakeSearch.ts";
@@ -19,7 +19,7 @@ const PHONE_AUTO_SCAN_MS = 1_500;
 /** The frame types runThreadCommands answers before handing the rest to runStartCommands. */
 export type ThreadCommandType =
   | "respond_worktree_cleanup_preview" | "workspace_search_entries" | "workspace_search_contents" | "list_worktrees"
-  | "remove_worktree" | "get_thread_workspace_status" | "restore_thread_workspace" | "run_storage_cleanup"
+  | "remove_worktree" | "clean_worktree_build_artifacts" | "get_thread_workspace_status" | "restore_thread_workspace" | "run_storage_cleanup"
   | "create_phone_invite" | "answer_phone_pairing" | "create_attachment_upload_url" | "list_computer_use_apps"
   | "list_desktop_apps" | "revoke_computer_use_app" | "device_settings" | "list_bots" | "fleet_routing"
   | "computer_use_permissions" | "computer_use_install_driver" | "live_view_take_control" | "live_view_release_control" | "cancel_phone_invite"
@@ -78,6 +78,11 @@ export abstract class FakeHostThreadCommands extends FakeHostStartCommands {
         if (!this.worktreeInventory || !this.worktreeRemovalAvailable) return this.fail("not_available", "Worktree removal is not available on this host yet.");
         const result = fakeRemoveWorktree(this.worktreeInventory, frame);
         return "error" in result ? { type: "command_result", ok: false, error: result.error } : this.ok({ worktreeRemoval: result.value });
+      }
+      case "clean_worktree_build_artifacts": {
+        if (!this.worktreeInventory) return this.fail("not_available", "Cleaning build output is not available on this host yet.");
+        const result = fakeCleanBuildArtifacts(this.worktreeInventory, frame.path);
+        return "error" in result ? { type: "command_result", ok: false, error: result.error } : this.ok({ worktreeBuildArtifactsCleanup: result.value });
       }
       case "get_thread_workspace_status": {
         const card = this.world.threads[frame.threadId]?.card;

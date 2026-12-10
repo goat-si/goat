@@ -1771,6 +1771,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         // - Storage cleanup, machine trust/admin, CUA app revocation & resume (StopComputerUse is allowed above)
         | ClientFrame::RunStorageCleanup { .. }
         | ClientFrame::RespondWorktreeCleanupPreview { .. }
+        | ClientFrame::CleanWorktreeBuildArtifacts { .. }
         | ClientFrame::SubscribeStorageCleanup { .. }
         // - Durable artifact writes stay with the local UI (ART-UX 2026-12-08: the hosted web and phones
         //   view artifacts and manage retention pins, see the read arm above)

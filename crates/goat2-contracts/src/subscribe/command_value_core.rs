@@ -121,6 +121,15 @@ macro_rules! command_value_core {
             #[ts(optional)]
             #[schemars(with = "crate::WorktreeRemoval")]
             pub worktree_removal: Option<Box<crate::WorktreeRemoval>>,
+            /// `clean_worktree_build_artifacts` (P5-09).
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "crate::serde_util::present_nonnull"
+            )]
+            #[ts(optional)]
+            #[schemars(with = "crate::WorktreeBuildArtifactsCleanup")]
+            pub worktree_build_artifacts_cleanup: Option<Box<crate::WorktreeBuildArtifactsCleanup>>,
             #[serde(
                 default,
                 skip_serializing_if = "Option::is_none",

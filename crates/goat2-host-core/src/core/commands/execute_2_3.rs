@@ -351,6 +351,44 @@ pub(super) async fn execute_2(
         frame @ Command::RemoveWorktree { .. } => {
             Box::pin(remove_worktree_command(host, frame, None)).await
         }
+        // P5-09: removes a linked worktree's build output (goat2-host-worktree build_artifacts.rs).
+        // Refusals come before anything is removed, so they pass and a same-key retry runs again.
+        Command::CleanWorktreeBuildArtifacts { path, .. } => {
+            let ctx = crate::worktree::inventory::host_context(host)
+                .map_err(|e| Refused::passing(Reason::NotAvailable, e.to_string()))?;
+            let target = std::path::Path::new(path.as_str());
+            let git = crate::worktree::git::Git::default();
+            // Asked under the worktree's lease, right before anything is removed.
+            let terminal = async |p: &std::path::Path| {
+                host.inner
+                    .files
+                    .terminals()
+                    .open_terminals()
+                    .await
+                    .reason(p)
+            };
+            match crate::worktree::build_artifacts::clean(&git, &ctx, target, terminal).await {
+                Ok(done) => Ok(CommandValue {
+                    worktree_build_artifacts_cleanup: Some(Box::new(done)),
+                    ..CommandValue::default()
+                }),
+                Err(refusal) => {
+                    let (code, reason, message) = refusal.wire();
+                    let error = CommandError {
+                        code,
+                        reason: reason.into(),
+                        message,
+                        retryable: false,
+                        details: None,
+                    };
+                    Err(Refused {
+                        error,
+                        passing: true,
+                        reconcile_fork: false,
+                    })
+                }
+            }
+        }
         // C5-36: a URL to PUT one attachment's bytes to (assets/uploads.rs). The thread's upload
         // record keeps the answer, so the same key replays it after a restart or once the command
         // cache let it go, also after the URL expired; other arguments under it are a conflict.
