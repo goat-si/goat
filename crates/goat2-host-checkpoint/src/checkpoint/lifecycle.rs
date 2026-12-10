@@ -355,7 +355,10 @@ impl CheckpointService {
     /// succeed keeps the long test budget (INITIAL_BASELINE_BUDGET), so load never times it out.
     #[cfg(any(test, feature = "test-support"))]
     pub(super) fn set_baseline_budget(&self, budget: Duration) {
-        *self.baseline_budget.lock().unwrap() = budget;
+        *self
+            .baseline_budget
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = budget;
     }
 
     /// Waits until this thread's queued end capture is done (does not acquire `thread_lock`).

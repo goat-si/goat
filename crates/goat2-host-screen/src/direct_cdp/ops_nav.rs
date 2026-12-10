@@ -1,0 +1,452 @@
+//! Tab lifecycle and navigation ops (parity with tabManager.ts handleOpen / handleListTabs and
+//! tabNavActions.ts): open, navigate, history, reload, status, list_tabs, select_tab, claim, keep.
+
+use super::browser::Browser;
+use super::outcome::{dispatched_ok, lost_channel, ok_value, refused};
+use super::redact::{redact_observed_text, redact_url};
+use super::tab::{Controller, OpError, TabEntry, TabHandle};
+use serde_json::{Map, Value, json};
+use std::sync::Arc;
+
+const TITLE_FN: &str = "(function () { return String(document.title || ''); })";
+
+/// What a navigation ended as.
+enum Nav {
+    Done,
+    Blocked,
+    Lost,
+}
+
+/// Starts a navigation and waits for it to settle (the load event, or a same-document commit).
+async fn navigate_to(handle: &TabHandle, url: &str) -> Nav {
+    let browser = &handle.browser;
+    if browser.egress.allow_loopback {
+        handle.with_tab(|t| t.context.grants.grant(url));
+    }
+    let Some(before) = handle.with_tab(|t| {
+        t.load_fired = false;
+        t.nav_phase = "loading";
+        t.url.clone()
+    }) else {
+        return Nav::Lost;
+    };
+    let started = match handle.cdp("Page.navigate", json!({"url": url})).await {
+        Ok(started) => started,
+        Err(_) => return Nav::Lost,
+    };
+    if let Some(error) = started.get("errorText").and_then(Value::as_str) {
+        handle.with_tab(|t| t.nav_phase = "failed");
+        return if error.contains("ERR_BLOCKED_BY_CLIENT") {
+            Nav::Blocked
+        } else {
+            Nav::Lost
+        };
+    }
+    if started.get("loaderId").is_none() {
+        // Same-document navigation: committed already.
+        handle.with_tab(|t| {
+            t.load_fired = true;
+            t.nav_phase = "loaded";
+        });
+        return Nav::Done;
+    }
+    let _ = before;
+    if handle.wait_loaded().await {
+        Nav::Done
+    } else {
+        Nav::Lost
+    }
+}
+
+async fn page_title(handle: &TabHandle) -> String {
+    match handle.call_world(TITLE_FN, &[]).await {
+        Ok(Value::String(title)) => title,
+        _ => handle.with_tab(|t| t.title.clone()).unwrap_or_default(),
+    }
+}
+
+/// A page's URL and title as they may leave the host: the static rules plus every cookie and
+/// sensitive field value the page holds (a page can put any of them in its title, a query
+/// parameter or the fragment). Without a complete read of those values both are withheld.
+pub(crate) async fn safe_page_text(
+    handle: &TabHandle,
+    raw_url: &str,
+    raw_title: &str,
+) -> (String, String) {
+    let Some(secrets) = super::ops::known_secrets(handle).await else {
+        let withheld = crate::secrets::redact::replacement().to_owned();
+        return (withheld.clone(), withheld);
+    };
+    let (url, title) = (redact_url(raw_url), redact_observed_text(raw_title));
+    let snapshot = super::dynamic_secrets::DynamicSecrets {
+        cookies: Vec::new(),
+        sensitive_values: secrets,
+    };
+    match super::dynamic_secrets::DynamicSecretRedactor::new(&snapshot) {
+        Some(redactor) => (redactor.redact_text(&url), redactor.redact_text(&title)),
+        None => (url, title),
+    }
+}
+
+/// A handle on another tab for a read (summaries); None when it closed.
+fn read_handle(
+    browser: &Arc<Browser>,
+    tab_id: &str,
+    deadline: tokio::time::Instant,
+) -> Option<TabHandle> {
+    let session_id = browser.with_tab(tab_id, |t| t.session_id.clone())?;
+    Some(TabHandle {
+        browser: browser.clone(),
+        tab_id: tab_id.to_owned(),
+        session_id,
+        request_id: String::new(),
+        deadline,
+    })
+}
+
+/// Navigates a freshly opened tab and answers the open outcome.
+pub(crate) async fn open_navigate(handle: &TabHandle, url: &str) -> Value {
+    if !url.eq_ignore_ascii_case("about:blank") {
+        match navigate_to(handle, url).await {
+            Nav::Done => {}
+            Nav::Blocked => return refused("params_not_allowed"),
+            Nav::Lost => return lost_channel(),
+        }
+    }
+    let title = page_title(handle).await;
+    let Some((final_url, tab_ref)) = handle.with_tab(|t| {
+        t.title = title.clone();
+        t.nav_phase = "loaded";
+        (t.url.clone(), t.tab_ref())
+    }) else {
+        return refused("disconnected");
+    };
+    let (safe_url, safe_title) = safe_page_text(handle, &final_url, &title).await;
+    json!({
+        "kind": "ok",
+        "tabRef": tab_ref,
+        "value": {
+            "url": safe_url,
+            "title": safe_title,
+            "_verification": {"verdict": "confirmed", "evidence": ["observed:tab_opened"]},
+        },
+        "receipt": {"kind": "dispatched", "requestId": handle.request_id},
+    })
+}
+
+/// navigate.
+pub(crate) async fn navigate(handle: &TabHandle, request: &Map<String, Value>) -> Value {
+    let Some(url) = request.get("url").and_then(Value::as_str) else {
+        return refused("params_not_allowed");
+    };
+    if !super::egress::is_allowed_navigation_url(url, handle.browser.egress) {
+        return refused("params_not_allowed");
+    }
+    if (handle.browser.policy)().refusal(url).is_some() {
+        return refused("blocked_host");
+    }
+    match navigate_to(handle, url).await {
+        Nav::Done => {
+            let title = page_title(handle).await;
+            handle.with_tab(|t| t.title = title);
+            dispatched_ok(&handle.request_id, None)
+        }
+        Nav::Blocked => refused("params_not_allowed"),
+        Nav::Lost => lost_channel(),
+    }
+}
+
+async fn history_state(handle: &TabHandle) -> Option<(i64, Vec<i64>)> {
+    let history = handle
+        .cdp("Page.getNavigationHistory", json!({}))
+        .await
+        .ok()?;
+    let index = history.get("currentIndex")?.as_i64()?;
+    let ids = history
+        .get("entries")?
+        .as_array()?
+        .iter()
+        .filter_map(|e| e.get("id").and_then(Value::as_i64))
+        .collect();
+    Some((index, ids))
+}
+
+/// Waits until the URL or document changed from `before` and the main frame finished loading.
+async fn wait_moved(handle: &TabHandle, before: &(String, Option<String>)) -> bool {
+    loop {
+        let Some((moved, loaded, changed)) = handle.with_tab(|t| {
+            (
+                t.url != before.0 || t.loader_id != before.1,
+                t.load_fired,
+                t.changed.clone(),
+            )
+        }) else {
+            return false;
+        };
+        if moved && loaded {
+            return true;
+        }
+        let notified = changed.notified();
+        if tokio::time::timeout_at(handle.deadline, notified)
+            .await
+            .is_err()
+        {
+            return false;
+        }
+    }
+}
+
+/// history (back / forward).
+pub(crate) async fn history(handle: &TabHandle, request: &Map<String, Value>) -> Value {
+    let step = match request.get("direction").and_then(Value::as_str) {
+        Some("back") => -1,
+        Some("forward") => 1,
+        _ => return refused("params_not_allowed"),
+    };
+    let Some((index, ids)) = history_state(handle).await else {
+        return refused("unavailable");
+    };
+    let Some(&entry) = usize::try_from(index + step).ok().and_then(|i| ids.get(i)) else {
+        return refused("no_history_entry");
+    };
+    let Some(before) = handle.with_tab(|t| (t.url.clone(), t.loader_id.clone())) else {
+        return refused("tab_closed");
+    };
+    if handle
+        .cdp("Page.navigateToHistoryEntry", json!({"entryId": entry}))
+        .await
+        .is_err()
+    {
+        return lost_channel();
+    }
+    if wait_moved(handle, &before).await {
+        let title = page_title(handle).await;
+        handle.with_tab(|t| t.title = title);
+        dispatched_ok(&handle.request_id, None)
+    } else {
+        lost_channel()
+    }
+}
+
+/// reload.
+pub(crate) async fn reload(handle: &TabHandle, request: &Map<String, Value>) -> Value {
+    let ignore_cache = match request.get("ignoreCache") {
+        None => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return refused("params_not_allowed"),
+    };
+    handle.with_tab(|t| {
+        t.load_fired = false;
+        t.nav_phase = "loading";
+    });
+    if handle
+        .cdp("Page.reload", json!({"ignoreCache": ignore_cache}))
+        .await
+        .is_err()
+    {
+        return lost_channel();
+    }
+    if !handle.wait_loaded().await {
+        return lost_channel();
+    }
+    let title = page_title(handle).await;
+    handle.with_tab(|t| {
+        t.title = title;
+        // A reload always replaces the document (tabNavActions.ts forceCrossDoc).
+        t.doc_generation += 1;
+        t.world = None;
+    });
+    dispatched_ok(&handle.request_id, None)
+}
+
+fn summary_of(
+    tab: &TabEntry,
+    (url, title): (&str, &str),
+    can_back: bool,
+    can_forward: bool,
+) -> Value {
+    let mut summary = json!({
+        "tabId": tab.tab_id,
+        "url": url,
+        "title": title,
+        "loading": tab.nav_phase == "loading",
+        "canGoBack": can_back,
+        "canGoForward": can_forward,
+        "controller": if tab.controller == Controller::Human { "human" } else { "agent" },
+        "navPhase": tab.nav_phase,
+        "surfaceGeneration": tab.surface_generation,
+        "kept": tab.kept.is_some(),
+    });
+    if let Some(Some(reason)) = &tab.kept {
+        summary["keptReason"] = Value::String(reason.clone());
+    }
+    summary
+}
+
+/// The status summary of the handle's tab.
+pub(crate) async fn summary(handle: &TabHandle) -> Result<Value, OpError> {
+    let (index, ids) = history_state(handle).await.unwrap_or((0, Vec::new()));
+    let len = i64::try_from(ids.len()).unwrap_or(0);
+    let (raw_url, raw_title) = handle
+        .with_tab(|t| (t.url.clone(), t.title.clone()))
+        .ok_or(OpError::Closed)?;
+    let (url, title) = safe_page_text(handle, &raw_url, &raw_title).await;
+    handle
+        .with_tab(|t| summary_of(t, (&url, &title), index > 0, index + 1 < len))
+        .ok_or(OpError::Closed)
+}
+
+/// status.
+pub(crate) async fn status(handle: &TabHandle) -> Value {
+    match summary(handle).await {
+        Ok(value) => {
+            handle.with_tab(|t| t.unknown_effect = false);
+            ok_value(value, false)
+        }
+        Err(_) => refused("tab_closed"),
+    }
+}
+
+/// list_tabs (history buttons are reported by status; list summaries carry false).
+pub(crate) async fn list_tabs(
+    browser: &Arc<Browser>,
+    thread: &str,
+    deadline: tokio::time::Instant,
+) -> Value {
+    let mut ids: Vec<String> = {
+        let state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
+        state
+            .tabs
+            .values()
+            .filter(|t| t.thread_key == thread)
+            .map(|t| t.tab_id.clone())
+            .collect()
+    };
+    ids.sort();
+    let mut tabs = Vec::new();
+    for id in ids {
+        let Some(handle) = read_handle(browser, &id, deadline) else {
+            continue;
+        };
+        let Some((raw_url, raw_title)) =
+            browser.with_tab(&id, |t| (t.url.clone(), t.title.clone()))
+        else {
+            continue;
+        };
+        let (url, title) = safe_page_text(&handle, &raw_url, &raw_title).await;
+        if let Some(summary) =
+            browser.with_tab(&id, |t| summary_of(t, (&url, &title), false, false))
+        {
+            tabs.push(summary);
+        }
+    }
+    let value = json!({"tabs": tabs});
+    if super::outcome::fits_value_budget(&value) {
+        ok_value(value, false)
+    } else {
+        refused("unavailable")
+    }
+}
+
+/// select_tab by id and/or URL (exact URL first, then a partial match).
+pub(crate) async fn select_tab(
+    browser: &Arc<Browser>,
+    thread: &str,
+    request: &Map<String, Value>,
+    deadline: tokio::time::Instant,
+) -> Value {
+    let want_id = match request.get("tabId") {
+        None => None,
+        Some(Value::String(s)) if !s.is_empty() => Some(s.clone()),
+        Some(Value::String(_)) => None,
+        Some(_) => return refused("params_not_allowed"),
+    };
+    let want_url = match request.get("url") {
+        None => None,
+        Some(Value::String(s)) if !s.is_empty() => Some(s.clone()),
+        Some(Value::String(_)) => None,
+        Some(_) => return refused("params_not_allowed"),
+    };
+    if want_id.is_none() && want_url.is_none() {
+        return refused("params_not_allowed");
+    }
+    let picked = {
+        let state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
+        let owned: Vec<&TabEntry> = state
+            .tabs
+            .values()
+            .filter(|t| t.thread_key == thread)
+            .collect();
+        let matches_url = |t: &TabEntry, exact: bool| {
+            want_url.as_ref().is_none_or(|u| {
+                if exact {
+                    &t.url == u
+                } else {
+                    t.url.contains(u.as_str())
+                }
+            })
+        };
+        let chosen = if let Some(id) = &want_id {
+            owned
+                .iter()
+                .find(|t| &t.tab_id == id && matches_url(t, false))
+                .copied()
+        } else {
+            owned
+                .iter()
+                .find(|t| matches_url(t, true))
+                .or_else(|| owned.iter().find(|t| matches_url(t, false)))
+                .copied()
+        };
+        chosen.map(|tab| {
+            (
+                tab.tab_id.clone(),
+                tab.tab_ref(),
+                tab.url.clone(),
+                tab.title.clone(),
+            )
+        })
+    };
+    let Some((tab_id, tab_ref, raw_url, raw_title)) = picked else {
+        return refused("tab_closed");
+    };
+    let Some(handle) = read_handle(browser, &tab_id, deadline) else {
+        return refused("tab_closed");
+    };
+    let (url, title) = safe_page_text(&handle, &raw_url, &raw_title).await;
+    json!({
+        "kind": "ok",
+        "tabRef": tab_ref,
+        "value": {"owner": thread, "url": url, "title": title},
+    })
+}
+
+/// claim.
+pub(crate) fn claim(handle: &TabHandle) -> Value {
+    handle.with_tab(|t| {
+        if t.controller == Controller::Human {
+            t.controller = Controller::Agent;
+            t.needs_fresh_observe = true;
+            t.surface_generation += 1;
+        }
+    });
+    dispatched_ok(
+        &handle.request_id,
+        Some(json!({"claimed": true, "controller": "agent"})),
+    )
+}
+
+/// keep.
+pub(crate) fn keep(handle: &TabHandle, request: &Map<String, Value>) -> Value {
+    let reason = match request.get("reason") {
+        None => None,
+        Some(Value::String(s)) => Some(s.clone()),
+        Some(_) => return refused("params_not_allowed"),
+    };
+    handle.with_tab(|t| t.kept = Some(reason.clone()));
+    let mut value = json!({"kept": true});
+    if let Some(reason) = reason {
+        value["reason"] = Value::String(reason);
+    }
+    dispatched_ok(&handle.request_id, Some(value))
+}

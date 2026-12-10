@@ -1,8 +1,8 @@
 // Human input, menu-shortcut routing, and forwarded keybindings for embedded browser preview guests:
 // - Keeps track of recent human input to set tab ownership to "human" for HUMAN_INPUT_IDLE_MS.
 // - Intercepts mouse back/forward thumb buttons so navigation stays inside the preview guest.
-// - Routes editing shortcuts, forwarded workspace shortcuts, and refresh chords without disrupting
-//   native CJK/IME composition or dead-key input.
+// - Routes editing shortcuts, forwarded workspace shortcuts, and the refresh and hard reload chords without
+//   disrupting native CJK/IME composition or dead-key input.
 // - Forwards guest recording pointer events to Recording.ts when recording is active.
 import { matchesKeybindingShortcut } from "./keybindings.ts";
 import {
@@ -15,6 +15,7 @@ import { attempt } from "./ManagerErrors.ts";
 import type { PreviewForwardedShortcut } from "./previewContracts.ts";
 import { isPreviewEditingShortcut } from "./previewEditingShortcut.ts";
 import type { PreviewPort } from "./previewPort.ts";
+import { isPreviewHardReloadShortcut } from "./previewHardReload.ts";
 import { isPreviewRefreshShortcut } from "./previewRefresh.ts";
 import type { TabStore } from "./TabLife.ts";
 import { forwardPreviewCommand } from "./workspaceFocus.ts";
@@ -536,6 +537,18 @@ export const createGuestInput = (deps: {
         if (pageFirstShortcuts.has(forwarded.command)) return;
         event.preventDefault();
         if (!input.isAutoRepeat) forwardPreviewCommand(host, forwarded.command);
+        return;
+      }
+      // The guest ignores menu shortcuts, so without this the chord did nothing; consumed here it never reaches the
+      // app's View > Force Reload either. A held chord reloads once and its repeats stay consumed.
+      if (isPreviewHardReloadShortcut(input, hostPlatform)) {
+        event.preventDefault();
+        if (input.isAutoRepeat) return;
+        try {
+          attempt({ operation: "shortcut.hardReload", tabId, webContentsId: wc.id }, () => wc.reloadIgnoringCache());
+        } catch {
+          // Ignore transient reload errors on closing guests.
+        }
         return;
       }
       if ((!imeComposing || input.meta || input.control) && isPreviewRefreshShortcut(input, hostPlatform)) {

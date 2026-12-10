@@ -1,3 +1,5 @@
+// The key format and its parsing live in @goat2/client (Cut 2A); this module keeps v1's branded signatures for v1
+// callers and brands parsed ids with the contract makers, as before.
 import {
   EnvironmentId,
   ProjectId,
@@ -7,63 +9,34 @@ import {
   type ScopedProjectRef,
   type ScopedThreadRef,
 } from "@goat/contracts";
+import * as Scoped from "@goat2/client/scoped-refs";
 
 export function scopeProjectRef(
   environmentId: EnvironmentIdType,
   projectId: ProjectIdType,
 ): ScopedProjectRef {
-  return { environmentId, projectId };
+  return Scoped.scopeProjectRef(environmentId, projectId);
 }
 
 export function scopeThreadRef(
   environmentId: EnvironmentIdType,
   threadId: ThreadId,
 ): ScopedThreadRef {
-  return { environmentId, threadId };
-}
-
-function scopedRefKey(ref: ScopedProjectRef | ScopedThreadRef): string {
-  const localId = "projectId" in ref ? ref.projectId : ref.threadId;
-  return `${ref.environmentId}:${localId}`;
+  return Scoped.scopeThreadRef(environmentId, threadId);
 }
 
 export function scopedProjectKey(ref: ScopedProjectRef): string {
-  return scopedRefKey(ref);
+  return Scoped.scopedProjectKey(ref);
 }
 
 export function scopedThreadKey(ref: ScopedThreadRef): string {
-  return scopedRefKey(ref);
-}
-
-function parseScopedKey(key: string): { environmentId: EnvironmentIdType; localId: string } | null {
-  const separatorIndex = key.indexOf(":");
-  if (separatorIndex <= 0 || separatorIndex >= key.length - 1) {
-    return null;
-  }
-  return {
-    environmentId: EnvironmentId.make(key.slice(0, separatorIndex)),
-    localId: key.slice(separatorIndex + 1),
-  };
+  return Scoped.scopedThreadKey(ref);
 }
 
 export function parseScopedProjectKey(key: string): ScopedProjectRef | null {
-  const parsed = parseScopedKey(key);
-  if (!parsed) {
-    return null;
-  }
-  return {
-    environmentId: parsed.environmentId,
-    projectId: ProjectId.make(parsed.localId),
-  };
+  return Scoped.parseScopedProjectKey(key, { environmentId: EnvironmentId.make, projectId: ProjectId.make });
 }
 
 export function parseScopedThreadKey(key: string): ScopedThreadRef | null {
-  const parsed = parseScopedKey(key);
-  if (!parsed) {
-    return null;
-  }
-  return {
-    environmentId: parsed.environmentId,
-    threadId: ThreadId.make(parsed.localId),
-  };
+  return Scoped.parseScopedThreadKey(key, { environmentId: EnvironmentId.make, threadId: ThreadId.make });
 }

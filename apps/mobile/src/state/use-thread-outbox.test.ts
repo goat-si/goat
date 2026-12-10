@@ -78,3 +78,42 @@ it("retains queue membership while chat lists are hidden and follows queued mess
   registry.set(threadOutboxManager.queuedMessagesByThreadKeyAtom, {});
   expect([...registry.get(queuedThreadKeysAtom)]).toEqual([]);
 });
+
+it("keeps the same queued-thread set while an outbox change leaves its members alone", () => {
+  const registry = AtomRegistry.make();
+  using _registry = { [Symbol.dispose]: () => registry.dispose() };
+  const release = registry.mount(queuedThreadKeysAtom);
+  using _mount = { [Symbol.dispose]: release };
+  const message: QueuedThreadMessage = {
+    environmentId: EnvironmentId.make("environment-1"),
+    threadId: ThreadId.make("thread-1"),
+    messageId: MessageId.make("message-1"),
+    commandId: CommandId.make("command-1"),
+    text: "Follow up",
+    attachments: [],
+    createdAt: "2026-10-29T12:00:00.000Z",
+  };
+  const creation: QueuedThreadMessage = {
+    ...message,
+    threadId: ThreadId.make("new-thread"),
+    messageId: MessageId.make("message-2"),
+    creation: { projectId: ProjectId.make("project-1"), workspaceMode: "local", branch: null, worktreePath: null },
+  };
+  const empty = registry.get(queuedThreadKeysAtom);
+  // A new task queued for a thread that does not exist yet is not a queued thread row.
+  registry.set(threadOutboxManager.queuedMessagesByThreadKeyAtom, { "environment-1:new-thread": [creation] });
+  expect(registry.get(queuedThreadKeysAtom)).toBe(empty);
+
+  registry.set(threadOutboxManager.queuedMessagesByThreadKeyAtom, {
+    "environment-1:new-thread": [creation],
+    "environment-1:thread-1": [message],
+  });
+  const queued = registry.get(queuedThreadKeysAtom);
+  expect([...queued]).toEqual(["environment-1:thread-1"]);
+  // A second message on the same thread, or an edit, changes the outbox but not the rows that show a queue.
+  registry.set(threadOutboxManager.queuedMessagesByThreadKeyAtom, {
+    "environment-1:new-thread": [creation],
+    "environment-1:thread-1": [message, { ...message, messageId: MessageId.make("message-3"), text: "And this" }],
+  });
+  expect(registry.get(queuedThreadKeysAtom)).toBe(queued);
+});

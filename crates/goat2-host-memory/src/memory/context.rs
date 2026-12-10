@@ -272,7 +272,7 @@ pub(super) fn compact_rendered_provenance(
                 });
             SOURCE
                 .replace_all(line, |caps: &regex::Captures<'_>| {
-                    let original = caps.get(0).unwrap().as_str();
+                    let original = caps.get_match().as_str();
                     let date = DATE.find(original).map(|m| m.as_str()).or(fallback);
                     match date
                         .filter(|date| chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").is_ok())

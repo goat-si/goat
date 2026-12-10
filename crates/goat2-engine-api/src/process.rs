@@ -21,6 +21,8 @@ pub const HOST_RUNTIME_ENV_KEYS: &[&str] = &[
     "GOAT2_ENGINE_HELPER_ENTRY",
     "GOAT2_ENGINE_HELPER_NODE",
     "GOAT2_ENGINE_HELPER_RUN_AS_NODE",
+    // The NODE_OPTIONS an engine helper on the shipped Node hands its children (goat2-engine-sdk HelperLaunch).
+    "GOAT2_HELPER_CHILD_NODE_OPTIONS",
     "GOAT2_FORGE_HELPER_ENTRY",
     "GOAT2_FORGE_HELPER_NODE",
     "GOAT2_FORGE_HELPER_RUN_AS_NODE",

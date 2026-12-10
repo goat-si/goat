@@ -1,6 +1,7 @@
 {
   "shortcuts.command.settingsOpen": "Einstellungen: Öffnen",
   "shortcuts.command.shortcutsHelp": "Tastenkürzel: Übersicht anzeigen",
+  "shortcuts.help.builtin.browserHardReload": "Browserseite vollständig neu laden",
   "shortcuts.help.builtin.forceReload": "Neu laden erzwingen",
   "shortcuts.help.builtin.newLine": "Zeilenumbruch einfügen",
   "shortcuts.help.builtin.reload": "Neu laden",

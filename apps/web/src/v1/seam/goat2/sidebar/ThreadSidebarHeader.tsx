@@ -20,7 +20,7 @@ import {
   type KeybindingShortcut,
   type ResolvedKeybindingsConfig,
 } from "@goat/contracts";
-import { scopeThreadRef, scopedThreadKey } from "@goat/client-runtime/environment";
+import { scopeThreadRef, scopedThreadKey } from "@goat2/client/scoped-refs";
 import { useOptionalHostClient } from "../../../../host/HostProvider";
 import { threadKeyParts } from "../../../../host/threadIdentity.ts";
 import { openThreadFindOnQuery, type PendingThreadFind } from "../../../components/chat/threadFindStore";

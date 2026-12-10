@@ -71,6 +71,8 @@ function builtInShortcutRows(sendShortcut: ClientSettings["sendShortcut"]): Read
     { id: "builtin.resetZoom", labelKey: "shortcuts.help.builtin.resetZoom", chords: ["mod+0"] },
     { id: "builtin.reload", labelKey: "shortcuts.help.builtin.reload", chords: ["mod+r"] },
     { id: "builtin.forceReload", labelKey: "shortcuts.help.builtin.forceReload", chords: ["mod+shift+r"] },
+    // While the Browser panel has focus the same chord hard-reloads its page (ui-state/browserReloadShortcut.ts).
+    { id: "builtin.browserHardReload", labelKey: "shortcuts.help.builtin.browserHardReload", chords: ["mod+shift+r"] },
   ];
 }
 

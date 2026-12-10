@@ -155,12 +155,12 @@ async fn capture_with_pool_ttl(
         no_sandbox,
         root: root.to_owned(),
     };
-    let mut entry = take_pooled(&key);
+    let entry = take_pooled(&key);
     let reused = entry.is_some();
-    if entry.is_none() {
-        entry = Some(spawn_pooled(&key)?);
-    }
-    let mut browser = entry.expect("browser was just acquired");
+    let mut browser = match entry {
+        Some(browser) => browser,
+        None => spawn_pooled(&key)?,
+    };
     let mut context = browser.create_context(proxy_port).await;
     if reused && context.is_err() {
         browser.shutdown().await;
@@ -171,14 +171,15 @@ async fn capture_with_pool_ttl(
         Ok(context) => context,
         Err(error) => return Err(browser.shutdown_with_error(error).await),
     };
-    browser.cdp.as_mut().expect("live CDP").reset(html);
+    let Some(cdp) = browser.cdp.as_mut() else {
+        return Err(browser
+            .shutdown_with_error(BrowserCaptureError("browser CDP is unavailable".into()))
+            .await);
+    };
+    cdp.reset(html);
     let capture = timeout(
         Duration::from_secs(20),
-        browser
-            .cdp
-            .as_mut()
-            .expect("live CDP")
-            .capture_in_context(width, appearance, &context),
+        cdp.capture_in_context(width, appearance, &context),
     )
     .await
     .unwrap_or_else(|_| {
@@ -188,7 +189,7 @@ async fn capture_with_pool_ttl(
     });
     let disposed = timeout(
         Duration::from_secs(2),
-        browser.cdp.as_mut().expect("live CDP").command(
+        cdp.command(
             "Target.disposeBrowserContext",
             json!({"browserContextId":context}),
             false,
@@ -336,7 +337,11 @@ impl Drop for PooledBrowser {
 #[cfg(unix)]
 impl PooledBrowser {
     async fn create_context(&mut self, proxy_port: u16) -> Result<String, BrowserCaptureError> {
-        let result = timeout(Duration::from_secs(20), self.cdp.as_mut().expect("live CDP").command(
+        let cdp = self
+            .cdp
+            .as_mut()
+            .ok_or_else(|| BrowserCaptureError("browser CDP is unavailable".into()))?;
+        let result = timeout(Duration::from_secs(20), cdp.command(
             "Target.createBrowserContext", json!({"disposeOnDetach":true,"proxyServer":format!("socks5://127.0.0.1:{proxy_port}"),"proxyBypassList":"<-loopback>"}), false)).await
             .map_err(|_| BrowserCaptureError("browser context creation timed out".into()))??;
         Ok(required_str(&result, "browserContextId")?.to_owned())

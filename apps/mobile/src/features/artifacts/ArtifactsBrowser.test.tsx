@@ -137,7 +137,7 @@ describe("ArtifactsBrowser", () => {
   });
 
   it("lists live artifacts, opens one, switches versions and caches what it read", async () => {
-    mocks.list.mockResolvedValue(AsyncResult.success([B, A]));
+    mocks.list.mockResolvedValue(AsyncResult.success({ records: [B, A], complete: true }));
     mocks.get.mockResolvedValue(AsyncResult.success({ artifact: A, versions: [v(2), v(1, true)] }));
     mocks.read.mockImplementation(async ({ input }: { input: { version: number } }) =>
       AsyncResult.success({ artifact: A, version: v(input.version), text: "text v" + input.version }),
@@ -177,7 +177,7 @@ describe("ArtifactsBrowser", () => {
 
   it("disables pinning at 25 pins and shows the host refusal text", async () => {
     const full = Array.from({ length: 26 }, (_, i) => v(26 - i, 26 - i <= 25));
-    mocks.list.mockResolvedValue(AsyncResult.success([A]));
+    mocks.list.mockResolvedValue(AsyncResult.success({ records: [A], complete: true }));
     mocks.get.mockResolvedValue(AsyncResult.success({ artifact: A, versions: full }));
     mocks.read.mockResolvedValue(AsyncResult.success({ artifact: A, version: v(26), text: "t" }));
     const { host, unmount } = await render(true);
@@ -197,7 +197,7 @@ describe("ArtifactsBrowser", () => {
   });
 
   it("renders html in the sandboxed visual view", async () => {
-    mocks.list.mockResolvedValue(AsyncResult.success([B]));
+    mocks.list.mockResolvedValue(AsyncResult.success({ records: [B], complete: true }));
     mocks.get.mockResolvedValue(AsyncResult.success({ artifact: B, versions: [v(1, false, "art_b")] }));
     mocks.read.mockResolvedValue(AsyncResult.success({ artifact: B, version: v(1, false, "art_b"), text: "<p>hi</p>" }));
     const { host, unmount } = await render(true);
@@ -216,7 +216,7 @@ describe("ArtifactsBrowser races and pins", () => {
   });
 
   it("drops a late answer for an artifact that is no longer open", async () => {
-    mocks.list.mockResolvedValue(AsyncResult.success([A, B]));
+    mocks.list.mockResolvedValue(AsyncResult.success({ records: [A, B], complete: true }));
     let releaseA: (value: unknown) => void = () => undefined;
     mocks.get.mockImplementation(({ input }: { input: { artifactId: string } }) =>
       input.artifactId === "art_a"
@@ -244,7 +244,7 @@ describe("ArtifactsBrowser races and pins", () => {
   });
 
   it("moves an artifact to Pinned as soon as a version is pinned here", async () => {
-    mocks.list.mockResolvedValue(AsyncResult.success([A]));
+    mocks.list.mockResolvedValue(AsyncResult.success({ records: [A], complete: true }));
     mocks.get.mockResolvedValue(AsyncResult.success({ artifact: A, versions: [v(1)] }));
     mocks.read.mockResolvedValue(AsyncResult.success({ artifact: A, version: v(1), text: "t" }));
     mocks.pin.mockResolvedValue(AsyncResult.success({ artifact: A, versions: [v(1, true)] }));
@@ -265,7 +265,7 @@ describe("ArtifactsBrowser pin answers", () => {
   });
 
   it("drops a pin answer that arrives after the artifact was closed and opened again", async () => {
-    mocks.list.mockResolvedValue(AsyncResult.success([A]));
+    mocks.list.mockResolvedValue(AsyncResult.success({ records: [A], complete: true }));
     mocks.get.mockResolvedValueOnce(AsyncResult.success({ artifact: A, versions: [v(1)] }));
     mocks.read.mockResolvedValue(AsyncResult.success({ artifact: A, version: v(1), text: "t" }));
     let releasePin: (value: unknown) => void = () => undefined;

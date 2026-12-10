@@ -254,7 +254,7 @@ async fn request(client: &mut TcpStream) -> io::Result<Option<(String, u16)>> {
                 reply(client, 7).await?;
                 return Ok(None);
             }
-            String::from_utf8(bytes).expect("ASCII")
+            bytes.into_iter().map(char::from).collect()
         }
         _ => {
             reply(client, 7).await?;

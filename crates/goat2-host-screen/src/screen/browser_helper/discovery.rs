@@ -223,6 +223,11 @@ pub(super) fn search_ancestors_for_entry(start: &Path) -> Option<PathBuf> {
 }
 
 pub(super) fn has_playwright_chromium_in_env() -> bool {
+    playwright_chromium_in_env().is_some()
+}
+
+/// The first Playwright-managed Chromium or headless shell binary in the Playwright cache folders.
+pub(crate) fn playwright_chromium_in_env() -> Option<PathBuf> {
     let mut cache_dirs = Vec::new();
     if let Some(custom) = std::env::var_os("PLAYWRIGHT_BROWSERS_PATH")
         .filter(|v| !v.is_empty() && v != OsStr::new("0"))
@@ -270,12 +275,17 @@ pub(super) fn has_playwright_chromium_in_env() -> bool {
     }
     cache_dirs
         .iter()
-        .any(|dir| has_playwright_chromium_in_dir(dir))
+        .find_map(|dir| playwright_chromium_in_dir(dir))
 }
 
+#[cfg(test)]
 pub(super) fn has_playwright_chromium_in_dir(cache_dir: &Path) -> bool {
+    playwright_chromium_in_dir(cache_dir).is_some()
+}
+
+fn playwright_chromium_in_dir(cache_dir: &Path) -> Option<PathBuf> {
     let Ok(entries) = std::fs::read_dir(cache_dir) else {
-        return false;
+        return None;
     };
     #[cfg(target_os = "macos")]
     const RELATIVE_BINARIES: &[&str] = &[
@@ -310,12 +320,13 @@ pub(super) fn has_playwright_chromium_in_dir(cache_dir: &Path) -> bool {
         }
         let root = entry.path();
         for rel in RELATIVE_BINARIES {
-            if root.join(rel).is_file() {
-                return true;
+            let candidate = root.join(rel);
+            if candidate.is_file() {
+                return Some(candidate);
             }
         }
     }
-    false
+    None
 }
 
 /// The shared system candidate list (fixed locations, then PATH), the one html.preview and the helper read.

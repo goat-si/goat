@@ -1,6 +1,6 @@
 import { useWebT } from "../../../i18n/index.ts";
 import { ThreadId, type ResolvedKeybindingsConfig } from "@goat/contracts";
-import { scopeThreadRef, scopedThreadKey } from "@goat/client-runtime/environment";
+import { scopeThreadRef, scopedThreadKey } from "@goat2/client/scoped-refs";
 import { DEFAULT_RESOLVED_KEYBINDINGS } from "@goat/shared/keybindings";
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import { useClient } from "../../../host/HostProvider.tsx";

@@ -88,7 +88,7 @@ const SEQ_MAX: u64 = 999_999_999_999_999;
 const DISCOVERY_ANCESTOR_DEPTH: usize = 6;
 
 /// Allowlisted environment variables forwarded from the host to the browser helper child.
-const ALLOWED_ENV_VARS: &[&str] = &[
+pub(crate) const ALLOWED_ENV_VARS: &[&str] = &[
     "PATH",
     "HOME",
     "USER",
@@ -130,6 +130,7 @@ mod lazy_install;
 pub use self::client::BrowserHelperClient;
 use self::client::*;
 pub use self::config::{BrowserHelperConfig, BrowserHelperReadiness};
+pub(crate) use self::discovery::playwright_chromium_in_env;
 use self::discovery::*;
 pub use self::fallback::FallbackTabPort;
 pub(crate) use self::fallback::request_tab;

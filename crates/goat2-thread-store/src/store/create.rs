@@ -207,7 +207,7 @@ impl Store {
         }
         // 3. log with header + thread.created
         let epoch = Epoch::new(new_uuid());
-        let at = now_rfc3339();
+        let at = now_rfc3339()?;
         let first = LogLine::new(1, at.clone(), created_event);
         let bytes = line::encode(&first)?;
         #[cfg(any(test, feature = "testing"))]

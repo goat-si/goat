@@ -4,7 +4,7 @@
 // (outputMeta.screenRun.targets, host supervisor note_tab_url); each new one becomes a right-panel Browser tab of the
 // thread, registered in the background like a local agent tab. RemoteBrowserLiveView draws it from the machine's
 // live browser frames.
-import { scopeThreadRef, scopedThreadKey } from "@goat/client-runtime/environment";
+import { scopeThreadRef, scopedThreadKey } from "@goat2/client/scoped-refs";
 import { ThreadId } from "@goat/contracts";
 import { isKnownTurnItem } from "@goat2/contracts-rs";
 import { create } from "zustand";

@@ -1,6 +1,6 @@
 //! The control record's network seam.
 //!
-//! openraft talks to peers through [`RaftNetworkV2`]; this module implements it once, over a
+//! openraft talks to peers through [`openraft::network::v2::RaftNetworkV2`]; this module implements it once, over a
 //! small [`ControlTransport`] that only moves [`RaftRpc`] / [`RaftReply`] messages. The host backs
 //! the transport with goat2-mesh (the Pen service stream `goat2.raft`, PRD home.md "전송");
 //! tests back it with turmoil. The receiving side hands each request to [`serve`] (or
@@ -11,34 +11,44 @@
 //! always fail (Home would wait out a lease to take over); both are carried here
 //! (PRD home.md "전송").
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::future::Future;
 use std::io;
 use std::pin::Pin;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use openraft::errors::{
-    Fatal, NetworkError, RPCError, RaftError, ReplicationClosed, StreamingError, Timeout,
-    Unreachable,
-};
-use openraft::network::{RPCOption, RPCTypes, RaftNetworkFactory, v2::RaftNetworkV2};
+use openraft::errors::{Fatal, RaftError};
 use openraft::raft::{
     AppendEntriesRequest, AppendError, AppendResult, ConflictHint, SnapshotResponse,
     TransferLeaderRequest, TransferLeaderResponse, VoteRequest, VoteResponse,
 };
 use openraft::type_config::TypeConfigExt;
-use openraft::type_config::alias::{SnapshotMetaOf, SnapshotOf, VoteOf};
+use openraft::type_config::alias::{SnapshotMetaOf, VoteOf};
 use openraft::vote::RaftLeaderId;
-use openraft::{BasicNode, Snapshot, StorageError};
+use openraft::{Snapshot, StorageError};
 use serde::{Deserialize, Serialize};
 
 use crate::state::{
-    Command, ControlState, LineageId, MAX_SNAPSHOT_CHUNKS, MAX_SNAPSHOT_COMPRESSED_BYTES, Response,
+    Command, LineageId, MAX_SNAPSHOT_CHUNKS, MAX_SNAPSHOT_COMPRESSED_BYTES, Response,
     SNAPSHOT_CHUNK_BYTES, decode_snapshot,
 };
 use crate::types::{NodeId, Raft, SnapshotData, TypeConfig};
+
+/// Compact standard RFC 4648 base64 encoding for binary payloads inside JSON frames (~1.33x).
+mod b64_bytes;
+mod client;
+/// Bytes as a lowercase hex string in JSON frames.
+mod hex_bytes;
+mod network;
+/// Optional base64 bytes for JSON wire fields.
+mod opt_b64_bytes;
+
+pub use client::{ControlClient, ForwardError, WatchError, WatchUpdate};
+pub(crate) use client::{forward_propose_via, watch_peer_via};
+pub(crate) use network::mark_superseded;
+pub use network::{ControlNetwork, ControlNetworkFactory};
 
 type C = TypeConfig;
 type LogId = openraft::type_config::alias::LogIdOf<C>;
@@ -165,197 +175,6 @@ pub struct ControlWatchReply {
     /// Explicit server-side error (e.g. unauthorized caller or snapshot encoding failure).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
-}
-
-/// Bytes as a lowercase hex string in JSON frames.
-mod hex_bytes {
-    use serde::{Deserialize, Deserializer, Serializer, de::Error};
-
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
-
-    pub fn serialize<S: Serializer>(bytes: &[u8], s: S) -> Result<S::Ok, S::Error> {
-        let mut out = String::with_capacity(bytes.len() * 2);
-        for b in bytes {
-            out.push(DIGITS[(b >> 4) as usize] as char);
-            out.push(DIGITS[(b & 0xf) as usize] as char);
-        }
-        s.serialize_str(&out)
-    }
-
-    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<u8>, D::Error> {
-        let text = <std::borrow::Cow<'de, str>>::deserialize(d)?;
-        let nibble = |c: u8| match c {
-            b'0'..=b'9' => Ok(c - b'0'),
-            b'a'..=b'f' => Ok(c - b'a' + 10),
-            _ => Err(D::Error::custom("snapshot data is not lowercase hex")),
-        };
-        let text = text.as_bytes();
-        if text.len() % 2 != 0 {
-            return Err(D::Error::custom("snapshot data has an odd hex length"));
-        }
-        text.chunks(2)
-            .map(|p| Ok(nibble(p[0])? << 4 | nibble(p[1])?))
-            .collect()
-    }
-
-    #[cfg(test)]
-    mod tests {
-        #[derive(serde::Serialize, serde::Deserialize, PartialEq, Debug)]
-        struct W(#[serde(with = "super")] Vec<u8>);
-
-        #[test]
-        fn round_trips_every_byte_as_two_hex_digits() {
-            let all: Vec<u8> = (0..=255).collect();
-            let json = serde_json::to_string(&W(all.clone())).expect("json");
-            assert_eq!(json.len(), 2 + 512);
-            assert_eq!(serde_json::from_str::<W>(&json).expect("back"), W(all));
-            assert!(serde_json::from_str::<W>("\"0g\"").is_err());
-            assert!(serde_json::from_str::<W>("\"abc\"").is_err());
-        }
-    }
-}
-
-/// Compact standard RFC 4648 base64 encoding for binary payloads inside JSON frames (~1.33x).
-mod b64_bytes {
-    use serde::{Deserialize, Deserializer, Serializer, de::Error};
-
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
-    pub fn encode(bytes: &[u8]) -> String {
-        let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-        let mut i = 0;
-        while i + 3 <= bytes.len() {
-            let n = ((bytes[i] as u32) << 16) | ((bytes[i + 1] as u32) << 8) | bytes[i + 2] as u32;
-            out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
-            out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
-            out.push(TABLE[((n >> 6) & 0x3f) as usize] as char);
-            out.push(TABLE[(n & 0x3f) as usize] as char);
-            i += 3;
-        }
-        match bytes.len() - i {
-            1 => {
-                let n = (bytes[i] as u32) << 16;
-                out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
-                out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
-                out.push('=');
-                out.push('=');
-            }
-            2 => {
-                let n = ((bytes[i] as u32) << 16) | ((bytes[i + 1] as u32) << 8);
-                out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
-                out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
-                out.push(TABLE[((n >> 6) & 0x3f) as usize] as char);
-                out.push('=');
-            }
-            _ => {}
-        }
-        out
-    }
-
-    fn val(c: u8) -> Option<u8> {
-        match c {
-            b'A'..=b'Z' => Some(c - b'A'),
-            b'a'..=b'z' => Some(c - b'a' + 26),
-            b'0'..=b'9' => Some(c - b'0' + 52),
-            b'+' => Some(62),
-            b'/' => Some(63),
-            _ => None,
-        }
-    }
-
-    pub fn decode(text: &str) -> Result<Vec<u8>, &'static str> {
-        let bytes = text.as_bytes();
-        if !bytes.len().is_multiple_of(4) {
-            return Err("base64 payload length is not a multiple of 4");
-        }
-        if bytes.is_empty() {
-            return Ok(Vec::new());
-        }
-        let mut out = Vec::with_capacity((bytes.len() / 4) * 3);
-        let chunks = bytes.len() / 4;
-        for (idx, q) in bytes.chunks_exact(4).enumerate() {
-            let last = idx + 1 == chunks;
-            let a = val(q[0]).ok_or("invalid base64 character")?;
-            let b = val(q[1]).ok_or("invalid base64 character")?;
-            if q[2] == b'=' {
-                if !last || q[3] != b'=' {
-                    return Err("invalid base64 padding");
-                }
-                if (b & 0x0f) != 0 {
-                    return Err("non-zero trailing base64 bits");
-                }
-                out.push((a << 2) | (b >> 4));
-            } else if q[3] == b'=' {
-                if !last {
-                    return Err("invalid base64 padding");
-                }
-                let c = val(q[2]).ok_or("invalid base64 character")?;
-                if (c & 0x03) != 0 {
-                    return Err("non-zero trailing base64 bits");
-                }
-                out.push((a << 2) | (b >> 4));
-                out.push((b << 4) | (c >> 2));
-            } else {
-                let c = val(q[2]).ok_or("invalid base64 character")?;
-                let d = val(q[3]).ok_or("invalid base64 character")?;
-                out.push((a << 2) | (b >> 4));
-                out.push((b << 4) | (c >> 2));
-                out.push((c << 6) | d);
-            }
-        }
-        Ok(out)
-    }
-
-    pub fn serialize<S: Serializer>(bytes: &[u8], s: S) -> Result<S::Ok, S::Error> {
-        s.serialize_str(&encode(bytes))
-    }
-
-    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<u8>, D::Error> {
-        let text = <std::borrow::Cow<'de, str>>::deserialize(d)?;
-        decode(&text).map_err(D::Error::custom)
-    }
-
-    #[cfg(test)]
-    mod tests {
-        #[derive(serde::Serialize, serde::Deserialize, PartialEq, Debug)]
-        struct W(#[serde(with = "super")] Vec<u8>);
-
-        #[test]
-        fn round_trips_all_byte_values_and_padding_lengths() {
-            for sample in [
-                vec![],
-                vec![0u8],
-                vec![0u8, 255u8],
-                vec![1u8, 2u8, 3u8],
-                (0..=255u8).collect(),
-            ] {
-                let json = serde_json::to_string(&W(sample.clone())).expect("json");
-                assert_eq!(serde_json::from_str::<W>(&json).expect("back"), W(sample));
-            }
-            assert!(serde_json::from_str::<W>("\"abc\"").is_err());
-            assert!(serde_json::from_str::<W>("\"!!!!\"").is_err());
-            assert!(serde_json::from_str::<W>("\"AA=A\"").is_err());
-            assert!(serde_json::from_str::<W>("\"AB==\"").is_err());
-        }
-    }
-}
-
-/// Optional base64 bytes for JSON wire fields.
-mod opt_b64_bytes {
-    use serde::{Deserialize, Deserializer, Serializer, de::Error};
-
-    pub fn serialize<S: Serializer>(bytes: &Option<Vec<u8>>, s: S) -> Result<S::Ok, S::Error> {
-        match bytes {
-            Some(b) => s.serialize_some(&super::b64_bytes::encode(b)),
-            None => s.serialize_none(),
-        }
-    }
-
-    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Vec<u8>>, D::Error> {
-        let opt = Option::<std::borrow::Cow<'de, str>>::deserialize(d)?;
-        opt.map(|text| super::b64_bytes::decode(&text).map_err(D::Error::custom))
-            .transpose()
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -626,33 +445,31 @@ impl SnapshotReceiver {
             );
         }
 
-        if !inner.transfers.contains_key(&key) {
-            if inner.transfers.len() >= MAX_CONCURRENT_SNAPSHOT_TRANSFERS
-                && let Some(evict_key) = inner
-                    .transfers
-                    .iter()
-                    .min_by_key(|(_, t)| t.last_touched)
-                    .map(|(k, _)| *k)
-            {
-                inner.transfers.remove(&evict_key);
-            }
-            inner.transfers.insert(
-                key,
-                PendingTransfer {
-                    vote,
-                    meta,
-                    total_chunks,
-                    total_bytes,
-                    chunks: vec![None; total_chunks as usize],
-                    received_chunks: 0,
-                    received_bytes: 0,
-                    last_touched: touched,
-                    updated_at: now,
-                },
-            );
+        if !inner.transfers.contains_key(&key)
+            && inner.transfers.len() >= MAX_CONCURRENT_SNAPSHOT_TRANSFERS
+            && let Some(evict_key) = inner
+                .transfers
+                .iter()
+                .min_by_key(|(_, t)| t.last_touched)
+                .map(|(k, _)| *k)
+        {
+            inner.transfers.remove(&evict_key);
         }
 
-        let entry = inner.transfers.get_mut(&key).expect("transfer inserted");
+        let entry = inner
+            .transfers
+            .entry(key)
+            .or_insert_with(|| PendingTransfer {
+                vote,
+                meta,
+                total_chunks,
+                total_bytes,
+                chunks: vec![None; total_chunks as usize],
+                received_chunks: 0,
+                received_bytes: 0,
+                last_touched: touched,
+                updated_at: now,
+            });
         entry.last_touched = touched;
         entry.updated_at = now;
         let idx = chunk_index as usize;
@@ -683,7 +500,11 @@ impl SnapshotReceiver {
             };
         }
 
-        let completed = inner.transfers.remove(&key).expect("transfer present");
+        let Some(completed) = inner.transfers.remove(&key) else {
+            return ChunkIngest::Rejected(
+                "snapshot transfer disappeared during assembly".to_owned(),
+            );
+        };
         if completed.received_bytes != completed.total_bytes as usize {
             return ChunkIngest::Rejected(format!(
                 "assembled snapshot size ({}) does not match declared total_bytes ({})",
@@ -826,683 +647,5 @@ pub async fn serve(raft: &Raft, receiver: &SnapshotReceiver, rpc: RaftRpc) -> Ra
     }
 }
 
-pub struct ControlNetworkFactory<T> {
-    pub(crate) from: NodeId,
-    pub(crate) lineage: LineageId,
-    pub(crate) superseded: Arc<tokio::sync::watch::Sender<Option<LineageId>>>,
-    pub(crate) transport: Arc<T>,
-    pub(crate) next_transfer_id: Arc<AtomicU64>,
-}
-
-impl<T> ControlNetworkFactory<T> {
-    pub fn new(
-        from: NodeId,
-        lineage: LineageId,
-        superseded: Arc<tokio::sync::watch::Sender<Option<LineageId>>>,
-        transport: Arc<T>,
-    ) -> Self {
-        Self {
-            from,
-            lineage,
-            superseded,
-            transport,
-            next_transfer_id: Arc::new(AtomicU64::new(initial_transfer_id(from))),
-        }
-    }
-}
-
-impl<T: ControlTransport> RaftNetworkFactory<C> for ControlNetworkFactory<T> {
-    type Network = ControlNetwork<T>;
-
-    async fn new_client(&mut self, target: NodeId, node: &BasicNode) -> Self::Network {
-        ControlNetwork {
-            from: self.from,
-            lineage: self.lineage.clone(),
-            superseded: self.superseded.clone(),
-            target,
-            addr: node.addr.clone(),
-            transport: self.transport.clone(),
-            next_transfer_id: self.next_transfer_id.clone(),
-        }
-    }
-}
-
-pub struct ControlNetwork<T> {
-    from: NodeId,
-    lineage: LineageId,
-    superseded: Arc<tokio::sync::watch::Sender<Option<LineageId>>>,
-    target: NodeId,
-    addr: String,
-    transport: Arc<T>,
-    next_transfer_id: Arc<AtomicU64>,
-}
-
-impl<T: ControlTransport> ControlNetwork<T> {
-    /// Sends with openraft's soft deadline; the transport does not need its own timer.
-    async fn send(
-        &self,
-        action: RPCTypes,
-        rpc: RaftRpc,
-        ttl: Duration,
-    ) -> Result<RaftReply, RPCError<C>> {
-        let request = RaftRequest {
-            lineage: self.lineage.clone(),
-            rpc,
-        };
-        let call = self.transport.call(self.target, &self.addr, request);
-        match tokio::time::timeout(ttl, call).await {
-            Err(_) => Err(RPCError::Timeout(Timeout {
-                action,
-                id: self.from,
-                target: self.target,
-                timeout: ttl,
-            })),
-            Ok(Err(TransportError::Unreachable(m))) => {
-                Err(RPCError::Unreachable(Unreachable::from_string(m)))
-            }
-            Ok(Err(TransportError::Network(m))) => {
-                Err(RPCError::Network(NetworkError::from_string(m)))
-            }
-            Ok(Ok(RaftResponse::Reply(reply))) => Ok(reply),
-            Ok(Ok(RaftResponse::OtherLineage { current })) => {
-                if current > self.lineage {
-                    mark_superseded(&self.superseded, &current);
-                }
-                Err(RPCError::Unreachable(Unreachable::from_string(format!(
-                    "peer is on lineage {current:?}, this node on {:?}",
-                    self.lineage
-                ))))
-            }
-        }
-    }
-}
-
-/// Records that a newer lineage exists (keeps the highest seen).
-pub(crate) fn mark_superseded(
-    tx: &tokio::sync::watch::Sender<Option<LineageId>>,
-    lineage: &LineageId,
-) {
-    tx.send_if_modified(|seen| {
-        let newer = seen.as_ref().is_none_or(|s| s < lineage);
-        if newer {
-            *seen = Some(lineage.clone());
-        }
-        newer
-    });
-}
-
-fn mismatch(reply: &RaftReply) -> RPCError<C> {
-    RPCError::Network(NetworkError::from_string(format!(
-        "unexpected reply {reply:?}"
-    )))
-}
-
-/// A peer that answers with an error is shutting down or not ready: treat it as unreachable
-/// (openraft 0.10.1 `examples/network-v2-http/src/client.rs` does the same).
-fn remote(e: RaftError<C>) -> RPCError<C> {
-    RPCError::Unreachable(Unreachable::new(&e))
-}
-
-impl<T: ControlTransport> RaftNetworkV2<C> for ControlNetwork<T> {
-    type SnapshotData = SnapshotData;
-
-    async fn append_entries(
-        &mut self,
-        rpc: AppendEntriesRequest<C>,
-        option: RPCOption,
-    ) -> Result<AppendResult<C>, RPCError<C>> {
-        match self
-            .send(
-                RPCTypes::AppendEntries,
-                RaftRpc::Append(rpc),
-                option.soft_ttl(),
-            )
-            .await?
-        {
-            RaftReply::Append(r) => r.map(Into::into).map_err(remote),
-            other => Err(mismatch(&other)),
-        }
-    }
-
-    async fn vote(
-        &mut self,
-        rpc: VoteRequest<C>,
-        option: RPCOption,
-    ) -> Result<VoteResponse<C>, RPCError<C>> {
-        match self
-            .send(RPCTypes::Vote, RaftRpc::Vote(rpc), option.soft_ttl())
-            .await?
-        {
-            RaftReply::Vote(r) => r.map_err(remote),
-            other => Err(mismatch(&other)),
-        }
-    }
-
-    async fn pre_vote(
-        &mut self,
-        rpc: VoteRequest<C>,
-        option: RPCOption,
-    ) -> Result<VoteResponse<C>, RPCError<C>> {
-        match self
-            .send(RPCTypes::Vote, RaftRpc::PreVote(rpc), option.soft_ttl())
-            .await?
-        {
-            RaftReply::Vote(r) => r.map_err(remote),
-            other => Err(mismatch(&other)),
-        }
-    }
-
-    async fn full_snapshot(
-        &mut self,
-        vote: VoteOf<C>,
-        snapshot: SnapshotOf<C, SnapshotData>,
-        cancel: impl Future<Output = ReplicationClosed> + Send + 'static,
-        option: RPCOption,
-    ) -> Result<SnapshotResponse<C>, StreamingError<C>> {
-        let data = snapshot.snapshot.into_inner();
-        if data.is_empty() || data.len() > MAX_SNAPSHOT_COMPRESSED_BYTES {
-            return Err(StreamingError::Network(NetworkError::from_string(format!(
-                "snapshot size ({} bytes) out of bounds (1..={MAX_SNAPSHOT_COMPRESSED_BYTES})",
-                data.len()
-            ))));
-        }
-
-        let transfer_id = self.next_transfer_id.fetch_add(1, Ordering::Relaxed) + 1;
-        let total_bytes = data.len() as u64;
-        let total_chunks = data.len().div_ceil(SNAPSHOT_CHUNK_BYTES) as u32;
-        let deadline = tokio::time::Instant::now() + option.hard_ttl();
-        tokio::pin!(cancel);
-
-        for (idx, chunk) in data.chunks(SNAPSHOT_CHUNK_BYTES).enumerate() {
-            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-            if remaining.is_zero() {
-                return Err(StreamingError::Timeout(Timeout {
-                    action: RPCTypes::InstallSnapshot,
-                    id: self.from,
-                    target: self.target,
-                    timeout: option.hard_ttl(),
-                }));
-            }
-            let rpc = RaftRpc::SnapshotChunk {
-                vote,
-                meta: snapshot.meta.clone(),
-                transfer_id,
-                chunk_index: idx as u32,
-                total_chunks,
-                total_bytes,
-                data: chunk.to_vec(),
-            };
-            let send = self.send(RPCTypes::InstallSnapshot, rpc, remaining);
-            let reply = tokio::select! {
-                biased;
-                closed = &mut cancel => return Err(StreamingError::Closed(closed)),
-                reply = send => reply?,
-            };
-            match reply {
-                RaftReply::SnapshotChunk(Ok(SnapshotChunkReply::Accepted { .. })) => {
-                    if idx as u32 + 1 == total_chunks {
-                        return Err(StreamingError::Network(NetworkError::from_string(
-                            "peer accepted final snapshot chunk without installing".to_owned(),
-                        )));
-                    }
-                }
-                RaftReply::SnapshotChunk(Ok(SnapshotChunkReply::Installed(resp))) => {
-                    return Ok(resp);
-                }
-                RaftReply::SnapshotChunk(Ok(SnapshotChunkReply::Rejected { reason })) => {
-                    return Err(StreamingError::Network(NetworkError::from_string(format!(
-                        "snapshot chunk rejected by peer: {reason}"
-                    ))));
-                }
-                RaftReply::SnapshotChunk(Err(e)) => return Err(remote(e).into()),
-                other => return Err(mismatch(&other).into()),
-            }
-        }
-
-        Err(StreamingError::Network(NetworkError::from_string(
-            "snapshot transfer finished without installation confirmation".to_owned(),
-        )))
-    }
-
-    async fn transfer_leader(
-        &mut self,
-        req: TransferLeaderRequest<C>,
-        option: RPCOption,
-    ) -> Result<TransferLeaderResponse<C>, RPCError<C>> {
-        match self
-            .send(
-                RPCTypes::TransferLeader,
-                RaftRpc::TransferLeader(req),
-                option.soft_ttl(),
-            )
-            .await?
-        {
-            RaftReply::TransferLeader(r) => r.map_err(remote),
-            other => Err(mismatch(&other)),
-        }
-    }
-}
-
-/// Errors returned when forwarding a control proposal from a non-voter or follower.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum ForwardError {
-    #[error(transparent)]
-    Transport(#[from] TransportError),
-    #[error("peer is on lineage {current:?}, this node on {local:?}")]
-    OtherLineage {
-        local: LineageId,
-        current: LineageId,
-    },
-    #[error("peer {peer} has no known leader")]
-    NoLeader { peer: NodeId },
-    #[error("leader redirect loop detected via node {peer}")]
-    RedirectLoop { peer: NodeId },
-    #[error("forward redirect limit ({max_hops}) exceeded")]
-    TooManyRedirects { max_hops: usize },
-    #[error("proposal rejected by peer: {reason}")]
-    Rejected { reason: String },
-    #[error("unexpected reply from peer")]
-    UnexpectedReply,
-}
-
-/// Errors returned when watching control state from a peer.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum WatchError {
-    #[error(transparent)]
-    Transport(#[from] TransportError),
-    #[error("peer is on lineage {current:?}, this node on {local:?}")]
-    OtherLineage {
-        local: LineageId,
-        current: LineageId,
-    },
-    #[error("watch rejected by peer: {reason}")]
-    Rejected { reason: String },
-    #[error("invalid snapshot from peer: {0}")]
-    InvalidSnapshot(String),
-    #[error("unexpected reply from peer")]
-    UnexpectedReply,
-}
-
-/// Decoded result of a [`RaftRpc::ControlWatch`] poll.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WatchUpdate {
-    pub applied_index: u64,
-    pub leader_id: Option<NodeId>,
-    pub leader_addr: Option<String>,
-    /// Present only when `applied_index > since_index`.
-    pub state: Option<ControlState>,
-}
-
-/// Shared forwarding helper used by both [`ControlClient`] and [`crate::ControlNode`].
-#[allow(clippy::too_many_arguments)]
-pub(crate) async fn forward_propose_via(
-    transport: &dyn DynTransport,
-    from: NodeId,
-    lineage: &LineageId,
-    superseded: Option<&tokio::sync::watch::Sender<Option<LineageId>>>,
-    initial_peer: NodeId,
-    initial_addr: &str,
-    origin: LineageId,
-    cmd: Command,
-) -> Result<(u64, Response), ForwardError> {
-    let mut target = initial_peer;
-    let mut addr = initial_addr.to_owned();
-    let mut visited = HashSet::new();
-
-    for _hop in 0..=MAX_FORWARD_REDIRECTS {
-        visited.insert(target);
-        let req = RaftRequest {
-            lineage: lineage.clone(),
-            rpc: RaftRpc::ControlPropose {
-                from,
-                origin: origin.clone(),
-                cmd: cmd.clone(),
-            },
-        };
-        let resp = transport.call_boxed(target, &addr, req).await?;
-        match resp {
-            RaftResponse::OtherLineage { current } => {
-                if let Some(tx) = superseded
-                    && current > *lineage
-                {
-                    mark_superseded(tx, &current);
-                }
-                return Err(ForwardError::OtherLineage {
-                    local: lineage.clone(),
-                    current,
-                });
-            }
-            RaftResponse::Reply(RaftReply::ControlPropose(reply)) => match reply {
-                ControlProposeReply::Committed { index, response } => return Ok((index, response)),
-                ControlProposeReply::Rejected { reason } => {
-                    return Err(ForwardError::Rejected { reason });
-                }
-                ControlProposeReply::ForwardToLeader {
-                    leader_id: Some(next_id),
-                    leader_addr: Some(next_addr),
-                } => {
-                    if visited.contains(&next_id) {
-                        return Err(ForwardError::RedirectLoop { peer: next_id });
-                    }
-                    target = next_id;
-                    addr = next_addr;
-                }
-                ControlProposeReply::ForwardToLeader { .. } => {
-                    return Err(ForwardError::NoLeader { peer: target });
-                }
-            },
-            RaftResponse::Reply(_) => return Err(ForwardError::UnexpectedReply),
-        }
-    }
-
-    Err(ForwardError::TooManyRedirects {
-        max_hops: MAX_FORWARD_REDIRECTS,
-    })
-}
-
-/// Shared watch helper used by both [`ControlClient`] and [`crate::ControlNode`].
-pub(crate) async fn watch_peer_via(
-    transport: &dyn DynTransport,
-    from: NodeId,
-    lineage: &LineageId,
-    superseded: Option<&tokio::sync::watch::Sender<Option<LineageId>>>,
-    peer_id: NodeId,
-    peer_addr: &str,
-    since_index: u64,
-) -> Result<WatchUpdate, WatchError> {
-    let req = RaftRequest {
-        lineage: lineage.clone(),
-        rpc: RaftRpc::ControlWatch { from, since_index },
-    };
-    let resp = transport.call_boxed(peer_id, peer_addr, req).await?;
-    match resp {
-        RaftResponse::OtherLineage { current } => {
-            if let Some(tx) = superseded
-                && current > *lineage
-            {
-                mark_superseded(tx, &current);
-            }
-            Err(WatchError::OtherLineage {
-                local: lineage.clone(),
-                current,
-            })
-        }
-        RaftResponse::Reply(RaftReply::ControlWatch(reply)) => {
-            if let Some(reason) = reply.error {
-                return Err(WatchError::Rejected { reason });
-            }
-            let state = match reply.snapshot {
-                Some(bytes) => Some(
-                    decode_snapshot(&bytes)
-                        .map_err(|e| WatchError::InvalidSnapshot(e.to_string()))?,
-                ),
-                None => None,
-            };
-            Ok(WatchUpdate {
-                applied_index: reply.applied_index,
-                leader_id: reply.leader_id,
-                leader_addr: reply.leader_addr,
-                state,
-            })
-        }
-        RaftResponse::Reply(_) => Err(WatchError::UnexpectedReply),
-    }
-}
-
-/// Client for non-voter machines (which do not run a local Raft voter) to forward control
-/// proposals and watch compressed state updates from any peer in the cluster.
-pub struct ControlClient<T> {
-    from: NodeId,
-    lineage: LineageId,
-    transport: Arc<T>,
-}
-
-impl<T: ControlTransport> ControlClient<T> {
-    pub fn new(from: NodeId, lineage: LineageId, transport: Arc<T>) -> Self {
-        Self {
-            from,
-            lineage,
-            transport,
-        }
-    }
-
-    /// Proposes `cmd` via `peer_id` / `peer_addr`, following leader redirects up to
-    /// [`MAX_FORWARD_REDIRECTS`] hops.
-    pub async fn propose(
-        &self,
-        peer_id: NodeId,
-        peer_addr: &str,
-        cmd: Command,
-    ) -> Result<(u64, Response), ForwardError> {
-        self.propose_from(peer_id, peer_addr, self.lineage.clone(), cmd)
-            .await
-    }
-
-    /// Like [`Self::propose`], explicitly naming the token `origin` lineage.
-    pub async fn propose_from(
-        &self,
-        peer_id: NodeId,
-        peer_addr: &str,
-        origin: LineageId,
-        cmd: Command,
-    ) -> Result<(u64, Response), ForwardError> {
-        forward_propose_via(
-            self.transport.as_ref(),
-            self.from,
-            &self.lineage,
-            None,
-            peer_id,
-            peer_addr,
-            origin,
-            cmd,
-        )
-        .await
-    }
-
-    /// Watches control state from `peer_id` / `peer_addr`, decoding a bounded compressed snapshot
-    /// only when `applied_index > since_index`.
-    pub async fn watch(
-        &self,
-        peer_id: NodeId,
-        peer_addr: &str,
-        since_index: u64,
-    ) -> Result<WatchUpdate, WatchError> {
-        watch_peer_via(
-            self.transport.as_ref(),
-            self.from,
-            &self.lineage,
-            None,
-            peer_id,
-            peer_addr,
-            since_index,
-        )
-        .await
-    }
-}
-
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::state::encode_snapshot;
-    use openraft::Vote;
-
-    fn dummy_meta() -> SnapshotMetaOf<C> {
-        SnapshotMetaOf::<C>::default()
-    }
-
-    #[test]
-    fn snapshot_receiver_reassembles_multi_chunk_transfer_and_cleans_up() {
-        let receiver = SnapshotReceiver::new();
-        let state = ControlState {
-            home: Some("home".to_owned()),
-            ..ControlState::default()
-        };
-        let encoded = encode_snapshot(&state);
-        assert!(encoded.len() > 8);
-        let mid = encoded.len() / 2;
-        let vote = Vote::new(1, 1);
-        let meta = dummy_meta();
-
-        match receiver.push_chunk(
-            vote,
-            meta.clone(),
-            42,
-            0,
-            2,
-            encoded.len() as u64,
-            encoded[..mid].to_vec(),
-        ) {
-            ChunkIngest::Accepted {
-                transfer_id: 42,
-                received_chunks: 1,
-            } => {}
-            _ => panic!("expected Accepted for chunk 0"),
-        }
-        assert_eq!(receiver.active_transfers(), 1);
-
-        // Idempotent duplicate of chunk 0 is accepted without corrupting state.
-        match receiver.push_chunk(
-            vote,
-            meta.clone(),
-            42,
-            0,
-            2,
-            encoded.len() as u64,
-            encoded[..mid].to_vec(),
-        ) {
-            ChunkIngest::Accepted {
-                transfer_id: 42,
-                received_chunks: 1,
-            } => {}
-            _ => panic!("expected idempotent Accepted for duplicate chunk 0"),
-        }
-
-        match receiver.push_chunk(
-            vote,
-            meta,
-            42,
-            1,
-            2,
-            encoded.len() as u64,
-            encoded[mid..].to_vec(),
-        ) {
-            ChunkIngest::Ready { data, .. } => {
-                assert_eq!(data, encoded);
-                assert_eq!(decode_snapshot(&data).expect("decode"), state);
-            }
-            _ => panic!("expected Ready for final chunk"),
-        }
-        assert_eq!(receiver.active_transfers(), 0);
-    }
-
-    #[test]
-    fn snapshot_receiver_rejects_oversized_out_of_bounds_and_conflicting_chunks() {
-        let receiver = SnapshotReceiver::new();
-        let vote = Vote::new(1, 1);
-        let meta = dummy_meta();
-
-        // Exceeds MAX_SNAPSHOT_COMPRESSED_BYTES
-        assert!(matches!(
-            receiver.push_chunk(
-                vote,
-                meta.clone(),
-                1,
-                0,
-                1,
-                MAX_SNAPSHOT_COMPRESSED_BYTES as u64 + 1,
-                vec![1, 2, 3],
-            ),
-            ChunkIngest::Rejected(_)
-        ));
-        // Exceeds MAX_SNAPSHOT_CHUNKS
-        assert!(matches!(
-            receiver.push_chunk(
-                vote,
-                meta.clone(),
-                2,
-                0,
-                MAX_SNAPSHOT_CHUNKS + 1,
-                10,
-                vec![1, 2, 3],
-            ),
-            ChunkIngest::Rejected(_)
-        ));
-        // Out-of-bounds chunk_index
-        assert!(matches!(
-            receiver.push_chunk(vote, meta.clone(), 3, 2, 2, 10, vec![1, 2, 3]),
-            ChunkIngest::Rejected(_)
-        ));
-        // Oversized chunk payload
-        assert!(matches!(
-            receiver.push_chunk(
-                vote,
-                meta.clone(),
-                4,
-                0,
-                1,
-                (SNAPSHOT_CHUNK_BYTES + 1) as u64,
-                vec![0u8; SNAPSHOT_CHUNK_BYTES + 1],
-            ),
-            ChunkIngest::Rejected(_)
-        ));
-        // Conflicting duplicate chunk cleans up transfer
-        assert!(matches!(
-            receiver.push_chunk(vote, meta.clone(), 5, 0, 2, 6, vec![1, 2, 3]),
-            ChunkIngest::Accepted { .. }
-        ));
-        assert!(matches!(
-            receiver.push_chunk(vote, meta.clone(), 5, 0, 2, 6, vec![9, 9, 9]),
-            ChunkIngest::Rejected(_)
-        ));
-        assert_eq!(receiver.active_transfers(), 0);
-    }
-
-    #[test]
-    fn snapshot_receiver_evicts_oldest_when_concurrent_limit_reached() {
-        let receiver = SnapshotReceiver::new();
-        let vote = Vote::new(1, 1);
-        let meta = dummy_meta();
-        for tid in 1..=(MAX_CONCURRENT_SNAPSHOT_TRANSFERS as u64 + 2) {
-            assert!(matches!(
-                receiver.push_chunk(vote, meta.clone(), tid, 0, 2, 8, vec![1, 2, 3, 4]),
-                ChunkIngest::Accepted { .. }
-            ));
-        }
-        assert_eq!(
-            receiver.active_transfers(),
-            MAX_CONCURRENT_SNAPSHOT_TRANSFERS
-        );
-    }
-
-    #[test]
-    fn snapshot_receiver_expires_stale_partial_transfers_and_seeds_nonzero_transfer_ids() {
-        let receiver = SnapshotReceiver::new();
-        let vote = Vote::new(1, 1);
-        let meta = dummy_meta();
-        let t0 = Instant::now();
-        assert!(matches!(
-            receiver.push_chunk_at(vote, meta.clone(), 10, 0, 2, 8, vec![1, 2, 3, 4], t0),
-            ChunkIngest::Accepted {
-                transfer_id: 10,
-                received_chunks: 1
-            }
-        ));
-        assert_eq!(receiver.active_transfers(), 1);
-        // 61 seconds later, transfer 10 is expired when another chunk arrives.
-        let t1 = t0 + SNAPSHOT_TRANSFER_TTL + Duration::from_secs(1);
-        assert!(matches!(
-            receiver.push_chunk_at(vote, meta, 11, 0, 2, 8, vec![5, 6, 7, 8], t1),
-            ChunkIngest::Accepted {
-                transfer_id: 11,
-                received_chunks: 1
-            }
-        ));
-        assert_eq!(receiver.active_transfers(), 1);
-
-        let a = initial_transfer_id(1);
-        let b = initial_transfer_id(1);
-        assert_ne!(a, 0);
-        assert_ne!(b, 0);
-        assert_ne!(a, b);
-    }
-}
+mod tests;

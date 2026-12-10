@@ -17,7 +17,7 @@ apps/web/src/components/chat/PanelLayoutControls.tsx
 adapted:apps/web/src/components/preview/PreviewPanelShell.tsx 8f613851eddd26435856ecdab9c94c66b23e57f6f153f14379a48b0278ac80ee  # GOAT 2: data-preview-panel-content marks where --resizable-width stops inheriting (app.css)
 adapted:apps/web/src/components/preview/RightPanelResizeHandle.tsx 09439439e051effefc0961510ab04bd6e5e6d91cee6ed60a69ff4b96c120b816  # GOAT 2 desktop redesign adaptation
 apps/web/src/components/preview/thumbButtons.ts
-apps/web/src/components/preview/previewActionBus.ts
+adapted:apps/web/src/components/preview/previewActionBus.ts 6d0a60d16d9ecfdbb73dd333a716d70b16b0b865a12a70fd3e66672f246b6248  # GOAT 2: hard-reload action (Cmd/Ctrl+Shift+R in the Browser panel)
 apps/web/src/hooks/useResizableWidth.ts
 apps/web/src/lib/favicon.ts
 # v1 tests with a GOAT 2 runner (vitest unit): surface shortcuts, typing contexts, PR tab snapshots, panel tab keyboard.

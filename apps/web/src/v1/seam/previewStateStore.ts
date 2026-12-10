@@ -1,7 +1,7 @@
 // Per-thread built-in browser tab registry and live desktop state store.
 // Persists tab metadata (tabId, url, title, favicon, profileId, runtimeTabId) in localStorage while
 // keeping live desktop overlays and viewport settings in memory.
-import { scopedThreadKey } from "@goat/client-runtime/environment";
+import { scopedThreadKey } from "@goat2/client/scoped-refs";
 import type {
   DesktopPreviewColorScheme,
   DesktopPreviewFavicon,

@@ -13,7 +13,8 @@ vi.mock("../goat2/timeline/assetUrl.ts", () => ({
   mintAssetResourceUrl: () => new Promise<MintedAssetUrl | null>((resolve) => { mint.pending = resolve; }),
 }));
 
-const { clearAssetUrlCache, useAssetUrlRefresh } = await import("./assetUrls.ts");
+const { clearAssetUrlCache, getAssetUrlCacheSize, useAssetUrlRefresh } = await import("./assetUrls.ts");
+const { clearHostedAssetBlobs } = await import("../../../hosted/hostedHttp.ts");
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -52,5 +53,22 @@ describe("useAssetUrlRefresh", () => {
     clearAssetUrlCache();
     mint.pending?.({ url: "https://assets.test/late", expiresAt: Date.now() + 600_000 } as MintedAssetUrl);
     await expect(pending).resolves.toBeNull();
+  });
+
+  it("clears assetUrlCache when clearHostedAssetBlobs fires while no asset hook is mounted", async () => {
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    act(() => root?.render(<RefreshProbe />));
+    const pending = refresh?.();
+    mint.pending?.({ url: "blob:https://nightly.app.trygoat.ai/host-a-icon", expiresAt: Date.now() + 600_000 } as MintedAssetUrl);
+    await expect(pending).resolves.toBe("blob:https://nightly.app.trygoat.ai/host-a-icon");
+    expect(getAssetUrlCacheSize()).toBe(1);
+
+    // Unmount (e.g. user navigates to Settings) before hosted host switch or sign-out revokes blobs.
+    act(() => root?.unmount());
+    root = null;
+    clearHostedAssetBlobs();
+    expect(getAssetUrlCacheSize()).toBe(0);
   });
 });

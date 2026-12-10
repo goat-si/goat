@@ -1,7 +1,4 @@
-import {
-  createReconnectBackoff,
-  type ReconnectBackoffController,
-} from "@goat/client-runtime/connection";
+import { createReconnectBackoff, type ReconnectBackoffController } from "@goat2/client";
 import type * as PenModule from "@goat/mobile-pen-native";
 import type * as Socket from "effect/socket/Socket";
 import {
@@ -358,7 +355,10 @@ export class PenSocket implements Socket.WebSocketLike {
       this.touchGovernorLease(true);
       this.dispatch("open", { type: "open" });
       // Native queues early messages and close until listeners attach. Register message first.
+      // As a browser WebSocket, only an OPEN socket delivers messages: after close() (a race loser, an evicted slot or
+      // an open listener that closed it) the frames native still flushes before its close event are dropped.
       const message = Pen.onSocketMessage(socketId, (event) => {
+        if (this.readyState !== 1) return;
         this.touchGovernorLease();
         this.dispatch("message", { type: "message", data: event.text });
       });

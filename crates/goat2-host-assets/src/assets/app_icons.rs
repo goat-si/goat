@@ -116,6 +116,7 @@ pub struct NativeAppIconResolver {
     allowed_roots: Vec<AllowedRoot>,
     max_entries: usize,
     max_total_bytes: u64,
+    // Cache maps remain usable independently if a writer panics mid-update.
     state: Mutex<ResolverState>,
 }
 
@@ -196,7 +197,10 @@ impl NativeAppIconResolver {
             bundle_key
         );
         {
-            let mut st = self.state.lock().expect("app icon state");
+            let mut st = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Some(&until) = st.negative_cache.get(&neg_key) {
                 if Instant::now() < until {
                     return Err(AppIconError::NotFound);
@@ -207,7 +211,10 @@ impl NativeAppIconResolver {
 
         let res = self.resolve_validated_bundle(bundle_path, &canonical_bundle, allow_subprocess);
         if matches!(res, Err(AppIconError::NotFound)) {
-            let mut st = self.state.lock().expect("app icon state");
+            let mut st = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if st.negative_cache.len() >= 1024 {
                 let now = Instant::now();
                 st.negative_cache.retain(|_, exp| *exp > now);
@@ -225,14 +232,20 @@ impl NativeAppIconResolver {
             return None;
         }
         let cached = {
-            let st = self.state.lock().expect("app icon state");
+            let st = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             st.bundle_to_cache.get(bundle_path).cloned()
         }?;
         if self.cached_png_exists(&cached) {
             self.record_access(&cached);
             Some(cached)
         } else {
-            let mut st = self.state.lock().expect("app icon state");
+            let mut st = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             st.bundle_to_cache.remove(bundle_path);
             None
         }
@@ -291,7 +304,10 @@ impl NativeAppIconResolver {
         canonical_bundle: &Path,
         cache_filename: &str,
     ) {
-        let mut st = self.state.lock().expect("app icon state");
+        let mut st = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let cap = self.max_entries.saturating_mul(2).max(64);
         if st.bundle_to_cache.len() >= cap {
             st.bundle_to_cache.clear();
@@ -351,7 +367,10 @@ impl NativeAppIconResolver {
     }
 
     fn record_access(&self, cache_filename: &str) {
-        let mut st = self.state.lock().expect("app icon state");
+        let mut st = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         st.last_access_ms
             .insert(cache_filename.to_string(), now_epoch_ms());
     }
@@ -361,7 +380,10 @@ impl NativeAppIconResolver {
             return;
         };
         let access_snapshot: HashMap<String, u64> = {
-            let st = self.state.lock().expect("app icon state");
+            let st = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             st.last_access_ms.clone()
         };
 
@@ -421,7 +443,10 @@ impl NativeAppIconResolver {
         }
         if !removed.is_empty() {
             let removed_set: HashSet<&str> = removed.iter().map(String::as_str).collect();
-            let mut st = self.state.lock().expect("app icon state");
+            let mut st = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             for name in &removed {
                 st.last_access_ms.remove(name);
             }

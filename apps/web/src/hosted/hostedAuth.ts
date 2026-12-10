@@ -7,6 +7,7 @@ import { useSyncExternalStore } from "react";
 import { fromBase64Url, toBase64Url } from "@goat/pen-protocol/client/bytes";
 import { generateEd25519, generateX25519, KEY_LENGTH, type KeyPair } from "@goat/pen-protocol/client/crypto";
 import type { Random } from "@goat/pen-protocol/client/runtime";
+import { clearHostedAssetBlobs } from "./hostedHttp.ts";
 import {
   HOSTED_NODE_ID_RE,
   isHostedBrowserOrigin,
@@ -302,7 +303,6 @@ export function bootstrapHostedAuthIfNeeded(opts?: {
     .then((session) => {
       const preferredNodeId = pickPreferredHostedNodeId(session.hosts);
       if (!session.account.browserWorkspace) {
-        emitAuth({ status: "tier_gated", session, activeNodeId: preferredNodeId, error: null });
         syncHostedLiveWorkspace({
           active: true,
           gate: "tier_gated",
@@ -311,9 +311,11 @@ export function bootstrapHostedAuthIfNeeded(opts?: {
           activeNodeId: preferredNodeId,
           hosts: toHostedHostEntries(session.hosts),
         });
+        emitAuth({ status: "tier_gated", session, activeNodeId: preferredNodeId, error: null });
         return session;
       }
-      emitAuth({ status: "authenticated", session, activeNodeId: preferredNodeId, error: null });
+      // Populate live workspace state before emitAuth so synchronous transport dial failures
+      // (e.g. an already-expired entitlement firing session_revoked) are not overwritten afterward.
       syncHostedLiveWorkspace({
         active: true,
         gate: session.hosts.length === 0 ? "all_offline" : "ready",
@@ -322,6 +324,7 @@ export function bootstrapHostedAuthIfNeeded(opts?: {
         activeNodeId: preferredNodeId,
         hosts: toHostedHostEntries(session.hosts),
       });
+      emitAuth({ status: "authenticated", session, activeNodeId: preferredNodeId, error: null });
       return session;
     })
     .catch((err: unknown) => {
@@ -352,6 +355,7 @@ export function selectHostedAuthNode(nodeId: string): void {
 }
 
 export function signOutHostedAuth(): void {
+  clearHostedAssetBlobs();
   resetHostedLiveWorkspace();
   emitAuth({ status: "unauthenticated", session: null, activeNodeId: null, error: null });
 }

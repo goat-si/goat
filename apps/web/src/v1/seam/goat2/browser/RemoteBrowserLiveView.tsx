@@ -8,7 +8,7 @@
 // needed). The view is read-only and the frames are the host's redacted, fail-closed browser frames. The engine pill
 // names the engine and EngineChoice the thread's latest screen_run cell on this tab recorded.
 import type { ScopedThreadRef } from "@goat/contracts";
-import { scopedThreadKey } from "@goat/client-runtime/environment";
+import { scopedThreadKey } from "@goat2/client/scoped-refs";
 import type { MachineRef, PreviewFrameEvent } from "@goat2/contracts-rs";
 import { useSyncExternalStore } from "react";
 

@@ -4,7 +4,7 @@
 // (e.g. WorkerPanel), workspace and thread-owned media assets resolve through the host and open in
 // ExpandedImageDialog.
 import { ThreadId } from "@goat/contracts";
-import { scopeThreadRef } from "@goat/client-runtime/environment";
+import { scopeThreadRef } from "@goat2/client/scoped-refs";
 import { shouldPreserveAssistantLineBreaks } from "@goat/shared/markdownPipeline";
 import ChatMarkdown from "../../components/ChatMarkdown";
 import { MESSAGE_HEADING_LEVEL } from "../../components/chat/TimelineRowParts";

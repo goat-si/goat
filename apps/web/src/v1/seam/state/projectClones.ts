@@ -2,7 +2,7 @@
 import { useSyncExternalStore } from "react";
 import { ProjectId, type EnvironmentId, type ProjectCloneSnapshot, type ScopedProjectRef } from "@goat/contracts";
 import type { ProjectCloneSnapshot as HostClone } from "@goat2/contracts-rs";
-import { scopedProjectKey } from "@goat/client-runtime/environment";
+import { scopedProjectKey } from "@goat2/client/scoped-refs";
 import { GOAT2_ENVIRONMENT_ID } from "../goat2/environment";
 
 export type CloneSnapshot = ProjectCloneSnapshot & { readonly cloneId: string; readonly errorReason: string | null };

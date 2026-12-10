@@ -6,6 +6,8 @@ import { useState } from "react";
 import { useLatestRef } from "../lib/useLatest.ts";
 import type { CodeCellApprovalMeta } from "@goat2/contracts-rs";
 import { hostAuthToken, hostHttpBase } from "../host/hostHttpBase.ts";
+import { isHostedWeb } from "../hosted/hostedHttp.ts";
+import { isHostedBrowserOrigin } from "../hosted/hostedRuntime.ts";
 
 export type CodeCellScriptFetcher = (threadId: string, blobId: string) => Promise<string | null>;
 
@@ -28,9 +30,13 @@ interface ScriptDisclosureState {
 const FONT = '"SF Pro", system-ui, sans-serif';
 const MONO = 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace';
 
-/** Fetch the ephemeral redacted script for an open code-cell approval; returns null on 404/410 (already cleared). */
+/** Fetch the ephemeral redacted script for an open code-cell approval; returns null on 404/410 (already cleared) or on hosted web without loopback host HTTP. */
 export async function fetchCodeCellScript(threadId: string, blobId: string): Promise<string | null> {
-  const base = hostHttpBase() ?? "";
+  const httpBase = hostHttpBase();
+  if (httpBase === null && (isHostedWeb() || isHostedBrowserOrigin())) {
+    return null;
+  }
+  const base = httpBase ?? "";
   const url = `${base}/api/threads/${encodeURIComponent(threadId)}/code-cell-scripts/${encodeURIComponent(blobId)}`;
   const headers: Record<string, string> = { Accept: "application/json" };
   const token = hostAuthToken();

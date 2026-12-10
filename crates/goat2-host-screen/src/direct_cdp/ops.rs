@@ -1,0 +1,412 @@
+//! Op dispatch for one resolved tab, and the read ops: observe, read_page, screenshot.
+//!
+//! Screenshots are masked in Rust: the isolated-world collector reports every field, text run and
+//! opaque frame box, the redaction rules decide which to hide, the PNG is captured and masked, and
+//! the collection runs again afterwards. If the layout or the decision moved in between, or
+//! anything could not be verified, the capture is refused (`redaction_refused`).
+
+use super::outcome::{fits_value_budget, ok_value, refused};
+use super::png_mask::{self, MaskRect};
+use super::redact;
+use super::scripts;
+use super::tab::{OpError, TabHandle};
+use base64::Engine as _;
+use serde_json::{Map, Value, json};
+use std::path::PathBuf;
+
+/// Routes one tab op (ownership, generation and guards were checked by the port).
+pub(crate) async fn dispatch(
+    handle: &TabHandle,
+    op: &str,
+    request: &Map<String, Value>,
+    upload_roots: &[PathBuf],
+) -> Value {
+    super::witness::with_action_witness(
+        handle,
+        op,
+        dispatch_core(handle, op, request, upload_roots),
+    )
+    .await
+}
+
+async fn dispatch_core(
+    handle: &TabHandle,
+    op: &str,
+    request: &Map<String, Value>,
+    upload_roots: &[PathBuf],
+) -> Value {
+    match op {
+        "navigate" => super::ops_nav::navigate(handle, request).await,
+        "history" => super::ops_nav::history(handle, request).await,
+        "reload" => super::ops_nav::reload(handle, request).await,
+        "status" => super::ops_nav::status(handle).await,
+        "claim" => super::ops_nav::claim(handle),
+        "keep" => super::ops_nav::keep(handle, request),
+        "observe" => observe(handle, request).await,
+        "read_page" => read_page(handle, request).await,
+        "screenshot" => screenshot(handle, request).await,
+        "click" | "hover" | "type_text" | "press_key" | "scroll" | "set_value" | "drag"
+        | "select" | "select_text" => {
+            super::ops_input::run(handle, op, request, upload_roots).await
+        }
+        "wait_for" | "verify_state" | "wait_for_function" => {
+            super::ops_wait::run(handle, op, request).await
+        }
+        "emulate" | "clear_storage" | "dialog" | "evaluate" | "pdf" => {
+            super::ops_extra::run(handle, op, request).await
+        }
+        // logs, fetch, upload, network, ws_frames, analyze, wait_for_download, export_har, route,
+        // unroute, live_frame, human_*, fill_*: Phase 2B. Refused before anything happens.
+        _ => refused("unsupported_op"),
+    }
+}
+
+/// Observes the tab: the isolated-world walker, then Rust-side redaction and limits. Returns the
+/// observation and whether it was cut.
+pub(crate) async fn observe_value(
+    handle: &TabHandle,
+    limits: &redact::ObserveLimits,
+    query: Option<&Value>,
+) -> Result<(Value, bool), OpError> {
+    let (tab_ref, surface, dialog) = handle
+        .with_tab(|t| (t.tab_ref(), t.surface_generation, t.dialog.clone()))
+        .ok_or(OpError::Closed)?;
+    let raw = if let Some(dialog) = &dialog {
+        // A pending dialog blocks the page's scripts: report the dialog only (observation.ts). The
+        // field values the URL might carry cannot be read while it is open, so the URL is withheld.
+        let url = crate::secrets::redact::replacement();
+        json!({
+            "url": url,
+            "title": "",
+            "frames": [{"frameId": "main", "parentFrameId": null, "url": url}],
+            "elements": [],
+            "dialog": {"type": dialog.kind, "message": dialog.message},
+        })
+    } else {
+        let mut opts = json!({"maxElements": limits.max_elements});
+        if let Some(query) = query {
+            opts["query"] = query.clone();
+        }
+        handle.call_world(scripts::OBSERVE_FN, &[opts]).await?
+    };
+    // Cookie values and sensitive field values are redacted out of everything observed (the
+    // helper's dynamic redactor). A page could echo any of them in ordinary text, so an unreadable
+    // cookie list or a partial field sweep withholds the observation. While a dialog is open only
+    // the dialog and URL are reported, and the cookies cover them.
+    let mut secrets = cookie_values(handle).await.ok_or(OpError::Failed)?;
+    if dialog.is_none() {
+        match field_secrets(handle).await {
+            Some((values, true)) => secrets.extend(values),
+            _ => return Err(OpError::Failed),
+        }
+    }
+    let (mut observation, truncated) = redact::finalize_observation(&raw, limits, &secrets);
+    if let Value::Object(map) = &mut observation {
+        map.insert("ref".into(), tab_ref);
+        map.insert("surfaceGeneration".into(), json!(surface));
+    }
+    Ok((observation, truncated))
+}
+
+fn parse_limits(request: &Map<String, Value>) -> Result<redact::ObserveLimits, ()> {
+    match request.get("limits") {
+        None => Ok(redact::lower_limits(None)),
+        Some(raw) => {
+            let parsed: goat2_contracts::screen_relay::ScreenTabObserveLimits =
+                serde_json::from_value(raw.clone()).map_err(|_| ())?;
+            Ok(redact::lower_limits(Some(&parsed)))
+        }
+    }
+}
+
+async fn observe(handle: &TabHandle, request: &Map<String, Value>) -> Value {
+    let Ok(limits) = parse_limits(request) else {
+        return refused("params_not_allowed");
+    };
+    let query = request.get("query").filter(|q| !q.is_null());
+    if query.is_some_and(|q| !q.is_object()) {
+        return refused("params_not_allowed");
+    }
+    match observe_value(handle, &limits, query).await {
+        Ok((observation, truncated)) => {
+            handle.with_tab(|t| {
+                t.needs_fresh_observe = false;
+                t.unknown_effect = false;
+            });
+            if !fits_value_budget(&observation) {
+                return refused("unavailable");
+            }
+            ok_value(observation, truncated)
+        }
+        Err(OpError::Expired) => refused("expired"),
+        Err(_) => refused("unavailable"),
+    }
+}
+
+async fn read_page(handle: &TabHandle, request: &Map<String, Value>) -> Value {
+    let max_chars = match request.get("maxChars") {
+        None => None,
+        Some(v) => match v.as_u64().and_then(|n| u32::try_from(n).ok()) {
+            Some(n) if n >= 1 => Some(n),
+            _ => return refused("params_not_allowed"),
+        },
+    };
+    let mut limits = redact::lower_limits(None);
+    if let Some(n) = max_chars {
+        limits.max_text_chars = limits.max_text_chars.min(n as usize + 16_384);
+    }
+    match observe_value(handle, &limits, None).await {
+        Ok((observation, _)) => {
+            handle.with_tab(|t| t.needs_fresh_observe = false);
+            let page = redact::build_read_page(&observation, max_chars);
+            if !fits_value_budget(&page) {
+                return refused("unavailable");
+            }
+            let truncated = page.get("truncated").and_then(Value::as_bool) == Some(true);
+            ok_value(page, truncated)
+        }
+        Err(OpError::Expired) => refused("expired"),
+        Err(_) => refused("unavailable"),
+    }
+}
+
+/// Every DOM-wide sensitive value (dynamicSecrets.ts DOM_COLLECT_SENSITIVE_VALUES_SCRIPT): password,
+/// one-time-code and card fields and secret-labelled inputs, wherever they are on the page (offscreen,
+/// hidden by layout, in open shadow roots), so redaction never depends on what is in view.
+const SENSITIVE_VALUES_FN: &str = include_str!("js/sensitive_values.js");
+
+/// The cookie values of the tab's browser context (read from the browser, so a dialog that blocks
+/// the page's scripts does not stop it).
+pub(crate) async fn cookie_values(handle: &TabHandle) -> Option<Vec<String>> {
+    let context = handle.with_tab(|t| t.context.id.clone())?;
+    let cookies = handle
+        .browser
+        .conn
+        .call(
+            None,
+            "Storage.getCookies",
+            json!({"browserContextId": context}),
+            handle.deadline,
+        )
+        .await
+        .ok()?;
+    Some(
+        cookies["cookies"]
+            .as_array()?
+            .iter()
+            .filter_map(|c| c["value"].as_str().map(str::to_owned))
+            .collect(),
+    )
+}
+
+/// The values of every sensitive field on the page and whether the sweep saw all of them (false
+/// past its value cap or for a value too large to keep); None while a dialog blocks page scripts or
+/// when the page cannot be read.
+pub(crate) async fn field_secrets(handle: &TabHandle) -> Option<(Vec<String>, bool)> {
+    if handle.with_tab(|t| t.dialog.is_some()) != Some(false) {
+        return None;
+    }
+    let swept = handle.call_world(SENSITIVE_VALUES_FN, &[]).await.ok()?;
+    let values = swept["values"]
+        .as_array()?
+        .iter()
+        .filter_map(|v| v.as_str().map(str::to_owned))
+        .collect();
+    Some((values, swept["complete"].as_bool()?))
+}
+
+/// Every value the masking knows for the tab (cookie values and sensitive field values); None when
+/// either part cannot be read, so callers that must not guess fail closed.
+pub(crate) async fn known_secrets(handle: &TabHandle) -> Option<Vec<String>> {
+    let mut values = cookie_values(handle).await?;
+    let (fields, complete) = field_secrets(handle).await?;
+    // A partial sweep is not "every value": callers that must not guess refuse.
+    if !complete {
+        return None;
+    }
+    values.extend(fields);
+    Some(values)
+}
+
+/// One collection: the parsed boxes and the decision over them.
+struct Collected {
+    collection: scripts::RedactionCollection,
+    decision: redact::FrameDecision,
+}
+
+async fn collect(handle: &TabHandle, secrets: &[String]) -> Option<Collected> {
+    let raw = handle
+        .call_world(scripts::COLLECT_REDACTION_FN, &[])
+        .await
+        .ok()?;
+    let mut collection = scripts::parse_redaction_collection(&raw)?;
+    // Closed shadow roots are invisible to the collector: their hosts' whole boxes are masked.
+    collection
+        .opaque
+        .extend(super::pierce::closed_root_masks(handle).await?);
+    let decision =
+        redact::decide_screenshot_frame(&scripts::to_collected_frame(&collection), secrets);
+    Some(Collected {
+        collection,
+        decision,
+    })
+}
+
+/// The CSS boxes to mask: hidden fields, flagged text runs and every opaque frame.
+fn mask_rects(collected: &Collected) -> Vec<MaskRect> {
+    let c = &collected.collection;
+    let d = &collected.decision;
+    let to_mask = |r: &scripts::RedactionRect| MaskRect {
+        x: r.x,
+        y: r.y,
+        width: r.width,
+        height: r.height,
+    };
+    let mut rects = Vec::new();
+    for field in &c.fields {
+        if !d.show.contains(&field.index) {
+            rects.extend(field.rects.iter().map(to_mask));
+        }
+    }
+    for text in &c.texts {
+        if d.mask.contains(&text.index) {
+            rects.extend(text.rects.iter().map(to_mask));
+        }
+    }
+    rects.extend(c.opaque.iter().map(|o| to_mask(&o.rect)));
+    rects
+}
+
+/// Starts counting DOM mutations in the isolated world (subtree, attributes, text).
+pub(crate) const WATCH_START_FN: &str = "(function () { var r = globalThis.__goat2_capture_watch__ || (globalThis.__goat2_capture_watch__ = {}); if (r.obs) r.obs.disconnect(); r.count = 0; r.obs = new MutationObserver(function (list) { r.count += list.length; }); r.obs.observe(document, {subtree: true, childList: true, attributes: true, characterData: true}); return true; })";
+/// Stops counting and answers the number of mutations seen (-1 when the watch is gone).
+pub(crate) const WATCH_STOP_FN: &str = "(function () { var r = globalThis.__goat2_capture_watch__; if (!r || !r.obs) return -1; var n = r.count + r.obs.takeRecords().length; r.obs.disconnect(); r.obs = null; return n; })";
+
+/// Turns page scripts and animations off (or back on). Restoring uses its own short budget so an
+/// expired request still leaves the page running.
+pub(crate) async fn freeze(handle: &TabHandle, on: bool) -> Result<(), ()> {
+    let deadline = if on {
+        handle.deadline
+    } else {
+        tokio::time::Instant::now() + std::time::Duration::from_secs(5)
+    };
+    let call = |method: &'static str, params: Value| {
+        handle
+            .browser
+            .conn
+            .call(Some(&handle.session_id), method, params, deadline)
+    };
+    if on {
+        call("Animation.enable", json!({})).await.map_err(|_| ())?;
+        call("Animation.setPlaybackRate", json!({"playbackRate": 0}))
+            .await
+            .map_err(|_| ())?;
+        call(
+            "Emulation.setScriptExecutionDisabled",
+            json!({"value": true}),
+        )
+        .await
+        .map_err(|_| ())?;
+    } else {
+        let scripts = call(
+            "Emulation.setScriptExecutionDisabled",
+            json!({"value": false}),
+        )
+        .await;
+        let rate = call("Animation.setPlaybackRate", json!({"playbackRate": 1})).await;
+        let _ = call("Animation.disable", json!({})).await;
+        scripts.and(rate).map_err(|_| ())?;
+    }
+    Ok(())
+}
+
+/// Collects, captures and collects again while page scripts are off; refuses unless nothing moved.
+async fn capture_frozen(handle: &TabHandle) -> Result<(Collected, Value), Value> {
+    // Every cookie and sensitive field value the page holds: text echoing one of them is masked too.
+    let secrets = known_secrets(handle)
+        .await
+        .ok_or_else(|| refused("redaction_refused"))?;
+    let before = collect(handle, &secrets)
+        .await
+        .ok_or_else(|| refused("redaction_refused"))?;
+    if handle.call_world(WATCH_START_FN, &[]).await != Ok(Value::Bool(true)) {
+        return Err(refused("redaction_refused"));
+    }
+    let shot = match handle
+        .cdp(
+            "Page.captureScreenshot",
+            json!({"format": "png", "captureBeyondViewport": false, "fromSurface": true}),
+        )
+        .await
+    {
+        Ok(shot) => shot,
+        Err(OpError::Expired) => return Err(refused("expired")),
+        Err(_) => return Err(refused("unavailable")),
+    };
+    let mutations = handle.call_world(WATCH_STOP_FN, &[]).await;
+    let after = collect(handle, &secrets)
+        .await
+        .ok_or_else(|| refused("redaction_refused"))?;
+    // The page changed, moved or changed what must be hidden while it was captured: refuse.
+    if mutations != Ok(json!(0))
+        || !scripts::same_layout(&before.collection, &after.collection)
+        || before.decision != after.decision
+    {
+        return Err(refused("transient_frame_navigation"));
+    }
+    Ok((before, shot))
+}
+
+async fn screenshot(handle: &TabHandle, request: &Map<String, Value>) -> Value {
+    if request.get("region").is_some_and(|r| !r.is_null()) {
+        // Region capture needs region-relative masking; Phase 2B. Refused, nothing captured.
+        return refused("unsupported_op");
+    }
+    match request.get("format").and_then(Value::as_str) {
+        None | Some("png") => {}
+        Some(_) => return refused("unsupported_op"),
+    }
+    // The page's own scripts and every CSS/Web animation and transition are stopped for the capture:
+    // timers, rAF, handlers and animations cannot reveal or move anything between the collection and
+    // the pixels, and a DOM mutation during it refuses the shot (screenshotRedaction.ts freeze +
+    // mutation check). Cross-origin frames need no freeze: the collector masks their whole box, whose
+    // position the frozen parent document decides. Both are always turned back on.
+    let frozen = match freeze(handle, true).await {
+        Ok(()) => capture_frozen(handle).await,
+        Err(()) => Err(refused("redaction_refused")),
+    };
+    let _ = freeze(handle, false).await;
+    let (before, shot) = match frozen {
+        Ok(captured) => captured,
+        Err(refusal) => return refusal,
+    };
+    let Some(png) = shot
+        .get("data")
+        .and_then(Value::as_str)
+        .and_then(|d| base64::engine::general_purpose::STANDARD.decode(d).ok())
+    else {
+        return refused("unavailable");
+    };
+    let masked = if before.decision.mask_all_text || before.collection.overflow {
+        png_mask::mask_all(&png)
+    } else {
+        png_mask::mask_png(&png, &mask_rects(&before), before.collection.dpr)
+    };
+    let Ok(masked) = masked else {
+        return refused("redaction_refused");
+    };
+    let Ok(image) = image::load_from_memory_with_format(&masked, image::ImageFormat::Png) else {
+        return refused("redaction_refused");
+    };
+    handle.with_tab(|t| t.unknown_effect = false);
+    let value = json!({
+        "mimeType": "image/png",
+        "base64": base64::engine::general_purpose::STANDARD.encode(&masked),
+        "width": image.width(),
+        "height": image.height(),
+    });
+    if !fits_value_budget(&value) {
+        return refused("unavailable");
+    }
+    ok_value(value, false)
+}

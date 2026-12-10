@@ -2,7 +2,7 @@
 // Enables opening/focusing the thread's built-in browser surface when GOAT 2's desktop preview runtime
 // is active, or when a web window is connected to its GOAT 2 host over WS (Track 6A-3: the Browser panel then shows
 // the host's live browser view, V1BrowserTab). Disabled with no bridge and no connected host.
-import { scopeThreadRef } from "@goat/client-runtime/environment";
+import { scopeThreadRef } from "@goat2/client/scoped-refs";
 import { ThreadId } from "@goat/contracts";
 import { MonitorIcon } from "../../../components/solar";
 import { ITEM_ICON_CLASS, type CommandPaletteActionItem } from "../../../components/CommandPalette.logic";

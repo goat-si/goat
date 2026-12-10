@@ -344,7 +344,9 @@ pub fn adopt_once(
             "worktree adoption timed out",
         ));
     }
-    let _guard = LOCK.lock().unwrap();
+    let _guard = LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if std::time::Instant::now() >= deadline {
         return Err(io::Error::new(
             io::ErrorKind::TimedOut,
@@ -369,7 +371,9 @@ pub fn adopt_once(
 }
 
 pub fn load(data: &Path) -> io::Result<Vec<ManagedRecord>> {
-    let _guard = LOCK.lock().unwrap();
+    let _guard = LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     Ok(read_unlocked(data)?.records)
 }
 
@@ -388,7 +392,9 @@ fn write_unlocked(data: &Path, records: &Records) -> io::Result<()> {
 pub fn insert(data: &Path, path: &Path, root: &Path, thread: &str) -> io::Result<()> {
     let id = identity(path)?;
     let path = std::fs::canonicalize(path)?;
-    let _guard = LOCK.lock().unwrap();
+    let _guard = LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut file = read_unlocked(data)?;
     if file.records.iter().any(|r| owns(r, &path)) {
         return Ok(());
@@ -405,7 +411,9 @@ pub fn insert(data: &Path, path: &Path, root: &Path, thread: &str) -> io::Result
 }
 
 pub fn retire(data: &Path, path: &Path) -> io::Result<()> {
-    let _guard = LOCK.lock().unwrap();
+    let _guard = LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut file = read_unlocked(data)?;
     let before = file.records.len();
     file.records
