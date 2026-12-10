@@ -1,0 +1,16 @@
+{
+  "name": "diff validates commit before reads",
+  "provider": "github",
+  "rpc": {
+    "method": "pr.diff",
+    "params": {
+      "cwd": "/synthetic",
+      "host": "github.com",
+      "repository": "acme/web",
+      "number": 7,
+      "commit": " aaaaaaa"
+    },
+    "error": "transport"
+  },
+  "exchanges": []
+}

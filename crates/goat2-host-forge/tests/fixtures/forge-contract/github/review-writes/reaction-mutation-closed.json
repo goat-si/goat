@@ -1,0 +1,75 @@
+{
+  "name": "reaction mutation connection lost",
+  "provider": "github",
+  "rpc": {
+    "method": "pr.set_reaction",
+    "params": {
+      "cwd": "/synthetic",
+      "host": "github.com",
+      "repository": "acme/web",
+      "number": 7,
+      "content": "thumbs-up",
+      "reacted": true
+    },
+    "error": "transport"
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "POST",
+        "path": "/graphql",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "application/graphql-response+json, application/json",
+          "x-github-api-version": "2022-11-28",
+          "content-type": "application/json"
+        },
+        "json": {
+          "query": "query PullRequestNodeId($owner:String!$name:String!$number:Int!){goatRateLimit:rateLimit{cost} repository(owner:$owner name:$name){pullRequest(number:$number){id}}}",
+          "operationName": "PullRequestNodeId",
+          "variables": {
+            "owner": "acme",
+            "name": "web",
+            "number": 7
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "data": {
+            "repository": {
+              "pullRequest": {
+                "id": "PR_1"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/graphql",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "application/graphql-response+json, application/json",
+          "x-github-api-version": "2022-11-28",
+          "content-type": "application/json"
+        },
+        "json": {
+          "query": "mutation AddReaction($subjectId:ID!$content:ReactionContent!){addReaction(input:{subjectId:$subjectId content:$content}){reaction{content}}}",
+          "operationName": "AddReaction",
+          "variables": {
+            "subjectId": "PR_1",
+            "content": "THUMBS_UP"
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "action": "close"
+      }
+    }
+  ]
+}

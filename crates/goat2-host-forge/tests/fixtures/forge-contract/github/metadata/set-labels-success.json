@@ -1,0 +1,41 @@
+{
+  "name": "pr.set_labels success",
+  "provider": "github",
+  "rpc": {
+    "method": "pr.set_labels",
+    "params": {
+      "cwd": "/synthetic",
+      "host": "github.com",
+      "repository": "acme/web",
+      "number": 7,
+      "labels": [
+        "bug"
+      ],
+      "applied": true
+    },
+    "result": {}
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "POST",
+        "path": "/repos/acme/web/issues/7/labels",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "application/vnd.github+json",
+          "x-github-api-version": "2022-11-28",
+          "content-type": "application/json"
+        },
+        "json": {
+          "labels": [
+            "bug"
+          ]
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": []
+      }
+    }
+  ]
+}

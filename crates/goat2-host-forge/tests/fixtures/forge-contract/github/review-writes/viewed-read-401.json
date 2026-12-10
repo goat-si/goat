@@ -1,0 +1,45 @@
+{
+  "name": "viewed first call 401",
+  "provider": "github",
+  "rpc": {
+    "method": "pr.set_file_viewed",
+    "params": {
+      "cwd": "/synthetic",
+      "host": "github.com",
+      "repository": "acme/web",
+      "number": 7,
+      "path": "src/a.ts",
+      "viewed": true
+    },
+    "error": "write_precondition"
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "POST",
+        "path": "/graphql",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "application/graphql-response+json, application/json",
+          "x-github-api-version": "2022-11-28",
+          "content-type": "application/json"
+        },
+        "json": {
+          "query": "query PullRequestFilesViewed($owner:String!$name:String!$number:Int!$after:String){goatRateLimit:rateLimit{cost} repository(owner:$owner name:$name){pullRequest(number:$number){files(first:100 after:$after){pageInfo{hasNextPage endCursor}nodes{path viewerViewedState}}}}}",
+          "operationName": "PullRequestFilesViewed",
+          "variables": {
+            "owner": "acme",
+            "name": "web",
+            "number": 7
+          }
+        }
+      },
+      "response": {
+        "status": 401,
+        "json": {
+          "message": "refused"
+        }
+      }
+    }
+  ]
+}

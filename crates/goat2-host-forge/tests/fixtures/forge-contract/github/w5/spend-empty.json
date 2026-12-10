@@ -1,0 +1,12 @@
+{
+  "name": "quota spend before any request",
+  "provider": "github",
+  "rpc": {
+    "method": "quota.spend",
+    "params": {},
+    "result": {
+      "windows": []
+    }
+  },
+  "exchanges": []
+}

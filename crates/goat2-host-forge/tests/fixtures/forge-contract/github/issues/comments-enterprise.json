@@ -1,0 +1,39 @@
+{
+  "name": "issue.comments: enterprise server",
+  "provider": "github",
+  "rpc": {
+    "method": "issue.comments",
+    "params": {
+      "cwd": "/synthetic",
+      "host": "ghe.example.com",
+      "repository": "acme/web",
+      "number": 7,
+      "page": 1
+    },
+    "result": {
+      "items": [],
+      "hasOlder": false,
+      "page": 1
+    }
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v3/repos/acme/web/issues/7/comments?per_page=20&page=1",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "application/vnd.github+json",
+          "x-github-api-version": "2022-11-28"
+        },
+        "absentHeaders": [
+          "if-none-match"
+        ]
+      },
+      "response": {
+        "status": 200,
+        "json": []
+      }
+    }
+  ]
+}

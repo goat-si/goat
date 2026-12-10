@@ -1,0 +1,16 @@
+{
+  "name": "diff invalid page cursor",
+  "provider": "github",
+  "rpc": {
+    "method": "pr.diff",
+    "params": {
+      "cwd": "/synthetic",
+      "host": "github.com",
+      "repository": "acme/web",
+      "number": 7,
+      "cursor": "nope"
+    },
+    "error": "transport"
+  },
+  "exchanges": []
+}
