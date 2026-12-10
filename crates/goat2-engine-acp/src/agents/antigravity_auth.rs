@@ -733,7 +733,11 @@ fn is_real_dir_no_follow(dir: &Path) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;
-        options.custom_flags(0x0020_0000);
+        // FILE_FLAG_OPEN_REPARSE_POINT keeps a link from being followed; Windows opens a folder
+        // only with FILE_FLAG_BACKUP_SEMANTICS.
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS);
     }
     match options.open(dir) {
         Ok(file) => file.metadata().is_ok_and(|meta| meta.file_type().is_dir()),
