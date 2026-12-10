@@ -15,10 +15,10 @@ use goat2_contracts::screen_relay::{
     ScreenRelayFilePath, ScreenRelayKey, ScreenRelaySecretValue, ScreenRelaySelector,
     ScreenRelayShortText, ScreenRelayTabId, ScreenRelayText, ScreenRelayUrl, ScreenTabCondition,
     ScreenTabCoordinateSpace, ScreenTabElementRef, ScreenTabHistoryDirection, ScreenTabImageFormat,
-    ScreenTabLoadState,
-    ScreenTabModifier, ScreenTabMouseButton, ScreenTabObserveLimits, ScreenTabOutcome,
-    ScreenTabPoint, ScreenTabReadFormat, ScreenTabReceiptKind, ScreenTabRef, ScreenTabRequest,
-    ScreenTabScreenshotRegion, ScreenTabSecretFillKind, ScreenTabTarget, ScreenTabTextSelection,
+    ScreenTabLoadState, ScreenTabModifier, ScreenTabMouseButton, ScreenTabObserveLimits,
+    ScreenTabOutcome, ScreenTabPoint, ScreenTabReadFormat, ScreenTabReceiptKind, ScreenTabRef,
+    ScreenTabRequest, ScreenTabScreenshotRegion, ScreenTabSecretFillKind, ScreenTabTarget,
+    ScreenTabTextSelection,
 };
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap};
