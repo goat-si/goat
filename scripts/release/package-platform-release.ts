@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Packages GOAT 2 Linux (x64/arm64) and Windows (x64/arm64) release artifacts:
 //   - Server core archive: goat2-host-linux-<arch>.tar.gz | goat2-host-windows-<arch>.zip: the four binaries plus
-//     everything a headless host needs beside them (rt.requiredServerArchiveEntries): the engine, forge and browser
+//     everything a headless host needs beside them (rt.requiredServerArchiveEntries): the engine
 //     helper deploy trees (link-free), the pinned Node they run on and herdr-core hc, from --server-runtime-dir
 //     (scripts/release/fetch-server-runtime.ts). --host-only builds just this archive (fleet and dev builds).
 //   - Desktop package:     GOAT-2-<channel>-<ver>-<sha12>-linux-<arch>.tar.gz
@@ -227,6 +227,16 @@ export async function writeLegacySpeechHelperStandIns(stageDir: string): Promise
   );
 }
 
+/** Writes inert entries required by updaters from before Step 6B. */
+export async function writeLegacyForgeHelperStandIns(stageDir: string): Promise<void> {
+  const root = join(stageDir, "forge-helper");
+  await mkdir(join(root, "dist"), { recursive: true });
+  await mkdir(join(root, "node_modules"), { recursive: true });
+  await writeFile(join(root, "package.json"), '{ "name": "@goat2/forge-helper-retired", "private": true }\n');
+  await writeFile(join(root, "node_modules", ".retired"), "forge operations run in goat2-host\n");
+  await writeFile(join(root, "dist", "main.js"), "process.stderr.write('the forge helper is retired\\n');\nprocess.exit(1);\n");
+}
+
 /** Writes the retired browser helper stand-ins required by pre-NE-3 updaters. */
 export async function writeLegacyBrowserHelperStandIns(stageDir: string): Promise<void> {
   const root = join(stageDir, "browser-helper");
@@ -366,6 +376,7 @@ async function stageServerPieces(
   }
   if (rt.speechEngineForTarget(options.platform, options.arch)) await writeLegacySpeechHelperStandIns(stageDir);
   await writeLegacyBrowserHelperStandIns(stageDir);
+  await writeLegacyForgeHelperStandIns(stageDir);
   const runtimeDir = resolve(options.serverRuntimeDir);
   if (!(await pathExists(runtimeDir))) throw new Error(`Missing --server-runtime-dir: ${runtimeDir}`);
   await copyLinkFreeHelperTree(join(runtimeDir, "node"), join(stageDir, "node"), runtimeDir, "server runtime node");

@@ -18,7 +18,6 @@ const EXCEPTIONS: Readonly<Record<string, string>> = {
 const FUNCTION_EXCEPTIONS: Readonly<Record<string, Readonly<Record<string, string>>>> = {
 
   "crates/goat2-host-terminal/src/terminal/tui.rs": { cli_command: "Interactive terminal child inherits the pseudo-console" },
-  "apps/forge-helper/src/host/process.ts": { waitGroupGone: "Unix process group wait, used only by Unix termination path" },
   "crates/goat2-host-service/src/service/auto_update.rs": { wait_for_unit_end: "systemd unit watcher only used when systemd-run was selected" },
 };
 const id = "windows-visible-child" as const;

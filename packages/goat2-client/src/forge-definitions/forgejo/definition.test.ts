@@ -1,6 +1,6 @@
 import { URL, type ForgeUrl } from "../url.ts";
 import type { ChangeRequestProjectIdentity } from "../definition.ts";
-import { recognizeRemoteWith } from "../definition.ts";
+import { recognizeRemoteWith } from "../__tests__/recognize.ts";
 import { describe, expect, it } from "vitest";
 
 import { definition } from "./definition.ts";

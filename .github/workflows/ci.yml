@@ -200,8 +200,7 @@ jobs:
           go-version-file: pen/go.mod
           cache: false
 
-      # Host integration tests start the TypeScript helpers (tests/forge_helper.rs runs the forge
-      # helper with node), so this job needs the repo's Node and pnpm like the Web & Desktop job.
+      # Host integration tests use the repository Node and pnpm toolchain.
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0

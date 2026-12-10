@@ -1,5 +1,5 @@
 import { URL, type ForgeUrl } from "../url.ts";
-import { recognizeRemoteWith } from "../definition.ts";
+import { recognizeRemoteWith } from "../__tests__/recognize.ts";
 import { describe, expect, it } from "vitest";
 
 import { canonicalizePullRequestUrl, definition, parsePullRequestUrl } from "./definition.ts";

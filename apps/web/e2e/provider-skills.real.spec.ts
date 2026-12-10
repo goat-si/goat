@@ -90,11 +90,9 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   } send({id:r.id,result});
 });
 `, { mode: 0o755 });
-  const forge = path.join(scratch, "forge.cjs");
-  writeFileSync(forge, `require('node:fs').appendFileSync(${JSON.stringify(pidFile)}, process.pid + '\\n'); process.stdin.resume();\n`);
   const host = spawn(hostBin, ["serve", "--data-dir", data, "--port", "0"], {
     cwd: botCwd,
-    env: { PATH: process.env.PATH, HOME: botCwd, GOAT2_ENGINE: "codex", GOAT2_CODEX_BIN: fake, GOAT2_HOST_TOKEN: token, GOAT2_SHELL_PROBE: "0", GOAT2_FORGE_HELPER_NODE: process.execPath, GOAT2_FORGE_HELPER_ENTRY: forge, GOAT2_DEV_ALLOWED_ORIGINS: `http://localhost:${process.env.GOAT2_WEB_PORT ?? "5786"}` },
+    env: { PATH: process.env.PATH, HOME: botCwd, GOAT2_ENGINE: "codex", GOAT2_CODEX_BIN: fake, GOAT2_HOST_TOKEN: token, GOAT2_SHELL_PROBE: "0", GOAT2_DEV_ALLOWED_ORIGINS: `http://localhost:${process.env.GOAT2_WEB_PORT ?? "5786"}` },
     stdio: ["ignore", "pipe", "ignore"],
   });
   try {

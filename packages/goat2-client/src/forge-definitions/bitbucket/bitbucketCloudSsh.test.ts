@@ -1,4 +1,4 @@
-import { recognizeRemoteWith } from "../definition.ts";
+import { recognizeRemoteWith } from "../__tests__/recognize.ts";
 import { expect, it } from "vitest";
 import { definition } from "./definition.ts";
 
