@@ -97,6 +97,17 @@ pub(crate) enum LimitKind {
     Secondary,
 }
 
+/// One answer as [Policy::settle] records it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Answer<'a> {
+    pub tag: AnswerTag,
+    /// HTTP status; 304 for a revalidated read.
+    pub status: u16,
+    pub headers: &'a HeaderMap,
+    /// GitHub's `rateLimit.cost` for a GraphQL query that named it.
+    pub graphql_cost: Option<u64>,
+}
+
 /// How GitHub answered, classified like v1 `GitHubAnswer`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AnswerTag {
@@ -199,7 +210,10 @@ pub(crate) struct Policy {
 
 impl Default for Policy {
     fn default() -> Self {
-        Self { state: Mutex::new(State::default()), slots: tokio::sync::Semaphore::new(CONCURRENCY) }
+        Self {
+            state: Mutex::new(State::default()),
+            slots: tokio::sync::Semaphore::new(CONCURRENCY),
+        }
     }
 }
 
@@ -219,24 +233,48 @@ fn spend_key(key: &RequestKey) -> String {
 
 impl Policy {
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Quota reserve, then host and bucket pauses. A refusal counts as `held` spend.
     pub fn admit(&self, key: &RequestKey, now: u64) -> Result<Leases, Paused> {
         let mut state = self.lock();
         let result = (|| {
-            let quota_key = (key.host.clone(), key.resource.as_str().to_owned(), key.scope.clone());
+            let quota_key = (
+                key.host.clone(),
+                key.resource.as_str().to_owned(),
+                key.scope.clone(),
+            );
             if let Some(entry) = state.quota.get(&quota_key)
                 && entry.reset_at_ms > now
             {
-                let floor = if key.allow_reserve { 1.0 } else { entry.limit as f64 * RESERVE_RATIO };
+                let floor = if key.allow_reserve {
+                    1.0
+                } else {
+                    entry.limit as f64 * RESERVE_RATIO
+                };
                 if (entry.remaining as f64) < floor {
-                    return Err(Paused { retry_at: entry.reset_at_ms });
+                    return Err(Paused {
+                        retry_at: entry.reset_at_ms,
+                    });
                 }
             }
-            let host = check(&state, &(key.host.clone(), key.scope.clone(), String::new()), now)?;
-            let bucket = check(&state, &(key.host.clone(), key.scope.clone(), key.resource.as_str().to_owned()), now)?;
+            let host = check(
+                &state,
+                &(key.host.clone(), key.scope.clone(), String::new()),
+                now,
+            )?;
+            let bucket = check(
+                &state,
+                &(
+                    key.host.clone(),
+                    key.scope.clone(),
+                    key.resource.as_str().to_owned(),
+                ),
+                now,
+            )?;
             Ok(Leases { host, bucket })
         })();
         if result.is_err() {
@@ -255,28 +293,42 @@ impl Policy {
         &self,
         key: &RequestKey,
         leases: Leases,
-        tag: AnswerTag,
-        status: u16,
-        headers: &HeaderMap,
-        graphql_cost: Option<u64>,
+        answer: Answer<'_>,
         now: u64,
     ) -> Result<(), Paused> {
+        let Answer {
+            tag,
+            status,
+            headers,
+            graphql_cost,
+        } = answer;
         let mut state = self.lock();
         observe_quota(&mut state, key, headers);
         let event = match tag {
             AnswerTag::RateLimited(_) => SpendEvent::Refused,
             _ if key.resource == Resource::Graphql => {
-                SpendEvent::Graphql(if tag == AnswerTag::Ok { graphql_cost } else { None })
+                SpendEvent::Graphql(if tag == AnswerTag::Ok {
+                    graphql_cost
+                } else {
+                    None
+                })
             }
-            _ => SpendEvent::Rest { not_modified: tag == AnswerTag::Ok && status == 304 },
+            _ => SpendEvent::Rest {
+                not_modified: tag == AnswerTag::Ok && status == 304,
+            },
         };
         record_spend(&mut state, key, event, now);
         let host_key = (key.host.clone(), key.scope.clone(), String::new());
-        let bucket_key = (key.host.clone(), key.scope.clone(), key.resource.as_str().to_owned());
+        let bucket_key = (
+            key.host.clone(),
+            key.scope.clone(),
+            key.resource.as_str().to_owned(),
+        );
         match tag {
             AnswerTag::RateLimited(kind) => {
                 let remaining_zero = header(headers, "x-ratelimit-remaining") == Some("0");
-                let primary = kind == LimitKind::Primary || (kind != LimitKind::Secondary && remaining_zero);
+                let primary =
+                    kind == LimitKind::Primary || (kind != LimitKind::Secondary && remaining_zero);
                 let retry_at = if primary {
                     retry_at_from(headers, now)
                 } else {
@@ -285,7 +337,11 @@ impl Policy {
                 let reported = header(headers, "x-ratelimit-resource").and_then(Resource::parse);
                 let reported_resource = reported.unwrap_or(key.resource);
                 let limit_key = if primary {
-                    (key.host.clone(), key.scope.clone(), reported_resource.as_str().to_owned())
+                    (
+                        key.host.clone(),
+                        key.scope.clone(),
+                        reported_resource.as_str().to_owned(),
+                    )
                 } else {
                     host_key.clone()
                 };
@@ -294,12 +350,28 @@ impl Policy {
                 } else if reported_resource == key.resource {
                     leases.bucket
                 } else {
-                    state.limits.get(&limit_key).map_or(0, |entry| entry.generation)
+                    state
+                        .limits
+                        .get(&limit_key)
+                        .map_or(0, |entry| entry.generation)
                 };
-                let minimum = if primary { 0 } else { SECONDARY_MINIMUM_COOLDOWN_MS };
-                let (attempt, recorded) = record_rate_limit(&mut state, limit_key, lease, retry_at, minimum, now);
+                let minimum = if primary {
+                    0
+                } else {
+                    SECONDARY_MINIMUM_COOLDOWN_MS
+                };
+                let (attempt, recorded) =
+                    record_rate_limit(&mut state, limit_key, lease, retry_at, minimum, now);
                 let route_recorded = if primary && reported_resource != key.resource {
-                    record_rate_limit(&mut state, bucket_key, leases.bucket, Some(recorded), 0, now).1
+                    record_rate_limit(
+                        &mut state,
+                        bucket_key,
+                        leases.bucket,
+                        Some(recorded),
+                        0,
+                        now,
+                    )
+                    .1
                 } else {
                     recorded
                 };
@@ -360,7 +432,8 @@ impl Policy {
     pub fn pauses(&self, host: &str, scope: &str, now: u64) -> Vec<(&'static str, u64)> {
         let mut pauses = Vec::new();
         for (resource, limit, remaining, reset, _) in self.quota_buckets(host, scope) {
-            if (remaining as f64) < limit as f64 * RESERVE_RATIO && reset > now
+            if (remaining as f64) < limit as f64 * RESERVE_RATIO
+                && reset > now
                 && let Some(mechanism) = mechanism("reserve-", &resource)
             {
                 pauses.push((mechanism, reset));
@@ -368,14 +441,19 @@ impl Policy {
         }
         let state = self.lock();
         for resource in RESOURCES {
-            if let Some(entry) = state.limits.get(&(host.to_owned(), scope.to_owned(), resource.to_owned()))
+            if let Some(entry) =
+                state
+                    .limits
+                    .get(&(host.to_owned(), scope.to_owned(), resource.to_owned()))
                 && entry.retry_at > now
                 && let Some(mechanism) = mechanism("primary-", resource)
             {
                 pauses.push((mechanism, entry.retry_at));
             }
         }
-        if let Some(entry) = state.limits.get(&(host.to_owned(), scope.to_owned(), String::new()))
+        if let Some(entry) = state
+            .limits
+            .get(&(host.to_owned(), scope.to_owned(), String::new()))
             && entry.retry_at > now
         {
             pauses.push(("rate-limit-backoff", entry.retry_at));
@@ -384,7 +462,11 @@ impl Policy {
     }
 
     pub fn refusals(&self, host: &str, scope: &str) -> Vec<Refusal> {
-        self.lock().refusals.get(&format!("{host}\0{scope}")).cloned().unwrap_or_default()
+        self.lock()
+            .refusals
+            .get(&format!("{host}\0{scope}"))
+            .cloned()
+            .unwrap_or_default()
     }
 
     /// `quota.spend`: this scope's spend in the previous and current clock hour, oldest first.
@@ -429,7 +511,9 @@ fn mechanism(prefix: &str, resource: &str) -> Option<&'static str> {
 
 fn check(state: &State, key: &(String, String, String), now: u64) -> Result<u64, Paused> {
     match state.limits.get(key) {
-        Some(entry) if entry.retry_at > now => Err(Paused { retry_at: entry.retry_at }),
+        Some(entry) if entry.retry_at > now => Err(Paused {
+            retry_at: entry.retry_at,
+        }),
         Some(entry) => Ok(entry.generation),
         None => Ok(0),
     }
@@ -461,14 +545,21 @@ fn record_rate_limit(
             _ => previous.retry_at,
         };
         if retry_at != previous.retry_at {
-            state.limits.insert(key, LimitEntry { retry_at, ..previous });
+            state.limits.insert(
+                key,
+                LimitEntry {
+                    retry_at,
+                    ..previous
+                },
+            );
         }
         return (previous.attempt, retry_at);
     }
     let decay = previous
         .and_then(|p| p.last_refusal_at)
         .map_or(0, |last| now.saturating_sub(last) / DECAY_INTERVAL_MS);
-    let attempt = (u64::from(previous.map_or(0, |p| p.attempt)).saturating_sub(decay) + 1).min(6) as u32;
+    let attempt =
+        (u64::from(previous.map_or(0, |p| p.attempt)).saturating_sub(decay) + 1).min(6) as u32;
     let proposed = match retry_at {
         Some(r) if r > now => r,
         _ => now + minimum_cooldown_ms.max(fallback_cooldown_ms(attempt)),
@@ -477,12 +568,15 @@ fn record_rate_limit(
         Some(p) if p.retry_at > now => p.retry_at.max(proposed),
         _ => proposed,
     };
-    state.limits.insert(key, LimitEntry {
-        attempt,
-        generation: previous.map_or(0, |p| p.generation).max(lease) + 1,
-        retry_at,
-        last_refusal_at: Some(now),
-    });
+    state.limits.insert(
+        key,
+        LimitEntry {
+            attempt,
+            generation: previous.map_or(0, |p| p.generation).max(lease) + 1,
+            retry_at,
+            last_refusal_at: Some(now),
+        },
+    );
     (attempt, retry_at)
 }
 
@@ -491,22 +585,46 @@ fn record_success(state: &mut State, key: &(String, String, String), lease: u64,
         && previous.generation == lease
         && previous.retry_at <= now
     {
-        state.limits.insert(key.clone(), LimitEntry { attempt: 0, generation: previous.generation, retry_at: 0, last_refusal_at: previous.last_refusal_at });
+        state.limits.insert(
+            key.clone(),
+            LimitEntry {
+                attempt: 0,
+                generation: previous.generation,
+                retry_at: 0,
+                last_refusal_at: previous.last_refusal_at,
+            },
+        );
     }
 }
 
 fn observe_quota(state: &mut State, key: &RequestKey, headers: &HeaderMap) {
-    let Some(resource) = header(headers, "x-ratelimit-resource").map(str::trim).filter(|r| RESOURCES.contains(r)) else {
+    let Some(resource) = header(headers, "x-ratelimit-resource")
+        .map(str::trim)
+        .filter(|r| RESOURCES.contains(r))
+    else {
         return;
     };
-    let number = |name: &str| header(headers, name).and_then(|v| v.trim().parse::<f64>().ok()).filter(|v| v.is_finite());
-    let (Some(limit), Some(remaining), Some(reset)) = (number("x-ratelimit-limit"), number("x-ratelimit-remaining"), number("x-ratelimit-reset")) else {
+    let number = |name: &str| {
+        header(headers, name)
+            .and_then(|v| v.trim().parse::<f64>().ok())
+            .filter(|v| v.is_finite())
+    };
+    let (Some(limit), Some(remaining), Some(reset)) = (
+        number("x-ratelimit-limit"),
+        number("x-ratelimit-remaining"),
+        number("x-ratelimit-reset"),
+    ) else {
         return;
     };
     if limit <= 0.0 || remaining < 0.0 || reset < 0.0 {
         return;
     }
-    let entry = QuotaEntry { limit: limit as u64, remaining: remaining as u64, reset_at_ms: (reset * 1000.0) as u64, restored: false };
+    let entry = QuotaEntry {
+        limit: limit as u64,
+        remaining: remaining as u64,
+        reset_at_ms: (reset * 1000.0) as u64,
+        restored: false,
+    };
     let map_key = (key.host.clone(), resource.to_owned(), key.scope.clone());
     if let Some(previous) = state.quota.get(&map_key)
         && !previous.restored
@@ -530,17 +648,29 @@ fn record_spend(state: &mut State, key: &RequestKey, event: SpendEvent, now: u64
     }
     let spend = state.spend.entry(id).or_default();
     match &spend.current {
-        None => spend.current = Some(SpendWindow { start_ms: start, operations: Vec::new() }),
+        None => {
+            spend.current = Some(SpendWindow {
+                start_ms: start,
+                operations: Vec::new(),
+            })
+        }
         Some(current) if current.start_ms < start => {
             let current = spend.current.take();
             spend.previous = current.filter(|w| w.start_ms + SPEND_HOUR_MS == start);
-            spend.current = Some(SpendWindow { start_ms: start, operations: Vec::new() });
+            spend.current = Some(SpendWindow {
+                start_ms: start,
+                operations: Vec::new(),
+            });
         }
         Some(current) if current.start_ms > start => return,
         Some(_) => {}
     }
-    let Some(window) = spend.current.as_mut() else { return };
-    let label = if window.operations.iter().any(|(o, _)| *o == key.operation) || window.operations.len() < SPEND_MAX_OPERATIONS {
+    let Some(window) = spend.current.as_mut() else {
+        return;
+    };
+    let label = if window.operations.iter().any(|(o, _)| *o == key.operation)
+        || window.operations.len() < SPEND_MAX_OPERATIONS
+    {
         key.operation.clone()
     } else {
         "other".to_owned()
@@ -573,16 +703,26 @@ fn record_spend(state: &mut State, key: &RequestKey, event: SpendEvent, now: u64
                 counts.rest_calls += 1;
             }
             if let Some(route) = &key.route {
-                let label = if counts.routes.iter().any(|(r, _, _)| r == route) || counts.routes.len() < SPEND_MAX_ROUTES {
+                let label = if counts.routes.iter().any(|(r, _, _)| r == route)
+                    || counts.routes.len() < SPEND_MAX_ROUTES
+                {
                     route.clone()
                 } else {
                     "other".to_owned()
                 };
                 match counts.routes.iter_mut().find(|(r, _, _)| *r == label) {
                     Some(entry) => {
-                        if not_modified { entry.2 += 1 } else { entry.1 += 1 }
+                        if not_modified {
+                            entry.2 += 1
+                        } else {
+                            entry.1 += 1
+                        }
                     }
-                    None => counts.routes.push((label, u64::from(!not_modified), u64::from(not_modified))),
+                    None => counts.routes.push((
+                        label,
+                        u64::from(!not_modified),
+                        u64::from(not_modified),
+                    )),
                 }
             }
         }
@@ -594,7 +734,10 @@ pub(crate) fn retry_at_from_header(value: Option<&str>, now: u64) -> Option<u64>
     let value = value?.trim();
     if !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()) {
         let seconds: u64 = value.parse().ok()?;
-        return seconds.checked_mul(1000).and_then(|ms| ms.checked_add(now)).filter(|v| *v <= 9_007_199_254_740_991);
+        return seconds
+            .checked_mul(1000)
+            .and_then(|ms| ms.checked_add(now))
+            .filter(|v| *v <= 9_007_199_254_740_991);
     }
     let parsed = chrono::DateTime::parse_from_rfc2822(value)
         .or_else(|_| chrono::DateTime::parse_from_rfc3339(value))
@@ -630,21 +773,35 @@ pub(crate) struct GraphqlErrorView<'a> {
 }
 
 /// v1 `isRateLimited`.
-pub(crate) fn is_rate_limited(status: u16, headers: &HeaderMap, errors: Option<&[GraphqlErrorView<'_>]>, body: &str) -> bool {
+pub(crate) fn is_rate_limited(
+    status: u16,
+    headers: &HeaderMap,
+    errors: Option<&[GraphqlErrorView<'_>]>,
+    body: &str,
+) -> bool {
     let remaining_zero = header(headers, "x-ratelimit-remaining") == Some("0");
     status == 429
         || errors.is_some_and(|errors| {
             remaining_zero
-                || errors.iter().any(|e| e.kind == Some("RATE_LIMITED") || e.message.is_some_and(says_exceeded))
+                || errors
+                    .iter()
+                    .any(|e| e.kind == Some("RATE_LIMITED") || e.message.is_some_and(says_exceeded))
         })
         || (status == 403
             && (remaining_zero
                 || names_limit(body)
-                || errors.unwrap_or_default().iter().any(|e| e.message.is_some_and(names_limit))))
+                || errors
+                    .unwrap_or_default()
+                    .iter()
+                    .any(|e| e.message.is_some_and(names_limit))))
 }
 
 /// v1 `rateLimitKind`.
-pub(crate) fn rate_limit_kind(headers: &HeaderMap, body: &str, errors: Option<&[GraphqlErrorView<'_>]>) -> LimitKind {
+pub(crate) fn rate_limit_kind(
+    headers: &HeaderMap,
+    body: &str,
+    errors: Option<&[GraphqlErrorView<'_>]>,
+) -> LimitKind {
     let secondary = |text: &str| {
         let lower = text.to_ascii_lowercase();
         lower.contains("secondary rate limit") || lower.contains("abuse detection mechanism")
@@ -654,7 +811,9 @@ pub(crate) fn rate_limit_kind(headers: &HeaderMap, body: &str, errors: Option<&[
         return LimitKind::Secondary;
     }
     if header(headers, "x-ratelimit-remaining") == Some("0")
-        || errors.iter().any(|e| e.kind == Some("RATE_LIMITED") || e.message.is_some_and(says_exceeded))
+        || errors
+            .iter()
+            .any(|e| e.kind == Some("RATE_LIMITED") || e.message.is_some_and(says_exceeded))
     {
         return LimitKind::Primary;
     }
@@ -662,14 +821,80 @@ pub(crate) fn rate_limit_kind(headers: &HeaderMap, body: &str, errors: Option<&[
 }
 
 const ROUTE_WORDS: &[&str] = &[
-    "repos", "pulls", "issues", "comments", "reviews", "requested_reviewers", "commits", "check-runs", "check-suites",
-    "status", "statuses", "actions", "runs", "jobs", "logs", "workflows", "dispatches", "rerun", "rerun-failed-jobs", "contents",
-    "cancel", "approve", "pending_deployments", "deployments", "environments", "git", "refs", "ref", "compare",
-    "branches", "protection", "required_status_checks", "rules", "rulesets", "labels", "assignees", "milestones",
-    "merge", "files", "events", "timeline", "reactions", "user", "users", "search", "code", "rate_limit",
-    "collaborators", "permission", "approvals", "artifacts", "attempts", "annotations", "update-branch", "readme",
-    "orgs", "installation", "installations", "app", "graphql", "dismissals", "replies", "merges", "blobs", "trees",
-    "tags", "releases", "hooks", "forks", "pull", "parent", "check-run", "suites", "branch",
+    "repos",
+    "pulls",
+    "issues",
+    "comments",
+    "reviews",
+    "requested_reviewers",
+    "commits",
+    "check-runs",
+    "check-suites",
+    "status",
+    "statuses",
+    "actions",
+    "runs",
+    "jobs",
+    "logs",
+    "workflows",
+    "dispatches",
+    "rerun",
+    "rerun-failed-jobs",
+    "contents",
+    "cancel",
+    "approve",
+    "pending_deployments",
+    "deployments",
+    "environments",
+    "git",
+    "refs",
+    "ref",
+    "compare",
+    "branches",
+    "protection",
+    "required_status_checks",
+    "rules",
+    "rulesets",
+    "labels",
+    "assignees",
+    "milestones",
+    "merge",
+    "files",
+    "events",
+    "timeline",
+    "reactions",
+    "user",
+    "users",
+    "search",
+    "code",
+    "rate_limit",
+    "collaborators",
+    "permission",
+    "approvals",
+    "artifacts",
+    "attempts",
+    "annotations",
+    "update-branch",
+    "readme",
+    "orgs",
+    "installation",
+    "installations",
+    "app",
+    "graphql",
+    "dismissals",
+    "replies",
+    "merges",
+    "blobs",
+    "trees",
+    "tags",
+    "releases",
+    "hooks",
+    "forks",
+    "pull",
+    "parent",
+    "check-run",
+    "suites",
+    "branch",
 ];
 
 /// v1 `restRouteTemplate`: `METHOD /route/{template}` with no id, path or branch kept.
@@ -700,7 +925,8 @@ pub(crate) fn rest_route_template(method: &str, pathname: &str) -> String {
             out.push("{branch}");
             break;
         }
-        if matches!(previous, Some("ref" | "refs")) && out.len() >= 2 && out[out.len() - 2] == "git" {
+        if matches!(previous, Some("ref" | "refs")) && out.len() >= 2 && out[out.len() - 2] == "git"
+        {
             out.push("{ref}");
             break;
         }
@@ -715,7 +941,11 @@ pub(crate) fn rest_route_template(method: &str, pathname: &str) -> String {
         }
         index += 1;
     }
-    let verb = if matches!(method, "GET" | "POST" | "PUT" | "PATCH" | "DELETE") { method } else { "OTHER" };
+    let verb = if matches!(method, "GET" | "POST" | "PUT" | "PATCH" | "DELETE") {
+        method
+    } else {
+        "OTHER"
+    };
     format!("{verb} /{}", out.join("/"))
 }
 
@@ -725,5 +955,9 @@ pub(crate) fn operation_label(operation: &str) -> String {
     let valid = chars.next().is_some_and(|c| c.is_ascii_alphabetic())
         && operation.len() <= 64
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.');
-    if valid { operation.to_owned() } else { "unknown".to_owned() }
+    if valid {
+        operation.to_owned()
+    } else {
+        "unknown".to_owned()
+    }
 }

@@ -1,0 +1,87 @@
+{
+  "name": "watch batch 403",
+  "provider": "github",
+  "rpc": {
+    "method": "pr.watch_fingerprints",
+    "params": {
+      "cwd": "/synthetic",
+      "host": "github.com",
+      "repository": "acme/web",
+      "number": 7,
+      "items": [
+        {
+          "repository": "acme/web",
+          "number": 7
+        }
+      ]
+    },
+    "error": "transport"
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "POST",
+        "path": "/graphql",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "application/graphql-response+json, application/json",
+          "x-github-api-version": "2022-11-28",
+          "content-type": "application/json"
+        },
+        "json": {
+          "query": "query PullRequestWatchBatch($mq:Boolean!,$o0:String!,$r0:String!,$n0:Int!,$a0:Boolean!,$o1:String!,$r1:String!,$n1:Int!,$a1:Boolean!,$o2:String!,$r2:String!,$n2:Int!,$a2:Boolean!,$o3:String!,$r3:String!,$n3:Int!,$a3:Boolean!,$o4:String!,$r4:String!,$n4:Int!,$a4:Boolean!,$o5:String!,$r5:String!,$n5:Int!,$a5:Boolean!,$o6:String!,$r6:String!,$n6:Int!,$a6:Boolean!,$o7:String!,$r7:String!,$n7:Int!,$a7:Boolean!,$o8:String!,$r8:String!,$n8:Int!,$a8:Boolean!,$o9:String!,$r9:String!,$n9:Int!,$a9:Boolean!){goatRateLimit:rateLimit{cost} p0:repository(owner:$o0,name:$r0) @include(if:$a0){nameWithOwner pullRequest(number:$n0){number state mergeable mergeStateStatus isDraft headRefOid updatedAt comments(first:100,orderBy:{field:UPDATED_AT,direction:DESC}){totalCount nodes{lastEditedAt}} reviews(last:100){totalCount nodes{lastEditedAt}} reviewThreads{totalCount} mergeQueueRemovals:timelineItems(itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT]) @include(if:$mq){filteredCount} commits(last:1){nodes{commit{statusCheckRollup{contexts{checkRunCountsByState{state count} statusContextCountsByState{state count}}}}}}}} p1:repository(owner:$o1,name:$r1) @include(if:$a1){nameWithOwner pullRequest(number:$n1){number state mergeable mergeStateStatus isDraft headRefOid updatedAt comments(first:100,orderBy:{field:UPDATED_AT,direction:DESC}){totalCount nodes{lastEditedAt}} reviews(last:100){totalCount nodes{lastEditedAt}} reviewThreads{totalCount} mergeQueueRemovals:timelineItems(itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT]) @include(if:$mq){filteredCount} commits(last:1){nodes{commit{statusCheckRollup{contexts{checkRunCountsByState{state count} statusContextCountsByState{state count}}}}}}}} p2:repository(owner:$o2,name:$r2) @include(if:$a2){nameWithOwner pullRequest(number:$n2){number state mergeable mergeStateStatus isDraft headRefOid updatedAt comments(first:100,orderBy:{field:UPDATED_AT,direction:DESC}){totalCount nodes{lastEditedAt}} reviews(last:100){totalCount nodes{lastEditedAt}} reviewThreads{totalCount} mergeQueueRemovals:timelineItems(itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT]) @include(if:$mq){filteredCount} commits(last:1){nodes{commit{statusCheckRollup{contexts{checkRunCountsByState{state count} statusContextCountsByState{state count}}}}}}}} p3:repository(owner:$o3,name:$r3) @include(if:$a3){nameWithOwner pullRequest(number:$n3){number state mergeable mergeStateStatus isDraft headRefOid updatedAt comments(first:100,orderBy:{field:UPDATED_AT,direction:DESC}){totalCount nodes{lastEditedAt}} reviews(last:100){totalCount nodes{lastEditedAt}} reviewThreads{totalCount} mergeQueueRemovals:timelineItems(itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT]) @include(if:$mq){filteredCount} commits(last:1){nodes{commit{statusCheckRollup{contexts{checkRunCountsByState{state count} statusContextCountsByState{state count}}}}}}}} p4:repository(owner:$o4,name:$r4) @include(if:$a4){nameWithOwner pullRequest(number:$n4){number state mergeable mergeStateStatus isDraft headRefOid updatedAt comments(first:100,orderBy:{field:UPDATED_AT,direction:DESC}){totalCount nodes{lastEditedAt}} reviews(last:100){totalCount nodes{lastEditedAt}} reviewThreads{totalCount} mergeQueueRemovals:timelineItems(itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT]) @include(if:$mq){filteredCount} commits(last:1){nodes{commit{statusCheckRollup{contexts{checkRunCountsByState{state count} statusContextCountsByState{state count}}}}}}}} p5:repository(owner:$o5,name:$r5) @include(if:$a5){nameWithOwner pullRequest(number:$n5){number state mergeable mergeStateStatus isDraft headRefOid updatedAt comments(first:100,orderBy:{field:UPDATED_AT,direction:DESC}){totalCount nodes{lastEditedAt}} reviews(last:100){totalCount nodes{lastEditedAt}} reviewThreads{totalCount} mergeQueueRemovals:timelineItems(itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT]) @include(if:$mq){filteredCount} commits(last:1){nodes{commit{statusCheckRollup{contexts{checkRunCountsByState{state count} statusContextCountsByState{state count}}}}}}}} p6:repository(owner:$o6,name:$r6) @include(if:$a6){nameWithOwner pullRequest(number:$n6){number state mergeable mergeStateStatus isDraft headRefOid updatedAt comments(first:100,orderBy:{field:UPDATED_AT,direction:DESC}){totalCount nodes{lastEditedAt}} reviews(last:100){totalCount nodes{lastEditedAt}} reviewThreads{totalCount} mergeQueueRemovals:timelineItems(itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT]) @include(if:$mq){filteredCount} commits(last:1){nodes{commit{statusCheckRollup{contexts{checkRunCountsByState{state count} statusContextCountsByState{state count}}}}}}}} p7:repository(owner:$o7,name:$r7) @include(if:$a7){nameWithOwner pullRequest(number:$n7){number state mergeable mergeStateStatus isDraft headRefOid updatedAt comments(first:100,orderBy:{field:UPDATED_AT,direction:DESC}){totalCount nodes{lastEditedAt}} reviews(last:100){totalCount nodes{lastEditedAt}} reviewThreads{totalCount} mergeQueueRemovals:timelineItems(itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT]) @include(if:$mq){filteredCount} commits(last:1){nodes{commit{statusCheckRollup{contexts{checkRunCountsByState{state count} statusContextCountsByState{state count}}}}}}}} p8:repository(owner:$o8,name:$r8) @include(if:$a8){nameWithOwner pullRequest(number:$n8){number state mergeable mergeStateStatus isDraft headRefOid updatedAt comments(first:100,orderBy:{field:UPDATED_AT,direction:DESC}){totalCount nodes{lastEditedAt}} reviews(last:100){totalCount nodes{lastEditedAt}} reviewThreads{totalCount} mergeQueueRemovals:timelineItems(itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT]) @include(if:$mq){filteredCount} commits(last:1){nodes{commit{statusCheckRollup{contexts{checkRunCountsByState{state count} statusContextCountsByState{state count}}}}}}}} p9:repository(owner:$o9,name:$r9) @include(if:$a9){nameWithOwner pullRequest(number:$n9){number state mergeable mergeStateStatus isDraft headRefOid updatedAt comments(first:100,orderBy:{field:UPDATED_AT,direction:DESC}){totalCount nodes{lastEditedAt}} reviews(last:100){totalCount nodes{lastEditedAt}} reviewThreads{totalCount} mergeQueueRemovals:timelineItems(itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT]) @include(if:$mq){filteredCount} commits(last:1){nodes{commit{statusCheckRollup{contexts{checkRunCountsByState{state count} statusContextCountsByState{state count}}}}}}}}}",
+          "operationName": "PullRequestWatchBatch",
+          "variables": {
+            "mq": true,
+            "o0": "acme",
+            "r0": "web",
+            "n0": 7,
+            "a0": true,
+            "o1": "unused",
+            "r1": "unused",
+            "n1": 1,
+            "a1": false,
+            "o2": "unused",
+            "r2": "unused",
+            "n2": 1,
+            "a2": false,
+            "o3": "unused",
+            "r3": "unused",
+            "n3": 1,
+            "a3": false,
+            "o4": "unused",
+            "r4": "unused",
+            "n4": 1,
+            "a4": false,
+            "o5": "unused",
+            "r5": "unused",
+            "n5": 1,
+            "a5": false,
+            "o6": "unused",
+            "r6": "unused",
+            "n6": 1,
+            "a6": false,
+            "o7": "unused",
+            "r7": "unused",
+            "n7": 1,
+            "a7": false,
+            "o8": "unused",
+            "r8": "unused",
+            "n8": 1,
+            "a8": false,
+            "o9": "unused",
+            "r9": "unused",
+            "n9": 1,
+            "a9": false
+          }
+        }
+      },
+      "response": {
+        "status": 403,
+        "json": {
+          "message": "failure"
+        }
+      }
+    }
+  ]
+}

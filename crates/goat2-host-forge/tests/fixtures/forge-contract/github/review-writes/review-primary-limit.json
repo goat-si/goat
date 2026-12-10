@@ -1,0 +1,54 @@
+{
+  "name": "review primary limit",
+  "provider": "github",
+  "rpc": {
+    "method": "pr.submit_review",
+    "params": {
+      "cwd": "/synthetic",
+      "host": "github.com",
+      "repository": "acme/web",
+      "number": 7,
+      "verdict": "approve",
+      "body": "looks good",
+      "comments": [],
+      "expectedHeadSha": "abc"
+    },
+    "error": "transport"
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "POST",
+        "path": "/repos/acme/web/pulls/7/reviews",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "application/vnd.github+json",
+          "x-github-api-version": "2022-11-28",
+          "content-type": "application/json"
+        },
+        "json": {
+          "event": "APPROVE",
+          "body": "looks good",
+          "comments": [],
+          "commit_id": "abc"
+        }
+      },
+      "response": {
+        "status": 403,
+        "headers": [
+          [
+            "x-ratelimit-remaining",
+            "0"
+          ],
+          [
+            "x-ratelimit-reset",
+            "1796950800"
+          ]
+        ],
+        "json": {
+          "message": "API rate limit exceeded"
+        }
+      }
+    }
+  ]
+}
