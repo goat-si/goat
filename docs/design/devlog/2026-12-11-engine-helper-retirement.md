@@ -91,9 +91,11 @@ session.
 - `74b0fc35f8` review round 1: Slack env test on a current-thread runtime; one-line clippy fix in
   `crates/goat2-host-cua/src/gate_log.rs` (a `test-support` fixture's `unwrap` failed `-D warnings` for every `--all-targets` lint of a
   crate that enables that feature; unrelated to the helper, it blocked the clippy gate).
-- Option A commit (see Verification for the head): Cursor's default goes to the helper where there is one; the
-  intermediate "native when `cursor-agent` is on PATH" rule from `74b0fc35f8` is removed (review round 2 P1: a GOAT-stored sign-in
-  is lost even with the CLI present).
+- `a617980c25` option A: Cursor's default goes to the helper where there is one; the intermediate "native when
+  `cursor-agent` is on PATH" rule from `74b0fc35f8` is removed (review round 2 P1: a GOAT-stored sign-in is lost even with the CLI
+  present). A final gpt-6.1-terra (high) pre-PR check on it found no P0/P1.
+- `f33c34eaac` comments match option A; the host registration test uses the host selection (final check P2s).
+- `4d4100ef9e` `goat2-host` back under its line ratchet.
 
 ## RED first (observed on `6f32d66430`, Linux)
 
@@ -157,4 +159,27 @@ The full textual index (303 files) from the audit task is not committed; regener
 
 ## Verification
 
-Pending: filled in from the exact head.
+Observed on Linux (this lane's machine), code head `4d4100ef9e` (the commit after it changes only this devlog):
+
+- `cargo fmt --check`: exit 0.
+- `cargo clippy -p goat2-engine-api -p goat2-engine-sdk -p goat2-engine-cursor -p goat2-engine-opencode -p goat2-host-engines -p goat2-host-channels -p goat2-host-cua -p goat2-host-core -p goat2-host --all-targets -- -D warnings`: exit 0.
+- `cargo test`: `goat2-host-engines` 166 passed; `goat2-host-channels` 149 passed; `goat2-engine-cursor` 39 passed;
+  `goat2-engine-sdk` 339 passed; `goat2-engine-opencode` 465 passed, 2 ignored (pre-existing); `goat2-engine-api` 99 passed;
+  `goat2-host --lib` 108 passed; `goat2-host-cua --lib gate_log` passed. 0 failed in each.
+- `cargo test -p goat2-host-core --lib`: 1450 passed, 2 failed, 3 ignored. The two failures
+  (`bot::models::tests::a_same_value_pick_through_the_thread_model_picker_is_the_persons_choice`,
+  `an_explicit_unstarted_pick_is_never_moved_across_providers_but_the_first_start_pick_is`, "timed out waiting for:
+  catalog published") fail the same way on the untouched baseline `a0c7543f81` on this machine (3 of 3 runs on both); they
+  use fake engines only and are not touched here.
+- `cargo check -p goat2-host --all-targets`: exit 0.
+- `cargo metadata --format-version 1 --no-deps | python3 scripts/check-layers.py`: ok, 52 crates, 0 violations.
+- `pnpm check:ratchets`: exit 0 (an intermediate head went 25 lines over `goat2-host-src-lines`; the final head removes 11
+  lines net from `crates/goat2-host/src`).
+- `pnpm check:parity`: 0 findings. `node --experimental-strip-types scripts/check-discipline.ts origin/goat2 HEAD`: 0 findings.
+- Flake seen once, not from this branch: `goat2-host-engines` `providers::binary_identity::tests::cursor_rejects_grok_symlink_and_grok_version_banner`
+  failed in one full-suite run (it writes a script and runs it at once) and passed 5 of 5 alone and in the final run.
+
+NOT RUN: macOS and Windows builds and tests of this branch; a packaged Dev app or server install with the new defaults;
+live Slack, Muse, OpenCode 1.x/2.x or Cursor (`=1`) sessions; the full `goat2-host` integration test binaries (only
+`--lib` and `--all-targets` check); the `apps/engine-helper` TS suite (unchanged); 50-run load proofs of the two new
+env-mutating integration tests (each runs one test in its own binary with recording scripts that need no deadline).
