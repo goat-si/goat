@@ -251,4 +251,23 @@ mod tests {
             Some("hash")
         );
     }
+
+    #[test]
+    fn poisoned_surface_write_lock_allows_atomic_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SurfaceIconStore::new(dir.path());
+        std::thread::scope(|scope| {
+            let lock = &store.write_lock;
+            assert!(
+                scope
+                    .spawn(move || {
+                        let _guard = lock.lock().unwrap();
+                        panic!("poison surface write lock");
+                    })
+                    .join()
+                    .is_err()
+            );
+        });
+        assert!(store.store_png(&make_test_png(32, 32)).is_some());
+    }
 }
