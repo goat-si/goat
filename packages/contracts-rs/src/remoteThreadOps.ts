@@ -29,7 +29,7 @@ export type MachineScopedFrameType = FrameTypeWithKey<"machine">;
  */
 export interface RemoteOwnerOp { readonly remote: "owner"; readonly since?: RemoteHostCapability; readonly what?: string }
 /** Host status flags that turn on more forwarded frames. */
-export type RemoteHostCapability = "remoteArtifacts" | "remoteThreadCommands" | "remoteSecretAnswers" | "remoteAssets" | "remoteSkills" | "remotePreview" | "remoteSideChatFork" | "remoteMoreThreadCommands" | "remoteThreadWorkspace" | "remoteRemoveWorktree" | "remoteMergeAndReceipts" | "remoteComputerUse" | "remoteWorktreeScripts" | "remoteMemory";
+export type RemoteHostCapability = "remoteArtifacts" | "remoteThreadCommands" | "remoteSecretAnswers" | "remoteAssets" | "remoteSkills" | "remotePreview" | "remoteSideChatFork" | "remoteMoreThreadCommands" | "remoteThreadWorkspace" | "remoteRemoveWorktree" | "remoteMergeAndReceipts" | "remoteComputerUse" | "remoteWorktreeScripts" | "remoteMemory" | "remoteProjects";
 /** Deliberately served by the connected host for any thread (say why). */
 export interface RemoteLocalOp { readonly remote: "local"; readonly why: string }
 /** Not available for a thread on another machine yet; `what` names the action for the person ("Renaming"). */

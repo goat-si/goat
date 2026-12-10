@@ -251,8 +251,7 @@ fn drain_failed_live_view_reqs(
     subscribed_thread_id: Option<&ThreadId>,
     machine: &MachineRef,
     kind: StreamKind,
-    code: &str,
-    message: &str,
+    (code, message): (&str, &str),
 ) {
     if !matches!(kind, StreamKind::Preview | StreamKind::BrowserPreview) {
         return;
@@ -343,8 +342,7 @@ pub(super) async fn forward_panel_stream(
             subscribed_thread_id.as_ref(),
             &machine,
             kind,
-            code,
-            &message,
+            (code, &message),
         );
         error(&tx.unbounded(), Some(sub_id.clone()), None, code, message);
     };

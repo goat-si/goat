@@ -70,7 +70,7 @@ export function NotificationsSettingsMain() {
             setError(message);
           });
         }}
-        hostNotifications={scopedHostNotifications}
+        {...(scopedHostNotifications ? { hostNotifications: scopedHostNotifications } : {})}
         hostNotificationsSaving={hostSaving}
         hostNotificationsStatus={hostError}
         onHostNotificationsChange={(value) => {

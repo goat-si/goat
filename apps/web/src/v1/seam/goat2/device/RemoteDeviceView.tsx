@@ -196,28 +196,33 @@ function RemoteDeviceState(props: {
     if (!visible || !activeKey || !activeDeviceId || !activeHostId || state?.hostStatus === "disabled") return;
     let live = true;
     let inFlight = false;
-    const readFrame = async () => {
+    const readFrame = () => {
       if (inFlight || !live) return;
       inFlight = true;
-      try {
-        const result = await client.command({
+      void client
+        .command({
           type: "device_settings",
           request: { kind: "phoneFrame", hostId: activeHostId, deviceId: activeDeviceId },
           machine: machineRef,
-        } as never);
-        if (!live) return;
-        if (!result.ok) {
-          setFrameError(result.error?.message ?? webT("deviceUi.streamError"));
-          return;
-        }
-        const parsed = parsePhoneRelayFrame((result.value as { deviceSettings?: unknown } | undefined)?.deviceSettings);
-        if (parsed) {
-          setLiveFrame({ key: activeKey, data: parsed });
-          setFrameError(null);
-        }
-      } finally {
-        inFlight = false;
-      }
+        } as never)
+        .then((result) => {
+          if (!live) return;
+          if (!result.ok) {
+            setFrameError(result.error?.message ?? webT("deviceUi.streamError"));
+            return;
+          }
+          const parsed = parsePhoneRelayFrame((result.value as { deviceSettings?: unknown } | undefined)?.deviceSettings);
+          if (parsed) {
+            setLiveFrame({ key: activeKey, data: parsed });
+            setFrameError(null);
+          }
+        })
+        .catch(() => {
+          if (live) setFrameError(webT("deviceUi.streamError"));
+        })
+        .finally(() => {
+          inFlight = false;
+        });
     };
     void readFrame();
     const timer = setInterval(() => {

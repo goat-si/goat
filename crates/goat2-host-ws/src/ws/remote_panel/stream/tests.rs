@@ -139,14 +139,16 @@ async fn remote_terminal_input_queue_overflow_returns_terminal_error_without_rpc
         let v: Value = serde_json::from_str(&tagged.into_text()).expect("json frame");
         if v["type"] == "error" && v["code"] == "terminal_error" {
             let msg = v["message"].as_str().unwrap_or("");
-            assert!(msg.contains("queue is full"), "unexpected error: {v}");
+            assert!(
+                msg.contains(crate::terminal::ws::INPUT_OVERFLOW),
+                "unexpected error: {v}"
+            );
             overflow_errors += 1;
         }
     }
     assert_eq!(
-        overflow_errors,
-        300 - 256,
-        "expected bounded terminal queue (cap 256) to reject excess inputs"
+        overflow_errors, 1,
+        "expected bounded terminal queue (cap 256) to emit one overflow error and suppress trailing paste chunks"
     );
     assert_eq!(
         rpc_calls.load(Ordering::SeqCst),
@@ -283,16 +285,41 @@ async fn remote_terminal_resize_overflow_and_live_view_priority_release_and_work
         &mut conn,
         &mut subs,
     );
+    // Sending a second resize overwrites the parked slot out-of-band without erroring or RPC fallback.
+    handle_ui_frame(
+        ClientFrame::TerminalResize {
+            terminal_id: "term-2".into(),
+            cols: 140,
+            rows: 50,
+            thread_id: Some(thread_id.clone()),
+            machine: Some(machine.clone()),
+        },
+        &host,
+        &tx,
+        &mut conn,
+        &mut subs,
+    );
     tokio::task::yield_now().await;
-    let tagged = rx.try_recv().expect("resize overflow error");
-    let v: Value = serde_json::from_str(&tagged.into_text()).expect("json");
-    assert_eq!(v["type"], "error");
-    assert_eq!(v["code"], "terminal_error");
     assert!(
-        v["message"]
-            .as_str()
-            .unwrap_or("")
-            .contains("queue is full")
+        rx.try_recv().is_err(),
+        "resize on saturated input queue must park out-of-band without dropping or erroring"
+    );
+    let parked = conn
+        .terminal_inputs
+        .lock()
+        .unwrap()
+        .get(&(machine.node_id.clone(), "term-2".into()))
+        .and_then(|(_, tx)| tx.pending_resize.lock().unwrap().clone());
+    assert!(
+        matches!(
+            parked,
+            Some(ClientFrame::TerminalResize {
+                cols: 140,
+                rows: 50,
+                ..
+            })
+        ),
+        "expected latest resize to coalesce in pending_resize slot, got {parked:?}"
     );
     assert_eq!(rpc_calls.load(Ordering::SeqCst), 0);
 
