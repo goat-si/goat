@@ -3,7 +3,9 @@
 use super::*;
 
 /// A registry agent's session with the launch it started from: the launch (and its temp folder
-/// lease) stays until the session is dropped.
+/// lease) stays until the session is dropped. Every [EngineSession] method goes to the session;
+/// a trait default here would hide what the ACP session reports (Part 4 P4-D: the idle reclaim
+/// reads `is_resumable` and `has_pending_background_work`).
 pub(super) struct OnLaunch {
     pub(super) session: Box<dyn EngineSession>,
     pub(super) _launch: Arc<RegistryAgentFactory>,
@@ -13,6 +15,14 @@ pub(super) struct OnLaunch {
 impl EngineSession for OnLaunch {
     fn live_capabilities(&self) -> Option<goat2_contracts::ProviderCapabilities> {
         self.session.live_capabilities()
+    }
+    async fn native_skill_snapshot(
+        &self,
+    ) -> Result<Option<Arc<goat2_engine_api::NativeSkillSnapshot>>, EngineError> {
+        self.session.native_skill_snapshot().await
+    }
+    fn goal_recorded(&self, goal: Option<goat2_contracts::ProviderGoal>, recorded: bool) {
+        self.session.goal_recorded(goal, recorded)
     }
     async fn start_turn(
         &self,
@@ -57,6 +67,19 @@ impl EngineSession for OnLaunch {
     async fn interrupt(&self, turn_id: &str) -> Result<(), EngineError> {
         self.session.interrupt(turn_id).await
     }
+    async fn stop_held_turn(
+        &self,
+        native_turn_id: &str,
+    ) -> Result<goat2_contracts::StopHeldTurnOutcome, EngineError> {
+        self.session.stop_held_turn(native_turn_id).await
+    }
+    async fn goal_control(
+        &self,
+        action: goat2_contracts::GoalControlAction,
+        run_id: Option<goat2_contracts::RunId>,
+    ) -> Result<goat2_engine_api::EngineGoalControlResult, EngineError> {
+        self.session.goal_control(action, run_id).await
+    }
     async fn answer_request(&self, key: &str, answer: RequestAnswer) -> Result<(), EngineError> {
         self.session.answer_request(key, answer).await
     }
@@ -78,6 +101,9 @@ impl EngineSession for OnLaunch {
     ) -> Result<Option<goat2_engine_api::SubagentDetail>, EngineError> {
         self.session.read_subagent_detail(item_id).await
     }
+    fn reports_turn_started(&self) -> bool {
+        self.session.reports_turn_started()
+    }
     fn group_rss_bytes(&self) -> Option<u64> {
         self.session.group_rss_bytes()
     }
@@ -87,8 +113,20 @@ impl EngineSession for OnLaunch {
     fn process_group_id(&self) -> Option<i32> {
         self.session.process_group_id()
     }
+    fn running_program(&self) -> Option<goat2_engine_api::RunningProgram> {
+        self.session.running_program()
+    }
+    fn program_status(&self) -> goat2_engine_api::ProgramStatus {
+        self.session.program_status()
+    }
     fn is_exited(&self) -> bool {
         self.session.is_exited()
+    }
+    fn is_resumable(&self) -> bool {
+        self.session.is_resumable()
+    }
+    fn has_pending_background_work(&self) -> bool {
+        self.session.has_pending_background_work()
     }
     async fn shutdown(&self) {
         self.session.shutdown().await

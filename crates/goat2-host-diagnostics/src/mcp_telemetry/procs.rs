@@ -27,6 +27,9 @@ const INTERPRETERS: &[&str] = &[
 
 /// The basename of the GOAT ACP MCP bridge, the built-in goat server's only stdio process.
 const ACP_BRIDGE_BASENAME: &str = "goat2-acp-mcp-bridge";
+/// The bridge's on-demand proxy for an opted-in stdio server (PERF-P0-09; the host writes it as
+/// `goat2_host_gateway::mcp_servers::lazy::LAZY_STDIO_SUBCOMMAND`).
+const LAZY_STDIO_MARKER: &str = " lazy-stdio ";
 
 /// One process-table row. The command line is kept for in-memory matching only.
 #[derive(Clone, PartialEq, Eq)]
@@ -360,4 +363,15 @@ impl LaunchDigest {
 
 fn basename(token: &str) -> &str {
     token.rsplit('/').next().unwrap_or(token)
+}
+
+/// For a process whose executable is the ACP MCP bridge: when it is an on-demand proxy
+/// (`<bridge> lazy-stdio [flags] -- <command> <args>`), the server launch it runs (the text after
+/// its `--`, empty when there is none); None for the built-in goat server's bridge. The marker is
+/// searched, not taken from a fixed token, because the bridge's path may hold spaces (an app
+/// bundle); a ` -- ` inside a flag value can only make the launch match nothing.
+pub(crate) fn lazy_stdio_launch(command: &str) -> Option<&str> {
+    let at = command.find(LAZY_STDIO_MARKER)?;
+    let rest = &command[at + LAZY_STDIO_MARKER.len() - 1..];
+    Some(rest.split_once(" -- ").map_or("", |(_, launch)| launch))
 }

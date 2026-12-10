@@ -205,6 +205,109 @@ fn attributes_configured_launches_with_their_subtrees_and_leaves_look_alikes_una
     );
 }
 
+/// PERF-P0-09: an opted-in server runs behind the bridge's on-demand proxy
+/// (`goat2-acp-mcp-bridge lazy-stdio ... -- <command> <args>`), so the engine's direct child is the
+/// proxy and the real server is its grandchild. The proxy counts for the server its launch names
+/// (with its reaper and server below it), never for the built-in goat server, whose bridge is the
+/// only other bridge child.
+#[test]
+fn an_on_demand_proxy_counts_for_its_server_and_not_for_the_builtin() {
+    let t = McpTelemetry::new();
+    let config = t.session_config(
+        "codex",
+        true,
+        &[
+            stdio("fs", "node", &["/srv/fs-server.js", "--root", "/data"]),
+            stdio("idle", "uvx", &["idle-server"]),
+        ],
+    );
+    t.session_registered("thr_a", 3, config, T0);
+    let bridge = "/Applications/GOAT Nightly.app/Contents/MacOS/goat2-acp-mcp-bridge";
+    let cache = "--cache /Users/me/Library/Application Support/GOAT/cache/mcp-lazy/ab.json";
+    let rows = vec![
+        root(100),
+        // fs: proxy, its reaper and the real server it started.
+        row(
+            201,
+            100,
+            "100",
+            4000,
+            &format!(
+                "{bridge} lazy-stdio --idle-secs 120 {cache} -- node /srv/fs-server.js --root /data"
+            ),
+        ),
+        row(
+            202,
+            201,
+            "100",
+            1000,
+            &format!("{bridge} lazy-reaper --grace-ms 3000"),
+        ),
+        row(
+            203,
+            201,
+            "100",
+            50_000,
+            "node /srv/fs-server.js --root /data",
+        ),
+        // idle: the server was reclaimed, only the proxy is left.
+        row(
+            211,
+            100,
+            "100",
+            3000,
+            &format!("{bridge} lazy-stdio -- uvx idle-server"),
+        ),
+        // A proxy for a launch this session was not given.
+        row(
+            221,
+            100,
+            "100",
+            2000,
+            &format!("{bridge} lazy-stdio --idle-secs 120 -- node /srv/other.js"),
+        ),
+        // The built-in goat server's bridge (an ACP-style launch).
+        row(
+            231,
+            100,
+            "100",
+            6000,
+            &format!("{bridge} http://127.0.0.1:4100/mcp"),
+        ),
+    ];
+    let k = kinds(&[
+        (201, "goat2-acp-mcp-bridge"),
+        (202, "goat2-acp-mcp-bridge"),
+        (203, "node"),
+        (211, "goat2-acp-mcp-bridge"),
+        (221, "goat2-acp-mcp-bridge"),
+        (231, "goat2-acp-mcp-bridge"),
+    ]);
+    let snap = t.snapshot(&[live("thr_a", 3, 100)], &table(rows), &k, T0 + 10);
+
+    let fs = server(&snap, "fs");
+    assert_eq!(
+        (fs.process_count, fs.rss_bytes),
+        (3, (4000 + 1000 + 50_000) * 1024)
+    );
+    assert_eq!(fs.threads[0].processes[0].pid, 201);
+    assert!(!fs.threads[0].ambiguous);
+
+    let idle = server(&snap, "idle");
+    assert_eq!((idle.process_count, idle.rss_bytes), (1, 3000 * 1024));
+
+    let goat = server(&snap, BUILTIN_SERVER);
+    assert_eq!((goat.process_count, goat.rss_bytes), (1, 6000 * 1024));
+    assert_eq!(goat.threads[0].processes[0].pid, 231);
+
+    let unattributed: Vec<(u32, ChildCategory)> = snap.engines[0]
+        .unattributed
+        .iter()
+        .map(|c| (c.pid, c.category))
+        .collect();
+    assert_eq!(unattributed, vec![(221, ChildCategory::Goat)]);
+}
+
 #[test]
 fn two_children_matching_one_launch_attribute_neither() {
     let t = McpTelemetry::new();
