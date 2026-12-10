@@ -1,4 +1,4 @@
-// React Native as plain DOM for the lens tests: View, Pressable, ScrollView and Text render through react-dom.
+// React Native as plain DOM for terminal and sheet tests: View, Pressable, ScrollView and Text render through react-dom.
 import { useImperativeHandle, type ReactNode, type Ref } from "react";
 
 type AnyProps = Record<string, unknown> & { readonly children?: ReactNode };
@@ -7,7 +7,9 @@ export const layoutCallbacks: Array<(event: { nativeEvent: { layout: { width: nu
 
 function domProps(props: AnyProps) {
   const style = (props.style ?? {}) as Record<string, unknown>;
-  const state = props.accessibilityState as { selected?: boolean; checked?: boolean | "mixed" } | undefined;
+  const state = props.accessibilityState as
+    | { selected?: boolean; checked?: boolean | "mixed"; expanded?: boolean }
+    | undefined;
   return {
     "data-testid": props.testID as string | undefined,
     "data-display": style.display === "none" ? "none" : "flex",
@@ -17,6 +19,7 @@ function domProps(props: AnyProps) {
     "aria-label": props.accessibilityLabel as string | undefined,
     "aria-selected": state?.selected,
     "aria-checked": state?.checked,
+    "aria-expanded": state?.expanded,
     "aria-hidden": props.accessibilityElementsHidden === true ? true : undefined,
   };
 }
