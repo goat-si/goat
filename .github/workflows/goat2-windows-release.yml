@@ -1,0 +1,1101 @@
+name: GOAT 2 Windows release
+run-name: GOAT 2 Windows ${{ inputs.tag }} [${{ inputs.request_id }}]
+
+# Builds and SignPath-signs the GOAT 2 Windows legs (win-x64, win-arm64) in a workflow run of their own. goat2-release.yml
+# (job windows_signpath) dispatches it when vars.GOAT2_SIGNPATH_ENABLED is 'on' (docs/operations/windows-signpath.md).
+#
+# Why a run of its own: SignPath Foundation's GitHub connector signs only when "all jobs of the GitHub workflow leading up
+# to the signing request were executed on GitHub-hosted agents" (docs.signpath.io/trusted-build-systems/github, policy
+# runners.require_github_hosted), and the goat2-release.yml run also builds macOS and Linux on the project's own
+# machines. A reusable workflow would run inside that run, so this file is dispatched instead, and every job in it runs
+# on a GitHub-hosted runner (scripts/release/signpath-workflows.test.ts fails on anything else).
+#
+# Trust: prepare refuses the request unless this run's own commit is the release commit, its ref is the release tag or
+# goat2, the commit is on goat2, and the requesting goat2-release.yml run is in progress for that commit. Steps shared
+# with goat2-release.yml (desktop_other, host_xbuild) keep the same text (same test). Each Windows leg writes
+# <key>-handoff.json with the SHA-256 of every file it hands over; windows_signpath verifies it before assemble.
+# Inputs reach scripts only through env: and are validated there (scripts/release/windows-handoff.ts check-request).
+on:
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: Release commit (40 hex); must be the commit this run starts on
+        required: true
+        type: string
+      tag:
+        description: Release tag (goat2-v<version> or goat2-dryrun-v<version>)
+        required: true
+        type: string
+      version:
+        description: Release version (nightly or stable semver)
+        required: true
+        type: string
+      channel:
+        description: Release channel (nightly or stable)
+        required: true
+        type: string
+      dry_run:
+        description: true for a dry run, false for a published release
+        required: true
+        type: string
+      parent_run_id:
+        description: The goat2-release.yml run that requested this build
+        required: true
+        type: string
+      request_id:
+        description: The requesting run id and attempt (<parent_run_id>-<attempt>)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    name: Validate the Windows release request
+    if: github.repository == 'goat-si/goat'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      # Reads the requesting goat2-release.yml run.
+      actions: read
+    outputs:
+      sha: ${{ steps.request.outputs.sha }}
+      short_sha: ${{ steps.request.outputs.short_sha }}
+      version: ${{ steps.request.outputs.version }}
+      channel: ${{ steps.request.outputs.channel }}
+      tag: ${{ steps.request.outputs.tag }}
+      dry_run: ${{ steps.request.outputs.dry_run }}
+      parent_run_id: ${{ steps.request.outputs.parent_run_id }}
+      request_id: ${{ steps.request.outputs.request_id }}
+      parent_run_attempt: ${{ steps.request.outputs.parent_run_attempt }}
+    steps:
+      - name: Checkout this run's commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "26.12.1"
+
+      # Formats, GITHUB_SHA == sha (SignPath's origin data then names the commit this run builds), GITHUB_REF is the tag or
+      # goat2, the dry-run prefix of the tag matches dry_run, and the request id carries the parent run id.
+      - name: Check the request
+        id: request
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_SHA: ${{ inputs.sha }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_CHANNEL: ${{ inputs.channel }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          INPUT_PARENT_RUN_ID: ${{ inputs.parent_run_id }}
+          INPUT_REQUEST_ID: ${{ inputs.request_id }}
+        run: node scripts/release/windows-handoff.ts check-request
+
+      - name: Check the commit is on goat2
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ steps.request.outputs.sha }}
+        run: |
+          set -euo pipefail
+          compare_json="$(gh api "repos/$GITHUB_REPOSITORY/compare/goat2...$SHA")"
+          compare_status="$(printf '%s' "$compare_json" | jq -r '.status')"
+          ahead_by="$(printf '%s' "$compare_json" | jq -r '.ahead_by')"
+          if { [ "$compare_status" != "identical" ] && [ "$compare_status" != "behind" ]; } || [ "$ahead_by" != "0" ]; then
+            echo "::error::Commit $SHA is not on goat2 (status=$compare_status, ahead_by=$ahead_by)"
+            exit 1
+          fi
+
+      # The request record goat2-release.yml's windows_signpath job uploaded before it dispatched this run. Only a job of
+      # that run can upload it, so a hand-made dispatch (another tag, dry_run or request id) finds no matching record.
+      - name: Download the release run's signing request
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: windows-signing-request-${{ steps.request.outputs.request_id }}
+          path: ${{ runner.temp }}/request
+          run-id: ${{ steps.request.outputs.parent_run_id }}
+          repository: ${{ github.repository }}
+          github-token: ${{ github.token }}
+
+      # Only an in-progress goat2-release.yml run of this commit and attempt, whose windows_signpath job still waits, may
+      # request a signed Windows build, and only the build its request record names.
+      - name: Check the requesting release run
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ steps.request.outputs.sha }}
+          TAG: ${{ steps.request.outputs.tag }}
+          VERSION: ${{ steps.request.outputs.version }}
+          CHANNEL: ${{ steps.request.outputs.channel }}
+          DRY_RUN: ${{ steps.request.outputs.dry_run }}
+          PARENT_RUN_ID: ${{ steps.request.outputs.parent_run_id }}
+          PARENT_RUN_ATTEMPT: ${{ steps.request.outputs.parent_run_attempt }}
+          REQUEST_ID: ${{ steps.request.outputs.request_id }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PARENT_RUN_ID" > "$RUNNER_TEMP/parent-run.json"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PARENT_RUN_ID/jobs?filter=latest&per_page=100" > "$RUNNER_TEMP/parent-jobs.json"
+          node scripts/release/windows-handoff.ts check-parent --run-json "$RUNNER_TEMP/parent-run.json" \
+            --jobs-json "$RUNNER_TEMP/parent-jobs.json" --request-json "$RUNNER_TEMP/request/windows-signing-request.json"
+
+  # Cross-builds the Windows host binaries on GitHub-hosted ubuntu-24.04 (pinned cargo-xwin, static CRT) with the steps
+  # of goat2-release.yml host_xbuild. With vars.GOAT2_WINDOWS_HOSTED_XBUILD 'off' the job is skipped and the Windows legs
+  # build natively instead (slower; the path the legs used before cross-builds).
+  host_xbuild:
+    name: Cross-build host ${{ matrix.key }}
+    needs: [prepare]
+    if: needs.prepare.result == 'success' && vars.GOAT2_WINDOWS_HOSTED_XBUILD != 'off'
+    runs-on: ubuntu-24.04
+    # Usually cold (the cache is saved only by a run on goat2, never by a tag run) on 4 cores; desktop_windows waits as long.
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - key: win-x64
+            platform: windows
+            rust_target: x86_64-pc-windows-msvc
+            xwin_args: ""
+          - key: win-arm64
+            platform: windows
+            rust_target: aarch64-pc-windows-msvc
+            xwin_args: ""
+            # Target C goes through the clang driver (step "Compile aarch64 Windows C with the clang driver").
+            c_driver: clang
+    env:
+      SHA: ${{ needs.prepare.outputs.sha }}
+      TAG: ${{ needs.prepare.outputs.tag }}
+      PLATFORM: ${{ matrix.platform }}
+      MATRIX_KEY: ${{ matrix.key }}
+      RUST_TARGET: ${{ matrix.rust_target }}
+      XWIN_ARGS: ${{ matrix.xwin_args }}
+      XBUILD_C_DRIVER: ${{ matrix.c_driver }}
+      CARGO_INCREMENTAL: "0"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout tagged commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          persist-credentials: false
+          clean: true
+
+      - name: Setup Rust 1.95
+        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, resolved 2026-12-07
+        with:
+          toolchain: "1.95"
+          targets: ${{ matrix.rust_target }}
+
+      - name: Keep build paths out of Rust binaries
+        run: bash scripts/release/rust-path-remap.sh
+
+      # Job-local tools only (RUNNER_TEMP); nothing is installed into the runner's shared homes.
+      - name: Install pinned cargo-xwin and the LLVM tools path
+        if: matrix.platform == 'windows'
+        run: |
+          set -euo pipefail
+          llvm_bin=""
+          # cargo-xwin links with rust-lld (lld-link flavor) from the Rust toolchain when no lld-link is on PATH.
+          for d in /usr/lib/llvm-*/bin; do [ -x "$d/llvm-ar" ] && [ -x "$d/llvm-readobj" ] && llvm_bin="$d"; done
+          [ -n "$llvm_bin" ] || { echo "::error::no /usr/lib/llvm-*/bin with llvm-ar and llvm-readobj on this runner"; exit 1; }
+          echo "$llvm_bin" >> "$GITHUB_PATH"
+          tools_dir="$RUNNER_TEMP/xbuild-tools"
+          rm -rf "$tools_dir"
+          mkdir -p "$tools_dir/bin"
+          archive="$tools_dir/cargo-xwin.tar.gz"
+          curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 --retry-delay 2 \
+            https://github.com/rust-cross/cargo-xwin/releases/download/v0.24.2/cargo-xwin-v0.24.2.x86_64-unknown-linux-musl.tar.gz \
+            -o "$archive"
+          echo "b17075336a26dbbb11e6ad02c91b198da175f2fab7e252ca60cce532ab61337d  $archive" | sha256sum -c -
+          tar -xzf "$archive" -C "$tools_dir/bin" cargo-xwin
+          chmod 0755 "$tools_dir/bin/cargo-xwin"
+          # rust-lld has no libxml2, so for goat2-host's /MANIFEST:EMBED + /MANIFESTINPUT (crates/goat2-host/build.rs)
+          # it merges manifests through an external mt.exe found on PATH; llvm-mt is LLVM's drop-in for it.
+          if [ -x "$llvm_bin/llvm-mt" ]; then
+            ln -s "$llvm_bin/llvm-mt" "$tools_dir/bin/mt.exe"
+          else
+            echo "::warning::no llvm-mt in $llvm_bin: a manifest-embedding link step will fail"
+          fi
+          echo "$tools_dir/bin" >> "$GITHUB_PATH"
+          echo "XWIN_CACHE_DIR=$RUNNER_TEMP/xwin-cache" >> "$GITHUB_ENV"
+          "$tools_dir/bin/cargo-xwin" --version
+
+      # rust-path-remap.sh adds +crt-static only when it runs on a Windows host. On Linux: +crt-static makes cargo-xwin
+      # link the static CRT and libucrt (the native exes import no vcruntime or api-ms-win-crt DLLs). clang-cl ignores
+      # the GCC-style -ffile-prefix-map in CFLAGS/CXXFLAGS (which host build scripts still need: cc-rs combines CFLAGS
+      # with HOST_CFLAGS), so the prefix maps reach clang-cl through /clang: in CL_FLAGS, which cargo-xwin appends only
+      # to CFLAGS_<target> and CXXFLAGS_<target>.
+      - name: Windows target flags (static CRT, clang-cl prefix maps)
+        if: matrix.platform == 'windows'
+        run: |
+          set -euo pipefail
+          cl_flags=""
+          for map in "$HOME=~" "${CARGO_HOME:-$HOME/.cargo}=/cargo" "$GITHUB_WORKSPACE=/goat2-build" "$RUNNER_TEMP=/runner-temp"; do
+            cl_flags="$cl_flags /clang:-ffile-prefix-map=$map"
+          done
+          {
+            echo "RUSTFLAGS=$RUSTFLAGS -C target-feature=+crt-static"
+            echo "CL_FLAGS=${cl_flags# }"
+          } >> "$GITHUB_ENV"
+
+      # ring 0.17 compiles aarch64-pc-windows-msvc C and assembly with plain `clang` whatever CC says, and psm
+      # preprocesses its GNU aarch64 assembly only for a non-MSVC compiler (with clang-cl it fails on a non-Windows
+      # host), so this leg compiles all target C with the clang driver over the same xwin SDK as win-x64 (the build
+      # step points cc-rs at it). The `clang` shim first on PATH rewrites the clang-cl-only flags in CFLAGS
+      # (`/imsvc DIR` -> `-idirafter DIR`, keeping clang's own headers first as clang-cl does; `/clang:X` -> `X`).
+      # cargo-xwin links its clang-cl to the first clang on PATH, so a call by that name runs the driver in cl mode.
+      # Plain-clang objects name no oldnames.lib, so the link does (as cargo-xwin's own clang mode does).
+      - name: Compile aarch64 Windows C with the clang driver
+        if: matrix.c_driver == 'clang'
+        run: |
+          set -euo pipefail
+          real_clang="$(command -v clang)" || { echo "::error::no clang on PATH"; exit 1; }
+          shim="$RUNNER_TEMP/clang-shim"
+          rm -rf "$shim"
+          mkdir -p "$shim"
+          cat > "$shim/clang" <<EOF
+          #!/bin/sh
+          case "\${0##*/}" in
+            clang-cl) exec "$real_clang" --driver-mode=cl "\$@" ;;
+          esac
+          imsvc=
+          for a do
+            shift
+            if [ -n "\$imsvc" ]; then set -- "\$@" -idirafter "\$a"; imsvc=; continue; fi
+            case "\$a" in
+              /imsvc) imsvc=1 ;;
+              /clang:*) set -- "\$@" "\${a#/clang:}" ;;
+              *) set -- "\$@" "\$a" ;;
+            esac
+          done
+          exec "$real_clang" "\$@"
+          EOF
+          chmod 0755 "$shim/clang"
+          echo "$shim" >> "$GITHUB_PATH"
+          echo "RUSTFLAGS=$RUSTFLAGS -C link-arg=-defaultlib:oldnames" >> "$GITHUB_ENV"
+          echo "clang shim over $real_clang"
+
+      # Hosted cross-builds start cold, like desktop_other's hosted legs: restore the dependency cache a release run on
+      # goat2 saved with the same toolchain set, target and RUSTFLAGS (set by the steps above); a tag run never saves.
+      - name: Remove toolchains other than the pinned 1.95
+        if: ${{ runner.environment == 'github-hosted' }}
+        run: rustup toolchain list | awk '{print $1}' | grep -v '^1\.95' | xargs -r -n1 rustup toolchain uninstall
+
+      - name: Restore the Rust build cache
+        if: ${{ runner.environment == 'github-hosted' }}
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: goat2-release-xbuild-v1-${{ matrix.key }}
+          save-if: ${{ github.ref == 'refs/heads/goat2' }}
+
+      - name: Build Rust host binaries
+        run: |
+          set -euo pipefail
+          if [ "$PLATFORM" = "linux" ]; then
+            GOAT2_BUILD_VERSION="$TAG" GOAT2_BUILD_COMMIT="$SHA" cargo zigbuild --release --locked \
+              --target "${RUST_TARGET}.2.28" \
+              -p goat2-host \
+              --features goat2-host/semantic-onnx-dynamic \
+              -p goat2-acp-mcp-bridge \
+              -p goat2-screen-cell
+          else
+            read -r -a xwin_args <<< "${XWIN_ARGS:-}"
+            # cc-rs reads CC_<target-with-dashes> before the CC_<target_with_underscores> that cargo-xwin sets.
+            cc_env=()
+            [ -z "${XBUILD_C_DRIVER:-}" ] || cc_env=("CC_${RUST_TARGET}=$XBUILD_C_DRIVER")
+            env "${cc_env[@]}" GOAT2_BUILD_VERSION="$TAG" GOAT2_BUILD_COMMIT="$SHA" cargo xwin build "${xwin_args[@]}" --release --locked \
+              --target "$RUST_TARGET" \
+              -p goat2-host \
+              --features goat2-host/semantic-onnx-dynamic \
+              -p goat2-acp-mcp-bridge \
+              -p goat2-screen-cell
+          fi
+
+      # The packaged set is GOAT2_CLI_BINARIES (scripts/release/release-types.ts): goat2-host and goat2 come from the
+      # goat2-host package. desktop_other verifies arch and the forbidden-import list again after packaging.
+      - name: Check and bundle the host binaries
+        run: |
+          set -euo pipefail
+          bin_dir="target/$RUST_TARGET/release"
+          suffix=""
+          [ "$PLATFORM" != "windows" ] || suffix=".exe"
+          names=()
+          for b in goat2-host goat2 goat2-acp-mcp-bridge goat2-screen-cell; do names+=("$b$suffix"); done
+          fail=0
+          for n in "${names[@]}"; do
+            path="$bin_dir/$n"
+            [ -f "$path" ] || { echo "::error::$n was not built"; fail=1; continue; }
+            echo "$n: $(file -b "$path" | cut -c1-100)"
+            # No absolute build-runner path may reach a release binary (the native builds carry only /cargo, ~ and
+            # /goat2-build remaps and /rustc/<hash>).
+            for prefix in "$GITHUB_WORKSPACE" "$RUNNER_TEMP" "${CARGO_HOME:-$HOME/.cargo}" "$HOME/"; do
+              # grep exits 1 on a clean binary; only status 2 (read error) may fail the pipeline.
+              hits="$({ LC_ALL=C grep -aoF -- "$prefix" "$path" || [ "$?" -eq 1 ]; } | wc -l | tr -d ' ')"
+              if [ "$hits" != 0 ]; then echo "::error::$n embeds $hits absolute build path(s) of the build runner"; fail=1; fi
+            done
+            if [ "$PLATFORM" = "windows" ]; then
+              dlls="$(llvm-readobj --coff-imports "$path" | sed -n 's/^ *Name: //p' | sort -u)"
+              echo "$n imports: $(printf '%s' "$dlls" | tr '\n' ' ')"
+              bad="$(printf '%s\n' "$dlls" | grep -iE '^(vcruntime|msvcp|concrt|ucrtbase|api-ms-win-crt-)' || true)"
+              if [ -n "$bad" ]; then echo "::error::$n imports the dynamic CRT: $(printf '%s' "$bad" | tr '\n' ' ')"; fail=1; fi
+            fi
+          done
+          # goat2-host embeds crates/goat2-host/windows.manifest (build.rs, /MANIFEST:EMBED); lld-link must keep it.
+          if [ "$PLATFORM" = "windows" ] && [ -f crates/goat2-host/windows.manifest ]; then
+            if llvm-readobj --coff-resources "$bin_dir/goat2-host.exe" | grep -q 'MANIFEST (ID 24)' \
+              && LC_ALL=C grep -aqF consoleAllocationPolicy "$bin_dir/goat2-host.exe"; then
+              echo "goat2-host.exe: embedded application manifest present"
+            else
+              echo "::error::goat2-host.exe lacks the embedded crates/goat2-host/windows.manifest"
+              fail=1
+            fi
+          fi
+          [ "$fail" = 0 ] || exit 1
+          out="$RUNNER_TEMP/host-bin"
+          rm -rf "$out"
+          mkdir -p "$out"
+          # tar keeps the Linux executable bits that the artifact zip would drop.
+          tar -cf "$out/host-bin.tar" -C "$bin_dir" "${names[@]}"
+          (cd "$bin_dir" && sha256sum "${names[@]}") > "$out/SHA256SUMS"
+          cat "$out/SHA256SUMS"
+
+      - name: Upload the host binaries
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ matrix.key }}-host-bin
+          path: ${{ runner.temp }}/host-bin/*
+          retention-days: 1
+          if-no-files-found: error
+
+  # Lifted from v1 .github/workflows/goat-nightly.yml:683-913 and goat-ci.yml:117.
+
+  # The Windows legs of goat2-release.yml desktop_other, with the SignPath steps (docs/operations/windows-signpath.md):
+  # first-party binaries before packaging, the fused desktop exe and a second makensis, then the installer; verify,
+  # count, write the handoff manifest, upload, and fail an enforced leg that is not fully signed.
+  desktop_windows:
+    name: Desktop windows ${{ matrix.arch }}
+    needs: [prepare]
+    if: needs.prepare.result == 'success'
+    runs-on: ${{ matrix.runner }}
+    # Three SignPath requests (each step capped at 15 minutes), the second makensis (stable's solid lzma takes about 9
+    # minutes) and the uploads on top of an unsigned leg, which waits up to 90 minutes for its hosted cross-build.
+    timeout-minutes: 180
+    permissions:
+      contents: read
+      # Reads this run's job list while waiting for host_xbuild; the SignPath action downloads the artifact it signs.
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows
+            arch: x64
+            key: win-x64
+            rust_target: x86_64-pc-windows-msvc
+            runner: windows-2025
+          - platform: windows
+            arch: arm64
+            key: win-arm64
+            rust_target: aarch64-pc-windows-msvc
+            runner: windows-11-arm
+    env:
+      SHA: ${{ needs.prepare.outputs.sha }}
+      SHORT_SHA: ${{ needs.prepare.outputs.short_sha }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+      CHANNEL: ${{ needs.prepare.outputs.channel }}
+      TAG: ${{ needs.prepare.outputs.tag }}
+      DRY_RUN: ${{ needs.prepare.outputs.dry_run }}
+      PARENT_RUN_ID: ${{ needs.prepare.outputs.parent_run_id }}
+      REQUEST_ID: ${{ needs.prepare.outputs.request_id }}
+      PARENT_RUN_ATTEMPT: ${{ needs.prepare.outputs.parent_run_attempt }}
+      PLATFORM: ${{ matrix.platform }}
+      ARCH: ${{ matrix.arch }}
+      MATRIX_KEY: ${{ matrix.key }}
+      RUST_TARGET: ${{ matrix.rust_target }}
+      GOAT_DESKTOP_SIGNED: "false"
+      # 'true' while host_xbuild cross-builds the host binaries (kept in step with its condition by
+      # scripts/release/signpath-workflows.test.ts): the leg skips its own Rust build and packages those binaries.
+      HOST_PREBUILT: ${{ vars.GOAT2_WINDOWS_HOSTED_XBUILD != 'off' && 'true' || 'false' }}
+      XBUILD_WAIT_MINUTES: 90
+      XBUILD_NATIVE_HINT: set GOAT2_WINDOWS_HOSTED_XBUILD=off to build the Windows legs natively
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Exclude build paths from Windows Defender
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          $paths = @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup") | Where-Object { $_ }
+          foreach ($p in $paths) {
+            try {
+              Add-MpPreference -ExclusionPath $p -ErrorAction Stop
+            } catch {
+              Write-Host "::notice::Windows Defender exclusion skipped for $p ($($_.Exception.Message))"
+            }
+          }
+
+      - name: Checkout tagged commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          persist-credentials: false
+          clean: true
+
+      - name: Provision release updater public key
+        env:
+          GOAT2_RELEASE_PUBLIC_KEY: ${{ vars.GOAT2_RELEASE_PUBLIC_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -n "$(printf '%s' "${GOAT2_RELEASE_PUBLIC_KEY:-}" | tr -d '[:space:]')" ]; then
+            pub_path="$RUNNER_TEMP/release-public-key.pem"
+            printf '%s\n' "$GOAT2_RELEASE_PUBLIC_KEY" > "$pub_path"
+            echo "GOAT2_RELEASE_PUBLIC_KEY_FILE=$pub_path" >> "$GITHUB_ENV"
+          elif [ -f "apps/desktop/resources/release-public-key.pem" ]; then
+            echo "GOAT2_RELEASE_PUBLIC_KEY_FILE=apps/desktop/resources/release-public-key.pem" >> "$GITHUB_ENV"
+          elif [ "$DRY_RUN" = "false" ]; then
+            echo "::error::Production release requires vars.GOAT2_RELEASE_PUBLIC_KEY or apps/desktop/resources/release-public-key.pem before building $MATRIX_KEY"
+            exit 1
+          fi
+
+      - name: Setup Rust 1.95
+        if: env.HOST_PREBUILT != 'true'
+        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, resolved 2026-12-07
+        with:
+          toolchain: "1.95"
+          targets: ${{ matrix.rust_target }}
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "26.12.1"
+          # Tag-scoped caches cannot be reused by later releases.
+          cache: ${{ github.ref == 'refs/heads/goat2' && 'pnpm' || '' }}
+
+      # The Pen 2 node (goat2-pen) ships beside goat2-host in the desktop bundle and the server archive.
+      - name: Setup Go (Pen 2)
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: pen/go.mod
+          cache: ${{ github.ref == 'refs/heads/goat2' }}
+          cache-dependency-path: pen/go.sum
+
+      - name: Ensure NSIS makensis on Windows
+        if: matrix.platform == 'windows'
+        run: |
+          set -euo pipefail
+          if ! command -v makensis >/dev/null 2>&1; then
+            choco install nsis -y
+          fi
+          if [ -d "/c/Program Files (x86)/NSIS" ]; then
+            # GITHUB_PATH takes Windows paths: a /c/... entry reaches bash but not node's spawn (makensis ENOENT).
+            cygpath -w "/c/Program Files (x86)/NSIS" >> "$GITHUB_PATH"
+          fi
+
+      # Lifted from v1 .github/workflows/goat-nightly.yml:812-824 (cygpath -w on Windows).
+      - name: Keep build paths out of Rust binaries
+        run: bash scripts/release/rust-path-remap.sh
+
+      # Hosted runners start cold (Windows x64 spent 44 min in "Build Rust host binaries", run 47281839209). They
+      # restore the dependency cache an earlier release run on goat2 saved with the same toolchain set, RUST_TARGET,
+      # RUSTFLAGS and command; a tag run never saves (its cache would be scoped to the tag and never reused).
+      - name: Remove toolchains other than the pinned 1.95
+        if: ${{ runner.environment == 'github-hosted' && env.HOST_PREBUILT != 'true' }}
+        run: rustup toolchain list | awk '{print $1}' | grep -v '^1\.95' | xargs -r -n1 rustup toolchain uninstall
+
+      - name: Restore the Rust build cache
+        if: ${{ runner.environment == 'github-hosted' && env.HOST_PREBUILT != 'true' }}
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: goat2-release-v2-${{ matrix.key }}
+          save-if: ${{ github.ref == 'refs/heads/goat2' }}
+
+      # Keep Electron binary download enabled (do not set ELECTRON_SKIP_BINARY_DOWNLOAD=1) for desktop packaging.
+      - name: Install workspace dependencies
+        run: |
+          set -euo pipefail
+          pnpm install --frozen-lockfile
+          electron_pkg="$(cd apps/desktop && node -p 'require("path").dirname(require.resolve("electron/package.json"))')"
+          if [ ! -d "$electron_pkg/dist" ]; then
+            (cd "$electron_pkg" && node install.js)
+          fi
+
+      - name: Build Rust host binaries
+        if: env.HOST_PREBUILT != 'true'
+        run: |
+          set -euo pipefail
+          if [ "$PLATFORM" = "linux" ]; then
+            GOAT2_BUILD_VERSION="$TAG" GOAT2_BUILD_COMMIT="$SHA" cargo zigbuild --release --locked \
+              --target "${RUST_TARGET}.2.28" \
+              -p goat2-host \
+              --features goat2-host/semantic-onnx-dynamic \
+              -p goat2-acp-mcp-bridge \
+              -p goat2-screen-cell
+          else
+            GOAT2_BUILD_VERSION="$TAG" GOAT2_BUILD_COMMIT="$SHA" cargo build --release --locked \
+              --target "$RUST_TARGET" \
+              -p goat2-host \
+              --features goat2-host/semantic-onnx-dynamic \
+              -p goat2-acp-mcp-bridge \
+              -p goat2-screen-cell
+          fi
+
+      # Release channel, static; beside the Rust binaries so the packager puts it next to goat2-host
+      # (scripts/release/build-pen.sh, release-types.ts GOAT2_PEN_BINARY).
+      - name: Build Pen 2 node (goat2-pen)
+        run: |
+          set -euo pipefail
+          case "$ARCH" in x64) goarch=amd64 ;; arm64) goarch=arm64 ;; *) echo "::error::unknown ARCH $ARCH" >&2; exit 1 ;; esac
+          pen_out="target/${RUST_TARGET}/release/goat2-pen"
+          [ "$PLATFORM" != "windows" ] || pen_out="${pen_out}.exe"
+          bash scripts/release/build-pen.sh --goos "$PLATFORM" --goarch "$goarch" --version "$VERSION" --out "$pen_out"
+
+      - name: Build web, desktop, and stage helpers
+        run: |
+          set -euo pipefail
+          pnpm --filter @goat2/web build --base=./
+          pnpm --filter @goat2/desktop build
+          # Hoisted (link-free) on every platform: the server core archive ships these trees and
+          # install-goat2-server.sh refuses links; browser-helper ships there too (screen browser tabs).
+          GOAT2_HELPER_NODE_LINKER=hoisted bash scripts/stage-engine-helper.sh build/engine-helper-deploy
+          GOAT2_HELPER_NODE_LINKER=hoisted bash scripts/stage-forge-helper.sh build/forge-helper-deploy
+          if [[ "$PLATFORM" != windows || "$ARCH" != arm64 ]]; then
+            # The native speech engine beside goat2-host (goat2-host --speech-worker); probed once the host binaries are
+            # in place (step "Probe the staged speech engine": a prebuilt host is only unpacked later).
+            bash scripts/stage-speech-engine.sh build/speech-engine-deploy
+          fi
+          GOAT2_HELPER_NODE_LINKER=hoisted bash scripts/stage-browser-helper.sh build/browser-helper-deploy
+
+      # The pinned Node the server helpers run on and herdr-core hc (scripts/release/release-types.ts pins, SHA-256
+      # checked before extraction), laid out for the server core archive.
+      - name: Fetch server runtime
+        run: |
+          set -euo pipefail
+          node scripts/release/fetch-server-runtime.ts \
+            --platform "$PLATFORM" --arch "$ARCH" \
+            --out "$RUNNER_TEMP/server-runtime" --cache-dir "$RUNNER_TEMP/server-runtime-downloads"
+
+      # Linux omits the bundled cua-driver from the server core archive to keep the glibc 2.28 ABI
+      # floor (CUA_DRIVER_BUNDLE_PLATFORMS in scripts/release/server-archive-layout.ts); packaged
+      # Linux hosts resolve the pinned driver via the SHA-256 verified cache and opt-in
+      # GOAT2_CUA_AUTO_INSTALL=1 atomic HTTPS provisioning in goat2-host-cua::cua::provision.
+      - name: Fetch pinned cua-driver
+        if: matrix.platform == 'windows'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          case "${PLATFORM}-${ARCH}" in
+            windows-x64) cua_platform=windows-x86_64 ;;
+            windows-arm64) cua_platform=windows-arm64 ;;
+            *) echo "::error::unsupported cua-driver target ${PLATFORM}-${ARCH}" >&2; exit 1 ;;
+          esac
+          bash scripts/fetch-cua-driver.sh --platform "$cua_platform" "$RUNNER_TEMP/cua-driver" >/dev/null
+
+      # host_xbuild runs beside this leg (no job-level needs, so legs without a cross-build never wait for one); the leg
+      # prepares everything else first and waits here, bounded by XBUILD_WAIT_MINUTES (its cross-build's timeout).
+      - name: Wait for the cross-built host binaries
+        if: env.HOST_PREBUILT == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          XBUILD_JOB: Cross-build host ${{ matrix.key }}
+        run: |
+          set -euo pipefail
+          deadline=$((SECONDS + XBUILD_WAIT_MINUTES * 60))
+          while :; do
+            # A failed poll is retried; tr drops the CR a Windows jq may print.
+            state="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/jobs?filter=latest&per_page=100" \
+              | jq -r '.jobs[] | select(.name == env.XBUILD_JOB) | "\(.status)/\(.conclusion // "")"' | tr -d '\r' | head -n1)" \
+              || state=""
+            case "$state" in
+              completed/success) echo "$XBUILD_JOB finished"; break ;;
+              completed/*)
+                echo "::error::$XBUILD_JOB ended as $state; rerun it, or $XBUILD_NATIVE_HINT"
+                exit 1 ;;
+            esac
+            if [ "$SECONDS" -ge "$deadline" ]; then
+              echo "::error::$XBUILD_JOB not finished after $XBUILD_WAIT_MINUTES min (state '${state:-not started}'); is its runner available? Or $XBUILD_NATIVE_HINT"
+              exit 1
+            fi
+            sleep 30
+          done
+
+      - name: Download the cross-built host binaries
+        if: env.HOST_PREBUILT == 'true'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ${{ matrix.key }}-host-bin
+          path: ${{ runner.temp }}/host-bin
+
+      - name: Unpack the cross-built host binaries
+        if: env.HOST_PREBUILT == 'true'
+        run: |
+          set -euo pipefail
+          bin_dir="target/$RUST_TARGET/release"
+          host_bin="$RUNNER_TEMP/host-bin"
+          # GNU tar in Git Bash reads D:\... as host:file; give it a POSIX path.
+          if command -v cygpath >/dev/null 2>&1; then host_bin="$(cygpath -u "$host_bin")"; fi
+          mkdir -p "$bin_dir"
+          tar -xf "$host_bin/host-bin.tar" -C "$bin_dir"
+          (cd "$bin_dir" && sha256sum -c "$host_bin/SHA256SUMS")
+
+      # The staged speech engine must load through this target's own goat2-host, built here or unpacked above.
+      - name: Probe the staged speech engine
+        if: matrix.platform != 'windows' || matrix.arch != 'arm64'
+        run: |
+          set -euo pipefail
+          speech_host="target/${RUST_TARGET}/release/goat2-host"
+          [[ "$PLATFORM" != windows ]] || speech_host="${speech_host}.exe"
+          probe="$(printf '%s\n' '{"id":1,"kind":"probe"}' | "$speech_host" --speech-worker build/speech-engine-deploy)"
+          if [[ "$probe" != *'"engine":"transcribe-cpp"'* ]]; then
+            echo "::error::the staged speech engine did not load through goat2-host --speech-worker"
+            exit 1
+          fi
+
+      # No signing request without a release run waiting for it: if goat2-release.yml's windows_signpath job was cancelled,
+      # timed out or failed after the dispatch, this leg stops here instead of asking SignPath (and an approver) to sign.
+      - name: Check the release run still waits for this build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PARENT_RUN_ID" > "$RUNNER_TEMP/parent-run.json"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PARENT_RUN_ID/jobs?filter=latest&per_page=100" > "$RUNNER_TEMP/parent-jobs.json"
+          node scripts/release/windows-handoff.ts check-parent --run-json "$RUNNER_TEMP/parent-run.json" --jobs-json "$RUNNER_TEMP/parent-jobs.json"
+
+      # Windows Authenticode signing through SignPath Foundation (docs/operations/windows-signpath.md), modeled on the
+      # opencodex release workflow that runbook names. Each signing step continues on error, and windows-signing.ts swaps
+      # a signed file in only after it verified, keeping the unsigned original otherwise; step "Count the SignPath
+      # signatures" then reports what was signed, and an enforced leg (a dry run, or GOAT2_SIGNPATH_REQUIRED on) that is
+      # not fully signed fails in its last step.
+      - name: Plan Windows signing
+        id: signpath_plan
+        if: success() && matrix.platform == 'windows'
+        continue-on-error: true
+        env:
+          GOAT2_SIGNPATH_ENABLED: ${{ vars.GOAT2_SIGNPATH_ENABLED }}
+          SIGNPATH_CONFIGURED: ${{ secrets.SIGNPATH_API_TOKEN != '' }}
+          SIGNPATH_ORGANIZATION_ID: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          SIGNPATH_PROJECT_SLUG: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          SIGNPATH_SIGNING_POLICY_SLUG: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+        run: node scripts/release/windows-signing.ts plan
+
+      # 1 of 3: the first-party binaries, before packaging, so the server zip and the desktop bundle both carry them.
+      - name: Stage first-party Windows binaries for signing
+        id: signpath_bin_stage
+        if: success() && steps.signpath_plan.outputs.mode == 'sign'
+        continue-on-error: true
+        run: node scripts/release/windows-signing.ts stage --bin-dir "target/${RUST_TARGET}/release" --out "$RUNNER_TEMP/signpath-unsigned-bin"
+
+      - name: Upload first-party Windows binaries for signing
+        id: signpath_bin_upload
+        if: success() && steps.signpath_bin_stage.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ matrix.key }}-signpath-unsigned-bin
+          path: ${{ runner.temp }}/signpath-unsigned-bin/*.exe
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Sign first-party Windows binaries through SignPath
+        id: signpath_bin_sign
+        if: success() && steps.signpath_bin_upload.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 15
+        uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3.2
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ steps.signpath_plan.outputs.policy }}
+          artifact-configuration-slug: windows-binaries
+          github-artifact-id: ${{ steps.signpath_bin_upload.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 840
+          output-artifact-directory: ${{ runner.temp }}/signpath-signed-bin
+
+      - name: Swap in the signed first-party Windows binaries
+        id: signpath_bin_apply
+        if: success() && steps.signpath_plan.outputs.mode == 'sign'
+        continue-on-error: true
+        env:
+          SIGN_OUTCOME: ${{ steps.signpath_bin_sign.outcome }}
+          SIGN_TRUST: ${{ steps.signpath_plan.outputs.trust }}
+        run: |
+          set -euo pipefail
+          staged="$RUNNER_TEMP/signpath-unsigned-bin"
+          if command -v cygpath >/dev/null 2>&1; then staged="$(cygpath -u "$staged")"; fi
+          targets=()
+          for f in "$staged"/*.exe; do
+            if [ -f "$f" ]; then targets+=(--target "target/${RUST_TARGET}/release/$(basename "$f")"); fi
+          done
+          node scripts/release/windows-signing.ts apply --signed-dir "$RUNNER_TEMP/signpath-signed-bin" \
+            --outcome "$SIGN_OUTCOME" --trust "$SIGN_TRUST" "${targets[@]}"
+
+      - name: Package platform desktop and server release
+        env:
+          SIGNPATH_MODE: ${{ steps.signpath_plan.outputs.mode }}
+        run: |
+          set -euo pipefail
+          pkg_args=(
+            scripts/release/package-platform-release.ts
+            --platform "$PLATFORM"
+            --arch "$ARCH"
+            --channel "$CHANNEL"
+            --version "$VERSION"
+            --sha "$SHA"
+            --bin-dir "target/${RUST_TARGET}/release"
+            --output-dir release-platform
+            --server-runtime-dir "$RUNNER_TEMP/server-runtime"
+          )
+          # build-info.json hostVersion: older commits' packagers predate --build-version (dispatch of an older SHA).
+          if grep -q -- '--build-version' scripts/release/package-platform-release.ts; then
+            pkg_args+=(--build-version "$TAG")
+          fi
+          [ "$PLATFORM" != "windows" ] || pkg_args+=(--cua-driver-dir "$RUNNER_TEMP/cua-driver")
+          # Signing keeps the Windows stage so the fused desktop exe can be signed and the installer rebuilt around it.
+          [ "${SIGNPATH_MODE:-}" != "sign" ] || pkg_args+=(--windows-stage-dir "$RUNNER_TEMP/ws")
+          if [ -n "${GOAT2_RELEASE_PUBLIC_KEY_FILE:-}" ] && [ -f "$GOAT2_RELEASE_PUBLIC_KEY_FILE" ]; then
+            pkg_args+=(--public-key-file "$GOAT2_RELEASE_PUBLIC_KEY_FILE")
+          elif [ -f "apps/desktop/resources/release-public-key.pem" ]; then
+            pkg_args+=(--public-key-file "apps/desktop/resources/release-public-key.pem")
+          fi
+          node "${pkg_args[@]}"
+
+      # 2 of 3: the desktop exe the packager fused and kept in --windows-stage-dir; makensis then runs again around it.
+      - name: Check the release run still waits before signing the desktop exe
+        if: success() && steps.signpath_plan.outputs.mode == 'sign'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PARENT_RUN_ID" > "$RUNNER_TEMP/parent-run.json"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PARENT_RUN_ID/jobs?filter=latest&per_page=100" > "$RUNNER_TEMP/parent-jobs.json"
+          node scripts/release/windows-handoff.ts check-parent --run-json "$RUNNER_TEMP/parent-run.json" --jobs-json "$RUNNER_TEMP/parent-jobs.json"
+
+      - name: Upload the Windows desktop exe for signing
+        id: signpath_exe_upload
+        if: success() && steps.signpath_plan.outputs.mode == 'sign'
+        continue-on-error: true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ matrix.key }}-signpath-unsigned-desktop-exe
+          path: ${{ runner.temp }}/ws/app/${{ needs.prepare.outputs.channel == 'nightly' && 'GOAT 2 (Nightly).exe' || 'GOAT 2.exe' }}
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Sign the Windows desktop exe through SignPath
+        id: signpath_exe_sign
+        if: success() && steps.signpath_exe_upload.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 15
+        uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3.2
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ steps.signpath_plan.outputs.policy }}
+          artifact-configuration-slug: windows-desktop-exe
+          github-artifact-id: ${{ steps.signpath_exe_upload.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 840
+          output-artifact-directory: ${{ runner.temp }}/signpath-signed-exe
+
+      - name: Swap in the signed Windows desktop exe
+        id: signpath_exe_apply
+        if: success() && steps.signpath_plan.outputs.mode == 'sign'
+        continue-on-error: true
+        env:
+          SIGN_OUTCOME: ${{ steps.signpath_exe_sign.outcome }}
+          SIGN_TRUST: ${{ steps.signpath_plan.outputs.trust }}
+          APP_EXE: ${{ needs.prepare.outputs.channel == 'nightly' && 'GOAT 2 (Nightly).exe' || 'GOAT 2.exe' }}
+        run: |
+          node scripts/release/windows-signing.ts apply --signed-dir "$RUNNER_TEMP/signpath-signed-exe" \
+            --outcome "$SIGN_OUTCOME" --trust "$SIGN_TRUST" --target "$RUNNER_TEMP/ws/app/$APP_EXE"
+
+      - name: Rebuild the Windows installer around the signed desktop exe
+        id: signpath_rebuild
+        if: success() && steps.signpath_exe_apply.outputs.signed == 'true'
+        continue-on-error: true
+        run: |
+          node scripts/release/windows-signing.ts rebuild-installer --nsi "$RUNNER_TEMP/ws/installer.nsi" \
+            --setup-exe "release-platform/GOAT-2-${CHANNEL}-${VERSION}-${SHORT_SHA}-win-${ARCH}-setup.exe"
+
+      # 3 of 3: the NSIS installer itself, before the verify step installs and smoke-tests it.
+      - name: Check the release run still waits before signing the installer
+        if: success() && steps.signpath_plan.outputs.mode == 'sign'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PARENT_RUN_ID" > "$RUNNER_TEMP/parent-run.json"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PARENT_RUN_ID/jobs?filter=latest&per_page=100" > "$RUNNER_TEMP/parent-jobs.json"
+          node scripts/release/windows-handoff.ts check-parent --run-json "$RUNNER_TEMP/parent-run.json" --jobs-json "$RUNNER_TEMP/parent-jobs.json"
+
+      - name: Upload the Windows installer for signing
+        id: signpath_setup_upload
+        if: success() && steps.signpath_plan.outputs.mode == 'sign'
+        continue-on-error: true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ matrix.key }}-signpath-unsigned-installer
+          path: release-platform/GOAT-2-${{ needs.prepare.outputs.channel }}-${{ needs.prepare.outputs.version }}-${{ needs.prepare.outputs.short_sha }}-win-${{ matrix.arch }}-setup.exe
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Sign the Windows installer through SignPath
+        id: signpath_setup_sign
+        if: success() && steps.signpath_setup_upload.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 15
+        uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3.2
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ steps.signpath_plan.outputs.policy }}
+          artifact-configuration-slug: windows-installer
+          github-artifact-id: ${{ steps.signpath_setup_upload.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 840
+          output-artifact-directory: ${{ runner.temp }}/signpath-signed-setup
+
+      - name: Swap in the signed Windows installer
+        id: signpath_setup_apply
+        if: success() && steps.signpath_plan.outputs.mode == 'sign'
+        continue-on-error: true
+        env:
+          SIGN_OUTCOME: ${{ steps.signpath_setup_sign.outcome }}
+          SIGN_TRUST: ${{ steps.signpath_plan.outputs.trust }}
+        run: |
+          node scripts/release/windows-signing.ts apply --signed-dir "$RUNNER_TEMP/signpath-signed-setup" \
+            --outcome "$SIGN_OUTCOME" --trust "$SIGN_TRUST" \
+            --target "release-platform/GOAT-2-${CHANNEL}-${VERSION}-${SHORT_SHA}-win-${ARCH}-setup.exe"
+
+      - name: Verify platform desktop and server release
+        env:
+          SIGNPATH_TRUST: ${{ steps.signpath_plan.outputs.trust }}
+          SIGNED_BIN: ${{ steps.signpath_bin_apply.outputs.signed }}
+          SIGNED_EXE: ${{ steps.signpath_exe_apply.outputs.signed }}
+          REBUILT_INSTALLER: ${{ steps.signpath_rebuild.outputs.rebuilt }}
+          SIGNED_SETUP: ${{ steps.signpath_setup_apply.outputs.signed }}
+        run: |
+          set -euo pipefail
+          mkdir -p reports
+          verify_args=(
+            scripts/release/verify-release-artifacts.ts platform
+            --platform "$PLATFORM"
+            --arch "$ARCH"
+            --dir release-platform
+            --version "$VERSION"
+            --channel "$CHANNEL"
+            --sha "$SHA"
+            --expect-host-version "$TAG"
+            --report "reports/verify-${MATRIX_KEY}.json"
+          )
+          if [ -n "${GOAT2_RELEASE_PUBLIC_KEY_FILE:-}" ] && [ -f "$GOAT2_RELEASE_PUBLIC_KEY_FILE" ]; then
+            verify_args+=(--expect-public-key-file "$GOAT2_RELEASE_PUBLIC_KEY_FILE")
+          elif [ -f "apps/desktop/resources/release-public-key.pem" ]; then
+            verify_args+=(--expect-public-key-file "apps/desktop/resources/release-public-key.pem")
+          elif [ "$DRY_RUN" = "false" ]; then
+            echo "::error::Production release requires packaged Ed25519 updater public key verification on $MATRIX_KEY"
+            exit 1
+          fi
+          # Authenticode is checked only for what a signing step above swapped in; an unsigned build adds nothing.
+          authenticode_scopes=""
+          [ "${SIGNED_BIN:-}" != "true" ] || authenticode_scopes="cli"
+          if [ "${SIGNED_EXE:-}" = "true" ] && [ "${REBUILT_INSTALLER:-}" = "true" ]; then
+            authenticode_scopes="${authenticode_scopes:+$authenticode_scopes,}desktop-exe"
+          fi
+          [ "${SIGNED_SETUP:-}" != "true" ] || authenticode_scopes="${authenticode_scopes:+$authenticode_scopes,}installer"
+          if [ -n "$authenticode_scopes" ]; then
+            verify_args+=(--expect-authenticode "$SIGNPATH_TRUST" --authenticode-scopes "$authenticode_scopes")
+          fi
+
+          if [ "$PLATFORM" = "windows" ]; then
+            setup_exe="release-platform/GOAT-2-${CHANNEL}-${VERSION}-${SHORT_SHA}-win-${ARCH}-setup.exe"
+            install_dir="$(mktemp -d "${RUNNER_TEMP}/goat2-win-install.XXXXXX")"
+            win_install_dir="$(cygpath -w "$install_dir")"
+            win_setup_exe="$(cygpath -w "$setup_exe")"
+            cleanup_win_install() {
+              if [ -f "$install_dir/Uninstall.exe" ]; then
+                # shellcheck disable=SC2016
+                GOAT2_UNINST="$(cygpath -w "$install_dir/Uninstall.exe")" GOAT2_INSTALL_DIR="$win_install_dir" \
+                  pwsh -NoProfile -NonInteractive -Command '
+                    $p = Start-Process -FilePath $env:GOAT2_UNINST -ArgumentList "/S _?=$($env:GOAT2_INSTALL_DIR)" -Wait -PassThru
+                    exit $p.ExitCode
+                  ' || true
+              fi
+              rm -rf "$install_dir"
+            }
+            trap cleanup_win_install EXIT
+
+            # shellcheck disable=SC2016
+            GOAT2_SETUP_EXE="$win_setup_exe" GOAT2_INSTALL_DIR="$win_install_dir" \
+              pwsh -NoProfile -NonInteractive -Command '
+                $p = Start-Process -FilePath $env:GOAT2_SETUP_EXE -ArgumentList "/S /D=$($env:GOAT2_INSTALL_DIR)" -Wait -PassThru
+                if ($p.ExitCode -ne 0) { throw "NSIS silent install failed with exit code $($p.ExitCode)" }
+              '
+
+            verify_args+=(--staged-app-dir "$install_dir")
+            node "${verify_args[@]}"
+
+            "$install_dir/resources/bin/goat2-host.exe" version
+            "$install_dir/resources/bin/goat2.exe" --help >/dev/null
+            "$install_dir/resources/bin/goat2.exe" --version
+            "$install_dir/resources/bin/hc.exe" --version
+
+            case "$CHANNEL" in
+              nightly) win_app_exe="GOAT 2 (Nightly).exe" ;;
+              stable) win_app_exe="GOAT 2.exe" ;;
+              *) echo "::error::Unsupported channel '$CHANNEL'"; exit 1 ;;
+            esac
+            (
+              cd "$install_dir/resources/engine-helper"
+              ELECTRON_RUN_AS_NODE=1 "$install_dir/$win_app_exe" --input-type=module -e '
+                const { engineLoaders } = await import("./dist/engines.js");
+                for (const name of ["cursor", "opencode", "muse"]) {
+                  const engine = await engineLoaders[name]();
+                  if (typeof engine !== "object" || engine === null) throw new Error(name + " did not load");
+                }
+                for (const sdk of ["@cursor/sdk", "@opencode-ai/sdk/v2", "@opencode/client", "@muse-code/sdk"]) {
+                  await import(sdk);
+                }
+                console.log("windows engine-helper: cursor, opencode, muse and all SDKs loaded");
+              '
+            )
+            (
+              cd "$install_dir/resources/browser-helper"
+              ELECTRON_RUN_AS_NODE=1 "$install_dir/$win_app_exe" --input-type=module -e '
+                const mod = await import("./dist/main.js");
+                if (typeof mod.createProtocolHandlers !== "function" || typeof mod.runMain !== "function") {
+                  throw new Error("browser-helper dist/main.js missing expected exports");
+                }
+                console.log("windows browser-helper: dist/main.js loaded");
+              '
+            )
+            forge_out="$(
+              printf '%s\n%s\n' \
+                '{"id":1,"method":"initialize","params":{"protocol":1,"driver":"v1","settings":{}}}' \
+                '{"id":2,"method":"shutdown"}' | \
+              ELECTRON_RUN_AS_NODE=1 "$install_dir/$win_app_exe" "$install_dir/resources/forge-helper/dist/main.js"
+            )"
+            if [[ "$forge_out" != *'"driver":"v1"'* ]]; then
+              echo "::error::Windows installed forge-helper failed to initialize driver v1"
+              exit 1
+            fi
+
+            if [ "$ARCH" = x64 ]; then
+              speech_out="$(printf '%s\n' '{"id":1,"kind":"probe"}' | \
+                "$install_dir/resources/bin/goat2-host.exe" --speech-worker "$install_dir/resources/bin/speech-engine")"
+              if ! printf '%s\n' "$speech_out" | node -e '
+                let input = "";
+                process.stdin.setEncoding("utf8");
+                process.stdin.on("data", (chunk) => input += chunk);
+                process.stdin.on("end", () => {
+                  const response = JSON.parse(input);
+                  if (response.id !== 1 || response.ok !== true || response.engine !== "transcribe-cpp") process.exitCode = 1;
+                });
+              '; then
+                echo "::error::Windows installed speech worker probe failed"
+                exit 1
+              fi
+            fi
+
+            # shellcheck disable=SC2016
+            GOAT2_UNINST="$(cygpath -w "$install_dir/Uninstall.exe")" GOAT2_INSTALL_DIR="$win_install_dir" \
+              pwsh -NoProfile -NonInteractive -Command '
+                $p = Start-Process -FilePath $env:GOAT2_UNINST -ArgumentList "/S _?=$($env:GOAT2_INSTALL_DIR)" -Wait -PassThru
+                if ($p.ExitCode -ne 0) { throw "NSIS silent uninstall failed with exit code $($p.ExitCode)" }
+              '
+            if [ -e "$install_dir/resources/bin/goat2-host.exe" ] || [ -e "$install_dir/resources/engine-helper/package.json" ]; then
+              echo "::error::NSIS silent uninstall left installed files behind in $install_dir"
+              exit 1
+            fi
+            rm -rf "$install_dir"
+            trap - EXIT
+          else
+            node "${verify_args[@]}"
+          fi
+
+      # How many of this leg's three parts SignPath signed (signpath_signed_count=N/3 in the job summary). Enforced on a
+      # dry run, and on a published release when GOAT2_SIGNPATH_REQUIRED is on: then anything short of 3/3 fails the leg
+      # in the last step, after the uploads, so a refused request never looks green and its evidence is kept.
+      - name: Count the SignPath signatures
+        id: signpath_result
+        env:
+          GOAT2_SIGNPATH_ENABLED: ${{ vars.GOAT2_SIGNPATH_ENABLED }}
+          GOAT2_SIGNPATH_REQUIRED: ${{ vars.GOAT2_SIGNPATH_REQUIRED }}
+          SIGNPATH_MODE: ${{ steps.signpath_plan.outputs.mode }}
+          SIGNED_BIN: ${{ steps.signpath_bin_apply.outputs.signed }}
+          SIGNED_EXE: ${{ steps.signpath_exe_apply.outputs.signed }}
+          REBUILT_INSTALLER: ${{ steps.signpath_rebuild.outputs.rebuilt }}
+          SIGNED_SETUP: ${{ steps.signpath_setup_apply.outputs.signed }}
+        run: node scripts/release/windows-signing.ts result
+
+      # The SHA-256 and size of every file this leg hands to goat2-release.yml, bound to the commit, tag, version, channel,
+      # dry run, requesting run and this run; windows_signpath verifies it against the files it downloads.
+      - name: Write the Windows handoff manifest
+        env:
+          GOAT2_SIGNPATH_ENABLED: ${{ vars.GOAT2_SIGNPATH_ENABLED }}
+          GOAT2_SIGNPATH_REQUIRED: ${{ vars.GOAT2_SIGNPATH_REQUIRED }}
+          SIGNPATH_MODE: ${{ steps.signpath_plan.outputs.mode }}
+          SIGNPATH_POLICY: ${{ steps.signpath_plan.outputs.policy }}
+          SIGNPATH_TRUST: ${{ steps.signpath_plan.outputs.trust }}
+          SIGNED_BIN: ${{ steps.signpath_bin_apply.outputs.signed }}
+          SIGNED_EXE: ${{ steps.signpath_exe_apply.outputs.signed }}
+          REBUILT_INSTALLER: ${{ steps.signpath_rebuild.outputs.rebuilt }}
+          SIGNED_SETUP: ${{ steps.signpath_setup_apply.outputs.signed }}
+        run: |
+          set -euo pipefail
+          mkdir -p handoff
+          node scripts/release/windows-handoff.ts write --assets-dir release-platform --reports-dir reports \
+            --out "handoff/$MATRIX_KEY-handoff.json"
+
+      - name: Upload platform release assets
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ matrix.key }}-assets
+          path: release-platform/*
+          retention-days: 3
+          if-no-files-found: error
+
+      - name: Upload platform verification reports
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ matrix.key }}-reports
+          path: reports/*
+          retention-days: 3
+          if-no-files-found: error
+
+      - name: Upload the Windows handoff manifest
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ matrix.key }}-handoff
+          path: handoff/*
+          retention-days: 3
+          if-no-files-found: error
+
+      - name: Fail when SignPath did not sign every part
+        if: steps.signpath_result.outputs.blocking == 'true'
+        env:
+          SIGNED_COUNT: ${{ steps.signpath_result.outputs.signed_count }}
+        run: |
+          echo "::error::SignPath signed $SIGNED_COUNT/3 parts of $MATRIX_KEY; a dry run (or a release with GOAT2_SIGNPATH_REQUIRED on) needs 3/3. The job summary names each unsigned part and why."
+          exit 1
+

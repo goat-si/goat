@@ -1,9 +1,9 @@
 import type { EnvironmentId, OrchestrationV2ProjectedTurnItem } from "@goat/contracts";
 import {
-  computerUseRunStatus,
   type ComputerUseRun,
-} from "@goat/client-runtime/work-log/computer-use";
-import type { WorkLogToolLifecycleStatus } from "@goat/client-runtime/work-log/presentation";
+  computerUseRunStatus,
+  type WorkLogToolLifecycleStatus,
+} from "@goat2/client/work-log";
 import type { FilePreviewSource } from "../../components/FilePreviewModal";
 import { parseScreenCellEntry } from "./screenCellPresentation";
 import { ThreadComputerUseCard } from "./ThreadComputerUseCard";

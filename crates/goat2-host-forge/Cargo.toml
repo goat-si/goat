@@ -45,6 +45,8 @@ tokio.workspace = true
 tracing.workspace = true
 url.workspace = true
 uuid.workspace = true
+# Native forge HTTP client: credential header values live in zeroizing buffers (forge/native/http.rs).
+zeroize.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true

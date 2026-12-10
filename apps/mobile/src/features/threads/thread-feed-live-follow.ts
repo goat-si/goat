@@ -1,4 +1,4 @@
-import { resolveWorkGroupScrollAnchor } from "@goat/client-runtime/work-log/scroll-anchor";
+import { resolveWorkGroupScrollAnchor } from "@goat2/client/work-log";
 
 export type ThreadFeedLiveFollowEvent =
   | { readonly type: "reset" }

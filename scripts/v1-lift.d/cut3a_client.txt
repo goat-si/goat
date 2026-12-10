@@ -1,0 +1,10 @@
+# Cut 3A (2026-12-10): pure work-log modules moved to @goat2/client/work-log (devlog 2026-12-10-v1-cut3a-work-log-client.md).
+# Each packages/v1 file left behind re-exports the moved names, or keeps its impure functions over them, so v1 callers in
+# the lifted web keep their imports. goatToolSummary.ts and work-log/presentation.ts keep their adapted: lines in
+# untrusted_framing.txt and timeline.txt.
+adapted:packages/client-runtime/src/work-log/commandLabel.ts 7878029448e82c1a9c37d824af590ac6256da4f94faa927200689b62b37b8cd7
+adapted:packages/client-runtime/src/work-log/computerUse.ts 8cac3f240ae6ee35c3239999b0dc47edad8c5dcee1c9d89bd7e6636e22117957
+adapted:packages/client-runtime/src/work-log/fileChangeDiff.ts 0e70fcf734a6a8970c654b2b2af7f1923ff992925a3bbbabc9b497b259f30742
+adapted:packages/client-runtime/src/work-log/providerError.ts 4c70a49f3739f4872a66f219cc5f854bc743faa1c5700b39c1c2dd3194960ad6
+adapted:packages/client-runtime/src/work-log/scrollAnchor.ts dc58beed3af251e2eb1f5d206d71cc7e50a8428beb66c680579091377bcbf72c
+adapted:packages/client-runtime/src/work-log/toolPresentation.ts 1c016a3848a1f51efb3085d1ffd09970eec2f8c344c371d4cf04840a676c8f9e

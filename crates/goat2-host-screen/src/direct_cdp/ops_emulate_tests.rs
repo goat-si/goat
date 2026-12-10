@@ -108,6 +108,22 @@ async fn emulate_applies_and_resets_on_a_real_page() {
     );
     assert!(read_until(&port, &tab, "scheme:light width:1440").await);
     assert_eq!(shot_size(&port, &tab).await, (1440, 900));
+    // The print-media check of a PDF puts the default media back, never the host's theme.
+    let (_, printed) = ok_parts(send(&port, json!({"op": "pdf", "tabRef": tab, "pdf": {}})).await);
+    assert!(printed.is_some());
+    let reloaded = send(&port, json!({"op": "reload", "tabRef": tab})).await;
+    assert!(
+        matches!(
+            reloaded,
+            goat2_contracts::screen_relay::ScreenTabOutcome::Ok { .. }
+        ),
+        "{reloaded:?}"
+    );
+    assert!(
+        page_text(&port, &tab)
+            .await
+            .contains("scheme:light width:1440")
+    );
     port.shutdown().await;
 }
 

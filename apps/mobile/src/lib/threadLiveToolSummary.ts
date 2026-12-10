@@ -1,8 +1,6 @@
 import type { ThreadFeedActivity } from "./threadActivityTypes";
-import { commandProgramName } from "@goat/client-runtime/work-log/command-label";
+import { commandProgramName, commandVerb, liveActivityToolStatus } from "@goat2/client/work-log";
 import {
-  commandVerb,
-  liveActivityToolStatus,
   resolveWorkEntryToolPresentation,
   workEntryCommandActions,
   formatCommandActionsLabel,
