@@ -150,7 +150,9 @@ export function ComposerEditor({
   const [nativeEventSnapshots, setNativeEventSnapshots] = useState<
     ReadonlyArray<ComposerNativeEventSnapshot>
   >([]);
-  // The text the parent last replaced itself (Send clears the box); null until it replaces any.
+  // The text the parent last replaced itself (Send clears the box). It is one-shot: the next
+  // native edit or a render showing other text ends it, so a later stale render of the same text
+  // cannot erase newer keystrokes.
   const [replacement, setReplacement] = useState<{
     readonly revision: number | undefined;
     readonly value: string | null;
@@ -159,6 +161,9 @@ export function ComposerEditor({
   if (replacement.revision !== replaceRevision) {
     replacedValue = props.value;
     setReplacement({ revision: replaceRevision, value: props.value });
+  } else if (replacedValue !== null && replacedValue !== props.value) {
+    replacedValue = null;
+    setReplacement({ revision: replaceRevision, value: null });
   }
   const latestNativeEdit = nativeEventSnapshots.at(-1);
   const trailingInlineSource =
@@ -319,6 +324,9 @@ export function ComposerEditor({
         return false;
       }
       mostRecentEventCountRef.current = acknowledgedEventCount;
+      setReplacement((current) =>
+        current.value === null ? current : { revision: current.revision, value: null },
+      );
       setNativeEventSnapshots((current) => [
         ...current,
         {

@@ -181,7 +181,7 @@ describe("a value the parent replaced itself", () => {
     expect(resolveComposerControlledEventCount("", null, 1, snapshots, "")).toBe(1);
   });
 
-  it("stops overriding once the box moves on from the replaced text", () => {
+  it("overrides only the replaced text itself", () => {
     expect(resolveComposerControlledEventCount("k", { start: 1, end: 1 }, 1, snapshots, "")).toBe(1);
     expect(resolveComposerControlledEventCount("", null, 1, snapshots, "other")).toBe(0);
   });

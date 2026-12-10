@@ -497,3 +497,83 @@ it("clears the second message when it is typed and sent in one batch after the f
     }),
   ).toBe("");
 });
+
+
+// A parent that falls behind native: while held, it does not take the editor's edits yet, so its
+// renders show an older value, as a busy JS thread can.
+function LaggingSentBox({
+  sendRef,
+  holdRef,
+}: {
+  readonly sendRef: { current: (() => void) | null };
+  readonly holdRef: { current: boolean };
+}) {
+  const [box, setBox] = useState({ text: "", sent: 0 });
+  sendRef.current = () => setBox((current) => ({ text: "", sent: current.sent + 1 }));
+  return (
+    <ComposerEditor
+      value={box.text}
+      replaceRevision={box.sent}
+      onChangeText={(text) => {
+        if (!holdRef.current) setBox((current) => ({ ...current, text }));
+      }}
+      onSelectionChange={() => {}}
+    />
+  );
+}
+
+async function afterSendWithLaggingParent(
+  steps: (box: {
+    readonly type: (value: string) => void;
+    readonly send: () => void;
+    readonly hold: (held: boolean) => void;
+  }) => Promise<void>,
+) {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  native.value = "";
+  native.selection = { start: 0, end: 0 };
+  native.eventCount = 0;
+  native.tokensJson = "[]";
+  native.writes = [];
+  const sendRef = { current: null as (() => void) | null };
+  const holdRef = { current: false };
+  const root = createRoot(document.createElement("div"));
+  await act(async () => root.render(<LaggingSentBox sendRef={sendRef} holdRef={holdRef} />));
+  try {
+    await steps({
+      type: (value) => native.onChange?.({ nativeEvent: nativeEdit(value, value.length) }),
+      send: () => sendRef.current?.(),
+      hold: (held) => {
+        holdRef.current = held;
+      },
+    });
+    return native.value;
+  } finally {
+    await act(async () => root.unmount());
+  }
+}
+
+it("keeps a keystroke typed after Send when a stale render still shows the cleared box", async () => {
+  expect(
+    await afterSendWithLaggingParent(async (box) => {
+      await act(async () => box.type("first"));
+      await act(async () => box.send());
+      box.hold(true);
+      await act(async () => box.type("b"));
+    }),
+  ).toBe("b");
+});
+
+it("keeps a keystroke when the box returns to the replaced text and React falls behind", async () => {
+  expect(
+    await afterSendWithLaggingParent(async (box) => {
+      await act(async () => box.type("first"));
+      await act(async () => box.send());
+      await act(async () => box.type("a"));
+      await act(async () => box.type(""));
+      box.hold(true);
+      await act(async () => box.type("b"));
+    }),
+  ).toBe("b");
+});
+
