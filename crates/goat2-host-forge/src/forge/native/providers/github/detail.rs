@@ -1,32 +1,57 @@
 //! `pr.detail` (helper `getPullRequestDetail`).
-use super::transport::{Ctx, fixed_failure};
+use super::transport::{Admission, Ctx, fixed_failure};
 use super::{api, core, detail_extras, mapping, people};
 use crate::forge::ForgeError;
 use serde_json::{Value, json};
 use std::time::Duration;
 
+/// `OPTIONAL_ASSIGNEE_DEADLINE_MS`: the optional assignee and milestone reads give up after 5 s.
+const OPTIONAL_DEADLINE: Duration = Duration::from_secs(5);
+
 pub(crate) async fn rpc_detail(cx: &Ctx, params: &Value) -> Result<Value, ForgeError> {
     let key = mapping::key(params)?;
-    // The helper starts these reads together. Replay sends them in recorded order.
+    // The helper starts the milestone read, the assignee read and the core read together
+    // (withOptionalAssigneeRead around the baseline): all three pass admission before any is sent,
+    // so a rate limit on one never holds the others, and they go out in the helper's recorded order.
+    let mut tickets = cx
+        .admit_together(&[
+            Admission::rest("readMilestone"),
+            Admission {
+                allow_reserve: true,
+                ..Admission::graphql("assigneeCandidates")
+            },
+            Admission::graphql("getPullRequestDetail"),
+        ])
+        .into_iter();
+    let (Some(milestone_ticket), Some(assignee_ticket), Some(core_ticket)) =
+        (tickets.next(), tickets.next(), tickets.next())
+    else {
+        return Err(ForgeError::Transport);
+    };
     let milestone = optional(
-        tokio::time::timeout(Duration::from_secs(5), people::read_milestone(cx, params)).await,
+        tokio::time::timeout(
+            OPTIONAL_DEADLINE,
+            people::read_milestone(&cx.with_ticket(milestone_ticket), params),
+        )
+        .await,
     )?;
     let assignees = optional(
-        tokio::time::timeout(Duration::from_secs(5), people::read_assignees(cx, params)).await,
+        tokio::time::timeout(
+            OPTIONAL_DEADLINE,
+            people::read_assignees(&cx.with_ticket(assignee_ticket), params),
+        )
+        .await,
     )?;
     let started = cx.now();
-    let result = core::change_request(cx, key.host, key.repository, key.number)
-        .await
-        .map_err(|e| fixed_failure(&e))?;
-    #[cfg(test)]
-    let checked_url = result
-        .url
-        .strip_prefix(&cx.urls.origin)
-        .map(|path| format!("https://{}{path}", key.host))
-        .unwrap_or_else(|| result.url.clone());
-    #[cfg(not(test))]
-    let checked_url = result.url.clone();
-    api::verify_pr_url(key.host, key.repository, key.number, &checked_url)?;
+    let result = core::change_request(
+        &cx.with_ticket(core_ticket),
+        key.host,
+        key.repository,
+        key.number,
+    )
+    .await
+    .map_err(|e| fixed_failure(&e))?;
+    api::verify_pr_url(key.host, key.repository, key.number, &result.url)?;
     let serialized = serde_json::to_value(&result).map_err(|_| ForgeError::Transport)?;
     let mut detail = mapping::to_detail(&key, &serialized, &cx.now_iso())?;
     detail["maintainerCanModify"] = json!(result.maintainer_can_modify);

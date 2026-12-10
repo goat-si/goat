@@ -654,6 +654,63 @@ impl Ctx {
         }
     }
 
+    /// `fetchLogLocation`: GET an API route with the pinned token and the redirect answered, not
+    /// followed: `(status, Location of a 302)`. Like the helper's direct `fetch` it bypasses the
+    /// request policy (no admission, no spend) and has its own 15 s deadline.
+    pub async fn log_location(&self, route: &str) -> Result<(u16, Option<String>), GhError> {
+        if self.shared.socket_configured().await {
+            return Err(GhError::SocketUnsupported);
+        }
+        let path = self.urls.rest_path(route);
+        let request = self
+            .request(Api::Rest, ForgeMethod::Get, &path)?
+            .header("accept", REST_ACCEPT)
+            .redirect_answer();
+        self.check_fence()?;
+        let client = self.shared.client(Api::Rest, &self.urls.origin)?;
+        let response = tokio::time::timeout(Duration::from_secs(15), client.send(request))
+            .await
+            .map_err(|_| GhError::Request)?
+            .map_err(|_| GhError::Request)?;
+        let location = (response.status() == 302)
+            .then(|| response.header("location").map(str::to_owned))
+            .flatten();
+        Ok((response.status(), location))
+    }
+
+    /// The helper's `storage` fetch: one unauthenticated GET of a signed storage URL, never
+    /// redirected, 15 s deadline, answer cut at `max_bytes` (`truncated` set). Only http(s) URLs
+    /// without credentials are accepted; the caller decides which hosts are allowed.
+    pub async fn storage_get(
+        &self,
+        url: &str,
+        max_bytes: usize,
+    ) -> Result<(u16, Vec<u8>, bool), GhError> {
+        let parsed = url::Url::parse(url).map_err(|_| GhError::Request)?;
+        if !matches!(parsed.scheme(), "https" | "http")
+            || !parsed.username().is_empty()
+            || parsed.password().is_some()
+        {
+            return Err(GhError::Request);
+        }
+        let origin = parsed.origin().ascii_serialization();
+        let config = ForgeHttpConfig {
+            timeout: Duration::from_secs(15),
+            read_retries: 0,
+            ..self.shared.config.clone()
+        };
+        let client = ForgeHttpClient::new(&origin, config).map_err(|_| GhError::Request)?;
+        let response = client
+            .send(ForgeRequest::get(parsed))
+            .await
+            .map_err(|_| GhError::Request)?;
+        let status = response.status();
+        let mut body = response.into_body();
+        let truncated = body.len() > max_bytes;
+        body.truncate(max_bytes);
+        Ok((status, body, truncated))
+    }
+
     /// Pass the reserve and pauses for one request now (a refusal counts as held spend).
     fn admit(&self, key: &RequestKey) -> Result<super::policy::Leases, GhError> {
         self.shared
