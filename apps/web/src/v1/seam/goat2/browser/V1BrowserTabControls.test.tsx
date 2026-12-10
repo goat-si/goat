@@ -214,6 +214,53 @@ describe("V1BrowserTab controls, actions, recovery, and history", () => {
     expect(bridgeCalls).toEqual([]);
   });
 
+  it("hard-reloads on the hard-reload bus action and on Shift+Click of Refresh, and a plain click still refreshes", () => {
+    seedLoadedTab("tab-1");
+    const runtimeTabId = goat2RuntimeTabId(ref, "tab-1");
+    const { container, render } = mountBrowserTab({ tabId: "tab-1", visible: true });
+
+    act(() => {
+      dispatchPreviewAction("hard-reload");
+    });
+    expect(bridgeCalls).toEqual([["hardReload", runtimeTabId]]);
+
+    const refresh = container.querySelector<HTMLButtonElement>('[aria-label="Refresh"]');
+    expect(refresh).not.toBeNull();
+    act(() => {
+      refresh!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, shiftKey: true }));
+    });
+    act(() => {
+      refresh!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+    });
+    expect(bridgeCalls).toEqual([
+      ["hardReload", runtimeTabId],
+      ["hardReload", runtimeTabId],
+      ["refresh", runtimeTabId],
+    ]);
+
+    // A hidden tab ignores the bus action.
+    bridgeCalls.length = 0;
+    render(false);
+    act(() => {
+      dispatchPreviewAction("hard-reload");
+    });
+    expect(bridgeCalls).toEqual([]);
+  });
+
+  it("shows the hard reload chord beside Hard reload in the More menu", () => {
+    seedLoadedTab("tab-1");
+    vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+    const { container } = mountBrowserTab({ tabId: "tab-1", visible: true });
+    const trigger = container.querySelector<HTMLButtonElement>('[aria-label="Preview menu"]');
+    act(() => {
+      trigger!.click();
+    });
+    const item = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) =>
+      el.textContent?.includes("Hard reload"),
+    );
+    expect(item?.querySelector('[data-slot="menu-shortcut"]')?.textContent).toBe("\u21e7\u2318R");
+  });
+
   it("opens the current URL externally via Open in system browser", () => {
     seedLoadedTab("tab-1");
     const openSpy = vi.spyOn(window, "open").mockReturnValue(null);
