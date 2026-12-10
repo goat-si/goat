@@ -411,12 +411,22 @@ impl Actor {
                     self.emit_output(d.turn_id, d.item_id, text);
                 }
             }
-            // v1 CodexAdapterV2.ts account/rateLimits/updated: the account's limits, whatever
-            // turn runs; the host gets the whole snapshot when its windows change, and only
-            // while the session runs on Codex's own service (report_usage).
+            // v1 CodexAdapterV2.ts account/rateLimits/updated: the account's limits on native
+            // OpenAI sessions, or live turn-driven response-header limits on routed endpoints once
+            // a turn has run (never pre-turn sign-in readings).
             Notification::RateLimitsUpdated(update) => {
-                self.usage.on_update(update);
-                self.report_usage();
+                if self.usage_route == UsageRouteState::Routed {
+                    if self.owned.is_some()
+                        || self.last_finished_host_turn.is_some()
+                        || self.thread_active
+                    {
+                        self.usage.on_update_routed(update);
+                        self.report_usage();
+                    }
+                } else {
+                    self.usage.on_update(update);
+                    self.report_usage();
+                }
             }
             Notification::TokenUsageUpdated { turn_id, usage, .. } => {
                 let target_turn = match (&turn_id, &self.owned) {

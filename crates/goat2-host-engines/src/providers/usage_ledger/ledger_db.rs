@@ -7,26 +7,37 @@
 //! ([`super::ledger_db_query`]). The legacy JSON file is the rollback checkpoint: imported once,
 //! re-exported whenever archived history changes ([`super::ledger_db_import`]).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::{File, OpenOptions};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use chrono::{DateTime, TimeZone, Utc};
+use goat2_contracts::UsageLedgerSnapshot as WireSnapshot;
 use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, params};
 
+use super::aggregate::{SnapshotAccumulator, WindowAccumulator};
 use super::archive::ScanHooks;
 use super::cursor::{CURSOR_SCHEMA_VERSION, CursorStore, FileCursor};
 use super::ledger_db_import::{
     ImportOutcome, export_checkpoint, import_legacy, legacy_fingerprint,
 };
 use super::ledger_db_query::{EVENT_COLUMNS, Grouping, read_event, visit_deduped};
+use super::ledger_db_rollup::{
+    SCHEMA_V2, apply_cursor_delta, clear_cached_wire_snapshot, cursor_dedup_keys,
+    invalidate_rollups, is_rollup_valid, load_dir_mtimes, query_bucket_from_rollups,
+    query_snapshot_from_rollups, read_cached_wire_snapshot, rebuild_rollups, save_dir_mtimes,
+    write_cached_wire_snapshot,
+};
 use super::pricing_catalog::PricingCatalog;
-use super::scanner::scan_all_with_hooks;
-use super::types::{ScanStats, UsageEvent, UsageLedgerConfig};
+use super::scanner::{DirScanCache, scan_all_with_hooks_and_dir_cache};
+use super::types::{
+    ScanStats, UsageBucketReport, UsageEvent, UsageLedgerConfig, UsageLedgerSnapshot, UsageWindow,
+};
 
 /// Schema version stored in `PRAGMA user_version`.
-const DB_SCHEMA_VERSION: i64 = 1;
+const DB_SCHEMA_VERSION: i64 = 2;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 const META_GENERATION: &str = "generation";
 const META_CHECKPOINT: &str = "checkpoint_fingerprint";
@@ -126,12 +137,18 @@ fn to_i64(v: u64) -> i64 {
     i64::from_ne_bytes(v.to_ne_bytes())
 }
 
-fn insert_events(conn: &Connection, id: i64, events: &[UsageEvent]) -> rusqlite::Result<()> {
+fn insert_events_from(
+    conn: &Connection,
+    id: i64,
+    start_seq: usize,
+    events: &[UsageEvent],
+) -> rusqlite::Result<()> {
     let mut stmt = conn.prepare_cached(&format!(
         "INSERT INTO events (cursor_id, seq, {EVENT_COLUMNS}) \
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)"
     ))?;
-    for (seq, ev) in events.iter().enumerate() {
+    for (offset, ev) in events.iter().enumerate() {
+        let seq = start_seq + offset;
         if seq > u32::MAX as usize {
             return Err(rusqlite::Error::ToSqlConversionFailure(
                 "more than 2^32 events in one usage log".into(),
@@ -170,11 +187,22 @@ pub(super) fn load_events(conn: &Connection, id: i64) -> rusqlite::Result<Vec<Us
     rows.collect()
 }
 
-fn delete_cursor(conn: &Connection, id: i64) -> rusqlite::Result<()> {
+fn delete_cursor(
+    conn: &Connection,
+    id: i64,
+    rollup_catalog: Option<&PricingCatalog>,
+) -> rusqlite::Result<()> {
+    let old_events = match rollup_catalog {
+        Some(_) => load_events(conn, id)?,
+        None => Vec::new(),
+    };
     conn.prepare_cached("DELETE FROM events WHERE cursor_id = ?1")?
         .execute([id])?;
     conn.prepare_cached("DELETE FROM cursors WHERE id = ?1")?
         .execute([id])?;
+    if let Some(catalog) = rollup_catalog {
+        apply_cursor_delta(conn, &old_events, &[], &[], catalog)?;
+    }
     Ok(())
 }
 
@@ -187,6 +215,16 @@ pub(super) fn write_cursor(
     cursor: &mut FileCursor,
     with_events: bool,
 ) -> rusqlite::Result<bool> {
+    write_cursor_with_rollup(conn, placement, cursor, with_events, None)
+}
+
+fn write_cursor_with_rollup(
+    conn: &Connection,
+    placement: Placement<'_>,
+    cursor: &mut FileCursor,
+    with_events: bool,
+    rollup_catalog: Option<&PricingCatalog>,
+) -> rusqlite::Result<bool> {
     let state = state_json(cursor)?;
     let hash = row_hash(placement, &state);
     let (active, file_key, ord) = match placement {
@@ -194,6 +232,8 @@ pub(super) fn write_cursor(
         Placement::Archived(ord) => (0i64, None, Some(ord as i64)),
     };
     let mut wrote = false;
+    let mut rank_changed = false;
+    let had_existing_id = cursor.slot.id.is_some();
     let id = match cursor.slot.id {
         None => {
             conn.prepare_cached(
@@ -205,6 +245,19 @@ pub(super) fn write_cursor(
         }
         Some(id) => {
             if hash != cursor.slot.row_hash {
+                if rollup_catalog.is_some() {
+                    let prev: Option<(i64, Option<String>, Option<i64>)> = conn
+                        .prepare_cached(
+                            "SELECT active, file_key, archived_ord FROM cursors WHERE id = ?1",
+                        )?
+                        .query_row([id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+                        .optional()?;
+                    if let Some((old_active, old_key, old_ord)) = prev {
+                        rank_changed = old_active != active
+                            || old_key.as_deref() != file_key
+                            || old_ord != ord;
+                    }
+                }
                 conn.prepare_cached(
                     "UPDATE cursors SET active = ?2, file_key = ?3, archived_ord = ?4, state = ?5 WHERE id = ?1",
                 )?
@@ -214,17 +267,46 @@ pub(super) fn write_cursor(
             id
         }
     };
-    let with_events = with_events || cursor.slot.id.is_none();
+    let with_events = with_events || !had_existing_id;
     if with_events {
-        if cursor.slot.id.is_some() {
-            conn.prepare_cached("DELETE FROM events WHERE cursor_id = ?1")?
-                .execute([id])?;
+        let old_events = if had_existing_id {
+            load_events(conn, id)?
+        } else {
+            Vec::new()
+        };
+        let prefix = old_events
+            .iter()
+            .zip(cursor.events.iter())
+            .take_while(|(a, b)| a == b)
+            .count();
+        if had_existing_id && prefix < old_events.len() {
+            conn.prepare_cached("DELETE FROM events WHERE cursor_id = ?1 AND seq >= ?2")?
+                .execute(params![id, prefix as i64])?;
         }
-        insert_events(conn, id, &cursor.events)?;
+        if prefix < cursor.events.len() {
+            insert_events_from(conn, id, prefix, &cursor.events[prefix..])?;
+        }
+        if let Some(catalog) = rollup_catalog {
+            let rank_keys = if rank_changed {
+                cursor_dedup_keys(conn, id)?
+            } else {
+                Vec::new()
+            };
+            apply_cursor_delta(
+                conn,
+                &old_events[prefix..],
+                &cursor.events[prefix..],
+                &rank_keys,
+                catalog,
+            )?;
+        }
         cursor.slot.stored_events = cursor.events.len() as u64;
         cursor.events = Vec::new();
         cursor.slot.loaded = false;
         wrote = true;
+    } else if rank_changed && let Some(catalog) = rollup_catalog {
+        let rank_keys = cursor_dedup_keys(conn, id)?;
+        apply_cursor_delta(conn, &[], &[], &rank_keys, catalog)?;
     }
     cursor.slot.id = Some(id);
     cursor.slot.row_hash = hash;
@@ -254,9 +336,15 @@ fn read_generation(conn: &Connection) -> rusqlite::Result<i64> {
         .unwrap_or(0))
 }
 
-/// Deletes every cursor and event (inside the caller's transaction), before a rebuild from the legacy file.
+/// Deletes every file cursor and its events (preserving `active = -1` persisted direct events)
+/// inside the caller's transaction, before a rebuild from the legacy checkpoint file.
 pub(super) fn clear_all(conn: &Connection) -> rusqlite::Result<()> {
-    conn.execute_batch("DELETE FROM events; DELETE FROM cursors;")
+    conn.execute_batch(
+        "DELETE FROM events WHERE cursor_id IN (SELECT id FROM cursors WHERE active >= 0);
+         DELETE FROM cursors WHERE active >= 0;
+         DELETE FROM dir_mtimes;",
+    )?;
+    invalidate_rollups(conn)
 }
 
 /// An open ledger database and what this process last saw of it.
@@ -403,7 +491,8 @@ impl LedgerDb {
             let mut stmt = self.conn.prepare(
                 "SELECT c.id, c.active, c.file_key, c.archived_ord, c.state, \
                  (SELECT COUNT(*) FROM events e WHERE e.cursor_id = c.id) \
-                 FROM cursors c ORDER BY c.active DESC, c.file_key, c.archived_ord, c.id",
+                 FROM cursors c WHERE c.active >= 0 \
+                 ORDER BY c.active DESC, c.file_key, c.archived_ord, c.id",
             )?;
             let mut rows = stmt.query([])?;
             while let Some(row) = rows.next()? {
@@ -461,19 +550,60 @@ impl LedgerDb {
         Ok(())
     }
 
-    /// Incremental scan in one write transaction. On any failure nothing is committed and `store` is
-    /// reloaded from the database, so it always mirrors committed state.
-    pub(crate) fn scan(
+    /// Fast read-only probe for the persisted wire snapshot on cold startup (0ms first paint).
+    /// Reads only the `meta` table without loading cursor rows or scanning the filesystem.
+    pub(crate) fn read_cached_wire_snapshot_fast(
+        legacy_path: &Path,
+        catalog: &PricingCatalog,
+    ) -> Option<WireSnapshot> {
+        let db_path = db_path_for(legacy_path);
+        let db_path = match (db_path.parent(), db_path.file_name()) {
+            (Some(parent), Some(name)) if !parent.as_os_str().is_empty() => {
+                std::fs::canonicalize(parent).ok()?.join(name)
+            }
+            _ => db_path,
+        };
+        if !db_path.is_file() {
+            return None;
+        }
+        for path in [
+            db_path.clone(),
+            sidecar(&db_path, "-wal"),
+            sidecar(&db_path, "-shm"),
+            sidecar(&db_path, ".lock"),
+        ] {
+            if is_symlink(&path) {
+                return None;
+            }
+        }
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX
+            | OpenFlags::SQLITE_OPEN_NOFOLLOW;
+        let conn = Connection::open_with_flags(&db_path, flags).ok()?;
+        let _ = conn.busy_timeout(Duration::from_millis(250));
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .ok()?;
+        if version != DB_SCHEMA_VERSION {
+            return None;
+        }
+        read_cached_wire_snapshot(&conn, catalog).ok().flatten()
+    }
+
+    /// Scan with explicit `full_sweep` control: when `false`, unchanged historical `YYYY/MM/DD`
+    /// directories whose mtimes match `dir_mtimes` are skipped without reading their entries.
+    pub(crate) fn scan_with_mode(
         &mut self,
         store: &mut CursorStore,
         config: &UsageLedgerConfig,
         pricing: Option<&PricingCatalog>,
+        full_sweep: bool,
     ) -> Result<(ScanStats, bool), String> {
         if self.poisoned {
             self.recover(store)
                 .map_err(|e| format!("usage ledger state not reloaded yet: {e}"))?;
         }
-        let result = self.scan_in_txn(store, config, pricing);
+        let result = self.scan_in_txn(store, config, pricing, full_sweep);
         match result {
             Ok(done) => Ok(done),
             Err(err) => {
@@ -490,6 +620,7 @@ impl LedgerDb {
         store: &mut CursorStore,
         config: &UsageLedgerConfig,
         pricing: Option<&PricingCatalog>,
+        full_sweep: bool,
     ) -> Result<(ScanStats, bool), String> {
         self.conn
             .execute_batch("BEGIN IMMEDIATE")
@@ -497,15 +628,48 @@ impl LedgerDb {
         if read_generation(&self.conn).map_err(|e| e.to_string())? != self.generation {
             *store = self.load_store().map_err(|e| format!("reload: {e}"))?;
         }
+        let incremental_rollup = match pricing {
+            Some(cat) => is_rollup_valid(&self.conn, cat).map_err(|e| e.to_string())?,
+            None => false,
+        };
+        let rollup_pricing = if incremental_rollup { pricing } else { None };
+        let known_dir_mtimes = load_dir_mtimes(&self.conn).map_err(|e| e.to_string())?;
+        let mut next_dir_mtimes: HashMap<String, (i64, u32)> = HashMap::new();
+        let mut skipped_prefixes: Vec<PathBuf> = Vec::new();
+        let mut dir_cache = DirScanCache {
+            known: &known_dir_mtimes,
+            next: &mut next_dir_mtimes,
+            skipped_prefixes: &mut skipped_prefixes,
+            full_sweep: full_sweep || known_dir_mtimes.is_empty(),
+            today_utc: Utc::now().date_naive(),
+        };
         let mut hooks = DbHooks {
             conn: &self.conn,
+            rollup_pricing,
             error: None,
         };
-        let (stats, dirty) = scan_all_with_hooks(config, store, pricing, &mut hooks);
+        let (stats, dirty) = scan_all_with_hooks_and_dir_cache(
+            config,
+            store,
+            pricing,
+            &mut hooks,
+            Some(&mut dir_cache),
+        );
         if let Some(err) = hooks.error {
             return Err(err);
         }
-        let archive_changed = self.finalize(store).map_err(|e| format!("write: {e}"))?;
+        let archive_changed = self
+            .finalize(store, rollup_pricing)
+            .map_err(|e| format!("write: {e}"))?;
+        if let Some(cat) = pricing
+            && !incremental_rollup
+        {
+            rebuild_rollups(&self.conn, cat).map_err(|e| format!("rollup rebuild: {e}"))?;
+        }
+        if next_dir_mtimes != known_dir_mtimes {
+            save_dir_mtimes(&self.conn, &next_dir_mtimes)
+                .map_err(|e| format!("save dir mtimes: {e}"))?;
+        }
         if archive_changed {
             // Written before COMMIT and recorded in the same transaction: an archive change commits
             // only together with a checkpoint that holds it. If the export fails nothing commits and
@@ -526,7 +690,11 @@ impl LedgerDb {
 
     /// Writes every cursor's final placement and state, deletes cursors that left the store, and
     /// reports whether archived history changed.
-    fn finalize(&mut self, store: &mut CursorStore) -> rusqlite::Result<bool> {
+    fn finalize(
+        &mut self,
+        store: &mut CursorStore,
+        rollup_pricing: Option<&PricingCatalog>,
+    ) -> rusqlite::Result<bool> {
         let mut present = HashSet::with_capacity(store.files.len() + store.archived_files.len());
         let mut archive_changed = false;
         let conn = &self.conn;
@@ -539,7 +707,7 @@ impl LedgerDb {
                 }
                 let was_archived = cursor.slot.id.is_some() && cursor.slot.stored_archived;
                 let with_events = cursor.slot.loaded;
-                if write_cursor(conn, placement, cursor, with_events)?
+                if write_cursor_with_rollup(conn, placement, cursor, with_events, rollup_pricing)?
                     && (was_archived || placement.is_archived())
                 {
                     archive_changed = true;
@@ -557,11 +725,204 @@ impl LedgerDb {
         }
         let gone: Vec<i64> = self.known_ids.difference(&present).copied().collect();
         for id in gone {
-            delete_cursor(conn, id)?;
+            delete_cursor(conn, id, rollup_pricing)?;
             archive_changed = true;
         }
         self.known_ids = present;
         Ok(archive_changed)
+    }
+
+    /// Builds a multi-window snapshot using pre-aggregated SQLite rollups (rebuilding them once
+    /// if missing or if the pricing catalog changed). Falls back to [`Self::visit_snapshot`] only
+    /// when keyed in-memory `direct` events are present.
+    pub(crate) fn snapshot_from_rollups<Tz: TimeZone>(
+        &self,
+        now: DateTime<Utc>,
+        today_start: DateTime<Utc>,
+        tz: &Tz,
+        catalog: &PricingCatalog,
+        direct: &[UsageEvent],
+    ) -> Result<UsageLedgerSnapshot, String> {
+        if direct.iter().any(|ev| ev.dedup_key.is_some()) {
+            let mut acc = SnapshotAccumulator::new(now, today_start, tz, Some(catalog));
+            self.visit_snapshot(direct, &mut |ev| acc.add(ev))?;
+            return Ok(acc.finish());
+        }
+        self.conn
+            .execute_batch("BEGIN")
+            .map_err(|e| e.to_string())?;
+        let valid = match is_rollup_valid(&self.conn, catalog) {
+            Ok(v) => v,
+            Err(err) => {
+                let _ = self.conn.execute_batch("ROLLBACK");
+                return Err(err.to_string());
+            }
+        };
+        if valid {
+            let result =
+                query_snapshot_from_rollups(&self.conn, now, today_start, tz, catalog, direct)
+                    .map_err(|e| e.to_string());
+            return finish_txn(&self.conn, result);
+        }
+        let _ = self.conn.execute_batch("COMMIT");
+
+        // Rollups are missing or pricing changed: rebuild atomically once, then serve.
+        self.conn
+            .execute_batch("BEGIN IMMEDIATE")
+            .map_err(|e| e.to_string())?;
+        let result = (|| -> Result<UsageLedgerSnapshot, String> {
+            if !is_rollup_valid(&self.conn, catalog).map_err(|e| e.to_string())? {
+                rebuild_rollups(&self.conn, catalog).map_err(|e| e.to_string())?;
+            }
+            query_snapshot_from_rollups(&self.conn, now, today_start, tz, catalog, direct)
+                .map_err(|e| e.to_string())
+        })();
+        finish_txn(&self.conn, result)
+    }
+
+    /// Builds a single-window report using pre-aggregated SQLite rollups.
+    pub(crate) fn bucket_from_rollups<Tz: TimeZone>(
+        &self,
+        window: UsageWindow,
+        now: DateTime<Utc>,
+        today_start: DateTime<Utc>,
+        tz: &Tz,
+        catalog: &PricingCatalog,
+        direct: &[UsageEvent],
+    ) -> Result<UsageBucketReport, String> {
+        if direct.iter().any(|ev| ev.dedup_key.is_some()) {
+            let mut acc = WindowAccumulator::new(window, now, today_start, tz, Some(catalog));
+            self.visit_snapshot(direct, &mut |ev| acc.add(ev))?;
+            return Ok(acc.finish());
+        }
+        self.conn
+            .execute_batch("BEGIN")
+            .map_err(|e| e.to_string())?;
+        let valid = match is_rollup_valid(&self.conn, catalog) {
+            Ok(v) => v,
+            Err(err) => {
+                let _ = self.conn.execute_batch("ROLLBACK");
+                return Err(err.to_string());
+            }
+        };
+        if valid {
+            let result = query_bucket_from_rollups(
+                &self.conn,
+                window,
+                now,
+                today_start,
+                tz,
+                catalog,
+                direct,
+            )
+            .map_err(|e| e.to_string());
+            return finish_txn(&self.conn, result);
+        }
+        let _ = self.conn.execute_batch("COMMIT");
+
+        self.conn
+            .execute_batch("BEGIN IMMEDIATE")
+            .map_err(|e| e.to_string())?;
+        let result = (|| -> Result<UsageBucketReport, String> {
+            if !is_rollup_valid(&self.conn, catalog).map_err(|e| e.to_string())? {
+                rebuild_rollups(&self.conn, catalog).map_err(|e| e.to_string())?;
+            }
+            query_bucket_from_rollups(&self.conn, window, now, today_start, tz, catalog, direct)
+                .map_err(|e| e.to_string())
+        })();
+        finish_txn(&self.conn, result)
+    }
+
+    /// Appends one host-emitted direct usage event into SQLite under the dedicated `active = -1`
+    /// cursor slot so direct events survive restarts and idle releases and flow through materialized
+    /// rollups in O(1).
+    pub(crate) fn append_direct_event(
+        &mut self,
+        event: &UsageEvent,
+        catalog: &PricingCatalog,
+    ) -> Result<(), String> {
+        self.conn
+            .execute_batch("BEGIN IMMEDIATE")
+            .map_err(|e| format!("begin: {e}"))?;
+        let result = (|| -> Result<i64, String> {
+            let cursor_id: i64 = match self
+                .conn
+                .query_row(
+                    "SELECT id FROM cursors WHERE active = -1 ORDER BY id LIMIT 1",
+                    [],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?
+            {
+                Some(id) => id,
+                None => {
+                    self.conn
+                        .execute(
+                            "INSERT INTO cursors (active, file_key, archived_ord, state) \
+                             VALUES (-1, NULL, NULL, '{}')",
+                            [],
+                        )
+                        .map_err(|e| e.to_string())?;
+                    self.conn.last_insert_rowid()
+                }
+            };
+            let next_seq: i64 = self
+                .conn
+                .query_row(
+                    "SELECT COALESCE(MAX(seq) + 1, 0) FROM events WHERE cursor_id = ?1",
+                    [cursor_id],
+                    |row| row.get(0),
+                )
+                .map_err(|e| e.to_string())?;
+            let start_seq = usize::try_from(next_seq)
+                .map_err(|_| "direct usage event sequence overflow".to_owned())?;
+            insert_events_from(
+                &self.conn,
+                cursor_id,
+                start_seq,
+                std::slice::from_ref(event),
+            )
+            .map_err(|e| e.to_string())?;
+            if is_rollup_valid(&self.conn, catalog).map_err(|e| e.to_string())? {
+                apply_cursor_delta(&self.conn, &[], std::slice::from_ref(event), &[], catalog)
+                    .map_err(|e| e.to_string())?;
+            }
+            let _ = clear_cached_wire_snapshot(&self.conn);
+            let generation = read_generation(&self.conn).map_err(|e| e.to_string())? + 1;
+            meta_set(&self.conn, META_GENERATION, &generation.to_string())
+                .map_err(|e| e.to_string())?;
+            Ok(generation)
+        })();
+        match finish_txn(&self.conn, result) {
+            Ok(next_gen) => {
+                self.generation = next_gen;
+                Ok(())
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    /// Persists the wire snapshot into `meta` for 0ms first paint on restart.
+    pub(crate) fn save_cached_wire_snapshot(
+        &self,
+        wire: &WireSnapshot,
+        catalog: &PricingCatalog,
+    ) -> Result<(), String> {
+        self.conn
+            .execute_batch("BEGIN IMMEDIATE")
+            .map_err(|e| e.to_string())?;
+        let result =
+            write_cached_wire_snapshot(&self.conn, wire, catalog).map_err(|e| e.to_string());
+        finish_txn(&self.conn, result)
+    }
+
+    /// Clears the persisted wire snapshot cache (e.g. after pricing catalog overrides change).
+    pub(crate) fn invalidate_cached_wire_snapshot(&self) {
+        if self.conn.execute_batch("BEGIN IMMEDIATE").is_ok() {
+            let res = clear_cached_wire_snapshot(&self.conn).map_err(|e| e.to_string());
+            let _ = finish_txn(&self.conn, res);
+        }
     }
 
     /// Streams the deduplicated history (plus `direct` events) in legacy order inside one read transaction.
@@ -629,12 +990,13 @@ fn finish_txn<T>(conn: &Connection, result: Result<T, String>) -> Result<T, Stri
 
 /// Scan callbacks that keep events in SQLite: load on demand, write each file when the scanner is done
 /// with it, and fold evicted archives straight from the database.
-struct DbHooks<'c> {
+struct DbHooks<'c, 'p> {
     conn: &'c Connection,
+    rollup_pricing: Option<&'p PricingCatalog>,
     error: Option<String>,
 }
 
-impl DbHooks<'_> {
+impl DbHooks<'_, '_> {
     fn fail(&mut self, err: impl std::fmt::Display) {
         if self.error.is_none() {
             self.error = Some(err.to_string());
@@ -642,7 +1004,7 @@ impl DbHooks<'_> {
     }
 }
 
-impl ScanHooks for DbHooks<'_> {
+impl ScanHooks for DbHooks<'_, '_> {
     fn load(&mut self, cursor: &mut FileCursor) {
         if cursor.slot.loaded || self.error.is_some() {
             return;
@@ -660,7 +1022,13 @@ impl ScanHooks for DbHooks<'_> {
         if self.error.is_some() || !(cursor.slot.loaded || cursor.slot.id.is_none()) {
             return;
         }
-        if let Err(err) = write_cursor(self.conn, Placement::Active(key), cursor, true) {
+        if let Err(err) = write_cursor_with_rollup(
+            self.conn,
+            Placement::Active(key),
+            cursor,
+            true,
+            self.rollup_pricing,
+        ) {
             self.fail(format!("write {key}: {err}"));
         }
     }
@@ -798,7 +1166,7 @@ fn open_checked(db_path: &Path) -> Result<Connection, OpenFailure> {
     }
     if version < DB_SCHEMA_VERSION {
         conn.execute_batch(&format!(
-            "BEGIN IMMEDIATE; {SCHEMA} PRAGMA user_version = {DB_SCHEMA_VERSION}; COMMIT;"
+            "BEGIN IMMEDIATE; {SCHEMA} {SCHEMA_V2} PRAGMA user_version = {DB_SCHEMA_VERSION}; COMMIT;"
         ))
         .map_err(classify)?;
     }

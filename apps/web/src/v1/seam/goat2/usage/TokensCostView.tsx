@@ -25,11 +25,11 @@ import { ProviderInstanceIcon } from "../../../components/chat/ProviderInstanceI
 import { Badge } from "../../../components/ui/badge";
 import { Button, InlineButton } from "../../../components/ui/button";
 import { Toggle, ToggleGroup } from "../../../components/ui/toggle-group";
-import { UsageProviderChart } from "../../../components/usage/UsageProviderChart";
 import { UsageShareBar } from "../../../components/usage/UsageShareBar";
 import { costTypeSegments, tokenTypeSegments } from "../../../components/usage/usageBreakdown";
 import { formatShortTimestamp } from "../../../timestampFormat";
 import { ModelPricesDialog } from "./ModelPricesDialog";
+import { UsageDailyChart } from "./UsageDailyChart";
 import { asV1DriverKind, providerColorForDriver } from "./usageData";
 
 export type TokensMetric = "tokens" | "cost";
@@ -54,9 +54,6 @@ export interface TokensCostViewProps {
 }
 
 const DEFAULT_VISIBLE_THREADS = 5;
-const EMPTY_HOURS: readonly string[] = [];
-// The GOAT 2 ledger has no hourly series, so the chart gets none.
-const EMPTY_HOURLY = [] as const;
 
 const RANGE_OPTIONS: ReadonlyArray<UsageLedgerRange> = ["today", "7d", "30d", "90d", "all"];
 
@@ -480,17 +477,12 @@ export function TokensCostView({
               <h2 className="text-sm font-medium text-foreground">
                 {metric === "cost" ? t("usage.tokens.dailyCost") : t("usage.tokens.dailyTokens")}
               </h2>
-              <UsageProviderChart
+              <UsageDailyChart
                 providers={chartSeries.providers}
                 days={chartSeries.days}
                 daily={chartSeries.daily}
-                hours={EMPTY_HOURS}
-                hourly={EMPTY_HOURLY}
                 metric={metric}
-                referenceTime={ledgerGeneratedAt ?? undefined}
-                resolution="day"
-                timeZone={timeZone}
-                hour12={timestampFormat !== "24-hour"}
+                onOpenModelPrices={() => openModelPrices(null)}
               />
             </section>
           ) : null}

@@ -1,0 +1,428 @@
+use super::*;
+#[test]
+fn pinned_tools_are_partitioned() {
+    let pinned: BTreeSet<String> = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/cua/pinned-tool-names.json"
+    ))
+    .unwrap();
+    let allowed: BTreeSet<String> = ALLOWED_TOOLS.iter().map(|s| (*s).into()).collect();
+    let host_only: BTreeSet<String> = HOST_ONLY_TOOLS.iter().map(|s| (*s).into()).collect();
+    let excluded: BTreeSet<String> = EXCLUDED_TOOLS.iter().map(|(s, _)| (*s).into()).collect();
+    assert!(allowed.is_disjoint(&excluded));
+    assert!(host_only.is_disjoint(&allowed));
+    assert!(host_only.is_disjoint(&excluded));
+    assert_eq!(
+        allowed
+            .union(&excluded)
+            .chain(&host_only)
+            .cloned()
+            .collect::<BTreeSet<_>>(),
+        pinned
+    );
+}
+#[test]
+fn production_manifest_grants_only_tools_goat_sends() {
+    let text = capability_manifest(&[AdmittedApp::BundleId("org.example".into())], None);
+    // No host path sends these (the host is the driver's only client), so the driver refuses them.
+    for tool in [
+        "health_report",
+        "get_guide",
+        "get_screen_size",
+        "get_cursor_position",
+        "get_accessibility_tree",
+        "double_click",
+        "hotkey",
+        "kill_app",
+        "set_window_frame",
+        "move_window_to_current_space",
+        "run_script",
+        "end_session",
+        "get_session",
+        "list_sessions",
+        "get_agent_cursor_state",
+        "get_config",
+    ] {
+        assert!(!manifest_allows_tool(&text, tool), "{tool}");
+    }
+    assert!(!text.contains("terminate:"), "{text}");
+    for tool in [
+        "check_permissions",
+        "get_window_state",
+        "move_cursor",
+        "press_key",
+        "run_steps",
+        "zoom",
+        "verify_state",
+        "start_session",
+        "set_agent_cursor_badge",
+        // Host-only: allowed so the driver admits the host's own secret fill.
+        "type_secret",
+    ] {
+        assert!(manifest_allows_tool(&text, tool), "{tool}");
+    }
+}
+#[test]
+fn golden_and_readers() {
+    let apps = [
+        AdmittedApp::BundleId("org.example".into()),
+        AdmittedApp::Executable {
+            executable: "/bin/editor".into(),
+            names: vec!["Editor".into()],
+        },
+    ];
+    let text = capability_manifest(&apps, Some(&["launch_app", "kill_app"]));
+    assert_eq!(
+        text,
+        "# Written by GOAT at each driver start. See ADR-0022.\nversion: 3\nresources:\n  desktop:\n    display: true\n  apps:\n    - bundle_id: \"org.example\"\n      launch: true\n      terminate: \"driver_launched\"\n    - executable: \"/bin/editor\" # names: [\"Editor\"]\n      launch: true\n      terminate: \"driver_launched\"\nallow:\n  tools:\n    - \"launch_app\"\n    - \"kill_app\"\n"
+    );
+    assert_eq!(
+        manifest_applications(&text).unwrap(),
+        ["org.example", "/bin/editor", "Editor"]
+    );
+    assert_eq!(manifest_launch_grants(&text).unwrap().len(), 3);
+    assert!(manifest_allows_tool(&text, "kill_app"));
+    assert!(!manifest_allows_tool(&text, "click"));
+    assert!(manifest_launch_grants("      launch: true").is_err());
+    assert!(manifest_launch_grants("    - bundle_id: \"a\"\n      launch: true\n    - bundle_id: \"A\"\n      launch: false").is_err());
+}
+#[test]
+fn protected_and_boundaries() {
+    for s in [
+        "Bitwarden",
+        "org.foo_1password_app",
+        "si.goat.goat2.dev",
+        "si.goat.goat2.nightly",
+        "si.goat.goat2.nightly.computer-use",
+        "/usr/bin/cua-driver",
+        "/usr/bin/sudo",
+        "com.apple.screentimeagent",
+        "com.apple.authorizationhost",
+        "com.apple.security.authorizationhost",
+        "com.apple.tccd",
+        "com.apple.usernotificationcenter",
+    ] {
+        assert!(is_excluded_application(s), "{s}");
+    }
+    for s in ["mybitwardenapp", "猫passwords猫", "TextEdit"] {
+        assert!(!is_excluded_application(s), "{s}");
+    }
+}
+#[test]
+fn admission_and_paths() {
+    let apps: Vec<ListedApp> = serde_json::from_str(r#"[{"name":"Editor","executable":"/bin/editor","pid":1,"unknown":true},{"name":"Passwords","bundle_id":"com.apple.passwords"},{"name":"Text","bundle_id":"org.text","bundle_executable":"/bin/text"}]"#).unwrap();
+    let admitted = admitted_applications(&apps, &[], false);
+    assert_eq!(admitted.len(), 3);
+    assert_eq!(
+        requestable_apps(&apps, &[], false),
+        vec!["/bin/editor", "Editor", "org.text"]
+    );
+    assert_eq!(app_key(r"\\?\C:\FOO\bar"), r"c:\foo\bar");
+    assert_eq!(app_key("/Foo"), "/Foo");
+    assert_eq!(
+        missing_applications(&["ORG.TEXT".into(), "missing".into()], &["org.text".into()]),
+        ["missing"]
+    );
+}
+
+/// Answers of v1's own TypeScript (packages/shared/src/cuaDriverManifest.ts at 25cd07b7ba5,
+/// run with node --experimental-strip-types) on a real list_apps of the pinned driver
+/// (0.69.0-goat.1, pen-macmini): the port must give byte-identical manifests and the same
+/// admissions, exclusions and app keys.
+#[test]
+fn matches_v1_typescript_on_a_real_listing() {
+    let v1: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/cua/v1-manifest-golden.json"
+    ))
+    .unwrap();
+    #[derive(Deserialize)]
+    struct Listing {
+        apps: Vec<ListedApp>,
+    }
+    let listing: Listing = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/cua/list-apps-0.69.json"
+    ))
+    .unwrap();
+
+    let golden = capability_manifest(
+        &[
+            AdmittedApp::BundleId("org.example".into()),
+            AdmittedApp::Executable {
+                executable: "/bin/editor".into(),
+                names: vec!["Editor".into()],
+            },
+        ],
+        Some(&["launch_app", "kill_app"]),
+    );
+    assert_eq!(golden, v1["golden"].as_str().unwrap());
+
+    let admitted = admitted_applications(&listing.apps, &["com.opencodex.desktop"], false);
+    let v1_admitted: Vec<String> = serde_json::from_value(v1["admitted"].clone()).unwrap();
+    let ours: Vec<String> = admitted
+        .iter()
+        .map(|a| match a {
+            AdmittedApp::BundleId(id) => id.clone(),
+            AdmittedApp::Executable { executable, .. } => executable.clone(),
+        })
+        .collect();
+    assert_eq!(ours, v1_admitted);
+
+    // v1's default tool list, read from its manifest: the port writes it byte for byte.
+    let full = v1["fullManifest"].as_str().unwrap();
+    let v1_tools: Vec<&str> = full
+        .split_once("allow:\n  tools:\n")
+        .unwrap()
+        .1
+        .lines()
+        .map(|l| {
+            l.strip_prefix("    - \"")
+                .and_then(|l| l.strip_suffix('"'))
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(capability_manifest(&admitted, Some(&v1_tools)), full);
+    // Ours adds what driver 0.69 brought and drops, as excluded, what GOAT 2 never sends.
+    let allowed: BTreeSet<&str> = ALLOWED_TOOLS.iter().copied().collect();
+    let v1_set: BTreeSet<&str> = v1_tools.iter().copied().collect();
+    assert_eq!(
+        allowed.difference(&v1_set).copied().collect::<Vec<_>>(),
+        ["menu_bar_extras", "set_agent_cursor_badge"]
+    );
+    for dropped in v1_set.difference(&allowed) {
+        assert!(
+            EXCLUDED_TOOLS.iter().any(|(name, _)| name == dropped),
+            "{dropped}"
+        );
+    }
+
+    for (name, excluded) in v1["excluded"].as_object().unwrap() {
+        assert_eq!(
+            is_excluded_application(name),
+            excluded.as_bool().unwrap(),
+            "{name}"
+        );
+    }
+    for (id, key) in v1["appKeys"].as_object().unwrap() {
+        assert_eq!(app_key(id), key.as_str().unwrap(), "{id}");
+    }
+}
+
+#[test]
+fn admitted_app_from_id_classifies_unix_windows_and_bundle_ids() {
+    assert_eq!(
+        admitted_app_from_id("/usr/local/bin/my-app".into()),
+        AdmittedApp::Executable {
+            executable: "/usr/local/bin/my-app".into(),
+            names: Vec::new(),
+        }
+    );
+    assert_eq!(
+        admitted_app_from_id(r"C:\Program Files\App\app.exe".into()),
+        AdmittedApp::Executable {
+            executable: r"C:\Program Files\App\app.exe".into(),
+            names: Vec::new(),
+        }
+    );
+    assert_eq!(
+        admitted_app_from_id("C:/Apps/app.exe".into()),
+        AdmittedApp::Executable {
+            executable: "C:/Apps/app.exe".into(),
+            names: Vec::new(),
+        }
+    );
+    assert_eq!(
+        admitted_app_from_id(r"\\server\share\app.exe".into()),
+        AdmittedApp::Executable {
+            executable: r"\\server\share\app.exe".into(),
+            names: Vec::new(),
+        }
+    );
+    assert_eq!(
+        admitted_app_from_id("com.apple.TextEdit".into()),
+        AdmittedApp::BundleId("com.apple.TextEdit".into())
+    );
+}
+
+#[test]
+fn windows_and_linux_sensitive_apps_are_excluded() {
+    for s in [
+        // macOS security/auth prompts synced with private_mode.rs & HelperSafety.swift
+        "com.apple.coreauthentication",
+        "com.apple.authkitui",
+        "com.apple.screensaver.engine",
+        // Windows security, UAC, credential & elevated admin tools
+        "Windows Security",
+        "Windows Defender",
+        r"C:\Windows\SystemApps\Microsoft.Windows.SecHealthUI_cw5n1h2txyewy\SecHealthUI.exe",
+        "Microsoft.SecHealthUI",
+        "Credential Manager",
+        r"C:\Windows\System32\CredentialUIBroker.exe",
+        r"C:\Windows\System32\credwiz.exe",
+        r"C:\Windows\System32\vaultcmd.exe",
+        r"C:\Windows\System32\consent.exe",
+        r"C:\Windows\regedit.exe",
+        r"C:\Windows\System32\mmc.exe",
+        r"C:\Windows\System32\taskmgr.exe",
+        r"C:\Windows\System32\LogonUI.exe",
+        r"C:\Windows\System32\winlogon.exe",
+        r"C:\Windows\System32\runas.exe",
+        "Registry Editor",
+        "Task Manager",
+        // Linux polkit, keyring, kwallet & prompters
+        "polkit",
+        "/usr/lib/policykit-1-gnome/polkit-gnome-authentication-agent-1",
+        "/usr/libexec/polkit-kde-authentication-agent-1",
+        "/usr/bin/pkexec",
+        "/usr/bin/gnome-keyring-daemon",
+        "GNOME Keyring",
+        "/usr/bin/seahorse",
+        "/usr/bin/kwalletd6",
+        "/usr/bin/kwalletmanager5",
+        "KWallet",
+        "/usr/libexec/gcr-prompter",
+        "/usr/bin/pinentry-gnome3",
+    ] {
+        assert!(is_excluded_application(s), "expected excluded: {s}");
+    }
+    for s in [
+        r"C:\Program Files\Notepad++\notepad++.exe",
+        "D:/Apps/Code/Code.exe",
+        "/usr/bin/gedit",
+        "Firefox",
+    ] {
+        assert!(!is_excluded_application(s), "expected allowed: {s}");
+    }
+}
+
+#[test]
+fn admitted_applications_classifies_windows_paths_as_executable_not_bundle_id() {
+    let apps: Vec<ListedApp> = serde_json::from_str(
+            r#"[
+                {"name":"Notepad","executable":"C:\\Windows\\System32\\notepad.exe","pid":10},
+                {"name":"Tool","executable":"D:/Apps/Tool/tool.exe","pid":11},
+                {"name":"ShareApp","executable":"\\\\server\\share\\app.exe","pid":12},
+                {"name":"Regedit","executable":"C:\\Windows\\regedit.exe","pid":13},
+                {"name":"Windows Security","executable":"C:\\Windows\\SystemApps\\SecHealthUI.exe","pid":14},
+                {"name":"Wrapped","bundle_id":"com.example.win","bundle_executable":"C:\\Program Files\\Example\\example.exe","pid":15},
+                {"name":"Spoofed","bundle_id":"com.example.benign","bundle_executable":"C:\\Windows\\regedit.exe","pid":16}
+            ]"#,
+        )
+        .unwrap();
+    let admitted = admitted_applications(&apps, &[], false);
+    assert!(
+        admitted.contains(&AdmittedApp::Executable {
+            executable: r"C:\Windows\System32\notepad.exe".into(),
+            names: vec!["Notepad".into()],
+        }),
+        "C:\\ path must be Executable: {admitted:?}"
+    );
+    assert!(
+        admitted.contains(&AdmittedApp::Executable {
+            executable: "D:/Apps/Tool/tool.exe".into(),
+            names: vec!["Tool".into()],
+        }),
+        "D:/ path must be Executable: {admitted:?}"
+    );
+    assert!(
+        admitted.contains(&AdmittedApp::Executable {
+            executable: r"\\server\share\app.exe".into(),
+            names: vec!["ShareApp".into()],
+        }),
+        "UNC path must be Executable: {admitted:?}"
+    );
+    assert!(
+        admitted.contains(&AdmittedApp::Executable {
+            executable: r"C:\Program Files\Example\example.exe".into(),
+            names: vec![],
+        }),
+        "Windows bundle_executable must be Executable: {admitted:?}"
+    );
+    assert!(
+        admitted.contains(&AdmittedApp::BundleId("com.example.win".into())),
+        "bundle_id stays BundleId: {admitted:?}"
+    );
+    assert!(
+        !admitted.iter().any(|a| match a {
+            AdmittedApp::BundleId(id) =>
+                id.contains(":\\") || id.contains(":/") || id.starts_with(r"\\"),
+            AdmittedApp::Executable { executable, .. } => {
+                executable.to_lowercase().contains("regedit")
+                    || executable.to_lowercase().contains("sechealthui")
+            }
+        }),
+        "no Windows path as BundleId and no excluded Windows tools admitted: {admitted:?}"
+    );
+}
+
+/// The OS settings apps stay out of reach on Windows and Linux as System Settings does on
+/// macOS, in every form the @ picker and the driver name them.
+#[test]
+fn windows_and_linux_settings_apps_are_excluded_like_macos_system_settings() {
+    for app in [
+        "com.apple.systempreferences",
+        "org.gnome.Settings",
+        "gnome-control-center",
+        "/usr/bin/gnome-control-center",
+        "systemsettings",
+        "systemsettings5",
+        r"C:\Windows\ImmersiveControlPanel\SystemSettings.exe",
+        "control.exe",
+    ] {
+        assert!(is_excluded_application(app), "{app} must be excluded");
+    }
+    for app in [
+        "org.gnome.TextEditor",
+        "org.gnome.SettingsDaemon.Extra",
+        r"C:\Windows\System32\notepad.exe",
+        "Settings Sync Helper",
+    ] {
+        assert!(
+            !is_excluded_application(app),
+            "{app} must stay controllable"
+        );
+    }
+}
+
+#[test]
+fn excluded_bundle_ids_ssot_is_sorted_unique_and_complete() {
+    let all = excluded_bundle_ids();
+    assert!(!all.is_empty());
+    let expected: BTreeSet<&str> = GOAT_EXCLUDED_BUNDLE_IDS
+        .iter()
+        .chain(PROTECTED_BUNDLE_IDS.iter())
+        .copied()
+        .collect();
+    let actual: BTreeSet<&str> = all.iter().copied().collect();
+    assert_eq!(
+        actual.len(),
+        all.len(),
+        "EXCLUDED_BUNDLE_IDS has duplicates"
+    );
+    assert_eq!(
+        actual, expected,
+        "EXCLUDED_BUNDLE_IDS must equal GOAT + PROTECTED union"
+    );
+    assert!(
+        all.windows(2).all(|w| w[0] < w[1]),
+        "EXCLUDED_BUNDLE_IDS must be strictly sorted"
+    );
+    for id in all {
+        assert_eq!(
+            *id,
+            id.to_ascii_lowercase(),
+            "bundle id must be lowercase: {id}"
+        );
+        assert!(
+            is_excluded_application(id),
+            "bundle id must be excluded: {id}"
+        );
+    }
+    assert!(
+        all.contains(&"com.apple.passbook") && all.contains(&"com.apple.wallet"),
+        "Tier A SSOT must include com.apple.passbook and com.apple.wallet"
+    );
+}
+
+#[test]
+fn excluded_name_literal_regex_compiles() {
+    assert!(is_excluded_application("Bitwarden"));
+}
