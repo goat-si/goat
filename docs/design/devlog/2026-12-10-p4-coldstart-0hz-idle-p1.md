@@ -46,3 +46,42 @@ Read at `5dbfa52bff`, against the lane brief:
 
 ## Verification
 
+
+Red first (each failed on the code before its fix, then passed):
+
+- `cliShim.test.ts` "reads a regular-file shim's version without blocking the event loop" and "reads the
+  running-service guard after the background version reads": both fail on the base `cliShim.ts` (the sync returns
+  only after the probe's 2 s timeouts, and a guard read before the reads lets the link move); pass on the branch.
+  First version of the first test (fixed sleep) failed on the base with the event loop held for 725 ms.
+- "gives the version probe a closed stdin": fails on `ac4bf0b6ab` (the review P2: `execFile` left stdin open, the
+  probe timed out), passes after.
+- `cargo test -p goat2-host-kit --lib -- gated_interval`: 2 passed (paused clock: 0 wake-ups in an idle minute, one
+  per period while busy, parked again after at most one tick, a wake sent before the park kept, a stray wake never
+  ticks).
+
+Gates on this Mac (macOS, head `159fa501ed`; Rust unchanged since `ac4bf0b6ab`):
+
+- `RUST_TEST_THREADS=4 cargo test -p goat2-host-core --lib -- bot::waits bot::alerts memory sample`: 101 passed.
+- `cargo test -p goat2-host --test memory_sampler_perf --test memory_budget --test bot_runtime --test serve_first
+  --test admission`: 24 + 102 + 1 + 2 + 2 passed.
+- `cargo clippy --workspace --all-targets --locked -- -D warnings` exit 0 (on `ac4bf0b6ab`); `cargo fmt --all --check`.
+- `pnpm --dir apps/desktop test`: 1433 tests, 1427 pass, 0 fail, 6 skipped. `pnpm -r typecheck` exit 0.
+- `pnpm check:ratchets` exit 0 (host-core-src-lines 151435 / 159252, +40); `node scripts/check-discipline.ts
+  origin/goat2 HEAD` 0 findings; `python3 scripts/v1-lift.py --check` 0 problems.
+
+NOT RUN: the full `goat2-host-core` and `goat2-host` suites; Linux and Windows runs; a packaged app start or an
+ademark idle-wakeup measurement of a running host (the 0 Hz claim rests on the paused-clock tests and on the busy
+predicates read above).
+
+## Review (one round, read-only)
+
+Codex `gpt-6.1-terra` xhigh on `ac4bf0b6ab`: PASS-with-P2, no P0/P1. Both P2s fixed with tests (above): the
+service-host guard is read after the version reads (`runningServiceHost` may be a function, main.ts passes one), and
+the probe child's stdin is closed. Noted, kept: the waits poller's first poll after start or a new wait now comes one
+period (5 s) later instead of at once; due times are already 5 s granular. The reviewer found no GOAT 1 counterpart for
+these loops or the shim sync in `packages/v1`.
+
+## Active Branches/SHAs
+| Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
+|---|---|---|---|
+| `goat2_p4-coldstart-0hz-idle` | Lane P-1 | this slice | see PR |
