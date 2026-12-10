@@ -292,10 +292,10 @@ mod tests {
     #[test]
     fn completion_and_turn_end_flush_what_is_held() {
         let mut stage = DeltaStage::new(&[]);
-        stage.apply(delta("key Bearer ab"));
+        assert_eq!(texts(&stage.apply(delta("key Bearer ab"))), ["key "]);
         let out = stage
             .apply(json!({ "type": "item_completed", "turnId": "t", "item": { "id": "t:m" } }));
-        assert_eq!(texts(&out), ["key Bearer ab"]);
+        assert_eq!(texts(&out), ["Bearer ab"]);
         assert_eq!(
             out.last().and_then(|e| e["type"].as_str()),
             Some("item_completed")
