@@ -10,7 +10,7 @@ export const GOAT2_SOURCE_REPO = "goat-si/goat";
 export const GOAT2_APPLE_TEAM_ID = "U9ATA49N28";
 export const DEFAULT_ED25519_SIGNING_KEY_ENV = "GOAT2_RELEASE_ED25519_PRIVATE_KEY";
 export { LINUX_MAX_GLIBC_VERSION, LINUX_MAX_GLIBC_VERSION_STRING, LINUX_MAX_GLIBCXX_VERSION, LINUX_MAX_GLIBCXX_VERSION_STRING, LINUX_MAX_CXXABI_VERSION, LINUX_MAX_CXXABI_VERSION_STRING, MACOS_MAX_MINOS_VERSION, MACOS_MAX_MINOS_VERSION_STRING, MACOS_SERVER_NODE_MAX_MINOS_VERSION, MACOS_SERVER_NODE_MAX_MINOS_VERSION_STRING, WINDOWS_RUST_FORBIDDEN_HARD_IMPORTS, WINDOWS_ORT_FORBIDDEN_HARD_IMPORTS } from "./verify-abi-floor.ts";
-export { GOAT2_LINUX_CUA_ENTRIES, GOAT2_WINDOWS_CUA_ENTRIES, parseIncludeLinuxCuaEnv, serverCuaDriverBinaries, serverCuaDriverEntries, serverHcRelPath, serverNodeRelPath, serverOrtRelPath, SPEECH_ENGINE_DIR, speechEngineEntries, speechEngineForTarget, speechEngineLibrary, type CuaDriverBundleOptions } from "./server-archive-layout.ts";
+export { GOAT2_LINUX_CUA_ENTRIES, GOAT2_WINDOWS_CUA_ENTRIES, parseIncludeLinuxCuaEnv, serverCuaDriverBinaries, serverCuaDriverEntries, serverHcRelPath, serverNodeRelPath, serverOrtRelPath, SPEECH_ENGINE_DIR, speechEngineEntries, speechEngineForTarget, speechEngineLibrary, LEGACY_SPEECH_HELPER_ENTRIES, legacyUpdateCompatEntries, type CuaDriverBundleOptions } from "./server-archive-layout.ts";
 import { serverCuaDriverEntries, serverNodeRelPath, serverOrtRelPath, speechEngineEntries, type CuaDriverBundleOptions } from "./server-archive-layout.ts";
 
 export const GOAT2_CLI_BINARIES = [

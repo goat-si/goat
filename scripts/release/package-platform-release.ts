@@ -212,6 +212,19 @@ async function copySpeechEngineDeploy(srcDir: string, destDir: string, platform:
   await copyLinkFreeHelperTree(srcDir, destDir, srcDir, rt.SPEECH_ENGINE_DIR);
 }
 
+/** Writes the retired speech helper stand-ins (rt.LEGACY_SPEECH_HELPER_ENTRIES) into a server archive stage. */
+export async function writeLegacySpeechHelperStandIns(stageDir: string): Promise<void> {
+  const root = join(stageDir, "speech-helper");
+  await mkdir(join(root, "dist"), { recursive: true });
+  await mkdir(join(root, "node_modules"), { recursive: true });
+  await writeFile(join(root, "package.json"), '{ "name": "@goat2/speech-helper-retired", "private": true }\n');
+  await writeFile(
+    join(root, "dist", "main.js"),
+    "// Retired: speech runs in goat2-host --speech-worker. This file only lets hosts from before that accept this update.\n" +
+      "process.stderr.write('the speech helper is retired; this host uses goat2-host --speech-worker\\n');\nprocess.exit(1);\n",
+  );
+}
+
 export {
   buildWindowsNsisScript,
   collectWindowsUninstallInventory,
@@ -338,6 +351,7 @@ async function stageServerPieces(
   if (rt.speechEngineForTarget(options.platform, options.arch)) {
     await copySpeechEngineDeploy(join(options.repoRoot, "build", "speech-engine-deploy"), join(stageDir, rt.SPEECH_ENGINE_DIR), options.platform);
   }
+  if (rt.legacyUpdateCompatEntries(options.platform, options.arch).length > 0) await writeLegacySpeechHelperStandIns(stageDir);
   const runtimeDir = resolve(options.serverRuntimeDir);
   if (!(await pathExists(runtimeDir))) throw new Error(`Missing --server-runtime-dir: ${runtimeDir}`);
   await copyLinkFreeHelperTree(join(runtimeDir, "node"), join(stageDir, "node"), runtimeDir, "server runtime node");

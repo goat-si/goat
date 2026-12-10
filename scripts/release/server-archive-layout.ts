@@ -101,3 +101,17 @@ export function speechEngineEntries(platform: ReleasePlatform, arch: CrossArch):
     ? [SPEECH_ENGINE_DIR + "/contract.json", SPEECH_ENGINE_DIR + "/" + speechEngineLibrary(platform)]
     : [];
 }
+
+/**
+ * Stand-ins for the retired Node speech helper that every server archive still carries (with the speech engine). Hosts
+ * from before the speech worker check a new archive with their own updater before running it, and that updater
+ * requires these three entries (crates/goat2-host-service/src/update/server_archive.rs required_entries at c4a7d510bcb);
+ * without them every such install refuses the update. New hosts and installers do not require them; the release
+ * verifier does, so they cannot be dropped by accident. Remove once no supported host predates the speech worker.
+ */
+export const LEGACY_SPEECH_HELPER_ENTRIES = ["speech-helper/package.json", "speech-helper/dist/main.js", "speech-helper/node_modules/"] as const;
+
+/** The legacy stand-ins a target's server archive carries (the same targets that once required the helper). */
+export function legacyUpdateCompatEntries(platform: ReleasePlatform, arch: CrossArch): readonly string[] {
+  return speechEngineForTarget(platform, arch) ? LEGACY_SPEECH_HELPER_ENTRIES : [];
+}

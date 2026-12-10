@@ -4,7 +4,7 @@ import { generateKeyPairSync } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
-  GOAT2_CLI_BINARIES, GOAT2_PEN_BINARY, GOAT2_SERVER_HELPERS, requiredServerArchiveEntries,
+  GOAT2_CLI_BINARIES, GOAT2_PEN_BINARY, GOAT2_SERVER_HELPERS, legacyUpdateCompatEntries, requiredServerArchiveEntries,
   type CrossArch, type ReleasePlatform,
 } from "./release-types.ts";
 import { buildMinimalElfBuffer, buildMinimalPeBuffer } from "./verify-binary-format.ts";
@@ -112,7 +112,7 @@ export async function seedServerPieces(
   omit: readonly string[] = [],
 ): Promise<void> {
   const seeded = new Set(["LICENSE", "NOTICE", "runtime-manifest.json", ...GOAT2_CLI_BINARIES.flatMap((b) => [b, `${b}.exe`])]);
-  for (const rel of requiredServerArchiveEntries(platform, arch)) {
+  for (const rel of [...requiredServerArchiveEntries(platform, arch), ...legacyUpdateCompatEntries(platform, arch)]) {
     if (seeded.has(rel) || omit.includes(rel)) continue;
     if (rel.endsWith("/")) {
       await mkdir(join(rootDir, rel), { recursive: true });

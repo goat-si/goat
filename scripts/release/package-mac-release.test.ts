@@ -98,6 +98,12 @@ async function createFakeAppAndRepo(baseDir: string): Promise<{ appPath: string;
   return { appPath, repoRoot, serverRuntimeDir };
 }
 
+/** What the updater of a host from before the speech worker requires of an update archive, checked by that host before it
+ * runs anything new (scripts/install-goat2-server.sh linux_server_pieces / darwin_server_pieces at c4a7d510bcb, which
+ * crates/goat2-host-service/src/update/server_archive.rs required_entries mirrors). */
+const PRE_SPEECH_WORKER_UPDATER_LINUX = "goat2-host goat2 goat2-acp-mcp-bridge goat2-screen-cell goat2-pen libonnxruntime.so LICENSE NOTICE runtime-manifest.json release-public-key.pem node/bin/node node/LICENSE engine-helper/package.json engine-helper/dist/main.js engine-helper/node_modules/ forge-helper/package.json forge-helper/dist/main.js forge-helper/node_modules/ browser-helper/package.json browser-helper/dist/main.js browser-helper/node_modules/ hc herdr-core/LICENSE herdr-core/THIRD-PARTY-NOTICES speech-helper/package.json speech-helper/dist/main.js speech-helper/node_modules/".split(" ");
+const PRE_SPEECH_WORKER_UPDATER_DARWIN = "goat2-host goat2 goat2-acp-mcp-bridge goat2-screen-cell goat2-pen LICENSE NOTICE runtime-manifest.json release-public-key.pem node/bin/node node/LICENSE engine-helper/package.json engine-helper/dist/main.js engine-helper/node_modules/ forge-helper/package.json forge-helper/dist/main.js forge-helper/node_modules/ browser-helper/package.json browser-helper/dist/main.js browser-helper/node_modules/ hc herdr-core/LICENSE herdr-core/THIRD-PARTY-NOTICES speech-helper/package.json speech-helper/dist/main.js speech-helper/node_modules/".split(" ");
+
 describe("release-types", () => {
   it("parses valid stable, nightly, and dryrun tags", () => {
     assert.deepEqual(parseReleaseTag("goat2-v0.1.0"), {
@@ -350,6 +356,9 @@ describe("packageMacRelease", () => {
       for (const rel of requiredServerArchiveEntries("darwin", "arm64")) {
         assert.ok(capturedMacServerFiles.includes(rel), `macOS server archive lacks ${rel}`);
       }
+      for (const rel of PRE_SPEECH_WORKER_UPDATER_DARWIN) {
+        assert.ok(capturedMacServerFiles.includes(rel), `a host from before the speech worker refuses this update: it lacks ${rel}`);
+      }
       assert.deepEqual(capturedMacServerFiles.filter((e) => e.endsWith("@")), [], "macOS server archive holds no symlinks");
       assert.ok(
         calls.some((c) => c.program === "codesign" && c.args.includes("--entitlements") && c.args.some((a) => a.endsWith("node/bin/node"))),
@@ -566,6 +575,9 @@ describe("packagePlatformRelease", () => {
       assert.equal(res.desktopPackagePath, null);
       for (const rel of requiredServerArchiveEntries("linux", "x64")) {
         assert.ok(staged.includes(rel), `server archive lacks ${rel}: ${staged.join(", ")}`);
+      }
+      for (const rel of PRE_SPEECH_WORKER_UPDATER_LINUX) {
+        assert.ok(staged.includes(rel), `a host from before the speech worker refuses this update: it lacks ${rel}`);
       }
       assert.deepEqual(staged.filter((e) => e.endsWith("@")), [], "the server archive holds no symlinks");
 

@@ -8,7 +8,7 @@ import { chmod, copyFile, lstat, mkdir, mkdtemp, readdir, rm, stat, symlink, wri
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { copyLinkFreeHelperTree } from "./package-platform-release.ts";
+import { copyLinkFreeHelperTree, writeLegacySpeechHelperStandIns } from "./package-platform-release.ts";
 import {
   GOAT2_APPLE_TEAM_ID,
   GOAT2_CLI_BINARIES,
@@ -379,6 +379,8 @@ export async function buildCliArchive(
       join(resourcesDir, "bin"),
       SPEECH_ENGINE_DIR,
     );
+    // Hosts from before the speech worker accept this archive only with the retired helper's three entries.
+    await writeLegacySpeechHelperStandIns(stageDir);
 
     if (options.serverRuntimeDir === undefined) {
       throw new Error("macOS server archive requires --server-runtime-dir (for pinned darwin-arm64 Node).");

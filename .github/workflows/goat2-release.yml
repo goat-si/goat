@@ -1083,7 +1083,9 @@ jobs:
           GOAT2_HELPER_NODE_LINKER=hoisted bash scripts/stage-forge-helper.sh build/forge-helper-deploy
           if [[ "$PLATFORM" != windows || "$ARCH" != arm64 ]]; then
             # The native speech engine beside goat2-host (goat2-host --speech-worker); probed later in the installed app.
-            bash scripts/stage-speech-engine.sh build/speech-engine-deploy
+            speech_host="target/${RUST_TARGET}/release/goat2-host"
+            [[ "$PLATFORM" != windows ]] || speech_host="${speech_host}.exe"
+            bash scripts/stage-speech-engine.sh build/speech-engine-deploy "$speech_host"
           fi
           GOAT2_HELPER_NODE_LINKER=hoisted bash scripts/stage-browser-helper.sh build/browser-helper-deploy
 
