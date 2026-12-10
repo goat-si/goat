@@ -48,8 +48,9 @@ export function useComposerAttachmentUploads({ threadId, machine = null, draftKe
   const client = useClient();
   const connected = useHostSelector((snapshot) => snapshot.connection === "open", Object.is);
   const allowed = useSyncExternalStore(subscribeAttachmentUploadAvailability, () => attachmentUploadAvailable(client), () => true);
-  // The client's upload address and the upload module store change outside React: read them on every render.
-  const transport = useRenderPhase(() => client.uploadHttpBase !== null);
+  // The client's upload address follows its transport: subscribed to the client, so a transport swap re-renders.
+  const readTransport = () => client.uploadHttpBase !== null;
+  const transport = useSyncExternalStore(client.subscribe, readTransport, readTransport);
   const available = connected && transport && allowed;
   // The draft's entries live in a module store, not in this component: unmounting the composer (another screen opened)
   // keeps the files, their previews and their uploads; only remove and send let them go (#4259).
