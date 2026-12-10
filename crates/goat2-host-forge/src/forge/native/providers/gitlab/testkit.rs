@@ -459,7 +459,13 @@ pub(crate) async fn run_with(name: &str, glab: Glab) -> Result<(), String> {
     problems.extend(server.finish());
     match (&fixture.result, &fixture.error, actual) {
         (Some(expected), _, Ok(mut actual)) => {
-            let expected = fill(expected, &server.origin, &server.host);
+            let mut expected = fill(expected, &server.origin, &server.host);
+            // The helper answered every provider's status; the native backend answers GitLab's.
+            if fixture.method == "forge.providers"
+                && let Value::Array(entries) = &mut expected
+            {
+                entries.retain(|entry| entry["kind"] == "gitlab");
+            }
             normalize(&mut actual, &expected);
             if actual.to_string().contains(TOKEN) {
                 problems.push("the answer contains the token".into());
