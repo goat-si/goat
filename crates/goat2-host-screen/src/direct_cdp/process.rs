@@ -7,7 +7,7 @@
 //! transport (no listening port at all) needs fds 3/4 set up without a `pre_exec` hook (the
 //! production-pre-exec ratchet: on macOS a hook forces fork) and is a follow-up through
 //! `posix_spawn` file actions under the spawn lock. [BrowserProcess] kills the process group
-//! (Unix) or job (Windows) on shutdown and on drop.
+//! (Unix) or closes its kill-on-close job (Windows) on shutdown and on drop.
 
 use super::transport::{CdpConnection, CdpError, CdpEvents};
 use std::path::{Path, PathBuf};
@@ -61,6 +61,9 @@ pub(crate) fn launch_args(spec: &LaunchSpec, profile_dir: &Path) -> Vec<std::ffi
         "--headless".into(),
         "--no-first-run".into(),
         "--no-default-browser-check".into(),
+        // Playwright's default (so the helper's browser has it): no crash handler process, which
+        // would also hold files in the profile folder and upload dumps of agent pages.
+        "--disable-breakpad".into(),
         "--disable-background-networking".into(),
         "--disable-component-update".into(),
         "--disable-default-apps".into(),
@@ -120,10 +123,22 @@ pub(crate) fn resolve_browser(
 /// A running browser. Dropping it kills the whole process tree and removes the profile folder.
 pub(crate) struct BrowserProcess {
     child: Child,
-    _tree: goat2_engine_api::spawn_guard::ProcessTree,
+    tree: goat2_engine_api::spawn_guard::ProcessTree,
     pid: Option<u32>,
     reaped: bool,
     profile_dir: PathBuf,
+}
+
+/// How long a profile folder removal is retried after the kill (async shutdown and drop thread).
+const PROFILE_REMOVAL_BUDGET: Duration = Duration::from_secs(10);
+const PROFILE_REMOVAL_TICK: Duration = Duration::from_millis(50);
+
+/// Whether `dir` is gone (removed now or already absent).
+fn remove_profile_dir_once(dir: &Path) -> bool {
+    match std::fs::remove_dir_all(dir) {
+        Ok(()) => true,
+        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+    }
 }
 
 impl std::fmt::Debug for BrowserProcess {
@@ -137,12 +152,14 @@ impl std::fmt::Debug for BrowserProcess {
 fn new_profile_dir() -> std::io::Result<PathBuf> {
     use rand::RngCore;
     let dir = std::env::temp_dir().join(format!("goat2-cdp-{:016x}", rand::rng().next_u64()));
-    let mut builder = std::fs::DirBuilder::new();
+    let builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
-    {
+    let builder = {
         use std::os::unix::fs::DirBuilderExt;
+        let mut builder = builder;
         builder.mode(0o700);
-    }
+        builder
+    };
     builder.create(&dir)?;
     Ok(dir)
 }
@@ -183,7 +200,7 @@ impl BrowserProcess {
         let mut process = Self {
             pid: child.id(),
             child,
-            _tree: tree,
+            tree,
             reaped: false,
             profile_dir,
         };
@@ -216,7 +233,9 @@ impl BrowserProcess {
         self.pid
     }
 
-    /// Kills the whole tree now without waiting.
+    /// Kills the whole tree now without waiting: the process group on Unix; on Windows the
+    /// kill-on-close job, so renderer, GPU and utility processes end with the browser process
+    /// (`start_kill` alone ends only the browser process).
     pub(crate) fn kill_now(&mut self) {
         #[cfg(unix)]
         if !self.reaped
@@ -228,13 +247,15 @@ impl BrowserProcess {
                 libc::kill(-pgid, libc::SIGKILL);
             }
         }
-        let _ = self.child.start_kill();
+        self.tree.kill(&mut self.child);
         if let Ok(Some(_)) = self.child.try_wait() {
             self.reaped = true;
         }
     }
 
-    /// Kills the tree, reaps the browser (bounded) and removes the profile folder.
+    /// Kills the tree, reaps the browser (bounded) and removes the profile folder. Windows keeps
+    /// the files of a killed process locked until it has fully exited, so removal is retried
+    /// (bounded) instead of tried once.
     pub(crate) async fn shutdown(mut self) {
         self.kill_now();
         if !self.reaped
@@ -242,14 +263,37 @@ impl BrowserProcess {
         {
             self.reaped = true;
         }
-        let _ = tokio::fs::remove_dir_all(&self.profile_dir).await;
+        let dir = self.profile_dir.clone();
+        let removal_by = Instant::now() + PROFILE_REMOVAL_BUDGET;
+        loop {
+            let attempt = dir.clone();
+            let gone = tokio::task::spawn_blocking(move || remove_profile_dir_once(&attempt))
+                .await
+                .unwrap_or(false);
+            if gone || Instant::now() >= removal_by {
+                break;
+            }
+            tokio::time::sleep(PROFILE_REMOVAL_TICK).await;
+        }
     }
 }
 
 impl Drop for BrowserProcess {
     fn drop(&mut self) {
         self.kill_now();
-        let _ = std::fs::remove_dir_all(&self.profile_dir);
+        if remove_profile_dir_once(&self.profile_dir) {
+            return;
+        }
+        // Still locked by processes that are ending (Windows): retry off the async runtime.
+        let dir = std::mem::take(&mut self.profile_dir);
+        let _ = std::thread::Builder::new()
+            .name("goat2-cdp-profile-removal".to_owned())
+            .spawn(move || {
+                let removal_by = std::time::Instant::now() + PROFILE_REMOVAL_BUDGET;
+                while !remove_profile_dir_once(&dir) && std::time::Instant::now() < removal_by {
+                    std::thread::sleep(PROFILE_REMOVAL_TICK);
+                }
+            });
     }
 }
 
