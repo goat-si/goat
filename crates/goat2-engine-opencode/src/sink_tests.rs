@@ -21,12 +21,9 @@ fn base<'a>(id: &'a str, turn: &'a str) -> ItemBase<'a> {
 
 fn sink() -> (Arc<EventSink>, mpsc::UnboundedReceiver<EngineEvent>) {
     let redaction = HelperRedaction::from_server_password(Some("server-password-123"), None);
-    EventSink::with_clock(
-        ThreadId::new("t1"),
-        ProviderInstanceId::from("opencode"),
-        redaction,
-        || "2026-12-11T00:00:00.000Z".to_owned(),
-    )
+    EventSink::with_clock(ThreadId::new("t1"), redaction, || {
+        "2026-12-11T00:00:00.000Z".to_owned()
+    })
 }
 
 fn drain(rx: &mut mpsc::UnboundedReceiver<EngineEvent>) -> Vec<EngineEvent> {

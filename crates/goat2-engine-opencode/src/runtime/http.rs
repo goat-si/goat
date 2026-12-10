@@ -291,10 +291,6 @@ impl Http {
         Ok(self)
     }
 
-    pub(crate) fn base_url(&self) -> &Url {
-        &self.base
-    }
-
     /// `path` appended to the base URL's own path (a server mounted under a prefix keeps it).
     pub(crate) fn url(&self, path: &str, query: &[(String, String)]) -> Url {
         let mut url = self.base.clone();

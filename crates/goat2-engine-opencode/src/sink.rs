@@ -56,7 +56,6 @@ struct State {
 pub(crate) struct EventSink {
     tx: mpsc::UnboundedSender<EngineEvent>,
     thread_id: ThreadId,
-    instance_id: ProviderInstanceId,
     engine_ref: Mutex<String>,
     ordinal: AtomicU32,
     state: Mutex<State>,
@@ -81,16 +80,14 @@ impl EventSink {
     /// A sink for one session; events go to the returned receiver.
     pub(crate) fn new(
         thread_id: ThreadId,
-        instance_id: ProviderInstanceId,
         redaction: HelperRedaction,
     ) -> (Arc<Self>, mpsc::UnboundedReceiver<EngineEvent>) {
-        Self::with_clock(thread_id, instance_id, redaction, iso_now)
+        Self::with_clock(thread_id, redaction, iso_now)
     }
 
     /// [EventSink::new] with its own clock (tests pin [Sink::now]).
     pub(crate) fn with_clock(
         thread_id: ThreadId,
-        instance_id: ProviderInstanceId,
         redaction: HelperRedaction,
         clock: impl Fn() -> String + Send + Sync + 'static,
     ) -> (Arc<Self>, mpsc::UnboundedReceiver<EngineEvent>) {
@@ -99,7 +96,6 @@ impl EventSink {
         let sink = Self {
             tx,
             thread_id,
-            instance_id,
             engine_ref: Mutex::new(String::new()),
             ordinal: AtomicU32::new(0),
             state: Mutex::new(State {
@@ -169,6 +165,7 @@ impl EventSink {
     }
 
     /// The recent log lines (scrubbed), oldest first.
+    #[cfg(test)]
     pub(crate) fn recent_logs(&self) -> Vec<String> {
         self.logs
             .lock()
@@ -472,9 +469,7 @@ impl Sink for EventSink {
     fn log(&self, level: LogLevel, message: &str) {
         let level = match level {
             LogLevel::Debug => "debug",
-            LogLevel::Info => "info",
             LogLevel::Warn => "warn",
-            LogLevel::Error => "error",
         };
         let line = format!("{level}: {message}");
         self.remember(line);

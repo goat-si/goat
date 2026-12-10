@@ -1,7 +1,8 @@
 //! Live check against a real `opencode` on PATH (ignored by default; needs network for the turn).
 //!
 //! `cargo test -p goat2-engine-opencode --test live_opencode -- --ignored --nocapture` with
-//! `GOAT2_OPENCODE_LIVE_MODEL=<provider/model>` (a model the installed OpenCode can run). OpenCode
+//! `GOAT2_OPENCODE_LIVE_MODEL=<provider/model>` (a model the installed OpenCode can run) and, for
+//! another install (an OpenCode 2.x), `GOAT2_OPENCODE_LIVE_BINARY=<path>`. OpenCode
 //! keeps its data in scratch XDG folders the test makes and removes, never the person's own.
 
 use std::collections::BTreeMap;
@@ -29,7 +30,7 @@ fn scratch_launch(root: &std::path::Path) -> LaunchSpec {
         env.insert(name.to_owned(), path.to_string_lossy().into_owned());
     }
     LaunchSpec {
-        binary: None,
+        binary: std::env::var_os("GOAT2_OPENCODE_LIVE_BINARY").map(Into::into),
         args: Vec::new(),
         env,
     }

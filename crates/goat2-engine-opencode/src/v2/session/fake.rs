@@ -14,7 +14,7 @@ use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use goat2_contracts::{InputId, ModelSelection, ProviderInteractionMode, RuntimeMode};
-use goat2_engine_api::{EngineError, EngineInputKind, McpEndpoint};
+use goat2_engine_api::{EngineError, McpEndpoint};
 use serde_json::{Map, Value, json};
 use tokio::sync::mpsc;
 
@@ -747,7 +747,6 @@ pub(crate) fn input(id: &str, text: &str) -> Vec<Input> {
     vec![Input {
         input_id: InputId::new(id),
         text: text.into(),
-        kind: EngineInputKind::Prompt,
         attachments: Vec::new(),
     }]
 }

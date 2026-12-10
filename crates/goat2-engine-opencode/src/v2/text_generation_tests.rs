@@ -195,8 +195,6 @@ fn params(model: &str, timeout: Duration) -> TextParams {
         model: model.into(),
         reasoning_effort: None,
         prompt: "Title please".into(),
-        output_schema: json!({"type": "object"}),
-        cwd: PathBuf::from("/tmp"),
         timeout,
         launch: None,
         instance_id: "opencode".into(),

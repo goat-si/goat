@@ -22,8 +22,7 @@ use goat2_contracts::{
     RequestKind, RuntimeMode, ThreadId, ThreadTokenUsageSnapshot, TurnItemStatus,
 };
 use goat2_engine_api::{
-    EngineError, EngineInputKind, McpEndpoint, SessionSkills, SteerResult, SteerStatus,
-    TurnOutcome, TurnStartResult,
+    EngineError, McpEndpoint, SessionSkills, SteerResult, SteerStatus, TurnOutcome, TurnStartResult,
 };
 use serde_json::Value;
 use tokio::{sync::watch, task::JoinHandle};
@@ -415,7 +414,6 @@ fn input_id(id: &str, text: &str) -> Vec<Input> {
     vec![Input {
         input_id: InputId::new(id),
         text: text.into(),
-        kind: EngineInputKind::Prompt,
         attachments: Vec::new(),
     }]
 }

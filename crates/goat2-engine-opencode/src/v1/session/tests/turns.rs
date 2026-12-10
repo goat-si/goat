@@ -493,7 +493,6 @@ async fn resolved_and_unavailable_attachments_use_v1_prompt_parts() {
     let inputs = vec![Input {
         input_id: InputId::new("input"),
         text: "hold".into(),
-        kind: EngineInputKind::Prompt,
         attachments: vec![
             (
                 file("a", "notes.txt", "text/plain"),
@@ -727,7 +726,6 @@ async fn the_server_password_is_redacted_across_reasoning_deltas_by_the_core_sin
     let fake = Fake::start().await;
     let (sink, mut events) = EventSink::with_clock(
         ThreadId::new("admission-test"),
-        ProviderInstanceId::new("opencode"),
         HelperRedaction::from_server_password(None, None),
         || NOW.to_owned(),
     );

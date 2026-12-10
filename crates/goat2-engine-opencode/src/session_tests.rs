@@ -112,7 +112,6 @@ fn session(
     let script = Arc::new(Script::default());
     let (sink, rx) = EventSink::new(
         ThreadId::new("t1"),
-        ProviderInstanceId::from("opencode"),
         HelperRedaction::from_server_password(Some("hunter2-password"), None),
     );
     if inbox {
@@ -326,11 +325,7 @@ fn unknown_runtime_modes_run_as_approval_required() {
 
 #[test]
 fn the_sink_trait_object_is_usable_from_backends() {
-    let (sink, _rx) = EventSink::new(
-        ThreadId::new("t"),
-        ProviderInstanceId::from("opencode"),
-        HelperRedaction::default(),
-    );
+    let (sink, _rx) = EventSink::new(ThreadId::new("t"), HelperRedaction::default());
     let dynamic: Arc<dyn Sink> = sink;
-    dynamic.log(crate::seam::LogLevel::Info, "ok");
+    dynamic.log(crate::seam::LogLevel::Warn, "ok");
 }

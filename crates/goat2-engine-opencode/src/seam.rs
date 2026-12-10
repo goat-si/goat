@@ -63,8 +63,6 @@ impl std::fmt::Debug for ExternalServer {
 pub(crate) struct Input {
     pub input_id: InputId,
     pub text: String,
-    /// `/compact` style inputs keep their classification from goat2-engine-api.
-    pub kind: goat2_engine_api::EngineInputKind,
     pub attachments: Vec<(ChatAttachment, Option<PathBuf>)>,
 }
 
@@ -138,8 +136,6 @@ pub(crate) struct TextParams {
     pub model: String,
     pub reasoning_effort: Option<String>,
     pub prompt: String,
-    pub output_schema: Value,
-    pub cwd: PathBuf,
     pub timeout: std::time::Duration,
     pub launch: Option<LaunchSpec>,
     pub instance_id: String,
@@ -182,9 +178,7 @@ pub(crate) enum UsageReport {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LogLevel {
     Debug,
-    Info,
     Warn,
-    Error,
 }
 
 /// What a backend may do towards the host (the TS `EngineHost.emit` vocabulary, one method per

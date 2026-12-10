@@ -118,7 +118,6 @@ impl NativeSession {
                     .collect(),
                 input_id: input.input_id,
                 text: input.text,
-                kind: input.kind,
             })
             .collect()
     }

@@ -361,8 +361,6 @@ impl OpencodeFactory {
             model: request.model,
             reasoning_effort: request.reasoning_effort,
             prompt: request.prompt,
-            output_schema: request.output_schema,
-            cwd: request.cwd,
             timeout: request.timeout,
             launch: target.launch.clone(),
             instance_id: target.instance_id.as_str().to_owned(),
@@ -416,11 +414,7 @@ impl EngineFactory for OpencodeFactory {
             drop(gate.acquire().await.map_err(|_| refused())?);
         }
         let redaction = HelperRedaction::from_spec(&spec);
-        let (sink, events) = EventSink::new(
-            spec.thread_id.clone(),
-            instance_of(&spec),
-            redaction.clone(),
-        );
+        let (sink, events) = EventSink::new(spec.thread_id.clone(), redaction.clone());
         let params = self.start_params(&spec);
         let selected = Self::generation(
             params.launch.as_ref(),

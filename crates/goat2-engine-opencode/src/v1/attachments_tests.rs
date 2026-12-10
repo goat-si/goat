@@ -1,6 +1,5 @@
 use super::*;
 use goat2_contracts::{ChatAttachment, ChatAttachmentType, InputId};
-use goat2_engine_api::EngineInputKind;
 
 #[test]
 fn includes_text_and_available_supported_attachments() {
@@ -15,7 +14,6 @@ fn includes_text_and_available_supported_attachments() {
     let input = Input {
         input_id: InputId::from("i"),
         text: "hello".into(),
-        kind: EngineInputKind::Prompt,
         attachments: vec![(attachment, Some("/tmp/a b.txt".into()))],
     };
     let parts = prompt_parts(&[input], Some("system"));
@@ -42,7 +40,6 @@ fn rejects_relative_paths_and_oversized_native_files() {
     let input = Input {
         input_id: InputId::from("i"),
         text: String::new(),
-        kind: EngineInputKind::Prompt,
         attachments: vec![
             (attachment.clone(), Some("relative".into())),
             (attachment, Some("/tmp/a".into())),

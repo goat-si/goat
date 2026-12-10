@@ -7,7 +7,6 @@ use std::path::{Path, PathBuf};
 use super::prompt;
 use crate::seam::Input;
 use goat2_contracts::{ChatAttachment, ChatAttachmentType, InputId};
-use goat2_engine_api::EngineInputKind;
 use serde_json::{Value, json};
 
 fn attachment(
@@ -33,7 +32,6 @@ fn with(id: &str, text: &str, attachments: Vec<(ChatAttachment, Option<PathBuf>)
     Input {
         input_id: InputId::from(id),
         text: text.into(),
-        kind: EngineInputKind::Prompt,
         attachments,
     }
 }
@@ -227,7 +225,6 @@ async fn only_existing_local_images_become_native_files() {
     let input = Input {
         input_id: InputId::from("input"),
         text: "hello".into(),
-        kind: EngineInputKind::Prompt,
         attachments: vec![(
             ChatAttachment {
                 kind: ChatAttachmentType::Image,
@@ -263,7 +260,6 @@ async fn unresolved_path_is_described_without_a_native_file() {
     let input = Input {
         input_id: InputId::from("input"),
         text: String::new(),
-        kind: EngineInputKind::Prompt,
         attachments: vec![(
             ChatAttachment {
                 kind: ChatAttachmentType::File,

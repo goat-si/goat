@@ -5,7 +5,7 @@
 use std::time::Duration;
 
 use goat2_contracts::{ChatAttachment, ChatAttachmentType, InputId, RequestOutcome, RuntimeMode};
-use goat2_engine_api::{EngineInputKind, Instructions};
+use goat2_engine_api::Instructions;
 use serde_json::{Value, json};
 
 use super::fake::{Fake, input, instant, params, settings, settings_mode, tick, with_mcp};
@@ -655,7 +655,6 @@ async fn start_and_steer_send_only_existing_native_images_while_preserving_attac
         vec![Input {
             input_id: InputId::new(id),
             text: text.into(),
-            kind: EngineInputKind::Prompt,
             attachments: attachments.clone(),
         }]
     };

@@ -30,7 +30,7 @@ use tokio::{sync::watch, task::JoinHandle, time::Instant};
 
 use crate::{
     runtime::{
-        http::{Http, HttpError, Reply, Request},
+        http::{Http, Request},
         server::{self, ExternalHandle, OwnedLaunch, SharedServer},
         sse::{PumpedEvents, SseEvent},
     },
@@ -458,13 +458,18 @@ impl Runtime {
     }
 
     /// Whether a stream is open.
+    #[cfg(test)]
     pub(super) fn streaming(&self) -> bool {
         self.stream.is_some()
     }
 
     /// runtime.ts:284-293 `fetchServer`: an authenticated request to the server (redirects are
     /// refused), whatever its status.
-    pub(super) async fn fetch_server(&self, request: Request) -> Result<Reply, HttpError> {
+    #[cfg(test)]
+    pub(super) async fn fetch_server(
+        &self,
+        request: Request,
+    ) -> Result<crate::runtime::http::Reply, crate::runtime::http::HttpError> {
         self.http.send(request).await
     }
 
@@ -475,6 +480,7 @@ impl Runtime {
 
     /// The consumer stops reading (runtime.ts:383-385): the stream closes and no replacement may
     /// open afterwards.
+    #[cfg(test)]
     pub(super) fn stop_events(&mut self) {
         if self.stream.take().is_some() {
             self.reconnect_allowed = false;
@@ -531,6 +537,7 @@ impl Runtime {
     }
 
     /// [Runtime::next_parsed] without the parsed value.
+    #[cfg(test)]
     pub(super) async fn next(&mut self) -> Result<SseEvent, String> {
         self.next_parsed().await.map(|(event, _)| event)
     }
