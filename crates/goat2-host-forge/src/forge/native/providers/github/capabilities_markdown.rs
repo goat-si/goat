@@ -281,6 +281,7 @@ fn inline(mut text: &str, definitions: &std::collections::HashSet<String>) -> St
                 "emsp" => Some('\u{2003}'),
                 "thinsp" | "ThinSpace" => Some('\u{2009}'),
                 "hairsp" | "VeryThinSpace" => Some('\u{200a}'),
+                "MediumSpace" | "ThickSpace" => Some('\u{205f}'),
                 _ => None,
             });
             if let Some(decoded) = decoded {
