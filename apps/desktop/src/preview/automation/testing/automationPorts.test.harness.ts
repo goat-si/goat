@@ -24,11 +24,13 @@ export const state = (tabId: string, over: Partial<DesktopPreviewTabState> = {})
     ...over,
   }) as DesktopPreviewTabState;
 
-export function harness(openWaitMs = 1000, openCommitWaitMs = 5_000) {
+/** now: the ports' clock; partition: what guestPartition answers (left out: this build cannot tell). */
+export function harness(openWaitMs = 1000, openCommitWaitMs = 5_000, opts: { readonly now?: () => number; readonly partition?: string | null | (() => string | null) } = {}) {
   const tabs = new Map<string, DesktopPreviewTabState>();
   const listeners = new Set<(id: string, s: DesktopPreviewTabState) => void>();
   const calls: string[] = [];
   const opens: Array<{ threadKey: string; tabId: string; url: string }> = [];
+  const wakes: Array<{ threadKey: string; tabId: string }> = [];
   // One fake debugger session per tab: records sends, emits events and detaches on demand.
   const sent: Array<[string, string, Record<string, unknown>]> = [];
   const eventListeners = new Set<(method: string, params: unknown) => void>();
@@ -49,6 +51,7 @@ export function harness(openWaitMs = 1000, openCommitWaitMs = 5_000) {
     newTabId: () => `tab${++next}`,
     openWaitMs,
     openCommitWaitMs,
+    ...(opts.now ? { now: opts.now } : {}),
     renderer: {
       open: (request) => {
         if (rendererLate) return false;
@@ -59,6 +62,11 @@ export function harness(openWaitMs = 1000, openCommitWaitMs = 5_000) {
         if (rendererLate) return false;
         calls.push(`close ${tabId}`);
         remove(runtimeTabIdFor(threadKey, tabId) as string);
+      },
+      wake: ({ threadKey, tabId }) => {
+        if (rendererLate) return false;
+        wakes.push({ threadKey, tabId });
+        return true;
       },
     },
     tabs: {
@@ -86,6 +94,7 @@ export function harness(openWaitMs = 1000, openCommitWaitMs = 5_000) {
       },
       goBack: async (id) => void calls.push(`back ${id}`),
       goForward: async (id) => void calls.push(`forward ${id}`),
+      ...("partition" in opts ? { guestPartition: () => (typeof opts.partition === "function" ? opts.partition() : opts.partition ?? null) } : {}),
     },
   });
   const set = (id: string, s: DesktopPreviewTabState) => {
@@ -110,8 +119,13 @@ export function harness(openWaitMs = 1000, openCommitWaitMs = 5_000) {
   const detach = () => {
     for (const listener of [...detachListeners]) listener();
   };
+  /** TabLife's idle close of the tab's guest (Manager wires onIdleClose to noteAgentTabSleeping). */
+  const idleClose = (id: string) => {
+    ports.noteAgentTabSleeping(id);
+    remove(id);
+  };
   return {
-    ports, tabs, calls, opens, set, remove, attach, sent, cdpEvent, detach,
+    ports, tabs, calls, opens, wakes, idleClose, set, remove, attach, sent, cdpEvent, detach,
     listenerCount: () => eventListeners.size + detachListeners.size,
     setDevtools: (value: boolean) => (devtools = value),
     setSendResult: (value: unknown) => (sendResult = value),

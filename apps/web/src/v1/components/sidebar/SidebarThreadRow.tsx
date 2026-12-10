@@ -1,5 +1,4 @@
-import { synchronizeSidebarSpinner } from "./sidebarSpinner";
-import { observeVisibleAnimation } from "~/lib/visibleAnimation";
+import { observeSidebarSpinner } from "./sidebarSpinner";
 import { useSidebarBranch, withoutRemovedCheckout } from "./useSidebarBranch";
 import { JumpHintBadge } from "./SidebarJumpHintBadge";
 import { sidebarWorkingLabel } from "./sidebarWorkingLabel";
@@ -1157,11 +1156,12 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                     >
                       {topStatus.icon === "working" ? (
                         <svg
-                          ref={observeVisibleAnimation}
+                          ref={observeSidebarSpinner}
+                          data-sidebar-spinner=""
                           aria-hidden
                           viewBox="0 0 16 16"
-                          className="size-3.5 shrink-0 motion-safe:visible-animate-sidebar-spin motion-reduce:animate-none"
-                          onAnimationStart={synchronizeSidebarSpinner}
+                          // GOAT 2 PERF-P0-04: turned in steps by observeSidebarSpinner (sidebarSpinner.ts), no compositor animation.
+                          className="block size-3.5 shrink-0 [contain:layout_paint]"
                           fill="none"
                         >
                           <circle
@@ -1415,11 +1415,12 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                         >
                           {topStatus.icon === "working" ? (
                             <svg
-                              ref={observeVisibleAnimation}
+                              ref={observeSidebarSpinner}
+                              data-sidebar-spinner=""
                               aria-hidden
                               viewBox="0 0 16 16"
-                              className="size-3.5 shrink-0 motion-safe:visible-animate-sidebar-spin motion-reduce:animate-none"
-                              onAnimationStart={synchronizeSidebarSpinner}
+                              // GOAT 2 PERF-P0-04: turned in steps by observeSidebarSpinner (sidebarSpinner.ts), no compositor animation.
+                              className="block size-3.5 shrink-0 [contain:layout_paint]"
                               fill="none"
                             >
                               {/* GOAT 2 PERF-P0-04: dimmed inside the spinner's own drawing (raster once, then only

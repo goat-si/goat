@@ -3964,7 +3964,6 @@ Lifted files: 1571. Bridges: 228. Externals: 68.
 | apps/web/src/components/sidebar/SidebarThreadHeader.tsx | ../ui/sidebar | LIFT | apps/web/src/components/ui/sidebar.tsx |
 | apps/web/src/components/sidebar/SidebarThreadHeader.tsx | ../ui/tooltip | LIFT | apps/web/src/components/ui/tooltip.tsx |
 | apps/web/src/components/sidebar/SidebarThreadRow.tsx | ./sidebarSpinner | LIFT | apps/web/src/components/sidebar/sidebarSpinner.ts |
-| apps/web/src/components/sidebar/SidebarThreadRow.tsx | ~/lib/visibleAnimation | LIFT | apps/web/src/lib/visibleAnimation.ts |
 | apps/web/src/components/sidebar/SidebarThreadRow.tsx | ./useSidebarBranch | BRIDGE | apps/web/src/components/sidebar/useSidebarBranch.ts |
 | apps/web/src/components/sidebar/SidebarThreadRow.tsx | ./SidebarJumpHintBadge | LIFT | apps/web/src/components/sidebar/SidebarJumpHintBadge.tsx |
 | apps/web/src/components/sidebar/SidebarThreadRow.tsx | ./sidebarWorkingLabel | LIFT | apps/web/src/components/sidebar/sidebarWorkingLabel.ts |
@@ -4029,7 +4028,6 @@ Lifted files: 1571. Bridges: 228. Externals: 68.
 | apps/web/src/components/sidebar/settledLaunchShelf.ts | @goat/client-runtime/state/models | LIFT | packages/client-runtime/src/state/models.ts |
 | apps/web/src/components/sidebar/settledLaunchShelf.ts | @goat/client-runtime/state/launch-fold | LIFT | packages/client-runtime/src/state/launchFold.ts |
 | apps/web/src/components/sidebar/settledLaunchShelf.ts | @goat/client-runtime/state/thread-list-priority | LIFT | packages/client-runtime/src/state/threadListPriority.ts |
-| apps/web/src/components/sidebar/sidebarSpinner.ts | react | EXTERNAL | react |
 | apps/web/src/components/sidebar/threadDeletionFallback.ts | @goat/contracts/settings | LIFT | packages/contracts/src/settings.ts |
 | apps/web/src/components/sidebar/threadDeletionFallback.ts | @goat/client-runtime/state/thread-settled | LIFT | packages/client-runtime/src/state/threadSettled.ts |
 | apps/web/src/components/sidebar/threadDeletionFallback.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |

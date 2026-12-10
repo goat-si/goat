@@ -17,6 +17,8 @@ export interface AgentTabRenderer {
    */
   open(request: { readonly threadKey: string; readonly tabId: string; readonly url: string; readonly profileId?: string; readonly deadlineAt?: number }): boolean | void;
   close(request: { readonly threadKey: string; readonly tabId: string; readonly deadlineAt?: number }): boolean | void;
+  /** Hosts a hibernated agent tab's guest again (AutomationAgentTabSleep.ts); false as for open. */
+  wake?(request: { readonly threadKey: string; readonly tabId: string; readonly deadlineAt?: number }): boolean | void;
 }
 
 /** A tab's debugger session (the shared ControlSession), as the lease sees it. */

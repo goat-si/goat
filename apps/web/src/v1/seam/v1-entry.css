@@ -220,8 +220,26 @@
 
 [data-v1] [data-goat2-timeline-root] .messages-timeline-scroll {
   padding-inline: clamp(16px, 4.5cqi, 48px);
-  -webkit-mask-image: linear-gradient(to bottom, black 0%, black calc(100% - 40px), transparent 100%);
-  mask-image: linear-gradient(to bottom, black 0%, black calc(100% - 40px), transparent 100%);
+  /* No mask (PERF-P0-04): the 40px bottom fade below is drawn over the scroller instead. A mask on this composited
+     scroller made Chromium draw the whole timeline through an offscreen surface (2 extra compositing layers, 6 GPU
+     shared images on macOS Metal). `none` also keeps v1's topbar-scroll-fade utility mask off, as this rule did before. */
+  -webkit-mask-image: none;
+  mask-image: none;
+}
+
+/* The timeline's 40px bottom fade (d4751eb9fb), drawn as a gradient to the timeline's own background over its viewport
+   (the scroller's positioned parent, the same box). The timeline sits on opaque bg-background, so fading toward
+   --background gives the mask's pixels: content (and the scrollbar) blend into the same color over the same 40px. The
+   minimap (z-40) and the scroll-to-end pill (outside the viewport) stay above it; it never takes pointer events. */
+[data-v1] [data-goat2-timeline-root] [data-assistant-citation-viewport]::after {
+  content: "";
+  position: absolute;
+  inset-inline: 0;
+  bottom: 0;
+  z-index: 1;
+  height: 40px;
+  pointer-events: none;
+  background: linear-gradient(to bottom, transparent, var(--background));
 }
 
 /* Inside a real v1 ChatCanvas, keep GOAT 2's fluid gutter but add v1's inline-details and preview

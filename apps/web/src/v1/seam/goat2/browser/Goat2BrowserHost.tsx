@@ -123,6 +123,8 @@ function forgetShown(runtimeTabIds: ReadonlyArray<string>): void {
   const next = new Set(shown);
   const requests = new Map(useShownBrowserTabs.getState().requests), hibernated = new Set(useShownBrowserTabs.getState().hibernated);
   for (const tabId of runtimeTabIds) {
+    // A hibernated tab has no guest whose unmount would close it: tell the desktop, so an agent's sleeping tab ends too.
+    if (hibernated.has(tabId)) void previewBridge?.closeTab(tabId);
     next.delete(tabId);
     requests.delete(tabId);
     hibernated.delete(tabId);
@@ -207,6 +209,14 @@ function handleAgentTab(request: Goat2AgentTabRequest): void {
   const runtimeTabId = goat2RuntimeTabId(rawRef, request.tabId);
   const store = useRightPanelStore.getState();
   const surfaces = selectThreadRightPanelState(store.byThreadKey, panelRef);
+  if (request.action === "wake") {
+    // The agent's next step on a tab that hibernated for idleness (desktop AutomationAgentTabSleep.ts): a new show request
+    // reloads its guest with the kept URL, scroll and zoom (a hibernation still finishing remounts it, HostedBrowserWebview).
+    // A tab this window no longer hosts is closed for the desktop, so the agent hears it is gone instead of waiting.
+    if (useShownBrowserTabs.getState().shown.has(runtimeTabId)) markShown([runtimeTabId]);
+    else void previewBridge?.closeTab(runtimeTabId);
+    return;
+  }
   if (request.action === "close") {
     agentOwnedTabs.delete(runtimeTabId);
     useAgentBrowserSessions.getState().close(runtimeTabId);
@@ -217,7 +227,9 @@ function handleAgentTab(request: Goat2AgentTabRequest): void {
   const existing = readGoat2ThreadBrowser(panelRef).tabs[request.tabId];
   // Browser 4.1: an agent profile tab (profileId, "incognito" for the in-memory profile) opens its guest in that profile;
   // the desktop reads the partition back before it loads the agent's page.
-  openGoat2BrowserTab(panelRef, request.tabId, request.url, runtimeTabId, request.profileId);
+  // An agent tab without a profile is pinned to the default profile of its open: a hibernated tab that wakes after the
+  // default changed must reload in the same session (the desktop also closes a woken guest in another partition).
+  openGoat2BrowserTab(panelRef, request.tabId, request.url, runtimeTabId, request.profileId ?? existing?.profileId ?? getBrowserDefaults().profileId);
   if (!existing) setGoat2BrowserTabViewport(panelRef, request.tabId, { _tag: "freeform", width: 1280, height: 800 });
   agentOwnedTabs.add(runtimeTabId);
   const stackState = usePreviewSessionStack.getState();
@@ -580,11 +592,11 @@ function Goat2BrowserHostContent() {
     const surface = surfaces[runtimeTabId];
     const updated = overlay?.updatedAt ? Date.parse(overlay.updatedAt) : NaN;
     const known = !!overlay && overlay.hasWebContents && overlay.captureKnown && overlay.responsivenessKnown && Number.isFinite(updated) && !!card && !card.machine && (card.status === "idle" || card.status === "failed") && !card.activeRunId;
-    return { runtimeTabId, requestVersion: request.version, requestedAt: request.at, lastActivityAt: Math.max(request.at, Number.isFinite(updated) ? updated : 0), readiness: known ? "knownIdle" as const : "unknown" as const, agentOwned: agentOwnedTabs.has(runtimeTabId), protected: surface === true || (activities[runtimeTabId] ?? 0) > 0 || recordings.has(runtimeTabId) || !!overlay && (overlay.loading || overlay.audible || overlay.downloading === true || overlay.pictureInPicture || overlay.unresponsive || overlay.capturing || overlay.controller !== "none") };
+    return { runtimeTabId, requestVersion: request.version, requestedAt: request.at, lastActivityAt: Math.max(request.at, Number.isFinite(updated) ? updated : 0), readiness: known ? "knownIdle" as const : "unknown" as const, protected: surface === true || (activities[runtimeTabId] ?? 0) > 0 || recordings.has(runtimeTabId) || !!overlay && (overlay.loading || overlay.audible || overlay.downloading === true || overlay.pictureInPicture || overlay.unresponsive || overlay.capturing || overlay.controller !== "none") };
   });
   const warm = selectWarmBrowserTabIds({ now, candidates, ...limits });
   const overWarmCap = candidates.length > limits.softCap;
-  const deadlines = candidates.flatMap((candidate) => candidate.readiness === "knownIdle" && !candidate.protected && !candidate.agentOwned ? [candidate.lastActivityAt + limits.idleTtlMs, ...(overWarmCap ? [candidate.requestedAt + BROWSER_REQUEST_GRACE_MS] : [])].filter((deadline) => deadline > now) : []);
+  const deadlines = candidates.flatMap((candidate) => candidate.readiness === "knownIdle" && !candidate.protected ? [candidate.lastActivityAt + limits.idleTtlMs, ...(overWarmCap ? [candidate.requestedAt + BROWSER_REQUEST_GRACE_MS] : [])].filter((deadline) => deadline > now) : []);
   const deadline = deadlines.length ? Math.min(...deadlines) : null;
   // ratchet-allow react-effect-hooks -- schedules a window timer to re-evaluate warm browser tab deadlines for idle hibernation
   useEffect(() => {
@@ -610,7 +622,7 @@ function Goat2BrowserHostContent() {
             const card = threadRef.environmentId === GOAT2_ENVIRONMENT_ID && !threadKeyParts(threadRef.threadId)
               ? client?.getSnapshot().state.cards[threadRef.threadId] : undefined;
             const updated = overlay?.updatedAt ? Date.parse(overlay.updatedAt) : NaN;
-            return currentRequest?.version === requestVersion && !agentOwnedTabs.has(runtimeTabId) &&
+            return currentRequest?.version === requestVersion &&
               !currentSurface.byTabId[runtimeTabId]?.visible && !(currentSurface.activityByTabId[runtimeTabId] ?? 0) &&
               !readActiveBrowserRecordingTabIds().has(runtimeTabId) && !!overlay && overlay.hasWebContents && overlay.captureKnown && overlay.responsivenessKnown &&
               Number.isFinite(updated) && updated >= (currentRequest?.at ?? Number.POSITIVE_INFINITY) && !overlay.loading && !overlay.audible && overlay.downloading !== true && !overlay.pictureInPicture &&
@@ -623,7 +635,7 @@ function Goat2BrowserHostContent() {
             const overlay = useGoat2BrowserTabsStore.getState().byThreadKey[scopedThreadKey(threadRef)]?.desktopByTabId[tab.tabId];
             const card = threadRef.environmentId === GOAT2_ENVIRONMENT_ID && !threadKeyParts(threadRef.threadId)
               ? client?.getSnapshot().state.cards[threadRef.threadId] : undefined;
-            return currentRequest?.version === requestVersion && !agentOwnedTabs.has(runtimeTabId) &&
+            return currentRequest?.version === requestVersion &&
               !currentSurface.byTabId[runtimeTabId]?.visible && !(currentSurface.activityByTabId[runtimeTabId] ?? 0) &&
               !readActiveBrowserRecordingTabIds().has(runtimeTabId) && !!overlay && !overlay.loading && !overlay.audible && overlay.downloading !== true &&
               !overlay.pictureInPicture && !overlay.capturing && !overlay.unresponsive && overlay.controller === "none" &&

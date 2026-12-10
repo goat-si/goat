@@ -25,6 +25,7 @@ import { MAX_AGENT_TABS, MAX_AGENT_TABS_PER_THREAD, runtimeTabIdFor, type AgentT
 import { CONSOLE_KINDS, consoleText, cut, LOG_TIMESTAMP_THRESHOLD_MS, MAX_TRACKED_REQUESTS, type LogCollector } from "./AutomationPortLogs.ts";
 
 import type { AgentTab } from "./AutomationAgentTab.ts";
+import { createAgentTabSleep } from "./AutomationAgentTabSleep.ts";
 
 export { MAX_AGENT_TABS, MAX_AGENT_TABS_PER_THREAD, parseThreadKey, runtimeTabIdFor, type AgentTabRenderer, type AutomationCdpSession, type AutomationTabSource, type ObserveSources } from "./AutomationPortsContract.ts";
 
@@ -155,6 +156,10 @@ export function createAutomationPorts(deps: {
   const allLeases = new Set<(reason: AutomationRefusal["reason"]) => void>();
   /** P3-09: held-input releases, in-flight agent input and outlived presses per tab (AutomationHeldInput.ts). */
   const heldInput = createHeldInputTracker();
+  /** Idle agent tabs may hibernate; the agent's next step wakes them (AutomationAgentTabSleep.ts). */
+  const sleep = createAgentTabSleep({ agentTabs, now, state: (id) => deps.tabs.state(id), ...(deps.tabs.guestPartition ? { guestPartition: (id: string) => deps.tabs.guestPartition?.(id) ?? null } : {}), busy: (id) => pendingOpens.has(id) || pendingInitialCommits.has(id) || heldInput.hasLiveLease(id) || heldInput.busy(id), fenced: (id) => fence.hasTabFence(id), ...(deps.renderer.wake ? { wake: deps.renderer.wake } : {}),
+    dropGuest: (id, tab) => { tab.logs?.stop(); tab.logs = undefined; tab.network = undefined; pendingLogs.delete(id); emulation.drop(tab); clearLiveControlTab(id); collabGuards.clearTab(id); },
+    closeTab: (id, tab) => { deps.renderer.close({ threadKey: tab.threadKey, tabId: tab.tabId }); finalizeClosedTab(id, tab, deps.tabs.state(id)); } });
   /** Per-popup navigation listener cleanups keyed by popup runtime tabId. */
   const popupCleanups = new Map<string, () => void>();
   const refOf = (runtimeTabId: string, tab: Pick<AgentTab, "threadKey" | "generation">): AgentTabRef => ({ threadId: tab.threadKey, tabId: runtimeTabId, generation: tab.generation });
@@ -174,7 +179,7 @@ export function createAutomationPorts(deps: {
   };
   const finalizeClosedTab = (runtimeTabId: string, tab: AgentTab, state: DesktopPreviewTabState | null) => {
     if (tab.closed) return;
-    tab.closed = true;
+    tab.closed = true; tab.asleep = undefined; sleep.forget(runtimeTabId);
     const cleanupPopup = popupCleanups.get(runtimeTabId);
     if (cleanupPopup) { popupCleanups.delete(runtimeTabId); cleanupPopup(); }
     tab.remoteHumanTakeover = false;
@@ -199,7 +204,7 @@ export function createAutomationPorts(deps: {
     tab.seen = true;
     // A closed tab is gone from the store; its last event is the closed one.
     if (deps.tabs.state(runtimeTabId) === null) {
-      finalizeClosedTab(runtimeTabId, tab, state);
+      if (!tab.asleep) finalizeClosedTab(runtimeTabId, tab, state); // a sleeping tab keeps its record until it wakes or closes
       return;
     }
     // The live indicator delimits input episodes; sticky ownership persists after idle.
@@ -268,6 +273,7 @@ export function createAutomationPorts(deps: {
       void fence.learnCurrentDoc(runtimeTabId, readDoc);
     }
     emit(runtimeTabId, tab, state, reset, tab.controller !== "human" || humanEpisode || reset === "guest_replaced");
+    sleep.afterState(runtimeTabId, tab, state);
     // (Re)start the collector whenever the tab has a guest and none runs: after the first attach and after a
     // reattach (DevTools closed, a recovered session) the next state event restarts it (review P2 on a2706b1).
     if (tab.webContentsId !== null && tab.logs === undefined && !tab.logsStarting) {
@@ -311,20 +317,21 @@ export function createAutomationPorts(deps: {
     const liveWithOwner = (
       ref: AgentTabRef,
       allowHumanOwner: boolean,
+      allowAsleep = false,
     ): { tab: AgentTab; state: DesktopPreviewTabState } | AutomationRefusal => {
       if (disposed || destroyed) return refusal("disconnected", "This automation port was disposed.");
       if (ref.threadId !== threadKey) return refusal("not_owner", `Tab ${ref.tabId} is not this thread's.`);
       const tab = agentTabs.get(ref.tabId);
       const state = deps.tabs.state(ref.tabId);
       if (tab === undefined || tab.threadKey !== threadKey) return refusal(tab ? "not_owner" : "tab_closed", `Tab ${ref.tabId} is not an open agent tab of this thread.`);
-      if (tab.closed || state === null) return refusal("tab_closed", `Tab ${ref.tabId} is closed.`);
+      if (tab.closed || (state === null && !tab.asleep)) return refusal("tab_closed", `Tab ${ref.tabId} is closed.`);
       if (tab.generation !== ref.generation) return refusal("stale_generation", `Tab ${ref.tabId} is at generation ${tab.generation}, not ${ref.generation}.`);
+      if (tab.asleep && !allowAsleep) return refusal("unavailable", `Tab ${ref.tabId} was asleep and its page is not back yet; try again.`);
       if (tab.controller === "human") {
         if (!allowHumanOwner || tab.remoteHumanTakeover !== true) return refusal("user_in_control", "The person has control of this tab.");
-        return { tab, state };
-      }
-      if (tab.controller !== "agent") return refusal("not_in_control", `Tab ${ref.tabId} is not under agent control.`);
-      return { tab, state };
+      } else if (tab.controller !== "agent") return refusal("not_in_control", `Tab ${ref.tabId} is not under agent control.`);
+      tab.lastTouchAt = now();
+      return { tab, state: state ?? (tab.asleep as NonNullable<AgentTab["asleep"]>).state };
     };
     const live = (ref: AgentTabRef): { tab: AgentTab; state: DesktopPreviewTabState } | AutomationRefusal =>
       liveWithOwner(ref, false);
@@ -347,6 +354,7 @@ export function createAutomationPorts(deps: {
         const blocked = collabGuards.checkMutationAllowed(ref.tabId);
         if (blocked) return threadLedger().settle(requestId, blocked);
       }
+      if (touched) touched.stepsInFlight = (touched.stepsInFlight ?? 0) + 1;
       try {
         await run();
         return threadLedger().settle(requestId, { kind: "dispatched", requestId, ref, at: now() });
@@ -354,6 +362,8 @@ export function createAutomationPorts(deps: {
         if (error instanceof DispatchExpiredError) return expired();
         if (!skipCollabGuard) collabGuards.latchUnknownEffect(ref.tabId, requestId, fingerprint.split("|", 1)[0] ?? "effect", now());
         return threadLedger().settle(requestId, { kind: "unknown", requestId, ref, at: now(), reason: "lost_channel" });
+      } finally {
+        if (touched) touched.stepsInFlight = Math.max(0, (touched.stepsInFlight ?? 1) - 1);
       }
     };
     const needsDnsCheck = deps.egress?.dnsCheck === true || deps.egress?.lookup !== undefined;
@@ -418,7 +428,7 @@ export function createAutomationPorts(deps: {
           return refused;
         }
         const loopbackOrigin = canonicalLoopbackOrigin(checkedUrl.normalized);
-        const tab: AgentTab = { threadKey, tabId, seen: false, generation: 1, surfaceGeneration: 0, controller: "agent", humanInputActive: false, webContentsId: null, url: null, authorizedLoopbackOrigin: loopbackOrigin, inFlightAgentNavOrigin: loopbackOrigin, closed: false, kept: false };
+        const tab: AgentTab = { threadKey, tabId, seen: false, generation: 1, surfaceGeneration: 0, controller: "agent", humanInputActive: false, webContentsId: null, url: null, authorizedLoopbackOrigin: loopbackOrigin, inFlightAgentNavOrigin: loopbackOrigin, closed: false, kept: false, lastTouchAt: now() };
         agentTabs.set(runtimeTabId, tab);
         const opened = new Promise<AgentTab>((resolve) => pendingOpens.set(runtimeTabId, resolve)).then((settled) => {
           const ref = refOf(runtimeTabId, settled);
@@ -470,7 +480,7 @@ export function createAutomationPorts(deps: {
         return waited.closed ? { kind: "unknown", requestId, ref, at: now(), reason: "not_in_ledger" } : ref;
       },
       async closeAgentTab(requestId, ref, options) {
-        const checked = live(ref);
+        const checked = liveWithOwner(ref, false, true); // a sleeping tab closes without waking
         if ("kind" in checked) return checked;
         const deadlineAt = options?.deadlineAt;
         return effect(
@@ -492,6 +502,9 @@ export function createAutomationPorts(deps: {
           deadlineAt,
           true,
         );
+      },
+      async wakeAgentTab(ref, deadlineAt) {
+        if (!disposed && !destroyed && ref.threadId === threadKey && agentTabs.get(ref.tabId)?.generation === ref.generation) await sleep.wake(ref.tabId, deadlineAt);
       },
       async navigate(requestId, ref, url, options) {
         const checked = live(ref);
@@ -940,6 +953,11 @@ export function createAutomationPorts(deps: {
     epoch,
     portFor,
     isAgentTab: (runtimeTabId: string): boolean => { const t = agentTabs.get(runtimeTabId); return t !== undefined && !t.closed; },
+    /** An agent tab that must not hibernate now; the guest of a tab that may is about to close (AutomationAgentTabSleep.ts). */
+    keepAgentTabAwake: (runtimeTabId: string): boolean => sleep.keepAwake(runtimeTabId),
+    noteAgentTabSleeping: (runtimeTabId: string): void => sleep.noteSleeping(runtimeTabId),
+    /** The renderer closed a tab: a sleeping agent tab (no guest, so no store event) closes for the agent too. */
+    tabClosed: (runtimeTabId: string): void => { const t = agentTabs.get(runtimeTabId); if (t?.asleep && !t.closed) finalizeClosedTab(runtimeTabId, t, t.asleep.state); },
     /**
      * What the hibernation poster must honor (P4-E, R1-P1-1 fence): a tab with any fill or taint record gets no poster,
      * and every secret filled this session is matched on the page (a match skips the poster).
@@ -951,7 +969,7 @@ export function createAutomationPorts(deps: {
     /** App quit: stop following tab state; every port answers disconnected and waiting opens settle. */
     destroy(): void {
       destroyed = true;
-      fence.clear();
+      fence.clear(); sleep.dispose();
       collabGuards.clearAll();
       for (const endLease of [...allLeases]) endLease("disconnected");
       for (const lc of [...liveControls]) { liveControls.delete(lc); void lc.disposeAll(); }

@@ -1,5 +1,7 @@
 /**
- * Warm guests kept in total: always-kept tabs (protected, agent, unknown, new) take slots first, idle tabs fill the rest.
+ * Warm guests kept in total: always-kept tabs (protected, unknown, new) take slots first, idle tabs fill the rest. An agent's
+ * tab counts like any other: while its thread runs it is not known idle, and the desktop refuses to hibernate a tab an agent
+ * is still driving (AutomationAgentTabSleep.ts); the agent's next step wakes a tab that slept.
  * Each warm guest holds a renderer process and its GPU surfaces; a hibernated tab keeps its URL, scroll, zoom, mute,
  * color scheme and a redacted poster (browserTabPosters.ts), so three warm idle tabs cost little continuity.
  */
@@ -19,7 +21,7 @@ export interface BrowserWarmLimits {
 /**
  * SB-09: warm idle guests give way first when memory runs short. Elevated keeps the most recent idle tab for half the
  * time; critical keeps none (a known-idle background tab hibernates as soon as its show request is older than the
- * request grace). Protected, agent, unknown and new tabs stay warm at every level (selectWarmBrowserTabIds keeps them
+ * request grace). Protected, unknown and new tabs stay warm at every level (selectWarmBrowserTabIds keeps them
  * outside the cap).
  */
 export function browserWarmLimits(memory: BrowserMemoryTone): BrowserWarmLimits {
@@ -47,7 +49,6 @@ export interface BrowserWarmCandidate {
   readonly requestedAt: number;
   readonly lastActivityAt: number;
   readonly readiness: "unknown" | "knownIdle";
-  readonly agentOwned: boolean;
   readonly protected: boolean;
 }
 
@@ -62,7 +63,7 @@ export function selectWarmBrowserTabIds(input: {
   const eligible: BrowserWarmCandidate[] = [];
   for (const candidate of input.candidates) {
     if (
-      candidate.agentOwned || candidate.protected || candidate.readiness !== "knownIdle" ||
+      candidate.protected || candidate.readiness !== "knownIdle" ||
       !Number.isFinite(candidate.requestedAt) || !Number.isFinite(candidate.lastActivityAt) ||
       input.now - candidate.requestedAt < BROWSER_REQUEST_GRACE_MS
     ) {

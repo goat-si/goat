@@ -145,6 +145,9 @@ export const createPreviewManager = (
     }),
     isAgentTab: (tabId) => automation.isAgentTab(tabId),
     mustStayAwake,
+    // An agent tab the agent has left may hibernate like any idle tab; its next step wakes it (AutomationAgentTabSleep.ts).
+    keepFromIdleClose: (tabId) => automation.keepAgentTabAwake(tabId) || input.isAgentInjectingInput(tabId) || tabs.hasOpenDialog(tabId),
+    onIdleClose: (tabId) => automation.noteAgentTabSleeping(tabId),
     authorizedLoopbackOrigin: (tabId) => automation.authorizedLoopbackOrigin(tabId),
     isExplicitAgentLoopbackNav: (tabId, url) => automation.isExplicitAgentLoopbackNav(tabId, url),
     egress,
@@ -514,6 +517,12 @@ export const createPreviewManager = (
         emitAgentTab({ action: "close", ...request, ...deadline });
         return true;
       },
+      wake: ({ deadlineAt, ...request }) => {
+        const deadline = rendererDeadline(deadlineAt);
+        if (deadline === null) return false;
+        emitAgentTab({ action: "wake", ...request, ...deadline });
+        return true;
+      },
     },
   });
   recording = createRecording({
@@ -545,6 +554,7 @@ export const createPreviewManager = (
     annotation.tabClosed(tabId);
     detachFindListener(tabId);
     await tabs.closeTab(tabId);
+    automation.tabClosed(tabId); // a hibernated agent tab has no guest to close
     await recordings.tabClosed(tabId);
   };
 

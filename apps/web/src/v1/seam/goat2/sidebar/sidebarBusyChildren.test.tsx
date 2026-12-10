@@ -159,7 +159,7 @@ function rowStatus(view: ReturnType<typeof renderSidebar>, id: string) {
   const row = container.querySelector<HTMLElement>('[data-sidebar-row$=":' + id + '"]');
   expect(row, "row " + id).not.toBeNull();
   const statuses = [...row!.querySelectorAll('[role="status"]')].map((el) => el.textContent?.trim() ?? "");
-  return { statuses, spinner: row!.querySelector(".motion-safe\\:visible-animate-sidebar-spin") !== null };
+  return { statuses, spinner: row!.querySelector("svg[data-sidebar-spinner]") !== null };
 }
 
 beforeEach(() => {
