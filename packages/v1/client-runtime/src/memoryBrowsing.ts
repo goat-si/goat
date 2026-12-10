@@ -19,11 +19,19 @@ import * as Cause from "effect/Cause";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import type { AsyncResult } from "effect/reactivity";
-import { memoryPreview } from "@goat2/client/memory-browsing";
+import {
+  memoryHiddenSelectionLabel as hiddenSelectionLabel,
+  memoryPreview,
+} from "@goat2/client/memory-browsing";
 import { EnvironmentRpcUnavailableError } from "./rpc/client.ts";
 
 // Wording and limits moved to @goat2/client (Cut 3D); contract-shaped requests and the move flow stay here.
 export * from "@goat2/client/memory-browsing";
+
+/** v1 callers keep the branded memory id; the label itself is the client's. */
+export function memoryHiddenSelectionLabel(memoryId: MemoryId) {
+  return hiddenSelectionLabel(memoryId);
+}
 
 // Indexed phrase search works at every supported scope size, unlike bounded substring scans.
 const MEMORY_SEARCH_MODE = "fts" satisfies MemorySearchInput["mode"];
