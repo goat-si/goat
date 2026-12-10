@@ -771,7 +771,7 @@ mod wake_lifecycle {
             .fold(&thread)
             .and_then(|f| f.open_requests.into_iter().find(|r| r.request_id == card))
             .expect("open card");
-        let later = chrono::Utc::now() + chrono::Duration::seconds(1);
+        let later = goat2_engine_api::time::now_ms() + 1_000;
         assert!(
             !crate::cua::desk::person_card_due(&thread, &opened, Some(&caller.run_id), later),
             "never due while its own run is active"
@@ -799,13 +799,13 @@ mod wake_lifecycle {
             &thread,
             &no_expiry,
             None,
-            chrono::Utc::now()
+            goat2_engine_api::time::now_ms()
         ));
         assert!(crate::cua::desk::person_card_due(
             &thread,
             &no_expiry,
             None,
-            chrono::Utc::now() + chrono::Duration::minutes(16)
+            goat2_engine_api::time::now_ms() + 16 * 60_000
         ));
         // discipline-allow: test-fixed-sleep lets the 1 ms expiresAt pass on the wall clock
         tokio::time::sleep(std::time::Duration::from_millis(5)).await;

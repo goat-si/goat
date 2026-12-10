@@ -13,6 +13,7 @@ use super::approvals::AppAnswer;
 use super::manifest::app_key;
 
 mod ids;
+mod late_cards;
 mod log_reads;
 mod provenance;
 
@@ -21,6 +22,10 @@ pub use ids::{
     attempt_number, clamp_summary, foreground_request_id, is_attempt_of, is_person_cua_card,
     open_permission_request, permission_request_id, person_card_base_for, request_id,
     resume_request_id, revoke_request_base, revoked_app, valid_computer_use_app,
+};
+pub use late_cards::{
+    carry_late_answers, close_person_cards, foreground_card, is_late_card_answer, late_answer_text,
+    person_card_due, person_card_expired,
 };
 pub use log_reads::{
     ChildWakeRef, DispatchedInputRef, RequestState, RunInputProvenance, active_run_allowed_app,

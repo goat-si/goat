@@ -263,88 +263,6 @@ pub(super) async fn handle_computer_use_request(
     }
 }
 
-#[allow(clippy::too_many_arguments)] // reason: one operation's fields, as its callers hold them (moved unchanged)
-pub(super) fn build_cua_foreground_approval_request_opened(
-    caller: &Caller,
-    id: RequestId,
-    purpose: &str,
-    minutes: Option<u64>,
-    expires_at: Option<String>,
-) -> (RequestOpened, String) {
-    let summary = clamp_chars(
-        "Allow GOAT foreground computer use?",
-        NEEDS_YOU_SUMMARY_MAX_CHARS,
-    );
-    let mut context = format!(
-        "GOAT's computer use wants temporary foreground desktop control for this run.\nPurpose: {purpose}"
-    );
-    if let Some(m) = minutes {
-        context.push_str(&format!(
-            "\nThis approval request expires in {m} minute(s)."
-        ));
-    }
-    context.push_str(
-        "\nApprove: this run only (can bring windows to the front and use foreground input); if the run has ended, the run your answer starts. Decline: not in that run.",
-    );
-    let clamped_context = clamp_chars(&context, REQUEST_CONTEXT_MAX_CHARS);
-    let now = crate::util::now_rfc3339();
-    let item = Some(Box::new(TurnItem {
-        id: ItemId::new(id.to_string()),
-        thread_id: caller.thread_id.clone(),
-        run_id: Some(caller.run_id.clone()),
-        provider_thread_id: None,
-        provider_turn_id: None,
-        native_item_ref: None,
-        parent_item_id: None,
-        ordinal: 0,
-        status: TurnItemStatus::Waiting,
-        title: Some(summary.clone()),
-        started_at: Some(now.clone()),
-        completed_at: None,
-        updated_at: now,
-        body: TurnItemBody::ApprovalRequest {
-            request_id: id.clone(),
-            request_kind: ProviderRequestKind::Permission,
-            prompt: Some(summary.clone()),
-            reason: Some(clamped_context.clone()),
-            options: Some(vec![
-                ApprovalOption {
-                    decision: ApprovalDecision::Accept,
-                    label: "Approve".to_owned(),
-                    warning: None,
-                },
-                ApprovalOption {
-                    decision: ApprovalDecision::Decline,
-                    label: "Decline".to_owned(),
-                    warning: None,
-                },
-            ]),
-        },
-    }));
-    let opened = RequestOpened {
-        response_mode: None,
-        restart_questions: None,
-        resumed_after_restart: None,
-        code_cell_approval: None,
-        computer_use_app: None,
-        opened_at: None,
-        request_id: id,
-        run_id: Some(caller.run_id.clone()),
-        item_id: None,
-        kind: RequestKind::Approval,
-        summary: summary.clone(),
-        context: Some(clamped_context),
-        options: None,
-        recommended: None,
-        item,
-        origin: Some(RequestOrigin::Engine),
-        expires_at,
-        secret: None,
-        handoff: None,
-    };
-    (opened, summary)
-}
-
 pub(super) async fn handle_computer_use_foreground_request(
     host: &Host,
     caller: &Caller,
@@ -395,6 +313,27 @@ pub(super) async fn handle_computer_use_foreground_request(
             "servesComputerUseApps": serves_cua,
         }))
     };
+    // Opens attempt `n` of this run's foreground card and hands it to the person.
+    let open_card = |n: u32| {
+        let id = cua_attempt_id(&base, n);
+        let (opened, title) = crate::cua::desk::foreground_card(
+            &caller.thread_id,
+            &caller.run_id,
+            id.clone(),
+            &purpose,
+            minutes,
+            expires_at.clone(),
+        );
+        if let Err(err) = host.append(&caller.thread_id, vec![LogEvent::RequestOpened(opened)]) {
+            return SurfaceResult::err(
+                ErrorCode::Internal,
+                "storage_failed",
+                format!("Failed to open foreground computer use approval request: {err}"),
+                true,
+            );
+        }
+        needs_foreground_human(id, title, expires_at.clone())
+    };
     match cua_request_state_in(events.iter(), &base, None) {
         CuaRequestState::Decided(AppAnswer::Deny) => SurfaceResult::err(
             ErrorCode::PermissionDenied,
@@ -404,118 +343,38 @@ pub(super) async fn handle_computer_use_foreground_request(
         ),
         CuaRequestState::Decided(AppAnswer::AllowOnce | AppAnswer::AlwaysAllow) => granted_ok(),
         CuaRequestState::None if full_access => {
-            let still_full_access = caller_full_access_cua_run(host, caller).await;
-            if still_full_access {
+            if caller_full_access_cua_run(host, caller).await {
                 return granted_ok();
             }
-            let id = cua_attempt_id(&base, 0);
-            let (opened, title) = build_cua_foreground_approval_request_opened(
-                caller,
-                id.clone(),
-                &purpose,
-                minutes,
-                expires_at.clone(),
-            );
-            if let Err(err) = host.append(&caller.thread_id, vec![LogEvent::RequestOpened(opened)])
-            {
-                return SurfaceResult::err(
-                    ErrorCode::Internal,
-                    "storage_failed",
-                    format!("Failed to open foreground computer use approval request: {err}"),
-                    true,
-                );
-            }
-            SurfaceResult::NeedsHuman {
-                handoff: Handoff {
-                    handoff_id: id.to_string(),
-                    approval: None,
-                    kind: "approval".to_owned(),
-                    title,
-                    state: "open".to_owned(),
-                    expires_at,
-                    target_path: "computer_use.request".to_owned(),
-                },
-                next: None,
-                cell_abort: None,
-            }
+            open_card(0)
         }
-        CuaRequestState::Open(existing_id) => SurfaceResult::NeedsHuman {
-            handoff: Handoff {
-                handoff_id: existing_id.to_string(),
-                approval: None,
-                kind: "approval".to_owned(),
-                title: "Allow GOAT foreground computer use?".to_owned(),
-                state: "open".to_owned(),
-                expires_at,
-                target_path: "computer_use.request".to_owned(),
-            },
-            next: None,
-            cell_abort: None,
+        CuaRequestState::Open(existing_id) => needs_foreground_human(
+            existing_id,
+            "Allow GOAT foreground computer use?".to_owned(),
+            expires_at.clone(),
+        ),
+        CuaRequestState::None => open_card(0),
+        CuaRequestState::ClosedAt(n) => open_card(n.saturating_add(1)),
+    }
+}
+
+fn needs_foreground_human(
+    id: RequestId,
+    title: String,
+    expires_at: Option<String>,
+) -> SurfaceResult {
+    SurfaceResult::NeedsHuman {
+        handoff: Handoff {
+            handoff_id: id.to_string(),
+            approval: None,
+            kind: "approval".to_owned(),
+            title,
+            state: "open".to_owned(),
+            expires_at,
+            target_path: "computer_use.request".to_owned(),
         },
-        CuaRequestState::None => {
-            let id = cua_attempt_id(&base, 0);
-            let (opened, title) = build_cua_foreground_approval_request_opened(
-                caller,
-                id.clone(),
-                &purpose,
-                minutes,
-                expires_at.clone(),
-            );
-            if let Err(err) = host.append(&caller.thread_id, vec![LogEvent::RequestOpened(opened)])
-            {
-                return SurfaceResult::err(
-                    ErrorCode::Internal,
-                    "storage_failed",
-                    format!("Failed to open foreground computer use approval request: {err}"),
-                    true,
-                );
-            }
-            SurfaceResult::NeedsHuman {
-                handoff: Handoff {
-                    handoff_id: id.to_string(),
-                    approval: None,
-                    kind: "approval".to_owned(),
-                    title,
-                    state: "open".to_owned(),
-                    expires_at,
-                    target_path: "computer_use.request".to_owned(),
-                },
-                next: None,
-                cell_abort: None,
-            }
-        }
-        CuaRequestState::ClosedAt(n) => {
-            let id = cua_attempt_id(&base, n.saturating_add(1));
-            let (opened, title) = build_cua_foreground_approval_request_opened(
-                caller,
-                id.clone(),
-                &purpose,
-                minutes,
-                expires_at.clone(),
-            );
-            if let Err(err) = host.append(&caller.thread_id, vec![LogEvent::RequestOpened(opened)])
-            {
-                return SurfaceResult::err(
-                    ErrorCode::Internal,
-                    "storage_failed",
-                    format!("Failed to open foreground computer use approval request: {err}"),
-                    true,
-                );
-            }
-            SurfaceResult::NeedsHuman {
-                handoff: Handoff {
-                    handoff_id: id.to_string(),
-                    approval: None,
-                    kind: "approval".to_owned(),
-                    title,
-                    state: "open".to_owned(),
-                    expires_at,
-                    target_path: "computer_use.request".to_owned(),
-                },
-                next: None,
-                cell_abort: None,
-            }
-        }
+        next: None,
+        cell_abort: None,
     }
 }
 

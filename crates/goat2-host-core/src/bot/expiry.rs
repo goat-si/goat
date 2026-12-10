@@ -20,16 +20,14 @@ pub(crate) async fn sweep(host: &Host) -> usize {
         .filter_map(|c| host.store().fold(&c.id).map(|f| (c.id, f.open_requests)))
         .flat_map(|(thread, open)| {
             let active = host.runtime_of(&thread).and_then(|rt| rt.active_run);
-            let now = chrono::Utc::now();
-            let due: Vec<_> = open
-                .into_iter()
+            let now = goat2_engine_api::time::now_ms();
+            open.into_iter()
                 .filter(|r| {
                     (super::asks::is_agent_ask(r) && super::asks::expired(r))
                         || crate::cua::desk::person_card_due(&thread, r, active.as_ref(), now)
                 })
-                .map(|r| r.request_id)
-                .collect();
-            due.into_iter().map(move |id| (thread.clone(), id))
+                .map(|r| (thread.clone(), r.request_id))
+                .collect::<Vec<_>>()
         })
         .collect();
     let mut sent = 0;

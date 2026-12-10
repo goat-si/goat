@@ -89,6 +89,12 @@ Baseline `origin/goat2` b9b3010414 (2026-12-10).
   `late_app_decline_carries_and_late_app_approve_does_not` and
   `person_stop_drops_a_pending_late_approval`. No third round (AGENTS.md: at most two).
 - GREEN: see the PR body for the commands and results on the branch head.
+- PR #5064 fast CI (2026-12-10, on db0d8b8de4): only `pnpm check:ratchets` failed,
+  host-core-src-lines 152315 / 152090. Fixed after merging `origin/goat2` (no rebase) by moving
+  the pure card logic (expiry, late answer text, carry, Stop close) and the foreground card builder
+  from goat2-host-core into `crates/goat2-host-cua/src/cua/desk_log/late_cards.rs`, and folding the
+  three identical card-opening blocks of `computer_use.request({ foreground: true })` into one;
+  behavior unchanged. Ratchet after: 152018 / 152090.
 
 ## Open Gaps
 - The late-answer carry does not survive a host restart between the answer and the next run's
