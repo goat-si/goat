@@ -1,0 +1,60 @@
+# 2026-12-11 Simulator ownership and attachment P0 gaps
+
+Base: `origin/goat2` at `97315b2ae3`. Class: C3 (three crates plus the shared composer policy), one PR.
+Out of scope: `crates/goat2-host-mcp`, `crates/goat2-host-core`, `crates/goat2-host-forge`,
+`crates/goat2-engine-codex/src/{usage,probe}.rs`, `crates/goat2-engine-acp/src/probe/**`, `models*`.
+
+## Plan
+
+### G1. iOS Simulator `booted_by` ownership (`crates/goat2-host-device`)
+
+Finding: `DeviceService::open` (`src/device/service_sessions.rs:466,500`) records a `DeviceBootRecord`
+only for Android, `prepare_shutdown_device` (`src/device/service_ops.rs:85-97`) applies `OwnedOnly` only
+to Android, and the idle sweeper (`src/device/emulator_idle.rs`) only stops Android emulators. So an
+`OwnedOnly` shutdown (agent `shutdown_device`, or a close of a simulator shared with another thread) can
+stop a simulator the person booted, and a simulator GOAT booted is never reclaimed.
+
+Change:
+- Record `booted_by` for every non-physical boot (iOS Simulator and Android emulator).
+- `OwnedOnly` refuses an iOS Simulator that has no `booted_by` record (`unsupported`), as for Android.
+- The idle sweeper treats GOAT-booted iOS Simulators like GOAT-booted emulators: candidate only when listed,
+  booted, unpaused, same name, unheld; stopped through the hub shutdown (simulator platform).
+Tests (RED first): open with boot records an iOS record; an `OwnedOnly` shutdown of a pre-booted
+simulator is refused and of a GOAT-booted one succeeds; the sweeper stops a GOAT-booted simulator after the
+timeout and never a pre-booted one.
+
+### G2a. macOS `NSIRD_*` temp paths in composer paste (`@goat2/client`, `apps/web`)
+
+Finding: file drops already copy-upload `TemporaryItems/NSIRD_*` files (`classifyLocalDropPath`), but
+(1) a pasted or dropped folder becomes an `@` chip with its raw native path (`folderDrop.ts`
+`droppedFolderChip`, directory branch of `classifyLocalDropPath` skips the temp check), and (2) a paste
+whose text is only the transient temp path(s) next to the pasted file inlines that stale path into the prompt.
+Change: the directory branch refuses ephemeral temp folders; folder chips go through it; a paste whose
+plain text is only macOS temp paths of the pasted files attaches the files without inlining the paths.
+
+### G2b. Codex `localImage` input (`crates/goat2-engine-codex/src/attachments.rs`)
+
+Finding: `codex_input` reads every native image and sends a base64 `data:` URL, although Codex (same
+machine, schema 0.167.0) takes `{"type":"localImage","path":...}`.
+Change: native images resolved to an absolute regular file are sent as `UserInput::LocalImage`; an
+unresolvable or non-regular file still declines the turn before anything is sent.
+
+### G3. Antigravity PDF `resource_link` (`crates/goat2-engine-acp/src/agents/antigravity_prompt.rs`)
+
+Finding: PDFs are recognised only by an exact `application/pdf` MIME (line 321), so a `.pdf` sent as
+`application/octet-stream` drops to path-only; the URI is built from the uncanonicalised path and the bytes
+are never checked to be a PDF.
+Change: a file is a PDF when its MIME is `application/pdf` (or a generic binary MIME with a `.pdf` name)
+and its header holds `%PDF-`; it is sent as `resource_link` with `mimeType: application/pdf` and the
+canonical `file://` URI; a missing or unreadable file fails the turn, a non-PDF stays path-only.
+
+## Verification floor
+
+`cargo fmt --check`; `cargo clippy -p goat2-host-device -p goat2-engine-codex -p goat2-engine-acp --all-targets -- -D warnings`;
+`cargo test` on the three crates; `pnpm --filter @goat2/client test` and the touched web composer tests;
+`pnpm -r typecheck`; `pnpm check:ratchets`; `pnpm check:parity`; `node scripts/check-discipline.ts origin/goat2 HEAD`.
+Independent review: Codex `gpt-6.1-terra` (high) until 0 P0/P1.
+
+## Progress
+
+- Plan written; implementation dispatched to three Terra subagents (one per gap area).
