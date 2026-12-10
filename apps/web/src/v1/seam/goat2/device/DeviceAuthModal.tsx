@@ -1,7 +1,7 @@
 import type { DevicePlatform, DeviceServiceState, EnvironmentId } from "@goat/contracts";
 import type * as Cause from "effect/Cause";
-import { useEffect, useId, useRef, useState } from "react";
-import { useWebT } from "../../../../i18n/index.ts";
+import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
+import { subscribeWebLocale, useWebT } from "../../../../i18n/index.ts";
 import { CheckIcon, CircleAlertIcon, SmartphoneIcon, XIcon } from "../../../components/solar";
 import { Button } from "../../../components/ui/button";
 import { Input } from "../../../components/ui/input";
@@ -11,7 +11,6 @@ import { formatEnvironmentQueryError } from "../../../state/query";
 import { useAtomCommand } from "../../../state/use-atom-command";
 import { deviceEnvironment, readDevicePhysicalMeta, readProjectAgentAccess, type PhysicalIosDeviceInfo } from "../../state/device";
 import { runThenCleanup } from "../../../../lib/runThenCleanup.ts";
-import { useRenderPhase } from "../../../../lib/renderPhase.ts";
 
 const primary = "bg-foreground text-background hover:bg-foreground/90 border-foreground";
 const validAddress = (value: string) => {
@@ -31,10 +30,11 @@ function extractSafeError(cause: Cause.Cause<unknown>, fallback: string, secret?
   return raw;
 }
 
-function phoneSetupGuideUrl(tab: "apple" | "android"): string {
-  const isKorean =
-    typeof document !== "undefined" &&
-    document.documentElement.lang.toLowerCase().startsWith("ko");
+const readDocumentLanguage = () => (typeof document === "undefined" ? "" : document.documentElement.lang);
+const NO_DOCUMENT_LANGUAGE = () => "";
+
+function phoneSetupGuideUrl(tab: "apple" | "android", documentLanguage: string): string {
+  const isKorean = documentLanguage.toLowerCase().startsWith("ko");
   const base = isKorean ? "https://trygoat.ai/ko/phone/" : "https://trygoat.ai/phone/";
   return `${base}${tab === "apple" ? "#ios-pairing" : "#android-usb-debugging"}`;
 }
@@ -110,8 +110,9 @@ export function DeviceAuthModal({ open, onOpenChange, environmentId, state, canC
   useEffect(() => { if (!open) setPairingCode(""); }, [open]);
   useEffect(() => () => { setPairingCode(""); }, []);
   const resetFeedback = () => { setConfirmWifiOff(false); setError(null); setInvalidField(null); setPairedStatus(null); setDuplicate(false); };
-  // The guide link follows the document language, which React does not track: read it on every render.
-  const guideUrl = useRenderPhase(() => phoneSetupGuideUrl(tab));
+  // The guide link follows the document language; subscribeWebLocale watches its lang attribute.
+  const documentLanguage = useSyncExternalStore(subscribeWebLocale, readDocumentLanguage, NO_DOCUMENT_LANGUAGE);
+  const guideUrl = phoneSetupGuideUrl(tab, documentLanguage);
   const close = (next: boolean) => { if (!next) { setPairingCode(""); resetFeedback(); } onOpenChange(next); };
   const doRefreshPhysical = async () => {
     if (pending !== null || state.hostStatus !== "ready") return;

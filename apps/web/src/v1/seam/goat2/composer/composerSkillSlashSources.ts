@@ -28,7 +28,7 @@ import type {
   ServerProviderSkill,
   ServerProviderSlashCommand,
 } from "../../../../../../../packages/v1/contracts/src/server.ts";
-import { formatProviderSkillDisplayName } from "../../../../../../../packages/v1/shared/src/inlineSkills.ts";
+import { formatProviderSkillDisplayName } from "./inlineSkills.ts";
 import { BUILTIN_SKILL_ITEMS } from "../skillsMcpLogic.ts";
 import type { ComposerTrigger } from "./composerTriggerEngine.ts";
 import {

@@ -256,10 +256,7 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
       [richText, enableInlineChips, extraExtensions],
     );
 
-    const hasChipExtensions = useMemo(
-      () => extensions.some((ext) => ext.name === "composer-mention"),
-      [extensions],
-    );
+    const hasChipExtensions = extensions.some((ext) => ext.name === "composer-mention");
 
     // Latest props for the editor's handlers, written at commit (useLatestRef) before any handler or effect reads them.
     const callbacksRef = useLatestRef({

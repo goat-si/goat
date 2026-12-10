@@ -1,8 +1,52 @@
-// agentDuration.ts: GOAT 1's cases (packages/v1/shared/src/orchestrationTiming.test.ts), unit boundary cases, and a
-// parity sweep comparing the local formatDuration with the GOAT 1 module.
+// agentDuration.ts: GOAT 1's cases (packages/v1/shared/src/orchestrationTiming.test.ts), unit boundary cases, and
+// parity sweeps comparing the local formatDuration and deriveSubagentElapsedMs with the GOAT 1 module.
 import * as v1 from "@goat/shared/orchestrationTiming";
 import { describe, expect, it } from "vitest";
-import { formatDuration } from "./agentDuration";
+import { deriveSubagentElapsedMs, formatDuration } from "./agentDuration";
+
+describe("deriveSubagentElapsedMs", () => {
+  const startedAt = "2026-09-21T12:00:00.000Z";
+  const completedAt = "2026-09-21T12:00:10.000Z";
+  const now = Date.parse("2026-09-21T13:00:00.000Z");
+
+  it.each(["idle", "completed", "failed"] as const)("does not count the age of %s work with unknown completion timing (GOAT 1 case)", (status) => {
+    expect(deriveSubagentElapsedMs({ status, startedAt, completedAt: null }, now)).toBeNull();
+    expect(deriveSubagentElapsedMs({ status, startedAt, completedAt }, now)).toBe(10_000);
+  });
+
+  it("counts a resumed activation despite a stale previous completion timestamp (GOAT 1 case)", () => {
+    expect(deriveSubagentElapsedMs({ status: "running", startedAt, completedAt }, now)).toBe(3_600_000);
+    expect(deriveSubagentElapsedMs({ status: "running", startedAt: null, completedAt: null }, now)).toBeNull();
+  });
+
+  it.each(["pending", "running", "waiting"] as const)("counts %s work up to now", (status) => {
+    expect(deriveSubagentElapsedMs({ status, startedAt, completedAt: null }, now)).toBe(3_600_000);
+  });
+
+  it("clamps an end before the start to zero and refuses unreadable timestamps", () => {
+    expect(deriveSubagentElapsedMs({ status: "running", startedAt, completedAt: null }, now - 7_200_000)).toBe(0);
+    expect(deriveSubagentElapsedMs({ status: "completed", startedAt: completedAt, completedAt: startedAt }, now)).toBe(0);
+    expect(deriveSubagentElapsedMs({ status: "running", startedAt: "not a date", completedAt: null }, now)).toBeNull();
+    expect(deriveSubagentElapsedMs({ status: "completed", startedAt, completedAt: "not a date" }, now)).toBeNull();
+    expect(deriveSubagentElapsedMs({ status: "running", startedAt, completedAt: null }, Number.NaN)).toBeNull();
+  });
+
+  it("matches GOAT 1 over statuses, timestamps and clocks", () => {
+    const statuses = ["pending", "running", "waiting", "idle", "completed", "failed"] as const;
+    const stamps = [null, startedAt, completedAt, "2026-09-21T11:59:59.999Z", "", "not a date", "2026-09-21"];
+    const clocks = [now, 0, -1, Number.NaN, Number.POSITIVE_INFINITY, Date.parse(startedAt), Date.parse(startedAt) - 1];
+    for (const status of statuses) {
+      for (const start of stamps) {
+        for (const end of stamps) {
+          for (const clock of clocks) {
+            const agent = { status, startedAt: start, completedAt: end };
+            expect(deriveSubagentElapsedMs(agent, clock), JSON.stringify([agent, clock])).toBe(v1.deriveSubagentElapsedMs(agent, clock));
+          }
+        }
+      }
+    }
+  });
+});
 
 describe("formatDuration", () => {
   it.each([

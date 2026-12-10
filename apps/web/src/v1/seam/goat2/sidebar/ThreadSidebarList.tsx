@@ -409,9 +409,9 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   // One motion instance for the list's lifetime (declared before finishPinDrag, which releases it).
   const motion = useRef<ReturnType<typeof createSidebarListMotion> | null>(null);
   // v1 Sidebar.tsx:1479-1492 (pointerSensorOptions without the context drag) and 1428-1431 (modifiers).
-  const finishPinDrag = useCallback((started: boolean) => {
+  const finishPinDrag = (started: boolean) => {
     if (started) motion.current?.release();
-  }, []);
+  };
   // One options object (finishPinDrag never changes): useSensor memoizes on it, and new sensors give DndContext new
   // activators, which re-rendered every row.
   const [pointerSensorOptions] = useState(() => ({ distance: SIDEBAR_DRAG_DISTANCE, onAttach: noop, onFinish: finishPinDrag }));
@@ -541,8 +541,8 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   }, [onOpenThread]);
   const { handleThreadClick, handleStartRename, handleCommitRename, handleRowContextMenu, handleSettle, handleUnsettle, handleSnooze, handleUnsnooze, handleUnpin } =
     useSidebarRowActions({ onOpenThread, onRename, onSettle, onUnsettle, onSnooze, onUnsnooze, onUnpin }, { cardByKeyRef, remoteCommandsRef, openMenuRef, setRenaming });
-  const handleRenameTitleChange = useCallback((title: string) => setRenaming((r) => (r ? { ...r, title } : r)), []);
-  const handleCancelRename = useCallback(() => setRenaming(null), []);
+  const handleRenameTitleChange = (title: string) => setRenaming((r) => (r ? { ...r, title } : r));
+  const handleCancelRename = () => setRenaming(null);
   const providerEntries = providerEntriesOf(props.providers);
 
   const { toggleGroup, showAllGroup, launchGroupOf } = useClosedLaunchGroups(groups, (childKey) => (fold.stateByKey.get(childKey) ?? "finished") + "/" + (dotStateByKey.get(childKey) ?? "finished"));
