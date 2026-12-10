@@ -1,10 +1,9 @@
 // GOAT 2 port of packages/client-runtime/src/state/filesystem.ts @ 916b5ccc1b2.
 import type { FilesystemBrowseEntry } from "@goat/contracts";
-import type { EnvironmentConnectionPhase } from "../connection/index";
 import {
   filterFilesystemBrowseEntries as filterEntries,
   getFilesystemBrowseTabCompletion as tabCompletion,
-} from "../../../../goat2/palette/browse";
+} from "@goat2/client/filesystem-browse";
 import {
   canNavigateUp,
   getBrowseDirectoryPath,
@@ -24,41 +23,15 @@ export function getFilesystemBrowsePath(query: string, platform = "", enabled = 
   return { isBrowsing, directoryPath, filterQuery, parentPath, canBrowseUp: isBrowsing && canNavigateUp(directoryPath) };
 }
 
-export function filterFilesystemBrowseEntries(
-  entries: ReadonlyArray<FilesystemBrowseEntry>,
-  query: string,
-) {
+// The browse helpers live in @goat2/client (Cut 2B), one copy for v1, the phone and this port. The lifted palette types
+// its results as ReturnType<typeof filterFilesystemBrowseEntries>, so these keep v1's entry type.
+export { createBrowseNavigationCoordinator } from "@goat2/client/filesystem-browse";
+export { canPreloadBrowsePath } from "@goat2/client/connection-phase";
+
+export function filterFilesystemBrowseEntries(entries: ReadonlyArray<FilesystemBrowseEntry>, query: string) {
   return filterEntries(entries, query);
 }
 
-export function getFilesystemBrowseTabCompletion(
-  visibleEntries: ReadonlyArray<FilesystemBrowseEntry>,
-  filterQuery: string,
-) {
+export function getFilesystemBrowseTabCompletion(visibleEntries: ReadonlyArray<FilesystemBrowseEntry>, filterQuery: string) {
   return tabCompletion(visibleEntries, filterQuery);
-}
-
-export function createBrowseNavigationCoordinator() {
-  let generation = 0;
-
-  return {
-    invalidate: () => {
-      generation += 1;
-    },
-    run: async (load: () => Promise<void>, commit: () => void) => {
-      const navigationGeneration = ++generation;
-      await load();
-      if (navigationGeneration !== generation) {
-        return false;
-      }
-      commit();
-      return true;
-    },
-  };
-}
-
-export function canPreloadBrowsePath(
-  connectionPhase: EnvironmentConnectionPhase | null | undefined,
-): boolean {
-  return connectionPhase === "connected";
 }

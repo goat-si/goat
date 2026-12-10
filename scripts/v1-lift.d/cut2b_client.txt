@@ -1,0 +1,15 @@
+# Cut 2B (2026-12-11): pure modules moved to @goat2/client so the web seam imports them from there (v1-seam-pkg-v1-imports).
+# Each packages/v1 file left behind re-exports its @goat2/client subpath, keeping the v1-only parts that need v1 contracts,
+# so v1 callers in the phone and the lifted web keep their imports.
+adapted:packages/client-runtime/src/goatBot/pullRequestChips.ts 01e89e558d76efea1fec790177ec6a4b4f09a71af9bf82701f6ce7f8a50ca3b6
+adapted:packages/client-runtime/src/operations/projects.ts a8bc62fb4f6ee809997487a623516209a44bc8aeeca2003f56e6767c00269151
+adapted:packages/client-runtime/src/state/fleet.ts 4bf65787a009e79466801fb3ffc80626e2b2ee1f88a0a5b4713b739bb83ea7f3
+adapted:packages/client-runtime/src/state/fleetHeat.ts 46f22bd2216b8e45c52481e92854ecac881e3936c74744338125ea61878873c5
+adapted:packages/client-runtime/src/state/threadSort.ts 61fd119537cd268b12d9c9ae289b5e6b42c911f70f09056e0d8cf8c8ff6f5b4b
+adapted:packages/shared/src/searchRanking.ts 9a47fb20fe9f6547971a2d25b76830f14214cd0a0324bfdca918b05f58e758ae
+adapted:packages/client-runtime/src/goatBot/face.ts aee9fbb5a92bc46123b28ca21274fba27fd37681ad3eab898e756eeede23cc8b
+adapted:packages/client-runtime/src/goatBot/faceHead.ts d23c7d99654c16fda2d53b9efdf628a15ad1e4eb5ce4fc3dd769c8dc454c75e1
+adapted:packages/client-runtime/src/goatBot/faceMotion.ts f5fae34cb7675e09f1d077b125f93babbaa2e0537e1710f17e125345a85259cd
+adapted:packages/client-runtime/src/state/threadListPriority.ts 759e90828ab46d079148bc76b3aaf1b9dcc47454aac7e229750f4d6c7015ebff
+adapted:packages/shared/src/markdownPipeline.ts f29d871b9b8dbba00daf6a4e2b042592fe164aafb2a657f4aebdb79cd466af1e
+adapted:packages/shared/src/mcpApp.ts fb2bb1b82928e8431dd0ac164d769a80564e3372a603b2391adfc0b89c6e172e

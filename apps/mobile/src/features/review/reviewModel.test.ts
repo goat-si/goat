@@ -3,6 +3,8 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   applyReviewDiffMetadata,
   buildReviewParsedDiff,
+  getReviewPatchIdCacheSizeForTest,
+  MAX_REVIEW_PATCH_IDS,
   resolveReviewSelectedSectionId,
   type ReviewSectionItem,
 } from "./reviewModel";
@@ -33,6 +35,28 @@ describe("resolveReviewSelectedSectionId", () => {
 });
 
 describe("buildReviewParsedDiff", () => {
+  it("evicts the least recently used patch identity without reusing live ids", () => {
+    const patch = "diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1 +1 @@\n-a\n+b\n";
+    const id = (n: number) => {
+      const parsed = buildReviewParsedDiff(patch, `lru-test:${n}`);
+      if (parsed.kind !== "files") throw new Error("Expected structured diff");
+      return parsed.files[0]!.id;
+    };
+    const first = id(0);
+    const oldest = id(1);
+    for (let n = 2; n < MAX_REVIEW_PATCH_IDS; n++) id(n);
+    expect(id(0)).toBe(first);
+    const added = id(MAX_REVIEW_PATCH_IDS);
+    expect(getReviewPatchIdCacheSizeForTest()).toBe(MAX_REVIEW_PATCH_IDS);
+    expect(id(0)).toBe(first);
+    const replaced = id(1);
+    expect(replaced).not.toBe(oldest);
+    const live = Array.from({ length: MAX_REVIEW_PATCH_IDS + 10 }, (_, n) => id(n));
+    expect(new Set(live).size).toBe(live.length);
+    expect(getReviewPatchIdCacheSizeForTest()).toBe(MAX_REVIEW_PATCH_IDS);
+    expect(replaced).not.toBe(added);
+  });
+
   it("keeps a hunk's trailing blank context line", () => {
     const parsed = buildReviewParsedDiff(
       "diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1,2 +1,2 @@\n-a\n+b\n \n",

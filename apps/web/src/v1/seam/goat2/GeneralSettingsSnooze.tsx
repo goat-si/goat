@@ -1,6 +1,6 @@
 import type { SnoozePresetSetting } from "@goat/contracts";
 import { type TimestampFormat } from "@goat/contracts/settings";
-import { resolveSnoozePreset, resolveSnoozePresets } from "@goat/client-runtime/state/thread-settled";
+import { resolveSnoozePreset, resolveSnoozePresets } from "@goat2/client/snooze-presets";
 import { useState } from "react";
 import { useLatestRef } from "../../../lib/useLatest.ts";
 import { useWebT, type WebTranslationKey } from "../../../i18n/index.ts";
