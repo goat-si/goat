@@ -163,6 +163,15 @@ describe("other forge commands", () => {
     ]);
   });
 
+  it("routes a pull request watch to the thread's raw id and machine, as a write", async () => {
+    const { port, calls } = fakePort();
+    const pullRequest = { host: "github.com", repository: "o/r", number: 7 };
+    await createForgeCommands(port).setThreadPullRequestWatch({ threadId: ":remote:t", pullRequest, watching: true } as never, "w");
+    expect(calls.map((c) => [c.body, c.options])).toEqual([
+      [{ type: "watch_thread_pull_request", threadId: "raw-t", machine: remote, pullRequest, watching: true }, undefined],
+    ]);
+  });
+
   it("reads forge providers with an empty scope by default", async () => {
     const { port, calls } = fakePort();
     await createForgeCommands(port).forgeProviders();
