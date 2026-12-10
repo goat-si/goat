@@ -259,6 +259,17 @@ mod tests {
     use crate::forge::native::providers::v1_bridge::Clock;
     use crate::forge::native::replay::{ContractFixture, Exchange, ReplayServer};
 
+    #[test]
+    fn default_request_ids_are_random_lowercase_uuid_v4() {
+        let provider = GitCafeProvider::new(ClientPool::new(ForgeHttpConfig::default()));
+        let first = (provider.request_id)();
+        let second = (provider.request_id)();
+        let parsed = uuid::Uuid::parse_str(&first).unwrap();
+        assert_eq!(parsed.get_version_num(), 4);
+        assert_eq!(parsed.hyphenated().to_string(), first);
+        assert_ne!(first, second);
+    }
+
     async fn recorded_action_or_failure(text: &str) {
         use crate::forge::native::providers::v1_bridge::V1Error;
         use crate::forge::native::replay::forge_error_code;
