@@ -141,7 +141,7 @@ pub(crate) enum GhError {
     /// `GitHubApiNotFoundError`: HTTP 404, or GraphQL NOT_FOUND on a lookup only.
     NotFound { messages: Vec<String> },
     /// `GitHubApiResponseError`: any other refusal, GraphQL errors, or an answer over the cap.
-    Failed { status: u16, messages: Vec<String>, types: Vec<Option<String>> },
+    Failed { status: u16, messages: Vec<String>, types: Vec<Option<String>>, paths: Vec<Option<Vec<Value>>> },
     /// `GitHubApiRequestError`: never answered (connect failure, timeout, cut connection).
     Request,
     /// A mutation that left and was not answered readably: it may have been applied.
@@ -405,8 +405,8 @@ impl Ctx {
                 Err(match error {
                     ForgeHttpError::UnknownOutcome if mutation => GhError::UnknownOutcome,
                     ForgeHttpError::Transport if mutation => GhError::Request,
-                    ForgeHttpError::BodyTooLarge => GhError::Failed { status: 200, messages: Vec::new(), types: Vec::new() },
-                    ForgeHttpError::Redirected { status } => GhError::Failed { status, messages: Vec::new(), types: Vec::new() },
+                    ForgeHttpError::BodyTooLarge => GhError::Failed { status: 200, messages: Vec::new(), types: Vec::new(), paths: Vec::new() },
+                    ForgeHttpError::Redirected { status } => GhError::Failed { status, messages: Vec::new(), types: Vec::new(), paths: Vec::new() },
                     _ => GhError::Request,
                 })
             }
@@ -477,7 +477,7 @@ impl Ctx {
             AnswerTag::Unauthorized => Err(GhError::Unauthorized),
             AnswerTag::NotFound => Err(GhError::NotFound { messages: Vec::new() }),
             AnswerTag::RateLimited(_) => Err(GhError::RateLimited { retry_at: None, held: false }),
-            AnswerTag::Failed => Err(GhError::Failed { status, messages, types: Vec::new() }),
+            AnswerTag::Failed => Err(GhError::Failed { status, messages, types: Vec::new(), paths: Vec::new() }),
         }
     }
 
@@ -544,11 +544,11 @@ impl Ctx {
             AnswerTag::RateLimited(_) => return Err(GhError::RateLimited { retry_at: None, held: false }),
             AnswerTag::Unauthorized => return Err(GhError::Unauthorized),
             AnswerTag::NotFound => return Err(GhError::NotFound { messages: Vec::new() }),
-            AnswerTag::Failed => return Err(GhError::Failed { status, messages: Vec::new(), types: Vec::new() }),
+            AnswerTag::Failed => return Err(GhError::Failed { status, messages: Vec::new(), types: Vec::new(), paths: Vec::new() }),
             AnswerTag::Ok => {}
         }
         if truncated || parsed.is_none() {
-            return Err(GhError::Failed { status, messages: Vec::new(), types: Vec::new() });
+            return Err(GhError::Failed { status, messages: Vec::new(), types: Vec::new(), paths: Vec::new() });
         }
         if has_errors
             && input.tolerate_missing_pull_ref
@@ -581,6 +581,7 @@ impl Ctx {
                 status,
                 messages,
                 types: errors.iter().map(|e| e.get("type").and_then(Value::as_str).map(str::to_owned)).collect(),
+                paths: errors.iter().map(|e| e.get("path").and_then(Value::as_array).cloned()).collect(),
             });
         }
         Ok(data)

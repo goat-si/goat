@@ -58,10 +58,14 @@ pub(crate) struct ChangeRequest {
     pub changed_files: u64,
     pub review_decision: Option<String>,
     pub mergeability: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub behind_by: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub merge_queue_removal: Option<Value>,
     pub auto_merge_enabled: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub auto_merge_method: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub workflow_approvals_required: Option<usize>,
     pub checks_truncated: bool,
     pub base_comparison: String,
@@ -78,25 +82,31 @@ async fn core_query(cx: &Ctx, host: &str, repository: &str, number: u64) -> Resu
     match cx.graphql(query.clone()).await {
         Err(GhError::Failed {
             status: 200,
-            ref messages,
             ref types,
-        }) if !messages.is_empty()
-            && messages.len() == types.len()
-            && messages.iter().zip(types).all(|(message, kind)| {
-                let Some(path) = message
-                    .rsplit(" (at ")
-                    .next()
-                    .and_then(|s| s.strip_suffix(')'))
-                else {
+            ref paths,
+            ..
+        }) if !types.is_empty()
+            && paths.len() == types.len()
+            && paths.iter().zip(types).all(|(path, kind)| {
+                let Some(path) = path else {
                     return false;
                 };
-                let reviewer = path
-                    .strip_prefix("repository.pullRequest.reviewRequests.nodes.")
-                    .and_then(|s| s.strip_suffix(".requestedReviewer"))
-                    .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+                let reviewer = path.len() == 6
+                    && path[0] == "repository"
+                    && path[1] == "pullRequest"
+                    && path[2] == "reviewRequests"
+                    && path[3] == "nodes"
+                    && path[4].as_u64().is_some()
+                    && path[5] == "requestedReviewer";
                 (kind.as_deref() == Some("FORBIDDEN") && reviewer)
                     || (kind.as_deref() == Some("NOT_FOUND")
-                        && path == "repository.pullRequest.baseRef.compare")
+                        && path
+                            == &vec![
+                                json!("repository"),
+                                json!("pullRequest"),
+                                json!("baseRef"),
+                                json!("compare"),
+                            ])
             }) =>
         {
             query.variables["requestedReviewers"] = json!(0);
@@ -132,6 +142,74 @@ fn nullable_text(item: &Value, field: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
+fn workflow_run_id(check: &Check) -> Option<u64> {
+    let url = check.url.as_deref()?;
+    let tail = url.split_once("/actions/runs/")?.1;
+    let digits = tail.split('/').next()?;
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok()
+}
+
+fn validate_core(repo: &Value, pr: &Value) -> Result<(), GhError> {
+    for field in ["viewerPermission", "pullRequest"] {
+        repo.get(field).ok_or(GhError::Invalid)?;
+    }
+    for field in ["state", "createdAt", "updatedAt", "headRefOid"] {
+        text(pr, field)?;
+    }
+    for field in [
+        "mergedAt",
+        "closedAt",
+        "headRepositoryOwner",
+        "headRepository",
+        "headRef",
+        "author",
+        "autoMergeRequest",
+        "baseRef",
+        "reviewRequests",
+        "labels",
+        "commits",
+        "reviewDecision",
+    ] {
+        pr.get(field).ok_or(GhError::Invalid)?;
+    }
+    if !matches!(pr["state"].as_str(), Some("OPEN" | "CLOSED" | "MERGED"))
+        || !matches!(
+            pr["mergeable"].as_str(),
+            Some("MERGEABLE" | "CONFLICTING" | "UNKNOWN")
+        )
+    {
+        return Err(GhError::Invalid);
+    }
+    for field in ["mergedAt", "closedAt"] {
+        if !pr[field].is_null() && !pr[field].is_string() {
+            return Err(GhError::Invalid);
+        }
+    }
+    let commits = pr["commits"].get("nodes").ok_or(GhError::Invalid)?;
+    if !commits.is_null() && !commits.is_array() {
+        return Err(GhError::Invalid);
+    }
+    if !pr["labels"].is_null() {
+        integer(&pr["labels"], "totalCount")?;
+        boolean(&pr["labels"]["pageInfo"], "hasNextPage")?;
+        let nodes = pr["labels"].get("nodes").ok_or(GhError::Invalid)?;
+        if !nodes.is_null() {
+            for node in nodes.as_array().ok_or(GhError::Invalid)? {
+                if node.is_null() {
+                    continue;
+                }
+                text(node, "name")?;
+                text(node, "color")?;
+                node.get("description").ok_or(GhError::Invalid)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Reads a pull request with the credential already pinned to `cx`.
 pub(crate) async fn change_request(
     cx: &Ctx,
@@ -152,6 +230,7 @@ pub(crate) async fn change_request(
             messages: Vec::new(),
         });
     }
+    validate_core(repo, pr)?;
     let state = if pr["mergedAt"]
         .as_str()
         .is_some_and(|s| !s.trim().is_empty())
@@ -233,13 +312,32 @@ pub(crate) async fn change_request(
         && let Some(head) = &head_sha
     {
         match checks::unfinished(cx, repository, head).await {
-            Ok(runs) => checks.extend(runs),
+            Ok(runs) => {
+                let represented: std::collections::HashSet<_> = checks
+                    .iter()
+                    .filter(|c| matches!(c.status.as_str(), "pending" | "action-required"))
+                    .filter_map(workflow_run_id)
+                    .collect();
+                checks.extend(
+                    runs.into_iter()
+                        .filter_map(|(id, run)| (!represented.contains(&id)).then_some(run)),
+                );
+            }
             Err(error) if error.is_rate_limited() || error.fence().is_some() => return Err(error),
             Err(_) => {}
         }
     }
     let workflow_approvals_required = (!approvals_unavailable).then_some(approval_checks.len());
-    checks.extend(approval_checks);
+    let represented: std::collections::HashSet<_> = checks
+        .iter()
+        .filter(|c| c.status == "action-required")
+        .filter_map(workflow_run_id)
+        .collect();
+    checks.extend(
+        approval_checks
+            .into_iter()
+            .filter_map(|(id, run)| (!represented.contains(&id)).then_some(run)),
+    );
     if approvals_unavailable {
         checks.push(Check {
             name: "Workflow approval status".into(),
@@ -315,9 +413,27 @@ pub(crate) async fn change_request(
     let author = if pr["author"].is_null() {
         None
     } else {
-        Some(
-            json!({"login":text(&pr["author"],"login")?.trim(),"name":nullable_text(&pr["author"],"name"),"avatarUrl":nullable_text(&pr["author"],"avatarUrl")}),
-        )
+        let login = text(&pr["author"], "login")?.trim();
+        if login.is_empty() {
+            None
+        } else {
+            let avatar = nullable_text(&pr["author"], "avatarUrl").or_else(|| {
+                (login.len() <= 39
+                    && login
+                        .as_bytes()
+                        .first()
+                        .is_some_and(u8::is_ascii_alphanumeric)
+                    && login
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+                .then(|| format!("https://{host}/{login}.png?size=80"))
+            });
+            let mut actor = json!({"login":login,"name":nullable_text(&pr["author"],"name"),"avatarUrl":avatar});
+            if pr["author"]["__typename"] == "Bot" {
+                actor["isBot"] = json!(true);
+            }
+            Some(actor)
+        }
     };
     let merge_queue_removal = pr
         .pointer("/mergeQueueRemovals/nodes")
