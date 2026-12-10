@@ -173,7 +173,7 @@ async fn complete<P: V1Provider>(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::forge::credentials::CredentialIdentity;
     use crate::forge::native::providers::v1_bridge::{Clock, DiffInput, Failure, ProviderKind};
@@ -181,9 +181,9 @@ mod tests {
     use async_trait::async_trait;
     use serde_json::{Map, json};
 
-    struct Fake {
-        first: Value,
-        page: Value,
+    pub(crate) struct Fake {
+        pub(crate) first: Value,
+        pub(crate) page: Value,
     }
     #[async_trait]
     impl V1Provider for Fake {
@@ -191,10 +191,13 @@ mod tests {
             ProviderKind::Forgejo
         }
         fn capabilities(&self) -> Value {
-            json!({})
+            json!({"diff": true})
         }
         fn supports(&self, member: Optional) -> bool {
-            member == Optional::ReviewThreadComments
+            matches!(
+                member,
+                Optional::ReviewThreadComments | Optional::DiffFileContents
+            )
         }
         fn forge_error(&self, _: Failure, _: bool) -> ForgeError {
             ForgeError::Transport
@@ -236,7 +239,14 @@ mod tests {
             Err(ForgeError::Unavailable.into())
         }
         async fn diff(&self, _: &Call, _: &DiffInput) -> V1Result<Value> {
-            Err(ForgeError::Unavailable.into())
+            Ok(self.page.clone())
+        }
+        async fn diff_file_contents(
+            &self,
+            _: &Call,
+            input: &super::super::ContentsInput,
+        ) -> V1Result<Value> {
+            Ok(json!({"oldPath": input.old_path, "newPath": input.new_path}))
         }
         async fn run_action(
             &self,
@@ -273,7 +283,7 @@ mod tests {
             Err(ForgeError::Unavailable.into())
         }
     }
-    fn call() -> Call {
+    pub(crate) fn call() -> Call {
         Call {
             cwd: "/repo".into(),
             host: "example".into(),
