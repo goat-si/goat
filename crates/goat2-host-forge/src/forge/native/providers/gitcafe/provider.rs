@@ -65,6 +65,7 @@ impl V1Provider for GitCafeProvider {
             _ => ForgeError::Transport,
         }
     }
+    /// Port of apps/forge-helper/src/drivers/gitcafe.ts:11-17, hostFor.
     fn admit(
         &self,
         identity: &CredentialIdentity,
@@ -74,6 +75,7 @@ impl V1Provider for GitCafeProvider {
     ) -> Result<String, ForgeError> {
         admission::admit(identity, token, host)
     }
+    /// Port of apps/forge-helper/src/drivers/gitcafe.ts:41-50, writePullRequest.
     fn check_link(
         &self,
         origin: &str,
@@ -83,21 +85,27 @@ impl V1Provider for GitCafeProvider {
     ) -> Result<(), ForgeError> {
         admission::check_link(origin, repository, number, url)
     }
+    /// Port of apps/forge-helper/src/drivers/gitcafe.ts:53-59, status.
     async fn status(&self, _cwd: &str, call: Option<&Call>) -> V1Result<Value> {
         viewer::status(&self.pool, call).await
     }
+    /// Port of GitCafePullRequestProvider.ts:753-759.
     async fn viewer(&self, call: &Call) -> V1Result<String> {
         viewer::viewer(&self.pool, call).await
     }
+    /// Port of GitCafePullRequestProvider.ts:871-892.
     async fn summary(&self, call: &Call, number: u32) -> V1Result<Value> {
         detail::summary(&self.pool, call, number).await
     }
+    /// Port of GitCafePullRequestProvider.ts:893-978.
     async fn change_request(&self, call: &Call, number: u32) -> V1Result<Value> {
         detail::detail(&self.pool, call, number).await
     }
+    /// Port of GitCafePullRequestProvider.ts:983-1019.
     async fn activity(&self, call: &Call, number: u32) -> V1Result<Value> {
         activity::activity(&self.pool, call, number).await
     }
+    /// Port of GitCafePullRequestProvider.ts:1020-1021.
     async fn viewer_permissions(
         &self,
         call: &Call,
@@ -106,9 +114,11 @@ impl V1Provider for GitCafeProvider {
     ) -> V1Result<Value> {
         activity::permissions(&self.pool, call, number).await
     }
+    /// Port of GitCafePullRequestProvider.ts:1022-1029.
     async fn diff(&self, call: &Call, input: &DiffInput) -> V1Result<Value> {
         diff::diff(&self.pool, call, input).await
     }
+    /// Port of GitCafePullRequestProvider.ts:1030-1039.
     async fn diff_file_paths(
         &self,
         call: &Call,
@@ -128,9 +138,11 @@ impl V1Provider for GitCafeProvider {
         )
         .await
     }
+    /// Port of GitCafePullRequestProvider.ts:1040-1086.
     async fn diff_file_contents(&self, call: &Call, input: &ContentsInput) -> V1Result<Value> {
         diff::contents(&self.pool, call, input).await
     }
+    /// Port of GitCafePullRequestProvider.ts:1087-1106.
     async fn run_action(
         &self,
         call: &Call,
@@ -139,6 +151,7 @@ impl V1Provider for GitCafeProvider {
     ) -> V1Result<Option<Value>> {
         action::run(&self.pool, call, number, input, &*self.request_id).await
     }
+    /// Port of GitCafePullRequestProvider.ts:1110-1129.
     async fn update_change_request(
         &self,
         call: &Call,
@@ -147,9 +160,11 @@ impl V1Provider for GitCafeProvider {
     ) -> V1Result<()> {
         write::update_change_request(&self.pool, call, number, input).await
     }
+    /// Port of GitCafePullRequestProvider.ts:1130-1141.
     async fn comment(&self, call: &Call, number: u32, body: &str) -> V1Result<()> {
         write::comment(&self.pool, call, number, body).await
     }
+    /// Port of GitCafePullRequestProvider.ts:1142-1153.
     async fn update_comment(
         &self,
         call: &Call,
@@ -166,6 +181,7 @@ impl V1Provider for GitCafeProvider {
             .ok_or_else(super::read::failed)?;
         write::update_comment(&self.pool, call, number, comment, body).await
     }
+    /// Port of GitCafePullRequestProvider.ts:1154-1177.
     async fn submit_review(
         &self,
         call: &Call,
@@ -174,6 +190,7 @@ impl V1Provider for GitCafeProvider {
     ) -> V1Result<()> {
         write::submit_review(&self.pool, call, number, input, &*self.request_id).await
     }
+    /// Port of GitCafePullRequestProvider.ts:1276-1290.
     async fn reply_to_thread(
         &self,
         call: &Call,
@@ -183,6 +200,7 @@ impl V1Provider for GitCafeProvider {
     ) -> V1Result<()> {
         write::reply(&self.pool, call, number, thread, body).await
     }
+    /// Port of GitCafePullRequestProvider.ts:1319-1341.
     async fn set_thread_resolution(
         &self,
         call: &Call,
@@ -192,6 +210,7 @@ impl V1Provider for GitCafeProvider {
     ) -> V1Result<()> {
         write::resolve(&self.pool, call, number, thread, resolved).await
     }
+    /// Port of GitCafePullRequestProvider.ts:1291-1318.
     async fn set_reaction(
         &self,
         call: &Call,
@@ -200,6 +219,7 @@ impl V1Provider for GitCafeProvider {
     ) -> V1Result<()> {
         write::reaction(&self.pool, call, number, input).await
     }
+    /// Port of GitCafePullRequestProvider.ts:1178-1206.
     async fn reviewer_candidates(
         &self,
         call: &Call,
@@ -208,6 +228,7 @@ impl V1Provider for GitCafeProvider {
     ) -> V1Result<Value> {
         listed::reviewers(&self.pool, call, number).await
     }
+    /// Port of GitCafePullRequestProvider.ts:1207-1214.
     async fn set_reviewer_request(
         &self,
         call: &Call,
@@ -216,9 +237,11 @@ impl V1Provider for GitCafeProvider {
     ) -> V1Result<()> {
         listed::set_reviewers(&self.pool, call, number, input).await
     }
+    /// Port of GitCafePullRequestProvider.ts:1215-1237.
     async fn label_candidates(&self, call: &Call, number: u32) -> V1Result<Value> {
         listed::labels(&self.pool, call, number).await
     }
+    /// Port of GitCafePullRequestProvider.ts:1262-1275.
     async fn set_labels(
         &self,
         call: &Call,

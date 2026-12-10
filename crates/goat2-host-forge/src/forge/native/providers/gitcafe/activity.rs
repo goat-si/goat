@@ -60,6 +60,36 @@ mod tests {
     use crate::secrets::SecretValue;
 
     #[tokio::test]
+    async fn permissions_read_pull_and_map_its_capabilities() {
+        use crate::forge::native::replay::ContractFixture;
+        let fixture =
+            ContractFixture::parse(include_str!("fixtures/pr-run-action-merge.json")).unwrap();
+        let server = ReplayServer::start(vec![fixture.exchanges[0].clone()], "test-token").await;
+        let pool = ClientPool::new(ForgeHttpConfig {
+            read_retries: 0,
+            system_proxy: false,
+            ..ForgeHttpConfig::default()
+        })
+        .with_transport(server.origin());
+        let call = Call {
+            cwd: "/repo".into(),
+            host: "git.cafe".into(),
+            repository: "acme/web".into(),
+            origin: "https://git.cafe".into(),
+            token: SecretValue::new("test-token"),
+            identity: None,
+            fence: None,
+            clock: Clock::default(),
+        };
+        let actual = permissions(&pool, &call, 7).await.unwrap();
+        assert_eq!(
+            actual,
+            json!({"actions":["draft","close","merge"],"stackRebase":true,"comment":true,"resolve":true,"verdicts":["approve","request-changes","comment"],"requestReviewers":true,"labels":true,"editChangeRequest":true,"updateMethods":[]})
+        );
+        server.finish().unwrap();
+    }
+
+    #[tokio::test]
     async fn activity_reads_pages_and_handles_missing_head() {
         let pull = json!({"id":"p","number":3,"title":"title","state":"open","draft":false,"sourceBranch":"branch","targetBranch":"main","headOid":null,"author":{"kind":"local","actorId":"a","handle":"author","displayName":null,"avatarUrl":null},"createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-01T00:00:00Z","version":1,"description":null,"closedAt":null,"mergedAt":null,"sourceRepo":null,"capabilities":{"comment":true,"review":true,"merge":true,"edit":true,"moderate":false}});
         let empty = json!({"items":[],"next":null});
