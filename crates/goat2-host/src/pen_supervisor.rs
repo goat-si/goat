@@ -16,6 +16,12 @@ use goat2_mesh::pen::{PenChannel, PenNode};
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
+mod external;
+mod probe;
+mod process;
+use external::*;
+pub use {probe::ControlSocketProbe, process::RealProcessSpawner};
+
 /// Maximum bytes retained from a supervised child's stderr tail.
 pub const MAX_STDERR_TAIL_BYTES: usize = 4096;
 
@@ -47,9 +53,6 @@ pub trait HealthProbe: Send + Sync {
         Box::pin(async { Ok(()) })
     }
 }
-
-mod probe;
-pub use probe::ControlSocketProbe;
 
 /// Configuration for a host-managed `goat2-pen` supervisor.
 /// Environment computed again at every spawn (docs/design/pen-lan-off.md: GOAT2_PEN_DIRECT follows the person's
@@ -263,9 +266,6 @@ pub trait ProcessSpawner: Send + Sync {
     fn spawn(&self, config: &SupervisorConfig) -> Result<Box<dyn PenProcess>, String>;
 }
 
-mod process;
-pub use process::RealProcessSpawner;
-
 /// Handle to a running host-managed `goat2-pen` supervisor loop.
 pub struct PenSupervisor {
     shutdown_tx: watch::Sender<bool>,
@@ -344,12 +344,6 @@ impl Drop for PenSupervisor {
         let _ = self.shutdown_tx.send(true);
     }
 }
-
-mod external;
-use external::{
-    catch_up_node, external_service_installed, resolve_bundled_version, run_probe,
-    stop_marker_present,
-};
 
 async fn run_supervisor_loop(
     config: SupervisorConfig,

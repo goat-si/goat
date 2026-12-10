@@ -1,5 +1,3 @@
-//! The host's soft open-file limit (RLIMIT_NOFILE): raised at start, checked by test fixtures.
-
 /// The soft open-file limit (RLIMIT_NOFILE) the host raises itself to: macOS caps it at OPEN_MAX
 /// (10240) or `kern.maxfilesperproc` if lower, Linux at 65536; never above the hard limit.
 #[cfg(target_os = "macos")]

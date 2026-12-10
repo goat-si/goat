@@ -5,8 +5,6 @@
 //! is held on every local address ([bind_exclusive]), and `/health` names the server that answers
 //! (pid, generation, instance) so a client checks it reached the server `host.json` describes.
 
-#[cfg(test)]
-use std::net::Ipv4Addr;
 use std::net::SocketAddr;
 #[cfg(test)]
 use std::path::Path;
@@ -37,8 +35,6 @@ pub use goat2_host_service::host_process::{
     read_host_json, request_stop, request_stop_expecting, service_busy_threads, service_host,
     service_stopping, status, write_host_json,
 };
-#[cfg(all(test, unix))]
-use goat2_host_service::host_process::{local_request, private_staging_dir};
 // The owner log and the data dir moved to goat2-host-kit (R-FP-5); re-exported at their old path.
 use goat2_host_kit::data_dir::prepare_data_dir;
 use goat2_host_kit::owner_log::append_owner_generation;
@@ -101,13 +97,6 @@ fn holder_text(holder: &Option<Box<HostJson>>) -> String {
 /// Exit code of `goat2-host` when another host already serves the data dir (EX_TEMPFAIL). The app
 /// supervisor reads it as "attach to that one", never as a crash.
 pub const ALREADY_RUNNING_EXIT: i32 = 75;
-
-mod open_files;
-pub use open_files::raise_open_file_limit;
-#[cfg(test)]
-pub(crate) use open_files::require_open_files;
-#[cfg(all(test, unix))]
-use open_files::{open_file_cap, open_file_limits};
 
 /// This binary's version: `GOAT2_BUILD_VERSION` when stamped by a release build (matching the
 /// release tag / `latest` pointer, e.g. `goat2-v0.1.0`), otherwise the crate version plus the
@@ -862,13 +851,10 @@ pub fn with_tcp_nodelay(
     listener.tap_io(enable_tcp_nodelay as fn(&mut tokio::net::TcpStream))
 }
 
+mod open_files;
 mod start_support;
-pub(crate) use start_support::code_cell_scripts_router;
-use start_support::{
-    RelayGuide, auto_settle_after_from_env, built_in_factories, max_runs_from_env,
-};
-#[cfg(all(test, unix))]
-use start_support::{parse_auto_settle_after, parse_max_runs};
+pub use open_files::*;
+pub(crate) use start_support::*;
 
 #[cfg(all(test, unix))]
 mod tests;

@@ -1,7 +1,4 @@
-//! Delivery dispatch for the Pen services, the optional-await helpers of the session loop and its drop guards.
-
 use super::*;
-
 pub(super) struct AbortTaskOnDrop<T>(pub(super) Option<tokio::task::JoinHandle<T>>);
 
 impl<T> AbortTaskOnDrop<T> {

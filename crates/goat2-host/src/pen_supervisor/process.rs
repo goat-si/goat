@@ -1,7 +1,4 @@
-//! The real `goat2-pen` child process and its spawner.
-
 use super::*;
-
 /// Spawns a real child process via `tokio::process::Command`.
 #[derive(Debug, Clone)]
 pub struct RealProcessSpawner {

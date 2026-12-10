@@ -1,6 +1,6 @@
 use super::test_support::{fake_cfg, reuse_listen};
 use super::*;
-use std::net::Ipv6Addr;
+use std::net::{Ipv4Addr, Ipv6Addr};
 
 // GOAT v1 "two servers on one port" (2026-11-18): a server already on *:PORT must keep the
 // host off PORT instead of the host listening on 127.0.0.1:PORT beside it.
@@ -114,7 +114,7 @@ async fn released_by_this_host(port: u16, instance: &str) {
             std::time::Instant::now() < deadline,
             "127.0.0.1:{port} not released after shutdown: {why}"
         );
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await; // discipline-allow: test-fixed-sleep moved unchanged from server.rs; poll interval under a deadline
     }
 }
 

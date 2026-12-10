@@ -1,7 +1,4 @@
-//! The default health probe: the local Pen node's control socket.
-
 use super::*;
-
 /// Default [`HealthProbe`] that connects to the local Pen node's control socket.
 #[derive(Debug, Clone)]
 pub struct ControlSocketProbe {

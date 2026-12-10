@@ -1,8 +1,4 @@
-//! Start-up pieces of the host server: the code cell scripts route, the built-in engine factories,
-//! the computer use permission guide and the run-limit environment parsers.
-
 use super::*;
-
 /// Authenticated endpoint serving ephemeral, line-preserving redacted code cell scripts
 /// referenced by `RequestOpened.code_cell_approval.script_blob_id` (`D-2026-12-01-R` §9.5 #3).
 /// Returns 401 without valid UI bearer token, 200 `{ "script": "..." }` while the approval is

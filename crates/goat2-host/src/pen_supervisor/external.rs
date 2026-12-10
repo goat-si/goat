@@ -1,8 +1,4 @@
-//! Probe, stop marker and external service helpers of the supervisor loop: catching up an installed
-//! service node to the bundled `goat2-pen`, and stopping an unmanaged node.
-
 use super::*;
-
 pub(super) async fn run_probe(probe: &dyn HealthProbe, timeout: Duration) -> Result<(), String> {
     match tokio::time::timeout(timeout.max(Duration::from_millis(5)), probe.check()).await {
         Ok(res) => res,

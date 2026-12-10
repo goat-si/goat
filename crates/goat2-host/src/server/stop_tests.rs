@@ -40,7 +40,7 @@ fn process_gone_tells_a_live_process_from_an_exited_one() {
     // Exited but not reaped yet (a zombie): already gone for stop (review 317a85e9ec, 3).
     #[cfg(unix)]
     {
-        std::thread::sleep(std::time::Duration::from_millis(200));
+        std::thread::sleep(std::time::Duration::from_millis(200)); // discipline-allow: test-fixed-sleep moved unchanged from server.rs
         assert_eq!(process_gone(pid), Some(true), "an unreaped exited child");
     }
     child.wait().unwrap();
