@@ -96,6 +96,7 @@ pub(crate) struct Shared {
     allow_http: bool,
     clients: Mutex<HashMap<String, ForgeHttpClient>>,
     pub(crate) glab: cli_auth::Glab,
+    prober: Arc<dyn super::v1_wire::statuses::Prober>,
     /// The host's credential context folder: a call from it is folder-free (reads only).
     credential_context: Option<PathBuf>,
 }
@@ -168,6 +169,7 @@ impl GitLabBackend {
                 allow_http,
                 clients: Mutex::new(HashMap::new()),
                 glab: cli_auth::Glab::from_path(),
+                prober: Arc::new(super::v1_wire::statuses::SystemProber),
                 credential_context,
             }),
         }
@@ -192,6 +194,7 @@ impl GitLabBackend {
         );
         if let Some(shared) = Arc::get_mut(&mut backend.shared) {
             shared.glab = glab;
+            shared.prober = Arc::new(super::v1_wire::statuses::NoCli);
         }
         backend
     }

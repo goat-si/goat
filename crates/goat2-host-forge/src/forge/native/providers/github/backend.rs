@@ -159,6 +159,17 @@ impl GitHubBackend {
         self
     }
 
+    #[cfg(test)]
+    pub(crate) fn with_prober(
+        mut self,
+        prober: Arc<dyn super::super::v1_wire::statuses::Prober>,
+    ) -> Self {
+        Arc::get_mut(&mut self.shared)
+            .expect("unshared test backend")
+            .prober = prober;
+        self
+    }
+
     /// Pin the credential to `host` and remember it for the quota report.
     fn context(
         &self,
