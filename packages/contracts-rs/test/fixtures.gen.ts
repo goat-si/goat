@@ -4975,6 +4975,11 @@ export const goat_project_file__example = {
       "runAsCheck": true
     }
   ],
+  "worktree": {
+    "agentRules": [
+      "Run cargo test for the crate you changed before the whole workspace."
+    ]
+  },
   "worktreeSparseExclude": [
     ".repos/",
     "vendor/big"
