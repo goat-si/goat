@@ -69,11 +69,18 @@ function getCacheVersion(): number {
   return cacheVersion;
 }
 
+function revokeBlobUrl(entry: CacheEntry | undefined): void {
+  if (entry?.kind === "ok" && entry.value.url.startsWith("blob:") && typeof URL.revokeObjectURL === "function") {
+    URL.revokeObjectURL(entry.value.url);
+  }
+}
+
 /** Clears cached asset URLs and advances the cache epoch so stale in-flight mints cannot repopulate it. */
 export function clearAssetUrlCache(): void {
   cacheEpoch += 1;
   inFlightMints.clear();
   const hadEntries = assetUrlCache.size > 0;
+  for (const entry of assetUrlCache.values()) revokeBlobUrl(entry);
   assetUrlCache.clear();
   if (hadEntries) {
     emitCacheChange();
@@ -150,12 +157,20 @@ function readFreshCached(key: string): MintedAssetUrl | null {
 }
 
 function writeCachedEntry(key: string, entry: CacheEntry, expectedEpoch: number): boolean {
-  if (expectedEpoch !== cacheEpoch) return false;
+  if (expectedEpoch !== cacheEpoch) {
+    revokeBlobUrl(entry);
+    return false;
+  }
+  const previous = assetUrlCache.get(key);
+  if (previous !== entry) revokeBlobUrl(previous);
   assetUrlCache.delete(key);
   assetUrlCache.set(key, entry);
   if (assetUrlCache.size > MAX_CACHED) {
     const oldest = assetUrlCache.keys().next().value;
-    if (oldest !== undefined) assetUrlCache.delete(oldest);
+    if (oldest !== undefined) {
+      revokeBlobUrl(assetUrlCache.get(oldest));
+      assetUrlCache.delete(oldest);
+    }
   }
   emitCacheChange();
   return true;
@@ -228,7 +243,10 @@ export function useAssetUrlState(
         .catch(() => null)
         .then((minted) => {
           inFlightMints.delete(key);
-          if (epoch !== currentCacheEpoch()) return null;
+          if (epoch !== currentCacheEpoch()) {
+            if (minted?.url.startsWith("blob:") && typeof URL.revokeObjectURL === "function") URL.revokeObjectURL(minted.url);
+            return null;
+          }
           if (minted !== null) {
             writeCached(key, minted, epoch);
           } else {

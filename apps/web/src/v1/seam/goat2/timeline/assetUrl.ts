@@ -6,6 +6,7 @@ import type { AssetResource } from "@goat/contracts";
 import type { NativeAppIconRef } from "@goat2/contracts-rs";
 import type { HostClient, WorkspaceFileScope } from "../../../../host/client.ts";
 import { hostHttpBase } from "../../../../host/hostHttpBase.ts";
+import { hostedHttp, isHostedWeb } from "../../../../hosted/hostedHttp.ts";
 import { findThreadCard, threadKeyParts } from "../../../../host/threadIdentity.ts";
 import { effectiveThreadCwd } from "../../../../host/threadCwd.ts";
 import { resolveToolOutputImageSource } from "./hostItems.ts";
@@ -215,13 +216,35 @@ function resolveMintedUrl(relativeUrl: string, allowHtmlDataUrl: boolean): strin
   }
 }
 
+async function resolveHostedOrMintedUrl(relativeUrl: string, allowHtmlDataUrl: boolean): Promise<string | null> {
+  const trimmed = relativeUrl.trim();
+  if (!trimmed || CONTROL_CHAR_RE.test(trimmed)) return null;
+  if (trimmed.startsWith("//") || trimmed.startsWith("/\\") || trimmed.startsWith("\\/")) return null;
+  if (!isHostedWeb() || /^data:/i.test(trimmed) || HAS_SCHEME_RE.test(trimmed)) {
+    return resolveMintedUrl(trimmed, allowHtmlDataUrl);
+  }
+  const hosted = hostedHttp();
+  if (!hosted || typeof URL.createObjectURL !== "function") return null;
+  try {
+    const resolved = new URL(trimmed, `${hosted.base}/`);
+    if (resolved.origin !== hosted.base) return null;
+    const response = await hosted.fetch(resolved.toString(), { method: "GET" });
+    if (!response.ok) return null;
+    const bytes = await response.arrayBuffer();
+    const contentType = response.headers.get("content-type")?.trim() || "application/octet-stream";
+    return URL.createObjectURL(new Blob([bytes], { type: contentType }));
+  } catch {
+    return null;
+  }
+}
+
 /** One fresh URL for a thread attachment, or null when the host refuses (gone attachment, not connected). */
 export async function mintThreadAssetUrl(client: HostClient, threadId: string, attachmentId: string): Promise<MintedAssetUrl | null> {
   const result = await client.command({ type: "create_asset_url", threadId, attachmentId });
   if (!result.ok) return null;
   const minted = (result.value as { assetUrl?: { relativeUrl?: unknown; expiresAt?: unknown } } | undefined)?.assetUrl;
   if (typeof minted?.relativeUrl !== "string" || typeof minted.expiresAt !== "number") return null;
-  const url = resolveMintedUrl(minted.relativeUrl, true);
+  const url = await resolveHostedOrMintedUrl(minted.relativeUrl, true);
   if (!url) return null;
   return { url, expiresAt: minted.expiresAt, ...parseAssetMetadata(minted) };
 }
@@ -239,7 +262,7 @@ export async function mintWorkspaceAssetUrl(
   if (!result.ok) return null;
   const minted = (result.value as { assetUrl?: { relativeUrl?: unknown; expiresAt?: unknown } } | undefined)?.assetUrl;
   if (typeof minted?.relativeUrl !== "string" || typeof minted.expiresAt !== "number") return null;
-  const url = resolveMintedUrl(minted.relativeUrl, false);
+  const url = await resolveHostedOrMintedUrl(minted.relativeUrl, false);
   if (!url) return null;
   return { url, expiresAt: minted.expiresAt, sourcePath: relativePath, ...parseAssetMetadata(minted) };
 }
@@ -258,7 +281,7 @@ export async function mintNativeAppIconUrl(
   if (!result.ok) return null;
   const minted = (result.value as { assetUrl?: { relativeUrl?: unknown; expiresAt?: unknown } } | undefined)?.assetUrl;
   if (typeof minted?.relativeUrl !== "string" || typeof minted.expiresAt !== "number") return null;
-  const url = resolveMintedUrl(minted.relativeUrl, false);
+  const url = await resolveHostedOrMintedUrl(minted.relativeUrl, false);
   if (!url) return null;
   return { url, expiresAt: minted.expiresAt };
 }
@@ -272,7 +295,7 @@ export async function mintSurfaceIconUrl(
   if (!result.ok) return null;
   const minted = (result.value as { assetUrl?: { relativeUrl?: unknown; expiresAt?: unknown } } | undefined)?.assetUrl;
   if (typeof minted?.relativeUrl !== "string" || typeof minted.expiresAt !== "number") return null;
-  const url = resolveMintedUrl(minted.relativeUrl, false);
+  const url = await resolveHostedOrMintedUrl(minted.relativeUrl, false);
   if (!url) return null;
   return { url, expiresAt: minted.expiresAt };
 }

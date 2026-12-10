@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { EnvironmentId } from "@goat/contracts";
 import type { HostClient, HostSnapshot } from "../../../../host/client.ts";
 import { HostProvider } from "../../../../host/HostProvider.tsx";
+import { HOSTED_HTTP_ORIGIN, setHostedHttpSource } from "../../../../hosted/hostedHttp.ts";
 import { emptyState } from "../../../../host/store.ts";
 import {
   mintAssetResourceUrl,
@@ -617,5 +618,28 @@ describe("native-app-icon asset URL resolution", () => {
     }
     expect(host.querySelector('[data-thread="a"]')?.textContent).toContain("/api/assets/deadbeef/native-app-icon.png");
     expect(host.querySelector('[data-thread="b"]')?.textContent).toContain("/api/assets/deadbeef/native-app-icon.png");
+  });
+
+  it("fetches relative /api/assets URLs over hostedHttp() into blob URLs on hosted web", async () => {
+    const createObjectURL = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:https://nightly.app.trygoat.ai/hosted-img");
+    const penFetch = vi.fn<typeof fetch>().mockResolvedValue(new Response(new Uint8Array([137, 80, 78, 71]), {
+      status: 200,
+      headers: { "Content-Type": "image/png" },
+    }));
+    setHostedHttpSource(() => penFetch);
+    try {
+      const client = {
+        command: vi.fn(async () => ({
+          ok: true,
+          value: { assetUrl: { relativeUrl: "/api/assets/tok123/shot.png", expiresAt: Date.now() + 60_000 } },
+        })),
+      } as unknown as HostClient;
+      const minted = await mintThreadAssetUrl(client, "t-hosted", "att-1");
+      expect(penFetch).toHaveBeenCalledWith(`${HOSTED_HTTP_ORIGIN}/api/assets/tok123/shot.png`, { method: "GET" });
+      expect(minted?.url).toBe("blob:https://nightly.app.trygoat.ai/hosted-img");
+    } finally {
+      setHostedHttpSource(null);
+      createObjectURL.mockRestore();
+    }
   });
 });
