@@ -1,0 +1,52 @@
+{
+  "name": "pr.search malformed",
+  "provider": "github",
+  "rpc": {
+    "method": "pr.search",
+    "params": {
+      "cwd": "/synthetic",
+      "host": "ghe.example.com",
+      "scopeId": "scope",
+      "state": "open",
+      "relation": "all",
+      "repositories": [
+        "acme/web"
+      ],
+      "limit": 2
+    },
+    "error": "transport"
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "POST",
+        "path": "/api/graphql",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "application/graphql-response+json, application/json",
+          "x-github-api-version": "2022-11-28",
+          "content-type": "application/json"
+        },
+        "json": {
+          "query": "query PullRequestSearch($q:String!$first:Int!$after:String$stacks:Boolean!$stats:Boolean!){goatRateLimit:rateLimit{cost} search(query:$q type:ISSUE first:$first after:$after){pageInfo{hasNextPage endCursor}nodes{__typename...PullRequestRow}}}fragment PullRequestRow on PullRequest{stack@include(if:$stacks){number size baseRefName}stackEntry@include(if:$stacks){position}number title url author{__typename login avatarUrl...on User{name}}headRefName baseRefName state isDraft mergeable reviewDecision latestReviews(first:20){nodes{state isMinimized author{__typename login}}}additions@include(if:$stats)deletions@include(if:$stats)createdAt updatedAt mergedAt repository{nameWithOwner}reviewRequests(first:20){nodes{requestedReviewer{__typename...on User{login}...on Team{slug}}}}labels(first:20){nodes{name color description}}commits(last:1){nodes{commit{statusCheckRollup{state}}}}}",
+          "operationName": "PullRequestSearch",
+          "variables": {
+            "q": "is:pr is:open sort:updated-desc repo:acme/web",
+            "first": 3,
+            "after": null,
+            "stacks": false,
+            "stats": true
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "data": {
+            "search": "bad"
+          }
+        }
+      }
+    }
+  ]
+}
