@@ -1,0 +1,92 @@
+{
+  "name": "submit inline range with a matching revision",
+  "provider": "github",
+  "rpc": {
+    "method": "pr.submit_review",
+    "params": {
+      "cwd": "/synthetic",
+      "host": "github.com",
+      "repository": "acme/web",
+      "number": 7,
+      "verdict": "request-changes",
+      "body": "Please fix",
+      "revision": {
+        "baseSha": "base",
+        "headSha": "head"
+      },
+      "comments": [
+        {
+          "path": "src/a.ts",
+          "body": "fix",
+          "position": {
+            "kind": "added",
+            "newLine": 8
+          },
+          "startPosition": {
+            "kind": "added",
+            "newLine": 6
+          }
+        }
+      ]
+    },
+    "result": {}
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "/repos/acme/web/pulls/7",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "application/vnd.github+json",
+          "x-github-api-version": "2022-11-28"
+        },
+        "absentHeaders": [
+          "if-none-match"
+        ]
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "head": {
+            "sha": "head"
+          },
+          "base": {
+            "sha": "base"
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/repos/acme/web/pulls/7/reviews",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "application/vnd.github+json",
+          "x-github-api-version": "2022-11-28",
+          "content-type": "application/json"
+        },
+        "json": {
+          "event": "REQUEST_CHANGES",
+          "body": "Please fix",
+          "comments": [
+            {
+              "path": "src/a.ts",
+              "start_line": 6,
+              "start_side": "RIGHT",
+              "line": 8,
+              "side": "RIGHT",
+              "body": "fix"
+            }
+          ],
+          "commit_id": "head"
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {}
+      }
+    }
+  ]
+}
