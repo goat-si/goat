@@ -16,8 +16,16 @@ use crate::cua::js::{is_js_space, js_trim, utf16_len};
 /// The driver appends this note to a walk it cut short; it is not a tree line.
 const PARTIAL_NOTE: &str = "PARTIAL TREE";
 
+#[allow(
+    clippy::expect_used,
+    reason = "literal pattern; literal_pattern_tests forces it to compile"
+)]
 static TREE_LINE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(&format!(r"^[{JS_S}]*- ")).expect("valid regex"));
+#[allow(
+    clippy::expect_used,
+    reason = "literal pattern; literal_pattern_tests forces it to compile"
+)]
 static NUMBERED: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(&format!(r"^[{JS_S}]*- \[([0-9]+)\] ")).expect("valid regex"));
 
@@ -475,4 +483,13 @@ pub fn structured_tree_within(
         }
     }
     Some((lines.join("\n"), indices))
+}
+
+#[cfg(test)]
+mod literal_pattern_tests {
+    #[test]
+    fn literal_patterns_compile() {
+        std::sync::LazyLock::force(&super::TREE_LINE);
+        std::sync::LazyLock::force(&super::NUMBERED);
+    }
 }

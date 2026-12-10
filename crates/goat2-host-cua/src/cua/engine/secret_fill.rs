@@ -495,9 +495,12 @@ impl CuaAppEngine {
         let (pid, window_id, app_id, delivery_mode) = self
             .prepare_secret_fill_context(inner, ctx, args_map)
             .await?;
-        let key = Self::bound_key(ctx).expect("bound above");
+        let key = Self::bound_key(ctx).ok_or_else(super::errors_redaction::not_bound)?;
         let resolved_target = {
-            let bound = inner.bound.get(&key).expect("bound above");
+            let bound = inner
+                .bound
+                .get(&key)
+                .ok_or_else(super::errors_redaction::not_bound)?;
             let obs = inner.observations.get(&ctx.thread);
             resolve_target_spec(bound, obs, args_map.get("target"), args_map).map_err(|e| *e)?
         };
@@ -618,9 +621,12 @@ impl CuaAppEngine {
         let (pid, window_id, app_id, delivery_mode) = self
             .prepare_secret_fill_context(inner, ctx, args_map)
             .await?;
-        let key = Self::bound_key(ctx).expect("bound above");
+        let key = Self::bound_key(ctx).ok_or_else(super::errors_redaction::not_bound)?;
         let (username_target, password_target) = {
-            let bound = inner.bound.get(&key).expect("bound above");
+            let bound = inner
+                .bound
+                .get(&key)
+                .ok_or_else(super::errors_redaction::not_bound)?;
             let obs = inner.observations.get(&ctx.thread);
             let u = resolve_target_spec(
                 bound,

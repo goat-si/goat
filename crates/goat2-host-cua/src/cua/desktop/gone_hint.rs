@@ -34,9 +34,9 @@ pub fn gone_hint(
     {
         error.candidate_windows = candidate_windows_from(list, bound.window_id);
     }
-    if bound.bundle_id.is_none() {
+    let Some(bundle_id) = bound.bundle_id.as_ref() else {
         return error;
-    }
+    };
     let windows: Vec<_> = windows
         .unwrap_or_default()
         .iter()
@@ -63,7 +63,7 @@ pub fn gone_hint(
             serde_json::json!(window.title),
             sheet,
             process,
-            serde_json::json!(bound.bundle_id.as_ref().unwrap()),
+            serde_json::json!(bundle_id),
             window.window_id
         );
         let mut candidate = choices.clone();

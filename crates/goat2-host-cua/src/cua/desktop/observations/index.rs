@@ -149,14 +149,14 @@ impl ObservationIndex {
             Some((_, existing)) => *existing = entry,
             None => self.by_target.push((target_id.to_owned(), entry)),
         }
-        if self.by_target.len() > MAX_OBSERVATION_TARGETS {
-            let oldest = self
+        if self.by_target.len() > MAX_OBSERVATION_TARGETS
+            && let Some(oldest) = self
                 .by_target
                 .iter()
                 .enumerate()
                 .min_by_key(|(_, (_, e))| e.last_used.load(Ordering::Relaxed))
                 .map(|(i, _)| i)
-                .expect("nonempty");
+        {
             self.by_target.remove(oldest);
         }
     }
@@ -191,7 +191,9 @@ impl ObservationIndex {
             .pages
             .push_back((observation_id.to_owned(), tokens.keys().cloned().collect()));
         while entry.pages.len() > MAX_OBSERVATION_PAGES {
-            let (page, ids) = entry.pages.pop_front().expect("page exists");
+            let Some((page, ids)) = entry.pages.pop_front() else {
+                break;
+            };
             for id in ids {
                 if entry.page_of.get(&id) == Some(&page)
                     && !entry.pages.iter().any(|(_, ids)| ids.contains(&id))

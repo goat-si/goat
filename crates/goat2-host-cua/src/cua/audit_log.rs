@@ -386,12 +386,19 @@ impl AuditLog {
                 &io::Error::other("audit unavailable"),
             )));
         }
+        // keep_or_acquire above leaves the directory lock in `held`.
+        let Some(lock) = held.take() else {
+            return Err(fail(AuditFailure::open(
+                "lock",
+                &io::Error::other("the audit directory lock is not held"),
+            )));
+        };
         *last_failure.lock().unwrap_or_else(|e| e.into_inner()) = None;
         Ok(Self {
             state: Mutex::new(state),
             last_failure,
             dir: dir.to_owned(),
-            _lock: held.take().expect("the directory lock was taken above"),
+            _lock: lock,
             max_bytes,
             #[cfg(test)]
             fault,

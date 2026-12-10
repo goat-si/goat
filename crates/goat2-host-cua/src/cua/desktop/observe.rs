@@ -1469,13 +1469,17 @@ pub async fn run_observe(
             bound.frames_basis = None;
         }
     }
-    let picture = reply.images.first().cloned();
-    let part = picture.as_ref().map(|image| ImagePart {
-        width: f64::from(image.width),
-        height: f64::from(image.height),
-        mime_type: image.mime_type.clone(),
+    // A capture is built from the reply's picture; a reply without one fails like a capture
+    // that could not be built.
+    let Some(picture) = reply.images.first().cloned() else {
+        return Err(err("downstream_failure", OBSERVE_AND_RETRY));
+    };
+    let part = ImagePart {
+        width: f64::from(picture.width),
+        height: f64::from(picture.height),
+        mime_type: picture.mime_type.clone(),
         bytes: String::new(),
-    });
+    };
     let mut next_id = || uuid::Uuid::new_v4().to_string();
     let Some(captured) = build_screenshot_capture(
         ScreenshotInput {
@@ -1483,7 +1487,7 @@ pub async fn run_observe(
             target_id: &bound.target_id,
             observation_id: &observation_id,
             state: &state,
-            image_part: part.as_ref(),
+            image_part: Some(&part),
             width: integer("screenshot_width"),
             height: integer("screenshot_height"),
             window: i64::try_from(bound.pid)
@@ -1518,7 +1522,6 @@ pub async fn run_observe(
     bound.latest_screenshot = Some(captured.shot_basis);
     bound.points_stale = None;
     let timing = timing(driver, started_at, reader.driver_ms, parse_ms, render_ms);
-    let picture = picture.expect("a capture was built from it");
     let shot_hash = bytes_fingerprint(picture.data_base64.as_bytes());
     let prev_hash = bound.last_screenshot_hash.replace(shot_hash);
     if state_has_ax_web_area(&state) {

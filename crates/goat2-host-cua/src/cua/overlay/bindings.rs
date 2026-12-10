@@ -115,7 +115,8 @@ impl NativeOverlayBridge {
         self.target_order.retain(|entry| entry != &key);
         self.target_order.push_back(key);
         while self.target_order.len() > MAX_TRACKED_OWNERS {
-            let pos = self
+            // At most one target is active, so an inactive one exists while over the cap.
+            let Some(evicted) = self
                 .target_order
                 .iter()
                 .position(|(thread, target)| {
@@ -123,8 +124,10 @@ impl NativeOverlayBridge {
                         &active.thread_id == thread && &active.target_id == target
                     })
                 })
-                .expect("at most one target is active");
-            let evicted = self.target_order.remove(pos).expect("position exists");
+                .and_then(|pos| self.target_order.remove(pos))
+            else {
+                break;
+            };
             self.bindings.remove(&evicted);
             self.active_tools.remove(&evicted);
         }

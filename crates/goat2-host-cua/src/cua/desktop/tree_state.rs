@@ -38,10 +38,22 @@ pub fn can_lift_names_from_tree(elements: &[Entry], markdown: &str) -> bool {
         })
 }
 
+#[allow(
+    clippy::expect_used,
+    reason = "literal pattern; literal_pattern_tests forces it to compile"
+)]
 static NUMBERED: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^- \[([0-9]+)\] ").expect("valid regex"));
+#[allow(
+    clippy::expect_used,
+    reason = "literal pattern; literal_pattern_tests forces it to compile"
+)]
 static UNNUMBERED_TEXT_AT: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(&format!(r"^[{JS_S}]*- AXStaticText")).expect("valid regex"));
+#[allow(
+    clippy::expect_used,
+    reason = "literal pattern; literal_pattern_tests forces it to compile"
+)]
 static DIFF_LINE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(r"^(?:[{JS_S}]*- |[~+] )\[([0-9]+)\] ({JS_DOT}*)$")).expect("valid regex")
 });
@@ -298,4 +310,14 @@ pub fn parse_desktop_tree_state(
     interactive: bool,
 ) -> DesktopTreeState {
     parse_desktop_tree_state_structured(state, filtered, query, interactive, false)
+}
+
+#[cfg(test)]
+mod literal_pattern_tests {
+    #[test]
+    fn literal_patterns_compile() {
+        std::sync::LazyLock::force(&super::NUMBERED);
+        std::sync::LazyLock::force(&super::UNNUMBERED_TEXT_AT);
+        std::sync::LazyLock::force(&super::DIFF_LINE);
+    }
 }

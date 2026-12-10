@@ -83,7 +83,7 @@ impl StaleTargets {
             None => "Use screen.discover() to find the window and bind it again.".to_owned(),
             Some(bundle) => format!(
                 "Rebind with screen.app({{ bundle_id: {}, window_id: {} }}).",
-                serde_json::to_string(bundle).expect("string serialization"),
+                serde_json::Value::from(bundle.as_str()),
                 entry.window_id
             ),
         };

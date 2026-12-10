@@ -2,6 +2,7 @@
 //! helper command loop.
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::PoisonError;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -52,12 +53,15 @@ impl ViewerQueue {
     }
 
     fn has_undelivered_private(&self) -> bool {
-        self.state.lock().expect("viewer queue").undelivered_private
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .undelivered_private
     }
 
     fn push_unavailable(&self, reason: PreviewFrameNoPicture, generation: u64) {
         {
-            let mut st = self.state.lock().expect("viewer queue");
+            let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             if reason == PreviewFrameNoPicture::Private {
                 st.undelivered_private = true;
                 st.latest = Some((PreviewFrameEvent::Unavailable { reason }, generation));
@@ -77,7 +81,7 @@ impl ViewerQueue {
 
     fn push_frame(&self, event: PreviewFrameEvent, generation: u64) {
         {
-            let mut st = self.state.lock().expect("viewer queue");
+            let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             // Keep `undelivered_private` armed until the subscriber pops this frame (and
             // transfers the wipe obligation to the socket writer) or receives `Private` directly.
             st.latest = Some((event, generation));
@@ -86,7 +90,10 @@ impl ViewerQueue {
     }
 
     fn close(&self) {
-        self.state.lock().expect("viewer queue").closed = true;
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .closed = true;
         self.notify.notify_waiters();
     }
 }
@@ -215,7 +222,11 @@ impl PreviewFrameSubscription {
             tokio::pin!(notified);
             notified.as_mut().enable();
             {
-                let mut st = self.queue.state.lock().expect("viewer queue");
+                let mut st = self
+                    .queue
+                    .state
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
                 if let Some((event, generation)) = st.latest.take() {
                     if matches!(event, PreviewFrameEvent::Frame { .. })
                         && self.state_signal.generation() != generation
@@ -259,7 +270,10 @@ impl PreviewFrameSubscription {
 impl Drop for PreviewFrameSubscription {
     fn drop(&mut self) {
         {
-            let mut st = self.hub_state.lock().expect("live frames hub state");
+            let mut st = self
+                .hub_state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
             if let Some(removed) = st.viewers.remove(&self.viewer_id) {
                 let key = removed.watch.key();
                 if !st.viewers.values().any(|v| v.watch.key() == key) {
@@ -342,7 +356,9 @@ impl LiveFramesHub {
                 state_wake.notify_one();
             }
         });
-        *hub.state_task.lock().expect("state task") = Some(state_handle);
+        *hub.state_task
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(state_handle);
 
         // Dedicated helper-I/O task applies the latest capture plan asynchronously so stop,
         // pause, private, and revocation refusals are published immediately without waiting on
@@ -353,7 +369,9 @@ impl LiveFramesHub {
         let source_handle = tokio::spawn(async move {
             Self::source_loop(source_runner, source_wake, source_shutdown).await;
         });
-        *hub.source_task.lock().expect("source task") = Some(source_handle);
+        *hub.source_task
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(source_handle);
 
         let runner = Arc::downgrade(&hub);
         let wake = hub.wake.clone();
@@ -361,7 +379,7 @@ impl LiveFramesHub {
         let handle = tokio::spawn(async move {
             Self::run_loop(runner, wake, frame_rx, shutdown).await;
         });
-        *hub.task.lock().expect("hub task") = Some(handle);
+        *hub.task.lock().unwrap_or_else(PoisonError::into_inner) = Some(handle);
         hub
     }
 
@@ -369,7 +387,7 @@ impl LiveFramesHub {
     pub fn subscribe(&self, watch: PreviewFrameWatch) -> PreviewFrameSubscription {
         let queue = ViewerQueue::new();
         let viewer_id = {
-            let mut st = self.state.lock().expect("live frames hub state");
+            let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             let id = st.next_viewer_id;
             st.next_viewer_id = st.next_viewer_id.saturating_add(1);
             st.viewers.insert(
@@ -397,7 +415,7 @@ impl LiveFramesHub {
     pub fn viewer_count(&self) -> usize {
         self.state
             .lock()
-            .expect("live frames hub state")
+            .unwrap_or_else(PoisonError::into_inner)
             .viewers
             .len()
     }
@@ -430,7 +448,7 @@ impl LiveFramesHub {
                 }
                 _ = retry_tick.tick() => {
                     let Some(hub) = hub_weak.upgrade() else { break; };
-                    let needs_retry = hub.state.lock().expect("hub state").needs_retry;
+                    let needs_retry = hub.state.lock().unwrap_or_else(PoisonError::into_inner).needs_retry;
                     if needs_retry {
                         hub.reconcile().await;
                     }
@@ -458,7 +476,7 @@ impl LiveFramesHub {
                 let next = hub
                     .pending_source_cmd
                     .lock()
-                    .expect("pending source cmd")
+                    .unwrap_or_else(PoisonError::into_inner)
                     .take();
                 (hub, next)
             };
@@ -481,7 +499,7 @@ impl LiveFramesHub {
                     let has_newer = hub
                         .pending_source_cmd
                         .lock()
-                        .expect("pending source cmd")
+                        .unwrap_or_else(PoisonError::into_inner)
                         .is_some();
                     if !has_newer {
                         hub.source.stop().await;
@@ -498,7 +516,7 @@ impl LiveFramesHub {
                         .await
                     {
                         let current_gen = hub.state_signal.generation();
-                        let mut st = hub.state.lock().expect("live frames hub state");
+                        let mut st = hub.state.lock().unwrap_or_else(PoisonError::into_inner);
                         // Ignore errors from a superseded request: a newer reconcile already took over.
                         if st.active_frames_id != frames_id {
                             continue;
@@ -544,7 +562,7 @@ impl LiveFramesHub {
         let gen_at_start = self.state_signal.generation();
 
         let watches_by_key: BTreeMap<String, (PreviewFrameWatch, Vec<ViewerAsk>)> = {
-            let st = self.state.lock().expect("live frames hub state");
+            let st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             let mut map: BTreeMap<String, (PreviewFrameWatch, Vec<ViewerAsk>)> = BTreeMap::new();
             for entry in st.viewers.values() {
                 let key = entry.watch.key();
@@ -574,7 +592,7 @@ impl LiveFramesHub {
         let current_gen = self.state_signal.generation();
 
         let pending_cmd = {
-            let mut st = self.state.lock().expect("live frames hub state");
+            let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             let was_retry = st.needs_retry;
             let changed = was_retry
                 || st.active_targets != desired_targets
@@ -655,7 +673,10 @@ impl LiveFramesHub {
         }
         if let Some(cmd) = pending_cmd {
             self.source.cancel_pending();
-            *self.pending_source_cmd.lock().expect("pending source cmd") = Some(cmd);
+            *self
+                .pending_source_cmd
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = Some(cmd);
             self.source_wake.notify_one();
         }
         if self.state_signal.generation() != gen_at_start {
@@ -669,7 +690,7 @@ impl LiveFramesHub {
             HelperFrameMessage::SourceExited { frames_id } => {
                 let current_gen = self.state_signal.generation();
                 let exited_threads = {
-                    let mut st = self.state.lock().expect("live frames hub state");
+                    let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
                     if st.active_frames_id != *frames_id || st.active_targets.is_empty() {
                         return;
                     }
@@ -704,7 +725,7 @@ impl LiveFramesHub {
             | HelperFrameMessage::Unavailable { frames_id, key, .. } => (*frames_id, key.clone()),
         };
         let (sample_watch, active_frames_id, active_targets) = {
-            let st = self.state.lock().expect("live frames hub state");
+            let st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             if st.active_frames_id != msg_frames_id {
                 return;
             }
@@ -732,7 +753,7 @@ impl LiveFramesHub {
             match gate {
                 FrameGate::Closed(reason) => {
                     let current_gen = self.state_signal.generation();
-                    let mut st = self.state.lock().expect("live frames hub state");
+                    let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
                     for entry in st.viewers.values_mut() {
                         if entry.watch.key() == key {
                             entry.send_unavailable(reason, current_gen);
@@ -770,7 +791,7 @@ impl LiveFramesHub {
             );
         }
 
-        let mut st = self.state.lock().expect("live frames hub state");
+        let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         // Final synchronous fence right before fan-out: if control state or active_frames_id
         // changed since gate_for, drop any pixels immediately and wake reconcile.
         if st.active_frames_id != active_frames_id || self.state_signal.generation() != gen_before {
@@ -961,13 +982,28 @@ impl LiveFramesHub {
         self.source.cancel_pending();
         self.wake.notify_one();
         self.source_wake.notify_one();
-        if let Some(handle) = self.state_task.lock().expect("state task").take() {
+        if let Some(handle) = self
+            .state_task
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+        {
             handle.abort();
         }
-        if let Some(handle) = self.source_task.lock().expect("source task").take() {
+        if let Some(handle) = self
+            .source_task
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+        {
             handle.abort();
         }
-        if let Some(handle) = self.task.lock().expect("hub task").take() {
+        if let Some(handle) = self
+            .task
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+        {
             handle.abort();
         }
         if let Ok(mut st) = self.state.lock() {

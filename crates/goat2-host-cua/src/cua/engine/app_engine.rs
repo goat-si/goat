@@ -1,6 +1,7 @@
 //! AppEngine port implementation for CuaAppEngine (readiness, audited call dispatch, diagnostics).
 
 use super::*;
+use std::sync::PoisonError;
 
 #[async_trait]
 impl AppEngine for CuaAppEngine {
@@ -28,7 +29,11 @@ impl AppEngine for CuaAppEngine {
             };
         }
         if !crate::cua::status::serves() {
-            let cached_ready = self.ready.lock().expect("ready cache").clone();
+            let cached_ready = self
+                .ready
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone();
             if let Some((at, ready)) = cached_ready.as_ref()
                 && at.elapsed() < READY_FOR
             {
@@ -77,11 +82,15 @@ impl AppEngine for CuaAppEngine {
                     self.confirm_driver_recovery().await;
                 }
             }
-            *self.ready.lock().expect("ready cache") =
+            *self.ready.lock().unwrap_or_else(PoisonError::into_inner) =
                 Some((std::time::Instant::now(), ready.clone()));
             return ready;
         }
-        let cached_ready = self.ready.lock().expect("ready cache").clone();
+        let cached_ready = self
+            .ready
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
         if let Some((at, ready)) = cached_ready.as_ref()
             && at.elapsed() < READY_FOR
         {
@@ -125,7 +134,7 @@ impl AppEngine for CuaAppEngine {
                     .await
                     .unwrap_or(Some("computer_use_unavailable"));
             if let Some(ready) = linux_session_not_ready(gate) {
-                *self.ready.lock().expect("ready cache") =
+                *self.ready.lock().unwrap_or_else(PoisonError::into_inner) =
                     Some((std::time::Instant::now(), ready.clone()));
                 return ready;
             }
@@ -210,7 +219,8 @@ impl AppEngine for CuaAppEngine {
                 next_step: "Quit and reopen GOAT 2, then make a new request.",
             },
         };
-        *self.ready.lock().expect("ready cache") = Some((std::time::Instant::now(), ready.clone()));
+        *self.ready.lock().unwrap_or_else(PoisonError::into_inner) =
+            Some((std::time::Instant::now(), ready.clone()));
         ready
     }
 

@@ -909,3 +909,28 @@ fn df704_session_dead_codes_and_generation_scoped_session_labels() {
     let ok_env = settled(json!({"code": "session_ended"}));
     assert!(!is_session_dead_envelope(&ok_env));
 }
+
+struct UnserializableInput;
+
+impl Serialize for UnserializableInput {
+    fn serialize<S: serde::Serializer>(&self, _serializer: S) -> Result<S::Ok, S::Error> {
+        Err(serde::ser::Error::custom("refuses to serialize"))
+    }
+}
+
+#[tokio::test]
+async fn an_input_that_does_not_serialize_is_not_sent_and_reads_as_not_settled() {
+    let port = FakeCursorPort::new(Vec::new());
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+    let reply = call_serialized(
+        &port,
+        "unserializable_test_tool",
+        &UnserializableInput,
+        deadline,
+    )
+    .await;
+    assert!(port.recorded().is_empty(), "nothing reaches the driver");
+    assert!(!is_settled_ok(&reply.envelope));
+    assert!(!is_driver_connection_lost(&reply.envelope));
+    assert_eq!(reply.envelope["error"]["code"], "invalid_arguments");
+}

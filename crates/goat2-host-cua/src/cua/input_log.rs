@@ -190,8 +190,8 @@ fn runs_of(spans: &[Span]) -> Vec<Vec<Span>> {
     for span in sorted {
         let joins = !runs.is_empty() && span.from <= reach;
         reach = if joins { reach.max(span.to) } else { span.to };
-        if joins {
-            runs.last_mut().expect("a run").push(span);
+        if let (true, Some(run)) = (joins, runs.last_mut()) {
+            run.push(span);
         } else {
             runs.push(vec![span]);
         }
@@ -222,10 +222,16 @@ fn compact(spans: &[Span]) -> Vec<Span> {
             if settled.len() < 2 {
                 return run;
             }
+            let (Some(from), Some(to)) = (
+                settled.iter().map(|s| s.from).min(),
+                settled.iter().map(|s| s.to).max(),
+            ) else {
+                return run;
+            };
             let mut out = vec![Span {
                 key: None,
-                from: settled.iter().map(|s| s.from).min().expect("settled"),
-                to: settled.iter().map(|s| s.to).max().expect("settled"),
+                from,
+                to,
             }];
             out.extend(run.into_iter().filter(|s| s.to >= first_open));
             out
@@ -350,7 +356,9 @@ impl AgentInputLog {
             .map(|(k, _)| k.clone())
             .collect();
         for key in expired {
-            let call = self.open.remove(&key).expect("listed");
+            let Some(call) = self.open.remove(&key) else {
+                continue;
+            };
             self.closed(&key, &call.kinds, call.start.saturating_add(OPEN_MS));
             self.done.push(Done {
                 start: call.start,

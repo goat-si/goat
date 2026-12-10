@@ -1,6 +1,7 @@
 //! Driver launch resolution, settings, secure input, the overlay show commands and the cursor badge.
 
 use super::*;
+use std::sync::PoisonError;
 
 /// What a capture saw of the hard-stop signals before its driver call (`capture_stop_mark`).
 pub(super) struct CaptureStopMark {
@@ -115,7 +116,7 @@ impl CuaAppEngine {
                 if was_enabled && !now_enabled {
                     engine.stop_for_disabled().await;
                 } else if !was_enabled && now_enabled {
-                    *engine.ready.lock().expect("ready cache") = None;
+                    *engine.ready.lock().unwrap_or_else(PoisonError::into_inner) = None;
                 }
                 if was_enabled != now_enabled {
                     engine.live_frames_signal.bump();

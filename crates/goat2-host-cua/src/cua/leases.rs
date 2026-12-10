@@ -699,13 +699,14 @@ impl ScreenPause {
     pub fn agent_input_ended(&mut self, owner: &str, call: &str, at: i64) {
         self.prune_input_history(at);
         let key = (owner.to_owned(), call.to_owned());
-        match self.open_calls.get(&key) {
-            Some((start, _)) if at >= *start => {
-                let (start, kinds) = self.open_calls.remove(&key).expect("present");
-                self.closed_calls.push((start, at, kinds));
-                self.log.ended(&Self::log_key(owner, call), at);
-            }
-            _ => {}
+        if self
+            .open_calls
+            .get(&key)
+            .is_some_and(|(start, _)| at >= *start)
+            && let Some((start, kinds)) = self.open_calls.remove(&key)
+        {
+            self.closed_calls.push((start, at, kinds));
+            self.log.ended(&Self::log_key(owner, call), at);
         }
     }
 
@@ -721,7 +722,9 @@ impl ScreenPause {
             .cloned()
             .collect();
         for key in ended {
-            let (start, kinds) = self.open_calls.remove(&key).expect("listed");
+            let Some((start, kinds)) = self.open_calls.remove(&key) else {
+                continue;
+            };
             self.closed_calls.push((start, now.max(start), kinds));
             self.log.ended(&Self::log_key(&key.0, &key.1), now);
         }

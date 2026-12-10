@@ -54,7 +54,7 @@ pub fn tree_change(before: &[DesktopRow], after: &[DesktopRow]) -> Option<String
         removed.len(),
         if added.is_empty() { "-" } else { "+" },
         bare_role(&first.role),
-        serde_json::to_string(utf16_prefix(name, 40)).expect("string serialization")
+        serde_json::Value::from(utf16_prefix(name, 40))
     ))
 }
 /// Reads the window again after a write the driver reported as a likely no-op and, when its tree

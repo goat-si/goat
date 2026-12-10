@@ -238,10 +238,22 @@ fn editable_role(role: &str) -> bool {
     )
 }
 
+#[allow(
+    clippy::expect_used,
+    reason = "literal pattern; literal_pattern_tests forces it to compile"
+)]
 static ACTIONS_LIST: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r" actions=\[[^\]]*\]").expect("valid regex"));
+#[allow(
+    clippy::expect_used,
+    reason = "literal pattern; literal_pattern_tests forces it to compile"
+)]
 static PREDIFF_MARKER: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^([+~]) \[([0-9]+)\] ").expect("valid regex"));
+#[allow(
+    clippy::expect_used,
+    reason = "literal pattern; literal_pattern_tests forces it to compile"
+)]
 static ROW_MARKER: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(&format!(r"^([{JS_S}]*- )\[([0-9]+)\] ")).expect("valid regex"));
 
@@ -269,3 +281,13 @@ impl std::fmt::Debug for ScreenObservations {
 
 #[cfg(test)]
 mod ancestor_tests;
+
+#[cfg(test)]
+mod literal_pattern_tests {
+    #[test]
+    fn literal_patterns_compile() {
+        std::sync::LazyLock::force(&super::ACTIONS_LIST);
+        std::sync::LazyLock::force(&super::PREDIFF_MARKER);
+        std::sync::LazyLock::force(&super::ROW_MARKER);
+    }
+}

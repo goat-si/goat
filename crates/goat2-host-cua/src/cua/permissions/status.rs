@@ -811,27 +811,40 @@ impl ScreenRecordingGuideGate {
         display_name: &str,
         bundle_path: Option<&std::path::Path>,
     ) -> Option<ScreenRecordingGuideDetails> {
+        if screen_recording_granted {
+            self.shown_sessions
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .remove(session_id);
+            return None;
+        }
+        Some(self.denied_details(session_id, display_name, bundle_path))
+    }
+
+    /// The guide details for a denied screen recording permission.
+    fn denied_details(
+        &self,
+        session_id: &str,
+        display_name: &str,
+        bundle_path: Option<&std::path::Path>,
+    ) -> ScreenRecordingGuideDetails {
         let mut shown = self
             .shown_sessions
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if screen_recording_granted {
-            shown.remove(session_id);
-            return None;
-        }
         let first_in_session = shown.insert(session_id.to_owned());
         let bundle_path_str = bundle_path.map(|p| p.display().to_string());
         let mut next = next_step_for_os(&[Permission::ScreenRecording], display_name, "macos");
         if let Some(ref path) = bundle_path_str {
             next = format!("{next} Bundle path: {path}.");
         }
-        Some(ScreenRecordingGuideDetails {
+        ScreenRecordingGuideDetails {
             display_name: display_name.to_owned(),
             bundle_path: bundle_path_str,
             settings_pane: Permission::ScreenRecording.settings_pane(),
             next_step: next,
             show_permission_guide: first_in_session,
-        })
+        }
     }
 
     pub fn reset_session(&self, session_id: &str) {
@@ -848,9 +861,7 @@ impl ScreenRecordingGuideGate {
         display_name: &str,
         bundle_path: Option<&std::path::Path>,
     ) -> SurfaceError {
-        let details = self
-            .evaluate(session_id, false, display_name, bundle_path)
-            .expect("denied evaluation always returns guide details");
+        let details = self.denied_details(session_id, display_name, bundle_path);
         not_ready_error_for_bundle(
             &[Permission::ScreenRecording],
             &details.display_name,

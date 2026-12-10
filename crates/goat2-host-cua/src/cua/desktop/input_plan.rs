@@ -106,8 +106,8 @@ pub fn validate_menu_input(
         strict_input_guards: bound.strict_input_guards,
         clipboard_owned_by_cell,
     };
-    let input = build_guard_input("invoke_menu", args, &guard, None, |_| None)
-        .expect("menu input has no drag endpoints");
+    let input =
+        build_guard_input("invoke_menu", args, &guard, None, |_| None).map_err(guard_error)?;
     if let Some(error) = admit_desktop_input(&input).refused {
         return Err(Box::new(error));
     }

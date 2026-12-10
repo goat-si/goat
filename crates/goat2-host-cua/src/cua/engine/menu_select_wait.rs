@@ -363,7 +363,7 @@ impl CuaAppEngine {
         }
         self.driver_for_thread(inner, Some(&app), Some(&ctx.thread), ctx.deadline)
             .await?;
-        let key = Self::bound_key(ctx).expect("bound above");
+        let key = Self::bound_key(ctx).ok_or_else(super::errors_redaction::not_bound)?;
         let empty = Map::new();
         let args_map = args.as_object().unwrap_or(&empty);
         let observations = inner.observations.entry(ctx.thread.clone()).or_default();
@@ -383,7 +383,10 @@ impl CuaAppEngine {
                 .resolve_element(&element)
                 .map(str::to_owned)
         };
-        let bound = inner.bound.get(&key).expect("bound above");
+        let bound = inner
+            .bound
+            .get(&key)
+            .ok_or_else(super::errors_redaction::not_bound)?;
         crate::cua::desktop::browser_surface::guard(bound, "select_text", args_map, &resolve)?;
         let forwarded =
             crate::cua::desktop::selection_extras::select_text_args(args_map, bound, resolve)

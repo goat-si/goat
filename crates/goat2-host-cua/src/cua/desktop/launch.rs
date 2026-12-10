@@ -384,18 +384,15 @@ pub async fn make_launch(
         }
         let (listed, _) = driver.request("list_windows", json!({"pid":pid}), Some(generation)).await.map_err(|e| after_launch(*e, format!("{label} launched (pid {pid}), but looking for its window failed: in a new cell, screen.discover() before acting.")))?;
         let listed = super::driver_replies::driver_value(&listed.envelope);
-        if !listed
-            .and_then(|v| v.get("windows"))
-            .is_some_and(Value::is_array)
-        {
+        let Some(listed) = listed.filter(|v| v.get("windows").is_some_and(Value::is_array)) else {
             return Err(after_launch(
                 fail("target_missing", "The window list came back incomplete."),
                 format!(
                     "{label} launched (pid {pid}), but looking for its window failed: in a new cell, screen.discover() before acting."
                 ),
             ));
-        }
-        windows = windows_of(listed.expect("checked"), pid);
+        };
+        windows = windows_of(listed, pid);
     }
     let launched_bundle = value
         .get("bundle_id")
@@ -451,16 +448,12 @@ pub async fn make_launch(
         connection_generation: generation,
         control_id,
     });
-    let mut output = json!({
-        "targetRef": target_ref,
-        "launched": true,
-        "windowId": bound_window_id,
-        "hasWindow": has_window,
-        "pid": pid,
-    })
-    .as_object()
-    .cloned()
-    .unwrap();
+    let mut output = serde_json::Map::new();
+    output.insert("targetRef".into(), json!(target_ref));
+    output.insert("launched".into(), Value::Bool(true));
+    output.insert("windowId".into(), json!(bound_window_id));
+    output.insert("hasWindow".into(), json!(has_window));
+    output.insert("pid".into(), json!(pid));
     if let Some(v) = launched_bundle {
         output.insert("bundle_id".into(), json!(v));
     }
