@@ -18,6 +18,126 @@ fn sorted(mut ids: Vec<String>) -> Vec<String> {
     ids
 }
 
+#[test]
+fn korean_normalization_live_and_backfill() {
+    let mut w = World::new();
+    let nfd = w.thread("nfd", "untitled", None);
+    let nfc = w.thread("nfc", "untitled", None);
+    w.say(&nfd, "앞 한글 문서", None);
+    w.say(&nfc, "한글 문서", None);
+    assert_eq!(sorted(w.find("한글")), vec!["nfc", "nfd"]);
+    assert_eq!(sorted(w.find("한글")), vec!["nfc", "nfd"]);
+    let index = w.index().clone();
+    index.rebuild(&**w.store().inner()).unwrap();
+    backfill_all(&index, &**w.store().inner());
+    assert_eq!(sorted(w.find("한글")), vec!["nfc", "nfd"]);
+}
+
+#[test]
+fn korean_normalization_matcher_preserves_original_offset() {
+    let text: Vec<char> = "앞 한글 문서".chars().collect();
+    let found = super::rules::MessageMatcher::new("한글")
+        .matches(&text)
+        .unwrap();
+    assert_eq!(found.offset, 2);
+    let text: Vec<char> = "가 앞 한글".chars().collect();
+    let found = super::rules::MessageMatcher::new("한글")
+        .matches(&text)
+        .unwrap();
+    assert_eq!(found.offset, 5);
+    let text: Vec<char> = "한글 문서".chars().collect();
+    assert!(
+        super::rules::MessageMatcher::new("한글")
+            .matches(&text)
+            .is_some()
+    );
+}
+
+#[test]
+fn korean_single_syllable_finds_messages_and_titles() {
+    let mut w = World::new();
+    let msg = w.thread("msg", "untitled", None);
+    w.say(&msg, "대한민국", None);
+    w.thread("title", "대한민국", None);
+    let other = w.thread("other", "neutral", None);
+    w.say(&other, "unrelated", None);
+    assert_eq!(sorted(w.find("한")), vec!["msg", "title"]);
+}
+
+#[test]
+fn korean_single_syllable_scan_is_bounded() {
+    let mut w = World::new();
+    let old = w.thread("old", "untitled", None);
+    w.say(&old, "대한민국", None);
+    assert!(w.index().wait_indexed(Duration::from_secs(10)));
+    {
+        let conn = super::lock(&w.index().write);
+        let old_row: i64 = conn
+            .query_row("SELECT max(rowid) FROM messages", [], |r| r.get(0))
+            .unwrap();
+        conn.execute_batch(&format!("WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x < {}) INSERT INTO messages(rowid, thread_id, message_id, role, created_at, text, indexed) SELECT {old_row}+x, 'old', 'filler-' || x, 'user', '2026-01-01T00:00:00Z', 'unrelated', 1 FROM n;", super::rules::MESSAGE_CANDIDATE_LIMIT)).unwrap();
+    }
+    let result = w
+        .index()
+        .search(&SearchRequest {
+            query: "한".into(),
+            ..SearchRequest::default()
+        })
+        .unwrap();
+    assert!(result.matches.is_empty());
+    assert!(
+        result.truncated,
+        "the capped scan reports incomplete results"
+    );
+}
+
+#[test]
+fn korean_single_syllable_scan_applies_the_thread_filter_before_its_cap() {
+    let mut w = World::new();
+    let old = w.thread("old", "untitled", None);
+    w.say(&old, "대한민국", None);
+    w.thread("busy", "untitled", None);
+    assert!(w.index().wait_indexed(Duration::from_secs(10)));
+    {
+        let conn = super::lock(&w.index().write);
+        let last: i64 = conn
+            .query_row("SELECT max(rowid) FROM messages", [], |r| r.get(0))
+            .unwrap();
+        conn.execute_batch(&format!("WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x < {}) INSERT INTO messages(rowid, thread_id, message_id, role, created_at, text, indexed) SELECT {last}+x, 'busy', 'filler-' || x, 'user', '2026-01-01T00:00:00Z', 'unrelated', 1 FROM n;", super::rules::MESSAGE_CANDIDATE_LIMIT + 5)).unwrap();
+    }
+    let result = w
+        .index()
+        .search(&SearchRequest {
+            query: "한".into(),
+            thread_ids: Some(vec![old]),
+            ..SearchRequest::default()
+        })
+        .unwrap();
+    assert_eq!(
+        result.matches.len(),
+        1,
+        "newer messages in another thread must not crowd out the selected thread"
+    );
+    assert!(!result.truncated, "the selected thread has one message");
+}
+
+#[test]
+fn korean_normalization_old_index_is_rebuilt() {
+    let mut w = World::new();
+    let t = w.thread("legacy-nfd", "untitled", None);
+    w.say(&t, "한글 문서", None);
+    w.close();
+    let conn = rusqlite::Connection::open(w.dir().join(super::FILE_NAME)).unwrap();
+    conn.execute("UPDATE meta SET value = '6' WHERE key = 'schema'", [])
+        .unwrap();
+    drop(conn);
+    let index = w.open();
+    assert!(!index.is_complete());
+    index.catch_up(&**w.store().inner()).unwrap();
+    backfill_all(&index, &**w.store().inner());
+    assert_eq!(w.find("한글"), vec!["legacy-nfd"]);
+}
+
 /// Hangul substrings of two and three syllables inside a compound are found in messages and
 /// titles, in the middle and at the end of the word.
 #[test]
@@ -236,8 +356,11 @@ fn mislabeled_current_schema_rebuilds_and_preserves_writes_across_reopens() {
     downgrade_tokenizer(&mut w);
     {
         let conn = rusqlite::Connection::open(w.dir().join(super::FILE_NAME)).unwrap();
-        conn.execute("UPDATE meta SET value = '6' WHERE key = 'schema'", [])
-            .unwrap();
+        conn.execute(
+            "UPDATE meta SET value = ?1 WHERE key = 'schema'",
+            [super::SCHEMA_VERSION],
+        )
+        .unwrap();
         conn.execute("UPDATE meta SET value = '1' WHERE key = 'complete'", [])
             .unwrap();
     }
