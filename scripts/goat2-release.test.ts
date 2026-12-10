@@ -1,6 +1,10 @@
 import * as NodeAssert from "node:assert/strict";
+import * as NodeChild from "node:child_process";
 import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
 import * as NodeTest from "node:test";
+import * as NodeURL from "node:url";
 
 import {
   computeBaseVersionFromReleases,
@@ -23,20 +27,6 @@ import {
 
 const TARGET_SHA = "d23021ae6611223344556677889900aabbccddee";
 const SHORT_SHA = TARGET_SHA.slice(0, 12);
-
-NodeTest.test("Windows signing workflow is dispatch-only and contains no self-hosted references", () => {
-  const workflow = NodeFS.readFileSync(".github/workflows/goat2-windows-release.yml", "utf8");
-  NodeAssert.doesNotMatch(workflow, /self-hosted|lidge|mac-studio/iu);
-  NodeAssert.match(workflow, /^on:\s*\n\s+workflow_dispatch:/mu);
-  NodeAssert.doesNotMatch(workflow, /^\s+(?:workflow_call|push|pull_request):/mu);
-  NodeAssert.match(workflow, /^permissions:\s*\n\s+contents:\s*read\s*$/mu);
-});
-
-NodeTest.test("the mixed release workflow cannot submit SignPath requests", () => {
-  const workflow = NodeFS.readFileSync(".github/workflows/goat2-release.yml", "utf8");
-  NodeAssert.equal(/signpath\/github-action-submit-signing-request/iu.test(workflow), false, "SignPath submission remains in the mixed workflow");
-  NodeAssert.equal(/SIGNPATH_API_TOKEN/u.test(workflow), false, "SignPath token remains in the mixed workflow");
-});
 
 function makePassingPorts(overrides: Partial<ReleaseGatePorts> = {}): {
   readonly ports: ReleaseGatePorts;
@@ -817,16 +807,38 @@ NodeTest.test("ci.yml runs every required job but Repo Hygiene only on a lane=fu
   NodeAssert.ok(releaseYml.includes(jqList), `goat2-release.yml prepare must require ${jqList}`);
 });
 
-// SignPath Foundation's "require GitHub-hosted runners" policy rejected every Windows signing request of release run
-// 48600638482: the Windows legs packaged Rust host binaries that host_xbuild had cross-built on self-hosted lidge.
-// These helpers evaluate the workflow's own if/runs-on/env expressions (the small subset it uses) for each setting.
-type ReleaseVars = { LIDGE_RUNNERS: string; GOAT2_SIGNPATH_ENABLED: string };
+// SignPath Foundation signs only when every job of the workflow run that submits the request ran on a GitHub-hosted
+// runner ("For OSS projects: All jobs of the GitHub workflow leading up to the signing request were executed on
+// GitHub-hosted agents", docs.signpath.io/trusted-build-systems/github). Release run 48600638482 had every Windows
+// request refused, and goat2-release.yml keeps self-hosted jobs (macOS on mac-studio, Linux on lidge), so with signing
+// on the Windows legs are built and signed in a run of goat2-windows-release.yml of their own.
+// These helpers evaluate the workflows' own if/runs-on/env expressions (the small subset they use).
+type ReleaseVars = { LIDGE_RUNNERS: string; GOAT2_SIGNPATH_ENABLED: string; GOAT2_WINDOWS_HOSTED_XBUILD?: string };
 type MatrixLeg = Record<string, string | boolean>;
+type ExpressionContext = {
+  vars: ReleaseVars;
+  matrix?: MatrixLeg;
+  outputs?: Record<string, string>;
+  results?: Record<string, string>;
+};
 
-function releaseJobBlock(releaseYml: string, id: string): string {
-  const jobs = releaseYml.slice(releaseYml.indexOf("\njobs:\n"));
-  const block = jobs.split(/\n(?=  [a-z0-9_]+:\n)/).find((candidate) => candidate.startsWith("  " + id + ":\n"));
-  NodeAssert.ok(block, "goat2-release.yml has no job " + id);
+const RELEASE_YML_URL = new URL("../.github/workflows/goat2-release.yml", import.meta.url);
+const WINDOWS_YML_URL = new URL("../.github/workflows/goat2-windows-release.yml", import.meta.url);
+const SIGNPATH_SUBMIT_ACTION = "signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b";
+
+function workflowJobs(yml: string): Map<string, string> {
+  const jobs = yml.slice(yml.indexOf("\njobs:\n"));
+  const blocks = new Map<string, string>();
+  for (const block of jobs.split(/\n(?=  [a-z0-9_]+:\n)/).slice(1)) {
+    const id = /^  ([a-z0-9_]+):\n/.exec(block)?.[1];
+    if (id) blocks.set(id, block);
+  }
+  return blocks;
+}
+
+function releaseJobBlock(yml: string, id: string): string {
+  const block = workflowJobs(yml).get(id);
+  NodeAssert.ok(block, "workflow has no job " + id);
   return block;
 }
 
@@ -848,7 +860,7 @@ function matrixInclude(block: string): MatrixLeg[] {
 
 function evalWorkflowExpression(
   source: string,
-  context: { vars: ReleaseVars; matrix?: MatrixLeg },
+  context: ExpressionContext,
   // An if: is always an expression, with or without the ${{ }} wrapper.
   isCondition = false,
 ): unknown {
@@ -859,13 +871,15 @@ function evalWorkflowExpression(
     return list === undefined ? source.trim() : list.split(",").map((item) => item.trim());
   }
   const js = expression
+    .replace(/!cancelled\(\)/g, "true")
     .replace(/fromJSON\(/g, "JSON.parse(")
     .replace(/ == /g, " === ")
     .replace(/ != /g, " !== ")
-    .replace(/\bneeds\.prepare\.result\b/g, "'success'")
+    .replace(/\bneeds\.prepare\.outputs\.([a-z_]+)/g, (_, name: string) => JSON.stringify(context.outputs?.[name] ?? ""))
+    .replace(/\bneeds\.([a-z_]+)\.result\b/g, (_, job: string) => JSON.stringify(context.results?.[job] ?? "success"))
     .replace(/\bvars\.([A-Z0-9_]+)/g, (_, name: string) => JSON.stringify((context.vars as Record<string, string>)[name] ?? ""))
     .replace(/\bmatrix\.([a-z_]+)/g, (_, name: string) => JSON.stringify(context.matrix?.[name] ?? ""));
-  NodeAssert.doesNotMatch(js, /\b(?:env|github|secrets|steps|runner|inputs)\./, "unsupported context in " + source);
+  NodeAssert.doesNotMatch(js, /\b(?:env|github|secrets|steps|runner|inputs|needs)\./, "unsupported context in " + source);
   return new Function("return (" + js + ");")();
 }
 
@@ -875,7 +889,23 @@ function jobField(block: string, indent: string, field: string): string {
   return value;
 }
 
+/** The steps of a job by name: each step's text from its "- name:" line, without the comments that follow it. */
+function jobSteps(block: string): Map<string, string> {
+  const steps = new Map<string, string>();
+  const body = block.slice(block.indexOf("\n    steps:\n") + "\n    steps:\n".length);
+  for (const chunk of body.split(/\n(?=      - name: )/)) {
+    const name = /^      - name: (.+)$/m.exec(chunk)?.[1];
+    if (!name || !chunk.startsWith("      - name: ")) continue;
+    const lines = chunk.split("\n");
+    while (lines.length > 0 && /^\s*(#.*)?$/.test(lines[lines.length - 1] ?? "")) lines.pop();
+    NodeAssert.ok(!steps.has(name), "duplicate step name " + name);
+    steps.set(name, lines.join("\n"));
+  }
+  return steps;
+}
+
 const GITHUB_HOSTED_LABELS = new Set(["ubuntu-24.04", "ubuntu-24.04-arm", "windows-2025", "windows-11-arm"]);
+const LIDGE_LABELS = ["self-hosted", "linux", "x64", "lidge"];
 
 function isGithubHosted(runsOn: unknown): boolean {
   return typeof runsOn === "string" && GITHUB_HOSTED_LABELS.has(runsOn);
@@ -885,22 +915,76 @@ const RELEASE_VAR_SETTINGS: ReleaseVars[] = ["on", "off", ""].flatMap((lidge) =>
   ["on", "off", ""].map((signpath) => ({ LIDGE_RUNNERS: lidge, GOAT2_SIGNPATH_ENABLED: signpath })),
 );
 
-NodeTest.test("goat2-release.yml: with SignPath on, every job behind a Windows artifact runs on a GitHub-hosted runner", () => {
-  const releaseYml = NodeFS.readFileSync(new URL("../.github/workflows/goat2-release.yml", import.meta.url), "utf8");
+/** Runs prepare's "Choose this run's build legs" step with jq, as the hosted runner does, and returns its outputs. */
+function chooseReleaseLegs(releaseYml: string, signpathEnabled: string): Record<string, string> {
+  const step = jobSteps(releaseJobBlock(releaseYml, "prepare")).get("Choose this run's build legs");
+  NodeAssert.ok(step, "prepare has no step \"Choose this run's build legs\"");
+  const env: Record<string, string> = {};
+  for (const name of ["DESKTOP_OTHER_LEGS", "HOST_XBUILD_LEGS"]) {
+    const folded = new RegExp("\\n          " + name + ": >-\\n((?:            .*\\n?)+)").exec(step + "\n")?.[1];
+    NodeAssert.ok(folded, "missing folded JSON env " + name);
+    env[name] = folded.split("\n").map((line) => line.trim()).filter(Boolean).join(" ");
+    JSON.parse(env[name] as string);
+  }
+  NodeAssert.match(step, /\n          GOAT2_SIGNPATH_ENABLED: \$\{\{ vars\.GOAT2_SIGNPATH_ENABLED \}\}\n/);
+  const run = /\n        run: \|\n((?:          .*\n?|\n)+)$/.exec(step + "\n")?.[1];
+  NodeAssert.ok(run, "missing run block");
+  const script = run.split("\n").map((line) => line.replace(/^          /, "")).join("\n");
+  const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "goat2-release-legs-"));
+  try {
+    const outFile = NodePath.join(dir, "out");
+    NodeFS.writeFileSync(outFile, "");
+    const result = NodeChild.spawnSync("bash", ["-c", script], {
+      env: { PATH: process.env["PATH"] ?? "", GITHUB_OUTPUT: outFile, GOAT2_SIGNPATH_ENABLED: signpathEnabled, ...env },
+      encoding: "utf8",
+    });
+    NodeAssert.equal(result.status, 0, result.stderr);
+    const outputs: Record<string, string> = {};
+    for (const line of NodeFS.readFileSync(outFile, "utf8").split("\n").filter(Boolean)) {
+      const eq = line.indexOf("=");
+      outputs[line.slice(0, eq)] = line.slice(eq + 1);
+    }
+    return outputs;
+  } finally {
+    NodeFS.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+const HAS_JQ = NodeChild.spawnSync("jq", ["--version"]).status === 0;
+
+NodeTest.test("goat2-release.yml: the Windows legs leave this run exactly when SignPath is on", { skip: HAS_JQ ? false : "jq is not installed" }, () => {
+  const releaseYml = NodeFS.readFileSync(RELEASE_YML_URL, "utf8");
   const prepare = releaseJobBlock(releaseYml, "prepare");
   const xbuild = releaseJobBlock(releaseYml, "host_xbuild");
   const desktop = releaseJobBlock(releaseYml, "desktop_other");
-  const xbuildLegs = matrixInclude(xbuild);
-  const desktopLegs = matrixInclude(desktop);
+  const windows = releaseJobBlock(releaseYml, "windows_signpath");
   NodeAssert.equal(jobField(prepare, "    ", "runs-on"), "ubuntu-24.04");
+  for (const output of ["windows_route", "desktop_other_legs", "host_xbuild_legs"]) {
+    NodeAssert.match(prepare, new RegExp("\\n      " + output + ": \\$\\{\\{ steps\\.legs\\.outputs\\." + output + " \\}\\}\\n"));
+  }
+  NodeAssert.match(desktop, /\n        include: \$\{\{ fromJSON\(needs\.prepare\.outputs\.desktop_other_legs\) \}\}\n/);
+  NodeAssert.match(xbuild, /\n        include: \$\{\{ fromJSON\(needs\.prepare\.outputs\.host_xbuild_legs\) \}\}\n/);
   NodeAssert.match(jobField(desktop, "    ", "needs"), /^\[prepare\]$/, "desktop_other may need only the hosted prepare job");
   // The leg waits for its cross-build by job name; the names must line up.
-  NodeAssert.equal(jobField(xbuild, "    ", "name"), "Cross-build host \${{ matrix.key }}");
-  NodeAssert.equal(jobField(desktop, "          ", "XBUILD_JOB"), "Cross-build host \${{ matrix.key }}");
+  NodeAssert.equal(jobField(xbuild, "    ", "name"), "Cross-build host ${{ matrix.key }}");
+  NodeAssert.equal(jobField(desktop, "          ", "XBUILD_JOB"), "Cross-build host ${{ matrix.key }}");
 
   for (const vars of RELEASE_VAR_SETTINGS) {
     const label = JSON.stringify(vars);
-    const xbuildScheduled = evalWorkflowExpression(jobField(xbuild, "    ", "if"), { vars }, true) === true;
+    const outputs = chooseReleaseLegs(releaseYml, vars.GOAT2_SIGNPATH_ENABLED);
+    const signing = vars.GOAT2_SIGNPATH_ENABLED === "on";
+    NodeAssert.equal(outputs["windows_route"], signing ? "windows-run" : "release-run", label);
+    const desktopLegs = JSON.parse(outputs["desktop_other_legs"] ?? "") as MatrixLeg[];
+    const xbuildLegs = JSON.parse(outputs["host_xbuild_legs"] ?? "") as MatrixLeg[];
+    const windowsKeys = desktopLegs.filter((leg) => leg.platform === "windows").map((leg) => leg.key);
+    NodeAssert.deepEqual(windowsKeys, signing ? [] : ["win-x64", "win-arm64"], label);
+    NodeAssert.deepEqual(desktopLegs.filter((leg) => leg.platform === "linux").map((leg) => leg.key), ["linux-x64", "linux-arm64"], label);
+    NodeAssert.ok(!xbuildLegs.some((leg) => leg.platform === "windows") || !signing, "no Windows cross-build in this run while signing " + label);
+    NodeAssert.ok(xbuildLegs.some((leg) => leg.key === "linux-arm64"), label);
+
+    const context = { vars, outputs };
+    NodeAssert.equal(evalWorkflowExpression(jobField(windows, "    ", "if"), context, true), signing, "windows_signpath runs exactly when signing " + label);
+    const xbuildScheduled = evalWorkflowExpression(jobField(xbuild, "    ", "if"), context, true) === true;
     for (const leg of desktopLegs) {
       const key = String(leg.key);
       const prebuilt = evalWorkflowExpression(jobField(desktop, "      ", "HOST_PREBUILT"), { vars, matrix: leg });
@@ -908,36 +992,200 @@ NodeTest.test("goat2-release.yml: with SignPath on, every job behind a Windows a
       // Never wait for a cross-build that is not scheduled, and never cross-build a leg that then builds natively.
       NodeAssert.equal(prebuilt === "true", xbuildScheduled && xbuildLeg !== undefined, key + " " + label);
       const desktopRunsOn = evalWorkflowExpression(jobField(desktop, "    ", "runs-on"), { vars, matrix: leg });
-      if (leg.platform === "windows") {
-        NodeAssert.ok(isGithubHosted(desktopRunsOn), key + " desktop leg must be GitHub-hosted " + label);
-      }
+      if (leg.platform === "windows") NodeAssert.ok(isGithubHosted(desktopRunsOn), key + " desktop leg must be GitHub-hosted " + label);
       if (prebuilt !== "true" || !xbuildLeg) continue;
       const xbuildRunsOn = evalWorkflowExpression(jobField(xbuild, "    ", "runs-on"), { vars, matrix: xbuildLeg });
-      // The leg waits at least as long as its cross-build may run.
+      NodeAssert.deepEqual(xbuildRunsOn, LIDGE_LABELS, key + " cross-build runs on lidge in the release run " + label);
       const xbuildTimeout = Number(evalWorkflowExpression(jobField(xbuild, "    ", "timeout-minutes"), { vars, matrix: xbuildLeg }));
-      const waitMinutes = Number(evalWorkflowExpression(jobField(desktop, "          ", "XBUILD_WAIT_MINUTES"), { vars, matrix: leg }));
+      const waitMinutes = Number(evalWorkflowExpression(jobField(desktop, "      ", "XBUILD_WAIT_MINUTES"), { vars, matrix: leg }));
       NodeAssert.ok(xbuildTimeout > 0 && waitMinutes >= xbuildTimeout, key + " waits " + waitMinutes + " min for a " + xbuildTimeout + "-min cross-build " + label);
-      if (leg.platform === "windows" && vars.GOAT2_SIGNPATH_ENABLED === "on") {
-        NodeAssert.equal(xbuildRunsOn, "ubuntu-24.04", key + " cross-build must be GitHub-hosted when signing " + label);
-      } else {
-        NodeAssert.deepEqual(xbuildRunsOn, ["self-hosted", "linux", "x64", "lidge"], key + " cross-build stays on lidge " + label);
-      }
     }
   }
-  // linux-arm64 keeps its lidge cross-build whenever lidge is on, signing or not.
-  for (const signpath of ["on", "off"]) {
-    const vars = { LIDGE_RUNNERS: "on", GOAT2_SIGNPATH_ENABLED: signpath };
-    const leg = xbuildLegs.find((candidate) => candidate.key === "linux-arm64");
-    NodeAssert.ok(leg);
-    NodeAssert.deepEqual(evalWorkflowExpression(jobField(xbuild, "    ", "runs-on"), { vars, matrix: leg }), [
-      "self-hosted",
-      "linux",
-      "x64",
-      "lidge",
-    ]);
+});
+
+NodeTest.test("goat2-release.yml cannot submit SignPath requests: its run has self-hosted jobs", () => {
+  const releaseYml = NodeFS.readFileSync(RELEASE_YML_URL, "utf8");
+  NodeAssert.doesNotMatch(releaseYml, /signpath\/github-action-submit-signing-request/iu);
+  NodeAssert.doesNotMatch(releaseYml, /SIGNPATH_API_TOKEN/u);
+  NodeAssert.doesNotMatch(releaseYml, /windows-signing\.ts/u);
+  NodeAssert.doesNotMatch(releaseYml, /--windows-stage-dir/u);
+  // And it does have them: the reason for the separate run.
+  NodeAssert.match(releaseJobBlock(releaseYml, "desktop_mac"), /\n    runs-on: \[self-hosted, macOS, ARM64, goat, mac-studio\]\n/);
+});
+
+NodeTest.test("goat2-windows-release.yml: dispatch-only, and every job runs on a GitHub-hosted runner", () => {
+  const windowsYml = NodeFS.readFileSync(WINDOWS_YML_URL, "utf8");
+  NodeAssert.doesNotMatch(windowsYml, /self-hosted|lidge|mac-studio/iu, "no self-hosted runner, label or step anywhere in the file");
+  const on = windowsYml.slice(windowsYml.indexOf("\non:\n") + 1, windowsYml.indexOf("\npermissions:\n"));
+  NodeAssert.match(on, /^on:\n  workflow_dispatch:\n    inputs:\n/);
+  NodeAssert.doesNotMatch(on, /\n  [a-z_]+:/u, "workflow_dispatch is the only trigger (no push, pull_request or workflow_call)");
+  const inputs = [...on.matchAll(/\n      ([a-z_]+):\n/g)].map((m) => m[1]);
+  NodeAssert.deepEqual(inputs, ["sha", "tag", "version", "channel", "dry_run", "parent_run_id", "request_id"]);
+  NodeAssert.match(windowsYml, /\npermissions:\n  contents: read\n\njobs:\n/);
+  NodeAssert.match(windowsYml, /\nrun-name: GOAT 2 Windows \$\{\{ inputs\.tag \}\} \[\$\{\{ inputs\.request_id \}\}\]\n/);
+  NodeAssert.doesNotMatch(windowsYml, /: write\b/u, "no job of the signing run gets a write permission");
+
+  const jobs = workflowJobs(windowsYml);
+  NodeAssert.deepEqual([...jobs.keys()], ["prepare", "host_xbuild", "desktop_windows"]);
+  NodeAssert.match(jobField(jobs.get("prepare") ?? "", "    ", "if"), /^github\.repository == 'goat-si\/goat'$/);
+  for (const [id, block] of jobs) {
+    const runsOn = jobField(block, "    ", "runs-on");
+    const legs = block.includes("\n        include:\n") ? matrixInclude(block) : [{}];
+    for (const leg of legs) {
+      for (const hosted of ["on", "off", ""]) {
+        const vars = { LIDGE_RUNNERS: "on", GOAT2_SIGNPATH_ENABLED: "on", GOAT2_WINDOWS_HOSTED_XBUILD: hosted };
+        NodeAssert.ok(isGithubHosted(evalWorkflowExpression(runsOn, { vars, matrix: leg })), id + " " + JSON.stringify(leg) + " must run on a GitHub-hosted runner");
+      }
+    }
+    // Every job's run-time steps come from this repository at the dispatched commit or from pinned actions.
+    for (const uses of block.matchAll(/\n\s+uses: (\S+)/g)) NodeAssert.match(uses[1] ?? "", /^(?:\.\/|[\w.-]+\/[\w.-]+@[0-9a-f]{40}$)/, id + " " + uses[1]);
   }
-  // Lidge-only workspace and job-count setup must not run on a hosted cross-build.
-  const slotStep = xbuild.slice(xbuild.indexOf("- name: Prepare the lidge slot"));
-  NodeAssert.match(slotStep, /^- name: Prepare the lidge slot\n        if: \$\{\{ runner\.environment == 'self-hosted' \}\}\n/);
-  NodeAssert.doesNotMatch(xbuild.slice(0, xbuild.indexOf("    steps:\n")), /CARGO_BUILD_JOBS/);
+  const xbuild = jobs.get("host_xbuild") ?? "";
+  const desktop = jobs.get("desktop_windows") ?? "";
+  NodeAssert.equal(jobField(xbuild, "    ", "runs-on"), "ubuntu-24.04");
+  NodeAssert.deepEqual(matrixInclude(xbuild).map((leg) => leg.key), ["win-x64", "win-arm64"]);
+  NodeAssert.deepEqual(matrixInclude(desktop).map((leg) => [leg.key, leg.runner]), [["win-x64", "windows-2025"], ["win-arm64", "windows-11-arm"]]);
+  NodeAssert.match(jobField(desktop, "    ", "needs"), /^\[prepare\]$/);
+  NodeAssert.equal(jobField(xbuild, "    ", "name"), "Cross-build host ${{ matrix.key }}");
+  NodeAssert.equal(jobField(desktop, "          ", "XBUILD_JOB"), "Cross-build host ${{ matrix.key }}");
+  for (const hosted of ["on", "off", ""]) {
+    const vars = { LIDGE_RUNNERS: "", GOAT2_SIGNPATH_ENABLED: "on", GOAT2_WINDOWS_HOSTED_XBUILD: hosted };
+    const scheduled = evalWorkflowExpression(jobField(xbuild, "    ", "if"), { vars }, true) === true;
+    NodeAssert.equal(scheduled, hosted !== "off");
+    for (const leg of matrixInclude(desktop)) {
+      NodeAssert.equal(evalWorkflowExpression(jobField(desktop, "      ", "HOST_PREBUILT"), { vars, matrix: leg }) === "true", scheduled, hosted);
+    }
+    const xbuildTimeout = Number(jobField(xbuild, "    ", "timeout-minutes"));
+    NodeAssert.ok(Number(jobField(desktop, "      ", "XBUILD_WAIT_MINUTES")) >= xbuildTimeout);
+  }
+
+  // The three SignPath requests, each pinned, and the evidence after them: count, handoff, uploads, then the gate.
+  const steps = [...jobSteps(desktop).entries()];
+  const names = steps.map(([name]) => name);
+  const submits = steps.filter(([, text]) => text.includes("uses: " + SIGNPATH_SUBMIT_ACTION));
+  NodeAssert.deepEqual(submits.map(([, text]) => /artifact-configuration-slug: (\S+)/.exec(text)?.[1]), ["windows-binaries", "windows-desktop-exe", "windows-installer"]);
+  for (const [, text] of submits) NodeAssert.match(text, /\n          api-token: \$\{\{ secrets\.SIGNPATH_API_TOKEN \}\}\n/);
+  NodeAssert.equal((windowsYml.match(/SIGNPATH_API_TOKEN/g) ?? []).length, 4, "the token reaches the three submit steps and the plan's presence check only");
+  const tail = names.slice(names.indexOf("Verify platform desktop and server release"));
+  NodeAssert.deepEqual(tail, [
+    "Verify platform desktop and server release",
+    "Count the SignPath signatures",
+    "Write the Windows handoff manifest",
+    "Upload platform release assets",
+    "Upload platform verification reports",
+    "Upload the Windows handoff manifest",
+    "Fail when SignPath did not sign every part",
+  ]);
+  const gate = jobSteps(desktop).get("Fail when SignPath did not sign every part") ?? "";
+  NodeAssert.match(gate, /\n        if: steps\.signpath_result\.outputs\.blocking == 'true'\n/);
+  NodeAssert.doesNotMatch(gate, /continue-on-error/);
+  const result = jobSteps(desktop).get("Count the SignPath signatures") ?? "";
+  NodeAssert.match(result, /\n        id: signpath_result\n/);
+  NodeAssert.match(result, /node scripts\/release\/windows-signing\.ts result/);
+  NodeAssert.match(result, /\n          GOAT2_SIGNPATH_REQUIRED: \$\{\{ vars\.GOAT2_SIGNPATH_REQUIRED \}\}\n/);
+});
+
+// The Windows legs exist twice (release run with signing off, Windows run with it on). Shared steps must not drift:
+// a step whose name both jobs use carries the same text, except the few that differ for a stated reason.
+const SHARED_STEP_EXCEPTIONS = new Map<string, string>([
+  ["Package platform desktop and server release", "the Windows run keeps the NSIS stage for signing (--windows-stage-dir)"],
+  ["Verify platform desktop and server release", "the Windows run checks Authenticode on the parts SignPath signed"],
+]);
+
+NodeTest.test("goat2-windows-release.yml: shared steps stay identical to goat2-release.yml's", () => {
+  const releaseJobs = workflowJobs(NodeFS.readFileSync(RELEASE_YML_URL, "utf8"));
+  const windowsJobs = workflowJobs(NodeFS.readFileSync(WINDOWS_YML_URL, "utf8"));
+  const pairs: Array<[string, string, string[]]> = [
+    ["desktop_other", "desktop_windows", [
+      "Checkout tagged commit", "Install workspace dependencies", "Build Rust host binaries", "Build Pen 2 node (goat2-pen)",
+      "Build web, desktop, and stage helpers", "Fetch server runtime", "Fetch pinned cua-driver",
+      "Wait for the cross-built host binaries", "Download the cross-built host binaries", "Unpack the cross-built host binaries",
+      "Probe the staged speech engine", "Upload platform release assets", "Upload platform verification reports",
+    ]],
+    ["host_xbuild", "host_xbuild", [
+      "Checkout tagged commit", "Install pinned cargo-xwin and the LLVM tools path", "Windows target flags (static CRT, clang-cl prefix maps)",
+      "Compile aarch64 Windows C with the clang driver", "Build Rust host binaries", "Check and bundle the host binaries", "Upload the host binaries",
+    ]],
+  ];
+  for (const [releaseId, windowsId, required] of pairs) {
+    const releaseSteps = jobSteps(releaseJobs.get(releaseId) ?? "");
+    const windowsSteps = jobSteps(windowsJobs.get(windowsId) ?? "");
+    for (const name of required) {
+      NodeAssert.ok(releaseSteps.has(name) && windowsSteps.has(name), releaseId + "/" + windowsId + " both need step " + name);
+    }
+    for (const [name, text] of windowsSteps) {
+      const counterpart = releaseSteps.get(name);
+      if (counterpart === undefined || (releaseId === "desktop_other" && SHARED_STEP_EXCEPTIONS.has(name))) continue;
+      NodeAssert.equal(text, counterpart, windowsId + " step \"" + name + "\" drifted from " + releaseId);
+    }
+  }
+  for (const name of SHARED_STEP_EXCEPTIONS.keys()) {
+    NodeAssert.ok(jobSteps(releaseJobs.get("desktop_other") ?? "").has(name) && jobSteps(windowsJobs.get("desktop_windows") ?? "").has(name), name);
+  }
+});
+
+NodeTest.test("goat2-release.yml: windows_signpath dispatches, checks and hands the Windows run to assemble", () => {
+  const releaseYml = NodeFS.readFileSync(RELEASE_YML_URL, "utf8");
+  const windows = releaseJobBlock(releaseYml, "windows_signpath");
+  const assemble = releaseJobBlock(releaseYml, "assemble");
+  NodeAssert.equal(jobField(windows, "    ", "runs-on"), "ubuntu-24.04");
+  NodeAssert.match(jobField(windows, "    ", "needs"), /^\[prepare\]$/);
+  NodeAssert.match(windows, /\n    permissions:\n      contents: read\n(?:      #.*\n)*      actions: write\n    outputs:\n/);
+  NodeAssert.match(windows, /\n      signpath_signed_count: \$\{\{ steps\.count\.outputs\.signpath_signed_count \}\}\n/);
+  NodeAssert.ok(Number(jobField(windows, "    ", "timeout-minutes")) <= 360, "within a hosted job's 6-hour limit");
+  const steps = jobSteps(windows);
+  const dispatch = steps.get("Dispatch the GitHub-hosted Windows run") ?? "";
+  NodeAssert.match(dispatch, /return_run_details: true/);
+  NodeAssert.match(dispatch, /actions\/workflows\/goat2-windows-release\.yml\/dispatches/);
+  NodeAssert.match(steps.get("Choose the Windows run's ref") ?? "", /node scripts\/release\/windows-handoff\.ts dispatch-ref/);
+  NodeAssert.match(steps.get("Check the Windows run") ?? "", /node scripts\/release\/windows-handoff\.ts check-child/);
+  NodeAssert.match(steps.get("Verify the Windows handoff manifests") ?? "", /node scripts\/release\/windows-handoff\.ts verify/);
+  NodeAssert.match(steps.get("Count the SignPath signatures") ?? "", /node scripts\/release\/windows-handoff\.ts count/);
+  NodeAssert.match(steps.get("Fail when SignPath did not sign all six parts") ?? "", /\n        if: steps\.count\.outputs\.blocking == 'true'\n/);
+  NodeAssert.match(steps.get("Cancel the Windows run") ?? "", /\n        if: \$\{\{ !success\(\) && steps\.dispatch\.outputs\.run_id != '' \}\}\n/);
+  for (const key of ["win-x64", "win-arm64"]) {
+    for (const kind of ["assets", "reports", "handoff"]) {
+      const download = [...steps.values()].find((text) => text.includes("\n          name: " + key + "-" + kind + "\n") && text.includes("download-artifact"));
+      NodeAssert.ok(download, "downloads " + key + "-" + kind);
+      NodeAssert.match(download, /\n          run-id: \$\{\{ steps\.dispatch\.outputs\.run_id \}\}\n/);
+      NodeAssert.match(download, /\n          github-token: \$\{\{ github\.token \}\}\n/);
+    }
+    for (const kind of ["assets", "reports"]) {
+      NodeAssert.ok([...steps.values()].some((text) => text.includes("upload-artifact") && text.includes("\n          name: " + key + "-" + kind + "\n")), "hands " + key + "-" + kind + " to assemble");
+    }
+  }
+  // The gate runs before the hand-over: a refused dry run never offers Windows files to assemble.
+  const names = [...steps.keys()];
+  NodeAssert.ok(names.indexOf("Fail when SignPath did not sign all six parts") < names.findIndex((name) => name.startsWith("Hand ")), names.join(" | "));
+
+  NodeAssert.match(jobField(assemble, "    ", "needs"), /\bwindows_signpath\b/);
+  const condition = jobField(assemble, "    ", "if");
+  NodeAssert.match(condition, /^!cancelled\(\) && /);
+  const vars = { LIDGE_RUNNERS: "on", GOAT2_SIGNPATH_ENABLED: "on" };
+  const cases: Array<[string, string, Record<string, string>, boolean]> = [
+    ["windows-run", "success", {}, true],
+    ["windows-run", "skipped", {}, false],
+    ["windows-run", "failure", {}, false],
+    ["windows-run", "cancelled", {}, false],
+    ["release-run", "skipped", {}, true],
+    ["release-run", "success", {}, true],
+    ["release-run", "skipped", { desktop_other: "failure" }, false],
+    ["windows-run", "success", { desktop_mac: "failure" }, false],
+    ["windows-run", "success", { verify_linux_old_distro: "skipped" }, false],
+  ];
+  for (const [route, result, others, expected] of cases) {
+    const value = evalWorkflowExpression(condition, { vars, outputs: { windows_route: route }, results: { windows_signpath: result, ...others } }, true);
+    NodeAssert.equal(value, expected, route + " windows_signpath=" + result + " " + JSON.stringify(others));
+  }
+});
+
+const ACTIONLINT = NodeChild.spawnSync("actionlint", ["-version"]).status === 0;
+
+NodeTest.test("actionlint reports nothing on the release workflows", { skip: ACTIONLINT ? false : "actionlint is not installed" }, () => {
+  const result = NodeChild.spawnSync("actionlint", [NodeURL.fileURLToPath(RELEASE_YML_URL), NodeURL.fileURLToPath(WINDOWS_YML_URL)], {
+    cwd: NodeURL.fileURLToPath(new URL("..", import.meta.url)),
+    encoding: "utf8",
+  });
+  NodeAssert.equal(result.status, 0, result.stdout + result.stderr);
+  NodeAssert.equal(result.stdout.trim(), "");
 });
