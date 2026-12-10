@@ -1,0 +1,90 @@
+# Pool stand-in replication: the main bot's conversation and memory on every desktop
+
+## Goal
+
+With `GOAT2_POOL=1`, when the Pool main bot's machine sleeps, the desktop that takes the Pool's
+brain over answers the person live as the main bot, with the main bot's recent conversation,
+notes and profile, and nothing an older or fenced primary sends can overwrite what a newer primary
+replicated. `GOAT2_POOL` stays off by default (the final flip waits for this lane, Lane B3's UI
+callers and a live two-desktop run).
+
+## Baseline & Audit Evidence
+
+Baseline `origin/goat2` `3bcc0f7e955` (2026-12-10, includes #5035 `host_status.poolMain`), rebased
+onto `08b12cd5830` before review.
+
+- Inferred from code: the brain lease, its fence and permits exist
+  (`crates/goat2-host-core/src/bot/pool_brain.rs`), and the keeper grants a desktop the brain when
+  the main's machine lapses, but nothing copied the main bot to that desktop. A desktop that lost
+  the main claim has no main bot (`bot/pool.rs` `blocks_local_main`, case A/B archive), so a
+  stand-in that held the brain had nothing to answer with.
+- Inferred from code: a fresh bot engine session gets its context only from the session brief
+  (`bot/brief.rs` `build_with_handoff_options_and_range`: identity, standing rules, notes, the
+  20-message / 16 KiB recent conversation from `tail`) and the frozen L1 `<goat_memory>` block in
+  its start instructions, which carries `memory/bots/<botId>/MEMORY.md` (the bot's notes file).
+  So replicating the profile, the notes file and the conversation the brief reads is enough for a
+  stand-in session to continue.
+- Inferred from code: `/mesh/rpc` bodies are exhaustively classified (`is_agent_write`,
+  `required_peer_rpc_capability`, `is_mutating_peer_rpc`) and older peers decode with
+  `deny_unknown_fields`, so a new body must be capability gated.
+
+## Decisions
+
+- Transport: push from the brain holder over Pen 2 (`PeerRpcBody::PoolReplicaPush`, capability
+  `pool.replica/1`, `ControlThreads`: owner-trusted full peers, never a worker). It is host-origin,
+  so it is not an agent write; the receiver checks the replica's own fence. Raft entries were not
+  used: the record stays small and its entry format unchanged.
+- Wire: `crates/goat2-contracts/src/pool_replica.rs` `PoolReplica` (peer-only, no TS binding, so
+  `packages/contracts-rs` is unchanged): profile (name, purpose, instructions, face), the newest
+  200 messages within 512 KiB (16 KiB each; the person's human inputs and the bot's `user.notified`
+  lines, as the brief's tail reads them; the watchdog's notices left out), the notes file up to
+  256 KiB (the notes write limit; larger is sent as `memoryOmitted` and the stand-in's notes are
+  emptied, never left stale). Live secret values are redacted before anything leaves the machine.
+- Fence (`bot/pool_sync.rs` `admit` + `receive_with`): a replica is kept only when it names the
+  Pen-proved sender and the journal's main bot, is newer than `floor` (the newest fence this
+  machine took or held; a promoted stand-in raises it to its own lease), is above the lease this
+  machine holds now, is newer than the held `(fence, seq)`, and a quorum of the receiver's own
+  record confirms the fence is the sender's live lease with the margin (`verify_fence_with`). The
+  local check runs again after the quorum answer under the same lock; the file is replaced by one
+  synced rename. Any refusal writes nothing.
+- Stand-in: a fixed bot id `pool-standin`. `main_bot_of` fences it by id whatever its role, so it is
+  gated during every transition. It is created or restored as role main only while this desktop
+  holds the brain, the journal names the main elsewhere and a replica of that main is held;
+  without a replica no stand-in answers (fail closed). Seeding (profile, notes file, a forgotten
+  brief record so the next message starts a fresh briefed session) happens once per replica. When
+  the brain moves away it becomes an archived member (its runs stop, queued input is cancelled
+  like any archive), so this desktop's Bot home shows the main's machine again.
+- The stand-in's brief carries the replicated conversation followed by its own
+  (`pool_sync::standin_tail`, budgeted like `brief::tail`).
+- The keeper runs one replication step after each tick in its own task (`pool_sync::kick`), so a
+  slow desktop never delays the lease renewal. A snapshot is rebuilt only when its source changed
+  (thread length, notes revision, profile, base replica, fence); each desktop gets it once.
+
+## Active Branches/SHAs
+
+| Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
+| --- | --- | --- | --- |
+| `goat2_pool-standin-replication` | Lane B2 | contracts + peer wire + host replication | see PR (2026-12-10) |
+
+## Verification Proofs
+
+- RED (observed): `cargo test -p goat2-host-core --lib bot::pool_sync` against a naive baseline of
+  `pool_sync.rs` (every push kept with no fence, floor or switch check, no stand-in, no replicated
+  tail): 4 failed (admission, Pool off, stand-in reply, fenced primary), 1 passed. With publishing
+  removed: `the_brain_holder_replicates_the_main_bots_conversation_and_memory` failed.
+- GREEN (observed): `cargo test -p goat2-host-core --lib -- bot::pool mcp::remote_dispatch::security_tests bot::brief`:
+  86 passed. Final-head gates are listed in the PR.
+- NOT RUN: a live two-desktop session with `GOAT2_POOL=1` (owner decision; the switch stays off).
+
+## Open Gaps
+
+1. Turns a stand-in answered are not merged back into the main bot's own thread or notes when the
+   main's machine takes the brain back; its next replica replaces the stand-in's. The stand-in's
+   thread keeps them, and a later stand-in on that desktop still reads them.
+2. Shared (person-level) memory and chat tabs are not replicated; only the main bot's session
+   thread, notes file and profile.
+3. A live engine session of the main bot on its own machine is not rotated by a replica.
+4. Archiving the stand-in when the brain moves cancels input queued to it there (the person
+   resends on the main's machine).
+5. Clients other than this desktop's own Bot home are not told a stand-in answers
+   (`host_status.poolMain` still names the main's machine); Lane B3 owns the UI callers.
