@@ -890,3 +890,5 @@ async fn navigate_tab_opens_when_missing_keeps_lease_on_human_navigate_and_falls
         ]
     );
 }
+
+mod remote_guard;

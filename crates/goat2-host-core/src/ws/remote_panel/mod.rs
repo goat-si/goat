@@ -173,6 +173,7 @@ pub(crate) async fn execute_peer_panel_frame(
         | ClientFrame::GitCheckoutBranch { .. }
         | ClientFrame::GitPreparePullRequestThread { .. }
         | ClientFrame::GitInit { .. }
+        | ClientFrame::GitApplyPatch { .. }
         | ClientFrame::PublishRepository { .. }
         | ClientFrame::GitDeleteBranch { .. }
         | ClientFrame::LinkThreadPullRequest { .. }
@@ -991,6 +992,7 @@ async fn execute_forge_panel(
         | ClientFrame::GitCheckoutBranch { .. }
         | ClientFrame::GitPreparePullRequestThread { .. }
         | ClientFrame::GitInit { .. }
+        | ClientFrame::GitApplyPatch { .. }
         | ClientFrame::PublishRepository { .. }
         | ClientFrame::GitDeleteBranch { .. }) => {
             let cwd_str = match &frame {
@@ -1014,6 +1016,7 @@ async fn execute_forge_panel(
                 | ClientFrame::GitCheckoutBranch { cwd, .. }
                 | ClientFrame::GitPreparePullRequestThread { cwd, .. }
                 | ClientFrame::GitInit { cwd, .. }
+                | ClientFrame::GitApplyPatch { cwd, .. }
                 | ClientFrame::PublishRepository { cwd, .. }
                 | ClientFrame::GitDeleteBranch { cwd, .. } => cwd.as_str(),
                 _ => unreachable!(),
@@ -1051,6 +1054,7 @@ async fn execute_forge_panel(
                 | ClientFrame::GitCheckoutBranch { cwd, .. }
                 | ClientFrame::GitPreparePullRequestThread { cwd, .. }
                 | ClientFrame::GitInit { cwd, .. }
+                | ClientFrame::GitApplyPatch { cwd, .. }
                 | ClientFrame::PublishRepository { cwd, .. }
                 | ClientFrame::GitDeleteBranch { cwd, .. } => *cwd = canonical,
                 _ => unreachable!(),

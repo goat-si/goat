@@ -416,6 +416,51 @@ pub(super) async fn execute_10(
             })
             .await
         }
+        Command::GitApplyPatch {
+            cwd,
+            thread_id,
+            cwd_only_intent,
+            patch,
+            action,
+            ..
+        } => {
+            if thread_id.is_none() && cwd_only_intent.is_none() {
+                return Err(Refused::passing_error(command_error(
+                    Reason::NotAllowed,
+                    "Git writes require a thread or explicit cwd-only intent.",
+                )));
+            }
+            let requested = std::path::PathBuf::from(cwd.as_str());
+            if !requested.is_absolute() {
+                return Err(Refused::passing_error(command_error(
+                    Reason::InvalidRequest,
+                    "cwd must be an absolute path.",
+                )));
+            }
+            let cwd_path = canonical_request_folder(&requested).await?;
+            if let Err(err) = crate::forge::ws::validate_cwd_and_thread(
+                host,
+                cwd_path.clone(),
+                thread_id.as_ref(),
+            )
+            .await
+            {
+                return Err(Refused::passing_error(err));
+            }
+            match host
+                .inner
+                .forge
+                .host()
+                .git_apply_patch(cwd_path, patch, action)
+                .await
+            {
+                Ok(result) => Ok(CommandValue {
+                    git_apply_patch: Some(Box::new(result)),
+                    ..Default::default()
+                }),
+                Err(err) => Err(Refused::passing_error(apply_patch_error(err))),
+            }
+        }
         Command::GitInit {
             cwd,
             thread_id,
@@ -804,4 +849,29 @@ pub(super) async fn project_frame(host: &Host, frame: &Command) -> Executed {
         FrameAnswer::Opened(opened) => value.project_opened = Some(Box::new(opened)),
     }
     Ok(value)
+}
+
+/// The command error of a refused `git_apply_patch`.
+fn apply_patch_error(
+    err: crate::forge::git_actions::ApplyPatchError,
+) -> goat2_contracts::CommandError {
+    use crate::forge::git_actions::ApplyPatchError as E;
+    use goat2_contracts::AgentSurfaceErrorCode as Code;
+    let (code, reason, message) = match err {
+        E::InvalidRequest(message) => (Code::InvalidRequest, "invalid_request", message),
+        E::NotRepository => (
+            Code::FailedPrecondition,
+            "not_repository",
+            "The folder is not a Git repository.".to_owned(),
+        ),
+        E::DoesNotApply(message) => (Code::Conflict, "patch_does_not_apply", message),
+        E::Git(err) => return crate::forge::ws::map_forge_error(err.into()),
+    };
+    goat2_contracts::CommandError {
+        code,
+        reason: reason.to_owned(),
+        message,
+        retryable: false,
+        details: None,
+    }
 }

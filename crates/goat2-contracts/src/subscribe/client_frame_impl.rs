@@ -384,6 +384,9 @@ impl ClientFrame {
             | Self::GitInit {
                 client_request_id, ..
             }
+            | Self::GitApplyPatch {
+                client_request_id, ..
+            }
             | Self::PublishRepository {
                 client_request_id, ..
             }

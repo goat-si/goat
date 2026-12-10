@@ -9608,7 +9608,7 @@ async fn live_view_control_queue_full_never_drops_explicit_release_or_unsubscrib
     let tx = Tx::new(raw_tx, 1024 * 1024);
     let conn_id = hub.alloc_control_conn_id();
     let conn_alive = Arc::new(AtomicBool::new(true));
-    let queue = LiveViewControlQueue::spawn(host.clone(), tx, conn_id, true);
+    let queue = LiveViewControlQueue::spawn(host.clone(), tx, conn_id, None);
 
     let t1 = ThreadId::new("t-flood-1");
     let t2 = ThreadId::new("t-flood-2");

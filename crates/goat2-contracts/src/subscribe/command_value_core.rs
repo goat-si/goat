@@ -394,6 +394,15 @@ macro_rules! command_value_core {
             #[ts(optional)]
             #[schemars(with = "crate::GitInitResult")]
             pub git_init: Option<crate::GitInitResult>,
+            /// Result of `git_apply_patch`. Absent-only; null is invalid.
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "crate::serde_util::present_nonnull"
+            )]
+            #[ts(optional)]
+            #[schemars(with = "crate::GitApplyPatchResult")]
+            pub git_apply_patch: Option<Box<crate::GitApplyPatchResult>>,
             /// Result of `publish_repository`. Absent-only; null is invalid.
             #[serde(
                 default,

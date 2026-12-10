@@ -1449,6 +1449,31 @@
       },
       "type": "object"
     },
+    "GitApplyPatchAction": {
+      "description": "What `git_apply_patch` does with its patch (the Changes panel's hunk actions).",
+      "oneOf": [
+        {
+          "const": "stage",
+          "description": "Add the change to the index (`git apply --cached`).",
+          "type": "string"
+        },
+        {
+          "const": "unstage",
+          "description": "Take the change out of the index (`git apply --cached --reverse`).",
+          "type": "string"
+        },
+        {
+          "const": "revert",
+          "description": "Take the change out of the working tree (`git apply --reverse`).",
+          "type": "string"
+        },
+        {
+          "const": "reapply",
+          "description": "Put a reverted change back into the working tree (`git apply`): the Undo of `revert`.",
+          "type": "string"
+        }
+      ]
+    },
     "GitCwdOnlyIntent": {
       "description": "Explicit intent for Git writes that are not bound to a started thread.",
       "enum": [
@@ -2421,6 +2446,32 @@
         "right"
       ],
       "type": "string"
+    },
+    "LiveViewRemoteGuardAction": {
+      "description": "What `live_view_remote_guard` does.",
+      "oneOf": [
+        {
+          "enum": [
+            "resume"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "status",
+          "description": "Read the current state.",
+          "type": "string"
+        },
+        {
+          "const": "pause",
+          "description": "Refuse remote viewers' input and new takeovers until `resume`; their sessions stay.",
+          "type": "string"
+        },
+        {
+          "const": "cut",
+          "description": "End every remote viewer's control session here; they keep watching.",
+          "type": "string"
+        }
+      ]
     },
     "MachineInterest": {
       "anyOf": [
@@ -7101,6 +7152,36 @@
       "type": "object"
     },
     {
+      "additionalProperties": false,
+      "description": "The person at this machine reads, pauses, resumes or cuts remote viewers' live-view\ncontrol here (the \"Remote viewer active\" indicator). This machine's own UI only:\nphones and peers are refused `not_allowed`. Answer: `command_result` with\n`liveViewRemote`.",
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/LiveViewRemoteGuardAction"
+        },
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "live_view_remote_guard",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "action"
+      ],
+      "type": "object"
+    },
+    {
       "description": "One-shot read of the multi-window usage ledger snapshot. Answered by `command_result` with\n`value.usageLedger` (never deduped or stored).",
       "properties": {
         "refresh": {
@@ -11379,6 +11460,57 @@
         "reqId",
         "clientRequestId",
         "cwd"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Stage, unstage, revert or reapply one patch (the Changes panel's hunk actions) in the\nrepository holding `cwd`: `git apply` (with `--cached` for the index, `--reverse` to\nundo), checked with `--check` first so a patch that no longer applies changes nothing.\nPaths are repository-relative. Answer: `command_result` with `gitApplyPatch`, or an error\n`patch_does_not_apply`, `not_repository` or `invalid_request`. Deduped by\n`clientRequestId`, serialized per repository outside the global command lock.",
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/GitApplyPatchAction"
+        },
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "cwd": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "cwdOnlyIntent": {
+          "$ref": "#/$defs/GitCwdOnlyIntent"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "patch": {
+          "maxLength": 1048576,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "git_apply_patch",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "cwd",
+        "patch",
+        "action"
       ],
       "type": "object"
     },

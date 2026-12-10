@@ -339,6 +339,58 @@ impl BrowserLiveFramesHub {
         self.control.tab_op_lock_pub(key)
     }
 
+    /// [Self::take_control] for a viewer that is not the person at this machine (a paired phone or
+    /// another machine): its lease shows in [Self::remote_state] and is refused with
+    /// `live_view_paused` while the person here has paused remote control.
+    pub async fn take_control_remote(
+        self: &Arc<Self>,
+        conn_id: u64,
+        alive: impl Into<ControlAlive>,
+        thread_id: &ThreadId,
+        tab_id: Option<&str>,
+        on_revoked: Option<ControlRevokedCallback>,
+        viewer: goat2_contracts::LiveViewRemoteViewer,
+    ) -> Result<goat2_contracts::LiveViewControlState, LiveViewControlError> {
+        self.control
+            .take_control_as(
+                self,
+                conn_id,
+                alive.into(),
+                thread_id,
+                tab_id,
+                on_revoked,
+                Some(viewer),
+            )
+            .await
+    }
+
+    /// Remote viewers' control sessions on this machine and whether they are paused.
+    pub fn remote_state(&self) -> goat2_contracts::LiveViewRemoteState {
+        self.control.remote_state()
+    }
+
+    /// Follows [Self::remote_state].
+    pub fn subscribe_remote(
+        &self,
+    ) -> tokio::sync::watch::Receiver<goat2_contracts::LiveViewRemoteState> {
+        self.control.subscribe_remote()
+    }
+
+    /// Whether remote viewers' input, takeovers and navigation are refused right now.
+    pub fn remote_paused(&self) -> bool {
+        self.control.remote_paused()
+    }
+
+    /// Pauses (`true`) or resumes remote viewers' control; the person here is never affected.
+    pub fn set_remote_paused(&self, paused: bool) -> goat2_contracts::LiveViewRemoteState {
+        self.control.set_remote_paused(paused)
+    }
+
+    /// Ends every remote viewer's control here; they keep watching.
+    pub fn cut_remote(self: &Arc<Self>) -> goat2_contracts::LiveViewRemoteState {
+        self.control.cut_remote(Arc::clone(self))
+    }
+
     pub(crate) async fn drain_pending_control_releases(&self, key: &(String, String)) {
         self.control.drain_pending_releases_pub(self, key).await;
     }
