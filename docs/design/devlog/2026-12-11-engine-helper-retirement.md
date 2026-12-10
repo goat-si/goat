@@ -96,6 +96,9 @@ session.
 - `f33c34eaac` comments match option A; the host registration test uses the host selection (final check P2s).
 - `4d4100ef9e` `goat2-host` back under its line ratchet.
 - `77b18748e8` merge of `origin/goat2` (one conflict, `gate_log.rs`, resolved to goat2).
+- `dce249449a` merge of `origin/goat2` after #5175 added Cursor's `plan_session_mode` (an advertised plan mode, else `ask`) and its
+  tests next to this branch's plan-mode test in `crates/goat2-engine-cursor/tests/acp.rs`; both kept. #5175 left
+  `supports_plan_mode` false; this branch's `true` now rests on that hook.
 
 ## RED first (observed on `6f32d66430`, Linux)
 
@@ -159,13 +162,13 @@ The full textual index (303 files) from the audit task is not committed; regener
 
 ## Verification
 
-Observed on Linux (this lane's machine) on `77b18748e8`, the merge of `origin/goat2` `338698197c` into the branch (the commit
-after it changes only this devlog):
+Observed on Linux (this lane's machine) on `dce249449a`, the second merge of `origin/goat2` (`c8f8ccf5d3`) into the branch
+(the commit after it changes only this devlog):
 
 - `cargo fmt --check`: exit 0.
 - `cargo clippy -p goat2-engine-api -p goat2-engine-sdk -p goat2-engine-cursor -p goat2-engine-opencode -p goat2-host-engines -p goat2-host-channels -p goat2-host-cua -p goat2-host-core -p goat2-host --all-targets -- -D warnings`: exit 0.
-- `cargo test`: `goat2-host-engines` 174 passed; `goat2-host-channels` 149 passed; `goat2-engine-cursor` 39 passed;
-  `goat2-engine-sdk` 339 passed; `goat2-engine-opencode` 465 passed, 2 ignored (pre-existing); `goat2-engine-api` 99 passed;
+- `cargo test`: `goat2-host-engines` 174 passed; `goat2-host-channels` 151 passed; `goat2-engine-cursor` 44 passed;
+  `goat2-engine-sdk` 339 passed; `goat2-engine-opencode` 466 passed, 2 ignored (pre-existing); `goat2-engine-api` 99 passed;
   `goat2-host-core --lib` 1454 passed, 0 failed, 3 ignored; `goat2-host --lib` 108 passed. 0 failed in each.
 - `cargo check -p goat2-host --all-targets`: exit 0.
 - `cargo metadata --format-version 1 --no-deps | python3 scripts/check-layers.py`: ok, 52 crates, 0 violations.
