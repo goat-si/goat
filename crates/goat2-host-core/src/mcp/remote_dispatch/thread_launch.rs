@@ -165,6 +165,14 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
             Ok(sent) => sent,
             Err(answer) => return answer,
         };
+        if let Err(refusal) = require_remote_launch_folder(
+            args.project_id.as_ref(),
+            args.cwd.as_deref(),
+            args.scratch,
+            args.workspace_strategy.as_ref(),
+        ) {
+            return refusal;
+        }
         // Attachments (lane AT): this machine's files, admitted against this thread's boundary
         // and carried to the peer before the launch.
         let admitted = if args.attachments.as_ref().is_some_and(|a| !a.is_empty()) {

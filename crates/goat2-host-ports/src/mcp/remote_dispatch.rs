@@ -4,7 +4,7 @@
 
 use crate::unshipped::Unshipped;
 use goat2_contracts::limits::BLOB_THRESHOLD_BYTES;
-use goat2_contracts::{StartMode, ThreadKind};
+use goat2_contracts::{ProjectId, StartMode, ThreadKind, WorkspaceStrategy};
 
 // The /mesh/rpc wire types and the PeerDialer transport abstraction (goat2-host-peer), as at the old path.
 pub use goat2_host_peer::rpc::*;
@@ -87,6 +87,44 @@ pub fn precheck_thread_launch(
         return Err(Unshipped::InboxReportDelivery.surface());
     }
     Ok(())
+}
+
+/// A `thread.launch` on another host must say where its thread works: `cwd`, `projectId`, an
+/// existing worktree's path, or `scratch: true` (that host's default folder, outside any project).
+/// Without one the peer used its default folder (its home), and an agent filed nine top-level
+/// threads in a remote `$HOME` (2026-12-10). A new worktree also needs a repository, so
+/// `scratch` alone does not place one. Checked by the origin before sending and again by the
+/// peer, for origins that predate the check.
+#[allow(clippy::result_large_err)]
+pub fn require_remote_launch_folder(
+    project_id: Option<&ProjectId>,
+    cwd: Option<&str>,
+    scratch: Option<bool>,
+    workspace_strategy: Option<&WorkspaceStrategy>,
+) -> Result<(), SurfaceResult> {
+    if project_id.is_some()
+        || cwd.is_some_and(|c| !c.trim().is_empty())
+        || matches!(workspace_strategy, Some(WorkspaceStrategy::ExistingWorktree { .. }))
+    {
+        return Ok(());
+    }
+    let worktree = matches!(workspace_strategy, Some(WorkspaceStrategy::Worktree { .. }));
+    if scratch == Some(true) && !worktree {
+        return Ok(());
+    }
+    let lead = if worktree {
+        "A worktree launch on another host needs cwd or projectId naming a Git repository there."
+    } else {
+        "thread.launch on another host needs cwd or projectId (a folder or project on that host), or scratch: true for a thread outside any project in that host's default folder."
+    };
+    Err(SurfaceResult::err(
+        ErrorCode::InvalidRequest,
+        "remote_target_folder_required",
+        format!(
+            "{lead} It never falls back to that host's home folder. For coding work pass cwd or projectId with workspaceStrategy: {{type: \"worktree\", baseRef: \"<branch>\"}}."
+        ),
+        false,
+    ))
 }
 
 /// Pre-reservation validation & depth check for `task.create`.
@@ -207,6 +245,52 @@ pub fn precheck_thread_send(args: &ThreadSendArgs) -> Result<(), SurfaceResult> 
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn refusal(result: Result<(), SurfaceResult>) -> Option<(String, String)> {
+        match result {
+            Ok(()) => None,
+            Err(SurfaceResult::Error { error }) => {
+                assert_eq!(error.code, ErrorCode::InvalidRequest);
+                Some((error.reason, error.message))
+            }
+            Err(other) => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_remote_launch_names_its_folder_project_or_scratch() {
+        let project = ProjectId::new("proj_1");
+        let worktree: WorkspaceStrategy =
+            serde_json::from_str(r#"{"type":"worktree","baseRef":"main"}"#).unwrap();
+        let existing: WorkspaceStrategy =
+            serde_json::from_str(r#"{"type":"existing_worktree","worktreePath":"/srv/wt"}"#)
+                .unwrap();
+        let check = |p, c, s, w| refusal(require_remote_launch_folder(p, c, s, w));
+        // Named folders launch, a worktree included.
+        assert_eq!(check(Some(&project), None, None, None), None);
+        assert_eq!(check(None, Some("/srv/app"), None, Some(&worktree)), None);
+        assert_eq!(check(Some(&project), None, Some(true), Some(&worktree)), None);
+        assert_eq!(check(None, None, None, Some(&existing)), None);
+        assert_eq!(check(None, None, Some(true), None), None);
+        // Nothing named: the peer's home folder is never the fallback.
+        for (cwd, scratch) in [(None, None), (None, Some(false)), (Some(" "), None)] {
+            let (reason, message) = check(None, cwd, scratch, None).unwrap();
+            assert_eq!(reason, "remote_target_folder_required");
+            assert!(message.contains("scratch: true"), "{message}");
+            assert!(message.contains("workspaceStrategy"), "{message}");
+        }
+        // A new worktree needs a repository; scratch names none.
+        for scratch in [None, Some(true)] {
+            let (reason, message) = check(None, None, scratch, Some(&worktree)).unwrap();
+            assert_eq!(reason, "remote_target_folder_required");
+            assert!(message.contains("Git repository"), "{message}");
+        }
+    }
 }
 
 /// Pre-reservation validation for `origin.report`.

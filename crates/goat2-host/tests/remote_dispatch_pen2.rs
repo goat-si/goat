@@ -5504,7 +5504,7 @@ async fn remote_launch_files_by_cwd_and_refuses_a_worktree_without_a_repository(
             attachments: None,
         }
     };
-    // No cwd, no projectId, a worktree asked for, and peer-b's default folder (/tmp) is no repository.
+    // No cwd, no projectId, a worktree asked for: refused on peer-a before anything is sent.
     let worktree = goat2_contracts::WorkspaceStrategy::Worktree {
         base_ref: serde_json::from_str("\"HEAD\"").unwrap(),
         branch: None,
@@ -5516,7 +5516,7 @@ async fn remote_launch_files_by_cwd_and_refuses_a_worktree_without_a_repository(
         .thread_launch(&caller, launch(None, Some(worktree)))
         .await;
     assert!(
-        matches!(refused, SurfaceResult::Error { ref error } if error.reason == "target_required" && error.message.contains("cwd or projectId")),
+        matches!(refused, SurfaceResult::Error { ref error } if error.reason == "remote_target_folder_required" && error.message.contains("cwd or projectId")),
         "{refused:?}"
     );
 
@@ -5555,6 +5555,210 @@ async fn remote_launch_files_by_cwd_and_refuses_a_worktree_without_a_repository(
         b.host.store().card(&remote_id).unwrap().project_id,
         Some(project_id)
     );
+
+    a.host.shutdown().await;
+    b.host.shutdown().await;
+}
+
+/// 2026-12-10: an agent's `thread.launch` to three hosts with neither cwd, projectId nor scratch
+/// filed nine top-level threads in those hosts' home folders. Such a launch is refused on the
+/// origin, and again by the peer for an origin that predates the check; an explicit folder,
+/// project or `scratch: true` still launches.
+#[tokio::test]
+async fn a_remote_launch_without_a_folder_is_refused_and_never_lands_in_the_peers_home() {
+    let a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
+    let b = make_peer("peer-b", &["peer-a", "peer-b"], manual_script()).await;
+    let dialer_a = LoopbackMeshDialer::new("peer-a", "Peer A");
+    dialer_a.register("peer-b", "peer-b", b.streams.clone());
+    a.host.set_peer_dialer(dialer_a);
+    let dialer_b = LoopbackMeshDialer::new("peer-b", "Peer B");
+    dialer_b.register("peer-a", "peer-a", a.streams.clone());
+    b.host.set_peer_dialer(dialer_b);
+    let (_, caller) = create_active_thread(
+        &a.host,
+        &a.fake,
+        "folderless",
+        "Folderless",
+        RuntimeMode::FullAccess,
+    )
+    .await;
+    let launch = |key: &str| ThreadLaunchArgs {
+        capabilities: None,
+        title: format!("remote {key}"),
+        host: Some("peer-b".into()),
+        project_id: None,
+        cwd: None,
+        scratch: None,
+        generate_title: None,
+        model_selection: None,
+        runtime_mode: None,
+        interaction_mode: None,
+        workspace_strategy: None,
+        message: None,
+        notify_on_completion: None,
+        report_delivery: None,
+        client_request_id: Some(key.into()),
+        bot_work_kind: None,
+        attachments: None,
+    };
+    let worktree = goat2_contracts::WorkspaceStrategy::Worktree {
+        base_ref: serde_json::from_str("\"HEAD\"").unwrap(),
+        branch: None,
+        start_from_origin: None,
+        submodules: None,
+    };
+    let cards_on_b = b.host.store().cards().len();
+    for (args, needle) in [
+        (launch("bare"), "scratch: true"),
+        (
+            ThreadLaunchArgs {
+                scratch: Some(false),
+                ..launch("scratch-false")
+            },
+            "scratch: true",
+        ),
+        (
+            ThreadLaunchArgs {
+                cwd: Some("  ".into()),
+                ..launch("blank-cwd")
+            },
+            "scratch: true",
+        ),
+        (
+            ThreadLaunchArgs {
+                scratch: Some(true),
+                workspace_strategy: Some(worktree.clone()),
+                ..launch("scratch-worktree")
+            },
+            "Git repository",
+        ),
+    ] {
+        let refused = a.host.thread_launch(&caller, args).await;
+        assert!(
+            matches!(&refused, SurfaceResult::Error { error } if error.code == ErrorCode::InvalidRequest
+                && error.reason == "remote_target_folder_required"
+                && error.message.contains(needle)
+                && error.message.contains("workspaceStrategy")),
+            "{refused:?}"
+        );
+    }
+    assert_eq!(b.host.store().cards().len(), cards_on_b, "nothing made on peer-b");
+
+    // scratch: true is the explicit way to use peer-b's default folder, outside any project.
+    let scratch = unwrap_ok(
+        a.host
+            .thread_launch(
+                &caller,
+                ThreadLaunchArgs {
+                    scratch: Some(true),
+                    ..launch("scratch")
+                },
+            )
+            .await,
+    );
+    let scratch_card = b
+        .host
+        .store()
+        .card(&ThreadId::new(scratch["threadId"].as_str().unwrap()))
+        .unwrap();
+    assert_eq!(scratch_card.project_id, None);
+    assert_eq!(scratch_card.engine.cwd, "/tmp");
+
+    // A projectId registered on peer-b starts the thread in that project's root.
+    let repos = tempfile::tempdir().unwrap();
+    let root = repos.path().join("svc");
+    std::fs::create_dir_all(&root).unwrap();
+    let project_id = b
+        .host
+        .command(ClientFrame::CreateProject {
+            req_id: "r-folderless".into(),
+            client_request_id: "p-folderless".into(),
+            title: ProjectText::parse("svc").unwrap(),
+            workspace_root: Some(ProjectText::parse(&root.display().to_string()).unwrap()),
+            create_workspace_root_if_missing: Some(false),
+            default_model_selection: None,
+            scripts: None,
+            machine: None,
+        })
+        .await
+        .unwrap()
+        .project_created
+        .unwrap()
+        .project
+        .id;
+    let by_project = unwrap_ok(
+        a.host
+            .thread_launch(
+                &caller,
+                ThreadLaunchArgs {
+                    project_id: Some(project_id.clone()),
+                    ..launch("project")
+                },
+            )
+            .await,
+    );
+    let project_card = b
+        .host
+        .store()
+        .card(&ThreadId::new(by_project["threadId"].as_str().unwrap()))
+        .unwrap();
+    assert_eq!(project_card.project_id, Some(project_id));
+    assert!(
+        std::path::Path::new(&project_card.engine.cwd).ends_with("svc"),
+        "{}",
+        project_card.engine.cwd
+    );
+
+    // A peer refuses a folderless thread.launch from an origin that predates the check, and still
+    // takes a remote task.create (it carries the caller's folder or the peer's default).
+    let origin = Peer {
+        node_id: "peer-a".into(),
+        name: "Peer A".into(),
+    };
+    let rpc = |req_id: &str, work_kind: RemoteWorkKind| PeerRpcRequest {
+        brain_fence: None,
+        req_id: req_id.into(),
+        body: PeerRpcBody::LaunchThread {
+            caller_thread_id: caller.thread_id.clone(),
+            caller_runtime_mode: RuntimeMode::FullAccess,
+            correlation_id: format!("corr-{req_id}"),
+            work_kind,
+            title: "old origin".into(),
+            project_id: None,
+            cwd: None,
+            scratch: None,
+            model_selection: None,
+            fallback_model_selection: None,
+            runtime_mode: None,
+            interaction_mode: None,
+            workspace_strategy: None,
+            message: None,
+            notify_on_completion: false,
+            report_delivery: ReportDeliveryMode::Wake,
+            client_request_id: None,
+            caller_thread_title: None,
+            launched_by: None,
+            bot_work_kind: None,
+            grant: None,
+            attachments: Vec::new(),
+        },
+    };
+    let cards_on_b = b.host.store().cards().len();
+    let old_launch = b
+        .host
+        .handle_peer_rpc(&origin, rpc("old-launch", RemoteWorkKind::Launch))
+        .await;
+    assert!(!old_launch.ok, "{old_launch:?}");
+    assert_eq!(
+        old_launch.error.unwrap().reason,
+        "remote_target_folder_required"
+    );
+    assert_eq!(b.host.store().cards().len(), cards_on_b);
+    let task = b
+        .host
+        .handle_peer_rpc(&origin, rpc("old-task", RemoteWorkKind::Task))
+        .await;
+    assert!(task.ok, "{task:?}");
 
     a.host.shutdown().await;
     b.host.shutdown().await;

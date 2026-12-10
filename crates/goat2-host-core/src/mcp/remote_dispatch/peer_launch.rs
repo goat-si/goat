@@ -444,6 +444,16 @@ pub(super) async fn execute_remote_launch(
     fingerprint: &str,
     files: AgentFiles,
 ) -> SurfaceResult {
+    if work_kind == RemoteWorkKind::Launch
+        && let Err(refusal) = require_remote_launch_folder(
+            project_id.as_ref(),
+            cwd.as_deref(),
+            scratch,
+            workspace_strategy.as_ref(),
+        )
+    {
+        return refusal;
+    }
     // An agent's files (lane AT): staged under a grant prepared for this very launch, checked
     // before anything is made.
     let granted = match granted_files(
