@@ -22,9 +22,10 @@ function domProps(props: AnyProps) {
 }
 
 export function View(props: AnyProps & { readonly ref?: Ref<unknown> }) {
-  useImperativeHandle(props.ref, () => ({ measureInWindow: (cb: (x: number) => void) => cb(0) }));
-  if (typeof props.onLayout === "function") layoutCallbacks.push(props.onLayout as (typeof layoutCallbacks)[number]);
-  return <div {...domProps(props)}>{props.children}</div>;
+  const { ref, onLayout, ...rest } = props;
+  useImperativeHandle(ref, () => ({ measureInWindow: (cb: (x: number) => void) => cb(0) }));
+  if (typeof onLayout === "function") layoutCallbacks.push(onLayout as (typeof layoutCallbacks)[number]);
+  return <div {...domProps(rest)}>{rest.children}</div>;
 }
 
 export function ScrollView(props: AnyProps) {
