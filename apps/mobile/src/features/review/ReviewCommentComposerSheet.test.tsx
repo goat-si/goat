@@ -19,6 +19,7 @@ vi.mock("react-native", () => ({
   Platform: { OS: "ios" },
   View: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
   ScrollView: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+  FlatList: () => null,
   Pressable: ({ children }: { children?: ReactNode }) => <button>{children}</button>,
   useWindowDimensions: () => ({ width: 400 }),
 }));

@@ -64,23 +64,24 @@ export function startMobileDirectReRace(deps: MobileDirectReRaceDeps): { dispose
     if (disposed) return;
     const mine = ++seq;
     void (async () => {
-      const [network, tailnet, summary] = await Promise.all([
-        within(deps, () => deps.network.current(), PATH_READ_WAIT_MS, timedOut).then((value) =>
-          value === timedOut ? lastNetwork : (lastNetwork = value),
-        ),
-        within(deps, () => deps.pen.localTailnet(), PATH_READ_WAIT_MS, timedOut).then((value) =>
-          value === timedOut ? lastTailnet : (lastTailnet = value),
-        ),
+      const [networkRead, tailnetRead, summaryRead] = await Promise.all([
+        within(deps, () => deps.network.current(), PATH_READ_WAIT_MS, timedOut),
+        within(deps, () => deps.pen.localTailnet(), PATH_READ_WAIT_MS, timedOut),
         nativeSummary === null
-          ? within(deps, () => deps.pen.networkPathSummary(), PATH_READ_WAIT_MS, timedOut).then((value) =>
-              value === timedOut ? lastSummary : (lastSummary = value),
-            )
+          ? within(deps, () => deps.pen.networkPathSummary(), PATH_READ_WAIT_MS, timedOut)
           : Promise.resolve(nativeSummary),
       ]);
       // Only the latest read counts: an older one answering late must not stand for the current path.
       if (disposed || mine !== seq) return;
-      const offline = network?.isConnected === false || nativeSatisfied === false;
-      const signature = [network?.type ?? "unknown", String(network?.isConnected ?? "unknown"), summary ?? "", `tailnet:${String(tailnet)}`].join("|");
+      // A read that timed out keeps the last answer; only the latest refresh records new ones.
+      const networkFresh = networkRead !== timedOut;
+      const network = networkFresh ? (lastNetwork = networkRead) : lastNetwork;
+      const tailnet = tailnetRead !== timedOut ? (lastTailnet = tailnetRead) : lastTailnet;
+      const summary = summaryRead !== timedOut ? (lastSummary = summaryRead) : lastSummary;
+      // A stale network answer must not outvote the native monitor's newer event about connectivity.
+      const connected = networkFresh || nativeSatisfied === null ? network?.isConnected : nativeSatisfied;
+      const offline = connected === false || nativeSatisfied === false;
+      const signature = [network?.type ?? "unknown", String(connected ?? "unknown"), summary ?? "", `tailnet:${String(tailnet)}`].join("|");
       race.observe(signature, { offline });
     })();
   };
