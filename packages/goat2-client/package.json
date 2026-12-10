@@ -168,6 +168,66 @@
       "types": "./src/shared/video.ts",
       "import": "./src/shared/video.ts"
     },
+    "./thread-sort": {
+      "types": "./src/shared/threadSort.ts",
+      "import": "./src/shared/threadSort.ts"
+    },
+    "./snooze-presets": {
+      "types": "./src/shared/snoozePresets.ts",
+      "import": "./src/shared/snoozePresets.ts"
+    },
+    "./theme-palettes": {
+      "types": "./src/shared/themePalettes.ts",
+      "import": "./src/shared/themePalettes.ts"
+    },
+    "./fleet-rows": {
+      "types": "./src/shared/fleetRows.ts",
+      "import": "./src/shared/fleetRows.ts"
+    },
+    "./bot-pull-request-chips": {
+      "types": "./src/shared/botPullRequestChips.ts",
+      "import": "./src/shared/botPullRequestChips.ts"
+    },
+    "./connection-phase": {
+      "types": "./src/shared/connectionPhase.ts",
+      "import": "./src/shared/connectionPhase.ts"
+    },
+    "./search-ranking": {
+      "types": "./src/shared/searchRanking.ts",
+      "import": "./src/shared/searchRanking.ts"
+    },
+    "./filesystem-browse": {
+      "types": "./src/shared/filesystemBrowse.ts",
+      "import": "./src/shared/filesystemBrowse.ts"
+    },
+    "./mcp-app": {
+      "types": "./src/shared/mcpApp.ts",
+      "import": "./src/shared/mcpApp.ts"
+    },
+    "./assistant-insights": {
+      "types": "./src/shared/assistantInsights.ts",
+      "import": "./src/shared/assistantInsights.ts"
+    },
+    "./keybinding-shortcut": {
+      "types": "./src/shared/keybindingShortcut.ts",
+      "import": "./src/shared/keybindingShortcut.ts"
+    },
+    "./thread-list-section": {
+      "types": "./src/shared/threadListSection.ts",
+      "import": "./src/shared/threadListSection.ts"
+    },
+    "./html-render": {
+      "types": "./src/shared/htmlRender.ts",
+      "import": "./src/shared/htmlRender.ts"
+    },
+    "./bot-face-head": {
+      "types": "./src/shared/botFaceHead.ts",
+      "import": "./src/shared/botFaceHead.ts"
+    },
+    "./bot-face-motion": {
+      "types": "./src/shared/botFaceMotion.ts",
+      "import": "./src/shared/botFaceMotion.ts"
+    },
     "./motion": {
       "types": "./src/motion/index.ts",
       "import": "./src/motion/index.ts"

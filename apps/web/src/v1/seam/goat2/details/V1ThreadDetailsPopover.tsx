@@ -37,7 +37,6 @@ import { useDiffPanelStore } from "../../../diffPanelStore";
 import { scopedThreadKey } from "@goat2/client/scoped-refs";
 import { useChangesScopeStore } from "../../state/review";
 import { AppAtomRegistryProvider } from "../../../rpc/atomRegistry";
-import type { EnvironmentProject } from "@goat/client-runtime/state/models";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { useProviderEntries, useProviderFeed } from "../../../../providers/context.tsx";
 import { useThreadComposerHandleRef } from "../../composerHandleContext";
@@ -125,9 +124,12 @@ export function useCloseThreadDetails(): () => void {
  * ThreadDetailsPanel.tsx:90-100): the host project whose folder is the thread's cwd or holds it (the deepest one). None
  * means v1's "No project". Limit: a worktree outside its project's folder matches no project.
  */
-export function projectOfFolder(cwd: string, projects: ReadonlyArray<EnvironmentProject>): EnvironmentProject | null {
+export function projectOfFolder<Project extends { readonly id: string; readonly workspaceRoot: string }>(
+  cwd: string,
+  projects: ReadonlyArray<Project>,
+): Project | null {
   if (cwd === "") return null;
-  let best: EnvironmentProject | null = null;
+  let best: Project | null = null;
   for (const project of projects) {
     if (project.id === GOAT2_SCRATCH_PROJECT_ID) continue;
     const root = project.workspaceRoot.replace(/\/+$/, "");

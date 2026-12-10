@@ -1,10 +1,8 @@
 // GOAT 2: split out of components/CommandPalette.tsx (the adapted v1 lift), code moved unchanged.
 import { scopedThreadKey, scopeThreadRef } from "@goat2/client/scoped-refs";
-import {
-  canPreloadBrowsePath,
-  filterFilesystemBrowseEntries,
-} from "@goat/client-runtime/state/filesystem";
-import { AuthFilesystemReadScope, type EnvironmentId } from "@goat/contracts";
+import { canPreloadBrowsePath } from "@goat2/client/connection-phase";
+import { filterFilesystemBrowseEntries } from "@goat2/client/filesystem-browse";
+import { AuthFilesystemReadScope, type EnvironmentId, type FilesystemBrowseEntry } from "@goat/contracts";
 import { useEffect } from "react";
 import { filesystemEnvironment, useFilesystemReadAccess } from "../../../../state/filesystem";
 import { useEnvironmentQuery } from "../../../../state/query";
@@ -133,7 +131,7 @@ export function usePaletteBrowse(ctx: PaletteBrowseInput) {
           pinnedDirectoryName: pinnedCloneDirectoryName,
           caseSensitive: !isWindowsPlatform(browseEnvironmentPlatform),
         })
-      : filterFilesystemBrowseEntries(browseEntries, browsePath.filterQuery);
+      : filterFilesystemBrowseEntries<FilesystemBrowseEntry>(browseEntries, browsePath.filterQuery);
   const prefetchBrowsePath = async (
     partialPath: string,
     environmentId: EnvironmentId | null = browseEnvironmentId,

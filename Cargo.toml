@@ -25,6 +25,7 @@ goat2-engine-claude = { path = "crates/goat2-engine-claude" }
 goat2-engine-codex = { path = "crates/goat2-engine-codex" }
 goat2-engine-cursor = { path = "crates/goat2-engine-cursor" }
 goat2-engine-sdk = { path = "crates/goat2-engine-sdk" }
+goat2-engine-opencode = { path = "crates/goat2-engine-opencode" }
 goat2-fleet = { path = "crates/goat2-fleet" }
 goat2-host = { path = "crates/goat2-host" }
 goat2-memory = { path = "crates/goat2-memory" }

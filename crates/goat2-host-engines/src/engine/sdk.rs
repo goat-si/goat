@@ -2,7 +2,8 @@
 //! `apps/engine-helper` Node process per thread; Pi and OmO are driven from Rust over
 //! `--mode rpc`. Native Rust drivers replace a helper engine when their switch is on, with or without
 //! the helper: Cursor with `GOAT2_CURSOR_NATIVE=1` (`goat2_engine_cursor`), Muse with [MUSE_NATIVE_ENV]
-//! set to `1` (`goat2_engine_sdk::MuseFactory`, MSP over `muse serve`). The host supplies what the
+//! set to `1` (`goat2_engine_sdk::MuseFactory`, MSP over `muse serve`), OpenCode with
+//! `GOAT2_OPENCODE_NATIVE=1` (`goat2_engine_opencode`, 1.x and 2.x over HTTP and SSE). The host supplies what the
 //! drivers cannot see: where an attachment's saved file is (the same rule as Codex) and where the Pi
 //! extension file lives under the data dir.
 
@@ -30,6 +31,8 @@ pub fn muse_native_selected(value: Option<&std::ffi::OsStr>) -> bool {
 pub struct NativeEngines {
     pub cursor: bool,
     pub muse: bool,
+    /// [goat2_engine_opencode::NATIVE_SWITCH_ENV] is `1`.
+    pub opencode: bool,
 }
 
 impl NativeEngines {
@@ -38,6 +41,7 @@ impl NativeEngines {
         Self {
             cursor: goat2_engine_cursor::native_enabled_from_env(),
             muse: muse_native_selected(std::env::var_os(MUSE_NATIVE_ENV).as_deref()),
+            opencode: goat2_engine_opencode::native_switch_on(),
         }
     }
 }
@@ -65,7 +69,7 @@ pub fn sdk_factories_with(
         helper,
         NativeEngines {
             cursor: cursor_native,
-            muse: false,
+            ..NativeEngines::default()
         },
     )
 }
@@ -109,6 +113,15 @@ pub fn sdk_factories_native(
             Arc::new(MuseFactory::new().with_attachment_resolver(resolver.clone())),
         );
     }
+    if native.opencode {
+        factories.insert(
+            EngineDriver::Opencode.driver_kind().to_owned(),
+            Arc::new(
+                goat2_engine_opencode::OpencodeFactory::new()
+                    .with_attachment_resolver(resolver.clone()),
+            ),
+        );
+    }
     match helper {
         Some(launch) => {
             for driver in [
@@ -118,6 +131,7 @@ pub fn sdk_factories_native(
             ] {
                 if (native.cursor && driver == EngineDriver::Cursor)
                     || (native.muse && driver == EngineDriver::Muse)
+                    || (native.opencode && driver == EngineDriver::Opencode)
                 {
                     continue;
                 }
@@ -240,6 +254,7 @@ mod tests {
     const MUSE_ONLY: NativeEngines = NativeEngines {
         cursor: false,
         muse: true,
+        opencode: false,
     };
 
     #[test]
@@ -269,6 +284,7 @@ mod tests {
             NativeEngines {
                 cursor: true,
                 muse: true,
+                opencode: false,
             },
         );
         assert_eq!(
@@ -306,5 +322,43 @@ mod tests {
         assert!(!factories["cursor"].setup().can_install);
         assert!(!factories["opencode"].setup().can_authenticate);
         assert!(!factories["muse"].setup().can_authenticate);
+    }
+
+    #[test]
+    fn the_native_opencode_switch_moves_only_opencode_off_the_helper() {
+        let dir = tempfile::tempdir().unwrap();
+        let helper = || Some(HelperLaunch::new("node", "/x/main.js"));
+        let opencode = NativeEngines {
+            opencode: true,
+            ..NativeEngines::default()
+        };
+        // Switch on: OpenCode is registered without the helper too, and once with it.
+        let without: Vec<String> = sdk_factories_native(dir.path(), None, opencode)
+            .into_keys()
+            .collect();
+        assert_eq!(without, ["omo", "opencode", "pi"]);
+        let native = sdk_factories_native(dir.path(), helper(), opencode);
+        let keys: Vec<&str> = native.keys().map(String::as_str).collect();
+        assert_eq!(keys, ["cursor", "muse", "omo", "opencode", "pi"]);
+        // The native factory answers with the helper's static flags, gating and setup.
+        let helper_only = sdk_factories_native(dir.path(), helper(), NativeEngines::default());
+        assert_eq!(
+            native["opencode"].capabilities(),
+            goat2_engine_sdk::capabilities::for_driver(&EngineDriver::Opencode).unwrap()
+        );
+        assert!(native["opencode"].send_gate_support());
+        assert_eq!(native["opencode"].setup(), helper_only["opencode"].setup());
+        // Every switch at once: each native driver replaces only its own helper engine.
+        let all = NativeEngines {
+            cursor: true,
+            muse: true,
+            opencode: true,
+        };
+        assert_eq!(
+            sdk_factories_native(dir.path(), helper(), all)
+                .keys()
+                .collect::<Vec<_>>(),
+            helper_only.keys().collect::<Vec<_>>()
+        );
     }
 }

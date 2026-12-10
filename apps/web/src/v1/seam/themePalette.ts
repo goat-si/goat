@@ -7,20 +7,18 @@
 import "culori/css";
 import { converter, parse } from "culori/fn";
 import { THEME_CSS_MAX_LENGTH } from "@goat/contracts";
+import { RESERVED_THEME_IDS, normalizeThemeId } from "@goat/shared/themePalettes";
 import {
   BUILT_IN_THEMES,
   GOAT_CHAT_THEME,
-  GOAT_DARK_THEME_COLORS,
-  GOAT_LIGHT_THEME_COLORS,
-  RESERVED_THEME_IDS,
   THEME_COLOR_ROLES,
-  normalizeThemeId,
   type ThemeAppearance,
   type ThemeColorRole,
   type ThemeColors,
   type ThemeDefinition,
   type ThemeVariants,
-} from "@goat/shared/themePalettes";
+} from "@goat2/client/theme-palettes";
+import { GOAT_DARK_THEME_COLORS, GOAT_LIGHT_THEME_COLORS } from "./goat2/themePaletteColors.ts";
 import { themeIdFromName } from "../themeIdFromName.ts";
 
 export { themeIdFromName };

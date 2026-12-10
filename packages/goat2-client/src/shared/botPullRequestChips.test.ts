@@ -1,6 +1,6 @@
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it } from "vitest";
 
-import { goatBotRowPullRequests } from "./pullRequestChips.ts";
+import { goatBotRowPullRequests } from "./botPullRequestChips.ts";
 
 const pullRequests = [
   { repository: "goat-si/goat", number: 42, state: "open", watching: true },
@@ -38,7 +38,7 @@ describe("goatBotRowPullRequests", () => {
       {
         pullRequests: [
           ...pullRequests.slice(0, 1),
-          { repository: "goat-si/docs", number: 7, state: "closed", watching: false },
+          { repository: "goat-si/docs", number: 7, state: "closed" },
         ],
       },
       2,

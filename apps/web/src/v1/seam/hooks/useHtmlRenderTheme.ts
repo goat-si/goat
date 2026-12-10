@@ -8,15 +8,14 @@ import {
   htmlRenderTheme,
   type HtmlRenderFonts,
   type HtmlRenderTheme,
-} from "@goat/shared/htmlRender";
+} from "@goat2/client/html-render";
 import {
   BUILT_IN_THEMES,
-  GOAT_DARK_THEME_COLORS,
-  GOAT_LIGHT_THEME_COLORS,
   getThemeColorsForAppearance,
   type ThemeAppearance,
   type ThemeColors,
-} from "@goat/shared/themePalettes";
+} from "@goat2/client/theme-palettes";
+import { GOAT_DARK_THEME_COLORS, GOAT_LIGHT_THEME_COLORS } from "../goat2/themePaletteColors.ts";
 import { useTheme } from "../../hooks/useTheme";
 import { useAppearancePaletteState } from "../goat2/appearanceHostSync.ts";
 import {
