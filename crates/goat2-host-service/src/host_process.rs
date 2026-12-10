@@ -155,7 +155,10 @@ impl HostJsonSnapshots {
 
     /// Rewrite `owner` (detach: the app no longer stops this host). Refused after [Self::close].
     pub fn set_owner(&self, owner: HostOwner) -> Result<(), String> {
-        let mut guard = self.state.lock().expect("host.json");
+        let mut guard = self
+            .state
+            .lock()
+            .map_err(|_| "host.json state is poisoned".to_owned())?;
         let (json, _, closed) = &mut *guard;
         if *closed {
             return Err("the host is shutting down".into());
