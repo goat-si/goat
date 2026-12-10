@@ -8,6 +8,7 @@ import {
   resetThreadLensStoreForTests,
   showLensChat,
   showLensTerminal,
+  terminalsRemovedSince,
 } from "./threadLensStore";
 
 const key = "env-1:thread-1";
@@ -36,6 +37,12 @@ describe("thread lens store", () => {
     expect(readThreadLens(key)).toMatchObject({ lens: "terminal", activeTerminalId: "t9", mounted: ["t9"] });
   });
 
+  it("switching to another terminal keeps a just-opened, not yet listed view mounted", () => {
+    showLensTerminal(key, "t9", ["t1"], 1);
+    showLensTerminal(key, "t1", ["t1"], 2);
+    expect(readThreadLens(key).mounted).toEqual(["t9", "t1"]);
+  });
+
   it("a terminal closed elsewhere unmounts; the active one falls back to the most recent other, or to chat", () => {
     showLensTerminal(key, "t1", ["t1", "t2"], 1);
     showLensTerminal(key, "t2", ["t1", "t2"], 2);
@@ -49,5 +56,20 @@ describe("thread lens store", () => {
     showLensTerminal(key, "t1", ["t1"], 1);
     clearThreadLens(key);
     expect(readThreadLens(key)).toBe(EMPTY_THREAD_LENS);
+  });
+});
+
+describe("host list baseline per thread", () => {
+  it("reports terminals that left the same thread's list", () => {
+    const first = terminalsRemovedSince(null, "env:a", ["t1", "t2"]);
+    expect(first.removed).toEqual([]);
+    expect(terminalsRemovedSince(first.baseline, "env:a", ["t2"]).removed).toEqual(["t1"]);
+  });
+
+  it("starts a new baseline when the screen moves to another thread", () => {
+    const first = terminalsRemovedSince(null, "env:a", ["t1", "t2"]);
+    const moved = terminalsRemovedSince(first.baseline, "env:b", []);
+    expect(moved.removed).toEqual([]);
+    expect(moved.baseline).toEqual({ key: "env:b", ids: [] });
   });
 });

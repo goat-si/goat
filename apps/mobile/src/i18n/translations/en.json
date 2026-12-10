@@ -3052,7 +3052,6 @@
   "85266755670aa14a": "This connection cannot open terminals on this machine.",
   "1e459abc4fa74a17": "Start a chat on this machine first: terminals run inside a chat.",
   "1f8c0d83c6c3bd5f": "Type a full folder path, starting with / or ~.",
-  "09d27e4683b0269d": "This machine's home folder is not known yet. Pick a recent folder or type a full path.",
   "a09545c3e39b9891": "New",
   "49a86bcca566ad79": "Start chat",
   "7fc043db70cdbe3f": "Machine",
@@ -3090,5 +3089,7 @@
   "8421f9093a205d40": "Terminal is read-only",
   "ebf829e0651e4d91": "This connection can watch terminals but cannot open one.",
   "d8efdcfa9db8590c": "No terminal yet",
-  "feb8d8c0b2c187c3": "This connection can watch terminals but cannot open one. Existing terminals appear here when another device opens one."
+  "feb8d8c0b2c187c3": "This connection can watch terminals but cannot open one. Existing terminals appear here when another device opens one.",
+  "75035a762179e8d9": "Folders under ~ can use letters, numbers, dots, dashes and slashes. Type a full path for others.",
+  "41ade70ae655d270": "This chat has no folder yet. Pick a recent folder or type a full path."
 }

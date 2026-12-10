@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
-  expandHomeFolder,
+  homeRelativeCd,
+  isHomeRelative,
   machineChips,
   RECENT_FOLDER_LIMIT,
   recentFolderChips,
@@ -45,10 +46,15 @@ describe("unified + sheet", () => {
     expect(terminalsChipCount([{ status: "running" }, { status: "starting" }, { status: "exited" }, { status: "error" }])).toBe(2);
   });
 
-  it("expands ~ with the machine's home folder and refuses while home is unknown", () => {
-    expect(expandHomeFolder("~", "/home/me")).toBe("/home/me");
-    expect(expandHomeFolder("~/code", "/Users/me")).toBe("/Users/me/code");
-    expect(expandHomeFolder("~/code", null)).toBeNull();
-    expect(expandHomeFolder("/srv", null)).toBe("/srv");
+  it("reaches ~ through the shell (never a guessed home path) and refuses paths that need quoting", () => {
+    expect(homeRelativeCd("~")).toBe("cd ~\r");
+    expect(homeRelativeCd("~/")).toBe("cd ~\r");
+    expect(homeRelativeCd("~/code/app")).toBe("cd ~/code/app\r");
+    expect(homeRelativeCd("~/my code")).toBeNull();
+    expect(homeRelativeCd("~/x;rm -rf y")).toBeNull();
+    expect(homeRelativeCd("~/../etc")).toBeNull();
+    expect(homeRelativeCd("/srv")).toBeNull();
+    expect(isHomeRelative("~/a")).toBe(true);
+    expect(isHomeRelative("/a")).toBe(false);
   });
 });

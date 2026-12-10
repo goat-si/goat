@@ -56,10 +56,11 @@ export function showLensTerminal(
   now: number,
 ): void {
   const current = readThreadLens(key);
+  // Mounted views the host has not listed yet (just opened here) stay; only reconcileThreadLens removes views.
   publish(key, {
     lens: "terminal",
     activeTerminalId: terminalId,
-    mounted: nextMountedTerminals(current.mounted, terminalId, listedTerminalIds),
+    mounted: nextMountedTerminals(current.mounted, terminalId, [...listedTerminalIds, ...current.mounted]),
     lastActive: { ...current.lastActive, [terminalId]: now },
   });
 }
@@ -103,6 +104,26 @@ export function clearThreadLens(key: string): void {
   if (!states.has(key)) return;
   states.delete(key);
   for (const listener of listeners) listener();
+}
+
+export interface ListedTerminalsBaseline {
+  readonly key: string;
+  readonly ids: ReadonlyArray<string>;
+}
+
+/**
+ * The terminals that left the host's list since the last list for the same thread. A list for another thread (the
+ * screen moved to a different thread) only starts a new baseline: its ids are never "removed" from this one.
+ */
+export function terminalsRemovedSince(
+  baseline: ListedTerminalsBaseline | null,
+  key: string,
+  ids: ReadonlyArray<string>,
+): { readonly baseline: ListedTerminalsBaseline; readonly removed: ReadonlyArray<string> } {
+  const next = { key, ids };
+  if (baseline === null || baseline.key !== key) return { baseline: next, removed: [] };
+  const listed = new Set(ids);
+  return { baseline: next, removed: baseline.ids.filter((id) => !listed.has(id)) };
 }
 
 export function resetThreadLensStoreForTests(): void {

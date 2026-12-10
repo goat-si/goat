@@ -12,6 +12,7 @@ import { AppState, Platform, View, type LayoutChangeEvent, type ViewInstance } f
 
 import * as Dialog from "../../../components/ui/Dialog";
 import { useSafeGT } from "../../../i18n/safeGT";
+import { scopedThreadKey } from "../../../lib/scopedEntities";
 import { useNativeColumnLayoutMetrics } from "../../../native/native-layout-metrics";
 import { WindowHingeContext } from "../../../native/window-hinge-context";
 import { readEnvironmentScope } from "../../../state/session";
@@ -140,10 +141,13 @@ export function ThreadTerminalLensHost(props: {
           const tier = terminalRenderTier({ visible: shown, focused: !twoPane || shown, appActive });
           return (
             <View
-              key={terminalId}
+              // One session driver per thread and terminal: a reused screen that moves to another thread never hands a
+              // driver aimed at the old thread to the new one.
+              key={lens.key + ":" + terminalId}
               style={{ position: "absolute", inset: 0, display: shown ? "flex" : "none" }}
             >
               <LensTerminalView
+                lensKey={lens.key}
                 terminalId={terminalId}
                 visible={tier !== "paused"}
                 onShowChat={() => lens.select("chat")}
@@ -181,6 +185,7 @@ export function ThreadTerminalLensHost(props: {
 }
 
 function LensTerminalView(props: {
+  readonly lensKey: string;
   readonly terminalId: string;
   readonly visible: boolean;
   readonly onShowChat: () => void;
@@ -192,7 +197,8 @@ function LensTerminalView(props: {
     environmentId: thread?.environmentId ?? null,
     threadId: thread?.id ?? null,
   });
-  if (!thread) return null;
+  // The global selection must be the lens's thread; a view for another thread renders nothing until it is.
+  if (!thread || scopedThreadKey(thread.environmentId, thread.id) !== props.lensKey) return null;
   return (
     <ThreadTerminal
       params={{

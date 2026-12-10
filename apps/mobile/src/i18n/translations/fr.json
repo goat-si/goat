@@ -3052,7 +3052,6 @@
   "85266755670aa14a": "Cette connexion ne peut pas ouvrir de terminal sur cette machine.",
   "1e459abc4fa74a17": "Commencez d’abord une discussion sur cette machine : les terminaux s’exécutent dans une discussion.",
   "1f8c0d83c6c3bd5f": "Saisissez le chemin complet du dossier, commençant par / ou ~.",
-  "09d27e4683b0269d": "Le dossier personnel de cette machine n’est pas encore connu. Choisissez un dossier récent ou saisissez un chemin complet.",
   "a09545c3e39b9891": "Nouveau",
   "49a86bcca566ad79": "Démarrer une discussion",
   "7fc043db70cdbe3f": "Machine",
@@ -3090,5 +3089,7 @@
   "8421f9093a205d40": "Le terminal est en lecture seule",
   "ebf829e0651e4d91": "Cette connexion peut suivre les terminaux mais pas en ouvrir.",
   "d8efdcfa9db8590c": "Pas encore de terminal",
-  "feb8d8c0b2c187c3": "Cette connexion peut suivre les terminaux mais pas en ouvrir. Ils apparaissent ici quand un autre appareil en ouvre un."
+  "feb8d8c0b2c187c3": "Cette connexion peut suivre les terminaux mais pas en ouvrir. Ils apparaissent ici quand un autre appareil en ouvre un.",
+  "75035a762179e8d9": "Les dossiers sous ~ peuvent utiliser lettres, chiffres, points, tirets et barres obliques. Saisissez un chemin complet pour les autres.",
+  "41ade70ae655d270": "Cette discussion n’a pas encore de dossier. Choisissez un dossier récent ou saisissez un chemin complet."
 }

@@ -340,6 +340,8 @@ export function ThreadTerminal(props: {
       initialInput: pendingLaunch?.initialInput,
       canOperate: () =>
         readEnvironmentScope(selectedThread.environmentId, AuthTerminalOperateScope),
+      // The lens keeps an exited shell's output on screen and offers Restart.
+      keepEnded: lens !== undefined,
       onExit: exitNavigation.exited,
       onLiveChange: (live) => {
         if (live) exitNavigation.restarted();

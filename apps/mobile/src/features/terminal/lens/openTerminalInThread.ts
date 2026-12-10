@@ -23,7 +23,10 @@ export function openTerminalInThread(
     readonly environmentId: EnvironmentId;
     readonly threadId: ThreadId;
     readonly listedTerminalIds: ReadonlyArray<string>;
-  } & ({ readonly terminalId: string } | { readonly cwd: string }),
+  } & (
+    | { readonly terminalId: string }
+    | { readonly cwd: string; readonly initialInput?: string }
+  ),
 ): void {
   const terminalId =
     "terminalId" in input
@@ -32,7 +35,11 @@ export function openTerminalInThread(
   if ("cwd" in input) {
     stagePendingTerminalLaunch({
       target: { environmentId: input.environmentId, threadId: input.threadId, terminalId },
-      launch: { cwd: input.cwd, worktreePath: null },
+      launch: {
+        cwd: input.cwd,
+        worktreePath: null,
+        ...(input.initialInput === undefined ? {} : { initialInput: input.initialInput }),
+      },
     });
   }
   const environmentId = String(input.environmentId);

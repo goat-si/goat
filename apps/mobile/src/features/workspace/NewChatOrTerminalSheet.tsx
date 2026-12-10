@@ -1,7 +1,7 @@
 import {
   defaultMachineId,
-  expandHomeFolder,
-  homeFromPath,
+  homeRelativeCd,
+  isHomeRelative,
   machineChips,
   recentFolderChips,
   resolveTerminalSheetFolder,
@@ -74,8 +74,11 @@ export function NewChatOrTerminalSheet(props: { readonly onNewChat: () => void; 
       const path = folderOf(shell);
       return path !== null && (path === folder || path.replace(/[\\/]+$/, "") === folder);
     }) ?? threads[0] ?? null;
-  const home = homeFromPath(hostThread === null ? null : folderOf(hostThread));
-  const cwd = expandHomeFolder(folder, home);
+  // "~" is reached by the shell itself: the terminal opens in the chat's folder and runs cd once (the host neither
+  // expands "~" nor reports the account's home).
+  const homeRelative = isHomeRelative(folder);
+  const cdCommand = homeRelative ? homeRelativeCd(folder) : null;
+  const cwd = homeRelative ? (hostThread === null ? null : folderOf(hostThread)) : folder;
   const canOperate = machineId !== null && readEnvironmentScope(machineId as EnvironmentId, AuthTerminalOperateScope);
   const blocked =
     machineId === null
@@ -86,9 +89,11 @@ export function NewChatOrTerminalSheet(props: { readonly onNewChat: () => void; 
           ? gt("Start a chat on this machine first: terminals run inside a chat.")
           : custom !== null && !custom.ok
             ? gt("Type a full folder path, starting with / or ~.")
-            : cwd === null
-              ? gt("This machine's home folder is not known yet. Pick a recent folder or type a full path.")
-              : null;
+            : homeRelative && cdCommand === null
+              ? gt("Folders under ~ can use letters, numbers, dots, dashes and slashes. Type a full path for others.")
+              : cwd === null
+                ? gt("This chat has no folder yet. Pick a recent folder or type a full path.")
+                : null;
 
   const chip = (key: string, label: string, selected: boolean, disabled: boolean, onPress: () => void, testID: string) => (
     <Pressable
@@ -181,6 +186,7 @@ export function NewChatOrTerminalSheet(props: { readonly onNewChat: () => void; 
                   environmentId: hostThread.environmentId,
                   threadId: hostThread.id,
                   cwd,
+                  ...(cdCommand === null ? {} : { initialInput: cdCommand }),
                   listedTerminalIds: terminals
                     .filter((entry) => entry.summary.threadId === hostThread.id)
                     .map((entry) => entry.summary.terminalId),

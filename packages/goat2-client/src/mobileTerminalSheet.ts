@@ -73,9 +73,22 @@ export function terminalsChipCount(terminals: readonly { readonly status: string
   return terminals.filter((terminal) => terminal.status === "running" || terminal.status === "starting").length;
 }
 
-/** "~" and "~/x" with the machine's home folder (the host does not expand them); null while home is unknown. */
-export function expandHomeFolder(path: string, home: string | null): string | null {
-  if (path === HOME_FOLDER) return home;
-  if (path.startsWith("~/")) return home === null ? null : home + path.slice(1);
-  return path;
+const SAFE_HOME_RELATIVE = /^[A-Za-z0-9._/-]+$/;
+
+/**
+ * The host neither expands "~" nor reports the account's home folder, so a home-relative folder is reached by the
+ * shell itself: the terminal opens in a known folder and runs this once. Returns null for a path that is not
+ * home-relative, or whose rest has characters that would need shell quoting (refused rather than guessed).
+ */
+export function homeRelativeCd(path: string): string | null {
+  if (path === HOME_FOLDER) return "cd ~\r";
+  if (!path.startsWith("~/")) return null;
+  const rest = path.slice(2).replace(/\/+$/, "");
+  if (rest.length === 0) return "cd ~\r";
+  if (!SAFE_HOME_RELATIVE.test(rest) || rest.split("/").some((part) => part === "..")) return null;
+  return "cd ~/" + rest + "\r";
+}
+
+export function isHomeRelative(path: string): boolean {
+  return path === HOME_FOLDER || path.startsWith("~/");
 }

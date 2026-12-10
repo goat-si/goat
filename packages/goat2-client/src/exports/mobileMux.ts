@@ -71,8 +71,9 @@ export {
 } from "../foldableLayout.ts";
 export {
   defaultMachineId,
-  expandHomeFolder,
   HOME_FOLDER,
+  homeRelativeCd,
+  isHomeRelative,
   machineChips,
   RECENT_FOLDER_LIMIT,
   recentFolderChips,

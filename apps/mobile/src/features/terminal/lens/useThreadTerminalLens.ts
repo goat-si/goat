@@ -22,7 +22,9 @@ import {
   reconcileThreadLens,
   showLensChat,
   showLensTerminal,
+  terminalsRemovedSince,
   useThreadLens,
+  type ListedTerminalsBaseline,
   type ThreadLensSnapshot,
 } from "./threadLensStore";
 
@@ -95,13 +97,12 @@ export function useThreadTerminalLens(input: {
   );
   const listedIds = terminals.map((terminal) => terminal.terminalId);
 
-  const previousIds = useRef<ReadonlyArray<string>>([]);
+  const baselineRef = useRef<ListedTerminalsBaseline | null>(null);
   // oxlint-disable-next-line goat/react-effect-budget -- a terminal closed on another device leaves the lens store here
   useEffect(() => {
     if (!enabled || known.sessions === null) return;
-    const now = new Set(listedIds);
-    const removed = previousIds.current.filter((id) => !now.has(id));
-    previousIds.current = listedIds;
+    const { baseline, removed } = terminalsRemovedSince(baselineRef.current, key, listedIds);
+    baselineRef.current = baseline;
     if (removed.length > 0) reconcileThreadLens(key, terminals, removed);
   }, [enabled, key, known.sessions]);
   // oxlint-disable-next-line goat/react-effect-budget -- leaving the thread unmounts its terminal views (the PTYs live on)

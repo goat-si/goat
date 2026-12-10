@@ -3052,7 +3052,6 @@
   "85266755670aa14a": "Diese Verbindung kann auf dieser Maschine keine Terminals öffnen.",
   "1e459abc4fa74a17": "Starte zuerst einen Chat auf dieser Maschine: Terminals laufen in einem Chat.",
   "1f8c0d83c6c3bd5f": "Gib den vollständigen Ordnerpfad ein, beginnend mit / oder ~.",
-  "09d27e4683b0269d": "Der Benutzerordner dieser Maschine ist noch nicht bekannt. Wähle einen zuletzt genutzten Ordner oder gib einen vollständigen Pfad ein.",
   "a09545c3e39b9891": "Neu",
   "49a86bcca566ad79": "Chat starten",
   "7fc043db70cdbe3f": "Maschine",
@@ -3090,5 +3089,7 @@
   "8421f9093a205d40": "Terminal ist schreibgeschützt",
   "ebf829e0651e4d91": "Diese Verbindung kann Terminals ansehen, aber keines öffnen.",
   "d8efdcfa9db8590c": "Noch kein Terminal",
-  "feb8d8c0b2c187c3": "Diese Verbindung kann Terminals ansehen, aber keines öffnen. Terminals erscheinen hier, sobald ein anderes Gerät eines öffnet."
+  "feb8d8c0b2c187c3": "Diese Verbindung kann Terminals ansehen, aber keines öffnen. Terminals erscheinen hier, sobald ein anderes Gerät eines öffnet.",
+  "75035a762179e8d9": "Ordner unter ~ dürfen Buchstaben, Ziffern, Punkte, Bindestriche und Schrägstriche enthalten. Für andere gib einen vollständigen Pfad ein.",
+  "41ade70ae655d270": "Dieser Chat hat noch keinen Ordner. Wähle einen zuletzt genutzten Ordner oder gib einen vollständigen Pfad ein."
 }

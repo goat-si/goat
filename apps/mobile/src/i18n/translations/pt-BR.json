@@ -3052,7 +3052,6 @@
   "85266755670aa14a": "Esta conexão não pode abrir terminais nesta máquina.",
   "1e459abc4fa74a17": "Primeiro inicie um chat nesta máquina: os terminais rodam dentro de um chat.",
   "1f8c0d83c6c3bd5f": "Digite o caminho completo da pasta, começando com / ou ~.",
-  "09d27e4683b0269d": "A pasta pessoal desta máquina ainda não é conhecida. Escolha uma pasta recente ou digite um caminho completo.",
   "a09545c3e39b9891": "Novo",
   "49a86bcca566ad79": "Iniciar chat",
   "7fc043db70cdbe3f": "Máquina",
@@ -3090,5 +3089,7 @@
   "8421f9093a205d40": "O terminal é somente leitura",
   "ebf829e0651e4d91": "Esta conexão pode acompanhar terminais, mas não abrir um.",
   "d8efdcfa9db8590c": "Ainda não há terminal",
-  "feb8d8c0b2c187c3": "Esta conexão pode acompanhar terminais, mas não abrir um. Os terminais aparecem aqui quando outro dispositivo abre um."
+  "feb8d8c0b2c187c3": "Esta conexão pode acompanhar terminais, mas não abrir um. Os terminais aparecem aqui quando outro dispositivo abre um.",
+  "75035a762179e8d9": "Pastas em ~ podem usar letras, números, pontos, hifens e barras. Digite um caminho completo para as demais.",
+  "41ade70ae655d270": "Este chat ainda não tem pasta. Escolha uma pasta recente ou digite um caminho completo."
 }
