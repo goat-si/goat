@@ -188,6 +188,13 @@ impl SentLaunch {
         }))
     }
 
+    /// An earlier attempt's reservation (its answer was lost): a retry finishes it as it was sent.
+    pub(super) fn pending(&self, host: &Host) -> bool {
+        let receipts = &host.inner.mesh.remote_dispatch().state;
+        let state = receipts.lock().unwrap_or_else(|p| p.into_inner());
+        state.persisted.launch_receipts.contains_key(&self.key)
+    }
+
     /// Reserved on disk before anything leaves for the peer; storage that cannot be written
     /// refuses the call.
     #[allow(clippy::result_large_err)] // reason: SurfaceResult is the MCP handlers' answer type
