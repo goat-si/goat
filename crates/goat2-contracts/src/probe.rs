@@ -27,6 +27,37 @@ pub enum ServerProviderAuthStatus {
     Unknown,
 }
 
+/// Explicit 5-state login/availability classification for UI & MCP consumers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderLoginState {
+    SignedIn,
+    ApiKey,
+    LoggedOut,
+    NotInstalled,
+    Error,
+}
+
+/// How an authenticated provider obtains credentials.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderAuthSource {
+    SubscriptionOauth,
+    ByokApiKey,
+    CloudIam,
+    EnterpriseGateway,
+    LocalOffline,
+}
+
+/// Provenance of a probe's model catalog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CatalogFreshness {
+    Live,
+    Cached,
+    CuratedFallback,
+}
+
 /// v1 `ServerProviderCli`: whether the probe found the provider's CLI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -99,6 +130,48 @@ pub struct ServerProviderAuth {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub endpoint: Option<String>,
+    /// Explicit 5-state login/availability classification.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub login_state: Option<ProviderLoginState>,
+    /// Credential source when authenticated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub source: Option<ProviderAuthSource>,
+    /// Subscription or billing tier label (e.g. "Pro", "Max", "Ultra", "API Key").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub plan_tier: Option<String>,
+    /// True when the account is signed in but requires a paid or higher plan tier.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub plan_required: Option<bool>,
+    /// True when stored credentials expired and require re-authentication.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub expired: Option<bool>,
+}
+
+impl ServerProviderAuth {
+    pub fn with_status(status: ServerProviderAuthStatus) -> Self {
+        Self {
+            status,
+            auth_type: None,
+            label: None,
+            email: None,
+            action: None,
+            can_logout: None,
+            subscription_sharing: None,
+            profile_id: None,
+            workspace_id: None,
+            endpoint: None,
+            login_state: None,
+            source: None,
+            plan_tier: None,
+            plan_required: None,
+            expired: None,
+        }
+    }
 }
 
 /// v1 `ProviderOptionChoice`.
@@ -173,7 +246,66 @@ pub struct VideoInputCapabilities {
     pub mime_types: Vec<String>,
 }
 
-/// v1 `ModelCapabilities`.
+/// Multimodal inputs supported by a model.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelInputModalities {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub image: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub audio: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub pdf: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub video: Option<bool>,
+}
+
+impl ModelInputModalities {
+    pub fn is_empty(&self) -> bool {
+        self.image.is_none() && self.audio.is_none() && self.pdf.is_none() && self.video.is_none()
+    }
+}
+
+/// Output modalities supported by a model.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelOutputModalities {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub text: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub image_gen: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub image_edit: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub video_gen: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub video_edit: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub audio_realtime: Option<bool>,
+}
+
+impl ModelOutputModalities {
+    pub fn is_empty(&self) -> bool {
+        self.text.is_none()
+            && self.image_gen.is_none()
+            && self.image_edit.is_none()
+            && self.video_gen.is_none()
+            && self.video_edit.is_none()
+            && self.audio_realtime.is_none()
+    }
+}
+
+/// v1 `ModelCapabilities`, extended additively with context, multimodal, reasoning, and lifecycle metadata.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelCapabilities {
@@ -183,6 +315,51 @@ pub struct ModelCapabilities {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub video_input: Option<VideoInputCapabilities>,
+    /// Maximum context window in tokens, when known.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::serde_util::safe_u64_opt"
+    )]
+    #[ts(optional, type = "number")]
+    #[schemars(with = "Option<u64>")]
+    pub context_window_tokens: Option<u64>,
+    /// Maximum output tokens per turn, when known.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::serde_util::safe_u64_opt"
+    )]
+    #[ts(optional, type = "number")]
+    #[schemars(with = "Option<u64>")]
+    pub max_output_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub input_modalities: Option<ModelInputModalities>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub output_modalities: Option<ModelOutputModalities>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub supports_reasoning: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub supports_adaptive_thinking: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub supports_fast_mode: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub supports_web_search: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub supports_multi_agent: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub retirement_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub upgrade_target_slug: Option<String>,
 }
 
 /// v1 model `badge`.
@@ -280,6 +457,14 @@ pub struct ProviderProbeResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub message: Option<String>,
+    /// Provenance of `models` (live probe, disk cache, or bundled fallback).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub catalog_freshness: Option<CatalogFreshness>,
+    /// RFC 3339 UTC timestamp when `models` were last fetched live.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub catalog_fetched_at: Option<String>,
 }
 
 #[cfg(test)]

@@ -33,6 +33,7 @@ import type { FleetUpdateCheckResult } from "./FleetUpdateCheckResult.ts";
 import type { ForgeGithubAppStatus } from "./ForgeGithubAppStatus.ts";
 import type { ForgeProviderStatus } from "./ForgeProviderStatus.ts";
 import type { GitActionResult } from "./GitActionResult.ts";
+import type { GitApplyPatchResult } from "./GitApplyPatchResult.ts";
 import type { GitCheckoutBranchResult } from "./GitCheckoutBranchResult.ts";
 import type { GitCreateBranchResult } from "./GitCreateBranchResult.ts";
 import type { GitDeleteBranchResult } from "./GitDeleteBranchResult.ts";
@@ -52,6 +53,7 @@ import type { KeybindingEntry } from "./KeybindingEntry.ts";
 import type { LanConnectionsStatus } from "./LanConnectionsStatus.ts";
 import type { LiveViewControlState } from "./LiveViewControlState.ts";
 import type { LiveViewInputAck } from "./LiveViewInputAck.ts";
+import type { LiveViewRemoteState } from "./LiveViewRemoteState.ts";
 import type { MachineIdentity } from "./MachineIdentity.ts";
 import type { MachineInvite } from "./MachineInvite.ts";
 import type { MachineJoinResult } from "./MachineJoinResult.ts";
@@ -270,6 +272,10 @@ gitCheckoutBranch?: GitCheckoutBranchResult,
  * Result of `git_init`. Absent-only; null is invalid.
  */
 gitPreparePullRequestThread?: GitPreparePullRequestThreadResult, gitInit?: GitInitResult,
+/**
+ * Result of `git_apply_patch`. Absent-only; null is invalid.
+ */
+gitApplyPatch?: GitApplyPatchResult,
 /**
  * Result of `publish_repository`. Absent-only; null is invalid.
  */
@@ -600,6 +606,10 @@ devImport?: DevImportReport, pullRequestTimeline?: PullRequestActivity, pullRequ
  * Result of `live_view_take_control` and `live_view_release_control`.
  */
 liveViewControl?: LiveViewControlState,
+/**
+ * Result of `live_view_remote_guard`: remote viewers' live-view control on this machine.
+ */
+liveViewRemote?: LiveViewRemoteState,
 /**
  * Result of `live_view_input` (carries `editable` for `probe` events).
  */

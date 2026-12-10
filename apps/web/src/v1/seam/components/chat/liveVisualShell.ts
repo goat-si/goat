@@ -15,10 +15,10 @@ import {
   htmlRenderThemeFragment,
   type HtmlRenderTheme,
   type WidgetDisplayMode,
-} from "@goat/shared/htmlRender";
-import { EVENT_CODE_SHORTCUT_KEYS } from "@goat/shared/keybindings";
-import { parseLiveVisualFenceMeta } from "@goat2/client";
-import { GOAT_DARK_THEME_COLORS, GOAT_LIGHT_THEME_COLORS } from "@goat/shared/themePalettes";
+} from "@goat2/client/html-render";
+import { EVENT_CODE_SHORTCUT_KEYS } from "@goat2/client/keybinding-shortcut";
+import { parseLiveVisualFenceMeta, SANDBOX_EGRESS_LOCKDOWN_SNIPPET } from "@goat2/client";
+import { GOAT_DARK_THEME_COLORS, GOAT_LIGHT_THEME_COLORS } from "../../goat2/themePaletteColors.ts";
 
 const HOST_CONTEXT_CHANGED_METHOD = "ui/notifications/host-context-changed";
 const OPEN_LINK_METHOD = "ui/open-link";
@@ -350,6 +350,7 @@ const DEFAULT_THEME_VARS_CSS = `${rootRule(DEFAULT_DARK_THEME)}@media (prefers-c
  * Dedicated Live-Visual-ONLY bootstrap script (zero impact on static `html.render` documents).
  */
 const GOAT_LIVE_VISUAL_BOOTSTRAP_SCRIPT = [
+  SANDBOX_EGRESS_LOCKDOWN_SNIPPET,
   '(function(){"use strict";',
   'var RApply=Reflect.apply,ObjCreate=Object.create,ObjDefProp=Object.defineProperty,ObjGetDesc=Object.getOwnPropertyDescriptor,HasOwn=Object.prototype.hasOwnProperty,JsonStr=JSON.stringify;',
   'var MP=typeof MessagePort!=="undefined"?MessagePort.prototype:null,mpPost=MP&&MP.postMessage,mpAdd=MP&&MP.addEventListener,mpStart=MP&&MP.start;',

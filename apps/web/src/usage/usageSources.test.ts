@@ -198,26 +198,37 @@ describe("buildUsageSources from the host's fleet usage feed alone", () => {
     expect(refused[2]).toMatchObject({ feedStatus: "offline" });
   });
 
-  it("two custom-route readings with the same rolling resets are likely one account; native or route-less ones are not", () => {
-    const view = (route: "custom" | "native" | undefined) => {
-      const fleetUsage = fold([{ type: "fleet_usage", subId: "u", seq: 1, machines: [routed("mac-b", route), routed("mac-c", route)] }]);
+  it("same-route readings (custom or native) with matching rolling resets fold into one inferred account; route-less or mixed routes stay apart", () => {
+    const view = (routes: readonly ("custom" | "native" | undefined)[]) => {
+      const fleetUsage = fold([
+        {
+          type: "fleet_usage",
+          subId: "u",
+          seq: 1,
+          machines: routes.map((route, i) => routed(`mac-${i}`, route)),
+        },
+      ]);
       const { sources } = buildUsageSources({
         local,
         localNodeKnown: true,
-        fleetMachines: [fleetMachine("mac-b", "online"), fleetMachine("mac-c", "online")],
+        fleetMachines: routes.map((_, i) => fleetMachine(`mac-${i}`, "online")),
         fleetUsage,
         fleetUsageStatus: "live",
         fleetUsageRefusal: null,
       });
       return buildFleetAccountQuotaView({ sources, now: NOW }).accounts.filter((a) => a.driver === "codex");
     };
-    const inferred = view("custom");
-    expect(inferred).toHaveLength(1);
-    expect(inferred[0]?.attribution).toBe("inferred");
-    expect(inferred[0]?.machines.map((m) => m.nodeId)).toEqual(["mac-b", "mac-c"]);
-    // A native reading names no plan, so it is no evidence; an older host sends no route: both stay apart.
-    expect(view("native").map((a) => a.attribution)).toEqual(["unattributed", "unattributed"]);
-    expect(view(undefined).map((a) => a.attribution)).toEqual(["unattributed", "unattributed"]);
+    const customInferred = view(["custom", "custom"]);
+    expect(customInferred).toHaveLength(1);
+    expect(customInferred[0]?.attribution).toBe("inferred");
+    expect(customInferred[0]?.machines.map((m) => m.nodeId)).toEqual(["mac-0", "mac-1"]);
+    const nativeInferred = view(["native", "native"]);
+    expect(nativeInferred).toHaveLength(1);
+    expect(nativeInferred[0]?.attribution).toBe("inferred");
+    expect(nativeInferred[0]?.machines.map((m) => m.nodeId)).toEqual(["mac-0", "mac-1"]);
+    // Native and custom never mix; older hosts omitting route stay apart.
+    expect(view(["native", "custom"]).map((a) => a.attribution)).toEqual(["unattributed", "unattributed"]);
+    expect(view([undefined, undefined]).map((a) => a.attribution)).toEqual(["unattributed", "unattributed"]);
   });
 
   it("a selected remote machine shows its readings only: no provider without a reading, none shown as not set up", () => {

@@ -1,0 +1,15 @@
+{
+  "name": "action-unsupported-dispatch-workflow",
+  "provider": "gitlab",
+  "rpc": {
+    "method": "pr.run_action",
+    "params": {
+      "host": "{{host}}",
+      "repository": "team/repo",
+      "number": 7,
+      "action": "dispatch-workflow"
+    },
+    "error": "bad_request"
+  },
+  "exchanges": []
+}

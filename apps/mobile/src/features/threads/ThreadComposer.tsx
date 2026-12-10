@@ -61,6 +61,8 @@ import { readThreadContextUsage, useProject, useQuietThreadShells } from "../../
 import { scopeProjectRef } from "@goat/client-runtime/environment";
 import { AppText as Text } from "../../components/ui/AppText";
 import { ComposerAttachmentButton } from "./ComposerAttachmentButton";
+import { openMobileMediaGenStudio } from "../media-gen/events";
+import { MobileMediaGenSheetHost } from "../media-gen/MobileMediaGenSheet";
 import { ComposerNotices } from "./ComposerNotices";
 import {
   buildMobileComposerStatusSnapshot,
@@ -759,6 +761,16 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                 onPickMedia={props.onPickDraftMedia}
                 onPickFiles={props.onPickDraftFiles}
                 onTakePhoto={props.onCaptureDraftPhoto}
+                onOpenMediaStudio={
+                  !props.isDraft
+                    ? () =>
+                        openMobileMediaGenStudio({
+                          environmentId: props.environmentId,
+                          threadId: props.selectedThread.id,
+                          operation: "generate_image",
+                        })
+                    : undefined
+                }
               />
               <Animated.View
                 className="min-w-0 flex-1"
@@ -1023,6 +1035,16 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                       onPickMedia={props.onPickDraftMedia}
                       onPickFiles={props.onPickDraftFiles}
                       onTakePhoto={props.onCaptureDraftPhoto}
+                      onOpenMediaStudio={
+                        !props.isDraft
+                          ? () =>
+                              openMobileMediaGenStudio({
+                                environmentId: props.environmentId,
+                                threadId: props.selectedThread.id,
+                                operation: "generate_image",
+                              })
+                          : undefined
+                      }
                     />
                     {modelControl}
                   </View>
@@ -1075,6 +1097,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
 
       <VideoPreviewModal source={previewVideo} onRequestClose={closePreview} />
       <FilePreviewModal source={previewFile} onRequestClose={closePreview} />
+      <MobileMediaGenSheetHost />
     </Animated.View>
   );
 };

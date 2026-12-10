@@ -391,22 +391,36 @@ pub struct UsageLedgerConfig {
     /// Optional host data directory (used for per-instance provider profiles such as
     /// `<data_dir>/providers/antigravity/**/conversations/*.db`).
     pub data_dir: Option<PathBuf>,
-    /// Optional explicit Codex sessions root (defaults to `<home_dir>/.codex/sessions`).
+    /// Optional explicit Codex home override (populated from `CODEX_HOME` in [`Self::with_env`];
+    /// defaults to `<home_dir>/.codex`).
+    pub codex_home_dir: Option<PathBuf>,
+    /// Optional explicit Codex sessions root (defaults to `<codex_home>/sessions` plus
+    /// `<codex_home>/archived_sessions` and configured profile homes under `<data_dir>/providers/codex`).
     pub codex_sessions_dir: Option<PathBuf>,
-    /// Optional explicit Claude projects root (defaults to `<home_dir>/.claude/projects`).
+    /// Optional explicit Claude projects root (defaults to `<home_dir>/.claude/projects`,
+    /// `<home_dir>/.config/claude/projects`, and `CLAUDE_CONFIG_DIR` entries).
     pub claude_projects_dir: Option<PathBuf>,
-    /// Optional explicit Gemini CLI root (defaults to `<home_dir>/.gemini`).
+    /// Optional Claude config directories (from `CLAUDE_CONFIG_DIR`, comma-separated), each
+    /// scanned under `<dir>/projects`.
+    pub claude_config_dirs: Vec<PathBuf>,
+    /// Optional explicit Gemini CLI root (defaults to `<home_dir>/.gemini` and `GEMINI_CLI_HOME`).
     pub gemini_logs_dir: Option<PathBuf>,
+    /// Optional Gemini CLI home directory (from `GEMINI_CLI_HOME`).
+    pub gemini_home_dir: Option<PathBuf>,
     /// Optional explicit Antigravity logs root (defaults to `<home_dir>/.antigravity`,
     /// `<home_dir>/.gemini/antigravity`, `<home_dir>/.gemini/antigravity-cli`, and
     /// `<data_dir>/providers/antigravity/**/conversations/*.db`).
     pub antigravity_logs_dir: Option<PathBuf>,
     /// Optional explicit OpenCode data directory (defaults to `<home_dir>/.local/share/opencode`).
     pub opencode_data_dir: Option<PathBuf>,
-    /// Optional explicit Cursor logs root (defaults to `<home_dir>/.cursor`).
+    /// Optional OpenCode data directories resolved from `OPENCODE_DATA_DIR` / `XDG_DATA_HOME`.
+    pub opencode_data_dirs: Vec<PathBuf>,
+    /// Optional explicit Cursor logs root (defaults to `<home_dir>/.cursor` or `CURSOR_CONFIG_DIR`).
     pub cursor_logs_dir: Option<PathBuf>,
-    /// Optional explicit Grok logs root (defaults to `<home_dir>/.grok`).
+    /// Optional explicit Grok logs root (defaults to `<home_dir>/.grok` or `GROK_HOME`).
     pub grok_logs_dir: Option<PathBuf>,
+    /// Optional Muse home directory (defaults to `<home_dir>/.muse` or `MUSE_HOME`).
+    pub muse_home_dir: Option<PathBuf>,
     /// Optional explicit Pi sessions root (defaults to `<home_dir>/.pi/agent/sessions`; see [Self::with_env]).
     pub pi_sessions_dir: Option<PathBuf>,
     /// Optional explicit OMO sessions root (defaults to `<home_dir>/.omo/agent/sessions`; see [Self::with_env]).
@@ -460,13 +474,18 @@ impl UsageLedgerConfig {
         Self {
             home_dir: home_dir.into(),
             data_dir,
+            codex_home_dir: None,
             codex_sessions_dir: None,
             claude_projects_dir: None,
+            claude_config_dirs: Vec::new(),
             gemini_logs_dir: None,
+            gemini_home_dir: None,
             antigravity_logs_dir: None,
             opencode_data_dir: None,
+            opencode_data_dirs: Vec::new(),
             cursor_logs_dir: None,
             grok_logs_dir: None,
+            muse_home_dir: None,
             pi_sessions_dir: None,
             omo_sessions_dir: None,
             cursor_path,
@@ -482,25 +501,133 @@ impl UsageLedgerConfig {
         }
     }
 
-    /// Effective directory scanned for Codex session logs.
+    /// Primary effective directory scanned for Codex session logs.
     pub fn effective_codex_dir(&self) -> PathBuf {
-        self.codex_sessions_dir
-            .clone()
-            .unwrap_or_else(|| self.home_dir.join(".codex").join("sessions"))
+        self.codex_sessions_dir.clone().unwrap_or_else(|| {
+            self.codex_home_dir
+                .clone()
+                .unwrap_or_else(|| self.home_dir.join(".codex"))
+                .join("sessions")
+        })
     }
 
-    /// Effective directory scanned for Claude project logs.
+    /// All effective directories scanned for Codex session logs.
+    ///
+    /// When `codex_sessions_dir` is explicitly configured, scans only that directory. Otherwise
+    /// scans `<codex_home>/sessions`, `<codex_home>/archived_sessions` (respecting `CODEX_HOME`),
+    /// and any per-instance Codex profile homes under `<data_dir>/providers/codex/*/{sessions,archived_sessions}`.
+    pub fn effective_codex_dirs(&self) -> Vec<PathBuf> {
+        if let Some(explicit) = &self.codex_sessions_dir {
+            return vec![explicit.clone()];
+        }
+        let codex_home = self
+            .codex_home_dir
+            .clone()
+            .unwrap_or_else(|| self.home_dir.join(".codex"));
+        let mut dirs = vec![
+            codex_home.join("sessions"),
+            codex_home.join("archived_sessions"),
+        ];
+        if let Some(data_dir) = self.data_dir.as_deref() {
+            let profiles_root = data_dir.join("providers").join("codex");
+            if let Ok(rd) = std::fs::read_dir(&profiles_root) {
+                let mut entries: Vec<_> = rd.filter_map(Result::ok).collect();
+                entries.sort_by_key(std::fs::DirEntry::file_name);
+                for entry in entries {
+                    let Ok(ft) = entry.file_type() else {
+                        continue;
+                    };
+                    if !ft.is_dir() || ft.is_symlink() {
+                        continue;
+                    }
+                    let profile = entry.path();
+                    dirs.push(profile.join("sessions"));
+                    dirs.push(profile.join("archived_sessions"));
+                }
+            }
+        }
+        dirs
+    }
+
+    /// Primary effective directory scanned for Claude project logs.
     pub fn effective_claude_dir(&self) -> PathBuf {
         self.claude_projects_dir
             .clone()
             .unwrap_or_else(|| self.home_dir.join(".claude").join("projects"))
     }
 
-    /// Effective directory scanned for Gemini CLI session logs.
+    /// All effective directories scanned for Claude Code project logs.
+    ///
+    /// When `claude_projects_dir` is explicitly configured, scans only that directory. Otherwise
+    /// scans any `CLAUDE_CONFIG_DIR` entries (`<dir>/projects`), `<home>/.claude/projects`,
+    /// `<home>/.config/claude/projects`, and per-instance profiles under
+    /// `<data_dir>/providers/claude/*/projects`.
+    pub fn effective_claude_dirs(&self) -> Vec<PathBuf> {
+        if let Some(explicit) = &self.claude_projects_dir {
+            return vec![explicit.clone()];
+        }
+        let mut dirs = Vec::new();
+        let mut push_unique = |p: PathBuf| {
+            if !dirs.contains(&p) {
+                dirs.push(p);
+            }
+        };
+        for cfg_dir in &self.claude_config_dirs {
+            push_unique(cfg_dir.join("projects"));
+        }
+        push_unique(self.home_dir.join(".claude").join("projects"));
+        push_unique(
+            self.home_dir
+                .join(".config")
+                .join("claude")
+                .join("projects"),
+        );
+        if let Some(data_dir) = self.data_dir.as_deref() {
+            let profiles_root = data_dir.join("providers").join("claude");
+            if let Ok(rd) = std::fs::read_dir(&profiles_root) {
+                let mut entries: Vec<_> = rd.filter_map(Result::ok).collect();
+                entries.sort_by_key(std::fs::DirEntry::file_name);
+                for entry in entries {
+                    let Ok(ft) = entry.file_type() else {
+                        continue;
+                    };
+                    if !ft.is_dir() || ft.is_symlink() {
+                        continue;
+                    }
+                    push_unique(entry.path().join("projects"));
+                }
+            }
+        }
+        dirs
+    }
+
+    /// Primary effective directory scanned for Gemini CLI session logs.
     pub fn effective_gemini_dir(&self) -> PathBuf {
         self.gemini_logs_dir
             .clone()
             .unwrap_or_else(|| self.home_dir.join(".gemini"))
+    }
+
+    /// All effective directories scanned for Gemini CLI session logs (respecting `GEMINI_CLI_HOME`).
+    pub fn effective_gemini_dirs(&self) -> Vec<PathBuf> {
+        if let Some(explicit) = &self.gemini_logs_dir {
+            return vec![explicit.clone()];
+        }
+        let mut dirs = Vec::new();
+        let mut push_unique = |p: PathBuf| {
+            if !dirs.contains(&p) {
+                dirs.push(p);
+            }
+        };
+        if let Some(ghome) = &self.gemini_home_dir {
+            if ghome.file_name().is_some_and(|name| name == ".gemini") {
+                push_unique(ghome.clone());
+            } else {
+                push_unique(ghome.join(".gemini"));
+            }
+        }
+        push_unique(self.home_dir.join(".gemini"));
+        dirs
     }
 
     /// Primary effective directory scanned for Antigravity logs.
@@ -511,7 +638,8 @@ impl UsageLedgerConfig {
     }
 
     /// All effective directories scanned for Antigravity logs. When `antigravity_logs_dir`
-    /// is unset, scans both `<home_dir>/.antigravity` and `<home_dir>/.gemini/antigravity`.
+    /// is unset, scans `<home_dir>/.antigravity`, `<home_dir>/.gemini/antigravity`, and
+    /// `<home_dir>/.gemini/antigravity-cli`.
     pub fn effective_antigravity_dirs(&self) -> Vec<PathBuf> {
         if let Some(dir) = &self.antigravity_logs_dir {
             vec![dir.clone()]
@@ -519,15 +647,51 @@ impl UsageLedgerConfig {
             vec![
                 self.home_dir.join(".antigravity"),
                 self.home_dir.join(".gemini").join("antigravity"),
+                self.home_dir.join(".gemini").join("antigravity-cli"),
             ]
         }
     }
 
-    /// Effective data directory scanned for OpenCode usage logs and SQLite databases.
+    /// Primary effective data directory scanned for OpenCode usage logs and SQLite databases.
     pub fn effective_opencode_dir(&self) -> PathBuf {
         self.opencode_data_dir
             .clone()
+            .or_else(|| self.opencode_data_dirs.first().cloned())
             .unwrap_or_else(|| self.home_dir.join(".local").join("share").join("opencode"))
+    }
+
+    /// All effective data directories scanned for OpenCode usage logs and SQLite databases
+    /// (respecting `OPENCODE_DATA_DIR`, `XDG_DATA_HOME`, and macOS Application Support).
+    pub fn effective_opencode_dirs(&self) -> Vec<PathBuf> {
+        if let Some(explicit) = &self.opencode_data_dir {
+            return vec![explicit.clone()];
+        }
+        if !self.opencode_data_dirs.is_empty() {
+            return self.opencode_data_dirs.clone();
+        }
+        let xdg_dir = self.home_dir.join(".local").join("share").join("opencode");
+        // macOS also keeps OpenCode data under Application Support; every other OS has one folder
+        // (built per OS so neither build carries an unused `mut`).
+        #[cfg(target_os = "macos")]
+        {
+            let macos_dir = self
+                .home_dir
+                .join("Library")
+                .join("Application Support")
+                .join("opencode");
+            if macos_dir != xdg_dir {
+                return vec![xdg_dir, macos_dir];
+            }
+        }
+        vec![xdg_dir]
+    }
+
+    /// Effective directory scanned for Muse session history (`<muse_home>/sessions`).
+    pub fn effective_muse_dir(&self) -> PathBuf {
+        self.muse_home_dir
+            .clone()
+            .unwrap_or_else(|| self.home_dir.join(".muse"))
+            .join("sessions")
     }
 
     /// Effective directory scanned for Cursor usage logs.
@@ -571,6 +735,67 @@ impl UsageLedgerConfig {
                 .filter(|v| !v.is_empty())
         };
         let path = |raw: &str| expand_home_path(raw, &home);
+        if self.codex_sessions_dir.is_none()
+            && self.codex_home_dir.is_none()
+            && let Some(dir) = get("CODEX_HOME").and_then(|raw| path(&raw))
+        {
+            self.codex_home_dir = Some(dir);
+        }
+        if self.claude_projects_dir.is_none()
+            && self.claude_config_dirs.is_empty()
+            && let Some(raw) = get("CLAUDE_CONFIG_DIR")
+        {
+            for part in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                if let Some(dir) = path(part)
+                    && !self.claude_config_dirs.contains(&dir)
+                {
+                    self.claude_config_dirs.push(dir);
+                }
+            }
+        }
+        if self.gemini_logs_dir.is_none()
+            && self.gemini_home_dir.is_none()
+            && let Some(dir) = get("GEMINI_CLI_HOME")
+                .or_else(|| get("GEMINI_HOME"))
+                .and_then(|raw| path(&raw))
+        {
+            self.gemini_home_dir = Some(dir);
+        }
+        if self.antigravity_logs_dir.is_none()
+            && let Some(dir) = get("ANTIGRAVITY_HOME").and_then(|raw| path(&raw))
+        {
+            self.antigravity_logs_dir = Some(dir);
+        }
+        if self.opencode_data_dir.is_none() && self.opencode_data_dirs.is_empty() {
+            if let Some(raw) = get("OPENCODE_DATA_DIR") {
+                for part in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                    if let Some(dir) = path(part)
+                        && !self.opencode_data_dirs.contains(&dir)
+                    {
+                        self.opencode_data_dirs.push(dir);
+                    }
+                }
+            } else if let Some(xdg) = get("XDG_DATA_HOME").and_then(|raw| path(&raw)) {
+                self.opencode_data_dirs.push(xdg.join("opencode"));
+            }
+        }
+        if self.cursor_logs_dir.is_none()
+            && let Some(dir) = get("CURSOR_CONFIG_DIR")
+                .or_else(|| get("CURSOR_DATA_DIR"))
+                .and_then(|raw| path(&raw))
+        {
+            self.cursor_logs_dir = Some(dir);
+        }
+        if self.grok_logs_dir.is_none()
+            && let Some(dir) = get("GROK_HOME").and_then(|raw| path(&raw))
+        {
+            self.grok_logs_dir = Some(dir);
+        }
+        if self.muse_home_dir.is_none()
+            && let Some(dir) = get("MUSE_HOME").and_then(|raw| path(&raw))
+        {
+            self.muse_home_dir = Some(dir);
+        }
         if self.pi_sessions_dir.is_none() {
             self.pi_sessions_dir = match get("PI_CODING_AGENT_SESSION_DIR") {
                 Some(dir) => path(&dir),
@@ -582,6 +807,7 @@ impl UsageLedgerConfig {
         if self.omo_sessions_dir.is_none() {
             let agent_dir = [
                 "OMO_CODING_AGENT_DIR",
+                "OMP_CODING_AGENT_DIR",
                 "SENPI_CODING_AGENT_DIR",
                 "PI_CODING_AGENT_DIR",
             ]

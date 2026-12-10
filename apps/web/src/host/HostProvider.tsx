@@ -207,11 +207,6 @@ export function useHostContext(): HostContextValue {
   if (!v) throw new Error("HostProvider missing");
   return v;
 }
-/** The whole snapshot: re-renders on every host change. Prefer useHostSelector. */
-export function useHost(): HostSnapshot {
-  const { client } = useHostContext();
-  return useSyncExternalStore(client.subscribe, client.getSnapshot);
-}
 
 /** One level deep equality: same keys with identical values (arrays compared item by item). */
 export function shallowEqual(a: unknown, b: unknown): boolean {

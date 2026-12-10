@@ -320,7 +320,7 @@ async fn persisted_unsupported_plan_refuses_before_engine_and_default_recovers()
     .unwrap();
     let cursor = FakeEngine::new(FakeScript::default());
     cursor.set_probe(Ok(probe.clone()));
-    cursor.set_supports_plan_mode(true);
+    cursor.set_supports_plan_mode(false);
     let codex = FakeEngine::new(FakeScript::default());
     codex.set_probe(Ok(probe));
     codex.set_supports_plan_mode(true);

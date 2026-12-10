@@ -383,6 +383,13 @@ macro_rules! host_frame_vcs_runtime {
                 #[ts(optional)]
                 machine: Option<crate::MachineRef>,
             },
+            /// Remote viewers' live-view control on this machine changed (a phone or another machine
+            /// took or lost control, or the person here paused, resumed or cut it). Sent only to this
+            /// machine's own UI sockets, never to phones or peers; read the current state with
+            /// `live_view_remote_guard` action `status`.
+            LiveViewRemoteChanged {
+                state: crate::LiveViewRemoteState,
+            },
         }
     };
 }

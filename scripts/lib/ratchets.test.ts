@@ -115,7 +115,7 @@ test('a listed runtime wait state is exempt once, in its own file, on the line t
   const placeholders = (findings: readonly { ratchet: string; line: number }[]) =>
     findings.filter(x => x.ratchet === 'unwired-stub-placeholders').map(x => x.line);
   const bounds = 'fn b() -> E { E::new("stale_reference", "Window bounds are not available yet for pointer input.") }\n';
-  const cua = 'crates/goat2-host-cua/src/cua/live_control.rs';
+  const cua = 'crates/goat2-host-cua/src/cua/live_control/plan.rs';
   assert.deepEqual(placeholders(analyzeRustSource(cua, bounds)), []);
   assert.deepEqual(placeholders(analyzeRustSource('crates/a/src/lib.rs', bounds)), [1], 'the same sentence elsewhere counts');
   assert.deepEqual(placeholders(analyzeRustSource(cua, bounds + bounds)), [2], 'a second copy counts');
@@ -148,7 +148,7 @@ test('an Unshipped refusal counts at every use, and its message literals in goat
 });
 test('a placeholder wait-state entry whose file or sentence is gone is a finding', () => {
   const files: Record<string, string> = {
-    'crates/goat2-host-cua/src/cua/live_control.rs': 'fn b() { let _ = "Window bounds are not available yet for pointer input."; }\n',
+    'crates/goat2-host-cua/src/cua/live_control/plan.rs': 'fn b() { let _ = "Window bounds are not available yet for pointer input."; }\n',
     'apps/mobile/src/features/threads/ThreadWorkflowGroup.tsx': 'const h = "Exports are not available yet"; // Its thread is not available yet\n',
   };
   const stale = stalePlaceholderWaitStateFindings('.', file => files[file]).map(x => x.file);
@@ -178,10 +178,10 @@ test('a PRE_EXEC_ALLOWLIST entry with fewer hooks than its cap, or a missing fil
   const files: Record<string, string> = {
     'crates/goat2-host/src/shell_environment.rs': 'c.pre_exec(f);\n',
     'crates/goat2-engine-acp/src/sign_in.rs': '// c.pre_exec(f)\n#[cfg(test)]\nmod t { fn x() { c.pre_exec(f); } }\n',
-    'crates/goat2-engine-claude/src/auth.rs': 'c.pre_exec(f);\n',
+    'crates/goat2-engine-claude/src/auth/pty_unix.rs': 'c.pre_exec(f);\n',
   };
   const stale = staleAllowlistFindings('.', file => files[file]).map(x => x.file);
-  assert.deepEqual(stale, ['crates/goat2-engine-acp/src/sign_in.rs', 'crates/goat2-host-cua/src/cua/driver.rs']);
+  assert.deepEqual(stale, ['crates/goat2-engine-acp/src/sign_in.rs', 'crates/goat2-host-cua/src/cua/driver/stdio_start.rs']);
   assert.deepEqual(staleAllowlistFindings(process.cwd()), [], 'the live allowlist matches the code exactly');
 });
 test('spawns, pipes and socketpairs count outside one direct spawn_locked/create_locked closure', () => {

@@ -468,8 +468,18 @@ describe("Settings > Providers on another machine: sign-in and install run there
       const starts = transport.sent.filter((frame) => frame.type === "provider_auth_start");
       expect(starts).toHaveLength(1);
       expect(starts[0]).toMatchObject({ type: "provider_auth_start", machine: MAC_B });
-      expect(container.textContent).toContain("WXYZ-1234");
+      expect(container.querySelector("[data-protected-secret]")).not.toBeNull();
     });
+    // Device code is masked by default behind the 4-layer protected secret guard.
+    expect(container.textContent).not.toContain("WXYZ-1234");
+    const showBtn = await waitForUi(() => {
+      const btn = container.querySelector<HTMLButtonElement>('button[aria-label="Show secret"]');
+      expect(btn).not.toBeNull();
+      expect(btn?.disabled).toBe(false);
+      return btn!;
+    });
+    act(() => { showBtn.click(); });
+    expect(container.textContent).toContain("WXYZ-1234");
     expect(container.textContent).not.toContain("Open GOAT on");
     expect(opened).toContain(DEVICE_URL);
   });
@@ -488,8 +498,17 @@ describe("Settings > Providers on another machine: sign-in and install run there
     await waitForUi(() => {
       expect(transport.sent.find((frame) => frame.type === "provider_install_start")).toMatchObject({ machine: MAC_B });
       expect(transport.sent.find((frame) => frame.type === "provider_auth_start")).toMatchObject({ machine: MAC_B });
-      expect(container.textContent).toContain("WXYZ-1234");
+      expect(container.querySelector("[data-protected-secret]")).not.toBeNull();
     });
+    expect(container.textContent).not.toContain("WXYZ-1234");
+    const showBtn = await waitForUi(() => {
+      const btn = container.querySelector<HTMLButtonElement>('button[aria-label="Show secret"]');
+      expect(btn).not.toBeNull();
+      expect(btn?.disabled).toBe(false);
+      return btn!;
+    });
+    act(() => { showBtn.click(); });
+    expect(container.textContent).toContain("WXYZ-1234");
     expect(container.textContent).not.toContain("Open GOAT on");
   });
 

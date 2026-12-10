@@ -8,11 +8,6 @@ export function matchesArtifactQuery(artifact: ArtifactRecord, query: string): b
   return q === "" || artifact.title.toLocaleLowerCase().includes(q) || artifact.kind.toLocaleLowerCase().includes(q);
 }
 
-/** A project's artifacts on one machine, newest first. */
-export function projectArtifacts(feed: ArtifactsFeed, machine: MachineRef | null, projectId: string): readonly ArtifactRecord[] {
-  return (feed.scopes[artifactsScopeKey(machine)]?.artifacts ?? []).filter((a) => a.projectId === projectId);
-}
-
 /** A thread's artifacts on one machine, newest first. */
 export function threadArtifacts(feed: ArtifactsFeed, machine: MachineRef | null, threadId: string): readonly ArtifactRecord[] {
   return (feed.scopes[artifactsScopeKey(machine)]?.artifacts ?? []).filter((a) => a.threadId === threadId);

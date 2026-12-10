@@ -4,15 +4,9 @@
 // phase wording (presentation.ts:17-24).
 import type { DesktopSshEnvironmentTarget } from "@goat/contracts";
 import type * as Option from "effect/Option";
+import type { EnvironmentConnectionPhase } from "@goat2/client/connection-phase";
 
-export type EnvironmentConnectionPhase =
-  | "available"
-  | "offline"
-  | "connecting"
-  | "reconnecting"
-  | "connected"
-  | "error"
-  | "unsupported";
+export type { EnvironmentConnectionPhase } from "@goat2/client/connection-phase";
 
 export interface EnvironmentConnectionPresentation {
   readonly phase: EnvironmentConnectionPhase;

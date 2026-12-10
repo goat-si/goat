@@ -1,4 +1,4 @@
-import { formatProviderSkillDisplayName } from "@goat/shared/inlineSkills";
+import { formatProviderSkillDisplayName } from "@goat2/client/inline-skills";
 import type { ComposerContextRecord, EnvironmentId, ThreadId } from "@goat/contracts";
 import {
   composerChipSizeSuffix,

@@ -4,14 +4,20 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import { beforeEach, vi } from "vite-plus/test";
 
-const { values } = vi.hoisted(() => ({ values: new Map<string, string>() }));
+const { values, reads } = vi.hoisted(() => ({
+  values: new Map<string, string>(),
+  reads: [] as string[],
+}));
 
 // No SQLite in tests: the store runs on its secure-storage fallback, which sanitizes the same way.
 vi.mock("./mobile-database-migration", () => ({
   openMigratedMobileDatabase: () => Promise.reject(new Error("no sqlite in tests")),
 }));
 vi.mock("expo-secure-store", () => ({
-  getItemAsync: async (key: string) => values.get(key) ?? null,
+  getItemAsync: async (key: string) => {
+    reads.push(key);
+    return values.get(key) ?? null;
+  },
   setItemAsync: async (key: string, value: string) => {
     values.set(key, value);
   },
@@ -41,6 +47,7 @@ const seedStoredPreferences = (preferences: Record<string, unknown>) =>
 
 beforeEach(() => {
   values.clear();
+  reads.length = 0;
 });
 
 it.effect("ignores the old enabled Plan preference without losing other preferences", () =>
@@ -85,7 +92,10 @@ describe("mobile language preference", () => {
   );
 });
 // A database that opens; preferences use only its preferences row.
-const openedDatabase = (row: { current: MobileDatabase.StoredPreferencesJson | null }) => {
+const openedDatabase = (
+  row: { current: MobileDatabase.StoredPreferencesJson | null },
+  gate?: Promise<void>,
+) => {
   const unused = Effect.die(new Error("not used by preferences"));
   return Layer.mergeAll(
     Layer.succeed(
@@ -104,8 +114,8 @@ const openedDatabase = (row: { current: MobileDatabase.StoredPreferencesJson | n
         clearEnvironmentCache: () => unused,
         clearAllCaches: unused,
         inspectCaches: unused,
-        loadPreferencesJson: Effect.sync(() =>
-          row.current === null ? Option.none() : Option.some(row.current),
+        loadPreferencesJson: (gate ? Effect.promise(() => gate) : Effect.void).pipe(
+          Effect.map(() => (row.current === null ? Option.none() : Option.some(row.current))),
         ),
         savePreferencesJson: (payload, updatedAt) =>
           Effect.sync(() => {
@@ -116,6 +126,26 @@ const openedDatabase = (row: { current: MobileDatabase.StoredPreferencesJson | n
     MobileSecureStorage.layer,
   );
 };
+it("starts the secure fallback read while the database read is pending", async () => {
+  let release = () => {};
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const loading = Effect.runPromise(
+    MobilePreferences.make().pipe(
+      Effect.flatMap((store) => store.load),
+      Effect.provide(openedDatabase({ current: null }, gate)),
+    ),
+  );
+  // A microtask checkpoint is sufficient for both immediate storage effects to start.
+  for (let i = 0; i < 30 && reads.length === 0; i++) await Promise.resolve();
+  try {
+    expect(reads).toContain("goat.preferences.fallback");
+  } finally {
+    release();
+  }
+  await loading;
+});
 const fallbackItem = MobileSecureStorage.MobileSecureStorage.pipe(
   Effect.flatMap((storage) => storage.getItem("goat.preferences.fallback")),
   Effect.provide(MobileSecureStorage.layer),
@@ -238,13 +268,15 @@ it.effect("does not overwrite unreadable saved-view data when another setting ch
   }).pipe(Effect.provide(storeLayer)),
 );
 
-it.effect("keeps a hand-picked GOAT Bot computer across a restart and drops an unreadable one", () =>
-  Effect.gen(function* () {
-    yield* seedStoredPreferences({ goatBotEnvironmentId: "mac-studio" });
-    expect((yield* loadFresh).goatBotEnvironmentId).toBe("mac-studio");
-    for (const unreadable of ["", 7, null]) {
-      yield* seedStoredPreferences({ goatBotEnvironmentId: unreadable });
-      expect(yield* loadFresh).not.toHaveProperty("goatBotEnvironmentId");
-    }
-  }),
+it.effect(
+  "keeps a hand-picked GOAT Bot computer across a restart and drops an unreadable one",
+  () =>
+    Effect.gen(function* () {
+      yield* seedStoredPreferences({ goatBotEnvironmentId: "mac-studio" });
+      expect((yield* loadFresh).goatBotEnvironmentId).toBe("mac-studio");
+      for (const unreadable of ["", 7, null]) {
+        yield* seedStoredPreferences({ goatBotEnvironmentId: unreadable });
+        expect(yield* loadFresh).not.toHaveProperty("goatBotEnvironmentId");
+      }
+    }),
 );

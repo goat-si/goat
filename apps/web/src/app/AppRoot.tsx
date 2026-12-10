@@ -4,7 +4,7 @@ import { useClient } from "../host/HostProvider.tsx";
 import { type UiStore } from "../ui-state/uiState.ts";
 import { FaceGallery, type RenderFace } from "@goat2/bot-face";
 import { ThreadNotifications } from "../notifications/ThreadNotifications.tsx";
-import { ComputerUseEmergencyStopCoordinator, DeviceSystemCoordinator, connectAppearanceHost, connectKeybindingsHost, connectSnoozeSettings, Goat2BrowserHost, installProviderPort, installDiskUsagePort, installCleanupPort, installStorageCleanupSettingsWrite, installWorkspaceRestorePort, V1WorktreeCleanupNotice, V1DiskPressureNotificationCoordinator, V1AppRootOverlay, V1ProjectCloneToastCoordinator, setHostProjectClones, V1Boundary, V1BotFaceAt } from "@v1/surfaces";
+import { ComputerUseEmergencyStopCoordinator, RemoteViewerIndicator, DeviceSystemCoordinator, connectAppearanceHost, connectKeybindingsHost, connectSnoozeSettings, Goat2BrowserHost, installProviderPort, installDiskUsagePort, installCleanupPort, installStorageCleanupSettingsWrite, installWorkspaceRestorePort, V1WorktreeCleanupNotice, V1DiskPressureNotificationCoordinator, V1AppRootOverlay, V1ProjectCloneToastCoordinator, setHostProjectClones, V1Boundary, V1BotFaceAt } from "@v1/surfaces";
 import { InboxBridge } from "../inbox/InboxBridge.tsx";
 import { hostProviderPort, type HostProviderPort } from "../providers/hostProviderPort.ts";
 import { ProvidersProvider } from "../providers/context.tsx";
@@ -51,7 +51,7 @@ export function App({ ui: store, scene }: { ui: UiStore; scene: string | null })
   // <webview> keeps its page while its panel tab is hidden or another thread is open.
   // App-root overlays (ToastProvider, AnchoredToastProvider, ConfirmDialogHost) stay mounted across every mode inside
   // a sibling [data-v1] boundary, while a non-DOM context tells sub-screens on render 1 not to mount duplicate toasts.
-  return <WithProviders><V1AppRootOverlay><InboxBridge /><NotificationsMount ui={store} /><ProjectCloneMount /><ComputerUseEmergencyStopCoordinator /><DeviceSystemCoordinator />
+  return <WithProviders><V1AppRootOverlay><InboxBridge /><NotificationsMount ui={store} /><ProjectCloneMount /><ComputerUseEmergencyStopCoordinator /><RemoteViewerIndicator /><DeviceSystemCoordinator />
     {/* v1 routes/__root.tsx:273-274: keep disk and cleanup notices mounted in every mode. */}
     <V1Boundary style={{ display: "contents" }}><V1DiskPressureNotificationCoordinator /><V1WorktreeCleanupNotice /><DesktopRestartCoordinator /></V1Boundary>
     <V1Boundary data-browser-host-root="" style={{ display: "contents" }}><LazyRouteBoundary route="browser-host"><Suspense fallback={null}><Goat2BrowserHost /><LazyRouteLoaded route="browser-host" /></Suspense></LazyRouteBoundary></V1Boundary>

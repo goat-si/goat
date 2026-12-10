@@ -1,0 +1,21 @@
+{
+  "name": "status-server-error",
+  "rpc": {
+    "method": "forge.providers",
+    "params": {}
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "user"
+      },
+      "response": {
+        "status": 500,
+        "json": {
+          "message": "Error"
+        }
+      }
+    }
+  ]
+}

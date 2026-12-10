@@ -7,6 +7,32 @@ use serde_json::json;
 use std::sync::Arc;
 
 #[tokio::test]
+async fn short_password_and_secure_text_are_redacted_in_evaluate_and_observe() {
+    let Some(port) = port_or_skip() else { return };
+    let server = Server::start(Arc::new(|_| {
+        (
+            "text/html".to_owned(),
+            Vec::new(),
+            r#"<html><body><input type="password" value="ab"><input style="-webkit-text-security:disc" value="x"><p>PIN ab x about</p></body></html>"#.to_owned(),
+        )
+    }))
+    .await;
+    let tab = open(&port, &server.url("/")).await;
+    let (_, value) = ok_parts(
+        send(
+            &port,
+            json!({"op":"evaluate", "tabRef":tab, "expression":"'PIN ab x about'"}),
+        )
+        .await,
+    );
+    assert_eq!(value.unwrap()["result"], "PIN [REDACTED] [REDACTED] about");
+    let (_, value) = ok_parts(send(&port, json!({"op":"observe", "tabRef":tab})).await);
+    let text = value.unwrap().to_string();
+    assert!(text.contains("PIN [REDACTED] [REDACTED] about"), "{text}");
+    port.shutdown().await;
+}
+
+#[tokio::test]
 async fn evaluate_redacts_offscreen_password_values() {
     let Some(port) = port_or_skip() else { return };
     let server = Server::start(Arc::new(|_| {

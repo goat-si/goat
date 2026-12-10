@@ -251,9 +251,15 @@ pub fn net_error(err: reqwest::Error) -> String {
 }
 
 /// `URLSearchParams` of a body: strings as they are, anything else as JSON.
+///
+/// Fields go out sorted by key. `serde_json::Map` iterates sorted in one build and in insertion order
+/// when any crate in the build enables `serde_json/preserve_order` (agent-client-protocol does), so
+/// iterating it directly made the bytes on the wire depend on which crates were compiled together.
 pub fn form_encode(body: &Map<String, Value>) -> String {
+    let mut fields: Vec<(&String, &Value)> = body.iter().collect();
+    fields.sort_unstable_by(|a, b| a.0.cmp(b.0));
     let mut out = url::form_urlencoded::Serializer::new(String::new());
-    for (key, value) in body {
+    for (key, value) in fields {
         match value {
             Value::String(text) => out.append_pair(key, text),
             other => out.append_pair(key, &other.to_string()),

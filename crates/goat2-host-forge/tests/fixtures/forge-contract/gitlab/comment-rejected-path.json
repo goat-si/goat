@@ -1,0 +1,17 @@
+{
+  "name": "comment-rejected-path",
+  "provider": "gitlab",
+  "rpc": {
+    "method": "pr.update_comment",
+    "params": {
+      "host": "{{host}}",
+      "repository": "team/repo",
+      "number": 7,
+      "commentId": "!",
+      "kind": "issue-comment",
+      "body": "x"
+    },
+    "error": "result_unknown"
+  },
+  "exchanges": []
+}

@@ -1,5 +1,5 @@
 import { threadPullRequestKeyOf } from "@goat/client-runtime/thread-pull-requests";
-import { filterComposerPullRequestMatches } from "@goat/shared/composerPullRequestMatches";
+import { filterComposerPullRequestMatches } from "@goat2/client/composer-pull-request-matches";
 import { expect, it } from "@effect/vitest";
 
 it("keeps an older exact PR in the mobile menu ahead of twenty newer substring matches", () => {

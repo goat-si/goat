@@ -6,7 +6,7 @@ import {
   type WorktreeSetupStage,
 } from "@goat/contracts";
 import { worktreeSetupAgentStarted } from "@goat/client-runtime/worktree-setup";
-import { formatDuration } from "@goat/shared/orchestrationTiming";
+import { formatDuration } from "@goat2/client/orchestration-timing";
 import { useState } from "react";
 import { Platform, Pressable, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";

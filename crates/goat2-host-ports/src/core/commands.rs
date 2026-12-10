@@ -68,6 +68,7 @@ pub fn require_local_thread_for_command(
         | Command::GitCheckoutBranch { thread_id, .. }
         | Command::GitPreparePullRequestThread { thread_id, .. }
         | Command::GitInit { thread_id, .. }
+        | Command::GitApplyPatch { thread_id, .. }
         | Command::PublishRepository { thread_id, .. }
         | Command::GitDeleteBranch { thread_id, .. }
         | Command::RemoveWorktree { thread_id, .. }

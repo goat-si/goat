@@ -1,4 +1,5 @@
 import type { CloudRunCard } from "@goat/client-runtime/state/cloud-task";
+import type { MediaGenCardData } from "@goat2/client";
 import type { WorkLogLineCounts } from "@goat2/client/line-counts";
 import type {
   contextCompactionTokenCounts,
@@ -15,8 +16,8 @@ import type {
 } from "@goat/contracts";
 import type { ToolCallVisibility } from "@goat/contracts/settings";
 import type { GoatMcpToolPresentation } from "@goat/shared/goatMcpToolPresentation";
-import type { HtmlRenderReference } from "@goat/shared/htmlRender";
-import type { McpAppReference } from "@goat/shared/mcpApp";
+import type { HtmlRenderReference } from "@goat2/client/html-render";
+import type { McpAppReference } from "@goat2/client/mcp-app";
 import type { TimelineEntry, WorkLogEntry } from "../../../../session-logic";
 import type { ChatMessage, ProposedPlan, TurnDiffSummary } from "../../../../types";
 import type { TurnArtifactTarget } from "../../../components/chat/turnArtifactTargets";
@@ -230,6 +231,7 @@ export interface InlineToolOutputImageRef {
   readonly itemId: TurnItemId;
   readonly index: number;
   readonly label: string;
+  readonly mediaGen?: MediaGenCardData;
 }
 
 export type TurnFoldStatus = "worked" | "stopped" | "continued";

@@ -574,6 +574,29 @@ impl PricingCatalog {
         Ok(count)
     }
 
+    /// Deterministic hash of the active pricing overrides and cached LiteLLM catalog so SQLite
+    /// materialized rollups automatically re-price whenever overrides or remote prices change.
+    pub(crate) fn fingerprint(&self) -> String {
+        use sha2::{Digest, Sha256};
+        let mut hasher = Sha256::new();
+        hasher.update(b"pricing-fp-v1:");
+        if let Ok(bytes) = serde_json::to_vec(&self.overrides) {
+            hasher.update((bytes.len() as u64).to_le_bytes());
+            hasher.update(&bytes);
+        }
+        if let Ok(bytes) = serde_json::to_vec(&self.cached) {
+            hasher.update((bytes.len() as u64).to_le_bytes());
+            hasher.update(&bytes);
+        }
+        let digest = hasher.finalize();
+        let mut hex = String::with_capacity(16);
+        for byte in &digest[..8] {
+            use std::fmt::Write as _;
+            let _ = write!(&mut hex, "{byte:02x}");
+        }
+        hex
+    }
+
     /// Look up model pricing across layers:
     /// **per-host overrides > cached/refreshed LiteLLM catalog > pinned offline default**.
     pub fn lookup(&self, model: &str) -> Option<CatalogModelPricing> {

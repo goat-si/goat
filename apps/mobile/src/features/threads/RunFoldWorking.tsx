@@ -1,5 +1,5 @@
 import { View } from "react-native";
-import { formatDuration } from "@goat/shared/orchestrationTiming";
+import { formatDuration } from "@goat2/client/orchestration-timing";
 import { AppText as Text } from "../../components/ui/AppText";
 import { useVisibleSecondClock } from "./use-visible-second-clock";
 

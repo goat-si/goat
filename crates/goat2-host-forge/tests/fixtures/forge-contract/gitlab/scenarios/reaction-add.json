@@ -1,0 +1,27 @@
+{
+  "name": "reaction-add",
+  "rpc": {
+    "method": "pr.set_reaction",
+    "params": {
+      "host": "gitlab.example.test",
+      "repository": "team/repo",
+      "number": 7,
+      "content": "thumbs-up",
+      "reacted": true
+    }
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "POST",
+        "path": "projects/team%2Frepo/merge_requests/7/award_emoji?name=thumbsup"
+      },
+      "response": {
+        "status": 201,
+        "json": {
+          "id": 12
+        }
+      }
+    }
+  ]
+}

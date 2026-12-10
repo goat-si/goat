@@ -1,0 +1,123 @@
+{
+  "name": "status-server-error",
+  "provider": "gitlab",
+  "rpc": {
+    "method": "forge.providers",
+    "params": {},
+    "result": [
+      {
+        "kind": "github",
+        "label": "GitHub",
+        "status": "missing",
+        "version": null,
+        "installHint": "Provider unavailable.",
+        "detail": "Provider unavailable.",
+        "auth": {
+          "status": "unknown",
+          "account": null,
+          "host": null,
+          "detail": null
+        }
+      },
+      {
+        "kind": "cursor-origin",
+        "label": "Cursor Origin",
+        "status": "missing",
+        "version": null,
+        "installHint": "Provider unavailable.",
+        "detail": "Provider unavailable.",
+        "auth": {
+          "status": "unknown",
+          "account": null,
+          "host": null,
+          "detail": null
+        }
+      },
+      {
+        "kind": "gitlab",
+        "label": "GitLab",
+        "executable": "glab",
+        "status": "available",
+        "version": "glab version 9.9.9",
+        "installHint": "Install the GitLab command-line tool (`glab`).",
+        "detail": null,
+        "auth": {
+          "status": "unknown",
+          "account": null,
+          "host": null,
+          "detail": null
+        }
+      },
+      {
+        "kind": "gitcafe",
+        "label": "GitCafe",
+        "status": "missing",
+        "version": null,
+        "installHint": "Provider unavailable.",
+        "detail": "Provider unavailable.",
+        "auth": {
+          "status": "unknown",
+          "account": null,
+          "host": null,
+          "detail": null
+        }
+      },
+      {
+        "kind": "forgejo",
+        "label": "Forgejo",
+        "status": "missing",
+        "version": null,
+        "installHint": "Provider unavailable.",
+        "detail": "Provider unavailable.",
+        "auth": {
+          "status": "unknown",
+          "account": null,
+          "host": null,
+          "detail": null
+        }
+      },
+      {
+        "kind": "bitbucket",
+        "label": "Bitbucket",
+        "status": "missing",
+        "version": null,
+        "installHint": "Provider unavailable.",
+        "detail": "Provider unavailable.",
+        "auth": {
+          "status": "unknown",
+          "account": null,
+          "host": null,
+          "detail": null
+        }
+      },
+      {
+        "kind": "azure-devops",
+        "label": "Azure DevOps",
+        "status": "missing",
+        "version": null,
+        "installHint": "Provider unavailable.",
+        "detail": "Provider unavailable.",
+        "auth": {
+          "status": "unknown",
+          "account": null,
+          "host": null,
+          "detail": null
+        }
+      }
+    ]
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/user"
+      },
+      "response": {
+        "status": 500,
+        "json": {
+          "message": "Error"
+        }
+      }
+    }
+  ]
+}

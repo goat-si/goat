@@ -1690,6 +1690,15 @@
       ],
       "type": "object"
     },
+    "CatalogFreshness": {
+      "description": "Provenance of a probe's model catalog.",
+      "enum": [
+        "live",
+        "cached",
+        "curated_fallback"
+      ],
+      "type": "string"
+    },
     "ChannelAttentionEvent": {
       "description": "v1 `ChannelAttentionEvent`: one attention event for a bot's thread.",
       "properties": {
@@ -2921,6 +2930,10 @@
           "$ref": "#/$defs/GitActionResult",
           "description": "Result of `git_run_action` (P3-G). Absent-only; null is invalid."
         },
+        "gitApplyPatch": {
+          "$ref": "#/$defs/GitApplyPatchResult",
+          "description": "Result of `git_apply_patch`. Absent-only; null is invalid."
+        },
         "gitCheckoutBranch": {
           "$ref": "#/$defs/GitCheckoutBranchResult",
           "description": "Result of `git_checkout_branch`. Absent-only; null is invalid."
@@ -3036,6 +3049,10 @@
         "liveViewInput": {
           "$ref": "#/$defs/LiveViewInputAck",
           "description": "Result of `live_view_input` (carries `editable` for `probe` events)."
+        },
+        "liveViewRemote": {
+          "$ref": "#/$defs/LiveViewRemoteState",
+          "description": "Result of `live_view_remote_guard`: remote viewers' live-view control on this machine."
         },
         "machineInvite": {
           "$ref": "#/$defs/MachineInvite",
@@ -3746,6 +3763,75 @@
       ],
       "type": "object"
     },
+    "CompactMediaGenRef": {
+      "additionalProperties": true,
+      "description": "Compact media generation reference preserved inside `CompactToolOutput.media_gen`\n(bounded well within `COMPACT_TOOL_OUTPUT_MAX_BYTES = 8192`) so Web and Mobile timeline\ncards survive log replay without storing raw base64 payloads.",
+      "properties": {
+        "aspectRatio": {
+          "type": "string"
+        },
+        "attachmentId": {
+          "type": "string"
+        },
+        "durationMs": {
+          "format": "double",
+          "type": "number"
+        },
+        "height": {
+          "format": "double",
+          "type": "number"
+        },
+        "jobId": {
+          "type": "string"
+        },
+        "keyframeCount": {
+          "format": "double",
+          "type": "number"
+        },
+        "kind": {
+          "$ref": "#/$defs/MediaKind"
+        },
+        "mimeType": {
+          "type": "string"
+        },
+        "model": {
+          "type": "string"
+        },
+        "operation": {
+          "$ref": "#/$defs/MediaOperation"
+        },
+        "prompt": {
+          "type": "string"
+        },
+        "provider": {
+          "type": "string"
+        },
+        "referenceCount": {
+          "format": "double",
+          "type": "number"
+        },
+        "revisedPrompt": {
+          "type": "string"
+        },
+        "savedPath": {
+          "type": "string"
+        },
+        "sha256": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "width": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "type": "object"
+    },
     "CompactThreadEntry": {
       "additionalProperties": true,
       "description": "v1 `CompactToolOutput.threads` entry: a thread id, a rollback flag, or both.",
@@ -3817,6 +3903,10 @@
         "linkedCount": {
           "format": "double",
           "type": "number"
+        },
+        "mediaGen": {
+          "$ref": "#/$defs/CompactMediaGenRef",
+          "description": "GOAT 2: compact metadata for generated images or videos (`media.*` or native tool capture)."
         },
         "messageId": {
           "type": "string"
@@ -7781,6 +7871,51 @@
       ],
       "type": "object"
     },
+    "GitApplyPatchAction": {
+      "description": "What `git_apply_patch` does with its patch (the Changes panel's hunk actions).",
+      "oneOf": [
+        {
+          "const": "stage",
+          "description": "Add the change to the index (`git apply --cached`).",
+          "type": "string"
+        },
+        {
+          "const": "unstage",
+          "description": "Take the change out of the index (`git apply --cached --reverse`).",
+          "type": "string"
+        },
+        {
+          "const": "revert",
+          "description": "Take the change out of the working tree (`git apply --reverse`).",
+          "type": "string"
+        },
+        {
+          "const": "reapply",
+          "description": "Put a reverted change back into the working tree (`git apply`): the Undo of `revert`.",
+          "type": "string"
+        }
+      ]
+    },
+    "GitApplyPatchResult": {
+      "description": "Answer to `git_apply_patch`.",
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/GitApplyPatchAction"
+        },
+        "files": {
+          "description": "Repository-relative paths the patch touched.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "action",
+        "files"
+      ],
+      "type": "object"
+    },
     "GitBranchChanges": {
       "description": "Branch-vs-base diff totals in `GitStatusResult` (v1 `packages/contracts/src/git.ts:245-251`\n@ `9a305e95e5b`).",
       "properties": {
@@ -10981,6 +11116,65 @@
       ],
       "type": "string"
     },
+    "LiveViewRemoteSession": {
+      "additionalProperties": false,
+      "description": "One live-view surface on this machine that a remote viewer controls right now.",
+      "properties": {
+        "surface": {
+          "$ref": "#/$defs/PreviewFrameSurface"
+        },
+        "tabId": {
+          "$ref": "#/$defs/ScreenRelayTabId"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "viewer": {
+          "$ref": "#/$defs/LiveViewRemoteViewer"
+        }
+      },
+      "required": [
+        "threadId",
+        "surface",
+        "viewer"
+      ],
+      "type": "object"
+    },
+    "LiveViewRemoteState": {
+      "additionalProperties": false,
+      "description": "Remote viewers' live-view control on this machine (`live_view_remote_guard`,\n`live_view_remote_changed`). `paused` refuses their input until resumed; it clears itself\nwhen no remote session is left.",
+      "properties": {
+        "paused": {
+          "type": "boolean"
+        },
+        "sessions": {
+          "items": {
+            "$ref": "#/$defs/LiveViewRemoteSession"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "sessions",
+        "paused"
+      ],
+      "type": "object"
+    },
+    "LiveViewRemoteViewer": {
+      "description": "Who holds a remote live-view control session on this machine.",
+      "oneOf": [
+        {
+          "const": "phone",
+          "description": "A paired phone.",
+          "type": "string"
+        },
+        {
+          "const": "machine",
+          "description": "Another machine in the mesh.",
+          "type": "string"
+        }
+      ]
+    },
     "LocalGitCommit": {
       "description": "A local commit issued for a thread or turn.",
       "properties": {
@@ -12023,6 +12217,37 @@
             "failed",
             "cancelled",
             "rolled_back"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "MediaKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "image",
+            "video"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "MediaOperation": {
+      "anyOf": [
+        {
+          "enum": [
+            "generate_image",
+            "edit_image",
+            "generate_video",
+            "edit_video",
+            "extend_video"
           ],
           "type": "string"
         },
@@ -13668,14 +13893,96 @@
       "type": "string"
     },
     "ModelCapabilities": {
-      "description": "v1 `ModelCapabilities`.",
+      "description": "v1 `ModelCapabilities`, extended additively with context, multimodal, reasoning, and lifecycle metadata.",
       "properties": {
+        "contextWindowTokens": {
+          "description": "Maximum context window in tokens, when known.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "inputModalities": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModelInputModalities"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "maxOutputTokens": {
+          "description": "Maximum output tokens per turn, when known.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "optionDescriptors": {
           "items": {
             "$ref": "#/$defs/ProviderOptionDescriptor"
           },
           "type": [
             "array",
+            "null"
+          ]
+        },
+        "outputModalities": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModelOutputModalities"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "retirementAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "supportsAdaptiveThinking": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "supportsFastMode": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "supportsMultiAgent": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "supportsReasoning": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "supportsWebSearch": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "upgradeTargetSlug": {
+          "type": [
+            "string",
             "null"
           ]
         },
@@ -13687,6 +13994,78 @@
             {
               "type": "null"
             }
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "ModelInputModalities": {
+      "description": "Multimodal inputs supported by a model.",
+      "properties": {
+        "audio": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "image": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "pdf": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "video": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "ModelOutputModalities": {
+      "description": "Output modalities supported by a model.",
+      "properties": {
+        "audioRealtime": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "imageEdit": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "imageGen": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "text": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "videoEdit": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "videoGen": {
+          "type": [
+            "boolean",
+            "null"
           ]
         }
       },
@@ -15855,6 +16234,17 @@
       ],
       "type": "string"
     },
+    "ProviderAuthSource": {
+      "description": "How an authenticated provider obtains credentials.",
+      "enum": [
+        "subscription_oauth",
+        "byok_api_key",
+        "cloud_iam",
+        "enterprise_gateway",
+        "local_offline"
+      ],
+      "type": "string"
+    },
     "ProviderAuthState": {
       "description": "v1 `ProviderAuthState` (`provider_auth_*` results). `authorizationUrl` carries an engine `AuthRequired` URL.",
       "properties": {
@@ -16025,6 +16415,122 @@
         "context",
         "checkpointing",
         "identity"
+      ],
+      "type": "object"
+    },
+    "ProviderCapabilityManifest": {
+      "description": "Unified capability & login-readiness manifest for a provider instance across Host, MCP, Web, and Mobile.",
+      "properties": {
+        "authSource": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProviderAuthSource"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "catalogFreshness": {
+          "$ref": "#/$defs/CatalogFreshness"
+        },
+        "loginState": {
+          "$ref": "#/$defs/ProviderLoginState"
+        },
+        "maxContextWindowTokens": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "planRequired": {
+          "type": "boolean"
+        },
+        "planTier": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "supportedRuntimeModes": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/RuntimeMode"
+          },
+          "type": "array"
+        },
+        "supportsActiveSteering": {
+          "type": "boolean"
+        },
+        "supportsAudioInput": {
+          "type": "boolean"
+        },
+        "supportsFork": {
+          "type": "boolean"
+        },
+        "supportsImageGeneration": {
+          "type": "boolean"
+        },
+        "supportsImageInput": {
+          "type": "boolean"
+        },
+        "supportsMcpTools": {
+          "type": "boolean"
+        },
+        "supportsModelSwitchInSession": {
+          "type": "boolean"
+        },
+        "supportsNativeCodeMode": {
+          "type": "boolean"
+        },
+        "supportsNativeResume": {
+          "type": "boolean"
+        },
+        "supportsPdfInput": {
+          "type": "boolean"
+        },
+        "supportsPlanMode": {
+          "type": "boolean"
+        },
+        "supportsRuntimeModeSwitchInSession": {
+          "type": "boolean"
+        },
+        "supportsSubagents": {
+          "type": "boolean"
+        },
+        "supportsVideoGeneration": {
+          "type": "boolean"
+        },
+        "supportsVideoInput": {
+          "type": "boolean"
+        },
+        "supportsWebSearch": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "loginState",
+        "planRequired",
+        "catalogFreshness",
+        "supportsPlanMode",
+        "supportsNativeCodeMode",
+        "supportsMcpTools",
+        "supportsSubagents",
+        "supportsModelSwitchInSession",
+        "supportsRuntimeModeSwitchInSession",
+        "supportsNativeResume",
+        "supportsActiveSteering",
+        "supportsFork",
+        "supportsImageInput",
+        "supportsAudioInput",
+        "supportsVideoInput",
+        "supportsPdfInput",
+        "supportsImageGeneration",
+        "supportsVideoGeneration",
+        "supportsWebSearch"
       ],
       "type": "object"
     },
@@ -16340,6 +16846,17 @@
         }
       ]
     },
+    "ProviderLoginState": {
+      "description": "Explicit 5-state login/availability classification for UI & MCP consumers.",
+      "enum": [
+        "signed_in",
+        "api_key",
+        "logged_out",
+        "not_installed",
+        "error"
+      ],
+      "type": "string"
+    },
     "ProviderOptionChoice": {
       "description": "v1 `ProviderOptionChoice`.",
       "properties": {
@@ -16527,6 +17044,24 @@
             "string",
             "null"
           ]
+        },
+        "catalogFetchedAt": {
+          "description": "RFC 3339 UTC timestamp when `models` were last fetched live.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "catalogFreshness": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CatalogFreshness"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Provenance of `models` (live probe, disk cache, or bundled fallback)."
         },
         "checkedAt": {
           "description": "RFC 3339 UTC timestamp of this probe.",
@@ -23210,7 +23745,39 @@
             "null"
           ]
         },
+        "expired": {
+          "description": "True when stored credentials expired and require re-authentication.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "label": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "loginState": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProviderLoginState"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Explicit 5-state login/availability classification."
+        },
+        "planRequired": {
+          "description": "True when the account is signed in but requires a paid or higher plan tier.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "planTier": {
+          "description": "Subscription or billing tier label (e.g. \"Pro\", \"Max\", \"Ultra\", \"API Key\").",
           "type": [
             "string",
             "null"
@@ -23221,6 +23788,17 @@
             "string",
             "null"
           ]
+        },
+        "source": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProviderAuthSource"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Credential source when authenticated."
         },
         "status": {
           "$ref": "#/$defs/ServerProviderAuthStatus"
@@ -23287,6 +23865,17 @@
         },
         "capabilities": {
           "$ref": "#/$defs/ProviderCapabilities"
+        },
+        "capabilityManifest": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProviderCapabilityManifest"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Unified capability & login-readiness summary derived from capabilities and probe state."
         },
         "catalogDigest": {
           "type": [
@@ -33328,6 +33917,23 @@
       "required": [
         "type",
         "control"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Remote viewers' live-view control on this machine changed (a phone or another machine\ntook or lost control, or the person here paused, resumed or cut it). Sent only to this\nmachine's own UI sockets, never to phones or peers; read the current state with\n`live_view_remote_guard` action `status`.",
+      "properties": {
+        "state": {
+          "$ref": "#/$defs/LiveViewRemoteState"
+        },
+        "type": {
+          "const": "live_view_remote_changed",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "state"
       ],
       "type": "object"
     }

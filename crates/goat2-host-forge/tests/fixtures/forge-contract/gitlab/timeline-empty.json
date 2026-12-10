@@ -1,0 +1,134 @@
+{
+  "name": "timeline-empty",
+  "provider": "gitlab",
+  "rpc": {
+    "method": "pr.timeline",
+    "params": {
+      "host": "{{host}}",
+      "repository": "team/repo",
+      "number": 7
+    },
+    "result": {
+      "reactions": [],
+      "comments": [],
+      "commentCount": 0,
+      "commentsTruncated": false,
+      "reviewThreads": [],
+      "commits": []
+    }
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/notes?per_page=100&page=1&order_by=created_at&sort=asc"
+      },
+      "response": {
+        "status": 200,
+        "json": []
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/commits?per_page=100&with_stats=true"
+      },
+      "response": {
+        "status": 200,
+        "json": []
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7/discussions?per_page=100&page=1"
+      },
+      "response": {
+        "status": 200,
+        "json": []
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/api/graphql",
+        "json": {
+          "query": "query($fullPath: ID!, $iid: String!, $cursor: String) {\n  currentUser { username }\n  project(fullPath: $fullPath) {\n    mergeRequest(iid: $iid) {\n      awardEmoji { nodes { name user { username } } }\n      notes(first: 100, after: $cursor) {\n        pageInfo { hasNextPage endCursor }\n        nodes { id author { username bot } lastEditedAt lastEditedBy { username } resolved awardEmoji { nodes { name user { username } } } }\n      }\n    }\n  }\n}",
+          "variables": {
+            "fullPath": "team/repo",
+            "iid": "7",
+            "cursor": null
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "data": {
+            "currentUser": {
+              "username": "alice"
+            },
+            "project": {
+              "mergeRequest": {
+                "awardEmoji": {
+                  "nodes": []
+                },
+                "notes": {
+                  "nodes": [],
+                  "pageInfo": {
+                    "hasNextPage": false
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v4/projects/team%2Frepo/merge_requests/7?include_diverged_commits_count=true"
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "iid": 7,
+          "title": "T",
+          "web_url": "{{origin}}/team/repo/-/merge_requests/7",
+          "source_branch": "feature",
+          "target_branch": "main",
+          "created_at": "2026-01-01T00:00:00Z",
+          "updated_at": "2026-01-02T00:00:00Z"
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/api/graphql",
+        "json": {
+          "query": "query($fullPath: ID!, $iid: String!) {\n  project(fullPath: $fullPath) {\n    mergeRequest(iid: $iid) {\n      userPermissions { adminMergeRequest }\n    }\n  }\n}",
+          "variables": {
+            "fullPath": "team/repo",
+            "iid": "7"
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "data": {
+            "project": {
+              "mergeRequest": {
+                "userPermissions": {
+                  "adminMergeRequest": false
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

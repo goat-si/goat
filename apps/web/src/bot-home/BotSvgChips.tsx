@@ -97,40 +97,6 @@ export function DocumentGlyph({ size = 16 }: GlyphProps) {
   );
 }
 
-export function OpenViewerGlyph({ size = 14 }: GlyphProps) {
-  return (
-    <svg {...glyphProps("open-viewer", size)}>
-      <path d="M14.5 4.5h5v5" />
-      <path d="M19.5 4.5L13 11" />
-      <path d="M19 13.5V18a1.5 1.5 0 0 1-1.5 1.5H6A1.5 1.5 0 0 1 4.5 18V6.5A1.5 1.5 0 0 1 6 5h4.5" />
-    </svg>
-  );
-}
-
-export function SectionsGlyph({ size = 14 }: GlyphProps) {
-  return (
-    <svg {...glyphProps("sections", size)}>
-      <path d="M9.5 5.5l-1.5 13M16 5.5l-1.5 13M5.5 9.5h13M4.5 14.5h13" />
-    </svg>
-  );
-}
-
-export function WordsGlyph({ size = 14 }: GlyphProps) {
-  return (
-    <svg {...glyphProps("words", size)}>
-      <path d="M5 7h14M5 12h14M5 17h8" />
-    </svg>
-  );
-}
-
-export function FormattedDocGlyph({ size = 14 }: GlyphProps) {
-  return (
-    <svg {...glyphProps("formatted-doc", size)}>
-      <path d="M5 6.5h14M8.5 6.5v11M15.5 11.5h3.5M14 17.5h5" />
-    </svg>
-  );
-}
-
 // ---------------------------------------------------------------------------
 // Empty-state starter prompt glyphs (16px)
 // ---------------------------------------------------------------------------

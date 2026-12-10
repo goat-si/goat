@@ -66,6 +66,10 @@ pub const MAX_THREAD_BLOB: usize = 2 * 1024 * 1024;
 /// Largest raster image blob kept from a tool's output (v1 `PROVIDER_SEND_TURN_MAX_IMAGE_BYTES`,
 /// `packages/contracts/src/chatAttachment.ts:15`).
 pub const MAX_TOOL_OUTPUT_IMAGE_BYTES: usize = 10 * 1024 * 1024;
+/// Largest generated image blob persisted by `put_generated_media_blob` (20 MiB).
+pub const MAX_GENERATED_IMAGE_BYTES: usize = goat2_contracts::MEDIA_GENERATED_IMAGE_MAX_BYTES;
+/// Largest generated video blob persisted by `put_generated_media_blob` (100 MiB).
+pub const MAX_GENERATED_VIDEO_BYTES: usize = goat2_contracts::MEDIA_GENERATED_VIDEO_MAX_BYTES;
 /// Most images kept from one completed tool item (v1 `MAX_TOOL_OUTPUT_IMAGES`,
 /// `packages/shared/src/toolOutput.ts:394`).
 pub const MAX_TOOL_OUTPUT_IMAGES_PER_ITEM: usize = 8;
@@ -128,8 +132,8 @@ const MAX_CLAIMS: usize = 4096;
 /// Strict opaque-origin CSP for served HTML widgets (Part 12 Visualize): zero external network
 /// egress, no `allow-same-origin`, no popups/downloads/frames/objects/workers.
 pub const HTML_CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src blob: data:; worker-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; sandbox allow-scripts allow-forms";
-/// v1 http.ts:75.
-pub const XML_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
+/// Sandboxed SVG documents may use inline styles and embedded data images only.
+pub const XML_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src 'none'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; sandbox";
 const INDEX_FILE: &str = "assets.json";
 
 /// Safe media MIME types that a thread blob may hold and serve inline (raster images, video,
@@ -626,3 +630,36 @@ const STREAM_CHUNK_SIZE: usize = 64 * 1024;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod xml_csp_regression_tests {
+    use super::XML_CSP;
+
+    #[test]
+    fn xml_csp_directives_are_explicit_and_sandboxed() {
+        let directives: std::collections::HashMap<_, Vec<_>> = XML_CSP
+            .split(';')
+            .map(|directive| {
+                let mut words = directive.split_whitespace();
+                (words.next().unwrap(), words.collect())
+            })
+            .collect();
+        for (name, expected) in [
+            ("default-src", vec!["'none'"]),
+            ("style-src", vec!["'unsafe-inline'"]),
+            ("img-src", vec!["data:"]),
+            ("font-src", vec!["'none'"]),
+            ("connect-src", vec!["'none'"]),
+            ("object-src", vec!["'none'"]),
+            ("base-uri", vec!["'none'"]),
+            ("form-action", vec!["'none'"]),
+            ("sandbox", vec![]),
+        ] {
+            assert_eq!(
+                directives.get(name),
+                Some(&expected),
+                "incorrect CSP directive: {name}"
+            );
+        }
+    }
+}

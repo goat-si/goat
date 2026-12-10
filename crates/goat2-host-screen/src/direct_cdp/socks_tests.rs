@@ -53,7 +53,20 @@ async fn proxy_relay_refusal_policy_and_shutdown() {
     assert_eq!(code, 2);
     let addr = proxy.addr;
     proxy.close().await;
-    assert!(TcpStream::connect(addr).await.is_err());
+    // Another test may bind the freed port at once: what must be gone is a SOCKS answer there.
+    if let Ok(mut stream) = TcpStream::connect(addr).await {
+        let _ = stream.write_all(&[5, 1, 0]).await;
+        let mut greet = [0; 2];
+        let answered = tokio::time::timeout(
+            std::time::Duration::from_millis(500),
+            stream.read_exact(&mut greet),
+        )
+        .await;
+        assert!(
+            !matches!(answered, Ok(Ok(_)) if greet == [5, 0]),
+            "the proxy still answers after close"
+        );
+    }
 }
 #[tokio::test]
 async fn proxy_refuses_blocked_dns() {

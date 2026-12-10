@@ -11,8 +11,10 @@ import type {
   OrchestrationV2TurnItem,
 } from "@goat/contracts";
 import type { SecretRequestAnswer } from "@goat2/contracts-rs";
+import { sanitizeAccessibleSecretLabel } from "@goat2/client";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { useWebT, type WebTranslationKey } from "../../../../i18n/index.ts";
+import { useProtectedSecret } from "../../../../lib/useProtectedSecret.ts";
 import {
   CheckIcon,
   EyeIcon,
@@ -153,12 +155,19 @@ function SecretRequestCardContent({
   const t = useWebT();
   const [localOutcome, setLocalOutcome] = useState<ResolvedOutcome | null>(null);
   const [secret, setSecret] = useState("");
-  const [showSecret, setShowSecret] = useState(false);
   const [username, setUsername] = useState("");
   const [setupKey, setSetupKey] = useState("");
   const [cardValues, setCardValues] = useState(EMPTY_CARD);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const resolvedOutcome: ResolvedOutcome | null =
+    localOutcome ?? (item.secretStatus !== "pending" ? item.secretStatus : null);
+  const protectedSecret = useProtectedSecret({
+    active: resolvedOutcome === null && visibility === "local" && !disabled,
+  });
+  const showSecret = protectedSecret.revealed;
+  const revealDisabled = submitting || (!showSecret && !protectedSecret.armed);
 
   const formRef = useRef<HTMLFormElement | null>(null);
   const inFlightRef = useRef(false);
@@ -182,7 +191,7 @@ function SecretRequestCardContent({
 
   const clearSensitiveInputs = () => {
     setSecret("");
-    setShowSecret(false);
+    protectedSecret.mask();
     setUsername("");
     setSetupKey("");
     setCardValues(EMPTY_CARD);
@@ -200,8 +209,11 @@ function SecretRequestCardContent({
         ? t("secret.privacy.siteOrigin", { origin: item.siteOrigin })
         : t("secret.privacy.default");
 
-  const resolvedOutcome: ResolvedOutcome | null =
-    localOutcome ?? (item.secretStatus !== "pending" ? item.secretStatus : null);
+  const safeCardLabel = sanitizeAccessibleSecretLabel(
+    item.label,
+    t("secret.badge.secret"),
+    secret,
+  );
 
   if (resolvedOutcome !== null) {
     const isSaved = resolvedOutcome === "saved";
@@ -310,10 +322,16 @@ function SecretRequestCardContent({
   return (
     <form
       ref={formRef}
-      aria-label={item.label}
+      aria-label={safeCardLabel}
       data-secret-request-card=""
       data-secret-request-status="pending"
+      data-protected-secret={protectedSecret.phase}
       data-v2-item-type="secret_request"
+      onBlur={(event) => {
+        if (showSecret && !event.currentTarget.contains(event.relatedTarget as Node | null)) {
+          protectedSecret.mask();
+        }
+      }}
       onSubmit={handleFormSubmit}
       className={cn(
         "min-w-0 space-y-2.5 text-foreground",
@@ -365,6 +383,8 @@ function SecretRequestCardContent({
                 spellCheck={false}
                 value={cardValues[key]}
                 disabled={!canInteract || submitting}
+                onCopy={masked ? (event) => event.preventDefault() : undefined}
+                onCut={masked ? (event) => event.preventDefault() : undefined}
                 onChange={(event) => {
                   const next = event.currentTarget.value;
                   setCardValues((prev) => ({ ...prev, [key]: next }));
@@ -408,6 +428,8 @@ function SecretRequestCardContent({
                   disabled={!canInteract || submitting}
                   aria-invalid={error !== null || undefined}
                   aria-describedby={describedBy}
+                  onCopy={(event) => event.preventDefault()}
+                  onCut={(event) => event.preventDefault()}
                   onChange={(event) => setSecret(event.currentTarget.value)}
                 />
               </div>
@@ -417,8 +439,9 @@ function SecretRequestCardContent({
                 variant="outline"
                 aria-label={showSecret ? t("secret.action.hideSecretAria") : t("secret.action.showSecretAria")}
                 aria-pressed={showSecret}
-                disabled={submitting}
-                onClick={() => setShowSecret((prev) => !prev)}
+                data-protected-arming={!showSecret && !protectedSecret.armed ? "true" : undefined}
+                disabled={revealDisabled}
+                onClick={protectedSecret.toggleReveal}
               >
                 {showSecret ? (
                   <EyeOffIcon aria-hidden="true" className="size-3.5" />
@@ -442,6 +465,8 @@ function SecretRequestCardContent({
               spellCheck={false}
               value={setupKey}
               disabled={!canInteract || submitting}
+              onCopy={(event) => event.preventDefault()}
+              onCut={(event) => event.preventDefault()}
               onChange={(event) => setSetupKey(event.currentTarget.value)}
             />
           </div>
@@ -461,6 +486,8 @@ function SecretRequestCardContent({
               disabled={!canInteract || submitting}
               aria-invalid={error !== null || undefined}
               aria-describedby={describedBy}
+              onCopy={(event) => event.preventDefault()}
+              onCut={(event) => event.preventDefault()}
               onChange={(event) => setSecret(event.currentTarget.value)}
             />
           </div>
@@ -470,8 +497,9 @@ function SecretRequestCardContent({
             variant="outline"
             aria-label={showSecret ? t("secret.action.hideSecretAria") : t("secret.action.showSecretAria")}
             aria-pressed={showSecret}
-            disabled={submitting}
-            onClick={() => setShowSecret((prev) => !prev)}
+            data-protected-arming={!showSecret && !protectedSecret.armed ? "true" : undefined}
+            disabled={revealDisabled}
+            onClick={protectedSecret.toggleReveal}
           >
             {showSecret ? (
               <EyeOffIcon aria-hidden="true" className="size-3.5" />
@@ -490,10 +518,20 @@ function SecretRequestCardContent({
       ) : null}
 
       <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-        <p id={privacyId} className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
-          <ShieldCheckIcon aria-hidden="true" className="size-3.5 shrink-0" />
-          <span>{privacyText}</span>
-        </p>
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <p id={privacyId} className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+            <ShieldCheckIcon aria-hidden="true" className="size-3.5 shrink-0" />
+            <span>{privacyText}</span>
+          </p>
+          {showSecret ? (
+            <span
+              data-protected-auto-hide=""
+              className="rounded-md border border-border/70 bg-background px-1.5 py-0.5 text-2xs tabular-nums text-muted-foreground"
+            >
+              {t("secret.status.autoHide", { seconds: protectedSecret.remainingAutoHideSeconds })}
+            </span>
+          ) : null}
+        </div>
         <div className="flex shrink-0 items-center gap-1.5">
           {isCard ? (
             <Button
@@ -502,8 +540,9 @@ function SecretRequestCardContent({
               variant="ghost-muted"
               aria-label={showSecret ? t("secret.action.hideFieldsAria") : t("secret.action.showFieldsAria")}
               aria-pressed={showSecret}
-              disabled={submitting}
-              onClick={() => setShowSecret((prev) => !prev)}
+              data-protected-arming={!showSecret && !protectedSecret.armed ? "true" : undefined}
+              disabled={revealDisabled}
+              onClick={protectedSecret.toggleReveal}
             >
               {showSecret ? t("secret.action.hide") : t("secret.action.show")}
             </Button>

@@ -1,0 +1,41 @@
+{
+  "name": "pr-comment-500",
+  "provider": "forgejo",
+  "rpc": {
+    "method": "pr.comment",
+    "params": {
+      "cwd": "/repo",
+      "host": "forgejo.example",
+      "repository": "acme/web",
+      "number": 7,
+      "credential": {
+        "provider": "forgejo",
+        "origin": "https://forgejo.example",
+        "account": "me",
+        "sourceFingerprint": "fixture"
+      },
+      "body": "Hello"
+    },
+    "error": "transport"
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "POST",
+        "path": "/api/v1/repos/acme/web/issues/7/comments",
+        "headers": {
+          "authorization": "token {{token}}",
+          "content-type": "application/json"
+        },
+        "json": {
+          "body": "Hello"
+        }
+      },
+      "response": {
+        "status": 500,
+        "headers": [],
+        "body": "error"
+      }
+    }
+  ]
+}

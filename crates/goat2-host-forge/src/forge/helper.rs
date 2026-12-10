@@ -42,6 +42,8 @@ use futures_util::{FutureExt, future::BoxFuture};
 
 #[path = "helper_pr_reads.rs"]
 mod pr_reads;
+/// The helper's PR-read answer check, shared with native backends that answer the same reads.
+pub(in crate::forge) use self::pr_reads::decode as decode_pr_read;
 #[path = "helper_pr_search.rs"]
 mod pr_search;
 #[path = "helper_repository.rs"]

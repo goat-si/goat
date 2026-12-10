@@ -1,0 +1,157 @@
+{
+  "name": "bitbucket pr-detail-success",
+  "provider": "bitbucket",
+  "rpc": {
+    "method": "pr.detail",
+    "params": {
+      "cwd": "/",
+      "host": "{{host}}",
+      "repository": "acme/web",
+      "number": 7,
+      "credential": {
+        "provider": "bitbucket",
+        "origin": "{{origin}}",
+        "account": "person@example.test",
+        "sourceFingerprint": "fixture",
+        "value": "{{token}}",
+        "secretKind": "accessToken"
+      }
+    },
+    "result": {
+      "summary": {
+        "host": "{{host}}",
+        "repository": "acme/web",
+        "number": 7,
+        "url": "{{origin}}/acme/web/pull-requests/7",
+        "state": "open",
+        "title": "Change 7",
+        "headBranch": "feature",
+        "baseBranch": "main",
+        "isDraft": false,
+        "updatedAt": "2026-01-01T00:00:00.000Z",
+        "syncedAt": "{{syncedAt}}",
+        "labels": [],
+        "additions": 0,
+        "deletions": 0,
+        "changedFiles": 0,
+        "mergeability": "mergeable"
+      },
+      "body": "Body",
+      "headSha": "abcdef0",
+      "reviewers": [],
+      "checks": [],
+      "mergeCapabilities": {
+        "merge": true,
+        "squash": true,
+        "rebase": true
+      }
+    }
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "/2.0/repositories/acme/web/pullrequests/7?fields=%2Bclosed_on",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "*/*"
+        },
+        "body": ""
+      },
+      "response": {
+        "status": 200,
+        "headers": [
+          [
+            "content-type",
+            "application/json"
+          ]
+        ],
+        "body": "{\"id\":7,\"title\":\"Change 7\",\"description\":\"Body\",\"state\":\"OPEN\",\"created_on\":\"2026-01-01T00:00:00Z\",\"updated_on\":\"2026-01-01T00:00:00Z\",\"source\":{\"branch\":{\"name\":\"feature\"},\"commit\":{\"hash\":\"abcdef0\"}},\"destination\":{\"branch\":{\"name\":\"main\"}},\"links\":{\"html\":{\"href\":\"{{origin}}/acme/web/pull-requests/7\"}}}"
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/2.0/repositories/acme/web/pullrequests/7/diffstat?pagelen=50",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "*/*"
+        },
+        "body": ""
+      },
+      "response": {
+        "status": 200,
+        "headers": [
+          [
+            "content-type",
+            "application/json"
+          ]
+        ],
+        "body": "{\"values\":[]}"
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/2.0/repositories/acme/web/pullrequests/7/conflicts",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "*/*"
+        },
+        "body": ""
+      },
+      "response": {
+        "status": 200,
+        "headers": [
+          [
+            "content-type",
+            "application/json"
+          ]
+        ],
+        "body": "{\"values\":[]}"
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/2.0/repositories/acme/web/pullrequests/7/statuses?pagelen=50",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "*/*"
+        },
+        "body": ""
+      },
+      "response": {
+        "status": 200,
+        "headers": [
+          [
+            "content-type",
+            "application/json"
+          ]
+        ],
+        "body": "{\"values\":[]}"
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/2.0/user/workspaces/acme/permissions/repositories?q=repository.full_name%3D%22acme%2Fweb%22",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "*/*"
+        },
+        "body": ""
+      },
+      "response": {
+        "status": 200,
+        "headers": [
+          [
+            "content-type",
+            "application/json"
+          ]
+        ],
+        "body": "{\"values\":[]}"
+      }
+    }
+  ]
+}

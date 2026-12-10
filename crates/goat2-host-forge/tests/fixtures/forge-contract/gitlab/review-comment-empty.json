@@ -1,0 +1,17 @@
+{
+  "name": "review-comment-empty",
+  "provider": "gitlab",
+  "rpc": {
+    "method": "pr.submit_review",
+    "params": {
+      "host": "{{host}}",
+      "repository": "team/repo",
+      "number": 7,
+      "verdict": "comment",
+      "body": "",
+      "comments": []
+    },
+    "result": {}
+  },
+  "exchanges": []
+}

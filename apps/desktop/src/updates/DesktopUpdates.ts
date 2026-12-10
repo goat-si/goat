@@ -9,16 +9,19 @@ import { checkFailureMessage, classifyTypedUpdateError, describeUpdateErrorCause
 import { normalizeDesktopUpdateReleaseNotes, releaseNotesOfOfferedVersion } from "./releaseNotes.ts";
 import { isNightlyDesktopVersion, resolveDefaultDesktopUpdateChannel, type DesktopUpdateChannel } from "./updateChannels.ts";
 import {
+  buildBlockedInstallationDownloadPatch,
   buildBundleSwapResetPatch,
   buildDownloadReadyPatch,
   buildDownloadStartPatch,
   buildRestartSnapshot,
   buildUnlinkedBundlePatch,
+  isDownloadBlockedNoticeId,
   parseDownloadProgress,
   parseUpdateInfo,
   relocalizeUpdateMessage,
   renderInstallationNotice,
   resolveInstallationNoticeId,
+  type InstallationNoticeId,
 } from "./desktopUpdatesHelpers.ts";
 import {
   available,
@@ -105,12 +108,14 @@ export class DesktopUpdates {
   private disposed = false;
   private readonly options: DesktopUpdatesOptions;
   private readonly stopLocale: (() => void) | undefined;
+  private readonly installationNoticeId: InstallationNoticeId | undefined;
   private retainedDiagnostic: { value: string; render: () => string } | null = null;
 
   constructor(options: DesktopUpdatesOptions) {
     this.options = options;
     this.epoch = randomUUID();
     const noticeId = resolveInstallationNoticeId(options.installationNotice);
+    this.installationNoticeId = noticeId;
     const renderedNotice = renderInstallationNotice(noticeId, options.installationNotice);
     this.state = {
       ...initialState(options.currentVersion, options.channel, this.epoch),
@@ -525,6 +530,11 @@ export class DesktopUpdates {
     }
     const version = this.state.availableVersion;
     if (!this.isVersionTransitionAllowed(version)) return this.result(false);
+    if (isDownloadBlockedNoticeId(this.installationNoticeId) && this.installationNoticeId !== undefined) {
+      const msg = this.state.installationNotice ?? desktopText(this.installationNoticeId);
+      this.set({ ...this.state, ...buildBlockedInstallationDownloadPatch(this.installationNoticeId, msg, version) });
+      return this.result(true, false);
+    }
     this.action = "download";
     return this.downloadReserved(version);
   }

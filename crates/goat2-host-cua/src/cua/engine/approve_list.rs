@@ -269,7 +269,9 @@ impl CuaAppEngine {
             else {
                 return Err(stale(&inner.stale_targets));
             };
-            let target_ref = ctx.target_ref.clone().expect("keyed above");
+            let Some(target_ref) = ctx.target_ref.clone() else {
+                return Err(stale(&inner.stale_targets));
+            };
             let mut bound = BoundWindow::new(target_ref, pid, binding.window_id, app_id);
             bound.bundle_id = bundle_id;
             bound.explicit_window_id = !inner.implicit_window_bindings.contains(&(
@@ -303,7 +305,12 @@ impl CuaAppEngine {
         if let Some(err) = stale_err {
             return Err(err);
         }
-        let bound = inner.bound.get_mut(&key).expect("inserted");
+        let Some(bound) = inner.bound.get_mut(&key) else {
+            return Err(stale(&inner.stale_targets));
+        };
+        if let Some(error) = crate::cua::desktop::webapp_shim::refusal(bound.bundle_id.as_deref()) {
+            return Err(app_error(&error));
+        }
         if let Some(target_ref) = &ctx.target_ref
             && incoming_gen.is_none_or(|g| g >= bound.epoch)
         {

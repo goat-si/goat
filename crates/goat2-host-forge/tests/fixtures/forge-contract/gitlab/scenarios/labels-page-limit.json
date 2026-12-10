@@ -1,0 +1,343 @@
+{
+  "name": "labels-page-limit",
+  "rpc": {
+    "method": "pr.label_candidates",
+    "params": {
+      "host": "gitlab.example.test",
+      "repository": "team/repo",
+      "number": 7
+    }
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "projects/team%2Frepo/merge_requests/7?include_diverged_commits_count=true"
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "iid": 7,
+          "title": "T",
+          "web_url": "https://gitlab.example.test/team/repo/-/merge_requests/7",
+          "source_branch": "f",
+          "target_branch": "main",
+          "created_at": "2026-01-01T00:00:00Z",
+          "updated_at": "2026-01-02T00:00:00Z",
+          "labels": []
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "projects/team%2Frepo/labels?per_page=100&include_ancestor_groups=true"
+      },
+      "response": {
+        "status": 200,
+        "json": [
+          {
+            "name": "l0"
+          },
+          {
+            "name": "l1"
+          },
+          {
+            "name": "l2"
+          },
+          {
+            "name": "l3"
+          },
+          {
+            "name": "l4"
+          },
+          {
+            "name": "l5"
+          },
+          {
+            "name": "l6"
+          },
+          {
+            "name": "l7"
+          },
+          {
+            "name": "l8"
+          },
+          {
+            "name": "l9"
+          },
+          {
+            "name": "l10"
+          },
+          {
+            "name": "l11"
+          },
+          {
+            "name": "l12"
+          },
+          {
+            "name": "l13"
+          },
+          {
+            "name": "l14"
+          },
+          {
+            "name": "l15"
+          },
+          {
+            "name": "l16"
+          },
+          {
+            "name": "l17"
+          },
+          {
+            "name": "l18"
+          },
+          {
+            "name": "l19"
+          },
+          {
+            "name": "l20"
+          },
+          {
+            "name": "l21"
+          },
+          {
+            "name": "l22"
+          },
+          {
+            "name": "l23"
+          },
+          {
+            "name": "l24"
+          },
+          {
+            "name": "l25"
+          },
+          {
+            "name": "l26"
+          },
+          {
+            "name": "l27"
+          },
+          {
+            "name": "l28"
+          },
+          {
+            "name": "l29"
+          },
+          {
+            "name": "l30"
+          },
+          {
+            "name": "l31"
+          },
+          {
+            "name": "l32"
+          },
+          {
+            "name": "l33"
+          },
+          {
+            "name": "l34"
+          },
+          {
+            "name": "l35"
+          },
+          {
+            "name": "l36"
+          },
+          {
+            "name": "l37"
+          },
+          {
+            "name": "l38"
+          },
+          {
+            "name": "l39"
+          },
+          {
+            "name": "l40"
+          },
+          {
+            "name": "l41"
+          },
+          {
+            "name": "l42"
+          },
+          {
+            "name": "l43"
+          },
+          {
+            "name": "l44"
+          },
+          {
+            "name": "l45"
+          },
+          {
+            "name": "l46"
+          },
+          {
+            "name": "l47"
+          },
+          {
+            "name": "l48"
+          },
+          {
+            "name": "l49"
+          },
+          {
+            "name": "l50"
+          },
+          {
+            "name": "l51"
+          },
+          {
+            "name": "l52"
+          },
+          {
+            "name": "l53"
+          },
+          {
+            "name": "l54"
+          },
+          {
+            "name": "l55"
+          },
+          {
+            "name": "l56"
+          },
+          {
+            "name": "l57"
+          },
+          {
+            "name": "l58"
+          },
+          {
+            "name": "l59"
+          },
+          {
+            "name": "l60"
+          },
+          {
+            "name": "l61"
+          },
+          {
+            "name": "l62"
+          },
+          {
+            "name": "l63"
+          },
+          {
+            "name": "l64"
+          },
+          {
+            "name": "l65"
+          },
+          {
+            "name": "l66"
+          },
+          {
+            "name": "l67"
+          },
+          {
+            "name": "l68"
+          },
+          {
+            "name": "l69"
+          },
+          {
+            "name": "l70"
+          },
+          {
+            "name": "l71"
+          },
+          {
+            "name": "l72"
+          },
+          {
+            "name": "l73"
+          },
+          {
+            "name": "l74"
+          },
+          {
+            "name": "l75"
+          },
+          {
+            "name": "l76"
+          },
+          {
+            "name": "l77"
+          },
+          {
+            "name": "l78"
+          },
+          {
+            "name": "l79"
+          },
+          {
+            "name": "l80"
+          },
+          {
+            "name": "l81"
+          },
+          {
+            "name": "l82"
+          },
+          {
+            "name": "l83"
+          },
+          {
+            "name": "l84"
+          },
+          {
+            "name": "l85"
+          },
+          {
+            "name": "l86"
+          },
+          {
+            "name": "l87"
+          },
+          {
+            "name": "l88"
+          },
+          {
+            "name": "l89"
+          },
+          {
+            "name": "l90"
+          },
+          {
+            "name": "l91"
+          },
+          {
+            "name": "l92"
+          },
+          {
+            "name": "l93"
+          },
+          {
+            "name": "l94"
+          },
+          {
+            "name": "l95"
+          },
+          {
+            "name": "l96"
+          },
+          {
+            "name": "l97"
+          },
+          {
+            "name": "l98"
+          },
+          {
+            "name": "l99"
+          }
+        ]
+      }
+    }
+  ]
+}

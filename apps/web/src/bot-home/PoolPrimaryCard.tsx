@@ -8,7 +8,8 @@ import type { FleetSnapshot, PoolBrainStatus } from "@goat2/contracts-rs";
 import { useClient } from "../host/HostProvider.tsx";
 import { useFleetFeed } from "../fleet/useFleetFeed.ts";
 import { fillCopy } from "./copy.ts";
-import { poolMachineName, poolPrimaryChoices, setPoolPrimary, usePoolBrain, type PoolPrimaryChoice, type PoolPrimaryOutcome } from "./poolBrain.ts";
+import { poolMachineName, poolMachinesFromFleet, poolPrimaryChoices, type PoolPrimaryChoice, type PoolPrimaryOutcome } from "@goat2/client/pool-brain";
+import { setPoolPrimary, usePoolBrain } from "./poolBrain.ts";
 import { usePoolCopy, type PoolCopy } from "./poolCopy.ts";
 import "./botHome.css";
 
@@ -46,6 +47,8 @@ export function PoolPrimaryCard({ brain, choices, nameOf, onSet }: PoolPrimaryCa
   // Another client changed the primary after this one's answer: show what host_status says, not the old result.
   const phase: Phase =
     shownPhase.kind === "done" && current !== shownPhase.seen && current !== shownPhase.target ? { kind: "idle" } : shownPhase;
+  if (shownPhase.kind === "done" && phase.kind === "idle") setPhase(phase);
+  else if (shownPhase.kind === "done" && current === shownPhase.target && current !== shownPhase.seen) setPhase({ ...shownPhase, seen: current });
   const pending = phase.kind === "pending";
   const nameOrAuto = (target: string | null) => (target === null ? copy.auto : nameOf(target));
 
@@ -157,11 +160,12 @@ function HostPoolPrimaryCardBody({ brain }: { readonly brain: PoolBrainStatus })
   const client = useClient();
   const feed = useFleetFeed();
   const snapshot: FleetSnapshot | null = feed.snapshot;
+  const machines = poolMachinesFromFleet(snapshot);
   return (
     <PoolPrimaryCard
       brain={brain}
-      choices={poolPrimaryChoices(brain, snapshot)}
-      nameOf={(nodeId) => poolMachineName(snapshot, nodeId)}
+      choices={poolPrimaryChoices(brain, machines)}
+      nameOf={(nodeId) => poolMachineName(machines, nodeId)}
       onSet={(machine) => setPoolPrimary(client, machine)}
     />
   );

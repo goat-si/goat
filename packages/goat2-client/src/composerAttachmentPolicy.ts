@@ -139,6 +139,30 @@ export function isMacOsEphemeralDragTempPath(filePath: string): boolean {
   return MACOS_DRAG_TEMP_RE.test(normalized);
 }
 
+/**
+ * True when every clipboard line is an absolute local ephemeral path or file URL. With `fileNames`,
+ * each path must also name one of those files (the pasted files the paths stand for).
+ */
+export function isOnlyMacOsEphemeralTempPaths(text: string, fileNames?: ReadonlyArray<string>): boolean {
+  if (!text.trim()) return false;
+  const names = fileNames === undefined ? null : new Set(fileNames);
+  return text.trim().split(/\r?\n/).every((line) => {
+    let path = line.trim();
+    if (/^file:/i.test(path)) {
+      try {
+        if (!/^file:\/\/\//i.test(path) || /[?#]/.test(path)) return false;
+        path = decodeURIComponent(path.slice(7));
+      } catch {
+        return false;
+      }
+    }
+    if (names !== null && !names.has(path.slice(path.lastIndexOf("/") + 1))) return false;
+    return path.startsWith("/") && !path.startsWith("//") &&
+      normalizeSafeAbsolutePath(path) !== null &&
+      /\/TemporaryItems\/NSIRD_[^/]+(?:\/|$)/i.test(path) && isMacOsEphemeralDragTempPath(path);
+  });
+}
+
 /** Returns true for Windows UNC (`\\host\share`) or POSIX SMB (`//host/share`) network paths. */
 export function isUncOrNetworkPath(filePath: string): boolean {
   const trimmed = filePath.trim();
@@ -173,6 +197,7 @@ export type LocalDropPathDecision =
   | { readonly kind: "workspace_reference"; readonly relativePath: string; readonly reason: "workspace_file" | "local_folder" }
   | { readonly kind: "copy_upload"; readonly reason: "ephemeral_drag_temp" | "network_path" | "media_attachment" | "outside_workspace" | "missing_path" }
   | { readonly kind: "remote_draft_upload"; readonly reason: "remote_thread" }
+  | { readonly kind: "blocked_ephemeral_folder"; readonly reason: "ephemeral_drag_temp" }
   | { readonly kind: "blocked_remote_folder"; readonly reason: "remote_folder_unsupported" };
 
 /**
@@ -191,6 +216,9 @@ export function classifyLocalDropPath(input: {
     }
     if (!input.filePath || input.filePath.trim().length === 0) {
       return { kind: "copy_upload", reason: "missing_path" };
+    }
+    if (isMacOsEphemeralDragTempPath(input.filePath)) {
+      return { kind: "blocked_ephemeral_folder", reason: "ephemeral_drag_temp" };
     }
     if (isUncOrNetworkPath(input.filePath)) {
       return { kind: "copy_upload", reason: "network_path" };

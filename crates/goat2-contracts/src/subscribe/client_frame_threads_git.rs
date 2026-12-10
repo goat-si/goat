@@ -808,6 +808,42 @@ macro_rules! client_frame_threads_git {
                 #[schemars(with = "ClosedMachineRef")]
                 machine: Option<crate::MachineRef>,
             },
+            /// Stage, unstage, revert or reapply one patch (the Changes panel's hunk actions) in the
+            /// repository holding `cwd`: `git apply` (with `--cached` for the index, `--reverse` to
+            /// undo), checked with `--check` first so a patch that no longer applies changes nothing.
+            /// Paths are repository-relative. Answer: `command_result` with `gitApplyPatch`, or an error
+            /// `patch_does_not_apply`, `not_repository` or `invalid_request`. Deduped by
+            /// `clientRequestId`, serialized per repository outside the global command lock.
+            #[serde(deserialize_with = "closed_git_apply_patch")]
+            #[schemars(extend("additionalProperties" = false))]
+            GitApplyPatch {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                cwd: crate::ProjectText,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                #[schemars(with = "ThreadId")]
+                thread_id: Option<ThreadId>,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                #[schemars(with = "crate::GitCwdOnlyIntent")]
+                cwd_only_intent: Option<crate::GitCwdOnlyIntent>,
+                #[schemars(length(min = 1, max = 1048576))]
+                patch: String,
+                action: crate::GitApplyPatchAction,
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "closed_optional_machine_ref"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
+            },
             /// Delete a local Git branch (`-d` by default, `-D` when `force: true`), refusing current,
             /// default, and worktree-checked-out branches. Answer: `command_result` with
             /// `gitDeleteBranch`. Deduped by `clientRequestId`, serialized per repository outside the

@@ -1,0 +1,30 @@
+{
+  "name": "reply-write",
+  "rpc": {
+    "method": "pr.reply_thread",
+    "params": {
+      "host": "gitlab.example.test",
+      "repository": "team/repo",
+      "number": 7,
+      "threadId": "thread_42",
+      "body": "reply"
+    }
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "POST",
+        "path": "projects/team%2Frepo/merge_requests/7/discussions/thread_42/notes",
+        "json": {
+          "body": "reply"
+        }
+      },
+      "response": {
+        "status": 201,
+        "json": {
+          "id": 19
+        }
+      }
+    }
+  ]
+}

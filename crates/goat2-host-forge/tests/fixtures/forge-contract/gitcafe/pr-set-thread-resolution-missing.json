@@ -1,0 +1,41 @@
+{
+  "name": "pr-set-thread-resolution-missing",
+  "provider": "gitcafe",
+  "rpc": {
+    "method": "pr.set_thread_resolution",
+    "params": {
+      "cwd": "/repo",
+      "host": "git.cafe",
+      "repository": "acme/web",
+      "number": 7,
+      "credential": {
+        "provider": "gitcafe",
+        "origin": "https://git.cafe",
+        "account": "me",
+        "sourceFingerprint": "fixture"
+      },
+      "threadId": "missing",
+      "resolved": true
+    },
+    "error": "transport"
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/repos/acme/web/pulls/7/comments?limit=100",
+        "headers": {
+          "authorization": "Bearer {{token}}"
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": [],
+        "json": {
+          "items": [],
+          "next": null
+        }
+      }
+    }
+  ]
+}

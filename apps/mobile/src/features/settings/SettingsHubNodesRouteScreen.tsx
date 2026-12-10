@@ -1,13 +1,6 @@
 import { isGoatConnectEnabled } from "@goat/shared/goatConnect";
 import { useAtomValue } from "@effect/atom-react";
-import {
-  cloudAutoJoinSaveError,
-  connectHubProxySaveError,
-  disposableConsentEnded,
-  disposableSwitchSaveError,
-  hubDeviceList,
-  missingCliLabel,
-} from "@goat/client-runtime/hub-devices";
+import { disposableConsentEnded, hubDeviceList } from "@goat/client-runtime/hub-devices";
 import {
   canRemoveHubNode,
   HUB_NODE_IMPORT_NOTICE,
@@ -19,13 +12,19 @@ import {
   isHubMachinesUnsupportedError,
   isHubNodesUnsupportedError,
   isUnknownRequestTagError,
-} from "@goat/client-runtime/hub-nodes";
+} from "@goat2/client/hub-nodes";
 import {
   HUB_TRANSPORT_LABEL,
   hubDeviceFacts,
   hubSnapshot,
 } from "@goat/client-runtime/state/hub-fleet";
-import { hubRelayWarningLabel } from "@goat/client-runtime/state/hub-link-traffic";
+import {
+  cloudAutoJoinSaveError,
+  connectHubProxySaveError,
+  disposableSwitchSaveError,
+  missingCliLabel,
+} from "@goat2/client/hub-devices";
+import { hubRelayWarningLabel } from "@goat2/client/hub-link-traffic";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -33,7 +32,7 @@ import {
 } from "@goat/client-runtime/state/runtime";
 import { WS_METHODS, type EnvironmentId, type HubNode } from "@goat/contracts";
 import { useFormattingLocale, useSafeGT, type SafeGTFn } from "../../i18n/safeGT";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Pressable, View } from "react-native";
 import { useFocusedForegroundInterval } from "../../lib/useForegroundInterval";
 import { useEnvironments, type EnvironmentPresentation } from "../../state/environments";
@@ -244,10 +243,8 @@ function HubDevicesList({
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [now, setNow] = useState(Date.now);
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 60_000);
-    return () => clearInterval(timer);
-  }, []);
+  const updateNow = useCallback(() => setNow(Date.now()), []);
+  useFocusedForegroundInterval(updateNow, 60_000, true, { runOnStart: true });
   const run = async (key: string, action: () => Promise<AtomCommandResult<unknown, unknown>>) => {
     if (busy !== null) return;
     setBusy(key);

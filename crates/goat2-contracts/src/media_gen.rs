@@ -1,0 +1,436 @@
+//! Clean-room contracts for first-class image and video generation, editing,
+//! capability discovery, and compact timeline media references.
+
+use std::collections::BTreeMap;
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+use crate::serde_util::present_nonnull;
+
+/// Maximum prompt length in characters for media generation calls.
+pub const MEDIA_PROMPT_MAX_CHARS: usize = 8_192;
+/// Maximum reference images accepted across supported models.
+pub const MEDIA_MAX_REFERENCE_IMAGES: usize = 16;
+/// Maximum interior video keyframes accepted on supported models.
+pub const MEDIA_MAX_KEYFRAMES: usize = 4;
+/// Maximum video duration in seconds accepted by supported BYOK APIs.
+pub const MEDIA_MAX_VIDEO_DURATION_SECS: u32 = 15;
+/// Maximum generated image blob size persisted into thread blobs (20 MiB).
+pub const MEDIA_GENERATED_IMAGE_MAX_BYTES: usize = 20 * 1024 * 1024;
+/// Maximum generated video blob size persisted into thread blobs (100 MiB).
+pub const MEDIA_GENERATED_VIDEO_MAX_BYTES: usize = 100 * 1024 * 1024;
+
+crate::open_enum! {
+    /// Generated media artifact kind.
+    pub enum MediaKind {
+        Image => "image",
+        Video => "video",
+    }
+}
+
+crate::open_enum! {
+    /// Media generation or editing operation.
+    pub enum MediaOperation {
+        GenerateImage => "generate_image",
+        EditImage => "edit_image",
+        GenerateVideo => "generate_video",
+        EditVideo => "edit_video",
+        ExtendVideo => "extend_video",
+    }
+}
+
+crate::open_enum! {
+    /// Caller-selectable provider route for media generation.
+    pub enum MediaProviderChoice {
+        Auto => "auto",
+        OpenAi => "openai",
+        Google => "google",
+        Xai => "xai",
+        LocalCli => "local_cli",
+    }
+}
+
+/// One timestamped interior keyframe anchor for video generation.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaVideoKeyframe {
+    /// Timestamp offset in seconds strictly inside `(0, duration_seconds)`.
+    pub timestamp_seconds: f64,
+    /// Workspace-relative or thread-scoped image path.
+    pub image_path: String,
+}
+
+/// Input arguments for `media.generate_image`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaGenerateImageArgs {
+    pub prompt: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub provider: Option<MediaProviderChoice>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reference_images: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub aspect_ratio: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub resolution: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub transparent_background: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub output_format: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub output_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub client_request_id: Option<String>,
+}
+
+/// Input arguments for `media.edit_image`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaEditImageArgs {
+    pub prompt: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub provider: Option<MediaProviderChoice>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reference_images: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub mask_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub aspect_ratio: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub resolution: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub transparent_background: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub output_format: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub output_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub client_request_id: Option<String>,
+}
+
+/// Input arguments for `media.generate_video`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaGenerateVideoArgs {
+    pub prompt: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub provider: Option<MediaProviderChoice>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub model: Option<String>,
+    /// Optional first-frame image path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub image_path: Option<String>,
+    /// Optional last-frame image path (equal to `image_path` for seamless loops).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub last_frame_path: Option<String>,
+    /// Optional interior timestamped keyframes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keyframes: Vec<MediaVideoKeyframe>,
+    /// Optional subject/style reference images.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reference_images: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub duration_seconds: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub aspect_ratio: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub resolution: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub audio: Option<bool>,
+    /// Optional source video path for edit/extend on supported models.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub source_video_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub output_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub client_request_id: Option<String>,
+}
+
+/// Deterministic compact result envelope returned by `media.*` tools and HTTP endpoints.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaGenerationResult {
+    pub job_id: String,
+    pub kind: MediaKind,
+    pub operation: MediaOperation,
+    pub provider: String,
+    pub model: String,
+    /// Thread-scoped attachment id registered in `AssetService`.
+    pub attachment_id: String,
+    /// Relative blob path inside the thread folder (`blobs/...`).
+    pub blob_path: String,
+    /// Optional workspace or approved absolute path where the output was also saved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub saved_path: Option<String>,
+    pub mime_type: String,
+    #[ts(as = "u64")]
+    pub size_bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub height: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub duration_ms: Option<u32>,
+    /// Lowercase SHA-256 hex digest of the persisted media artifact.
+    pub sha256: String,
+    pub prompt: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub revised_prompt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub aspect_ratio: Option<String>,
+    pub reference_count: u32,
+    pub keyframe_count: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub has_audio: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub transparent_background: Option<bool>,
+    /// Compact metadata payload mirrored for timeline card promotion.
+    pub media_gen: CompactMediaGenRef,
+}
+
+/// Per-model capability declaration returned by `GET /api/media-gen/capabilities`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaModelCapability {
+    pub provider: String,
+    pub model_id: String,
+    pub display_name: String,
+    pub kind: MediaKind,
+    pub operations: Vec<MediaOperation>,
+    pub configured: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub required_secret_name: Option<String>,
+    pub max_reference_images: u8,
+    pub supports_transparent_background: bool,
+    pub supports_mask: bool,
+    pub supports_svg: bool,
+    pub supports_first_frame: bool,
+    pub supports_last_frame: bool,
+    pub max_keyframes: u8,
+    pub supports_audio: bool,
+    pub supports_video_edit: bool,
+    pub supports_video_extend: bool,
+    pub aspect_ratios: Vec<String>,
+    pub resolutions: Vec<String>,
+    pub durations_seconds: Vec<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub r2v_max_resolution: Option<String>,
+}
+
+/// Capability discovery response for Web and Mobile media-gen controls.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaCapabilitiesResponse {
+    pub models: Vec<MediaModelCapability>,
+}
+
+/// Input payload for saving a generated thread media blob to a workspace path.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaSaveOutputArgs {
+    pub thread_id: String,
+    pub attachment_id: String,
+    pub output_path: String,
+}
+
+/// Result returned after saving a generated thread media blob to disk.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaSaveOutputResult {
+    pub saved_path: String,
+    #[ts(as = "u64")]
+    pub size_bytes: u64,
+    pub sha256: String,
+}
+
+/// Compact media generation reference preserved inside `CompactToolOutput.media_gen`
+/// (bounded well within `COMPACT_TOOL_OUTPUT_MAX_BYTES = 8192`) so Web and Mobile timeline
+/// cards survive log replay without storing raw base64 payloads.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CompactMediaGenRef {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "String")]
+    pub job_id: Option<String>,
+    pub kind: MediaKind,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "MediaOperation")]
+    pub operation: Option<MediaOperation>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "String")]
+    pub provider: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "String")]
+    pub model: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "String")]
+    pub attachment_id: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "String")]
+    pub saved_path: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "String")]
+    pub mime_type: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nonnull"
+    )]
+    #[ts(optional, type = "number")]
+    #[schemars(with = "f64")]
+    pub width: Option<serde_json::Number>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nonnull"
+    )]
+    #[ts(optional, type = "number")]
+    #[schemars(with = "f64")]
+    pub height: Option<serde_json::Number>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nonnull"
+    )]
+    #[ts(optional, type = "number")]
+    #[schemars(with = "f64")]
+    pub duration_ms: Option<serde_json::Number>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "String")]
+    pub sha256: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "String")]
+    pub prompt: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "String")]
+    pub revised_prompt: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "String")]
+    pub aspect_ratio: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nonnull"
+    )]
+    #[ts(optional, type = "number")]
+    #[schemars(with = "f64")]
+    pub reference_count: Option<serde_json::Number>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nonnull"
+    )]
+    #[ts(optional, type = "number")]
+    #[schemars(with = "f64")]
+    pub keyframe_count: Option<serde_json::Number>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "String")]
+    pub status: Option<String>,
+    #[serde(flatten)]
+    #[ts(skip)]
+    pub extra: BTreeMap<String, serde_json::Value>,
+}

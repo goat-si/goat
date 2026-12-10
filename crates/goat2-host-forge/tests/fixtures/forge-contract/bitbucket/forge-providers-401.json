@@ -1,0 +1,144 @@
+{
+  "name": "bitbucket forge-providers-401",
+  "provider": "bitbucket",
+  "rpc": {
+    "method": "forge.providers",
+    "params": {
+      "cwd": "/",
+      "credential": {
+        "provider": "bitbucket",
+        "origin": "{{origin}}",
+        "account": "person@example.test",
+        "sourceFingerprint": "fixture",
+        "value": "{{token}}",
+        "secretKind": "accessToken"
+      }
+    },
+    "result": [
+      {
+        "kind": "github",
+        "label": "GitHub",
+        "executable": "gh",
+        "status": "missing",
+        "version": null,
+        "installHint": "Install GitHub CLI from https://cli.github.com/.",
+        "detail": null,
+        "auth": {
+          "status": "unknown",
+          "account": null,
+          "host": null,
+          "detail": null
+        }
+      },
+      {
+        "kind": "cursor-origin",
+        "label": "Cursor Origin",
+        "executable": "origin",
+        "status": "missing",
+        "version": null,
+        "installHint": "Install the Origin CLI.",
+        "detail": null,
+        "auth": {
+          "status": "unknown",
+          "account": null,
+          "host": "origin.cursor.com",
+          "detail": null
+        }
+      },
+      {
+        "kind": "gitlab",
+        "label": "GitLab",
+        "executable": "glab",
+        "status": "missing",
+        "version": null,
+        "installHint": "Install the GitLab command-line tool (`glab`).",
+        "detail": "GitLab credentialed reads are unavailable until redirect safety is verified.",
+        "auth": {
+          "status": "unknown",
+          "account": null,
+          "host": null,
+          "detail": null
+        }
+      },
+      {
+        "kind": "gitcafe",
+        "label": "GitCafe",
+        "status": "available",
+        "version": null,
+        "installHint": "Configure a GitCafe token.",
+        "detail": null,
+        "auth": {
+          "status": "unknown",
+          "account": null,
+          "host": null,
+          "detail": null
+        }
+      },
+      {
+        "kind": "forgejo",
+        "label": "Forgejo / Gitea",
+        "status": "available",
+        "version": null,
+        "installHint": "Add a Forgejo or Gitea token for this server.",
+        "detail": null,
+        "auth": {
+          "status": "unauthenticated",
+          "account": null,
+          "host": null,
+          "detail": null
+        }
+      },
+      {
+        "kind": "bitbucket",
+        "label": "Bitbucket",
+        "status": "available",
+        "version": null,
+        "installHint": "Add a Bitbucket token for this server.",
+        "detail": null,
+        "auth": {
+          "status": "unauthenticated",
+          "account": null,
+          "host": "{{host}}",
+          "detail": null
+        }
+      },
+      {
+        "kind": "azure-devops",
+        "label": "Azure DevOps",
+        "status": "available",
+        "version": null,
+        "installHint": "Run `az login`, set AZURE_DEVOPS_EXT_PAT, or add an Azure DevOps token for this server.",
+        "detail": null,
+        "auth": {
+          "status": "unauthenticated",
+          "account": null,
+          "host": null,
+          "detail": null
+        }
+      }
+    ]
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "/2.0/user",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "*/*"
+        },
+        "body": ""
+      },
+      "response": {
+        "status": 401,
+        "headers": [
+          [
+            "content-type",
+            "application/json"
+          ]
+        ],
+        "body": "{}"
+      }
+    }
+  ]
+}

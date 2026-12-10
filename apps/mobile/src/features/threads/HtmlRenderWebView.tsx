@@ -1,3 +1,4 @@
+import { scheduleDoubleRafReveal } from "@goat2/client";
 import { useNavigation } from "@react-navigation/native";
 import type { EnvironmentId, ThreadId } from "@goat/contracts";
 import {
@@ -76,12 +77,15 @@ function isRecentNativeTouch(lastTouchEndAt: number, now = Date.now()): boolean 
   return lastTouchEndAt > 0 && now >= lastTouchEndAt && now - lastTouchEndAt <= TOUCH_RECENCY_MS;
 }
 
+// The secret lives only in this closure. The render bootstrap (host html_bootstrap.html), which runs
+// before any author script, takes it once through a non-writable hand-off and deletes the hand-off;
+// later callers get "". No window property ever holds the secret itself.
 function buildBridgeSecretPreloadScript(secret: string): string {
   const encodedSecret = JSON.stringify(secret)
     .replace(/</g, "\\u003c")
     .replace(/\u2028/g, "\\u2028")
     .replace(/\u2029/g, "\\u2029");
-  return `(function(){window.__GOAT_BRIDGE_SECRET__=${encodedSecret};})();true;`;
+  return `(function(){"use strict";var secret=${encodedSecret};var taken=false;try{Object.defineProperty(window,"__goatTakeBridgeSecret",{value:function(){if(taken)return "";taken=true;var value=secret;secret="";return value;},writable:false,enumerable:false,configurable:true});}catch(_){}})();true;`;
 }
 
 type Overflow = { readonly x: boolean; readonly y: boolean };
@@ -128,11 +132,19 @@ export function HtmlRenderWebView(props: {
   const crashes = useRef(0);
   const lastTouchEndAt = useRef(0);
   const shownTheme = useRef<typeof theme | null>(null);
+  const cancelRevealRef = useRef<(() => void) | null>(null);
   const source = useMemo(() => ({ uri: props.uri }), [props.uri]);
   const bridgeSecretPreloadScript = useMemo(
     () => buildBridgeSecretPreloadScript(bridgeSecret),
     [bridgeSecret],
   );
+
+  useEffect(() => {
+    return () => {
+      cancelRevealRef.current?.();
+      cancelRevealRef.current = null;
+    };
+  }, []);
 
   useEffect(() => {
     if (shownTheme.current === null || shownTheme.current === theme) return;
@@ -147,6 +159,8 @@ export function HtmlRenderWebView(props: {
       return;
     }
     shownTheme.current = null;
+    cancelRevealRef.current?.();
+    cancelRevealRef.current = null;
     setLoaded(false);
     setOverflow(NO_OVERFLOW);
     setGeneration((value) => value + 1);
@@ -172,6 +186,12 @@ export function HtmlRenderWebView(props: {
         key={generation}
         ref={webView}
         source={source}
+        incognito
+        thirdPartyCookiesEnabled={false}
+        sharedCookiesEnabled={false}
+        geolocationEnabled={false}
+        mediaCapturePermissionGrantType="deny"
+        allowsBackForwardNavigationGestures={false}
         allowFileAccess={false}
         allowFileAccessFromFileURLs={false}
         allowUniversalAccessFromFileURLs={false}
@@ -179,7 +199,7 @@ export function HtmlRenderWebView(props: {
         javaScriptCanOpenWindowsAutomatically={false}
         setSupportMultipleWindows={true}
         accessibilityLabel={props.title}
-        style={{ flex: 1, backgroundColor: "transparent" }}
+        style={{ flex: 1, backgroundColor: "transparent", opacity: loaded ? 1 : 0 }}
         allowsInlineMediaPlayback
         contentInsetAdjustmentBehavior={props.nested ? "never" : "automatic"}
         bounces={!props.nested}
@@ -199,9 +219,13 @@ export function HtmlRenderWebView(props: {
           if (typeof url === "string" && /^https?:\/\//i.test(url)) void openLink(url);
         }}
         onLoadEnd={() => {
-          setLoaded(true);
           shownTheme.current = theme;
           postTheme(webView.current, theme);
+          cancelRevealRef.current?.();
+          cancelRevealRef.current = scheduleDoubleRafReveal(() => {
+            cancelRevealRef.current = null;
+            setLoaded(true);
+          });
         }}
         onError={props.onLoadError}
         onHttpError={props.onLoadError}

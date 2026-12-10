@@ -1,5 +1,14 @@
 use super::{DynamicSecretRedactor, DynamicSecrets, merge};
 use serde_json::json;
+#[test]
+fn short_sensitive_values_redact_without_shredding_words() {
+    let r = DynamicSecretRedactor::new(&snap(&["x", "ab", "abc", "abcdefgh", "no"], &[])).unwrap();
+    assert_eq!(
+        r.redact_text("x ab abc abcdefgh no about"),
+        "[REDACTED] [REDACTED] [REDACTED] [REDACTED] [REDACTED] about"
+    );
+    assert!(DynamicSecretRedactor::new(&snap(&[" ", "  "], &[])).is_none());
+}
 fn snap(values: &[&str], cookies: &[(&str, &str)]) -> DynamicSecrets {
     DynamicSecrets {
         sensitive_values: values.iter().map(|s| (*s).into()).collect(),
@@ -36,7 +45,7 @@ fn cookie_preferences_and_secret_names() {
         r.redact_text("midnight token=abc xabc longvalue"),
         "midnight [REDACTED] xabc [REDACTED]"
     );
-    assert!(DynamicSecretRedactor::new(&snap(&["yes", "no", "on", "false"], &[])).is_none());
+    assert!(DynamicSecretRedactor::new(&snap(&[], &[("token", "no")])).is_none());
 }
 #[test]
 fn structured_values_and_collisions() {

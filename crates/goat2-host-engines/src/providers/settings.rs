@@ -23,6 +23,9 @@ pub const AUTH_METHOD: &str = "authMethod";
 pub const API_KEY: &str = "apiKey";
 pub const GCP_PROJECT: &str = "gcpProject";
 pub const GCP_LOCATION: &str = "gcpLocation";
+/// Default Antigravity instance preference (`"true"` = share system `agy` CLI login, `"false"` =
+/// keep credentials isolated inside GOAT's provider profile).
+pub const USE_SYSTEM_LOGIN: &str = "useSystemLogin";
 // ACP Registry and local ACP settings (v1 AcpRegistrySettings).
 pub const SOURCE: &str = "source";
 pub const COMMAND_PATH: &str = "commandPath";
@@ -48,6 +51,18 @@ pub const GROK_OCX_PASSTHROUGH: &str = "grokOcxPassthrough";
 pub const SECRET_CONFIG_PREFIX: &str = "__config__:";
 /// Environment variables per instance.
 const MAX_VARIABLES: usize = 32;
+
+/// Whether a provider config patch touches an Antigravity authentication key (mode, storage, or
+/// credentials), requiring live Antigravity sessions to recycle onto the updated configuration.
+pub fn is_antigravity_auth_patch(driver: &str, patch: &ProviderConfigPatch) -> bool {
+    driver == "antigravity"
+        && patch.0.keys().any(|k| {
+            matches!(
+                k.as_str(),
+                AUTH_METHOD | USE_SYSTEM_LOGIN | API_KEY | GCP_PROJECT | GCP_LOCATION
+            )
+        })
+}
 
 /// Config keys whose values are write-only secrets stored in `provider-secrets.json` (0600)
 /// rather than `provider-instances.json`, and always digested in command dedupe caches
@@ -91,6 +106,7 @@ fn allowed_keys(driver: &str) -> &'static [&'static str] {
             API_KEY,
             GCP_PROJECT,
             GCP_LOCATION,
+            USE_SYSTEM_LOGIN,
             CODE_MODE,
         ],
         "grok" => &[
@@ -173,6 +189,11 @@ pub fn apply_config(
                 "config key {key} is only for an added instance: the default instance uses the provider's own home"
             ));
         }
+        if key == USE_SYSTEM_LOGIN && !default_instance {
+            return Err(format!(
+                "config key {key} is only for the default antigravity instance: added instances keep isolated profiles"
+            ));
+        }
     }
     Ok(next)
 }
@@ -217,6 +238,15 @@ fn validate_value(driver: &str, key: &str, value: &str) -> Result<String, String
                 return Err(format!("config key {key}: must be a single line"));
             }
             Ok(value.to_owned())
+        }
+        ("antigravity", USE_SYSTEM_LOGIN) => {
+            if value.eq_ignore_ascii_case("true") {
+                Ok("true".to_owned())
+            } else if value.eq_ignore_ascii_case("false") {
+                Ok("false".to_owned())
+            } else {
+                Err(format!("config key {key}: must be true or false"))
+            }
         }
         ("acpRegistry", SOURCE) => match value {
             "registry" | "local" => Ok(value.to_owned()),
@@ -1088,6 +1118,38 @@ mod tests {
             assert!(err.contains(CODE_MODE), "{err}");
             assert!(!err.contains("secret-bad-mode"), "{err}");
         }
+    }
+
+    #[test]
+    fn antigravity_use_system_login_validates_and_rejects_added_instances() {
+        let patch = |val: Option<&str>| {
+            ProviderConfigPatch(BTreeMap::from([(
+                USE_SYSTEM_LOGIN.to_owned(),
+                val.map(str::to_owned),
+            )]))
+        };
+        let on = apply_config("antigravity", true, &BTreeMap::new(), &patch(Some("TRUE"))).unwrap();
+        assert_eq!(on.get(USE_SYSTEM_LOGIN).map(String::as_str), Some("true"));
+
+        let off = apply_config("antigravity", true, &on, &patch(Some("False"))).unwrap();
+        assert_eq!(off.get(USE_SYSTEM_LOGIN).map(String::as_str), Some("false"));
+
+        let cleared = apply_config("antigravity", true, &off, &patch(None)).unwrap();
+        assert!(!cleared.contains_key(USE_SYSTEM_LOGIN));
+
+        let bad = apply_config(
+            "antigravity",
+            true,
+            &BTreeMap::new(),
+            &patch(Some("secret-bad-bool")),
+        )
+        .unwrap_err();
+        assert!(bad.contains(USE_SYSTEM_LOGIN), "{bad}");
+        assert!(!bad.contains("secret-bad-bool"), "{bad}");
+
+        let added_err =
+            apply_config("antigravity", false, &BTreeMap::new(), &patch(Some("true"))).unwrap_err();
+        assert!(added_err.contains(USE_SYSTEM_LOGIN), "{added_err}");
     }
 }
 
