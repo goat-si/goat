@@ -1,0 +1,190 @@
+//! The real `goat2-pen` child process and its spawner.
+
+use super::*;
+
+/// Spawns a real child process via `tokio::process::Command`.
+#[derive(Debug, Clone)]
+pub struct RealProcessSpawner {
+    pen_subcommand: bool,
+}
+
+impl RealProcessSpawner {
+    /// Production spawner invoking `<binary> up <PEN_UP_ARGS...> <extra_args...>`.
+    pub fn pen() -> Self {
+        Self {
+            pen_subcommand: true,
+        }
+    }
+
+    /// Raw spawner invoking `<binary> <extra_args...>` directly (useful for testing with a fake child).
+    pub fn raw() -> Self {
+        Self {
+            pen_subcommand: false,
+        }
+    }
+}
+
+impl Default for RealProcessSpawner {
+    fn default() -> Self {
+        Self::pen()
+    }
+}
+
+impl ProcessSpawner for RealProcessSpawner {
+    fn spawn(&self, config: &SupervisorConfig) -> Result<Box<dyn PenProcess>, String> {
+        use goat2_engine_api::spawn_guard::NoConsoleWindow;
+        let mut cmd = tokio::process::Command::new(&config.binary);
+        cmd.no_console_window();
+        if self.pen_subcommand {
+            cmd.args(["up", "--foreground", "--service", "--zero-relay-anonymous"]);
+            // Seeds a relay-less node with the channel's relays (P0 2026-12-09); an env var so older binaries start.
+            cmd.env(config.channel.default_relays_env(), "1");
+        }
+        cmd.args(&config.extra_args)
+            .envs(
+                config
+                    .extra_env
+                    .iter()
+                    .map(|(k, v)| (k.as_str(), v.as_str())),
+            )
+            .env(config.channel.home_env(), &config.pen_home)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
+        let mut child = goat2_engine_api::spawn_guard::OwnedChild::spawn(&mut cmd)
+            .map_err(|err| format!("failed to spawn {}: {err}", config.binary.display()))?;
+        let stderr_buf = Arc::new(std::sync::Mutex::new(VecDeque::with_capacity(
+            MAX_STDERR_TAIL_BYTES,
+        )));
+        let stderr_task = spawn_stderr_drain(child.stderr.take(), Arc::clone(&stderr_buf));
+        Ok(Box::new(RealPenProcess {
+            child,
+            #[cfg(unix)]
+            graceful_stop_timeout: config.graceful_stop_timeout,
+            stderr_buf,
+            stderr_task,
+            last_stderr_tail: None,
+        }))
+    }
+}
+
+pub(super) fn spawn_stderr_drain(
+    stderr: Option<tokio::process::ChildStderr>,
+    buf: Arc<std::sync::Mutex<VecDeque<u8>>>,
+) -> Option<tokio::task::JoinHandle<()>> {
+    let mut stderr = stderr?;
+    Some(tokio::spawn(async move {
+        use tokio::io::AsyncReadExt as _;
+        let mut chunk = [0u8; 1024];
+        loop {
+            match stderr.read(&mut chunk).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    let mut tail = buf.lock().unwrap_or_else(|e| e.into_inner());
+                    for &b in &chunk[..n] {
+                        if tail.len() == MAX_STDERR_TAIL_BYTES {
+                            tail.pop_front();
+                        }
+                        tail.push_back(b);
+                    }
+                }
+            }
+        }
+    }))
+}
+
+pub(super) struct RealPenProcess {
+    child: goat2_engine_api::spawn_guard::OwnedChild,
+    #[cfg(unix)]
+    graceful_stop_timeout: Duration,
+    stderr_buf: Arc<std::sync::Mutex<VecDeque<u8>>>,
+    stderr_task: Option<tokio::task::JoinHandle<()>>,
+    last_stderr_tail: Option<String>,
+}
+
+impl RealPenProcess {
+    pub(super) async fn drain_stderr_bounded(&mut self, timeout: Duration) -> Option<String> {
+        if let Some(mut handle) = self.stderr_task.take()
+            && tokio::time::timeout(timeout, &mut handle).await.is_err()
+        {
+            handle.abort();
+        }
+        let tail = {
+            let buf = self.stderr_buf.lock().unwrap_or_else(|e| e.into_inner());
+            let bytes: Vec<u8> = buf.iter().copied().collect();
+            String::from_utf8_lossy(&bytes).trim().to_owned()
+        };
+        if tail.is_empty() { None } else { Some(tail) }
+    }
+}
+
+impl PenProcess for RealPenProcess {
+    fn pid(&self) -> Option<u32> {
+        self.child.id()
+    }
+
+    fn wait(&mut self) -> Pin<Box<dyn Future<Output = PenExitInfo> + Send + '_>> {
+        Box::pin(async move {
+            match self.child.wait().await {
+                Ok(status) => {
+                    let stderr_tail = self.drain_stderr_bounded(Duration::from_millis(500)).await;
+                    let code = status.code();
+                    let reason = if status.success() {
+                        "exited cleanly".to_owned()
+                    } else if let Some(c) = code {
+                        format!("exited with code {c}")
+                    } else {
+                        "terminated by signal".to_owned()
+                    };
+                    PenExitInfo {
+                        code,
+                        reason,
+                        stderr_tail,
+                    }
+                }
+                Err(err) => {
+                    let stderr_tail = self.drain_stderr_bounded(Duration::from_millis(500)).await;
+                    PenExitInfo {
+                        code: None,
+                        reason: format!("wait error: {err}"),
+                        stderr_tail,
+                    }
+                }
+            }
+        })
+    }
+
+    fn probe_health(&mut self) -> Pin<Box<dyn Future<Output = bool> + Send + '_>> {
+        Box::pin(async move { matches!(self.child.try_wait(), Ok(None)) })
+    }
+
+    fn terminate(&mut self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        Box::pin(async move {
+            #[cfg(unix)]
+            if let Some(pid) = self.child.id()
+                && pid > 0
+                && pid <= i32::MAX as u32
+            {
+                // SAFETY: sending SIGTERM to the child PID owned by this process.
+                unsafe {
+                    libc::kill(pid as libc::pid_t, libc::SIGTERM);
+                }
+                if tokio::time::timeout(self.graceful_stop_timeout, self.child.wait())
+                    .await
+                    .is_ok()
+                {
+                    self.last_stderr_tail =
+                        self.drain_stderr_bounded(Duration::from_millis(50)).await;
+                    return;
+                }
+            }
+            let _ = self.child.start_kill();
+            let _ = self.child.wait().await;
+            self.last_stderr_tail = self.drain_stderr_bounded(Duration::from_millis(50)).await;
+        })
+    }
+
+    fn stderr_tail(&mut self) -> Option<String> {
+        self.last_stderr_tail.take()
+    }
+}
