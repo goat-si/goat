@@ -298,10 +298,6 @@ export function spacesStore(): SpacesStore {
   return browserStore;
 }
 
-export function __resetSpacesStoreForTests(store: SpacesStore | null = null): void {
-  browserStore = store;
-}
-
 export function useSpaces(store: SpacesStore = spacesStore()): SpacesSnapshot {
   return useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
 }

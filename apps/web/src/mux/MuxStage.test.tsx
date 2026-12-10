@@ -10,7 +10,7 @@ vi.mock("@v1/surfaces", () => ({
 }));
 
 import { MuxStage } from "./MuxStage.tsx";
-import { __resetMuxDragForTests, beginMuxDrag } from "./muxDrag.ts";
+import { beginMuxDrag } from "./muxDrag.ts";
 import { activeSpace, paneForEntity, spacePanes, type MuxEntity, type MuxSpace } from "./spaces.ts";
 import { createSpacesStore, type SpacesStore } from "./spacesStore.ts";
 
@@ -67,7 +67,8 @@ function pane(id: string): HTMLElement {
 beforeEach(() => {
   mounts.clear();
   inserted = [];
-  __resetMuxDragForTests();
+  // End any drag a failed test left in flight.
+  document.dispatchEvent(new MouseEvent("pointercancel"));
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);

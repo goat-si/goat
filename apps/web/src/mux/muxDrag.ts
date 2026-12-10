@@ -84,9 +84,3 @@ export function beginMuxDrag(start: PointerStart, payload: MuxDragPayload, targe
   target.addEventListener("keydown", key as EventListener);
 }
 
-/** Test seam: drop any drag in flight. */
-export function __resetMuxDragForTests(): void {
-  current = null;
-  dropHandler = null;
-}
-
