@@ -158,4 +158,4 @@ apps/web/src/hooks/useIncrementalTimelineEntries.ts
 adapted:apps/web/src/sessionRevert.ts dbca92a31abcccc2f7d9d75122f7fa5e99da8fa0b85dcb24583b89aa36c54ea1  # GOAT 2: revert mapping skips unresolved summaries (checkpointTurnCount -1); type narrowed for optional stats
 adapted:apps/web/src/types.ts f1ea2184dbc241867f5e75c2227ad6a40a8368dd7bcc76f83dc52b9e3d6f2c66  # GOAT 2: TurnDiffFileChange/turn totals additions and deletions optional so unknown stats stay unknown, plus optional TurnDiffSummary.reverted
 
-adapted:packages/client-runtime/src/work-log/presentation.ts 44f7dbd35bd03197203ccaa7b076d76c28c5930f68e6e7818dc25d3375a4cd47  # UX2 localizes work summaries via a web callback
+adapted:packages/client-runtime/src/work-log/presentation.ts eeb687b5496ea825f45f6a724f65e940d9f8362d916a8a3aa4617063d7374d1e  # UX2 localizes work summaries via a web callback; Cut 3A: pure label helpers from @goat2/client/work-log
