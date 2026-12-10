@@ -20,7 +20,8 @@ which needs no approval and never signs a published release.
 ## What is signed
 
 Only files built from this repository's source code by its GitHub Actions release workflow
-(`.github/workflows/goat2-release.yml`) are submitted for signing. SignPath's GitHub Actions connector traces every
+(`.github/workflows/goat2-windows-release.yml`, a run in which every job runs on a GitHub-hosted runner, started by
+the release workflow `.github/workflows/goat2-release.yml`) are submitted for signing. SignPath's GitHub Actions connector traces every
 signing request back to that workflow run and its commit; nothing built on a personal machine is submitted. The
 signed files are:
 

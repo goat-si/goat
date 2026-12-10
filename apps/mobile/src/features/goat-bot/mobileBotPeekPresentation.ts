@@ -1,4 +1,4 @@
-import { commandDisplayText } from "@goat/client-runtime/work-log/command-label";
+import { commandDisplayText } from "@goat2/client/work-log";
 import type {
   OrchestrationV2ProjectedTurnItem,
   OrchestrationV2TurnItem,
