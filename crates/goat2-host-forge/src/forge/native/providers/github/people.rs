@@ -1,24 +1,49 @@
-//! `pr.assignee_candidates`, `pr.set_assignees`, `pr.milestone_candidates`, `pr.set_milestone`, and the assignee/milestone reads and permissions `pr.detail` and `pr.capabilities` use (`github-assignees.ts`, `github-milestone.ts`).
-//!
-//! Owner: GitHub lane worker W7. Scaffold: every handler answers `Unavailable` until ported.
-
-use serde_json::Value;
+//! Assignee and milestone operations, ported from the GitHub forge helper.
 
 use super::transport::Ctx;
 use crate::forge::ForgeError;
+use serde_json::Value;
 
-pub(crate) async fn rpc_assignee_candidates(_cx: &Ctx, _params: &Value) -> Result<Value, ForgeError> {
-    Err(ForgeError::Unavailable)
+#[path = "people_assignee.rs"]
+mod assignee;
+#[path = "people_milestone.rs"]
+mod milestone;
+#[cfg(test)]
+#[path = "people_tests.rs"]
+mod tests;
+
+pub(crate) async fn rpc_assignee_candidates(cx: &Ctx, params: &Value) -> Result<Value, ForgeError> {
+    assignee::candidates(cx, params).await
+}
+pub(crate) async fn rpc_set_assignees(cx: &Ctx, params: &Value) -> Result<Value, ForgeError> {
+    assignee::set(cx, params).await
+}
+pub(crate) async fn rpc_milestone_candidates(
+    cx: &Ctx,
+    params: &Value,
+) -> Result<Value, ForgeError> {
+    milestone::candidates(cx, params).await
+}
+pub(crate) async fn rpc_set_milestone(cx: &Ctx, params: &Value) -> Result<Value, ForgeError> {
+    milestone::set(cx, params).await
 }
 
-pub(crate) async fn rpc_set_assignees(_cx: &Ctx, _params: &Value) -> Result<Value, ForgeError> {
-    Err(ForgeError::Unavailable)
+/// Complete current assignees; fails closed if GitHub truncates the connection.
+pub(crate) async fn read_assignees(cx: &Ctx, params: &Value) -> Result<Value, ForgeError> {
+    assignee::read(cx, params).await
 }
-
-pub(crate) async fn rpc_milestone_candidates(_cx: &Ctx, _params: &Value) -> Result<Value, ForgeError> {
-    Err(ForgeError::Unavailable)
+/// The current viewer's permission to edit assignees.
+pub(crate) async fn read_assignee_permission(cx: &Ctx, params: &Value) -> Result<bool, ForgeError> {
+    assignee::permission(cx, params, false).await
 }
-
-pub(crate) async fn rpc_set_milestone(_cx: &Ctx, _params: &Value) -> Result<Value, ForgeError> {
-    Err(ForgeError::Unavailable)
+/// Current milestone, checked against the canonical issue URL.
+pub(crate) async fn read_milestone(cx: &Ctx, params: &Value) -> Result<Value, ForgeError> {
+    milestone::read(cx, params).await
+}
+/// The current viewer's permission to edit milestones.
+pub(crate) async fn read_milestone_permission(
+    cx: &Ctx,
+    params: &Value,
+) -> Result<bool, ForgeError> {
+    assignee::permission(cx, params, true).await
 }

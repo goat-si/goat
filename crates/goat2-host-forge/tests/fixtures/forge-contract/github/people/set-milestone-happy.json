@@ -1,0 +1,102 @@
+{
+  "name": "pr.set_milestone happy",
+  "provider": "github",
+  "rpc": {
+    "method": "pr.set_milestone",
+    "params": {
+      "cwd": "/synthetic",
+      "host": "github.com",
+      "repository": "acme/web",
+      "number": 7,
+      "milestone": 2
+    },
+    "result": {}
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "POST",
+        "path": "/graphql",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "application/graphql-response+json, application/json",
+          "x-github-api-version": "2022-11-28",
+          "content-type": "application/json"
+        },
+        "json": {
+          "query": "query AssigneePermission($owner:String!$name:String!){goatRateLimit:rateLimit{cost} repository(owner:$owner name:$name){viewerPermission}}",
+          "operationName": "AssigneePermission",
+          "variables": {
+            "owner": "acme",
+            "name": "web"
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "data": {
+            "repository": {
+              "viewerPermission": "WRITE"
+            }
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/repos/acme/web/milestones/2",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "application/vnd.github+json",
+          "x-github-api-version": "2022-11-28"
+        },
+        "absentHeaders": [
+          "if-none-match"
+        ]
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "number": 2,
+          "title": "Release",
+          "description": null,
+          "due_on": null,
+          "state": "open",
+          "url": "{{origin}}/repos/acme/web/milestones/2"
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "PATCH",
+        "path": "/repos/acme/web/issues/7",
+        "headers": {
+          "authorization": "Bearer {{token}}",
+          "accept": "application/vnd.github+json",
+          "x-github-api-version": "2022-11-28",
+          "content-type": "application/json"
+        },
+        "json": {
+          "milestone": 2
+        }
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "number": 7,
+          "url": "{{origin}}/repos/acme/web/issues/7",
+          "milestone": {
+            "number": 2,
+            "title": "Release",
+            "description": null,
+            "due_on": null,
+            "state": "open",
+            "url": "{{origin}}/repos/acme/web/milestones/2"
+          }
+        }
+      }
+    }
+  ]
+}
