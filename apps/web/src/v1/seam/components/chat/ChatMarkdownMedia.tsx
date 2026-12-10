@@ -28,6 +28,8 @@ import { OpenMediaLink } from "../../../components/media/OpenMediaLink.tsx";
 import { cn } from "../../../lib/utils";
 import { useAssetUrlRefresh, useAssetUrlState } from "../../assets/assetUrls.ts";
 import { sanitizeMediaUrl } from "../../goat2/timeline/assetUrl.ts";
+import { MediaRevealFrame } from "../../goat2/motion/index.ts";
+import { observeVisibleAnimation } from "../../lib/visibleAnimation.ts";
 import type { ExpandedImageItem, ExpandedImagePreview } from "./ExpandedImagePreview.tsx";
 import { markdownImageGallery, markdownImageItems } from "./markdownImageGallery.ts";
 
@@ -88,7 +90,7 @@ const MEDIA_BOUNDS = cn("max-h-[30rem]", MEDIA_MAX_WIDTH);
 const MEDIA_FRAME = "rounded-lg border border-border/40";
 const MEDIA_CLASS = cn("inline-block! h-auto w-auto object-contain", MEDIA_BOUNDS, MEDIA_FRAME);
 const LOADING_FRAME_CLASS = cn(
-  "inline-flex! aspect-video w-full items-center justify-center overflow-hidden bg-muted/50 text-xs text-muted-foreground animate-pulse",
+  "inline-flex! aspect-video w-full items-center justify-center overflow-hidden bg-muted/50 text-xs text-muted-foreground",
   MEDIA_MAX_WIDTH,
   MEDIA_FRAME,
 );
@@ -141,25 +143,25 @@ function ChatMarkdownImageSlot(props: {
     if (!props.standalone) {
       return (
         <span
+          ref={observeVisibleAnimation}
           role="status"
           aria-label={t("chat.loadingImage")}
           data-markdown-media-state="loading"
           data-markdown-copy={props.copyMarkdown}
-          className="inline-block! h-4 w-16 align-middle rounded bg-muted/60 animate-pulse"
+          className="visible-animate-status-pulse inline-block! h-4 w-16 align-middle rounded bg-muted/60"
         />
       );
     }
     return (
-      <span
-        role="status"
-        aria-label={t("chat.loadingImage")}
+      <MediaRevealFrame
+        phase="loading"
+        aspectRatio={typeof props.style?.aspectRatio === "string" ? props.style.aspectRatio : "16:9"}
+        label={t("chat.loadingImage")}
         data-markdown-media-state="loading"
         data-markdown-copy={props.copyMarkdown}
         className={LOADING_FRAME_CLASS}
         style={props.style}
-      >
-        <span>{t("chat.loadingImage")}</span>
-      </span>
+      />
     );
   }
 
