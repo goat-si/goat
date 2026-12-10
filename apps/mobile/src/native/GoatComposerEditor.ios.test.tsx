@@ -611,9 +611,11 @@ it("keeps a keystroke when the box returns to the replaced text and React falls 
 function ObservedSentBox({
   sendRef,
   textRef,
+  keepsTyping = true,
 }: {
   readonly sendRef: { current: (() => void) | null };
   readonly textRef: { current: string };
+  readonly keepsTyping?: boolean;
 }) {
   const [box, setBox] = useState({ text: "", sent: 0 });
   sendRef.current = () => setBox((current) => ({ text: "", sent: current.sent + 1 }));
@@ -622,6 +624,7 @@ function ObservedSentBox({
     <ComposerEditor
       value={box.text}
       replaceRevision={box.sent}
+      replaceKeepsTyping={keepsTyping}
       onChangeText={(text) => setBox((current) => ({ ...current, text }))}
       onSelectionChange={() => {}}
     />
@@ -678,6 +681,32 @@ it("keeps a word typed after Send that React never saw, and drops the sent text"
     await act(async () => native.onChange?.({ nativeEvent: inFlight }));
     expect(native.value).toBe(" 다음");
     expect(textRef.current).toBe(" 다음");
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+it("hands the box to another owner without the old owner's unreported typing", async () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  native.value = "";
+  native.selection = { start: 0, end: 0 };
+  native.eventCount = 0;
+  native.replaceRevision = 0;
+  native.tokensJson = "[]";
+  native.writes = [];
+  const sendRef = { current: null as (() => void) | null };
+  const textRef = { current: "" };
+  const root = createRoot(document.createElement("div"));
+  await act(async () =>
+    root.render(<ObservedSentBox sendRef={sendRef} textRef={textRef} keepsTyping={false} />),
+  );
+  try {
+    await act(async () => native.onChange?.({ nativeEvent: nativeEdit("scout draft", 11) }));
+    const inFlight = nativeEdit("scout draft more", 16);
+    // Switching bot replaces the box outright.
+    await act(async () => sendRef.current?.());
+    await act(async () => native.onChange?.({ nativeEvent: inFlight }));
+    expect(native.value).toBe("");
+    expect(textRef.current).toBe("");
   } finally {
     await act(async () => root.unmount());
   }

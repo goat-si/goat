@@ -102,5 +102,18 @@ as a new event (iOS `typingAfter`, Android `typingAfterReplaceBase`). A box that
 with the base is not an append, so the clear wins. Proof: `main.swift` "Typing after Send kept over
 the clear" and `GoatComposerEditor.ios.test.tsx` "keeps a word typed after Send", both RED before.
 
+Round 2 (final): REQUEST_CHANGES, two P1s.
+
+- Owner reset carried old typing (introduced by the round 1 fix): `useGoatBotDraftOwner` resets the box
+  through the same replacement as Send, so a suffix typed for the old bot, task or destination would
+  move into the new owner's draft. Fixed: `ComposerEditorProps.replaceKeepsTyping`; only Send and
+  answer (`GoatBotComposerPane` `clearSent`) set it, and JS sends `replaceBase` only then. Proof:
+  `GoatComposerEditor.ios.test.tsx` "hands the box to another owner without the old owner's unreported
+  typing"; `GoatBotScreen.composer.test.tsx` checks Send marks it.
+- Not fixed, recorded as a limit: a keystroke made after Send that changes the sent text instead of
+  appending to it (an IME turning the last syllable 가 into 각 before the clear lands) is not an
+  append, so the clear wins and it is lost with the sent text. Keeping it needs a native-side send
+  boundary (native capturing its own text at the Send tap); left for a follow-up.
+
 NOT RUN: Android Robolectric unit tests (no Gradle Android project in this worktree); device and
 Simulator run of the bot chat.

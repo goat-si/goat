@@ -396,6 +396,7 @@ vi.mock("../../native/GoatComposerEditor", async () => {
           }
           data-style={JSON.stringify(props.textStyle)}
           data-replace-revision={props.replaceRevision}
+          data-replace-keeps-typing={String(props.replaceKeepsTyping === true)}
           value={props.value}
           readOnly={props.readOnly === true || props.editable === false}
           onChange={(event) => props.onChangeText(event.currentTarget.value)}

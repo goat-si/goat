@@ -51,6 +51,13 @@ export interface ComposerEditorProps {
    * instead of treating it as a stale render.
    */
   readonly replaceRevision?: number;
+  /**
+   * With a new `replaceRevision`: the replacement keeps typing the native box appended after the
+   * text it last reported (keystrokes made after Send, before the clear reached native). Set it
+   * only for Send clearing the box; a replacement that hands the box to another owner (switching
+   * bot, task or destination) must not carry the old owner's typing.
+   */
+  readonly replaceKeepsTyping?: boolean;
   readonly placeholder?: string;
   readonly autoFocus?: boolean;
   readonly editable?: boolean;

@@ -124,6 +124,8 @@ it("tells the editor each Send replaced the box, so a clear wins over keystrokes
     expect(chat.box()?.value).toBe("");
     const firstSend = revision();
     expect(firstSend).not.toBe(typed);
+    // Send keeps typing made after it that the editor has not reported yet.
+    expect(chat.box()?.getAttribute("data-replace-keeps-typing")).toBe("true");
     // The same text sent again is a new replacement too: the box was empty before both sends.
     await typeInto(chat.view.container, "네");
     expect(revision()).toBe(firstSend);

@@ -51,6 +51,8 @@ export function GoatBotComposer(props: {
   readonly text: string;
   /** Bumped each time the owner replaces `text` itself (Send, a drafted request). */
   readonly replaceRevision?: number | undefined;
+  /** The last replacement was Send clearing the box: native keeps typing made after it. */
+  readonly replaceKeepsTyping?: boolean | undefined;
   readonly onChangeText: (text: string) => void;
   /** The chat takes messages now; otherwise the box is read-only and Send is off. */
   readonly editable: boolean;
@@ -262,6 +264,7 @@ export function GoatBotComposer(props: {
                 multiline
                 value={props.text}
                 replaceRevision={props.replaceRevision}
+                replaceKeepsTyping={props.replaceKeepsTyping}
                 placeholder={gt("Message {title}", { title: props.title })}
                 editable={props.editable}
                 // Dictation locks typing but keeps focus and the keyboard, as in ThreadComposer.
