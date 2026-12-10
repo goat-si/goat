@@ -3226,8 +3226,12 @@ fn image_attachment(id: &str) -> goat2_contracts::ChatAttachment {
 
 #[tokio::test]
 async fn structured_compact_is_sent_as_a_normal_prompt_with_image_and_context() {
-    let dir = std::path::PathBuf::from(std::env::var_os("HOME").unwrap())
-        .join(".cache/goat2/scratch/pc_1535/codex-structured");
+    let dir = std::path::PathBuf::from(
+        std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .unwrap(),
+    )
+    .join(".cache/goat2/scratch/pc_1535/codex-structured");
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("a.png");
     std::fs::write(&file, b"foo").unwrap();
