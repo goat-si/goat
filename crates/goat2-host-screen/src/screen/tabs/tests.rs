@@ -223,6 +223,7 @@ async fn a_cell_drives_a_desktop_tab_and_an_app_through_the_relay() {
 }
 
 /// Golden single-cell E2E test: openTab -> observe -> typeText -> pressKey("Enter") -> waitFor -> screenshot()
+/// (a no-arg screenshot is one screenshot call, no observe before it)
 /// through Supervisor + TabRelay + FakeDesktop, asserting exact op sequence, confirmed receipts/verdicts,
 /// and decoded PNG AppImage matching the returned imageRef.
 #[tokio::test]
@@ -342,7 +343,6 @@ async fn golden_single_cell_e2e_open_observe_type_press_wait_screenshot() {
             "type_text",
             "press_key",
             "wait_for",
-            "observe",
             "screenshot"
         ]
     );
@@ -6343,6 +6343,9 @@ async fn tab_emulate_is_reset_when_the_cell_is_stopped() {
 
 #[path = "leapfrog_tests.rs"]
 mod leapfrog;
+
+#[path = "lean_wait_tests.rs"]
+mod lean_wait;
 
 // ---- Track 6A-2: blocked browser hosts at the tab dispatcher ----
 
