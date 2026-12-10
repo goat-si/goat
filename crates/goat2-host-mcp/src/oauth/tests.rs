@@ -834,11 +834,12 @@ fn no_token_code_or_state_reaches_the_logs() {
                 .split_once("::")
                 .map_or(module_path!(), |(_, rest)| rest)
         );
-        let out = std::process::Command::new(std::env::current_exe().unwrap())
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child
             .args(["--exact", &name, "--test-threads=1", "--nocapture"])
-            .env(LOG_CAPTURE_CHILD, "1")
-            .output()
-            .unwrap();
+            .env(LOG_CAPTURE_CHILD, "1");
+        goat2_engine_api::process::scrub_host_runtime_env(&mut child);
+        let out = child.output().unwrap();
         let stdout = String::from_utf8_lossy(&out.stdout);
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(
