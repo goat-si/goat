@@ -31,6 +31,8 @@ pub(super) mod admission;
 pub(super) mod backend;
 pub(super) mod checkout;
 pub(super) mod contents;
+#[cfg(test)]
+pub(crate) mod contract;
 pub(super) mod credential_guard;
 pub(super) mod diff;
 pub(super) mod diff_frame;

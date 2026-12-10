@@ -15,7 +15,9 @@ use super::{
     admission::{self, Scope},
     checkout, contents,
     credential_guard::contains_credential,
-    diff, list_scope::list_scope, mapping, timeline, write_rules, writes,
+    diff,
+    list_scope::list_scope,
+    mapping, timeline, write_rules, writes,
 };
 use crate::forge::{
     DispatchFence, ExecutionContext, ForgeBackendError, ForgeError, ForgeOperation, ForgeRead,
@@ -42,11 +44,7 @@ pub(crate) struct V1Backend<P> {
 
 /// The native backend for `provider`.
 pub(crate) fn backend<P: V1Provider>(provider: P, clock: Clock) -> Arc<dyn NativeForgeBackend> {
-    Arc::new(V1Backend {
-        provider: Arc::new(provider),
-        clock,
-        deadline: DEADLINE,
-    })
+    Arc::new(V1Backend::new(provider, clock))
 }
 
 /// How a provider failure reaches the host: the driver's own mapping for v1 failures.
@@ -107,6 +105,19 @@ pub(super) fn decode_summary(
 }
 
 impl<P: V1Provider> V1Backend<P> {
+    pub(crate) fn new(provider: P, clock: Clock) -> Self {
+        Self {
+            provider: Arc::new(provider),
+            clock,
+            deadline: DEADLINE,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn provider(&self) -> &P {
+        &self.provider
+    }
+
     fn boxed<T: Send + 'static>(
         &self,
         work: impl std::future::Future<Output = Result<T, ForgeError>> + Send + 'static,
@@ -231,9 +242,7 @@ impl<P: V1Provider> NativeForgeBackend for V1Backend<P> {
         };
         let read = tokio::time::timeout(self.deadline, self.provider.viewer(&call)).await;
         Some(match read {
-            Ok(Ok(account))
-                if !account.trim().is_empty() && !account.contains(token.expose()) =>
-            {
+            Ok(Ok(account)) if !account.trim().is_empty() && !account.contains(token.expose()) => {
                 Ok(account)
             }
             _ => Err(CredentialError::Unavailable),
@@ -398,9 +407,16 @@ impl<P: V1Provider> ScopedForgeBackend for V1Backend<P> {
         }
         let value = value.ok_or(ForgeError::Unavailable)?;
         let object = input.as_object().ok_or(ForgeError::BadRequest)?;
-        if ["cwd", "host", "repository", "number", "credential", "pauses"]
-            .iter()
-            .any(|key| object.contains_key(*key))
+        if [
+            "cwd",
+            "host",
+            "repository",
+            "number",
+            "credential",
+            "pauses",
+        ]
+        .iter()
+        .any(|key| object.contains_key(*key))
         {
             return Err(Box::new(ForgeError::BadRequest));
         }
@@ -418,7 +434,13 @@ impl<P: V1Provider> ScopedForgeBackend for V1Backend<P> {
             // server.ts:331-332: GitHub-only methods for any other credential provider.
             return Err(Box::new(ForgeError::Unavailable));
         }
-        let call = self.call(request, identity, Some(value), fence, ForgeError::Unavailable)?;
+        let call = self.call(
+            request,
+            identity,
+            Some(value),
+            fence,
+            ForgeError::Unavailable,
+        )?;
         let provider = self.provider.clone();
         let request = request.clone();
         let method = method.to_owned();
@@ -572,9 +594,7 @@ fn check_hunk_budget(activity: &Value) -> Result<(), ForgeError> {
             let bytes = serde_json::to_string(hunk)
                 .map_err(|_| ForgeError::Transport)?
                 .len();
-            used = used
-                .checked_add(bytes + 96)
-                .ok_or(ForgeError::Transport)?;
+            used = used.checked_add(bytes + 96).ok_or(ForgeError::Transport)?;
             if used > 128 * 1024 {
                 return Err(ForgeError::Transport);
             }
@@ -582,5 +602,3 @@ fn check_hunk_budget(activity: &Value) -> Result<(), ForgeError> {
     }
     Ok(())
 }
-
-
