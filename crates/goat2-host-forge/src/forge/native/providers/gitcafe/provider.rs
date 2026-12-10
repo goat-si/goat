@@ -236,6 +236,75 @@ mod tests {
     use crate::forge::native::providers::v1_bridge::Clock;
     use crate::forge::native::replay::{ContractFixture, Exchange, ReplayServer};
 
+    async fn recorded_action_or_failure(text: &str) {
+        use crate::forge::native::providers::v1_bridge::V1Error;
+        use crate::forge::native::replay::forge_error_code;
+        let fixture = ContractFixture::parse(text).unwrap();
+        let server = ReplayServer::start(fixture.exchanges, "test-token").await;
+        let pool = ClientPool::new(ForgeHttpConfig {
+            read_retries: 0,
+            system_proxy: false,
+            ..ForgeHttpConfig::default()
+        })
+        .with_transport(server.origin());
+        let provider = GitCafeProvider::with_request_id(
+            pool,
+            Arc::new(|| "40404040-4040-4040-8040-404040404040".into()),
+        );
+        let call = Call {
+            cwd: "/repo".into(),
+            host: "git.cafe".into(),
+            repository: "acme/web".into(),
+            origin: "https://git.cafe".into(),
+            token: SecretValue::new("test-token"),
+            identity: None,
+            fence: None,
+            clock: Clock::default(),
+        };
+        let p = fixture.rpc.params.as_object().unwrap();
+        if fixture.name.starts_with("pr-run-action-") {
+            provider.run_action(&call, 7, p).await.unwrap();
+            assert_eq!(fixture.rpc.result, Some(json!({})));
+        } else {
+            let error = if fixture.name == "pr-comment-500" {
+                provider
+                    .comment(&call, 7, p["body"].as_str().unwrap())
+                    .await
+                    .unwrap_err()
+            } else {
+                provider.summary(&call, 7).await.unwrap_err()
+            };
+            let error = match error {
+                V1Error::Provider(f) => provider.forge_error(f, false),
+                V1Error::Forge(e) => e,
+            };
+            assert_eq!(Some(forge_error_code(&error)), fixture.rpc.error.as_deref());
+        }
+        server.finish().unwrap();
+    }
+    macro_rules! action_fixture_test {
+        ($name:ident, $fixture:literal) => {
+            #[tokio::test]
+            async fn $name() {
+                recorded_action_or_failure(include_str!($fixture)).await;
+            }
+        };
+    }
+    action_fixture_test!(recorded_close, "fixtures/pr-run-action-close.json");
+    action_fixture_test!(recorded_draft, "fixtures/pr-run-action-draft.json");
+    action_fixture_test!(recorded_ready, "fixtures/pr-run-action-ready.json");
+    action_fixture_test!(recorded_reopen, "fixtures/pr-run-action-reopen.json");
+    action_fixture_test!(
+        recorded_restack,
+        "fixtures/pr-run-action-update-branch.json"
+    );
+    action_fixture_test!(recorded_unauthorized, "fixtures/pr-get-401.json");
+    action_fixture_test!(recorded_not_found, "fixtures/pr-get-404.json");
+    action_fixture_test!(recorded_rate_limit, "fixtures/pr-get-429.json");
+    action_fixture_test!(recorded_server_error, "fixtures/pr-get-500.json");
+    action_fixture_test!(recorded_malformed, "fixtures/pr-get-malformed.json");
+    action_fixture_test!(recorded_write_failure, "fixtures/pr-comment-500.json");
+
     async fn recorded_read(text: &str) {
         let fixture = ContractFixture::parse(text).unwrap();
         let server = ReplayServer::start(fixture.exchanges, "test-token").await;
@@ -289,6 +358,25 @@ mod tests {
                 )
                 .await
                 .unwrap(),
+            "pr-diff-file-contents-success" => {
+                provider
+                    .diff_file_paths(&call, 7, None, None)
+                    .await
+                    .unwrap();
+                provider
+                    .diff_file_contents(
+                        &call,
+                        &ContentsInput {
+                            number: 7,
+                            commit: None,
+                            change_type: "change".into(),
+                            old_path: "a.txt".into(),
+                            new_path: "a.txt".into(),
+                        },
+                    )
+                    .await
+                    .unwrap()
+            }
             "pr-label-candidates-empty" => provider.label_candidates(&call, 7).await.unwrap(),
             "pr-reviewer-candidates-empty" => {
                 provider.reviewer_candidates(&call, 7, None).await.unwrap()
@@ -311,6 +399,10 @@ mod tests {
     read_fixture_test!(recorded_summary, "fixtures/pr-get-success.json");
     read_fixture_test!(recorded_detail, "fixtures/pr-detail-success.json");
     read_fixture_test!(recorded_diff, "fixtures/pr-diff-empty.json");
+    read_fixture_test!(
+        recorded_diff_file_contents,
+        "fixtures/pr-diff-file-contents-success.json"
+    );
     read_fixture_test!(
         recorded_label_candidates,
         "fixtures/pr-label-candidates-empty.json"
