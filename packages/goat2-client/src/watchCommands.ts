@@ -110,6 +110,13 @@ export interface LiveViewTargetInput {
   readonly surface: PreviewFrameSurface;
   readonly tabId?: ScreenRelayTabId;
 }
+export interface LiveViewNavigateInput {
+  readonly threadId: ThreadId;
+  readonly machine?: MachineRef | null;
+  readonly tabId?: ScreenRelayTabId;
+  readonly url: string;
+  readonly openNewTab?: boolean;
+}
 
 const scopeFields = (scope: PanelScope): PanelScope => ({
   ...(scope.threadId !== undefined ? { threadId: scope.threadId } : {}),
@@ -280,6 +287,20 @@ export function liveViewControlBody<T extends "live_view_take_control" | "live_v
     surface: input.surface,
     ...(input.tabId !== undefined ? { tabId: input.tabId } : {}),
   } as BodyOf<T>;
+}
+/** live_view_navigate: open or navigate a remote/hosted browser tab from a live view. */
+export function liveViewNavigateBody(
+  target: ThreadTarget,
+  input: LiveViewNavigateInput,
+): BodyOf<"live_view_navigate"> {
+  return {
+    type: "live_view_navigate",
+    threadId: target.threadId,
+    ...(target.machine ? { machine: target.machine } : {}),
+    ...(input.tabId !== undefined ? { tabId: input.tabId } : {}),
+    url: input.url,
+    ...(input.openNewTab !== undefined ? { openNewTab: input.openNewTab } : {}),
+  };
 }
 /** live_view_input: one mouse/wheel/key/text/history/reload event (acknowledged by reqId, no clientRequestId). */
 export function liveViewInputFrame(

@@ -314,6 +314,12 @@ export interface AutomationPort extends AutomationInspectPort, AutomationWitness
     ref: AgentTabRef,
     event: import("./AutomationLiveControl.ts").LiveViewInputEventPayload,
   ): Promise<{ readonly editable?: boolean } | AutomationRefusal>;
+  /** Host-only paired-person live-view navigation (`human_navigate` op). */
+  humanNavigate?(
+    ref: AgentTabRef,
+    url: string,
+    options?: { readonly deadlineAt?: number },
+  ): Promise<{ readonly viewportWidth?: number; readonly viewportHeight?: number } | AutomationRefusal>;
   /** Lists this thread's open agent tabs with masked URLs and titles. */
   listTabs(): Promise<{ readonly tabs: ReadonlyArray<AgentTabSummary> } | AutomationRefusal>;
   /** Finds an open agent tab for this thread by tabId, url, mentionId, or identity (masked URL/title). */

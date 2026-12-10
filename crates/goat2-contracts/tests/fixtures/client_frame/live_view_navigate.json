@@ -1,0 +1,9 @@
+{
+  "clientRequestId": "cr-nav-1",
+  "openNewTab": false,
+  "reqId": "req-nav-1",
+  "tabId": "tab-7",
+  "threadId": "t-1",
+  "type": "live_view_navigate",
+  "url": "https://example.com"
+}

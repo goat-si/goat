@@ -1392,6 +1392,7 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                 | ClientFrame::PullRequestDiff { .. }
                                 | ClientFrame::PullRequestDiffFileContents { .. }
                                 | ClientFrame::PullRequestLinkedThreads { .. }
+                                | ClientFrame::LiveViewNavigate { .. }
                         )
                             && let Err(refusal) = crate::core::commands::require_local_thread_for_command(&*app.host, &frame) {
                             if matches!(frame, ClientFrame::WorkspaceReadFile { .. } | ClientFrame::WorkspaceAssetUrl { .. } | ClientFrame::WorkspaceGitStatus { .. } | ClientFrame::WorkspaceSearchEntries { .. } | ClientFrame::WorkspaceSearchContents { .. }) {
@@ -1989,6 +1990,48 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                     surface,
                                     tab_id,
                                     event,
+                                );
+                            }
+                            ClientFrame::LiveViewNavigate {
+                                req_id,
+                                client_request_id: _,
+                                thread_id,
+                                machine: _,
+                                tab_id,
+                                url,
+                                open_new_tab,
+                            } => {
+                                let ticket = if phone.is_some() {
+                                    match live_access::admit(
+                                        &*app.host,
+                                        goat2_contracts::PreviewFrameSurface::Browser,
+                                        goat2_contracts::LiveAccessMode::Control,
+                                    ) {
+                                        Ok(ticket) => ticket,
+                                        Err(denied) => {
+                                            send(
+                                                &tx,
+                                                HostFrame::command_err(
+                                                    req_id,
+                                                    live_access::denied_error(denied),
+                                                ),
+                                            );
+                                            continue;
+                                        }
+                                    }
+                                } else {
+                                    None
+                                };
+                                live_view_queue.spawn_navigate(
+                                    live_view_control::SpawnNavigateRequest {
+                                        req_id,
+                                        ticket,
+                                        conn_alive: conn_alive.clone(),
+                                        thread_id,
+                                        tab_id,
+                                        url,
+                                        open_new_tab: open_new_tab.unwrap_or(false),
+                                    },
                                 );
                             }
                             ClientFrame::QueryUsage { req_id, refresh } => {
