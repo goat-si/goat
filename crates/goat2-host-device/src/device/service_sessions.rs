@@ -497,7 +497,9 @@ impl DeviceService {
                 })
                 .cloned()
                 .ok_or_else(|| DeviceError::not_found(host, &booted_id))?;
-            if !device.physical {
+            // A simulator discovery lists stopped right after the boot was stopped by someone else
+            // (the refresh pruned its record); it is not recorded again.
+            if !device.physical && (device.platform == DevicePlatform::Android || device.booted) {
                 let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
                 let records = inner.state.booted_by.get_or_insert_with(Vec::new);
                 records.retain(|r| !(r.host_id == host && r.device_id == booted_id));

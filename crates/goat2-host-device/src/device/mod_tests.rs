@@ -1759,3 +1759,99 @@ async fn simulator_ownership_failed_boot_leaves_no_record() {
     assert!(fake.hub().log().shutdowns.is_empty());
     svc.shutdown_all().await;
 }
+
+/// Ownership is not settled while a boot is in flight: a simulator that is listed running while
+/// GOAT's boot is still pending (the person booted it) is refused to an OwnedOnly shutdown.
+#[tokio::test]
+async fn simulator_ownership_is_not_claimed_while_the_boot_is_in_flight() {
+    use super::test_support::{FakeDeviceHost, FakeHubDevice, enable_device_support};
+    const ID: &str = "0A7ED22A-DD38-470E-8CAC-A0F706BDA4FB";
+    let fake = FakeDeviceHost::new(vec![FakeHubDevice::ios(ID, "iPhone 17").booted()]);
+    let tmp = tempfile::tempdir().unwrap();
+    let svc = DeviceService::with_host(tmp.path().to_path_buf(), "tok".into(), fake.clone());
+    enable_device_support(&svc, true).await;
+    svc.list(false, None).await.unwrap();
+    let mut device = svc
+        .state()
+        .await
+        .devices
+        .into_iter()
+        .find(|d| d.id == ID)
+        .unwrap();
+    device.booted = false;
+    svc.set_booting_device(
+        LOCAL_DEVICE_HOST_ID,
+        ID,
+        Some(BootingDevice {
+            device,
+            thread_id: "t".into(),
+        }),
+    );
+    assert!(
+        svc.state()
+            .await
+            .booted_by
+            .unwrap_or_default()
+            .iter()
+            .any(|r| r.device_id == ID),
+        "the in-flight boot is shown as GOAT's"
+    );
+    let err = svc.shutdown_device(None, ID).await.unwrap_err();
+    assert_eq!(
+        (err.code, err.reason.as_str()),
+        ("device_action_unavailable", "unsupported")
+    );
+    assert!(fake.hub().log().shutdowns.is_empty());
+    svc.set_booting_device(LOCAL_DEVICE_HOST_ID, ID, None);
+    svc.shutdown_all().await;
+}
+
+/// A boot that answers ok while discovery then lists the simulator stopped (someone stopped it at
+/// once) records no ownership, so a later boot by the person is not GOAT's to stop.
+#[tokio::test]
+async fn simulator_ownership_is_not_recorded_when_discovery_lists_it_stopped_after_boot() {
+    use super::test_support::{FakeDeviceHost, FakeHubDevice, enable_device_support};
+    const ID: &str = "0A7ED22A-DD38-470E-8CAC-A0F706BDA4FB";
+    let fake = FakeDeviceHost::new(vec![FakeHubDevice::ios(ID, "iPhone 17")]);
+    let tmp = tempfile::tempdir().unwrap();
+    let svc = DeviceService::with_host(tmp.path().to_path_buf(), "tok".into(), fake.clone());
+    enable_device_support(&svc, true).await;
+    fake.hub().boots_leave_stopped(true);
+    let _ = svc
+        .open(DeviceOpenInput {
+            thread_id: "t".into(),
+            host_id: None,
+            device_id: ID.into(),
+            platform: DevicePlatform::Ios,
+            boot: Some(true),
+        })
+        .await;
+    assert!(
+        !svc.state()
+            .await
+            .booted_by
+            .unwrap_or_default()
+            .iter()
+            .any(|r| r.device_id == ID),
+        "a simulator listed stopped after the boot must not be recorded as GOAT's"
+    );
+    let _ = svc
+        .close(DeviceCloseInput {
+            thread_id: "t".into(),
+            host_id: None,
+            device_id: None,
+            shutdown: Some(false),
+        })
+        .await;
+    assert!(fake.hub().remove_device(ID));
+    fake.hub()
+        .add_device(FakeHubDevice::ios(ID, "iPhone 17").booted());
+    svc.list(false, None).await.unwrap();
+    let err = svc.shutdown_device(None, ID).await.unwrap_err();
+    assert_eq!(
+        (err.code, err.reason.as_str()),
+        ("device_action_unavailable", "unsupported")
+    );
+    assert!(fake.hub().log().shutdowns.is_empty());
+    svc.shutdown_all().await;
+}
