@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { after, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { parseProcessTable, treeFootprint } from "./footprint.ts";
+import { parseProcessTable, parseWindowsProcessTable, readTreeFootprint, treeFootprint } from "./footprint.ts";
 import {
   type BootSample,
   bootOnce,
@@ -115,6 +115,25 @@ describe("process tree footprint", () => {
     assert.equal(treeFootprint(parseProcessTable("5 1 0 Z\n6 5 1024 S\n"), 5), null);
     assert.deepEqual(treeFootprint(parseProcessTable("5 1 1024 S\n6 5 0 Z+\n7 6 1024 S\n"), 5), { rssMb: 2, descendantPids: [7] });
   });
+  test("Windows rows: working set bytes, console hosts left out, and a reused parent pid is not a parent", () => {
+    // pid ppid workingSetBytes createdMs consoleHost; CRLF as Windows PowerShell writes it, plus noise lines.
+    const rows = parseWindowsProcessTable(
+      "10 1 2097152 1000 0\r\n11 10 1048576 1001 1\r\n12 10 1048576 1002 0\r\n13 12 524288 1003 0\r\n" +
+        "14 10 9999999 900 0\r\n15 14 1048576 1004 0\r\n16 10 1048576 0 0\r\nnot a row\r\n17 10 1 2 3\r\n\r\n",
+    );
+    assert.equal(rows.length, 7);
+    assert.deepEqual(rows[0], { pid: 10, ppid: 1, rssKb: 2048, zombie: false, startedMs: 1000, consoleHost: false });
+    // 11 is the console host (not counted); 14 names 10 as parent but started before it (an older process whose
+    // parent's pid was reused), so neither 14 nor its child 15 belongs to the tree; 16 has no creation time and is kept.
+    assert.deepEqual(treeFootprint(rows, 10), { rssMb: 4.5, descendantPids: [12, 13, 16] });
+    assert.deepEqual(treeFootprint(rows, 14), { rssMb: 10.5, descendantPids: [15] });
+  });
+  test("the live process table answers for this test process on every platform", () => {
+    const own = readTreeFootprint(process.pid);
+    assert.ok(own !== null, "the process table of this machine is readable");
+    assert.ok(own.rssMb > 0, "this process has resident memory");
+    assert.equal(readTreeFootprint(2 ** 31 - 2), null, "a pid that does not run has no footprint");
+  });
 });
 
 describe("host boot against fake-host.ts (no goat2-host build needed)", () => {
@@ -122,11 +141,6 @@ describe("host boot against fake-host.ts (no goat2-host build needed)", () => {
     const s = await bootOnce(FAKE_HOST, 30_000, null);
     assert.ok(s.announceMs > 0, "start line time");
     assert.ok(s.readyMs >= s.announceMs, "/health comes after the start line");
-    if (platform() === "win32") {
-      assert.equal(s.rssMb, null);
-      assert.equal(s.children, null);
-      return;
-    }
     assert.equal(s.children, 1, "fake-host runs exactly one helper");
     assert.ok((s.rssMb ?? 0) > 0, "the tree has resident memory");
     for (const pid of [s.hostPid, ...s.descendantPids]) {
@@ -142,10 +156,7 @@ describe("host boot against fake-host.ts (no goat2-host build needed)", () => {
     assert.equal(run.sha, DRY_RUN_SHA);
     assert.equal(run.official, false);
     assert.equal(run.metrics.H1_host_announce_ms?.samples?.length, 2);
-    const expected = platform() === "win32"
-      ? ["H1_host_announce_ms", "H2_host_ready_ms"]
-      : ["H1_host_announce_ms", "H2_host_ready_ms", "H3_host_rss_mb", "H4_host_children"];
-    assert.deepEqual(Object.keys(run.metrics).sort(), expected);
+    assert.deepEqual(Object.keys(run.metrics).sort(), ["H1_host_announce_ms", "H2_host_ready_ms", "H3_host_rss_mb", "H4_host_children"]);
     const diff = (...extra: string[]) =>
       spawnSync(process.execPath, [RUN_TS, "--mode", "diff", "--before", out, "--after", out, ...extra], { encoding: "utf8" });
     const refused = diff();
