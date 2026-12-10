@@ -468,6 +468,10 @@ fn excluded(app: &ListedApp, id: &str, host: &HashSet<String>, protected: bool) 
     }
     // v1 EXCLUDED_NAME + Windows/Linux security & credential tools: any non-letter/digit character
     // bounds a word (regex has no lookbehind).
+    #[allow(
+        clippy::expect_used,
+        reason = "literal pattern; manifest::tests forces it to compile"
+    )]
     static EXCLUDED_NAME: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(r"(?i)(1password|bitwarden|keepass(?:xc)?|lastpass|dashlane|nordpass|proton[ ._-]?pass|keychain access|passwords|system settings|system preferences|loginwindow|securityagent|coreauthd|screen time|windows security|windows defender|credential manager|registry editor|task manager|user account control|sechealthui|polkit|gnome[ ._-]?keyring|kwallet|gcr[ ._-]?prompter|seahorse|pinentry|org\.gnome\.settings|gnome[ ._-]?control[ ._-]?center)").expect("valid regex")
     });
@@ -572,7 +576,7 @@ pub fn requestable_apps(
     result.into_iter().collect()
 }
 fn q(s: &str) -> String {
-    serde_json::to_string(s).expect("string serialization")
+    serde_json::Value::from(s).to_string()
 }
 pub fn capability_manifest(applications: &[AdmittedApp], tools: Option<&[&str]>) -> String {
     let production: Vec<&str>;
@@ -604,7 +608,7 @@ pub fn capability_manifest(applications: &[AdmittedApp], tools: Option<&[&str]>)
                 AdmittedApp::Executable { executable, names } => format!(
                     "    - executable: {} # names: {}",
                     q(executable),
-                    serde_json::to_string(names).expect("names serialization")
+                    serde_json::Value::from(names.clone()).to_string()
                 ),
             });
             if tools.contains(&"launch_app") {

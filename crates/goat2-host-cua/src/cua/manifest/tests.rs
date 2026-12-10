@@ -421,3 +421,8 @@ fn excluded_bundle_ids_ssot_is_sorted_unique_and_complete() {
         "Tier A SSOT must include com.apple.passbook and com.apple.wallet"
     );
 }
+
+#[test]
+fn excluded_name_literal_regex_compiles() {
+    assert!(is_excluded_application("Bitwarden"));
+}
