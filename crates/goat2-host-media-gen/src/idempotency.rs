@@ -17,7 +17,8 @@ const MAX_ENTRIES: usize = 512;
 enum Entry {
     InFlight {
         fingerprint: String,
-        signal: watch::Sender<()>,
+        /// Flips to `true` when the owner gives up without a result (failure or cancellation).
+        signal: watch::Sender<bool>,
     },
     Completed {
         fingerprint: String,
@@ -79,11 +80,10 @@ impl InFlightGuard<'_> {
 impl Drop for InFlightGuard<'_> {
     fn drop(&mut self) {
         if !self.completed {
-            self.cache
-                .entries
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .remove(&self.key);
+            let mut entries = self.cache.entries.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(Entry::InFlight { signal, .. }) = entries.remove(&self.key) {
+                signal.send_replace(true);
+            }
         }
     }
 }
@@ -96,7 +96,10 @@ impl IdempotencyCache {
         h.finalize().iter().map(|b| format!("{b:02x}")).collect()
     }
 
-    /// A failed or cancelled owner releases its reservation; waiters retry and one becomes owner.
+    /// One owner per key. A duplicate with the same fingerprint waits for the owner: it gets the
+    /// owner's result, or an [MediaGenError::IdempotencyConflict] when the owner failed or was
+    /// cancelled. Waiters never re-submit on their own, because the vendor may already have
+    /// accepted (and billed) the owner's job; the key is free again for an explicit client retry.
     pub async fn begin<'a>(
         &'a self,
         key: &str,
@@ -130,7 +133,7 @@ impl IdempotencyCache {
                         ));
                     }
                     None => {
-                        let (signal, _) = watch::channel(());
+                        let (signal, _) = watch::channel(false);
                         entries.insert(
                             key.to_owned(),
                             Entry::InFlight {
@@ -147,9 +150,15 @@ impl IdempotencyCache {
                     }
                 }
             };
-            // The owner's entry (and with it the sender) is replaced on completion or removed when
-            // its guard drops, so this wakes on either outcome; the loop then reads the new state.
+            // Completion replaces the owner's entry (dropping the sender) and the loop then reads
+            // the cached result; an abandoned owner flags the channel before removing its entry.
             let _ = waiter.changed().await;
+            if *waiter.borrow() {
+                return Err(MediaGenError::IdempotencyConflict(
+                    "An earlier request with this clientRequestId did not finish; retry to submit it again."
+                        .into(),
+                ));
+            }
         }
     }
 }

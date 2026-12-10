@@ -961,7 +961,16 @@ async fn in_flight_conflict_and_cancellation_release_reservation() {
             .is_err()
     );
     drop(guard);
-    assert!(matches!(waiting.await.unwrap(), Begin::Reserved(_)));
+    // The waiter never re-submits on its own: the first request may already have been billed.
+    assert!(matches!(
+        waiting.await,
+        Err(MediaGenError::IdempotencyConflict(_))
+    ));
+    // The key is free again, so an explicit client retry can submit.
+    assert!(matches!(
+        cache.begin("key", "same").await.unwrap(),
+        Begin::Reserved(_)
+    ));
 }
 
 #[tokio::test]

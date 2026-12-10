@@ -127,6 +127,7 @@ export function MediaGenStudioPanel({ request }: { readonly request: MediaGenStu
   const [kfTimeDraft, setKfTimeDraft] = useState("2");
   const [keyframes, setKeyframes] = useState<ReadonlyArray<MediaVideoKeyframe>>([]);
   const activeRequest = useRef<AbortController | null>(null);
+  // ratchet-allow react-effect-hooks -- closing the studio aborts the in-flight host request so its paid-vendor slot is freed.
   useEffect(() => () => {
     activeRequest.current?.abort();
     activeRequest.current = null;

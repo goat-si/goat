@@ -236,7 +236,7 @@ export function NewChatOrTerminalSheet(props: { readonly onNewChat: () => void; 
                   creatingRef.current = true;
                   setCreating(true);
                   setCreationError(null);
-                  const createFolderThread = async (): Promise<string> => {
+                  const createFolderThread = async () => {
                     const modelSelection = resolveNewTaskModelSelection({ draftSelection: null, projectDefaultSelection: null, stickySelection: null, modelOptions: buildModelOptions(serverConfig, null, undefined, null) });
                     if (modelSelection === null) throw new Error(gt("No models available"));
                     const result = await createThread({ environmentId: machineId as EnvironmentId, input: { threadId: ThreadId.make(uuidv4()), projectId: ProjectId.make(`goat2-folder:${targetCwd}`), title: gt("New chat"), modelSelection, runtimeMode: DEFAULT_RUNTIME_MODE, interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE, branch: null, worktreePath: null, creationSource: "mobile" } });
