@@ -14,19 +14,23 @@
 //!
 //! The host runs Cursor on this driver with `GOAT2_CURSOR_NATIVE=1`, or with the switch unset on a host
 //! that has no engine helper; with the switch unset and a helper, Cursor stays on the helper until
-//! this driver reaches parity (screen approval identity, sign-in migration, steering, subagents:
-//! goat2-host-engines `host_selection`, `docs/design/devlog/2026-12-11-engine-helper-retirement.md`).
+//! EH-2 flips it (goat2-host-engines `host_selection`). Parity with the helper and the upstream
+//! `cursor-agent acp` ceilings (no active steering, native turn ids or plan streaming):
+//! `docs/design/devlog/2026-12-11-cursor-native-parity.md`.
 //! `GOAT2_CURSOR_NATIVE=0` ([native_enabled]) always keeps the helper.
 //!
 //! Module map:
 //! - [flavor], the Cursor [goat2_engine_acp::AcpFlavor].
-//! - [ext], Cursor's ACP extension requests and notifications.
+//! - [ext], Cursor's ACP extension requests and notifications (the todo list per session).
+//! - [mcp_identity], Cursor's MCP call shapes for screen approval identity.
+//! - [subagents], Cursor's task calls and subagent child sessions.
 //! - [capabilities], the flags before the agent's own `initialize` answer refines them.
 //! - [factory], [goat2_engine_api::EngineFactory] for Cursor.
 //! - [args], the program and environment of a `cursor-agent` process.
 //! - [probe], parsers for `--version` and `status` text.
 //! - [auth], sign-in through `cursor-agent login` / `logout`.
-//! - [usage], Cursor account usage limits (dashboard API, `CURSOR_API_KEY` only).
+//! - [stored_sign_in], GOAT's stored browser sign-in and each instance's credential scope.
+//! - [usage], Cursor account usage limits (dashboard API with GOAT-held credentials only).
 
 pub mod args;
 pub mod auth;
