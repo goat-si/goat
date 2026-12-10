@@ -48,7 +48,6 @@ fn typescript_cases() {
     for expr in cases {
         let v = check_blocked_evaluate_expression(expr);
         assert!(v.blocked, "{expr}");
-        assert!(v.reason.is_some());
     }
     let cases = [
         "document.title",
@@ -66,6 +65,5 @@ fn typescript_cases() {
     for expr in cases {
         let v = check_blocked_evaluate_expression(expr);
         assert!(!v.blocked, "{expr}");
-        assert!(v.reason.is_none());
     }
 }

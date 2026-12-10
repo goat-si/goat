@@ -1,10 +1,11 @@
+//! Refuses evaluate expressions that read or change browser cookies (document.cookie, cookieStore and their
+//! aliases), a faithful port of packages/secret-redaction/src/evaluateGuard.ts.
+
+/// Whether an expression is refused.
 #[derive(Debug)]
 pub(crate) struct EvaluateGuardVerdict {
     pub blocked: bool,
-    pub reason: Option<&'static str>,
 }
-const REASON: &str =
-    "evaluate cannot read or modify browser cookies (document.cookie / cookieStore).";
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Tok {
     Id(String),
@@ -383,16 +384,10 @@ pub(crate) fn check_blocked_evaluate_expression(expression: &str) -> EvaluateGua
                 && document_rhs(&t, j + 2);
         }
         if blocked {
-            return EvaluateGuardVerdict {
-                blocked: true,
-                reason: Some(REASON),
-            };
+            return EvaluateGuardVerdict { blocked: true };
         }
     }
-    EvaluateGuardVerdict {
-        blocked: false,
-        reason: None,
-    }
+    EvaluateGuardVerdict { blocked: false }
 }
 #[cfg(test)]
 #[path = "evaluate_guard_tests.rs"]

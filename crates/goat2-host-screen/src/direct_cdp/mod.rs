@@ -12,9 +12,6 @@
 //! - Observed text, attributes and values pass [redact]; screenshots are masked in Rust by
 //!   [png_mask] before they leave the host, and refused when masking cannot be verified.
 
-// INTEGRATION-TEMP: removed once every module is wired into DirectCdpTabPort.
-#![allow(dead_code)]
-
 pub(crate) mod browser;
 pub(crate) mod dynamic_secrets;
 pub(crate) mod egress;
@@ -32,6 +29,7 @@ pub(crate) mod ops_wait;
 pub(crate) mod outcome;
 pub(crate) mod png_mask;
 pub(crate) mod port;
+pub use port::{DirectCdpConfig, DirectCdpTabPort};
 pub(crate) mod process;
 pub(crate) mod redact;
 pub(crate) mod scripts;
@@ -40,6 +38,8 @@ pub(crate) mod tab;
 #[cfg(test)]
 pub(crate) mod test_support;
 pub(crate) mod transport;
+#[cfg(test)]
+mod wiring_tests;
 pub(crate) mod witness;
 
 /// Turns the direct CDP backend on for the headless fallback when set to `"1"`.

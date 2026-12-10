@@ -47,26 +47,6 @@ fn outward_scaled_mask_and_invalid_inputs() {
 }
 
 #[test]
-fn jpeg_round_trip_masks() {
-    let jpeg = sample(ImageFormat::Jpeg);
-    let rect = MaskRect {
-        x: 2.0,
-        y: 2.0,
-        width: 14.0,
-        height: 14.0,
-    };
-    let result = mask_jpeg(&jpeg, &[rect], 1.0, 95).unwrap();
-    let image = image::load_from_memory(&result).unwrap().to_rgb8();
-    assert!(
-        image
-            .get_pixel(8, 8)
-            .0
-            .iter()
-            .all(|v| (i16::from(*v) - 128).abs() <= 5)
-    );
-}
-
-#[test]
 fn whole_frame_and_invalid_geometry() {
     let png = sample(ImageFormat::Png);
     let result = mask_all(&png).unwrap();
@@ -91,5 +71,4 @@ fn whole_frame_and_invalid_geometry() {
         )
         .is_err()
     );
-    assert!(mask_jpeg(b"invalid", &[], 1.0, 90).is_err());
 }

@@ -85,21 +85,6 @@ pub(crate) fn mask_png(
     Ok(output.into_inner())
 }
 
-pub(crate) fn mask_jpeg(
-    jpeg: &[u8],
-    rects: &[MaskRect],
-    device_scale: f64,
-    quality: u8,
-) -> Result<Vec<u8>, MaskError> {
-    let mut img = decode(jpeg, ImageFormat::Jpeg)?;
-    apply(&mut img, rects, device_scale)?;
-    let mut output = Vec::new();
-    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut output, quality)
-        .encode_image(&DynamicImage::ImageRgba8(img).to_rgb8())
-        .map_err(|_| MaskError::Encode)?;
-    Ok(output)
-}
-
 pub(crate) fn mask_all(png: &[u8]) -> Result<Vec<u8>, MaskError> {
     let mut img = decode(png, ImageFormat::Png)?;
     for pixel in img.pixels_mut() {

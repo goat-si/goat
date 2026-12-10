@@ -7,18 +7,6 @@ fn sensitive_subframes_are_omitted() {
     assert!(out["elements"].as_array().unwrap().is_empty());
 }
 #[test]
-fn log_urls_remove_query_values_and_credentials() {
-    let out = scrub_urls_in_text(
-        "failed (https://user:pass@example.org/a?token=secret#fragment)",
-        2048,
-    );
-    assert!(!out.contains("secret"));
-    assert!(!out.contains("pass"));
-    assert!(!out.contains("fragment"));
-    assert!(out.contains("example.org"));
-    assert_eq!(scrub_log_url("https://example.org/?token=x", 4), "");
-}
-#[test]
 fn malformed_observation_never_echoes_unvalidated_fields() {
     let raw = json!({"ref":{"threadId":"safe", "tabId":"safe", "generation":1, "extra":"raw-secret"},"surfaceGeneration":{"value":"raw-secret"},"frames":[{"frameId":"main","parentFrameId":{"value":"raw-secret"}}],"elements":[{"frameId":"main","backendNodeId":1,"role":"button","states":["raw-secret"],"bounds":{"x":"raw-secret"},"field":{"kind":"raw-secret","filled":"raw-secret"}}]});
     let (out, _) = finalize_observation(&raw, &ObserveLimits::default(), &[]);

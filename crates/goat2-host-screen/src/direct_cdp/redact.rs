@@ -300,56 +300,6 @@ pub(crate) fn redact_observed_text(raw: &str) -> String {
     }
     redact::redact_text(&out)
 }
-pub(crate) fn scrub_log_url(raw: &str, max_chars: usize) -> String {
-    if raw.chars().count() > max_chars {
-        return String::new();
-    }
-    let Ok(mut url) = url::Url::parse(raw) else {
-        return String::new();
-    };
-    let _ = url.set_username("");
-    let _ = url.set_password(None);
-    url.set_fragment(None);
-    let keys: Vec<String> = url.query_pairs().map(|(k, _)| k.into_owned()).collect();
-    url.set_query(None);
-    if !keys.is_empty() {
-        url.query_pairs_mut()
-            .extend_pairs(keys.iter().map(|k| (k, "")));
-    }
-    redact::redact_text(url.as_str())
-}
-pub(crate) fn scrub_urls_in_text(text: &str, max_url_chars: usize) -> String {
-    let mut result = String::new();
-    let mut pos = 0;
-    while let Some(offset) = text[pos..].find("://") {
-        let sep = pos + offset;
-        let start = text[pos..sep]
-            .char_indices()
-            .rev()
-            .find(|(_, c)| !c.is_ascii_alphanumeric() && !matches!(c, '+' | '-' | '.'))
-            .map_or(pos, |(i, c)| pos + i + c.len_utf8());
-        if start == sep {
-            result.push_str(&text[pos..sep + 3]);
-            pos = sep + 3;
-            continue;
-        }
-        let end = text[sep + 3..]
-            .find(|c: char| {
-                c.is_whitespace() || matches!(c, '(' | ')' | '<' | '>' | '"' | '\'' | '`')
-            })
-            .map_or(text.len(), |i| sep + 3 + i);
-        result.push_str(&text[pos..start]);
-        let scrubbed = scrub_log_url(&text[start..end], max_url_chars);
-        result.push_str(if scrubbed.is_empty() {
-            "[url]"
-        } else {
-            &scrubbed
-        });
-        pos = end;
-    }
-    result.push_str(&text[pos..]);
-    redact::redact_text(&result)
-}
 pub(crate) fn redact_unknown_value(value: &mut Value) {
     fn walk(v: &mut Value, depth: usize) {
         if depth > 16 {

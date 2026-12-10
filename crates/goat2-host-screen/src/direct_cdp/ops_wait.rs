@@ -233,9 +233,7 @@ pub(crate) fn evaluate_condition(
                     .map(|a| a.iter().filter_map(Value::as_str).collect())
                     .unwrap_or_default();
                 let has = |s: &str| states.contains(&s);
-                let mut ok = condition
-                    .enabled
-                    .is_none_or(|want| has("disabled") != want);
+                let mut ok = condition.enabled.is_none_or(|want| has("disabled") != want);
                 if ok && let Some(want) = condition.checked {
                     let checked = el["field"]["checked"]
                         .as_bool()

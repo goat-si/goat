@@ -226,6 +226,7 @@ impl Browser {
     }
 
     /// The browser process id (process group on Unix), for tests.
+    #[cfg(test)]
     pub(crate) fn pid(&self) -> Option<u32> {
         self.process
             .lock()

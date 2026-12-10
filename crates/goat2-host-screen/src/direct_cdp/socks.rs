@@ -46,6 +46,7 @@ impl EgressProxy {
     pub(crate) fn proxy_url(&self) -> String {
         format!("socks5://{}", self.addr)
     }
+    #[cfg(test)]
     pub(crate) async fn close(mut self) {
         self.task.abort();
         let _ = (&mut self.task).await;

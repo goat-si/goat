@@ -1,19 +1,13 @@
 //! Isolated-world DOM functions and action witnesses.
-use goat2_contracts::screen_relay::ScreenTabCondition;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 pub(crate) const OBSERVE_FN: &str = include_str!("js/observe.js");
 pub(crate) const QUERY_SELECTOR_FN: &str = include_str!("js/query_selector.js");
 pub(crate) const CENTER_BY_ID_FN: &str = include_str!("js/center_by_id.js");
-pub(crate) const CENTER_BY_SELECTOR_FN: &str = include_str!("js/center_by_selector.js");
-pub(crate) const FOCUS_EDITABLE_BY_ID_FN: &str = include_str!("js/focus_editable_by_id.js");
 pub(crate) const SELECT_OPTION_BY_ID_FN: &str = include_str!("js/select_option_by_id.js");
 pub(crate) const SELECT_TEXT_BY_ID_FN: &str = include_str!("js/select_text_by_id.js");
-pub(crate) const CHECK_FILE_INPUT_BY_ID_FN: &str = include_str!("js/check_file_input_by_id.js");
-pub(crate) const GET_ELEMENT_BY_ID_FN: &str = include_str!("js/get_element_by_id.js");
 pub(crate) const SET_VALUE_BY_ID_FN: &str = include_str!("js/set_value_by_id.js");
-pub(crate) const SCROLL_FN: &str = include_str!("js/scroll.js");
 pub(crate) const COLLECT_REDACTION_FN: &str = include_str!("js/collect_redaction.js");
 pub(crate) const PAGE_WAIT_FN: &str = include_str!("js/page_wait.js");
 pub(crate) const PAGE_WITNESS_FN: &str = include_str!("js/page_witness.js");
@@ -68,50 +62,6 @@ pub(crate) struct PageActionWitness {
     pub active_element: Option<Value>,
 }
 
-pub(crate) fn page_wait_call(args: &PageWaitArgs) -> (&'static str, Value) {
-    (PAGE_WAIT_FN, json!([{ "value": args }]))
-}
-pub(crate) fn page_witness_call(args: &PageWitnessArgs) -> (&'static str, Value) {
-    (PAGE_WITNESS_FN, json!([{ "value": args }]))
-}
-pub(crate) fn wait_args_from_condition(condition: &ScreenTabCondition) -> Option<PageWaitArgs> {
-    let v = serde_json::to_value(condition).ok()?;
-    let target = v.get("target");
-    let selector = if let Some(t) = target {
-        if t.get("kind")?.as_str()? != "selector" {
-            return None;
-        }
-        let s = t.get("selector")?.as_str()?;
-        if s.trim_start().starts_with("role=") {
-            return None;
-        }
-        Some(s.to_owned())
-    } else {
-        None
-    };
-    let text = v.get("text").and_then(Value::as_str).map(str::to_owned);
-    if selector.is_none() && text.is_none() {
-        return None;
-    }
-    let has_target = selector.is_some();
-    Some(PageWaitArgs {
-        selector,
-        text,
-        state: has_target
-            .then(|| v.get("state").and_then(Value::as_str).map(str::to_owned))
-            .flatten(),
-        enabled: has_target
-            .then(|| v.get("enabled").and_then(Value::as_bool))
-            .flatten(),
-        checked: has_target
-            .then(|| v.get("checked").and_then(Value::as_bool))
-            .flatten(),
-        selected: has_target
-            .then(|| v.get("selected").and_then(Value::as_bool))
-            .flatten(),
-        timeout_ms: 0,
-    })
-}
 pub(crate) fn parse_page_wait_result(v: &Value) -> Option<PageWaitResult> {
     let met = v.get("met")?.as_bool()?;
     let elapsed_ms = v.get("elapsedMs")?.as_f64()?.max(0.0).round() as u64;

@@ -211,6 +211,7 @@ impl BrowserProcess {
     }
 
     /// The browser's process id (also its process group id on Unix).
+    #[cfg(test)]
     pub(crate) fn pid(&self) -> Option<u32> {
         self.pid
     }

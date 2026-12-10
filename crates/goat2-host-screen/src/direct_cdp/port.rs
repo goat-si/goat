@@ -202,6 +202,7 @@ impl DirectCdpTabPort {
     }
 
     /// The running browser's process id, for zero-orphan tests.
+    #[cfg(test)]
     pub(crate) async fn browser_pid(&self) -> Option<u32> {
         self.inner
             .browser

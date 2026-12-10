@@ -232,6 +232,7 @@ impl CdpConnection {
     }
 
     /// Resolves once the connection is closed.
+    #[cfg(test)]
     pub(crate) async fn closed(&self) {
         let mut closed = self.closed.clone();
         let _ = closed.wait_for(|c| *c).await;

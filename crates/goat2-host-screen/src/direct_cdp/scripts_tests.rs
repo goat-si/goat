@@ -13,17 +13,12 @@ fn javascript_functions_parse_when_node_available() {
         OBSERVE_FN,
         QUERY_SELECTOR_FN,
         CENTER_BY_ID_FN,
-        CENTER_BY_SELECTOR_FN,
-        FOCUS_EDITABLE_BY_ID_FN,
         SELECT_OPTION_BY_ID_FN,
         SELECT_TEXT_BY_ID_FN,
-        CHECK_FILE_INPUT_BY_ID_FN,
-        GET_ELEMENT_BY_ID_FN,
         PAGE_WAIT_FN,
         PAGE_WITNESS_FN,
         COLLECT_REDACTION_FN,
         SET_VALUE_BY_ID_FN,
-        SCROLL_FN,
     ];
     for script in scripts {
         match Command::new("node")
@@ -42,19 +37,6 @@ fn javascript_functions_parse_when_node_available() {
             Err(e) => panic!("node failed: {e}"),
         }
     }
-}
-
-#[test]
-fn call_arguments_keep_user_text_out_of_script() {
-    let args = PageWaitArgs {
-        text: Some("'); throw Error() //".into()),
-        timeout_ms: 17,
-        ..Default::default()
-    };
-    let (source, arguments) = page_wait_call(&args);
-    assert!(!source.contains("throw Error()"));
-    assert_eq!(arguments[0]["value"]["text"], "'); throw Error() //");
-    assert_eq!(arguments[0]["value"]["timeoutMs"], 17);
 }
 
 #[test]
@@ -98,20 +80,6 @@ fn evidence_only_changes_success_and_deduplicates() {
     let mut refused = serde_json::json!({"kind":"refused"});
     attach_evidence(&mut refused, &evidence);
     assert!(refused.get("value").is_none());
-}
-
-#[test]
-fn wait_condition_maps_only_page_eligible_targets() {
-    let css: ScreenTabCondition = serde_json::from_value(serde_json::json!({"target":{"kind":"selector","selector":"#save"},"state":"visible","enabled":true})).unwrap();
-    let args = wait_args_from_condition(&css).unwrap();
-    assert_eq!(args.selector.as_deref(), Some("#save"));
-    assert_eq!(args.state.as_deref(), Some("visible"));
-    assert_eq!(args.enabled, Some(true));
-    let role: ScreenTabCondition = serde_json::from_value(
-        serde_json::json!({"target":{"kind":"selector","selector":"role=button"}}),
-    )
-    .unwrap();
-    assert!(wait_args_from_condition(&role).is_none());
 }
 
 #[test]
