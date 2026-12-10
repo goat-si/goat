@@ -132,7 +132,9 @@ export function groupCloudAgentRuns<E extends string, T extends string>(
 }
 
 /** When the next shown run that is not running leaves Fleet, or null when none will. */
-export function nextCloudRunExpiry(groups: ReadonlyArray<FleetCloudAgentGroup<string, string>>): number | null {
+export function nextCloudRunExpiry(
+  groups: ReadonlyArray<FleetCloudAgentGroup<string, string>>,
+): number | null {
   let next: number | null = null;
   for (const group of groups) {
     for (const run of group.runs) {

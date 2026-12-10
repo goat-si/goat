@@ -10,5 +10,13 @@ import type {
 export { findRemoteShell, presentRemoteLaunches } from "@goat2/client/remote-launches";
 
 export type RemoteLaunchShell = ClientRemoteLaunchShell<EnvironmentId, ThreadId>;
-export type PresentedRemoteLaunch = ClientPresentedRemoteLaunch<EnvironmentId, ThreadId, RemoteLaunch>;
-export type RemoteLaunchHostGroup = ClientRemoteLaunchHostGroup<EnvironmentId, ThreadId, RemoteLaunch>;
+export type PresentedRemoteLaunch = ClientPresentedRemoteLaunch<
+  EnvironmentId,
+  ThreadId,
+  RemoteLaunch
+>;
+export type RemoteLaunchHostGroup = ClientRemoteLaunchHostGroup<
+  EnvironmentId,
+  ThreadId,
+  RemoteLaunch
+>;

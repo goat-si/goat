@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 
-import { presentRemoteLaunches, type RemoteLaunchInput, type RemoteLaunchShell } from "./remoteLaunches.ts";
+import {
+  presentRemoteLaunches,
+  type RemoteLaunchInput,
+  type RemoteLaunchShell,
+} from "./remoteLaunches.ts";
 import { scopeThreadRef } from "./scopedRefs.ts";
 
 const dispatcher = "dispatcher";
