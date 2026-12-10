@@ -22,6 +22,9 @@ import * as DateTime from "effect/DateTime";
 import type { AtomCommandResult } from "./runtime.ts";
 import type { ThreadStructure, ThreadStructureVisibleTurnItem } from "./models.ts";
 
+// Moved to @goat2/client (Cut 2B) beside the other answer-draft helpers; v1 callers keep this path.
+export { seedUserInputDraftAnswers } from "@goat2/client/user-input-draft";
+
 export type ApprovalResponder = (
   requestId: RuntimeRequestId,
   decision: ProviderApprovalDecision,
@@ -320,22 +323,6 @@ export interface PendingThreadRequests {
   readonly handoffs?: ReadonlyArray<Handoff>;
 }
 
-export function seedUserInputDraftAnswers<Draft extends { readonly customAnswer?: string }>(
-  questions: ReadonlyArray<
-    Pick<OrchestrationV2UserInputQuestion, "id" | "allowCustomAnswer" | "initialAnswer">
-  >,
-  drafts: Record<string, Draft>,
-): Record<string, Draft | { customAnswer: string }> {
-  // Entries, not assignment, so an id such as `__proto__` becomes an own draft.
-  const seeds = questions.flatMap((question) =>
-    question.initialAnswer === undefined ||
-    question.allowCustomAnswer === false ||
-    Object.hasOwn(drafts, question.id)
-      ? []
-      : [[question.id, { customAnswer: question.initialAnswer }] as const],
-  );
-  return seeds.length === 0 ? drafts : { ...drafts, ...Object.fromEntries(seeds) };
-}
 
 /** Keys a user-input draft by thread so a thread's resolved requests can be pruned together. */
 export function userInputDraftKey(

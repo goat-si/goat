@@ -204,3 +204,19 @@ export function buildPendingUserInputAnswers<Question extends PendingUserInputQu
 
   return Object.fromEntries(entries);
 }
+
+/** Prefills each question that carries an initial answer and takes a custom one, keeping drafts already typed. */
+export function seedUserInputDraftAnswers<Draft extends { readonly customAnswer?: string }>(
+  questions: ReadonlyArray<Pick<PendingUserInputQuestion, "id" | "allowCustomAnswer" | "initialAnswer">>,
+  drafts: Record<string, Draft>,
+): Record<string, Draft | { customAnswer: string }> {
+  // Entries, not assignment, so an id such as `__proto__` becomes an own draft.
+  const seeds = questions.flatMap((question) =>
+    question.initialAnswer === undefined ||
+    question.allowCustomAnswer === false ||
+    Object.hasOwn(drafts, question.id)
+      ? []
+      : [[question.id, { customAnswer: question.initialAnswer }] as const],
+  );
+  return seeds.length === 0 ? drafts : { ...drafts, ...Object.fromEntries(seeds) };
+}

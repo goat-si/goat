@@ -1,9 +1,7 @@
 // GOAT 2: split out of components/CommandPalette.tsx (the adapted v1 lift), code moved unchanged.
 import { scopedThreadKey, scopeThreadRef } from "@goat2/client/scoped-refs";
-import {
-  canPreloadBrowsePath,
-  filterFilesystemBrowseEntries,
-} from "@goat/client-runtime/state/filesystem";
+import { canPreloadBrowsePath } from "@goat2/client/connection-phase";
+import { filterFilesystemBrowseEntries } from "@goat2/client/filesystem-browse";
 import { AuthFilesystemReadScope, type EnvironmentId } from "@goat/contracts";
 import { useEffect } from "react";
 import { filesystemEnvironment, useFilesystemReadAccess } from "../../../../state/filesystem";

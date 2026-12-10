@@ -3,7 +3,7 @@
 import { useLayoutEffect, useSyncExternalStore } from "react";
 import { findThreadCard, threadKey } from "../../../host/threadIdentity.ts";
 import type { ContextMenuItem, ScopedThreadRef } from "@goat/contracts";
-import { pinOrderKeyBetween } from "@goat/client-runtime/state/thread-sort";
+import { pinOrderKeyBetween } from "@goat2/client/thread-sort";
 import type { ThreadCard } from "@goat2/contracts-rs";
 
 import type { HostClient } from "../../../host/client.ts";

@@ -12,7 +12,7 @@ import {
   type SidebarThreadSortOrder,
 } from "@goat/contracts/settings";
 import { OrchestrationProjectShell, repositoryGroupingKeyOf, type ProjectId, type RepositoryIdentity } from "@goat/contracts";
-import { toSortableTimestamp } from "@goat/client-runtime/state/thread-sort";
+import { toSortableTimestamp } from "@goat2/client/thread-sort";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import type { Project as WireProject } from "@goat2/contracts-rs";

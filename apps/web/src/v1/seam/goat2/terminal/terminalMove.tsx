@@ -7,7 +7,7 @@
 // sidebar's header once there are two or more terminals) with that group's markup, without editing the lifted file.
 // Listed in docs/PROVENANCE.md (P3-T panel move).
 import type { ScopedThreadRef } from "@goat/contracts";
-import { scopedThreadKey } from "@goat/client-runtime/environment";
+import { scopedThreadKey } from "@goat2/client/scoped-refs";
 import { useEffect, useLayoutEffect, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useShallow } from "zustand/react/shallow";

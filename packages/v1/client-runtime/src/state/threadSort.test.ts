@@ -11,9 +11,9 @@ import {
   sortActiveThreadsByOrderKey,
   sortSettledThreads,
   sortThreads,
-  type SettledThreadTimestampInput,
   type ThreadSortInput,
 } from "./threadSort.ts";
+import type { ThreadRunSummary } from "./models.ts";
 
 type TestThread = { readonly id: string } & ThreadSortInput;
 
@@ -65,7 +65,7 @@ describe("sortSettledThreads", () => {
     id: string;
     settledAt?: string | null;
     latestUserMessageAt?: string | null;
-    latestRun?: SettledThreadTimestampInput["latestRun"];
+    latestRun?: ThreadRunSummary | null;
     updatedAt?: string;
   }) => ({
     id: input.id,

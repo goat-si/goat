@@ -1,0 +1,9 @@
+# Cut 2B (2026-12-11): pure modules moved to @goat2/client so the web seam imports them from there (v1-seam-pkg-v1-imports).
+# Each packages/v1 file left behind re-exports its @goat2/client subpath, keeping the v1-only parts that need v1 contracts,
+# so v1 callers in the phone and the lifted web keep their imports.
+adapted:packages/client-runtime/src/goatBot/pullRequestChips.ts 01e89e558d76efea1fec790177ec6a4b4f09a71af9bf82701f6ce7f8a50ca3b6
+adapted:packages/client-runtime/src/operations/projects.ts a8bc62fb4f6ee809997487a623516209a44bc8aeeca2003f56e6767c00269151
+adapted:packages/client-runtime/src/state/fleet.ts 4bf65787a009e79466801fb3ffc80626e2b2ee1f88a0a5b4713b739bb83ea7f3
+adapted:packages/client-runtime/src/state/fleetHeat.ts 46f22bd2216b8e45c52481e92854ecac881e3936c74744338125ea61878873c5
+adapted:packages/client-runtime/src/state/threadSort.ts 61fd119537cd268b12d9c9ae289b5e6b42c911f70f09056e0d8cf8c8ff6f5b4b
+adapted:packages/shared/src/searchRanking.ts 9a47fb20fe9f6547971a2d25b76830f14214cd0a0324bfdca918b05f58e758ae

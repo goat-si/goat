@@ -152,6 +152,38 @@
       "types": "./src/shared/video.ts",
       "import": "./src/shared/video.ts"
     },
+    "./thread-sort": {
+      "types": "./src/shared/threadSort.ts",
+      "import": "./src/shared/threadSort.ts"
+    },
+    "./snooze-presets": {
+      "types": "./src/shared/snoozePresets.ts",
+      "import": "./src/shared/snoozePresets.ts"
+    },
+    "./theme-palettes": {
+      "types": "./src/shared/themePalettes.ts",
+      "import": "./src/shared/themePalettes.ts"
+    },
+    "./fleet-rows": {
+      "types": "./src/shared/fleetRows.ts",
+      "import": "./src/shared/fleetRows.ts"
+    },
+    "./bot-pull-request-chips": {
+      "types": "./src/shared/botPullRequestChips.ts",
+      "import": "./src/shared/botPullRequestChips.ts"
+    },
+    "./connection-phase": {
+      "types": "./src/shared/connectionPhase.ts",
+      "import": "./src/shared/connectionPhase.ts"
+    },
+    "./search-ranking": {
+      "types": "./src/shared/searchRanking.ts",
+      "import": "./src/shared/searchRanking.ts"
+    },
+    "./filesystem-browse": {
+      "types": "./src/shared/filesystemBrowse.ts",
+      "import": "./src/shared/filesystemBrowse.ts"
+    },
     "./testing/embeddedScriptTokens": {
       "types": "./src/testing/embeddedScriptTokensScenario.ts",
       "import": "./src/testing/embeddedScriptTokensScenario.ts"

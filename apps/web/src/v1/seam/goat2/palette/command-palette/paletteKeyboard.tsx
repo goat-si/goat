@@ -1,5 +1,5 @@
 // GOAT 2: split out of components/CommandPalette.tsx (the adapted v1 lift), code moved unchanged.
-import { getFilesystemBrowseTabCompletion } from "@goat/client-runtime/state/filesystem";
+import { getFilesystemBrowseTabCompletion } from "@goat2/client/filesystem-browse";
 import { openThreadFind } from "../../../../components/chat/threadFindStore";
 import { type KeyboardEvent } from "react";
 import {

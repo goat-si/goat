@@ -10,7 +10,7 @@ import {
   resolveThreadListSection,
   type ThreadPriorityRank,
 } from "@goat/client-runtime/state/thread-list-priority";
-import { sortPinnedThreadsByOrderKey, threadLastPromptAt } from "@goat/client-runtime/state/thread-sort";
+import { sortPinnedThreadsByOrderKey, threadLastPromptAt } from "@goat2/client/thread-sort";
 import { cardSnoozed } from "../../../../host/cardSnooze.ts";
 import {
   buildSidebarSubagentIndex,

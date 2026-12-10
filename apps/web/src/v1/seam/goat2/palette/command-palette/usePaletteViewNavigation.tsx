@@ -1,13 +1,13 @@
 // GOAT 2: split out of components/CommandPalette.tsx (the adapted v1 lift), code moved unchanged.
 import { resolvePastedPath } from "@goat2/client/path";
 import {
-  canCreateProjectInEnvironment,
   addProjectRemoteSourceLabel,
   addProjectRemoteSourcePathHint,
   sortAddProjectProviderSources,
   type AddProjectRemoteSource,
   type AddProjectRemoteSourceReadiness,
 } from "@goat/client-runtime/operations/projects";
+import { canCreateProjectInEnvironment } from "@goat2/client/connection-phase";
 import { type EnvironmentId } from "@goat/contracts";
 import { FolderGitIcon as FolderGit2Icon, FolderPlusIcon } from "../../../../components/solar";
 import { useStableCallback } from "../../../../hooks/useStableCallback";

@@ -1,7 +1,7 @@
 // Seam (lane F): replaces v1 packages/client-runtime/src/state/threadRequests.ts @916b5cc. v1 threadRequests.ts builds pending requests from v1 thread atoms (entities, runtime). Lifted code imports only the
 // two request types below, copied verbatim; GOAT 2 requests come from request.opened lines (ThreadMode request cards).
-// The dock's full-access explanation (FULL_ACCESS_OVERRIDE_QUESTION, fullAccessOverrideExplanation) and seedUserInputDraftAnswers are copied verbatim
-// from v1 threadRequests.ts:282.
+// The dock's full-access explanation (FULL_ACCESS_OVERRIDE_QUESTION, fullAccessOverrideExplanation) is copied verbatim
+// from v1 threadRequests.ts:282; seedUserInputDraftAnswers comes from @goat2/client.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
 import type {
   OrchestrationV2RuntimeRequest,
@@ -58,23 +58,8 @@ export function fullAccessOverrideExplanation(
     : "Full access skips approvals, but the agent still stops for a few safety checks of its own that no setting can skip, such as a delete whose path it can't verify. GOAT can't turn these off, so check the request and approve it if it's what you expect.";
 }
 
-/** Copied verbatim from v1 threadRequests.ts:313 (seeds a question's initialAnswer into its draft). */
-export function seedUserInputDraftAnswers<Draft extends { readonly customAnswer?: string }>(
-  questions: ReadonlyArray<
-    Pick<OrchestrationV2UserInputQuestion, "id" | "allowCustomAnswer" | "initialAnswer">
-  >,
-  drafts: Record<string, Draft>,
-): Record<string, Draft | { customAnswer: string }> {
-  // Entries, not assignment, so an id such as `__proto__` becomes an own draft.
-  const seeds = questions.flatMap((question) =>
-    question.initialAnswer === undefined ||
-    question.allowCustomAnswer === false ||
-    Object.hasOwn(drafts, question.id)
-      ? []
-      : [[question.id, { customAnswer: question.initialAnswer }] as const],
-  );
-  return seeds.length === 0 ? drafts : { ...drafts, ...Object.fromEntries(seeds) };
-}
+// Moved to @goat2/client (Cut 2B) from v1 threadRequests.ts:313; seeds a question's initialAnswer into its draft.
+export { seedUserInputDraftAnswers } from "@goat2/client/user-input-draft";
 
 // v1 threadRequests.ts:331-337 (verbatim; lane F, gap G6: the inbox and the composer share question answers by this key).
 export function userInputDraftKey(

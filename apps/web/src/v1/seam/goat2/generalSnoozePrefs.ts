@@ -15,7 +15,7 @@ import {
   SnoozePresetSettings,
   type SnoozePresetSetting,
 } from "@goat/contracts";
-import { resolveSnoozePreset, snoozePresetId } from "@goat/client-runtime/state/thread-settled";
+import { resolveSnoozePreset, snoozePresetId } from "@goat2/client/snooze-presets";
 import * as Equal from "effect/Equal";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";

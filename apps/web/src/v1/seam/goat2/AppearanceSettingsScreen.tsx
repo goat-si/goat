@@ -28,11 +28,8 @@ import {
   SelectValue,
 } from "../../components/ui/select";
 import { Switch } from "../../components/ui/switch";
-import {
-  BUILT_IN_THEMES,
-  GOAT_DARK_THEME_COLORS,
-  GOAT_LIGHT_THEME_COLORS,
-} from "@goat/shared/themePalettes";
+import { BUILT_IN_THEMES } from "@goat2/client/theme-palettes";
+import { GOAT_DARK_THEME_COLORS, GOAT_LIGHT_THEME_COLORS } from "./themePaletteColors.ts";
 import { AppAtomRegistryProvider } from "../../rpc/atomRegistry";
 import { hasNativeLocalFontsApi, installLocalFontsFallback } from "../hooks/localFontsFallback";
 import {

@@ -1,5 +1,5 @@
 import type { HostDrainState } from "../../../../fleet/fleetControlMeta.ts";
-import type { FleetMachine } from "@goat/client-runtime/state/fleet";
+import type { FleetMachineOf as FleetMachine } from "@goat2/client/fleet-rows";
 import { fleetMachineState, type Goat2FleetView } from "./fleetAdapter";
 
 export { formatRelayBytes } from "../../../../fleet/fleetControlMeta.ts";

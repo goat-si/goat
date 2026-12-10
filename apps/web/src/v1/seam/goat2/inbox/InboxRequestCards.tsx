@@ -7,7 +7,7 @@ import {
   type ProviderApprovalOption,
 } from "@goat/contracts";
 import { scopeThreadRef } from "@goat2/client/scoped-refs";
-import { seedUserInputDraftAnswers } from "@goat/client-runtime/state/thread-requests";
+import { seedUserInputDraftAnswers } from "@goat2/client/user-input-draft";
 import {
   buildPendingUserInputAnswers,
   setPendingUserInputCustomAnswer,

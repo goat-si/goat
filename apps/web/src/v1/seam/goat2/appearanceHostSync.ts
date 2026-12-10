@@ -11,12 +11,11 @@ import type {
 import type { AppearanceSettingsPatch, HostClient } from "../../../host/client.ts";
 import {
   BUILT_IN_THEMES,
-  GOAT_DARK_THEME_COLORS,
-  GOAT_LIGHT_THEME_COLORS,
   type ThemeAppearance,
   type ThemeColors,
   type ThemeDefinition,
-} from "@goat/shared/themePalettes";
+} from "@goat2/client/theme-palettes";
+import { GOAT_DARK_THEME_COLORS, GOAT_LIGHT_THEME_COLORS } from "./themePaletteColors.ts";
 import {
   DEFAULT_THEME_PALETTE_ID,
   MIN_IMPORT_CONTRAST,

@@ -14,4 +14,4 @@ adapted:packages/client-runtime/src/goatBot/rows.ts 042ca2718b3f3963951b613b4254
 adapted:packages/client-runtime/src/goatBot/visibility.ts e8c8148be358e893d7d2908e0da7b7583192b808b9a6586f5ba5d16d7a2ad370  # GOAT 2: thread botWorkKind/botSession/botId decide bot visibility; any bot work, coding too, leaves lists with its lineage (docs/parity/bot-work-list-visibility.md)
 adapted:packages/client-runtime/src/state/itemSupport.ts dea55601ccaae2f3c573dd5d4db491fdd292578b07e12cd13dc6d17eb022e608  # GOAT 2: item support over a thread structure as well as a projection
 adapted:packages/client-runtime/src/state/models.ts 32b17731a0324960c2692d1223fad1adf0198571646d41a1418d5025f2706a48  # GOAT 2: thread shell wokeAt; a live run keeps a runtime without engineRef; origin label comment for hidden bot work
-adapted:packages/client-runtime/src/state/threadSettled.ts 72ef810eaa85635550097a5edafc4a279e279971bdd5596f760204c35b8fe7f2  # GOAT 2: a woken thread settles at wokeAt
+adapted:packages/client-runtime/src/state/threadSettled.ts dfb1bd7e3bd3ddad573899852b5391f638f2c6eba880f9373070ae6e376bec1e  # GOAT 2: a woken thread settles at wokeAt

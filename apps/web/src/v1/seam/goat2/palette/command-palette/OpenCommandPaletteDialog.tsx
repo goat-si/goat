@@ -3,7 +3,7 @@ import {
   CommandPaletteFooter,
   paletteFooterLabel,
 } from "../../../../components/CommandPaletteFooter";
-import { canCreateProjectInEnvironment } from "@goat/client-runtime/operations/projects";
+import { canCreateProjectInEnvironment } from "@goat2/client/connection-phase";
 import { ArrowLeftIcon, FolderPlusIcon } from "../../../../components/solar";
 import { useId } from "react";
 import { BotTaskSearchStatus } from "../../../../components/goatBot/useGoatBotTaskSearch";

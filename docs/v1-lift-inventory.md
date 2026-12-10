@@ -224,7 +224,7 @@ Lifted files: 1571. Bridges: 228. Externals: 69.
 | packages/client-runtime/src/state/assets.ts | MediaActions.tsx, attachmentUploadQueue.ts |
 | packages/client-runtime/src/state/attachments.ts | AttachmentFilePreview.tsx, LargeTextViewer.tsx, attachmentUploadQueue.ts |
 | packages/client-runtime/src/state/deviceHubAccess.ts | DeviceAndroidFoldControls.tsx, DeviceToolsPanel.tsx, deviceFold.ts, deviceHubApi.ts, deviceHubAtoms.ts, deviceStreamSession.ts, useDeviceControls.ts |
-| packages/client-runtime/src/state/filesystem.ts | CommandPalette.logic.ts, CommandPaletteSelection.ts, paletteKeyboard.tsx, usePaletteAddProjectState.tsx, usePaletteBrowse.tsx |
+| packages/client-runtime/src/state/filesystem.ts | CommandPalette.logic.ts, CommandPaletteSelection.ts, usePaletteAddProjectState.tsx |
 | packages/client-runtime/src/state/projects.ts | CommandPaletteProjectItems.tsx, DraftHeroHeadline.tsx, ThreadDetailsPanel.tsx, projectGrouping.ts, projectPaths.ts, projects.ts, usePaletteProjectRows.tsx |
 | packages/client-runtime/src/state/pullRequests.ts | ThreadStatusIndicators.tsx |
 | packages/client-runtime/src/state/review.ts | DiffPanel.tsx, diffPanelStore.ts |
@@ -4932,6 +4932,7 @@ Lifted files: 1571. Bridges: 228. Externals: 69.
 | packages/client-runtime/src/goatBot/homeCurrentOpenableWork.ts | ./botWork.ts | LIFT | packages/client-runtime/src/goatBot/botWork.ts |
 | packages/client-runtime/src/goatBot/homeCurrentOpenableWork.ts | ./remoteWork.ts | LIFT | packages/client-runtime/src/goatBot/remoteWork.ts |
 | packages/client-runtime/src/goatBot/pullRequestChips.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
+| packages/client-runtime/src/goatBot/pullRequestChips.ts | @goat2/client/bot-pull-request-chips | EXTERNAL | @goat2/client |
 | packages/client-runtime/src/goatBot/remoteWork.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
 | packages/client-runtime/src/goatBot/remoteWork.ts | ./visibility.ts | LIFT | packages/client-runtime/src/goatBot/visibility.ts |
 | packages/client-runtime/src/goatBot/rows.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
@@ -4972,6 +4973,7 @@ Lifted files: 1571. Bridges: 228. Externals: 69.
 | packages/client-runtime/src/modelTraits.ts | @goat/shared/model | LIFT | packages/shared/src/model.ts |
 | packages/client-runtime/src/modelTraits.ts | ./state/threadExecution.ts | LIFT | packages/client-runtime/src/state/threadExecution.ts |
 | packages/client-runtime/src/operations/projects.ts | ../connection/presentation.ts | BRIDGE | packages/client-runtime/src/connection/presentation.ts |
+| packages/client-runtime/src/operations/projects.ts | @goat2/client/connection-phase | EXTERNAL | @goat2/client |
 | packages/client-runtime/src/operations/projects.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
 | packages/client-runtime/src/operations/projects.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
 | packages/client-runtime/src/operations/projects.ts | @goat/shared/cloneUrl | LIFT | packages/shared/src/cloneUrl.ts |
@@ -5032,14 +5034,18 @@ Lifted files: 1571. Bridges: 228. Externals: 69.
 | packages/client-runtime/src/state/fleet.ts | ./launchFold.ts | LIFT | packages/client-runtime/src/state/launchFold.ts |
 | packages/client-runtime/src/state/fleet.ts | ./models.ts | LIFT | packages/client-runtime/src/state/models.ts |
 | packages/client-runtime/src/state/fleet.ts | ./remoteLaunches.ts | LIFT | packages/client-runtime/src/state/remoteLaunches.ts |
+| packages/client-runtime/src/state/fleet.ts | @goat2/client/fleet-rows | EXTERNAL | @goat2/client |
 | packages/client-runtime/src/state/fleet.ts | ./threadListPriority.ts | LIFT | packages/client-runtime/src/state/threadListPriority.ts |
+| packages/client-runtime/src/state/fleet.ts | @goat2/client/fleet-rows | EXTERNAL | @goat2/client |
 | packages/client-runtime/src/state/fleetConnection.ts | ../cloudMachines.ts | LIFT | packages/client-runtime/src/cloudMachines.ts |
 | packages/client-runtime/src/state/fleetConnection.ts | ../connection/presentation.ts | BRIDGE | packages/client-runtime/src/connection/presentation.ts |
 | packages/client-runtime/src/state/fleetHeat.ts | ./fleetText.ts | LIFT | packages/client-runtime/src/state/fleetText.ts |
 | packages/client-runtime/src/state/fleetHeat.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
 | packages/client-runtime/src/state/fleetHeat.ts | @goat/shared/quotaVerdict | LIFT | packages/shared/src/quotaVerdict.ts |
 | packages/client-runtime/src/state/fleetHeat.ts | ./fleet.ts | LIFT | packages/client-runtime/src/state/fleet.ts |
+| packages/client-runtime/src/state/fleetHeat.ts | @goat2/client/fleet-rows | EXTERNAL | @goat2/client |
 | packages/client-runtime/src/state/fleetHeat.ts | ./host-metrics.ts | LIFT | packages/client-runtime/src/state/host-metrics.ts |
+| packages/client-runtime/src/state/fleetHeat.ts | @goat2/client/fleet-rows | EXTERNAL | @goat2/client |
 | packages/client-runtime/src/state/fleetHostHealth.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
 | packages/client-runtime/src/state/fleetMachineDescription.ts | ./fleetText.ts | LIFT | packages/client-runtime/src/state/fleetText.ts |
 | packages/client-runtime/src/state/fleetMachineDescription.ts | ../cloudMachines.ts | LIFT | packages/client-runtime/src/cloudMachines.ts |
@@ -5127,11 +5133,10 @@ Lifted files: 1571. Bridges: 228. Externals: 69.
 | packages/client-runtime/src/state/threadSearch.ts | ./models.ts | LIFT | packages/client-runtime/src/state/models.ts |
 | packages/client-runtime/src/state/threadSearch.ts | ./threadSort.ts | LIFT | packages/client-runtime/src/state/threadSort.ts |
 | packages/client-runtime/src/state/threadSettled.ts | effect/DateTime | EXTERNAL | effect |
-| packages/client-runtime/src/state/threadSettled.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
 | packages/client-runtime/src/state/threadSettled.ts | ./models.ts | LIFT | packages/client-runtime/src/state/models.ts |
-| packages/client-runtime/src/state/threadSort.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
-| packages/client-runtime/src/state/threadSort.ts | @goat/contracts/settings | LIFT | packages/contracts/src/settings.ts |
-| packages/client-runtime/src/state/threadSort.ts | ./models.ts | LIFT | packages/client-runtime/src/state/models.ts |
+| packages/client-runtime/src/state/threadSettled.ts | @goat2/client/snooze-presets | EXTERNAL | @goat2/client |
+| packages/client-runtime/src/state/threadSort.ts | @goat2/client/thread-sort | EXTERNAL | @goat2/client |
+| packages/client-runtime/src/state/threadSort.ts | @goat2/client/thread-sort | EXTERNAL | @goat2/client |
 | packages/client-runtime/src/state/threadWorkflows.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
 | packages/client-runtime/src/state/threadWorkflows.ts | @goat/shared/Array | LIFT | packages/shared/src/Array.ts |
 | packages/client-runtime/src/state/threadWorkflows.ts | ./composerDispatch.ts | LIFT | packages/client-runtime/src/state/composerDispatch.ts |
@@ -7146,6 +7151,7 @@ Lifted files: 1571. Bridges: 228. Externals: 69.
 | packages/shared/src/schemaJson.ts | effect/SchemaGetter | EXTERNAL | effect |
 | packages/shared/src/schemaJson.ts | effect/SchemaIssue | EXTERNAL | effect |
 | packages/shared/src/schemaJson.ts | effect/SchemaTransformation | EXTERNAL | effect |
+| packages/shared/src/searchRanking.ts | @goat2/client/search-ranking | EXTERNAL | @goat2/client |
 | packages/shared/src/serverSettings.ts | ./sourceControlHostSettings.ts | LIFT | packages/shared/src/sourceControlHostSettings.ts |
 | packages/shared/src/serverSettings.ts | @goat/contracts/settings | LIFT | packages/contracts/src/settings.ts |
 | packages/shared/src/serverSettings.ts | @goat/contracts | LIFT | packages/contracts/src/index.ts |
@@ -8194,7 +8200,7 @@ Lifted files: 1571. Bridges: 228. Externals: 69.
 | packages/source-control-testing/src/TestSourceControlHost.ts | effect/Ref | EXTERNAL | effect |
 | packages/source-control-testing/src/TestSourceControlHost.ts | effect/Stream | EXTERNAL | effect |
 | apps/web/src/seam/goat2/palette/command-palette/OpenCommandPaletteDialog.tsx | ../../../../components/CommandPaletteFooter | LIFT | apps/web/src/components/CommandPaletteFooter.tsx |
-| apps/web/src/seam/goat2/palette/command-palette/OpenCommandPaletteDialog.tsx | @goat/client-runtime/operations/projects | LIFT | packages/client-runtime/src/operations/projects.ts |
+| apps/web/src/seam/goat2/palette/command-palette/OpenCommandPaletteDialog.tsx | @goat2/client/connection-phase | EXTERNAL | @goat2/client |
 | apps/web/src/seam/goat2/palette/command-palette/OpenCommandPaletteDialog.tsx | ../../../../components/solar | LIFT | apps/web/src/components/solar/index.tsx |
 | apps/web/src/seam/goat2/palette/command-palette/OpenCommandPaletteDialog.tsx | react | EXTERNAL | react |
 | apps/web/src/seam/goat2/palette/command-palette/OpenCommandPaletteDialog.tsx | ../../../../components/goatBot/useGoatBotTaskSearch | BRIDGE | apps/web/src/components/goatBot/useGoatBotTaskSearch.tsx |
@@ -8246,7 +8252,7 @@ Lifted files: 1571. Bridges: 228. Externals: 69.
 | apps/web/src/seam/goat2/palette/command-palette/paletteGroups.tsx | ./usePaletteViewNavigation | SEAM | apps/web/src/v1/seam/goat2/palette/command-palette/usePaletteViewNavigation.tsx |
 | apps/web/src/seam/goat2/palette/command-palette/paletteGroups.tsx | ./usePaletteActionItems | SEAM | apps/web/src/v1/seam/goat2/palette/command-palette/usePaletteActionItems.tsx |
 | apps/web/src/seam/goat2/palette/command-palette/paletteGroups.tsx | ./paletteProjectSubmit | SEAM | apps/web/src/v1/seam/goat2/palette/command-palette/paletteProjectSubmit.tsx |
-| apps/web/src/seam/goat2/palette/command-palette/paletteKeyboard.tsx | @goat/client-runtime/state/filesystem | BRIDGE | packages/client-runtime/src/state/filesystem.ts |
+| apps/web/src/seam/goat2/palette/command-palette/paletteKeyboard.tsx | @goat2/client/filesystem-browse | EXTERNAL | @goat2/client |
 | apps/web/src/seam/goat2/palette/command-palette/paletteKeyboard.tsx | ../../../../components/chat/threadFindStore | LIFT | apps/web/src/components/chat/threadFindStore.ts |
 | apps/web/src/seam/goat2/palette/command-palette/paletteKeyboard.tsx | react | EXTERNAL | react |
 | apps/web/src/seam/goat2/palette/command-palette/paletteKeyboard.tsx | ../../../../components/CommandPalette.logic | LIFT | apps/web/src/components/CommandPalette.logic.ts |
@@ -8263,6 +8269,7 @@ Lifted files: 1571. Bridges: 228. Externals: 69.
 | apps/web/src/seam/goat2/palette/command-palette/paletteProjectSubmit.tsx | ../../../../components/sidebar/topLevelThreadCandidates | LIFT | apps/web/src/components/sidebar/topLevelThreadCandidates.ts |
 | apps/web/src/seam/goat2/palette/command-palette/paletteProjectSubmit.tsx | @goat2/client/scoped-refs | EXTERNAL | @goat2/client |
 | apps/web/src/seam/goat2/palette/command-palette/paletteProjectSubmit.tsx | @goat/client-runtime/operations/projects | LIFT | packages/client-runtime/src/operations/projects.ts |
+| apps/web/src/seam/goat2/palette/command-palette/paletteProjectSubmit.tsx | @goat2/client/connection-phase | EXTERNAL | @goat2/client |
 | apps/web/src/seam/goat2/palette/command-palette/paletteProjectSubmit.tsx | @goat/client-runtime/state/runtime | BRIDGE | packages/client-runtime/src/state/runtime.ts |
 | apps/web/src/seam/goat2/palette/command-palette/paletteProjectSubmit.tsx | @goat/contracts | LIFT | packages/contracts/src/index.ts |
 | apps/web/src/seam/goat2/palette/command-palette/paletteProjectSubmit.tsx | ../../../../state/session | BRIDGE | apps/web/src/state/session.ts |
@@ -8314,8 +8321,10 @@ Lifted files: 1571. Bridges: 228. Externals: 69.
 | apps/web/src/seam/goat2/palette/command-palette/usePaletteActionItems.tsx | ./usePaletteProjectRows | SEAM | apps/web/src/v1/seam/goat2/palette/command-palette/usePaletteProjectRows.tsx |
 | apps/web/src/seam/goat2/palette/command-palette/usePaletteActionItems.tsx | ./usePaletteViewNavigation | SEAM | apps/web/src/v1/seam/goat2/palette/command-palette/usePaletteViewNavigation.tsx |
 | apps/web/src/seam/goat2/palette/command-palette/usePaletteAddProjectState.tsx | @goat/client-runtime/operations/projects | LIFT | packages/client-runtime/src/operations/projects.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteAddProjectState.tsx | @goat2/client/connection-phase | EXTERNAL | @goat2/client |
 | apps/web/src/seam/goat2/palette/command-palette/usePaletteAddProjectState.tsx | @goat/client-runtime/connection | BRIDGE | packages/client-runtime/src/connection/index.ts |
 | apps/web/src/seam/goat2/palette/command-palette/usePaletteAddProjectState.tsx | @goat/client-runtime/state/filesystem | BRIDGE | packages/client-runtime/src/state/filesystem.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteAddProjectState.tsx | @goat2/client/filesystem-browse | EXTERNAL | @goat2/client |
 | apps/web/src/seam/goat2/palette/command-palette/usePaletteAddProjectState.tsx | @goat/contracts | LIFT | packages/contracts/src/index.ts |
 | apps/web/src/seam/goat2/palette/command-palette/usePaletteAddProjectState.tsx | react | EXTERNAL | react |
 | apps/web/src/seam/goat2/palette/command-palette/usePaletteAddProjectState.tsx | ../../../../connection/desktopLocal | BRIDGE | apps/web/src/connection/desktopLocal.ts |
@@ -8332,7 +8341,8 @@ Lifted files: 1571. Bridges: 228. Externals: 69.
 | apps/web/src/seam/goat2/palette/command-palette/usePaletteAddProjectState.tsx | ../../../../sidebarProjectGrouping | LIFT | apps/web/src/sidebarProjectGrouping.ts |
 | apps/web/src/seam/goat2/palette/command-palette/usePaletteAddProjectState.tsx | ./usePaletteSession | SEAM | apps/web/src/v1/seam/goat2/palette/command-palette/usePaletteSession.tsx |
 | apps/web/src/seam/goat2/palette/command-palette/usePaletteBrowse.tsx | @goat2/client/scoped-refs | EXTERNAL | @goat2/client |
-| apps/web/src/seam/goat2/palette/command-palette/usePaletteBrowse.tsx | @goat/client-runtime/state/filesystem | BRIDGE | packages/client-runtime/src/state/filesystem.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteBrowse.tsx | @goat2/client/connection-phase | EXTERNAL | @goat2/client |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteBrowse.tsx | @goat2/client/filesystem-browse | EXTERNAL | @goat2/client |
 | apps/web/src/seam/goat2/palette/command-palette/usePaletteBrowse.tsx | @goat/contracts | LIFT | packages/contracts/src/index.ts |
 | apps/web/src/seam/goat2/palette/command-palette/usePaletteBrowse.tsx | react | EXTERNAL | react |
 | apps/web/src/seam/goat2/palette/command-palette/usePaletteBrowse.tsx | ../../../../state/filesystem | BRIDGE | apps/web/src/state/filesystem.ts |
@@ -8347,7 +8357,7 @@ Lifted files: 1571. Bridges: 228. Externals: 69.
 | apps/web/src/seam/goat2/palette/command-palette/usePaletteBrowse.tsx | ./usePaletteSession | SEAM | apps/web/src/v1/seam/goat2/palette/command-palette/usePaletteSession.tsx |
 | apps/web/src/seam/goat2/palette/command-palette/usePaletteBrowse.tsx | ./usePaletteAddProjectState | SEAM | apps/web/src/v1/seam/goat2/palette/command-palette/usePaletteAddProjectState.tsx |
 | apps/web/src/seam/goat2/palette/command-palette/usePaletteInputState.tsx | ../../../../env | LIFT | apps/web/src/env.ts |
-| apps/web/src/seam/goat2/palette/command-palette/usePaletteInputState.tsx | @goat/client-runtime/operations/projects | LIFT | packages/client-runtime/src/operations/projects.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteInputState.tsx | @goat2/client/connection-phase | EXTERNAL | @goat2/client |
 | apps/web/src/seam/goat2/palette/command-palette/usePaletteInputState.tsx | @goat/contracts | LIFT | packages/contracts/src/index.ts |
 | apps/web/src/seam/goat2/palette/command-palette/usePaletteInputState.tsx | ../../../../state/session | BRIDGE | apps/web/src/state/session.ts |
 | apps/web/src/seam/goat2/palette/command-palette/usePaletteInputState.tsx | ../../../../lib/projectPaths | LIFT | apps/web/src/lib/projectPaths.ts |
@@ -8421,6 +8431,7 @@ Lifted files: 1571. Bridges: 228. Externals: 69.
 | apps/web/src/seam/goat2/palette/command-palette/usePaletteSession.tsx | ./types | SEAM | apps/web/src/v1/seam/goat2/palette/command-palette/types.ts |
 | apps/web/src/seam/goat2/palette/command-palette/usePaletteViewNavigation.tsx | @goat2/client/path | EXTERNAL | @goat2/client |
 | apps/web/src/seam/goat2/palette/command-palette/usePaletteViewNavigation.tsx | @goat/client-runtime/operations/projects | LIFT | packages/client-runtime/src/operations/projects.ts |
+| apps/web/src/seam/goat2/palette/command-palette/usePaletteViewNavigation.tsx | @goat2/client/connection-phase | EXTERNAL | @goat2/client |
 | apps/web/src/seam/goat2/palette/command-palette/usePaletteViewNavigation.tsx | @goat/contracts | LIFT | packages/contracts/src/index.ts |
 | apps/web/src/seam/goat2/palette/command-palette/usePaletteViewNavigation.tsx | ../../../../components/solar | LIFT | apps/web/src/components/solar/index.tsx |
 | apps/web/src/seam/goat2/palette/command-palette/usePaletteViewNavigation.tsx | ../../../../hooks/useStableCallback | LIFT | apps/web/src/hooks/useStableCallback.ts |

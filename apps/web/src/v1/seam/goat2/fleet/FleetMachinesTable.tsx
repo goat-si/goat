@@ -1,7 +1,7 @@
 import { HostMachineConnection, MachineConnectionStatus } from "../../../../fleet/MachineConnection.tsx";
 import { useState, type CSSProperties } from "react";
 import type { HostSample, MachineDecommissionRecord, MachineStatus } from "@goat2/contracts-rs";
-import type { FleetMachine } from "@goat/client-runtime/state/fleet";
+import type { FleetMachineOf as FleetMachine } from "@goat2/client/fleet-rows";
 import { useWebT } from "../../../../i18n/index.ts";
 import { knownMachinePath } from "../../../../fleet/machinePath.ts";
 import { decommissionPill } from "../../../../fleet/fleetDecommissionClient.ts";

@@ -3,10 +3,7 @@
 // ThemeImportDialog.tsx:276-321 does. A file's theme CSS is kept and must pass the strict sanitizer that later shows
 // it, or the file is refused (ThemeImportDialog.tsx:44-47 validateThemeCss). Reading single files and the GOAT 2 role
 // JSON format live in appearanceThemeImport.ts.
-import type {
-  ThemeAppearance,
-  ThemeDefinition,
-} from "@goat/shared/themePalettes";
+import type { ThemeAppearance, ThemeDefinition } from "@goat2/client/theme-palettes";
 import { isThemeCssResourceError } from "./themeCssErrors";
 import { pairVsCodeThemes, resolveThemeLabelCollisions } from "../../vscodeThemeImport.ts";
 import { themeColorToHex, themeIdFromName } from "../themePalette.ts";

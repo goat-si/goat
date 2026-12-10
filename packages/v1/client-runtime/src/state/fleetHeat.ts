@@ -3,19 +3,11 @@ import type { EnvironmentId, HostStatusEntry, HostStatusMetrics } from "@goat/co
 import { freshWindows, isWindowExhausted, verdictWindows } from "@goat/shared/quotaVerdict";
 
 import type { FleetMachine } from "./fleet.ts";
+import { FLEET_HEAT_TIERS, type FleetHeatTier } from "@goat2/client/fleet-rows";
 import { cpuPercent, loadPerCore, memoryPercent } from "./host-metrics.ts";
 
-/**
- * How hard a Fleet machine is working, from the same host-status sample Settings
- * shows. The graph colors a node by tier and sets the hottest ones alight.
- *
- * A tier is the highest one any signal reaches. Rising takes effect on the next
- * sample; falling waits until the signal drops a margin below the threshold, so
- * a host idling around a boundary does not flicker between two looks every 15s.
- */
-export type FleetHeatTier = "normal" | "warm" | "hot" | "burning";
-
-export const FLEET_HEAT_TIERS: ReadonlyArray<FleetHeatTier> = ["normal", "warm", "hot", "burning"];
+// The tiers moved to @goat2/client (Cut 2B) with the Fleet row shapes; v1 callers keep this path.
+export { FLEET_HEAT_TIERS, type FleetHeatTier } from "@goat2/client/fleet-rows";
 
 /** Each signal's warm, hot, and burning thresholds, and how far below one it must fall to leave. */
 export const FLEET_HEAT_THRESHOLDS = {

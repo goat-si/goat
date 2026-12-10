@@ -1,5 +1,6 @@
 import type { ServerConfig, SshHostStatus } from "@goat/contracts";
 import * as Option from "effect/Option";
+import type { EnvironmentConnectionPhase } from "@goat2/client/connection-phase";
 
 import type { ConnectionCatalogEntry } from "./catalog.ts";
 import type {
@@ -14,14 +15,8 @@ import type {
 import { sshRuntimePhaseText } from "../state/sshRuntime.ts";
 import { connectionRouteId, connectionRoutes, routeHttpBaseUrl } from "./routes.ts";
 
-export type EnvironmentConnectionPhase =
-  | "available"
-  | "offline"
-  | "connecting"
-  | "reconnecting"
-  | "connected"
-  | "error"
-  | "unsupported";
+// The phase union moved to @goat2/client (Cut 2B) with the one rule the web seam reads from it.
+export type { EnvironmentConnectionPhase } from "@goat2/client/connection-phase";
 
 export interface EnvironmentConnectionPresentation {
   readonly phase: EnvironmentConnectionPhase;

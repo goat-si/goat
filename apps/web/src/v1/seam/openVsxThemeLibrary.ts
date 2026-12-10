@@ -4,7 +4,7 @@
 // carried in the id instead: every theme of one extension starts with the same custom-ovx-<hash>- prefix. Installing
 // the extension again replaces exactly those themes, as GOAT 1's replaceCustomThemeCollection does.
 import { sha256 } from "@noble/hashes/sha2.js";
-import type { ThemeDefinition } from "@goat/shared/themePalettes";
+import type { ThemeDefinition } from "@goat2/client/theme-palettes";
 import { getAppearancePaletteState, replaceImportedCustomThemes } from "./goat2/appearanceHostSync.ts";
 import type { ImportedThemePalette } from "./goat2/appearanceThemeImport.ts";
 

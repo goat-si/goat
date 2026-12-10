@@ -2,7 +2,7 @@
 import { useRef, useState } from "react";
 import type { ScopedThreadRef } from "@goat/contracts";
 import { scopedThreadKey } from "@goat2/client/scoped-refs";
-import type { SnoozePreset } from "@goat/client-runtime/state/thread-settled";
+import type { SnoozePreset } from "@goat2/client/snooze-presets";
 import { remoteActionDetail } from "../../../../host/remoteAction.ts";
 import { threadKey } from "../../../../host/threadIdentity.ts";
 import { useLatestRef } from "../../../../lib/useLatest.ts";

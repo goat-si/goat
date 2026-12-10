@@ -6,7 +6,7 @@
 import { useEffect, useState, type MouseEvent, type ReactNode } from "react";
 import type { ContextMenuItem, ScopedProjectRef } from "@goat/contracts";
 import type { EnvironmentThreadShell } from "@goat/client-runtime/state/models";
-import { sortPinnedThreadsByOrderKey } from "@goat/client-runtime/state/thread-sort";
+import { sortPinnedThreadsByOrderKey } from "@goat2/client/thread-sort";
 import type { SidebarThreadSortOrder } from "@goat/contracts/settings";
 import { cardSnoozed } from "../../../../host/cardSnooze.ts";
 import { useWebT } from "../../../../i18n/index.ts";

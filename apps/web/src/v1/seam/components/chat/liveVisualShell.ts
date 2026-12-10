@@ -18,7 +18,7 @@ import {
 } from "@goat/shared/htmlRender";
 import { EVENT_CODE_SHORTCUT_KEYS } from "@goat/shared/keybindings";
 import { parseLiveVisualFenceMeta } from "@goat2/client";
-import { GOAT_DARK_THEME_COLORS, GOAT_LIGHT_THEME_COLORS } from "@goat/shared/themePalettes";
+import { GOAT_DARK_THEME_COLORS, GOAT_LIGHT_THEME_COLORS } from "../../goat2/themePaletteColors.ts";
 
 const HOST_CONTEXT_CHANGED_METHOD = "ui/notifications/host-context-changed";
 const OPEN_LINK_METHOD = "ui/open-link";
