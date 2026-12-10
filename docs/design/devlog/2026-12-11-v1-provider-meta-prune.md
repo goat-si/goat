@@ -83,3 +83,38 @@ Review: Codex `gpt-6.1-terra` (high) until 0 P0/P1.
   `goat2-host` binary. `cargo test -p goat2-parity --test scenarios`: 8 passed, 0 failed, 0 ignored.
 - Direct `measureClientCoreRatchets`: `goat2-client-impure-imports: 0/0`.
 - `node scripts/check-discipline.ts origin/goat2 HEAD`: 0 findings on implementation head `cf5f48a77c`.
+
+## Lead check and review (2026-12-11)
+
+- Orphan ceiling: the audit matches exports by name. `malformedModel`, `deniesSubagents`, `sameRules` (in
+  `apps/engine-helper/src/engines/opencode2/`, outside this change's edit scope) and `emitAssistant`
+  (`apps/web/src/bot-home/botChatTestHarness.tsx`) were only used by tests before this change too; deleted provider code
+  shared their names (`provider-cursor/src/server/turnProjection.ts` defines its own `emitAssistant`). They are recorded by
+  hand in `scripts/unwired-seams-baseline.json` beside their already-listed siblings; `--update-baseline` dropped
+  `hostProviderPort.ts#UNSERVED` and `#getProviderLifecycleCapability`, which no longer exist at base `bba00f340e`.
+  Net 300 -> 302 records gaps that already existed; no code gained an unused export.
+- The leftover `packages/v1/<deleted>/node_modules` folders were removed from the worktree before the lead runs, so the
+  checks below see what a clean checkout sees.
+- Review round 1 (Codex `gpt-6.1-terra`, high) on `87b783ccf7`: P0/P1 none. Both P3 items fixed forward: the dead
+  `settings.ts` / `omoSettings.ts` bridge lines left `scripts/v1-lift.d/providers.txt` (only ACP registry settings is
+  imported by a lifted file), and `docs/PROVENANCE.md` no longer describes the deleted Cursor/Muse tests as excluded.
+  The seam Devin Cloud settings omits GOAT 1's `DEVIN_MODELS` list, a separate export no web file imports; the schema is
+  identical.
+- Fresh lead runs on the final tree:
+  - `pnpm -r typecheck`: exit 0.
+  - `pnpm --filter @goat2/client test`: 120 files, 1225 tests passed.
+  - `pnpm --filter @goat2/desktop test`: 1462 tests, 1456 passed, 0 failed, 6 skipped (the two failures above did not recur).
+  - web `vitest run src/providers` plus the seam provider port, provider command, settings and fleet tests: 36 files, 260 passed.
+  - mobile `vp test run` hermesRuntimeSafety, dependency-graph, usage, GoatBotModelPill, SubagentRow provider,
+    UsageLimitRecoveryCard and colorClassCoverage: 8 files, 37 passed.
+  - `pnpm check:ratchets`: exit 0 (`ts-orphan-exports-and-stubs` 302 / 302, `goat2-client-impure-imports` 0 / 0).
+  - `pnpm check:parity`: 0 findings. `pnpm check:i18n`: 0 problems. `python3 scripts/v1-lift.py --check`: 0 problems.
+    `scripts/test-v1-lift.sh`: ok. `node scripts/check-discipline.ts origin/goat2 HEAD`: 0 findings.
+- NOT RUN here: the iOS simulator evidence (this build machine has no Xcode); it runs on a Mac with Xcode against the
+  pushed head and is attached to the PR with `scripts/pr-evidence-upload.sh`.
+
+## Result
+
+Deleted 13 packages: `effect-acp`, `provider-acp`, `provider-acp-registry`, `provider-claude-cloud`, `provider-core`,
+`provider-cursor`, `provider-devin-cloud`, `provider-fx`, `provider-grok`, `provider-muse`, `provider-opencode`,
+`provider-pi`, `provider-testing` (839 tracked files, 225,174 lines at base).

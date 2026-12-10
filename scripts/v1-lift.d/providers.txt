@@ -141,24 +141,17 @@ apps/web/src/components/chat/useComposerMenuState.ts
 apps/web/src/components/settings/CodexSetupSection.types.ts
 
 # Provider metadata and settings seams: devlog 2026-12-11-v1-provider-meta-prune.
+# Seam clients import their settings schemas from their own seam folder; ACP registry settings is the one a lifted file imports.
 bridge:packages/provider-core/src/client.ts
 bridge:packages/provider-cursor/src/client.ts
-bridge:packages/provider-cursor/src/settings.ts
 bridge:packages/provider-claude-cloud/src/client.ts
 bridge:packages/provider-grok/src/client.ts
-bridge:packages/provider-grok/src/settings.ts
 bridge:packages/provider-fx/src/client.ts
-bridge:packages/provider-fx/src/settings.ts
 bridge:packages/provider-muse/src/client.ts
-bridge:packages/provider-muse/src/settings.ts
 bridge:packages/provider-opencode/src/client.ts
-bridge:packages/provider-opencode/src/settings.ts
 bridge:packages/provider-pi/src/client.ts
-bridge:packages/provider-pi/src/settings.ts
 bridge:packages/provider-acp-registry/src/client.ts
 bridge:packages/provider-acp-registry/src/settings.ts
 bridge:packages/provider-devin-cloud/src/client.ts
-bridge:packages/provider-devin-cloud/src/settings.ts
 bridge:packages/provider-pi/src/omoClient.ts
-bridge:packages/provider-pi/src/omoSettings.ts
 bridge:packages/provider-acp-registry/src/localPresets.ts
