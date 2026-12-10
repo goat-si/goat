@@ -54,7 +54,6 @@ bash scripts/release/build-pen.sh --goos linux --goarch "$GOARCH" --version "$VE
 echo "==> helpers (hoisted, link-free)"
 pnpm install --frozen-lockfile
 GOAT2_HELPER_NODE_LINKER=hoisted bash scripts/stage-engine-helper.sh build/engine-helper-deploy
-GOAT2_HELPER_NODE_LINKER=hoisted bash scripts/stage-forge-helper.sh build/forge-helper-deploy
 bash scripts/stage-speech-engine.sh build/speech-engine-deploy target/release/goat2-host
 
 echo "==> pinned Node and herdr-core"

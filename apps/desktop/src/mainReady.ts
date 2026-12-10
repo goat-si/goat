@@ -32,9 +32,8 @@ export function logDesktopStartup(input: {
   readonly hostStart: { readonly command: string; readonly launcherMissing: boolean };
   readonly engineHelperEntry: string | null;
   readonly engineHelperRuntime: "standalone-node" | "electron-run-as-node" | null;
-  readonly forgeHelperEntry: string | null;
 }): void {
-  const { log, DISPLAY_NAME, versionLabel, hostBinary, HOST_PORT, DATA_DIR, hostStart, engineHelperEntry, engineHelperRuntime, forgeHelperEntry } = input;
+  const { log, DISPLAY_NAME, versionLabel, hostBinary, HOST_PORT, DATA_DIR, hostStart, engineHelperEntry, engineHelperRuntime } = input;
   log(`start ${DISPLAY_NAME} ${versionLabel} host=${hostBinary} port=${HOST_PORT} data=${DATA_DIR}`);
   if (hostStart.command !== hostBinary) log(`host starts through ${hostStart.command}`);
   if (hostStart.launcherMissing) {
@@ -45,7 +44,6 @@ export function logDesktopStartup(input: {
       ? "engine helper: none (Cursor, OpenCode and Muse are not offered)"
       : `engine helper: ${engineHelperEntry} (${engineHelperRuntime === "standalone-node" ? "on the shipped Node" : "on this app's binary as Node"})`,
   );
-  log(`forge helper: ${forgeHelperEntry ?? "none (forge providers are unavailable)"}`);
   setDesktopAboutPanel(DISPLAY_NAME, versionLabel);
 }
 
