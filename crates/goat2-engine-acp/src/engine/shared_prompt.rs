@@ -129,6 +129,7 @@ impl Shared {
         prompt_seq: u64,
         blocks: Vec<ContentBlock>,
         gate: Option<Arc<dyn SendGate>>,
+        run_id: Option<goat2_contracts::RunId>,
     ) -> Result<(), PromptNotSent> {
         let failed = |e: &dyn std::fmt::Display| PromptNotSent::Failed(e.to_string());
         let conn = self.conn().map_err(|e| failed(&e))?.clone();
@@ -149,8 +150,41 @@ impl Shared {
         {
             turn.register_prompt_rpc_id(rpc_id.clone(), prompt_seq);
         }
-        let gated = gate.map(|gate| {
-            let verdict = self.gated.register(rpc_id.clone(), gate);
+        let before_write = run_id.map(|run_id| {
+            let shared = Arc::downgrade(self);
+            let turn_id = turn_id.clone();
+            Box::new(move || {
+                let Some(shared) = shared.upgrade() else {
+                    return false;
+                };
+                let state = shared.state.lock().expect("state");
+                if shared.closing.load(Ordering::SeqCst)
+                    || shared.exited.load(Ordering::SeqCst)
+                    || state.starting_stopped
+                    || !state
+                        .turn
+                        .as_ref()
+                        .is_some_and(|turn| turn.turn_id == turn_id && !turn.interrupted)
+                {
+                    return false;
+                }
+                emit(
+                    &shared,
+                    EngineEvent::TurnStarted {
+                        run_id,
+                        turn: goat2_contracts::EngineTurnRef {
+                            driver: shared.flavor.engine_driver(),
+                            id: turn_id,
+                        },
+                    },
+                );
+                true
+            }) as Box<dyn FnOnce() -> bool + Send>
+        });
+        let gated = (gate.is_some() || before_write.is_some()).then(|| {
+            let verdict = self
+                .gated
+                .register_before_write(rpc_id.clone(), gate, before_write);
             (rpc_id, verdict)
         });
         let mut response = Box::pin(prepared.block_task());
@@ -161,6 +195,7 @@ impl Shared {
                 sent = &mut verdict => match sent {
                     Ok(crate::send_gate::Sent::Written) => {}
                     Ok(crate::send_gate::Sent::Refused) => return Err(PromptNotSent::Refused),
+                    Ok(crate::send_gate::Sent::Withdrawn) => return Err(PromptNotSent::Stopped),
                     Ok(crate::send_gate::Sent::WriteFailed) => {
                         return Err(PromptNotSent::Failed(
                             "the session/prompt write to the agent failed".into(),

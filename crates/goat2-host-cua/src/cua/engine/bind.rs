@@ -200,6 +200,9 @@ impl CuaAppEngine {
                 .or_else(|| rows.iter().find(matches_name))
                 .and_then(extract)
         });
+        if let Some(error) = crate::cua::desktop::webapp_shim::refusal(app_bundle.as_deref()) {
+            return Err(app_error(&error));
+        }
         if let Some(app) = &app_bundle {
             self.approved(inner, ctx, app).await?;
         }
@@ -288,6 +291,9 @@ impl CuaAppEngine {
                 })
                 .map(str::to_owned)
                 .or(bundle_id.clone());
+            if let Some(error) = crate::cua::desktop::webapp_shim::refusal(row_bundle.as_deref()) {
+                return Err(app_error(&error));
+            }
             let app_id = row_bundle
                 .clone()
                 .or(name.clone())
@@ -493,6 +499,9 @@ impl CuaAppEngine {
             })
             .map(str::to_owned)
             .or(bundle_id.clone());
+        if let Some(error) = crate::cua::desktop::webapp_shim::refusal(row_bundle.as_deref()) {
+            return Err(app_error(&error));
+        }
         let app_id = row_bundle
             .clone()
             .or(name.clone())
