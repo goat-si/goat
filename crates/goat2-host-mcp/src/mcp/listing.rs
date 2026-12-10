@@ -35,10 +35,11 @@ pub(super) fn listed_tools(
             );
             if e["listing"] == "core" {
                 tool.meta = Some(rmcp::model::MetaObject(
-                    json!({"anthropic/alwaysLoad": true})
-                        .as_object()
-                        .unwrap()
-                        .clone(),
+                    std::iter::once((
+                        "anthropic/alwaysLoad".to_owned(),
+                        serde_json::Value::Bool(true),
+                    ))
+                    .collect(),
                 ));
             }
             tool

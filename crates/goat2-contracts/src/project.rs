@@ -78,11 +78,11 @@ macro_rules! text_type {
                     return Err(format!("invalid {what}"));
                 }
                 if let Some(pattern) = Self::PATTERN {
-                    static RE: LazyLock<regex::Regex> = LazyLock::new(|| {
-                        regex::Regex::new($pattern.unwrap_or("")).expect("valid pattern")
-                    });
+                    static RE: LazyLock<Result<regex::Regex, regex::Error>> =
+                        LazyLock::new(|| regex::Regex::new($pattern.unwrap_or("")));
                     let _ = pattern;
-                    if !RE.is_match(value) {
+                    let regex = RE.as_ref().map_err(|error| format!("invalid {what} pattern: {error}"))?;
+                    if !regex.is_match(value) {
                         return Err(format!("invalid {what}"));
                     }
                 }

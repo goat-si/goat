@@ -45,7 +45,10 @@ impl GlobalSkills {
         let mut truncated: Vec<&str> = Vec::new();
 
         for &name in &selected {
-            let folder = directory_name(name).expect("validated above");
+            let Some(folder) = directory_name(name) else {
+                omitted.push(name);
+                continue;
+            };
             let dir = self.root.join(folder);
             let Ok(text) = read_skill_file_nofollow(&dir, None, MAX_FILE) else {
                 omitted.push(name);

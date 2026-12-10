@@ -89,6 +89,14 @@ afterEach(() => {
 });
 
 describe("narrow desktop Pane Switcher Strip", () => {
+  it("never shows a [chat | terminal] strip on a single chat, however narrow the window", () => {
+    store.dissolveAll();
+    render();
+    resize(600);
+    expect(host.querySelector("[data-mux-pane-strip]")).toBeNull();
+    expect(host.querySelector("[data-single]")).not.toBeNull();
+  });
+
   it("shows every pane and no strip at 1200px", () => {
     render();
     expect(host.querySelector("[data-mux-pane-strip]")).toBeNull();

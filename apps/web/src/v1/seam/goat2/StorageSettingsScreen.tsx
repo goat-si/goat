@@ -19,9 +19,12 @@ import { Button } from "../../components/ui/button";
 import { toastManager } from "../../components/ui/toast";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { formatBytes } from "../../lib/formatBytes";
+import { useOptionalHostClient } from "../../../host/HostProvider.tsx";
 import { diskPressureAtom } from "./diskUsage";
 import { V1DiskUsageSection } from "./DiskUsageSection";
 import { GOAT2_ENVIRONMENT_ID, GOAT2_ENVIRONMENT_LABEL } from "./environment";
+import { useStorageMeasurement } from "./storageMeasurement";
+import { StorageMeasurementRow } from "./StorageMeasurementRow";
 import { useHostStorageSettings } from "./storageSettingsHost";
 import { FallbackToastProviders } from "./V1AppRootOverlay";
 import { Goat2WorktreeCleanupPreviewPanel } from "./worktreeCleanup";
@@ -125,8 +128,8 @@ function CleanupResults({
   );
 }
 
-/** Another machine's free space, from the fleet feed's sample of that machine (Settings > Storage on it). */
-function RemoteFreeSpace({ disk }: { readonly disk: HostDiskPressure | null }) {
+/** Free space on the machine the page shows: host_status.disk here, the fleet feed's sample for another machine. */
+function FreeSpace({ disk, remote }: { readonly disk: Pick<HostDiskPressure, "level" | "availableBytes" | "totalBytes"> | null; readonly remote: boolean }) {
   const gt = useGT();
   const summary =
     disk !== null && disk.totalBytes > 0
@@ -140,7 +143,8 @@ function RemoteFreeSpace({ disk }: { readonly disk: HostDiskPressure | null }) {
   return (
     <SettingsRow
       title={gt("Free space")}
-      data-disk-usage-remote=""
+      data-disk-usage-remote={remote ? "" : undefined}
+      data-disk-usage-free={remote ? undefined : ""}
       description={
         <span className="flex flex-wrap items-center gap-1.5">
           {summary
@@ -183,6 +187,7 @@ export function StorageSettingsScreen({
   const nowMs = Date.parse(`${nowMinute}:00.000Z`);
   const diskPressure = useAtomValue(diskPressureAtom(GOAT2_ENVIRONMENT_ID));
   const hasLiveDiskUsage = diskPressure._tag === "Success" && diskPressure.value !== null;
+  const measurement = useStorageMeasurement(useOptionalHostClient());
 
   const {
     status,
@@ -303,7 +308,21 @@ export function StorageSettingsScreen({
         {/* GOAT 1 DiskUsageSettings.tsx:55 — Disk usage (live P5-U2 DiskUsageSection when host_status.disk is reported; calm unavailable state otherwise) */}
         {isRemoteScope ? (
           <SettingsSection id="storage-disk-usage" title={gt("Disk usage")}>
-            <RemoteFreeSpace disk={remoteDisk} />
+            <FreeSpace disk={remoteDisk} remote />
+          </SettingsSection>
+        ) : measurement.capable === true ? (
+          // A host with storage measurement: free space (when host_status.disk reports it) and GOAT's folders.
+          <SettingsSection id="storage-disk-usage" title={gt("Disk usage")}>
+            {diskPressure._tag === "Success" && diskPressure.value !== null ? (
+              <FreeSpace disk={diskPressure.value} remote={false} />
+            ) : (
+              <SettingsRow
+                title={gt("Free space")}
+                description={t("settings.storage.freeSpaceUnavailable")}
+                data-disk-usage-unavailable=""
+              />
+            )}
+            <StorageMeasurementRow control={measurement} />
           </SettingsSection>
         ) : hasLiveDiskUsage ? (
           diskUsageSection !== undefined ? diskUsageSection : <V1DiskUsageSection />

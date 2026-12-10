@@ -119,7 +119,9 @@ impl HostJsonSnapshots {
     /// failed write changes nothing, so a later snapshot (or this one's older sibling, which is
     /// still newer than the file) is written in its place. Nothing is written after [Self::close].
     pub fn write(&self, seq: u64, groups: Vec<GroupRecord>) -> bool {
-        let mut guard = self.state.lock().expect("host.json");
+        let Ok(mut guard) = self.state.lock() else {
+            return false;
+        };
         let (json, written, closed) = &mut *guard;
         if *closed || seq <= *written {
             return false;
@@ -155,7 +157,10 @@ impl HostJsonSnapshots {
 
     /// Rewrite `owner` (detach: the app no longer stops this host). Refused after [Self::close].
     pub fn set_owner(&self, owner: HostOwner) -> Result<(), String> {
-        let mut guard = self.state.lock().expect("host.json");
+        let mut guard = self
+            .state
+            .lock()
+            .map_err(|_| "host.json state is poisoned".to_owned())?;
         let (json, _, closed) = &mut *guard;
         if *closed {
             return Err("the host is shutting down".into());
@@ -988,3 +993,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(all(test, unix))]
+#[path = "host_process_tests.rs"]
+mod snapshot_poison_tests;

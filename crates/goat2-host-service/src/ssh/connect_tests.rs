@@ -910,3 +910,12 @@ async fn windows_connect_secures_or_refuses_old_managed_files_before_any_ssh() {
         );
     }
 }
+
+#[test]
+fn token_generation_failure_does_not_panic() {
+    let result = std::panic::catch_unwind(|| token_with(|_| Err("system random")));
+    assert!(
+        matches!(result, Ok(Err(_))),
+        "random failure must return an error"
+    );
+}

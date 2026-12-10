@@ -24,6 +24,9 @@ import { ChatMarkdownAssetImage, ChatMarkdownDirectMedia } from "../../component
 import { ExpandedImageDialog } from "../../components/chat/ExpandedImageDialog.tsx";
 import { buildExpandedImagePreview, type ExpandedImagePreview } from "../../components/chat/ExpandedImagePreview.tsx";
 import { TimelineThreadContext, TimelineWorkspaceContext } from "./threadContext.ts";
+import { formatWorkspaceFileReadError } from "../files/fileReadError.ts";
+import { workspaceMediaPreviewUrl } from "../../../components/files/filePreviewMode.ts";
+import { ProjectReadFileError } from "@goat/contracts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -52,10 +55,12 @@ function render(node: ReturnType<typeof createElement>) {
 }
 
 describe("assetUrl safety & minting", () => {
-  it("validates absolute media paths and refuses traversal and network paths", () => {
+  it("validates absolute and home-relative media paths and refuses traversal and network paths", () => {
     expect(resolveSafeAbsoluteMediaPath("/data/./brain/shot.png?x=1")).toBe("/data/brain/shot.png");
     expect(resolveSafeAbsoluteMediaPath("C:\\data\\shot.png")).toBe("C:/data/shot.png");
-    for (const path of ["../a", "/a/../b", "/a/%2e%2e/b", "/a/%2f", "/a/%5c", "/a/%00", "file:///a", "javascript:x", "~/a", "//host/a", "\\\\server\\a", "\\\\?\\C:\\a", "\\\\.\\pipe\\x", "/", "C:/", "/" + "a".repeat(513)]) {
+    expect(resolveSafeAbsoluteMediaPath("~/a/shot.png")).toBe("~/a/shot.png");
+    expect(resolveSafeAbsoluteMediaPath("/" + "a".repeat(513))).toBe("/" + "a".repeat(513));
+    for (const path of ["../a", "/a/../b", "/a/%2e%2e/b", "/a/%2f", "/a/%5c", "/a/%00", "file:///a", "javascript:x", "~/../a", "//host/a", "\\\\server\\a", "\\\\?\\C:\\a", "\\\\.\\pipe\\x", "/", "C:/", "/" + "a".repeat(4097)]) {
       expect(resolveSafeAbsoluteMediaPath(path), path).toBeNull();
     }
   });
@@ -668,6 +673,45 @@ describe("native-app-icon asset URL resolution", () => {
       setHostedHttpSource(null);
       vi.restoreAllMocks();
     }
+  });
+
+  it("renders table-cell images with compact classes without raw pixel width overflow", () => {
+    const host = render(
+      createElement(ChatMarkdownDirectMedia, {
+        environmentId: EnvironmentId.make("local"),
+        uri: "https://example.com/stitched-sheet.png",
+        kind: "image",
+        alt: "Stitched sheet",
+        copyMarkdown: "![Stitched sheet](https://example.com/stitched-sheet.png)",
+        standalone: true,
+        inTableCell: true,
+        style: { width: 2400, height: "auto" },
+      }),
+    );
+    const img = host.querySelector("img");
+    expect(img).not.toBeNull();
+    expect(img?.className).toContain("max-h-40");
+    expect(img?.className).not.toContain("aspect-video");
+    expect(img?.style.width).toBe("");
+  });
+
+  it("formats sensitive_path_blocked clearly and keeps blob:/data: preview URLs unmodified", () => {
+    const err = new ProjectReadFileError({
+      cwd: "/repo",
+      relativePath: "/Users/alex/.ssh/id_ed25519",
+      failure: "workspace_path_outside_root",
+      cause: { code: "permission_denied", reason: "sensitive_path_blocked", message: "blocked" },
+    });
+    expect(formatWorkspaceFileReadError(err)).toBe("Access to credential and secret files is restricted.");
+    expect(workspaceMediaPreviewUrl("blob:https://app.trygoat.ai/abc", "rev-1", "0-0")).toBe(
+      "blob:https://app.trygoat.ai/abc",
+    );
+    expect(workspaceMediaPreviewUrl("data:image/png;base64,AAAA", "rev-1", "0-0")).toBe(
+      "data:image/png;base64,AAAA",
+    );
+    expect(workspaceMediaPreviewUrl("http://127.0.0.1:4242/api/assets/tok/a.png", "rev-1", "0-0")).toBe(
+      "http://127.0.0.1:4242/api/assets/tok/a.png?workspace-revision=rev-1&file-refresh=0-0",
+    );
   });
 
   it("rejects active HTML/SVG MIME types fail-closed on hosted-web blob URLs", async () => {

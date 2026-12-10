@@ -44,6 +44,7 @@ export abstract class HostClientForge extends HostClientSettings {
   threadPullRequest(...a: Forge<"threadPullRequest">) { return this.forgeCommands.threadPullRequest(...a); }
   linkThreadPullRequest(...a: Forge<"linkThreadPullRequest">) { return this.forgeCommands.linkThreadPullRequest(...a); }
   unlinkThreadPullRequest(...a: Forge<"unlinkThreadPullRequest">) { return this.forgeCommands.unlinkThreadPullRequest(...a); }
+  setThreadPullRequestWatch(...a: Forge<"setThreadPullRequestWatch">) { return this.forgeCommands.setThreadPullRequestWatch(...a); }
   pullRequestList(...a: Forge<"pullRequestList">) { return this.forgeCommands.pullRequestList(...a); }
   pullRequestSearch(...a: Forge<"pullRequestSearch">) { return this.forgeCommands.pullRequestSearch(...a); }
   pullRequestGet(...a: Forge<"pullRequestGet">) { return this.forgeCommands.pullRequestGet(...a); }

@@ -457,7 +457,7 @@ async fn a_workspace_asset_url_is_minted_and_served() {
         ("u2", "../x.png", "workspace_path_outside_root"),
         ("u3", "none.png", "operation_failed"),
         ("u4", absolute.as_str(), "workspace_path_outside_root"),
-        ("u5", "~/.ssh/id_ed25519", "workspace_path_outside_root"),
+        ("u5", "~/.ssh/id_ed25519", "sensitive_path_blocked"),
         ("u6", ".git/config", "resolved_path_outside_root"),
     ];
     if cfg!(unix) {

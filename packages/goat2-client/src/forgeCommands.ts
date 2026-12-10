@@ -105,6 +105,8 @@ const THREAD_TARGET_COMMANDS = {
   threadPullRequest: { type: "thread_pull_request", readOnly: true },
   linkThreadPullRequest: { type: "link_thread_pull_request" },
   unlinkThreadPullRequest: { type: "unlink_thread_pull_request" },
+  /** The person's explicit watch on a linked pull request (watching true starts it, false stops it). */
+  setThreadPullRequestWatch: { type: "watch_thread_pull_request" },
 } as const satisfies Readonly<Record<string, { readonly type: ClientFrameType; readonly readOnly?: true }>>;
 type TargetSpecs = typeof THREAD_TARGET_COMMANDS;
 type ThreadTargetCommands = {

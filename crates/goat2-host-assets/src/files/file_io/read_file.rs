@@ -15,6 +15,23 @@ pub fn resolve_asset_file(cwd: &str, requested: &str, internal: Option<&Path>) -
     let root = paths::normalize_root(cwd).map_err(|_| FileFailure::OperationFailed)?;
     let (absolute, _) = paths::resolve_within_root(&root, requested)
         .ok_or(FileFailure::WorkspacePathOutsideRoot)?;
+    if in_git_folder(&absolute) {
+        return Err(FileFailure::ResolvedPathOutsideRoot);
+    }
+    let guard = InternalGuard::new(internal)?;
+    let allowed_network_root = is_network_path(&root).then_some(root.as_path());
+    // Pre-canonicalize policy check: blocks sensitive paths (including missing files and dangling
+    // symlinks) and host internals before `canonicalize`, eliminating existence/permission oracles.
+    match guard.hits_candidate_for(
+        &absolute,
+        allowed_network_root,
+        AccessPurpose::MediaAsset,
+        None,
+    ) {
+        CandidateHit::Sensitive => return Err(FileFailure::SensitivePathBlocked),
+        CandidateHit::Internal => return Err(FileFailure::WorkspacePathOutsideRoot),
+        CandidateHit::None => {}
+    }
     let real_root = fs::canonicalize(&root).or_else(failed)?;
     // A missing file fails like v1 readFile without allowMissing (realpath fails).
     let target = fs::canonicalize(&absolute).or_else(failed)?;
@@ -25,7 +42,11 @@ pub fn resolve_asset_file(cwd: &str, requested: &str, internal: Option<&Path>) -
     {
         return Err(FileFailure::ResolvedPathOutsideRoot);
     }
-    let guard = InternalGuard::new(internal)?;
+    if policy::is_sensitive_path(&absolute, AccessPurpose::MediaAsset)
+        || policy::is_sensitive_path(&target, AccessPurpose::MediaAsset)
+    {
+        return Err(FileFailure::SensitivePathBlocked);
+    }
     if guard.is_blocked_resolved(&target) {
         return Err(FileFailure::WorkspacePathOutsideRoot);
     }
@@ -69,8 +90,8 @@ pub(crate) fn open_asset_file(
 
 /// Reads a workspace file (v1 `readFile`), or one page of it when `range` is given (v1
 /// `readFilePage` rules: the page starts on a character boundary and ends on one).
-/// `internal` is the host's own data folder, never readable (v1 `isServerInternalPath`) except
-/// the managed worktrees it holds ([MANAGED_WORKTREES]).
+/// `internal` is the host's own data folder, never readable except managed worktrees and explicit
+/// user-readable zones.
 pub fn read(
     cwd: &str,
     requested: &str,
@@ -79,12 +100,34 @@ pub fn read(
     internal: Option<&Path>,
     escaped_budget: usize,
 ) -> Outcome<WorkspaceFile> {
+    read_with_scope(
+        cwd,
+        requested,
+        allow_missing,
+        range,
+        internal,
+        None,
+        escaped_budget,
+    )
+}
+
+/// [read] with an optional thread-scoped internal read policy (enabling read-only access to the
+/// requesting thread's own `artifacts/` and live Antigravity `brain/` directory).
+pub fn read_with_scope(
+    cwd: &str,
+    requested: &str,
+    allow_missing: bool,
+    range: Option<WorkspaceFileRange>,
+    internal: Option<&Path>,
+    scope: Option<&ThreadInternalScope>,
+    escaped_budget: usize,
+) -> Outcome<WorkspaceFile> {
     let guard = InternalGuard::new(internal)?;
-    let (relative, target) = resolve_read_target(cwd, requested, allow_missing, &guard)?;
+    let (relative, target) = resolve_read_target(cwd, requested, allow_missing, &guard, scope)?;
     let Some(target) = target else {
         return Ok(absent(relative));
     };
-    if guard.is_blocked_resolved(&target) {
+    if guard.is_blocked_resolved_for(&target, AccessPurpose::ExternalDocumentRead, scope) {
         return Err(FileFailure::WorkspacePathOutsideRoot);
     }
     let mut file = match open_read(&target) {
@@ -265,9 +308,9 @@ pub(super) fn read_whole(
 /// frame stays under [limits::WS_MAX_CLIENT_MESSAGE_BYTES] with a margin, whatever the request id
 /// and the file hold. `None` when the answer could not carry any text (`payload_too_large`).
 pub fn read_budget(req_id: &str) -> Option<usize> {
-    // Every other field of the answer, escaped at worst: the path (512 UTF-16 units, 6 bytes each),
-    // the version (128 bytes), the text format, numbers and keys.
-    const OTHER_FIELDS: usize = 512 * 6 + 128 * 6 + 2048;
+    // Every other field of the answer, escaped at worst: the path (WORKSPACE_FILE_PATH_MAX_UTF16
+    // UTF-16 units, 6 bytes each), the version (128 bytes), the text format, numbers and keys.
+    const OTHER_FIELDS: usize = limits::WORKSPACE_FILE_PATH_MAX_UTF16 * 6 + 128 * 6 + 2048;
     const MARGIN: usize = 64 * 1024;
     let envelope = req_id.chars().map(escaped_len).sum::<usize>() + OTHER_FIELDS + MARGIN;
     limits::WS_MAX_CLIENT_MESSAGE_BYTES

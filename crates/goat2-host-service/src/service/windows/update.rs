@@ -471,15 +471,17 @@ pub(super) fn update_with(
             }
             Ok(())
         })();
-        return Err(match rollback {
-            Ok(()) if pid.is_some() => format!(
-                "update failed: {error}; rolled back to {}",
-                old_version.as_deref().unwrap()
-            ),
-            Ok(()) => format!(
+        return Err(match (rollback, pid, old_version.as_deref()) {
+            (Ok(()), Some(_), Some(old_version)) => {
+                format!("update failed: {error}; rolled back to {old_version}")
+            }
+            (Ok(()), None, _) => format!(
                 "update failed: {error}; rolled back to {old_installed_version}; service remains stopped"
             ),
-            Err(e) => {
+            (Ok(()), Some(_), None) => format!(
+                "update failed: {error}; rollback completed but the previous running version is unknown"
+            ),
+            (Err(e), _, _) => {
                 format!(
                     "update failed: {error}; rollback refused or failed: {e}. {}",
                     recovery_commands(dir, &ctx.name, &old_xml, pid.is_some(), recovery_binary)

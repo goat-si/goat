@@ -624,8 +624,6 @@ export const RuntimeDrainResult = Schema.Struct({
 });
 export type RuntimeDrainResult = typeof RuntimeDrainResult.Type;
 
-export * from "./runtimeSessionRequest.ts";
-
 const descriptorEndpoint = { success: ExecutionEnvironmentDescriptor } as const;
 const sshActivityEndpoint = {
   success: SshServerActivity,

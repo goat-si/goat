@@ -8,6 +8,8 @@ import { GOAT2_ENVIRONMENT_ID } from "../goat2/environment";
 import { HOSTED_HTTP_ORIGIN, setHostedHttpSource } from "../../../hosted/hostedHttp.ts";
 import { readAttachmentUpload, releaseAttachmentUpload, startAttachmentUpload, getUploadedAttachments } from "../../lib/attachmentUploadQueue";
 import { DraftId } from "../../composerDraftStore";
+import { makePenFetch } from "@goat/pen-protocol/client/pen-fetch";
+import { attachmentEnvironment } from "./attachments.ts";
 
 class Xhr {
   static current: Xhr;
@@ -38,6 +40,34 @@ describe("v1 attachment queue through GOAT 2 seams", () => {
     vi.stubGlobal("XMLHttpRequest", Xhr);
     return createAttachmentUploadUrl;
   }
+  it("sends a 9 MiB hosted upload through the real Pen fetcher", async () => {
+    const size = 9 * 1024 * 1024;
+    let head = "";
+    let bytes = 0;
+    let respond: ((chunk: Uint8Array) => void) | undefined;
+    const response = new Promise<Uint8Array>((resolve) => { respond = resolve; });
+    const stream = {
+      write: async (chunk: Uint8Array) => {
+        if (!head) head = new TextDecoder().decode(chunk);
+        else {
+          bytes += chunk.length;
+          if (bytes === size) setTimeout(() => respond?.(new TextEncoder().encode("HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")), 0); // discipline-allow: test-fixed-sleep Schedule the fake response after the request write completes; no child process.
+        }
+      },
+      read: () => response,
+      close: () => {},
+    };
+    const clock = { now: () => Date.now(), setTimer: (ms: number, fn: () => void) => { const timer = setTimeout(fn, ms); return { cancel: () => clearTimeout(timer) }; } }; // discipline-allow: test-fixed-sleep Pen fetch deadlines, not a readiness sleep or child process.
+    const options = { origin: HOSTED_HTTP_ORIGIN, openStream: async () => stream as never, clock };
+    await expect(makePenFetch(options)(`${HOSTED_HTTP_ORIGIN}/ordinary`, { method: "POST", body: new Uint8Array(size) })).rejects.toMatchObject({ code: "http1/body-too-large" });
+    expect(head).toBe("");
+    setHostedHttpSource(() => makePenFetch(options), () => makePenFetch({ ...options, bodyCap: 50 * 1024 * 1024 }));
+    const file = { arrayBuffer: async () => new ArrayBuffer(size) } as File;
+    const upload = attachmentEnvironment.uploadBytes({ url: `${HOSTED_HTTP_ORIGIN}/api/attachments/upload/token`, file, mimeType: "application/octet-stream", onProgress: () => {} });
+    await expect(upload?.done).resolves.toBeUndefined();
+    expect(head).toContain("POST /api/attachments/upload/token HTTP/1.1");
+    expect(bytes).toBe(size);
+  });
   it("mints for the thread and POSTs before exposing the uploaded attachment", async () => {
     const mint = setup({ ok: true, value: { attachmentId: "uploaded", relativeUrl: "/api/attachments/upload/token", expiresAt: 100 } });
     const file = image("success"); startAttachmentUpload({ environmentId: GOAT2_ENVIRONMENT_ID, image: file, draftTarget: target });
