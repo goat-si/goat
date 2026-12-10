@@ -94,17 +94,16 @@ fn windows_bare_cell_refuses_to_run_outside_the_host_sandbox() {
         "{fatal}"
     );
     drop(input);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    let status = loop {
-        if let Some(status) = child.try_wait().unwrap() {
-            break status;
-        }
-        if std::time::Instant::now() >= deadline {
-            let _ = child.kill();
-            panic!("the refused cell did not exit");
-        }
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    };
+    let (exited_tx, exited) = std::sync::mpsc::channel();
+    let waiter = std::thread::spawn(move || {
+        let status = child.wait();
+        let _ = exited_tx.send(status);
+    });
+    let status = exited
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("the refused cell exits")
+        .unwrap();
+    waiter.join().unwrap();
     assert!(!status.success(), "a refused cell exits unsuccessfully");
     reader.join().unwrap();
     let rest: Vec<_> = frames.try_iter().collect();
