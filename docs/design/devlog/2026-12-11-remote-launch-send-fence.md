@@ -60,7 +60,7 @@ Independent review (codex gpt-6.1-terra, high, read-only, head 0442e95f4f): appr
 - P2 (review): the invariant test pauses before the guard is handed to the RPC, so a regression that
   drops it between that point and the socket write would pass; a test with a controlled pending
   write (and a partial-write/timeout case) would pin the write boundary. Fix forward.
-- P2 (review, predates this change): \`crates/goat2-host-core/src/core/actor/started.rs:56\` holds the
-  read fence across \`EngineSession::shutdown()\` (lines 90 and 110), which can await provider calls;
+- P2 (review, predates this change): `crates/goat2-host-core/src/core/actor/started.rs:56` holds the
+  read fence across `EngineSession::shutdown()` (lines 90 and 110), which can await provider calls;
   audit whether shutdown can move outside the guard without weakening session registration. Fix
   forward.
