@@ -179,15 +179,16 @@ fn compressible_type(content_type: &str) -> bool {
         .trim()
         .to_ascii_lowercase();
     // Text images (SVG) compress well; every other image format is already compressed.
-    !(mime.starts_with("image/") && mime != "image/svg+xml")
-        && ![
-            "font/woff2",
-            "application/zip",
-            "application/gzip",
-            "application/octet-stream",
-            "application/pdf",
-        ]
-        .contains(&mime.as_str())
+    let compressed_image = mime.starts_with("image/") && mime != "image/svg+xml";
+    let binary = [
+        "font/woff2",
+        "application/zip",
+        "application/gzip",
+        "application/octet-stream",
+        "application/pdf",
+    ]
+    .contains(&mime.as_str());
+    !compressed_image && !binary
 }
 
 fn matches_etag(value: &str, etag: &str) -> bool {
