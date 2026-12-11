@@ -745,8 +745,15 @@ export class DebuggerManager {
   ): Promise<{ readonly adopted: readonly number[]; readonly detached: readonly number[] }> {
     const extId = this.api.getExtensionId();
     const targets = await this.api.getTargets().catch(() => []);
+    // Chrome names page targets by tab only (`extensionId` is set for background pages), so an
+    // attached tab may be this extension's or another debugger's. Chrome settles it: only the
+    // extension that attached may send to or detach a tab, so a foreign one is left alone.
     const ownAttached = targets.filter(
-      (t) => t.attached && t.extensionId === extId && t.tabId !== undefined,
+      (t) =>
+        t.attached &&
+        t.tabId !== undefined &&
+        (t.extensionId === undefined || t.extensionId === extId) &&
+        !this.attachedTabs.has(t.tabId),
     );
     if (ownAttached.length === 0) {
       return { adopted: [], detached: [] };
@@ -761,8 +768,7 @@ export class DebuggerManager {
       if (tabId === undefined) continue;
       if (trackedTabIds.has(tabId)) {
         candidatesToAdopt.push(tabId);
-      } else {
-        await this.api.detach({ tabId }).catch(() => {});
+      } else if (await this.releaseAttachment(tabId)) {
         detached.push(tabId);
       }
     }
@@ -791,8 +797,9 @@ export class DebuggerManager {
           // Probe failed; fall through to detach.
         }
       }
-      await this.api.detach({ tabId }).catch(() => {});
-      detached.push(tabId);
+      if (await this.releaseAttachment(tabId)) {
+        detached.push(tabId);
+      }
     }
 
     if (adopted.length > 0) {
@@ -803,7 +810,7 @@ export class DebuggerManager {
 
   private async attachAndRearmDomains(tabId: number): Promise<void> {
     try {
-      await this.api.attach({ tabId }, CDP_PROTOCOL_VERSION);
+      await this.attachOrReleaseStale(tabId);
     } catch (err) {
       const msg = toErrorMessage(err);
       if (isForeignExtensionConflictError(msg)) {
@@ -836,6 +843,36 @@ export class DebuggerManager {
 
     await this.rearmAttachedDomainsAndOverlay(tabId);
     this.notifyAttachedChanged();
+  }
+
+  /**
+   * Attach once. When Chrome reports a debugger already attached to a tab this manager does not
+   * hold, it may be this extension's own, left by an earlier service worker: only the extension
+   * that attached can detach, so a successful detach proves that, and one more attach follows.
+   * Another debugger makes the detach fail and the first error stands; nothing retries further.
+   */
+  private async attachOrReleaseStale(tabId: number): Promise<void> {
+    try {
+      await this.api.attach({ tabId }, CDP_PROTOCOL_VERSION);
+    } catch (err) {
+      if (!/Another debugger is already attached/iu.test(toErrorMessage(err)) || this.attachedTabs.has(tabId)) {
+        throw err;
+      }
+      if (!(await this.releaseAttachment(tabId))) {
+        throw err;
+      }
+      await this.api.attach({ tabId }, CDP_PROTOCOL_VERSION);
+    }
+  }
+
+  /** Detaches this extension's attachment to `tabId`; false when it holds none there. */
+  private async releaseAttachment(tabId: number): Promise<boolean> {
+    try {
+      await this.api.detach({ tabId });
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   private async rearmAttachedDomainsAndOverlay(tabId: number): Promise<void> {
