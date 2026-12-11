@@ -97,7 +97,15 @@ inside one `AppearanceStore::update_client` call, so each is atomic against the 
 - Agent write (`theme_set`, any kind) with no review open: snapshot the current confirmed state into history, open a
   review `{generation: n+1, snapshotId, expiresAt: now + 15s}`.
 - Agent write while a review is open: the baseline snapshot stays (the unconfirmed interim theme never becomes a
-  recovery point and never enters history); `generation` increments and `expiresAt` restarts.
+  recovery point and never enters history); `generation` increments and `expiresAt` is kept (a hard deadline: writes
+  never extend it). Every transition first settles a review whose `expiresAt` has passed (revert, then apply), so a
+  write landing after the deadline starts a new review against the reverted state. An unconfirmed state is therefore
+  on screen for at most 15 seconds per review; an agent that keeps writing is stopped by the toggle in D1.
+- The review records the state it applied (`applied: {themeId?, environmentThemeUpdatedAt?, layout?}`), updated by every
+  agent write. Expiry and `revert` restore the baseline only while the current state still equals `applied`; if
+  anything else changed it (an older build that does not know `themeReview`, a path that forgot to close it), the
+  review closes without restoring, so a person's newer change is never overwritten. Tested with a file written as an
+  older build would (review present, `themeId` changed, no review update).
 - Expiry is the host's job: `theme_set` arms a timer for that generation; `Host::open` reverts a review whose
   `expiresAt` already passed and arms a timer for one still running, so a closed, crashed or offline client, a phone
   only session or a host restart still reverts. Clients only display the deadline. If the revert write fails, the
@@ -146,8 +154,11 @@ the renderer runs the same reset as Settings. If the renderer is gone, the main 
 
 ### D8. Mobile follows the host
 
-Phones may send `read_appearance` and receive `appearance_updated`; they may send `update_appearance` only with a
-`themeAction` and no other field (the theme list and palette stay desktop-owned). The host advertises this with
+Phones may send `read_appearance` and receive `appearance_updated` with the `orchestration:read` scope (the scope they
+already need to read threads); they may send `update_appearance` only with a `themeAction` and no other field, and
+only with `settings:write` (the theme list and palette stay desktop-owned: any other field is `LocalUiOnly`). The
+push task starts only for a pairing holding `orchestration:read`; revoking the pairing closes the connection and with it
+the push. Tests: read-only pairing (no action), no-scope pairing (no read, no push), full pairing (read, push, action). The host advertises this with
 `host_status.appearanceReview` (local UI and phones), which also tells clients the host understands `layout`,
 `themeHistory`, `themeReview` and `themeAction`; clients never send `themeAction` to a host without it (older hosts
 refuse unknown fields on the closed frame). While the host's `themeId` names the environment theme, mobile maps its
@@ -175,6 +186,9 @@ own MCP. Adding a remote Appearance page is a separate change.
 
 ## Review log
 
+- A-Gate round 2 (on `4be3be8e05`): BLOCK, 3 P1, fixed here: hard deadline + settle-before-write (D3), review bound
+  to its applied state (D3), phone scopes `orchestration:read` / `settings:write` with tests (D8), mobile simulator
+  evidence in the verification plan. Two plan rounds used (AGENTS.md cap); the final C-Gate re-checks these.
 - A-Gate round 1 (codex gpt-6.1-terra high, on `e7526d0cbf`): BLOCK, 5 P1. Fixed in this revision: host-owned expiry
   (D3), last-confirmed baseline across overlapping writes (D3), shadow-root isolation with adversarial test (D4),
   top-level storage for downgrade safety (D2), phone read/push/action policy and mobile review (D8). P2s: generation-
@@ -182,6 +196,11 @@ own MCP. Adding a remote Appearance page is a separate change.
   fake host + mixed-version tests (D8, plan), remote parity stated (D9). P3: consent scope wording (D1).
 
 ## Verification plan
+
+Mobile: `apps/mobile/src` production changes require a populated Hermes simulator screenshot (AGENTS.md section 8):
+the paired E2E (`node scripts/mobile-paired-e2e.ts --platform ios`) runs on a Mac host in the mesh, seeded with an
+environment theme + layout + open review, and the screenshot goes up with `scripts/pr-evidence-upload.sh`.
+
 
 RED first: Rust contract round trip + lenient decode; kit slot validation (protected keys, unknown keys/values);
 host MCP tests (layout set, layout-only merge, history cap 10, review set, keep/revert race, restore, reset, toggle
@@ -204,5 +223,6 @@ desktop menu template and IPC tests; mobile mapping tests. Gates: `cargo test` o
 ## Open Gaps
 
 (pending)
+
 
 
