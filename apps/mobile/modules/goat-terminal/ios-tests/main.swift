@@ -87,8 +87,56 @@ expectReport(surface.apply { $0.hidden = false }, true, "unhidden shows")
 if !surface.surfaceCreated() { failures += 1; print("FAIL a new surface hears the current visibility") }
 expectReport(surface.apply { $0.inWindow = true }, nil, "a new surface already heard it")
 
+// Hardware keys: the bytes a key press sends to the PTY (xterm-compatible).
+private let esc = "\u{1B}"
+private func key(_ key: TerminalHardwareKey, _ modifiers: TerminalHardwareKeyModifiers = []) -> String {
+  TerminalHardwareKeyMap.sequence(for: key, modifiers: modifiers) ?? "<nil>"
+}
+
+// Existing mappings stay as they were.
+expect(key(.escape), esc, "escape")
+expect(key(.upArrow), esc + "[A", "up arrow")
+expect(key(.leftArrow), esc + "[D", "left arrow")
+expect(key(.tab), "\t", "tab")
+expect(key(.tab, .shift), esc + "[Z", "shift tab is back tab")
+expect(key(.character("c"), .control), "\u{03}", "ctrl c")
+expect(key(.character("C"), [.control, .shift]), "\u{03}", "ctrl shift c")
+expect(key(.character("["), .control), esc, "ctrl [ is escape")
+expect(key(.character("?"), .control), del, "ctrl ? is DEL")
+expect(key(.character("a")), "<nil>", "a plain character is left to the text field")
+for character in TerminalHardwareKeyMap.controlInputs
+where TerminalHardwareKeyMap.sequence(for: .character(String(character)), modifiers: .control) == nil {
+  failures += 1
+  print("FAIL registered control input \(character) sends nothing")
+}
+
+// Navigation and editing keys.
+expect(key(.forwardDelete), esc + "[3~", "forward delete")
+expect(key(.home), esc + "[H", "home")
+expect(key(.end), esc + "[F", "end")
+expect(key(.pageUp), esc + "[5~", "page up")
+expect(key(.pageDown), esc + "[6~", "page down")
+
+// Option (Alt) is Meta: it sends ESC before the character.
+expect(key(.character("b"), .alternate), esc + "b", "alt b (word back)")
+expect(key(.character("f"), .alternate), esc + "f", "alt f (word forward)")
+expect(key(.character("."), .alternate), esc + ".", "alt . (last argument)")
+expect(key(.character("1"), .alternate), esc + "1", "alt digit")
+expect(key(.character("b"), [.alternate, .shift]), esc + "B", "alt shift b is ESC B")
+expect(key(.character("x"), [.alternate, .control]), esc + "\u{18}", "ctrl alt x is ESC ctrl x")
+for character in TerminalHardwareKeyMap.metaInputs {
+  expect(key(.character(String(character)), .alternate), esc + String(character), "registered meta input \(character)")
+}
+for character in TerminalHardwareKeyMap.metaShiftInputs {
+  expect(
+    key(.character(String(character)), [.alternate, .shift]),
+    esc + String(character).uppercased(),
+    "registered meta shift input \(character)"
+  )
+}
+
 if failures > 0 {
   print("\(failures) failure(s)")
   exit(1)
 }
-print("TerminalTextInputMirror and TerminalSurfaceVisibility: all checks passed")
+print("TerminalTextInputMirror, TerminalSurfaceVisibility and TerminalHardwareKeyMap: all checks passed")
