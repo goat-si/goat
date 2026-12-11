@@ -30,6 +30,7 @@ fn stdio_goat_tools() -> String {
         return String::new();
     };
     let mut command = std::process::Command::new(server["command"].as_str().unwrap_or_default());
+    goat2_engine_api::spawn_guard::NoConsoleWindow::no_console_window(&mut command);
     for arg in server["args"].as_array().into_iter().flatten() {
         command.arg(arg.as_str().unwrap_or_default());
     }
@@ -43,7 +44,7 @@ fn stdio_goat_tools() -> String {
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null());
-    let Ok(mut child) = command.spawn() else {
+    let Ok(mut child) = goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn()) else {
         return String::new();
     };
     let (Some(mut stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
