@@ -123,6 +123,24 @@ test("exports the rendered diagram to PNG", async ({ page }) => {
   expect(png.readUInt32BE(20)).toBeGreaterThan(0);
 });
 
+test("exports a rendered chart to PNG", async ({ page }) => {
+  await page.goto("/?fake=artifacts");
+  await expect(page.locator('[data-rail-dest="artifacts"] .artifact-rail-item')).toBeVisible();
+  await page.evaluate(() => {
+    const fake = (window as unknown as { __goat2Fake: { artifactsStore: { seed: (input: unknown) => void } } }).__goat2Fake;
+    fake.artifactsStore.seed({ machine: null, title: "Chart export", kind: "chart_json", projectId: "api-server", createdAtMs: Date.now(), texts: [JSON.stringify({ type: "bar", title: "Chart", labels: ["A", "B"], values: [2, 4] })] });
+  });
+  await page.locator('[data-rail-dest="artifacts"] .artifact-rail-item').click();
+  await page.locator("[data-artifact-row]").filter({ hasText: "Chart export" }).click();
+  const viewer = page.locator("[data-artifact-viewer]");
+  await expect(viewer.locator('[data-chart-json] svg[role="img"]')).toBeVisible();
+  await viewer.locator(".artifact-actions-menu summary").click();
+  const download = page.waitForEvent("download", { timeout: 8000 });
+  await viewer.locator("[data-artifact-export-png]").click();
+  const png = await readFile((await (await download).path())!);
+  expect(png.subarray(0, 8).toString("hex")).toBe("89504e470d0a1a0a");
+});
+
 test("command palette opens the Artifacts studio", async ({ page }) => {
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
