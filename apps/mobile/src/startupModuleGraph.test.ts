@@ -286,6 +286,20 @@ const FRAME_ZERO_LEAKS = [
   "apps/mobile/src/features/threads/ThreadArrangementSheet.tsx",
 ];
 
+// Root subsystems App.tsx mounts on every launch whose heavy halves load on first use: the command
+// palette (opened by a shortcut), the copy feedback overlay, voice recording, share ingestion and the
+// background memory restore.
+const ROOT_SUBSYSTEM_LEAKS = [
+  "apps/mobile/src/features/keyboard/CommandPalette.tsx",
+  "apps/mobile/src/features/threads/GitActionProgressOverlay.tsx",
+  "apps/mobile/src/features/voice-input/voiceInputSession.ts",
+  "apps/mobile/src/features/voice-input/ComposerDictationControl.tsx",
+  "apps/mobile/src/features/sharing/incoming-share-inbox.ts",
+  "apps/mobile/src/lib/composerImages.ts",
+  "apps/mobile/src/features/settings/Goat2Memory.ts",
+];
+const ROOT_SUBSYSTEM_PACKAGES = ["expo-audio", "expo-keep-awake", "expo-sharing"];
+
 describe("mobile startup module graph", { timeout: 120_000 }, () => {
   const { files, packages, chain } = startupGraph([
     "apps/mobile/index.ts",
@@ -315,6 +329,14 @@ describe("mobile startup module graph", { timeout: 120_000 }, () => {
 
   it.each(FRAME_ZERO_LEAKS)("keeps %s out of app start", (file) => {
     expect(files.has(file), chain(file)).toBe(false);
+  });
+
+  it.each(ROOT_SUBSYSTEM_LEAKS)("keeps root subsystem module %s out of app start", (file) => {
+    expect(files.has(file), chain(file)).toBe(false);
+  });
+
+  it.each(ROOT_SUBSYSTEM_PACKAGES)("keeps %s out of app start", (name) => {
+    expect(packages.has(name), chain(name)).toBe(false);
   });
 
   it("keeps react-native-webview out of app start", () => {
