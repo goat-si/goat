@@ -337,6 +337,64 @@ async fn the_sweep_task_trims_idle_rings_within_one_interval() {
     assert_eq!(host.live_residency().idle_entries, 1);
 }
 
+/// Perf-R8: with no viewers and idle rings within the budget the sweep task sleeps: an idle host
+/// never wakes it, however long it runs.
+#[tokio::test(start_paused = true)]
+async fn an_idle_host_never_wakes_the_sweep() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = host(dir.path(), 3);
+    // Idle entries within the budget: what a host keeps after its viewers left.
+    drop(
+        (0..3)
+            .map(|n| host.watch(&id(&format!("t{n}"))).0)
+            .collect::<Vec<_>>(),
+    );
+    host.spawn_live_sweep();
+    for _ in 0..10 {
+        tokio::task::yield_now().await;
+    }
+    let before = host.live_sweep_passes();
+    for _ in 0..10 {
+        tokio::time::advance(live_residency::LIVE_SWEEP_INTERVAL).await;
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+    }
+    assert_eq!(
+        host.live_sweep_passes(),
+        before,
+        "no sweep while nothing can go over the budget"
+    );
+    assert_eq!(host.live_residency().idle_entries, 3);
+}
+
+/// Perf-R8: once the viewers that armed it left and their rings were trimmed, the task sleeps again.
+#[tokio::test(start_paused = true)]
+async fn the_sweep_sleeps_again_after_trimming_the_rings_viewers_left() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = host(dir.path(), 1);
+    host.spawn_live_sweep();
+    let held: Vec<_> = (0..5)
+        .map(|n| host.watch(&id(&format!("t{n}"))).0)
+        .collect();
+    drop(held);
+    for _ in 0..3 {
+        tokio::time::advance(live_residency::LIVE_SWEEP_INTERVAL).await;
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+    }
+    assert_eq!(host.live_residency().idle_entries, 1);
+    let settled = host.live_sweep_passes();
+    for _ in 0..10 {
+        tokio::time::advance(live_residency::LIVE_SWEEP_INTERVAL).await;
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+    }
+    assert_eq!(host.live_sweep_passes(), settled, "asleep again");
+}
+
 /// Review R1 P2: a run's items and ended ids leave no table allocation behind, so an idle entry
 /// costs its ring only (with `clear()` the tables kept their capacity).
 #[test]

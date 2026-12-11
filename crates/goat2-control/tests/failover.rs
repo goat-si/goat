@@ -581,6 +581,39 @@ fn home_back_leads_again_only_after_five_steady_minutes() {
 
 /// Relay-only voters (0.45-0.95 s one way): heartbeats must still be acknowledged in time, or
 /// Home could never count as answering and would never lead again.
+/// Perf-R8: once Home leads, no node has a hand-back to follow: the reclaim task waits for the
+/// leader's metrics to change instead of looking every second.
+#[test]
+fn a_leading_home_leaves_the_reclaim_task_asleep() {
+    let mut c = Cluster::new(ControlTimings::direct(), sim(900));
+    let (first, _) = c.wait_leader(&ALL, Duration::from_secs(60));
+    assert_eq!(
+        c.propose(
+            "p-home",
+            first,
+            Command::SetHome {
+                machine: "home".into()
+            }
+        ),
+        Response::HomeSet
+    );
+    c.step_until(Duration::from_secs(400), |c| {
+        c.agreed_leader(&ALL) == Some(1)
+    });
+    c.advance(Duration::from_secs(5));
+    let before: Vec<u64> = ALL.iter().map(|id| c.node(*id).reclaim_looks()).collect();
+    c.advance(Duration::from_secs(60));
+    let after: Vec<u64> = ALL.iter().map(|id| c.node(*id).reclaim_looks()).collect();
+    for ((id, b), a) in ALL.iter().zip(&before).zip(&after) {
+        assert!(
+            a - b <= 2,
+            "node {id} looked {} times in a steady minute",
+            a - b
+        );
+    }
+    assert_eq!(c.agreed_leader(&ALL), Some(1));
+}
+
 #[test]
 fn relay_home_back_leads_again_after_five_steady_minutes() {
     let sim = turmoil::Builder::new()

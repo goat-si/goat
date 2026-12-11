@@ -1,6 +1,14 @@
 use super::*;
 
 impl ControlNode {
+    /// How many times the Home hand-back task looked at this node's metrics (tests: it looks only
+    /// while there is a hand-back to follow).
+    #[doc(hidden)]
+    pub fn reclaim_looks(&self) -> u64 {
+        self.reclaim_looks
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     /// This node's view of the record, for Settings › Home (see [`crate::status`]); None while the
     /// node shuts down. Evaluated on
     /// the node's own runtime: the ages come from its clock, and a caller on another runtime would

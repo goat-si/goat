@@ -19,6 +19,8 @@
 //! The budget is enforced at every watch and every run's end (the moments an entry is made or
 //! turns idle), and every [LIVE_SWEEP_INTERVAL] for entries whose last viewer left since (tokio
 //! gives no hook on a receiver's drop): idle rings exceed the budget for at most one interval.
+//! That sweep is armed only while it has work (Perf-R8): a viewer whose leaving could leave idle
+//! rings over the budget. An idle host (no viewers, idle rings within the budget) never wakes it.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -77,6 +79,21 @@ pub(super) fn entry_bytes(entry: &LiveThread) -> u64 {
         )>();
     let ended = entry.ended.capacity() * std::mem::size_of::<goat2_contracts::ItemId>();
     ring_bytes() + (streams + items + ended) as u64
+}
+
+/// Whether the periodic sweep has work: idle rings over the budget already, or viewers holding
+/// rings that would put idle rings over the budget once they leave. Otherwise nothing can go over
+/// it without a watch (which wakes the sweep) or a run's end (which enforces the budget itself).
+pub(super) fn sweep_armed(live: &HashMap<ThreadId, LiveThread>, budget: u64) -> bool {
+    let (mut idle, mut viewed) = (0u64, 0u64);
+    for entry in live.values() {
+        if !is_hot(entry) {
+            idle += entry_bytes(entry);
+        } else if entry.tx.receiver_count() > 0 {
+            viewed += entry_bytes(entry);
+        }
+    }
+    idle > budget || (viewed > 0 && idle + viewed > budget)
 }
 
 /// The live map by tier, for tests and the devlog measurements.
@@ -153,16 +170,23 @@ impl super::Host {
         goat2_host_kit::idle_reclaim::warm_slot(watched) == Some(id)
     }
 
-    /// Every [LIVE_SWEEP_INTERVAL]: drop idle rings over the budget whose viewers left since the
-    /// last watch or run end.
+    /// Every [LIVE_SWEEP_INTERVAL] while viewers are here: drop idle rings over the budget whose
+    /// viewers left since the last watch or run end. With no such viewer the task sleeps until a
+    /// watch wakes it ([sweep_armed]).
     pub(crate) fn spawn_live_sweep(&self) {
         let host = self.clone();
         let task = tokio::spawn(async move {
-            let start = tokio::time::Instant::now() + LIVE_SWEEP_INTERVAL;
-            let mut tick = tokio::time::interval_at(start, LIVE_SWEEP_INTERVAL);
-            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             loop {
-                tick.tick().await;
+                let armed = {
+                    let live = host.inner.live.lock().expect("live");
+                    sweep_armed(&live, host.inner.opts.live_idle_budget_bytes)
+                };
+                if !armed {
+                    host.inner.live_sweep_wake.notified().await;
+                    continue;
+                }
+                tokio::time::sleep(LIVE_SWEEP_INTERVAL).await;
+                host.inner.live_sweep_passes.fetch_add(1, Ordering::Relaxed);
                 host.sweep_live();
             }
         });
@@ -172,6 +196,16 @@ impl super::Host {
 
 #[cfg(test)]
 impl super::Host {
+    /// Passes the idle-ring sweep task ran.
+    pub(crate) fn live_sweep_passes(&self) -> u64 {
+        self.inner.live_sweep_passes.load(Ordering::Relaxed)
+    }
+
+    /// Sweeps the bot expiry task ran.
+    pub(crate) fn expiry_passes(&self) -> u64 {
+        self.inner.expiry_passes.load(Ordering::Relaxed)
+    }
+
     /// The live map by tier (tests and the devlog measurements).
     pub(crate) fn live_residency(&self) -> LiveResidency {
         residency(&self.inner.live.lock().expect("live"))

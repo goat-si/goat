@@ -433,6 +433,8 @@ pub fn open(
             let _ = std::fs::remove_file(&temp);
             return Err("cannot save approval".into());
         }
+        // The expiry tick keeps the folder swept while it holds a pending body (Perf-R8).
+        host.inner.expiry_wake.notify_one();
         #[cfg(unix)]
         if std::fs::File::open(dir).and_then(|d| d.sync_all()).is_err() {
             let _ = std::fs::remove_file(&path);
