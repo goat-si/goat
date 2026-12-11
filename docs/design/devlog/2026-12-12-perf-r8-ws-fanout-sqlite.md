@@ -44,7 +44,8 @@ SQLite (observed with `EXPLAIN QUERY PLAN` on the artifact schema v4, sqlite 3.4
 - Shared frames (`crates/goat2-host-ws/src/ws/fanout.rs`): the first subscription to send a value
   serializes the frame with an empty `subId`; `FanoutWires` keeps it under the value's `Arc`
   address (held as `Weak`, so the address is never reused while the entry lives), bounded to 256
-  frames and 16 MiB, oldest out first. Every subscription queues `Body::Shared { text, at, sub }`
+  frames and 16 MiB (a kept card counted twice: frame text and card), oldest out first; a frame
+  over the host frame cap is never kept (it goes out as its C5-28 refusal anyway). Every subscription queues `Body::Shared { text, at, sub }`
   and the socket writer joins the pieces (`Outgoing::into_text`), so byte counting, the queue cap,
   burst rules, retired subscriptions and the C5-28 over-cap refusal are unchanged. A frame whose
   `subId` is not right after its type is never shared.
@@ -57,8 +58,10 @@ SQLite (observed with `EXPLAIN QUERY PLAN` on the artifact schema v4, sqlite 3.4
   `Arc::unwrap_or_clone` (`mcp/remote_dispatch/completion.rs`) only checks the strong count, so a
   `Weak` key changes no producer behaviour.
 - Artifact list: SQL built from the set filters only, the cursor as
-  `(created_at_ms, artifact_id) < (?, ?)` (same rows: both columns NOT NULL), and three indexes
-  `idx_artifacts_created`, `idx_artifacts_thread_created`, `idx_artifacts_project_created` created
+  `(created_at_ms, artifact_id) < (?, ?)` (same rows: both columns NOT NULL), and four indexes
+  `idx_artifacts_created`, `idx_artifacts_thread_created`, `idx_artifacts_project_created`,
+  `idx_artifacts_kind_created` (the last added after review P2, so a rare kind does not walk the
+  time index) created
   with `IF NOT EXISTS` at open, outside the versioned schema: `ARTIFACT_SCHEMA_VERSION` stays 4, so
   an older build still opens the database. `idx_artifacts_thread` stays (now a prefix of the
   thread composite; dropping it is a follow-up option, not needed).
@@ -73,7 +76,7 @@ SQLite (observed with `EXPLAIN QUERY PLAN` on the artifact schema v4, sqlite 3.4
 
 ## Verification Proofs
 
-Benchmarks (release, Linux lane machine, observed 2026-12-12; both arms in one run):
+Benchmarks (release, Linux lane machine, observed 2026-12-12 on the branch head; both arms in one run):
 
 `cargo test --release -p goat2-host-ws --lib fanout_bench -- --ignored --nocapture`
 (16 subscribers x 1,000 frames, queued and written as the socket writer does; the two arms are
@@ -81,9 +84,12 @@ asserted byte-identical over all 16,000 frames; allocations counted on the bench
 
 | Frame | Before | After | Time | Allocations | Bytes allocated |
 |---|---|---|---|---|---|
-| `thread_event` (1.5 KB lines) | 28.12 ms, 336,771 allocs, 179.2 MB | 10.04 ms, 70,779 allocs, 50.3 MB | 2.80x | 4.76x | 3.56x |
-| `card_changed` (per-subscription card clone in both arms) | 17.50 ms, 272,771 allocs, 76.1 MB | 10.80 ms, 225,779 allocs, 22.5 MB | 1.62x | 1.21x | 3.38x |
-| `item_started` | 7.55 ms, 64,771 allocs, 16.5 MB | 5.06 ms, 54,779 allocs, 12.3 MB | 1.49x | 1.18x | 1.34x |
+| `thread_event` (1.5 KB lines) | 31.99 ms, 336,771 allocs, 179.2 MB | 9.75 ms, 70,779 allocs, 50.3 MB | 3.28x | 4.76x | 3.56x |
+| `card_changed` (per-subscription card clone in both arms) | 17.61 ms, 272,771 allocs, 76.1 MB | 9.70 ms, 225,779 allocs, 22.5 MB | 1.81x | 1.21x | 3.38x |
+| `item_started` | 7.53 ms, 64,771 allocs, 16.5 MB | 4.96 ms, 54,779 allocs, 12.3 MB | 1.52x | 1.18x | 1.34x |
+
+(A first run on `ebceecbad3`, before the review fixes: 2.80x / 1.62x / 1.49x time, the same
+allocation counts.)
 
 `cargo test --release -p goat2-host-store --lib list_bench -- --ignored --nocapture`
 (10,000 artifacts, 50 threads, 10 projects, 100 per page, median; "before" is the same benchmark
@@ -91,28 +97,41 @@ on the baseline store code):
 
 | Query | Before (us) | After (us) | Speedup |
 |---|---|---|---|
-| first page, no filter | 12,232.2 | 162.3 | 75x |
-| first page, thread | 572.2 | 171.0 | 3.3x |
-| first page, project | 1,776.8 | 168.0 | 10.6x |
-| first page, kind | 4,381.4 | 189.2 | 23x |
-| first page, project + kind | 1,009.1 | 197.1 | 5.1x |
-| every page, no filter (100 pages) | 629,489.6 | 17,374.5 | 36x |
-| every page, thread (2 pages) | 1,040.1 | 380.5 | 2.7x |
+| first page, no filter | 12,232.2 | 157.8 | 78x |
+| first page, thread | 572.2 | 164.2 | 3.5x |
+| first page, project | 1,776.8 | 161.7 | 11x |
+| first page, kind | 4,381.4 | 160.3 | 27x |
+| first page, project + kind | 1,009.1 | 280.4 | 3.6x |
+| every page, no filter (100 pages) | 629,489.6 | 16,755.4 | 38x |
+| every page, thread (2 pages) | 1,040.1 | 368.8 | 2.8x |
+
+Without `ANALYZE` statistics SQLite picks the kind index for project + kind (197.1 us with only the
+project index on `ebceecbad3`); still no sort step and 3.6x the baseline.
 
 Tests and gates (observed on the branch head):
 
 - `cargo test -p goat2-host-ws -p goat2-host-store` -> host-store 83 passed, host-ws 344 + 3 passed,
   0 failed. New: `ws::fanout_tests` (byte identity for escaped subIds, one build per value across
   16 concurrent senders, a card served differently, cache bounds, over-cap refusal identical to the
-  old path) and `artifacts::list_bench_tests` (every filter combination pages through exactly the
+  old path and never kept) and `artifacts::list_bench_tests` (every filter combination, a kind with
+  no rows included, pages through exactly the
   reference-sorted artifacts, passed on the baseline code too; every list SQL searches an
   `idx_artifacts_*` index with no TEMP B-TREE).
+- `cargo test -p goat2-host ws` (the facade's ws tests over the real host, on `ebceecbad3`) -> 89
+  passed, 0 failed.
 - `cargo clippy --all-targets -p goat2-host-ws -p goat2-host-store -- -D warnings` -> clean.
 - `cargo fmt --all --check`, `python3 scripts/check-layers.py --manifests`, `pnpm check:ratchets`,
   `node scripts/check-discipline.ts origin/goat2 HEAD` -> pass.
+- Independent review (Codex `gpt-6.1-terra`, high) of `ebceecbad3`: APPROVE, no P0/P1. Its two
+  P2s (an oversized frame and a kept card's bytes in the cache; no index for kind-only lists) are
+  fixed on the branch head.
+- NOT RUN: macOS and Windows runs of these suites (CI covers Linux; the change has no
+  platform-specific code); full `cargo test --workspace`.
 
 ## Open Gaps
 
+- GOAT v1 (`apps/server/src/ws.ts`, reviewer's note) negotiates compact/deduplicated live wire
+  transforms; this slice only shares serialization and keeps the wire format unchanged.
 - `cards_changed` batches (push/1 coalescing) and replay bursts are still serialized per
   subscription; they differ per client cursor and were left out.
 - `serve_card` itself (host-core) still runs per subscription; sharing it would change host-core.

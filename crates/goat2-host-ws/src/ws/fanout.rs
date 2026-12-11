@@ -94,6 +94,9 @@ impl Source {
 struct Built {
     frame: SharedFrame,
     card: Option<goat2_contracts::ThreadCard>,
+    /// What keeping it costs: the text, and a kept card counted at its serialized size (about
+    /// the frame's).
+    bytes: usize,
 }
 
 type Cell = OnceLock<Option<Built>>;
@@ -116,8 +119,11 @@ struct Ring {
 
 /// Most frames kept; frames still queued keep their own share of the text.
 pub(super) const FANOUT_MAX_FRAMES: usize = 256;
-/// Most bytes of frame text kept (the newest frame is kept whatever its size).
+/// Most bytes kept ([Built::bytes]).
 pub(super) const FANOUT_MAX_BYTES: usize = 16 * 1024 * 1024;
+/// A frame larger than this is never kept: it goes out as its refusal (C5-28) anyway, and each
+/// subscription builds its own as before Perf-R8.
+pub(super) const FANOUT_MAX_FRAME_BYTES: usize = limits::HOST_FRAME_MAX_BYTES;
 
 /// The frames built for recent broadcast values, found by every subscription sending the same
 /// value. Bounded by [FANOUT_MAX_FRAMES] and [FANOUT_MAX_BYTES], oldest out first; a value evicted
@@ -156,14 +162,19 @@ impl FanoutWires {
         Some(cell)
     }
 
-    /// Counts a frame just built against [FANOUT_MAX_BYTES], dropping the oldest frames over it.
+    /// Counts a frame just built against [FANOUT_MAX_BYTES], dropping the oldest frames over it;
+    /// one over [FANOUT_MAX_FRAME_BYTES] is dropped at once.
     fn note_built(&self, cell: &Arc<Cell>, bytes: usize) {
         self.built.fetch_add(1, Ordering::Relaxed);
         let mut ring = self.ring.lock().unwrap_or_else(|p| p.into_inner());
-        let Some(entry) = ring.entries.iter_mut().find(|e| Arc::ptr_eq(&e.cell, cell)) else {
+        let Some(at) = ring.entries.iter().position(|e| Arc::ptr_eq(&e.cell, cell)) else {
             return;
         };
-        entry.bytes = bytes;
+        if bytes > FANOUT_MAX_FRAME_BYTES {
+            ring.entries.remove(at);
+            return;
+        }
+        ring.entries[at].bytes = bytes;
         ring.bytes += bytes;
         while ring.bytes > FANOUT_MAX_BYTES && ring.entries.len() > 1 {
             if let Some(old) = ring.entries.pop_front() {
@@ -188,7 +199,7 @@ impl FanoutWires {
         let mut made = None;
         let built = cell.get_or_init(|| {
             let built = build();
-            made = built.as_ref().map(|b| b.frame.len());
+            made = built.as_ref().map(|b| b.bytes);
             built
         });
         if let Some(bytes) = made {
@@ -207,8 +218,10 @@ impl FanoutWires {
                 thread_id: thread.clone(),
                 line: Box::new((**line).clone()),
             };
+            let frame = SharedFrame::new(&frame)?;
             Some(Built {
-                frame: SharedFrame::new(&frame)?,
+                bytes: frame.len(),
+                frame,
                 card: None,
             })
         })?;
@@ -219,8 +232,10 @@ impl FanoutWires {
     pub(super) fn item(&self, thread: &ThreadId, item: &Arc<TurnItem>) -> Option<SharedFrame> {
         let cell = self.cell(Source::Item(Arc::downgrade(item)), Some(thread))?;
         let built = self.built(&cell, || {
+            let frame = SharedFrame::new(&started_frame("", thread, item))?;
             Some(Built {
-                frame: SharedFrame::new(&started_frame("", thread, item))?,
+                bytes: frame.len(),
+                frame,
                 card: None,
             })
         })?;
@@ -247,6 +262,7 @@ impl FanoutWires {
                 return None;
             };
             Some(Built {
+                bytes: 2 * shared.len(),
                 frame: shared,
                 card: Some(*card),
             })

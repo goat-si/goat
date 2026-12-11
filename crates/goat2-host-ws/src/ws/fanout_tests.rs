@@ -275,6 +275,8 @@ fn a_shared_frame_over_the_cap_goes_out_as_the_same_refusal() {
     );
     let shared = written(&mut rx);
     assert_eq!(shared, written(&mut old_rx));
+    // Never kept: it would only hold memory for a frame no client receives.
+    assert_eq!(wires.kept(), (0, 0));
     let refusal: Value = serde_json::from_str(&shared[0]).unwrap();
     assert_eq!(refusal["code"], frames::PAYLOAD_TOO_LARGE);
     assert_eq!(refusal["subId"], "big");

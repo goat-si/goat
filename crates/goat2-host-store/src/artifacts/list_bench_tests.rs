@@ -96,7 +96,7 @@ fn combinations() -> Vec<(
     let mut all = Vec::new();
     for thread in [None, Some("thr_7")] {
         for project in [None, Some("proj_7"), Some("proj_3")] {
-            for kind in [None, Some("markdown")] {
+            for kind in [None, Some("markdown"), Some("svg")] {
                 all.push((thread, project, kind));
             }
         }

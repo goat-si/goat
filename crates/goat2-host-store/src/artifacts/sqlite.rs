@@ -136,6 +136,7 @@ const LIST_INDEXES: &str = "
 CREATE INDEX IF NOT EXISTS idx_artifacts_created ON artifacts(created_at_ms, artifact_id);
 CREATE INDEX IF NOT EXISTS idx_artifacts_thread_created ON artifacts(thread_id, created_at_ms, artifact_id);
 CREATE INDEX IF NOT EXISTS idx_artifacts_project_created ON artifacts(project_id, created_at_ms, artifact_id);
+CREATE INDEX IF NOT EXISTS idx_artifacts_kind_created ON artifacts(kind, created_at_ms, artifact_id);
 ";
 
 /// Creates [LIST_INDEXES] when missing (after [migrate]).
