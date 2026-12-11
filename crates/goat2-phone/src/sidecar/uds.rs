@@ -241,6 +241,35 @@ pub(super) fn map_uds_error(err: Option<super::UdsError>) -> PhoneError {
     }
 }
 
+/// [map_uds_error] for the secret-fill RPCs (prepare_fill_secret, commit_fill_secret and an act
+/// carrying a fill_secret command), which also answer the fill's own refusals: a secure-target
+/// refusal keeps its code, a stale observation is a stale snapshot, and a secret bound elsewhere is
+/// a scope mismatch. Other RPCs keep the generic mapping, so a batch or tap error the host does not
+/// know stays a transport error (unknown effect, tainted).
+pub(super) fn map_fill_uds_error(err: Option<super::UdsError>) -> PhoneError {
+    let Some(err) = err else {
+        return map_uds_error(None);
+    };
+    match err.code.as_str() {
+        "STALE_OBSERVATION" | "stale_observation" => PhoneError::StaleSnapshot {
+            expected: "fresh".to_owned(),
+            got: err.message,
+        },
+        // The sidecar names neither the handle nor the bundle; the code is what the cell sees.
+        "secret_scope_mismatch" => PhoneError::SecretScopeMismatch {
+            handle: String::new(),
+            bundle: String::new(),
+        },
+        code if crate::refusal::secure_fill_refusal_code(code).is_some() => {
+            PhoneError::PolicyDenied {
+                code: err.code,
+                reason: err.message,
+            }
+        }
+        _ => map_uds_error(Some(err)),
+    }
+}
+
 pub(super) fn uds_err_to_lock_denied(
     device_id: &str,
     err: Option<super::UdsError>,

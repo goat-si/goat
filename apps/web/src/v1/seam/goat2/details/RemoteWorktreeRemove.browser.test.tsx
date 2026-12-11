@@ -14,10 +14,13 @@ import { RemoteWorktreeRemove } from "./RemoteWorktreeRemove";
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const machine = { nodeId: "studio", name: "Studio" };
 class RecordingTransport implements Transport {
+  private readonly message: string;
   state: ConnectionState = "open";
   sent: ClientFrame[] = [];
   private listeners = new Set<(frame: HostFrame) => void>();
-  constructor(private readonly message: string) {}
+  constructor(message: string) {
+    this.message = message;
+  }
   send(frame: ClientFrame) {
     this.sent.push(frame);
     if (frame.type === "remove_worktree") queueMicrotask(() => this.emit({ type: "command_result", reqId: frame.reqId, ok: false, error: { code: "failed_precondition", reason: "busy", message: this.message, retryable: false } } as HostFrame));

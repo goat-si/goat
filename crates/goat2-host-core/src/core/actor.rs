@@ -57,6 +57,74 @@ pub(super) fn is_trusted_context_input(q: &QueuedInput) -> bool {
         || matches!(q.created_by, Some(goat2_contracts::Actor::Agent))
 }
 
+/// A person typed this message in a GOAT client (desktop, web, phone, or another of their
+/// machines' window relayed over ui_thread_control): `InputSource::User` with no agent author,
+/// no sending thread and no MCP entry. Agent, MCP, child, peer (`FOREIGN_PEER_SEND` is
+/// `InputSource::System`), Slack and system input never qualify.
+fn is_person_composed(
+    source: &InputSource,
+    created_by: Option<&goat2_contracts::Actor>,
+    sender_thread_id: Option<&ThreadId>,
+    creation_source: Option<&CreationSource>,
+) -> bool {
+    matches!(source, InputSource::User)
+        && matches!(created_by, None | Some(goat2_contracts::Actor::User))
+        && sender_thread_id.is_none()
+        && creation_source != Some(&CreationSource::Mcp)
+}
+
+/// Which inputs' composer context records (`contextRecords`) a thread admits and delivers,
+/// decided once per check from the live capability walk.
+///
+/// A thread with context awareness takes them as before (delivered for trusted input only).
+/// A thread whose only missing piece is that another of the owner's machines launched it
+/// ([crate::bot::capabilities::remote_launch_is_the_only_context_boundary]) takes them from a
+/// person's own message only ([is_person_composed]); everything else is refused at admission
+/// with "This thread cannot receive personal context." and never delivered.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct ContextRecordGate {
+    thread: bool,
+    person_only: bool,
+}
+
+impl ContextRecordGate {
+    pub(super) fn of(host: &Host, id: &ThreadId) -> Self {
+        let thread =
+            crate::bot::capabilities::effective_thread_capabilities(host, id).context_awareness;
+        let person_only = !thread
+            && crate::bot::capabilities::remote_launch_is_the_only_context_boundary(host, id);
+        Self {
+            thread,
+            person_only,
+        }
+    }
+
+    /// Admission: may this input's records be accepted onto the thread at all.
+    pub(super) fn admits(self, input: &NewInput) -> bool {
+        self.thread
+            || (self.person_only
+                && !is_agent_or_mcp_input(input)
+                && is_person_composed(
+                    &input.from,
+                    input.created_by.as_ref(),
+                    input.sender_thread_id.as_ref(),
+                    input.creation_source.as_ref(),
+                ))
+    }
+
+    /// Delivery: do this queued input's records go into the prompt, steer and screen hints.
+    pub(super) fn delivers(self, q: &QueuedInput) -> bool {
+        (self.thread && is_trusted_context_input(q))
+            || (self.person_only
+                && is_person_composed(
+                    &q.source,
+                    q.created_by.as_ref(),
+                    q.sender_thread_id.as_ref(),
+                    q.creation_source.as_ref(),
+                ))
+    }
+}
+
 /// True when the queued text is its author's own words, so a `$name` in it may run a provider's
 /// native skill: a local person's message, or one a local GOAT agent sent naming its own thread.
 /// A peer's launch or send and an outside MCP client's message name no local sender thread, and
@@ -93,6 +161,9 @@ mod agent_send_mode_tests;
 
 #[cfg(test)]
 mod native_skill_author_tests;
+
+#[cfg(test)]
+mod owner_context_mentions_tests;
 
 fn prepare_turn_source(
     input: &mut crate::engine::EngineInput,

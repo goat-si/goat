@@ -127,9 +127,12 @@ pub fn screen_call_verb(method: &str) -> Option<&'static str> {
         "tab_dialog" => "dialog",
         "tab_upload" => "upload",
         "tab_evaluate" => "evaluate",
-        "tab_fill_secret" | "tab_fill_login" | "tab_fill_card" | "tab_fill_one_time_code" => {
-            "fill secret"
-        }
+        "tab_fill_secret"
+        | "tab_fill_login"
+        | "tab_fill_card"
+        | "tab_fill_one_time_code"
+        | "app_fill_secret"
+        | "app_fill_login" => "fill secret",
         "phone_bind" | "phone_describe" | "phone_observe" | "phone_wait_for"
         | "phone_wait_gone" | "phone_wait_stable" | "phone_wait_auth" => "observe",
         "phone_tap" => "tap",

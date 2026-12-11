@@ -83,6 +83,8 @@ const TIER1_HARD_BLOCK_CODES: &[&str] = &[
     "computer_use_disabled",
     // 3) Blocked / private / secret / excluded surfaces
     "app_excluded",
+    // A protected vault or one-time-code app (password managers, authenticators, wallets).
+    "hard_denied_app",
     "blocked_url",
     "private",
     "private_mode",
@@ -917,6 +919,8 @@ mod tests {
             "plan_mode_read_only",
             "chat_send_requires_flag",
             "clipboard_paste_blocked",
+            "hard_denied_app",
+            "HARD_DENIED_APP",
         ] {
             assert_eq!(
                 classify_refusal_tier(Some(tier1), tier1),

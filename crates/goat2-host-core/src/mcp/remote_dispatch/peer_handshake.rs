@@ -127,6 +127,9 @@ pub async fn open_and_handshake_peer_rpc(
         supports_lineage,
         supports_session_caps: has(MESH_CAP_REMOTE_DISPATCH_SESSION_CAPS),
         supports_bot_work_kind: has(goat2_host_peer::peer::MESH_CAP_REMOTE_DISPATCH_BOT_WORK_KIND),
+        supports_personal_origin: has(
+            goat2_host_peer::peer::MESH_CAP_REMOTE_DISPATCH_PERSONAL_ORIGIN,
+        ),
         supports_brain_fence: has(goat2_host_peer::peer::MESH_CAP_REMOTE_DISPATCH_BRAIN_FENCE),
         brain: BrainStamp::Unstamped,
         supports_interaction_mode: has(MESH_CAP_REMOTE_DISPATCH_INTERACTION),

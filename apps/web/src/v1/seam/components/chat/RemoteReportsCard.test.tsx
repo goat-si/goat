@@ -5,7 +5,7 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it } from "vitest";
 import type { ThreadCard } from "@goat2/contracts-rs";
-import { parseRemoteReports } from "@goat/client-runtime/remote-reports";
+import { parseRemoteReports } from "@goat2/client/remote-reports";
 import { HostClient } from "../../../../host/client.ts";
 import { HostProvider } from "../../../../host/HostProvider.tsx";
 import { memoryStorage } from "../../../../host/outbox.ts";

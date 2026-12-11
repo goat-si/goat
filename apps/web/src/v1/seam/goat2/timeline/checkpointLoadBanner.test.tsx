@@ -1,0 +1,149 @@
+// @vitest-environment jsdom
+// "Checkpoints didn't load · Retry" shows only for a checkpoint list read that failed for good: a thread this client
+// has no card for never reads one, and a busy host (too many diff reads in flight) is asked again until it answers.
+import { act, createElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ThreadCard } from "@goat2/contracts-rs";
+vi.mock("@legendapp/list/react", () => ({
+  LegendList: (props: {
+    readonly data: ReadonlyArray<unknown>;
+    readonly renderItem: (info: { readonly item: unknown; readonly index: number }) => unknown;
+    readonly keyExtractor?: (item: unknown, index: number) => string;
+    readonly ListFooterComponent?: unknown;
+  }) => {
+    const { createElement: h, Fragment } = require("react");
+    return h("div", { "data-mock-legend-list": "" },
+      props.data.map((item, index) => h(Fragment, { key: props.keyExtractor ? props.keyExtractor(item, index) : String(index) }, props.renderItem({ item, index }))),
+      typeof props.ListFooterComponent === "function" ? h(props.ListFooterComponent) : props.ListFooterComponent ?? null);
+  },
+}));
+import { HostClient } from "../../../../host/client.ts";
+import { demoWorld } from "../../../../host/demoWorld.ts";
+import { FakeHost, item as makeItem, line as makeLine } from "../../../../host/fakeHost.ts";
+import { HostProvider } from "../../../../host/HostProvider.tsx";
+import { memoryStorage } from "../../../../host/outbox.ts";
+import type { LogLine } from "../../../../host/wire.ts";
+import { CHECKPOINT_BUSY_RETRY_DELAYS_MS, useCheckpointRollbackStore } from "../../state/checkpointRollback.ts";
+import { V1I18n } from "../i18n.tsx";
+import { V1ThreadTimeline } from "./V1ThreadTimeline.tsx";
+
+(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+if (typeof globalThis.ResizeObserver === "undefined") {
+  globalThis.ResizeObserver = class ResizeObserver { observe() {} unobserve() {} disconnect() {} };
+}
+if (typeof window !== "undefined" && typeof window.matchMedia !== "function") {
+  window.matchMedia = () => ({ matches: false, media: "", onchange: null, addListener: () => {}, removeListener: () => {}, addEventListener: () => {}, removeEventListener: () => {}, dispatchEvent: () => false }) as MediaQueryList;
+}
+
+function makeCard(id: string): ThreadCard {
+  const base = Object.values(demoWorld().threads)[0]!.card;
+  return { ...base, id, kind: "user", projectId: "proj-1", sideChatOf: undefined };
+}
+
+function twoTurnLines(threadId: string): LogLine[] {
+  const t0 = "2026-12-01T00:00:00.000Z";
+  const t1 = "2026-12-01T00:00:05.000Z";
+  const t2 = "2026-12-01T00:00:10.000Z";
+  const t3 = "2026-12-01T00:00:15.000Z";
+  return [
+    makeLine(1, t0, { type: "input.accepted", inputId: "u-1", text: "Explain architecture", from: { kind: "user" }, mode: "steer" }),
+    makeLine(2, t0, { type: "run.started", runId: "r-1", inputIds: ["u-1"], generation: 1, engineRef: null }),
+    makeLine(3, t1, { type: "item.completed", runId: "r-1", engineLocator: null, item: makeItem(threadId, "r-1", "a-1", t1, { type: "assistant_message", messageId: "a-1", text: "Architecture overview.", streaming: false }) }),
+    makeLine(4, t1, { type: "run.finished", runId: "r-1", outcome: "completed" }),
+    makeLine(5, t2, { type: "input.accepted", inputId: "u-2", text: "Add helper", from: { kind: "user" }, mode: "steer" }),
+    makeLine(6, t2, { type: "run.started", runId: "r-2", inputIds: ["u-2"], generation: 1, engineRef: null }),
+    makeLine(7, t3, { type: "item.completed", runId: "r-2", engineLocator: null, item: makeItem(threadId, "r-2", "a-2", t3, { type: "assistant_message", messageId: "a-2", text: "Added helper.", streaming: false }) }),
+    makeLine(8, t3, { type: "run.finished", runId: "r-2", outcome: "completed" }),
+  ];
+}
+
+/** The thread's checkpoint list read (scope turn, no run): the read that feeds the "Checkpoints didn't load" banner. */
+function turnListReads(client: HostClient): number {
+  return vi.mocked(client.vcsDiff).mock.calls.filter(([input]) => input.scope === "turn" && input.runId === undefined).length;
+}
+
+const BUSY = "too many diff reads in flight";
+
+describe("checkpoint load banner", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+  beforeEach(() => {
+    useCheckpointRollbackStore.getState().resetForTests();
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+  afterEach(() => {
+    act(() => root.unmount());
+    container.remove();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  function render(client: HostClient, threadId: string, lines: LogLine[]) {
+    root.render(createElement(HostProvider, {
+      value: { client, now: () => new Date(), desktop: false, build: null },
+      children: createElement(V1I18n, { children: createElement(V1ThreadTimeline, { threadId, lines, streaming: {}, cwd: "/repo", onOpenThread: vi.fn() }) }),
+    }));
+  }
+  const banner = () => container.querySelector("[data-checkpoint-load-error]");
+
+  it("never reads checkpoints for a thread this client has no card for", async () => {
+    const client = new HostClient(new FakeHost(demoWorld(), { connect: "open" }), { outbox: memoryStorage(), cache: null, demo: null });
+    vi.spyOn(client, "vcsDiff").mockRejectedValue(new Error("no such thread"));
+    await act(async () => {
+      render(client, "child-without-card", twoTurnLines("child-without-card"));
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    expect(turnListReads(client)).toBe(0);
+    expect(banner()).toBeNull();
+  });
+
+  it("asks a busy host again past the queue's own retries and loads without a banner", async () => {
+    const world = demoWorld();
+    const card = makeCard("t-busy-long");
+    const lines = twoTurnLines(card.id);
+    world.threads[card.id] = { card, lines };
+    const client = new HostClient(new FakeHost(world, { connect: "open" }), { outbox: memoryStorage(), cache: null, demo: null });
+    const real = client.vcsDiff.bind(client);
+    let busyAnswers = 4;
+    vi.spyOn(client, "vcsDiff").mockImplementation((input) => {
+      if (input.scope === "turn" && input.runId === undefined && busyAnswers > 0) { busyAnswers -= 1; return Promise.reject(new Error(BUSY)); }
+      return real(input);
+    });
+    await act(async () => { render(client, card.id, lines); });
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 450)); });
+    // The queue's three attempts (100 + 200 ms apart) are spent: the old hook showed the banner here.
+    expect(turnListReads(client)).toBeGreaterThanOrEqual(3);
+    expect(banner()).toBeNull();
+    await act(async () => {
+      await vi.waitFor(() => expect(useCheckpointRollbackStore.getState().checkpointsByThread[card.id]?.loaded).toBe(true), { timeout: 3000 });
+    });
+    expect(busyAnswers).toBe(0);
+    expect(useCheckpointRollbackStore.getState().checkpointsByThread[card.id]?.error ?? null).toBeNull();
+    expect(banner()).toBeNull();
+  });
+
+  it("still fails closed with the banner when the host stays busy past every retry", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: false });
+    const world = demoWorld();
+    const card = makeCard("t-busy-forever");
+    const lines = twoTurnLines(card.id);
+    world.threads[card.id] = { card, lines };
+    const client = new HostClient(new FakeHost(world, { connect: "open" }), { outbox: memoryStorage(), cache: null, demo: null });
+    const real = client.vcsDiff.bind(client);
+    vi.spyOn(client, "vcsDiff").mockImplementation((input) =>
+      input.scope === "turn" && input.runId === undefined ? Promise.reject(new Error(BUSY)) : real(input));
+    await act(async () => { render(client, card.id, lines); });
+    const total = CHECKPOINT_BUSY_RETRY_DELAYS_MS.reduce((sum, delay) => sum + delay, 0);
+    await act(async () => { await vi.advanceTimersByTimeAsync(total / 2); });
+    expect(banner()).toBeNull();
+    await act(async () => { await vi.advanceTimersByTimeAsync(total + 5000); });
+    expect(banner()?.textContent).toContain("Checkpoints didn't load");
+    // Queue attempts per read (3) times the first read plus every retry.
+    expect(turnListReads(client)).toBe(3 * (CHECKPOINT_BUSY_RETRY_DELAYS_MS.length + 1));
+  });
+});

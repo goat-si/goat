@@ -23,10 +23,6 @@
       "types": "./src/parseUrl.ts",
       "import": "./src/parseUrl.ts"
     },
-    "./speechRecommendation": {
-      "types": "./src/speechRecommendation.ts",
-      "import": "./src/speechRecommendation.ts"
-    },
     "./pullRequestAnchor": {
       "types": "./src/pullRequestAnchor.ts",
       "import": "./src/pullRequestAnchor.ts"
@@ -42,18 +38,6 @@
     "./socketFrameParts": {
       "types": "./src/socketFrameParts.ts",
       "import": "./src/socketFrameParts.ts"
-    },
-    "./collectStreamText": {
-      "types": "./src/collectStreamText.ts",
-      "import": "./src/collectStreamText.ts"
-    },
-    "./randomUuid": {
-      "types": "./src/randomUuid.ts",
-      "import": "./src/randomUuid.ts"
-    },
-    "./motionTokens": {
-      "types": "./src/motionTokens.ts",
-      "import": "./src/motionTokens.ts"
     },
     "./stallAwareQuiet": {
       "types": "./src/stallAwareQuiet.ts",
@@ -119,10 +103,6 @@
       "types": "./src/goatMark.ts",
       "import": "./src/goatMark.ts"
     },
-    "./brandChannels": {
-      "types": "./src/brandChannels.ts",
-      "import": "./src/brandChannels.ts"
-    },
     "./themePreview": {
       "types": "./src/themePreview.ts",
       "import": "./src/themePreview.ts"
@@ -147,17 +127,9 @@
       "types": "./src/git.ts",
       "import": "./src/git.ts"
     },
-    "./sourceControl": {
-      "types": "./src/sourceControl.ts",
-      "import": "./src/sourceControl.ts"
-    },
     "./httpObservability": {
       "types": "./src/httpObservability.ts",
       "import": "./src/httpObservability.ts"
-    },
-    "./shell": {
-      "types": "./src/shell.ts",
-      "import": "./src/shell.ts"
     },
     "./semver": {
       "types": "./src/semver.ts",
@@ -190,10 +162,6 @@
     "./chartJson": {
       "types": "./src/chartJson.ts",
       "import": "./src/chartJson.ts"
-    },
-    "./vizChartRuntime": {
-      "types": "./src/vizChartRuntime.ts",
-      "import": "./src/vizChartRuntime.ts"
     },
     "./favicon": {
       "types": "./src/favicon.ts",
@@ -379,10 +347,6 @@
       "types": "./src/chatList.ts",
       "import": "./src/chatList.ts"
     },
-    "./HostProcess": {
-      "types": "./src/HostProcess.ts",
-      "import": "./src/HostProcess.ts"
-    },
     "./testing/longTempDir": {
       "types": "./src/testing/longTempDir.ts",
       "import": "./src/testing/longTempDir.ts"
@@ -398,10 +362,6 @@
     "./testing/gitEnv": {
       "types": "./src/testing/gitEnv.ts",
       "import": "./src/testing/gitEnv.ts"
-    },
-    "./goatHome": {
-      "types": "./src/goatHome.ts",
-      "import": "./src/goatHome.ts"
     },
     "./usageMerge": {
       "types": "./src/usageMerge.ts",
@@ -487,18 +447,6 @@
       "types": "./src/diffCutLines.ts",
       "import": "./src/diffCutLines.ts"
     },
-    "./gitPatchPath": {
-      "types": "./src/gitPatchPath.ts",
-      "import": "./src/gitPatchPath.ts"
-    },
-    "./providerAuthReturnUrl": {
-      "types": "./src/providerAuthReturnUrl.ts",
-      "import": "./src/providerAuthReturnUrl.ts"
-    },
-    "./codexAuthHandoff": {
-      "types": "./src/codexAuthHandoff.ts",
-      "import": "./src/codexAuthHandoff.ts"
-    },
     "./codexArtifactTemplates": {
       "types": "./src/codexArtifactTemplates.ts",
       "import": "./src/codexArtifactTemplates.ts"
@@ -570,10 +518,6 @@
     "./mcpApp": {
       "types": "./src/mcpApp.ts",
       "import": "./src/mcpApp.ts"
-    },
-    "./errorGuards": {
-      "types": "./src/errorGuards.ts",
-      "import": "./src/errorGuards.ts"
     },
     "./markdownMath": {
       "types": "./src/markdownMath.ts",

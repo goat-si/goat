@@ -247,8 +247,11 @@ export function AgentTranscript({ agent, data, onOpenThread, scrollToEndDock = n
           aria-hidden="true"
           className="pointer-events-none absolute inset-x-0 top-0 z-10 h-3 bg-gradient-to-b from-background to-transparent"
         />
+        {/* A read view of the child: Edit from here and Restore live in the child thread's own view, so this never
+            reads the child's checkpoint list (a remote child's read failed into "Checkpoints didn't load · Retry"). */}
         <V1ThreadTimeline
           threadId={timelineThreadId}
+          enableCheckpointRollback={false}
           lines={thread?.lines ?? native}
           streaming={thread?.streaming ?? {}}
           {...(thread

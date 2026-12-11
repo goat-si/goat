@@ -316,6 +316,7 @@ export function terminalGridForMount(
 }
 
 export class GhosttyTerminalSurface {
+  private readonly stopObservingI18n: () => void;
   readonly canvas: HTMLCanvasElement;
   readonly input: HTMLTextAreaElement;
   readonly scrollbar: HTMLDivElement;
@@ -444,8 +445,9 @@ export class GhosttyTerminalSurface {
     metrics: GhosttyCellMetrics,
     fontFamily: string,
     options: GhosttyTerminalSurfaceOptions,
-    private readonly stopObservingI18n: () => void,
+    stopObservingI18n: () => void,
   ) {
+    this.stopObservingI18n = stopObservingI18n;
     this.mount = mount;
     this.canvas = canvas;
     this.input = input;

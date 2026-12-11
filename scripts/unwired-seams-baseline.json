@@ -17,7 +17,7 @@
       "items": []
     },
     "ts-orphan-exports-and-stubs": {
-      "count": 264,
+      "count": 260,
       "description": "Exported TS declarations no other production file uses (and unused in their own file), and 'not implemented' throws",
       "items": [
         "orphan:apps/desktop/src/app/desktopChannel.ts#DESKTOP_BUILD_CHANNELS",

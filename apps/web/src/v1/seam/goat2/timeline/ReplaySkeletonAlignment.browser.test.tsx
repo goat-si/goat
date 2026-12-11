@@ -65,10 +65,14 @@ function threadWorld(threadId: string, forked: boolean) {
 
 /** Holds one thread's replay (events and thread_caught_up) until release(), so the skeleton stays up. */
 class HeldReplay implements Transport {
+  private readonly inner: FakeHost;
+  private readonly threadId: string;
   private released = false;
   private frameCbs: Array<(frame: HostFrame) => void> = [];
   private held: HostFrame[] = [];
-  constructor(private readonly inner: FakeHost, private readonly threadId: string) {
+  constructor(inner: FakeHost, threadId: string) {
+    this.inner = inner;
+    this.threadId = threadId;
     inner.onFrame((frame) => this.receive(frame));
   }
   get state(): ConnectionState { return this.inner.state; }

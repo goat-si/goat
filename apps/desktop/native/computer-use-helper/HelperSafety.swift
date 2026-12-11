@@ -223,12 +223,25 @@ enum HelperSafety {
     "microsoft.sechealthui",
   ]
 
+  /// Vault and one-time-code vendors whose every bundle is blocked (helpers, browser bridges and
+  /// new major versions get new ids). Kept in sync with Rust `manifest::PROTECTED_BUNDLE_PREFIXES`.
+  static let protectedBundlePrefixes: [String] = [
+    "com.1password.",
+    "com.agilebits.onepassword",
+    "com.bitwarden.",
+    "com.keepersecurity.",
+    "com.yubico.",
+    "in.sinew.enpass",
+    "org.keepassxc.",
+  ]
+
   static func isBlockedApp(bundleId: String?, extraBlocked: Set<String> = []) -> Bool {
     guard let raw = bundleId?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
       return false
     }
     let normalized = raw.lowercased()
     if alwaysBlockedBundleIds.contains(normalized) { return true }
+    if protectedBundlePrefixes.contains(where: { normalized.hasPrefix($0) }) { return true }
     return extraBlocked.contains { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == normalized }
   }
 
@@ -421,9 +434,13 @@ struct DisplayMaskPolicy: Equatable {
     "com.apple.wallet",
     "com.bitwarden.desktop",
     "com.dashlane.dashlanephonefinal",
+    "com.keepersecurity.passwordmanager",
     "com.lastpass.lastpass",
     "com.nordsec.nordpass",
     "com.trycua.driver",
+    "com.yubico.authenticator",
+    "com.yubico.yubioath",
+    "in.sinew.enpass-desktop",
     "me.proton.pass.catalyst",
     "me.proton.pass.electron",
     "org.keepassxc.keepassxc",

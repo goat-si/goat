@@ -90,6 +90,20 @@ fn excluded_bundles_synced_with_manifest_and_cross_platform_sensitive_apps() {
         super::super::manifest::excluded_bundle_ids()
     );
     let policy = DisplayMaskPolicy::default_security(false).with_allowed_pids([42]);
+    for vault in [
+        "com.keepersecurity.passwordmanager",
+        "in.sinew.Enpass-Desktop",
+        "com.yubico.authenticator",
+        "com.yubico.yubioath",
+        "com.1password.1password8",
+        "com.bitwarden.desktop.helper",
+        "org.keepassxc.keepassxc.proxy",
+    ] {
+        assert!(
+            policy.should_mask_window(42, Some(vault)),
+            "DisplayMaskPolicy must mask vault app {vault}"
+        );
+    }
     for id in super::super::manifest::excluded_bundle_ids() {
         assert!(
             policy.should_mask_window(42, Some(id)),

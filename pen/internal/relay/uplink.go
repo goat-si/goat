@@ -75,6 +75,9 @@ type Uplink struct {
 	kick chan struct{}
 	mu   sync.Mutex
 	drop context.CancelFunc
+	// redials counts Redial calls (mu). A dial notes it before it reads the entitlement and headers; when it changed
+	// by the time the socket would go live, the socket was built from stale credentials and ends at once.
+	redials uint64
 	// cur is the authenticated socket's demuxer while one is up (RefreshAuth); mu guards it.
 	cur *mux
 }
@@ -94,7 +97,12 @@ func NewUplink(relayURL string, id *ident.Identity) *Uplink {
 
 // Redial drops the current socket, if any, and reconnects at once without backoff (after the
 // machine woke, the old socket is likely dead and a write would take minutes to notice).
+// A dial still in flight (no live socket yet) ends as soon as it would come up, so the next dial reads the
+// entitlement and headers again: a sign-in or a changed entitlement during a dial is never lost.
 func (u *Uplink) Redial() {
+	u.mu.Lock()
+	u.redials++
+	u.mu.Unlock()
 	select {
 	case u.kick <- struct{}{}:
 	default:
@@ -216,6 +224,9 @@ func (u *Uplink) runOnce(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	u.mu.Lock()
+	redials := u.redials
+	u.mu.Unlock()
 	var headers http.Header
 	if u.Headers != nil {
 		if h := u.Headers(); len(h) > 0 {
@@ -257,12 +268,18 @@ func (u *Uplink) runOnce(ctx context.Context) error {
 	defer cancel()
 	u.mu.Lock()
 	u.drop = cancel
+	stale := u.redials != redials
 	u.mu.Unlock()
 	defer func() {
 		u.mu.Lock()
 		u.drop = nil
 		u.mu.Unlock()
 	}()
+	if stale {
+		// Redial ran during the dial: Run finds its kick and dials again at once with fresh credentials.
+		ws.CloseNow()
+		return errors.New("redial requested during the dial")
+	}
 	if err := ws.Write(lctx, websocket.MessageBinary, AnswerChallenge(u.ID, origin, challenge)); err != nil {
 		ws.CloseNow()
 		return err

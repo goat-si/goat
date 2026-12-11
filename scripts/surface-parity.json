@@ -781,26 +781,14 @@
         "consumers": {
           "go": [
             "pen/internal/ident/ident_test.go"
-          ],
-          "ts": [
-            "packages/v1/pen-protocol/src/identity.test.ts"
           ]
-        },
-        "copies": {
-          "packages/v1/pen-protocol/vectors/identity.json": "identical"
         }
       },
       "pen/protocol/vectors/login.json": {
         "consumers": {
           "go": [
             "pen/internal/login/vectors_test.go"
-          ],
-          "ts": [
-            "packages/v1/pen-protocol/src/login.test.ts"
           ]
-        },
-        "copies": {
-          "packages/v1/pen-protocol/vectors/login.json": "identical"
         }
       },
       "pen/protocol/vectors/mesh.json": {
@@ -808,9 +796,6 @@
           "go": [
             "pen/internal/mesh/vectors_test.go"
           ]
-        },
-        "copies": {
-          "packages/v1/pen-protocol/vectors/mesh.json": "variant: signed with GOAT 1's unprefixed Pen labels (pen/1 prologues, pen1_ tokens) for the v1 pen-protocol package"
         }
       },
       "pen/protocol/vectors/owner.json": {
@@ -878,8 +863,7 @@
             "pen/internal/stream/stream_vectors_test.go"
           ],
           "ts": [
-            "packages/v1/pen-protocol/src/client/stream.test.ts",
-            "packages/v1/pen-protocol/src/servicePair.test.ts"
+            "packages/v1/pen-protocol/src/client/stream.test.ts"
           ]
         },
         "copies": {
@@ -891,9 +875,6 @@
           "go": [
             "pen/internal/mesh/token_test.go"
           ]
-        },
-        "copies": {
-          "packages/v1/pen-protocol/vectors/token.json": "variant: signed with GOAT 1's unprefixed Pen labels (pen/1 prologues, pen1_ tokens) for the v1 pen-protocol package"
         }
       },
       "pen/protocol/vectors/websocket-malformed.json": {

@@ -29,10 +29,15 @@ type Answer = { readonly ok: true; readonly measurement: StorageMeasurement } | 
 
 /** The demo host, plus a host that serves storage measurement (host_status.storageMeasure) with scripted answers. */
 class MeasuringHost implements Transport {
+  private readonly inner: FakeHost;
+  private readonly capable: boolean;
   readonly measured: ClientFrame[] = [];
   answers: Answer[] = [];
   private readonly frames = new Set<(frame: HostFrame) => void>();
-  constructor(private readonly inner: FakeHost, private readonly capable: boolean) {}
+  constructor(inner: FakeHost, capable: boolean) {
+    this.inner = inner;
+    this.capable = capable;
+  }
   get state(): ConnectionState { return this.inner.state; }
   send(frame: ClientFrame): void {
     if (frame.type !== "measure_storage") { this.inner.send(frame); return; }

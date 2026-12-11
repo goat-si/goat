@@ -148,11 +148,13 @@ describe("applyDeviceSnapshot", () => {
 });
 
 class FakeEventSource {
+  readonly url: string;
   static instances: FakeEventSource[] = [];
   closed = false;
   onerror: ((event: Event) => void) | null = null;
   private listeners = new Map<string, Set<(event: MessageEvent) => void>>();
-  constructor(readonly url: string) {
+  constructor(url: string) {
+    this.url = url;
     FakeEventSource.instances.push(this);
   }
   addEventListener(type: string, listener: (event: MessageEvent) => void): void {

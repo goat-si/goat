@@ -55,11 +55,17 @@ function longThreadWorld() {
 
 /** Holds one thread's replay and delivers it in `chunks` batches `gapMs` apart, caught_up last: a relay's pace. */
 class SlowReplay implements Transport {
+  private readonly inner: FakeHost;
+  private readonly chunks: number;
+  private readonly gapMs: number;
   replayDone = false;
   private frameCbs: Array<(frame: HostFrame) => void> = [];
   private held: HostFrame[] = [];
   private readonly timers: Array<ReturnType<typeof setTimeout>> = [];
-  constructor(private readonly inner: FakeHost, private readonly chunks: number, private readonly gapMs: number) {
+  constructor(inner: FakeHost, chunks: number, gapMs: number) {
+    this.inner = inner;
+    this.chunks = chunks;
+    this.gapMs = gapMs;
     inner.onFrame((frame) => this.receive(frame));
   }
   get state(): ConnectionState { return this.inner.state; }

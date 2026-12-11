@@ -54,8 +54,14 @@ impl IdleReclaimTracker {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn idle_since(&self) -> Option<std::time::Instant> {
         self.idle_since
+    }
+
+    /// When the current idle stretch reaches the grace period, if one is running.
+    pub(crate) fn deadline(&self) -> Option<std::time::Instant> {
+        self.idle_since.map(|since| since + self.grace)
     }
 
     pub(crate) fn reset(&mut self) {
