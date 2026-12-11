@@ -79,8 +79,10 @@ it("keeps the composer in place, focused and holding the draft while the bot's h
   (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = false;
   const root = createRoot(host);
   root.render(
-    createElement(HostProvider, { value: { client, now: () => new Date("2026-12-11T03:00:00Z"), desktop: false, build: null } },
-      createElement(ProvidersProvider, { port: null }, column)),
+    createElement(HostProvider, {
+      value: { client, now: () => new Date("2026-12-11T03:00:00Z"), desktop: false, build: null },
+      children: createElement(ProvidersProvider, { port: null, children: column }),
+    }),
   );
   const mounted = { host };
   cleanup.push(() => { act(() => root.unmount()); host.remove(); });

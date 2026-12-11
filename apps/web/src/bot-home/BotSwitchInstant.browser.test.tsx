@@ -2,7 +2,7 @@
 // and remounted its whole chat (history rows, timeline, inspector) in one synchronous render, so nothing painted until
 // all of it was built. The first commit after the click must already show the new bot (sidebar selection, its live
 // composer) with the transcript and inspector still pending; the heavy parts arrive in a later, interruptible render.
-import { act, createElement } from "react";
+import { createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
@@ -66,7 +66,6 @@ it("paints the clicked bot with its live composer on the first commit, before it
   expect(first).toMatchObject({ transcriptPending: true, timelineThread: null, inspectorPending: true, inspectorBot: null });
 
   // Then they arrive on their own, without another click.
-  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
   await waitFor(() => container.querySelector('[data-bot-timeline="t-scout"]'), "Scout's timeline");
   await waitFor(() => container.querySelector('[data-bot-inspector="scout"]'), "Scout's inspector");
   observer.disconnect();
@@ -91,9 +90,13 @@ it("reaches an inspector section that mounts in a deferred render spanning sever
   (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = false;
   const root = createRoot(host);
   root.render(
-    createElement(DeferredMount, { fallback: createElement("span", { "data-bot-panel-pending": "" }) },
-      ...Array.from({ length: 12 }, (_, i) => createElement(Slow, { key: i, ms: 6 })),
-      createElement("div", { key: "panel", "data-bot-inspector": "scout" }, createElement("section", { "data-inspector-section": "tasks" }))),
+    createElement(DeferredMount, {
+      fallback: createElement("span", { "data-bot-panel-pending": "" }),
+      children: [
+        ...Array.from({ length: 12 }, (_, i) => createElement(Slow, { key: i, ms: 6 })),
+        createElement("div", { key: "panel", "data-bot-inspector": "scout" }, createElement("section", { "data-inspector-section": "tasks" })),
+      ],
+    }),
   );
   const selector = '[data-bot-inspector="scout"] [data-inspector-section="tasks"]';
   let nextFrame: Element | null | undefined;
