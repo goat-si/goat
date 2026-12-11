@@ -236,4 +236,34 @@ describe("HunkActionsMenu", () => {
     expect(onApplied).toHaveBeenCalledTimes(2);
     expect(document.querySelector<HTMLButtonElement>('[data-hunk-actions-row="1"] [data-hunk-action="stage"]')!.disabled).toBe(false);
   });
+
+  it("decouples toast Undo from an unmounted row lifecycle and ignores repeat clicks after settling (PR-032)", async () => {
+    const toast = vi.spyOn(toastManager, "add");
+    const { transport, onApplied } = mount({
+      scope: "unstaged",
+      hold: (frame) => frame.action === "stage" && applied(transport).length >= 2,
+    });
+
+    // Stage hunk 0 -> Undo toast created.
+    await openMenu();
+    await act(async () => document.querySelector<HTMLButtonElement>('[data-hunk-actions-row="0"] [data-hunk-action="stage"]')!.click());
+    expect(applied(transport)).toHaveLength(1);
+    const notice = toast.mock.calls.at(-1)?.[0] as { actionProps?: { onClick: () => void } };
+
+    // Start a second hunk action (leaving component inFlight=true), then unmount the row (e.g. diff refreshed).
+    await openMenu();
+    await act(async () => document.querySelector<HTMLButtonElement>('[data-hunk-actions-row="1"] [data-hunk-action="stage"]')!.click());
+    expect(applied(transport)).toHaveLength(2);
+    act(() => root?.unmount());
+    root = null;
+
+    // Clicking Undo on the toast after unmount must STILL apply the reverse patch and refresh via onApplied.
+    await act(async () => notice.actionProps!.onClick());
+    expect(applied(transport).filter((frame) => frame.action === "unstage")).toHaveLength(1);
+    expect(onApplied).toHaveBeenCalledTimes(2);
+
+    // Clicking the same settled Undo toast a second time must be a no-op.
+    await act(async () => notice.actionProps!.onClick());
+    expect(applied(transport).filter((frame) => frame.action === "unstage")).toHaveLength(1);
+  });
 });
