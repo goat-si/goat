@@ -30,7 +30,7 @@ type NfaState =
   | { readonly kind: "anchor"; readonly op: "^" | "$" | "b" | "B"; out1: number }
   | { readonly kind: "match" };
 
-function parseLinearRegexAst(source: string): NfaAst | null {
+function parseLinearRegexAst(source: string, unicode: boolean): NfaAst | null {
   if (source.length === 0 || source.length > MAX_REGEX_SOURCE_LEN) return null;
   let pos = 0;
 
@@ -132,6 +132,15 @@ function parseLinearRegexAst(source: string): NfaAst | null {
       const esc = parseEscapeAtom();
       return esc ? { kind: "char", src: esc } : null;
     }
+    const code = source.charCodeAt(pos);
+    if (unicode && code >= 0xd800 && code <= 0xdbff && pos + 1 < source.length) {
+      const low = source.charCodeAt(pos + 1);
+      if (low >= 0xdc00 && low <= 0xdfff) {
+        const pair = source.slice(pos, pos + 2);
+        pos += 2;
+        return { kind: "char", src: pair };
+      }
+    }
     pos += 1;
     return { kind: "char", src: ch };
   };
@@ -217,16 +226,17 @@ function compileLinearRegex(source: string, flags: string): ((text: string) => b
   } catch {
     return null;
   }
-  const ast = parseLinearRegexAst(source);
+  const unicode = flags.includes("u");
+  const ast = parseLinearRegexAst(source, unicode);
   if (!ast) return null;
 
   const ignoreCase = flags.includes("i");
   const multiline = flags.includes("m");
   const dotAll = flags.includes("s");
-  const unicode = flags.includes("u");
   const charFlags = `${ignoreCase ? "i" : ""}${dotAll ? "s" : ""}${unicode ? "u" : ""}`;
   const states: NfaState[] = [];
   let overflow = false;
+  let emitSteps = 0;
 
   const addState = (st: NfaState): number => {
     if (states.length >= MAX_NFA_STATES) {
@@ -249,7 +259,11 @@ function compileLinearRegex(source: string, flags: string): ((text: string) => b
   };
 
   const emit = (node: NfaAst, next: number): number => {
-    if (overflow) return -1;
+    emitSteps += 1;
+    if (overflow || emitSteps > MAX_NFA_STATES * 4) {
+      overflow = true;
+      return -1;
+    }
     switch (node.kind) {
       case "empty":
         return next;
@@ -275,6 +289,7 @@ function compileLinearRegex(source: string, flags: string): ((text: string) => b
         return cur;
       }
       case "rep": {
+        if (node.max === 0 || node.child.kind === "empty") return next;
         let cur = next;
         if (node.max === Infinity) {
           const splitId = addState({ kind: "split", out1: -1, out2: cur });

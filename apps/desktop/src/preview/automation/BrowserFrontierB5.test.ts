@@ -417,6 +417,16 @@ test("B5.3: unified parseRoleSelector and findByRoleSelector support substring d
     assert.ok(parsed, `linear NFA should accept regular pattern ${pat}`);
     assert.equal(findByRoleSelector(hostileObs, parsed), null);
   }
+  // Zero-state nested repetitions must be rejected by emitSteps bound without exponential compile-time recursion
+  assert.equal(parseRoleSelector("role=button[name=/((((((?:){64}){64}){64}){64}){64}){64}/]"), null);
+  // Astral Unicode literal under /u flag matches surrogate-pair emoji
+  const emojiObs = {
+    ...obs,
+    elements: [{ frameId: "F0", backendNodeId: 77, parentBackendNodeId: null, role: "button", name: "Send 😀 now" }],
+  } as Observation;
+  const emojiRe = parseRoleSelector("role=button[name=/😀/u]");
+  assert.ok(emojiRe);
+  assert.equal(findByRoleSelector(emojiObs, emojiRe)?.backendNodeId, 77);
 });
 
 test("B5.4: FQDN trailing-dot fencing, persistent OOPIF re-observe + sensitive detach, sensitive in-process parent, and in-process alias inside depth-2 OOPIF", async () => {

@@ -899,10 +899,11 @@ async fn b5_get_by_role_regex_state_filters_nfc_and_eval_guard_pass() {
                 () => t.getByRole('button', { name: new RegExp('a'.repeat(300)) }),
                 () => t.getByRole('button', { name: { __goatRegex: true, source: 'a', flags: 'i' } }),
                 () => t.getByRole('heading', { level: 9 }),
-                // Lookarounds, backreferences, excessive bounds, and state blowup are refused unsent.
+                // Lookarounds, backreferences, excessive bounds, state blowup, and zero-state compile recursion are refused unsent.
                 () => t.getByRole('button', { name: /(?=a)a/ }),
                 () => t.getByRole('button', { name: /(a)\1/ }),
                 () => t.getByRole('button', { name: /(a{64}){64}/ }),
+                () => t.getByRole('button', { name: /((((((?:){64}){64}){64}){64}){64}){64}/ }),
             ]) {
                 try { fn(); bad.push('ok'); } catch (e) { bad.push([e.code, e.nothingSent]); }
             }
@@ -940,7 +941,7 @@ async fn b5_get_by_role_regex_state_filters_nfc_and_eval_guard_pass() {
     assert_eq!(v["redosCount"], 0);
     assert_eq!(v["flatCount"], 0);
     let inv = json!(["invalid_argument", true]);
-    assert_eq!(v["bad"], json!([inv, inv, inv, inv, inv, inv]));
+    assert_eq!(v["bad"], json!([inv, inv, inv, inv, inv, inv, inv]));
     assert_eq!(v["arrayTamperErr"], inv);
     assert_eq!(v["getterRan"], false);
     assert_eq!(*clicked.lock().unwrap(), vec![10, 11, 12, 14]);

@@ -596,6 +596,10 @@ const __readRegExpFlags = (re) => {
 const __compileLinearRegex = (pat, flags) => {
   if (typeof pat !== 'string' || pat.length === 0 || pat.length > 256 || !/^[imsu]*$/.test(flags)) return null;
   try { new RegExp(pat, flags); } catch { return null; }
+  const ignoreCase = flags.includes('i');
+  const multiline = flags.includes('m');
+  const dotAll = flags.includes('s');
+  const unicode = flags.includes('u');
   let pos = 0;
   const chAt = (idx) => (idx >= 0 && idx < pat.length ? pat.charAt(idx) : '');
   const parseEsc = () => {
@@ -654,6 +658,15 @@ const __compileLinearRegex = (pat, flags) => {
       const esc = parseEsc();
       return esc ? { k: 'c', src: esc } : null;
     }
+    const code = pat.charCodeAt(pos);
+    if (unicode && code >= 0xd800 && code <= 0xdbff && pos + 1 < pat.length) {
+      const low = pat.charCodeAt(pos + 1);
+      if (low >= 0xdc00 && low <= 0xdfff) {
+        const pair = pat.slice(pos, pos + 2);
+        pos += 2;
+        return { k: 'c', src: pair };
+      }
+    }
     pos += 1;
     return { k: 'c', src: ch };
   };
@@ -710,13 +723,10 @@ const __compileLinearRegex = (pat, flags) => {
   };
   const ast = parseAlt();
   if (!ast || pos !== pat.length) return null;
-  const ignoreCase = flags.includes('i');
-  const multiline = flags.includes('m');
-  const dotAll = flags.includes('s');
-  const unicode = flags.includes('u');
   const charFlags = (ignoreCase ? 'i' : '') + (dotAll ? 's' : '') + (unicode ? 'u' : '');
   const states = [];
   let overflow = false;
+  let emitSteps = 0;
   const pushSt = (st) => { if (states.length >= 1024) { overflow = true; return -1; } states.push(st); return states.length - 1; };
   const charTest = (src) => {
     if (src === '.') return dotAll ? () => true : (ch) => ch !== '\n' && ch !== '\r' && ch !== '\u2028' && ch !== '\u2029';
@@ -725,7 +735,8 @@ const __compileLinearRegex = (pat, flags) => {
     return (ch) => r.test(ch);
   };
   const emit = (astN, outNext) => {
-    if (overflow) return -1;
+    emitSteps += 1;
+    if (overflow || emitSteps > 4096) { overflow = true; return -1; }
     if (astN.k === 'e') return outNext;
     if (astN.k === 'c') return pushSt({ k: 'c', test: charTest(astN.src), o1: outNext });
     if (astN.k === 'a') return pushSt({ k: 'a', op: astN.op, o1: outNext });
@@ -743,6 +754,7 @@ const __compileLinearRegex = (pat, flags) => {
       }
       return acc;
     }
+    if (astN.max === 0 || astN.child.k === 'e') return outNext;
     let acc = outNext;
     if (astN.max === Infinity) {
       const sp = pushSt({ k: 'p', o1: -1, o2: acc });

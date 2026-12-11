@@ -904,7 +904,7 @@ export function createOopifRouter() {
             if (liveUrls.some((u) => originOfUrl(u) === null || isSensitiveOopifOrigin(u))) {
               detachSession(tabId, target.sessionId);
               liveAttachedByTab.get(tabId)?.delete(target.targetId);
-              return { elements: [], frames: [{ frameId: target.frameId, parentFrameId: target.parentFrameId, omitted: "cross_origin" }] };
+              throw new Error("oopif_sensitive_navigation");
             }
             const baseAxNodes = (((childAx as { nodes?: ReadonlyArray<AxNode> } | null)?.nodes) ?? []).map((n) => ({
               ...n,
