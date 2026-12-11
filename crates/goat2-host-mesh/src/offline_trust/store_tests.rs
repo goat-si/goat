@@ -578,3 +578,46 @@ async fn a_revocation_no_file_took_is_saved_with_the_removal_and_retried_after_a
     let saved = std::fs::read_to_string(dir.path().join("mesh").join("phones.json")).unwrap();
     assert!(!saved.contains("offline_unrevoked"), "{saved}");
 }
+
+#[tokio::test]
+async fn the_store_does_not_open_past_a_revocation_still_pending_in_the_phone_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = db_path(dir.path());
+    // paired with an uplink key and a queued envelope before the removal
+    let store = open(&db, dek(1), Limits::default()).unwrap();
+    let p = Phone::pair(&store);
+    drop(store);
+    let phones = Arc::new(crate::phones::Phones::load(dir.path()));
+    phones.add_phone_for_test(DEVICE, &"A".repeat(43));
+    // neither the database nor the journal can take the revocation
+    let db_backup = dir.path().join("db.real");
+    std::fs::rename(&db, &db_backup).unwrap();
+    std::fs::create_dir_all(&db).unwrap();
+    let journal = db.with_file_name("offline-trust.pending-revocations.json");
+    std::fs::create_dir_all(&journal).unwrap();
+    assert!(phones.remove(&[DEVICE.to_owned()]).await.is_err());
+    drop(phones);
+    // a restart while storage is still broken: the retry at load fails too
+    let phones = crate::phones::Phones::load(dir.path());
+    drop(phones);
+    // storage repaired; the store opens only with the revocation committed
+    std::fs::remove_dir(&db).unwrap();
+    std::fs::remove_dir(&journal).unwrap();
+    std::fs::rename(&db_backup, &db).unwrap();
+    let store = open(&db, dek(1), Limits::default()).unwrap();
+    let t = store
+        .tombstone(DEVICE)
+        .unwrap()
+        .expect("pending phone-list revocation committed at open");
+    assert!(t.active && t.epoch_floor == p.epoch);
+    assert_eq!(store.pending(DEVICE, Direction::Downlink).unwrap(), 0);
+}
+
+#[test]
+fn a_phone_list_that_does_not_read_keeps_the_store_closed() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = db_path(dir.path());
+    std::fs::create_dir_all(db.parent().unwrap()).unwrap();
+    std::fs::write(db.with_file_name("phones.json"), b"{not json").unwrap();
+    assert!(open(&db, dek(1), Limits::default()).is_err());
+}

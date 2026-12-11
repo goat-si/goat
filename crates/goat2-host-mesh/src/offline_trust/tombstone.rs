@@ -242,9 +242,36 @@ pub(super) fn replay_pending_with_for_test(db: &Path, after_read: impl FnOnce())
     apply_pending_with(&conn, db, &PendingRevocations::new(), after_read)
 }
 
-/// Opening the store: commits journaled revocations first; an error keeps the store closed.
+/// Removed phones the phone list (`phones.json` next to the database) still names as not
+/// tombstoned: a removal whose revocation neither the journal nor the database took, saved with the
+/// removal itself (phones.rs `PhonesFile::offline_unrevoked`).
+fn phone_list_pending(db: &Path) -> Result<PendingRevocations> {
+    let raw = match std::fs::read(db.with_file_name("phones.json")) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(PendingRevocations::new()),
+        Err(e) => return Err(e.into()),
+    };
+    #[derive(serde::Deserialize)]
+    struct PhoneList {
+        #[serde(default)]
+        offline_unrevoked: Vec<String>,
+    }
+    let list: PhoneList = serde_json::from_slice(&raw)
+        .map_err(|e| OfflineTrustError::Io(std::io::Error::other(e)))?;
+    // the removal time is in the phone list's own revocation journal; 0 keeps any later tombstone time
+    Ok(list
+        .offline_unrevoked
+        .into_iter()
+        .map(|id| (id, 0))
+        .collect())
+}
+
+/// Opening the store: commits journaled revocations, and those the phone list still holds, before
+/// anything else; an error keeps the store closed. Committing an already tombstoned device again
+/// changes nothing.
 pub(super) fn replay_pending(conn: &Connection, db: &Path) -> Result<usize> {
-    apply_pending(conn, db, &PendingRevocations::new())
+    let from_phone_list = phone_list_pending(db)?;
+    apply_pending(conn, db, &from_phone_list)
 }
 
 /// Revokes devices in the database at `path` (created if missing) without its data key: tombstones
