@@ -6,7 +6,7 @@ import { confirmDialog, projectSettingsToast } from "@v1/surfaces";
 import type { ServerProviderEntry } from "./wire.ts";
 import { useAction, useProviderCall, useProviderEntries } from "./context.tsx";
 import { CLOUD, DRIVERS } from "./catalogMeta.ts";
-import { SEPARATE_ACCOUNT_DRIVERS, routedVia, headerLine, maskEmail, nextInstanceId, providerState, readyNote, title, titleParts, iconOf } from "./view.ts";
+import { SEPARATE_ACCOUNT_DRIVERS, routedVia, headerLine, isProbeChecking, maskEmail, nextInstanceId, providerState, readyNote, title, titleParts, iconOf } from "./view.ts";
 import { Button, Chevron, DotMark, ErrorLine, FAINT, INK, LinkButton, Logo, MUTED, Plus, Row, Section, Toggle, text } from "./ui.tsx";
 import { CodeModeSection } from "./CodeModeSection.tsx";
 import { GrokAuthSection } from "./GrokAuthSection.tsx";
@@ -325,7 +325,9 @@ function AccountSection({ e, onAddAccount, autoSignIn = 0 }: { e: ServerProvider
   useEffect(() => registerSignInReconciler("provider", reconcileProvider, providerPending), [e.instanceId]);
   const canAuth = e.setup?.canAuthenticate !== false;
   let body;
-  if (flow?.phase === "verifying" || (flow?.phase === "succeeded" && a.status !== "authenticated")) {
+  // Signed in, account still loading: only while the re-probe runs. A probe that then reports signed out falls through to
+  // Sign in, and one that cannot tell the account falls through to the signed-in row.
+  if (flow?.phase === "verifying" || (flow?.phase === "succeeded" && a.status !== "authenticated" && isProbeChecking(e.probe))) {
     // Checking the account the browser step signed in: a running check can still be cancelled (the way back out).
     const cancellable = flow.phase === "verifying" && flow.flowId;
     body = (
@@ -441,7 +443,7 @@ function AccountSection({ e, onAddAccount, autoSignIn = 0 }: { e: ServerProvider
   } else if ((flow?.phase === "failed" || flow?.phase === "cancelled") && a.status !== "authenticated") {
     const failed = flow.phase === "failed";
     body = <Row label={tr("providers.auth.account")} actions={canAuth ? <Button primary onClick={() => void start()} disabled={act.busy !== null}>{tr(failed ? "providers.auth.tryAgain" : "providers.auth.signIn")}</Button> : null}><span role="status" aria-live="polite">{tr(failed ? "providers.auth.didNotFinish" : "providers.auth.cancelled")}</span>{failed ? <div style={text(13, MUTED)}>{flow.message ?? tr("providers.auth.failed")}</div> : null}</Row>;
-  } else if (a.status === "authenticated") {
+  } else if (a.status === "authenticated" || (a.status === "unknown" && flow?.phase === "succeeded")) {
     const who = [a.email ? maskEmail(a.email) : null, a.label].filter(Boolean).join(" · ") || tr("providers.auth.signedIn");
     body = (
       <Row label={tr("providers.auth.signedInAs")} actions={<>

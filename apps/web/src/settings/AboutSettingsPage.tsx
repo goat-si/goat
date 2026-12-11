@@ -91,7 +91,8 @@ export function AboutSettingsMain() {
       <AboutSettingsScreen
         updateStatus={{
           description: updates.summary.description,
-          actionLabel: dismissed ? null : ready ? tr("desktop.updates.restartToUpdateAction") : updates.summary.actionLabel,
+          // Later only drops the prompt; the install action stays so the staged update can still be applied from here.
+          actionLabel: ready && !dismissed ? tr("desktop.updates.restartToUpdateAction") : updates.summary.actionLabel,
           busy: updates.summary.busy,
           ...(onAction !== undefined ? { onAction } : {}),
           ...(ready && !dismissed ? { onLater: () => { dismissedReadyVersion = readyVersion; setDismissedVersion(readyVersion); } } : {}),

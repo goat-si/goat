@@ -388,7 +388,8 @@ describe("ProviderDetail CLI lifecycle & contract-backed states (U-28)", () => {
     const base = demoProviderEntries(AT).find((item) => item.setup?.canAuthenticate !== false && item.probe.installed)!;
     const entry: ServerProviderEntry = {
       ...base,
-      probe: { ...base.probe, auth: { status: "unknown" } },
+      // What the host publishes with a finished sign-in: the re-probe is still running.
+      probe: { ...base.probe, status: "warning", message: "Checking status…", auth: { status: "unknown" } },
       authFlow: { instanceId: base.instanceId, phase: "succeeded", flowId: "flow-1", authorizationUrl: null, expiresAt: null, message: null },
     };
     const dom = mountDetail(entry, makePort());
@@ -399,6 +400,20 @@ describe("ProviderDetail CLI lifecycle & contract-backed states (U-28)", () => {
     expect(failed.textContent).toContain("Sign-in didn’t finish");
     expect(failed.textContent).toContain("Provider declined");
     expect(Array.from(failed.querySelectorAll("button")).some((b) => b.textContent?.trim() === "Try again")).toBe(true);
+  });
+
+  it("never stays on confirming once the re-probe has answered", () => {
+    const base = demoProviderEntries(AT).find((item) => item.setup?.canAuthenticate !== false && item.probe.installed)!;
+    const succeeded = { instanceId: base.instanceId, phase: "succeeded" as const, flowId: "flow-1", authorizationUrl: null, expiresAt: null, message: null };
+    // The probe then reports the provider signed out: the person can sign in again.
+    const signedOut = mountDetail({ ...base, probe: { ...base.probe, status: "ready", message: null, auth: { status: "unauthenticated" } }, authFlow: succeeded }, makePort());
+    expect(signedOut.textContent).not.toContain("Signed in. Loading your account");
+    expect(Array.from(signedOut.querySelectorAll("button")).some((b) => b.textContent?.trim() === "Sign in")).toBe(true);
+    act(() => activeRoot!.unmount()); activeRoot = null; activeHost!.remove(); activeHost = null;
+    // A probe that cannot tell the account: the finished sign-in shows as signed in, not as loading forever.
+    const unknown = mountDetail({ ...base, probe: { ...base.probe, status: "ready", message: null, auth: { status: "unknown" } }, authFlow: succeeded }, makePort());
+    expect(unknown.textContent).not.toContain("Signed in. Loading your account");
+    expect(unknown.textContent).toContain("Signed in");
   });
 
   it("keeps the Sign in button visible for installed Antigravity when auth status is unknown", () => {

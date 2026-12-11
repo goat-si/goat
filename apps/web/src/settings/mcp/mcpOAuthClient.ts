@@ -113,6 +113,7 @@ export function createMcpOAuthStore(deps: McpOAuthStoreDeps): McpOAuthStore {
   let snapshot: McpOAuthSnapshot = { phase: "idle", connections: {}, busy: null, failure: null };
   let unregisterReconciler: (() => void) | undefined;
   let refreshFlight: Promise<void> | undefined;
+  let refreshAgain = false;
   let pollUntil = 0;
   let pollTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -131,9 +132,19 @@ export function createMcpOAuthStore(deps: McpOAuthStoreDeps): McpOAuthStore {
     }, pollMs);
   };
 
+  // One status read at a time. A request that arrives while a read runs (a host push, a focus) may describe a change the
+  // running read started too early to see, so exactly one more read follows it.
   function refresh(): Promise<void> {
-    if (refreshFlight) return refreshFlight;
-    refreshFlight = refreshOnce().finally(() => { refreshFlight = undefined; });
+    if (refreshFlight) {
+      refreshAgain = true;
+      return refreshFlight;
+    }
+    refreshFlight = (async () => {
+      do {
+        refreshAgain = false;
+        await refreshOnce();
+      } while (refreshAgain);
+    })().finally(() => { refreshFlight = undefined; });
     return refreshFlight;
   }
 
@@ -188,7 +199,6 @@ export function createMcpOAuthStore(deps: McpOAuthStoreDeps): McpOAuthStore {
       pollUntil = Math.min(started.expiresAtMs, now() + 10 * 60_000);
       set({ busy: null });
       // An earlier status read may predate the login request.
-      if (refreshFlight) await refreshFlight;
       await refresh();
       return true;
     } catch {
@@ -225,7 +235,8 @@ export function createMcpOAuthStore(deps: McpOAuthStoreDeps): McpOAuthStore {
     subscribe(listener) {
       listeners.add(listener);
       unregisterReconciler ??= registerSignInReconciler("mcpOAuth", refresh, () => Object.values(snapshot.connections).some((c) => c.state === "pending"));
-      if (snapshot.phase === "idle") void refresh();
+      // The first listener (a Settings page opening again) reads the status afresh: a sign-in may have ended meanwhile.
+      if (listeners.size === 1 || snapshot.phase === "idle") void refresh();
       return () => {
         listeners.delete(listener);
         if (listeners.size === 0) { unregisterReconciler?.(); unregisterReconciler = undefined; }
