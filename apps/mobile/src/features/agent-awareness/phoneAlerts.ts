@@ -2,7 +2,7 @@
 // gate, bot alert mode, finished-turn mode, quiet hours, the desktop hold and its presence) and sends each alert it
 // lets through to this phone's live socket as a phone_alert frame, after its push attempt. The phone only shows it,
 // as a push doorbell (doorbell.ts), so taps, foreground silencing and cross-device dismissal treat it like a push.
-import type { DoorbellKind } from "./doorbell";
+import { doorbellFromNotification, type DoorbellKind } from "./doorbell";
 import { BOT_REPLIES_CHANNEL_ID, NEEDS_YOU_CHANNEL_ID, TURN_UPDATES_CHANNEL_ID } from "./pushChannels";
 
 /** A phone_alert frame as the session hands it over (validated by parsePhoneAlert). */
@@ -12,8 +12,8 @@ export interface PhoneAlert {
   readonly threadId: string;
   readonly botId?: string;
   readonly requestId?: string;
-  /** The push relay accepted it for every device registered with the computer's push account. */
-  readonly pushed: boolean;
+  /** The computer also sends it to its push relay, under the same event id. */
+  readonly viaPush: boolean;
 }
 
 const KINDS: ReadonlySet<string> = new Set<DoorbellKind>(["needs_you", "bot_reply", "turn_completed", "turn_failed"]);
@@ -26,25 +26,78 @@ export function parsePhoneAlert(value: unknown): PhoneAlert | null {
   if (typeof r.kind !== "string" || !KINDS.has(r.kind)) return null;
   if (typeof r.eventId !== "string" || !ID.test(r.eventId)) return null;
   if (typeof r.threadId !== "string" || !ID.test(r.threadId)) return null;
-  if (typeof r.pushed !== "boolean") return null;
+  if (typeof r.viaPush !== "boolean") return null;
   const optional = (key: "botId" | "requestId") =>
     typeof r[key] === "string" && ID.test(r[key]) ? { [key]: r[key] } : {};
   return {
     eventId: r.eventId,
     kind: r.kind as DoorbellKind,
     threadId: r.threadId,
-    pushed: r.pushed,
+    viaPush: r.viaPush,
     ...optional("botId"),
     ...optional("requestId"),
   };
 }
 
 /**
- * Whether this phone shows the alert itself: always, unless the relay delivered it to every registered device and
- * this phone's registration with that computer's push account was confirmed in this app run (then the push shows it).
+ * Whether this phone shows the alert itself. Always when the computer does not push it; when it does, while the app is
+ * in front (the foreground handler drops whichever of push and socket alert comes second, claimAlertEvent) and
+ * whenever this app run has not registered the phone with that relay itself, so nothing is lost to a stale or
+ * pruned registration. In the background with a fresh registration the push shows it.
  */
-export function phoneShowsAlert(alert: PhoneAlert, pushReachesThisPhone: boolean): boolean {
-  return !(alert.pushed && pushReachesThisPhone);
+export function phoneShowsAlert(
+  alert: PhoneAlert,
+  phone: { readonly appActive: boolean; readonly pushRegisteredThisRun: boolean },
+): boolean {
+  return !alert.viaPush || phone.appActive || !phone.pushRegisteredThisRun;
+}
+
+const CLAIMED_MAX = 256;
+const claimed = new Set<string>();
+
+/**
+ * The first of an event's push and socket alert claims it; the second is dropped. The push carries the same event id
+ * as the socket alert (the computer picks it when it admits the alert).
+ */
+export function claimAlertEvent(eventId: string): boolean {
+  if (claimed.has(eventId)) return false;
+  claimed.add(eventId);
+  if (claimed.size > CLAIMED_MAX) {
+    const oldest = claimed.values().next().value;
+    if (oldest !== undefined) claimed.delete(oldest);
+  }
+  return true;
+}
+
+/** Tests start from no claimed events. */
+export function resetClaimedAlertEventsForTests(): void {
+  claimed.clear();
+}
+
+/**
+ * Foreground handler side of claimAlertEvent: a push doorbell for an event this phone already showed from the socket
+ * stays hidden; one shown first claims the event so the socket alert stays hidden. Local alerts are marked local.
+ */
+export function pushRepeatsShownAlert(notification: unknown): boolean {
+  const doorbell = doorbellFromNotification(notification);
+  if (doorbell === null || isLocalAlert(notification)) return false;
+  return !claimAlertEvent(doorbell.eventId);
+}
+
+function isLocalAlert(notification: unknown): boolean {
+  const data = (notification as { request?: { content?: { data?: unknown } } } | null)?.request?.content?.data;
+  return typeof data === "object" && data !== null && (data as Record<string, unknown>).local === true;
+}
+
+// The relay's APNs collapse ids (pen relay push.go): a local alert under the same identifier replaces the push on
+// iOS instead of showing twice. needs_you has none.
+const MAX_COLLAPSE_ID = 64;
+function alertIdentifier(environmentId: string, alert: PhoneAlert): string {
+  if (alert.kind === "bot_reply") return "goat-bot-reply";
+  if ((alert.kind === "turn_completed" || alert.kind === "turn_failed") && ("goat-turn:" + alert.threadId).length <= MAX_COLLAPSE_ID) {
+    return "goat-turn:" + alert.threadId;
+  }
+  return "local-" + environmentId + "-" + alert.eventId;
 }
 
 /** The Android channel an alert posts to (pushChannels.ts; the push doorbells use the same ones). */
@@ -102,7 +155,7 @@ export function phoneAlertNotification(
           ? copy.botReplied
           : copy.finished;
   return {
-    identifier: "local-" + environmentId + "-" + alert.eventId,
+    identifier: alertIdentifier(environmentId, alert),
     title: heading,
     body: threadTitle,
     data: {
@@ -111,7 +164,9 @@ export function phoneAlertNotification(
       eventId: alert.eventId,
       environmentId,
       threadId: alert.threadId,
+      local: true,
       ...(alert.botId === undefined ? {} : { botId: alert.botId }),
+      ...(alert.requestId === undefined ? {} : { requestId: alert.requestId }),
     },
   };
 }

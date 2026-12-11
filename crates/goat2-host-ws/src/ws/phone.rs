@@ -505,6 +505,9 @@ pub async fn serve_phones(streams: mpsc::Receiver<(PeerIo, ServiceClient)>, rout
     .await;
 }
 
+/// The scope a pairing needs for host-wide phone alerts (they name threads, bots and requests).
+pub(super) const PHONE_ALERTS_SCOPE: &str = "orchestration:read";
+
 /// Live state held by [super::connection] for an authenticated phone stream.
 pub(super) struct PhoneSession {
     client: Arc<ServiceClient>,
@@ -521,6 +524,22 @@ fn still_active(gate: &watch::Receiver<bool>, phones: &Phones, client: &ServiceC
 }
 
 impl PhoneSession {
+    /// Whether this pairing may get host-wide phone alerts (thread, bot and request ids) now.
+    pub(super) fn may_read_alerts(&self) -> bool {
+        (self.alert_reader())()
+    }
+
+    /// The live check behind [Self::may_read_alerts], for the alert forwarder: the session is still admitted and its
+    /// pairing's current grant holds [PHONE_ALERTS_SCOPE].
+    pub(super) fn alert_reader(&self) -> super::notification_dismiss::AlertReader {
+        let (gate, phones, client) = (self.gate.clone(), self.phones.clone(), self.client.clone());
+        std::sync::Arc::new(move || {
+            still_active(&gate, &phones, &client)
+                && client_session_grant(&phones, &client)
+                    .is_some_and(|(_, scopes)| scopes.iter().any(|s| s == PHONE_ALERTS_SCOPE))
+        })
+    }
+
     /// Live membership, gate, and host-authoritative scope check.
     pub(super) fn frame_allowed(&self, frame: &ClientFrame) -> bool {
         if *self.gate.borrow() {

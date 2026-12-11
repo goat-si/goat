@@ -623,7 +623,7 @@ async fn next_alert(rx: &mut tokio::sync::broadcast::Receiver<PhoneAlert>) -> Ph
         .unwrap()
 }
 #[tokio::test]
-async fn without_a_relay_every_alert_it_lets_through_reaches_the_phone_feed_unpushed() {
+async fn without_a_relay_every_alert_it_lets_through_reaches_the_phone_feed_alone() {
     let hub = PhoneAlertHub::default();
     let mut rx = hub.subscribe();
     // Away (no idle reading): nothing holds the alerts back.
@@ -637,13 +637,16 @@ async fn without_a_relay_every_alert_it_lets_through_reaches_the_phone_feed_unpu
     assert_eq!(first.kind, goat2_contracts::PhoneAlertKind::NeedsYou);
     assert_eq!(first.request_id.as_deref(), Some("req_1"));
     assert_eq!(first.bot_id.as_deref(), Some("main"));
-    assert!(!first.pushed);
+    assert!(!first.via_push);
     let second = next_alert(&mut rx).await;
     assert_eq!(second.kind, goat2_contracts::PhoneAlertKind::TurnFailed);
     assert_ne!(first.event_id, second.event_id);
     assert!(matches!(
         second.frame(),
-        goat2_contracts::HostFrame::PhoneAlert { pushed: false, .. }
+        goat2_contracts::HostFrame::PhoneAlert {
+            via_push: false,
+            ..
+        }
     ));
     // A silent dismiss never became an alert, and nothing went to a relay.
     assert!(rx.try_recv().is_err());
@@ -725,43 +728,6 @@ async fn without_a_relay_a_held_ask_reaches_the_phone_only_when_the_person_leave
     assert!(rx.try_recv().is_err());
 }
 #[tokio::test]
-async fn with_a_relay_the_phone_feed_says_whether_every_device_got_the_push() {
-    let hub = PhoneAlertHub::default();
-    let mut rx = hub.subscribe();
-    let (url, mut relay_rx, task) =
-        relay(vec![accepted(ALL_ACCEPTED), accepted(RATE_LIMITED)]).await;
-    let d = Doorbell::spawn_routes(
-        Some(Relay {
-            cfg: PushRelayConfig {
-                base_url: url,
-                account_override: None,
-                suppress_window: Duration::from_secs(60),
-            },
-            creds: Arc::new(Credentials),
-        }),
-        Arc::new(Gate::allow(true)),
-        Arc::new(FixedProbe(None)),
-        Timeouts {
-            connect: Duration::from_millis(200),
-            total: Duration::from_millis(200),
-            backoff_base: Duration::from_millis(1),
-        },
-        Some(hub.clone()),
-    );
-    d.ring(event(PushKind::NeedsYou));
-    let (_, body) = receive(&mut relay_rx).await;
-    let delivered = next_alert(&mut rx).await;
-    assert!(delivered.pushed);
-    assert_eq!(body["eventId"].as_str(), Some(delivered.event_id.as_str()));
-    // A device the relay could not reach right now: the phone shows the socket alert instead.
-    d.ring(event(PushKind::TurnFailed));
-    let missed = next_alert(&mut rx).await;
-    assert_eq!(missed.kind, goat2_contracts::PhoneAlertKind::TurnFailed);
-    assert!(!missed.pushed);
-    task.abort();
-}
-
-#[tokio::test]
 async fn with_a_relay_the_phone_feed_gets_the_alert_when_the_host_admits_it_not_after_the_relay_answers()
  {
     let hub = PhoneAlertHub::default();
@@ -794,6 +760,7 @@ async fn with_a_relay_the_phone_feed_gets_the_alert_when_the_host_admits_it_not_
     // The relay still has not answered, and the phone already has the alert, under the push's event id.
     assert_eq!(d.stats().sent, 0);
     assert_eq!(alert.request_id.as_deref(), Some("req_1"));
+    assert!(alert.via_push);
     assert_eq!(body["eventId"].as_str(), Some(alert.event_id.as_str()));
     RELAY_RELEASE.notify_one();
     wait_for(&d, |s| s.sent == 1).await;

@@ -715,10 +715,11 @@ macro_rules! host_frame_status {
             },
             /// An alert the host let through for the phone (capability `phone_alerts/1`): the same decision as
             /// its push doorbell (output gate, bot alerts, finished-turn mode, quiet hours, desktop hold and
-            /// presence). Host-wide and unsolicited, sent only to paired phone connections that sent
-            /// `set_client_presence`; older clients drop the unknown frame type. `pushed` is true when the
-            /// push relay accepted it for every registered device; a phone the relay reaches shows the push
-            /// and leaves this frame alone, any other phone shows it. `eventId` is the push event id.
+            /// presence), sent the moment it is admitted, so a `notification_dismissed` for it always comes
+            /// after. Host-wide and unsolicited, sent only to paired phone connections that sent
+            /// `set_client_presence` and may read orchestration; older clients drop the unknown frame type.
+            /// `viaPush` is true when the host also sends it to its push relay under the same `eventId`, so a
+            /// phone registered there can leave it to the push.
             PhoneAlert {
                 event_id: String,
                 kind: crate::PhoneAlertKind,
@@ -729,7 +730,7 @@ macro_rules! host_frame_status {
                 #[serde(default, skip_serializing_if = "Option::is_none")]
                 #[ts(optional)]
                 request_id: Option<crate::RequestId>,
-                pushed: bool,
+                via_push: bool,
             },
         }
     };

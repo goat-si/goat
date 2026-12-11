@@ -19,6 +19,7 @@ import { environmentThreadShells } from "../../state/threads";
 import { postAndroidLocalAlert } from "./androidNotifications";
 import { watchHostPhoneAlerts } from "./hostPhoneAlerts";
 import {
+  claimAlertEvent,
   phoneAlertChannelId,
   phoneAlertCopy,
   phoneAlertNotification,
@@ -68,9 +69,9 @@ function startFirstNotificationPrompt(registry: AtomRegistry.AtomRegistry): () =
 /**
  * Alerts from a GOAT 2 computer: the computer decides each one with its full rules (output gate, bot alert mode,
  * finished-turn mode, quiet hours, desktop hold and presence) and sends it to this phone's socket (phone_alerts/1,
- * hostPhoneAlerts.ts); the phone only shows it. When the computer's push relay delivered it to every registered
- * device and this phone's registration was confirmed in this app run, the push shows it instead. Computers that serve
- * the older bot attention feed keep that feed alone.
+ * hostPhoneAlerts.ts); the phone only shows it (phoneShowsAlert: in the background with a registration this run made
+ * with the computer's relay, the push shows it instead). Computers that serve the older bot attention feed keep that
+ * feed alone.
  */
 function watchComputerAlerts(
   registry: AtomRegistry.AtomRegistry,
@@ -80,8 +81,10 @@ function watchComputerAlerts(
   let stopped = false;
   const show = async (alert: PhoneAlert) => {
     if (stopped || !localAlertsOn(registry)) return;
-    if (!phoneShowsAlert(alert, alert.pushed && (await machinePushesToThisPhone(environmentId)))) return;
+    const pushRegisteredThisRun = alert.viaPush && (await machinePushesToThisPhone(environmentId));
+    if (!phoneShowsAlert(alert, { appActive: AppState.currentState === "active", pushRegisteredThisRun })) return;
     if (stopped || !(await Notifications.getPermissionsAsync()).granted) return;
+    if (!claimAlertEvent(alert.eventId)) return;
     const thread = registry
       .get(environmentThreadShells.quietThreadShellsAtom)
       .find((shell) => shell.environmentId === environmentId && shell.id === alert.threadId);

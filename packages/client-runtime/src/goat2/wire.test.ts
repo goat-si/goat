@@ -368,7 +368,7 @@ describe("phone wire", () => {
       kind: "needs_you" as const,
       threadId: "thr-1",
       requestId: "req-1",
-      pushed: false,
+      viaPush: false,
     });
     const received = await run(scoped((h, w) => Effect.gen(function* () {
       yield* w.hello;

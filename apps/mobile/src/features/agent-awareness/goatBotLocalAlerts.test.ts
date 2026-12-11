@@ -117,6 +117,7 @@ import "../../state/preferences";
 import "../../state/threads";
 import "../../state/shell";
 import { startMobileBotAttention } from "./goatBotLocalAlerts";
+import { resetClaimedAlertEventsForTests } from "./phoneAlerts";
 
 const ENV = "env-1";
 
@@ -175,6 +176,7 @@ beforeEach(() => {
   mocks.appState.listeners.length = 0;
   mocks.permission = { granted: false, status: "undetermined", canAskAgain: true };
   mocks.store.clear();
+  resetClaimedAlertEventsForTests();
   mocks.pushes.value = false;
   mocks.channels.ready = Promise.resolve(true);
   mocks.getPermissionsAsync.mockReset().mockImplementation(async () => ({ ...mocks.permission }));
@@ -267,7 +269,7 @@ describe("alerts a GOAT 2 computer decides", () => {
     kind: "needs_you",
     threadId: "t1",
     requestId: "req-1",
-    pushed: false,
+    viaPush: false,
     ...patch,
   });
 
@@ -291,13 +293,21 @@ describe("alerts a GOAT 2 computer decides", () => {
       content: {
         title: "Needs you",
         body: "Thread t1",
-        data: { v: 1, kind: "needs_you", eventId: "evt-1", environmentId: ENV, threadId: "t1" },
+        data: {
+          v: 1,
+          kind: "needs_you",
+          eventId: "evt-1",
+          environmentId: ENV,
+          threadId: "t1",
+          local: true,
+          requestId: "req-1",
+        },
       },
       trigger: null,
     });
   });
 
-  it("posts a bot reply through the Android bot replies channel", async () => {
+  it("posts a bot reply through the Android bot replies channel, under the push's collapse id", async () => {
     mocks.platform.OS = "android";
     start();
     await settle();
@@ -309,29 +319,40 @@ describe("alerts a GOAT 2 computer decides", () => {
           title: "Bot replied",
           data: expect.objectContaining({ kind: "bot_reply", threadId: "t2", botId: "main" }),
         }),
+        identifier: "goat-bot-reply",
         trigger: { channelId: "bot_replies" },
       }),
     );
   });
 
-  it("leaves an alert to the push only when the relay delivered it and this phone's registration is confirmed", async () => {
+  it("leaves an alert to the push only in the background with a registration this run made with that relay", async () => {
     start();
     await settle();
+    const shown = () =>
+      (mocks.scheduleNotificationAsync.mock.calls as unknown as Array<[{ content: { data: { eventId: string } } }]>).map(
+        ([request]) => request.content.data.eventId,
+      );
+    mocks.appState.currentState = "background";
     mocks.pushes.value = true;
-    deliver(ask({ eventId: "evt-pushed", pushed: true }));
+    // The push reaches this phone: it shows the alert.
+    deliver(ask({ eventId: "evt-pushed", viaPush: true }));
     await settle();
-    expect(mocks.scheduleNotificationAsync).not.toHaveBeenCalled();
-    // The relay missed a device: the phone shows the computer's alert.
-    deliver(ask({ eventId: "evt-missed", pushed: false }));
+    // The computer does not push this one: the phone shows it.
+    deliver(ask({ eventId: "evt-local", viaPush: false }));
     await settle();
-    // The relay took it, but this phone's registration is not confirmed: the phone shows it too.
+    // No registration this run: a stale or pruned one may reach nothing, so the phone shows it.
     mocks.pushes.value = false;
-    deliver(ask({ eventId: "evt-unconfirmed", pushed: true }));
+    deliver(ask({ eventId: "evt-unregistered", viaPush: true }));
     await settle();
-    expect((mocks.scheduleNotificationAsync.mock.calls as unknown as Array<[{ identifier: string }]>).map(([request]) => request.identifier)).toEqual([
-      "local-" + ENV + "-evt-missed",
-      "local-" + ENV + "-evt-unconfirmed",
-    ]);
+    // In front: the phone shows it, and the foreground handler hides the push that repeats it.
+    mocks.pushes.value = true;
+    mocks.appState.currentState = "active";
+    deliver(ask({ eventId: "evt-front", viaPush: true }));
+    await settle();
+    // The same event again (a reconnect replay): shown once.
+    deliver(ask({ eventId: "evt-front", viaPush: true }));
+    await settle();
+    expect(shown()).toEqual(["evt-local", "evt-unregistered", "evt-front"]);
   });
 
   it("stays quiet without OS permission, with bot alerts on this device off, or for a frame it does not understand", async () => {

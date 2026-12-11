@@ -1,6 +1,7 @@
 //! Phone alerts on the live socket (capability [goat2_contracts::PHONE_ALERTS_CAPABILITY]). The doorbell publishes
-//! every alert it lets through here, after its push attempt (or at once when the host has no push relay), and the
-//! phone socket forwards each one as [goat2_contracts::HostFrame::PhoneAlert]. The host decides; the phone only shows.
+//! every alert it lets through here the moment it admits it (under the lock a settle cancels through, so a dismissal
+//! never precedes its alert), and the phone socket forwards each one as [goat2_contracts::HostFrame::PhoneAlert].
+//! The host decides; the phone only shows.
 
 use super::sign::PushKind;
 use goat2_contracts::{HostFrame, PhoneAlertKind, RequestId, ThreadId};
@@ -16,8 +17,8 @@ pub struct PhoneAlert {
     pub thread_id: ThreadId,
     pub bot_id: Option<String>,
     pub request_id: Option<String>,
-    /// The push relay accepted it for every registered device.
-    pub pushed: bool,
+    /// The host also sends it to its push relay (same event id).
+    pub via_push: bool,
 }
 
 impl PhoneAlert {
@@ -28,7 +29,7 @@ impl PhoneAlert {
             thread_id: self.thread_id.clone(),
             bot_id: self.bot_id.clone(),
             request_id: self.request_id.clone().map(RequestId::from),
-            pushed: self.pushed,
+            via_push: self.via_push,
         }
     }
 }
