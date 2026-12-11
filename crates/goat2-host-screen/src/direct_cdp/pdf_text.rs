@@ -98,6 +98,8 @@ fn is_js_space(c: char) -> bool {
 #[derive(Default)]
 struct Sink {
     parts: Vec<String>,
+    /// Font decoders of this document, by font object number.
+    fonts: HashMap<u64, std::rc::Rc<Font>>,
     chars: usize,
     shows: usize,
     unmapped: usize,
@@ -252,7 +254,6 @@ fn run_content(
 ) {
     let mut lx = Lexer::new(data, 0);
     let mut operands: Vec<Pv> = Vec::new();
-    let mut fonts: HashMap<String, std::rc::Rc<Font>> = HashMap::new();
     let latin1 = std::rc::Rc::new(Font {
         kind: FontKind::Latin1,
         widths: None,
@@ -302,15 +303,20 @@ fn run_content(
                 if let Some(Pv::Name(name)) =
                     operands.len().checked_sub(2).and_then(|k| operands.get(k))
                 {
-                    font = match fonts.get(name) {
-                        Some(f) => f.clone(),
-                        None => match resources.and_then(|r| doc.dict(r.get("Font")).cloned()) {
-                            None => latin1.clone(),
-                            Some(font_dict) => {
-                                let made = std::rc::Rc::new(make_font(doc, font_dict.get(name)));
-                                fonts.insert(name.clone(), made.clone());
-                                made
-                            }
+                    // One decoder per font object per document: a CMap is parsed once however many pages use it.
+                    font = match resources.and_then(|r| doc.dict(r.get("Font")).cloned()) {
+                        None => latin1.clone(),
+                        Some(font_dict) => match font_dict.get(name) {
+                            Some(Pv::Ref(num)) => match sink.fonts.get(num) {
+                                Some(f) => f.clone(),
+                                None => {
+                                    let made =
+                                        std::rc::Rc::new(make_font(doc, Some(&Pv::Ref(*num))));
+                                    sink.fonts.insert(*num, made.clone());
+                                    made
+                                }
+                            },
+                            other => std::rc::Rc::new(make_font(doc, other)),
                         },
                     };
                 }

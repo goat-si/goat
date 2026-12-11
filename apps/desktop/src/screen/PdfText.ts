@@ -130,10 +130,20 @@ interface ToUnicode {
 }
 
 /** A ToUnicode CMap: codespace ranges (the code lengths) and its bfchar / bfrange mappings. */
-function parseToUnicode(data: Uint8Array): ToUnicode {
+function parseToUnicode(data: Uint8Array, budget: Budget): ToUnicode {
   const lx = new Lexer(data);
   const ranges: Array<{ len: number; lo: number; hi: number }> = [];
   const map = new Map<string, string>();
+  // Every write counts against the document's budget, overwrites included, so repeated ranges cannot spin.
+  const set = (key: string, value: string): boolean => {
+    budget.cmapEntries += 1;
+    if (budget.cmapEntries > PDF_TEXT_LIMITS.maxCmapEntries) {
+      budget.truncated = true;
+      return false;
+    }
+    map.set(key, value);
+    return true;
+  };
   let mode: "" | "space" | "char" | "range" = "";
   const operands: Array<Uint8Array | PdfValue[]> = [];
   for (;;) {
@@ -158,7 +168,7 @@ function parseToUnicode(data: Uint8Array): ToUnicode {
       operands.length = 0;
     } else if (mode === "char" && operands.length === 2) {
       const [src, dst] = operands;
-      if (src instanceof Uint8Array && dst instanceof Uint8Array && src.length > 0 && src.length <= 4) map.set(codeKey(src.length, bytesToInt(src)), utf16be(dst));
+      if (src instanceof Uint8Array && dst instanceof Uint8Array && src.length > 0 && src.length <= 4) set(codeKey(src.length, bytesToInt(src)), utf16be(dst));
       operands.length = 0;
     } else if (mode === "range" && operands.length === 3) {
       const [lo, hi, dst] = operands;
@@ -168,16 +178,18 @@ function parseToUnicode(data: Uint8Array): ToUnicode {
         if (dst instanceof Uint8Array && dst.length >= 2) {
           const base = utf16be(dst);
           const last = base.charCodeAt(base.length - 1);
-          for (let code = from; code <= to; code += 1) map.set(codeKey(lo.length, code), base.slice(0, -1) + String.fromCharCode((last + (code - from)) & 0xffff));
+          for (let code = from; code <= to; code += 1) {
+            if (!set(codeKey(lo.length, code), base.slice(0, -1) + String.fromCharCode((last + (code - from)) & 0xffff))) break;
+          }
         } else if (Array.isArray(dst)) {
           dst.forEach((item, i) => {
-            if (item instanceof Uint8Array && from + i <= to) map.set(codeKey(lo.length, from + i), utf16be(item));
+            if (item instanceof Uint8Array && from + i <= to) set(codeKey(lo.length, from + i), utf16be(item));
           });
         }
       }
       operands.length = 0;
     }
-    if (map.size > 200_000) break;
+    if (budget.cmapEntries > PDF_TEXT_LIMITS.maxCmapEntries) break;
   }
   return { ranges, map };
 }
@@ -187,7 +199,7 @@ function makeFont(doc: PdfDoc, fontRef: PdfValue | undefined): FontDecoder {
   const composite = nameOf(font?.get("Subtype")) === "Type0";
   const toUnicode = doc.streamOf(font?.get("ToUnicode"));
   const cmapData = toUnicode ? doc.decode(toUnicode) : null;
-  const cmap = cmapData ? parseToUnicode(cmapData) : null;
+  const cmap = cmapData ? parseToUnicode(cmapData, doc.budget) : null;
   const widthOf = makeWidths(doc, font, composite);
   if (cmap && cmap.map.size > 0) {
     const lens = [...new Set(cmap.ranges.map((r) => r.len))].sort((a, b) => a - b);
@@ -261,6 +273,8 @@ const LATIN1_FONT: FontDecoder = { decode: (bytes) => ({ text: latin1(bytes), un
  * a line a gap wider than a fraction of the font size, measured from where the previous run ended, is a space. */
 class TextSink {
   readonly parts: string[] = [];
+  /** Font decoders of this document, by font object. */
+  readonly fonts = new Map<PdfDict, FontDecoder>();
   chars = 0;
   shows = 0;
   unmapped = 0;
@@ -350,16 +364,18 @@ class TextSink {
 function runContent(doc: PdfDoc, data: Uint8Array, resources: PdfDict | null, sink: TextSink, depth: number): void {
   const lx = new Lexer(data);
   const operands: PdfValue[] = [];
-  const fonts = new Map<string, FontDecoder>();
   let font: FontDecoder = LATIN1_FONT;
   let knownWidths = false;
   const fontFor = (name: string): FontDecoder => {
     const fontDict = doc.dict(resources?.get("Font"));
     if (!fontDict) return LATIN1_FONT;
-    let dec = fonts.get(name);
+    // One decoder per font object per document: a CMap is parsed once however many pages or forms use it.
+    const fontObj = doc.dict(fontDict.get(name));
+    if (!fontObj) return makeFont(doc, undefined);
+    let dec = sink.fonts.get(fontObj);
     if (!dec) {
-      dec = makeFont(doc, fontDict.get(name));
-      fonts.set(name, dec);
+      dec = makeFont(doc, fontObj);
+      sink.fonts.set(fontObj, dec);
     }
     return dec;
   };
@@ -509,11 +525,15 @@ function readPages(doc: PdfDoc, pages: ReturnType<PdfDoc["pages"]>, sink: TextSi
  * Every string a PDF shows, for secret checks before printed bytes leave (tab.pdf()): the page tree's text decoded
  * with its fonts, plus every content-like stream no page uses (read as Latin-1), with no readability filter. Reading
  * a PDF answers extractPdfText; this scan is deliberately wider so nothing a viewer could show escapes the check.
+ * complete is false when any part could not be read (a cap, a stream that would not decode, encryption, a parse
+ * error): the caller then withholds the bytes, since what was not read was not checked.
  */
-export function scanPdfText(input: Uint8Array): string {
+export function scanPdfText(input: Uint8Array): { readonly text: string; readonly complete: boolean } {
   const bytes = input.length > PDF_TEXT_LIMITS.maxInputBytes ? input.subarray(0, PDF_TEXT_LIMITS.maxInputBytes) : input;
-  const doc = new PdfDoc(bytes, new Budget());
+  const budget = new Budget();
+  const doc = new PdfDoc(bytes, budget);
   const sink = new TextSink();
+  let complete = bytes.length === input.length && latin1(bytes.subarray(0, Math.min(bytes.length, 1024))).includes("%PDF-");
   try {
     doc.load();
     const used = new Set<PdfStream>();
@@ -524,10 +544,13 @@ export function scanPdfText(input: Uint8Array): string {
       sink.page();
       if (data) runContent(doc, data, null, sink, 0);
     }
+    if (doc.encrypted()) complete = false;
   } catch {
-    // What was read so far is still checked.
+    // What was read so far is still checked, and the scan is incomplete.
+    complete = false;
   }
-  return tidy(sink.parts.join(""));
+  if (budget.truncated || budget.undecoded || sink.full) complete = false;
+  return { text: tidy(sink.parts.join("")), complete };
 }
 
 /** Extracts the text of a PDF. Never throws; bounded in time and memory by PDF_TEXT_LIMITS. */

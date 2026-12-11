@@ -56,19 +56,19 @@
     // A PDF (by its type, or by "%PDF-" in its first KiB when a server labels it as a download) is read up to its own
     // cap and handed over as base64: the host extracts its text, so its bytes never reach the agent.
     var isPdf = /^application\/(?:x-)?pdf(?:\s*;|$)/i.test(contentType.trim());
+    // The first KiB is gathered across chunks: a "%PDF-" split between two reads still marks a PDF.
+    var head = "";
     var sniffPdf = function (bytes) {
-      var head = "";
-      for (var h = 0; h < bytes.byteLength && h < 1024; h++) head += String.fromCharCode(bytes[h]);
+      for (var h = 0; h < bytes.byteLength && head.length < 1024; h++) head += String.fromCharCode(bytes[h]);
       return head.indexOf("%PDF-") !== -1;
     };
     if (res.body && typeof res.body.getReader === "function") {
       var reader = res.body.getReader();
-      var sniffed = isPdf;
       while (true) {
         var step = await reader.read();
         if (step.done) break;
         var chunk = step.value;
-        if (!sniffed) { sniffed = true; if (sniffPdf(chunk)) isPdf = true; }
+        if (!isPdf && head.length < 1024 && sniffPdf(chunk)) isPdf = true;
         var cap = isPdf ? maxPdfBytes : maxBytes;
         if (total + chunk.byteLength > cap) {
           chunks.push(chunk.subarray(0, Math.max(0, cap - total)));

@@ -7,7 +7,10 @@ export const PDF_TEXT_LIMITS = {
   maxObjects: 20_000,
   maxPages: 1_000,
   maxStreamBytes: 4 * 1024 * 1024,
-  maxInflatedBytes: 32 * 1024 * 1024,
+  /** Decoded bytes per document, every stream counted each time it is read (repeated references included). */
+  maxDecodedBytes: 32 * 1024 * 1024,
+  /** ToUnicode mapping entries written per document, overwrites included. */
+  maxCmapEntries: 1_000_000,
   maxOperators: 2_000_000,
   maxNesting: 32,
   maxFormDepth: 4,
@@ -29,9 +32,12 @@ export const isDict = (v: PdfValue | undefined): v is PdfDict => v instanceof Ma
 export const nameOf = (v: PdfValue | undefined): string | null => (isName(v) ? v.n : null);
 
 export class Budget {
-  inflated = 0;
+  decoded = 0;
+  cmapEntries = 0;
   operators = 0;
   truncated = false;
+  /** A stream that was read could not be decoded (unsupported filter, corrupt data, over a cap). */
+  undecoded = false;
 }
 
 // ---- Lexer (shared by objects and content streams) ----
@@ -355,8 +361,24 @@ export class PdfDoc {
     return null;
   }
 
-  /** The decoded stream bytes, or null for an unsupported filter or past the inflate budget. */
+  /** The decoded stream bytes, or null for an unsupported filter, corrupt data or past the decoded-bytes budget. */
   decode(stream: PdfStream): Uint8Array | null {
+    const data = this.decodeFilters(stream);
+    if (data === null) {
+      this.budget.undecoded = true;
+      return null;
+    }
+    // Every read counts, so a content array or form that repeats one stream cannot multiply the work.
+    if (this.budget.decoded + data.length > PDF_TEXT_LIMITS.maxDecodedBytes) {
+      this.budget.truncated = true;
+      this.budget.undecoded = true;
+      return null;
+    }
+    this.budget.decoded += data.length;
+    return data;
+  }
+
+  private decodeFilters(stream: PdfStream): Uint8Array | null {
     const filter = this.resolve(stream.dict.get("Filter"));
     const filters = Array.isArray(filter)
       ? filter.map((f) => nameOf(this.resolve(f)))
@@ -366,7 +388,7 @@ export class PdfDoc {
     let data: Uint8Array = stream.raw;
     for (const f of filters) {
       if (f === "FlateDecode" || f === "Fl") {
-        const room = Math.min(PDF_TEXT_LIMITS.maxStreamBytes, PDF_TEXT_LIMITS.maxInflatedBytes - this.budget.inflated);
+        const room = Math.min(PDF_TEXT_LIMITS.maxStreamBytes, PDF_TEXT_LIMITS.maxDecodedBytes - this.budget.decoded);
         if (room <= 0) {
           this.budget.truncated = true;
           return null;
@@ -378,7 +400,6 @@ export class PdfDoc {
           if (error instanceof RangeError) this.budget.truncated = true;
           return null;
         }
-        this.budget.inflated += data.length;
       } else if (f === "ASCIIHexDecode" || f === "AHx") data = asciiHex(data);
       else if (f === "ASCII85Decode" || f === "A85") data = ascii85(data);
       else return null;

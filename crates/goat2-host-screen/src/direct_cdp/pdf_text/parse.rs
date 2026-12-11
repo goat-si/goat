@@ -8,7 +8,10 @@ pub(super) const MAX_INPUT_BYTES: usize = 4 * 1024 * 1024;
 pub(super) const MAX_OBJECTS: usize = 20_000;
 pub(super) const MAX_PAGES: usize = 1_000;
 pub(super) const MAX_STREAM_BYTES: usize = 4 * 1024 * 1024;
-pub(super) const MAX_INFLATED_BYTES: usize = 32 * 1024 * 1024;
+/// Decoded bytes per document, every stream counted each time it is read (repeated references included).
+pub(super) const MAX_DECODED_BYTES: usize = 32 * 1024 * 1024;
+/// ToUnicode mapping entries written per document, overwrites included.
+pub(super) const MAX_CMAP_ENTRIES: usize = 1_000_000;
 pub(super) const MAX_NESTING: usize = 32;
 
 #[derive(Clone, Debug)]
@@ -51,7 +54,8 @@ pub(super) fn name_of(v: Option<&Pv>) -> Option<&str> {
 
 #[derive(Default)]
 pub(super) struct Budget {
-    pub(super) inflated: usize,
+    pub(super) decoded: usize,
+    pub(super) cmap_entries: usize,
     pub(super) operators: usize,
     pub(super) truncated: bool,
 }
@@ -616,7 +620,19 @@ impl<'a> Doc<'a> {
         self.decode_raw(&dict, &bytes[raw])
     }
 
+    /// The decoded stream bytes, or None for an unsupported filter, corrupt data or past the decoded-bytes budget.
+    /// Every read counts, so a content array or form that repeats one stream cannot multiply the work.
     pub(super) fn decode_raw(&mut self, dict: &Dict, raw: &[u8]) -> Option<Vec<u8>> {
+        let data = self.decode_filters(dict, raw)?;
+        if self.budget.decoded.saturating_add(data.len()) > MAX_DECODED_BYTES {
+            self.budget.truncated = true;
+            return None;
+        }
+        self.budget.decoded += data.len();
+        Some(data)
+    }
+
+    fn decode_filters(&mut self, dict: &Dict, raw: &[u8]) -> Option<Vec<u8>> {
         let filters: Vec<Option<String>> = match self.resolve(dict.get("Filter")) {
             None | Some(Pv::Null) => Vec::new(),
             Some(Pv::Arr(items)) => items
@@ -629,17 +645,14 @@ impl<'a> Doc<'a> {
         for f in filters {
             match f.as_deref() {
                 Some("FlateDecode" | "Fl") => {
-                    let room = MAX_STREAM_BYTES
-                        .min(MAX_INFLATED_BYTES.saturating_sub(self.budget.inflated));
+                    let room =
+                        MAX_STREAM_BYTES.min(MAX_DECODED_BYTES.saturating_sub(self.budget.decoded));
                     if room == 0 {
                         self.budget.truncated = true;
                         return None;
                     }
                     match inflate(&data, room) {
-                        Inflated::Ok(out) => {
-                            self.budget.inflated += out.len();
-                            data = out;
-                        }
+                        Inflated::Ok(out) => data = out,
                         Inflated::TooLarge => {
                             self.budget.truncated = true;
                             return None;

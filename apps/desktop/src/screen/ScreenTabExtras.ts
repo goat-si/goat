@@ -189,7 +189,8 @@ export async function serveReadPageOp(input: ExtraOpInput): Promise<ScreenTabOut
     if (typeof port.fetchInTab === "function" && /^https?:\/\//i.test(obs.url)) {
       const fetched = await port.fetchInTab(tabRef, obs.url, { format: "text", maxChars: PDF_READ_MAX_CHARS, deadlineAt: effectiveDeadline }).catch(() => null);
       if (fetched && isRefusal(fetched)) {
-        if (fetched.reason === "redaction_refused") return refused("redaction_refused");
+        // The masking refused or lost its history: the read refuses the same way (nothing may be guessed).
+        if (fetched.reason === "redaction_refused" || fetched.reason === "redaction_history_lost") return refused(fetched.reason);
       } else if (fetched) {
         if (fetched.pdf !== undefined) {
           confirmedPdf = true;

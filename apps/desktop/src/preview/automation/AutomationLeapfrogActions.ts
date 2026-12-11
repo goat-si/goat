@@ -327,7 +327,9 @@ export function createLeapfrogActions(ctx: LeapfrogContext) {
       const afterOrigin = liveOriginOf(after.state, after.tab.url);
       if (afterOrigin !== origin || (await fenced(ref, afterOrigin))) return refusal("redaction_refused", "The page changed while it was printed; the PDF is withheld.");
       // The printed text, where it can be read, is checked again before the bytes leave the desktop.
-      if (holdsSecret(scanPdfText(bytes))) return refusal("redaction_refused", "The printed page holds a secret; the PDF is withheld.");
+      const scanned = scanPdfText(bytes);
+      if (!scanned.complete) return refusal("redaction_refused", "The printed PDF could not be checked in full; it is withheld.");
+      if (holdsSecret(scanned.text)) return refusal("redaction_refused", "The printed page holds a secret; the PDF is withheld.");
       const pages = (bytes.toString("latin1").match(/\/Type\s*\/Page(?![A-Za-z])/g) ?? []).length;
       return { value: { base64: printed.data, pages, bytes: bytes.length } };
     },

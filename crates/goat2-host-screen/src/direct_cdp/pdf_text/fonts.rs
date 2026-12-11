@@ -1,6 +1,6 @@
 //! The font layer of pdf_text: ToUnicode CMaps, simple-font encodings (WinAnsi plus /Differences) and glyph widths.
 
-use super::parse::{Dict, Doc, Lexer, Pv, Tok, name_of, parse_value};
+use super::parse::{Budget, Dict, Doc, Lexer, MAX_CMAP_ENTRIES, Pv, Tok, name_of, parse_value};
 use std::collections::HashMap;
 
 /// Windows-1252 differs from Latin-1 only in 0x80..0x9f.
@@ -123,7 +123,7 @@ pub(super) struct ToUnicode {
 }
 
 /// A ToUnicode CMap: codespace ranges (the code lengths) and its bfchar / bfrange mappings.
-pub(super) fn parse_to_unicode(data: &[u8]) -> ToUnicode {
+pub(super) fn parse_to_unicode(data: &[u8], budget: &mut Budget) -> ToUnicode {
     #[derive(PartialEq)]
     enum Mode {
         None,
@@ -138,6 +138,21 @@ pub(super) fn parse_to_unicode(data: &[u8]) -> ToUnicode {
     let mut lx = Lexer::new(data, 0);
     let mut ranges = Vec::new();
     let mut map: HashMap<(usize, u64), String> = HashMap::new();
+    // Every write counts against the document's budget, overwrites included, so repeated ranges cannot spin.
+    fn set(
+        budget: &mut Budget,
+        map: &mut HashMap<(usize, u64), String>,
+        key: (usize, u64),
+        value: String,
+    ) -> bool {
+        budget.cmap_entries += 1;
+        if budget.cmap_entries > MAX_CMAP_ENTRIES {
+            budget.truncated = true;
+            return false;
+        }
+        map.insert(key, value);
+        true
+    }
     let mut mode = Mode::None;
     let mut ops: Vec<Op> = Vec::new();
     loop {
@@ -172,7 +187,9 @@ pub(super) fn parse_to_unicode(data: &[u8]) -> ToUnicode {
             (Mode::Space, [_, _]) => ops.clear(),
             (Mode::Char, [Op::Str(src), Op::Str(dst)]) => {
                 if (1..=4).contains(&src.len()) {
-                    map.insert(
+                    set(
+                        budget,
+                        &mut map,
                         (src.len(), bytes_to_int(src)),
                         String::from_utf16_lossy(&utf16be(dst)),
                     );
@@ -191,7 +208,14 @@ pub(super) fn parse_to_unicode(data: &[u8]) -> ToUnicode {
                                 for code in from..=to {
                                     let mut units = head.to_vec();
                                     units.push(last.wrapping_add((code - from) as u16));
-                                    map.insert((lo.len(), code), String::from_utf16_lossy(&units));
+                                    if !set(
+                                        budget,
+                                        &mut map,
+                                        (lo.len(), code),
+                                        String::from_utf16_lossy(&units),
+                                    ) {
+                                        break;
+                                    }
                                 }
                             }
                         }
@@ -201,7 +225,9 @@ pub(super) fn parse_to_unicode(data: &[u8]) -> ToUnicode {
                                 if let Pv::Str(s) = item
                                     && code <= to
                                 {
-                                    map.insert(
+                                    set(
+                                        budget,
+                                        &mut map,
                                         (lo.len(), code),
                                         String::from_utf16_lossy(&utf16be(s)),
                                     );
@@ -216,7 +242,7 @@ pub(super) fn parse_to_unicode(data: &[u8]) -> ToUnicode {
             (Mode::Range, [_, _, _]) => ops.clear(),
             _ => {}
         }
-        if map.len() > 200_000 {
+        if budget.cmap_entries > MAX_CMAP_ENTRIES {
             break;
         }
     }
@@ -430,7 +456,7 @@ pub(super) fn make_font(doc: &mut Doc<'_>, font_ref: Option<&Pv>) -> Font {
     let widths = make_widths(doc, &font, composite);
     let cmap = doc
         .decode(font.get("ToUnicode"))
-        .map(|d| parse_to_unicode(&d));
+        .map(|d| parse_to_unicode(&d, &mut doc.budget));
     if let Some(cmap) = cmap
         && !cmap.map.is_empty()
     {

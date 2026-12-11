@@ -27,11 +27,11 @@ export function tabFetchExpression(url: string, timeoutMs: number): string {
             // A PDF (by its type, or by "%PDF-" in its first KiB when a server labels it as a download) is read up to
             // its own larger cap and handed over as base64: its bytes are extracted to text on the desktop.
             let isPdf = /^application\\/(?:x-)?pdf(?:\\s*;|$)/i.test(contentType.trim());
+            // The first KiB is gathered across chunks: a "%PDF-" split between two reads still marks a PDF.
+            let head = "";
             const sniffPdf = (bytes) => {
-              const head = bytes.subarray(0, Math.min(bytes.byteLength, 1024));
-              let text = "";
-              for (let i = 0; i < head.byteLength; i += 1) text += String.fromCharCode(head[i]);
-              return text.includes("%PDF-");
+              for (let i = 0; i < bytes.byteLength && head.length < 1024; i += 1) head += String.fromCharCode(bytes[i]);
+              return head.includes("%PDF-");
             };
             const latin1 = (bytes) => {
               let out = "";
@@ -40,12 +40,12 @@ export function tabFetchExpression(url: string, timeoutMs: number): string {
             };
             let truncated = false; let merged; let byteLength = 0;
             if (res.body && typeof res.body.getReader === "function") {
-              const reader = res.body.getReader(); const chunks = []; let total = 0; let sniffed = isPdf;
+              const reader = res.body.getReader(); const chunks = []; let total = 0;
               while (true) {
                 const step = await reader.read();
                 if (step.done) break;
                 const chunk = step.value;
-                if (!sniffed) { sniffed = true; if (sniffPdf(chunk)) isPdf = true; }
+                if (!isPdf && head.length < 1024 && sniffPdf(chunk)) isPdf = true;
                 const cap = isPdf ? maxPdfBytes : maxBytes;
                 if (total + chunk.byteLength > cap) {
                   chunks.push(chunk.subarray(0, Math.max(0, cap - total))); truncated = true;
