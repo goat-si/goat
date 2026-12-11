@@ -70,8 +70,9 @@ Pure and deterministic; one function used by both `memory.remember` and dreaming
 `TaxonomyIndex` is built from `TAXONOMY.md` hints plus the `name`/`aliases`/title of existing taxonomy
 pages, so a fact about a known entity goes back to its page (dedup by routing).
 
-Order: (1) routing hints and known page names; (2) task (commitment marker such as "need to", "todo",
-"deadline", "remind me", "마감", "해야", "까지" plus an action); (3) playbook (procedure marker such as
+Order: (1) task (an explicit to-do marker such as "todo", "action item", "remind me", "할 일", "마감", or a
+commitment such as "need to", "have to", "해야" together with a date or deadline), routed to a matching
+tasks page or `tasks/open.md`; (2) routing hints and known page names; (3) playbook (procedure marker such as
 "how to", "steps", "checklist", "whenever", "방법", "절차"); (4) entity (a named subject with a role or
 organization word, English and Korean); (5) work (a named non-coding project, class, contract or
 application). A rule that cannot derive a real subject slug returns `None`, and the caller keeps its old
@@ -143,8 +144,9 @@ Per-turn `<recalled_memories>` keeps its 120 ms deadline, `MEMORY_RECALL_MAX_HIT
   cap, the path re-resolves (`canonicalize`) under the canonical root and passes the deny policy, and on
   Unix the handle and the re-resolved path are the same file (device and inode). Content is read from
   that handle only after the check, bounded by the cap. A swap between listing and opening therefore
-  reads nothing outside the root. Windows has no stable file id in std, so there the check compares the
-  re-resolved path and the handle's length and modified time.
+  reads nothing outside the root. Non-Unix hosts (Windows) refuse to add or index external folders
+  (`external_sources_unsupported`) until a handle-based final-path and file-identity check exists (A-gate
+  round 2 P1: length and mtime can match across a swap); the reason sits next to the guard.
 - Index: `<memory>/.index/external.sqlite` (derived cache, FTS5 trigram, secure delete). Max depth 12,
   5,000 files and 64 MiB per source, 256 KiB per file, only `.md`/`.markdown`. Incremental: unchanged
   size and mtime skip the read, unchanged sha256 skips the write, vanished files are deleted. Files where

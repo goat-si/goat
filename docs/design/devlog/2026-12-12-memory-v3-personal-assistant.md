@@ -16,3 +16,6 @@ Units, in order: (1) layout + classifier + remember routing in `goat2-memory`; (
   handle (device/inode), deny policy on every walked folder and file, forget covers the new folders and
   the external cache, registry moved out of `HostSettings` into a host-private file changed only by the four
   commands, recall neutralizes external labels and paths, bot-private taxonomy pages are single pages.
+- A-gate round 2 (final): the four P1s closed; one new P1 (Windows length/mtime check is swappable).
+  Amended: non-Unix hosts refuse external folders (`external_sources_unsupported`). Classifier order puts
+  tasks first so a dated commitment that names a known person lands in `tasks/`.
