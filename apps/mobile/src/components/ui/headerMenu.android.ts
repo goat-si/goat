@@ -15,6 +15,7 @@ export interface AndroidHeaderOverflowAction {
 export interface AndroidHeaderActionBudgetOptions {
   readonly width: number;
   readonly hasLeading?: boolean;
+  readonly leadingSlotCount?: number;
   readonly trailingSlotCount?: number;
   readonly fontScale?: number;
 }
@@ -68,7 +69,8 @@ export function resolveAndroidHeaderDirectActionLimit(
   input: AndroidHeaderActionBudgetOptions,
 ): number {
   const fontScale = Math.max(1, Math.min(input.fontScale ?? 1, 1.4));
-  const chromeWidth = (input.hasLeading ? 48 : 0) + (input.trailingSlotCount ?? 0) * 48;
+  const leadingSlots = input.leadingSlotCount ?? (input.hasLeading ? 1 : 0);
+  const chromeWidth = leadingSlots * 48 + (input.trailingSlotCount ?? 0) * 48;
   const effectiveWidth = input.width / fontScale - chromeWidth;
   if (input.width >= 560 && effectiveWidth >= 420) return 3;
   if (input.width >= 420 && effectiveWidth >= 280) return 2;
@@ -86,8 +88,8 @@ export function splitAndroidHeaderActions<Action extends { readonly overflowOnly
     directCount = actions.length > 2 ? (widthOrOptions ? 3 : 1) : inline.length;
   } else {
     const fontScale = Math.max(1, Math.min(widthOrOptions.fontScale ?? 1, 1.4));
-    const chromeWidth =
-      (widthOrOptions.hasLeading ? 48 : 0) + (widthOrOptions.trailingSlotCount ?? 0) * 48;
+    const leadingSlots = widthOrOptions.leadingSlotCount ?? (widthOrOptions.hasLeading ? 1 : 0);
+    const chromeWidth = leadingSlots * 48 + (widthOrOptions.trailingSlotCount ?? 0) * 48;
     const effectiveWidth = widthOrOptions.width / fontScale - chromeWidth;
     if (effectiveWidth < 180) {
       directCount = Math.min(inline.length, 1);

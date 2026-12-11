@@ -11,7 +11,6 @@ import { IconButton } from "./IconButton";
 import { AndroidAnchoredMenu } from "./AndroidAnchoredMenu";
 import {
   mergeAndroidHeaderOverflowMenu,
-  resolveAndroidHeaderDirectActionLimit,
   splitAndroidHeaderActions,
 } from "./headerMenu.android";
 import { useScaledTextRole } from "../../features/settings/appearance/useScaledTextRole";
@@ -68,8 +67,9 @@ export function AndroidScreenHeader(props: {
   const settledContentWidth = use(WorkspaceSettledContentWidthContext);
   const { width: windowWidth, fontScale } = useWindowDimensions();
   const { paddingTop, paddingBottom } = useToolbarLayout(props.embedded || inFormSheet);
-  const hasLeading = Boolean(props.onBack || props.leading);
-  const trailingSlots = (props.trailingSlotCount ?? (props.trailing ? 1 : 0)) + (props.overflowMenu ? 1 : 0);
+  const leadingSlotCount = (props.onBack ? 1 : 0) + (props.leading ? 1 : 0);
+  const trailingSlots =
+    (props.trailingSlotCount ?? (props.trailing ? 1 : 0)) + (props.overflowMenu ? 1 : 0);
   const initialWidth =
     settledContentWidth !== null
       ? settledContentWidth
@@ -78,9 +78,10 @@ export function AndroidScreenHeader(props: {
         : 0;
   const [measuredWidth, setMeasuredWidth] = useState(initialWidth);
   const effectiveMeasuredWidth = measuredWidth > 0 ? measuredWidth : initialWidth;
-  const { visibleActions, overflowActions } = splitAndroidHeaderActions(props.actions ?? [], {
+  const headerActions = props.actions ?? [];
+  const { visibleActions, overflowActions } = splitAndroidHeaderActions(headerActions, {
     width: effectiveMeasuredWidth,
-    hasLeading,
+    leadingSlotCount,
     trailingSlotCount: trailingSlots,
     fontScale,
   });
@@ -94,19 +95,19 @@ export function AndroidScreenHeader(props: {
       onLayout={(event) => {
         const nextWidth = event.nativeEvent.layout.width;
         setMeasuredWidth((previous) => {
-          const prevBudget = resolveAndroidHeaderDirectActionLimit({
+          const prevVisible = splitAndroidHeaderActions(headerActions, {
             width: previous > 0 ? previous : initialWidth,
-            hasLeading,
+            leadingSlotCount,
             trailingSlotCount: trailingSlots,
             fontScale,
-          });
-          const nextBudget = resolveAndroidHeaderDirectActionLimit({
+          }).visibleActions.length;
+          const nextVisible = splitAndroidHeaderActions(headerActions, {
             width: nextWidth,
-            hasLeading,
+            leadingSlotCount,
             trailingSlotCount: trailingSlots,
             fontScale,
-          });
-          return prevBudget === nextBudget && previous > 0 ? previous : nextWidth;
+          }).visibleActions.length;
+          return prevVisible === nextVisible && previous > 0 ? previous : nextWidth;
         });
       }}
       className="border-b border-header-border bg-header"

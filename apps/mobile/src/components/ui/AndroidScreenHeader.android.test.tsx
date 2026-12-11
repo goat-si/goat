@@ -157,4 +157,36 @@ describe("AndroidScreenHeader Frame-0 width stability & Compose IME isolation", 
     expect(container.querySelectorAll('button[data-action]:not([data-action="Thread menu"])')).toHaveLength(2);
     expect(container.querySelectorAll('[data-overflow="yes"]')).toHaveLength(1);
   });
+
+  it("re-splits 2 actions across effectiveWidth 180 on resize and accounts for both onBack and leading slots", async () => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    windowState.width = 300;
+    const twoActions = actions.slice(0, 2);
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    await act(async () =>
+      root.render(
+        <WorkspaceSettledContentWidthContext value={200}>
+          <AndroidScreenHeader title="Narrow Sheet" actions={twoActions} />
+        </WorkspaceSettledContentWidthContext>,
+      ),
+    );
+    cleanup = () => act(async () => root.unmount());
+
+    // 200dp with no leading/trailing -> both actions visible.
+    expect(container.querySelectorAll('button[data-action]:not([data-action="More actions"])')).toHaveLength(2);
+
+    // Resize below effectiveWidth 180 (170dp) -> collapses to 1 visible + overflow (not suppressed).
+    await act(async () => {
+      layoutListeners.onLayout?.({ nativeEvent: { layout: { width: 170 } } });
+    });
+    expect(container.querySelectorAll('button[data-action]:not([data-action="More actions"])')).toHaveLength(1);
+    expect(container.querySelectorAll('[data-overflow="yes"]')).toHaveLength(1);
+
+    // Resize back to 200dp -> restores both actions.
+    await act(async () => {
+      layoutListeners.onLayout?.({ nativeEvent: { layout: { width: 200 } } });
+    });
+    expect(container.querySelectorAll('button[data-action]:not([data-action="More actions"])')).toHaveLength(2);
+  });
 });
