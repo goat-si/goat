@@ -56,9 +56,12 @@ function harness(options: { readonly partition?: () => string | null; readonly k
       return {};
     },
   };
+  let clock = Date.now();
+  let onDownloadsPoll: (() => void) | undefined;
   const ports = createAutomationPorts({
     epoch: EPOCH,
     newTabId: () => "leap-1",
+    now: () => clock,
     egress: { lookup: async () => [{ address: "93.184.216.34", family: 4 }] },
     renderer: {
       open: (request) => {
@@ -81,7 +84,7 @@ function harness(options: { readonly partition?: () => string | null; readonly k
       fillSecretField: async () => "ok",
       evaluateExpression: async (_id, expression) => {
         if (expression.includes("triggerDownload")) {
-          const startedAt = Date.now();
+          const startedAt = clock;
           downloads.push({
             id: "eval-dl",
             url: "https://app.example.test/files/from-eval.csv",
@@ -101,11 +104,14 @@ function harness(options: { readonly partition?: () => string | null; readonly k
       },
       guestPartition: () => (options.partition ? options.partition() : GOAT2_BROWSER_PARTITION),
       hasPartition: (partition) => (options.known ?? []).includes(partition),
-      downloadsFor: () => downloads,
+      downloadsFor: () => { onDownloadsPoll?.(); return downloads; },
     },
   });
   return {
     port: ports.portFor(THREAD), sent, opens, closes, navigations, downloads, states, setState,
+    now: () => clock,
+    advanceClock: (ms: number) => { clock += ms; },
+    setOnDownloadsPoll: (fn: (() => void) | undefined) => { onDownloadsPoll = fn; },
     emit: (method: string, params: unknown) => { for (const l of [...listeners]) l(method, params); },
     answer: (fn: typeof answer) => { answer = fn; },
     setSources: (next: unknown) => { sources = next; },
@@ -361,7 +367,7 @@ test("waitFor download catches a fast download that begins during mousePressed b
   h.answer((method, params) => {
     if (method === "Input.dispatchMouseEvent" && params["type"] === "mousePressed") {
       // Download begins on mousePressed, slightly before mouseReleased runs.
-      const startedAt = Date.now();
+      const startedAt = h.now();
       h.downloads.push({
         id: "mid-click",
         url: "https://app.example.test/files/report.csv",
@@ -382,7 +388,7 @@ test("waitFor download catches a fast download that begins during mousePressed b
   const lease = await h.port.cdp(tabRef);
   assert.ok(!("kind" in lease), "lease acquired");
   await lease.send("Input.dispatchMouseEvent", { type: "mousePressed", x: 10, y: 10, button: "left", clickCount: 1 }, reqId(2));
-  await new Promise((resolve) => setTimeout(resolve, 15));
+  h.advanceClock(25);
   await lease.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: 10, y: 10, button: "left", clickCount: 1 }, reqId(3));
   lease.end();
   const got = await serveRequest(h.port, reqId(4), { op: "wait_for_download", tabRef, filename: ".csv", timeoutMs: 300 }, 60_000, () => 0);
@@ -407,13 +413,13 @@ test("waitFor download waits for progressing -> completed transition and works a
     totalBytes: 5,
     receivedBytes: 5,
     state: "completed",
-    startedAt: Date.now() - 10_000,
-    completedAt: Date.now() - 10_000,
+    startedAt: h.now() - 10_000,
+    completedAt: h.now() - 10_000,
     webContentsId: 91,
   });
-  // Trigger a progressing download that completes asynchronously while waitForDownload is awaiting.
+  // Trigger a progressing download that completes on the second poll while waitForDownload is awaiting.
   assert.equal((await serveRequest(h.port, reqId(2), { op: "emulate", tabRef, emulation: { colorScheme: "light" } }, 60_000, () => 0)).kind, "ok");
-  const startedAt = Date.now();
+  const startedAt = h.now();
   const liveRecord: DesktopPreviewDownloadRecord = {
     id: "async-dl",
     url: "https://app.example.test/export/summary.csv",
@@ -428,15 +434,20 @@ test("waitFor download waits for progressing -> completed transition and works a
     webContentsId: 91,
   };
   h.downloads.push(liveRecord);
-  setTimeout(() => {
-    h.downloads[h.downloads.length - 1] = {
-      ...liveRecord,
-      state: "completed",
-      receivedBytes: 128,
-      completedAt: Date.now(),
-    };
-  }, 40);
+  let polls = 0;
+  h.setOnDownloadsPoll(() => {
+    polls += 1;
+    if (polls === 2) {
+      h.downloads[h.downloads.length - 1] = {
+        ...liveRecord,
+        state: "completed",
+        receivedBytes: 128,
+        completedAt: h.now(),
+      };
+    }
+  });
   const got = await serveRequest(h.port, reqId(3), { op: "wait_for_download", tabRef, filename: "summary.csv", timeoutMs: 1_500 }, 60_000, () => 0);
+  h.setOnDownloadsPoll(undefined);
   assert.equal(got.kind, "ok", JSON.stringify(got));
   const value = (got as { value: { status: string; met: boolean; download?: Record<string, unknown> } }).value;
   assert.equal(value.status, "met");
@@ -447,6 +458,7 @@ test("waitFor download waits for progressing -> completed transition and works a
   assert.equal(value.download?.["state"], "completed");
 
   // evaluate() triggering a download stamps lastEffectStartedAt so waitForDownload matches it deterministically.
+  h.advanceClock(10);
   const evalOut = await serveRequest(h.port, reqId(4), { op: "evaluate", tabRef, expression: "window.triggerDownload()" }, 60_000, () => 0);
   assert.equal(evalOut.kind, "ok", JSON.stringify(evalOut));
   const evalDl = await serveRequest(h.port, reqId(5), { op: "wait_for_download", tabRef, filename: "from-eval.csv", timeoutMs: 500 }, 60_000, () => 0);
@@ -458,8 +470,9 @@ test("waitFor download waits for progressing -> completed transition and works a
   assert.equal(evalVal.download?.["path"], "/tmp/goat2-agent-downloads/from-eval.csv");
 
   // A read-only evaluate() between an action and waitForDownload must NOT advance lastEffectStartedAt and drop the pending download.
+  h.advanceClock(10);
   assert.equal((await serveRequest(h.port, reqId(6), { op: "emulate", tabRef, emulation: { colorScheme: "dark" } }, 60_000, () => 0)).kind, "ok");
-  const clickDlStart = Date.now();
+  const clickDlStart = h.now();
   h.downloads.push({
     id: "before-readonly-eval",
     url: "https://app.example.test/files/after-click.csv",
@@ -473,7 +486,7 @@ test("waitFor download waits for progressing -> completed transition and works a
     completedAt: clickDlStart,
     webContentsId: 91,
   });
-  await new Promise((resolve) => setTimeout(resolve, 15));
+  h.advanceClock(25);
   const roEval = await serveRequest(h.port, reqId(7), { op: "evaluate", tabRef, expression: "window.readOnlyCheck" }, 60_000, () => 0);
   assert.equal(roEval.kind, "ok", JSON.stringify(roEval));
   const preserved = await serveRequest(h.port, reqId(8), { op: "wait_for_download", tabRef, filename: "after-click.csv", timeoutMs: 500 }, 60_000, () => 0);
