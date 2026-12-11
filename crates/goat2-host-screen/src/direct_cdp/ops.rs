@@ -201,13 +201,13 @@ async fn observe_value_filtered(
                 None => interrupted_by_dialog = true,
             }
         }
-        if !interrupted_by_dialog && has_filters {
-            if race_with_dialog(handle, apply_observe_filters(handle, &mut raw, filters))
+        if !interrupted_by_dialog
+            && has_filters
+            && race_with_dialog(handle, apply_observe_filters(handle, &mut raw, filters))
                 .await?
                 .is_none()
-            {
-                interrupted_by_dialog = true;
-            }
+        {
+            interrupted_by_dialog = true;
         }
         if interrupted_by_dialog {
             let Some(d) = handle.with_tab(|t| t.dialog.clone()).flatten() else {
