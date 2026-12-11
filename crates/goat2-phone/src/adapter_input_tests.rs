@@ -1329,6 +1329,89 @@ async fn background_observe_negotiation_and_legacy_desync_fail_closed() {
     assert!(next_tap.nothing_sent);
 }
 
+/// The pinned agent-iphone (v0.1.0-alpha.13) advertises no capabilities (no `status` method, a bare
+/// `ping`) yet honors `background: true`: its probe answers with its own snapshot ID and leaves
+/// the interactive one alone. Clearing the caller's snapshot after that probe refused every ref
+/// tap and fill as `stale_snapshot`, even right after a fresh observe. The caller's snapshot stays
+/// bound and the daemon, which checks every snapshot ID it receives, decides whether it is stale.
+#[tokio::test]
+async fn unadvertised_sidecar_honoring_background_probe_keeps_ref_taps_and_fills_working() {
+    let target = CommandTarget::with_epoch(DEVICE, 7);
+    let srv = spawn_fake_sidecar(FakeCaps::default(), true);
+    let adapter = Goat2PhoneAdapter::with_sidecar_socket(&srv.sock);
+    for round in 1..=2 {
+        let obs = adapter.observe(target.clone()).await;
+        assert_eq!(obs.verdict, CommandVerdict::Confirmed);
+        let snap = obs.snapshot_id.expect("observe snapshot");
+        assert_eq!(snap.as_str(), format!("snap_{round:04}"));
+        let tap = adapter
+            .act(
+                target.clone(),
+                PhoneCommand::Tap {
+                    ref_id: "@e1".to_owned(),
+                    snapshot_id: None,
+                },
+            )
+            .await;
+        assert_eq!(
+            tap.verdict,
+            CommandVerdict::Confirmed,
+            "round {round}: {tap:?}"
+        );
+        let fill = adapter
+            .act(
+                target.clone(),
+                PhoneCommand::Fill {
+                    ref_id: "@e1".to_owned(),
+                    text: "hello".to_owned(),
+                    snapshot_id: None,
+                },
+            )
+            .await;
+        assert_eq!(
+            fill.verdict,
+            CommandVerdict::Confirmed,
+            "round {round}: {fill:?}"
+        );
+        assert_eq!(
+            adapter
+                .cached_snapshot_id(DEVICE)
+                .as_ref()
+                .map(SnapshotId::as_str),
+            Some(snap.as_str())
+        );
+    }
+    let acts = srv.state.act_calls.lock().unwrap().clone();
+    let sent: Vec<_> = acts
+        .iter()
+        .map(|a| {
+            (
+                a["command"]["type"].as_str().unwrap_or("").to_owned(),
+                a["command"]["snapshotId"].as_str().unwrap_or("").to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        sent,
+        [
+            ("tap", "snap_0001"),
+            ("fill", "snap_0001"),
+            ("tap", "snap_0002"),
+            ("fill", "snap_0002"),
+        ]
+        .map(|(t, s)| (t.to_owned(), s.to_owned()))
+    );
+    let probes = srv.state.observe_calls.lock().unwrap().clone();
+    assert!(
+        probes
+            .iter()
+            .filter(|p| p.get("background").and_then(Value::as_bool) == Some(true))
+            .count()
+            >= 4,
+        "every mutation ran a background foreground probe: {probes:?}"
+    );
+}
+
 #[tokio::test]
 async fn capability_cache_invalidates_on_sidecar_replacement_downgrade_and_upgrade() {
     let dir = tempfile::tempdir().unwrap();
