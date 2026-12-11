@@ -5,7 +5,7 @@
 
 export const FIXED_PASSWORD_MASK = "\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022";
 
-const PASSWORD_BULLET_RUN_RE = /[\u2022\u25CF\u25E6\u25A0]+/g;
+const PASSWORD_BULLET_RUN_RE = /[\u2022\u25CF\u25E6\u25A0]{2,}/g;
 
 export function maskPasswordBullets(text: string): string {
   if (!PASSWORD_BULLET_RUN_RE.test(text)) {

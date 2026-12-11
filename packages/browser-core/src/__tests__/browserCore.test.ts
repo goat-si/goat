@@ -68,8 +68,13 @@ describe("@goat2/browser-core", () => {
 
   it("applies fixed 8-character password bullet masking across AX trees", () => {
     expect(FIXED_PASSWORD_MASK.length).toBe(8);
+    expect(maskPasswordBullets("••")).toBe(FIXED_PASSWORD_MASK);
     expect(maskPasswordBullets("•••")).toBe(FIXED_PASSWORD_MASK);
     expect(maskPasswordBullets("\u25CF".repeat(20))).toBe(FIXED_PASSWORD_MASK);
+    // Single bullets in ordinary page text must not be corrupted.
+    expect(maskPasswordBullets("Home • Docs")).toBe("Home • Docs");
+    expect(maskPasswordBullets("3 min read • Dec 11")).toBe("3 min read • Dec 11");
+    expect(maskPasswordBullets("● Live")).toBe("● Live");
 
     const ax = {
       nodes: [
@@ -85,7 +90,12 @@ describe("@goat2/browser-core", () => {
         },
         {
           nodeId: "3",
-          name: { type: "string", value: "Sign in" },
+          value: { type: "string", value: "•" },
+          properties: [{ name: "protected", value: { value: true } }],
+        },
+        {
+          nodeId: "4",
+          name: { type: "string", value: "Home • Docs" },
           properties: [],
         },
       ],
@@ -93,7 +103,8 @@ describe("@goat2/browser-core", () => {
     redactAxTreePasswords(ax);
     expect(ax.nodes[0]?.value?.value).toBe(FIXED_PASSWORD_MASK);
     expect(ax.nodes[1]?.value?.value).toBe(FIXED_PASSWORD_MASK);
-    expect(ax.nodes[2]?.name?.value).toBe("Sign in");
+    expect(ax.nodes[2]?.value?.value).toBe(FIXED_PASSWORD_MASK);
+    expect(ax.nodes[3]?.name?.value).toBe("Home • Docs");
   });
 
   it("re-exports pure browser policy, CDP scrubbing, and cookie redaction helpers", () => {

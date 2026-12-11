@@ -2,25 +2,29 @@
 //! COOP `Reattaching` vs permanent detach, `-32000` upload mapping, and fixed 8-char AX password masking.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use goat2_contracts::screen_relay::ScreenBrowserPolicy;
 use serde_json::{Value, json};
 use tokio::sync::{Notify, mpsc};
 use tokio::time::Instant;
 
-use super::browser::Browser;
+use super::browser::{Browser, SessionRole};
 use super::egress::AgentPolicy;
 use super::events::handle_transport_event;
 use super::guard::LoopbackGrants;
 use super::lifecycle::{
     ExternalTabSummary, HeadlessChromiumLifecycle, LifecycleError, TabLifecycleAdapter,
 };
-use super::ops_upload::is_file_access_not_enabled;
-use super::redact::{FIXED_PASSWORD_MASK, mask_password_bullets, redact_ax_tree_passwords};
+use super::ops_upload::{is_file_access_not_enabled, run as run_upload};
+use super::port::{DirectCdpConfig, DirectCdpTabPort};
+use super::redact::{
+    FIXED_PASSWORD_MASK, mask_password_bullets, redact_ax_tree_passwords, redact_observed_text,
+};
 use super::socks::{EgressProxy, ProxyConfig};
-use super::tab::{Context, Controller, TabEntry, TabLifecycleState};
+use super::tab::{Context, Controller, TabEntry, TabHandle, TabLifecycleState};
 use super::transport::{CdpError, CdpTarget, CdpTransport, TransportDetachReason, TransportEvent};
 
 struct StubTransport;
@@ -61,7 +65,8 @@ impl CdpTransport for StubTransport {
 #[test]
 fn fixed_8_char_ax_password_masking_hides_password_length() {
     assert_eq!(FIXED_PASSWORD_MASK.chars().count(), 8);
-    // 3 bullets, 12 bullets, and 24 black circles all collapse to the exact same 8-bullet mask.
+    // 2, 3, 12 bullets, and 24 black circles all collapse to the exact same 8-bullet mask.
+    assert_eq!(mask_password_bullets("••"), FIXED_PASSWORD_MASK);
     assert_eq!(mask_password_bullets("•••"), FIXED_PASSWORD_MASK);
     assert_eq!(mask_password_bullets("••••••••••••"), FIXED_PASSWORD_MASK);
     assert_eq!(
@@ -71,6 +76,12 @@ fn fixed_8_char_ax_password_masking_hides_password_length() {
     assert_eq!(
         mask_password_bullets("Password: \u{25E6}\u{25E6} ok"),
         format!("Password: {FIXED_PASSWORD_MASK} ok")
+    );
+    // Single bullets in ordinary webpage text must NEVER be corrupted (R1 P1-5b).
+    assert_eq!(mask_password_bullets("Home • Docs"), "Home • Docs");
+    assert_eq!(
+        redact_observed_text("3 min read • Dec 11 | ● Live"),
+        "3 min read • Dec 11 | ● Live"
     );
 
     let mut ax = json!({
@@ -87,7 +98,12 @@ fn fixed_8_char_ax_password_masking_hides_password_length() {
             },
             {
                 "nodeId": "3",
-                "name": { "type": "string", "value": "Normal button" },
+                "value": { "type": "string", "value": "•" },
+                "properties": [{ "name": "protected", "value": { "type": "boolean", "value": true } }]
+            },
+            {
+                "nodeId": "4",
+                "name": { "type": "string", "value": "Home • Docs" },
                 "properties": []
             }
         ]
@@ -95,7 +111,8 @@ fn fixed_8_char_ax_password_masking_hides_password_length() {
     redact_ax_tree_passwords(&mut ax);
     assert_eq!(ax["nodes"][0]["value"]["value"], FIXED_PASSWORD_MASK);
     assert_eq!(ax["nodes"][1]["value"]["value"], FIXED_PASSWORD_MASK);
-    assert_eq!(ax["nodes"][2]["name"]["value"], "Normal button");
+    assert_eq!(ax["nodes"][2]["value"]["value"], FIXED_PASSWORD_MASK);
+    assert_eq!(ax["nodes"][3]["name"]["value"], "Home • Docs");
 }
 
 #[test]
@@ -315,4 +332,489 @@ async fn external_transport_events_drive_coop_reattaching_human_yield_and_devtoo
             .await,
         Err(LifecycleError::Protocol(_))
     ));
+}
+
+struct RecordingTransport {
+    calls: Mutex<Vec<(CdpTarget, String, Value)>>,
+    notify: Notify,
+}
+
+impl RecordingTransport {
+    fn new() -> Self {
+        Self {
+            calls: Mutex::new(Vec::new()),
+            notify: Notify::new(),
+        }
+    }
+
+    fn snapshot(&self) -> Vec<(CdpTarget, String, Value)> {
+        self.calls.lock().expect("calls lock").clone()
+    }
+}
+
+#[async_trait]
+impl CdpTransport for RecordingTransport {
+    async fn call(
+        &self,
+        target: &CdpTarget,
+        method: &str,
+        params: Value,
+        _deadline: Instant,
+    ) -> Result<Value, CdpError> {
+        // Mirror NativeMessagingCdpTransport's strict external_tab_id check.
+        if target.external_tab_id.is_none() {
+            return Err(CdpError::Protocol {
+                code: -32602,
+                message: "external_tab_id required".to_owned(),
+            });
+        }
+        self.calls.lock().expect("calls lock").push((
+            target.clone(),
+            method.to_owned(),
+            params.clone(),
+        ));
+        self.notify.notify_waiters();
+        if method == "Page.createIsolatedWorld" {
+            return Ok(json!({ "executionContextId": 7 }));
+        }
+        if method == "Network.getCookies" {
+            return Ok(json!({ "cookies": [] }));
+        }
+        if method == "Runtime.callFunctionOn" {
+            let fn_decl = params
+                .get("functionDeclaration")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if fn_decl == super::ops::WATCH_START_FN {
+                return Ok(json!({ "result": { "type": "boolean", "value": true } }));
+            }
+            if fn_decl == super::ops::WATCH_STOP_FN {
+                return Ok(json!({ "result": { "type": "number", "value": 0 } }));
+            }
+            if fn_decl == include_str!("js/sensitive_values.js") {
+                return Ok(json!({
+                    "result": {
+                        "type": "object",
+                        "value": { "complete": true, "values": [], "overflow": false }
+                    }
+                }));
+            }
+            return Ok(json!({
+                "result": {
+                    "type": "object",
+                    "value": {
+                        "ok": true,
+                        "dpr": 1.0,
+                        "viewportWidth": 100.0,
+                        "viewportHeight": 100.0,
+                        "scrollX": 0.0,
+                        "scrollY": 0.0,
+                        "docWidth": 100.0,
+                        "docHeight": 100.0,
+                        "fields": [],
+                        "texts": [],
+                        "opaque": [],
+                        "overflow": false
+                    }
+                }
+            }));
+        }
+        if method == "DOM.getDocument" {
+            return Ok(json!({
+                "root": { "nodeId": 1, "backendNodeId": 1, "nodeType": 9, "nodeName": "#document", "children": [] }
+            }));
+        }
+        if method == "Page.captureScreenshot" {
+            // Minimal valid 1x1 PNG base64.
+            return Ok(json!({
+                "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+            }));
+        }
+        if method == "Page.getLayoutMetrics" {
+            return Ok(json!({
+                "cssLayoutViewport": { "clientWidth": 100, "clientHeight": 100 },
+                "cssVisualViewport": { "pageX": 0, "pageY": 0, "clientWidth": 100, "clientHeight": 100, "scale": 1 }
+            }));
+        }
+        Ok(json!({}))
+    }
+
+    fn is_closed(&self) -> bool {
+        false
+    }
+
+    async fn close(&self) {}
+}
+
+struct RefusingCloseLifecycle;
+
+#[async_trait]
+impl TabLifecycleAdapter for RefusingCloseLifecycle {
+    async fn open_tab(
+        &self,
+        _thread_id: &str,
+        _url: &str,
+        _deadline: Instant,
+    ) -> Result<ExternalTabSummary, LifecycleError> {
+        Err(LifecycleError::Protocol("unused".into()))
+    }
+
+    async fn list_tabs(
+        &self,
+        _deadline: Instant,
+    ) -> Result<Vec<ExternalTabSummary>, LifecycleError> {
+        Ok(Vec::new())
+    }
+
+    async fn claim_user_tab(
+        &self,
+        _thread_id: &str,
+        _external_tab_id: i64,
+        _expected_origin: Option<&str>,
+        _expected_url: Option<&str>,
+        _deadline: Instant,
+    ) -> Result<ExternalTabSummary, LifecycleError> {
+        Err(LifecycleError::Protocol("unused".into()))
+    }
+
+    async fn attach_tab(
+        &self,
+        external_tab_id: i64,
+        _deadline: Instant,
+    ) -> Result<CdpTarget, LifecycleError> {
+        Ok(CdpTarget::chrome_tab(external_tab_id, None))
+    }
+
+    async fn detach_tab(
+        &self,
+        _external_tab_id: i64,
+        _deadline: Instant,
+    ) -> Result<(), LifecycleError> {
+        Ok(())
+    }
+
+    async fn close_tab(
+        &self,
+        _external_tab_id: i64,
+        _deadline: Instant,
+    ) -> Result<(), LifecycleError> {
+        Err(LifecycleError::UserOwnedTab)
+    }
+
+    async fn arm_download_guard(
+        &self,
+        _external_tab_id: i64,
+        _session_slug: &str,
+        _duration_ms: u64,
+        _deadline: Instant,
+    ) -> Result<(), LifecycleError> {
+        Ok(())
+    }
+
+    async fn notify_turn_ended(
+        &self,
+        _thread_id: &str,
+        _deadline: Instant,
+    ) -> Result<(), LifecycleError> {
+        Ok(())
+    }
+
+    async fn sync_blocked_hosts(
+        &self,
+        _hosts: &[String],
+        _deadline: Instant,
+    ) -> Result<(), LifecycleError> {
+        Ok(())
+    }
+}
+
+async fn make_external_test_browser(
+    transport: Arc<dyn CdpTransport>,
+    lifecycle: Arc<dyn TabLifecycleAdapter>,
+    agent_owned: bool,
+) -> (Arc<Browser>, mpsc::UnboundedSender<TransportEvent>) {
+    let (tx, rx) = mpsc::unbounded_channel();
+    let policy = Arc::new(AgentPolicy::default);
+    let browser = Browser::from_external_transport(
+        transport,
+        lifecycle,
+        rx,
+        policy.clone(),
+        false,
+        "chrome".to_owned(),
+        (8, 32),
+    );
+    let proxy = EgressProxy::start(ProxyConfig {
+        allow_loopback: false,
+        authorize_loopback: None,
+        policy,
+        lookup: None,
+    })
+    .await
+    .expect("proxy");
+    let ctx = Arc::new(Context {
+        id: "ctx-ext-r1".to_owned(),
+        thread_key: "thr-r1".to_owned(),
+        ephemeral: false,
+        grants: LoopbackGrants::default(),
+        _proxy: proxy,
+    });
+    {
+        let mut st = browser.state.lock().expect("lock");
+        st.tabs.insert(
+            "tab-ext-r1".to_owned(),
+            TabEntry {
+                tab_id: "tab-ext-r1".to_owned(),
+                thread_key: "thr-r1".to_owned(),
+                generation: 1,
+                target_id: "ext:42".to_owned(),
+                session_id: "ext:42".to_owned(),
+                external_tab_id: Some(42),
+                agent_owned,
+                lifecycle_state: TabLifecycleState::Attached,
+                must_look_again: false,
+                frame_sessions: HashMap::new(),
+                main_frame_id: "main".to_owned(),
+                context: ctx,
+                url: "https://example.test".to_owned(),
+                title: "Example".to_owned(),
+                loader_id: None,
+                nav_phase: "loaded",
+                surface_generation: 1,
+                doc_generation: 1,
+                controller: Controller::Agent,
+                live: Default::default(),
+                logs: Default::default(),
+                uploads: Default::default(),
+                popup: None,
+                seen_secrets: Vec::new(),
+                seen_overflow: false,
+                sweep: (false, false),
+                needs_fresh_observe: false,
+                unknown_effect: false,
+                kept: None,
+                dialog: None,
+                emulation: None,
+                world: None,
+                op_lock: Arc::new(tokio::sync::Mutex::new(())),
+                changed: Arc::new(Notify::new()),
+                load_fired: true,
+            },
+        );
+        st.sessions.insert(
+            "ext:42".to_owned(),
+            SessionRole::Tab("tab-ext-r1".to_owned()),
+        );
+    }
+    (browser, tx)
+}
+
+#[tokio::test]
+async fn review_r1_p1_1_transport_events_preserve_external_tab_id_for_fetch_and_oopif() {
+    let recorder = Arc::new(RecordingTransport::new());
+    let transport: Arc<dyn CdpTransport> = recorder.clone();
+    let lifecycle: Arc<dyn TabLifecycleAdapter> = Arc::new(RefusingCloseLifecycle);
+    let (browser, _tx) = make_external_test_browser(transport, lifecycle, true).await;
+
+    // 1) Main-tab Fetch.requestPaused on MV3 must reply to CdpTarget::chrome_tab(42, None).
+    handle_transport_event(
+        &browser,
+        TransportEvent::Cdp {
+            target: CdpTarget::chrome_tab(42, None),
+            method: "Fetch.requestPaused".to_owned(),
+            params: json!({
+                "requestId": "req-main-1",
+                "frameId": "main",
+                "resourceType": "Document",
+                "request": { "url": "https://example.test/page" }
+            }),
+        },
+    );
+
+    // 2) Child OOPIF Target.attachedToTarget must record frame_sessions and configure child with
+    //    CdpTarget::chrome_tab(42, Some("child-oopif-1")).
+    handle_transport_event(
+        &browser,
+        TransportEvent::Cdp {
+            target: CdpTarget::chrome_tab(42, None),
+            method: "Target.attachedToTarget".to_owned(),
+            params: json!({
+                "sessionId": "child-oopif-1",
+                "targetInfo": {
+                    "targetId": "frame-oopif-1",
+                    "type": "iframe",
+                    "url": "https://sub.example.test/"
+                }
+            }),
+        },
+    );
+
+    // Wait boundedly for both spawned tasks to send their CDP calls.
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let calls = recorder.snapshot();
+        let has_fetch = calls.iter().any(|(t, m, _)| {
+            *t == CdpTarget::chrome_tab(42, None)
+                && (m == "Fetch.continueRequest" || m == "Fetch.failRequest")
+        });
+        let has_child_resume = calls.iter().any(|(t, m, _)| {
+            *t == CdpTarget::chrome_tab(42, Some("child-oopif-1".to_owned()))
+                && m == "Runtime.runIfWaitingForDebugger"
+        });
+        if has_fetch && has_child_resume {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for MV3 CDP event replies; saw: {calls:?}"
+        );
+        let _ = tokio::time::timeout(Duration::from_millis(20), recorder.notify.notified()).await;
+    }
+
+    assert_eq!(
+        browser.with_tab("tab-ext-r1", |t| t
+            .frame_sessions
+            .get("frame-oopif-1")
+            .cloned()),
+        Some(Some("child-oopif-1".to_owned()))
+    );
+
+    // 3) Child OOPIF Fetch.requestPaused replies to CdpTarget::chrome_tab(42, Some("child-oopif-1")).
+    handle_transport_event(
+        &browser,
+        TransportEvent::Cdp {
+            target: CdpTarget::chrome_tab(42, Some("child-oopif-1".to_owned())),
+            method: "Fetch.requestPaused".to_owned(),
+            params: json!({
+                "requestId": "req-child-1",
+                "frameId": "frame-oopif-1",
+                "resourceType": "Fetch",
+                "request": { "url": "https://sub.example.test/api" }
+            }),
+        },
+    );
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let calls = recorder.snapshot();
+        if calls.iter().any(|(t, m, p)| {
+            *t == CdpTarget::chrome_tab(42, Some("child-oopif-1".to_owned()))
+                && (m == "Fetch.continueRequest" || m == "Fetch.failRequest")
+                && p.get("requestId").and_then(Value::as_str) == Some("req-child-1")
+        }) {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for child Fetch reply"
+        );
+        let _ = tokio::time::timeout(Duration::from_millis(20), recorder.notify.notified()).await;
+    }
+}
+
+#[tokio::test]
+async fn review_r1_p1_2_3_4_5a_user_in_control_user_owned_close_oopif_upload_and_screenshot_clear()
+{
+    let recorder = Arc::new(RecordingTransport::new());
+    let transport: Arc<dyn CdpTransport> = recorder.clone();
+    let lifecycle: Arc<dyn TabLifecycleAdapter> = Arc::new(RefusingCloseLifecycle);
+    // Start with a claimed user tab (agent_owned = false).
+    let (browser, _tx) = make_external_test_browser(transport, lifecycle, false).await;
+    let port = DirectCdpTabPort::from_browser(
+        browser.clone(),
+        DirectCdpConfig::for_host(None, None),
+        ScreenBrowserPolicy {
+            generation: 1,
+            agent_access: true,
+            blocked_browser_hosts: Vec::new(),
+        },
+    )
+    .await;
+
+    let send_op = |op: &'static str, req_id: &'static str| {
+        let port = port.clone();
+        async move {
+            let mut map = serde_json::Map::new();
+            map.insert("op".into(), json!(op));
+            map.insert(
+                "tabRef".into(),
+                json!({ "threadId": "thr-r1", "tabId": "tab-ext-r1", "generation": 1 }),
+            );
+            port.dispatch_for_test(
+                "thr-r1",
+                op,
+                req_id,
+                &map,
+                Instant::now() + Duration::from_secs(2),
+            )
+            .await
+        }
+    };
+
+    // P1-3: closing a claimed user tab (!agent_owned) returns refused/user_owned_tab and keeps tab tracked.
+    let close_user = send_op("close", "req-close-user").await;
+    assert_eq!(close_user["kind"], "refused");
+    assert_eq!(close_user["reason"], "user_owned_tab");
+    assert!(browser.with_tab("tab-ext-r1", |_| ()).is_some());
+
+    // P1-2: UserInControl blocks ALL ops (read, claim, close) until HumanResume.
+    handle_transport_event(
+        &browser,
+        TransportEvent::HumanYield {
+            external_tab_id: 42,
+            reason: "trusted_click".to_owned(),
+        },
+    );
+    for (op, req_id) in [
+        ("observe", "req-uic-obs"),
+        ("claim", "req-uic-claim"),
+        ("close", "req-uic-close"),
+    ] {
+        let res = send_op(op, req_id).await;
+        assert_eq!(res["kind"], "refused", "op={op} must be refused");
+        assert_eq!(res["reason"], "user_in_control", "op={op} reason");
+    }
+
+    // P1-5a: HumanResume sets must_look_again + needs_fresh_observe; screenshot clears BOTH.
+    handle_transport_event(
+        &browser,
+        TransportEvent::HumanResume {
+            external_tab_id: 42,
+        },
+    );
+    let flags_before = browser
+        .with_tab("tab-ext-r1", |t| (t.must_look_again, t.needs_fresh_observe))
+        .expect("tab present");
+    assert_eq!(flags_before, (true, true));
+    let shot = send_op("screenshot", "req-shot-clear").await;
+    assert_eq!(shot["kind"], "ok", "screenshot outcome: {shot:?}");
+    let flags_after = browser
+        .with_tab("tab-ext-r1", |t| (t.must_look_again, t.needs_fresh_observe))
+        .expect("tab present");
+    assert_eq!(flags_after, (false, false));
+
+    // P1-4: OOPIF upload guard reads target.elementRef.frameId before staging.
+    browser.with_tab("tab-ext-r1", |t| {
+        t.frame_sessions
+            .insert("oopif-frame-9".to_owned(), "child-sess-9".to_owned());
+    });
+    let handle = TabHandle {
+        browser: browser.clone(),
+        tab_id: "tab-ext-r1".to_owned(),
+        session_id: "ext:42".to_owned(),
+        external_tab_id: Some(42),
+        request_id: "req-upload-oopif".to_owned(),
+        deadline: Instant::now() + Duration::from_secs(2),
+    };
+    let mut upload_req = serde_json::Map::new();
+    upload_req.insert(
+        "target".into(),
+        json!({
+            "kind": "ref",
+            "elementRef": { "backendNodeId": 77, "frameId": "oopif-frame-9" }
+        }),
+    );
+    upload_req.insert("files".into(), json!(["/nonexistent/file.txt"]));
+    let upload_res = run_upload(&handle, &upload_req, &[]).await;
+    assert_eq!(upload_res["kind"], "refused");
+    assert_eq!(upload_res["reason"], "unsupported_oopif_upload");
 }

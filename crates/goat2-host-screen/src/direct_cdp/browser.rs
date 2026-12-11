@@ -652,21 +652,46 @@ impl Browser {
         Ok(tab_id)
     }
 
-    /// Closes a tab and disposes its context when nothing else uses it. False when the tab was not
-    /// open or the browser did not confirm closing its target (it may still be open).
-    pub(crate) async fn close_tab(&self, tab_id: &str, deadline: Instant) -> bool {
+    /// Closes an external or headless tab cleanly.
+    ///
+    /// Returns `Ok(true)` when confirmed closed, `Ok(false)` when the tab was already absent or
+    /// transport lost before confirmation, or `Err(LifecycleError)` when the extension explicitly
+    /// refused to close (e.g. `UserOwnedTab`, `UserInControl`, `DevtoolsOpen`), leaving host tab
+    /// tracking intact.
+    pub(crate) async fn close_tab_checked(
+        &self,
+        tab_id: &str,
+        deadline: Instant,
+    ) -> Result<bool, super::lifecycle::LifecycleError> {
         let external = self.with_tab(tab_id, |t| (t.external_tab_id, t.agent_owned));
         if let Some((Some(ext_id), agent_owned)) = external {
             if !agent_owned {
-                return false;
+                return Err(super::lifecycle::LifecycleError::UserOwnedTab);
             }
-            let closed = self.lifecycle().close_tab(ext_id, deadline).await.is_ok();
-            let _ = self
-                .state
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .drop_tab(tab_id);
-            return closed;
+            match self.lifecycle().close_tab(ext_id, deadline).await {
+                Ok(()) => {
+                    let _ = self
+                        .state
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .drop_tab(tab_id);
+                    return Ok(true);
+                }
+                Err(super::lifecycle::LifecycleError::TabClosed) => {
+                    let _ = self
+                        .state
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .drop_tab(tab_id);
+                    return Ok(true);
+                }
+                Err(
+                    err @ (super::lifecycle::LifecycleError::UserOwnedTab
+                    | super::lifecycle::LifecycleError::UserInControl
+                    | super::lifecycle::LifecycleError::DevtoolsOpen),
+                ) => return Err(err),
+                Err(_) => return Ok(false),
+            }
         }
         let Some(tab) = self
             .state
@@ -674,7 +699,7 @@ impl Browser {
             .unwrap_or_else(|e| e.into_inner())
             .drop_tab(tab_id)
         else {
-            return false;
+            return Ok(false);
         };
         let closed = self
             .call_session(
@@ -685,7 +710,15 @@ impl Browser {
             )
             .await;
         self.release_context(&tab.context, deadline).await;
-        closed.is_ok()
+        Ok(closed.is_ok())
+    }
+
+    /// Closes a tab and disposes its context when nothing else uses it. False when the tab was not
+    /// open or the browser did not confirm closing its target (it may still be open).
+    pub(crate) async fn close_tab(&self, tab_id: &str, deadline: Instant) -> bool {
+        self.close_tab_checked(tab_id, deadline)
+            .await
+            .unwrap_or(false)
     }
 
     /// Closes every tab whose page `condition` selects (policy changes); returns how many.

@@ -45,6 +45,21 @@ pub(crate) async fn run(
     let Some(target) = super::ops_input::parse_target(request.get("target")) else {
         return refused("params_not_allowed");
     };
+    // Fail closed BEFORE staging if the target points at an OOPIF child frame session
+    // (`ScreenTabTarget::Ref` carries `target.elementRef.frameId`).
+    if let Some(frame_id) = request
+        .get("target")
+        .and_then(|t| {
+            t.pointer("/elementRef/frameId")
+                .or_else(|| t.get("frameId"))
+        })
+        .and_then(Value::as_str)
+        && handle
+            .with_tab(|t| t.frame_sessions.contains_key(frame_id))
+            .unwrap_or(false)
+    {
+        return refused("unsupported_oopif_upload");
+    }
     let files: Option<Vec<String>> = request
         .get("files")
         .and_then(Value::as_array)
@@ -63,17 +78,6 @@ pub(crate) async fn run(
     let Some(staged) = stage(files, upload_roots.to_vec()).await else {
         return refused("params_not_allowed");
     };
-    // Fail closed if the target points at an OOPIF child frame session (unsupported by Chrome CDP).
-    if let Some(frame_id) = request
-        .get("target")
-        .and_then(|t| t.get("frameId"))
-        .and_then(Value::as_str)
-        && handle
-            .with_tab(|t| t.frame_sessions.contains_key(frame_id))
-            .unwrap_or(false)
-    {
-        return refused("unsupported_oopif_upload");
-    }
     let node = match super::ops_input::resolve_node(handle, &target).await {
         Ok(node) => node,
         Err(refusal) => return refusal,

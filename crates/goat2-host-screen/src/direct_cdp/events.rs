@@ -5,7 +5,7 @@
 use super::browser::{Browser, SessionRole};
 use super::guard::{self, PausedRequest};
 use super::tab::PendingDialog;
-use super::transport::{CdpEvent, CdpEvents, TransportDetachReason, TransportEvent};
+use super::transport::{CdpEvent, CdpEvents, CdpTarget, TransportDetachReason, TransportEvent};
 use serde_json::{Value, json};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
@@ -78,13 +78,14 @@ pub(crate) fn handle_transport_event(browser: &Arc<Browser>, event: TransportEve
                 (_, Some(sid)) => Some(sid.clone()),
                 (None, None) => None,
             };
-            handle(
+            handle_with_target(
                 browser,
                 CdpEvent {
                     session_id: resolved_session,
                     method,
                     params,
                 },
+                Some(&target),
             );
         }
         TransportEvent::Detached {
@@ -209,11 +210,15 @@ fn tab_of_session(browser: &Browser, session: Option<&str>) -> Option<String> {
 }
 
 fn handle(browser: &Arc<Browser>, event: CdpEvent) {
+    handle_with_target(browser, event, None);
+}
+
+fn handle_with_target(browser: &Arc<Browser>, event: CdpEvent, raw_target: Option<&CdpTarget>) {
     let session = event.session_id.as_deref();
     let params = &event.params;
     match event.method.as_str() {
-        "Fetch.requestPaused" => on_request_paused(browser, session, params),
-        "Target.attachedToTarget" => on_attached(browser, session, params),
+        "Fetch.requestPaused" => on_request_paused(browser, session, raw_target, params),
+        "Target.attachedToTarget" => on_attached(browser, session, raw_target, params),
         "Target.detachedFromTarget" => {
             if let Some(detached) = str_at(params, "/sessionId") {
                 let mut state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -221,8 +226,13 @@ fn handle(browser: &Arc<Browser>, event: CdpEvent) {
                     Some(SessionRole::Tab(tab)) => {
                         state.drop_tab(&tab);
                     }
-                    Some(SessionRole::Child { .. }) => {
+                    Some(SessionRole::Child { tab, .. }) => {
                         state.sessions.remove(detached);
+                        if let Some(tab_id) = tab
+                            && let Some(entry) = state.tabs.get_mut(&tab_id)
+                        {
+                            entry.frame_sessions.retain(|_, sid| sid != detached);
+                        }
                     }
                     None => {}
                 }
@@ -339,17 +349,27 @@ fn handle(browser: &Arc<Browser>, event: CdpEvent) {
     }
 }
 
-fn on_request_paused(browser: &Arc<Browser>, session: Option<&str>, params: &Value) {
-    let (Some(session), Some(request_id), Some(url)) = (
-        session,
-        str_at(params, "/requestId"),
-        str_at(params, "/request/url"),
-    ) else {
+fn on_request_paused(
+    browser: &Arc<Browser>,
+    session: Option<&str>,
+    raw_target: Option<&CdpTarget>,
+    params: &Value,
+) {
+    let (Some(request_id), Some(url)) =
+        (str_at(params, "/requestId"), str_at(params, "/request/url"))
+    else {
         return;
+    };
+    let reply_target = match raw_target {
+        Some(target) => target.clone(),
+        None => match session {
+            Some(s) => CdpTarget::session(s.to_owned()),
+            None => return,
+        },
     };
     let frame_id = str_at(params, "/frameId");
     let is_document = str_at(params, "/resourceType") == Some("Document");
-    let allowed = {
+    let allowed = if let Some(session) = session {
         let mut state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
         let role = state.sessions.get(session).cloned();
         let (tab, worker_url, context_id) = match &role {
@@ -397,6 +417,9 @@ fn on_request_paused(browser: &Arc<Browser>, session: Option<&str>, params: &Val
         };
         state.remember_hop(request_id, url);
         decision
+    } else {
+        // Unknown external tab/session: fail closed.
+        false
     };
     let (method, verdict) = if allowed {
         ("Fetch.continueRequest", json!({"requestId": request_id}))
@@ -407,20 +430,19 @@ fn on_request_paused(browser: &Arc<Browser>, session: Option<&str>, params: &Val
         )
     };
     let browser = browser.clone();
-    let session = session.to_owned();
     tokio::spawn(async move {
         let _ = browser
-            .call_session(
-                Some(&session),
-                method,
-                verdict,
-                Instant::now() + CALL_BUDGET,
-            )
+            .call_target(&reply_target, method, verdict, Instant::now() + CALL_BUDGET)
             .await;
     });
 }
 
-fn on_attached(browser: &Arc<Browser>, parent: Option<&str>, params: &Value) {
+fn on_attached(
+    browser: &Arc<Browser>,
+    parent: Option<&str>,
+    raw_target: Option<&CdpTarget>,
+    params: &Value,
+) {
     let (Some(child), Some(target_id), Some(kind)) = (
         str_at(params, "/sessionId"),
         str_at(params, "/targetInfo/targetId"),
@@ -468,23 +490,33 @@ fn on_attached(browser: &Arc<Browser>, parent: Option<&str>, params: &Value) {
         tokio::spawn(async move { browser.discard_popup(&child, &target_id).await });
         return;
     }
-    let tab = {
+    let (tab, external_tab_id) = {
         let state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
-        match parent.and_then(|p| state.sessions.get(p)) {
+        let tab = match parent.and_then(|p| state.sessions.get(p)) {
             Some(SessionRole::Tab(tab)) => Some(tab.clone()),
             Some(SessionRole::Child { tab, .. }) => tab.clone(),
             None => None,
-        }
+        };
+        let ext_id = raw_target.and_then(|t| t.external_tab_id).or_else(|| {
+            tab.as_deref()
+                .and_then(|tid| state.tabs.get(tid)?.external_tab_id)
+        });
+        (tab, ext_id)
     };
     let worker_url = (kind != "iframe")
         .then(|| str_at(params, "/targetInfo/url").map(str::to_owned))
         .flatten();
-    browser
-        .state
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .sessions
-        .insert(
+    {
+        let mut state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
+        if kind == "iframe"
+            && let Some(tab_id) = tab.as_deref()
+            && let Some(entry) = state.tabs.get_mut(tab_id)
+        {
+            entry
+                .frame_sessions
+                .insert(target_id.clone(), child.clone());
+        }
+        state.sessions.insert(
             child.clone(),
             SessionRole::Child {
                 tab,
@@ -492,15 +524,20 @@ fn on_attached(browser: &Arc<Browser>, parent: Option<&str>, params: &Value) {
                 worker_url,
             },
         );
+    }
+    let child_target = match external_tab_id {
+        Some(ext_id) => CdpTarget::chrome_tab(ext_id, Some(child.clone())),
+        None => CdpTarget::session(child.clone()),
+    };
     let browser = browser.clone();
     let is_frame = kind == "iframe";
     tokio::spawn(async move {
         let call = |method: &'static str, params: Value| {
-            let child = child.clone();
+            let child_target = child_target.clone();
             let browser = browser.clone();
             async move {
                 browser
-                    .call_session(Some(&child), method, params, deadline)
+                    .call_target(&child_target, method, params, deadline)
                     .await
             }
         };

@@ -280,22 +280,29 @@ fn is_password_bullet(ch: char) -> bool {
     matches!(ch, '\u{2022}' | '\u{25CF}' | '\u{25E6}' | '\u{25A0}')
 }
 
-/// Replaces any contiguous run of password mask bullets (`•`, `●`, `◦`, `■`) with the fixed
-/// 8-character [`FIXED_PASSWORD_MASK`].
+/// Replaces any contiguous run of 2 or more password mask bullets (`•`, `●`, `◦`, `■`) with the
+/// fixed 8-character [`FIXED_PASSWORD_MASK`]. Single bullets (e.g. `"Home • Docs"`, `"● Live"`)
+/// are left intact so ordinary webpage separators are never corrupted; 1-char protected AX password
+/// fields are masked separately by the `is_protected && !text.is_empty()` branch.
 pub(crate) fn mask_password_bullets(raw: &str) -> String {
     if !raw.chars().any(is_password_bullet) {
         return raw.to_owned();
     }
     let mut out = String::with_capacity(raw.len());
-    let mut in_run = false;
-    for ch in raw.chars() {
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
         if is_password_bullet(ch) {
-            if !in_run {
+            let mut run_len = 1usize;
+            while chars.peek().copied().is_some_and(is_password_bullet) {
+                let _ = chars.next();
+                run_len += 1;
+            }
+            if run_len >= 2 {
                 out.push_str(FIXED_PASSWORD_MASK);
-                in_run = true;
+            } else {
+                out.push(ch);
             }
         } else {
-            in_run = false;
             out.push(ch);
         }
     }
