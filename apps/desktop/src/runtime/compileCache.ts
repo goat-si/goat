@@ -77,7 +77,8 @@ export function enableMainCompileCache(input: {
     if (result.status === status.ENABLED) return { source, status: "enabled", directory, versionDir };
     if (result.status === status.ALREADY_ENABLED) return { source, status: "already-enabled", directory, versionDir };
     if (result.status === status.DISABLED) return { source, status: "disabled", directory: null, versionDir };
-    return { source, status: "failed", directory: null, versionDir, message: result.message ?? "status " + String(result.status) };
+    const detail = result.message ?? String(result.status);
+    return { source, status: "failed", directory: null, versionDir, message: detail };
   } catch (error) {
     return { source, status: "failed", directory: null, versionDir, message: error instanceof Error ? error.message : String(error) };
   }

@@ -77,7 +77,8 @@ describe("desktop idle reclaim signals", () => {
     await render(idleReclaimViewOf({ ...ui, threadId: "t2" }, true));
     expect(sent).toEqual(["thread-switch"]);
     await render(idleReclaimViewOf({ ...ui, threadId: "t2" }, true));
-    expect(sent).toEqual(["thread-switch"], "an equal view sends nothing");
+    // An equal view sends nothing.
+    expect(sent).toEqual(["thread-switch"]);
     await render(idleReclaimViewOf({ ...ui, threadId: "t2" }, false));
     expect(sent).toEqual(["thread-switch", "stream-idle"]);
     (window as { goat2Desktop?: unknown }).goat2Desktop = { platform: "darwin", noteRendererActivity: () => { throw new Error("gone"); } };
