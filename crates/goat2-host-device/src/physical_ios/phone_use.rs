@@ -448,6 +448,31 @@ pub fn resolve_element_ref<'a>(
         .find(|e| e.ref_id == ref_id)
         .ok_or_else(|| PhysicalIosError::InvalidInput("element ref not found".into()))
 }
+/// The element an `ax_press` by label or index selects in an observation, matching the Python
+/// sidecar: the first element at `index` (in observed order) or whose name equals `label`,
+/// trimmed and case-insensitively. The name is the label, or the text when the label is empty
+/// (observations never carry a secure field's value).
+pub fn ax_press_target<'a>(
+    elements: &'a [ObservedElement],
+    label: Option<&str>,
+    index: Option<usize>,
+) -> Option<&'a ObservedElement> {
+    let wanted = label
+        .map(|label| label.trim().to_lowercase())
+        .filter(|label| !label.is_empty());
+    elements.iter().enumerate().find_map(|(position, element)| {
+        let name = if element.label.trim().is_empty() {
+            element.text.as_deref().unwrap_or_default()
+        } else {
+            element.label.as_str()
+        };
+        let selected = index == Some(position)
+            || wanted
+                .as_deref()
+                .is_some_and(|wanted| name.trim().to_lowercase() == wanted);
+        selected.then_some(element)
+    })
+}
 pub fn resolve_action_command(
     mut command: PhysicalInputCommand,
     obs: Option<&ObserveResult>,
@@ -488,6 +513,19 @@ pub fn resolve_action_command(
             ));
         }
         *label = Some(element.label.clone());
+    } else if let PhysicalInputCommand::AxPress {
+        label,
+        index,
+        ref_id,
+    } = &mut command
+        && ref_id.is_none()
+        && let Some(observation) = obs
+        && let Some(element) = ax_press_target(&observation.elements, label.as_deref(), *index)
+    {
+        // Bind a label or index press to the element in the observation the caller authorized,
+        // so a backend that presses by ref (native) acts on that screen. The Python sidecar still
+        // matches the label or index itself.
+        *ref_id = Some(element.ref_id.clone());
     }
     match &mut command {
         PhysicalInputCommand::Tap { x, y } => {

@@ -4120,3 +4120,39 @@ async fn without_a_usb_default_devices_start_read_only() {
     let listed = service.list_devices().await.unwrap();
     assert!(listed.iter().all(|d| !d.allow_control), "{listed:?}");
 }
+
+/// `ax_press` by label or index selects like the Python sidecar: the first element at the index or
+/// whose name (the label, or the text when the label is empty) equals the trimmed lowercase label.
+#[test]
+fn ax_press_target_selects_by_label_text_or_index() {
+    let element = |ref_id: &str, label: &str, text: Option<&str>| ObservedElement {
+        ref_id: ref_id.to_owned(),
+        label: label.to_owned(),
+        text: text.map(str::to_owned),
+        role: None,
+        bbox: NormalizedBox {
+            x: 0.1,
+            y: 0.1,
+            width: 0.2,
+            height: 0.1,
+        },
+        center: [0.2, 0.15],
+        source: ElementSource::Ax,
+        confidence: None,
+    };
+    let elements = vec![
+        element("@e1", "", Some("Search")),
+        element("@e2", "Done", Some("ignored")),
+    ];
+    let target = |label: Option<&str>, index: Option<usize>| {
+        ax_press_target(&elements, label, index).map(|element| element.ref_id.as_str())
+    };
+    assert_eq!(target(Some(" search "), None), Some("@e1"));
+    assert_eq!(target(Some("DONE"), None), Some("@e2"));
+    assert_eq!(target(Some("ignored"), None), None);
+    assert_eq!(target(Some("  "), None), None);
+    assert_eq!(target(None, Some(1)), Some("@e2"));
+    assert_eq!(target(None, Some(2)), None);
+    // The first element either rule selects wins.
+    assert_eq!(target(Some("done"), Some(0)), Some("@e1"));
+}

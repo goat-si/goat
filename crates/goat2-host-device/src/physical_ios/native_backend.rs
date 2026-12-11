@@ -291,47 +291,6 @@ impl NativeRustIosBackend {
         self.state.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    /// Resolves an `ax_press` by label or index against a fresh observation, as the Python sidecar
-    /// does: the label matches the element's label (its value when the label is empty, never a
-    /// secure field's value), trimmed and case-insensitively; the index counts the observed
-    /// elements in order; the first element either selects wins. Returns its ref and snapshot.
-    async fn resolve_ax_press(
-        &self,
-        dev_id: &str,
-        label: Option<&str>,
-        index: Option<usize>,
-    ) -> Result<(String, Option<SnapshotId>), PhysicalIosError> {
-        let wanted = label
-            .map(|label| label.trim().to_lowercase())
-            .filter(|label| !label.is_empty());
-        if wanted.is_none() && index.is_none() {
-            return Err(PhysicalIosError::InvalidInput(
-                "ax_press requires label, index, or refId".into(),
-            ));
-        }
-        let receipt = self.adapter.observe(CommandTarget::new(dev_id)).await;
-        map_receipt_error(&receipt)?;
-        if let Some(snap) = receipt.snapshot_id.clone() {
-            self.lock_state()
-                .last_snapshots
-                .insert(dev_id.to_owned(), snap);
-        }
-        let elements: Vec<goat2_phone::ObservedElement> = receipt
-            .detail
-            .get("elements")
-            .and_then(Value::as_array)
-            .map(|items| {
-                items
-                    .iter()
-                    .filter_map(|item| serde_json::from_value(item.clone()).ok())
-                    .collect()
-            })
-            .unwrap_or_default();
-        let element = ax_press_target(elements, wanted.as_deref(), index)
-            .ok_or(PhysicalIosError::NotFound)?;
-        Ok((element.element_ref.ref_id, receipt.snapshot_id))
-    }
-
     fn ensure_not_shutting_down(&self) -> Result<(), PhysicalIosError> {
         if self.shutting_down.load(Ordering::Acquire) {
             return Err(PhysicalIosError::SidecarUnavailable("shutting down".into()));
@@ -859,21 +818,14 @@ impl PhysicalIosBackend for NativeRustIosBackend {
             PhysicalInputCommand::LaunchApp { bundle_id } => {
                 self.launch_app(udid, &bundle_id, control_epoch).await
             }
-            PhysicalInputCommand::AxPress {
-                label,
-                index,
-                ref_id,
-            } => {
-                let (ref_id, snapshot_id) = match ref_id {
-                    Some(ref_id) => (ref_id, last_snap),
-                    None => {
-                        self.resolve_ax_press(&dev_id, label.as_deref(), index)
-                            .await?
-                    }
-                };
+            PhysicalInputCommand::AxPress { ref_id, .. } => {
+                // The service binds a label or index press to the element in the observation the
+                // caller authorized (phone_use::resolve_action_command); without a ref it matched
+                // nothing there.
+                let ref_id = ref_id.ok_or(PhysicalIosError::NotFound)?;
                 let cmd = PhoneCommand::Tap {
                     ref_id,
-                    snapshot_id,
+                    snapshot_id: last_snap,
                 };
                 map_receipt_error(&self.adapter.act(target, cmd).await)
             }
@@ -1093,30 +1045,4 @@ pub(super) fn native_unavailable(what: &str) -> PhysicalIosError {
     PhysicalIosError::SidecarUnavailable(format!(
         "{what} needs the agent-iphone daemon, which this backend does not run"
     ))
-}
-
-/// The element an `ax_press` selects: the first one at `index` (in observed order) or whose name
-/// equals `wanted` (already trimmed and lowercased). The name is the label, or the value when the
-/// label is empty; a secure field's value is never compared.
-pub(super) fn ax_press_target(
-    elements: Vec<goat2_phone::ObservedElement>,
-    wanted: Option<&str>,
-    index: Option<usize>,
-) -> Option<goat2_phone::ObservedElement> {
-    elements
-        .into_iter()
-        .enumerate()
-        .find(|(position, element)| {
-            index == Some(*position)
-                || wanted.is_some_and(|wanted| {
-                    let name = match element.value.as_deref() {
-                        Some(value) if element.label.trim().is_empty() && !element.is_secure => {
-                            value
-                        }
-                        _ => element.label.as_str(),
-                    };
-                    name.trim().to_lowercase() == wanted
-                })
-        })
-        .map(|(_, element)| element)
 }

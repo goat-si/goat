@@ -937,33 +937,54 @@ async fn native_backend_observe_drops_png_when_curtain_moves_during_capture() {
     );
 }
 
-/// Native mode presses an accessibility element by label or index, as the Python sidecar does:
-/// the label matches trimmed and case-insensitively, the index counts the observed elements, and
-/// the backend taps the matched element's ref from a fresh observation.
+/// Native mode presses an accessibility element by label or index on the screen the caller
+/// observed: the service binds the press to that observation's element ref (the label matches
+/// trimmed and case-insensitively, the index counts the observed elements), and the press then
+/// takes exactly the path of a refId press, observing nothing more.
 #[tokio::test]
-async fn native_ax_press_resolves_label_and_index_without_ref_id() {
+async fn native_ax_press_by_label_or_index_taps_the_element_the_caller_observed() {
     let driver = ContractPhoneDriver::new(NATIVE_UDID);
     // Observations hold "Continue" (@e1) and "Allow" (@e2).
     driver.set_extra_button(Some("Allow"));
     let backend = Arc::new(
         NativeRustIosBackend::with_driver(driver.descriptor.clone(), driver.clone()).await,
     );
-    backend
+    let service = PhysicalIosService::new(backend);
+    service.set_control_mode(NATIVE_UDID, true).await.unwrap();
+    let observation = service
         .observe(NATIVE_UDID, ObserveOptions::default())
         .await
         .unwrap();
     driver.clear_commands();
-    let press = |label: Option<&str>, index: Option<usize>| PhysicalInputCommand::AxPress {
-        label: label.map(str::to_owned),
-        index,
-        ref_id: None,
-    };
+    let press =
+        |label: Option<&str>, index: Option<usize>, ref_id: Option<&str>| PhysicalActionRequest {
+            command: PhysicalInputCommand::AxPress {
+                label: label.map(str::to_owned),
+                index,
+                ref_id: ref_id.map(str::to_owned),
+            },
+            expected_observation_id: Some(observation.observation_id.clone()),
+            control_lease_id: None,
+            call_guard: true,
+            banner_guard: false,
+            observe_after: false,
+            settle_before_observe: false,
+            observe_options: None,
+            orientation: None,
+        };
 
-    for command in [press(Some("  continue "), None), press(None, Some(1))] {
-        backend
-            .send_input(NATIVE_UDID, command, 1, Orientation::Portrait)
+    let mut observes = Vec::new();
+    for request in [
+        press(Some("  allow "), None, None),
+        press(None, Some(0), None),
+        press(None, None, Some("@e1")),
+    ] {
+        driver.reset_observe_count();
+        service
+            .execute_action(NATIVE_UDID, "agent", request)
             .await
             .unwrap();
+        observes.push(driver.observe_count());
     }
     let taps: Vec<String> = driver
         .commands()
@@ -973,69 +994,26 @@ async fn native_ax_press_resolves_label_and_index_without_ref_id() {
             _ => None,
         })
         .collect();
-    assert_eq!(taps, ["@e1", "@e2"]);
+    assert_eq!(taps, ["@e2", "@e1", "@e1"]);
+    assert_eq!(
+        observes[0], observes[2],
+        "a label press observes no more than a refId press: {observes:?}"
+    );
+    assert_eq!(observes[1], observes[2], "nor an index press: {observes:?}");
 
-    for command in [press(Some("Missing"), None), press(None, Some(2))] {
-        let missing = backend
-            .send_input(NATIVE_UDID, command, 1, Orientation::Portrait)
-            .await;
-        assert_eq!(missing.err().map(|e| e.code()), Some("not_found"));
-    }
-    let empty = backend
-        .send_input(
-            NATIVE_UDID,
-            press(Some("  "), None),
-            1,
-            Orientation::Portrait,
-        )
+    let missing = service
+        .execute_action(NATIVE_UDID, "agent", press(Some("Missing"), None, None))
         .await;
-    assert_eq!(empty.err().map(|e| e.code()), Some("invalid_input"));
+    assert_eq!(missing.err().map(|e| e.code()), Some("not_found"));
     assert_eq!(
         driver
             .commands()
             .iter()
             .filter(|command| matches!(command, DriverCommand::Tap { .. }))
             .count(),
-        2,
-        "no tap for an element that did not resolve"
+        3,
+        "no tap for a label the observation does not hold"
     );
-}
-
-/// The `ax_press` match never compares a secure field's value, even when its label is empty.
-#[test]
-fn ax_press_target_matches_label_or_plain_value_but_never_a_secure_value() {
-    let snapshot = SnapshotId::new("snap_match").unwrap();
-    let element =
-        |ref_id: &str, label: &str, value: Option<&str>, is_secure: bool| ObservedElement {
-            element_ref: ElementRef::new(snapshot.clone(), ref_id).unwrap(),
-            role: "text_field".to_owned(),
-            label: label.to_owned(),
-            value: value.map(str::to_owned),
-            bounds: BoundingBox {
-                x: 0.0,
-                y: 0.0,
-                width: 10.0,
-                height: 10.0,
-            },
-            enabled: true,
-            is_secure,
-        };
-    let elements = vec![
-        element("@e1", "", Some("hunter2"), true),
-        element("@e2", "", Some("Search"), false),
-        element("@e3", "Done", Some("ignored"), false),
-    ];
-    let target = |wanted: Option<&str>, index: Option<usize>| {
-        native_backend::ax_press_target(elements.clone(), wanted, index)
-            .map(|element| element.element_ref.ref_id)
-    };
-    assert_eq!(target(Some("hunter2"), None), None);
-    assert_eq!(target(Some("search"), None).as_deref(), Some("@e2"));
-    assert_eq!(target(Some("done"), None).as_deref(), Some("@e3"));
-    assert_eq!(target(Some("ignored"), None), None);
-    assert_eq!(target(None, Some(0)).as_deref(), Some("@e1"));
-    // The first element either rule selects wins.
-    assert_eq!(target(Some("done"), Some(1)).as_deref(), Some("@e2"));
 }
 
 #[tokio::test]
