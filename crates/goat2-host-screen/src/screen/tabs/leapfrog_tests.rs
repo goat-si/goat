@@ -126,7 +126,9 @@ async fn nth_first_last_and_filter_chains_pass_the_evaluate_guard() {
         .collect();
     assert_eq!(expressions.len(), 4, "{seen:?}");
     assert!(expressions[0].contains(r#"{"kind":"nth","index":1}"#));
-    assert!(expressions[3].contains(r#"{"kind":"filter","hasText":"Row"},{"kind":"nth","index":-1}"#));
+    assert!(
+        expressions[3].contains(r#"{"kind":"filter","hasText":"Row"},{"kind":"nth","index":-1}"#)
+    );
     for expression in &expressions {
         assert!(!crate::screen::is_blocked_cookie_evaluate_expression(
             expression
