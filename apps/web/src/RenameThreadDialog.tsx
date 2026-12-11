@@ -92,7 +92,7 @@ function RenameThreadDialog({ initialTitle }: { readonly initialTitle: string })
                 }}
               />
               {error ? (
-                <p role="alert" className="text-xs text-destructive">
+                <p role="alert" className="text-xs text-destructive-foreground">
                   <HostErrorText message={error} />
                 </p>
               ) : null}
