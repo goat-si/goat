@@ -119,3 +119,35 @@ leaves only these kinds of matches:
   files are unchanged.
 - Also fixed: `goat2-engine-api` `helpers_and_node_beside_the_host_are_found_only_when_present` now creates
   `engine-helper` and checks a different absent name (the first edit made both names the same).
+
+## Verification
+
+Observed on Linux (lane machine, 785 GB free), code head `505dee65ed` (the docs-only devlog commit above it changes no
+code; the PR body repeats every gate on the exact PR head):
+
+- `scripts/disk-preflight.sh` 0; `git diff --check df1717c909 HEAD` 0; `cargo fmt --all --check` 0.
+- `cargo clippy -p goat2-host-forge -p goat2-host-core -p goat2-host -p goat2-host-service --all-targets -- -D warnings` 0.
+- `cargo check --workspace --locked` 0.
+- `cargo test -p goat2-host-forge`: 851 passed, 0 failed, 1 ignored (pre-existing measurement). `cargo test -p goat2-host-service`:
+  626 passed, 0 failed, 1 ignored (includes `update_accepts_old_and_new_archives_across_helper_retirements` and
+  `update_needs_no_forge_helper_and_accepts_its_legacy_stand_ins`). `cargo test -p goat2-engine-api`: 88 passed.
+- `cargo test -p goat2-host --test forge_native_default --test forge_wiring --test pr_card_state`: 0 failed (real host:
+  forge served natively, nothing started from `GOAT2_FORGE_HELPER_*`, with `GOAT2_FORGE_NATIVE` unset and `=0`).
+- `cargo test -p goat2-host-core --lib -- pr_watch diagnostics extra_dispatch`: 113 passed, 0 failed, 1 ignored (the
+  live GitHub watch proof).
+- `pnpm install --frozen-lockfile` 0; `pnpm -r typecheck` 0; `pnpm check:ratchets` 0; `pnpm check:parity` 0;
+  `pnpm check:i18n` 0; `python3 scripts/check-layers.py --manifests` 0;
+  `node --experimental-strip-types scripts/check-discipline.ts origin/goat2 HEAD` 0 findings.
+- `python3 scripts/v1-lift.py --check` 0; `bash scripts/test-v1-lift.sh` 0; `bash scripts/test-install-goat2-server.sh` 0;
+  `bash scripts/test-self-hosting-guards.sh` 0.
+- `node --experimental-strip-types --test scripts/verify-electron-fuses.test.ts scripts/release/*.test.ts`: 218 tests,
+  210 passed, 0 failed, 8 skipped (platform-only cases).
+- `pnpm --filter @goat2/client test`: 1867 passed. `apps/web` `src/lib/ratchets.test.ts`: 9 passed.
+- `pnpm --filter @goat2/desktop test`: 1461 passed, 5 failed, 5 skipped. The 5 failures are all in
+  `apps/desktop/src/updates/applyVerifiedUpdate.test.ts` ("swap helper script (real /bin/sh)"), a file this branch does
+  not touch; the same file at `df1717c909` fails the same 5 of 42 on this machine (pre-existing, environment).
+
+NOT RUN: a real upgrade of an installed pre-6B host (macOS, Linux, Windows) to an archive built from this branch, real
+release packaging and archive inspection (Windows zip included), NSIS upgrade, the web Playwright suites (including the
+trimmed `pr-mentions-reverted.spec.ts`), live provider calls, the full `goat2-host-core` and `goat2-host` suites beyond the
+targets above, macOS and Windows builds, three-OS `ci:full` (dispatch on the integration tip after landing, per policy).
