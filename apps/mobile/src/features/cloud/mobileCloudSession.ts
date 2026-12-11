@@ -84,9 +84,13 @@ export interface MobileAccountRoomBridge {
   }): Promise<string>;
   updateAccountRoomNetworkState(roomId: string, state: AccountRoomNetworkState): Promise<void>;
   stopAccountRoom(roomId: string): Promise<void>;
-  onAccountRoomPresence(cb: (ev: { roomId: string; snapshot?: AccountRoomPresenceSnapshot; snapshotJson: string }) => void): { remove(): void };
-  onAccountRoomState(cb: (ev: { roomId: string; state: string }) => void): { remove(): void };
-  onAccountRoomError(cb: (ev: { roomId: string; message: string }) => void): { remove(): void };
+  // Same shape as @goat/mobile-pen-native: listeners are registered per room and only see that room's events.
+  onAccountRoomPresence(
+    roomId: string,
+    cb: (ev: { roomId: string; snapshot?: AccountRoomPresenceSnapshot; snapshotJson: string }) => void,
+  ): { remove(): void };
+  onAccountRoomState(roomId: string, cb: (ev: { roomId: string; state: string }) => void): { remove(): void };
+  onAccountRoomError(roomId: string, cb: (ev: { roomId: string; message: string }) => void): { remove(): void };
   requestAccountPhoneAdmit?(options: {
     noiseKey: string;
     requestId: string;
@@ -102,9 +106,57 @@ export interface MobileAccountRoomBridge {
 }
 
 const MAX_SECURE_STORE_BYTES = 2048;
+/**
+ * Account metadata (the machine list) grows with the account. When it does not fit one item it is stored as
+ * <= 2048-byte parts in one of two slots, and the header in MOBILE_CLOUD_META_KEY names the slot that is complete:
+ * a write fills the other slot first and switches the header last, so an interrupted write leaves the previous
+ * version readable. Parts are never written in place.
+ */
+const META_PART_BYTES = 1800;
+const MAX_META_PARTS = 32;
+const META_SLOTS = [0, 1] as const;
+type MetaSlot = (typeof META_SLOTS)[number];
+const metaPartKey = (slot: MetaSlot, index: number) => `${MOBILE_CLOUD_META_KEY}.s${slot}.part${index}`;
+
+function utf8Bytes(value: string): number {
+  return new TextEncoder().encode(value).length;
+}
+
+/** Splits on code point boundaries so every part stays valid UTF-8 within `maxBytes`. */
+function splitUtf8(value: string, maxBytes: number): string[] {
+  const parts: string[] = [];
+  let current = "";
+  let currentBytes = 0;
+  for (const ch of value) {
+    const chBytes = utf8Bytes(ch);
+    if (currentBytes + chBytes > maxBytes) {
+      parts.push(current);
+      current = "";
+      currentBytes = 0;
+    }
+    current += ch;
+    currentBytes += chBytes;
+  }
+  if (current) parts.push(current);
+  return parts;
+}
+
+/** The chunked-metadata header, or null for a single-item (legacy) value or anything else. */
+function parseMetaHeader(raw: string | null): { readonly slot: MetaSlot; readonly parts: number } | null {
+  if (!raw) return null;
+  try {
+    const header = JSON.parse(raw) as { v?: unknown; slot?: unknown; parts?: unknown };
+    if (header.v !== 2 || (header.slot !== 0 && header.slot !== 1)) return null;
+    if (typeof header.parts !== "number" || !Number.isInteger(header.parts)) return null;
+    if (header.parts < 1 || header.parts > MAX_META_PARTS) return null;
+    return { slot: header.slot, parts: header.parts };
+  } catch {
+    return null;
+  }
+}
 
 function assertWithinSecureStoreCap(key: string, value: string): void {
-  const bytes = new TextEncoder().encode(value).length;
+  const bytes = utf8Bytes(value);
   if (bytes > MAX_SECURE_STORE_BYTES) {
     throw new Error(`SecureStore value for ${key} exceeds ${MAX_SECURE_STORE_BYTES} bytes`);
   }
@@ -144,8 +196,11 @@ export function mergePresenceIntoMachines(
 export function createMobileCloudSessionController(deps?: {
   readonly store?: SecureKeyValueStore;
   readonly loadPenBridge?: () => Promise<MobileAccountRoomBridge>;
+  /** Forgets the Pen machines stored with the account's phone key; the app singleton wires PenMachines. */
+  readonly pruneAccountMachines?: (phoneKeyRef: string) => Promise<unknown>;
 }) {
   const store = deps?.store ?? defaultSecureStore;
+  const pruneAccountMachines = deps?.pruneAccountMachines;
   const loadBridge =
     deps?.loadPenBridge ??
     (async () => (await import("@goat/mobile-pen-native")) as unknown as MobileAccountRoomBridge);
@@ -332,11 +387,91 @@ export function createMobileCloudSessionController(deps?: {
     return { noiseKey, noisePub, signPub };
   };
 
-  const persistAccountMeta = async (meta: MobileCloudAccountMeta): Promise<void> => {
-    const encoded = JSON.stringify(meta);
-    assertWithinSecureStoreCap(MOBILE_CLOUD_META_KEY, encoded);
-    await store.setItemAsync(MOBILE_CLOUD_META_KEY, encoded);
+  // Every metadata write, read of parts and delete runs one at a time, so writers, restore and sign-out never
+  // interleave. `metaOwnerGen` is the session that wrote the stored metadata last: a rollback after sign-out deletes
+  // only metadata its own session wrote, never a newer session's.
+  let metaQueue: Promise<unknown> = Promise.resolve();
+  let metaOwnerGen: number | null = null;
+  const withMetaLock = <T>(operation: () => Promise<T>): Promise<T> => {
+    const run = metaQueue.then(operation, operation);
+    metaQueue = run.catch(() => undefined);
+    return run;
   };
+
+  /** Writes metadata for session `gen`; false when that session already ended (nothing is written). */
+  const persistAccountMeta = (meta: MobileCloudAccountMeta, gen: number): Promise<boolean> =>
+    withMetaLock(async () => {
+      if (gen !== sessionGen) return false;
+      const encoded = JSON.stringify(meta);
+      const previous = parseMetaHeader(await store.getItemAsync(MOBILE_CLOUD_META_KEY));
+      let slot: MetaSlot | null = null;
+      if (utf8Bytes(encoded) <= MAX_SECURE_STORE_BYTES) {
+        await store.setItemAsync(MOBILE_CLOUD_META_KEY, encoded);
+      } else {
+        const parts = splitUtf8(encoded, META_PART_BYTES);
+        if (parts.length > MAX_META_PARTS) {
+          throw new Error("Account machine list is too large to store on this phone.");
+        }
+        slot = previous?.slot === 0 ? 1 : 0;
+        for (const [index, part] of parts.entries()) {
+          assertWithinSecureStoreCap(metaPartKey(slot, index), part);
+          await store.setItemAsync(metaPartKey(slot, index), part);
+        }
+        await store.setItemAsync(MOBILE_CLOUD_META_KEY, JSON.stringify({ v: 2, slot, parts: parts.length }));
+      }
+      metaOwnerGen = gen;
+      // Retire the slot the old header named. A failure leaves unreferenced parts that sign-out wipes.
+      if (previous && previous.slot !== slot) {
+        for (let index = 0; index < previous.parts; index++) {
+          await store.deleteItemAsync(metaPartKey(previous.slot, index)).catch(() => undefined);
+        }
+      }
+      return true;
+    });
+
+  /** A Keychain/Keystore read failed: the stored metadata may be intact and must not be treated as damaged. */
+  class MetaReadError extends Error {}
+  const readMetaItem = async (key: string): Promise<string | null> => {
+    try {
+      return await store.getItemAsync(key);
+    } catch {
+      throw new MetaReadError("Could not read account data on this phone. Try again.");
+    }
+  };
+
+  /** Joins the parts of a chunked value; re-reads the header under the lock so a concurrent write cannot swap slots. */
+  const readChunkedAccountMeta = (): Promise<string | null> =>
+    withMetaLock(async () => {
+      const raw = await readMetaItem(MOBILE_CLOUD_META_KEY);
+      const header = parseMetaHeader(raw);
+      if (!header) return raw;
+      let joined = "";
+      for (let index = 0; index < header.parts; index++) {
+        const part = await readMetaItem(metaPartKey(header.slot, index));
+        if (part === null) throw new Error("Account metadata is incomplete.");
+        joined += part;
+      }
+      return joined;
+    });
+
+  /** Deletes the header and every part of both slots; attempts all of them and throws the first failure. */
+  const wipeAccountMetaUnlocked = async (): Promise<void> => {
+    const keys = [MOBILE_CLOUD_META_KEY];
+    for (const slot of META_SLOTS) for (let index = 0; index < MAX_META_PARTS; index++) keys.push(metaPartKey(slot, index));
+    const results = await Promise.allSettled(keys.map((key) => store.deleteItemAsync(key)));
+    metaOwnerGen = null;
+    const failed = results.find((result) => result.status === "rejected");
+    if (failed) throw failed.reason;
+  };
+
+  /** Sign-out: wipes all metadata whoever wrote it. */
+  const wipeAccountMeta = (): Promise<void> => withMetaLock(wipeAccountMetaUnlocked);
+
+  /** Rollback for session `gen` after it ended mid-write: wipes only metadata that session wrote last. */
+  const rollbackAccountMeta = (gen: number): Promise<void> =>
+    withMetaLock(async () => {
+      if (metaOwnerGen === gen) await wipeAccountMetaUnlocked();
+    });
 
   const startAccountRoomIfProvisioned = async (): Promise<void> => {
     const myGen = sessionGen;
@@ -384,7 +519,7 @@ export function createMobileCloudSessionController(deps?: {
     activeRoomId = roomId;
 
     roomSubs.push(
-      bridge.onAccountRoomPresence((ev) => {
+      bridge.onAccountRoomPresence(roomId, (ev) => {
         if (myGen !== sessionGen || ev.roomId !== activeRoomId || !snapshot.account) return;
         let parsed = ev.snapshot;
         if (!parsed && ev.snapshotJson) {
@@ -401,7 +536,7 @@ export function createMobileCloudSessionController(deps?: {
           account: { ...snapshot.account, machines: merged },
         });
       }),
-      bridge.onAccountRoomState((ev) => {
+      bridge.onAccountRoomState(roomId, (ev) => {
         if (myGen !== sessionGen || ev.roomId !== activeRoomId) return;
         const normalized =
           ev.state === "connected"
@@ -413,7 +548,7 @@ export function createMobileCloudSessionController(deps?: {
                 : "disconnected";
         emit({ ...snapshot, roomState: normalized });
       }),
-      bridge.onAccountRoomError((ev) => {
+      bridge.onAccountRoomError(roomId, (ev) => {
         if (myGen !== sessionGen || ev.roomId !== activeRoomId) return;
         emit({
           ...snapshot,
@@ -447,7 +582,11 @@ export function createMobileCloudSessionController(deps?: {
       return snapshot;
     }
     try {
-      const meta = JSON.parse(rawMeta) as MobileCloudAccountMeta;
+      // A single-item value is complete as read; a header is followed under the lock.
+      const metaJson = parseMetaHeader(rawMeta) ? await readChunkedAccountMeta() : rawMeta;
+      if (myGen !== sessionGen) return snapshot;
+      if (metaJson === null) throw new Error("Account metadata is missing.");
+      const meta = JSON.parse(metaJson) as MobileCloudAccountMeta;
       if (myGen !== sessionGen) return snapshot;
       emit({
         status: "signed_in",
@@ -458,10 +597,16 @@ export function createMobileCloudSessionController(deps?: {
       });
       void startAccountRoomIfProvisioned().catch(() => undefined);
       return snapshot;
-    } catch {
-      if (myGen === sessionGen) {
-        await store.deleteItemAsync(MOBILE_CLOUD_META_KEY);
+    } catch (err: unknown) {
+      if (err instanceof MetaReadError) {
+        // Storage was unavailable: keep everything and let the next restore try again.
+        if (myGen === sessionGen) emit({ ...snapshot, error: err.message });
+        return snapshot;
       }
+      // Damaged metadata is removed only while this session is current and before anyone else wrote it.
+      await withMetaLock(async () => {
+        if (myGen === sessionGen && metaOwnerGen === null) await wipeAccountMetaUnlocked();
+      }).catch(() => undefined);
       return snapshot;
     }
   };
@@ -491,10 +636,9 @@ export function createMobileCloudSessionController(deps?: {
       ...(relayUrl ? { relayUrl } : {}),
       machines,
     };
-    if (myGen !== sessionGen) return;
-    await persistAccountMeta(meta);
+    if (!(await persistAccountMeta(meta, myGen))) return;
     if (myGen !== sessionGen) {
-      await store.deleteItemAsync(MOBILE_CLOUD_META_KEY).catch(() => undefined);
+      await rollbackAccountMeta(myGen).catch(() => undefined);
       return;
     }
     if (input.entitlement) {
@@ -532,9 +676,9 @@ export function createMobileCloudSessionController(deps?: {
     }
     if (params.relayUrl && snapshot.account) {
       const updated: MobileCloudAccountMeta = { ...snapshot.account, relayUrl: params.relayUrl };
-      await persistAccountMeta(updated);
+      if (!(await persistAccountMeta(updated, myGen))) return;
       if (myGen !== sessionGen) {
-        await store.deleteItemAsync(MOBILE_CLOUD_META_KEY).catch(() => undefined);
+        await rollbackAccountMeta(myGen).catch(() => undefined);
         return;
       }
       emit({ ...snapshot, account: updated });
@@ -600,9 +744,9 @@ export function createMobileCloudSessionController(deps?: {
       m.nodeId === nodeId ? { ...m, online: false, revokedAt: nowMs } : m,
     );
     const nextMeta: MobileCloudAccountMeta = { ...snapshot.account, machines };
-    await persistAccountMeta(nextMeta);
+    if (!(await persistAccountMeta(nextMeta, myGen))) return;
     if (myGen !== sessionGen) {
-      await store.deleteItemAsync(MOBILE_CLOUD_META_KEY).catch(() => undefined);
+      await rollbackAccountMeta(myGen).catch(() => undefined);
       return;
     }
     emit({
@@ -669,18 +813,32 @@ export function createMobileCloudSessionController(deps?: {
     // Synchronously fence any in-flight subscribeAccountRoom() BEFORE any await!
     sessionGen += 1;
     const stopErr = await stopAccountRoom();
-    await Promise.all([
-      store.deleteItemAsync(MOBILE_CLOUD_META_KEY),
+    // Every item is attempted; a failure is reported instead of leaving the rest behind.
+    const wiped = await Promise.allSettled([
+      wipeAccountMeta(),
       store.deleteItemAsync(MOBILE_CLOUD_NOISE_KEY),
       store.deleteItemAsync(MOBILE_CLOUD_ROOM_KEY),
       store.deleteItemAsync(MOBILE_CLOUD_ENTITLEMENT_KEY),
     ]);
+    const wipeErr = wiped.some((result) => result.status === "rejected")
+      ? "Some account data could not be erased from this phone. Sign in and sign out again to retry."
+      : null;
+    // The account key is gone, so machines stored with it could never connect again; forget them.
+    let pruneErr: string | null = null;
+    if (pruneAccountMachines) {
+      try {
+        await pruneAccountMachines(MOBILE_CLOUD_NOISE_KEY);
+      } catch (err: unknown) {
+        pruneErr = sanitizeMobileAuthError(err, "Could not remove this account's machines from the phone.");
+      }
+    }
     emit({
       status: "signed_out",
       account: null,
       roomState: "disconnected",
       pendingApproval: null,
-      error: stopErr,
+      // Every failure is shown: a room that did not stop must not hide account data left on the phone.
+      error: [stopErr, wipeErr, pruneErr].filter((message): message is string => message !== null).join(" ") || null,
     });
   };
 
@@ -716,4 +874,10 @@ export function createMobileCloudSessionController(deps?: {
   };
 }
 
-export const mobileCloudSession = createMobileCloudSessionController();
+export const mobileCloudSession = createMobileCloudSessionController({
+  pruneAccountMachines: async (phoneKeyRef) => {
+    const { getMobilePenMachines } = await import("../../connection/penPairingPlatform");
+    const machines = await getMobilePenMachines();
+    return machines.removeAccountApprovedMachines(phoneKeyRef);
+  },
+});

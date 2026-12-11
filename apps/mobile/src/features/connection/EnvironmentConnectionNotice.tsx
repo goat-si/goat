@@ -2,13 +2,20 @@ import {
   type EnvironmentConnectionPhase,
   type EnvironmentConnectionPresentation,
 } from "@goat2/client-runtime/connection";
+import { useSyncExternalStore } from "react";
 import { View } from "react-native";
 
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
+import { mobileOneHopDemand } from "../../connection/one-hop-demand-instance";
 import { useSafeGT, type SafeGTFn } from "../../i18n/safeGT";
+import { useWorkspaceState } from "../../state/workspace";
+import {
+  hubFailoverStatusPresentation,
+  standbyHubRecoveryDetail,
+} from "../home/workspace-connection-status";
 import { ConnectionTraceId } from "./ConnectionTraceId";
 
 function noticeTitle(
@@ -67,6 +74,17 @@ function noticeDetail(
   }
 }
 
+/** The standby serving this phone while the preferred Hub is away, once it is connected. */
+function useStandbyHub() {
+  const hubFailover = useSyncExternalStore(
+    mobileOneHopDemand.subscribe,
+    mobileOneHopDemand.hubFailover,
+    mobileOneHopDemand.hubFailover,
+  );
+  const { environments } = useWorkspaceState();
+  return hubFailoverStatusPresentation(hubFailover, environments)?.failover ?? null;
+}
+
 export function EnvironmentConnectionNotice(props: {
   readonly environmentLabel: string;
   readonly connection: EnvironmentConnectionPresentation;
@@ -74,6 +92,12 @@ export function EnvironmentConnectionNotice(props: {
   readonly onRetry: () => void;
 }) {
   const gt = useSafeGT();
+  const servingStandby = useStandbyHub();
+  const phase = props.connection.phase;
+  // Offline and unsupported are about this phone or app, which no standby changes.
+  const standby =
+    phase === "offline" || phase === "unsupported" || phase === "connected" ? null : servingStandby;
+  const isOfflineHub = standby !== null && standby.offline === props.environmentLabel.trim();
   const isRetrying =
     props.connection.phase === "connecting" || props.connection.phase === "reconnecting";
   const isAlert =
@@ -103,11 +127,29 @@ export function EnvironmentConnectionNotice(props: {
           {noticeTitle(props.connection.phase, props.environmentLabel, gt)}
         </Text>
         <Text className="text-center text-sm leading-normal text-foreground-muted">
-          {noticeDetail(props.connection.phase, props.resourceName, props.connection.error, gt)}
+          {isOfflineHub && !props.connection.error
+            ? gt("The {resource} will load when {machine} is back.", {
+                resource: props.resourceName,
+                machine: props.environmentLabel,
+              })
+            : noticeDetail(props.connection.phase, props.resourceName, props.connection.error, gt)}
           {props.connection.traceId ? (
             <ConnectionTraceId traceId={props.connection.traceId} />
           ) : null}
         </Text>
+
+        {standby !== null ? (
+          <View className="items-center gap-0.5">
+            <Text className="text-center text-sm font-goat-medium text-foreground">
+              {gt("Connected through standby Hub {standby}", { standby: standby.via })}
+            </Text>
+            {!isOfflineHub && standby.offline !== null ? (
+              <Text className="text-center text-xs leading-snug text-foreground-muted">
+                {standbyHubRecoveryDetail(gt, standby.offline, standby.recovery)}
+              </Text>
+            ) : null}
+          </View>
+        ) : null}
 
         {props.connection.phase !== "offline" && props.connection.phase !== "unsupported" ? (
           <View className="mt-1">
