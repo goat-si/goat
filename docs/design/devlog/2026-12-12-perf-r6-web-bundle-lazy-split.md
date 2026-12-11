@@ -92,3 +92,44 @@ now arrives right after the first commit behind its skeleton.
 
 Light and Dark screenshots of `/?fake=1` before and after, at rest and with the command palette open, match visually
 with no page errors.
+
+Checks on the branch head (observed):
+- `src/test/entryIsolation.test.ts` (source graph) and the `goat2-entry-isolation` build plugin (real bundle) pass with
+  the new `ENTRY_FORBIDDEN_MODULES` entries: no deferred module is statically reachable from `main.tsx`.
+- `src/deferredSurface.test.tsx` adds three cases: the `pending` view holds the place with no empty frame; a failed
+  on-demand dialog raises one error toast whose Try again loads it and closes the toast; dismissing that toast cancels
+  the owner, and a later successful load replaces the failed view.
+- Tests that render a now-deferred surface synchronously await its preload/prefetch first (palette, first-run identity,
+  Add a machine, custom snooze); `PreviewSessionStack.test.tsx` mocks the hook at its new module. No assertion changed.
+- `pnpm -r typecheck`, `pnpm --dir apps/web build`, `pnpm check:ratchets`, `pnpm check:i18n` (9 languages, 0
+  missing) and `node scripts/check-discipline.ts origin/goat2 HEAD` (0 findings): PASS.
+- Web unit suite (`pnpm --dir apps/web test`) on `f5ad041b67`: 1,076 of 1,086 files and 7,467 tests pass. Of the 10
+  failing files, `src/remainingHexTokens.test.ts` (raw hex in `face/BotFaceV1.tsx`) and `src/paper/parts.test.ts` fail
+  the same way on `ed6cc456f9` with this branch stashed; the other 8 hit 5 s test timeouts on a memory-starved machine
+  and pass 55/55 when run alone with `--no-file-parallelism`.
+- Browser project, 20 files around the touched surfaces (palette, right panel, details, preview sessions, browser, bot
+  home, machine picker, composers, files, timeline): 11 failures on the branch and 11 on `ed6cc456f9`, in different
+  tests (timeouts under load). The six files whose failures were branch-only pass 52/52 when run with
+  `--no-file-parallelism`.
+- `e2e/lazy-production-audit.spec.ts` (`playwright.production.config.ts`, prototype build): 57 of 99 fail on
+  `ed6cc456f9` and 57 on the branch (stale selectors such as the Fleet rail button and Settings nav labels, plus
+  timing). On the palette subset (46 tests, 2 workers) the base fails 23 and the branch 19; `Settings / Storage: failed
+  route chunk can recover` fails on both every time. The spec's chunk gate now waits for the idle-preloaded palette body
+  before blocking new chunks, since the palette is part of the shell.
+- Independent review (Codex `gpt-6.1-terra`, reasoning effort high, round 1): 0 P0/P1, one P2 (a dismissed failure
+  toast could leave the dialog's owner open and a reopen would not retry). Fixed in `f5ad041b67`: the toast's close
+  cancels the owner, and `deferredSurface` shows the surface in a failed view once any later preload succeeds.
+- NOT RUN: Rust suites (no Rust files changed); Windows and Linux runs of the web suites; a packaged desktop app cold
+  start (the timings above are Chromium against the prototype build with the demo host); `check-web-flat.mjs` fails on
+  `forge/ForgeListViewSwitch.tsx`, which this branch does not touch.
+
+## Open Gaps
+1. The entry is still one ~10 MB chunk: the app shell (timeline, composer, sidebar, thread mode) is the first frame.
+   Next candidates, measured as rendered size each cut removes alone: `components/PersistentThreadTerminals.tsx`
+   (245 KiB, needs a drawer placeholder so restored terminals do not pop in), `preview-sessions/PreviewSessionStack.tsx`
+   (~180 KiB after this change; its session hooks must keep running), `components/chat/MarkdownMermaidCodeBlock.tsx`
+   (77 KiB, needs a same-height code block fallback) and the English catalog `i18n/translations/en.ts` (641 KiB,
+   first-frame text).
+2. `e2e/lazy-production-audit.spec.ts` is stale on `goat2` (57/99 failing before this branch); refresh its selectors
+   in its own slice.
+3. Two pre-existing unit failures (`remainingHexTokens`, `paper/parts`) belong to their owners.
