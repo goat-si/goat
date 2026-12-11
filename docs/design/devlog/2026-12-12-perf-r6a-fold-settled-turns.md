@@ -52,6 +52,10 @@ Web (`apps/web`):
 
 Mobile (`packages/client-runtime`) subscribes on its own path and does not opt in yet.
 
+Demo host (`apps/web/src/host/fake-host/fakeFold.ts`): a fresh `subscribe_thread` with `foldSettledTurns` folds the
+same item types the real host folds, so the browser demo and e2e show the real flow. Demo logs carry no checkpoint
+lines, so there a turn counts as settled at its own `run.finished`.
+
 ## Verification
 
 - RED on the base: 11 new client tests failed (subscribe frame, digest keep/reset, paged expansion, error retry, reconnect,
@@ -60,7 +64,11 @@ Mobile (`packages/client-runtime`) subscribes on its own path and does not opt i
 - GREEN: `pnpm --filter @goat2/client test` 205 files / 1977 tests passed; `turnFolds.test.ts` and `rowsFilter.test.ts`
   pass. The full web unit suite and gate results are in the PR body.
 
-NOT RUN: a live app pass against a real host with a long thread (the fake host does not fold); mobile, which does not opt in.
+- E2E (`apps/web/e2e/fold-settled-turns.spec.ts`, demo host, Light and Dark): every `subscribe_thread` sends
+  `foldSettledTurns: true`. The settled first turn keeps its "Worked for 4m 12s" row and no `read_page` goes out.
+  Opening the row sends `read_page` and draws the work ("Used 1 tool, changed 1 file, and ran 2 commands"). 2 passed.
+
+NOT RUN: a live app pass against a real host with a long thread; mobile, which does not opt in.
 
 ## Review
 

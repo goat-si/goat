@@ -13,6 +13,7 @@ import type { ServerProviderEntry } from "../../providers/wire.ts";
 import type { ClientFrame,CommandResult,CommandValue,HostFrame,LogLine } from "../wire.ts";
 import { isArtifactFrame,isClientSettingsFrame,TUI_HOLDS,type FakeCommandFrame,type RunFrame } from "./types.ts";
 import { demoTurnCheckpoints,encodedBytes,fakeFreshTail,redactFrame } from "./helpers.ts";
+import { fakeFoldSettledTurns } from "./fakeFold.ts";
 import { FakeHostForgeCommands } from "./commands-forge.ts";
 import { fakeScopedLedger, type FakeMachineLedger } from "./usageScope.ts";
 
@@ -98,11 +99,13 @@ export abstract class FakeHostDispatch extends FakeHostForgeCommands {
         const after = fresh ? 0 : frame.after?.seq ?? 0;
         const compact = frame.compactWindow === true;
         const replay = fresh ? fakeFreshTail(t.lines, Math.max(1, frame.maxTurns ?? (compact ? 3 : 10)), Math.min(REPLAY_MAX_BYTES, Math.max(4096, frame.maxBytes ?? (compact ? 128 * 1024 : REPLAY_MAX_BYTES))), compact) : t.lines.filter((line) => line.seq > after);
-        for (const l of replay) this.emit({ type: "thread_event", subId: frame.subId, threadId: frame.threadId, line: l, ...relayed } as HostFrame);
+        // As the real host (replay_fold.rs): a fresh replay asked to fold leaves out settled turns' work (fakeFold.ts).
+        const folded = fresh && frame.foldSettledTurns === true ? fakeFoldSettledTurns(replay) : null;
+        for (const l of folded?.lines ?? replay) this.emit({ type: "thread_event", subId: frame.subId, threadId: frame.threadId, line: l, ...relayed } as HostFrame);
         const inherited = frame.includeInherited && fresh
           ? replay[0]?.seq === 1 ? this.inheritedHistory(frame.threadId) : t.card.forkedFrom ? { status: "pending" as const, segments: [] } : undefined
           : undefined;
-        this.emit({ type: "thread_caught_up", subId: frame.subId, threadId: frame.threadId, cursor: { epoch: t.card.epoch, seq: last }, ...(inherited ? { inheritedHistory: inherited } : {}), ...relayed } as HostFrame);
+        this.emit({ type: "thread_caught_up", subId: frame.subId, threadId: frame.threadId, cursor: { epoch: t.card.epoch, seq: last }, ...(inherited ? { inheritedHistory: inherited } : {}), ...(folded && folded.foldedTurns.length > 0 ? { foldedTurns: folded.foldedTurns } : {}), ...relayed } as HostFrame);
         for (const [tabId, owner] of this.browserOwners.get(frame.threadId) ?? []) this.emit({ type: "browser_tab_owner", subId: frame.subId, threadId: frame.threadId, tabId, ...owner });
         this.emit({ type: "browser_tab_owners_caught_up", subId: frame.subId, threadId: frame.threadId, ownerEpoch: this.browserOwnerEpoch });
         for (const r of t.running ?? []) {
