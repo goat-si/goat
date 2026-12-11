@@ -1,11 +1,13 @@
 //! Authenticated WebSocket subscriptions for the UI.
 
+mod codec;
 mod conn_support;
 mod connection;
 use self::conn_support::*;
 mod frames;
 use self::frames::*;
 mod outgoing;
+mod transport_negotiation;
 use self::connection::connection;
 use self::outgoing::*;
 mod cards_answer;
@@ -551,6 +553,10 @@ pub use goat2_host_peer::overflow::OverflowTrigger;
 mod problem_report_http_tests;
 #[cfg(test)]
 mod tests;
+
+// Part 9 P9-1: SchemaBinary negotiation, the 1003 close and the S2 credit window on a real connection.
+#[cfg(test)]
+mod transport_tests;
 
 // Lane WC review R1: the storage cleanup feed never loses a run's end when the next run starts before
 // it woke, and sends the report a run made before that run's end.

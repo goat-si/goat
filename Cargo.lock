@@ -2479,6 +2479,7 @@ dependencies = [
  "goat2-host-testkit",
  "goat2-host-worktree",
  "goat2-mesh",
+ "goat2-mobile-transport",
  "goat2-thread-store",
  "libc",
  "reqwest",
@@ -2535,6 +2536,18 @@ dependencies = [
  "thiserror",
  "tokio",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "goat2-mobile-transport"
+version = "0.0.0"
+dependencies = [
+ "quinn",
+ "rustls",
+ "sha2 0.10.9",
+ "thiserror",
+ "tokio",
+ "zstd",
 ]
 
 [[package]]

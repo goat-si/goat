@@ -30,6 +30,7 @@ goat2-fleet = { path = "crates/goat2-fleet" }
 goat2-host = { path = "crates/goat2-host" }
 goat2-memory = { path = "crates/goat2-memory" }
 goat2-mesh = { path = "crates/goat2-mesh" }
+goat2-mobile-transport = { path = "crates/goat2-mobile-transport" }
 goat2-parity = { path = "crates/goat2-parity" }
 goat2-phone = { path = "crates/goat2-phone" }
 goat2-sandbox = { path = "crates/goat2-sandbox" }
