@@ -92,6 +92,7 @@ fn validate_theme_set_args(
     })
 }
 
+// discipline-allow: suppression-reason SurfaceResult is the handler error shape, as for the validators above
 #[allow(clippy::result_large_err)]
 fn validate_theme_fields(
     args: &AppearanceThemeSetInput,
