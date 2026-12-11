@@ -395,7 +395,8 @@ impl Host {
                     .to_owned(),
             );
         }
-        let app_diag = self.screen_app_diagnostic(&ThreadId::new("_host")).await;
+        // Never waits on the permission check read above: a check still running reads as pending.
+        let app_diag = self.screen_app_snapshot(&ThreadId::new("_host")).await;
         if perms.diagnostic_reason.is_none() && !app_diag.available && !app_diag.message.is_empty()
         {
             perms.diagnostic_reason = Some(app_diag.message);
@@ -407,6 +408,24 @@ impl Host {
     pub async fn screen_app_diagnostic(
         &self,
         thread: &ThreadId,
+    ) -> crate::screen::app_port::AppAvailabilityDiagnostic {
+        self.screen_app_availability(thread, false).await
+    }
+
+    /// Like [Self::screen_app_diagnostic], but never waits on a permission check that has not
+    /// answered (it reads as pending): the entry beside a finished `screen.run` cell and in the
+    /// Settings answer ([crate::screen::app_port::AppEngine::availability_snapshot]).
+    pub async fn screen_app_snapshot(
+        &self,
+        thread: &ThreadId,
+    ) -> crate::screen::app_port::AppAvailabilityDiagnostic {
+        self.screen_app_availability(thread, true).await
+    }
+
+    async fn screen_app_availability(
+        &self,
+        thread: &ThreadId,
+        snapshot: bool,
     ) -> crate::screen::app_port::AppAvailabilityDiagnostic {
         let settings = self.inner.settings.get();
         if !settings.computer_use_enabled {
@@ -443,7 +462,11 @@ impl Host {
                 ),
             };
         };
-        engine.availability_diagnostic(thread).await
+        if snapshot {
+            engine.availability_snapshot(thread).await
+        } else {
+            engine.availability_diagnostic(thread).await
+        }
     }
 }
 

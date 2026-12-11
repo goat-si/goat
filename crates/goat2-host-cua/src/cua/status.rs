@@ -147,6 +147,10 @@ pub async fn read(launch: Option<DriverLaunch>) -> ComputerUsePermissions {
 /// How long a caller waits for the permission check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProbeWait {
+    /// Not at all: takes an answer already there (a late result), else starts or joins the
+    /// check and answers that it is still running ([Probe::Pending]). The availability beside a
+    /// finished `screen.run` cell and in Settings.
+    Peek,
     /// Up to [PROBE_SOFT_DEADLINE], then answer that the check is still running (Settings).
     Soft,
     /// Until the check answers or reaches its hard deadline (computer use readiness).
@@ -221,6 +225,7 @@ pub async fn read_waiting(
             let slot = launch_slot(&launch);
             let through_helper = launch.helper.is_some();
             let waited = match wait {
+                ProbeWait::Peek => Duration::ZERO,
                 ProbeWait::Soft => PROBE_DEADLINES.soft,
                 ProbeWait::Full => PROBE_DEADLINES.hard,
             };

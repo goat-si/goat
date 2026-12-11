@@ -458,7 +458,9 @@ impl McpSurface {
         if self.options().app_engine.is_some() && off.app {
             availability.push(skill_disabled_availability("app", "computer-use"));
         } else if self.options().app_engine.is_some() {
-            let app_diag = self.screen_app_diagnostic(&caller.thread_id).await;
+            // The cell has finished: report availability without waiting on a permission check
+            // that has not answered (it reads as pending, never as granted).
+            let app_diag = self.screen_app_snapshot(&caller.thread_id).await;
             let mut app_availability = json!({"kind": "app", "available": app_diag.available});
             if !app_diag.available {
                 use crate::screen::app_port::AppAvailabilityReason as R;
