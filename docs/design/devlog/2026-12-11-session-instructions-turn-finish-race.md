@@ -44,6 +44,9 @@ On `c4e5e4102863`:
 - `node scripts/check-ratchets.ts`: exit 0.
 - `node scripts/check-discipline.ts`: 0 findings.
 
+Review round 1 (Codex gpt-6.1-terra, high): PASS, no P0/P1. Its P3 (the comment named all engines;
+Pi can start a new call from a late steer) was fixed in fcb86129ea. Suite rerun after it: 8 passed.
+
 NOT RUN: the full goat2-host integration suite, the cross-platform full CI.
 
 ## Open Gaps
