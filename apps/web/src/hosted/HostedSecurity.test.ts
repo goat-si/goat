@@ -458,6 +458,27 @@ describe("Wave 9 P2-3: #fragment validation & disabling ?fake= on hosted origins
     });
   });
 
+  it("reads #node=&pair= before scrubbing a live Location whose hash replaceState clears (deep-link pairing)", () => {
+    // window.location is live: after history.replaceState the same object reports hash "".
+    const loc = {
+      pathname: "/workspace",
+      search: "",
+      hash: `#node=${VALID_NODE_ID}&pair=sec_live_123&relay=https%3A%2F%2F158-180-76-7.sslip.io`,
+    };
+    const replaceState = vi.fn((_data: unknown, _unused: string, url?: string | URL | null) => {
+      loc.hash = "";
+      expect(url).toBe("/workspace");
+    });
+    expect(extractAndStripPairingFragment(loc, { replaceState })).toEqual({
+      nodeId: VALID_NODE_ID,
+      secret: "sec_live_123",
+      relayUrl: "https://158-180-76-7.sslip.io",
+    });
+    expect(replaceState).toHaveBeenCalledTimes(1);
+    expect(loc.hash).toBe("");
+    expect(consumePendingPairingFragment()?.secret).toBe("sec_live_123");
+  });
+
   it("ignores all ?fake= scene overrides when isHostedBrowserOrigin() is true while preserving local dev", async () => {
     const appSource = fs.readFileSync(appTsxPath, "utf8");
     expect(appSource).toContain("applyHostedOriginSceneGate");
