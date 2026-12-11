@@ -10404,6 +10404,10 @@
           "description": "`true`: request a compact mobile tail (default [crate::limits::COMPACT_REPLAY_MAX_TURNS]\nturns and [crate::limits::COMPACT_REPLAY_MAX_BYTES] raw bytes, including the latest\nturn; always admits at least one line so cursors never deadlock). Absent-only (null is\ninvalid).",
           "type": "boolean"
         },
+        "foldSettledTurns": {
+          "description": "`true`: a fresh or reset replay folds settled turns other than the latest: each such\nturn's reasoning, tool calls, tool output and commentary lines stay out of the replay\nand `thread_caught_up.foldedTurns` says which range each turn omitted\n([crate::FoldedTurnDigest]; `read_page` expands it). Absent or `false`: every line, as\nbefore. A host older than this ignores it and sends every line with no digests, so a\nclient treats a missing `foldedTurns` as \"nothing folded\". Absent-only (null is invalid).",
+          "type": "boolean"
+        },
         "includeInherited": {
           "type": "boolean"
         },

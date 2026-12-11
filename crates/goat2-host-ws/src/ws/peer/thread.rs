@@ -130,7 +130,7 @@ pub(super) async fn thread_peer_connection(
                         send(sub_tx, serde_json::json!({"type": "thread_child_machines", "subId": sub_id, "threadId": thread_id, "machines": machines}));
                     }
                     Message::Text(text) => match serde_json::from_str::<ClientFrame>(&text) {
-                        Ok(ClientFrame::SubscribeThread { sub_id, thread_id, machine: None, after, compact_window, max_turns, max_bytes, accept_batches, include_inherited }) => {
+                        Ok(ClientFrame::SubscribeThread { sub_id, thread_id, machine: None, after, compact_window, max_turns, max_bytes, accept_batches, include_inherited, fold_settled_turns }) => {
                             if !subs.contains_key(&sub_id) && subs.len() >= MAX_PEER_SUBSCRIPTIONS {
                                 error(&tx, Some(sub_id), None, "bad_frame", "too many thread subscriptions on this stream");
                                 continue;
@@ -142,7 +142,7 @@ pub(super) async fn thread_peer_connection(
                             let live = sub_tx.live.clone();
                             let id = sub_id.clone();
                             let (resync_tx, resync_rx) = mpsc::unbounded_channel();
-                            let budget = crate::ws::TailBudget::from_subscribe(compact_window, max_turns, max_bytes);
+                            let budget = crate::ws::TailBudget::from_subscribe(compact_window, max_turns, max_bytes).with_fold_settled(fold_settled_turns);
                             let coalesce = crate::ws::Coalesce { every: app.options.coalesce, bytes: app.options.coalesce_bytes };
                             let handle = tokio::spawn(async move {
                                 crate::ws::thread(host, sub_tx, id, thread_id, after, budget, accept_batches == Some(true), include_inherited == Some(true), resync_rx, coalesce, false).await

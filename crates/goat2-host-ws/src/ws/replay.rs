@@ -14,6 +14,8 @@ pub(super) struct Replay {
     /// and older pending requests.
     pub(super) snapshot_card: Option<Box<goat2_contracts::ThreadCard>>,
     pub(super) snapshot_fold: Option<Box<goat2_contracts::Fold>>,
+    /// Settled turns a fresh replay folded ([TailBudget::fold_settled]); empty otherwise.
+    pub(super) folded: Vec<goat2_contracts::FoldedTurnDigest>,
 }
 
 pub(super) fn local_page(
@@ -237,6 +239,9 @@ pub(super) struct TailBudget {
     pub(super) compact: bool,
     pub(super) max_turns: usize,
     pub(super) max_bytes: usize,
+    /// `subscribe_thread.foldSettledTurns`: a fresh or reset replay folds the settled turns before
+    /// the latest ([fold_settled_turns]). A cursor resume never folds.
+    pub(super) fold_settled: bool,
 }
 
 impl Default for TailBudget {
@@ -245,6 +250,7 @@ impl Default for TailBudget {
             compact: false,
             max_turns: FRESH_TURNS,
             max_bytes: FRESH_MAX_BYTES,
+            fold_settled: false,
         }
     }
 }
@@ -274,6 +280,15 @@ impl TailBudget {
             max_bytes: max_bytes
                 .map(|v| (v as usize).clamp(MIN_REQUESTED_BYTES, limits::REPLAY_MAX_BYTES))
                 .unwrap_or(default_bytes),
+            fold_settled: false,
+        }
+    }
+
+    /// Turns settled-turn folding on when the subscription asked for it (`Some(true)` only).
+    pub(super) fn with_fold_settled(self, fold_settled_turns: Option<bool>) -> Self {
+        Self {
+            fold_settled: fold_settled_turns == Some(true),
+            ..self
         }
     }
 }
@@ -552,6 +567,7 @@ pub(super) fn replay_once(
                     native,
                     snapshot_card: None,
                     snapshot_fold: None,
+                    folded: Vec::new(),
                 });
             }
         }
@@ -586,6 +602,12 @@ pub(super) fn replay_once(
         };
         (None, None, native)
     };
+    // Folding runs after the native agents and the base line were read from the whole tail.
+    let (lines, folded) = if budget.fold_settled {
+        fold_settled_turns(lines)
+    } else {
+        (lines, Vec::new())
+    };
     Ok(Replay {
         epoch,
         lines,
@@ -594,6 +616,7 @@ pub(super) fn replay_once(
         native,
         snapshot_card,
         snapshot_fold,
+        folded,
     })
 }
 // discipline-allow: suppression-reason moved unchanged from ws/mod.rs (PART_HOT W3 slice 4); the arguments are the feed inputs.
@@ -763,6 +786,7 @@ pub(super) async fn do_replay(
             replay_rule: REPLAY_RULE,
             card,
             fold: replay.snapshot_fold,
+            folded_turns: replay.folded,
         },
     );
     Some(cursor)

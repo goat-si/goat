@@ -1,0 +1,86 @@
+//! The read routes `start` layers with `goat2_host_ws::http_wire::snapshot` (Perf-R3): a fleet
+//! read gets a weak `ETag` and `304`, and a `Cache-Control: no-store` answer (code cell scripts)
+//! leaves untouched, with no encoding, no validator and no `304`.
+
+use super::test_support::{fake_cfg, private_tempdir};
+use super::*;
+
+#[tokio::test]
+async fn fleet_reads_get_validators_and_no_store_scripts_pass_through() {
+    let dir = private_tempdir();
+    let running = start(fake_cfg(dir.path(), 0)).await.unwrap();
+    let base = format!("http://127.0.0.1:{}", running.ready.port);
+    let bearer = format!("Bearer {}", running.ui_token);
+    let client = reqwest::Client::new();
+
+    let first = client
+        .get(format!("{base}/api/fleet/drain-state"))
+        .header("Authorization", &bearer)
+        .header("Accept-Encoding", "zstd")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(first.status(), reqwest::StatusCode::OK);
+    let etag = first
+        .headers()
+        .get("etag")
+        .expect("fleet read ETag")
+        .clone();
+    assert!(etag.to_str().unwrap().starts_with("W/\""), "{etag:?}");
+    assert!(
+        first
+            .headers()
+            .get_all("vary")
+            .iter()
+            .any(|v| v.to_str().unwrap().contains("Accept-Encoding")),
+        "Vary: Accept-Encoding"
+    );
+    let body = first.bytes().await.unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert!(json.get("drainStates").is_some(), "{json}");
+
+    let again = client
+        .get(format!("{base}/api/fleet/drain-state"))
+        .header("Authorization", &bearer)
+        .header("If-None-Match", etag.clone())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(again.status(), reqwest::StatusCode::NOT_MODIFIED);
+    assert!(again.bytes().await.unwrap().is_empty());
+
+    // A refused read is not buffered or tagged.
+    let refused = client
+        .get(format!("{base}/api/fleet/drain-state"))
+        .header("If-None-Match", etag)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(refused.status(), reqwest::StatusCode::UNAUTHORIZED);
+    assert!(refused.headers().get("etag").is_none());
+
+    // Code cell scripts answer `no-store`: never compressed, tagged or answered with 304.
+    let script = "const step = 'redacted';\n".repeat(200);
+    let blob = running
+        .host
+        .ephemeral_script_store()
+        .insert("t_wire", "req_wire", script.clone());
+    let url = format!("{base}/api/threads/t_wire/code-cell-scripts/{blob}");
+    for validator in [None, Some("*")] {
+        let mut req = client
+            .get(&url)
+            .header("Authorization", &bearer)
+            .header("Accept-Encoding", "zstd");
+        if let Some(value) = validator {
+            req = req.header("If-None-Match", value);
+        }
+        let res = req.send().await.unwrap();
+        assert_eq!(res.status(), reqwest::StatusCode::OK);
+        assert_eq!(res.headers().get("cache-control").unwrap(), "no-store");
+        assert!(res.headers().get("content-encoding").is_none());
+        assert!(res.headers().get("etag").is_none());
+        let json: serde_json::Value = res.json().await.unwrap();
+        assert_eq!(json["script"], script.as_str());
+    }
+    running.shutdown().await;
+}
