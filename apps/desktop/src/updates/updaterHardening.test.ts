@@ -809,6 +809,35 @@ describe("Updater Hardening Audit — P0/P1 Regression Suite", () => {
     assert.match(notified, /GOAT 2 could not reopen/u, "exhausted fallbacks must show user-visible recovery notice");
     assert.match(await readFile(exhaustedLog, "utf8"), /relaunch AppImage extract-and-run failed/u);
 
+    // Case 3b: When notify-send is present but exits non-zero (e.g. D-Bus unavailable), helper falls through to zenity.
+    const binDir2 = join(root, "bin-zenity");
+    await mkdir(binDir2, { recursive: true });
+    const zenityOut = join(root, "zenity-out.txt");
+    await writeFile(join(binDir2, "notify-send"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    await writeFile(
+      join(binDir2, "zenity"),
+      `#!/bin/sh\nprintf '%s\\n' "$@" > "${zenityOut}.tmp" && mv "${zenityOut}.tmp" "${zenityOut}"\n`,
+      { mode: 0o755 },
+    );
+    await performForceQuitAndRelaunch({
+      platform: "linux",
+      isPackaged: true,
+      execPath: join(root, "missing-fallback-bin"),
+      processId: 99999999,
+      env: { APPIMAGE: brokenAppImage, PATH: `${binDir2}:/usr/bin:/bin` },
+      relaunchLogPath: join(root, "exhausted-zenity.log"),
+      relaunchApp: () => undefined,
+      exitApp: () => undefined,
+    });
+    let zenityRecorded = "";
+    for (let i = 0; i < 400; i += 1) {
+      zenityRecorded = await readFile(zenityOut, "utf8").catch(() => "");
+      if (zenityRecorded.length > 0) break;
+      // discipline-allow: test-fixed-sleep bounded poll waiting for detached helper zenity fallback
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    assert.match(zenityRecorded, /GOAT 2 could not reopen/u, "zenity fallback must fire when notify-send exits non-zero");
+
     // Case 4: macOS open exhausted fallbacks reveal target via `open -R` and show osascript alert.
     const macBinDir = join(root, "mac-bin");
     await mkdir(macBinDir, { recursive: true });
