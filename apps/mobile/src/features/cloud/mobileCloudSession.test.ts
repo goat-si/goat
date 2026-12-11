@@ -541,3 +541,68 @@ describe("mobileCloudSession chunked metadata durability", () => {
     expect(relaunched.getSnapshot().account?.accountId).toBe("acct_new");
   });
 });
+
+describe("mobileCloudSession storage failures during restore and sign-out", () => {
+  const NOISE_PUB = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+  const members = Array.from({ length: 12 }, (_, i) => ({
+    nodeId: "node_io_abcdefghijklmnop" + String(i).padStart(4, "0"),
+    name: "Machine io " + i + " in the studio",
+    noisePub: NOISE_PUB,
+    relays: ["https://relay.trygoat.ai", "https://158-180-76-7.sslip.io"],
+  }));
+
+  it("keeps a large account when one part cannot be read for a moment, and restores it on the next try", async () => {
+    const store = makeMemoryStore();
+    const fake = makeFakeBridge();
+    const first = createMobileCloudSessionController({ store, loadPenBridge: async () => fake.bridge });
+    await first.applySignedInPayload({ accountId: "acct_io", email: "io@trygoat.ai", provider: "google", members });
+    const stored = new Map(store.map);
+
+    let failOnce = true;
+    const get = store.getItemAsync;
+    store.getItemAsync = async (k) => {
+      if (failOnce && k.includes(".part1")) {
+        failOnce = false;
+        throw new Error("keychain locked");
+      }
+      return get(k);
+    };
+    const relaunched = createMobileCloudSessionController({ store, loadPenBridge: async () => fake.bridge });
+    await relaunched.restore();
+    expect(relaunched.getSnapshot().status).toBe("signed_out");
+    expect(relaunched.getSnapshot().error).toMatch(/Could not read account data/);
+    expect(store.map).toEqual(stored);
+
+    await relaunched.restore();
+    expect(relaunched.getSnapshot().status).toBe("signed_in");
+    expect(relaunched.getSnapshot().account?.machines).toHaveLength(12);
+  });
+
+  it("reports a failed secret wipe even when the Account Room also failed to stop", async () => {
+    const store = makeMemoryStore();
+    const fake = makeFakeBridge();
+    fake.bridge.stopAccountRoom = async () => {
+      throw new Error("native stop error");
+    };
+    const ctrl = createMobileCloudSessionController({ store, loadPenBridge: async () => fake.bridge });
+    await ctrl.applySignedInPayload({
+      accountId: "acct_both",
+      email: "both@trygoat.ai",
+      provider: "google",
+      members: [{ nodeId: "node_mac_1", name: "Mac Studio", noisePub: NOISE_PUB, relays: ["https://relay.trygoat.ai"] }],
+    });
+    await ctrl.ensurePhoneIdentity();
+    await ctrl.provisionAccountRoomKey({ roomKey: "EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE", relayUrl: "https://relay.trygoat.ai" });
+    const del = store.deleteItemAsync;
+    store.deleteItemAsync = async (k) => {
+      if (k === MOBILE_CLOUD_ROOM_KEY) throw new Error("keychain busy");
+      await del(k);
+    };
+
+    await ctrl.signOut();
+
+    const error = ctrl.getSnapshot().error ?? "";
+    expect(error).toContain("native stop error");
+    expect(error).toMatch(/could not be erased/);
+  });
+});
