@@ -593,111 +593,227 @@ const __readRegExpFlags = (re) => {
   }
   return flags;
 };
-const __isSafeRegexSource = (source) => {
-  if (typeof source !== 'string' || source.length === 0 || source.length > 256) return false;
-  let inClass = false;
-  let lastQuantified = false;
-  let lastGroupHadComplexity = false;
-  let prevWasAtom = false;
-  const groupStack = [];
-  for (let i = 0; i < source.length; i += 1) {
-    const ch = source[i];
-    if (ch === '\\') {
-      if (i + 1 >= source.length) return false;
-      const next = source[i + 1];
-      if (!inClass && ((next >= '1' && next <= '9') || next === 'k')) return false;
-      i += 1;
-      prevWasAtom = true;
-      lastQuantified = false;
-      lastGroupHadComplexity = false;
-      continue;
+const __compileLinearRegex = (pat, flags) => {
+  if (typeof pat !== 'string' || pat.length === 0 || pat.length > 256 || !/^[imsu]*$/.test(flags)) return null;
+  try { new RegExp(pat, flags); } catch { return null; }
+  let pos = 0;
+  const chAt = (idx) => (idx >= 0 && idx < pat.length ? pat.charAt(idx) : '');
+  const parseEsc = () => {
+    const start = pos;
+    pos += 1;
+    const ch = chAt(pos);
+    if (!ch || (ch >= '1' && ch <= '9') || ch === 'k') return null;
+    pos += 1;
+    if (ch === 'x') { if (pos + 2 > pat.length) return null; pos += 2; }
+    else if (ch === 'u') {
+      if (chAt(pos) === '{') { const cl = pat.indexOf('}', pos + 1); if (cl === -1) return null; pos = cl + 1; }
+      else { if (pos + 4 > pat.length) return null; pos += 4; }
+    } else if (ch === 'p' || ch === 'P') {
+      if (chAt(pos) !== '{') return null;
+      const cl = pat.indexOf('}', pos + 1);
+      if (cl === -1) return null;
+      pos = cl + 1;
+    } else if (ch === 'c') { if (pos >= pat.length) return null; pos += 1; }
+    return pat.slice(start, pos);
+  };
+  const parseCls = () => {
+    const start = pos;
+    pos += 1;
+    while (pos < pat.length) {
+      const ch = chAt(pos);
+      if (ch === '\\') { if (pos + 1 >= pat.length) return null; pos += 2; continue; }
+      if (ch === ']') { pos += 1; return pat.slice(start, pos); }
+      pos += 1;
     }
-    if (inClass) {
-      if (ch === ']') {
-        inClass = false;
-        prevWasAtom = true;
-        lastQuantified = false;
-        lastGroupHadComplexity = false;
-      }
-      continue;
-    }
-    if (ch === '[') {
-      inClass = true;
-      prevWasAtom = false;
-      continue;
-    }
+    return null;
+  };
+  const parseAtom = () => {
+    const ch = chAt(pos);
+    if (!ch || ch === '|' || ch === ')' || ch === '*' || ch === '+' || ch === '?') return null;
+    if (ch === '^' || ch === '$') { pos += 1; return { k: 'a', op: ch }; }
     if (ch === '(') {
-      if (source[i + 1] === '?') {
-        const n2 = source[i + 2];
-        if (n2 === '=' || n2 === '!') return false;
-        if (n2 === '<' && (source[i + 3] === '=' || source[i + 3] === '!')) return false;
+      pos += 1;
+      if (chAt(pos) === '?') {
+        const n = chAt(pos + 1);
+        if (n === ':') pos += 2;
+        else if (n === '<' && chAt(pos + 2) !== '=' && chAt(pos + 2) !== '!') {
+          const ca = pat.indexOf('>', pos + 2);
+          if (ca === -1 || ca === pos + 2 || !/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(pat.slice(pos + 2, ca))) return null;
+          pos = ca + 1;
+        } else return null;
       }
-      groupStack.push({ hasQuantifier: false, hasAlternation: false });
-      prevWasAtom = false;
-      lastQuantified = false;
-      lastGroupHadComplexity = false;
-      continue;
+      const inner = parseAlt();
+      if (!inner || chAt(pos) !== ')') return null;
+      pos += 1;
+      return inner;
     }
-    if (ch === ')') {
-      if (groupStack.length === 0) return false;
-      const top = groupStack.pop();
-      const complex = top.hasQuantifier || top.hasAlternation;
-      if (groupStack.length > 0 && top.hasQuantifier) {
-        groupStack[groupStack.length - 1].hasQuantifier = true;
-      }
-      prevWasAtom = true;
-      lastQuantified = false;
-      lastGroupHadComplexity = complex;
-      continue;
+    if (ch === '[') { const cls = parseCls(); return cls ? { k: 'c', src: cls } : null; }
+    if (ch === '\\') {
+      const n = chAt(pos + 1);
+      if (n === 'b' || n === 'B') { pos += 2; return { k: 'a', op: n }; }
+      const esc = parseEsc();
+      return esc ? { k: 'c', src: esc } : null;
     }
-    if (ch === '|') {
-      if (groupStack.length > 0) groupStack[groupStack.length - 1].hasAlternation = true;
-      prevWasAtom = false;
-      lastQuantified = false;
-      lastGroupHadComplexity = false;
-      continue;
-    }
-    if (ch === '*' || ch === '+' || ch === '?' || ch === '{') {
-      let consumedQuantifier = false;
-      if (ch === '{') {
-        const close = source.indexOf('}', i + 1);
-        if (close > i + 1) {
-          const body = source.slice(i + 1, close);
-          const m = /^(\d+)(?:,(\d*))?$/.exec(body);
-          if (m) {
-            const min = Number(m[1]);
-            const max = m[2] === undefined ? min : m[2] === '' ? Infinity : Number(m[2]);
-            if (min > 64 || (Number.isFinite(max) && max > 64) || max < min) return false;
-            i = close;
-            consumedQuantifier = true;
-          }
+    pos += 1;
+    return { k: 'c', src: ch };
+  };
+  const parseFactor = () => {
+    const atom = parseAtom();
+    if (!atom) return null;
+    const ch = chAt(pos);
+    let min = -1;
+    let max = -1;
+    if (ch === '*') { min = 0; max = Infinity; pos += 1; }
+    else if (ch === '+') { min = 1; max = Infinity; pos += 1; }
+    else if (ch === '?') { min = 0; max = 1; pos += 1; }
+    else if (ch === '{') {
+      const cl = pat.indexOf('}', pos + 1);
+      if (cl > pos + 1) {
+        const m = /^(\d+)(?:,(\d*))?$/.exec(pat.slice(pos + 1, cl));
+        if (m) {
+          const [, g1, g2] = m;
+          min = Number(g1);
+          max = g2 === undefined ? min : g2 === '' ? Infinity : Number(g2);
+          if (min > 64 || (Number.isFinite(max) && max > 64) || max < min) return null;
+          pos = cl + 1;
         }
-        if (!consumedQuantifier) {
-          prevWasAtom = true;
-          lastQuantified = false;
-          lastGroupHadComplexity = false;
-          continue;
-        }
-      } else {
-        consumedQuantifier = true;
-      }
-      if (consumedQuantifier) {
-        if (ch === '?' && lastQuantified) {
-          lastQuantified = false;
-          continue;
-        }
-        if (!prevWasAtom || lastQuantified || lastGroupHadComplexity) return false;
-        if (groupStack.length > 0) groupStack[groupStack.length - 1].hasQuantifier = true;
-        lastQuantified = true;
-        lastGroupHadComplexity = false;
-        continue;
       }
     }
-    prevWasAtom = true;
-    lastQuantified = false;
-    lastGroupHadComplexity = false;
-  }
-  return !inClass && groupStack.length === 0;
+    if (min === -1) return atom;
+    if (atom.k === 'a') return null;
+    if (chAt(pos) === '?') pos += 1;
+    const after = chAt(pos);
+    if (after === '*' || after === '+' || after === '?') return null;
+    return { k: 'r', child: atom, min, max };
+  };
+  const parseSeq = () => {
+    const items = [];
+    while (pos < pat.length && chAt(pos) !== '|' && chAt(pos) !== ')') {
+      const f = parseFactor();
+      if (!f) return null;
+      items.push(f);
+    }
+    return items.length === 0 ? { k: 'e' } : items.length === 1 ? items.at(0) : { k: 's', items };
+  };
+  const parseAlt = () => {
+    const branches = [];
+    const first = parseSeq();
+    if (!first) return null;
+    branches.push(first);
+    while (chAt(pos) === '|') {
+      pos += 1;
+      const nxt = parseSeq();
+      if (!nxt) return null;
+      branches.push(nxt);
+    }
+    return branches.length === 1 ? branches.at(0) : { k: 'l', branches };
+  };
+  const ast = parseAlt();
+  if (!ast || pos !== pat.length) return null;
+  const ignoreCase = flags.includes('i');
+  const multiline = flags.includes('m');
+  const dotAll = flags.includes('s');
+  const unicode = flags.includes('u');
+  const charFlags = (ignoreCase ? 'i' : '') + (dotAll ? 's' : '') + (unicode ? 'u' : '');
+  const states = [];
+  let overflow = false;
+  const pushSt = (st) => { if (states.length >= 1024) { overflow = true; return -1; } states.push(st); return states.length - 1; };
+  const charTest = (src) => {
+    if (src === '.') return dotAll ? () => true : (ch) => ch !== '\n' && ch !== '\r' && ch !== '\u2028' && ch !== '\u2029';
+    if (src.length === 1 && !ignoreCase) return (ch) => ch === src;
+    const r = new RegExp('^(?:' + src + ')$', charFlags);
+    return (ch) => r.test(ch);
+  };
+  const emit = (astN, outNext) => {
+    if (overflow) return -1;
+    if (astN.k === 'e') return outNext;
+    if (astN.k === 'c') return pushSt({ k: 'c', test: charTest(astN.src), o1: outNext });
+    if (astN.k === 'a') return pushSt({ k: 'a', op: astN.op, o1: outNext });
+    if (astN.k === 's') {
+      let acc = outNext;
+      for (let i = astN.items.length - 1; i >= 0; i -= 1) { acc = emit(astN.items.at(i), acc); if (overflow) return -1; }
+      return acc;
+    }
+    if (astN.k === 'l') {
+      let acc = emit(astN.branches.at(-1), outNext);
+      for (let i = astN.branches.length - 2; i >= 0; i -= 1) {
+        const left = emit(astN.branches.at(i), outNext);
+        acc = pushSt({ k: 'p', o1: left, o2: acc });
+        if (overflow) return -1;
+      }
+      return acc;
+    }
+    let acc = outNext;
+    if (astN.max === Infinity) {
+      const sp = pushSt({ k: 'p', o1: -1, o2: acc });
+      if (overflow) return -1;
+      const body = emit(astN.child, sp);
+      if (overflow) return -1;
+      states.at(sp).o1 = body;
+      acc = sp;
+    } else {
+      for (let i = 0; i < astN.max - astN.min; i += 1) {
+        const br = emit(astN.child, acc);
+        acc = pushSt({ k: 'p', o1: br, o2: acc });
+        if (overflow) return -1;
+      }
+    }
+    for (let i = 0; i < astN.min; i += 1) { acc = emit(astN.child, acc); if (overflow) return -1; }
+    return acc;
+  };
+  const matchId = pushSt({ k: 'm' });
+  const startId = emit(ast, matchId);
+  if (overflow || startId < 0) return null;
+  const isWord = (ch) => ch !== undefined && /^[A-Za-z0-9_]$/.test(ch);
+  const visited = new Map();
+  let gen = 0;
+  return (rawText) => {
+    const full = String(rawText ?? '');
+    const truncated = full.length > 1024;
+    const clipped = truncated ? full.slice(0, 1024) : full;
+    const chars = unicode ? Array.from(clipped) : clipped.split('');
+    const len = chars.length;
+    const anchorOk = (op, p) => {
+      if (op === '^') return p === 0 || (multiline && (chars.at(p - 1) === '\n' || chars.at(p - 1) === '\r'));
+      if (op === '$') return (p === len && !truncated) || (multiline && (chars.at(p) === '\n' || chars.at(p) === '\r'));
+      const b = isWord(p > 0 ? chars.at(p - 1) : undefined);
+      const a = isWord(p < len ? chars.at(p) : undefined);
+      return op === 'b' ? b !== a : b === a;
+    };
+    let actSet = [];
+    let nxtSet = [];
+    const addCl = (id, list, p, stamp) => {
+      const wl = [id];
+      while (wl.length > 0) {
+        const sid = wl.pop();
+        if (sid < 0 || visited.get(sid) === stamp) continue;
+        visited.set(sid, stamp);
+        const nodeSt = states.at(sid);
+        if (!nodeSt) continue;
+        if (nodeSt.k === 'm') return true;
+        if (nodeSt.k === 'p') wl.push(nodeSt.o2, nodeSt.o1);
+        else if (nodeSt.k === 'a') { if (anchorOk(nodeSt.op, p)) wl.push(nodeSt.o1); }
+        else list.push(sid);
+      }
+      return false;
+    };
+    gen += 1;
+    if (addCl(startId, actSet, 0, gen)) return true;
+    for (let p = 0; p < len; p += 1) {
+      const ch = chars.at(p);
+      nxtSet.length = 0;
+      gen += 1;
+      for (let i = 0; i < actSet.length; i += 1) {
+        const nodeSt = states.at(actSet.at(i));
+        if (nodeSt && nodeSt.k === 'c' && nodeSt.test(ch)) {
+          if (addCl(nodeSt.o1, nxtSet, p + 1, gen)) return true;
+        }
+      }
+      if (addCl(startId, nxtSet, p + 1, gen)) return true;
+      const tmp = actSet; actSet = nxtSet; nxtSet = tmp;
+    }
+    return false;
+  };
 };
 const __isRegExpObject = (value) => {
   if (value === null || typeof value !== 'object') return false;
@@ -719,9 +835,9 @@ const __serializeRegExp = (re) => {
     throw new ScreenError('invalid_argument', 'RegExp pattern must be 1 to 256 characters; nothing was sent.', true);
   if (!/^[gimsu]*$/.test(rawFlags))
     throw new ScreenError('invalid_argument', 'RegExp flags may only use i, m, s, u (and g); nothing was sent.', true);
-  if (!__isSafeRegexSource(source))
-    throw new ScreenError('invalid_argument', 'RegExp pattern is too complex (nested quantifiers, lookarounds, and backreferences are not allowed); nothing was sent.', true);
   const flags = Array.from(new Set(rawFlags.replace(/g/g, '').split(''))).sort().join('');
+  if (!__compileLinearRegex(source, flags))
+    throw new ScreenError('invalid_argument', 'RegExp pattern is not supported in linear-time mode (lookarounds, backreferences, and excessive repetition bounds are not allowed); nothing was sent.', true);
   const out = Object.create(null);
   Object.defineProperty(out, '__goatRegex', { value: true, enumerable: true, writable: true, configurable: true });
   Object.defineProperty(out, 'source', { value: source, enumerable: true, writable: true, configurable: true });
@@ -767,7 +883,8 @@ const __normNfc = (s) => String(s ?? '').normalize('NFC').replace(/\s+/g, ' ').t
 const __matchesTextOrRegex = (candidate, wanted, exact) => {
   const got = __normNfc(candidate);
   if (__isRegexSpec(wanted)) {
-    try { return new RegExp(wanted.source, wanted.flags).test(got.slice(0, 1024)); } catch { return false; }
+    const matcher = __compileLinearRegex(wanted.source, wanted.flags);
+    return matcher ? matcher(got) : false;
   }
   const needle = __normNfc(wanted);
   if (exact) return got === needle;
@@ -788,10 +905,15 @@ const __buildLocatorEvalExpr = (steps, mode) => {
     };
     const textOf = (el) => norm(el.innerText ?? el.textContent ?? '');
     const isRegex = (v) => v !== null && typeof v === 'object' && v.__goatRegex === true && typeof v.source === 'string';
+    const regexCache = new Map();
+    const compileLin = (${__compileLinearRegex.toString()});
     const matchVal = (candidate, wanted, exact) => {
       const got = norm(candidate);
       if (isRegex(wanted)) {
-        try { return new RegExp(wanted.source, wanted.flags || '').test(got.slice(0, 1024)); } catch (_) { return false; }
+        const key = wanted.source + '\\u0000' + (wanted.flags || '');
+        let fn = regexCache.get(key);
+        if (fn === undefined) { fn = compileLin(wanted.source, wanted.flags || '') || false; regexCache.set(key, fn); }
+        return typeof fn === 'function' ? fn(got) : false;
       }
       const needle = norm(wanted);
       if (exact) return got === needle;

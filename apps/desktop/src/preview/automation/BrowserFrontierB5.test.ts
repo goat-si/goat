@@ -396,12 +396,27 @@ test("B5.3: unified parseRoleSelector and findByRoleSelector support substring d
   assert.ok(nfdParsed);
   assert.equal(findByRoleSelector(obs, nfdParsed)?.backendNodeId, 11);
 
-  // ReDoS catastrophic backtracking patterns are rejected safely
-  assert.equal(parseRoleSelector("role=button[name=/(a+)+$/]"), null);
-  assert.equal(parseRoleSelector("role=button[name=/(a|a)+$/]"), null);
+  // Non-capturing & named groups work (no false rejection of `(?:...)` or `(?<name>...)`)
+  const grp = parseRoleSelector("role=button[name=/(?:submit|confirm)\\s+order\\s+(?<num>#\\d+)/i]");
+  assert.ok(grp);
+  assert.equal(findByRoleSelector(obs, grp)?.backendNodeId, 10);
+
+  // Lookarounds, backreferences, excessive repetition bounds, and NFA state overflow are rejected
   assert.equal(parseRoleSelector("role=button[name=/a{1,100}/]"), null);
   assert.equal(parseRoleSelector("role=button[name=/(?=a)a/]"), null);
   assert.equal(parseRoleSelector("role=button[name=/(a)\\1/]"), null);
+  assert.equal(parseRoleSelector("role=button[name=/(a{64}){64}/]"), null);
+
+  // Linear-time Thompson NFA evaluates all classical & flat ReDoS patterns on 1024-char adversarial input without backtracking
+  const hostileObs = {
+    ...obs,
+    elements: [{ frameId: "F0", backendNodeId: 99, parentBackendNodeId: null, role: "button", name: `${"a".repeat(1023)}!` }],
+  } as Observation;
+  for (const pat of ["/(a+)+$/", "/^((a|a))+$/", "/a+a+a+a+a+a+a+a+b/", "/.*a.*a.*a.*a.*a.*a.*b/"]) {
+    const parsed = parseRoleSelector(`role=button[name=${pat}]`);
+    assert.ok(parsed, `linear NFA should accept regular pattern ${pat}`);
+    assert.equal(findByRoleSelector(hostileObs, parsed), null);
+  }
 });
 
 test("B5.4: FQDN trailing-dot fencing, persistent OOPIF re-observe + sensitive detach, sensitive in-process parent, and in-process alias inside depth-2 OOPIF", async () => {
@@ -553,5 +568,18 @@ test("B5.4: FQDN trailing-dot fencing, persistent OOPIF re-observe + sensitive d
     quads: number[][];
   };
   assert.deepEqual(quads.quads[0], [120, 230, 200, 230, 200, 260, 120, 260]);
+
+  // Same-site navigation of persistent OOPIF S_OK to a sensitive subdomain (stale entry.url still https://embed.example/frame)
+  // must be fenced and detached immediately on the next observe!
+  const navigatedTree: FrameTreeNode = {
+    frame: { id: "F0", url: "https://app.example/" },
+    childFrames: [{ frame: { id: "F_OK", parentId: "F0", url: "https://pay.embed.example/checkout" } }],
+  };
+  const third = await router.createOopifStitcher("tab-r1", dbg, navigatedTree)(baseDraft);
+  assert.ok(!third.draft.elements.some((e) => e.frameId === "F_OK" || e.frameId === "F_INPROC_IN_OK"));
+  const detachedAfterNav = calls
+    .filter((c) => c.method === "Target.detachFromTarget")
+    .map((c) => c.params?.["sessionId"]);
+  assert.ok(detachedAfterNav.includes("S_OK"), `S_OK must be detached after same-site nav to sensitive subdomain: ${JSON.stringify(detachedAfterNav)}`);
   router.clearTab("tab-r1");
 });

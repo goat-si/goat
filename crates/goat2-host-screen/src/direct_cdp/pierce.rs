@@ -789,7 +789,7 @@ pub(crate) fn parse_closed_shadow_snapshot(
     };
 
     for i in 0..count {
-        if in_closed[i] != 2 || skip[i] || hidden_subtree[i] {
+        if in_closed[i] != 2 || skip[i] || hidden_subtree[i] || !layout_of.contains_key(&i) {
             continue;
         }
         let Some(raw_bid) = backend_of(i) else {

@@ -423,6 +423,20 @@ export function createOopifRouter() {
           }
           return;
         }
+        if (method === "Target.targetInfoChanged") {
+          const ti = (params as { targetInfo?: { targetId?: unknown; url?: unknown; parentFrameId?: unknown } })?.targetInfo;
+          if (typeof ti?.targetId !== "string") return;
+          for (const live of liveAttachedByTab.values()) {
+            const existing = live.get(ti.targetId);
+            if (!existing) continue;
+            live.set(ti.targetId, {
+              ...existing,
+              ...(typeof ti.url === "string" ? { url: ti.url } : {}),
+              ...(typeof ti.parentFrameId === "string" ? { parentFrameId: ti.parentFrameId } : {}),
+            });
+          }
+          return;
+        }
         if (method !== "Target.detachedFromTarget") return;
         const detachedId = (params as { sessionId?: unknown })?.sessionId;
         if (typeof detachedId !== "string") return;
@@ -782,12 +796,16 @@ export function createOopifRouter() {
                   }
                 : undefined;
 
-              const rawUrl = entry.url || treeInfo?.url || "";
+              // Prefer fresh frameTree URL over cached attach-time URL; fail closed if either non-blank URL is sensitive.
+              const treeUrl = treeInfo?.url ?? "";
+              const rawUrl = (treeUrl && !isBlankOrSrcdoc(treeUrl) ? treeUrl : undefined) ?? entry.url ?? treeUrl;
               const effectiveUrl = isBlankOrSrcdoc(rawUrl) && parentOrigin ? parentOrigin : rawUrl;
               const effectiveOrigin = originOfUrl(effectiveUrl);
+              const cachedSensitive = Boolean(entry.url) && !isBlankOrSrcdoc(entry.url) && isSensitiveOopifOrigin(entry.url);
+              const treeSensitive = Boolean(treeUrl) && !isBlankOrSrcdoc(treeUrl) && isSensitiveOopifOrigin(treeUrl);
               const tooSmall = bounds !== undefined && (bounds.width < OOPIF_MIN_EDGE || bounds.height < OOPIF_MIN_EDGE);
               const overCap = depth > OOPIF_MAX_DEPTH || attachedTargets.length >= OOPIF_MAX_IFRAMES;
-              const excluded = overCap || tooSmall || effectiveOrigin === null || isSensitiveOopifOrigin(effectiveUrl);
+              const excluded = overCap || tooSmall || effectiveOrigin === null || cachedSensitive || treeSensitive || isSensitiveOopifOrigin(effectiveUrl);
 
               if (attachedTargets.length < OOPIF_MAX_IFRAMES) {
                 attachedTargets.push({
@@ -878,20 +896,30 @@ export function createOopifRouter() {
             const childFrameTree = (childFrames as { frameTree?: FrameTreeNode })?.frameTree ?? {
               frame: { id: target.frameId, ...(target.parentFrameId ? { parentId: target.parentFrameId } : {}), url: target.url },
             };
+            // Re-verify live documentURL and frameTree URL after snapshot capture in case the OOPIF navigated same-site to a sensitive subdomain.
+            const typedSnap = childSnap as DomSnapshot;
+            const liveDocUrl = typedSnap.documents[0] ? (typedSnap.strings[typedSnap.documents[0].documentURL] ?? "") : "";
+            const liveTreeUrl = childFrameTree.frame?.url ?? "";
+            const liveUrls = [liveDocUrl, liveTreeUrl].filter((u) => u.length > 0 && !isBlankOrSrcdoc(u));
+            if (liveUrls.some((u) => originOfUrl(u) === null || isSensitiveOopifOrigin(u))) {
+              detachSession(tabId, target.sessionId);
+              liveAttachedByTab.get(tabId)?.delete(target.targetId);
+              return { elements: [], frames: [{ frameId: target.frameId, parentFrameId: target.parentFrameId, omitted: "cross_origin" }] };
+            }
             const baseAxNodes = (((childAx as { nodes?: ReadonlyArray<AxNode> } | null)?.nodes) ?? []).map((n) => ({
               ...n,
               frameId: target.frameId,
             }));
             const nestedAxNodes = await collectChildFrameAxNodes(
               childSend,
-              childSnap as DomSnapshot,
+              typedSnap,
               childFrameTree,
             );
             const { draft: childDraft, sensitiveValues } = buildObservationDraft({
               ref: baseDraft.ref,
               surfaceGeneration: baseDraft.surfaceGeneration,
               title: "",
-              snapshot: childSnap as DomSnapshot,
+              snapshot: typedSnap,
               ax: [...baseAxNodes, ...nestedAxNodes],
               frameTree: childFrameTree,
               isSensitiveField,

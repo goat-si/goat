@@ -27,7 +27,12 @@ Base: `f06fd3072ba` (`origin/goat2`)
   - `OopifRouting.ts`: preserved intermediate in-process `parentFrameId` for sensitive-parent fencing, persisted `liveAttachedByTab` + detached sensitive/excluded OOPIFs on attach, and marked in-process subframes inside OOPIFs with `isInProcessAlias: true` so ancestor offset chains stay intact.
   - Gated `deltaOnly` on `deltaCapable && !truncated`, added `elementOrder` + `metadata_sig` for `level`/`field`, and wired `parse_role_selector_spec` into `direct_cdp/ops_wait.rs`.
 
-### Verification (PR 1 — B5, post-R1 fixes)
+### Review R2 Fixes
+- Replaced heuristic regex complexity checks with a guaranteed linear-time O(|states| * |text|) Thompson NFA matcher (`MAX_NFA_STATES = 1024`, `MAX_CANDIDATE_MATCH_CHARS = 1024`, zero backtracking) in both `apps/desktop/src/screen/ScreenTabRoleMatch.ts` and `crates/goat2-screen-cell/src/prelude.js` (also resolving non-capturing `(?:...)` and named `(?<name>...)` groups and ensuring bracket-free evaluate-guard compliance).
+- Hardened `apps/desktop/src/preview/automation/OopifRouting.ts` against same-site OOPIF navigation to sensitive subdomains: updates `liveAttachedByTab` on `Target.targetInfoChanged`, prefers fresh `frameTree` URLs over attach-time URLs while failing closed if either non-blank URL is sensitive, and re-verifies `childSnap.documents[0].documentURL` and `childFrameTree.frame.url` inside `readFrame` (detaching immediately if sensitive/opaque).
+- Required `layout_of.contains_key(&i)` in Pass 3 of `crates/goat2-host-screen/src/direct_cdp/pierce.rs` so Chromium `display: none` nodes without layout entries are never emitted while still capturing hidden sensitive fields in Pass 2.
+
+### Verification (PR 1 — B5, post-R2 fixes)
 - `node --test apps/desktop/src/preview/automation/{BrowserFrontierB5,ObservationDraftBuilder,OopifRouting}.test.ts apps/desktop/src/screen/ScreenTabVerify.test.ts`: 31 passed, 0 failed.
 - `CARGO_BUILD_JOBS=3 RUST_TEST_THREADS=4 cargo test -p goat2-screen-cell`: all unit and integration suites passed (42 + 54 + protocol + goat_run).
 - `CARGO_BUILD_JOBS=3 RUST_TEST_THREADS=4 cargo test -p goat2-host-screen --lib -- direct_cdp::pierce direct_cdp::ops_input::tests::targets_parse direct_cdp::ops_wait::tests screen::tabs::tests::leapfrog`: 22 passed, 0 failed.

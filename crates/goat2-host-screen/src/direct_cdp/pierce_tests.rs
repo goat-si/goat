@@ -171,13 +171,13 @@ fn closed_shadow_origin_sensitivity_and_snapshot_masking() {
                     "inputValue": { "index": [4, 5, 6, 10], "value": [14, 19, 21, 27] },
                 },
                 "layout": {
-                    "nodeIndex": [3, 4, 5, 6, 7, 10],
+                    // Note: node 6 (hidden password) and node 7 (display:none button) have NO layout entry,
+                    // matching real Chromium DOMSnapshot.captureSnapshot behavior for display:none subtrees.
+                    "nodeIndex": [3, 4, 5, 10],
                     "bounds": [
                         [10, 20, 100, 30],
                         [10, 60, 120, 24],
                         [10, 90, 120, 24],
-                        [0, 0, 0, 0],
-                        [0, 0, 0, 0],
                         [10, 120, 120, 24],
                     ],
                     "styles": [
@@ -185,10 +185,8 @@ fn closed_shadow_origin_sensitivity_and_snapshot_masking() {
                         [15, 16, 17, 0],
                         [15, 16, 18, 0],
                         [15, 16, 17, 0],
-                        [15, 17, 17, 0],
-                        [15, 16, 17, 0],
                     ],
-                    "text": [0, 0, 0, 0, 0, 0],
+                    "text": [0, 0, 0, 0],
                 }
             },
             {

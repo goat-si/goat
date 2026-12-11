@@ -889,15 +889,20 @@ async fn b5_get_by_role_regex_state_filters_nfc_and_eval_guard_pass() {
             const h2Text = await t.getByRole('heading', { level: 2 }).text();
             await t.getByRole('button', { name: '한글 저장'.normalize('NFD') }).click();
             const hiddenCount = await t.getByRole('button', { name: /hidden/i, includeHidden: true }).count();
+            // Non-capturing & named groups work via linear-time Thompson NFA
+            const grpCount = await t.getByRole('button', { name: /(?:submit|confirm)\s+order\s+(?<num>#\d+)/i }).count();
+            // Linear-time Thompson NFA handles classical, nested-alternation, and flat overlapping quantifiers with zero hang
+            const redosCount = await t.getByRole('button', { name: /^((a|a))+$/ }).count();
+            const flatCount = await t.getByRole('button', { name: /a+a+a+a+a+a+a+a+b/ }).count();
             const bad = [];
             for (const fn of [
                 () => t.getByRole('button', { name: new RegExp('a'.repeat(300)) }),
                 () => t.getByRole('button', { name: { __goatRegex: true, source: 'a', flags: 'i' } }),
                 () => t.getByRole('heading', { level: 9 }),
-                // ReDoS catastrophic backtracking patterns must be refused before execution.
-                () => t.getByRole('button', { name: /(a+)+$/ }),
-                () => t.getByRole('button', { name: /(a|a)+$/ }),
+                // Lookarounds, backreferences, excessive bounds, and state blowup are refused unsent.
                 () => t.getByRole('button', { name: /(?=a)a/ }),
+                () => t.getByRole('button', { name: /(a)\1/ }),
+                () => t.getByRole('button', { name: /(a{64}){64}/ }),
             ]) {
                 try { fn(); bad.push('ok'); } catch (e) { bad.push([e.code, e.nothingSent]); }
             }
@@ -923,7 +928,7 @@ async fn b5_get_by_role_regex_state_filters_nfc_and_eval_guard_pass() {
             } finally {
                 if (origIgnoreCase) Object.defineProperty(RegExp.prototype, 'ignoreCase', origIgnoreCase);
             }
-            return { h2Text, hiddenCount, bad, arrayTamperErr, getterRan };
+            return { h2Text, hiddenCount, grpCount, redosCount, flatCount, bad, arrayTamperErr, getterRan };
         "#,
     )
     .await;
@@ -931,6 +936,9 @@ async fn b5_get_by_role_regex_state_filters_nfc_and_eval_guard_pass() {
     let v = &res.frame["value"];
     assert_eq!(v["h2Text"], "Summary");
     assert_eq!(v["hiddenCount"], 1);
+    assert_eq!(v["grpCount"], 1);
+    assert_eq!(v["redosCount"], 0);
+    assert_eq!(v["flatCount"], 0);
     let inv = json!(["invalid_argument", true]);
     assert_eq!(v["bad"], json!([inv, inv, inv, inv, inv, inv]));
     assert_eq!(v["arrayTamperErr"], inv);
