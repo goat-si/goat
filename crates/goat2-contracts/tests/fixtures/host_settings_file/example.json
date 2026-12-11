@@ -10,6 +10,7 @@
     "threadTitleInstructions": "Keep titles short",
     "disabledGlobalSkills": [],
     "mcpLazyStartServers": [],
+    "mcpEagerServers": [],
     "agentToolListing": "core",
     "enableAgentThemeWrites": false,
     "disabledBuiltInSkills": [],

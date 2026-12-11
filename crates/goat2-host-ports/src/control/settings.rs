@@ -20,7 +20,7 @@ use crate::api::{ErrorCode, SurfaceError};
 pub const MAX_READ_KEYS: usize = 64;
 pub const MAX_SETTING_FILE_BYTES: u64 = 1024 * 1024;
 
-pub const AGENT_WRITABLE_KEYS: [&str; 19] = [
+pub const AGENT_WRITABLE_KEYS: [&str; 20] = [
     "computerUseEnabled",
     "newWorktreesStartFromOrigin",
     "textGenerationModelSelection",
@@ -32,6 +32,7 @@ pub const AGENT_WRITABLE_KEYS: [&str; 19] = [
     "disabledBuiltInSkills",
     "agentToolListing",
     "mcpLazyStartServers",
+    "mcpEagerServers",
     "storageCleanup",
     "worktreeCleanup",
     "snoozePresets",
@@ -73,7 +74,7 @@ pub const PERSON_ONLY_KEYS: [&str; 28] = [
     "remoteLiveAccess",
 ];
 
-pub const ALL_KNOWN_KEYS: [&str; 47] = [
+pub const ALL_KNOWN_KEYS: [&str; 48] = [
     "pullRequestWatchPolicy",
     "githubAccountChoices",
     "computerUseEnabled",
@@ -90,6 +91,7 @@ pub const ALL_KNOWN_KEYS: [&str; 47] = [
     "disabledBuiltInSkills",
     "agentToolListing",
     "mcpLazyStartServers",
+    "mcpEagerServers",
     "storageCleanup",
     "worktreeCleanup",
     "snoozePresets",
@@ -133,7 +135,7 @@ pub struct SettingDescriptor {
     pub description: &'static str,
 }
 
-pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 47] = [
+pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 48] = [
     SettingDescriptor {
         key: "pullRequestWatchPolicy",
         value_type: "object",
@@ -252,7 +254,13 @@ pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 47] = [
         key: "mcpLazyStartServers",
         value_type: "string[]",
         agent_writable: true,
-        description: "Names of stdio MCP servers started on first use and stopped after two idle minutes; applies to new sessions.",
+        description: "Names of stdio MCP servers started on first use and stopped after two idle minutes when the host's lazy default is off (GOAT2_MCP_LAZY_DEFAULT=0); applies to new sessions.",
+    },
+    SettingDescriptor {
+        key: "mcpEagerServers",
+        value_type: "string[]",
+        agent_writable: true,
+        description: "Names of stdio MCP servers that start with every session and stay up; every other stdio server starts on first use and stops after two idle minutes; applies to new sessions.",
     },
     SettingDescriptor {
         key: "mcpServers",
@@ -831,7 +839,7 @@ pub fn validate_value_for_key(key: &str, value: &Value) -> Result<(), Box<Surfac
         "threadTitleInstructions" => {
             parse_title_instructions(key, value)?;
         }
-        "mcpLazyStartServers" => {
+        "mcpLazyStartServers" | "mcpEagerServers" => {
             parse_mcp_lazy_servers(key, value)?;
         }
         "disabledGlobalSkills" | "disabledBuiltInSkills" => {
@@ -955,6 +963,7 @@ pub fn build_update_frame(
     let mut disabled_built_in_skills = None;
     let mut agent_tool_listing = None;
     let mut mcp_lazy_start_servers = None;
+    let mut mcp_eager_servers = None;
     let mut storage_cleanup = None;
     let mut worktree_cleanup = None;
     let mut snooze_presets = None;
@@ -1003,6 +1012,9 @@ pub fn build_update_frame(
             }
             "mcpLazyStartServers" => {
                 mcp_lazy_start_servers = Some(parse_mcp_lazy_servers(key, value)?);
+            }
+            "mcpEagerServers" => {
+                mcp_eager_servers = Some(parse_mcp_lazy_servers(key, value)?);
             }
             "agentToolListing" => {
                 agent_tool_listing = Some(parse_agent_tool_listing(key, value)?);
@@ -1072,6 +1084,7 @@ pub fn build_update_frame(
         agent_tool_listing,
         enable_agent_theme_writes: None,
         mcp_lazy_start_servers,
+        mcp_eager_servers,
         disabled_built_in_skills,
         memory_enabled: None,
         memory_sync_enabled: None,
@@ -1129,6 +1142,7 @@ pub fn parse_cli_value(key: &str, raw: &str) -> Result<Value, Box<SurfaceError>>
         | "sourceControlCustomInstructions" => Value::String(raw.to_owned()),
         "textGenerationModelSelection"
         | "mcpLazyStartServers"
+        | "mcpEagerServers"
         | "disabledGlobalSkills"
         | "disabledBuiltInSkills"
         | "storageCleanup"
@@ -1174,6 +1188,7 @@ pub fn validate_human_value_for_key(key: &str, value: &Value) -> Result<(), Box<
         | "sourceControlCustomInstructions"
         | "followChangeRequestTemplates"
         | "mcpLazyStartServers"
+        | "mcpEagerServers"
         | "disabledGlobalSkills"
         | "disabledBuiltInSkills"
         | "textGenerationModelSelection"
@@ -1349,6 +1364,7 @@ pub fn build_human_update_frame(
     let mut disabled_global_skills = None;
     let mut agent_tool_listing = None;
     let mut mcp_lazy_start_servers = None;
+    let mut mcp_eager_servers = None;
     let mut enable_agent_theme_writes = None;
     let mut disabled_built_in_skills = None;
     let mut provider_order = None;
@@ -1479,6 +1495,9 @@ pub fn build_human_update_frame(
             "mcpLazyStartServers" => {
                 mcp_lazy_start_servers = Some(parse_mcp_lazy_servers(key, value)?);
             }
+            "mcpEagerServers" => {
+                mcp_eager_servers = Some(parse_mcp_lazy_servers(key, value)?);
+            }
             "agentToolListing" => {
                 agent_tool_listing = Some(parse_agent_tool_listing(key, value)?);
             }
@@ -1551,6 +1570,7 @@ pub fn build_human_update_frame(
         agent_tool_listing,
         enable_agent_theme_writes,
         mcp_lazy_start_servers,
+        mcp_eager_servers,
         disabled_built_in_skills,
         provider_order,
         remote_live_access,
@@ -1743,6 +1763,7 @@ pub fn parse_human_cli_value(key: &str, raw: &str) -> Result<Value, Box<SurfaceE
             | "githubAccountChoices"
             | "pullRequestWatchPolicy"
             | "mcpLazyStartServers"
+            | "mcpEagerServers"
             | "disabledGlobalSkills"
             | "disabledBuiltInSkills"
             | "storageCleanup"
@@ -1775,6 +1796,7 @@ pub fn agent_setting_value(settings: &HostSettings, key: &str) -> Option<Value> 
         "followChangeRequestTemplates" => Some(json!(settings.follow_change_request_templates)),
         "threadTitleInstructions" => Some(json!(settings.thread_title_instructions)),
         "mcpLazyStartServers" => Some(json!(settings.mcp_lazy_start_servers)),
+        "mcpEagerServers" => Some(json!(settings.mcp_eager_servers)),
         "disabledGlobalSkills" => Some(json!(settings.disabled_global_skills)),
         "disabledBuiltInSkills" => Some(json!(settings.disabled_built_in_skills)),
         "agentToolListing" => Some(json!(settings.agent_tool_listing)),

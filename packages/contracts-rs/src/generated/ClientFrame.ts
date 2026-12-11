@@ -410,6 +410,10 @@ enableAgentThemeWrites?: boolean,
  */
 mcpLazyStartServers?: Array<string>,
 /**
+ * Sets [crate::HostSettings::mcp_eager_servers]. Absent leaves it as it is; null is invalid.
+ */
+mcpEagerServers?: Array<string>,
+/**
  * Sets [crate::HostSettings::disabled_built_in_skills]. Absent leaves it as it is; null is invalid.
  */
 disabledBuiltInSkills?: Array<string>,

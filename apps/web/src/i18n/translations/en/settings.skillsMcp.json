@@ -60,7 +60,7 @@
   "settings.skillsMcp.hostLoading": "Loading host settings…",
   "settings.skillsMcp.hostUnavailable": "Connect to the GOAT host to manage Skills & MCP settings.",
   "settings.skillsMcp.injectionBadge": "Saved on host · Engine injection unavailable",
-  "settings.skillsMcp.lazyStartDescription": "Starts this server when a thread first uses it and stops it after 2 minutes without use. Leave off for servers that keep state, such as open pages or sessions.",
+  "settings.skillsMcp.lazyStartDescription": "Starts this server when a thread first uses it and stops it after 2 minutes without use. Turn this off for servers that keep state, such as open pages or sessions.",
   "settings.skillsMcp.lazyStartTitle": "Start on demand",
   "settings.skillsMcp.listing.core": "Core",
   "settings.skillsMcp.listing.core_eval": "Core + goat_eval",

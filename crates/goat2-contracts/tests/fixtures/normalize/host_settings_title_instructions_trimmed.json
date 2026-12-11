@@ -24,6 +24,7 @@
       "threadTitleInstructions": "Short",
       "disabledGlobalSkills": [],
       "mcpLazyStartServers": [],
+      "mcpEagerServers": [],
       "agentToolListing": "core",
       "enableAgentThemeWrites": false,
       "disabledBuiltInSkills": [],

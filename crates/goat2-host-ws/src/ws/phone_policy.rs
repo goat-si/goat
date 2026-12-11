@@ -478,6 +478,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
             agent_tool_listing,
             enable_agent_theme_writes,
             mcp_lazy_start_servers,
+            mcp_eager_servers,
             disabled_built_in_skills,
             provider_order,
             remote_live_access,
@@ -524,6 +525,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
                 && agent_tool_listing.is_none()
                 && enable_agent_theme_writes.is_none()
                 && mcp_lazy_start_servers.is_none()
+                && mcp_eager_servers.is_none()
                 && disabled_built_in_skills.is_none()
                 && provider_order.is_none()
                 && remote_live_access.is_none()

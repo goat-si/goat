@@ -766,6 +766,15 @@ macro_rules! client_frame_settings_projects {
                 #[ts(optional)]
                 #[schemars(with = "Vec<String>")]
                 mcp_lazy_start_servers: Option<Vec<String>>,
+                /// Sets [crate::HostSettings::mcp_eager_servers]. Absent leaves it as it is; null is invalid.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "Vec<String>")]
+                mcp_eager_servers: Option<Vec<String>>,
                 /// Sets [crate::HostSettings::disabled_built_in_skills]. Absent leaves it as it is; null is invalid.
                 #[serde(
                     default,

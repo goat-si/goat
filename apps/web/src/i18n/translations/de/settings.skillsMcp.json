@@ -60,7 +60,7 @@
   "settings.skillsMcp.hostLoading": "Host-Einstellungen werden geladen…",
   "settings.skillsMcp.hostUnavailable": "Verbinde dich mit dem GOAT-Host, um Skills- & MCP-Einstellungen zu verwalten.",
   "settings.skillsMcp.injectionBadge": "Auf dem Host gespeichert · Engine-Injektion nicht verfügbar",
-  "settings.skillsMcp.lazyStartDescription": "Startet diesen Server, wenn ein Thread ihn erstmals verwendet, und stoppt ihn nach 2 Minuten ohne Nutzung. Für Server mit Zustand, etwa offenen Seiten oder Sitzungen, ausgeschaltet lassen.",
+  "settings.skillsMcp.lazyStartDescription": "Startet diesen Server, wenn ein Thread ihn erstmals verwendet, und stoppt ihn nach 2 Minuten ohne Nutzung. Für Server mit Zustand, etwa offenen Seiten oder Sitzungen, ausschalten.",
   "settings.skillsMcp.lazyStartTitle": "Bei Bedarf starten",
   "settings.skillsMcp.listing.core": "Kernwerkzeuge",
   "settings.skillsMcp.listing.core_eval": "Kernwerkzeuge + goat_eval",
