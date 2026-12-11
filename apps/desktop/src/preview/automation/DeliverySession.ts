@@ -1,118 +1,33 @@
 // The P3-B redaction delivery session (agreed with P3-S, 2026-11-30): the cross-call fence for page text sent to one
-// model conversation. Every observe() / logs() (and later read / fetch / evaluate) result is admitted here before it
-// leaves the port. Recipient = ref.threadId, shared by all of that thread's tabs and calls. Secrets and history stay
-// in P3-B memory; the host gets only Delivery metadata.
+// model conversation. Every observe() / logs() / read / fetch / evaluate result is admitted here before it leaves the
+// port. Recipient = ref.threadId, shared by all of that thread's tabs and calls. Secrets and history stay in P3-B
+// memory; the host gets only Delivery metadata.
 //
-// Per recipient the session keeps:
-// - the union of its tabs' dynamic secrets (sensitive field values seen, values GOAT filled, cookies), so tab B's
-//   text is masked with tab A's secrets;
-// - the delivered tail (last TAIL_CHARS characters): a new delivery is checked joined to it, so a value split at a
-//   call boundary is caught (contiguous rule);
-// - a coverage map per secret form (value, JSON, URL- and form-encoded, digits of a numeric value; compared in lower
-//   case) for values of COVERAGE_MIN_VALUE (3) characters or more: every delivered whole token of 3 or more characters
-//   (whitespace- or punctuation-delimited; numeric spellings normalised) that is a substring of a form marks the
-//   positions it covers. A delivery that would complete a form's coverage is refused redaction_refused, and nothing
-//   of it is recorded (non-adjacent rule);
-// - P3-V prefix projection: a token that P3-V would redact once padded (token + 64 letters or digits) is masked.
-// A value learned after text was delivered starts its coverage from the distinct tokens already delivered (bounded;
-// once that history is incomplete, learning a new value fails closed). Caps (recipients, values, value sizes, forms)
-// are checked before encoding and fail closed: that recipient answers redaction_history_lost from then on, in this
-// desktop process.
+// Two-tier secret memory per recipient:
+// - Tier 1 (protected, never evicted): sensitive DOM field values and user-entered filledSecrets (`filled: true`).
+//   Caps (recipients, values, value sizes, forms, incomplete history) remain strictly fail-closed (`redaction_history_lost`).
+// - Tier 2 (scoped ambient cookies): eligible auth/session/CSRF/high-entropy/HttpOnly cookies (filtered by
+//   `shouldRedactCookie` so locale/currency/boolean/city/domain/analytics/consent cookies neither shred public text nor
+//   bloat memory). Under cap pressure, rotated, closed-tab, and least-recently-seen stale ambient cookies evict cleanly
+//   without touching Tier 1 secrets or bricking multi-site browsing, while single oversized cookies still fail closed.
 //
-// Restart (owner decision 2026-11-30, option A): sessions live in memory only (no secrets at rest). After a desktop
-// restart a recipient's session starts empty; its first delivery in the process carries historyReset, and tabs
-// restored at start are observed strict until they navigate or reload (finalizeObservation strict).
-//
-// Accepted residuals (docs/parity/goat2-browser-differences.md): fragments under 3 characters; a page that
-// re-encodes a secret itself; a fragment delivered before a desktop restart combined with one after.
+// Restart (owner decision 2026-11-30, option A): sessions live in memory only (no secrets at rest).
 import { type AutomationRefusal, refusal } from "./AutomationPort.ts";
+import {
+  COVERAGE_MIN_COOKIE_VALUE,
+  COVERAGE_MIN_VALUE,
+  shouldRedactCookie,
+  shouldTrackCookieCoverage,
+  shouldTrackValueCoverage,
+} from "./cookieEligibility.ts";
 import { buildObservationMasking, maskAcrossSlots, type ObservationMasking, type Slot } from "./Observation.ts";
-import type { Cookies } from "./pageSecrets.ts";
+import type { Cookie, Cookies } from "./pageSecrets.ts";
+
+export { COVERAGE_MIN_COOKIE_VALUE, COVERAGE_MIN_VALUE, shouldRedactCookie, shouldTrackCookieCoverage, shouldTrackValueCoverage };
 
 export const TAIL_CHARS = 4096;
-/** Values (and forms) of 3 characters or more are tracked (P3-S recheck of 13dc2f5: 4- and 5-character values too). */
-export const COVERAGE_MIN_VALUE = 3;
-/** Minimum cookie value length eligible for thread-wide coverage refusal (BD-216: excludes locale/currency/theme cookies). */
-export const COVERAGE_MIN_COOKIE_VALUE = 12;
 export const MIN_FRAGMENT = 3;
 const PROJECTION_PADDING = ["A".repeat(64), "0".repeat(64)];
-
-const MIN_COOKIE_UNIQUE_CHARS = 6;
-const MIN_COOKIE_ENTROPY_BITS = 2.5;
-const MIN_NON_HTTPONLY_COOKIE_ENTROPY_BITS = 3.0;
-const LOW_ENTROPY_COVERAGE_TOKENS: ReadonlySet<string> = new Set(["on", "off", "true", "false", "yes", "no"]);
-const UI_PREFERENCE_COOKIE_NAME =
-  /^(?:theme|mdn[-_]?theme|color[-_]?(?:scheme|mode)|dark[-_]?mode|lang|language|locale|preferred[-_]?locale|i18n[-_]?prefs?|lc-[a-z0-9_-]+|currency|timezone|tz|region|country|skin|layout|view|sort|consent|cookie[-_]?consent|optanon[-_]?consent|gdpr|ccpa|euconsent|sp-cdn|csm-hit|ab[-_]?test|pref|prefs|ui[-_]?prefs?|font[-_]?size|sidebar|banner|dismissed|_ga(?:_[a-z0-9]+)?|_gid|_gat|_fbp|_gcl_[a-z]+)$/i;
-const SECRET_COOKIE_NAME =
-  /token|secret|passw|credential|authoriz|^auth$|api[-_]?key|csrf|xsrf|otp|cvc|cvv|^sid$|(?:^|[._-])sid$|(?:^|[._-])(?:[a-z0-9]*sess(?:ion)?(?:[-_.]?(?:id|key|token|secret|auth|hash|sig|cookie))?)$/i;
-
-function shannonEntropy(value: string): number {
-  if (value.length === 0) return 0;
-  const counts = new Map<string, number>();
-  for (const ch of value) counts.set(ch, (counts.get(ch) ?? 0) + 1);
-  let entropy = 0;
-  for (const count of counts.values()) {
-    const p = count / value.length;
-    entropy -= p * Math.log2(p);
-  }
-  return entropy;
-}
-
-function isLowEntropyPreferenceValue(value: string): boolean {
-  const trimmed = value.trim();
-  if (LOW_ENTROPY_COVERAGE_TOKENS.has(trimmed.toLowerCase())) return true;
-  if (new Set(value).size < MIN_COOKIE_UNIQUE_CHARS) return true;
-  if (shannonEntropy(value) < MIN_COOKIE_ENTROPY_BITS) return true;
-  // IANA timezone (e.g. "America/Los_Angeles", "Asia/Seoul")
-  if (/^[A-Za-z_]+\/[A-Za-z_]+(?:\/[A-Za-z_]+)?$/.test(trimmed)) return true;
-  // Locale / Accept-Language list (e.g. "en-US,en;q=0.9,ko;q=0.8")
-  if (/^[a-z]{2,3}(?:[-_][A-Za-z]{2,4})?(?:[,;]\s*[a-z]{2,3}(?:[-_][A-Za-z]{2,4})?(?:;q=[01](?:\.\d+)?)?)*$/i.test(trimmed)) return true;
-  // Pure lowercase alphabetic slug/phrase with no digits (e.g. "default-light-theme", "os-default-mode")
-  if (/^[a-z][a-z\s._:/,;=-]*$/.test(trimmed)) return true;
-  // Packed UI key=value settings where every individual sub-value is shorter than COVERAGE_MIN_COOKIE_VALUE
-  if (trimmed.includes("=") && /[&;]/.test(trimmed)) {
-    const parts = trimmed.split(/[&;]+/).filter(Boolean);
-    if (
-      parts.length >= 2 &&
-      parts.every((part) => {
-        const eq = part.indexOf("=");
-        return eq > 0 && part.slice(eq + 1).length < COVERAGE_MIN_COOKIE_VALUE;
-      })
-    ) {
-      return true;
-    }
-  }
-  return false;
-}
-
-export function shouldTrackValueCoverage(value: string): boolean {
-  const trimmed = value.trim();
-  if (trimmed.length < COVERAGE_MIN_VALUE) return false;
-  if (LOW_ENTROPY_COVERAGE_TOKENS.has(trimmed.toLowerCase())) return false;
-  return true;
-}
-
-/**
- * Decides whether a cookie belongs in thread-wide coverage refusal (BD-216).
- * Excludes short (<12 chars), low-entropy, and non-HttpOnly UI preference/consent/analytics cookies
- * while keeping real high-entropy session cookies, HttpOnly cookies, CSRF tokens, and filled secrets fail-closed.
- */
-export function shouldTrackCookieCoverage(cookie: Cookies[number]): boolean {
-  if (cookie.filled === true) return shouldTrackValueCoverage(cookie.value);
-  const value = cookie.value;
-  if (value.length < COVERAGE_MIN_COOKIE_VALUE) return false;
-  if (LOW_ENTROPY_COVERAGE_TOKENS.has(value.trim().toLowerCase())) return false;
-  // HttpOnly cookies (>= 12 chars) are server-owned session/auth state and stay strictly fail-closed.
-  if (cookie.httpOnly === true) return true;
-  const uniqueChars = new Set(value).size;
-  const entropy = shannonEntropy(value);
-  if (uniqueChars < MIN_COOKIE_UNIQUE_CHARS || entropy < MIN_COOKIE_ENTROPY_BITS) return false;
-  const secretNamed = SECRET_COOKIE_NAME.test(cookie.name);
-  if (!secretNamed && UI_PREFERENCE_COOKIE_NAME.test(cookie.name)) return false;
-  if (!secretNamed && isLowEntropyPreferenceValue(value)) return false;
-  if (cookie.httpOnly === false && !secretNamed && entropy < MIN_NON_HTTPONLY_COOKIE_ENTROPY_BITS) return false;
-  return true;
-}
 
 export interface Delivery {
   readonly recipient: string;
@@ -144,6 +59,12 @@ export const DEFAULT_DELIVERY_LIMITS: DeliveryLimits = {
   maxHistoryChars: 4_000_000,
 };
 
+export interface RememberOptions {
+  readonly selectLabels?: ReadonlyArray<string>;
+  readonly tabId?: string;
+  readonly origin?: string;
+}
+
 /** The forms a value is tracked in (lower case): verbatim, JSON, URL-encoded, form-encoded, digits of a numeric value. */
 export function coverageForms(value: string): string[] {
   const forms = new Set<string>([value, JSON.stringify(value).slice(1, -1)]);
@@ -165,7 +86,6 @@ export function fragmentTokens(text: string): string[] {
   const out = new Set<string>();
   for (const word of text.split(/\s+/u)) {
     if (word.length === 0) continue;
-    // Whole word, URL parts (so "q=zebra%2f42" yields "zebra%2f42"), and letter/digit runs.
     const pieces = [word, ...word.split(/[=&?#/:;,]+/u), ...word.split(/[^\p{L}\p{N}]+/u)];
     if (/^[\d().+-]+$/.test(word)) pieces.push(word.replace(/\D/g, ""));
     if (NUMERIC.test(word)) {
@@ -178,21 +98,41 @@ export function fragmentTokens(text: string): string[] {
   return [...out];
 }
 
+interface AmbientCookieEntry {
+  cookie: Cookie;
+  readonly key: string;
+  readonly name: string;
+  readonly origin: string;
+  readonly valueChars: number;
+  lastSeenSeq: number;
+  rotated: boolean;
+  readonly tabIds: Set<string>;
+  readonly forms: string[];
+}
+
 interface Session {
+  /** Tier 1: sensitive DOM field values & select labels (never evicted). */
   readonly values: Set<string>;
-  readonly cookies: Map<string, Cookies[number]>;
-  /** Raw values whose coverageForms have been enrolled in session.coverage (prevents untracked entries from blocking later enrollment). */
-  readonly coverageEnrolled: Set<string>;
+  /** Tier 1: user-entered filledSecrets passed as filled cookies (never evicted). */
+  readonly filledCookies: Map<string, Cookie>;
+  /** Tier 2: eligible ambient cookies with origin/tab/LRU metadata (evictable under pressure). */
+  readonly ambientCookies: Map<string, AmbientCookieEntry>;
+  /** Raw Tier 1 values enrolled in session.coverage (protected forms are never evicted). */
+  readonly tier1CoverageValues: Set<string>;
+  readonly protectedForms: Set<string>;
+  /** Reference count of ambient cookies owning each coverage form. */
+  readonly ambientFormRefs: Map<string, number>;
   valueChars: number;
   /** form -> covered positions. */
   readonly coverage: Map<string, Uint8Array>;
   /** Distinct tokens already delivered (lower case), to seed a later value's coverage. */
   readonly history: Set<string>;
   historyChars: number;
-  /** false once a delivered token could not be kept: a value learned afterwards cannot be checked (fail closed). */
+  /** false once a delivered token could not be kept: a new Tier 1 value cannot be checked (fail closed). */
   historyComplete: boolean;
   tail: string;
   seq: number;
+  rememberSeq: number;
 }
 
 /** Marks every occurrence of every fragment in form; returns the new map or undefined when no new positions were covered. */
@@ -239,8 +179,11 @@ export function createDeliverySessions(input: {
       }
       session = {
         values: new Set(),
-        cookies: new Map(),
-        coverageEnrolled: new Set(),
+        filledCookies: new Map(),
+        ambientCookies: new Map(),
+        tier1CoverageValues: new Set(),
+        protectedForms: new Set(),
+        ambientFormRefs: new Map(),
         valueChars: 0,
         coverage: new Map(),
         history: new Set(),
@@ -248,6 +191,7 @@ export function createDeliverySessions(input: {
         historyComplete: true,
         tail: "",
         seq: 0,
+        rememberSeq: 0,
       };
       sessions.set(recipient, session);
     }
@@ -258,74 +202,221 @@ export function createDeliverySessions(input: {
     sessions.delete(recipient);
   };
 
+  const totalEntries = (session: Session): number =>
+    session.values.size + session.filledCookies.size + session.ambientCookies.size;
+
+  const removeAmbientEntry = (session: Session, entry: AmbientCookieEntry): void => {
+    session.ambientCookies.delete(entry.key);
+    session.valueChars = Math.max(0, session.valueChars - entry.valueChars);
+    for (const form of entry.forms) {
+      const nextCount = (session.ambientFormRefs.get(form) ?? 1) - 1;
+      if (nextCount > 0) {
+        session.ambientFormRefs.set(form, nextCount);
+      } else {
+        session.ambientFormRefs.delete(form);
+        if (!session.protectedForms.has(form)) {
+          session.coverage.delete(form);
+        }
+      }
+    }
+  };
+
+  /** Picks and evicts the stalest ambient cookie (never Tier 1). Returns false when nothing can be evicted. */
+  const evictOneAmbient = (session: Session, currentOrigin: string, batchSeq: number): boolean => {
+    let victim: AmbientCookieEntry | null = null;
+    let victimRank = Number.POSITIVE_INFINITY;
+    const rankOf = (entry: AmbientCookieEntry): number => {
+      // Lower rank = evicted first. Never evict entries learned in the current remember() batch unless no older ones exist.
+      const currentBatchPenalty = entry.lastSeenSeq === batchSeq ? 100 : 0;
+      const httpOnlyPenalty = entry.cookie.httpOnly === true ? 1 : 0;
+      if (entry.rotated) return currentBatchPenalty + httpOnlyPenalty;
+      if (entry.tabIds.size === 0) return currentBatchPenalty + 10 + httpOnlyPenalty;
+      if (entry.origin !== currentOrigin) return currentBatchPenalty + 20 + httpOnlyPenalty;
+      return currentBatchPenalty + 30 + httpOnlyPenalty;
+    };
+    for (const entry of session.ambientCookies.values()) {
+      const rank = rankOf(entry);
+      if (
+        victim === null ||
+        rank < victimRank ||
+        (rank === victimRank && entry.lastSeenSeq < victim.lastSeenSeq)
+      ) {
+        victim = entry;
+        victimRank = rank;
+      }
+    }
+    if (victim === null) return false;
+    removeAmbientEntry(session, victim);
+    return true;
+  };
+
+  const makeRoomFor = (
+    session: Session,
+    extraEntries: number,
+    extraChars: number,
+    extraForms: number,
+    currentOrigin: string,
+    batchSeq: number,
+  ): boolean => {
+    while (
+      totalEntries(session) + extraEntries > limits.maxValues ||
+      session.valueChars + extraChars > limits.maxTotalValueChars ||
+      session.coverage.size + extraForms > limits.maxForms
+    ) {
+      if (!evictOneAmbient(session, currentOrigin, batchSeq)) return false;
+    }
+    return true;
+  };
+
   return {
+    /** True when this recipient's redaction memory has been permanently invalidated. */
+    isLost(recipient: string): boolean {
+      return lost.has(recipient);
+    },
+
+    /** Marks a closed tab so its ambient cookies become first-priority eviction candidates under cap pressure. */
+    onTabClosed(recipient: string, tabId: string): void {
+      const session = sessions.get(recipient);
+      if (!session) return;
+      for (const entry of session.ambientCookies.values()) {
+        entry.tabIds.delete(tabId);
+      }
+    },
+
     /**
      * Adds secrets a tab of this recipient holds or GOAT filled. false: a cap was hit and the recipient is lost.
-     * Closing a tab does not remove anything here: the union and history belong to the thread (P3-S, 2026-11-30).
      */
     remember(
       recipient: string,
       values: ReadonlyArray<string>,
       cookies: Cookies = [],
-      options?: { readonly selectLabels?: ReadonlyArray<string> },
+      options?: RememberOptions,
     ): boolean {
       const session = sessionFor(recipient);
       if (session === null) return false;
-      // Every cap is checked before the value is encoded or anything is allocated for it.
-      const enrollCoverage = (value: string): boolean => {
-        if (session.coverageEnrolled.has(value)) return true;
-        for (const form of coverageForms(value)) {
+      const batchSeq = (session.rememberSeq += 1);
+      const origin = options?.origin ?? "*";
+      const tabId = options?.tabId;
+
+      const enrollTier1Coverage = (value: string): boolean => {
+        if (session.tier1CoverageValues.has(value)) return true;
+        const forms = coverageForms(value);
+        const newForms = forms.filter((form) => !session.coverage.has(form));
+        if (newForms.length > 0 && session.history.size > 0 && !session.historyComplete) return false;
+        if (!makeRoomFor(session, 0, 0, newForms.length, origin, batchSeq)) return false;
+        for (const form of forms) {
+          session.protectedForms.add(form);
           if (session.coverage.has(form)) continue;
-          if (session.coverage.size >= limits.maxForms) return false;
-          // A value learned after text was delivered: its coverage starts from that text, or fails closed when the
-          // history is incomplete.
-          if (session.history.size > 0 && !session.historyComplete) return false;
           const covered = new Uint8Array(form.length);
           session.coverage.set(form, cover(form, covered, session.history) ?? covered);
         }
-        session.coverageEnrolled.add(value);
+        session.tier1CoverageValues.add(value);
         return true;
       };
-      const learn = (value: string, trackCoverage: boolean): boolean => {
-        if (value.length > limits.maxValueChars || session.valueChars + value.length > limits.maxTotalValueChars) return false;
-        if (session.values.size + session.cookies.size >= limits.maxValues) return false;
+
+      const learnTier1 = (value: string, trackCoverage: boolean): boolean => {
+        if (value.length > limits.maxValueChars) return false;
+        if (!makeRoomFor(session, 1, value.length, 0, origin, batchSeq)) return false;
         session.valueChars += value.length;
-        return trackCoverage ? enrollCoverage(value) : true;
+        return trackCoverage ? enrollTier1Coverage(value) : true;
       };
+
       for (const value of values) {
         if (value === "") continue;
         const trackCoverage = shouldTrackValueCoverage(value);
         if (session.values.has(value)) {
-          if (trackCoverage && !enrollCoverage(value)) return fail(recipient), false;
+          if (trackCoverage && !enrollTier1Coverage(value)) return fail(recipient), false;
           continue;
         }
-        if (!learn(value, trackCoverage)) return fail(recipient), false;
+        if (!learnTier1(value, trackCoverage)) return fail(recipient), false;
         session.values.add(value);
       }
+
       for (const label of options?.selectLabels ?? []) {
         if (label === "" || session.values.has(label)) continue;
-        if (!learn(label, false)) return fail(recipient), false;
+        if (!learnTier1(label, false)) return fail(recipient), false;
         session.values.add(label);
       }
+
       for (const cookie of cookies) {
+        if (!shouldRedactCookie(cookie, input.redactText)) continue;
         const key = `${cookie.name}=${cookie.value}`;
-        const existing = session.cookies.get(key);
-        if (existing !== undefined) {
-          const filled = existing.filled === true || cookie.filled === true;
-          const httpOnly = existing.httpOnly === true || cookie.httpOnly === true;
-          const merged: Cookies[number] = {
-            ...existing,
-            ...(filled ? { filled: true } : {}),
-            ...(httpOnly ? { httpOnly: true } : {}),
-          };
-          if (merged.filled !== existing.filled || merged.httpOnly !== existing.httpOnly) {
-            session.cookies.set(key, merged);
+
+        // Tier 1: user-entered filledSecrets passed as cookies (never evicted, strictly fail-closed).
+        if (cookie.filled === true) {
+          const existingAmbient = session.ambientCookies.get(key);
+          if (existingAmbient !== undefined) removeAmbientEntry(session, existingAmbient);
+          const existingFilled = session.filledCookies.get(key);
+          if (existingFilled !== undefined) {
+            if (cookie.httpOnly === true && existingFilled.httpOnly !== true) {
+              session.filledCookies.set(key, { ...existingFilled, httpOnly: true });
+            }
+            if (shouldTrackValueCoverage(cookie.value) && !enrollTier1Coverage(cookie.value)) {
+              return fail(recipient), false;
+            }
+            continue;
           }
-          if (shouldTrackCookieCoverage(merged) && !enrollCoverage(merged.value)) return fail(recipient), false;
+          if (!learnTier1(cookie.value, shouldTrackValueCoverage(cookie.value))) return fail(recipient), false;
+          session.filledCookies.set(key, cookie);
           continue;
         }
-        if (!learn(cookie.value, shouldTrackCookieCoverage(cookie))) return fail(recipient), false;
-        session.cookies.set(key, cookie);
+
+        // Already protected as a Tier 1 filled cookie: keep Tier 1 status.
+        const existingFilled = session.filledCookies.get(key);
+        if (existingFilled !== undefined) {
+          if (cookie.httpOnly === true && existingFilled.httpOnly !== true) {
+            session.filledCookies.set(key, { ...existingFilled, httpOnly: true });
+          }
+          continue;
+        }
+
+        // Single oversized cookie (> maxValueChars) fails closed.
+        if (cookie.value.length > limits.maxValueChars) return fail(recipient), false;
+
+        // Mark older ambient values of the same (origin, cookie.name) as rotated so they evict first.
+        for (const prior of session.ambientCookies.values()) {
+          if (prior.key !== key && prior.origin === origin && prior.name === cookie.name) {
+            prior.rotated = true;
+          }
+        }
+
+        const existingAmbient = session.ambientCookies.get(key);
+        if (existingAmbient !== undefined) {
+          existingAmbient.lastSeenSeq = batchSeq;
+          existingAmbient.rotated = false;
+          if (tabId !== undefined) existingAmbient.tabIds.add(tabId);
+          if (cookie.httpOnly === true && existingAmbient.cookie.httpOnly !== true) {
+            existingAmbient.cookie = { ...existingAmbient.cookie, httpOnly: true };
+          }
+          continue;
+        }
+
+        const forms = shouldTrackCookieCoverage(cookie, input.redactText) ? coverageForms(cookie.value) : [];
+        const newFormsCount = forms.filter((form) => !session.coverage.has(form)).length;
+        if (!makeRoomFor(session, 1, cookie.value.length, newFormsCount, origin, batchSeq)) {
+          return fail(recipient), false;
+        }
+        session.valueChars += cookie.value.length;
+        const enrolledForms: string[] = [];
+        for (const form of forms) {
+          if (!session.coverage.has(form)) {
+            const covered = new Uint8Array(form.length);
+            session.coverage.set(form, cover(form, covered, session.history) ?? covered);
+          }
+          session.ambientFormRefs.set(form, (session.ambientFormRefs.get(form) ?? 0) + 1);
+          enrolledForms.push(form);
+        }
+        session.ambientCookies.set(key, {
+          cookie,
+          key,
+          name: cookie.name,
+          origin,
+          valueChars: cookie.value.length,
+          lastSeenSeq: batchSeq,
+          rotated: false,
+          tabIds: tabId !== undefined ? new Set([tabId]) : new Set(),
+          forms: enrolledForms,
+        });
       }
       return true;
     },
@@ -334,7 +425,11 @@ export function createDeliverySessions(input: {
     knownValues(recipient: string): ReadonlyArray<string> | AutomationRefusal {
       const session = sessionFor(recipient);
       if (session === null) return lostRefusal(recipient);
-      return [...session.values, ...[...session.cookies.values()].map((cookie) => cookie.value)];
+      return [
+        ...session.values,
+        ...[...session.filledCookies.values()].map((cookie) => cookie.value),
+        ...[...session.ambientCookies.values()].map((entry) => entry.cookie.value),
+      ];
     },
 
     /** The masking finalizeObservation / finalizeLogs use for this recipient. */
@@ -343,7 +438,10 @@ export function createDeliverySessions(input: {
       if (session === null) return lostRefusal(recipient);
       return buildObservationMasking({
         fieldValues: [...session.values],
-        cookies: [...session.cookies.values()],
+        cookies: [
+          ...session.filledCookies.values(),
+          ...[...session.ambientCookies.values()].map((entry) => entry.cookie),
+        ],
         redactText: input.redactText,
         replacement: input.replacement,
       });

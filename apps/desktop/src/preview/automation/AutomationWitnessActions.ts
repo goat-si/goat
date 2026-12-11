@@ -19,6 +19,7 @@ import {
 import { deadlineClock, refusal, toAutomationNavState, type AgentTabRef, type AutomationNavState, type AutomationRefusal } from "./AutomationPort.ts";
 import { rawNavUrlAndTitle, type ActionContext } from "./AutomationActions.ts";
 import { createDocIdentityReader, liveOriginOf } from "./AutomationSecretFence.ts";
+import { shouldRedactCookie } from "./cookieEligibility.ts";
 
 /** A witness read waits at most this long on top of its settle window (a blocked page must not stall an action). */
 const WITNESS_READ_MS = 250;
@@ -132,7 +133,7 @@ export function createWitnessActions(ctx: ActionContext): {
         if ("kind" in known) return known;
         // Fails closed: cookies that cannot be read keep the wait on the masked path.
         const cookies = ctx.tabs.readCookies ? await ctx.tabs.readCookies(ref.tabId).catch(() => null) : null;
-        const values = cookies === null ? null : [...known, ...cookies.map((cookie) => cookie.value)];
+        const values = cookies === null ? null : [...known, ...cookies.filter((c) => shouldRedactCookie(c, redactText)).map((cookie) => cookie.value)];
         return textOverlapsSecret(args.text, values, redactText) ? refusal("redaction_refused", "This text overlaps a secret value, so it is checked on the masked page read.") : null;
       };
       const before = await textRefusal();

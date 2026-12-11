@@ -1,6 +1,7 @@
 // Bridges TabLife's ManagedPopupRegistry into AutomationPorts & ScreenRelay (B-P1-2).
 // Keeps OAuth/login popups strictly thread-isolated, secret-redacted via DeliverySession,
 // discoverable as `<openerTabId>:popup:<n>` tabs in listTabs(), and adopted on selectTab().
+import { REDACTION_REPLACEMENT } from "@goat2/secret-redaction";
 import type { ManagedPopupTabRecord } from "../PopupLifecycle.ts";
 import type { DesktopPreviewTabState } from "../previewContracts.ts";
 import type { createDeliverySessions } from "./DeliverySession.ts";
@@ -271,7 +272,11 @@ export function createAutomationPopupActions(
       const live = popupLiveUrlAndTitle(popup);
       raw.push(live.url, live.title);
     }
-    const masked = maskStrings(ctx.sessions, ctx.threadKey, raw);
+    const rawMasked = maskStrings(ctx.sessions, ctx.threadKey, raw);
+    const masked =
+      "kind" in rawMasked && rawMasked.reason === "redaction_history_lost"
+        ? raw.map((_, i) => (i % 2 === 0 ? REDACTION_REPLACEMENT : ""))
+        : rawMasked;
     if ("kind" in masked) return masked;
     return popups.map((popup, index) => {
       const existing = ctx.agentTabs.get(popup.tabId);
@@ -324,7 +329,11 @@ export function createAutomationPopupActions(
         const live = popupLiveUrlAndTitle(popup);
         raw.push(live.url, live.title);
       }
-      const masked = maskStrings(ctx.sessions, ctx.threadKey, raw);
+      const rawMasked = maskStrings(ctx.sessions, ctx.threadKey, raw);
+      const masked =
+        "kind" in rawMasked && rawMasked.reason === "redaction_history_lost" && hasDirect && wantUrl === undefined
+          ? raw.map((_, i) => (i % 2 === 0 ? REDACTION_REPLACEMENT : ""))
+          : rawMasked;
       if ("kind" in masked) return masked;
       for (let i = 0; i < popups.length; i += 1) {
         const popup = popups[i];
