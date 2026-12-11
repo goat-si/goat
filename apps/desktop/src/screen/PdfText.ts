@@ -129,6 +129,41 @@ interface ToUnicode {
   readonly map: Map<string, string>;
 }
 
+/** Codespace ranges per code length, merged and sorted, so finding a code's length is a binary search. */
+function codespaceIndex(ranges: ToUnicode["ranges"]): Array<{ readonly len: number; readonly spans: Array<[number, number]> }> {
+  const byLen = new Map<number, Array<[number, number]>>();
+  for (const r of ranges) {
+    const list = byLen.get(r.len) ?? [];
+    list.push([r.lo, r.hi]);
+    byLen.set(r.len, list);
+  }
+  return [...byLen.entries()]
+    .sort(([a], [b]) => a - b)
+    .map(([len, list]) => {
+      list.sort((a, b) => a[0] - b[0]);
+      const spans: Array<[number, number]> = [];
+      for (const [lo, hi] of list) {
+        const last = spans[spans.length - 1];
+        if (last && lo <= last[1] + 1) last[1] = Math.max(last[1], hi);
+        else spans.push([lo, hi]);
+      }
+      return { len, spans };
+    });
+}
+
+function inSpans(spans: ReadonlyArray<readonly [number, number]>, code: number): boolean {
+  let lo = 0;
+  let hi = spans.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const span = spans[mid] as readonly [number, number];
+    if (code < span[0]) hi = mid - 1;
+    else if (code > span[1]) lo = mid + 1;
+    else return true;
+  }
+  return false;
+}
+
 /** A ToUnicode CMap: codespace ranges (the code lengths) and its bfchar / bfrange mappings. */
 function parseToUnicode(data: Uint8Array, budget: Budget): ToUnicode {
   const lx = new Lexer(data);
@@ -164,7 +199,10 @@ function parseToUnicode(data: Uint8Array, budget: Budget): ToUnicode {
     else continue;
     if (mode === "space" && operands.length === 2) {
       const [lo, hi] = operands;
-      if (lo instanceof Uint8Array && hi instanceof Uint8Array && lo.length > 0 && lo.length <= 4) ranges.push({ len: lo.length, lo: bytesToInt(lo), hi: bytesToInt(hi) });
+      // A codespace range counts against the mapping budget like a mapping.
+      budget.cmapEntries += 1;
+      if (budget.cmapEntries > PDF_TEXT_LIMITS.maxCmapEntries) budget.truncated = true;
+      else if (lo instanceof Uint8Array && hi instanceof Uint8Array && lo.length > 0 && lo.length <= 4) ranges.push({ len: lo.length, lo: bytesToInt(lo), hi: bytesToInt(hi) });
       operands.length = 0;
     } else if (mode === "char" && operands.length === 2) {
       const [src, dst] = operands;
@@ -202,7 +240,7 @@ function makeFont(doc: PdfDoc, fontRef: PdfValue | undefined): FontDecoder {
   const cmap = cmapData ? parseToUnicode(cmapData, doc.budget) : null;
   const widthOf = makeWidths(doc, font, composite);
   if (cmap && cmap.map.size > 0) {
-    const lens = [...new Set(cmap.ranges.map((r) => r.len))].sort((a, b) => a - b);
+    const index = codespaceIndex(cmap.ranges);
     const fallbackLen = composite ? 2 : 1;
     return {
       decode(bytes) {
@@ -210,11 +248,16 @@ function makeFont(doc: PdfDoc, fontRef: PdfValue | undefined): FontDecoder {
         let unmapped = 0;
         let advance = 0;
         for (let i = 0; i < bytes.length; ) {
+          // Each glyph is work: past the operator budget the rest of the string is not decoded.
+          doc.budget.operators += 1;
+          if (doc.budget.operators > PDF_TEXT_LIMITS.maxOperators) {
+            doc.budget.truncated = true;
+            break;
+          }
           let len = 0;
-          for (const l of lens) {
+          for (const { len: l, spans } of index) {
             if (i + l > bytes.length) break;
-            const code = bytesToInt(bytes.subarray(i, i + l));
-            if (cmap.ranges.some((r) => r.len === l && code >= r.lo && code <= r.hi)) {
+            if (inSpans(spans, bytesToInt(bytes.subarray(i, i + l)))) {
               len = l;
               break;
             }
@@ -401,7 +444,10 @@ function runContent(doc: PdfDoc, data: Uint8Array, resources: PdfDict | null, si
     if (t.t === "eof") return;
     if (t.t !== "kw") {
       const v = parseValue(lx, 1, t);
-      if (v === undefined) return;
+      if (v === undefined) {
+        doc.budget.incomplete = true;
+        return;
+      }
       operands.push(v);
       if (operands.length > 64) operands.shift();
       continue;
@@ -411,7 +457,10 @@ function runContent(doc: PdfDoc, data: Uint8Array, resources: PdfDict | null, si
         // An inline image: skip its binary data up to the EI that ends it.
         const id = findWord(data, lx.pos, 0x49, 0x44);
         const end = id < 0 ? -1 : findWord(data, id + 3, 0x45, 0x49);
-        if (end < 0) return;
+        if (end < 0) {
+          doc.budget.incomplete = true;
+          return;
+        }
         lx.pos = end + 2;
         break;
       }
@@ -453,7 +502,10 @@ function runContent(doc: PdfDoc, data: Uint8Array, resources: PdfDict | null, si
         break;
       }
       case "Do": {
-        if (depth >= PDF_TEXT_LIMITS.maxFormDepth) break;
+        if (depth >= PDF_TEXT_LIMITS.maxFormDepth) {
+          doc.budget.incomplete = true;
+          break;
+        }
         const name = nameOf(operands[operands.length - 1]);
         const xobjects = doc.dict(resources?.get("XObject"));
         const form = name !== null ? doc.streamOf(xobjects?.get(name)) : null;
@@ -515,9 +567,11 @@ function readPages(doc: PdfDoc, pages: ReturnType<PdfDoc["pages"]>, sink: TextSi
       if (stream) used.add(stream);
       const data = stream ? doc.decode(stream) : null;
       if (data) chunks.push(data, Uint8Array.of(10));
+      // Past a budget nothing more is read: the remaining references are not even looked at.
+      if (doc.budget.truncated) break;
     }
     runContent(doc, Buffer.concat(chunks), page.resources, sink, 0);
-    if (sink.full) return;
+    if (sink.full || doc.budget.truncated) return;
   }
 }
 
@@ -549,7 +603,8 @@ export function scanPdfText(input: Uint8Array): { readonly text: string; readonl
     // What was read so far is still checked, and the scan is incomplete.
     complete = false;
   }
-  if (budget.truncated || budget.undecoded || sink.full) complete = false;
+  // Glyphs without a Unicode map could spell anything: they make the scan incomplete too.
+  if (budget.truncated || budget.incomplete || sink.full || sink.unmapped > 0) complete = false;
   return { text: tidy(sink.parts.join("")), complete };
 }
 
@@ -576,7 +631,7 @@ export function extractPdfText(input: Uint8Array, options?: { readonly inputTrun
       for (const s of doc.looseContentStreams()) {
         const data = doc.decode(s);
         if (data) runContent(doc, data, null, sink, 0);
-        if (sink.full) break;
+        if (sink.full || budget.truncated) break;
       }
     }
   } catch {

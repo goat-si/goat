@@ -36,8 +36,9 @@ export class Budget {
   cmapEntries = 0;
   operators = 0;
   truncated = false;
-  /** A stream that was read could not be decoded (unsupported filter, corrupt data, over a cap). */
-  undecoded = false;
+  /** Something that was read could not be (a stream that would not decode, an object or content that would not
+   * parse, a form past the depth cap): the print scan then cannot vouch for the whole document. */
+  incomplete = false;
 }
 
 // ---- Lexer (shared by objects and content streams) ----
@@ -277,7 +278,10 @@ export class PdfDoc {
       const num = Number(m[1]);
       const lx = new Lexer(this.bytes, m.index + m[0].length);
       const value = parseValue(lx, 0);
-      if (value === undefined) continue;
+      if (value === undefined) {
+        this.budget.incomplete = true;
+        continue;
+      }
       const after = lx.pos;
       const kw = lx.next();
       let stream: PdfStream | undefined;
@@ -363,15 +367,22 @@ export class PdfDoc {
 
   /** The decoded stream bytes, or null for an unsupported filter, corrupt data or past the decoded-bytes budget. */
   decode(stream: PdfStream): Uint8Array | null {
-    const data = this.decodeFilters(stream);
-    if (data === null) {
-      this.budget.undecoded = true;
+    // Every read counts, its input before decoding and its output after, so a content array or form that repeats one
+    // stream cannot multiply the work, and nothing is read once the budget is spent.
+    if (this.budget.decoded + stream.raw.length > PDF_TEXT_LIMITS.maxDecodedBytes) {
+      this.budget.truncated = true;
+      this.budget.incomplete = true;
       return null;
     }
-    // Every read counts, so a content array or form that repeats one stream cannot multiply the work.
+    this.budget.decoded += stream.raw.length;
+    const data = this.decodeFilters(stream);
+    if (data === null) {
+      this.budget.incomplete = true;
+      return null;
+    }
     if (this.budget.decoded + data.length > PDF_TEXT_LIMITS.maxDecodedBytes) {
       this.budget.truncated = true;
-      this.budget.undecoded = true;
+      this.budget.incomplete = true;
       return null;
     }
     this.budget.decoded += data.length;

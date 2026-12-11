@@ -179,7 +179,11 @@ pub(super) fn parse_to_unicode(data: &[u8], budget: &mut Budget) -> ToUnicode {
         }
         match (&mode, ops.as_slice()) {
             (Mode::Space, [Op::Str(lo), Op::Str(hi)]) => {
-                if (1..=4).contains(&lo.len()) {
+                // A codespace range counts against the mapping budget like a mapping.
+                budget.cmap_entries += 1;
+                if budget.cmap_entries > MAX_CMAP_ENTRIES {
+                    budget.truncated = true;
+                } else if (1..=4).contains(&lo.len()) {
                     ranges.push((lo.len(), bytes_to_int(lo), bytes_to_int(hi)));
                 }
                 ops.clear();
@@ -344,10 +348,40 @@ pub(super) fn make_widths(doc: &Doc<'_>, font: &Dict, composite: bool) -> Option
     Some(Widths::Simple { list, first, scale })
 }
 
+/// Codespace ranges per code length, merged and sorted, so finding a code's length is a binary search.
+fn codespace_index(ranges: &[(usize, u64, u64)]) -> Vec<(usize, Vec<(u64, u64)>)> {
+    let mut by_len: Vec<(usize, Vec<(u64, u64)>)> = Vec::new();
+    for &(len, lo, hi) in ranges {
+        match by_len.iter_mut().find(|(l, _)| *l == len) {
+            Some((_, list)) => list.push((lo, hi)),
+            None => by_len.push((len, vec![(lo, hi)])),
+        }
+    }
+    by_len.sort_unstable_by_key(|(len, _)| *len);
+    for (_, list) in &mut by_len {
+        list.sort_unstable();
+        let mut merged: Vec<(u64, u64)> = Vec::with_capacity(list.len());
+        for &(lo, hi) in list.iter() {
+            match merged.last_mut() {
+                Some(last) if lo <= last.1.saturating_add(1) => last.1 = last.1.max(hi),
+                _ => merged.push((lo, hi)),
+            }
+        }
+        *list = merged;
+    }
+    by_len
+}
+
+fn in_spans(spans: &[(u64, u64)], code: u64) -> bool {
+    let at = spans.partition_point(|&(_, hi)| hi < code);
+    spans.get(at).is_some_and(|&(lo, _)| lo <= code)
+}
+
 pub(super) enum FontKind {
     Mapped {
         cmap: ToUnicode,
-        lens: Vec<usize>,
+        /// Codespace spans per code length, merged and sorted (a code's length is a binary search).
+        index: Vec<(usize, Vec<(u64, u64)>)>,
         fallback: usize,
     },
     UnmappedComposite,
@@ -369,7 +403,7 @@ pub(super) struct Shown {
 }
 
 impl Font {
-    pub(super) fn decode(&self, bytes: &[u8]) -> Shown {
+    pub(super) fn decode(&self, bytes: &[u8], budget: &mut Budget) -> Shown {
         let mut text = String::new();
         let mut unmapped = 0;
         let mut advance = 0.0;
@@ -396,23 +430,24 @@ impl Font {
             }
             FontKind::Mapped {
                 cmap,
-                lens,
+                index,
                 fallback,
             } => {
                 let mut i = 0;
                 while i < bytes.len() {
+                    // Each glyph is work: past the operator budget the rest of the string is not decoded.
+                    budget.operators += 1;
+                    if budget.operators > super::MAX_OPERATORS {
+                        budget.truncated = true;
+                        break;
+                    }
                     let mut len = 0;
-                    for &l in lens {
+                    for (l, spans) in index {
                         if i + l > bytes.len() {
                             break;
                         }
-                        let code = bytes_to_int(&bytes[i..i + l]);
-                        if cmap
-                            .ranges
-                            .iter()
-                            .any(|&(rl, lo, hi)| rl == l && code >= lo && code <= hi)
-                        {
-                            len = l;
+                        if in_spans(spans, bytes_to_int(&bytes[i..i + l])) {
+                            len = *l;
                             break;
                         }
                     }
@@ -460,14 +495,12 @@ pub(super) fn make_font(doc: &mut Doc<'_>, font_ref: Option<&Pv>) -> Font {
     if let Some(cmap) = cmap
         && !cmap.map.is_empty()
     {
-        let mut lens: Vec<usize> = cmap.ranges.iter().map(|r| r.0).collect();
-        lens.sort_unstable();
-        lens.dedup();
+        let index = codespace_index(&cmap.ranges);
         let fallback = if composite { 2 } else { 1 };
         return Font {
             kind: FontKind::Mapped {
                 cmap,
-                lens,
+                index,
                 fallback,
             },
             widths,

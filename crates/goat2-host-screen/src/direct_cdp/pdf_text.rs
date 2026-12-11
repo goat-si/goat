@@ -336,7 +336,7 @@ fn run_content(
                     sink.next_line();
                 }
                 if let Some(Pv::Str(s)) = &last {
-                    let shown = font.decode(s);
+                    let shown = font.decode(s, &mut doc.budget);
                     known_widths = shown.advance.is_some();
                     sink.show(shown);
                 }
@@ -347,7 +347,7 @@ fn run_content(
                         match item {
                             Pv::Num(n) => sink.adjust(*n, known_widths),
                             Pv::Str(s) => {
-                                let shown = font.decode(s);
+                                let shown = font.decode(s, &mut doc.budget);
                                 known_widths = shown.advance.is_some();
                                 sink.show(shown);
                             }
@@ -459,7 +459,7 @@ pub(crate) fn extract(input: &[u8], input_truncated: bool) -> PdfText {
             if let Some(data) = doc.decode(Some(&Pv::Ref(num))) {
                 run_content(&mut doc, &data, None, &mut sink, 0);
             }
-            if sink.full {
+            if sink.full || doc.budget.truncated {
                 break;
             }
         }
@@ -477,9 +477,13 @@ pub(crate) fn extract(input: &[u8], input_truncated: bool) -> PdfText {
                     joined.extend_from_slice(&data);
                     joined.push(b'\n');
                 }
+                // Past a budget nothing more is read: the remaining references are not even looked at.
+                if doc.budget.truncated {
+                    break;
+                }
             }
             run_content(&mut doc, &joined, resources.as_ref(), &mut sink, 0);
-            if sink.full {
+            if sink.full || doc.budget.truncated {
                 break;
             }
         }

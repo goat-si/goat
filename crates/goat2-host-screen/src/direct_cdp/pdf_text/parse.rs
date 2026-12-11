@@ -621,8 +621,14 @@ impl<'a> Doc<'a> {
     }
 
     /// The decoded stream bytes, or None for an unsupported filter, corrupt data or past the decoded-bytes budget.
-    /// Every read counts, so a content array or form that repeats one stream cannot multiply the work.
+    /// Every read counts, its input before anything is copied and its output after, so a content array or form that
+    /// repeats one stream cannot multiply the work, and nothing is read once the budget is spent.
     pub(super) fn decode_raw(&mut self, dict: &Dict, raw: &[u8]) -> Option<Vec<u8>> {
+        if self.budget.decoded.saturating_add(raw.len()) > MAX_DECODED_BYTES {
+            self.budget.truncated = true;
+            return None;
+        }
+        self.budget.decoded += raw.len();
         let data = self.decode_filters(dict, raw)?;
         if self.budget.decoded.saturating_add(data.len()) > MAX_DECODED_BYTES {
             self.budget.truncated = true;
