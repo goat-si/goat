@@ -83,7 +83,7 @@ test("Item 1: visiting 12 commercial websites with 60+ mixed & rotating cookies 
           httpOnly: k < 4,
         })),
       ];
-      const ok = all.remember(THREAD, [], cookies);
+      const ok = all.remember(THREAD, [], cookies, { tabId, origin });
       assert.equal(ok, true, `site ${site} nav ${nav} must not overflow into redaction_history_lost`);
     }
     const out = observeWith(
@@ -105,40 +105,81 @@ test("Item 1: visiting 12 commercial websites with 60+ mixed & rotating cookies 
   assert.equal((splitRefused as { reason?: string }).reason, "redaction_refused");
 });
 
-test("Item 1: ambient cookie eviction preserves Tier 1 secrets under tight caps and never bricks when token history saturates", () => {
+test("Item 1 + C-Gate R1 P1-1 & P1-2: retired non-HttpOnly cookies evict safely while active-tab cookies, HttpOnly cookies, and incomplete history strictly fail closed", () => {
+  // 1) Retired (rotated / closed-tab) non-HttpOnly ambient cookies evict cleanly under tight caps without touching Tier 1.
   const tight = createDeliverySessions({
     redactText,
     replacement: REDACTION_REPLACEMENT,
-    limits: { ...DEFAULT_DELIVERY_LIMITS, maxValues: 8, maxForms: 32, maxHistoryTokens: 6 },
+    limits: { ...DEFAULT_DELIVERY_LIMITS, maxValues: 5, maxForms: 32 },
   });
-  // Tier 1 sensitive field value + filled cookie
   assert.equal(tight.remember(THREAD, ["Tier1Secret!99"], [{ name: "pin", value: "739152", filled: true }]), true);
-  // Saturate delivered token history (> 6 distinct tokens)
-  const first = observeWith(
-    tight,
-    draftPage(THREAD, "tab-a", "https://a.example/", ["alpha bravo charlie delta echo foxtrot golf hotel"]),
-  );
-  assert.ok("delivery" in first);
-
-  // Visiting subsequent commercial sites with > maxValues ambient cookies must NOT brick the thread!
-  for (let i = 0; i < 12; i += 1) {
-    const ok = tight.remember(THREAD, [], [
-      { name: "session_id", value: `S${i}_9f8e7d6c5b4a3210xYz`, httpOnly: true },
-      { name: "csrftoken", value: `C${i}_a1b2c3d4e5f6g7h8i9j0`, httpOnly: false },
-    ]);
-    assert.equal(ok, true, `ambient cookie batch ${i} must evict stale ambient cookies rather than bricking`);
+  for (let i = 0; i < 8; i += 1) {
+    const tabId = `tab-rot-${i}`;
+    assert.equal(
+      tight.remember(
+        THREAD,
+        [],
+        [{ name: "bm_tok", value: `R${i}_a1b2c3d4e5f6g7h8i9j0`, httpOnly: false }],
+        { tabId, origin: "https://shop.example" },
+      ),
+      true,
+      `rotated non-HttpOnly batch ${i} must evict prior rotated values cleanly`,
+    );
+    tight.onTabClosed(THREAD, tabId);
   }
-
-  // Tier 1 secret is NEVER evicted and stays masked
   const check = observeWith(tight, draftPage(THREAD, "tab-b", "https://b.example/", ["Leak Tier1Secret!99 and 739152"]));
   assert.ok("delivery" in check, JSON.stringify(check));
   const json = JSON.stringify(check);
   assert.ok(!json.includes("Tier1Secret!99"));
   assert.ok(!json.includes("739152"));
 
-  // A NEW Tier 1 sensitive field value after history saturation MUST STILL fail closed!
-  assert.equal(tight.remember(THREAD, ["LateTier1Secret88!"]), false);
-  assert.equal((tight.masking(THREAD) as { reason?: string }).reason, "redaction_history_lost");
+  // 2) C-Gate R1 P1-1: active-tab HttpOnly session cookie MUST NEVER be evicted by Tab B (fails closed!).
+  const activeHttpOnly = createDeliverySessions({
+    redactText,
+    replacement: REDACTION_REPLACEMENT,
+    limits: { ...DEFAULT_DELIVERY_LIMITS, maxValues: 1 },
+  });
+  const tabASess = "TabA_HttpOnly_9f8e7d6c5b4a";
+  assert.equal(
+    activeHttpOnly.remember(THREAD, [], [{ name: "sid", value: tabASess, httpOnly: true }], { tabId: "tab-A", origin: "https://a.example" }),
+    true,
+  );
+  assert.equal(
+    activeHttpOnly.remember(THREAD, [], [{ name: "sid", value: "TabB_HttpOnly_1a2b3c4d5e6f", httpOnly: true }], { tabId: "tab-B", origin: "https://b.example" }),
+    false,
+    "must fail closed instead of evicting Tab A's HttpOnly session cookie",
+  );
+  assert.equal((observeWith(activeHttpOnly, draftPage(THREAD, "tab-B", "https://b.example/", [tabASess])) as { reason?: string }).reason, "redaction_history_lost");
+
+  // 3) C-Gate R1 P1-1: active-tab non-HttpOnly cookie on an OPEN tab MUST NEVER be evicted either!
+  const activeNonHttpOnly = createDeliverySessions({
+    redactText,
+    replacement: REDACTION_REPLACEMENT,
+    limits: { ...DEFAULT_DELIVERY_LIMITS, maxValues: 1 },
+  });
+  assert.equal(
+    activeNonHttpOnly.remember(THREAD, [], [{ name: "csrftoken", value: "CsrfActive_1234567890", httpOnly: false }], { tabId: "tab-A", origin: "https://a.example" }),
+    true,
+  );
+  assert.equal(
+    activeNonHttpOnly.remember(THREAD, [], [{ name: "csrftoken", value: "CsrfTabB_0987654321", httpOnly: false }], { tabId: "tab-B", origin: "https://b.example" }),
+    false,
+    "must fail closed instead of evicting an unrotated cookie on an open tab",
+  );
+
+  // 4) C-Gate R1 P1-2: incomplete delivered-token history MUST fail closed on new ambient cookie enrollment too!
+  const satHist = createDeliverySessions({
+    redactText,
+    replacement: REDACTION_REPLACEMENT,
+    limits: { ...DEFAULT_DELIVERY_LIMITS, maxHistoryTokens: 3 },
+  });
+  assert.ok("delivery" in observeWith(satHist, draftPage(THREAD, "tab-1", "https://a.example/", ["one two three four Alpha123"])));
+  assert.equal(
+    satHist.remember(THREAD, [], [{ name: "session_id", value: "Alpha123Beta456", httpOnly: true }], { tabId: "tab-1", origin: "https://a.example" }),
+    false,
+    "new ambient cookie after incomplete history must fail closed to prevent split disclosure",
+  );
+  assert.equal((satHist.masking(THREAD) as { reason?: string }).reason, "redaction_history_lost");
 });
 
 test("Item 1: even when redaction_history_lost triggers on a real invariant failure, list_tabs, direct select_tab, tabStatus, emulate reset, and close_tab still work with ZERO leaked URL/title while observe and select_tab({url}) stay refused", async () => {
@@ -326,33 +367,56 @@ test("Item 2: common commercial cookie values (locale/currency/boolean/city/doma
   assert.ok(!filledJson.includes(filledPassword), "filled password must stay redacted");
 });
 
-test("Item 1: onTabClosed prioritizes evicting closed-tab ambient cookies before active-tab ambient cookies", () => {
+test("Item 1: onTabClosed prioritizes evicting closed-tab non-HttpOnly cookies while protecting active-tab and HttpOnly cookies", () => {
   const tight = createDeliverySessions({
     redactText,
     replacement: REDACTION_REPLACEMENT,
     limits: { ...DEFAULT_DELIVERY_LIMITS, maxValues: 2, maxForms: 32 },
   });
-  const closedCookie = "ClosedTabSess_9a8b7c6d5e4f";
+  const closedCookie = "ClosedTabBot_9a8b7c6d5e4f";
   const activeCookie = "ActiveTabSess_1a2b3c4d5e6f";
   const newCookie = "NewestTabSess_7a8b9c0d1e2f";
   assert.equal(
-    tight.remember(THREAD, [], [{ name: "sid", value: closedCookie, httpOnly: true }], { tabId: "tab-closed", origin: "https://old.example" }),
+    tight.remember(THREAD, [], [{ name: "bm_tok", value: closedCookie, httpOnly: false }], { tabId: "tab-closed", origin: "https://old.example" }),
     true,
   );
   assert.equal(
     tight.remember(THREAD, [], [{ name: "sid", value: activeCookie, httpOnly: true }], { tabId: "tab-active", origin: "https://active.example" }),
     true,
   );
-  // Close tab-closed -> its cookie must be evicted before tab-active's cookie!
+  // Close tab-closed -> its non-HttpOnly cookie is evicted while active HttpOnly cookie survives!
   tight.onTabClosed(THREAD, "tab-closed");
   assert.equal(
     tight.remember(THREAD, [], [{ name: "sid", value: newCookie, httpOnly: true }], { tabId: "tab-new", origin: "https://new.example" }),
     true,
   );
   const known = tight.knownValues(THREAD) as ReadonlyArray<string>;
-  assert.ok(known.includes(activeCookie), "active tab cookie must survive eviction");
+  assert.ok(known.includes(activeCookie), "active tab HttpOnly cookie must survive eviction");
   assert.ok(known.includes(newCookie), "new tab cookie must be retained");
-  assert.ok(!known.includes(closedCookie), "closed tab cookie must be evicted first");
+  assert.ok(!known.includes(closedCookie), "closed tab non-HttpOnly cookie must be evicted");
+});
+
+test("Item 2 + C-Gate R1 P1-3: short/low-entropy secret-named cookies and HttpOnly tokens under generic names stay redacted and witness-guarded", async () => {
+  const all = createDeliverySessions({ redactText, replacement: REDACTION_REPLACEMENT });
+  assert.equal(
+    all.remember("r1-p1-3", [], [
+      { name: "session", value: "12345678", httpOnly: true },
+      { name: "csrf", value: "aaaaaaaaaaaa", httpOnly: false },
+      { name: "locale", value: "Xk9pQ2mN7vR4wZ8t", httpOnly: true },
+    ]),
+    true,
+  );
+  const out = observeWith(
+    all,
+    draftPage("r1-p1-3", "tab1", "https://app.example/", [
+      "Echo session 12345678 and csrf aaaaaaaaaaaa and locale Xk9pQ2mN7vR4wZ8t",
+    ]),
+  );
+  assert.ok("delivery" in out, JSON.stringify(out));
+  const text = out.elements[0]?.text ?? "";
+  assert.ok(!text.includes("12345678"), "8-char HttpOnly session cookie must stay redacted");
+  assert.ok(!text.includes("aaaaaaaaaaaa"), "low-entropy csrf cookie must stay redacted");
+  assert.ok(!text.includes("Xk9pQ2mN7vR4wZ8t"), "HttpOnly token stored under generic 'locale' cookie name must stay redacted");
 });
 
 test("Item 2: waitInPage does not false-refuse public text matching ambient locale/currency/city/short cookies while refusing real session tokens", async () => {
@@ -405,6 +469,9 @@ test("Item 2: waitInPage does not false-refuse public text matching ambient loca
         { name: "store_id", value: "544", httpOnly: false },
         { name: "currency", value: "SAR", httpOnly: false },
         { name: "session_id", value: realSess, httpOnly: true },
+        { name: "session", value: "12345678", httpOnly: true },
+        { name: "csrf", value: "aaaaaaaaaaaa", httpOnly: false },
+        { name: "locale", value: "Xk9pQ2mN7vR4wZ8t", httpOnly: true },
       ],
       runInPage: async () => ({ value: { met: true, elapsedMs: 10 } }),
     },
@@ -419,8 +486,14 @@ test("Item 2: waitInPage does not false-refuse public text matching ambient loca
   const okPrice = await port.waitInPage?.(opened, { text: "544 SAR", timeoutMs: 500 });
   assert.equal(okPrice && !("kind" in okPrice) ? okPrice.met : false, true);
 
-  // Wait overlapping real HttpOnly session token MUST still be refused redaction_refused!
+  // Wait overlapping real HttpOnly session token, short HttpOnly session, low-entropy csrf, or HttpOnly generic-named token MUST be refused!
   const refusedSess = await port.waitInPage?.(opened, { text: realSess.slice(0, 12), timeoutMs: 500 });
   assert.equal((refusedSess as { reason?: string } | null)?.reason, "redaction_refused");
+  const refusedShortSess = await port.waitInPage?.(opened, { text: "12345678", timeoutMs: 500 });
+  assert.equal((refusedShortSess as { reason?: string } | null)?.reason, "redaction_refused");
+  const refusedCsrf = await port.waitInPage?.(opened, { text: "aaaaaaaaaaaa", timeoutMs: 500 });
+  assert.equal((refusedCsrf as { reason?: string } | null)?.reason, "redaction_refused");
+  const refusedLocaleTok = await port.waitInPage?.(opened, { text: "Xk9pQ2mN7vR4", timeoutMs: 500 });
+  assert.equal((refusedLocaleTok as { reason?: string } | null)?.reason, "redaction_refused");
   ports.destroy();
 });

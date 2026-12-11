@@ -51,12 +51,12 @@ export interface DeliveryLimits {
 
 export const DEFAULT_DELIVERY_LIMITS: DeliveryLimits = {
   maxRecipients: 512,
-  maxValues: 512,
-  maxForms: 4096,
+  maxValues: 1024,
+  maxForms: 8192,
   maxValueChars: 16_384,
-  maxTotalValueChars: 262_144,
-  maxHistoryTokens: 100_000,
-  maxHistoryChars: 4_000_000,
+  maxTotalValueChars: 524_288,
+  maxHistoryTokens: 250_000,
+  maxHistoryChars: 10_000_000,
 };
 
 export interface RememberOptions {
@@ -106,6 +106,7 @@ interface AmbientCookieEntry {
   readonly valueChars: number;
   lastSeenSeq: number;
   rotated: boolean;
+  everHadTab: boolean;
   readonly tabIds: Set<string>;
   readonly forms: string[];
 }
@@ -221,21 +222,19 @@ export function createDeliverySessions(input: {
     }
   };
 
-  /** Picks and evicts the stalest ambient cookie (never Tier 1). Returns false when nothing can be evicted. */
-  const evictOneAmbient = (session: Session, currentOrigin: string, batchSeq: number): boolean => {
+  /**
+   * Picks and evicts ONLY provably retired, non-HttpOnly ambient cookies (never Tier 1, never HttpOnly,
+   * never current-batch, never an unrotated cookie on an open or unscoped tab). Returns false when nothing
+   * safe can be evicted so callers fail closed (`redaction_history_lost`).
+   */
+  const evictOneAmbient = (session: Session, batchSeq: number): boolean => {
     let victim: AmbientCookieEntry | null = null;
     let victimRank = Number.POSITIVE_INFINITY;
-    const rankOf = (entry: AmbientCookieEntry): number => {
-      // Lower rank = evicted first. Never evict entries learned in the current remember() batch unless no older ones exist.
-      const currentBatchPenalty = entry.lastSeenSeq === batchSeq ? 100 : 0;
-      const httpOnlyPenalty = entry.cookie.httpOnly === true ? 1 : 0;
-      if (entry.rotated) return currentBatchPenalty + httpOnlyPenalty;
-      if (entry.tabIds.size === 0) return currentBatchPenalty + 10 + httpOnlyPenalty;
-      if (entry.origin !== currentOrigin) return currentBatchPenalty + 20 + httpOnlyPenalty;
-      return currentBatchPenalty + 30 + httpOnlyPenalty;
-    };
     for (const entry of session.ambientCookies.values()) {
-      const rank = rankOf(entry);
+      if (entry.cookie.httpOnly === true || entry.lastSeenSeq === batchSeq) continue;
+      const closedTabOnly = entry.everHadTab && entry.tabIds.size === 0;
+      if (!entry.rotated && !closedTabOnly) continue;
+      const rank = entry.rotated ? 0 : 1;
       if (
         victim === null ||
         rank < victimRank ||
@@ -255,7 +254,6 @@ export function createDeliverySessions(input: {
     extraEntries: number,
     extraChars: number,
     extraForms: number,
-    currentOrigin: string,
     batchSeq: number,
   ): boolean => {
     while (
@@ -263,7 +261,7 @@ export function createDeliverySessions(input: {
       session.valueChars + extraChars > limits.maxTotalValueChars ||
       session.coverage.size + extraForms > limits.maxForms
     ) {
-      if (!evictOneAmbient(session, currentOrigin, batchSeq)) return false;
+      if (!evictOneAmbient(session, batchSeq)) return false;
     }
     return true;
   };
@@ -303,7 +301,7 @@ export function createDeliverySessions(input: {
         const forms = coverageForms(value);
         const newForms = forms.filter((form) => !session.coverage.has(form));
         if (newForms.length > 0 && session.history.size > 0 && !session.historyComplete) return false;
-        if (!makeRoomFor(session, 0, 0, newForms.length, origin, batchSeq)) return false;
+        if (!makeRoomFor(session, 0, 0, newForms.length, batchSeq)) return false;
         for (const form of forms) {
           session.protectedForms.add(form);
           if (session.coverage.has(form)) continue;
@@ -316,7 +314,7 @@ export function createDeliverySessions(input: {
 
       const learnTier1 = (value: string, trackCoverage: boolean): boolean => {
         if (value.length > limits.maxValueChars) return false;
-        if (!makeRoomFor(session, 1, value.length, 0, origin, batchSeq)) return false;
+        if (!makeRoomFor(session, 1, value.length, 0, batchSeq)) return false;
         session.valueChars += value.length;
         return trackCoverage ? enrollTier1Coverage(value) : true;
       };
@@ -384,7 +382,10 @@ export function createDeliverySessions(input: {
         if (existingAmbient !== undefined) {
           existingAmbient.lastSeenSeq = batchSeq;
           existingAmbient.rotated = false;
-          if (tabId !== undefined) existingAmbient.tabIds.add(tabId);
+          if (tabId !== undefined) {
+            existingAmbient.everHadTab = true;
+            existingAmbient.tabIds.add(tabId);
+          }
           if (cookie.httpOnly === true && existingAmbient.cookie.httpOnly !== true) {
             existingAmbient.cookie = { ...existingAmbient.cookie, httpOnly: true };
           }
@@ -393,7 +394,11 @@ export function createDeliverySessions(input: {
 
         const forms = shouldTrackCookieCoverage(cookie, input.redactText) ? coverageForms(cookie.value) : [];
         const newFormsCount = forms.filter((form) => !session.coverage.has(form)).length;
-        if (!makeRoomFor(session, 1, cookie.value.length, newFormsCount, origin, batchSeq)) {
+        // Fail closed on incomplete delivered-token history for every newly enrolled coverage value (Tier 1 & Tier 2).
+        if (newFormsCount > 0 && session.history.size > 0 && !session.historyComplete) {
+          return fail(recipient), false;
+        }
+        if (!makeRoomFor(session, 1, cookie.value.length, newFormsCount, batchSeq)) {
           return fail(recipient), false;
         }
         session.valueChars += cookie.value.length;
@@ -414,6 +419,7 @@ export function createDeliverySessions(input: {
           valueChars: cookie.value.length,
           lastSeenSeq: batchSeq,
           rotated: false,
+          everHadTab: tabId !== undefined,
           tabIds: tabId !== undefined ? new Set([tabId]) : new Set(),
           forms: enrolledForms,
         });
