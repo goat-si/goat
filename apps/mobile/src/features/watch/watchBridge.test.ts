@@ -131,6 +131,33 @@ describe("watchApprovalHook (idempotent transferUserInfo approval replies)", () 
     expect(handler).toHaveBeenCalledTimes(1);
   });
 
+  it("propagates failure (never false duplicate ACK) to concurrent waiters when in-flight handler fails", async () => {
+    const nowMs = 1_700_000_005_000;
+    let rejectHandler: ((err: Error) => void) | null = null;
+    const handler = vi.fn(
+      () =>
+        new Promise<void>((_resolve, reject) => {
+          rejectHandler = reject;
+        }),
+    );
+    const hook = createWatchApprovalReplyHook({
+      now: () => nowMs,
+      onApprovalDecision: handler,
+    });
+
+    const first = hook.handleReply(makeReply({ actionToken: "tok-inflight-fail" }));
+    const concurrent = hook.handleReply(
+      makeReply({ actionToken: "tok-inflight-fail", nonce: "nonce-2" }),
+    );
+    expect(handler).toHaveBeenCalledTimes(1);
+
+    rejectHandler!(new Error("host disconnected"));
+    const [r1, r2] = await Promise.all([first, concurrent]);
+    expect(r1.status).toBe("failed");
+    expect(r2.status).toBe("failed");
+    expect(hook.hasApplied("tok-inflight-fail")).toBe(false);
+  });
+
   it("rejects expired or malformed replies and allows retry after transient handler failure", async () => {
     let nowMs = 1_700_000_005_000;
     const handler = vi

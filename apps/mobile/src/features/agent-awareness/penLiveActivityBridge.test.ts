@@ -305,4 +305,67 @@ describe("penLiveActivityBridge", () => {
 
     bridge.dispose();
   });
+
+  it("does not drop a return-to-A update while a slow B update is in flight (A -> slow B -> A)", async () => {
+    const clock = createFakeClock();
+    const appliedStatuses: Array<string> = [];
+    const resolvers: Array<() => void> = [];
+    let started = false;
+
+    const active = {
+      getId: () => "la-aba",
+      update: vi.fn((props: AgentActivityProps) => {
+        const status = props.activities[0]?.status ?? "";
+        return new Promise<void>((resolve) => {
+          resolvers.push(() => {
+            appliedStatuses.push(status);
+            resolve();
+          });
+        });
+      }),
+      end: vi.fn(async () => {}),
+      getPushToken: vi.fn(async () => null),
+      addPushTokenListener: vi.fn(() => ({ remove: () => {} })),
+    } as unknown as LiveActivity<AgentActivityProps>;
+
+    const bridge = createPenLiveActivityBridge({
+      now: clock.now,
+      timers: clock,
+      isSupported: () => true,
+      getActivities: () => (started ? [active] : []),
+      startActivity: (props) => {
+        started = true;
+        appliedStatuses.push(props.activities[0]?.status ?? "");
+        return active;
+      },
+      updateActivity: (activity, props, staleDate) => activity.update(props, staleDate),
+      endActivity: (activity, policy) => activity.end(policy),
+    });
+
+    const stateA = makeSnapshot([makeRow({ phase: "waiting_for_approval", status: "State A" })]);
+    const stateB = makeSnapshot([makeRow({ phase: "failed", status: "State B" })]);
+
+    // Initial state A starts activity.
+    await bridge.publish(stateA);
+    expect(appliedStatuses).toEqual(["State A"]);
+
+    // State B starts in-flight (delayed).
+    const slowB = bridge.publish(stateB);
+    await Promise.resolve();
+    expect(resolvers).toHaveLength(1);
+
+    // State A arrives again while B is still in-flight: must NOT be dropped against old lastFlushedSignature.
+    const returnToA = bridge.publish(stateA);
+
+    // Settle slow B, then settle return-to-A.
+    resolvers[0]!();
+    await slowB;
+    await Promise.resolve();
+    expect(resolvers).toHaveLength(2);
+    resolvers[1]!();
+    await returnToA;
+
+    expect(appliedStatuses).toEqual(["State A", "State B", "State A"]);
+    bridge.dispose();
+  });
 });

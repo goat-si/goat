@@ -127,6 +127,7 @@ export function createPenLiveActivityBridge(
 
   let disposed = false;
   let generation = 0;
+  let inFlightCount = 0;
   let lastFlushedAtMs: number | null = null;
   let lastFlushedSignature: string | null = null;
   let pendingSnapshot: AgentActivityProps | null = null;
@@ -134,7 +135,15 @@ export function createPenLiveActivityBridge(
   let opQueue: Promise<void> = Promise.resolve();
 
   const enqueueOp = (work: () => Promise<void>): Promise<void> => {
-    const next = opQueue.then(work, work);
+    inFlightCount += 1;
+    const run = async () => {
+      try {
+        await work();
+      } finally {
+        inFlightCount -= 1;
+      }
+    };
+    const next = opQueue.then(run, run);
     opQueue = next.catch(() => undefined);
     return next;
   };
@@ -196,7 +205,7 @@ export function createPenLiveActivityBridge(
   const publish = (snapshot: AgentActivityProps): Promise<void> => {
     if (disposed || !isSupported() || !isEnabled()) return Promise.resolve();
     const signature = snapshotSignature(snapshot);
-    if (signature === lastFlushedSignature && pendingSnapshot === null) {
+    if (inFlightCount === 0 && pendingSnapshot === null && signature === lastFlushedSignature) {
       return Promise.resolve();
     }
 

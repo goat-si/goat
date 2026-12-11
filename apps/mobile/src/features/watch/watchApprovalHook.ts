@@ -92,7 +92,7 @@ export function createWatchApprovalReplyHook(
   const maxTrackedTokens = Math.max(16, deps.maxTrackedTokens ?? DEFAULT_MAX_TRACKED_TOKENS);
 
   const appliedTokens = new Map<string, number>();
-  const inFlightTokens = new Set<string>();
+  const inFlightTokens = new Map<string, Promise<WatchApprovalReplyOutcome>>();
 
   const pruneApplied = () => {
     while (appliedTokens.size > maxTrackedTokens) {
@@ -116,21 +116,33 @@ export function createWatchApprovalReplyHook(
     }
 
     const key = tokenKey(reply);
-    if (appliedTokens.has(key) || inFlightTokens.has(key)) {
+    if (appliedTokens.has(key)) {
       return { status: "duplicate", approvalId: reply.approvalId };
     }
 
-    inFlightTokens.add(key);
-    try {
-      await deps.onApprovalDecision(reply);
-      appliedTokens.set(key, currentMs);
-      pruneApplied();
-      return { status: "applied", approvalId: reply.approvalId, decision: reply.decision };
-    } catch (error: unknown) {
-      return { status: "failed", approvalId: reply.approvalId, error };
-    } finally {
-      inFlightTokens.delete(key);
+    const inFlight = inFlightTokens.get(key);
+    if (inFlight !== undefined) {
+      const outcome = await inFlight;
+      return outcome.status === "applied"
+        ? { status: "duplicate", approvalId: reply.approvalId }
+        : outcome;
     }
+
+    const execution = (async (): Promise<WatchApprovalReplyOutcome> => {
+      try {
+        await deps.onApprovalDecision(reply);
+        appliedTokens.set(key, now());
+        pruneApplied();
+        return { status: "applied", approvalId: reply.approvalId, decision: reply.decision };
+      } catch (error: unknown) {
+        return { status: "failed", approvalId: reply.approvalId, error };
+      } finally {
+        inFlightTokens.delete(key);
+      }
+    })();
+
+    inFlightTokens.set(key, execution);
+    return execution;
   };
 
   const hasApplied = (actionToken: string): boolean => appliedTokens.has(actionToken);
