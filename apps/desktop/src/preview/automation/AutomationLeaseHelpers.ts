@@ -75,10 +75,11 @@ export async function raceCdpSendWithDialog(
 export function maskPendingDialogForThread(
   sessions: ReturnType<typeof createDeliverySessions>,
   threadKey: string,
-  raw: { readonly type: "alert" | "confirm" | "prompt" | "beforeunload"; readonly message: string },
-): { readonly type: "alert" | "confirm" | "prompt" | "beforeunload"; readonly message: string } {
+  raw: { readonly seq?: number; readonly type: "alert" | "confirm" | "prompt" | "beforeunload"; readonly message: string },
+): { readonly seq?: number; readonly type: "alert" | "confirm" | "prompt" | "beforeunload"; readonly message: string } {
+  const seqField = typeof raw.seq === "number" ? { seq: raw.seq } : {};
   const masking = sessions.masking(threadKey);
-  if ("kind" in masking) return { type: raw.type, message: REDACTION_REPLACEMENT };
+  if ("kind" in masking) return { ...seqField, type: raw.type, message: REDACTION_REPLACEMENT };
   const obsMasking = masking as ObservationMasking;
   let value = obsMasking.redactText(obsMasking.maskDynamic(raw.message)).slice(0, DEFAULT_OBSERVATION_LIMITS.maxRunChars);
   const slot = {
@@ -89,8 +90,8 @@ export function maskPendingDialogForThread(
     max: DEFAULT_OBSERVATION_LIMITS.maxRunChars,
   };
   const admitted = sessions.admit(threadKey, [slot]);
-  if ("kind" in admitted) return { type: raw.type, message: REDACTION_REPLACEMENT };
-  return { type: raw.type, message: value };
+  if ("kind" in admitted) return { ...seqField, type: raw.type, message: REDACTION_REPLACEMENT };
+  return { ...seqField, type: raw.type, message: value };
 }
 
 /** B1b: Fast-path observe() while a JS dialog is open so renderer-blocking CDP snapshots never hang. */
@@ -101,7 +102,8 @@ export async function observeOpenDialogFastPath(input: {
   readonly isPopup: boolean;
   readonly fallbackUrl: string | null;
   readonly state: DesktopPreviewTabState;
-  readonly dialog: { readonly type: "alert" | "confirm" | "prompt" | "beforeunload"; readonly message: string } | null;
+  readonly dialog: { readonly seq?: number; readonly type: "alert" | "confirm" | "prompt" | "beforeunload"; readonly message: string } | null;
+  readonly recentAlerts?: ReadonlyArray<string>;
   readonly readCookies?: () => Promise<Cookies | null>;
   readonly requestedLimits?: Partial<ObservationLimits>;
   readonly sessions: ReturnType<typeof createDeliverySessions>;
@@ -132,6 +134,7 @@ export async function observeOpenDialogFastPath(input: {
     frames: [{ frameId: "main", parentFrameId: null, url }],
     elements: [],
     ...(input.dialog !== null ? { dialog: input.dialog } : {}),
+    ...(input.recentAlerts && input.recentAlerts.length > 0 ? { recentAlerts: input.recentAlerts } : {}),
   };
   if (input.isPopup) {
     draft = scrubPopupObservationDraft(draft);

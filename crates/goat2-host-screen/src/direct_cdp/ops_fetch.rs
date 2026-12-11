@@ -219,6 +219,7 @@ pub(crate) async fn read_pdf_into(
     handle: &TabHandle,
     observation: &Value,
     page: &mut Value,
+    offset: usize,
     max_chars: Option<u32>,
 ) -> Option<Value> {
     let obs_is_pdf =
@@ -250,7 +251,7 @@ pub(crate) async fn read_pdf_into(
         }
         _ => None,
     };
-    apply_pdf_read(page, obs_is_pdf, fetched.as_ref(), max_chars);
+    apply_pdf_read(page, obs_is_pdf, fetched.as_ref(), offset, max_chars);
     None
 }
 
@@ -267,6 +268,7 @@ pub(crate) fn apply_pdf_read(
     page: &mut Value,
     obs_is_pdf: bool,
     fetched: Option<&Value>,
+    offset: usize,
     max_chars: Option<u32>,
 ) {
     let (confirmed, pdf) = match fetched {
@@ -318,9 +320,28 @@ pub(crate) fn apply_pdf_read(
         ));
         lines.join("\n")
     });
+    let total_chars = text.chars().count();
     let max = max_chars.map_or(usize::MAX, |n| n as usize);
-    let cut = text.chars().count() > max;
-    page["text"] = json!(text.chars().take(max).collect::<String>());
-    page["truncated"] = json!(truncated || cut);
+    let sliced: String = text.chars().skip(offset).take(max).collect();
+    let sliced_len = sliced.chars().count();
+    let next_offset = offset.saturating_add(sliced_len);
+    let has_more = next_offset < total_chars;
+    page["text"] = json!(sliced);
+    page["truncated"] = json!(truncated || has_more);
     page["contentType"] = json!("application/pdf");
+    if let Value::Object(map) = page {
+        if offset > 0 || has_more {
+            map.insert("offset".into(), json!(offset));
+            map.insert("hasMore".into(), json!(has_more));
+            if has_more {
+                map.insert("nextOffset".into(), json!(next_offset));
+            } else {
+                map.remove("nextOffset");
+            }
+        } else {
+            map.remove("offset");
+            map.remove("hasMore");
+            map.remove("nextOffset");
+        }
+    }
 }

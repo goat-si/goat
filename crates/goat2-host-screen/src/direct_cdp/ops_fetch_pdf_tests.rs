@@ -94,16 +94,36 @@ mod read_decision {
     fn a_pdf_tab_reads_the_documents_text_over_the_viewer_chrome() {
         let mut p = page("---");
         let fetched = json!({"ok": true, "contentType": "application/pdf", "text": super::CHROME_REPORT_TEXT, "truncated": false, "byteLength": 22031, "pdf": {"status": "text", "pages": 2}});
-        apply_pdf_read(&mut p, true, Some(&fetched), None);
+        apply_pdf_read(&mut p, true, Some(&fetched), 0, None);
         assert_eq!(p["text"], json!(super::CHROME_REPORT_TEXT));
         assert_eq!(p["contentType"], json!("application/pdf"));
+    }
+
+    #[test]
+    fn b7_pdf_read_paginates_with_offset_and_max_chars() {
+        let mut p = page("");
+        let fetched = json!({"ok": true, "contentType": "application/pdf", "text": "0123456789abcdefghij", "truncated": false, "byteLength": 20, "pdf": {"status": "text", "pages": 1}});
+        apply_pdf_read(&mut p, true, Some(&fetched), 0, Some(10));
+        assert_eq!(p["text"], json!("0123456789"));
+        assert_eq!(p["offset"], json!(0));
+        assert_eq!(p["hasMore"], json!(true));
+        assert_eq!(p["nextOffset"], json!(10));
+        assert_eq!(p["truncated"], json!(true));
+
+        let mut p2 = page("");
+        apply_pdf_read(&mut p2, true, Some(&fetched), 10, Some(10));
+        assert_eq!(p2["text"], json!("abcdefghij"));
+        assert_eq!(p2["offset"], json!(10));
+        assert_eq!(p2["hasMore"], json!(false));
+        assert!(p2.get("nextOffset").is_none());
+        assert_eq!(p2["truncated"], json!(false));
     }
 
     #[test]
     fn a_pdf_without_text_reads_as_the_fallback_with_its_note() {
         let mut p = page("1 / 3");
         let fetched = json!({"ok": true, "contentType": "application/pdf", "text": "", "truncated": false, "byteLength": 605, "pdf": {"status": "encrypted", "pages": 1, "note": "The PDF is encrypted; its text cannot be read. Use tab.screenshot() to view its pages."}});
-        apply_pdf_read(&mut p, true, Some(&fetched), Some(10_000));
+        apply_pdf_read(&mut p, true, Some(&fetched), 0, Some(10_000));
         let text = p["text"].as_str().unwrap();
         assert!(
             text.contains("Size: 605 bytes") && text.contains("The PDF is encrypted"),
@@ -117,17 +137,17 @@ mod read_decision {
         let mut p = page("Welcome to the docs portal");
         let fetched =
             json!({"ok": true, "contentType": "text/html", "text": "Welcome", "truncated": false});
-        apply_pdf_read(&mut p, true, Some(&fetched), None);
+        apply_pdf_read(&mut p, true, Some(&fetched), 0, None);
         assert_eq!(p, page("Welcome to the docs portal"));
     }
 
     #[test]
     fn without_a_fetch_answer_only_a_wordless_pdf_tab_gets_the_fallback() {
         let mut words = page("Quarterly Report");
-        apply_pdf_read(&mut words, true, None, None);
+        apply_pdf_read(&mut words, true, None, 0, None);
         assert_eq!(words, page("Quarterly Report"));
         let mut stub = page("---");
-        apply_pdf_read(&mut stub, true, None, None);
+        apply_pdf_read(&mut stub, true, None, 0, None);
         assert!(
             stub["text"]
                 .as_str()

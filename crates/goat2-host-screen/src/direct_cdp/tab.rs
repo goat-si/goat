@@ -56,6 +56,7 @@ pub(crate) enum TabLifecycleState {
 /// A pending JavaScript dialog (its message already redacted).
 #[derive(Clone, Debug)]
 pub(crate) struct PendingDialog {
+    pub(crate) seq: u64,
     pub(crate) kind: String,
     pub(crate) message: String,
 }
@@ -119,6 +120,7 @@ pub(crate) struct TabEntry {
     pub(crate) unknown_effect: bool,
     pub(crate) kept: Option<Option<String>>,
     pub(crate) dialog: Option<PendingDialog>,
+    pub(crate) dialog_seq: u64,
     /// What is emulated now (tabExtraActions.ts TabEmulationState), None when nothing is.
     pub(crate) emulation: Option<serde_json::Map<String, Value>>,
     /// Isolated world execution context for the current document, when created.

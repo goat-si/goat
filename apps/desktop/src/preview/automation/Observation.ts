@@ -92,8 +92,8 @@ export interface Observation {
   readonly ref: AgentTabRef;
   readonly surfaceGeneration: number;
   readonly url: string; readonly title: string; readonly contentType?: "application/pdf";
-  /** An open JavaScript dialog: its type and masked message (v1 status.dialog). */
-  readonly dialog?: ObservedDialog;
+  /** An open JavaScript dialog: its type, sequence number and masked message (v1 status.dialog). */
+  readonly dialog?: ObservedDialog; readonly recentAlerts?: ReadonlyArray<string>;
   readonly frames: ReadonlyArray<ObservedFrame>;
   /** DOM order (frames in tree order, each frame's elements in document order). */
   readonly elements: ReadonlyArray<ObservedElement>;
@@ -102,10 +102,7 @@ export interface Observation {
   readonly limits: ObservationLimits;
 }
 
-export interface ObservedDialog {
-  readonly type: "alert" | "confirm" | "prompt" | "beforeunload";
-  readonly message: string;
-}
+export interface ObservedDialog { readonly seq?: number; readonly type: "alert" | "confirm" | "prompt" | "beforeunload"; readonly message: string; }
 
 export interface ObservationLimits {
   readonly maxElements: number;
@@ -138,7 +135,7 @@ export interface ObservationDraft {
   readonly ref: AgentTabRef;
   readonly surfaceGeneration: number;
   readonly url: string; readonly title: string; readonly contentType?: "application/pdf";
-  readonly dialog?: ObservedDialog;
+  readonly dialog?: ObservedDialog; readonly recentAlerts?: ReadonlyArray<string>;
   readonly frames: ReadonlyArray<ObservedFrame>;
   readonly elements: ReadonlyArray<ObservedElement & { readonly sensitive?: boolean }>;
   /** Elements the producer did not emit (its own budget): counted as cap, and the observation is truncated. */
@@ -355,14 +352,12 @@ export function finalizeObservation(
 
   const kept = elements;
 
-  const out: { url: string; title: string; dialog?: { type: ObservedDialog["type"]; message: string } } = { url: draft.url, title: draft.title };
-  if (draft.dialog) out.dialog = { type: DIALOG_TYPES.has(draft.dialog.type) ? draft.dialog.type : "alert", message: draft.dialog.message };
-  const slots: Slot[] = [
-    { get: () => out.title, set: (value) => (out.title = value), max: limits.maxNameChars },
-    { get: () => out.url, set: (value) => (out.url = value), max: limits.maxUrlChars },
-  ];
-  const dialog = out.dialog;
-  if (dialog) slots.push({ get: () => dialog.message, set: (value) => (dialog.message = value), max: limits.maxRunChars });
+  const out: { url: string; title: string; dialog?: { seq?: number; type: ObservedDialog["type"]; message: string }; recentAlerts?: string[] } = { url: draft.url, title: draft.title };
+  if (draft.dialog) out.dialog = { ...(typeof draft.dialog.seq === "number" ? { seq: draft.dialog.seq } : {}), type: DIALOG_TYPES.has(draft.dialog.type) ? draft.dialog.type : "alert", message: draft.dialog.message };
+  if (draft.recentAlerts && draft.recentAlerts.length > 0) out.recentAlerts = draft.recentAlerts.slice(-4).map((m) => String(m));
+  const slots: Slot[] = [{ get: () => out.title, set: (v) => (out.title = v), max: limits.maxNameChars }, { get: () => out.url, set: (v) => (out.url = v), max: limits.maxUrlChars }];
+  const dialog = out.dialog; if (dialog) slots.push({ get: () => dialog.message, set: (v) => (dialog.message = v), max: limits.maxRunChars });
+  const alerts = out.recentAlerts; if (alerts) alerts.forEach((_, idx) => slots.push({ get: () => alerts[idx] as string, set: (v) => (alerts[idx] = v), max: limits.maxNameChars }));
   for (const frame of frames) {
     if (frame.url !== undefined) slots.push({ get: () => frame.url as string, set: (value) => (frame.url = value), max: limits.maxUrlChars });
     if (frame.origin !== undefined) slots.push({ get: () => frame.origin as string, set: (value) => (frame.origin = value), max: limits.maxUrlChars });
@@ -395,7 +390,7 @@ export function finalizeObservation(
     url: out.url,
     title: out.title,
     ...(draft.contentType === "application/pdf" ? { contentType: "application/pdf" as const } : {}),
-    ...(out.dialog ? { dialog: out.dialog } : {}),
+    ...(out.dialog ? { dialog: out.dialog } : {}), ...(out.recentAlerts && out.recentAlerts.length > 0 ? { recentAlerts: out.recentAlerts } : {}),
     frames,
     elements: kept,
     truncated,
@@ -670,6 +665,7 @@ export function observationSlots(observation: Observation): Slot[] {
   const root = observation as unknown as Writable;
   const slots: Slot[] = [slotOf(root, "title", Infinity), slotOf(root, "url", Infinity)];
   if (observation.dialog) slots.push(slotOf(observation.dialog as unknown as Writable, "message", Infinity));
+  if (observation.recentAlerts) observation.recentAlerts.forEach((_, index) => slots.push(slotOf(observation.recentAlerts as unknown as Writable, String(index), Infinity)));
   for (const frame of observation.frames) {
     if (frame.url !== undefined) slots.push(slotOf(frame as unknown as Writable, "url", Infinity));
     if (frame.origin !== undefined) slots.push(slotOf(frame as unknown as Writable, "origin", Infinity));
