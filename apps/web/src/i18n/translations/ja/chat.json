@@ -85,7 +85,7 @@
   "chat.openSubagent": "サブエージェントを開く: {title}",
   "chat.openThread": "スレッドを開く: {title}",
   "chat.openWith": "アプリケーションで開く",
-  "chat.outputDisplayTruncated": "表示を省略しました（全 {size} バイト）。",
+  "chat.outputDisplayTruncated": "出力の末尾を表示しています（全 {size} バイト）。先頭は表示されていません。コピーボタンで全体をコピーできます。",
   "chat.outputLoadError": "出力を読み込めませんでした: {error}",
   "chat.outputNotKept": "この実行の出力は保持されませんでした。",
   "chat.parallelCall": "並列呼び出し",

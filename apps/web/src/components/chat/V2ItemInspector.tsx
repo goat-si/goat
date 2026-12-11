@@ -222,7 +222,7 @@ function ToolOutputImages(props: ToolOutputState) {
 function ToolOutput(props: ToolOutputState & { readonly hideImages?: boolean }) {
   const t = useWebT();
   const display = props.output ? capToolOutput(props.output) : null;
-  const notice = display?.truncated ? <div className="text-muted-foreground italic">{t("chat.outputDisplayTruncated", { size: display.totalBytes })}</div> : null;
+  const notice = display?.truncated ? <div className="pe-7 text-muted-foreground italic">{t("chat.outputDisplayTruncated", { size: display.totalBytes })}</div> : null;
   const links =
     props.links.length > 0 ? (
       <ul className="space-y-0.5">
@@ -251,13 +251,19 @@ function ToolOutput(props: ToolOutputState & { readonly hideImages?: boolean }) 
   const text = props.output ? (
     props.compact ? (
       <CopyRegion text={props.output} label="Copy output">
+        {notice}
         <div className="scroll-edge-fade max-h-48 overflow-auto pe-7 text-foreground/80">
-          {notice}
           {display?.text}
         </div>
       </CopyRegion>
+    ) : display?.truncated ? (
+      // Only the tail renders, so the whole output stays reachable through Copy.
+      <CopyRegion text={props.output} label="Copy output">
+        {notice}
+        <div className="max-h-80 overflow-auto pe-7 text-muted-foreground">{display.text}</div>
+      </CopyRegion>
     ) : (
-      <div className="max-h-80 overflow-auto text-muted-foreground">{notice}{display?.text}</div>
+      <div className="max-h-80 overflow-auto text-muted-foreground">{props.output}</div>
     )
   ) : props.pending ? (
     <div className="text-muted-foreground italic">Loading output…</div>

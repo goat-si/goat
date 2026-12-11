@@ -55,11 +55,15 @@ describe("v1 output panels: OutputLoadError (recorded adaptation)", () => {
       if (f.file === "CommandOutputPanel.tsx") {
         undo('  const t = useWebT();\n', "");
         undo('  const display = capToolOutput(text);\n  const spans = terminalOutputSpans(display.text,', '  const spans = terminalOutputSpans(text,');
-        undo('        {display.truncated ? <div className="text-muted-foreground italic">{t("chat.outputDisplayTruncated", { size: display.totalBytes })}</div> : null}\n', "");
+        undo('      {display.truncated ? <div className="pe-7 text-muted-foreground italic">{t("chat.outputDisplayTruncated", { size: display.totalBytes })}</div> : null}\n', "");
       } else {
-        undo('  const t = useWebT();\n  const display = props.output ? capToolOutput(props.output) : null;\n  const notice = display?.truncated ? <div className="text-muted-foreground italic">{t("chat.outputDisplayTruncated", { size: display.totalBytes })}</div> : null;\n', "");
-        undo('          {notice}\n          {display?.text}\n', '          {props.output}\n');
-        undo('<div className="max-h-80 overflow-auto text-muted-foreground">{notice}{display?.text}</div>', '<div className="max-h-80 overflow-auto text-muted-foreground">{props.output}</div>');
+        undo('  const t = useWebT();\n  const display = props.output ? capToolOutput(props.output) : null;\n  const notice = display?.truncated ? <div className="pe-7 text-muted-foreground italic">{t("chat.outputDisplayTruncated", { size: display.totalBytes })}</div> : null;\n', "");
+        undo('        {notice}\n        <div className="scroll-edge-fade max-h-48 overflow-auto pe-7 text-foreground/80">\n          {display?.text}\n', '        <div className="scroll-edge-fade max-h-48 overflow-auto pe-7 text-foreground/80">\n          {props.output}\n');
+        // A capped output renders only its tail, so the full-height view gains the compact view's Copy.
+        undo(
+          '    ) : display?.truncated ? (\n      // Only the tail renders, so the whole output stays reachable through Copy.\n      <CopyRegion text={props.output} label="Copy output">\n        {notice}\n        <div className="max-h-80 overflow-auto pe-7 text-muted-foreground">{display.text}</div>\n      </CopyRegion>\n',
+          "",
+        );
       }
       if (f.file === "V2ItemInspector.tsx") {
         expect(source.split(ROLLBACK_IMPORT).length - 1).toBe(1);

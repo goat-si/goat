@@ -62,6 +62,7 @@ export function CommandOutputPanel(props: {
   const spans = terminalOutputSpans(display.text, TERMINAL_PALETTES[resolvedTheme]);
   return (
     <CopyRegion text={text} label="Copy output">
+      {display.truncated ? <div className="pe-7 text-muted-foreground italic">{t("chat.outputDisplayTruncated", { size: display.totalBytes })}</div> : null}
       <div
         ref={scrollRef}
         onScroll={(event) => {
@@ -71,7 +72,6 @@ export function CommandOutputPanel(props: {
         }}
         className="scroll-edge-fade max-h-48 overflow-auto pe-7 text-foreground/80"
       >
-        {display.truncated ? <div className="text-muted-foreground italic">{t("chat.outputDisplayTruncated", { size: display.totalBytes })}</div> : null}
         {data?.output.truncated ? (
           <div className="text-muted-foreground italic">Earlier output not shown</div>
         ) : null}
