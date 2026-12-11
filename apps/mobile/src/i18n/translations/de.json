@@ -3389,5 +3389,7 @@
   "850f9c1a82913e2a": "Die Nutzung von {machine} konnte nicht gelesen werden. Versuche es erneut.",
   "d496733032e640dd": "{machine} läuft mit einer älteren Version, die ihre Nutzung nicht teilt. Aktualisiere GOAT dort, um sie zu sehen.",
   "9f41fd4c8831978c": "{machine} hat nicht geantwortet. Vielleicht ist der Rechner offline oder im Ruhezustand.",
-  "2f37f0ba5988c4f8": "Der verbundene Host"
+  "2f37f0ba5988c4f8": "Der verbundene Host",
+  "30b467d4a299f414": "Taschenlampe einschalten",
+  "46201e8eeee6c909": "Taschenlampe ausschalten"
 }

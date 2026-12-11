@@ -40,6 +40,9 @@ const { Children, MockPenPairingBusyError, harness } = vi.hoisted(() => {
         canAskAgain: true,
       })),
       onBarcodeScanned: null as ((result: { data: string }) => void) | null,
+      torch: undefined as boolean | undefined,
+      scrollProps: null as Record<string, unknown> | null,
+      headerHeight: 0,
       dismissKeyboard: vi.fn(),
       scrollTo: vi.fn(),
       scrollToEnd: vi.fn(),
@@ -126,6 +129,7 @@ vi.mock("react-native-svg", () => ({
   Stop: () => null,
 }));
 vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ bottom: 0 }) }));
+vi.mock("@react-navigation/elements", () => ({ useHeaderHeight: () => harness.headerHeight }));
 vi.mock("@react-navigation/native", () => ({
   StackActions: { replace: vi.fn() },
   useIsFocused: () => true,
@@ -153,8 +157,12 @@ vi.mock("@effect/atom-react", async () => {
   };
 });
 vi.mock("expo-camera", () => ({
-  CameraView: (props: { onBarcodeScanned?: (result: { data: string }) => void }) => {
+  CameraView: (props: {
+    onBarcodeScanned?: (result: { data: string }) => void;
+    enableTorch?: boolean;
+  }) => {
     harness.onBarcodeScanned = props.onBarcodeScanned ?? null;
+    harness.torch = props.enableTorch;
     return null;
   },
   useCameraPermissions: () => [
@@ -175,6 +183,7 @@ vi.mock("../../components/ui/ScreenScrollView", async () => {
     ScreenScrollView: ({
       children,
       ref,
+      ...props
     }: {
       children?: ReactNode;
       ref?: import("react").Ref<{
@@ -182,6 +191,7 @@ vi.mock("../../components/ui/ScreenScrollView", async () => {
         scrollToEnd: (opts?: { animated?: boolean }) => void;
       }>;
     }) => {
+      harness.scrollProps = props;
       useImperativeHandle(ref, () => ({
         scrollTo: harness.scrollTo,
         scrollToEnd: harness.scrollToEnd,
@@ -308,6 +318,9 @@ function setup(params: Params = { intent: "change-hub" }, dev = false, appVarian
   harness.remove.mockReset().mockResolvedValue(AsyncResult.success(undefined));
   harness.cameraPermission = null;
   harness.onBarcodeScanned = null;
+  harness.torch = undefined;
+  harness.scrollProps = null;
+  harness.headerHeight = 56;
   harness.clipboardText = "";
   harness.isDevice = true;
   harness.appVariant = appVariant;
@@ -1309,4 +1322,37 @@ it("prompts on beforeRemove during active Pen pairing and calls cancelActivePair
     await Promise.resolve();
   });
   expect(cancelActivePairing).toHaveBeenCalledWith({ discardPending: true });
+});
+
+it("lights the QR code with the torch while scanning, and turns it off when the scan stops", async () => {
+  using screen = setup();
+  harness.cameraPermission = { granted: true, status: "granted", canAskAgain: true };
+  screen.rerender({ intent: "hub" });
+  expect(harness.onBarcodeScanned).not.toBeNull();
+  expect(harness.torch).toBe(false);
+  const press = (label: string) =>
+    act(() => screen.container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)?.click());
+  press("Turn on flashlight");
+  expect(harness.torch).toBe(true);
+  press("Turn off flashlight");
+  expect(harness.torch).toBe(false);
+  press("Turn on flashlight");
+  press("Cancel scan");
+  expect(screen.container.querySelector('button[aria-label="Turn off flashlight"]')).toBeNull();
+  await act(async () => {
+    screen.container.querySelector<HTMLButtonElement>('button[aria-label="Scan QR code"]')?.click();
+    await Promise.resolve();
+  });
+  expect(harness.torch).toBe(false);
+});
+
+it("dismisses the keyboard on drag and clears the measured sheet header at the top", () => {
+  harness.headerHeight = 0;
+  using screen = setup();
+  harness.headerHeight = 72;
+  screen.rerender();
+  expect(harness.scrollProps).toMatchObject({
+    keyboardDismissMode: "on-drag",
+    contentContainerStyle: expect.objectContaining({ paddingTop: 80 }),
+  });
 });

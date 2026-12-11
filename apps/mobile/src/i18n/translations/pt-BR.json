@@ -3389,5 +3389,7 @@
   "850f9c1a82913e2a": "Não foi possível ler o uso de {machine}. Tente novamente.",
   "d496733032e640dd": "{machine} executa uma versão antiga que não compartilha o uso. Atualize o GOAT nela para ver.",
   "9f41fd4c8831978c": "{machine} não respondeu. Pode estar offline ou em repouso.",
-  "2f37f0ba5988c4f8": "O host conectado"
+  "2f37f0ba5988c4f8": "O host conectado",
+  "30b467d4a299f414": "Ligar lanterna",
+  "46201e8eeee6c909": "Desligar lanterna"
 }

@@ -2,6 +2,7 @@ import Constants from "expo-constants";
 import * as Device from "expo-device";
 import { useCameraPermissions } from "expo-camera";
 import * as Haptics from "expo-haptics";
+import { useHeaderHeight } from "@react-navigation/elements";
 import {
   StackActions,
   useIsFocused,
@@ -197,6 +198,7 @@ export function ConnectionsNewRouteScreen({
     (params.autoConnect === "1" || params.autoConnect === "true");
 
   const insets = useSafeAreaInsets();
+  const headerHeight = useHeaderHeight(); // The iOS sheet glass header floats over the form.
   const [hostInput, setHostInput] = useState("");
   const [codeInput, setCodeInput] = useState("");
   const [lastEditedManualField, setLastEditedManualField] = useState<"hub" | "pen">("hub");
@@ -861,6 +863,7 @@ export function ConnectionsNewRouteScreen({
           nestedScrollEnabled
           contentInsetAdjustmentBehavior="automatic"
           keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="on-drag"
           automaticallyAdjustKeyboardInsets={Platform.OS === "ios"}
           showsVerticalScrollIndicator={false}
           scrollEventThrottle={64}
@@ -877,7 +880,7 @@ export function ConnectionsNewRouteScreen({
           className="flex-1"
           contentContainerStyle={{
             paddingHorizontal: 16,
-            paddingTop: Platform.OS === "ios" && (routeName === "ConnectionsNew" || routeName === "Pair") ? 64 : 8,
+            paddingTop: Platform.OS === "ios" && (routeName === "ConnectionsNew" || routeName === "Pair") ? headerHeight + 8 : 8,
             paddingBottom: Math.max(insets.bottom, 18) + 18,
           }}
         >
