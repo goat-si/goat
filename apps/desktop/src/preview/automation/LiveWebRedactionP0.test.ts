@@ -390,7 +390,7 @@ test("Item 2 + C-Gate R1/R2/R3/R4 P1: short/low-entropy/slash/dot/lowercase/hyph
   const out = observeWith(
     all,
     draftPage("r1-p1-3", "tab1", "https://app.example/", [
-      "Echo 12345678 aaaaaaaaaaaa Xk9pQ2mN7vR4wZ8t Mn8pQ4rS2tV7wX9z a9X!k2m AbCdEfGh/IjKlMnOp QrStUvWx/YzAbCdEf abc123def.xyzabcdef qxzmwplkjhvfrtdycbng qxzm-wplk-jhvf-rtdy theme=dark&tok=Zp8Qr4Wx2Mn7Yv9k theme=dark&k=b7Q!m4p en-US false 4815 544 abcde",
+      "Echo 12345678 aaaaaaaaaaaa Xk9pQ2mN7vR4wZ8t Mn8pQ4rS2tV7wX9z a9X!k2m AbCdEfGh/IjKlMnOp QrStUvWx/YzAbCdEf abc123def.xyzabcdef qxzmwplkjhvfrtdycbng qxzm-wplk-jhvf-rtdy Zp8Qr4Wx2Mn7Yv9k b7Q!m4p en-US false 4815 544 abcde",
     ]),
   );
   assert.ok("delivery" in out, JSON.stringify(out));
@@ -416,6 +416,15 @@ test("Item 2 + C-Gate R1/R2/R3/R4 P1: short/low-entropy/slash/dot/lowercase/hyph
   ]) {
     assert.ok(!text.includes(secret), `credential cookie value '${secret}' must stay redacted`);
   }
+
+  // C-Gate R6 P1: standalone split-fragment of an embedded structured-cookie credential MUST also refuse!
+  const splitSeg = createDeliverySessions({ redactText, replacement: REDACTION_REPLACEMENT });
+  assert.equal(splitSeg.remember("r6-seg", [], [{ name: "ui_prefs", value: "theme=dark&k=b7Q!m4p", httpOnly: false }]), true);
+  assert.ok("delivery" in observeWith(splitSeg, draftPage("r6-seg", "tab1", "https://app.example/", ["prefix b7Q!"])));
+  assert.equal(
+    (observeWith(splitSeg, draftPage("r6-seg", "tab1", "https://app.example/", ["suffix m4p"])) as { reason?: string }).reason,
+    "redaction_refused",
+  );
 });
 
 test("Item 2: waitInPage does not false-refuse public text matching ambient locale/currency/city/short cookies while refusing real session tokens", async () => {
@@ -505,7 +514,7 @@ test("Item 2: waitInPage does not false-refuse public text matching ambient loca
     "qxzm-wplk-jhvf-rtdy",
     "a9X!k2m",
     "Mn8pQ4rS2tV7",
-    "theme=dark&k=b7Q!m4p",
+    "b7Q!m4p",
     "en-US",
     "false",
     "4815",

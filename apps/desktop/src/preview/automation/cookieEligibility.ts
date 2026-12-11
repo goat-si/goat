@@ -208,3 +208,43 @@ export function shouldTrackCookieCoverage(
   if (cookie.filled === true) return shouldTrackValueCoverage(cookie.value);
   return shouldRedactCookie(cookie, redactTextFn);
 }
+
+/**
+ * Expands eligible cookies for masking, coverage, and witness checks.
+ * When a structured `k=v&k2=v2` cookie passes `shouldRedactCookie`, also extracts every
+ * non-public segment value (>= 3 chars) so standalone appearances of an embedded credential
+ * segment are masked, coverage-tracked, and witness-guarded alongside the composite cookie.
+ */
+export function expandRedactedCookies(
+  cookies: ReadonlyArray<Cookie>,
+  redactTextFn?: (text: string) => string,
+): ReadonlyArray<{ readonly cookie: Cookie; readonly trackCoverage: boolean }> {
+  const out: Array<{ readonly cookie: Cookie; readonly trackCoverage: boolean }> = [];
+  for (const cookie of cookies) {
+    if (!shouldRedactCookie(cookie, redactTextFn)) continue;
+    const trackCoverage = shouldTrackCookieCoverage(cookie, redactTextFn);
+    out.push({ cookie, trackCoverage });
+    const trimmed = cookie.value.trim();
+    if (!trimmed.includes("=") || !/[&;]/.test(trimmed)) continue;
+    const parts = trimmed.split(/[&;]+/).filter(Boolean);
+    if (parts.length < 2) continue;
+    for (const part of parts) {
+      const eq = part.indexOf("=");
+      if (eq <= 0) continue;
+      const segKey = part.slice(0, eq).trim();
+      const segVal = part.slice(eq + 1).trim();
+      if (segVal.length < COVERAGE_MIN_VALUE) continue;
+      if (isPublicPreferenceSegment(segKey, segVal)) continue;
+      out.push({
+        cookie: {
+          name: `${cookie.name}.${segKey}`,
+          value: segVal,
+          ...(cookie.filled === true ? { filled: true } : {}),
+          ...(cookie.httpOnly === true ? { httpOnly: true } : {}),
+        },
+        trackCoverage: shouldTrackValueCoverage(segVal),
+      });
+    }
+  }
+  return out;
+}

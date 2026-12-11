@@ -16,6 +16,7 @@ import { type AutomationRefusal, refusal } from "./AutomationPort.ts";
 import {
   COVERAGE_MIN_COOKIE_VALUE,
   COVERAGE_MIN_VALUE,
+  expandRedactedCookies,
   shouldRedactCookie,
   shouldTrackCookieCoverage,
   shouldTrackValueCoverage,
@@ -228,10 +229,8 @@ export function createDeliverySessions(input: {
         if (!learn(label, false)) return fail(recipient), false;
         session.values.add(label);
       }
-      for (const cookie of cookies) {
-        if (!shouldRedactCookie(cookie, input.redactText)) continue;
+      for (const { cookie, trackCoverage } of expandRedactedCookies(cookies, input.redactText)) {
         const key = `${cookie.name}=${cookie.value}`;
-        const trackCoverage = shouldTrackCookieCoverage(cookie, input.redactText);
         const existing = session.cookies.get(key);
         if (existing !== undefined) {
           if (
