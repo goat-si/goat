@@ -398,6 +398,13 @@ pub fn merge_wire_buckets(window: WireWindow, buckets: &[&WireBucket]) -> WireBu
             .then_with(|| cmp_wire_provider(&a.provider, &b.provider))
     });
     let by_hour = cap_wire_hours(by_hour);
+    // A host before hourly rows sends none: when one of the merged buckets has usage but no hours, the merged hours
+    // would cover only the newer hosts while the totals cover all of them, so the merge sends no hours at all (the
+    // page then shows the day as one column instead of a partial hourly chart).
+    let hours_complete = buckets
+        .iter()
+        .all(|bucket| !bucket.by_hour.is_empty() || bucket.totals.total_tokens == 0);
+    let by_hour = if hours_complete { by_hour } else { Vec::new() };
 
     let mut sessions_with_ts: Vec<(Option<ParsedTimestamp>, WireSessionRow)> = by_session_map
         .into_iter()

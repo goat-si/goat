@@ -24,32 +24,102 @@ pub struct FleetUsageFanout {
     pub omitted: usize,
 }
 
+/// A peer's ledger in [PenLinks]'s usage cache, with the member incarnation it was read from.
+#[derive(Debug, Clone)]
+pub(super) struct CachedPeerUsage {
+    pub(super) at: std::time::Instant,
+    pub(super) pen_node_id: String,
+    pub(super) member_gen: u64,
+    pub(super) usage: PeerHostUsage,
+}
+
 impl PenLinks {
+    /// The member incarnation a usage read of `(pen_node_id, device_id)` may use now: the member's generation when
+    /// it is still bound to that device, enabled, connected to this session and free of identity alerts.
+    fn usage_read_incarnation(&self, pen_node_id: &str, device_id: &str) -> Option<u64> {
+        let member_gen = self
+            .members
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(pen_node_id)?
+            .member_gen;
+        self.is_valid_rpc_incarnation(pen_node_id, device_id, member_gen)
+            .then_some(member_gen)
+    }
+
+    /// Tests: put `usage` in the peer usage cache as if `device_id` had just answered over its current incarnation.
+    #[cfg(test)]
+    pub(crate) fn seed_usage_cache_for_test(
+        &self,
+        pen_node_id: &str,
+        device_id: &str,
+        usage: PeerHostUsage,
+    ) {
+        let member_gen = self
+            .usage_read_incarnation(pen_node_id, device_id)
+            .expect("an authorized member");
+        self.usage_cache
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(
+                device_id.to_owned(),
+                CachedPeerUsage {
+                    at: std::time::Instant::now(),
+                    pen_node_id: pen_node_id.to_owned(),
+                    member_gen,
+                    usage,
+                },
+            );
+    }
+
     /// [Self::fetch_host_usage_for_member_with_refresh] through a per-peer cache: a read without
-    /// `refresh` reuses a ledger this host read from the same peer within [PEER_USAGE_CACHE_TTL].
-    /// Only answers are cached, so a peer that failed is asked again next time.
+    /// `refresh` reuses a ledger this host read from the same peer within [PEER_USAGE_CACHE_TTL], and only while
+    /// that peer is still the same authorized incarnation (bound to the device, enabled, no identity alert, the
+    /// member generation the ledger was read from). Anything else drops the entry and reads as an uncached call
+    /// does, so a disabled, flagged or rejoined machine is refused exactly as without the cache. Only answers are
+    /// cached, so a peer that failed is asked again next time.
     pub async fn fetch_host_usage_cached(
         self: &Arc<Self>,
         pen_node_id: &str,
         device_id: &str,
         refresh: bool,
     ) -> Result<PeerHostUsage, PeerStatusError> {
-        if !refresh {
+        let incarnation = self.usage_read_incarnation(pen_node_id, device_id);
+        {
             let mut cache = self.usage_cache.lock().unwrap_or_else(|p| p.into_inner());
-            cache.retain(|_, (at, _)| at.elapsed() < PEER_USAGE_CACHE_TTL);
-            if let Some((_, usage)) = cache.get(device_id) {
-                return Ok(usage.clone());
+            cache.retain(|_, entry| entry.at.elapsed() < PEER_USAGE_CACHE_TTL);
+            let current = cache.get(device_id).filter(|entry| {
+                incarnation == Some(entry.member_gen) && entry.pen_node_id == pen_node_id
+            });
+            match current {
+                Some(entry) if !refresh => return Ok(entry.usage.clone()),
+                Some(_) => {}
+                None => {
+                    cache.remove(device_id);
+                }
             }
         }
         let usage = self
             .fetch_host_usage_for_member_with_refresh(pen_node_id, device_id, refresh)
             .await?;
-        let mut cache = self.usage_cache.lock().unwrap_or_else(|p| p.into_inner());
-        cache.retain(|_, (at, _)| at.elapsed() < PEER_USAGE_CACHE_TTL);
-        cache.insert(
-            device_id.to_owned(),
-            (std::time::Instant::now(), usage.clone()),
-        );
+        // Cache only what the still-current incarnation answered: a machine disabled or flagged while the read was
+        // in flight leaves nothing behind.
+        if let Some(member_gen) = incarnation.filter(|read_gen| {
+            self.usage_read_incarnation(pen_node_id, device_id) == Some(*read_gen)
+        }) {
+            self.usage_cache
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .insert(
+                    device_id.to_owned(),
+                    CachedPeerUsage {
+                        at: std::time::Instant::now(),
+                        pen_node_id: pen_node_id.to_owned(),
+                        member_gen,
+                        usage: usage.clone(),
+                    },
+                );
+        }
         Ok(usage)
     }
 

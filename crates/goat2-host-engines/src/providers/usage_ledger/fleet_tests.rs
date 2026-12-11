@@ -267,3 +267,22 @@ fn scoped_ledger_bounds_the_machine_list() {
     // Nothing reported: an empty ledger, never another machine's numbers.
     assert_eq!(merged.all.totals.total_tokens, 0);
 }
+
+#[test]
+fn merge_drops_hours_when_an_older_host_has_usage_but_no_hours() {
+    let new = snapshot(
+        "t",
+        10,
+        vec![day("2026-12-01", 10, Some(1))],
+        vec![hour("2026-12-01T09", 10, 1)],
+    );
+    let old = snapshot("t", 20, vec![day("2026-12-01", 20, None)], vec![]);
+    let idle_new = snapshot("t", 0, vec![], vec![]);
+    // Totals cover both hosts, so hours from the newer one alone would undercount: none are sent.
+    let mixed = merge_wire_snapshots("now".to_owned(), &[&new, &old]);
+    assert_eq!(mixed.today.totals.total_tokens, 30);
+    assert!(mixed.today.by_hour.is_empty());
+    // A host with no usage today has no hours to send and does not make the rest partial.
+    let complete = merge_wire_snapshots("now".to_owned(), &[&new, &idle_new]);
+    assert_eq!(complete.today.by_hour.len(), 1);
+}
