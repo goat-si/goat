@@ -137,3 +137,111 @@ NOT RUN: Windows save-to-workspace (refused by design; the Windows cross-check o
 Windows SDK headers this Mac lacks, so CI's Windows check covers compilation). iOS simulator and Android emulator
 proof of the mobile viewer (the paired-host seed has no artifacts yet; the coordinator captures it). Full
 `goat2-host-device` tests (not run on this machine by rule). Packaged-app run against a live host.
+
+## PABCD polish cycle (2026-12-11)
+
+One Plan, Audit, Build, Check, Done cycle on the Artifacts page after the redesign and polish pass, from `97fefac3af1`.
+The brief ruled out other models and subagents, so the PABCD architect and independent audit roles were done by the
+implementer as a skeptical self-audit; that is a consultation gap, recorded here.
+
+### Plan: capture matrix
+
+The demo host (`?fake=artifacts`, `?fake=artifacts-fleet`) was rendered with Playwright at 1440x900 and 1024x768,
+Light and Dark, English and Korean, with spot checks at 768 wide (English Light, Korean Dark) and in Japanese at 1024:
+the Studio with HTML (another machine's), Markdown and Mermaid artifacts open, Code and Diff, an older version, the
+filter popover, the last row's menu, keyboard focus on a row, a newer version written during an edit, the conflict and
+its latest text, Select mode with two chosen, Recent, the empty state, an offline machine in the viewer and in the
+filtered list, and a thread's right panel artifact tab at 1440, 1280 and 1024 (Preview and Code). Capture scripts lived
+outside the repository; every capture was opened and read, and header, title and segment boxes were measured.
+
+### Defect ledger (kept after the audit)
+
+| id | sev | defect | rule | fix |
+|---|---|---|---|---|
+| L1 | S1 | A thread's side panel (383px at a 1024 window) drew the artifact title 0px wide, broke Preview/Code/Diff one glyph per line and pushed More and its menu past the panel; at 539px the segments still wrapped | header must not overflow, actions collapse into More; WCAG 1.4.10 | the viewer is an inline-size container: under 48rem pin, star, copy and download move into More; under 30rem the view switch takes its own full-width row; segments never wrap |
+| L2 | S1 | the keyboard ring on a list row was clipped to its corners by the scrolling list | WCAG 2.4.7 | inset ring |
+| L3 | S2 | a mouse click on a list row left a focus ring on the viewer's version picker (the panel focused its first control) | focus only where the person put it | the viewer body is the panel's focus default (`tabIndex -1`, `data-workspace-focus-default`), as the conversation timeline is |
+| L4 | S2 | Korean 미리 보기 / 코드 / 변경 사항 broke mid-word in the Studio at 1024 | Korean line breaking | same as L1 (`nowrap`, `keep-all`) |
+| L5 | S2 | an older version stacked the header into three rows (a lone ink Restore, then the status with a bordered Back to latest) | the owner's rejection of a triple-stacked header | one quiet row: status, ghost Back to latest, ink Restore as vN |
+| L6 | S2 | during an edit conflict "Open latest" showed twice (header and body) and stayed after the latest text was open | one recovery path (UX-STATE-01) | the header notice yields to the body's conflict and latest text |
+| L7 | S2 | inline edit: unpadded textarea in the UI font at a fixed height, Save and Cancel as touching bordered boxes, the latest text unframed | DESIGN 8.1 code font; ink primary | one toolbar (ghost Cancel, ink Save), the draft in the code font filling the body, the latest text in a framed code well |
+| L8 | S2 | the Code tab put the renderer's code card inside another bordered card | DESIGN 3.4 NO 6 | the Code tab is an open canvas with one code well and a ghost Edit |
+| L9 | S3 | row and viewer menus and tooltips were code-well boxes without overlay elevation | DESIGN tier 5 (L3 overlay) | the shared overlay surface, rim and shadow; a divider before Delete; the trigger's tooltip hides while its menu is open |
+| L10 | S3 | the row's More drew a bordered box inside the selected row's keycap | FE-PILL-NEST-01 | ghost glyph |
+| L11 | S3 | the pin glyph was 13px beside 15-16px siblings | ICON-SYSTEM-01 optical size | 16px |
+| L12 | S3 | Recent listed bare titles, unlike every other artifact row | consistent row grammar | kind, title over version and age, and the machine when it is another one |
+| L13 | S3 | ghost buttons, filter rows, Recent and bulk buttons hovered with no 90ms leave | MOTION-HOVER-01 | 0ms in, 90ms out |
+| L14 | S3 | Select mode's checkboxes used the browser's accent hue | FE-COLOR-RESTRAINT-01 | `accent-color: var(--fg-primary)` |
+| L15 | S3 | "v3 available" was vague (ko 사용 가능, ja 利用できます and zh 可用 read as translationese); zh and ja described Keep my draft as overwriting or saving; ko and ja read "viewing v2 of v3" backwards; ko glued particles to version numbers (버전 2을, v4(으)로) | copy process, Korean UX writing | a newer-version label in all 9 locales; ko, ja and zh keep-draft and viewing lines; ko pin, restore and restored labels without a particle on the number |
+| L16 | S3 | e2e specs wrote screenshots to one Mac's home folder | repository hygiene | back under `e2e/.results` |
+| L17 | S3 | the filter popover ran over the rail (left edge 30px, sidebar 53px); its e2e looked for it inside the sidebar although it renders in a portal, so the test could never pass | the lane's own rule that the popover stays over the sidebar | 13rem wide; the test finds the portaled popover and keeps its bounds check |
+
+L17 began as dropped (D2 below, no rule) and was kept once the e2e run showed the lane's own written rule; its test
+selector was corrected while its bounds check stayed the same.
+
+### Dropped in the audit, and why
+
+- The Studio shows a tab strip once a second artifact opens, moving the viewer header down 40px. That is established,
+  tested behaviour ("a second artifact opens as another tab of the same full-width panel"); changing it would reorder
+  established controls. Open question for the owner: should a sidebar click in the Studio replace the open artifact?
+- The first Code tab shows an empty code block for about a second while the shared highlighter loads: the shared chat
+  renderer's behaviour, outside this page.
+- "No artifacts yet." in both the sidebar and the well: each region states its own emptiness.
+- Copy and download stay enabled while the owning machine is offline: they fail into a notice, never a dead end.
+- Bulk Delete stays neutral: color is reserved for the destructive confirmation.
+- An HTML artifact stays white in Dark: that is the artifact's own content.
+
+### What changed
+
+`ArtifactViewer.tsx` (container-folded header with compact More items, one-row version banner, single Open latest,
+edit toolbar and framed latest text, ghost Edit, body as the panel's focus default), `ArtifactQuickActions.tsx` (divider
+before Delete), `ArtifactsMode.tsx` (Recent rows with meta and machine), `artifacts.css` (container queries, overlay
+menus and tooltips, ghost and primary buttons, inline edit, inset row ring, hover timing, checkbox ink, popover width),
+the `artifacts.json` catalogs (9 locales), and three e2e specs.
+
+### First-failing evidence
+
+Each behaviour test was committed first (`f430a268607`) and run against the unchanged code:
+
+| Test | Failing assertion before the fix |
+|---|---|
+| a narrow thread panel keeps the artifact title and reaches every action from More | title width: expected >= 48, received 0 |
+| opening an artifact from the list focuses its content, not the version picker | body: expected focused, received inactive (the version picker had focus) |
+| an edit conflict offers one way to open the latest version | "Open latest": expected 1, received 2 |
+| the Recent list shows each artifact's version, age and machine | expected "v2 · yesterday", received "Release checklist" |
+| compact sidebar keeps filters in a popover (selector corrected) | popover left: expected >= 53, received 29.8 |
+
+All five pass after the fixes. Visual rows (L2, L5, L7-L11, L13, L14) close on before and after captures of the same
+matrix cells; measured: the older-version header went from 123px to 87px (three rows to two), the Studio header at
+1024 in Korean from 67px to 51px (no wrapped segments), the Studio header at 768 from 147px to 51px, and the thread
+panel's title from 0px to 143px at 1024 and from truncated to 143px at 1440, with no control past the panel edge.
+
+### Verification (head `fd201dcb48f`)
+
+| Check | Result |
+|---|---|
+| `vitest run` src/artifacts, src/ui-state, src/bot-home, palette, sidebar, components/chat, src/host | 1676 passed, 1 failed: `threadMenu.test.ts`, the known failure; this branch never touches it, and current `origin/goat2` fixes it (#5223), so it clears at the next merge of `origin/goat2` |
+| `vitest run src/artifacts --project browser` | 13 passed |
+| `vitest run src/v1/seam/goat2/rightPanel` (the panel focus default) | 69 passed |
+| Playwright `artifacts.spec.ts`, `artifacts-lifecycle.spec.ts`, `artifacts-redesign.spec.ts` | 44 passed |
+| `pnpm --filter @goat2/web typecheck`, `pnpm -r typecheck` | clean |
+| `pnpm check:i18n`, `pnpm check:parity` | 0 problems, 0 findings |
+| `node scripts/check-ratchets.ts`, `check-v1-graph.mjs`, `check-discipline.ts origin/goat2 HEAD` | pass, 0 problems, 0 findings |
+
+NOT RUN: an axe pass (no in-repo axe runner; the WCAG rows above are measured or captured, not a conformance claim);
+the full web unit suite beyond the listed folders; the packaged desktop app against a live host; Japanese and the other
+six locales beyond one Japanese capture at 1024 and the i18n check; Windows and Linux rendering.
+
+### What did not improve, and what would refute this direction (LOOP-PESSIMIST-01)
+
+- The Studio still jumps 40px when a second artifact opens a tab strip; this cycle left that owner-tested behaviour alone.
+- The first Code tab still flashes an empty code block while the highlighter loads.
+- The filter popover fits over the sidebar at its default width only; a sidebar narrowed toward its 168px minimum still
+  lets the 13rem popover reach over the rail.
+- Recent now carries metadata but remains a short centred list in a large empty well.
+- A hypothesis that died: the empty Markdown code block looked like a render failure; it was the shared highlighter's
+  load delay (the text appears about two seconds later).
+- This direction is wrong if people working at a 1024 window find star, copy and download one click deeper in More
+  too often (folding starts below a 48rem viewer, which a 1024 window's Studio is), or if the thread panel's second
+  row for Preview/Code/Diff reads heavier than a truncated title would. Either shows up as owner feedback on the 1024
+  captures or as those actions going unused from the folded menu.
