@@ -20,7 +20,8 @@ import { addToRail, moveRailItem, removeFromRail, resetRailPrefs, setRailItemSho
 import { useResponsiveSidebar } from "../ui-state/useNarrowViewport.ts";
 import { NARROW_DESKTOP_QUERY } from "@goat2/client";
 import { bindUiHistory } from "../ui-state/history.ts";
-import { dispatchDailyShortcut, dispatchForwardedCommand } from "../ui-state/v1ShortcutsDispatch.ts";
+import { dispatchDailyShortcut, dispatchForwardedCommand, liveDailyShortcutLookup } from "../ui-state/v1ShortcutsDispatch.ts";
+import { mayMatchDailyShortcutEvent } from "../ui-state/shortcuts.ts";
 import { resolveV1Navigation } from "../ui-state/v1Navigation.ts";
 import { openArtifactInThreadPanel, useThreadRightPanel, V1ThreadRightPanel } from "@v1/surfaces";
 import { Face } from "../bot-home/Face.tsx";
@@ -238,6 +239,8 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
       closeShortcutsHelp,
     });
     const onKey = (e: KeyboardEvent) => {
+      // Plain typing skips the state snapshot (and the DOM reads inside dispatchDailyShortcut) entirely.
+      if (!mayMatchDailyShortcutEvent(e, liveDailyShortcutLookup)) return;
       dispatchDailyShortcut(e, deps());
     };
     window.addEventListener("keydown", onKey);
