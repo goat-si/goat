@@ -5036,7 +5036,16 @@
             "not_authorized",
             "expired",
             "blocked_host",
-            "blocked_hosts_unsupported"
+            "blocked_hosts_unsupported",
+            "extension_not_connected",
+            "profile_selection_required",
+            "version_mismatch",
+            "restricted_url",
+            "tab_discarded",
+            "user_owned_tab",
+            "stale_tab_mention",
+            "file_access_not_enabled",
+            "unsupported_oopif_upload"
           ],
           "type": "string"
         },

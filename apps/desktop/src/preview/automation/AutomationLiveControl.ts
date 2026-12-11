@@ -434,16 +434,28 @@ export function createAutomationLiveControl(ctx: AutomationLiveControlContext) {
             }
             return {};
           }
-          case "wheel":
-            await session.send("Input.dispatchMouseEvent", {
-              type: "mouseWheel",
+          case "wheel": {
+            const settleEcho = ctx.tabs.noteRemoteInput?.(ref.tabId, {
+              kind: "wheel",
               x: event.x,
               y: event.y,
-              deltaX: event.deltaX,
-              deltaY: event.deltaY,
-              modifiers: event.modifiers,
             });
+            let dispatched = false;
+            try {
+              await session.send("Input.dispatchMouseEvent", {
+                type: "mouseWheel",
+                x: event.x,
+                y: event.y,
+                deltaX: event.deltaX,
+                deltaY: event.deltaY,
+                modifiers: event.modifiers,
+              });
+              dispatched = true;
+            } finally {
+              settleEcho?.(dispatched);
+            }
             return {};
+          }
           case "key": {
             if (event.action === "up") {
               await session.send("Input.dispatchKeyEvent", {

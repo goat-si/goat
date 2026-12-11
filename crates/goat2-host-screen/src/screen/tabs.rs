@@ -334,15 +334,188 @@ async fn call_impl(
     let mut staged_upload_dirs: Vec<super::upload_guard::StagedUploadDir> = Vec::new();
 
     let (request, target) = match method {
-        TabMethod::Open => match (url(), open_profile(&args)) {
-            (_, Err(refusal)) => return (refusal, false),
-            (Some(url), Ok(Some(profile))) => {
-                (ScreenTabRequest::OpenWithProfile { url, profile }, None)
+        TabMethod::Open => {
+            let requested_engine = match args.get("engine") {
+                None => None,
+                Some(v) => match parse_browser_engine_arg(v) {
+                    Some(engine) => Some(engine),
+                    None => {
+                        return (
+                            invalid_arg(
+                                "engine must be one of \"builtin\", \"chrome\", \"aside\", or \"ego\"; nothing was sent.",
+                                "Pass engine: \"chrome\" or engine: \"builtin\" (or omit engine to use host routing).",
+                            ),
+                            false,
+                        );
+                    }
+                },
+            };
+            let requested_profile = match args.get("profile") {
+                None => None,
+                Some(v) => match v.as_str().and_then(ScreenRelayShortText::new) {
+                    Some(p) => Some(p),
+                    None => {
+                        return (
+                            invalid_arg(
+                                "profile must be a non-empty short string without control characters; nothing was sent.",
+                                "Pass profile: \"Work\" matching a connected Chrome profile label.",
+                            ),
+                            false,
+                        );
+                    }
+                },
+            };
+            match (url(), open_profile(&args), requested_engine) {
+                (_, Err(refusal), _) => return (refusal, false),
+                (None, _, _) => return (bad_url(), false),
+                (Some(url), Ok(Some(profile)), Some(goat2_contracts::BrowserEngine::Builtin)) => {
+                    (ScreenTabRequest::OpenWithProfile { url, profile }, None)
+                }
+                (Some(_), Ok(Some(_)), Some(goat2_contracts::BrowserEngine::Chrome)) => {
+                    return (
+                        refused(
+                            "restricted_url",
+                            "Chrome MV3 extension forbids incognito/profileId launches; use `profile` to pick a connected Chrome profile; nothing was sent.",
+                            refusal_step("restricted_url"),
+                        ),
+                        false,
+                    );
+                }
+                (Some(_), Ok(Some(_)), Some(_)) => {
+                    return (
+                        invalid_arg(
+                            "incognito and profileId are only supported on engine: \"builtin\"; nothing was sent.",
+                            "Pass engine: \"builtin\" (or omit engine) when using incognito or profileId.",
+                        ),
+                        false,
+                    );
+                }
+                (Some(url), Ok(None), Some(engine)) => (
+                    ScreenTabRequest::OpenInEngine {
+                        url,
+                        engine,
+                        profile: requested_profile,
+                    },
+                    None,
+                ),
+                (Some(url), Ok(Some(profile)), None) => {
+                    (ScreenTabRequest::OpenWithProfile { url, profile }, None)
+                }
+                (Some(url), Ok(None), None) => (ScreenTabRequest::Open { url }, None),
             }
-            (Some(url), Ok(None)) => (ScreenTabRequest::Open { url }, None),
-            (None, Ok(_)) => return (bad_url(), false),
-        },
-        TabMethod::ListTabs => (ScreenTabRequest::ListTabs {}, None),
+        }
+        TabMethod::ListTabs => {
+            let requested_engine = match args.get("engine") {
+                None => None,
+                Some(v) => match parse_browser_engine_arg(v) {
+                    Some(engine) => Some(engine),
+                    None => {
+                        return (
+                            invalid_arg(
+                                "engine must be one of \"builtin\", \"chrome\", \"aside\", or \"ego\"; nothing was sent.",
+                                "Pass engine: \"chrome\" or engine: \"builtin\" (or omit engine).",
+                            ),
+                            false,
+                        );
+                    }
+                },
+            };
+            let requested_profile = match args.get("profile") {
+                None => None,
+                Some(v) => match v.as_str().and_then(ScreenRelayShortText::new) {
+                    Some(p) => Some(p),
+                    None => {
+                        return (
+                            invalid_arg(
+                                "profile must be a non-empty short string without control characters; nothing was sent.",
+                                "Pass profile: \"Work\" matching a connected Chrome profile label.",
+                            ),
+                            false,
+                        );
+                    }
+                },
+            };
+            match requested_engine {
+                Some(engine) => (
+                    ScreenTabRequest::ListEngineTabs {
+                        engine,
+                        profile: requested_profile,
+                    },
+                    None,
+                ),
+                None => (ScreenTabRequest::ListTabs {}, None),
+            }
+        }
+        TabMethod::ClaimExternalTab => {
+            let engine = match args.get("engine") {
+                None => goat2_contracts::BrowserEngine::Chrome,
+                Some(v) => match parse_browser_engine_arg(v) {
+                    Some(engine) => engine,
+                    None => {
+                        return (
+                            invalid_arg(
+                                "claimTab engine must be \"chrome\" (or omitted to default to \"chrome\"); nothing was sent.",
+                                "Pass screen.claimTab({ engine: \"chrome\", tabId }) with a tabId from screen.listTabs({ engine: \"chrome\" }).",
+                            ),
+                            false,
+                        );
+                    }
+                },
+            };
+            let raw_tab_id = args.get("tabId").and_then(|v| {
+                v.as_str()
+                    .map(str::to_owned)
+                    .or_else(|| v.as_i64().map(|n| n.to_string()))
+            });
+            let Some(tab_id) = raw_tab_id.as_deref().and_then(ScreenRelayTabId::new) else {
+                return (
+                    invalid_arg(
+                        "claimTab requires a valid tabId (string or positive integer); nothing was sent.",
+                        "Pass a tabId from screen.listTabs({ engine: \"chrome\" }).",
+                    ),
+                    false,
+                );
+            };
+            let profile = match args.get("profile") {
+                None => None,
+                Some(v) => match v.as_str().and_then(ScreenRelayShortText::new) {
+                    Some(p) => Some(p),
+                    None => {
+                        return (
+                            invalid_arg(
+                                "profile must be a non-empty short string without control characters; nothing was sent.",
+                                "Pass profile: \"Work\" matching a connected Chrome profile label.",
+                            ),
+                            false,
+                        );
+                    }
+                },
+            };
+            let expected_origin = match args.get("expectedOrigin") {
+                None => None,
+                Some(v) => match v.as_str().and_then(ScreenRelayUrl::new) {
+                    Some(u) => Some(u),
+                    None => return (bad_url(), false),
+                },
+            };
+            let expected_url = match args.get("expectedUrl") {
+                None => None,
+                Some(v) => match v.as_str().and_then(ScreenRelayUrl::new) {
+                    Some(u) => Some(u),
+                    None => return (bad_url(), false),
+                },
+            };
+            (
+                ScreenTabRequest::ClaimExternalTab {
+                    engine,
+                    tab_id,
+                    profile,
+                    expected_origin,
+                    expected_url,
+                },
+                None,
+            )
+        }
         TabMethod::SelectTab => {
             let mut tab_id = match args.get("tabId") {
                 None => None,
@@ -521,6 +694,7 @@ async fn call_impl(
                 TabMethod::Open
                 | TabMethod::ListTabs
                 | TabMethod::SelectTab
+                | TabMethod::ClaimExternalTab
                 | TabMethod::FillSecret
                 | TabMethod::FillLogin
                 | TabMethod::FillCard
@@ -663,7 +837,7 @@ async fn call_impl(
 
     if !matches!(
         method,
-        TabMethod::Open | TabMethod::SelectTab | TabMethod::Fetch
+        TabMethod::Open | TabMethod::SelectTab | TabMethod::ClaimExternalTab | TabMethod::Fetch
     ) && let Some(verified_url) = verified_url_of(&ok.value).map(str::to_owned)
     {
         if let Some(id) = minted_id.as_deref()
@@ -678,7 +852,7 @@ async fn call_impl(
 
     let mut pending_site_note: Option<ReservedSiteNote<'_>> = None;
     let mut value = match method {
-        TabMethod::Open | TabMethod::SelectTab => {
+        TabMethod::Open | TabMethod::SelectTab | TabMethod::ClaimExternalTab => {
             let mut reply_value = ok.value;
             // The desktop's open verdict sits beside the tab fields; keep it out of the bound tab and hand it to the
             // verdict below, so a cleanly opened tab reads confirmed.

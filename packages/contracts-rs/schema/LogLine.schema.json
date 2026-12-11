@@ -198,6 +198,7 @@
           "enum": [
             "aside",
             "ego",
+            "chrome",
             "builtin"
           ],
           "type": "string"

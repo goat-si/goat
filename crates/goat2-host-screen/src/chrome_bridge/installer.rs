@@ -427,10 +427,10 @@ pub fn uninstall(env: &InstallEnv, channel: BridgeChannel) -> Result<BridgeCliRe
             ));
         }
         #[cfg(windows)]
-        if let Some(reg_key) = &target.windows_registry_key {
-            if let Err(err) = windows_registry::delete_hkcu_key(reg_key) {
-                warnings.push(format!("could not remove HKCU\\{reg_key}: {err}"));
-            }
+        if let Some(reg_key) = &target.windows_registry_key
+            && let Err(err) = windows_registry::delete_hkcu_key(reg_key)
+        {
+            warnings.push(format!("could not remove HKCU\\{reg_key}: {err}"));
         }
         results.push(BrowserRegistrationStatus {
             browser_id: target.id.to_owned(),

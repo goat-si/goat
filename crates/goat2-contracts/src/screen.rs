@@ -120,11 +120,13 @@ pub struct ScreenRunError {
 }
 
 crate::open_enum! {
-    /// GOAT 2: the browser engine a tab runs in. Order of choice: aside, ego, builtin; localhost
-    /// pages use builtin first (PRD `part3/engines.md`).
+    /// GOAT 2: the browser engine a tab runs in. Order of choice: chrome/aside/ego, builtin;
+    /// localhost pages use builtin first (PRD `part3/engines.md`, `part6/chrome-extension-bridge.md`).
     pub enum BrowserEngine => BrowserEngineKnown {
     Aside => "aside",
     Ego => "ego",
+    /// The person's signed-in Chrome/Chromium browser connected through the MV3 extension bridge.
+    Chrome => "chrome",
     /// GOAT's own browser ("in GOAT browser").
     Builtin => "builtin",
     }
@@ -173,6 +175,12 @@ crate::open_enum! {
     NotRunning => "not_running",
     NotSignedIn => "not_signed_in",
     Busy => "busy",
+    /// Chrome Native Messaging host is installed, but no MV3 extension profile is currently connected.
+    ExtensionNotConnected => "extension_not_connected",
+    /// Multiple Chrome profiles are connected and no default or explicit `profile` was provided.
+    ProfileSelectionRequired => "profile_selection_required",
+    /// Chrome extension and host bridge protocol major versions do not match.
+    VersionMismatch => "version_mismatch",
     }
 }
 

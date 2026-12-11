@@ -413,6 +413,24 @@ crate::open_enum! {
         BlockedHost => "blocked_host",
         /// Blocked browser hosts are set but the attached browser cannot enforce them (Track 6A-2).
         BlockedHostsUnsupported => "blocked_hosts_unsupported",
+        /// Chrome MV3 extension is not connected to the local host bridge.
+        ExtensionNotConnected => "extension_not_connected",
+        /// Multiple Chrome profiles are connected; caller must specify `profile`.
+        ProfileSelectionRequired => "profile_selection_required",
+        /// Chrome MV3 extension and host bridge protocol major versions do not match.
+        VersionMismatch => "version_mismatch",
+        /// URL scheme, browser-internal page, extension store, or incognito tab is restricted.
+        RestrictedUrl => "restricted_url",
+        /// Target Chrome tab is discarded/unloaded and cannot receive mutations.
+        TabDiscarded => "tab_discarded",
+        /// Closing a user-owned claimed tab is refused without explicit authorization.
+        UserOwnedTab => "user_owned_tab",
+        /// Claimed user tab navigated away from expected origin or URL since listing.
+        StaleTabMention => "stale_tab_mention",
+        /// Chrome extension lacks "Allow access to file URLs" for file upload.
+        FileAccessNotEnabled => "file_access_not_enabled",
+        /// File upload inside an out-of-process iframe is not supported.
+        UnsupportedOopifUpload => "unsupported_oopif_upload",
     }
 }
 

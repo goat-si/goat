@@ -285,6 +285,35 @@ fn resolve_thread_upload_roots_allows_workspace_scratch_and_downloads_and_blocks
         );
     }
 
+    // Personal folder names match in any case on every OS (Linux spells them `~/Downloads`), and a project nested
+    // inside one is still a normal workspace.
+    let lower_downloads = home.join("downloads");
+    let nested_project = downloads_personal.join("project");
+    fs::create_dir_all(&lower_downloads).unwrap();
+    fs::create_dir_all(&nested_project).unwrap();
+    let roots_for = |ws: &Path| {
+        resolve_thread_upload_roots(ThreadUploadRootInput {
+            thread_id: "thr_alpha",
+            workspace_cwd: Some(ws),
+            thread_scratch: None,
+            scratch_parent: None,
+            home: Some(&home),
+            data_dir: &data_dir,
+        })
+    };
+    assert_eq!(
+        roots_for(&lower_downloads).len(),
+        1,
+        "~/downloads must not be admitted"
+    );
+    let nested = roots_for(&nested_project);
+    assert_eq!(
+        nested.len(),
+        2,
+        "a project inside ~/Downloads is a workspace: {nested:?}"
+    );
+    assert_eq!(nested[0], fs::canonicalize(&nested_project).unwrap());
+
     // Managed worktree inside data_dir/worktrees IS still admitted as a workspace.
     let wt = data_dir.join("worktrees/repo/feat-1");
     fs::create_dir_all(&wt).unwrap();

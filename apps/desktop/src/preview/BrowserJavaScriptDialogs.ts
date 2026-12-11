@@ -12,6 +12,7 @@ import { PREVIEW_SYNC_PROMPT_CHANNEL } from "./GuestProtocol.ts";
 export type JavaScriptDialogType = "alert" | "confirm" | "prompt" | "beforeunload";
 
 export interface JavaScriptDialogRecord {
+  readonly seq: number;
   readonly type: JavaScriptDialogType;
   readonly message: string;
   readonly defaultPromptText: string;
@@ -44,6 +45,7 @@ interface OpenDialog {
   readonly guest: Electron.WebContents;
   readonly dialog: JavaScriptDialogRecord;
   readonly callback: RunDialogCallback;
+  readonly present?: () => void;
   settled: boolean;
 }
 
@@ -54,6 +56,8 @@ interface InstalledDialogHandler {
 }
 
 const MAX_DIALOG_HISTORY = 16;
+const MAX_QUEUED_DIALOGS = 8;
+const MAX_RECENT_ALERTS = 4;
 const MAX_SYNC_PROMPT_CHARS = 65_536;
 
 function normalizeDialogType(raw: unknown): JavaScriptDialogType {
@@ -108,9 +112,11 @@ export function createBrowserJavaScriptDialogs(deps?: {
   readonly onDialogsCancelled?: (webContentsId: number) => void;
 }) {
   const now = deps?.now ?? Date.now;
+  let nextDialogSeq = 0;
   const openDialogs = new Map<number, OpenDialog>();
+  const queuedDialogs = new Map<number, OpenDialog[]>();
   const openWaiters = new Map<number, Set<(record: JavaScriptDialogRecord) => void>>();
-  const recentAlerts = new Map<number, JavaScriptDialogRecord>();
+  const recentAlerts = new Map<number, JavaScriptDialogRecord[]>();
   const dialogHistory = new Map<number, JavaScriptDialogRecord[]>();
   const installed = new Map<number, InstalledDialogHandler>();
 
@@ -137,7 +143,32 @@ export function createBrowserJavaScriptDialogs(deps?: {
     if (list.length > MAX_DIALOG_HISTORY) list.shift();
   };
 
-  const settleOpen = (guestId: number, accept: boolean, promptText: string): boolean => {
+  const recordRecentAlert = (guestId: number, record: JavaScriptDialogRecord): void => {
+    let list = recentAlerts.get(guestId);
+    if (!list) {
+      list = [];
+      recentAlerts.set(guestId, list);
+    }
+    list.push(record);
+    if (list.length > MAX_RECENT_ALERTS) list.shift();
+  };
+
+  const activateOpenDialog = (guestId: number, entry: OpenDialog): void => {
+    openDialogs.set(guestId, entry);
+    notifyOpenWaiters(guestId, entry.dialog);
+    try {
+      deps?.onDialogEvent?.(guestId, entry.dialog);
+    } catch {
+      // Observer errors must never re-introduce blocking dialog behavior.
+    }
+    try {
+      entry.present?.();
+    } catch {
+      // Keep dialog held for manual/API settlement if UI callback throws.
+    }
+  };
+
+  const settleOpen = (guestId: number, accept: boolean, promptText: string, promoteNext = true): boolean => {
     const open = openDialogs.get(guestId);
     if (!open || open.settled) return false;
     open.settled = true;
@@ -147,7 +178,31 @@ export function createBrowserJavaScriptDialogs(deps?: {
     } catch {
       // Guest may already be destroyed while settling its dialog callback.
     }
+    if (promoteNext && !openDialogs.has(guestId)) {
+      const queue = queuedDialogs.get(guestId);
+      const next = queue?.shift();
+      if (queue && queue.length === 0) queuedDialogs.delete(guestId);
+      if (next && !next.settled) {
+        activateOpenDialog(guestId, next);
+      }
+    }
     return true;
+  };
+
+  const drainQueuedDialogs = (guestId: number, closing: boolean): void => {
+    const queue = queuedDialogs.get(guestId);
+    if (!queue) return;
+    queuedDialogs.delete(guestId);
+    for (const item of queue) {
+      if (item.settled) continue;
+      item.settled = true;
+      const acceptOnClose = closing && item.dialog.type === "beforeunload";
+      try {
+        item.callback(acceptOnClose, "");
+      } catch {
+        // Ignore callback errors on closing guests.
+      }
+    }
   };
 
   const install = (
@@ -178,15 +233,6 @@ export function createBrowserJavaScriptDialogs(deps?: {
     }
 
     const runDialog = (info: RunDialogInfo, callback: RunDialogCallback): void => {
-      // One open dialog per guest: dismiss a second concurrent frame dialog cleanly.
-      if (openDialogs.has(guestId)) {
-        try {
-          callback(false, "");
-        } catch {
-          // Ignore callback errors on closing guests.
-        }
-        return;
-      }
       const type = normalizeDialogType(info.dialogType);
       const message = typeof info.messageText === "string" ? info.messageText : "";
       const defaultPromptText =
@@ -203,7 +249,20 @@ export function createBrowserJavaScriptDialogs(deps?: {
       // BR-DIALOG-01: Agent/background tabs auto-accept alert so automation never stalls.
       // Person-owned tabs NEVER auto-accept confirm/prompt/beforeunload, and delegate to dialog UI when wired.
       const autoAccept = type === "alert" && (agentOrBackground || presenter === undefined);
+      if (!autoAccept && openDialogs.has(guestId)) {
+        const existingQueue = queuedDialogs.get(guestId);
+        if (existingQueue && existingQueue.length >= MAX_QUEUED_DIALOGS) {
+          try {
+            callback(false, "");
+          } catch {
+            // Ignore callback errors on closing guests.
+          }
+          return;
+        }
+      }
+      nextDialogSeq += 1;
       const record: JavaScriptDialogRecord = {
+        seq: nextDialogSeq,
         type,
         message,
         defaultPromptText,
@@ -213,7 +272,7 @@ export function createBrowserJavaScriptDialogs(deps?: {
       };
       recordHistory(guestId, record);
       if (autoAccept) {
-        recentAlerts.set(guestId, record);
+        recordRecentAlert(guestId, record);
         try {
           deps?.onDialogEvent?.(guestId, record);
         } catch {
@@ -226,25 +285,36 @@ export function createBrowserJavaScriptDialogs(deps?: {
         }
         return;
       }
-      openDialogs.set(guestId, { guest, dialog: record, callback, settled: false });
-      notifyOpenWaiters(guestId, record);
-      try {
-        deps?.onDialogEvent?.(guestId, record);
-      } catch {
-        // Observer errors must never re-introduce blocking dialog behavior.
-      }
-      if (!agentOrBackground && presenter) {
-        try {
-          presenter({
+      const entry: OpenDialog = {
+        guest,
+        dialog: record,
+        callback,
+        settled: false,
+        present: () => {
+          const livePresenter = presentPersonDialog();
+          if (isAgentOrBackground() || !livePresenter) return;
+          livePresenter({
             webContentsId: guestId,
             ...(activeOptions?.tabId !== undefined ? { tabId: activeOptions.tabId } : {}),
             dialog: record,
-            answer: (reply) => settleOpen(guestId, reply.accept, reply.promptText ?? ""),
+            answer: (reply) => {
+              if (entry.settled || openDialogs.get(guestId) !== entry) return false;
+              return settleOpen(guestId, reply.accept, reply.promptText ?? "");
+            },
           });
-        } catch {
-          // Keep dialog held for manual/API settlement if UI callback throws.
+        },
+      };
+      // Concurrent subframe dialogs queue in bounded FIFO order; beyond cap fail closed by dismissing.
+      if (openDialogs.has(guestId)) {
+        let queue = queuedDialogs.get(guestId);
+        if (!queue) {
+          queue = [];
+          queuedDialogs.set(guestId, queue);
         }
+        queue.push(entry);
+        return;
       }
+      activateOpenDialog(guestId, entry);
     };
 
     const onRunDialog = (...args: unknown[]): void => {
@@ -292,7 +362,8 @@ export function createBrowserJavaScriptDialogs(deps?: {
     };
 
     const cancelActiveDialog = (): void => {
-      if (!settleOpen(guestId, false, "")) return;
+      drainQueuedDialogs(guestId, false);
+      if (!settleOpen(guestId, false, "", false)) return;
       try {
         deps?.onDialogsCancelled?.(guestId);
       } catch {
@@ -324,17 +395,19 @@ export function createBrowserJavaScriptDialogs(deps?: {
     const dispose = (options?: { readonly closing?: boolean }): void => {
       if (disposed) return;
       disposed = true;
+      drainQueuedDialogs(guestId, options?.closing === true);
       const open = openDialogs.get(guestId);
       if (open && open.guest === guest) {
         // Auto-accept beforeunload on tab close; dismiss confirm/prompt so renderer teardown never hangs.
         const acceptOnClose = options?.closing === true && open.dialog.type === "beforeunload";
-        settleOpen(guestId, acceptOnClose, "");
+        settleOpen(guestId, acceptOnClose, "", false);
       }
       if (installed.get(guestId)?.guest === guest) {
         installed.delete(guestId);
       }
       recentAlerts.delete(guestId);
       dialogHistory.delete(guestId);
+      openWaiters.delete(guestId);
       try {
         events.off?.("-run-dialog", onRunDialog);
         events.off?.("-cancel-dialogs", onCancelDialogs);
@@ -419,17 +492,22 @@ export function createBrowserJavaScriptDialogs(deps?: {
       };
     },
     getState(webContentsId: number): TabDialogState {
+      const alerts = recentAlerts.get(webContentsId);
       return {
         open: openDialogs.get(webContentsId)?.dialog ?? null,
-        recentAlert: recentAlerts.get(webContentsId) ?? null,
+        recentAlert: alerts && alerts.length > 0 ? (alerts[alerts.length - 1] ?? null) : null,
         history: [...(dialogHistory.get(webContentsId) ?? [])],
       };
     },
-    observedDialog(webContentsId: number): { readonly type: JavaScriptDialogType; readonly message: string } | null {
+    recentAlerts(webContentsId: number): ReadonlyArray<JavaScriptDialogRecord> {
+      return [...(recentAlerts.get(webContentsId) ?? [])];
+    },
+    observedDialog(webContentsId: number): { readonly seq: number; readonly type: JavaScriptDialogType; readonly message: string } | null {
       const open = openDialogs.get(webContentsId);
-      if (open) return { type: open.dialog.type, message: open.dialog.message };
-      const alert = recentAlerts.get(webContentsId);
-      if (alert) return { type: alert.type, message: alert.message };
+      if (open) return { seq: open.dialog.seq, type: open.dialog.type, message: open.dialog.message };
+      const alerts = recentAlerts.get(webContentsId);
+      const alert = alerts && alerts.length > 0 ? alerts[alerts.length - 1] : undefined;
+      if (alert) return { seq: alert.seq, type: alert.type, message: alert.message };
       return null;
     },
     disposeFor(webContentsId: number, options?: { readonly closing?: boolean }): void {

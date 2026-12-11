@@ -234,6 +234,7 @@ pub struct HostOptions {
     /// Optional headless browser (Rust DirectCDP, `goat2_host_screen::direct_cdp`) used as fallback
     /// when no Electron desktop screen relay is attached.
     pub headless_browser: Option<Arc<crate::screen::headless_browser::HeadlessBrowser>>,
+    pub chrome_bridge: Option<goat2_host_screen::chrome_bridge::broker::ChromeBridgeBrokerHandle>,
     /// Whether `MemoryService::start_background` automatically downloads missing Bekko semantic
     /// model artifacts on startup. Defaults to `false` in `HostOptions::new` so unit/integration
     /// tests and fake-engine runs never hit the network; enabled by `server::start` for real
@@ -446,6 +447,7 @@ impl HostOptions {
             usage_ledger_config: None,
             schedule_clock: None,
             headless_browser: None,
+            chrome_bridge: None,
             memory_auto_download: false,
             auto_update_service: None,
             // The serving binary sets the real owner from its parsed config (server.rs).

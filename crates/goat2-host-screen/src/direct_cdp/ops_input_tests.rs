@@ -600,3 +600,287 @@ async fn b6_rich_editor_file_chooser_canvas_dpr_and_lit_shadow_dom() {
 
     port.shutdown().await;
 }
+
+#[tokio::test]
+async fn b7_direct_cdp_observe_filters_read_page_options_click_checked_timeout_and_dialog_seq() {
+    let Some(port) = port_or_skip() else { return };
+    let html = r#"<!doctype html><title>B7</title><body style="margin:0">
+      <div id="outside">
+        <p id="p-out">Outside paragraph</p>
+        <button id="btn-out">OutBtn</button>
+      </div>
+      <div id="panel">
+        <h2 id="h-in">Panel Heading</h2>
+        <p id="p-in">Panel paragraph text alpha beta gamma.</p>
+        <a id="lnk-in" href="https://example.org/docs">Docs Link</a>
+        <button id="btn-in">InBtn</button>
+        <input id="chk" type="checkbox">
+        <input id="chk-dis" type="checkbox" disabled>
+        <button id="btn-dialog">TriggerDialog</button>
+      </div>
+      <div style="height:2400px"></div>
+      <button id="btn-far">FarBelow</button>
+      <div id="log"></div>
+      <script>
+        var clicks = 0;
+        document.getElementById('chk').addEventListener('click', function() {
+          clicks += 1;
+          document.getElementById('log').textContent = 'chk:' + this.checked + ':clicks:' + clicks;
+        });
+        document.getElementById('btn-dialog').addEventListener('click', function() {
+          // discipline-allow: test-fixed-sleep open modal dialog asynchronously after click handler returns
+          setTimeout(function() {
+            var r1 = confirm('Step 1?');
+            var r2 = prompt('Step 2?', 'def');
+            document.getElementById('log').textContent = 'dlg:' + r1 + ':' + r2;
+          }, 10);
+        });
+        // discipline-allow: test-fixed-sleep intentionally delay element mount to verify click timeoutMs polling
+        setTimeout(function() {
+          var b = document.createElement('button');
+          b.id = 'btn-delayed';
+          b.textContent = 'LateBtn';
+          b.addEventListener('click', function() {
+            document.getElementById('log').textContent = 'delayed:clicked';
+          });
+          document.getElementById('panel').appendChild(b);
+        }, 250);
+      </script>
+    </body>"#;
+    let server = Server::start(Arc::new(move |_| {
+        ("text/html".to_owned(), Vec::new(), html.to_owned())
+    }))
+    .await;
+    let tab = open(&port, &server.url("/")).await;
+
+    // 1. observe({ interactiveOnly, fullPage: false, scope }) + unmatched scope refusal.
+    let (_, obs_interactive) = ok_parts(
+        send(
+            &port,
+            json!({"op": "observe", "tabRef": tab, "interactiveOnly": true}),
+        )
+        .await,
+    );
+    let interactive_els = obs_interactive.unwrap()["elements"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert!(
+        interactive_els
+            .iter()
+            .all(|e| e["role"].as_str() != Some("text") && e["role"].as_str() != Some("heading")),
+        "interactiveOnly must exclude non-interactive text/heading: {interactive_els:?}"
+    );
+    assert!(
+        interactive_els
+            .iter()
+            .any(|e| e["name"].as_str() == Some("InBtn"))
+    );
+
+    let (_, obs_viewport) = ok_parts(
+        send(
+            &port,
+            json!({"op": "observe", "tabRef": tab, "fullPage": false}),
+        )
+        .await,
+    );
+    let viewport_els = obs_viewport.unwrap()["elements"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert!(
+        !viewport_els
+            .iter()
+            .any(|e| e["name"].as_str() == Some("FarBelow")),
+        "fullPage:false must omit offscreen FarBelow: {viewport_els:?}"
+    );
+
+    let (_, obs_scoped) = ok_parts(
+        send(
+            &port,
+            json!({"op": "observe", "tabRef": tab, "scope": "#panel"}),
+        )
+        .await,
+    );
+    let scoped_els = obs_scoped.unwrap()["elements"].as_array().unwrap().clone();
+    assert!(
+        scoped_els
+            .iter()
+            .any(|e| e["name"].as_str() == Some("InBtn")),
+        "scope #panel must include InBtn: {scoped_els:?}"
+    );
+    assert!(
+        !scoped_els
+            .iter()
+            .any(|e| e["name"].as_str() == Some("OutBtn")),
+        "scope #panel must exclude OutBtn: {scoped_els:?}"
+    );
+    assert_eq!(
+        refusal(
+            send(
+                &port,
+                json!({"op": "observe", "tabRef": tab, "scope": "#no-such-panel"})
+            )
+            .await
+        ),
+        "field_mismatch"
+    );
+
+    // 2. read_page({ format: "markdown" | "text", offset, maxChars, scope }) + invalid format refusal.
+    let (_, md_val) = ok_parts(
+        send(
+            &port,
+            json!({"op": "read_page", "tabRef": tab, "format": "markdown", "scope": "#panel"}),
+        )
+        .await,
+    );
+    let md_text = md_val.unwrap()["text"].as_str().unwrap().to_owned();
+    assert!(md_text.contains("## Panel Heading"), "{md_text}");
+    assert!(
+        md_text.contains("[Docs Link](https://example.org/docs)"),
+        "{md_text}"
+    );
+    assert!(!md_text.contains("Outside paragraph"), "{md_text}");
+
+    let (_, txt_val) = ok_parts(
+        send(
+            &port,
+            json!({"op": "read_page", "tabRef": tab, "format": "text", "scope": "#panel", "maxChars": 20}),
+        )
+        .await,
+    );
+    let txt_page = txt_val.unwrap();
+    assert_eq!(txt_page["format"], "text");
+    assert_eq!(txt_page["hasMore"], true);
+    assert_eq!(txt_page["nextOffset"], 20);
+    assert!(!txt_page["text"].as_str().unwrap().contains("## "));
+
+    let (_, page2_val) = ok_parts(
+        send(
+            &port,
+            json!({"op": "read_page", "tabRef": tab, "format": "text", "scope": "#panel", "offset": 20, "maxChars": 30}),
+        )
+        .await,
+    );
+    let page2 = page2_val.unwrap();
+    assert_eq!(page2["offset"], 20);
+    assert!(!page2["text"].as_str().unwrap().is_empty());
+
+    assert!(
+        serde_json::from_value::<goat2_contracts::screen_relay::ScreenTabRequest>(
+            json!({"op": "read_page", "tabRef": tab, "format": "html"})
+        )
+        .is_err(),
+        "wire contract must reject unsupported read_page format"
+    );
+
+    // 3. click({ timeoutMs }) waits for delayed button and clicks it.
+    let delayed = send(
+        &port,
+        json!({"op": "click", "tabRef": tab, "target": selector("#btn-delayed"), "timeoutMs": 3000}),
+    )
+    .await;
+    assert!(
+        matches!(delayed, ScreenTabOutcome::Ok { .. }),
+        "{delayed:?}"
+    );
+    assert!(page_text(&port, &tab).await.contains("delayed:clicked"));
+
+    // 4. click({ checked }) toggles when different, skips when already matching, refuses non-checkable / disabled.
+    let chk_on = send(
+        &port,
+        json!({"op": "click", "tabRef": tab, "target": selector("#chk"), "checked": true}),
+    )
+    .await;
+    assert!(matches!(chk_on, ScreenTabOutcome::Ok { .. }), "{chk_on:?}");
+    assert!(page_text(&port, &tab).await.contains("chk:true:clicks:1"));
+
+    // Second click({ checked: true }) skips clicking so click count stays 1!
+    let chk_noop = send(
+        &port,
+        json!({"op": "click", "tabRef": tab, "target": selector("#chk"), "checked": true}),
+    )
+    .await;
+    assert!(
+        matches!(chk_noop, ScreenTabOutcome::Ok { .. }),
+        "{chk_noop:?}"
+    );
+    assert!(page_text(&port, &tab).await.contains("chk:true:clicks:1"));
+
+    // Refuses non-checkable button and disabled checkbox when state differs.
+    assert_eq!(
+        refusal(
+            send(
+                &port,
+                json!({"op": "click", "tabRef": tab, "target": selector("#btn-in"), "checked": true})
+            )
+            .await
+        ),
+        "field_mismatch"
+    );
+    assert_eq!(
+        refusal(
+            send(
+                &port,
+                json!({"op": "click", "tabRef": tab, "target": selector("#chk-dis"), "checked": true})
+            )
+            .await
+        ),
+        "field_mismatch"
+    );
+
+    // 5. Monotonic dialog.seq across chained confirm -> prompt.
+    let trigger = send(
+        &port,
+        json!({"op": "click", "tabRef": tab, "target": selector("#btn-dialog")}),
+    )
+    .await;
+    assert!(
+        matches!(trigger, ScreenTabOutcome::Ok { .. }),
+        "{trigger:?}"
+    );
+    let mut seq1 = 0u64;
+    for _ in 0..40 {
+        let (_, obs) = ok_parts(send(&port, json!({"op": "observe", "tabRef": tab})).await);
+        if let Some(d) = obs.as_ref().and_then(|v| v.get("dialog")) {
+            assert_eq!(d["type"], "confirm");
+            seq1 = d["seq"].as_u64().unwrap_or(0);
+            break;
+        }
+        // discipline-allow: test-fixed-sleep bounded poll interval awaiting modal dialog event
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert!(seq1 >= 1, "expected dialog seq >= 1");
+    let ans1 = send(
+        &port,
+        json!({"op": "dialog", "tabRef": tab, "accept": true}),
+    )
+    .await;
+    assert!(matches!(ans1, ScreenTabOutcome::Ok { .. }), "{ans1:?}");
+
+    let mut seq2 = 0u64;
+    for _ in 0..40 {
+        let (_, obs) = ok_parts(send(&port, json!({"op": "observe", "tabRef": tab})).await);
+        if let Some(d) = obs.as_ref().and_then(|v| v.get("dialog")) {
+            if d["type"] == "prompt" {
+                seq2 = d["seq"].as_u64().unwrap_or(0);
+                break;
+            }
+        }
+        // discipline-allow: test-fixed-sleep bounded poll interval awaiting chained prompt dialog event
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert!(
+        seq2 > seq1,
+        "expected monotonic dialog seq: {seq2} > {seq1}"
+    );
+    let ans2 = send(
+        &port,
+        json!({"op": "dialog", "tabRef": tab, "accept": true, "promptText": "ok"}),
+    )
+    .await;
+    assert!(matches!(ans2, ScreenTabOutcome::Ok { .. }), "{ans2:?}");
+    assert!(page_text(&port, &tab).await.contains("dlg:true:ok"));
+
+    port.shutdown().await;
+}
