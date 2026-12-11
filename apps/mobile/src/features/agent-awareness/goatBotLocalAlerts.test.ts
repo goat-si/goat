@@ -24,6 +24,7 @@ const mocks = vi.hoisted(() => ({
   requestPermissionsAsync: vi.fn(),
   scheduleNotificationAsync: vi.fn(async () => "id"),
   postAndroidLocalAlert: vi.fn(() => false),
+  pushes: { value: false },
 }));
 
 vi.mock("react-native", () => ({
@@ -59,6 +60,7 @@ vi.mock("../../persistence/namespaced-secure-store", () => ({
 }));
 vi.mock("./androidNotifications", () => ({ postAndroidLocalAlert: mocks.postAndroidLocalAlert }));
 vi.mock("./pushChannelsReady", () => ({ pushChannelsReadyWithin: () => mocks.channels.ready }));
+vi.mock("./penPushRuntime", () => ({ machinePushesToThisPhone: async () => mocks.pushes.value }));
 vi.mock("./hostNotificationSettingsReader", () => ({
   readHostNotificationSettings: async () => mocks.hostSettings.value,
 }));
@@ -131,6 +133,7 @@ function shell(
     readonly startedAt?: string;
     readonly status?: string;
     readonly botSession?: boolean;
+    readonly archived?: boolean;
   } = {},
 ) {
   return {
@@ -138,6 +141,7 @@ function shell(
     id,
     title: "Thread " + id,
     sideChatOf: null,
+    archivedAt: source.archived ? "2026-12-11T00:00:00Z" : null,
     lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: id },
     source: {
       status: source.status ?? "idle",
@@ -161,6 +165,7 @@ beforeEach(() => {
   mocks.appState.listeners.length = 0;
   mocks.permission = { granted: false, status: "undetermined", canAskAgain: true };
   mocks.store.clear();
+  mocks.pushes.value = false;
   mocks.hostSettings.value = {
     notifications: {
       turnCompleteMode: "unfocused",
@@ -184,6 +189,7 @@ beforeEach(() => {
 afterEach(() => {
   stop?.();
   stop = undefined;
+  vi.useRealTimers();
 });
 
 function start() {
@@ -348,6 +354,79 @@ describe("local alerts from a GOAT 2 computer", () => {
     start();
     await settle();
     registry.set(atoms.shells, [shell("t1", { pendingRequestId: "req-1" }), shell("t2", { botSession: true })]);
+    await settle();
+    expect(mocks.scheduleNotificationAsync).not.toHaveBeenCalled();
+  });
+});
+
+describe("local alerts next to the computer's own pushes and holds", () => {
+  const settings = (patch: object) => ({
+    notifications: {
+      turnCompleteMode: "unfocused",
+      phoneOnlyWhenAway: false,
+      awayAfterSecs: 60,
+      heldEscalationSecs: 0,
+      muteExemptNeedsYou: true,
+      ...patch,
+    },
+    goatBotAlerts: "needs_you_and_results",
+  });
+
+  beforeEach(() => {
+    mocks.permission = { granted: true, status: "granted", canAskAgain: true };
+    mocks.store.set("goat.notifications.permission-prompted", "1");
+    registry.set(atoms.preferences, AsyncResult.success({}));
+    registry.set(atoms.capabilities, {});
+    registry.set(atoms.shells, [shell("t1"), shell("t2")]);
+    registry.set(atoms.connected, [ENV]);
+  });
+
+  it("stays out of the way when the computer pushes to this phone, so one event never alerts twice", async () => {
+    mocks.pushes.value = true;
+    start();
+    await settle();
+    registry.set(atoms.shells, [shell("t1", { pendingRequestId: "req-1" }), shell("t2", { completedAt: "2026-12-11T00:05:00Z" })]);
+    await settle();
+    expect(mocks.scheduleNotificationAsync).not.toHaveBeenCalled();
+  });
+
+  it("in the background, holds an ask for the desktop grace and drops it when it was answered meanwhile", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    mocks.appState.currentState = "background";
+    mocks.hostSettings.value = settings({ heldEscalationSecs: 30 });
+    start();
+    await settle();
+    registry.set(atoms.shells, [shell("t1", { pendingRequestId: "req-1" }), shell("t2", { pendingRequestId: "req-2" })]);
+    await settle();
+    expect(mocks.scheduleNotificationAsync).not.toHaveBeenCalled();
+    // t2's ask is answered on the computer during the grace; t1's is still open.
+    registry.set(atoms.shells, [shell("t1", { pendingRequestId: "req-1" }), shell("t2")]);
+    await settle();
+    vi.advanceTimersByTime(30_000);
+    await settle();
+    expect(mocks.scheduleNotificationAsync).toHaveBeenCalledTimes(1);
+    expect(mocks.scheduleNotificationAsync).toHaveBeenCalledWith(
+      expect.objectContaining({ content: expect.objectContaining({ data: expect.objectContaining({ threadId: "t1" }) }) }),
+    );
+  });
+
+  it("in the background, keeps finished turns off the phone when the computer only notifies the phone when away", async () => {
+    mocks.appState.currentState = "background";
+    mocks.hostSettings.value = settings({ phoneOnlyWhenAway: true });
+    start();
+    await settle();
+    registry.set(atoms.shells, [shell("t1", { completedAt: "2026-12-11T00:05:00Z" }), shell("t2")]);
+    await settle();
+    expect(mocks.scheduleNotificationAsync).not.toHaveBeenCalled();
+  });
+
+  it("never reports a stopped turn or an archived thread as finished", async () => {
+    start();
+    await settle();
+    registry.set(atoms.shells, [
+      shell("t1", { status: "interrupted", completedAt: "2026-12-11T00:05:00Z" }),
+      shell("t2", { archived: true, completedAt: "2026-12-11T00:05:00Z" }),
+    ]);
     await settle();
     expect(mocks.scheduleNotificationAsync).not.toHaveBeenCalled();
   });

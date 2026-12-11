@@ -279,3 +279,19 @@ describe("Pen push registrar", () => {
     });
   });
 });
+
+describe("whether a machine pushes to this phone", () => {
+  it("is true only once the machine's push account holds this phone's registration", async () => {
+    const h = harness();
+    const registrar = h.make();
+    expect(await registrar.pushesTo("env-1")).toBe(false);
+    h.setToken(null);
+    await registrar.setEnvironmentTarget("env-1", { phoneKeyRef: "ref-a", push: PUSH });
+    expect(await registrar.pushesTo("env-1")).toBe(false);
+    h.setToken(TOKEN);
+    await registrar.sync();
+    expect(await registrar.pushesTo("env-1")).toBe(true);
+    await registrar.setEnvironmentTarget("env-2", { phoneKeyRef: "ref-b", push: null });
+    expect(await registrar.pushesTo("env-2")).toBe(false);
+  });
+});
