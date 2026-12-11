@@ -99,7 +99,7 @@ describe("revocation wipe", () => {
     await d.store.save("env-d", "c2VhbGVk");
     const tombstone = await clearEncryptedOfflineDataForEnvironment("env-d", d);
     expect(tombstone).toEqual({ reason: "environment-removed", atMs: 42_000, active: false });
-    expect(JSON.parse(d.files.get(tombstoneFileName("env-d")) ?? "null")).toEqual(tombstone);
+    expect(JSON.parse(d.files.get(tombstoneFileName("env-d")) ?? "null")).toMatchObject(tombstone);
     expect(await d.store.load("env-d")).toEqual({ kind: "empty", floorMs: 42_000 });
   });
 

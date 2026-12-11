@@ -3,10 +3,15 @@
  *
  * The native outbox (`pen/mobile/offline_outbox.go`) exports its whole state sealed with AES-256-GCM
  * under a 32-byte data key. This store keeps the sealed state in a file and the data key in the
- * Keychain, so neither alone reveals anything. A tombstone file (plain JSON, no secrets) records
- * a revocation or key loss; it is written before anything is deleted, so a crash mid-wipe still
- * leaves the environment refused. An active tombstone refuses every load and save until the phone
- * is paired again; its time stays as the floor below which a stale approval never comes back.
+ * Keychain, so neither alone reveals anything. A tombstone file (plain JSON, no secrets) records a
+ * revocation or key loss.
+ *
+ * Wipes are crash-safe: the tombstone is written first, marked pending and with the next wipe
+ * generation, then the sealed state and data key are deleted, then the mark is cleared. The sealed
+ * file records the generation it was saved under, so a load finishes an interrupted wipe and never
+ * restores state saved before the last wipe (also one a save raced past the wipe). An active
+ * tombstone refuses every load and save until the phone is paired again (`reinstate`, the only call
+ * that clears it); its time stays as the floor below which a stale approval never comes back.
  */
 
 export type OfflineTombstoneReason =
@@ -21,6 +26,12 @@ export interface OfflineTombstone {
   readonly atMs: number;
   /** The environment is refused outright until it is paired again. */
   readonly active: boolean;
+}
+
+/** The tombstone file: the tombstone plus the wipe generation and whether that wipe finished. */
+interface TombstoneRecord extends OfflineTombstone {
+  readonly generation: number;
+  readonly pending: boolean;
 }
 
 export type OfflineStoreLoad =
@@ -53,6 +64,7 @@ export interface OfflineKeyStore {
 export const MAX_SEALED_STATE_CHARS = Math.ceil((256 * (64 * 1024 + 1024) * 4) / 3) + 256 * 1024;
 
 const DEK_BYTES = 32;
+const DEK_PATTERN = /^[0-9a-f]{64}$/;
 
 export class OfflineStoreRefusedError extends Error {
   readonly tombstone: OfflineTombstone;
@@ -77,26 +89,59 @@ const REASONS: ReadonlyArray<OfflineTombstoneReason> = [
   "environment-removed",
 ];
 
-function parseTombstone(raw: string | null): OfflineTombstone | null {
+/** A tombstone that does not read is the strictest one: refused, nothing older comes back. */
+const UNREADABLE_TOMBSTONE: TombstoneRecord = {
+  reason: "ws-4401",
+  atMs: Number.MAX_SAFE_INTEGER,
+  active: true,
+  generation: Number.MAX_SAFE_INTEGER,
+  pending: true,
+};
+
+function parseTombstone(raw: string | null): TombstoneRecord | null {
   if (raw === null) return null;
   try {
     const value: unknown = JSON.parse(raw);
     if (typeof value === "object" && value !== null) {
-      const { reason, atMs, active } = value as Record<string, unknown>;
+      const { reason, atMs, active, generation, pending } = value as Record<string, unknown>;
       if (
         typeof reason === "string" &&
         (REASONS as ReadonlyArray<string>).includes(reason) &&
         typeof atMs === "number" &&
         Number.isFinite(atMs) &&
-        typeof active === "boolean"
+        typeof active === "boolean" &&
+        typeof generation === "number" &&
+        Number.isSafeInteger(generation) &&
+        typeof pending === "boolean"
       ) {
-        return { reason: reason as OfflineTombstoneReason, atMs, active };
+        return { reason: reason as OfflineTombstoneReason, atMs, active, generation, pending };
       }
     }
   } catch {}
-  // a tombstone that does not read is the strictest one: refused, nothing older comes back
-  return { reason: "ws-4401", atMs: Number.MAX_SAFE_INTEGER, active: true };
+  return UNREADABLE_TOMBSTONE;
 }
+
+/** The sealed file: the native sealed state and the wipe generation it was saved under. */
+function parseSealed(raw: string | null): { generation: number; sealed: string } | null {
+  if (raw === null || raw === "") return null;
+  try {
+    const value: unknown = JSON.parse(raw);
+    if (typeof value === "object" && value !== null) {
+      const { g, s } = value as Record<string, unknown>;
+      if (typeof g === "number" && Number.isSafeInteger(g) && typeof s === "string" && s !== "") {
+        return { generation: g, sealed: s };
+      }
+    }
+  } catch {}
+  // unreadable: treated as saved before every wipe
+  return { generation: -1, sealed: "" };
+}
+
+const publicTombstone = ({ reason, atMs, active }: TombstoneRecord): OfflineTombstone => ({
+  reason,
+  atMs,
+  active,
+});
 
 function toHex(bytes: Uint8Array): string {
   let out = "";
@@ -110,7 +155,10 @@ export interface EncryptedOfflineStore {
   readonly ensureDek: (environmentId: string) => Promise<string>;
   /** Saves the native outbox's sealed state (base64). Refused while tombstoned. */
   readonly save: (environmentId: string, sealed: string) => Promise<void>;
-  /** Writes the tombstone, then deletes the sealed state and the data key. */
+  /**
+   * Writes the tombstone (pending, next generation), deletes the sealed state and the data key, then
+   * marks the wipe done. An active tombstone stays active whatever the new reason.
+   */
   readonly wipe: (
     environmentId: string,
     reason: OfflineTombstoneReason,
@@ -128,28 +176,48 @@ export function makeEncryptedOfflineStore(deps: {
   readonly randomBytes: (count: number) => Promise<Uint8Array>;
 }): EncryptedOfflineStore {
   const { files, keys } = deps;
-  const tombstone = async (environmentId: string) =>
+  const readRecord = async (environmentId: string) =>
     parseTombstone(await files.read(tombstoneFileName(environmentId)));
+  const deleteSecrets = (environmentId: string) =>
+    Promise.all([
+      files.remove(sealedFileName(environmentId)),
+      keys.removeItem(dekKeyName(environmentId)),
+    ]);
+  /** Finishes a wipe a crash or failure interrupted; returns the settled record. */
+  const settle = async (environmentId: string): Promise<TombstoneRecord | null> => {
+    const record = await readRecord(environmentId);
+    if (record === null || !record.pending) return record;
+    await deleteSecrets(environmentId);
+    if (record === UNREADABLE_TOMBSTONE) return record;
+    const done = { ...record, pending: false };
+    await files.write(tombstoneFileName(environmentId), JSON.stringify(done));
+    return done;
+  };
   const refuseIfActive = async (environmentId: string) => {
-    const current = await tombstone(environmentId);
-    if (current?.active) throw new OfflineStoreRefusedError(current);
-    return current;
+    const record = await settle(environmentId);
+    if (record?.active) throw new OfflineStoreRefusedError(publicTombstone(record));
+    return record;
   };
   return {
     load: async (environmentId) => {
-      const current = await tombstone(environmentId);
-      if (current?.active) return { kind: "tombstoned", tombstone: current };
-      const floorMs = current?.atMs ?? 0;
-      const sealed = await files.read(sealedFileName(environmentId));
-      if (sealed === null || sealed === "") return { kind: "empty", floorMs };
+      const record = await settle(environmentId);
+      if (record?.active) return { kind: "tombstoned", tombstone: publicTombstone(record) };
+      const floorMs = record?.atMs ?? 0;
+      const saved = parseSealed(await files.read(sealedFileName(environmentId)));
+      if (saved === null) return { kind: "empty", floorMs };
+      if (saved.generation < (record?.generation ?? 0) || saved.sealed === "") {
+        // saved before the last wipe (or unreadable): it never comes back
+        await deleteSecrets(environmentId);
+        return { kind: "empty", floorMs };
+      }
       const dek = await keys.getItem(dekKeyName(environmentId));
-      if (dek === null || !/^[0-9a-f]{64}$/.test(dek)) return { kind: "key-lost" };
-      return { kind: "sealed", sealed, dek, floorMs };
+      if (dek === null || !DEK_PATTERN.test(dek)) return { kind: "key-lost" };
+      return { kind: "sealed", sealed: saved.sealed, dek, floorMs };
     },
     ensureDek: async (environmentId) => {
       await refuseIfActive(environmentId);
       const existing = await keys.getItem(dekKeyName(environmentId));
-      if (existing !== null && /^[0-9a-f]{64}$/.test(existing)) return existing;
+      if (existing !== null && DEK_PATTERN.test(existing)) return existing;
       const bytes = await deps.randomBytes(DEK_BYTES);
       if (bytes.length !== DEK_BYTES)
         throw new Error("The random source returned a short data key.");
@@ -159,33 +227,43 @@ export function makeEncryptedOfflineStore(deps: {
       return dek;
     },
     save: async (environmentId, sealed) => {
-      await refuseIfActive(environmentId);
+      const record = await refuseIfActive(environmentId);
       if (sealed.length === 0 || sealed.length > MAX_SEALED_STATE_CHARS) {
         throw new RangeError("The sealed offline outbox state is empty or over its cap.");
       }
-      await files.write(sealedFileName(environmentId), sealed);
+      await files.write(
+        sealedFileName(environmentId),
+        JSON.stringify({ g: record?.generation ?? 0, s: sealed }),
+      );
     },
     wipe: async (environmentId, reason, atMs, { active }) => {
-      const previous = await tombstone(environmentId);
-      const next: OfflineTombstone = {
-        reason,
+      const previous = await readRecord(environmentId);
+      const keepActive = previous?.active === true;
+      const record: TombstoneRecord = {
+        reason: keepActive && !active && previous !== null ? previous.reason : reason,
         atMs: Math.max(atMs, previous?.atMs ?? 0),
-        active,
+        active: active || keepActive,
+        generation: Math.min((previous?.generation ?? 0) + 1, Number.MAX_SAFE_INTEGER),
+        pending: true,
       };
-      await files.write(tombstoneFileName(environmentId), JSON.stringify(next));
-      await Promise.all([
-        files.remove(sealedFileName(environmentId)),
-        keys.removeItem(dekKeyName(environmentId)),
-      ]);
-      return next;
-    },
-    tombstone,
-    reinstate: async (environmentId) => {
-      const current = await tombstone(environmentId);
-      if (current === null || !current.active) return;
+      await files.write(tombstoneFileName(environmentId), JSON.stringify(record));
+      await deleteSecrets(environmentId);
       await files.write(
         tombstoneFileName(environmentId),
-        JSON.stringify({ ...current, active: false }),
+        JSON.stringify({ ...record, pending: false }),
+      );
+      return publicTombstone(record);
+    },
+    tombstone: async (environmentId) => {
+      const record = await readRecord(environmentId);
+      return record === null ? null : publicTombstone(record);
+    },
+    reinstate: async (environmentId) => {
+      const record = await settle(environmentId);
+      if (record === null || !record.active || record === UNREADABLE_TOMBSTONE) return;
+      await files.write(
+        tombstoneFileName(environmentId),
+        JSON.stringify({ ...record, active: false }),
       );
     },
   };

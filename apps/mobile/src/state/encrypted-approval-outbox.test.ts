@@ -1,8 +1,9 @@
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
   makeEncryptedOfflineStore,
   type OfflineFiles,
+  sealedFileName,
   tombstoneFileName,
 } from "../persistence/encrypted-offline-store";
 import {
@@ -319,7 +320,7 @@ describe("encrypted approval outbox", () => {
     expect(tombstone).toEqual({ reason: "ws-4401", atMs: s.now(), active: true });
     expect(native.revokedWith).toBe("ws-4401");
     expect(await native.pendingCount()).toBe(0);
-    expect(s.files.get(tombstoneFileName(ENV))).toBe(JSON.stringify(tombstone));
+    expect(JSON.parse(s.files.get(tombstoneFileName(ENV)) ?? "null")).toMatchObject(tombstone);
     expect(
       await outbox.answer({ requestId: "req-2", payload: bytes("ok"), decidedAtMs: s.now() + 1 }),
     ).toEqual({
@@ -355,5 +356,40 @@ describe("encrypted approval outbox", () => {
     );
     expect(offlineErrorCode(new Error("plain"))).toBeNull();
     expect(offlineErrorCode("x")).toBeNull();
+  });
+
+  it("revocation does not wait for a send in flight, and nothing is acked or saved after it", async () => {
+    const s = setup();
+    const native = fakeNative(s.sealedKeys);
+    const outbox = await adoptEncryptedApprovalOutbox({
+      environmentId: ENV,
+      store: s.store,
+      native,
+      now: s.now,
+    });
+    await outbox.answer({ requestId: "req-1", payload: bytes("accept"), decidedAtMs: s.now() });
+    const ack = vi.spyOn(native, "ack");
+    const sending = Promise.withResolvers<ReadonlyArray<number>>();
+    const started = Promise.withResolvers<void>();
+    const delivery = outbox.deliver(() => {
+      started.resolve();
+      return sending.promise;
+    });
+    await started.promise;
+    // the send is stalled; revocation lands anyway
+    const tombstone = await outbox.failClosed("ws-4401");
+    expect(tombstone.active).toBe(true);
+    expect(native.revokedWith).toBe("ws-4401");
+    expect(s.files.has(sealedFileName(ENV))).toBe(false);
+    sending.resolve([1]);
+    expect(await delivery).toBe(0);
+    expect(ack).not.toHaveBeenCalled();
+    expect(s.files.has(sealedFileName(ENV))).toBe(false);
+    expect(
+      await outbox.answer({ requestId: "req-2", payload: bytes("ok"), decidedAtMs: s.now() + 1 }),
+    ).toEqual({
+      kind: "refused",
+      tombstone,
+    });
   });
 });

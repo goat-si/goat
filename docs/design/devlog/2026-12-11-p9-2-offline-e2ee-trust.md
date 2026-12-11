@@ -62,6 +62,31 @@ durable tombstone refuses anything sealed before it.
 NOT RUN: live iOS simulator (Agent device access is off on the lane machine); Windows and Linux
 host runs.
 
+## Review round 1 (2026-12-11)
+
+Independent review (Codex gpt-6.1-terra, high) of `4f8584ebf50`: CHANGES REQUIRED, five P1s, all fixed.
+
+1. A failed host tombstone left a removed phone unrevoked for good. Fix: revocations are journaled to
+   `offline-trust.pending-revocations.json` before the database; `OfflineTrustStore::open` commits the
+   journal first and refuses to open while it cannot; `Phones` retries anything neither file took on
+   the next removal. Red-first observed: the three new tests failed on the previous code and pass now.
+2. A mobile wipe could be interrupted after its tombstone and before the deletes, and a reopen restored
+   pre-wipe approvals. Fix: tombstones carry a wipe generation and a pending flag; the sealed file
+   records the generation it was saved under; `load` finishes a pending wipe and discards older state.
+3. An inactive wipe (forgotten machine, key loss) cleared an active revocation. Fix: only `reinstate`
+   (re-pairing) clears it.
+4. `failClosed` waited behind an in-flight send. Fix: a synchronous fence, the tombstone written at
+   once, and every ack and save rechecks the fence. Red-first observed for 2 to 4: the four new tests
+   failed on the previous code (the stalled-send test hung until its timeout) and pass now.
+5. The Go outbox marked a downlink message seen before it was applied. Fix: `CommitDownlink` after the
+   app applied and persisted it; an uncommitted message opens again on redelivery. Proof: the updated
+   Go test (redelivery before commit opens; replay only after commit; uncommitted survives restore).
+   Its failing-before run was a compile failure (the new call did not exist), not a behavior failure.
+
+Observed separately: `pen_dial::tests::a_short_write_can_be_followed_by_shutdown_at_once` hangs on this
+machine when run alone; this branch does not touch `pen_dial*`. The rest of the crate's lib tests
+pass with it skipped (256 passed, 1 ignored).
+
 ## Open Gaps
 
 1. The host engine is not yet called from the phone WebSocket routes or the approval executor:

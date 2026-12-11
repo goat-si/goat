@@ -124,6 +124,9 @@ function makeOutbox(deps: {
   readonly floorMs: number;
 }): EncryptedApprovalOutbox {
   const { environmentId, store, native, now } = deps;
+  // Set synchronously by failClosed: no change in flight may ack, save or queue after it.
+  let fenced = false;
+  let closing: Promise<OfflineTombstone> | null = null;
   let closed: OfflineTombstone | null = null;
   // one change at a time: every change ends with the sealed state saved
   let chain: Promise<unknown> = Promise.resolve();
@@ -132,27 +135,44 @@ function makeOutbox(deps: {
     chain = next.catch(() => undefined);
     return next;
   };
-  const persist = async () => {
+  const refused = async (): Promise<AnswerResult> => ({
+    kind: "refused",
+    tombstone:
+      closed ?? (await (closing ?? store.wipe(environmentId, "ws-4401", now(), { active: true }))),
+  });
+  /** Saves the sealed state unless the outbox was fenced meanwhile (the store refuses a stale save too). */
+  const persist = async (): Promise<boolean> => {
+    if (fenced) return false;
     const dek = await store.ensureDek(environmentId);
-    await store.save(environmentId, await native.exportSealedState(dek));
+    const sealed = await native.exportSealedState(dek);
+    if (fenced) return false;
+    await store.save(environmentId, sealed);
+    return true;
   };
-  const failClosed = (reason: OfflineTombstoneReason) =>
-    serial(async () => {
-      if (closed !== null) return closed;
+  /**
+   * Fences at once, writes the tombstone (deleting the sealed state and data key) without waiting for
+   * any change in flight, then zeroes the native outbox.
+   */
+  const failClosed = (reason: OfflineTombstoneReason): Promise<OfflineTombstone> => {
+    fenced = true;
+    closing ??= (async () => {
       const atMs = now();
+      closed = await store.wipe(environmentId, reason, atMs, {
+        active: reason !== "sealed-key-lost" && reason !== "environment-removed",
+      });
       try {
         await native.revoke(reason, atMs);
-      } finally {
-        closed = await store.wipe(environmentId, reason, atMs, {
-          active: reason !== "sealed-key-lost" && reason !== "environment-removed",
-        });
+      } catch {
+        // the tombstone already refuses everything; the handle may be gone
       }
       return closed;
-    });
+    })();
+    return closing;
+  };
   return {
     answer: ({ requestId, payload, decidedAtMs, ttlMs = DEFAULT_APPROVAL_TTL_MS }) =>
       serial(async (): Promise<AnswerResult> => {
-        if (closed !== null) return { kind: "refused", tombstone: closed };
+        if (fenced) return refused();
         const tombstone = await store.tombstone(environmentId);
         if (tombstone?.active) return { kind: "refused", tombstone };
         if (decidedAtMs <= Math.max(deps.floorMs, tombstone?.atMs ?? 0)) return { kind: "stale" };
@@ -161,6 +181,7 @@ function makeOutbox(deps: {
         try {
           sequence = await native.enqueueApproval(requestId, payload, ttlMs, now());
         } catch (error) {
+          if (fenced) return refused();
           switch (offlineErrorCode(error)) {
             case "ERR_OFFLINE_ALREADY_ANSWERED":
               return { kind: "already-answered" };
@@ -173,7 +194,7 @@ function makeOutbox(deps: {
           }
         }
         try {
-          await persist();
+          if (!(await persist())) return refused();
         } catch (error) {
           if (error instanceof OfflineStoreRefusedError)
             return { kind: "refused", tombstone: error.tombstone };
@@ -183,13 +204,14 @@ function makeOutbox(deps: {
       }),
     deliver: (send, max = MAX_OFFLINE_APPROVALS) =>
       serial(async () => {
-        if (closed !== null) return 0;
+        if (fenced) return 0;
         await native.purge(now());
         const lease = parseLease(await native.leaseJSON(max, DELIVERY_LEASE_MS, now()));
-        if (lease.items.length === 0) return 0;
+        if (lease.items.length === 0 || fenced) return 0;
         const leased = new Set(lease.items.map((item) => item.sequence));
         const taken = (await send(lease.items)).filter((sequence) => leased.has(sequence));
-        if (taken.length === 0) return 0;
+        // revoked while the send was out: nothing is acked or saved
+        if (taken.length === 0 || fenced) return 0;
         const acked = await native.ack(lease.token, taken.join(","), now());
         await persist();
         return acked;
