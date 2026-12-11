@@ -218,6 +218,21 @@ describe("ArtifactsBrowser", () => {
     unmount();
   });
 
+  it("does not navigate again when deletion finishes after the user already went back", async () => {
+    mocks.get.mockResolvedValue(AsyncResult.success({ artifact: A, versions: [v(2)] }));
+    mocks.read.mockResolvedValue(AsyncResult.success({ artifact: A, version: v(2), text: "t" }));
+    let finish: (value: unknown) => void = () => undefined;
+    mocks.delete.mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
+    const host = document.createElement("div"); const root = createRoot(host); const onBack = vi.fn();
+    await act(async () => root.render(<ArtifactsBrowser environmentId={ENV} machineLabel="Mac Studio" connected searchQuery="" onSelectThread={() => undefined} initialArtifact={A} onBack={onBack} />));
+    await click(q(host, "artifact-more")); await click(q(host, "artifact-delete")); await click(q(host, "artifact-delete-confirm-button"));
+    await click(host.querySelector('[aria-label="Back to artifacts"]'));
+    expect(onBack).toHaveBeenCalledOnce();
+    await act(async () => { finish(AsyncResult.success({ artifact: A, replayed: false })); });
+    expect(onBack).toHaveBeenCalledOnce();
+    act(() => root.unmount());
+  });
+
   it("switches between preview and source and shares or copies the text", async () => {
     mocks.list.mockResolvedValue(AsyncResult.success({ records: [A], complete: true }));
     mocks.get.mockResolvedValue(AsyncResult.success({ artifact: A, versions: [v(2)] }));

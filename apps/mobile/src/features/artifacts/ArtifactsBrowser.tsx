@@ -199,6 +199,8 @@ export function ArtifactsBrowser(props: ArtifactsBrowserProps) {
   // Bumped by every open and Back: an answer for an artifact no longer on screen is dropped.
   const openSeq = useRef(0);
 
+  useEffect(() => () => { openSeq.current++; readSeq.current++; listSeq.current++; }, []);
+
   const notePinned = useCallback((detail: ArtifactDetail) => {
     setPinnedIds((prev) => {
       const next = new Set(prev);
@@ -386,14 +388,19 @@ export function ArtifactsBrowser(props: ArtifactsBrowserProps) {
 
   const performDelete = async (state: ViewerState) => {
     setActionBusy(true); setActionError(null);
+    const seq = openSeq.current;
     const result = await commandsRef.current.remove({ environmentId: props.environmentId, input: { artifactId: state.artifact.artifactId, expectedVersion: state.artifact.latestVersion } });
-    setActionBusy(false);
     if (AsyncResult.isSuccess(result)) {
       const cached = cache.readList();
       if (cached !== null) cache.writeList(cached.value.filter((item) => item.artifactId !== state.artifact.artifactId), Date.now(), { complete: true });
+      setArtifactNotice(gt("Artifact deleted"));
+      if (seq !== openSeq.current) return;
+      setActionBusy(false);
       setList((prev) => prev.phase === "ready" ? { ...prev, records: prev.records.filter((item) => item.artifactId !== state.artifact.artifactId) } : prev);
-      setSheet(null); setConfirmDelete(false); setViewer(null); setArtifactNotice(gt("Artifact deleted")); props.onBack?.();
-    } else if (AsyncResult.isFailure(result)) setActionError(failureMessage(result.cause) ?? gt("Could not delete artifact."));
+      setSheet(null); setConfirmDelete(false); setViewer(null); props.onBack?.();
+    } else if (seq === openSeq.current && AsyncResult.isFailure(result)) {
+      setActionBusy(false); setActionError(failureMessage(result.cause) ?? gt("Could not delete artifact."));
+    }
   };
 
   const performRestore = async (state: ViewerState, version: number) => {
