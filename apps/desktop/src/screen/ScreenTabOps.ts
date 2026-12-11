@@ -289,6 +289,24 @@ async function withLease(
   }
 }
 
+/** Where a resolved node's center is now (it may have moved since it was resolved); a point target stays put. */
+async function readNodeCenter<T extends { readonly x: number; readonly y: number; readonly backendNodeId?: number; readonly frameId?: string }>(
+  lease: CdpLease,
+  point: T,
+): Promise<T | null> {
+  if (point.backendNodeId === undefined) return point;
+  const quads = await lease.send("DOM.getContentQuads", {
+    backendNodeId: point.backendNodeId,
+    ...(point.frameId !== undefined ? { frameId: point.frameId } : {}),
+  });
+  if (isRefusal(quads)) return point;
+  const list = quads.result["quads"];
+  if (!Array.isArray(list)) return point;
+  // No quads: the node has no box any more (it left the layout), so there is nothing to press on.
+  const center = list.length > 0 ? quadCenter(list[0]) : null;
+  return center ? { ...point, ...center } : null;
+}
+
 async function clickAt(
   lease: CdpLease,
   point: { readonly x: number; readonly y: number },
@@ -708,7 +726,15 @@ export async function serveExtendedTabOp(input: {
           if ("kind" in start) return start;
           const end = await resolveTargetPoint(port, lease, tabRef, to as ScreenTabTarget, stepRequestId(id, "t0"), steps);
           if ("kind" in end) return end;
-          waypoints = interpolateDragSegment(start, end, requestedSteps);
+          // Scrolling the end into view can move the start (a horizontal list scrolls both): press where the start is
+          // now, and refuse before any mouse event when either end is out of view (a drag from or to nothing).
+          const startNow = await readNodeCenter(lease, start);
+          for (const [target, point] of [[from as ScreenTabTarget, startNow], [to as ScreenTabTarget, end]] as const) {
+            if (point === null || (await clickTargetBlocked(port, lease, tabRef, target, point, deadline)) === "not_in_viewport") {
+              return refused(steps.effectStarted ? "scrolled_not_in_viewport" : "not_in_viewport");
+            }
+          }
+          waypoints = interpolateDragSegment(startNow as { readonly x: number; readonly y: number }, end, requestedSteps);
         }
         const first = waypoints[0];
         if (!first) return refused("params_not_allowed");
