@@ -84,6 +84,7 @@ import {
 import {
   hostPlatformFromOs,
   resolveModifiedTerminalInput,
+  TERMINAL_NAVIGATION_KEYS,
   type PendingModifier,
 } from "./terminalInput";
 import { createTerminalPasteSession } from "./terminalPaste";
@@ -433,6 +434,7 @@ function ThreadTerminal(props: {
       { kind: "send", key: "down", label: "↓", data: "\u001b[B" },
       { kind: "send", key: "left", label: "←", data: "\u001b[D" },
       { kind: "send", key: "right", label: "→", data: "\u001b[C" },
+      ...TERMINAL_NAVIGATION_KEYS.map((key) => ({ kind: "send" as const, ...key })),
       { kind: "send", key: "esc", label: "esc", data: "\u001b" },
       ...modifierActions,
       { kind: "send", key: "tab", label: "tab", data: "\t" },
