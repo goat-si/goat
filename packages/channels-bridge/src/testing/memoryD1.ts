@@ -137,19 +137,75 @@ export class MemoryD1Database implements D1Database {
   failNextQuery = false;
   failQueryPredicate: ((sql: string) => boolean) | undefined = undefined;
   onAfterSessionUpsert: (() => Promise<void>) | undefined = undefined;
+  onBatchExecuted: ((sqls: readonly string[]) => void) | undefined = undefined;
 
   prepare(query: string): D1PreparedStatement {
     return new MemoryD1Statement(this, query, []);
   }
 
+  private cloneMap<V extends object>(m: Map<string, V>): Map<string, V> {
+    const out = new Map<string, V>();
+    for (const [k, v] of m.entries()) {
+      out.set(k, { ...v });
+    }
+    return out;
+  }
+
+  private restoreMap<V extends object>(target: Map<string, V>, snap: Map<string, V>): void {
+    target.clear();
+    for (const [k, v] of snap.entries()) {
+      target.set(k, v);
+    }
+  }
+
   async batch<T = Record<string, unknown>>(
     statements: readonly D1PreparedStatement[],
   ): Promise<readonly D1Result<T>[]> {
+    // True SQLite/D1 atomic transaction semantics: snapshot state before batch and roll back on any failure.
+    const snap = {
+      channelBindings: this.cloneMap(this.channelBindings),
+      spentNonces: this.cloneMap(this.spentNonces),
+      pendingOAuth: this.cloneMap(this.pendingOAuth),
+      pendingDeepLinks: this.cloneMap(this.pendingDeepLinks),
+      telegramBoundHandoffs: this.cloneMap(this.telegramBoundHandoffs),
+      revocations: this.cloneMap(this.revocations),
+      syncMeta: this.syncMeta !== null ? { ...this.syncMeta } : null,
+      activeSessions: this.cloneMap(this.activeSessions),
+      pendingTerminations: this.cloneMap(this.pendingTerminations),
+      discordChannelGuilds: this.cloneMap(this.discordChannelGuilds),
+      webhookDedup: this.cloneMap(this.webhookDedup),
+      pendingWebhookDeliveries: this.cloneMap(this.pendingWebhookDeliveries),
+      deliverySeq: this.deliverySeq,
+    };
     const out: D1Result<T>[] = [];
-    for (const stmt of statements) {
-      out.push(await stmt.all<T>());
+    const sqls: string[] = [];
+    try {
+      for (const stmt of statements) {
+        if (stmt instanceof MemoryD1Statement) {
+          sqls.push(stmt.rawSql());
+        }
+        out.push(await stmt.all<T>());
+      }
+      if (this.onBatchExecuted !== undefined) {
+        this.onBatchExecuted(sqls);
+      }
+      return out;
+    } catch (err) {
+      this.restoreMap(this.channelBindings, snap.channelBindings);
+      this.restoreMap(this.spentNonces, snap.spentNonces);
+      this.restoreMap(this.pendingOAuth, snap.pendingOAuth);
+      this.restoreMap(this.pendingDeepLinks, snap.pendingDeepLinks);
+      this.restoreMap(this.telegramBoundHandoffs, snap.telegramBoundHandoffs);
+      this.restoreMap(this.revocations, snap.revocations);
+      this.syncMeta = snap.syncMeta;
+      this.restoreMap(this.activeSessions, snap.activeSessions);
+      this.restoreMap(this.pendingTerminations, snap.pendingTerminations);
+      this.restoreMap(this.discordChannelGuilds, snap.discordChannelGuilds);
+      this.restoreMap(this.webhookDedup, snap.webhookDedup);
+      this.restoreMap(this.pendingWebhookDeliveries, snap.pendingWebhookDeliveries);
+      this.deliverySeq = snap.deliverySeq;
+      throw err;
     }
-    return out;
   }
 
   async execute(
@@ -355,7 +411,12 @@ export class MemoryD1Database implements D1Database {
 
     if (sql.startsWith("INSERT INTO spent_nonces ")) {
       const nonce = String(params[0]);
-      if (this.spentNonces.has(nonce)) return { rows: [], changes: 0 };
+      if (this.spentNonces.has(nonce)) {
+        if (!sql.includes("ON CONFLICT")) {
+          throw new Error("UNIQUE constraint failed: spent_nonces.nonce");
+        }
+        return { rows: [], changes: 0 };
+      }
       this.spentNonces.set(nonce, {
         nonce,
         purpose: String(params[1]),
@@ -373,21 +434,48 @@ export class MemoryD1Database implements D1Database {
     }
 
     if (sql.startsWith("INSERT INTO channel_bindings ")) {
-      const platform = String(params[0]);
-      const scopeId = String(params[1]);
+      const isLiteralTelegram = sql.includes("VALUES ('telegram'");
+      const platform = isLiteralTelegram ? "telegram" : String(params[0]);
+      const scopeId = isLiteralTelegram ? String(params[0]) : String(params[1]);
+      const offset = isLiteralTelegram ? 1 : 2;
       const key = `${platform}\u0000${scopeId}`;
-      if (this.channelBindings.has(key)) return { rows: [], changes: 0 };
+      if (this.channelBindings.has(key)) {
+        if (!sql.includes("ON CONFLICT")) {
+          throw new Error("UNIQUE constraint failed: channel_bindings.platform, channel_bindings.external_scope_id");
+        }
+        return { rows: [], changes: 0 };
+      }
       this.channelBindings.set(key, {
         platform,
         external_scope_id: scopeId,
-        account_id: String(params[2]),
-        host_node_id: String(params[3]),
-        connection_id: String(params[4]),
+        account_id: String(params[offset]),
+        host_node_id: String(params[offset + 1]),
+        connection_id: String(params[offset + 2]),
         status: "active",
         version: 1,
-        bound_at: Number(params[5]),
-        updated_at: Number(params[6]),
+        bound_at: Number(params[offset + 3]),
+        updated_at: Number(params[offset + 4]),
       });
+      return { rows: [], changes: 1 };
+    }
+    if (sql.startsWith("UPDATE channel_bindings SET account_id = ?, host_node_id = ?") && sql.includes("AND version = ?")) {
+      const key = `telegram\u0000${String(params[4])}`;
+      const rec = this.channelBindings.get(key);
+      const expectedVersion = Number(params[5]);
+      const accountId = String(params[6]);
+      if (
+        rec === undefined ||
+        rec.version !== expectedVersion ||
+        (rec.account_id !== accountId && rec.status === "active")
+      ) {
+        return { rows: [], changes: 0 };
+      }
+      rec.account_id = String(params[0]);
+      rec.host_node_id = String(params[1]);
+      rec.connection_id = String(params[2]);
+      rec.status = "active";
+      rec.version += 1;
+      rec.updated_at = Number(params[3]);
       return { rows: [], changes: 1 };
     }
     if (sql.startsWith("UPDATE channel_bindings SET account_id = ?, host_node_id = ?")) {
@@ -429,7 +517,11 @@ export class MemoryD1Database implements D1Database {
     }
     if (sql.startsWith("SELECT platform, external_scope_id, account_id")) {
       const rec = this.channelBindings.get(`${String(params[0])}\u0000${String(params[1])}`);
-      return { rows: rec !== undefined && rec.status === "active" ? [{ ...rec }] : [], changes: 0 };
+      const requireActive = sql.includes("AND status = 'active'");
+      return {
+        rows: rec !== undefined && (!requireActive || rec.status === "active") ? [{ ...rec }] : [],
+        changes: 0,
+      };
     }
     if (sql.startsWith("SELECT external_scope_id FROM channel_bindings")) {
       const rec = this.channelBindings.get(`${String(params[0])}\u0000${String(params[1])}`);
@@ -523,6 +615,29 @@ export class MemoryD1Database implements D1Database {
     }
 
     if (sql.startsWith("INSERT INTO telegram_bound_handoffs ")) {
+      let chatId: string;
+      let tailOffset: number;
+      if (sql.includes("SELECT external_scope_id FROM channel_bindings")) {
+        const subChatId = String(params[6]);
+        const subAccount = String(params[7]);
+        const subNode = String(params[8]);
+        const subVersion = Number(params[9]);
+        const bound = this.channelBindings.get(`telegram\u0000${subChatId}`);
+        if (
+          bound === undefined ||
+          bound.status !== "active" ||
+          bound.account_id !== subAccount ||
+          bound.host_node_id !== subNode ||
+          bound.version !== subVersion
+        ) {
+          throw new Error("NOT NULL constraint failed: telegram_bound_handoffs.chat_id");
+        }
+        chatId = bound.external_scope_id;
+        tailOffset = 10;
+      } else {
+        chatId = String(params[6]);
+        tailOffset = 7;
+      }
       const rec: TelegramBoundHandoffRecord = {
         handoff_code: String(params[0]),
         nonce: String(params[1]),
@@ -530,13 +645,13 @@ export class MemoryD1Database implements D1Database {
         host_node_id: String(params[3]),
         connection_id: String(params[4]),
         bot_id: String(params[5]),
-        chat_id: String(params[6]),
-        telegram_user_id: String(params[7]),
-        chat_title: String(params[8]),
-        bot_username: String(params[9]),
-        binding_version: Number(params[10]),
-        bound_at: Number(params[11]),
-        expires_at: Number(params[12]),
+        chat_id: chatId,
+        telegram_user_id: String(params[tailOffset]),
+        chat_title: String(params[tailOffset + 1]),
+        bot_username: String(params[tailOffset + 2]),
+        binding_version: Number(params[tailOffset + 3]),
+        bound_at: Number(params[tailOffset + 4]),
+        expires_at: Number(params[tailOffset + 5]),
       };
       this.telegramBoundHandoffs.set(rec.handoff_code, rec);
       return { rows: [], changes: 1 };
@@ -574,9 +689,18 @@ export class MemoryD1Database implements D1Database {
       return { rows: rec !== undefined ? [{ guild_id: rec.guild_id }] : [], changes: 0 };
     }
 
+    if (sql.startsWith("SELECT dedup_key FROM webhook_dedup WHERE dedup_key = ?")) {
+      const rec = this.webhookDedup.get(String(params[0]));
+      return { rows: rec !== undefined ? [{ dedup_key: rec.dedup_key }] : [], changes: 0 };
+    }
     if (sql.startsWith("INSERT INTO webhook_dedup ")) {
       const key = String(params[0]);
-      if (this.webhookDedup.has(key)) return { rows: [], changes: 0 };
+      if (this.webhookDedup.has(key)) {
+        if (!sql.includes("ON CONFLICT")) {
+          throw new Error("UNIQUE constraint failed: webhook_dedup.dedup_key");
+        }
+        return { rows: [], changes: 0 };
+      }
       this.webhookDedup.set(key, { dedup_key: key, platform: String(params[1]), expires_at: Number(params[2]) });
       return { rows: [], changes: 1 };
     }
@@ -669,6 +793,10 @@ class MemoryD1Statement implements D1PreparedStatement {
 
   bind(...values: readonly unknown[]): D1PreparedStatement {
     return new MemoryD1Statement(this.db, this.query, values);
+  }
+
+  rawSql(): string {
+    return this.query;
   }
 
   async first<T = Record<string, unknown>>(colName?: string): Promise<T | null> {

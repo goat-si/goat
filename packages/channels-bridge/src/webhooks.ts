@@ -9,17 +9,14 @@ import {
   readStringField,
   verifyEd25519RawHexSignature,
 } from "./crypto.ts";
-import {
-  claimChannelBinding,
-  consumeNonceAtomically,
-  verifyTelegramDeepLinkNonce,
-} from "./oauth.ts";
+import { verifyTelegramDeepLinkNonce } from "./oauth.ts";
 import {
   BridgeError,
   MAX_WEBHOOK_BODY_BYTES,
   type BridgeHostFrame,
   type ChannelBindingRow,
   type D1Database,
+  type D1PreparedStatement,
   type Env,
   type NormalizedAttachmentRef,
   type NormalizedInboundEvent,
@@ -37,28 +34,23 @@ export interface WebhookRuntime {
 
 type DeliverableBridgeHostFrame = Extract<BridgeHostFrame, { readonly deliveryId: string }>;
 
-async function claimWebhookDedup(
+async function isWebhookDedupRecorded(db: D1Database, dedupKey: string): Promise<boolean> {
+  const row = await db
+    .prepare("SELECT dedup_key FROM webhook_dedup WHERE dedup_key = ?")
+    .bind(dedupKey)
+    .first<{ readonly dedup_key: string }>();
+  return row !== null;
+}
+
+function prepareStrictWebhookDedup(
   db: D1Database,
   dedupKey: string,
   platform: Platform,
   nowSec: number,
-): Promise<boolean> {
-  const res = await db
-    .prepare(
-      "INSERT INTO webhook_dedup (dedup_key, platform, expires_at) VALUES (?, ?, ?) " +
-        "ON CONFLICT(dedup_key) DO NOTHING",
-    )
-    .bind(dedupKey, platform, nowSec + WEBHOOK_DEDUP_TTL_SECS)
-    .run();
-  return (res.meta.changes ?? 0) === 1;
-}
-
-async function releaseWebhookDedup(db: D1Database, dedupKey: string): Promise<void> {
-  await db
-    .prepare("DELETE FROM webhook_dedup WHERE dedup_key = ?")
-    .bind(dedupKey)
-    .run()
-    .catch(() => undefined);
+): D1PreparedStatement {
+  return db
+    .prepare("INSERT INTO webhook_dedup (dedup_key, platform, expires_at) VALUES (?, ?, ?)")
+    .bind(dedupKey, platform, nowSec + WEBHOOK_DEDUP_TTL_SECS);
 }
 
 async function lookupActiveBinding(
@@ -75,14 +67,28 @@ async function lookupActiveBinding(
     .first<ChannelBindingRow>();
 }
 
-async function enqueuePendingWebhookDelivery(
+async function lookupAnyBinding(
+  db: D1Database,
+  platform: Platform,
+  externalScopeId: string,
+): Promise<ChannelBindingRow | null> {
+  return db
+    .prepare(
+      "SELECT platform, external_scope_id, account_id, host_node_id, connection_id, status, version, bound_at, updated_at " +
+        "FROM channel_bindings WHERE platform = ? AND external_scope_id = ?",
+    )
+    .bind(platform, externalScopeId)
+    .first<ChannelBindingRow>();
+}
+
+function preparePendingWebhookDelivery(
   db: D1Database,
   hostNodeId: string,
   platform: Platform,
   frame: DeliverableBridgeHostFrame,
   nowSec: number,
-): Promise<void> {
-  await db
+): D1PreparedStatement {
+  return db
     .prepare(
       "INSERT INTO pending_webhook_deliveries (delivery_id, node_id, platform, payload_json, created_at, expires_at) " +
         "VALUES (?, ?, ?, ?, ?, ?)",
@@ -94,8 +100,7 @@ async function enqueuePendingWebhookDelivery(
       JSON.stringify(frame),
       nowSec,
       nowSec + PENDING_WEBHOOK_DELIVERY_TTL_SECS,
-    )
-    .run();
+    );
 }
 
 async function pushFrameToHostHub(
@@ -120,25 +125,38 @@ async function pushFrameToHostHub(
   return { delivered: false, queued: true };
 }
 
-async function deliverFrameToHostHub(
+async function commitAtomicWebhookDelivery(
   env: Env,
   hostNodeId: string,
   platform: Platform,
   dedupKey: string,
   frame: DeliverableBridgeHostFrame,
   nowSec: number,
-): Promise<{ readonly delivered: boolean; readonly queued: boolean }> {
+  extraStmts: readonly D1PreparedStatement[] = [],
+): Promise<{ readonly duplicate: boolean; readonly delivered: boolean; readonly queued: boolean }> {
   try {
-    await enqueuePendingWebhookDelivery(env.DB, hostNodeId, platform, frame, nowSec);
-  } catch {
-    await releaseWebhookDedup(env.DB, dedupKey);
+    await env.DB.batch([
+      prepareStrictWebhookDedup(env.DB, dedupKey, platform, nowSec),
+      ...extraStmts,
+      preparePendingWebhookDelivery(env.DB, hostNodeId, platform, frame, nowSec),
+    ]);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "";
+    if (msg.includes("UNIQUE") && msg.includes("webhook_dedup")) {
+      return { duplicate: true, delivered: false, queued: false };
+    }
+    const alreadyRecorded = await isWebhookDedupRecorded(env.DB, dedupKey).catch(() => false);
+    if (alreadyRecorded) {
+      return { duplicate: true, delivered: false, queued: false };
+    }
     throw new BridgeError(
       503,
       "delivery_unavailable",
-      "Failed to persist webhook delivery queue",
+      "Failed to atomically commit webhook delivery",
     );
   }
-  return pushFrameToHostHub(env, hostNodeId, frame);
+  const pushed = await pushFrameToHostHub(env, hostNodeId, frame);
+  return { duplicate: false, delivered: pushed.delivered, queued: pushed.queued };
 }
 
 async function deliverToHostHub(
@@ -146,15 +164,17 @@ async function deliverToHostHub(
   hostNodeId: string,
   event: NormalizedInboundEvent,
   nowSec: number,
-): Promise<{ readonly delivered: boolean; readonly queued: boolean }> {
+  extraStmts: readonly D1PreparedStatement[] = [],
+): Promise<{ readonly duplicate: boolean; readonly delivered: boolean; readonly queued: boolean }> {
   const deliveryId = randomBase64Url(18);
-  return deliverFrameToHostHub(
+  return commitAtomicWebhookDelivery(
     env,
     hostNodeId,
     event.platform,
     event.dedupKey,
     { type: "inbound_event", deliveryId, event },
     nowSec,
+    extraStmts,
   );
 }
 
@@ -254,22 +274,19 @@ export async function handleSlackEventsWebhook(
       ? `slack:event:${eventId}`
       : `slack:msg:${teamId}:${channelId ?? "none"}:${eventTs}`;
 
-  const firstSeen = await claimWebhookDedup(env.DB, dedupKey, "slack", nowSec);
-  if (!firstSeen) {
+  if (await isWebhookDedupRecorded(env.DB, dedupKey)) {
     return jsonResponse({ ok: true, duplicate: true });
   }
 
   const binding = await lookupActiveBinding(env.DB, "slack", teamId);
   if (eventType === "app_uninstalled" || eventType === "tokens_revoked") {
-    await env.DB.prepare(
+    const revokeStmt = env.DB.prepare(
       "UPDATE channel_bindings SET status = 'revoked', version = version + 1, updated_at = ? " +
         "WHERE platform = 'slack' AND external_scope_id = ? AND status = 'active'",
-    )
-      .bind(nowSec, teamId)
-      .run();
+    ).bind(nowSec, teamId);
 
     if (binding !== null) {
-      await deliverToHostHub(
+      const delivery = await deliverToHostHub(
         env,
         binding.host_node_id,
         {
@@ -282,7 +299,20 @@ export async function handleSlackEventsWebhook(
           receivedAt: nowSec,
         },
         nowSec,
+        [revokeStmt],
       );
+      if (delivery.duplicate) {
+        return jsonResponse({ ok: true, duplicate: true });
+      }
+    } else {
+      try {
+        await env.DB.batch([prepareStrictWebhookDedup(env.DB, dedupKey, "slack", nowSec), revokeStmt]);
+      } catch {
+        if (await isWebhookDedupRecorded(env.DB, dedupKey).catch(() => false)) {
+          return jsonResponse({ ok: true, duplicate: true });
+        }
+        throw new BridgeError(503, "delivery_unavailable", "Failed to persist Slack revocation");
+      }
     }
     return jsonResponse({ ok: true, unbound: true });
   }
@@ -310,6 +340,9 @@ export async function handleSlackEventsWebhook(
   };
 
   const delivery = await deliverToHostHub(env, binding.host_node_id, normalized, nowSec);
+  if (delivery.duplicate) {
+    return jsonResponse({ ok: true, duplicate: true });
+  }
   return jsonResponse({ ok: true, delivered: delivery.delivered, queued: delivery.queued });
 }
 
@@ -350,8 +383,7 @@ export async function handleSlackInteractionsWebhook(
   const triggerId = readStringField(payload, "trigger_id") ?? "";
   const actionTs = readStringField(payload, "action_ts") ?? "";
   const dedupKey = `slack:interaction:${teamId}:${triggerId || actionTs}`;
-  const firstSeen = await claimWebhookDedup(env.DB, dedupKey, "slack", nowSec);
-  if (!firstSeen) {
+  if (await isWebhookDedupRecorded(env.DB, dedupKey)) {
     return jsonResponse({ ok: true, duplicate: true });
   }
 
@@ -377,6 +409,9 @@ export async function handleSlackInteractionsWebhook(
     receivedAt: nowSec,
   };
   const delivery = await deliverToHostHub(env, binding.host_node_id, normalized, nowSec);
+  if (delivery.duplicate) {
+    return jsonResponse({ ok: true, duplicate: true });
+  }
   return jsonResponse({ ok: true, delivered: delivery.delivered, queued: delivery.queued });
 }
 
@@ -458,8 +493,7 @@ export async function handleDiscordInteractionsWebhook(
     throw new BridgeError(400, "missing_interaction_id", "Discord interaction missing id");
   }
   const dedupKey = `discord:interaction:${interactionId}`;
-  const firstSeen = await claimWebhookDedup(env.DB, dedupKey, "discord", nowSec);
-  if (!firstSeen) {
+  if (await isWebhookDedupRecorded(env.DB, dedupKey)) {
     return jsonResponse({ type: interactionType === 3 ? 6 : 5 });
   }
 
@@ -469,14 +503,15 @@ export async function handleDiscordInteractionsWebhook(
   const channelTypeRaw = channelObj !== null ? channelObj["type"] : undefined;
   const channelType = typeof channelTypeRaw === "number" ? channelTypeRaw : 0;
 
+  const extraStmts: D1PreparedStatement[] = [];
   if (channelId !== undefined && channelId.length > 0 && guildId.length > 0) {
-    await env.DB.prepare(
-      "INSERT INTO discord_channel_guilds (channel_id, guild_id, channel_type, verified_at) " +
-        "VALUES (?, ?, ?, ?) " +
-        "ON CONFLICT(channel_id) DO UPDATE SET guild_id = excluded.guild_id, channel_type = excluded.channel_type, verified_at = excluded.verified_at",
-    )
-      .bind(channelId, guildId, channelType, nowSec)
-      .run();
+    extraStmts.push(
+      env.DB.prepare(
+        "INSERT INTO discord_channel_guilds (channel_id, guild_id, channel_type, verified_at) " +
+          "VALUES (?, ?, ?, ?) " +
+          "ON CONFLICT(channel_id) DO UPDATE SET guild_id = excluded.guild_id, channel_type = excluded.channel_type, verified_at = excluded.verified_at",
+      ).bind(channelId, guildId, channelType, nowSec),
+    );
   }
 
   if (guildId.length > 0) {
@@ -509,7 +544,9 @@ export async function handleDiscordInteractionsWebhook(
         attachments: extractDiscordAttachments(payload),
         receivedAt: nowSec,
       };
-      await deliverToHostHub(env, binding.host_node_id, normalized, nowSec);
+      await deliverToHostHub(env, binding.host_node_id, normalized, nowSec, extraStmts);
+    } else if (extraStmts.length > 0) {
+      await env.DB.batch(extraStmts);
     }
   }
 
@@ -634,8 +671,7 @@ export async function handleTelegramWebhook(
 
   const nowSec = runtime.nowSec();
   const dedupKey = `telegram:update:${updateIdRaw}`;
-  const firstSeen = await claimWebhookDedup(env.DB, dedupKey, "telegram", nowSec);
-  if (!firstSeen) {
+  if (await isWebhookDedupRecorded(env.DB, dedupKey)) {
     return jsonResponse({ ok: true, duplicate: true });
   }
 
@@ -655,7 +691,7 @@ export async function handleTelegramWebhook(
     const chatId = String(chatIdRaw);
     const text = readStringField(messageObj, "text") ?? readStringField(messageObj, "caption") ?? "";
 
-    // Atomic /start <nonce> deep-link redemption deriving chat_id solely from verified Telegram update.
+    // Single-transaction atomic /start <nonce> redemption deriving chat_id solely from verified Telegram update.
     const startMatch = /^\/start(?:@[A-Za-z0-9_]+)?\s+([A-Za-z0-9_-]{1,64})$/.exec(text.trim());
     if (startMatch !== null) {
       const nonce = startMatch[1] ?? "";
@@ -665,8 +701,9 @@ export async function handleTelegramWebhook(
       if (!validNonceSig) {
         return jsonResponse({ ok: true, redeemed: false, reason: "invalid_nonce" });
       }
+      const spentNonceKey = `tg-deeplink:${nonce}`;
       const spentRow = await env.DB.prepare("SELECT nonce FROM spent_nonces WHERE nonce = ?")
-        .bind(`tg-deeplink:${nonce}`)
+        .bind(spentNonceKey)
         .first<{ readonly nonce: string }>();
       if (spentRow !== null) {
         return jsonResponse({ ok: true, redeemed: false, reason: "nonce_replayed" });
@@ -681,24 +718,19 @@ export async function handleTelegramWebhook(
         return jsonResponse({ ok: true, redeemed: false, reason: "nonce_not_found" });
       }
 
-      let binding: { readonly version: number };
-      try {
-        binding = await claimChannelBinding(
-          env.DB,
-          "telegram",
-          chatId,
-          pending.account_id,
-          pending.host_node_id,
-          pending.connection_id,
-          nowSec,
+      const existingBinding = await lookupAnyBinding(env.DB, "telegram", chatId);
+      if (
+        existingBinding !== null &&
+        existingBinding.status === "active" &&
+        existingBinding.account_id !== pending.account_id
+      ) {
+        throw new BridgeError(
+          409,
+          "scope_already_bound",
+          "Platform scope is already bound to another GOAT account",
         );
-      } catch (err) {
-        if (err instanceof BridgeError) {
-          throw err;
-        }
-        await releaseWebhookDedup(env.DB, dedupKey);
-        throw new BridgeError(503, "delivery_unavailable", "Failed to persist Telegram channel binding");
       }
+      const nextVersion = existingBinding !== null ? existingBinding.version + 1 : 1;
 
       const fromObj = isRecord(messageObj["from"]) ? messageObj["from"] : null;
       const telegramUserId =
@@ -710,33 +742,6 @@ export async function handleTelegramWebhook(
       const botUsername = env.TELEGRAM_BOT_USERNAME?.trim() ?? "";
       const handoffCode = randomBase64Url(24);
       const handoffExpiresAt = nowSec + TELEGRAM_HANDOFF_TTL_SECS;
-
-      try {
-        await env.DB.prepare(
-          "INSERT INTO telegram_bound_handoffs " +
-            "(handoff_code, nonce, account_id, host_node_id, connection_id, bot_id, chat_id, telegram_user_id, chat_title, bot_username, binding_version, bound_at, expires_at) " +
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        )
-          .bind(
-            handoffCode,
-            nonce,
-            pending.account_id,
-            pending.host_node_id,
-            pending.connection_id,
-            pending.bot_id,
-            chatId,
-            telegramUserId,
-            chatTitle,
-            botUsername,
-            binding.version,
-            nowSec,
-            handoffExpiresAt,
-          )
-          .run();
-      } catch {
-        await releaseWebhookDedup(env.DB, dedupKey);
-        throw new BridgeError(503, "delivery_unavailable", "Failed to persist Telegram bound handoff");
-      }
 
       const boundFrame: DeliverableBridgeHostFrame = {
         type: "telegram_deeplink_bound",
@@ -751,42 +756,103 @@ export async function handleTelegramWebhook(
         chatTitle,
         botId: pending.bot_id,
         botUsername,
-        bindingVersion: binding.version,
+        bindingVersion: nextVersion,
         boundAt: nowSec,
       };
-      try {
-        await enqueuePendingWebhookDelivery(env.DB, pending.host_node_id, "telegram", boundFrame, nowSec);
-      } catch {
-        await env.DB.prepare("DELETE FROM telegram_bound_handoffs WHERE handoff_code = ?")
-          .bind(handoffCode)
-          .run()
-          .catch(() => undefined);
-        await releaseWebhookDedup(env.DB, dedupKey);
-        throw new BridgeError(503, "delivery_unavailable", "Failed to persist Telegram bound delivery");
-      }
 
-      const freshNonce = await consumeNonceAtomically(
-        env.DB,
-        `tg-deeplink:${nonce}`,
-        "telegram_deeplink",
-        pending.expires_at + 3600,
-        nowSec,
-      );
-      if (!freshNonce) {
-        await env.DB.prepare("DELETE FROM pending_webhook_deliveries WHERE delivery_id = ?")
-          .bind(boundFrame.deliveryId)
-          .run()
-          .catch(() => undefined);
-        await env.DB.prepare("DELETE FROM telegram_bound_handoffs WHERE handoff_code = ?")
-          .bind(handoffCode)
-          .run()
-          .catch(() => undefined);
-        return jsonResponse({ ok: true, redeemed: false, reason: "nonce_replayed" });
+      const bindingStmt =
+        existingBinding === null
+          ? env.DB.prepare(
+              "INSERT INTO channel_bindings " +
+                "(platform, external_scope_id, account_id, host_node_id, connection_id, status, version, bound_at, updated_at) " +
+                "VALUES ('telegram', ?, ?, ?, ?, 'active', 1, ?, ?)",
+            ).bind(
+              chatId,
+              pending.account_id,
+              pending.host_node_id,
+              pending.connection_id,
+              nowSec,
+              nowSec,
+            )
+          : env.DB.prepare(
+              "UPDATE channel_bindings " +
+                "SET account_id = ?, host_node_id = ?, connection_id = ?, status = 'active', version = version + 1, updated_at = ? " +
+                "WHERE platform = 'telegram' AND external_scope_id = ? AND version = ? AND (account_id = ? OR status != 'active')",
+            ).bind(
+              pending.account_id,
+              pending.host_node_id,
+              pending.connection_id,
+              nowSec,
+              chatId,
+              existingBinding.version,
+              pending.account_id,
+            );
+
+      // Single atomic SQLite/D1 batch transaction:
+      // 1) strict spent_nonces INSERT guarantees single winner across concurrent /start updates;
+      // 2) strict webhook_dedup INSERT guarantees atomic dedup with delivery;
+      // 3) binding INSERT/guarded UPDATE + NOT NULL subquery in telegram_bound_handoffs aborts if
+      //    another account concurrently claimed the chat;
+      // 4) pending_deeplinks delete + handoff + pending_webhook_deliveries commit all-or-nothing.
+      try {
+        await env.DB.batch([
+          env.DB.prepare(
+            "INSERT INTO spent_nonces (nonce, purpose, expires_at, spent_at) VALUES (?, ?, ?, ?)",
+          ).bind(spentNonceKey, "telegram_deeplink", pending.expires_at + 3600, nowSec),
+          prepareStrictWebhookDedup(env.DB, dedupKey, "telegram", nowSec),
+          bindingStmt,
+          env.DB.prepare("DELETE FROM pending_deeplinks WHERE nonce = ?").bind(nonce),
+          env.DB.prepare(
+            "INSERT INTO telegram_bound_handoffs " +
+              "(handoff_code, nonce, account_id, host_node_id, connection_id, bot_id, chat_id, telegram_user_id, chat_title, bot_username, binding_version, bound_at, expires_at) " +
+              "VALUES (?, ?, ?, ?, ?, ?, " +
+              "(SELECT external_scope_id FROM channel_bindings WHERE platform = 'telegram' AND external_scope_id = ? AND account_id = ? AND host_node_id = ? AND status = 'active' AND version = ?), " +
+              "?, ?, ?, ?, ?, ?)",
+          ).bind(
+            handoffCode,
+            nonce,
+            pending.account_id,
+            pending.host_node_id,
+            pending.connection_id,
+            pending.bot_id,
+            chatId,
+            pending.account_id,
+            pending.host_node_id,
+            nextVersion,
+            telegramUserId,
+            chatTitle,
+            botUsername,
+            nextVersion,
+            nowSec,
+            handoffExpiresAt,
+          ),
+          preparePendingWebhookDelivery(env.DB, pending.host_node_id, "telegram", boundFrame, nowSec),
+        ]);
+      } catch {
+        const nowSpent = await env.DB.prepare("SELECT nonce FROM spent_nonces WHERE nonce = ?")
+          .bind(spentNonceKey)
+          .first<{ readonly nonce: string }>()
+          .catch(() => null);
+        if (nowSpent !== null) {
+          return jsonResponse({ ok: true, redeemed: false, reason: "nonce_replayed" });
+        }
+        if (await isWebhookDedupRecorded(env.DB, dedupKey).catch(() => false)) {
+          return jsonResponse({ ok: true, duplicate: true });
+        }
+        const currentBinding = await lookupActiveBinding(env.DB, "telegram", chatId).catch(() => null);
+        if (currentBinding !== null && currentBinding.account_id !== pending.account_id) {
+          throw new BridgeError(
+            409,
+            "scope_already_bound",
+            "Platform scope is already bound to another GOAT account",
+          );
+        }
+        throw new BridgeError(
+          503,
+          "delivery_unavailable",
+          "Failed to atomically commit Telegram binding and handoff",
+        );
       }
-      await env.DB.prepare("DELETE FROM pending_deeplinks WHERE nonce = ?")
-        .bind(nonce)
-        .run()
-        .catch(() => undefined);
 
       const delivery = await pushFrameToHostHub(env, pending.host_node_id, boundFrame);
       return jsonResponse({
@@ -835,6 +901,9 @@ export async function handleTelegramWebhook(
       receivedAt: nowSec,
     };
     const delivery = await deliverToHostHub(env, binding.host_node_id, normalized, nowSec);
+    if (delivery.duplicate) {
+      return jsonResponse({ ok: true, duplicate: true });
+    }
     return jsonResponse({ ok: true, delivered: delivery.delivered, queued: delivery.queued });
   }
 
@@ -871,6 +940,9 @@ export async function handleTelegramWebhook(
       receivedAt: nowSec,
     };
     const delivery = await deliverToHostHub(env, binding.host_node_id, normalized, nowSec);
+    if (delivery.duplicate) {
+      return jsonResponse({ ok: true, duplicate: true });
+    }
     return jsonResponse({ ok: true, delivered: delivery.delivered, queued: delivery.queued });
   }
 
