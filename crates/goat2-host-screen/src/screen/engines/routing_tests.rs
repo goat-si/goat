@@ -36,12 +36,17 @@ fn selection_parses_the_switch_and_defaults_to_goat_browser() {
     );
     assert_eq!(
         EngineSelection::parse(Some("chrome")),
-        Err("chrome".to_owned())
+        Ok(EngineSelection::Explicit(BrowserEngine::Chrome))
+    );
+    assert_eq!(
+        EngineSelection::parse(Some("firefox")),
+        Err("firefox".to_owned())
     );
     assert!(!EngineSelection::Default.uses_external_engines());
     assert!(!EngineSelection::Explicit(BrowserEngine::Builtin).uses_external_engines());
     assert!(EngineSelection::Auto.uses_external_engines());
     assert!(EngineSelection::Explicit(BrowserEngine::Aside).uses_external_engines());
+    assert!(EngineSelection::Explicit(BrowserEngine::Chrome).uses_external_engines());
 }
 
 #[test]
@@ -89,12 +94,13 @@ fn default_selection_uses_only_goat_browser() {
 }
 
 #[test]
-fn automatic_order_is_aside_then_ego_then_goat_browser() {
+fn automatic_order_is_aside_then_chrome_then_ego_then_goat_browser() {
     let p = plan(&EngineSelection::Auto, "https://example.com/");
     assert_eq!(
         p.order,
         vec![
             BrowserEngine::Aside,
+            BrowserEngine::Chrome,
             BrowserEngine::Ego,
             BrowserEngine::Builtin
         ]

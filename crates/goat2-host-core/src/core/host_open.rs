@@ -148,10 +148,11 @@ impl Host {
             screen_relay.clone(),
             opts.headless_browser.clone(),
         ));
-        // Cells reach GOAT browser through the engine router (GOAT2_BROWSER_ENGINE).
-        let engine_router = Arc::new(crate::screen::engines::host_routing_port(
+        let engine_router = Arc::new(crate::screen::engines::host_routing_port_with_chrome(
             tab_port.clone(),
             "this machine",
+            opts.chrome_bridge.clone(),
+            Some(opts.data_dir.clone()),
         ));
         let browser_preview_frames = opts.browser_preview_frames.clone().unwrap_or_else(|| {
             crate::screen::live_frames::BrowserLiveFramesHub::from_tabs(tab_port.clone())
@@ -508,7 +509,10 @@ impl Host {
                         ))
                         .with_cursor_phases(Some(cursor_phases.clone()))
                         .with_site_notes(Some(site_notes.clone()))
-                        .with_browser_policy(tab_port.install_browser_policy(settings.watch()))
+                        .with_browser_policy(
+                            engine_router
+                                .install_browser_policy(tab_port.clone(), settings.watch()),
+                        )
                         .with_emergency_stop(Some(computer_use_state.subscribe())),
                     ),
                     cell_journals,
