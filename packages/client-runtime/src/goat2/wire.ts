@@ -203,8 +203,8 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
       return;
     }
     if (frame.type === "appearance_updated") {
+      // Host pushes (no subId) go to the appearance watchers; a frame with a subId still reaches its subscription below.
       for (const watcher of appearanceWatchers) watcher.receive(frame);
-      return;
     }
     if (frame.type === "live_view_control_changed") {
       for (const watcher of liveViewControlWatchers) watcher.receive(frame);
