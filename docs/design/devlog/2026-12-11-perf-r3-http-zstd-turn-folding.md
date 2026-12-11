@@ -96,7 +96,32 @@ checks absent/`false` byte identity, the cursor, the latest turn and lossless ex
 4096 bytes) applied to 600 deltas at 10 ms with the real `text_append` frame; it is not a run of
 `ws/streams.rs` (its own tests cover the coalescer).
 
-VERIFICATION_PLACEHOLDER
+Gates on the branch (observed 2026-12-11 on a 4-core Linux lane machine, `CARGO_BUILD_JOBS=4`):
+
+- `cargo test -p goat2-contracts -p goat2-host-ws`: every binary passed (goat2-host-ws lib 323 passed,
+  0 failed; `wire_budget` 3 passed); re-run of `http_wire` (5) and `wire_budget` (3) after the
+  clippy fix passed.
+- `cargo test -p goat2-host --lib server::`: 36 passed (fleet CORS among them);
+  `cargo test -p goat2-host --test http_wire_routes`: 1 passed. Red before the fix: with
+  `crates/goat2-host/src/server.rs` at `23d6cb34ca` the same test fails on the missing fleet read
+  `ETag` (`http_wire_routes.rs:47`).
+- `cargo clippy -p goat2-contracts -p goat2-host-ws -p goat2-host --all-targets -- -D warnings`: clean.
+- `cargo fmt --all --check`, `python3 scripts/check-layers.py --manifests` (53 crates, 0 violations),
+  `node scripts/check-ratchets.ts` (exit 0; the facade line ratchet stays under its ceiling once the
+  route test moved to `crates/goat2-host/tests/`), `node scripts/check-surface-parity.ts` (0 findings
+  with the `Parity-Waiver: wire-frames` commit line), `node scripts/check-discipline.ts` (0 findings),
+  `NODE_OPTIONS=--max-old-space-size=6144 pnpm -r --workspace-concurrency=1 typecheck` (exit 0).
+- `GOAT2_CONTRACTS_BLESS=1 cargo test -p goat2-contracts --test generated` regenerated
+  `packages/contracts-rs` (`FoldedTurnDigest.ts`, `ClientFrame`, `HostFrame`, schemas).
+- Independent review: Codex `gpt-6.1-terra` (high), round 1, PASS with no P0/P1; its P2 (folded cache
+  rule) is fixed forward in the `foldSettledTurns` contract doc and listed below.
+
+Disk: the preflight refused once at 38 GB free; the lane cleaned only its own `target/` (14.7 GiB) and
+continued at 53 GB.
+
+NOT RUN: full `cargo test -p goat2-host` (only the server unit tests and the new integration test);
+`cargo test --workspace`; the cross-platform full CI; a live client opting in to folding (none exists
+yet); a run of the real text-delta coalescer for the budget row (modelled).
 
 ## Open Gaps
 
