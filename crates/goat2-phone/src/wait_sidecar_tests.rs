@@ -16,6 +16,8 @@ struct FakeDaemon {
     /// Every method the daemon received, in order; "act:<button>" for act calls.
     seen: Arc<Mutex<Vec<String>>>,
     observes: Arc<AtomicUsize>,
+    /// The `background` flag of every observe, in order.
+    background: Arc<Mutex<Vec<bool>>>,
     _dir: tempfile::TempDir,
     task: tokio::task::JoinHandle<()>,
 }
@@ -45,7 +47,12 @@ fn spawn_daemon_with(elements_for: fn(usize) -> Value) -> (FakeDaemon, std::path
     let listener = UnixListener::bind(&sock).unwrap();
     let seen = Arc::new(Mutex::new(Vec::new()));
     let observes = Arc::new(AtomicUsize::new(0));
-    let (seen_t, observes_t) = (Arc::clone(&seen), Arc::clone(&observes));
+    let background = Arc::new(Mutex::new(Vec::new()));
+    let (seen_t, observes_t, background_t) = (
+        Arc::clone(&seen),
+        Arc::clone(&observes),
+        Arc::clone(&background),
+    );
     let task = tokio::spawn(async move {
         while let Ok((stream, _)) = listener.accept().await {
             let (read_half, mut write_half) = stream.into_split();
@@ -61,6 +68,10 @@ fn spawn_daemon_with(elements_for: fn(usize) -> Value) -> (FakeDaemon, std::path
             let resp = match method.as_str() {
                 "observe" => {
                     seen_t.lock().unwrap().push("observe".to_owned());
+                    background_t
+                        .lock()
+                        .unwrap()
+                        .push(params["background"] == json!(true));
                     let n = observes_t.fetch_add(1, Ordering::SeqCst);
                     json!({ "id": id, "ok": true, "result": {
                         "verdict": "confirmed", "effect": "done", "snapshotId": format!("snap_w_{n}"),
@@ -100,6 +111,18 @@ fn spawn_daemon_with(elements_for: fn(usize) -> Value) -> (FakeDaemon, std::path
                         },
                     }})
                 }
+                "act" if params["command"]["type"] == "tap" => {
+                    let snap = params["command"]["snapshotId"]
+                        .as_str()
+                        .unwrap_or("")
+                        .to_owned();
+                    seen_t.lock().unwrap().push(format!("act:tap:{snap}"));
+                    json!({ "id": id, "ok": true, "result": {
+                        "verdict": "confirmed", "effect": "done", "snapshotId": snap,
+                        "errorCode": null, "nothingSent": false,
+                        "detail": { "method": "phone.tap" },
+                    }})
+                }
                 "act" => {
                     let button = params["command"]["button"]
                         .as_str()
@@ -132,6 +155,7 @@ fn spawn_daemon_with(elements_for: fn(usize) -> Value) -> (FakeDaemon, std::path
         FakeDaemon {
             seen,
             observes,
+            background,
             _dir: dir,
             task,
         },
@@ -197,6 +221,59 @@ async fn sidecar_wait_stable_settles_from_clear_observations_not_the_daemon_repl
     assert!(
         seen.iter().all(|m| m == "observe"),
         "only observations reach the daemon: {seen:?}"
+    );
+}
+
+/// waitStable samples frames the caller never sees (it reports no elements), so none of them may
+/// become the snapshot a bare `@eN` action binds to: before any observe a ref tap still has no
+/// snapshot, and after one it still targets the snapshot that observe showed.
+#[tokio::test]
+async fn sidecar_wait_stable_frames_never_become_the_callers_snapshot() {
+    let (daemon, sock) = spawn_daemon_with(|_| {
+        json!([{ "elementRef": { "snapshotId": "snap_s", "refId": "@e1" },
+                 "role": "text", "label": "Inbox", "isSecure": false }])
+    });
+    let adapter = Goat2PhoneAdapter::with_sidecar_socket(&sock);
+    let wait_stable = || PhoneCommand::WaitStable {
+        stable_ms: 100,
+        timeout_ms: 2_000,
+    };
+    let tap = || PhoneCommand::Tap {
+        ref_id: "@e1".to_owned(),
+        snapshot_id: None,
+    };
+
+    let waited = adapter.act(target(), wait_stable()).await;
+    assert_eq!(waited.verdict, CommandVerdict::Confirmed, "{waited:?}");
+    assert_eq!(waited.snapshot_id, None);
+    assert_eq!(waited.detail.get("snapshotId"), None);
+    assert_eq!(adapter.cached_snapshot_id(DEVICE), None);
+    let blind = adapter.act(target(), tap()).await;
+    assert_eq!(blind.verdict, CommandVerdict::Refused, "{blind:?}");
+    assert!(blind.nothing_sent);
+
+    let seen_obs = adapter.observe(target()).await;
+    let seen_snap = seen_obs.snapshot_id.expect("observe snapshot");
+    let waited = adapter.act(target(), wait_stable()).await;
+    assert_eq!(waited.verdict, CommandVerdict::Confirmed, "{waited:?}");
+    assert_eq!(
+        adapter.cached_snapshot_id(DEVICE).as_ref(),
+        Some(&seen_snap)
+    );
+    let aimed = adapter.act(target(), tap()).await;
+    assert_eq!(aimed.verdict, CommandVerdict::Confirmed, "{aimed:?}");
+    let seen = daemon.seen.lock().unwrap().clone();
+    let taps: Vec<_> = seen.iter().filter(|m| m.starts_with("act:tap:")).collect();
+    assert_eq!(
+        taps,
+        [&format!("act:tap:{}", seen_snap.as_str())],
+        "{seen:?}"
+    );
+    let background = daemon.background.lock().unwrap().clone();
+    let interactive = background.iter().filter(|bg| !**bg).count();
+    assert_eq!(
+        interactive, 1,
+        "only the caller's observe is interactive: {background:?}"
     );
 }
 
