@@ -116,6 +116,7 @@ export class DesktopUpdates {
   }
   private set(state: DesktopUpdateState) {
     if (this.retainedDiagnostic && state.message !== this.retainedDiagnostic.value) this.retainedDiagnostic = null;
+    if (state.installationNotice === undefined && this.state.installationNotice !== undefined) state = { ...state, installationNotice: this.state.installationNotice };
     this.seq += 1;
     const stamped: DesktopUpdateState = { ...state, epoch: this.epoch, seq: this.seq };
     this.state = stamped;
@@ -483,7 +484,6 @@ export class DesktopUpdates {
     this.set({
       ...initialState(this.options.currentVersion, channel, this.epoch),
       installPolicy: this.state.installPolicy,
-      ...(this.state.installationNotice !== undefined ? { installationNotice: this.state.installationNotice } : {}),
       ...this.options.runtimeInfo,
       ...(notAppliedVersion !== undefined ? { notAppliedVersion } : {}),
       ...(lastInstallFailure !== undefined ? { lastInstallFailure } : {}),
