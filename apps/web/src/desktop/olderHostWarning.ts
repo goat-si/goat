@@ -1,8 +1,6 @@
-import { compareSemverVersions, parseSemver } from "../../../../packages/shared/src/semver.ts";
+import { compareHostVersion } from "./compareHostVersion.ts";
 
 export function olderHostWarning(host: string, app: string, owner: string | null): boolean {
-  const normalize = (version: string) => version.trim().replace(/^(?:goat2-)?v/, "");
-  const candidate = normalize(host);
-  const current = normalize(app);
-  return owner === "service" && !!parseSemver(candidate) && !!parseSemver(current) && compareSemverVersions(candidate, current) < 0;
+  const order = compareHostVersion(host, app);
+  return owner === "service" && order !== undefined && order < 0;
 }
