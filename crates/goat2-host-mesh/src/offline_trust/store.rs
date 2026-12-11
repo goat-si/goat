@@ -61,6 +61,7 @@ CREATE TABLE IF NOT EXISTS approvals(
   device_id TEXT NOT NULL,
   decision TEXT NOT NULL,
   decided_ms INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS phone_list_commits(device_id TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS tombstones(
   device_id TEXT PRIMARY KEY,
   reason TEXT NOT NULL,

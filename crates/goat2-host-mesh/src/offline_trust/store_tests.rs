@@ -613,44 +613,87 @@ async fn the_store_does_not_open_past_a_revocation_still_pending_in_the_phone_li
     assert_eq!(store.pending(DEVICE, Direction::Downlink).unwrap(), 0);
 }
 
-#[test]
-fn a_moved_aside_phone_list_still_holds_its_pending_revocations() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = db_path(dir.path());
+/// Removes DEVICE while neither the offline database nor its journal can take the revocation, then
+/// runs `between` before storage is repaired; returns the epoch the phone had.
+async fn remove_with_storage_broken(dir: &Path, between: impl FnOnce()) -> u32 {
+    let db = db_path(dir);
     let store = open(&db, dek(1), Limits::default()).unwrap();
     let p = Phone::pair(&store);
     drop(store);
-    // a phone list the host cannot use (a malformed phone entry) that names a pending revocation
-    std::fs::write(
-        db.with_file_name("phones.json"),
-        br#"{"phones":[{"bogus":1}],"offline_unrevoked":["phone-a"]}"#,
-    )
-    .unwrap();
-    // the host moves it aside at load and starts with no phones
-    let _phones = crate::phones::Phones::load(dir.path());
-    assert!(!db.with_file_name("phones.json").exists());
-    let store = open(&db, dek(1), Limits::default()).unwrap();
-    let t = store
-        .tombstone(DEVICE)
-        .unwrap()
-        .expect("revocation from the moved-aside list");
-    assert!(t.active && t.epoch_floor == p.epoch);
+    let phones = Arc::new(crate::phones::Phones::load(dir));
+    phones.add_phone_for_test(DEVICE, &"A".repeat(43));
+    let db_backup = dir.join("db.real");
+    std::fs::rename(&db, &db_backup).unwrap();
+    std::fs::create_dir_all(&db).unwrap();
+    let journal = db.with_file_name("offline-trust.pending-revocations.json");
+    std::fs::create_dir_all(&journal).unwrap();
+    assert!(phones.remove(&[DEVICE.to_owned()]).await.is_err());
+    drop(phones);
+    between();
+    std::fs::remove_dir(&db).unwrap();
+    std::fs::remove_dir(&journal).unwrap();
+    std::fs::rename(&db_backup, &db).unwrap();
+    p.epoch
 }
 
-#[test]
-fn a_phone_list_whose_pending_revocations_do_not_read_keeps_the_store_closed() {
+#[tokio::test]
+async fn a_truncated_phone_list_cannot_hide_a_pending_revocation() {
+    for cut in [r#"{"phones":[],"offline_unrevo"#, r#"{"phones":["#, ""] {
+        let dir = tempfile::tempdir().unwrap();
+        let mesh = dir.path().join("mesh");
+        let epoch = remove_with_storage_broken(dir.path(), || {
+            // phones.json is cut short (before or inside the pending field), then the host restarts
+            // and moves it aside
+            std::fs::write(mesh.join("phones.json"), cut).unwrap();
+            let _phones = crate::phones::Phones::load(dir.path());
+        })
+        .await;
+        let store = open(&db_path(dir.path()), dek(1), Limits::default()).unwrap();
+        let t = store
+            .tombstone(DEVICE)
+            .unwrap()
+            .expect("the marker carries the revocation");
+        assert!(t.active && t.epoch_floor == epoch, "{cut}");
+    }
+}
+
+#[tokio::test]
+async fn an_unreadable_marker_keeps_the_store_closed() {
     let dir = tempfile::tempdir().unwrap();
+    let mesh = dir.path().join("mesh");
+    remove_with_storage_broken(dir.path(), || {
+        std::fs::write(mesh.join(super::PHONE_LIST_PENDING_FILE), b"{\"phone-").unwrap();
+    })
+    .await;
+    assert!(open(&db_path(dir.path()), dek(1), Limits::default()).is_err());
+}
+
+#[tokio::test]
+async fn a_committed_phone_list_revocation_is_not_replayed_after_re_pairing() {
+    let dir = tempfile::tempdir().unwrap();
+    remove_with_storage_broken(dir.path(), || {}).await;
     let db = db_path(dir.path());
-    std::fs::create_dir_all(db.parent().unwrap()).unwrap();
-    std::fs::write(
-        db.with_file_name("phones.json"),
-        br#"{"phones":[],"offline_unrevoked":["pho"#,
-    )
-    .unwrap();
+    let store = open(&db, dek(1), Limits::default()).unwrap();
+    assert!(store.tombstone(DEVICE).unwrap().is_some_and(|t| t.active));
+    // the marker and phones.json still name it (the phone list has not retried yet); re-paired here
+    assert!(store.reinstate_device(DEVICE).unwrap());
+    let fresh = Phone::pair(&store);
+    drop(store);
+    let store = open(&db, dek(1), Limits::default()).unwrap();
+    assert!(store.tombstone(DEVICE).unwrap().is_some_and(|t| !t.active));
+    assert_eq!(store.uplink_key_for_test(DEVICE).unwrap().0, fresh.epoch);
+}
+
+#[tokio::test]
+async fn the_phone_list_clears_its_marker_once_the_revocation_lands() {
+    let dir = tempfile::tempdir().unwrap();
+    remove_with_storage_broken(dir.path(), || {}).await;
+    let marker = dir.path().join("mesh").join(super::PHONE_LIST_PENDING_FILE);
+    assert!(marker.exists());
     let _phones = crate::phones::Phones::load(dir.path());
-    // moved aside, and still refused
-    assert!(!db.with_file_name("phones.json").exists());
-    assert!(open(&db, dek(1), Limits::default()).is_err());
+    assert!(!marker.exists());
+    let store = open(&db_path(dir.path()), dek(1), Limits::default()).unwrap();
+    assert!(store.tombstone(DEVICE).unwrap().is_some_and(|t| t.active));
 }
 
 #[test]

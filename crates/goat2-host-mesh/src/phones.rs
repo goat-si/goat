@@ -518,6 +518,11 @@ impl Phones {
         phones
             .own_list
             .store(own_list, std::sync::atomic::Ordering::SeqCst);
+        for id in phones.offline_marker_ids() {
+            if !offline_unrevoked.contains(&id) {
+                offline_unrevoked.push(id);
+            }
+        }
         if !offline_unrevoked.is_empty() {
             *phones
                 .offline_unrevoked

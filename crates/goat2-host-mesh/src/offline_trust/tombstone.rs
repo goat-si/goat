@@ -242,76 +242,71 @@ pub(super) fn replay_pending_with_for_test(db: &Path, after_read: impl FnOnce())
     apply_pending_with(&conn, db, &PendingRevocations::new(), after_read)
 }
 
-/// Removed phones a phone list still names as not tombstoned: a removal whose revocation neither the
-/// journal nor the database took, saved with the removal itself (phones.rs
-/// `PhonesFile::offline_unrevoked`). Read from `phones.json` next to the database and from every list
-/// the host moved aside as unusable (`phones.json.unreadable-<ms>`), which keeps its pending ids. A
-/// list that does not mention `offline_unrevoked` holds none; one that mentions it but whose ids do
-/// not read is an error, so the store stays closed until that file is resolved.
-fn phone_list_pending(db: &Path) -> Result<PendingRevocations> {
-    let Some(dir) = db.parent() else {
-        return Ok(PendingRevocations::new());
-    };
-    let entries = match std::fs::read_dir(dir) {
-        Ok(entries) => entries,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(PendingRevocations::new()),
-        Err(e) => return Err(e.into()),
-    };
-    let mut pending = PendingRevocations::new();
-    for entry in entries {
-        let entry = entry?;
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        if name != "phones.json" && !name.starts_with("phones.json.unreadable-") {
-            continue;
-        }
-        let raw = std::fs::read(entry.path())?;
-        // the removal time is in the phone list's own revocation journal; 0 keeps any later time
-        pending.extend(pending_ids_in(&raw)?.into_iter().map(|id| (id, 0)));
-    }
-    Ok(pending)
+/// The removed phones the phone list has not seen tombstoned, written by phones.rs whenever it holds
+/// any (the whole set, atomically) and removed once they land. It is independent of `phones.json`,
+/// so a phone list that is later truncated, corrupted or moved aside cannot hide a pending revocation.
+pub const PHONE_LIST_PENDING_FILE: &str = "offline-trust.phone-list-pending.json";
+
+fn marker_path(db: &Path) -> PathBuf {
+    db.with_file_name(PHONE_LIST_PENDING_FILE)
 }
 
-const PENDING_KEY: &[u8] = b"\"offline_unrevoked\"";
+/// phones.rs: records the phone list's pending revocations next to the database at `db`.
+pub fn mark_phone_list_pending(db: &Path, ids: &[String], at_ms: u64) -> std::io::Result<()> {
+    let map: PendingRevocations = ids.iter().map(|id| (id.clone(), at_ms)).collect();
+    write_pending(&marker_path(db), &map)
+}
 
-/// The `offline_unrevoked` ids in one phone list, also from a list that is not valid as a whole.
-fn pending_ids_in(raw: &[u8]) -> Result<Vec<String>> {
-    let unreadable = || {
-        OfflineTrustError::Io(std::io::Error::other(
-            "a phone list names pending offline revocations that do not read",
-        ))
-    };
-    let Some(key_at) = raw
-        .windows(PENDING_KEY.len())
-        .position(|w| w == PENDING_KEY)
-    else {
-        return Ok(Vec::new());
-    };
-    if let Ok(serde_json::Value::Object(list)) = serde_json::from_slice::<serde_json::Value>(raw) {
-        return match list.get("offline_unrevoked") {
-            Some(ids) => serde_json::from_value(ids.clone()).map_err(|_| unreadable()),
-            None => Err(unreadable()),
-        };
+/// phones.rs: the phone list's pending revocations landed.
+pub fn clear_phone_list_pending(db: &Path) -> std::io::Result<()> {
+    write_pending(&marker_path(db), &PendingRevocations::new())
+}
+
+/// phones.rs at load: the ids the marker holds (to retry and then clear it).
+pub fn phone_list_pending_ids(db: &Path) -> Result<Vec<String>> {
+    Ok(read_pending(&marker_path(db))?.into_keys().collect())
+}
+
+/// What store open must commit for the phone list: the marker (an unreadable marker is an error, so
+/// the store stays closed), plus the `offline_unrevoked` ids of a `phones.json` that parses (a
+/// list saved while the marker could not be written). Ids already committed this way are skipped, so
+/// a later re-pairing of a device is never undone by a replay.
+fn phone_list_pending(conn: &Connection, db: &Path) -> Result<PendingRevocations> {
+    let mut pending = read_pending(&marker_path(db))?;
+    if let Ok(raw) = std::fs::read(db.with_file_name("phones.json")) {
+        #[derive(serde::Deserialize)]
+        struct PhoneList {
+            #[serde(default)]
+            offline_unrevoked: Vec<String>,
+        }
+        if let Ok(list) = serde_json::from_slice::<PhoneList>(&raw) {
+            for id in list.offline_unrevoked {
+                pending.entry(id).or_insert(0);
+            }
+        }
     }
-    // the rest of the list is broken: read the array after the key on its own
-    let after = &raw[key_at + PENDING_KEY.len()..];
-    let open = after
-        .iter()
-        .position(|b| *b == b'[')
-        .ok_or_else(unreadable)?;
-    let close = after[open..]
-        .iter()
-        .position(|b| *b == b']')
-        .ok_or_else(unreadable)?;
-    serde_json::from_slice(&after[open..=open + close]).map_err(|_| unreadable())
+    let mut seen = conn.prepare("SELECT 1 FROM phone_list_commits WHERE device_id=?1")?;
+    let mut fresh = PendingRevocations::new();
+    for (id, at) in pending {
+        if !seen.exists([&id])? {
+            fresh.insert(id, at);
+        }
+    }
+    Ok(fresh)
 }
 
 /// Opening the store: commits journaled revocations, and those the phone list still holds, before
-/// anything else; an error keeps the store closed. Committing an already tombstoned device again
-/// changes nothing.
+/// anything else; an error keeps the store closed.
 pub(super) fn replay_pending(conn: &Connection, db: &Path) -> Result<usize> {
-    let from_phone_list = phone_list_pending(db)?;
-    apply_pending(conn, db, &from_phone_list)
+    let from_phone_list = phone_list_pending(conn, db)?;
+    let wiped = apply_pending(conn, db, &from_phone_list)?;
+    for id in from_phone_list.keys() {
+        conn.execute(
+            "INSERT OR IGNORE INTO phone_list_commits(device_id) VALUES(?1)",
+            [id],
+        )?;
+    }
+    Ok(wiped)
 }
 
 /// Revokes devices in the database at `path` (created if missing) without its data key: tombstones

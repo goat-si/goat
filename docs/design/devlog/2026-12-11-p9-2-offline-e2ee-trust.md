@@ -116,6 +116,16 @@ Fix: the store reads every moved-aside phone list too. A list that does not ment
 do not read the store stays closed until that file is resolved. Red-first observed: the moved-aside
 and the unreadable-ids tests failed on `c9245ea7801` and pass now.
 
+Follow-up on `67048d496db`: the moved-aside scan was rejected, because a list truncated before or
+inside the `offline_unrevoked` key gave no sign it ever held pending ids. Replaced it with an
+independent durable marker. `Phones` writes `offline-trust.phone-list-pending.json` (the whole
+pending set, atomically) whenever a revocation fails to land, and clears it once it lands. Store open
+commits the marker's ids and stays closed while the marker does not read; ids committed this way are
+recorded (`phone_list_commits`), so a replay never undoes a re-pairing (the round's P2). Phone ids
+are random per pairing (`random_id()` in `phones.rs`), so the P2 is not reachable from today's
+callers. Red-first observed: the truncation test (cut before, inside, and to empty) and the
+no-replay-after-re-pairing test failed on `67048d496db` and pass now.
+
 ## Open Gaps
 
 1. The host engine is not yet called from the phone WebSocket routes or the approval executor:

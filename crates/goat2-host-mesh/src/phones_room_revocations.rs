@@ -76,14 +76,42 @@ impl Phones {
         if ids.is_empty() {
             return true;
         }
+        let db = self
+            .room_data_dir()
+            .map(|dir| crate::offline_trust::db_path(&dir));
         match self.tombstone_offline_trust(&ids, at_ms) {
-            Ok(()) => true,
+            Ok(()) => {
+                if let Some(db) = &db
+                    && let Err(e) = crate::offline_trust::clear_phone_list_pending(db)
+                {
+                    tracing::warn!(%e, "the offline revocation marker could not be cleared; the store skips what it committed");
+                }
+                true
+            }
             Err(e) => {
                 tracing::warn!(%e, "removed phones could not be tombstoned in the offline trust store; retried with the next removal");
+                // an independent record the store reads at open, whatever happens to phones.json
+                if let Some(db) = &db
+                    && let Err(e) = crate::offline_trust::mark_phone_list_pending(db, &ids, at_ms)
+                {
+                    tracing::warn!(%e, "the offline revocation marker could not be written either");
+                }
                 *held = ids;
                 false
             }
         }
+    }
+
+    /// At load: the ids the offline revocation marker still holds (retried, then the marker cleared).
+    pub(super) fn offline_marker_ids(&self) -> Vec<String> {
+        let Some(dir) = self.room_data_dir() else {
+            return Vec::new();
+        };
+        crate::offline_trust::phone_list_pending_ids(&crate::offline_trust::db_path(&dir))
+            .unwrap_or_else(|e| {
+                tracing::warn!(%e, "the offline revocation marker does not read; the offline store stays closed until it does");
+                Vec::new()
+            })
     }
 
     /// The journaled revocations; a journal that does not parse is moved aside (its phones are
