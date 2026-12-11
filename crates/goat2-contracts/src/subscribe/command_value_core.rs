@@ -39,6 +39,24 @@ macro_rules! command_value_core {
             #[ts(optional)]
             #[schemars(with = "crate::ArtifactWriteValue")]
             pub artifact_write: Option<crate::ArtifactWriteValue>,
+            /// `artifact_delete`: the record as it was.
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "crate::serde_util::present_nonnull"
+            )]
+            #[ts(optional)]
+            #[schemars(with = "crate::ArtifactDeletedValue")]
+            pub artifact_deleted: Option<crate::ArtifactDeletedValue>,
+            /// `artifact_save_to_workspace`: the written file.
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "crate::serde_util::present_nonnull"
+            )]
+            #[ts(optional)]
+            #[schemars(with = "crate::ArtifactSavedValue")]
+            pub artifact_saved: Option<crate::ArtifactSavedValue>,
             #[serde(
                 default,
                 skip_serializing_if = "Option::is_none",

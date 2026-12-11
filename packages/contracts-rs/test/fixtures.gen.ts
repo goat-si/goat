@@ -783,6 +783,18 @@ export const client_frame__artd_artifact_create = {
   "type": "artifact_create"
 } satisfies ClientFrame;
 
+export const client_frame__artd_artifact_delete = {
+  "artifactId": "art_0123456789abcdef0123456789abcdef",
+  "clientRequestId": "c",
+  "expectedVersion": 2,
+  "machine": {
+    "name": "Owner",
+    "nodeId": "owner-1"
+  },
+  "reqId": "r",
+  "type": "artifact_delete"
+} satisfies ClientFrame;
+
 export const client_frame__artd_artifact_get = {
   "artifactId": "art_0123456789abcdef0123456789abcdef",
   "clientRequestId": "c",
@@ -835,6 +847,18 @@ export const client_frame__artd_artifact_read_text = {
   "version": 1
 } satisfies ClientFrame;
 
+export const client_frame__artd_artifact_rename = {
+  "artifactId": "art_0123456789abcdef0123456789abcdef",
+  "clientRequestId": "c",
+  "machine": {
+    "name": "Owner",
+    "nodeId": "owner-1"
+  },
+  "reqId": "r",
+  "title": "Launch plan",
+  "type": "artifact_rename"
+} satisfies ClientFrame;
+
 export const client_frame__artd_artifact_restore = {
   "artifactId": "art_0123456789abcdef0123456789abcdef",
   "clientRequestId": "c",
@@ -845,6 +869,21 @@ export const client_frame__artd_artifact_restore = {
   },
   "reqId": "r",
   "type": "artifact_restore",
+  "version": 1
+} satisfies ClientFrame;
+
+export const client_frame__artd_artifact_save_to_workspace = {
+  "artifactId": "art_0123456789abcdef0123456789abcdef",
+  "clientRequestId": "c",
+  "machine": {
+    "name": "Owner",
+    "nodeId": "owner-1"
+  },
+  "overwrite": true,
+  "path": "docs/plan.md",
+  "reqId": "r",
+  "threadId": "thread-1",
+  "type": "artifact_save_to_workspace",
   "version": 1
 } satisfies ClientFrame;
 
@@ -859,6 +898,31 @@ export const client_frame__artd_artifact_set_pinned = {
   "reqId": "r",
   "type": "artifact_set_pinned",
   "version": 1
+} satisfies ClientFrame;
+
+export const client_frame__artd_artifact_set_starred = {
+  "artifactId": "art_0123456789abcdef0123456789abcdef",
+  "clientRequestId": "c",
+  "machine": {
+    "name": "Owner",
+    "nodeId": "owner-1"
+  },
+  "reqId": "r",
+  "starred": true,
+  "type": "artifact_set_starred"
+} satisfies ClientFrame;
+
+export const client_frame__artd_artifact_update = {
+  "artifactId": "art_0123456789abcdef0123456789abcdef",
+  "clientRequestId": "c",
+  "expectedVersion": 2,
+  "machine": {
+    "name": "Owner",
+    "nodeId": "owner-1"
+  },
+  "reqId": "r",
+  "text": "# Plan\n",
+  "type": "artifact_update"
 } satisfies ClientFrame;
 
 export const client_frame__bot_chat_tab = {

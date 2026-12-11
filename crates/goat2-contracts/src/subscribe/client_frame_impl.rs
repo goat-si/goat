@@ -333,6 +333,21 @@ impl ClientFrame {
             | Self::ArtifactRestore {
                 client_request_id, ..
             }
+            | Self::ArtifactDelete {
+                client_request_id, ..
+            }
+            | Self::ArtifactRename {
+                client_request_id, ..
+            }
+            | Self::ArtifactUpdate {
+                client_request_id, ..
+            }
+            | Self::ArtifactSetStarred {
+                client_request_id, ..
+            }
+            | Self::ArtifactSaveToWorkspace {
+                client_request_id, ..
+            }
             | Self::ArtifactRenderOpen {
                 client_request_id, ..
             }

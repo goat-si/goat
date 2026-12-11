@@ -707,6 +707,23 @@
         }
       ]
     },
+    "ArtifactDeletedValue": {
+      "description": "The answer to `artifact_delete`: the record as it was before it went.",
+      "properties": {
+        "artifact": {
+          "$ref": "#/$defs/ArtifactRecord"
+        },
+        "replayed": {
+          "description": "True when this answers an earlier delete with the same `clientRequestId`.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "artifact",
+        "replayed"
+      ],
+      "type": "object"
+    },
     "ArtifactDetailValue": {
       "description": "Artifact metadata and retained versions, newest first.",
       "properties": {
@@ -827,12 +844,23 @@
           "default": "local",
           "description": "Where its text came from; `local` for records written before P1-B."
         },
+        "pinnedCount": {
+          "description": "How many of the kept versions are pinned, so a list shows pins without one `artifact_get`\nper row. Omitted when none.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
         "projectId": {
           "description": "The owning project, if any.",
           "type": [
             "string",
             "null"
           ]
+        },
+        "starred": {
+          "description": "The person's bookmark on the whole artifact (`artifact_set_starred`), apart from a version's\nretention pin. Omitted when false; a host before it never sends it.",
+          "type": "boolean"
         },
         "status": {
           "$ref": "#/$defs/ArtifactStatus"
@@ -856,6 +884,16 @@
           "maximum": 9007199254740991,
           "minimum": 0,
           "type": "integer"
+        },
+        "versionCount": {
+          "description": "How many versions the store keeps now, pinned and rolling (the delete confirmation names\nit). A host before it omits it.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         }
       },
       "required": [
@@ -941,6 +979,43 @@
           "type": "boolean"
         }
       },
+      "type": "object"
+    },
+    "ArtifactSavedValue": {
+      "description": "The answer to `artifact_save_to_workspace`: where one version's text was written.",
+      "properties": {
+        "artifactId": {
+          "$ref": "#/$defs/ArtifactId"
+        },
+        "bytes": {
+          "description": "UTF-8 bytes written.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "overwritten": {
+          "description": "True when an existing file was replaced (the request said `overwrite`).",
+          "type": "boolean"
+        },
+        "path": {
+          "description": "The written file, relative to the workspace root, with `/` separators.",
+          "type": "string"
+        },
+        "version": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "artifactId",
+        "version",
+        "path",
+        "bytes",
+        "overwritten"
+      ],
       "type": "object"
     },
     "ArtifactStatus": {
@@ -2742,6 +2817,10 @@
           "$ref": "#/$defs/ClientAppearanceSettings",
           "description": "Result of `read_appearance` and `update_appearance`: this machine's appearance settings\n(`<dataDir>/settings/client.json`) as saved, agent-owned `environmentTheme` and\n`machineColor` included. Absent-only; null is invalid."
         },
+        "artifactDeleted": {
+          "$ref": "#/$defs/ArtifactDeletedValue",
+          "description": "`artifact_delete`: the record as it was."
+        },
         "artifactDetail": {
           "$ref": "#/$defs/ArtifactDetailValue"
         },
@@ -2758,6 +2837,10 @@
             }
           ],
           "description": "`artifact_render_open` (GOAT Artifacts P1-C): the frame URL and any bridge handle."
+        },
+        "artifactSaved": {
+          "$ref": "#/$defs/ArtifactSavedValue",
+          "description": "`artifact_save_to_workspace`: the written file."
         },
         "artifactText": {
           "$ref": "#/$defs/ArtifactTextValue"

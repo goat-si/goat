@@ -798,6 +798,109 @@ macro_rules! client_frame_providers_bots {
                 #[schemars(with = "ClosedMachineRef")]
                 machine: Option<crate::MachineRef>,
             },
+            /// Delete an artifact for good, every version with it (pinned ones too). `expectedVersion`
+            /// must be the latest version; a version held by a share or offline snapshot keeps the
+            /// artifact (`invalid_request`). Files saved to a workspace stay. Answer: `command_result`
+            /// with `artifactDeleted`; subscribers get `artifact_updated` with `deleted`.
+            #[serde(deserialize_with = "closed_artifact_delete")]
+            #[schemars(extend("additionalProperties" = false))]
+            ArtifactDelete {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                artifact_id: crate::ArtifactId,
+                expected_version: u32,
+                #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "closed_optional_machine_ref")]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
+            },
+            /// Rename an artifact (trimmed, 1-200 characters, no control characters). No new version.
+            /// Answer: `command_result` with `artifactDetail`.
+            #[serde(deserialize_with = "closed_artifact_rename")]
+            #[schemars(extend("additionalProperties" = false))]
+            ArtifactRename {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                artifact_id: crate::ArtifactId,
+                title: String,
+                #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "closed_optional_machine_ref")]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
+            },
+            /// Save a person's edit of the text as a new version made from `expectedVersion` (the
+            /// latest, else `version_conflict`). Answer: `command_result` with `artifactWrite`.
+            #[serde(deserialize_with = "closed_artifact_update")]
+            #[schemars(extend("additionalProperties" = false))]
+            ArtifactUpdate {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                artifact_id: crate::ArtifactId,
+                expected_version: u32,
+                text: String,
+                #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "closed_optional_machine_ref")]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
+            },
+            /// Star or unstar the whole artifact (a bookmark, apart from version pins). Answer:
+            /// `command_result` with `artifactDetail`.
+            #[serde(deserialize_with = "closed_artifact_set_starred")]
+            #[schemars(extend("additionalProperties" = false))]
+            ArtifactSetStarred {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                artifact_id: crate::ArtifactId,
+                starred: bool,
+                #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "closed_optional_machine_ref")]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
+            },
+            /// Write one version's text (none = the latest) to `path`, relative to the workspace of
+            /// `threadId`: the reverse of `artifact_promote`. A path that leaves the workspace,
+            /// passes through a link or names `.git` is refused; an existing file is replaced only
+            /// with `overwrite` (else `conflict` / `file_exists`). Local UI only. Answer:
+            /// `command_result` with `artifactSaved`.
+            #[serde(deserialize_with = "closed_artifact_save_to_workspace")]
+            #[schemars(extend("additionalProperties" = false))]
+            ArtifactSaveToWorkspace {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                artifact_id: crate::ArtifactId,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                version: Option<u32>,
+                thread_id: ThreadId,
+                path: String,
+                #[serde(default, skip_serializing_if = "crate::serde_util::is_false")]
+                #[ts(as = "Option<bool>", optional)]
+                overwrite: bool,
+                #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "closed_optional_machine_ref")]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
+            },
             /// Render one version of a durable artifact in a frame (GOAT Artifacts P1-C, capability
             /// [crate::ARTIFACTS_CAPABILITY]): the host mints `/api/artifacts/render/{token}/index.html`,
             /// served with `frame-ancestors` set to `shell`'s exact origin, and, when `capabilities` asks
