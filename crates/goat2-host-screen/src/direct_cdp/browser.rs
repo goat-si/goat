@@ -250,6 +250,7 @@ impl Browser {
 
     /// Construct a `Browser` backed by an external `CdpTransport` + `TabLifecycleAdapter`
     /// (such as the Chrome MV3 Native Messaging bridge) sharing the full `direct_cdp` ops core.
+    #[allow(dead_code)] // reason: wired by ChromeExtensionEngine in PR E4
     pub(crate) fn from_external_transport(
         transport: Arc<dyn CdpTransport>,
         lifecycle: Arc<dyn TabLifecycleAdapter>,

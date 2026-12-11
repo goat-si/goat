@@ -42,6 +42,7 @@ pub(crate) enum Controller {
 }
 
 /// Fine-grained lifecycle state shared by headless and Chrome MV3 tabs (PRD Part 6 §4.1).
+#[allow(dead_code)] // reason: external tab variants constructed by ChromeExtensionEngine in PR E4
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum TabLifecycleState {
     DetachedIdle,
@@ -127,6 +128,7 @@ impl TabEntry {
     }
 
     /// Transition into bounded COOP/process-swap `Reattaching` state without destroying the tab.
+    #[allow(dead_code)] // reason: wired by external transport event handler in PR E4
     pub(crate) fn enter_reattaching(&mut self, deadline: Instant) {
         self.surface_generation = self.surface_generation.saturating_add(1);
         self.world = None;
@@ -139,6 +141,7 @@ impl TabEntry {
     }
 
     /// Complete reattachment after a COOP/process swap and require fresh observation.
+    #[allow(dead_code)] // reason: wired by ChromeExtensionEngine in PR E4
     pub fn finish_reattaching(&mut self, new_session_id: Option<String>) {
         if let Some(sid) = new_session_id {
             self.session_id = sid;
@@ -152,6 +155,7 @@ impl TabEntry {
     }
 
     /// Yield tab control to the user (`canceled_by_user`, trusted click, Take over, drag-out).
+    #[allow(dead_code)] // reason: wired by external transport event handler in PR E4
     pub(crate) fn mark_user_in_control(&mut self, reason: impl Into<String>) {
         self.controller = Controller::Human;
         self.lifecycle_state = TabLifecycleState::UserInControl {
@@ -161,12 +165,14 @@ impl TabEntry {
     }
 
     /// Mark that user DevTools took over the tab (never compete with DevTools).
+    #[allow(dead_code)] // reason: wired by external transport event handler in PR E4
     pub(crate) fn mark_devtools_open(&mut self) {
         self.lifecycle_state = TabLifecycleState::DevtoolsOpen;
         self.changed.notify_waiters();
     }
 
     /// User handed control back: resume agent eligibility but enforce `must_look_again`.
+    #[allow(dead_code)] // reason: wired by external transport event handler in PR E4
     pub(crate) fn mark_human_resumed(&mut self) {
         self.controller = Controller::Agent;
         self.must_look_again = true;
@@ -259,6 +265,7 @@ impl TabHandle {
     }
 
     /// CDP target for a specific child frame (uses flattened child session when present).
+    #[allow(dead_code)] // reason: wired by OOPIF CDP routing in PR E4
     pub fn frame_target(&self, frame_id: &str) -> CdpTarget {
         let child_session = self
             .with_tab(|t| t.frame_sessions.get(frame_id).cloned())
@@ -304,6 +311,7 @@ impl TabHandle {
     }
 
     /// One CDP call routed to a specific child frame session (OOPIF-aware).
+    #[allow(dead_code)] // reason: wired by OOPIF CDP routing in PR E4
     pub async fn cdp_frame(
         &self,
         frame_id: &str,

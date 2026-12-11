@@ -140,7 +140,7 @@ impl DirectCdpTabPort {
     }
 
     /// Wraps an already-constructed `Browser` (for external transports such as Chrome MV3 or tests).
-    #[allow(dead_code)]
+    #[allow(dead_code)] // reason: wired by ChromeExtensionEngine in PR E4
     pub(crate) async fn from_browser(
         browser: Arc<Browser>,
         config: DirectCdpConfig,
@@ -526,7 +526,22 @@ impl DirectCdpTabPort {
             {
                 let wait_until = reattach_deadline.min(deadline);
                 if Instant::now() < wait_until {
-                    let _ = tokio::time::timeout_at(wait_until, changed.notified()).await;
+                    let notified = changed.notified();
+                    tokio::pin!(notified);
+                    notified.as_mut().enable();
+                    // Re-check after arming the waiter so a notify between lock release and await is never missed.
+                    let still_reattaching = browser
+                        .with_tab(tab_id, |t| {
+                            matches!(
+                                t.lifecycle_state,
+                                super::tab::TabLifecycleState::Reattaching { .. }
+                            )
+                        })
+                        .unwrap_or(false);
+                    if !still_reattaching {
+                        continue;
+                    }
+                    let _ = tokio::time::timeout_at(wait_until, notified).await;
                     continue;
                 }
                 return refused("unavailable");

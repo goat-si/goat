@@ -311,6 +311,7 @@ pub(crate) fn mask_password_bullets(raw: &str) -> String {
 
 /// Masks password bullet runs and protected/password node values across `Accessibility.get*AXTree`
 /// CDP payloads using fixed 8-character masking.
+#[allow(dead_code)] // reason: wired by ChromeExtensionEngine AX observation in PR E4
 pub(crate) fn redact_ax_tree_passwords(ax_tree: &mut Value) {
     let Some(nodes) = ax_tree.get_mut("nodes").and_then(Value::as_array_mut) else {
         return;

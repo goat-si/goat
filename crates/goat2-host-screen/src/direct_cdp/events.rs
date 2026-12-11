@@ -13,6 +13,7 @@ use tokio::sync::mpsc;
 use tokio::time::Instant;
 
 /// Bounded COOP/process-swap reattach window for external tabs (PRD Part 6 §4.1).
+#[allow(dead_code)] // reason: wired by ChromeExtensionEngine in PR E4
 pub(crate) const COOP_REATTACH_WINDOW: Duration = Duration::from_millis(2_000);
 
 /// How long a setup or verdict call on a paused target may take.
@@ -38,6 +39,7 @@ pub(crate) async fn run(browser: Weak<Browser>, mut events: CdpEvents) {
 }
 
 /// Event loop for external transports (`TransportEvent`) such as Chrome MV3 Native Messaging.
+#[allow(dead_code)] // reason: wired by ChromeExtensionEngine in PR E4
 pub(crate) async fn run_transport_events(
     browser: Weak<Browser>,
     mut events: mpsc::UnboundedReceiver<TransportEvent>,
@@ -59,6 +61,7 @@ pub(crate) async fn run_transport_events(
     }
 }
 
+#[allow(dead_code)] // reason: wired by ChromeExtensionEngine in PR E4
 pub(crate) fn handle_transport_event(browser: &Arc<Browser>, event: TransportEvent) {
     match event {
         TransportEvent::Cdp {
