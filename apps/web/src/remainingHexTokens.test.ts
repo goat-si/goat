@@ -1,6 +1,6 @@
 // W7-3c remaining raw hex CSS tokenization regression guard:
 // Verifies the remaining non-swatch UI files (`agents/AgentAvatar.tsx`, `agents/AgentDetail.tsx`,
-// `v1/seam/components/RightPanelTab.tsx`, `v1/seam/goat2/face/BotFaceV1.tsx`, `v1/seam/v1-entry.css`)
+// `components/RightPanelTab.tsx`, `face/BotFaceV1.tsx`, `lift-entry.css`)
 // use semantic `:root` / `html.dark` tokens in `app.css` with zero raw non-fallback hex literals.
 import fs from "node:fs";
 import path from "node:path";
@@ -47,16 +47,16 @@ describe("remaining raw hex CSS tokenization (W7-3c)", () => {
       // The detail header's needs-you dot is AgentRowStatus's NeedsYouDot (AgentAvatar.tsx, checked above) since
       // goat2_ts_agents_panel_render; the file keeps the zero-raw-hex rule.
       { path: "agents/AgentDetail.tsx", tokens: [] },
-      { path: "v1/seam/components/RightPanelTab.tsx", tokens: ["var(--goat2-accent-blue, #0169CC)"] },
+      { path: "components/RightPanelTab.tsx", tokens: ["var(--goat2-accent-blue, #0169CC)"] },
       {
-        path: "v1/seam/goat2/face/BotFaceV1.tsx",
+        path: "face/BotFaceV1.tsx",
         tokens: [
           "var(--goat2-bot-face-eyes, #FFFFFF)",
           "var(--goat2-accent-blue, #0169CC)",
           "var(--goat2-surface, #FFFFFF)",
         ],
       },
-      { path: "v1/seam/v1-entry.css", tokens: ["var(--goat2-sidebar-muted, #1C1C1C)"] },
+      { path: "lift-entry.css", tokens: ["var(--goat2-sidebar-muted, #1C1C1C)"] },
     ] as const;
 
     for (const { path: filePath, tokens } of files) {

@@ -10,7 +10,7 @@ included, is drawn and moved by GOAT 1's face engine, lifted verbatim from goat-
 - `packages/client-runtime/src/goatBot/faceMotion.ts`: the eye keyframes and the rule that one face per page moves.
 - `apps/web/src/components/goatBot/GoatBotFace.tsx`: a head layer that never moves and an eyes layer that does.
 
-The lifted files live under `apps/web/src/v1/`; GOAT 2's wiring is `apps/web/src/v1/seam/goat2/face/` (see
+The lifted files live in `apps/web/src/` (the `lifted` list of `apps/web/v1-lift-manifest.json`); GOAT 2's wiring is `apps/web/src/face/` (see
 docs/PROVENANCE.md). The live reference built with exactly this engine is the PRD's motion page (goat2-design
 `motion/index.html`). `docs/motion/playground.html` shows the earlier engine and is kept only as history.
 

@@ -1,6 +1,6 @@
 // Settings › Appearance (Wave 6-W3, Part 6): theme mode (System / Light / Dark), contrast, diff colors,
 // reading width, font sizes, and reduced motion inside the [data-v1] boundary.
-import { AppearanceSettingsScreen, V1Boundary } from "@v1/surfaces";
+import { AppearanceSettingsScreen, V1Boundary } from "../surfaces.ts";
 import { SETTINGS_APPEARANCE_PATH } from "./SettingsMode.tsx";
 import { useSettingsV1Location } from "./useSettingsV1Location.ts";
 

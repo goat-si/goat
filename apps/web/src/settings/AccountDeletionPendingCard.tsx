@@ -1,6 +1,6 @@
 // Honest pending-deletion recovery card when Pen persists `delete_intent.json` after a partial failure.
 import type { CSSProperties } from "react";
-import { RefreshCwIcon, TriangleAlertIcon } from "@v1/solar";
+import { RefreshCwIcon, TriangleAlertIcon } from "../solarEntry.ts";
 import type { DeleteAccountStep } from "../auth/cloudAccountManage.ts";
 import { useWebT } from "../i18n/index.ts";
 import { INK, MUTED, text } from "../providers/ui.tsx";

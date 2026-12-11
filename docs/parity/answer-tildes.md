@@ -11,10 +11,10 @@ through. Only user messages turn it off (`CHAT_USER_MARKDOWN_REMARK_PLUGINS`, `:
 **GOAT 2.** Both assistant lists end with `[remarkGfm, { singleTilde: false }]`, which reconfigures their `remark-gfm`
 entry the same way v1's user list does. `~~double~~` still strikes; a single `~` is text.
 
-**Where.** `apps/web/src/v1/seam/packages/shared/src/markdownPipeline.ts` re-exports the byte-identical lifted pipeline
+**Where.** `apps/web/src/runtime-overrides/shared/markdownPipeline.ts` re-exports the byte-identical lifted pipeline
 and replaces the two lists (and, for line breaks, `shouldPreserveAssistantLineBreaks`, see
-[answer-line-breaks.md](answer-line-breaks.md)); `apps/web/src/v1/seam/npm-aliases.json` points
-`@goat/shared/markdownPipeline` at it. Find excerpts (`threadFindText.ts`, relative import) keep v1's lists.
+[answer-line-breaks.md](answer-line-breaks.md)); the lifted files import it by path
+(`~/runtime-overrides/shared/markdownPipeline.ts`) where GOAT 1 imports `@goat/shared/markdownPipeline`. Find excerpts (`threadFindText.ts`, relative import) keep v1's lists.
 
 **Checked by** `apps/web/e2e/boards-thread-new.spec.ts` "an answer's single tildes stay literal": `1만~2만 줄, 3~4일` has no
 `<del>`, `~~gone~~` is one `<del>`, in the thread view and the bot chat.

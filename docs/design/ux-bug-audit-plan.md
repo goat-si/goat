@@ -5,8 +5,8 @@ Revision 2 (after terra plan review round 1, FAIL on four P1s; each addressed be
 
 ## Goal
 
-Find UX bugs a person sees in GOAT 2's web and desktop renderer (`apps/web`, the v1 seam under
-`apps/web/src/v1/seam/goat2`, the `apps/desktop` renderer), record them in a severity-ordered ledger, and land
+Find UX bugs a person sees in GOAT 2's web and desktop renderer (`apps/web` with its v1 seam
+files, the `apps/desktop` renderer), record them in a severity-ordered ledger, and land
 small UI-only fixes for the ones with a clear fix. Product decisions and non-UI causes stay ledger entries for the
 coordinator. Out of scope: the Windows console work (lane W) and macOS TCC work (lane M).
 

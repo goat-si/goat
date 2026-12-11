@@ -18,7 +18,7 @@ import { PINNED_COLUMNS, pinnedTiles, rosterRows } from "./pinnedBots.ts";
 import { useBotSidebarCopy, type BotSidebarCopy } from "./sidebarCopy.ts";
 import "./botHome.css";
 import "./botSidebarHeader.css";
-import { HintTooltip } from "@v1/hint-tooltip";
+import { HintTooltip } from "../HintTooltip.tsx";
 
 const DRAG_TYPE = "text/x-goat2-bot";
 /** About three rows of 44 px tiles with their names and gaps. */

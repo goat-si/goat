@@ -3,7 +3,7 @@ import type { CSSProperties } from "react";
 import "../auth/recessedOnboarding.css";
 import { GoatEmblem } from "../auth/CloudAuthGate.tsx";
 import { useWebT } from "../i18n/index.ts";
-import { ExternalLinkIcon } from "@v1/solar";
+import { ExternalLinkIcon } from "../solarEntry.ts";
 import { buildNativeAppDeepLink, enterMobileLiteMode } from "./hostedRuntime.ts";
 
 const FONT = '"SF Pro", system-ui, sans-serif';

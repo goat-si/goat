@@ -51,14 +51,14 @@ test("hard-coded UI text is found in JSX text, visible attributes, rendered lite
 
 test("the gate covers GOAT 2 UI code and skips lifted GOAT 1 files, bots, catalogs and tests", () => {
   assert.equal(isHardcodedUiScope("apps/web/src/threads/ThreadMode.tsx"), true);
-  assert.equal(isHardcodedUiScope("apps/web/src/v1/seam/goat2/usage/TokensCostView.tsx"), true);
+  assert.equal(isHardcodedUiScope("apps/web/src/usage/TokensCostView.tsx"), true);
   assert.equal(isHardcodedUiScope("packages/provider-icons/src/ProviderChip.tsx"), true);
-  assert.equal(isHardcodedUiScope("apps/web/src/v1/components/ChatView.tsx"), false);
+  assert.equal(isHardcodedUiScope("apps/web/src/components/chat/MessagesTimeline.tsx"), false);
   // The seam modules CommandPalette.tsx and MessagesTimeline.logic.ts (adapted GOAT 1 lifts) were split into
   // (LIFT_SPLIT_FOLDERS).
-  assert.equal(isHardcodedUiScope("apps/web/src/v1/seam/goat2/palette/command-palette/OpenCommandPaletteDialog.tsx"), false);
-  assert.equal(isHardcodedUiScope("apps/web/src/v1/seam/goat2/timeline/messages-timeline/deriveRows.ts"), false);
-  assert.equal(isHardcodedUiScope("apps/web/src/v1/seam/goat2/palette/V1CommandPalette.tsx"), true);
+  assert.equal(isHardcodedUiScope("apps/web/src/palette/command-palette/OpenCommandPaletteDialog.tsx"), false);
+  assert.equal(isHardcodedUiScope("apps/web/src/timeline/messages-timeline/deriveRows.ts"), false);
+  assert.equal(isHardcodedUiScope("apps/web/src/palette/V1CommandPalette.tsx"), true);
   assert.equal(isHardcodedUiScope("apps/web/src/bot-home/BotHome.tsx"), false);
   assert.equal(isHardcodedUiScope("apps/web/src/i18n/index.ts"), false);
   assert.equal(isHardcodedUiScope("apps/web/src/threads/ThreadMode.test.tsx"), false);

@@ -13,8 +13,8 @@ returns true only for a `★ Insight` block. Any other answer is parsed without 
 paragraph becomes a line break; a blank line still starts a paragraph; code blocks, tables and lists are unchanged
 (`remark-breaks` only rewrites soft breaks in phrasing content). The thread timeline and the bot chat both follow it.
 
-**Where.** `apps/web/src/v1/seam/packages/shared/src/markdownPipeline.ts` re-exports the byte-identical lifted pipeline
-and replaces that one function; `apps/web/src/v1/seam/npm-aliases.json` points `@goat/shared/markdownPipeline` at it.
+**Where.** `apps/web/src/runtime-overrides/shared/markdownPipeline.ts` re-exports the byte-identical lifted pipeline
+and replaces that one function; the lifted files import it by path (`~/runtime-overrides/shared/markdownPipeline.ts`) where GOAT 1 imports `@goat/shared/markdownPipeline`.
 Recorded in `docs/PROVENANCE.md` (bridge table). Find excerpts (`threadFindText.ts`, relative import) keep v1's rule.
 
 **Checked by** `apps/web/e2e/boards-thread-new.spec.ts` "an answer's single newlines render as line breaks": twelve lines render

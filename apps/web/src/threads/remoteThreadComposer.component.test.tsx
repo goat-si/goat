@@ -5,7 +5,7 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { resetNewThreadWorkspace } from "@v1/surfaces";
+import { resetNewThreadWorkspace } from "../surfaces.ts";
 
 vi.mock("@legendapp/list/react", () => ({
   LegendList: (props: { data: readonly unknown[]; renderItem: (info: { item: unknown; index: number }) => React.ReactNode }) => (
@@ -13,7 +13,7 @@ vi.mock("@legendapp/list/react", () => ({
   ),
 }));
 const toastAdd = vi.hoisted(() => vi.fn(() => "toast-1"));
-vi.mock("../v1/components/ui/toast.tsx", async (importOriginal) => {
+vi.mock("../components/ui/toast.tsx", async (importOriginal) => {
   const actual = await importOriginal<Record<string, unknown> & { toastManager: object }>();
   return { ...actual, toastManager: { ...actual.toastManager, add: toastAdd } };
 });

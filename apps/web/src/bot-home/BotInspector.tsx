@@ -37,7 +37,7 @@ import { ResetBotMemoryDialog } from "../settings/bot/ResetBotMemoryDialog.tsx";
 import { useBotSidebarCopy, type BotSidebarCopy } from "./sidebarCopy.ts";
 import { taskListState } from "./taskListState.ts";
 import "./botHome.css";
-import { HintTooltip } from "@v1/hint-tooltip";
+import { HintTooltip } from "../HintTooltip.tsx";
 
 export type InspectorTab = "activity" | "library" | "settings";
 

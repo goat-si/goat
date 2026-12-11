@@ -8,7 +8,7 @@ import {
   useThreadSidebarWidth,
   V1Boundary,
   V1PullRequestsScreen,
-} from "@v1/surfaces";
+} from "../surfaces.ts";
 import * as P from "../paper/parts.tsx";
 import { RAIL_WIDTH, TITLEBAR_INSET_LEFT } from "../shell/TopBar.tsx";
 import { canGoBackInUiHistory } from "../ui-state/history.ts";

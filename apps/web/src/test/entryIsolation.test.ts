@@ -9,13 +9,13 @@ import { describe, expect, it } from "vitest";
 import { ENTRY_FORBIDDEN_MODULES } from "../../entryIsolation.ts";
 
 const src = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const ALIASES: Record<string, string> = { "@v1/surfaces": join(src, "v1/seam/goat2/surfaces.ts") };
 
 // Static value imports and re-exports; "import type" / "export type" lines carry no runtime edge.
 const STATIC_IMPORT = /^\s*(?:import|export)\s+(?!type\s)(?:[^"';]*?\sfrom\s+)?["']([^"']+)["']/gm;
 
 function resolveSpecifier(from: string, spec: string): string | null {
-  const base = ALIASES[spec] ?? (spec.startsWith(".") ? resolve(dirname(from), spec) : null);
+  // "~/x" is apps/web/src/x for every importer (vite-resolve.ts webAlias).
+  const base = spec.startsWith("~/") ? join(src, spec.slice(2)) : spec.startsWith(".") ? resolve(dirname(from), spec) : null;
   if (!base) return null;
   for (const candidate of [base, base + ".ts", base + ".tsx", join(base, "index.ts"), join(base, "index.tsx")]) {
     if (/\.(ts|tsx)$/.test(candidate) && existsSync(candidate)) return candidate;
@@ -52,8 +52,8 @@ describe("web entry chunk isolation", () => {
   it("walks the real graph (sanity: the composer and HostClient are in the entry)", () => {
     const files = [...graph.keys()].map((file) => file.slice(src.length + 1));
     expect(files).toContain("host/client/hostClient.ts");
-    expect(files).toContain("v1/seam/goat2/composer/V1ThreadComposer.tsx");
-    expect(files).toContain("v1/seam/goat2/rightPanel/rightPanelControls.ts");
+    expect(files).toContain("composer/V1ThreadComposer.tsx");
+    expect(files).toContain("rightPanel/rightPanelControls.ts");
     expect(graph.size).toBeGreaterThan(1000);
   });
 

@@ -51,10 +51,10 @@ test("runtime locales and referenced keys are read from source", () => {
   ].join("\n");
   const file = "apps/web/src/settings/Page.tsx";
   assert.deepEqual(referencedKeys(file, source), ["nav.inbox", "settings.nav.searchPlaceholder", "settings.section.general"]);
-  const seam = 'import { useWebT } from "../../../../i18n";\nconst a = t("nav.inbox");';
-  assert.deepEqual(referencedKeys("apps/web/src/v1/seam/goat2/preview/Card.tsx", seam), ["nav.inbox"]);
-  // v1's own runtime (src/v1/i18n) and the seam's V1I18n are other catalogs.
-  assert.deepEqual(referencedKeys("apps/web/src/v1/seam/goat2/X.tsx", 'import { V1I18n } from "./i18n";\nt("nav.inbox");'), []);
+  const seam = 'import { useWebT } from "../i18n/index.ts";\nconst a = t("nav.inbox");';
+  assert.deepEqual(referencedKeys("apps/web/src/preview/Card.tsx", seam), ["nav.inbox"]);
+  // v1's own runtime (src/i18n/initializeI18n.ts) and the seam's V1I18n (src/i18n.tsx) are other catalogs.
+  assert.deepEqual(referencedKeys("apps/web/src/X.tsx", 'import { V1I18n } from "./i18n";\nt("nav.inbox");'), []);
   assert.deepEqual(referencedKeys(file, 'const a = webT("nav.inbox");'), []);
   // Single-quoted imports and keys (apps/web/src/agents/AgentDetail.tsx style) and backtick keys count too.
   const single = "import { webT } from '../i18n/index.ts';\nconst a = webT('agents.detail.title');\nconst b = t(`nav.inbox`);\nconst c = t(`nav.${x}`);";

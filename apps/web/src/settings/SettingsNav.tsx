@@ -2,8 +2,8 @@
 // Uses unified 1.75px monochrome SVG glyphs and the single Settings search registry (no vertical scroll on 13" screens).
 import { useEffect, useRef, useState, type ComponentType, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { useLatestRef } from "../lib/useLatest.ts";
-import { scrollToSettingsTarget, setV1Location } from "@v1/surfaces";
-import { XIcon } from "@v1/solar";
+import { scrollToSettingsTarget, setV1Location } from "../surfaces.ts";
+import { XIcon } from "../solarEntry.ts";
 import { FAINT, INK, MUTED, text } from "../providers/ui.tsx";
 import {
   SETTINGS_ACCOUNT_PATH,

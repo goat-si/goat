@@ -1,6 +1,6 @@
 // W4-1 history search on the phone: the find bar's Search history asks the host's chat history index
 // (search_threads with a scope, crates/goat2-host-ws/src/search) for This thread, its subtree or everything.
-// The request mirrors the web dialog (apps/web/src/v1/seam/goat2/historySearch/historySearch.ts). The session's
+// The request mirrors the web dialog (apps/web/src/historySearch/historySearch.ts). The session's
 // goat2.history.search method is in @goat2/client-runtime (goat2/historySearchMethods.ts).
 import type { ThreadSearchHit, ThreadSearchScope } from "@goat2/contracts-rs";
 import { decodeRemoteMachineThreadId } from "../threadIdentity.ts";

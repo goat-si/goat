@@ -460,7 +460,7 @@ GitHub’s repository review-comment endpoint returned 0 inline review comments 
 
 #### Carried files
 
-This is a conservative file-level inventory, not a claim that every line in each file was authored by renningg. For each file touched by a credited commit, the file at that commit was compared by Git blob ID with GOAT 2 at `6d1f0c33aa6eac5fb3d67c4d9b4eb0d1d72cb6d3` and the mobile import `c8e1ace35560922d3c40a32fd9668f2e47dbc1fb`. `identical` means the current GOAT 2 blob matches the credited commit; `adapted` means the import blob matched that commit but the current blob differs. Same paths and the known `packages/v1/` and `apps/web/src/v1/` lift mappings were checked; the `packages/v1/<pkg>/` files now live at `packages/<pkg>/` and are listed at those paths. Other lifts and later changes are not exhaustively identified. Commit IDs indicate matching source versions.
+This is a conservative file-level inventory, not a claim that every line in each file was authored by renningg. For each file touched by a credited commit, the file at that commit was compared by Git blob ID with GOAT 2 at `6d1f0c33aa6eac5fb3d67c4d9b4eb0d1d72cb6d3` and the mobile import `c8e1ace35560922d3c40a32fd9668f2e47dbc1fb`. `identical` means the current GOAT 2 blob matches the credited commit; `adapted` means the import blob matched that commit but the current blob differs. Same paths and the known `packages/v1/` and web lift-folder mappings were checked (the web lift folder was flattened back into `apps/web/src/` by Stage 3 PR-6); the `packages/v1/<pkg>/` files now live at `packages/<pkg>/` and are listed at those paths. Other lifts and later changes are not exhaustively identified. Commit IDs indicate matching source versions.
 
 - `apps/mobile/src/features/goat-bot/MobileBotWork.approvals.test.tsx` — **identical**; `30ac78a71e5`
 - `apps/mobile/src/features/goat-bot/MobileBotWork.tsx` — **adapted**; `30ac78a71e5`
@@ -497,43 +497,43 @@ This is a conservative file-level inventory, not a claim that every line in each
 - `apps/mobile/src/state/thread-outbox-storage.ts` — **identical**; `8a9a686e410`
 - `apps/mobile/src/state/thread-outbox.ts` — **adapted**; `8a9a686e410`
 - `apps/mobile/src/testing/memoryNativeHarness.tsx` — **adapted**; `146de729e73`
-- `apps/web/src/v1/components/AddProjectSourceSetupBadge.tsx` — **identical** (GOAT 1: `apps/web/src/components/AddProjectSourceSetupBadge.tsx`); `64ebfa9b5db`
-- `apps/web/src/v1/components/CommandPalette.logic.ts` — **identical** (GOAT 1: `apps/web/src/components/CommandPalette.logic.ts`); `64ebfa9b5db`
-- `apps/web/src/v1/components/CommandPaletteContent.tsx` — **identical** (GOAT 1: `apps/web/src/components/CommandPaletteContent.tsx`); `64ebfa9b5db`
-- `apps/web/src/v1/components/CommandPaletteFooter.tsx` — **identical** (GOAT 1: `apps/web/src/components/CommandPaletteFooter.tsx`); `64ebfa9b5db`
-- `apps/web/src/v1/components/CustomSnoozeDialog.tsx` — **identical** (GOAT 1: `apps/web/src/components/CustomSnoozeDialog.tsx`); `ca602d889d3`
-- `apps/web/src/v1/components/chat/DraftHeroHeadline.tsx` — **identical** (GOAT 1: `apps/web/src/components/chat/DraftHeroHeadline.tsx`); `f120e73939d`
-- `apps/web/src/v1/components/chat/DraftHeroProjectHeading.tsx` — **identical** (GOAT 1: `apps/web/src/components/chat/DraftHeroProjectHeading.tsx`); `f120e73939d`
-- `apps/web/src/v1/components/chat/TurnFoldLabel.tsx` — **identical** (GOAT 1: `apps/web/src/components/chat/TurnFoldLabel.tsx`); `10d87e7de72`
-- `apps/web/src/v1/components/commandPaletteFindItems.tsx` — **identical** (GOAT 1: `apps/web/src/components/commandPaletteFindItems.tsx`); `9d3b11168d1`
-- `apps/web/src/v1/components/files/pdf/PdfToolbar.tsx` — **identical** (GOAT 1: `apps/web/src/components/files/pdf/PdfToolbar.tsx`); `10d87e7de72`
-- `apps/web/src/v1/components/fleet/fleetTelemetry.ts` — **identical** (GOAT 1: `apps/web/src/components/fleet/fleetTelemetry.ts`); `43617bf1bae`
-- `apps/web/src/v1/components/preview/PreviewAddressBar.tsx` — **identical** (GOAT 1: `apps/web/src/components/preview/PreviewAddressBar.tsx`); `9d3b11168d1`
-- `apps/web/src/v1/components/preview/previewAddressError.ts` — **identical** (GOAT 1: `apps/web/src/components/preview/previewAddressError.ts`); `9d3b11168d1`
-- `apps/web/src/v1/components/settings/AddProviderInstanceDialog.tsx` — **identical** (GOAT 1: `apps/web/src/components/settings/AddProviderInstanceDialog.tsx`); `0c650cb43ac`
-- `apps/web/src/v1/components/settings/DiskUsageSettings.logic.ts` — **identical** (GOAT 1: `apps/web/src/components/settings/DiskUsageSettings.logic.ts`); `c97aa3533dd`
-- `apps/web/src/v1/components/settings/FontFamilyPicker.tsx` — **identical** (GOAT 1: `apps/web/src/components/settings/FontFamilyPicker.tsx`); `0c650cb43ac`
-- `apps/web/src/v1/components/settings/NotificationSettings.tsx` — **identical** (GOAT 1: `apps/web/src/components/settings/NotificationSettings.tsx`); `a77beba59b8`
-- `apps/web/src/v1/components/settings/ProviderAccentColorPicker.tsx` — **identical** (GOAT 1: `apps/web/src/components/settings/ProviderAccentColorPicker.tsx`); `0c650cb43ac`
-- `apps/web/src/v1/components/settings/ProviderAuthEmail.tsx` — **identical** (GOAT 1: `apps/web/src/components/settings/ProviderAuthEmail.tsx`); `0c650cb43ac`
-- `apps/web/src/v1/components/settings/ProviderAuthenticationSection.tsx` — **identical** (GOAT 1: `apps/web/src/components/settings/ProviderAuthenticationSection.tsx`); `0c650cb43ac`
-- `apps/web/src/v1/components/settings/ProviderInstanceCard.tsx` — **identical** (GOAT 1: `apps/web/src/components/settings/ProviderInstanceCard.tsx`); `0c650cb43ac`
-- `apps/web/src/v1/components/settings/ProviderSettingsForm.tsx` — **identical** (GOAT 1: `apps/web/src/components/settings/ProviderSettingsForm.tsx`); `0c650cb43ac`
-- `apps/web/src/v1/components/settings/ProviderSettingsPanel.logic.ts` — **identical** (GOAT 1: `apps/web/src/components/settings/ProviderSettingsPanel.logic.ts`); `0c650cb43ac`
-- `apps/web/src/v1/components/settings/ProviderSettingsPanel.tsx` — **identical** (GOAT 1: `apps/web/src/components/settings/ProviderSettingsPanel.tsx`); `0c650cb43ac`
-- `apps/web/src/v1/components/settings/ProviderSetupSection.tsx` — **identical** (GOAT 1: `apps/web/src/components/settings/ProviderSetupSection.tsx`); `0c650cb43ac`
-- `apps/web/src/v1/components/settings/SettingsPanels.logic.ts` — **identical** (GOAT 1: `apps/web/src/components/settings/SettingsPanels.logic.ts`); `a77beba59b8`
-- `apps/web/src/v1/components/settings/ToolCallVisibilityRow.tsx` — **identical** (GOAT 1: `apps/web/src/components/settings/ToolCallVisibilityRow.tsx`); `c97aa3533dd`
-- `apps/web/src/v1/components/settings/WorktreeCleanupPreviewPanel.tsx` — **identical** (GOAT 1: `apps/web/src/components/settings/WorktreeCleanupPreviewPanel.tsx`); `c97aa3533dd`
-- `apps/web/src/v1/components/settings/WorktreeRetentionRows.tsx` — **identical** (GOAT 1: `apps/web/src/components/settings/WorktreeRetentionRows.tsx`); `c97aa3533dd`
-- `apps/web/src/v1/components/settings/providerStatus.ts` — **identical** (GOAT 1: `apps/web/src/components/settings/providerStatus.ts`); `0c650cb43ac`
-- `apps/web/src/v1/components/settings/useKeybindingDisplayLabel.ts` — **identical** (GOAT 1: `apps/web/src/components/settings/useKeybindingDisplayLabel.ts`); `c97aa3533dd`
-- `apps/web/src/v1/components/ui/color-picker.tsx` — **identical** (GOAT 1: `apps/web/src/components/ui/color-picker.tsx`); `0c650cb43ac`
-- `apps/web/src/v1/components/ui/dialog.tsx` — **identical** (GOAT 1: `apps/web/src/components/ui/dialog.tsx`); `f62c7710d7d`
-- `apps/web/src/v1/composerPlaceholder.ts` — **identical** (GOAT 1: `apps/web/src/composerPlaceholder.ts`); `a77beba59b8`
-- `apps/web/src/v1/hooks/useRelativeTimeState.ts` — **identical** (GOAT 1: `apps/web/src/hooks/useRelativeTimeState.ts`); `c97aa3533dd`
-- `apps/web/src/v1/projectIconColors.ts` — **identical** (GOAT 1: `apps/web/src/projectIconColors.ts`); `08d7337b764`
-- `apps/web/src/v1/threadNotifications.ts` — **identical** (GOAT 1: `apps/web/src/threadNotifications.ts`); `a77beba59b8`
+- `apps/web/src/components/AddProjectSourceSetupBadge.tsx` — **identical** (GOAT 1: `apps/web/src/components/AddProjectSourceSetupBadge.tsx`); `64ebfa9b5db`
+- `apps/web/src/components/CommandPalette.logic.ts` — **identical** (GOAT 1: `apps/web/src/components/CommandPalette.logic.ts`); `64ebfa9b5db`
+- `apps/web/src/components/CommandPaletteContent.tsx` — **identical** (GOAT 1: `apps/web/src/components/CommandPaletteContent.tsx`); `64ebfa9b5db`
+- `apps/web/src/components/CommandPaletteFooter.tsx` — **identical** (GOAT 1: `apps/web/src/components/CommandPaletteFooter.tsx`); `64ebfa9b5db`
+- `apps/web/src/components/CustomSnoozeDialog.tsx` — **identical** (GOAT 1: `apps/web/src/components/CustomSnoozeDialog.tsx`); `ca602d889d3`
+- `apps/web/src/components/chat/DraftHeroHeadline.tsx` — **identical** (GOAT 1: `apps/web/src/components/chat/DraftHeroHeadline.tsx`); `f120e73939d`
+- `apps/web/src/components/chat/DraftHeroProjectHeading.tsx` — **identical** (GOAT 1: `apps/web/src/components/chat/DraftHeroProjectHeading.tsx`); `f120e73939d`
+- `apps/web/src/components/chat/TurnFoldLabel.tsx` — **identical** (GOAT 1: `apps/web/src/components/chat/TurnFoldLabel.tsx`); `10d87e7de72`
+- `apps/web/src/components/commandPaletteFindItems.tsx` — **identical** (GOAT 1: `apps/web/src/components/commandPaletteFindItems.tsx`); `9d3b11168d1`
+- `apps/web/src/components/files/pdf/PdfToolbar.tsx` — **identical** (GOAT 1: `apps/web/src/components/files/pdf/PdfToolbar.tsx`); `10d87e7de72`
+- `apps/web/src/components/fleet/fleetTelemetry.ts` — **identical** (GOAT 1: `apps/web/src/components/fleet/fleetTelemetry.ts`); `43617bf1bae`
+- `apps/web/src/components/preview/PreviewAddressBar.tsx` — **identical** (GOAT 1: `apps/web/src/components/preview/PreviewAddressBar.tsx`); `9d3b11168d1`
+- `apps/web/src/components/preview/previewAddressError.ts` — **identical** (GOAT 1: `apps/web/src/components/preview/previewAddressError.ts`); `9d3b11168d1`
+- `apps/web/src/components/settings/AddProviderInstanceDialog.tsx` — **identical** (GOAT 1: `apps/web/src/components/settings/AddProviderInstanceDialog.tsx`); `0c650cb43ac`
+- `apps/web/src/components/settings/DiskUsageSettings.logic.ts` — **identical** (GOAT 1: `apps/web/src/components/settings/DiskUsageSettings.logic.ts`); `c97aa3533dd`
+- `apps/web/src/components/settings/FontFamilyPicker.tsx` — **identical** (GOAT 1: `apps/web/src/components/settings/FontFamilyPicker.tsx`); `0c650cb43ac`
+- `apps/web/src/components/settings/NotificationSettings.tsx` — **identical** (GOAT 1: `apps/web/src/components/settings/NotificationSettings.tsx`); `a77beba59b8`
+- `apps/web/src/components/settings/ProviderAccentColorPicker.tsx` — **identical** (GOAT 1: `apps/web/src/components/settings/ProviderAccentColorPicker.tsx`); `0c650cb43ac`
+- `apps/web/src/components/settings/ProviderAuthEmail.tsx` — **identical** (GOAT 1: `apps/web/src/components/settings/ProviderAuthEmail.tsx`); `0c650cb43ac`
+- `apps/web/src/components/settings/ProviderAuthenticationSection.tsx` — **identical** (GOAT 1: `apps/web/src/components/settings/ProviderAuthenticationSection.tsx`); `0c650cb43ac`
+- `apps/web/src/components/settings/ProviderInstanceCard.tsx` — **identical** (GOAT 1: `apps/web/src/components/settings/ProviderInstanceCard.tsx`); `0c650cb43ac`
+- `apps/web/src/components/settings/ProviderSettingsForm.tsx` — **identical** (GOAT 1: `apps/web/src/components/settings/ProviderSettingsForm.tsx`); `0c650cb43ac`
+- `apps/web/src/components/settings/ProviderSettingsPanel.logic.ts` — **identical** (GOAT 1: `apps/web/src/components/settings/ProviderSettingsPanel.logic.ts`); `0c650cb43ac`
+- `apps/web/src/components/settings/ProviderSettingsPanel.tsx` — **identical** (GOAT 1: `apps/web/src/components/settings/ProviderSettingsPanel.tsx`); `0c650cb43ac`
+- `apps/web/src/components/settings/ProviderSetupSection.tsx` — **identical** (GOAT 1: `apps/web/src/components/settings/ProviderSetupSection.tsx`); `0c650cb43ac`
+- `apps/web/src/components/settings/SettingsPanels.logic.ts` — **identical** (GOAT 1: `apps/web/src/components/settings/SettingsPanels.logic.ts`); `a77beba59b8`
+- `apps/web/src/components/settings/ToolCallVisibilityRow.tsx` — **identical** (GOAT 1: `apps/web/src/components/settings/ToolCallVisibilityRow.tsx`); `c97aa3533dd`
+- `apps/web/src/components/settings/WorktreeCleanupPreviewPanel.tsx` — **identical** (GOAT 1: `apps/web/src/components/settings/WorktreeCleanupPreviewPanel.tsx`); `c97aa3533dd`
+- `apps/web/src/components/settings/WorktreeRetentionRows.tsx` — **identical** (GOAT 1: `apps/web/src/components/settings/WorktreeRetentionRows.tsx`); `c97aa3533dd`
+- `apps/web/src/components/settings/providerStatus.ts` — **identical** (GOAT 1: `apps/web/src/components/settings/providerStatus.ts`); `0c650cb43ac`
+- `apps/web/src/components/settings/useKeybindingDisplayLabel.ts` — **identical** (GOAT 1: `apps/web/src/components/settings/useKeybindingDisplayLabel.ts`); `c97aa3533dd`
+- `apps/web/src/components/ui/color-picker.tsx` — **identical** (GOAT 1: `apps/web/src/components/ui/color-picker.tsx`); `0c650cb43ac`
+- `apps/web/src/components/ui/dialog.tsx` — **identical** (GOAT 1: `apps/web/src/components/ui/dialog.tsx`); `f62c7710d7d`
+- `apps/web/src/composerPlaceholder.ts` — **identical** (GOAT 1: `apps/web/src/composerPlaceholder.ts`); `a77beba59b8`
+- `apps/web/src/hooks/useRelativeTimeState.ts` — **identical** (GOAT 1: `apps/web/src/hooks/useRelativeTimeState.ts`); `c97aa3533dd`
+- `apps/web/src/projectIconColors.ts` — **identical** (GOAT 1: `apps/web/src/projectIconColors.ts`); `08d7337b764`
+- `apps/web/src/threadNotifications.ts` — **identical** (GOAT 1: `apps/web/src/threadNotifications.ts`); `a77beba59b8`
 - `packages/client-runtime/src/goatBot/botWork.test.ts` — **identical** (GOAT 1: `packages/client-runtime/src/goatBot/botWork.test.ts`); `30ac78a71e5`
 - `packages/client-runtime/src/goatBot/botWork.ts` — **identical** (GOAT 1: `packages/client-runtime/src/goatBot/botWork.ts`); `30ac78a71e5`
 - `packages/client-runtime/src/goatBot/diagnosticMessages.ts` — **identical** (GOAT 1: `packages/client-runtime/src/goatBot/diagnosticMessages.ts`); `0c650cb43ac`
@@ -593,7 +593,7 @@ This is a conservative file-level inventory, not a claim that every line in each
 - `packages/contracts/src/threadResultEvidence.ts` — **identical** (GOAT 1: `packages/contracts/src/threadResultEvidence.ts`); `30ac78a71e5`
 - `packages/contracts/src/turnMemory.ts` — **identical** (GOAT 1: `packages/contracts/src/turnMemory.ts`); `00a61b614bf`
 - `packages/goat2-client/src/provider-meta/localPresets.ts` — **identical** (GOAT 1: `packages/provider-acp-registry/src/localPresets.ts`); `40ec5f4a05c`
-- `apps/web/src/v1/seam/packages/provider-acp-registry/src/settings.ts` — **adapted** (GOAT 1: `packages/provider-acp-registry/src/settings.ts`); `6a8faf07396`
+- `apps/web/src/runtime-overrides/provider-acp-registry/settings.ts` — **adapted** (GOAT 1: `packages/provider-acp-registry/src/settings.ts`); `6a8faf07396`
 - `packages/shared/src/quotaAccountName.ts` — **identical** (GOAT 1: `packages/shared/src/quotaAccountName.ts`); `43617bf1bae`
 
 #### Pull requests opened by renningg on goat-si/goat

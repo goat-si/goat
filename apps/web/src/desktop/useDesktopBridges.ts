@@ -220,7 +220,7 @@ export interface OpenFileInThreadRequest {
 type OpenFileInThreadHandler = (request: OpenFileInThreadRequest) => void;
 let openFileInThreadHandler: OpenFileInThreadHandler | null = null;
 
-/** Registers the right-panel Files opener (installed by the v1 Files surface seam without coupling App.tsx to src/v1). */
+/** Registers the right-panel Files opener (installed by the v1 Files surface seam without coupling App.tsx to the lifted Files surface). */
 export function registerOpenFileInThreadHandler(handler: OpenFileInThreadHandler): () => void {
   openFileInThreadHandler = handler;
   return () => {

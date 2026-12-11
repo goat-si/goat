@@ -3,10 +3,10 @@ import { useEffect, useRef, useState } from "react";
 import type { DirectoryBrowseEntry, MachineRef, ProjectCloneSnapshot } from "@goat2/contracts-rs";
 import { useClient } from "../../host/HostProvider.tsx";
 import { useHostProjectClones } from "../../host/useHostProjectClones.ts";
-import { formatCloneFailureMessage } from "@v1/surfaces";
+import { formatCloneFailureMessage } from "../../surfaces.ts";
 import { useWebT } from "../../i18n/index.ts";
 import { FAINT, INK, MUTED, text } from "../../providers/ui.tsx";
-import { projectSettingsToast, projectCloneProgressSummary } from "@v1/surfaces";
+import { projectSettingsToast, projectCloneProgressSummary } from "../../surfaces.ts";
 import {
   buildCreateProjectCommand,
   inferProjectTitleFromPath,

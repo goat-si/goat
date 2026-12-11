@@ -347,6 +347,10 @@
       "types": "./src/state/projects.ts",
       "default": "./src/state/projects.ts"
     },
+    "./state/project-paths": {
+      "types": "./src/state/projectPaths.ts",
+      "default": "./src/state/projectPaths.ts"
+    },
     "./provider-instance-ids": {
       "types": "./src/providerInstanceIds.ts",
       "default": "./src/providerInstanceIds.ts"

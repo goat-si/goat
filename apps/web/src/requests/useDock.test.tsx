@@ -10,7 +10,7 @@ import { memoryStorage } from "../host/outbox.ts";
 import { useComposerDock } from "./useDock.tsx";
 
 const captured = vi.hoisted(() => ({ resolve: null as null | ((body: { requestId: string; outcome: string }) => Promise<string | null>) }));
-vi.mock("@v1/surfaces", () => ({ V1Boundary: ({ children }: { children: unknown }) => children, useV1RequestDock: (input: { resolve: typeof captured.resolve }) => {
+vi.mock("../surfaces.ts", () => ({ V1Boundary: ({ children }: { children: unknown }) => children, useV1RequestDock: (input: { resolve: typeof captured.resolve }) => {
   captured.resolve = input.resolve;
   return { active: null, drawer: null, primary: null, missingItems: false };
 } }));

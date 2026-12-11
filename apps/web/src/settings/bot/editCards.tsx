@@ -5,7 +5,7 @@
 import { useId } from "react";
 import { COLORS, resolveFaceColorKey, SHAPES } from "@goat2/bot-face";
 import type { BotFace, BotProfile } from "@goat2/contracts-rs";
-import { V1BotFaceAt } from "@v1/surfaces";
+import { V1BotFaceAt } from "../../surfaces.ts";
 import { Button, INK, MUTED, text } from "../../providers/ui.tsx";
 import { characterCount, editIdentity, formatCount, identityChanges, identityValue, INSTRUCTIONS_MAX, instructionsProblem, liveInstructions, rebaseRefusedIdentity, rebaseRefusedInstructions, sentIdentityEdits, settleIdentityEdits, type FieldEdit, type IdentityDraft, type IdentityEdits } from "./botSettingsModel.ts";
 import { BORDER, BotCard, FieldLabel, fieldStyle, InlineError, Note, SUBTLE, useCardCommand } from "./ui.tsx";

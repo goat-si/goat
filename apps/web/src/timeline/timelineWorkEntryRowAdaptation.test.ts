@@ -1,0 +1,297 @@
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
+
+// The row adds screen metadata, thumbnails, and setup refusal recovery. Strip every approved seam and check
+// that the remainder is still the v1 lift byte for byte.
+const V1 = "369891e01ddff3e839e1a470a68ceb86ebcb527d13780e2cfa21a2a8d964d35a";
+const ADAPTATIONS: ReadonlyArray<readonly [string, string]> = [
+  ['import { ToolRowDecorationsContext } from "../../timeline/toolRowDecorations";\n', ""],
+  ['import { screenRunPresentation } from "../../timeline/screenCellRow";\n', ""],
+  ['import { ScreenRunInlineSummary, ScreenRunRowIcon } from "./ScreenRunInline";\n', ""],
+  ['import { ScreenCellThumbnails } from "./ScreenCellThumbnails";\n', ""],
+  ['import { ViewedToolImages } from "./ViewedToolImages";\n', ""],
+  ['import { SetupRefusalContext, SetupRefusalPrompt } from "../../worktree/setupRefusalContext";\n', ""],
+  ['import { DisclosureFold } from "../../motion/index";\n', ""],
+  ['  const resolveExpandedBody = () =>\n    !isReasoning', '  const expandedBody =\n    expanded && !isReasoning'],
+  [
+    `      <DisclosureFold open={expanded} resetKey={workEntry.id} instant={groupView !== null}>
+        {() => {
+          const detailBody = resolveExpandedBody();
+          return (
+            <>
+              {computerUse && workEntry.projectedItem ? (
+                // The inspector below shows the screenshots at full size with the rest of the output.
+                <ComputerUseRunCard
+                  run={computerUse}
+                  status={computerUseRunStatus(workEntry.toolLifecycleStatus)}
+                  projectedItem={workEntry.projectedItem}
+                  environmentId={ctx.activeThreadEnvironmentId}
+                />
+              ) : null}
+              {hasHistory && !computerUse && workEntry.projectedItem ? (
+                <div className="ms-7 mt-1 mb-1.5">
+                  <ComputerUseHistorySection
+                    key={\`\${ctx.activeThreadEnvironmentId}:\${workEntry.projectedItem.sourceThreadId}\`}
+                    environmentId={ctx.activeThreadEnvironmentId}
+                    threadId={workEntry.projectedItem.sourceThreadId}
+                  />
+                </div>
+              ) : null}
+              {viewedImage && threadRef ? (
+                <WorkLogDetails kind="media">
+                  <ChatMarkdownAssetImage
+                    environmentId={threadRef.environmentId}
+                    resource={viewedImage.resource}
+                    alt={viewedImage.alt}
+                    srcFragment={viewedImage.srcFragment}
+                    workspaceRoot={workspaceRoot}
+                    maxHeightRem={16}
+                    onImageExpand={expandImage}
+                  />
+                </WorkLogDetails>
+              ) : null}
+              {workEntry.questionAnswer ? (
+                <QuestionAnswerHistory answer={workEntry.questionAnswer} />
+              ) : null}
+              {isReasoning ? <ReasoningTraceContent entries={[workEntry]} /> : null}
+              {inlineDiffRunId !== null &&
+              projectedFileChange !== null &&
+              workEntry.projectedItem &&
+              threadRef &&
+              ctx.onOpenTurnDiff ? (
+                <WorkLogDetails kind="panel">
+                  <FileChangeInlineDiff
+                    threadRef={threadRef}
+                    projectedItem={workEntry.projectedItem}
+                    runId={inlineDiffRunId}
+                    workspaceRoot={workspaceRoot}
+                    resolvedTheme={ctx.resolvedTheme}
+                    onOpenTurnDiff={ctx.onOpenTurnDiff}
+                  />
+                </WorkLogDetails>
+              ) : null}
+              {!isReasoning &&
+              !workEntry.questionAnswer &&
+              inlineDiffRunId === null &&
+              canExpandProjectedItem &&
+              (detailBody ||
+                plainOutputFetches ||
+                (workEntry.projectedItem && plainOutput === undefined)) ? (
+                <WorkLogDetails kind="panel">
+                  {workEntry.projectedItem && plainOutput === undefined ? (
+                    <V2ItemInspector
+                      onInitialOutputReady={onInitialOutputReady}
+                      projectedItem={workEntry.projectedItem}
+                      environmentId={ctx.activeThreadEnvironmentId}
+                      cwd={ctx.markdownCwd}
+                      workspaceRoot={workspaceRoot}
+                      onOpenThread={ctx.onOpenThread}
+                      onOpenTurnDiff={ctx.onOpenTurnDiff}
+                      onRollbackCheckpoint={ctx.onRollbackCheckpoint}
+                      onImageExpand={expandImage}
+                      hideFileChangeSummary
+                      source={ctx.turnItemSource}
+                    />
+                  ) : (
+                    <>
+                      {detailBody ? (
+                        <pre className={toolCallExpandedBodyClassName}>{detailBody}</pre>
+                      ) : null}
+                      {plainOutputFetches && workEntry.projectedItem ? (
+                        <FetchedToolOutput
+                          onInitialOutputReady={onInitialOutputReady}
+                          projectedItem={workEntry.projectedItem}
+                          environmentId={ctx.activeThreadEnvironmentId}
+                          onImageExpand={expandImage}
+                          source={ctx.turnItemSource}
+                        />
+                      ) : null}
+                    </>
+                  )}
+                </WorkLogDetails>
+              ) : null}
+            </>
+          );
+        }}
+      </DisclosureFold>`,
+    `      {computerUse && workEntry.projectedItem && expanded ? (
+        // The inspector below shows the screenshots at full size with the rest of the output.
+        <ComputerUseRunCard
+          run={computerUse}
+          status={computerUseRunStatus(workEntry.toolLifecycleStatus)}
+          projectedItem={workEntry.projectedItem}
+          environmentId={ctx.activeThreadEnvironmentId}
+        />
+      ) : null}
+      {expanded && hasHistory && !computerUse && workEntry.projectedItem ? (
+        <div className="ms-7 mt-1 mb-1.5">
+          <ComputerUseHistorySection
+            key={\`\${ctx.activeThreadEnvironmentId}:\${workEntry.projectedItem.sourceThreadId}\`}
+            environmentId={ctx.activeThreadEnvironmentId}
+            threadId={workEntry.projectedItem.sourceThreadId}
+          />
+        </div>
+      ) : null}
+      {expanded && viewedImage && threadRef ? (
+        <WorkLogDetails kind="media">
+          <ChatMarkdownAssetImage
+            environmentId={threadRef.environmentId}
+            resource={viewedImage.resource}
+            alt={viewedImage.alt}
+            srcFragment={viewedImage.srcFragment}
+            workspaceRoot={workspaceRoot}
+            maxHeightRem={16}
+            onImageExpand={expandImage}
+          />
+        </WorkLogDetails>
+      ) : null}
+      {expanded && workEntry.questionAnswer ? (
+        <QuestionAnswerHistory answer={workEntry.questionAnswer} />
+      ) : null}
+      {expanded && isReasoning ? <ReasoningTraceContent entries={[workEntry]} /> : null}
+      {expanded &&
+      inlineDiffRunId !== null &&
+      projectedFileChange !== null &&
+      workEntry.projectedItem &&
+      threadRef &&
+      ctx.onOpenTurnDiff ? (
+        <WorkLogDetails kind="panel">
+          <FileChangeInlineDiff
+            threadRef={threadRef}
+            projectedItem={workEntry.projectedItem}
+            runId={inlineDiffRunId}
+            workspaceRoot={workspaceRoot}
+            resolvedTheme={ctx.resolvedTheme}
+            onOpenTurnDiff={ctx.onOpenTurnDiff}
+          />
+        </WorkLogDetails>
+      ) : null}
+      {expanded &&
+      !isReasoning &&
+      !workEntry.questionAnswer &&
+      inlineDiffRunId === null &&
+      canExpandProjectedItem &&
+      (expandedBody ||
+        plainOutputFetches ||
+        (workEntry.projectedItem && plainOutput === undefined)) ? (
+        <WorkLogDetails kind="panel">
+          {workEntry.projectedItem && plainOutput === undefined ? (
+            <V2ItemInspector
+              onInitialOutputReady={onInitialOutputReady}
+              projectedItem={workEntry.projectedItem}
+              environmentId={ctx.activeThreadEnvironmentId}
+              cwd={ctx.markdownCwd}
+              workspaceRoot={workspaceRoot}
+              onOpenThread={ctx.onOpenThread}
+              onOpenTurnDiff={ctx.onOpenTurnDiff}
+              onRollbackCheckpoint={ctx.onRollbackCheckpoint}
+              onImageExpand={expandImage}
+              hideFileChangeSummary
+              source={ctx.turnItemSource}
+            />
+          ) : (
+            <>
+              {expandedBody ? (
+                <pre className={toolCallExpandedBodyClassName}>{expandedBody}</pre>
+              ) : null}
+              {plainOutputFetches && workEntry.projectedItem ? (
+                <FetchedToolOutput
+                  onInitialOutputReady={onInitialOutputReady}
+                  projectedItem={workEntry.projectedItem}
+                  environmentId={ctx.activeThreadEnvironmentId}
+                  onImageExpand={expandImage}
+                  source={ctx.turnItemSource}
+                />
+              ) : null}
+            </>
+          )}
+        </WorkLogDetails>
+      ) : null}`,
+  ],
+  ['  const setupRefusal = use(SetupRefusalContext);\n', ""],
+  ['    const approval = retryRunId !== null && setupRefusal?.runId === retryRunId ? setupRefusal : null;\n', ""],
+  ['        {approval ? <SetupRefusalPrompt key={`${approval.runId}:${approval.refusal.digest}`} actions={approval} /> : null}\n', ""],
+  ['retryRunId !== null && !approval && onRetryWorkspacePreparation', 'retryRunId !== null && onRetryWorkspacePreparation'],
+  ["  const screenMeta = use(ToolRowDecorationsContext).get(workEntry.projectedItem?.item.id ?? \"\")?.screenRun;\n", ""],
+  ["  const screenPresentation = screenMeta ? screenRunPresentation(screenMeta) : undefined;\n", ""],
+  ["(screenPresentation?.title ?? computerUse?.summary ??", "(computerUse?.summary ??"],
+  ["  const toolSummary = screenPresentation?.summary || workEntryToolSummary(workEntry.structuredPayload) || null;", "  const toolSummary = workEntryToolSummary(workEntry.structuredPayload) ?? null;"],
+  ["    Boolean(screenMeta?.calls?.length || screenMeta?.steps?.length || screenMeta?.errorCode) || hasHistory ||", "    hasHistory ||"],
+  [
+    `          {screenMeta && !showWarningIndicator && !showDestructiveRowStyle ? (
+            <ScreenRunRowIcon screenRun={screenMeta} />
+          ) : (
+            <ToolActivityIconView
+              icon={entryToolIcon}
+              fallbackName={entryIconName}
+              className="block size-[0.71875rem] shrink-0 stroke-2"
+              muted
+            />
+          )}`,
+    `          <ToolActivityIconView
+            icon={entryToolIcon}
+            fallbackName={entryIconName}
+            className="block size-[0.71875rem] shrink-0 stroke-2"
+            muted
+          />`,
+  ],
+  [
+    `            {screenMeta ? (
+              <ScreenRunInlineSummary
+                screenRun={screenMeta}
+                outcome={screenPresentation?.outcome}
+                fallbackTitle={previewText}
+              />
+            ) : (
+              <>
+`,
+    "",
+  ],
+  [
+    `              </>
+            )}
+`,
+    "",
+  ],
+  ["      <ScreenCellThumbnails itemId={workEntry.projectedItem?.item.id} expanded={expanded} />\n", "      <ScreenCellThumbnails itemId={workEntry.projectedItem?.item.id} />\n"],
+  ["      <ScreenCellThumbnails itemId={workEntry.projectedItem?.item.id} />\n", ""],
+  ["      <ViewedToolImages toolImages={row.toolImages} />\n", ""],
+  ['import { SessionClearedDivider } from "../../timeline/SessionClearedDivider";\n', ""],
+  ['  if (workEntry.id.startsWith("session_cleared:")) return <SessionClearedDivider entryId={workEntry.id} />;\n\n', ""],
+];
+
+// Stage 3 PR-4 renamed the lifted packages' specifiers @goat/<pkg> -> @goat2/<pkg> (packages/v1 moved to packages/), and
+// Stage 3 PR-6 named the web's alias answers by path when it flattened the lift; map both back before comparing with the
+// GOAT 1 bytes.
+const undoPackageRename = (source: string) =>
+  source
+    .replaceAll('"~/runtime-overrides/client-runtime/environment/index.ts"', '"@goat2/client-runtime/environment"')
+    .replaceAll('"~/npm-shims/tanstack-react-router.tsx"', '"@tanstack/react-router"')
+    .replace(/(["'])@goat2\/(contracts|shared|client-runtime|pen-protocol)(?=["'/])/g, "$1@goat/$2");
+
+function assertV1AfterAdaptations(source: string) {
+  for (const [adapted, original] of ADAPTATIONS) {
+    expect(source.split(adapted).length - 1, JSON.stringify(adapted)).toBe(1);
+    source = source.replace(adapted, () => original);
+  }
+  expect(createHash("sha256").update(undoPackageRename(source)).digest("hex")).toBe(V1);
+}
+
+describe("v1 TimelineWorkEntryRow: recorded adaptations", () => {
+  const source = readFileSync(fileURLToPath(new URL("../components/chat/TimelineWorkEntryRow.tsx", import.meta.url)), "utf8");
+
+  it("is v1's byte for byte without the adaptations", () => {
+    assertV1AfterAdaptations(source);
+  });
+
+  it("rejects unrelated changes and changes to an approved adaptation", () => {
+    const unrelated = 'const stopRowToggle = (e: { stopPropagation: () => void }) => e.stopPropagation();';
+    expect(source.split(unrelated)).toHaveLength(2);
+    expect(() => assertV1AfterAdaptations(source.replace(unrelated, `${unrelated} `))).toThrow();
+    const refusal = 'actions={approval}';
+    expect(source.split(refusal)).toHaveLength(2);
+    expect(() => assertV1AfterAdaptations(source.replace(refusal, 'actions={null}'))).toThrow();
+  });
+});

@@ -1,6 +1,6 @@
 import type { MachineRef, QueuedInput } from "@goat2/contracts-rs";
 import type { ReactNode } from "react";
-import { V1QueuedMessagesBanner } from "@v1/surfaces";
+import { V1QueuedMessagesBanner } from "../surfaces.ts";
 import type { HostClient } from "../host/client.ts";
 
 type Command = Parameters<HostClient["command"]>[0];

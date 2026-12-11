@@ -2,7 +2,7 @@ import { resolveGoatMcpItemCall, resolveGoatMcpShippedToolId } from "./goatMcpTo
 
 // The threads a turn started or messaged, read from its thread_created items and its GOAT tool calls, as one card per
 // thread after the turn's answer. Mobile reads it (apps/mobile TurnThreadCards); the web keeps its own lifted copy
-// (apps/web/src/v1/components/chat/turnThreadTargets.ts, goatThreadCalls.ts) with the same rules.
+// (apps/web/src/components/chat/turnThreadTargets.ts, goatThreadCalls.ts) with the same rules.
 
 /** A turn item, as much of it as a thread call or a thread_created item needs. */
 export interface TurnThreadItem {

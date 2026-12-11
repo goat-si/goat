@@ -108,7 +108,7 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
     if (await shelf.isVisible()) await shelf.click();
     await page.locator(`[data-sidebar-row="goat2-local:${threadId}"][data-testid=sidebar-row-card]`).click();
     await page.evaluate(async (id) => {
-      const path = "/src/v1/seam/state/checkpointRollback.ts";
+      const path = "/src/state/checkpointRollback.ts";
       const { useCheckpointRollbackStore } = await import(/* @vite-ignore */ path);
       useCheckpointRollbackStore.getState().bumpDiffEpoch(id);
     }, threadId);

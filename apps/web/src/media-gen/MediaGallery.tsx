@@ -1,7 +1,7 @@
 // Media Studio gallery: every library item edge to edge in balanced, aspect-preserving columns. Actions show on hover or
 // focus only; generations in flight lead the grid as skeletons in their requested shape, with elapsed time and Cancel.
 import { useEffect, useRef, useState } from "react";
-import { observeResize } from "@v1/ui-helpers";
+import { observeResize } from "../uiHelpersEntry.ts";
 import { useStableCallback } from "../lib/useLatest.ts";
 import {
   balanceMasonryColumns,

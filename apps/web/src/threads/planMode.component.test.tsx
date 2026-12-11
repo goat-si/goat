@@ -2,8 +2,8 @@
 // Exercises the real thread composer. Most cases override the plan-mode gate (gate.enabled true/false); with
 // gate.enabled === null the production switch in planMode.ts decides (owner 2026-12-05: Plan mode is off).
 import { act, forwardRef } from "react";
-import type { V1ComposerEditorHandle } from "@v1/surfaces";
-import { resetNewThreadWorkspace, setRemoteNewThreadOptions, targetNewThreadMachine } from "@v1/surfaces";
+import type { V1ComposerEditorHandle } from "../surfaces.ts";
+import { resetNewThreadWorkspace, setRemoteNewThreadOptions, targetNewThreadMachine } from "../surfaces.ts";
 
 vi.mock("@legendapp/list/react", () => ({
   LegendList: (props: { data: readonly unknown[]; renderItem: (info: { item: unknown; index: number }) => React.ReactNode }) => (
@@ -20,8 +20,8 @@ vi.mock("./planMode.ts", async (importOriginal) => {
   };
 });
 let editor: V1ComposerEditorHandle | null = null;
-vi.mock("@v1/surfaces", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@v1/surfaces")>();
+vi.mock("../surfaces.ts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../surfaces.ts")>();
   return { ...actual, V1ComposerEditor: forwardRef<V1ComposerEditorHandle, React.ComponentProps<typeof actual.V1ComposerEditor>>((props, ref) => <actual.V1ComposerEditor {...props} ref={(value) => { editor = value; if (typeof ref === "function") ref(value); else if (ref) ref.current = value; }} />) };
 });
 import { createRoot } from "react-dom/client";

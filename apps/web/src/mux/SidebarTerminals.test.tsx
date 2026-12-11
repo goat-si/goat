@@ -3,7 +3,7 @@ import { act, createElement, Profiler } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("@v1/surfaces", () => ({
+vi.mock("../surfaces.ts", () => ({
   useTerminalRuntimeRevision: () => 0,
   terminalRuntimeOf: () => ({ status: "running", exitCode: null, signal: null, commandRunning: false, lastActivityAt: null, needsYou: null }),
 }));

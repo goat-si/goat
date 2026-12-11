@@ -2,8 +2,8 @@
 // (newest first within each group), with quiet remote peer pills, strict 2-line rows, and done-row collapse after 2 items. The list says
 // whether it is still loading, out of reach (saved cards) or settled, so a loading list never reads as empty (UX-STATE-01).
 import { useEffect, useId, useState, type ReactNode } from "react";
-import { botTaskPullRequestsSpokenLabel, V1BotTaskPullRequestChips } from "@v1/surfaces";
-import { HintTooltip } from "@v1/hint-tooltip";
+import { botTaskPullRequestsSpokenLabel, V1BotTaskPullRequestChips } from "../surfaces.ts";
+import { HintTooltip } from "../HintTooltip.tsx";
 import { botTaskBucket, sortBotTasks, type BotTaskBucket } from "../host/cardSelectors.ts";
 import { threadKey } from "../host/threadIdentity.ts";
 import type { BotWorkRow } from "@goat2/contracts-rs";

@@ -1,6 +1,6 @@
 // The pull request action scope and milestone candidates GOAT 2's host client, fake host and demo fixtures share with
 // the seam's forge port (PART_HOT W4 §6 W5): declared on the GOAT 2 side so host code types them without reaching into
-// src/v1; v1/seam/goat2/forge/forgePrActionsPort.ts re-exports them.
+// the lifted forge code; forge/forgePrActionsPort.ts re-exports them.
 import type { MachineRef, PullRequestRef, ThreadId } from "@goat2/contracts-rs";
 
 export type PrActionScope = { cwd: string; pullRequest: PullRequestRef; threadId?: ThreadId; machine?: MachineRef };

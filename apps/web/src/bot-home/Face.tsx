@@ -1,9 +1,9 @@
 // One face for a bot (owner FACE FINAL, PRD goat2-design b794ff3): GOAT 1's face engine for every bot, lifted from v1
-// (@v1/surfaces V1BotFace: v1's states with their hold, eye motion and one moving face per page). The GOAT bot (role main)
+// (surfaces.ts V1BotFace: v1's states with their hold, eye motion and one moving face per page). The GOAT bot (role main)
 // draws GOAT 1's head; every other bot its own shape with the same eyes. The face reads the bot's session card, its
 // worker threads and what waits on the person. place ranks the page's one moving face (header, then list, then rail).
 import { faceFromId } from "@goat2/bot-face";
-import { V1BotFace } from "@v1/surfaces";
+import { V1BotFace } from "../surfaces.ts";
 import { cardNeedsYouCount } from "../requests/needsYouCount.ts";
 import { useHostSelector } from "../host/HostProvider.tsx";
 import { workerThreads } from "../host/cardSelectors.ts";

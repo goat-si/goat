@@ -3,7 +3,7 @@
 // region): the coordinator over the host cards, the sound unlock v1 applyMode does (ThreadNotificationCoordinator.tsx:
 // 715-747), the badge (the inbox count while desktop notifications are on) and the announcer's region.
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { v1Notifications } from "@v1/surfaces";
+import { v1Notifications } from "../surfaces.ts";
 import { useClient } from "../host/HostProvider.tsx";
 import { botRows, type HostState } from "../host/store.ts";
 import { poolMainCard, poolMainReaderFor, poolMainRows, poolMainThreadKey, type PoolMain } from "../bot-home/poolMainBot.ts";

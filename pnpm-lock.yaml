@@ -831,6 +831,9 @@ importers:
       '@goat2/client':
         specifier: workspace:*
         version: link:../../packages/goat2-client
+      '@goat2/client-runtime':
+        specifier: workspace:*
+        version: link:../../packages/client-runtime
       '@goat2/contracts':
         specifier: workspace:*
         version: link:../../packages/contracts
@@ -846,6 +849,9 @@ importers:
       '@goat2/runtime-stamp':
         specifier: workspace:*
         version: link:../../packages/runtime-stamp
+      '@goat2/shared':
+        specifier: workspace:*
+        version: link:../../packages/shared
       '@goat2/usage-model':
         specifier: workspace:*
         version: link:../../packages/usage-model

@@ -341,7 +341,7 @@ export function isCursorInMarkdownCodeContext(text: string, cursorInput: number)
 }
 
 /**
- * GOAT 2 desktop-aligned composer trigger detection (`apps/web/src/v1/seam/goat2/composer/composerTriggerEngine.ts:61-130`):
+ * GOAT 2 desktop-aligned composer trigger detection (`apps/web/src/composer/composerTriggerEngine.ts:61-130`):
  * - Suppressed inside Markdown inline code spans and fenced code blocks
  * - `@` and `$` trigger at start of input, after whitespace, or after `(` (prevents `a@b.com`, `foo$bar`)
  * - `$` requires empty query or letter/`_` start and rejects currency amounts (`$5`, `$10k`, `$9.99`, `($5)`, `$!`)

@@ -1,6 +1,6 @@
 // Settings › General: re-runnable Dev-to-Nightly/Release settings import section (N10).
 import { useState } from "react";
-import { V1SettingsButton, V1SettingsRow, V1SettingsSection } from "@v1/surfaces";
+import { V1SettingsButton, V1SettingsRow, V1SettingsSection } from "../../surfaces.ts";
 import { useClient } from "../../host/HostProvider.tsx";
 import {
   formatDevImportSummary,

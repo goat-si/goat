@@ -7,7 +7,7 @@
     "dev": "VITE_GOAT2_MODE=prototype vite",
     "build": "vite build",
     "build:hosted": "node scripts/build-hosted.mjs",
-    "typecheck": "tsc -p tsconfig.json && node --max-old-space-size=4096 scripts/tsc-v1.mjs tsconfig.v1.json",
+    "typecheck": "node --max-old-space-size=6144 node_modules/typescript/bin/tsc -p tsconfig.json",
     "test": "vitest run --project unit --project unit-compiled",
     "test:perf": "vitest run --project perf",
     "test:browser": "vitest run --project browser",
@@ -16,8 +16,7 @@
     "e2e:ui": "playwright test --ui-host=127.0.0.1 --ui-port=0",
     "e2e:matrix": "playwright test e2e/goat-browser-matrix.spec.ts",
     "dev:host": "vite",
-    "build:prototype": "VITE_GOAT2_MODE=prototype vite build --base=./",
-    "typecheck:v1-all": "node --max-old-space-size=4096 scripts/tsc-v1.mjs tsconfig.v1-all.json"
+    "build:prototype": "VITE_GOAT2_MODE=prototype vite build --base=./"
   },
   "dependencies": {
     "@base-ui/react": "1.9.0",
@@ -31,10 +30,12 @@
     "@goat2/agent-cursor": "workspace:*",
     "@goat2/bot-face": "workspace:*",
     "@goat2/client": "workspace:*",
+    "@goat2/client-runtime": "workspace:*",
     "@goat2/contracts": "workspace:*",
     "@goat2/contracts-rs": "workspace:*",
     "@goat2/provider-icons": "workspace:*",
     "@goat2/runtime-stamp": "workspace:*",
+    "@goat2/shared": "workspace:*",
     "@goat2/usage-model": "workspace:*",
     "@legendapp/list": "3.3.5",
     "@noble/hashes": "2.4.0",

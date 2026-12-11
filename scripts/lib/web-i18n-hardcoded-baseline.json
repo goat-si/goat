@@ -30,7 +30,7 @@
   "apps/web/src/paper/parts/1OXX-1.tsx": [
     "Queued"
   ],
-  "apps/web/src/v1/seam/goat2/forge/PublishRepositoryDialog.tsx": [
+  "apps/web/src/forge/PublishRepositoryDialog.tsx": [
     "Publish repository",
     "Pick where to host it, then point us at a repo to push to.",
     "Provider",

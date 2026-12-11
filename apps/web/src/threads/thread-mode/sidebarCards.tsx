@@ -1,7 +1,7 @@
 // The threads sidebar list with its own cards subscription (split from ThreadMode.tsx).
 import type { ComponentProps } from "react";
 import { useClient } from "../../host/HostProvider.tsx";
-import { ThreadSidebarList } from "@v1/surfaces";
+import { ThreadSidebarList } from "../../surfaces.ts";
 import { SidebarCardsFlushContext, SidebarFoldedKeysContext, useSidebarCards } from "../useSidebarCards.ts";
 import type { UiState } from "../../ui-state/uiState.ts";
 import { useLocalNodeId } from "../../fleet/fleetSnapshot.ts";

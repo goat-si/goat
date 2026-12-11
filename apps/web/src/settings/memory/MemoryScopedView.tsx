@@ -5,7 +5,7 @@ import { HostErrorText } from "../../i18n/HostErrorText";
 // HostSettings memory fields on a remote machine or across "All environments".
 import { useRef, useState } from "react";
 import type { MemoryEpisodicRetention } from "@goat2/contracts-rs";
-import { V1Boundary } from "@v1/surfaces";
+import { V1Boundary } from "../../surfaces.ts";
 import type { HostClient } from "../../host/client.ts";
 import { useWebT, webT as translate } from "../../i18n/index.ts";
 import { FAINT, INK, LINE, MUTED, Toggle, text } from "../../providers/ui.tsx";

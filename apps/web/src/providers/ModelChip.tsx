@@ -27,7 +27,7 @@ import { consumeEscape } from "../ui-state/escapeStack.ts";
 import { AnchoredPopup } from "../popup/AnchoredPopup.tsx";
 import { useProviderOrder } from "./providerOrder.ts";
 import { ComposerExtraOptions, ModelCapabilityPills, ProviderLoginBadge } from "./ModelCatalogBadges.tsx";
-import { HintTooltip } from "@v1/hint-tooltip";
+import { HintTooltip } from "../HintTooltip.tsx";
 
 // The selection type, the default pick and the start check live in defaultSelection.ts; re-exported for callers.
 export { DEFAULT_SELECTION, defaultSelection, modelsLoadingReason, noModelReason, startableSelection, type Selection } from "./defaultSelection.ts";

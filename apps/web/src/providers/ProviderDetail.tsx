@@ -2,7 +2,7 @@
 // install / another account). Every action is a provider command on the approved wire (docs/part2/provider-wire.md);
 // what the wire cannot do yet is not offered.
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { confirmDialog, projectSettingsToast } from "@v1/surfaces";
+import { confirmDialog, projectSettingsToast } from "../surfaces.ts";
 import type { ServerProviderEntry } from "./wire.ts";
 import { useAction, useProviderCall, useProviderEntries } from "./context.tsx";
 import { CLOUD, DRIVERS } from "./catalogMeta.ts";

@@ -1,0 +1,400 @@
+import { describe, expect, it, vi } from "vitest";
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
+import { scopeThreadRef, scopedThreadKey } from "~/runtime-overrides/client-runtime/environment/index.ts";
+import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
+import { resolveThreadPriorityRank } from "@goat2/client-runtime/state/thread-list-priority";
+import { demoWorld } from "../host/demoWorld.ts";
+import { withOwnerLoad } from "../host/demoOwnerLoad.ts";
+import { withMeshLoad } from "../host/demoMeshLoad.ts";
+import { threadKey } from "../host/threadIdentity.ts";
+import type { Goat2SidebarCard } from "./cardShell.ts";
+import { deriveSidebarPartition, deriveSidebarShells, type SidebarPartitionResult } from "./sidebarPartitionCache.ts";
+
+// goat2_ts_web_perf slice 3: the incremental pass (a card frame that changed only plain threads) must order and place
+// every row exactly as a full pass over the same cards, holds and releases included.
+const keyOf = (thread: Pick<EnvironmentThreadShell, "environmentId" | "id">) => scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
+const ownRank = (thread: EnvironmentThreadShell) => resolveThreadPriorityRank({ thread: thread as never, wokeAt: null, hasChildAttention: false });
+
+function world(): Record<string, Goat2SidebarCard> {
+  const w = withMeshLoad(withOwnerLoad(demoWorld(), { longTurns: 2 }), { cards: 600, machines: 6 });
+  return Object.fromEntries(Object.values(w.threads).map((t) => [threadKey(t.card.id, t.card.machine), t.card as unknown as Goat2SidebarCard]));
+}
+
+/** A deterministic pseudo-random sequence. */
+function rng(seed: number) {
+  let state = seed >>> 0;
+  return () => { state = (state * 1664525 + 1013904223) >>> 0; return state / 2 ** 32; };
+}
+
+const plain = (card: Goat2SidebarCard, cards: Record<string, Goat2SidebarCard>) =>
+  card.parent == null && card.launchedBy == null && card.sideChatOf == null &&
+  !Object.values(cards).some((c) => c.parent?.threadId === card.id || c.launchedBy?.threadId === card.id || c.sideChatOf === card.id);
+
+function change(card: Goat2SidebarCard, random: () => number, step: number): Goat2SidebarCard {
+  const at = new Date(Date.parse("2026-12-05T10:00:00.000Z") + step * 7_000 + Math.floor(random() * 5_000)).toISOString();
+  const statuses = ["idle", "running", "queued", "needs_you", "failed"] as const;
+  const pick = random();
+  const next: Record<string, unknown> = { ...card, updatedAt: at, cardSeq: (card as Goat2SidebarCard & { cardSeq: number }).cardSeq + 1 };
+  if (pick < 0.35) next.status = statuses[Math.floor(random() * statuses.length)];
+  else if (pick < 0.5) next.latestAnswerExcerpt = random() < 0.3 ? "" : "Answer " + step;
+  else if (pick < 0.6) next.pinnedAt = card.pinnedAt ? null : at;
+  else if (pick < 0.68) next.snoozedUntil = card.snoozedUntil ? null : new Date(Date.now() + 3_600_000 + step).toISOString();
+  else if (pick < 0.76) next.settledOverride = (["settled", "active", null] as const)[Math.floor(random() * 3)];
+  else if (pick < 0.84) next.unread = !card.unread;
+  else if (pick < 0.92) next.lastActivityAt = at;
+  else next.title = card.title + " *";
+  return next as unknown as Goat2SidebarCard;
+}
+
+const keysOf = (rows: readonly EnvironmentThreadShell[]) => rows.map(keyOf);
+function summary(r: SidebarPartitionResult) {
+  return {
+    priority: keysOf(r.priorityRows), pins: keysOf(r.sortedPins), snoozed: keysOf(r.snoozedRows), active: keysOf(r.activeRows),
+    threads: keysOf(r.threads), roots: keysOf(r.fold.roots), visible: r.visible.length,
+    rank: [...r.rankOf].sort(), section: [...r.sectionByKey].sort(), state: [...r.fold.stateByKey].sort(), dots: [...r.dotStateByKey].sort(), urgent: [...r.urgentKeys].sort(), nextWakeMs: r.nextWakeMs,
+  };
+}
+
+describe("incremental sidebar partition (mesh-30: 10,000 cards, 500 changes a second)", () => {
+  for (const sortOrder of ["updated_at", "created_at"] as const) {
+    it("orders and places rows exactly as a full pass over the same cards (" + sortOrder + ")", () => {
+      const random = rng(sortOrder === "updated_at" ? 7 : 11);
+      let cards = world();
+      const holds = { current: new Map<string, EnvironmentThreadShell["settledOverride"]>() };
+      const releasedKeys = { current: new Set<string>() };
+      const releasingKeys = { current: new Map<string, number>() };
+      const base = { scopedKeys: null, projectScopeKey: null, sidebarThreadSortOrder: sortOrder, releaseVersion: 0, keyOf, ownRank } as const;
+      let previous: SidebarPartitionResult | null = deriveSidebarPartition({ ...base, previous: null, shellsData: deriveSidebarShells(cards, keyOf), holds, releasedKeys, releasingKeys });
+      const plainKeys = Object.keys(cards).filter((k) => plain(cards[k]!, cards));
+      let incrementalPasses = 0;
+      for (let step = 0; step < 80; step++) {
+        const next = { ...cards };
+        const n = 1 + Math.floor(random() * 12);
+        for (let i = 0; i < n; i++) {
+          const key = plainKeys[Math.floor(random() * plainKeys.length)]!;
+          next[key] = change(next[key]!, random, step);
+        }
+        cards = next;
+        const fullHolds = { current: new Map(holds.current) };
+        const fullReleased = { current: new Set(releasedKeys.current) };
+        const fullReleasing = { current: new Map(releasingKeys.current) };
+        const result: SidebarPartitionResult = deriveSidebarPartition({ ...base, previous, shellsData: deriveSidebarShells(cards, keyOf), holds, releasedKeys, releasingKeys });
+        if (result.signature === "") incrementalPasses++;
+        const full = deriveSidebarPartition({ ...base, previous: null, shellsData: deriveSidebarShells(cards, keyOf, { incremental: false }), holds: fullHolds, releasedKeys: fullReleased, releasingKeys: fullReleasing });
+        expect(summary(result), "step " + step).toEqual(summary(full));
+        expect([...holds.current].sort(), "holds at step " + step).toEqual([...fullHolds.current].sort());
+        expect([...releasedKeys.current].sort()).toEqual([...fullReleased.current].sort());
+        // The same shell objects (each card's shell is cached on the card), so rows keep their identity.
+        result.threads.forEach((row, i) => expect(row).toBe(full.threads[i]));
+        result.priorityRows.forEach((row, i) => expect(row).toBe(full.priorityRows[i]));
+        previous = result;
+      }
+      expect(incrementalPasses).toBeGreaterThan(60);
+    });
+  }
+
+  it("takes the full pass for a launch, subagent or side-chat link, an added or a removed card", () => {
+    let cards = world();
+    const holds = { current: new Map<string, EnvironmentThreadShell["settledOverride"]>() };
+    const refs = { holds, releasedKeys: { current: new Set<string>() }, releasingKeys: { current: new Map<string, number>() } };
+    const base = { scopedKeys: null, projectScopeKey: null, sidebarThreadSortOrder: "updated_at", releaseVersion: 0, keyOf, ownRank } as const;
+    let previous = deriveSidebarPartition({ ...base, previous: null, shellsData: deriveSidebarShells(cards, keyOf), ...refs });
+    const linked = Object.keys(cards).find((k) => cards[k]!.launchedBy != null || cards[k]!.parent != null)!;
+    const plainKey = Object.keys(cards).find((k) => plain(cards[k]!, cards))!;
+    const variants: Array<Record<string, Goat2SidebarCard>> = [
+      { ...cards, [linked]: { ...cards[linked]!, updatedAt: "2026-12-05T11:00:00.000Z" } },
+      { ...cards, [plainKey]: { ...cards[plainKey]!, launchedBy: { kind: "launch", threadId: "owner-thread-2", environmentId: null, environmentLabel: null, threadTitle: "x", via: "thread_launch" } } as Goat2SidebarCard },
+      { ...cards, added: { ...cards[plainKey]!, id: "added" } },
+      Object.fromEntries(Object.entries(cards).filter(([k]) => k !== plainKey)),
+    ];
+    for (const variant of variants) {
+      const shellsData = deriveSidebarShells(variant, keyOf);
+      expect(shellsData.delta).toBeUndefined();
+      previous = deriveSidebarPartition({ ...base, previous, shellsData, ...refs });
+      expect(previous.signature).not.toBe("");
+      cards = variant;
+    }
+  });
+});
+
+
+describe("shells deltas hold no history (light check P1s on 3939c6caf and 6faecb0b1)", () => {
+  it("lets earlier derivations and cards maps be collected after many deltas", async () => {
+    setFlagsFromString("--expose_gc");
+    const gc = runInNewContext("gc") as () => void;
+    let cards = world();
+    let data = deriveSidebarShells(cards, keyOf);
+    const key = Object.keys(cards).find((k) => plain(cards[k]!, cards))!;
+    const earlier: Array<{ data: WeakRef<object>; cards: WeakRef<object> }> = [];
+    for (let i = 0; i < 30; i++) {
+      cards = { ...cards, [key]: { ...cards[key]!, updatedAt: new Date(Date.parse("2026-12-05T12:00:00.000Z") + i * 1000).toISOString(), cardSeq: (cards[key]! as Goat2SidebarCard & { cardSeq: number }).cardSeq + 1 } as Goat2SidebarCard };
+      data = deriveSidebarShells(cards, keyOf);
+      expect(data.delta).toBeDefined();
+      earlier.push({ data: new WeakRef(data), cards: new WeakRef(cards) });
+    }
+    // Only the latest derivation and cards map are held here (and the shells cache's last one); the 25 before the last
+    // five must be gone after a collection.
+    for (let round = 0; round < 3; round++) { await new Promise((r) => setTimeout(r, 0)); gc(); }
+    const alive = earlier.slice(0, 25).filter((e) => e.data.deref() !== undefined || e.cards.deref() !== undefined).length;
+    expect(alive).toBe(0);
+    expect(data.delta).toBeDefined();
+  });
+});
+
+
+describe("settled section sorting", () => {
+  it("does not repeatedly parse unchanged timestamps on a 10,000-row delta", () => {
+    const world10k = withMeshLoad(demoWorld(), { cards: 10_000, machines: 1, now: Date.parse("2026-01-01T00:00:00.000Z") });
+    const cards = Object.fromEntries(Object.values(world10k.threads).filter((t) => t.card.id.startsWith("mesh30-"))
+      .map((t, i) => [threadKey(t.card.id, t.card.machine), { ...t.card, status: "idle", needsYou: null,
+        settledOverride: "settled", updatedAt: new Date(Date.parse("2026-01-01T00:00:00.000Z") + ((i * 7919) % 10000) * 1000).toISOString(),
+      } as unknown as Goat2SidebarCard]));
+    const refs = { holds: { current: new Map<string, EnvironmentThreadShell["settledOverride"]>() }, releasedKeys: { current: new Set<string>() }, releasingKeys: { current: new Map<string, number>() } };
+    const base = { scopedKeys: null, projectScopeKey: null, sidebarThreadSortOrder: "updated_at", releaseVersion: 0, keyOf, ownRank } as const;
+    const shellsData = deriveSidebarShells(cards, keyOf);
+    const first = deriveSidebarPartition({ ...base, previous: null, shellsData, ...refs });
+    expect(first.threads.length).toBe(10_000);
+    const oldOrder = keysOf(first.threads);
+    const key = Object.keys(cards)[5000]!;
+    const nextCards = { ...cards, [key]: { ...cards[key]!, updatedAt: "2026-01-02T00:00:00.000Z" } };
+    const nextShells = deriveSidebarShells(nextCards, keyOf);
+    const oldParse = Date.parse;
+    const dateSpy = vi.spyOn(Date, "parse");
+    let unchangedParses = 0;
+    dateSpy.mockImplementation((value) => { if (value.startsWith("2026-01-01T")) unchangedParses++; return oldParse(value); });
+    let actual: SidebarPartitionResult;
+    try { actual = deriveSidebarPartition({ ...base, previous: first, shellsData: nextShells, ...refs }); }
+    finally { dateSpy.mockRestore(); }
+    expect(unchangedParses).toBeLessThan(1000);
+    expect(keysOf(first.threads)).toEqual(oldOrder);
+    const full = deriveSidebarPartition({ ...base, previous: null, shellsData: deriveSidebarShells(nextCards, keyOf, { incremental: false }),
+      holds: { current: new Map() }, releasedKeys: { current: new Set() }, releasingKeys: { current: new Map() } });
+    expect(summary(actual)).toEqual(summary(full));
+  });
+});
+
+describe("settled sort fallbacks", () => {
+  it("parses each full-sort row once and retains the original invalid and tie semantics", async () => {
+    const { sortSettledSidebarThreads } = await import("./sidebarProjects.ts");
+    const { toSortableTimestamp } = await import("@goat2/client-runtime/state/thread-sort");
+    const rows = Array.from({ length: 5000 }, (_, i) => ({
+      id: "id-" + String(i).padStart(5, "0"),
+      createdAt: new Date(1_700_000_000_000 + ((i * 3571) % 5000) * 1000).toISOString(),
+      updatedAt: new Date(1_700_000_000_000 + ((i * 3571) % 5000) * 1000).toISOString(),
+    }));
+    for (const sortOrder of ["created_at", "updated_at"] as const) {
+      const actual = [...rows];
+      const parse = Date.parse;
+      const spy = vi.spyOn(Date, "parse");
+      spy.mockImplementation((value) => parse(value));
+      try {
+        sortSettledSidebarThreads(actual, new Map(), (row) => row.id, sortOrder);
+        expect(spy.mock.calls.length).toBeLessThanOrEqual(rows.length);
+      } finally { spy.mockRestore(); }
+      const expected = [...rows].sort((a, b) => {
+        const at = toSortableTimestamp(sortOrder === "created_at" ? a.createdAt : a.updatedAt) ?? Number.NEGATIVE_INFINITY;
+        const bt = toSortableTimestamp(sortOrder === "created_at" ? b.createdAt : b.updatedAt) ?? Number.NEGATIVE_INFINITY;
+        const diff = bt - at;
+        if (diff !== 0) return diff;
+        return b.updatedAt.localeCompare(a.updatedAt) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+      });
+      expect(actual).toEqual(expected);
+    }
+    const invalid = [
+      { id: "z", createdAt: "bad", updatedAt: "bad" },
+      { id: "a", createdAt: "bad", updatedAt: "bad" },
+      { id: "t", createdAt: "2026-01-01T00:00:00Z", updatedAt: "bad" },
+      { id: "b", createdAt: "bad", updatedAt: "bad" },
+    ];
+    for (const order of ["created_at", "updated_at"] as const) {
+      const expected = [...invalid].sort((a, b) => {
+        const timestamp = (r: typeof a) => order === "created_at"
+          ? toSortableTimestamp(r.createdAt) ?? toSortableTimestamp(r.updatedAt) ?? Number.NEGATIVE_INFINITY
+          : toSortableTimestamp(r.updatedAt) ?? Number.NEGATIVE_INFINITY;
+        const diff = timestamp(b) - timestamp(a);
+        return diff !== 0 ? diff : b.updatedAt.localeCompare(a.updatedAt) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+      });
+      const actual = [...invalid];
+      sortSettledSidebarThreads(actual, new Map(), (row) => row.id, order);
+      expect(actual).toEqual(expected);
+    }
+  });
+});
+
+describe("settled delta ordering and lifetime", () => {
+  it("matches full rebuilds through ties, multi-row moves, removal, scope, sort mode and clock changes", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-06T00:00:00Z"));
+    try {
+      let cards = world();
+      const keys = Object.keys(cards).filter((k) => plain(cards[k]!, cards)).slice(0, 45);
+      const random = rng(981);
+      const refs = { holds: { current: new Map<string, EnvironmentThreadShell["settledOverride"]>() }, releasedKeys: { current: new Set<string>() }, releasingKeys: { current: new Map<string, number>() } };
+      let previous: SidebarPartitionResult | null = null;
+      for (let step = 0; step < 40; step++) {
+        const next = { ...cards };
+        for (let j = 0; j < 5; j++) {
+          const key = keys[Math.floor(random() * keys.length)]!;
+          const card = next[key];
+          if (!card) continue;
+          const at = new Date(Date.parse("2026-12-05T00:00:00Z") + Math.floor(random() * 3) * 1000).toISOString();
+          next[key] = { ...card, createdAt: step % 7 === 0 ? null : at, updatedAt: at,
+            settledOverride: (["active", "settled", null] as const)[Math.floor(random() * 3)],
+            snoozedUntil: step % 8 === 0 ? new Date(Date.now() + 1000).toISOString() : null,
+            status: step % 5 === 0 ? "running" : "idle" };
+        }
+        if (step === 20) delete next[keys[0]!];
+        cards = next;
+        const order = step % 4 < 2 ? "created_at" : "updated_at";
+        const scopedKeys = step % 9 === 0 ? new Set<string>() : null;
+        const base = { scopedKeys, projectScopeKey: scopedKeys ? "empty" : null, sidebarThreadSortOrder: order, releaseVersion: Math.floor(step / 13), keyOf, ownRank } as const;
+        const oracleRefs = { holds: { current: new Map(refs.holds.current) }, releasedKeys: { current: new Set(refs.releasedKeys.current) }, releasingKeys: { current: new Map(refs.releasingKeys.current) } };
+        const priorSummary = previous && summary(previous);
+        const actual = deriveSidebarPartition({ ...base, previous, shellsData: deriveSidebarShells(cards, keyOf), ...refs });
+        const full = deriveSidebarPartition({ ...base, previous: null, shellsData: deriveSidebarShells(cards, keyOf, { incremental: false }), ...oracleRefs });
+        expect(summary(actual), `step ${step}`).toEqual(summary(full));
+        expect([...refs.holds.current].sort()).toEqual([...oracleRefs.holds.current].sort());
+        expect([...refs.releasedKeys.current].sort()).toEqual([...oracleRefs.releasedKeys.current].sort());
+        if (previous) expect(summary(previous)).toEqual(priorSummary);
+        previous = actual;
+        vi.advanceTimersByTime(1500);
+      }
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("does not retain old partitions or replaced card maps", async () => {
+    setFlagsFromString("--expose_gc");
+    const gc = runInNewContext("gc") as () => void;
+    let cards = world();
+    const key = Object.keys(cards).find((k) => plain(cards[k]!, cards))!;
+    const refs = { holds: { current: new Map<string, EnvironmentThreadShell["settledOverride"]>() }, releasedKeys: { current: new Set<string>() }, releasingKeys: { current: new Map<string, number>() } };
+    const base = { scopedKeys: null, projectScopeKey: null, sidebarThreadSortOrder: "updated_at", releaseVersion: 0, keyOf, ownRank } as const;
+    let previous = deriveSidebarPartition({ ...base, previous: null, shellsData: deriveSidebarShells(cards, keyOf), ...refs });
+    const earlier: Array<{ partition: WeakRef<object>; cards: WeakRef<object> }> = [];
+    for (let i = 0; i < 30; i++) {
+      cards = { ...cards, [key]: { ...cards[key]!, settledOverride: "settled", updatedAt: new Date(Date.parse("2026-12-05T12:00:00Z") + i * 1000).toISOString() } };
+      previous = deriveSidebarPartition({ ...base, previous, shellsData: deriveSidebarShells(cards, keyOf), ...refs });
+      earlier.push({ partition: new WeakRef(previous), cards: new WeakRef(cards) });
+    }
+    for (let i = 0; i < 3; i++) { await new Promise((resolve) => setTimeout(resolve, 0)); gc(); }
+    expect(earlier.slice(0, 25).filter((v) => v.partition.deref() || v.cards.deref())).toHaveLength(0);
+    expect(previous.threads.length).toBeGreaterThan(0);
+  });
+});
+
+it("keeps the full root order for equal local and remote IDs in a nonempty project scope", () => {
+  const example = demoWorld().threads["t-copy"]?.card;
+  if (!example) throw new Error("Missing ordinary card fixture");
+  const at = "2026-01-01T00:00:00Z";
+  const make = (id: string, nodeId: string | null, projectId = "in-scope"): Goat2SidebarCard => ({
+    ...example, id, projectId, createdAt: at, updatedAt: at,
+    machine: nodeId ? { nodeId, name: nodeId } : null, parent: null, launchedBy: null,
+    status: "idle", settledOverride: "settled", needsYou: null, activeRunId: null,
+  });
+  const ordered = [make("twin", "peer-b"), make("twin", null), make("skip", null, "other"), make("twin", "peer-a")];
+  let cards = Object.fromEntries(ordered.map(c => [threadKey(c.id, c.machine), c]));
+  const first = deriveSidebarShells(cards, keyOf);
+  const scopedKeys = new Set(first.shells.filter(row => row.id === "twin").map(row => `${row.environmentId}:${row.projectId}`));
+  const base = { projectScopeKey: "three physical projects", scopedKeys, sidebarThreadSortOrder: "updated_at", releaseVersion: 0, keyOf,
+    ownRank: () => null } as const;
+  const marks = () => ({ holds: { current: new Map<string, EnvironmentThreadShell["settledOverride"]>() }, releasedKeys: { current: new Set<string>() }, releasingKeys: { current: new Map<string, number>() } });
+  const refs = marks();
+  let result = deriveSidebarPartition({ ...base, ...refs, previous: null, shellsData: first });
+  const initialOrder = keysOf(result.threads);
+  expect(initialOrder).toHaveLength(3);
+  expect(new Set(initialOrder).size).toBe(3);
+  const local = threadKey("twin", null);
+  for (const updatedAt of ["2025-10-01T00:00:00Z", at, "2027-01-01T00:00:00Z", at]) {
+    const oldResult = result;
+    const oldOrder = keysOf(oldResult.threads);
+    cards = { ...cards, [local]: { ...cards[local]!, updatedAt } };
+    const shellsData = deriveSidebarShells(cards, keyOf);
+    expect(shellsData.delta?.previousGeneration).toBe(oldResult.inputsKey.shellsData.generation);
+    result = deriveSidebarPartition({ ...base, ...refs, previous: oldResult, shellsData });
+    const rebuilt = deriveSidebarPartition({ ...base, ...marks(), previous: null, shellsData: deriveSidebarShells(cards, keyOf, { incremental: false }) });
+    expect(keysOf(result.threads)).toEqual(keysOf(rebuilt.threads));
+    expect(keysOf(oldResult.threads)).toEqual(oldOrder);
+    if (updatedAt === at) expect(keysOf(result.threads)).toEqual(initialOrder);
+  }
+});
+
+it("excludes out-of-scope pinned cards from allSortedPins during incremental deltas", () => {
+  const example = demoWorld().threads["t-copy"]?.card;
+  if (!example) throw new Error("Missing ordinary card fixture");
+  const at = "2026-01-01T00:00:00Z";
+  const inScopePin: Goat2SidebarCard = {
+    ...example,
+    id: "pin-in",
+    projectId: "proj-in",
+    createdAt: at,
+    updatedAt: at,
+    machine: null,
+    parent: null,
+    launchedBy: null,
+    status: "idle",
+    settledOverride: null,
+    needsYou: null,
+    activeRunId: null,
+    pinnedAt: at,
+    pinOrderKey: "a0",
+  };
+  const outScopePin: Goat2SidebarCard = {
+    ...example,
+    id: "pin-out",
+    projectId: "proj-out",
+    createdAt: at,
+    updatedAt: at,
+    machine: null,
+    parent: null,
+    launchedBy: null,
+    status: "idle",
+    settledOverride: null,
+    needsYou: null,
+    activeRunId: null,
+    pinnedAt: at,
+    pinOrderKey: "a1",
+  };
+  let cards: Record<string, Goat2SidebarCard> = {
+    [threadKey("pin-in", null)]: inScopePin,
+    [threadKey("pin-out", null)]: outScopePin,
+  };
+  const first = deriveSidebarShells(cards, keyOf);
+  const inShell = first.shells.find((row) => row.id === "pin-in")!;
+  const scopedKeys = new Set([`${inShell.environmentId}:${inShell.projectId}`]);
+  const base = {
+    projectScopeKey: "proj-in-only",
+    scopedKeys,
+    sidebarThreadSortOrder: "updated_at" as const,
+    releaseVersion: 0,
+    keyOf,
+    ownRank: () => null,
+  };
+  const marks = () => ({
+    holds: { current: new Map<string, EnvironmentThreadShell["settledOverride"]>() },
+    releasedKeys: { current: new Set<string>() },
+    releasingKeys: { current: new Map<string, number>() },
+  });
+  const refs = marks();
+  const initial = deriveSidebarPartition({ ...base, ...refs, previous: null, shellsData: first });
+  expect(keysOf(initial.allSortedPins)).toEqual([keyOf(inShell)]);
+
+  // Incrementally mutate the out-of-scope pinned card (e.g., pinOrderKey / updatedAt change).
+  const outKey = threadKey("pin-out", null);
+  cards = {
+    ...cards,
+    [outKey]: { ...outScopePin, pinOrderKey: "a2", updatedAt: "2026-01-02T00:00:00Z" },
+  };
+  const nextShells = deriveSidebarShells(cards, keyOf);
+  expect(nextShells.delta?.previousGeneration).toBe(initial.inputsKey.shellsData.generation);
+  const delta = deriveSidebarPartition({ ...base, ...refs, previous: initial, shellsData: nextShells });
+  const rebuilt = deriveSidebarPartition({
+    ...base,
+    ...marks(),
+    previous: null,
+    shellsData: deriveSidebarShells(cards, keyOf, { incremental: false }),
+  });
+
+  expect(keysOf(delta.allSortedPins)).toEqual([keyOf(inShell)]);
+  expect(keysOf(delta.allSortedPins)).toEqual(keysOf(rebuilt.allSortedPins));
+});

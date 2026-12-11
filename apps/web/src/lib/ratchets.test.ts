@@ -53,8 +53,6 @@ function emptyMeasured(): Record<RatchetId, RatchetFinding[]> {
     "host-core-inner-pub-fields": [],
     "host-core-internal-deps": [],
     "host-core-src-lines": [],
-    "web-v1-inward-imports": [],
-    "web-v1-lift-outward-imports": [],
     "host-client-lines": [],
     "goat2-client-impure-imports": [],
     "v1-seam-pkg-v1-imports": [],
@@ -75,12 +73,12 @@ function configWith(overrides: Partial<Record<RatchetId, number>>): RatchetConfi
 describe("ratchets scope & AST analyzer", () => {
   it("scopes to GOAT 2 authored TS/JS trees and skips verbatim v1 lifts & generated files", () => {
     expect(isBudgetedFile("apps/web/src/App.tsx")).toBe(true);
-    expect(isBudgetedFile("apps/web/src/v1/seam/goat2/surfaces.ts")).toBe(true);
+    expect(isBudgetedFile("apps/web/src/surfaces.ts")).toBe(true);
     expect(isBudgetedFile("apps/desktop/src/main.ts")).toBe(true);
     expect(isBudgetedFile("packages/runtime-stamp/src/index.ts")).toBe(true);
     expect(isBudgetedFile("scripts/check-ratchets.ts")).toBe(true);
 
-    expect(isBudgetedFile("apps/web/src/v1/components/ChatView.tsx")).toBe(false);
+    expect(isBudgetedFile("apps/web/src/components/chat/MessagesTimeline.tsx")).toBe(false);
     // The lifted GOAT 1 packages (formerly packages/v1/<pkg>) stay outside the budget.
     for (const pkg of ["contracts", "shared", "client-runtime", "pen-protocol"]) {
       expect(isBudgetedFile(`packages/${pkg}/src/index.ts`)).toBe(false);
@@ -91,14 +89,14 @@ describe("ratchets scope & AST analyzer", () => {
   });
 
   it("skips only the seam modules and split folders listed as adapted GOAT 1 lifts", () => {
-    expect(isBudgetedFile("apps/web/src/v1/seam/packages/client-runtime/src/device/stream.ts")).toBe(false);
-    expect(isBudgetedFile("apps/web/src/v1/seam/packages/client-runtime/src/state/runtime.ts")).toBe(true);
-    expect(isBudgetedFile("apps/web/src/v1/seam/packages/shared/src/themePalettes.ts")).toBe(true);
+    expect(isBudgetedFile("apps/web/src/runtime-overrides/client-runtime/device/stream.ts")).toBe(false);
+    expect(isBudgetedFile("apps/web/src/runtime-overrides/client-runtime/state/runtime.ts")).toBe(true);
+    expect(isBudgetedFile("apps/web/src/runtime-overrides/shared/themePalettes.ts")).toBe(true);
     for (const file of MIGRATED_LIFT_SEAM_FILES) expect(isBudgetedFile(file)).toBe(false);
-    expect([...LIFT_SPLIT_SEAM_FOLDERS]).toEqual(["apps/web/src/v1/seam/goat2/timeline/messages-timeline/"]);
-    expect(isBudgetedFile("apps/web/src/v1/seam/goat2/timeline/messages-timeline/deriveRows.ts")).toBe(false);
+    expect([...LIFT_SPLIT_SEAM_FOLDERS]).toEqual(["apps/web/src/timeline/messages-timeline/"]);
+    expect(isBudgetedFile("apps/web/src/timeline/messages-timeline/deriveRows.ts")).toBe(false);
     // The palette split body stays in the code budget (only the i18n gate skips it).
-    expect(isBudgetedFile("apps/web/src/v1/seam/goat2/palette/command-palette/OpenCommandPaletteDialog.tsx")).toBe(true);
+    expect(isBudgetedFile("apps/web/src/palette/command-palette/OpenCommandPaletteDialog.tsx")).toBe(true);
   });
 
   it("detects code-budget violations and respects test-file exemptions", () => {
@@ -282,7 +280,7 @@ describe("ratchets scope & AST analyzer", () => {
     expect(hostFindings[0]?.ratchet).toBe("raw-engine-cwd-reads");
 
     const webFindings = scanRawEngineCwdInText(
-      "apps/web/src/v1/seam/goat2/newPanel.ts",
+      "apps/web/src/newPanel.ts",
       [
         "// card.engine.cwd in comment",
         "export const read = (card: { engine: { cwd: string } }) => card.engine.cwd;",

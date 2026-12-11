@@ -8,14 +8,14 @@ import { HostProvider } from "../host/HostProvider.tsx";
 import type { OutboxEntry } from "../host/outbox.ts";
 import type { ConnectionState, Transport } from "../host/transport.ts";
 import type { ClientFrame, HostFrame, ThreadCard } from "../host/wire.ts";
-import { setGoat2InboxSource } from "@v1/surfaces";
+import { setGoat2InboxSource } from "../surfaces.ts";
 import { threadKey } from "../host/threadIdentity.ts";
 import { InboxBridge, isRemoteCard, waitsOnLocalPerson, waitsOnPerson } from "./InboxBridge.tsx";
 
 type PublishedSource = Parameters<typeof setGoat2InboxSource>[0];
 const published = vi.hoisted(() => ({ last: null as unknown }));
-vi.mock("@v1/surfaces", async (importOriginal) => {
-  const real = await importOriginal<typeof import("@v1/surfaces")>();
+vi.mock("../surfaces.ts", async (importOriginal) => {
+  const real = await importOriginal<typeof import("../surfaces.ts")>();
   return {
     ...real,
     setGoat2InboxSource: (source: PublishedSource) => {

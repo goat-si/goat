@@ -1,6 +1,6 @@
-// The port the lifted v1 provider screens read through (@v1/surfaces installProviderPort): its method names, streams,
+// The port the lifted v1 provider screens read through (surfaces.ts installProviderPort): its method names, streams,
 // entries and shape. Declared on the GOAT 2 side so providers/context.tsx and hostProviderPort.ts, which seam files
-// import, type against it without reaching into src/v1 (PART_HOT W4 §6 W3); surfaces.types.ts re-exports it.
+// import, type against it without reaching into the lifted screens (PART_HOT W4 §6 W3); surfaces.types.ts re-exports it.
 
 /** v1 method names the lifted provider screens call; GOAT 2's adapter (apps/web/src/providers/hostProviderPort.ts)
  * answers each with a provider frame (docs/part2/provider-wire.md) or refuses it. */

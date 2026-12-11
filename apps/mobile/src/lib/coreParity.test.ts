@@ -2,7 +2,7 @@
 // production folds: the goat2 thread projection its thread screens read (client-runtime goat2/threadProjection.ts)
 // with the accepted-key tracker its composer asks (@goat2/client/thread-confirmation), the decision projection its
 // inbox and badge read (client-runtime goat2/decisionMethod.ts) and the live visual splitter of its Markdown
-// (features/threads/liveVisualBlocks.ts). The web runs the same list in apps/web/src/v1/seam/goat2/coreParity.test.ts.
+// (features/threads/liveVisualBlocks.ts). The web runs the same list in apps/web/src/coreParity.test.ts.
 import * as client from "@goat2/client";
 import {
   CORE_PARITY_SCENARIOS,

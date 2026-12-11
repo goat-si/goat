@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Project, ThreadCard } from "@goat2/contracts-rs";
-import { copyThreadReferenceMarkdown } from "@v1/surfaces";
+import { copyThreadReferenceMarkdown } from "../surfaces.ts";
 import type { BotRowData } from "../host/store.ts";
 import {
   readDomShortcutContext,

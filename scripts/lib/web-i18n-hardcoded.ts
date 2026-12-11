@@ -1,5 +1,5 @@
 // Hard-coded UI text gate (PRD part6 complete condition 4, lane goat2_ts_p6_i18n_sweep): text a person sees in GOAT 2's
-// web UI (apps/web/src, the GOAT 2 seam apps/web/src/v1/seam, packages/*/src) comes from the 9-language GOAT 2 catalog
+// web UI (apps/web/src with its GOAT 2 seam files, packages/*/src) comes from the 9-language GOAT 2 catalog
 // (apps/web/src/i18n/translations) through webT/useWebT, or from GOAT 1's lifted catalog through gt()/<T>.
 // This scanner finds English written straight into the UI:
 //   - JSX text outside <T> (GOAT 1's gt-react element);
@@ -12,6 +12,7 @@
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import ts from "typescript";
+import { LIFTED_WEB_FILES } from "./web-lift-manifest.ts";
 
 export const HARDCODED_UI_ROOTS: readonly string[] = ["apps/web/src", "packages"];
 
@@ -53,8 +54,8 @@ export interface HardcodedUiText {
  * and GOAT 1's catalog translates it. A new split folder is added here by hand.
  */
 export const LIFT_SPLIT_FOLDERS: readonly string[] = [
-  "apps/web/src/v1/seam/goat2/palette/command-palette/",
-  "apps/web/src/v1/seam/goat2/timeline/messages-timeline/",
+  "apps/web/src/palette/command-palette/",
+  "apps/web/src/timeline/messages-timeline/",
 ];
 
 /** Whether a repo-relative path is GOAT 2 UI source this gate covers. */
@@ -64,7 +65,7 @@ export function isHardcodedUiScope(file: string): boolean {
     return false;
   }
   if (file.startsWith("apps/web/src/")) {
-    if (file.startsWith("apps/web/src/v1/") && !file.startsWith("apps/web/src/v1/seam/")) return false; // lifted GOAT 1
+    if (LIFTED_WEB_FILES.has(file)) return false; // lifted GOAT 1 (apps/web/v1-lift-manifest.json)
     if (LIFT_SPLIT_FOLDERS.some((folder) => file.startsWith(folder))) return false; // body of an adapted GOAT 1 lift
     if (file.startsWith("apps/web/src/i18n/")) return false;
     if (file.startsWith("apps/web/src/bot-home/")) return false; // bot surfaces: Part 7, out of this lane
@@ -222,7 +223,7 @@ export const HARDCODED_UI_KEEP: readonly KeepEntry[] = [
   { file: "apps/web/src/settings/projects/AddProjectCard.tsx", text: "SSH", reason: "Standard Git clone protocol name." },
   { file: "apps/web/src/settings/SlackSettingsPage.tsx", text: "link {}", reason: "Slack bot command and link code syntax." },
   { file: "apps/web/src/settings/SlackSettingsPage.tsx", text: "link <CODE>", reason: "Example Slack bot command syntax." },
-  { file: "apps/web/src/v1/seam/goat2/usage/ModelPricesDialog.tsx", text: "gpt-6.1-sol", reason: "Example model identifier." },
+  { file: "apps/web/src/usage/ModelPricesDialog.tsx", text: "gpt-6.1-sol", reason: "Example model identifier." },
   { file: "apps/web/src/settings/SlackSettingsPage.tsx", text: "Slack", reason: "Product name." },
   { file: "apps/web/src/settings/SlackSettingsPage.tsx", text: "xapp-...", reason: "Example Slack token prefix." },
   { file: "apps/web/src/settings/SlackSettingsPage.tsx", text: "xoxb-...", reason: "Example Slack token prefix." },
@@ -234,26 +235,26 @@ export const HARDCODED_UI_KEEP: readonly KeepEntry[] = [
   { file: "apps/web/src/settings/projects/ProjectIconBadge.tsx", text: "folder", reason: "Example icon identifier." },
   { file: "apps/web/src/settings/projects/ProjectScriptsCard.tsx", text: "pnpm install && pnpm test", reason: "Example shell command." },
   { file: "apps/web/src/settings/projects/ProjectScriptsCard.tsx", text: "http://localhost:3000", reason: "Example URL." },
-  { file: "apps/web/src/v1/seam/goat2/SkillsMcpSettingsScreen.tsx", text: "linear", reason: "Example server identifier." },
-  { file: "apps/web/src/v1/seam/goat2/SkillsMcpSettingsScreen.tsx", text: "npx", reason: "Example executable." },
-  { file: "apps/web/src/v1/seam/goat2/SkillsMcpSettingsScreen.tsx", text: "-y @modelcontextprotocol/server-filesystem", reason: "Example command arguments." },
-  { file: "apps/web/src/v1/seam/goat2/SkillsMcpSettingsScreen.tsx", text: "https://mcp.example.com/sse", reason: "Example server URL." },
-  { file: "apps/web/src/v1/seam/goat2/SkillsMcpSettingsScreen.tsx", text: "API_KEY", reason: "Example environment variable name." },
-  { file: "apps/web/src/v1/seam/goat2/SkillsMcpSettingsScreen.tsx", text: "Authorization", reason: "Example HTTP header name." },
-  { file: "apps/web/src/v1/seam/goat2/SkillsMcpSettingsScreen.tsx", text: "$goat:&lt;folder-name&gt;", reason: "Example skill invocation syntax." },
-  { file: "apps/web/src/v1/seam/goat2/fleet/FleetGraphCard.tsx", text: "Esc", reason: "Keyboard key name." },
+  { file: "apps/web/src/SkillsMcpSettingsScreen.tsx", text: "linear", reason: "Example server identifier." },
+  { file: "apps/web/src/SkillsMcpSettingsScreen.tsx", text: "npx", reason: "Example executable." },
+  { file: "apps/web/src/SkillsMcpSettingsScreen.tsx", text: "-y @modelcontextprotocol/server-filesystem", reason: "Example command arguments." },
+  { file: "apps/web/src/SkillsMcpSettingsScreen.tsx", text: "https://mcp.example.com/sse", reason: "Example server URL." },
+  { file: "apps/web/src/SkillsMcpSettingsScreen.tsx", text: "API_KEY", reason: "Example environment variable name." },
+  { file: "apps/web/src/SkillsMcpSettingsScreen.tsx", text: "Authorization", reason: "Example HTTP header name." },
+  { file: "apps/web/src/SkillsMcpSettingsScreen.tsx", text: "$goat:&lt;folder-name&gt;", reason: "Example skill invocation syntax." },
+  { file: "apps/web/src/fleet/FleetGraphCard.tsx", text: "Esc", reason: "Keyboard key name." },
   { file: "apps/web/src/settings/machines/MachineControls.tsx", text: "GOAT {}", reason: "Product name with its version." },
-  { file: "apps/web/src/v1/seam/goat2/composer/ComposerTriggerMenu.tsx", text: "/skill:", reason: "Command syntax is entered verbatim." },
-  { file: "apps/web/src/v1/seam/goat2/composer/composerChipNodes.tsx", text: "model:{}/{}", reason: "Model reference syntax and identifiers are entered verbatim." },
+  { file: "apps/web/src/composer/ComposerTriggerMenu.tsx", text: "/skill:", reason: "Command syntax is entered verbatim." },
+  { file: "apps/web/src/composer/composerChipNodes.tsx", text: "model:{}/{}", reason: "Model reference syntax and identifiers are entered verbatim." },
   { file: "packages/provider-icons/src/ProviderChip.tsx", text: "Working", reason: "ProviderChip/AvatarWithChip have no importer outside packages/provider-icons; no GOAT 2 surface renders them" },
   { file: "packages/provider-icons/src/ProviderChip.tsx", text: "Needs you", reason: "ProviderChip/AvatarWithChip have no importer outside packages/provider-icons; no GOAT 2 surface renders them" },
-  { file: "apps/web/src/v1/seam/fixture/V1Fixture.tsx", text: "Run", reason: "v1 fixture scene for the seam's lift checks (main.tsx fixture mode), not a product surface" },
-  { file: "apps/web/src/v1/seam/fixture/V1Fixture.tsx", text: "Ran 3 commands", reason: "v1 fixture scene for the seam's lift checks (main.tsx fixture mode), not a product surface" },
-  { file: "apps/web/src/v1/seam/fixture/V1Fixture.tsx", text: "hover", reason: "v1 fixture scene for the seam's lift checks (main.tsx fixture mode), not a product surface" },
-  { file: "apps/web/src/v1/seam/fixture/V1Fixture.tsx", text: "Tooltip text", reason: "v1 fixture scene for the seam's lift checks (main.tsx fixture mode), not a product surface" },
-  { file: "apps/web/src/v1/seam/fixture/V1Fixture.tsx", text: "open", reason: "v1 fixture scene for the seam's lift checks (main.tsx fixture mode), not a product surface" },
-  { file: "apps/web/src/v1/seam/fixture/V1Fixture.tsx", text: "Popover text", reason: "v1 fixture scene for the seam's lift checks (main.tsx fixture mode), not a product surface" },
-  { file: "apps/web/src/v1/seam/fixture/V1Fixture.tsx", text: "Heading", reason: "v1 fixture scene for the seam's lift checks (main.tsx fixture mode), not a product surface" },
+  { file: "apps/web/src/fixture/V1Fixture.tsx", text: "Run", reason: "v1 fixture scene for the seam's lift checks (main.tsx fixture mode), not a product surface" },
+  { file: "apps/web/src/fixture/V1Fixture.tsx", text: "Ran 3 commands", reason: "v1 fixture scene for the seam's lift checks (main.tsx fixture mode), not a product surface" },
+  { file: "apps/web/src/fixture/V1Fixture.tsx", text: "hover", reason: "v1 fixture scene for the seam's lift checks (main.tsx fixture mode), not a product surface" },
+  { file: "apps/web/src/fixture/V1Fixture.tsx", text: "Tooltip text", reason: "v1 fixture scene for the seam's lift checks (main.tsx fixture mode), not a product surface" },
+  { file: "apps/web/src/fixture/V1Fixture.tsx", text: "open", reason: "v1 fixture scene for the seam's lift checks (main.tsx fixture mode), not a product surface" },
+  { file: "apps/web/src/fixture/V1Fixture.tsx", text: "Popover text", reason: "v1 fixture scene for the seam's lift checks (main.tsx fixture mode), not a product surface" },
+  { file: "apps/web/src/fixture/V1Fixture.tsx", text: "Heading", reason: "v1 fixture scene for the seam's lift checks (main.tsx fixture mode), not a product surface" },
   { file: "packages/bot-face/src/FaceGallery.tsx", text: "GOAT · BOT FACES", reason: "design gallery shown only by the 2D0-1 design scene (App.tsx scene), not a product surface" },
   { file: "packages/bot-face/src/FaceGallery.tsx", text: "One face engine for every bot.", reason: "design gallery shown only by the 2D0-1 design scene (App.tsx scene), not a product surface" },
   { file: "packages/bot-face/src/FaceGallery.tsx", text: "The GOAT bot draws GOAT 1's head. Every other bot draws its own shape in its color, with the same eyes, states and timings. Only the eyes move.", reason: "design gallery shown only by the 2D0-1 design scene (App.tsx scene), not a product surface" },
@@ -265,10 +266,10 @@ export const HARDCODED_UI_KEEP: readonly KeepEntry[] = [
   { file: "packages/bot-face/src/FaceGallery.tsx", text: "GOAT 1's states, the same for every bot: reading sweeps the eyes, working blinks and glances, the rest hold still. A waiting face carries the blue dot.", reason: "design gallery shown only by the 2D0-1 design scene (App.tsx scene), not a product surface" },
   { file: "packages/bot-face/src/FaceGallery.tsx", text: "Sizes", reason: "design gallery shown only by the 2D0-1 design scene (App.tsx scene), not a product surface" },
   { file: "packages/bot-face/src/FaceGallery.tsx", text: "Reads from 64px down to 16px.", reason: "design gallery shown only by the 2D0-1 design scene (App.tsx scene), not a product surface" },
-  { file: "apps/web/src/v1/seam/components/RightPanelTab.tsx", text: "iOS", reason: "iOS is an operating system product name." },
-  { file: "apps/web/src/v1/seam/components/RightPanelTab.tsx", text: "Android", reason: "Android is an operating system product name." },
-  { file: "apps/web/src/v1/seam/components/search/ProjectContentSearchDialog.tsx", text: "Aa", reason: "Example letters illustrate case-sensitive search." },
-  { file: "apps/web/src/v1/seam/components/search/ProjectContentSearchDialog.tsx", text: "ab", reason: "Example letters illustrate whole-word search." },
+  { file: "apps/web/src/components/RightPanelTab.tsx", text: "iOS", reason: "iOS is an operating system product name." },
+  { file: "apps/web/src/components/RightPanelTab.tsx", text: "Android", reason: "Android is an operating system product name." },
+  { file: "apps/web/src/components/search/ProjectContentSearchDialog.tsx", text: "Aa", reason: "Example letters illustrate case-sensitive search." },
+  { file: "apps/web/src/components/search/ProjectContentSearchDialog.tsx", text: "ab", reason: "Example letters illustrate whole-word search." },
 ];
 
 function walk(dir: string, repoRoot: string, out: string[]): void {

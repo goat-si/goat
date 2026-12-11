@@ -25,7 +25,7 @@ const surfacesMocks = vi.hoisted(() => ({
   openPathInFavoriteEditor: vi.fn<(cwd: string, projectRoot?: string) => Promise<void>>(),
 }));
 
-vi.mock("@v1/surfaces", () => ({
+vi.mock("../surfaces.ts", () => ({
   confirmDialog: surfacesMocks.confirmDialog,
   projectSettingsToast: surfacesMocks.projectSettingsToast,
   projectTitleNeedsUpdate: surfacesMocks.projectTitleNeedsUpdate,

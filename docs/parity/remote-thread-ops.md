@@ -66,6 +66,6 @@ L = local thread. D = remote thread on the desktop/web client (`card.machine`). 
 ## Not covered or not verified
 
 - Per-caller scope of every web panel call (audit (c) did not trace each caller); the web guard only refuses unsupported ones.
-- Inherited-history `get_turn_item` may resolve to the source thread id without its machine (`apps/web/src/v1/seam/goat2/timeline/hostItems.ts:161-167`).
+- Inherited-history `get_turn_item` may resolve to the source thread id without its machine (`apps/web/src/timeline/hostItems.ts:161-167`).
 - Live behaviour against two real hosts: all results above are from code and unit/screen tests, not a two-machine run.
 

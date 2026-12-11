@@ -1,6 +1,6 @@
 // Shared pure helpers for bot thread `user.notified` multi-bubble dedup and user request message ids.
-// Lives under `src/host/` (outside `src/v1/`) so both GOAT 2 (`bot-home/`) and the v1 seam (`projectThread.ts`)
-// share identical logic without crossing the `@v1/surfaces` compiler boundary.
+// Lives in @goat2/client so both GOAT 2 (`bot-home/`) and the v1 seam (`projectThread.ts`)
+// share identical logic without going through the web surfaces barrel.
 import type { LogLine } from "@goat2/contracts-rs";
 
 export const USER_REQUEST_MESSAGE_ID_PREFIX = "req:";

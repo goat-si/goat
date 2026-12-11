@@ -1,0 +1,2141 @@
+// @effect-diagnostics globalFetch:off globalTimers:off - This browser and WebView transport runs without an Effect runtime.
+// Seam (devlog 2026-12-08-v1-packages-mirror-cleanup-phase3): the web's version of v1 packages/client-runtime/src/device/stream.ts,
+// moved unchanged from the former web copy of packages/client-runtime (src/device/stream.ts) except its relative imports,
+// which now name packages/client-runtime (the web uses that package in place) or a sibling seam module.
+// Web only: prefer-hardware decode, GOP replay, iOS text input and WebRTC level raise; the phone's WebView bundles packages/client-runtime's stream.ts, which keeps its own (042f5c42eb) fixes.
+// Lifted files import this file by path (~/runtime-overrides/client-runtime/...), and the web-only device modules beside it
+// import it directly; files inside packages/client-runtime keep the package's own module (Stage 3 PR-5).
+
+import {
+  createDuoControl,
+  type DuoCommand,
+  type DuoControlState,
+  type DuoPose,
+} from "../../../../../../packages/client-runtime/src/device/duoControl.ts";
+import { doubleTapHome } from "../../../../../../packages/client-runtime/src/device/homeButton.ts";
+import * as Schema from "effect/Schema";
+import * as Option from "effect/Option";
+import { createCanvasFrameSink, type DeviceFrameSink } from "./frame.ts";
+import { type DeviceHubAccess, withDeviceHubQuery } from "../../../../../../packages/client-runtime/src/device/hubAccess.ts";
+import type { DevicePlatform } from "@goat2/contracts";
+export type DeviceStreamStatus = "connecting" | "streaming" | "error";
+
+export interface DeviceScreenSize {
+  readonly width: number;
+  readonly height: number;
+  readonly orientation: "portrait" | "portrait_upside_down" | "landscape_left" | "landscape_right";
+  readonly screenId?: number;
+  readonly supportsHingeAngle?: boolean;
+  readonly supportsPhysicalOrientation?: boolean;
+  readonly hingeAngle?: number;
+  readonly hingePose?: DuoPose | null;
+  readonly tableMode?: boolean;
+  readonly tableModeAvailable?: boolean;
+}
+
+const screenConfigSchema = Schema.Struct({
+  width: Schema.Finite.check(Schema.isGreaterThan(0)),
+  height: Schema.Finite.check(Schema.isGreaterThan(0)),
+  orientation: Schema.Literals([
+    "portrait",
+    "portrait_upside_down",
+    "landscape_left",
+    "landscape_right",
+  ]),
+  inputUnavailable: Schema.optionalKey(Schema.Boolean),
+  screenId: Schema.optionalKey(Schema.Number),
+  supportsHingeAngle: Schema.optionalKey(Schema.Boolean),
+  supportsPhysicalOrientation: Schema.optionalKey(Schema.Boolean),
+  hingeAngle: Schema.optionalKey(
+    Schema.Finite.check(Schema.isBetween({ minimum: 0, maximum: 180 })),
+  ),
+  hingePose: Schema.optionalKey(
+    Schema.NullOr(Schema.Literals(["closed", "book", "open", "laptop", "tent"])),
+  ),
+  tableMode: Schema.optionalKey(Schema.Boolean),
+  tableModeAvailable: Schema.optionalKey(Schema.Boolean),
+});
+const controlReplySchema = Schema.Struct({
+  requestId: Schema.Int,
+  ok: Schema.Boolean,
+  error: Schema.optionalKey(Schema.String),
+});
+const decodeScreenConfig = Schema.decodeUnknownOption(screenConfigSchema);
+const decodeControlReply = Schema.decodeUnknownOption(controlReplySchema);
+const iceServerSchema = Schema.Struct({
+  urls: Schema.Union([Schema.String, Schema.Array(Schema.String)]),
+  username: Schema.optionalKey(Schema.String),
+  credential: Schema.optionalKey(Schema.String),
+});
+const webRtcSettingsSchema = Schema.Struct({
+  transport: Schema.optionalKey(Schema.Unknown),
+  iceServers: Schema.optionalKey(Schema.Array(iceServerSchema)),
+  iceTransportPolicy: Schema.optionalKey(Schema.Literals(["all", "relay"])),
+});
+// serve-sim reports its stream settings as `streamSettings` (EAS) or `stream`.
+const serveSimApiSchema = Schema.Struct({
+  streamSettings: Schema.optionalKey(Schema.Unknown),
+  stream: Schema.optionalKey(Schema.Unknown),
+});
+const decodeServeSimApi = Schema.decodeUnknownOption(serveSimApiSchema);
+const decodeWebRtcSettings = Schema.decodeUnknownOption(webRtcSettingsSchema);
+type WebRtcSettings = typeof webRtcSettingsSchema.Type;
+const decodeTransportLocked = Schema.decodeUnknownOption(
+  Schema.Struct({
+    error: Schema.Literal("stream_transport_locked"),
+    transport: Schema.Literal("webrtc"),
+  }),
+);
+const decodeWebRtcAnswer = Schema.decodeUnknownOption(
+  Schema.Struct({ type: Schema.Literal("answer"), sdp: Schema.String }),
+);
+
+export interface DuoPanelSinks {
+  readonly cover: DeviceFrameSink;
+  readonly inner: DeviceFrameSink;
+  /** Invalidate captured input synchronously, before React can commit the new layout. */
+  readonly onScreen?: (screen: DeviceScreenSize) => void;
+}
+
+export interface DeviceStreamEvents {
+  readonly onDuoControl?: (state: DuoControlState) => void;
+  readonly onDuoUnavailable?: (detail?: string) => void;
+  readonly onStatus: (status: DeviceStreamStatus, detail?: string) => void;
+  readonly onScreen: (screen: DeviceScreenSize) => void;
+  readonly onUnauthorized: () => void;
+  /**
+   * H.264 cannot be decoded here (no WebCodecs, or the simulator's profile is
+   * unsupported); the owner should show an `<img>` instead of the canvas
+   * and attach it with `setMjpegImage` so the client can observe real frames.
+   */
+  readonly onMjpegFallback: (url: string) => void;
+  /**
+   * The stream moved from MJPEG back to painting the canvas, because the
+   * device serves WebRTC only; the owner should show the canvas again.
+   */
+  readonly onCanvasVideo?: () => void;
+  readonly onInputConnected: (connected: boolean, detail?: string) => void;
+}
+
+export interface DeviceStreamTarget {
+  readonly platform: DevicePlatform;
+  readonly deviceId: string;
+  readonly access: DeviceHubAccess;
+  /** Native iOS WebViews can use MJPEG without cross-origin fetch or secure-context support. */
+  readonly preferMjpeg?: boolean;
+  readonly panelId?: 1 | 3;
+  readonly videoOnly?: boolean;
+}
+
+// volumeUp/volumeDown/controlCenter/notificationCenter reach physical iOS devices
+// (deviceStreamSession maps them to "volume-up"/"volume-down"/"control-center"/"notification-center");
+// simulator and emulator streams ignore them.
+export type DeviceHardwareButton =
+  | "home"
+  | "back"
+  | "recents"
+  | "power"
+  | "appSwitcher"
+  | "volumeUp"
+  | "volumeDown"
+  | "controlCenter"
+  | "notificationCenter";
+
+const RETRY_DELAY_MS = 1_000;
+const FAST_RETRY_DELAY_MS = 100;
+
+export function raiseWebRtcH264OfferLevel(sdp: string): string {
+  return sdp.split(/(?=^m=)/m).map((section) => {
+    const payloads = new Set([...section.matchAll(/^a=rtpmap:(\d+)\s+H264\//gim)].map((match) => match[1]));
+    return section.replace(/^(a=fmtp:(\d+)\s+[^\r\n]*?\bprofile-level-id=)([0-9a-f]{4})([0-9a-f]{2})/gim,
+      (full, prefix: string, payload: string, profile: string, level: string) =>
+        payloads.has(payload) && parseInt(level, 16) < 0x34 ? `${prefix}${profile}34` : full);
+  }).join("");
+}
+const FIRST_FRAME_TIMEOUT_MS = 15_000;
+// Bound how long an iOS AVCC stream may stay stuck dropping delta chunks while
+// awaiting an IDR keyframe, or submitting chunks without VideoDecoder output,
+// even while raw stream bytes keep resetting the read timer (SIM-12).
+const IOS_KEYFRAME_WAIT_TIMEOUT_MS = 4_000;
+const IOS_DECODER_STALL_TIMEOUT_MS = 8_000;
+const ANDROID_KEYFRAME_RETRY_MS = 5_000;
+// A WebRTC feed that shows no frame for this long is reconnected; checked
+// every WEBRTC_STALL_CHECK_MS, so a transient `disconnected` peer that
+// recovers is left alone.
+const WEBRTC_STALL_TIMEOUT_MS = FIRST_FRAME_TIMEOUT_MS;
+const WEBRTC_STALL_CHECK_MS = 5_000;
+// An iOS viewer without WebCodecs tries WebRTC first and has MJPEG to fall
+// back on, so it waits less for a first frame than a viewer with no fallback.
+const IOS_WEBRTC_TRIAL_TIMEOUT_MS = 8_000;
+const TRANSPORT_PROBE_TIMEOUT_MS = 5_000;
+// Offers carry every candidate: serve-sim does not accept trickled ICE.
+const ICE_GATHERING_TIMEOUT_MS = 2_000;
+// A gathering cut short without a reflexive or relay candidate is retried
+// with twice the deadline, up to this; then the offer goes as gathered. The
+// whole sequence stays inside the first-frame deadline, which retries do
+// not extend.
+const ICE_GATHERING_MAX_TIMEOUT_MS = 4_000;
+const MJPEG_FRAME_CHECK_MS = 250;
+const FRAME_DURATION_US = 16_667;
+const SEMU_MAGIC = 0x53454d55;
+const SEMU_HEADER_BYTES = 16;
+const SEMU_FLAG_KEY = 1;
+const SOFT_DECODE_QUEUE = 8;
+// expo-device-hub 0.15.3 serve-emu input.js MAX_TEXT_BYTES limits packets to 300 UTF-8 bytes.
+const ANDROID_MAX_TEXT_BYTES = 300;
+// The pinned hub queue depth is 128; the client does not read queue rejections.
+const ANDROID_MAX_TEXT_CHUNKS = 64;
+
+const IOS_MSG_TOUCH = 0x03;
+const IOS_MSG_BUTTON = 0x04;
+const IOS_MSG_KEY = 0x06;
+const IOS_MSG_ORIENTATION = 0x07;
+const IOS_TAG_SCREEN_CONFIG = 0x82;
+const IOS_TAG_INPUT_ADMITTED = 0x83;
+
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+
+/** serve-sim requires a v4 UUID; `crypto.randomUUID` is missing over plain-HTTP LAN origins. */
+function webRtcSessionId(): string {
+  const bytes = globalThis.crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6]! & 0x0f) | 0x40;
+  bytes[8] = (bytes[8]! & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+const isWebCodecsSupported = (): boolean =>
+  typeof globalThis !== "undefined" &&
+  "VideoDecoder" in globalThis &&
+  "EncodedVideoChunk" in globalThis;
+
+// Bytes of one code point (the shared utf8ByteLength in @goat2/client measures a whole string).
+function codePointUtf8ByteLength(codePoint: number): number {
+  if (codePoint <= 0x7f) return 1;
+  if (codePoint <= 0x7ff) return 2;
+  if (codePoint <= 0xffff) return 3;
+  return 4;
+}
+
+function taggedJson(tag: number, payload: unknown): Uint8Array<ArrayBuffer> {
+  const json = encoder.encode(JSON.stringify(payload));
+  const out = new Uint8Array(1 + json.length);
+  out[0] = tag;
+  out.set(json, 1);
+  return out;
+}
+
+export function avcCodecString(bytes: Uint8Array): string {
+  if (bytes.length < 4) return "avc1.42E01E";
+  const hex = (byte: number) => byte.toString(16).padStart(2, "0");
+  return `avc1.${hex(bytes[1]!)}${hex(bytes[2]!)}${hex(bytes[3]!)}`;
+}
+
+export function parseSemuPacket(raw: ArrayBuffer): {
+  readonly data: Uint8Array;
+  readonly isKey: boolean | null;
+  readonly timestamp: number | null;
+} {
+  const bytes = new Uint8Array(raw);
+  if (bytes.byteLength > SEMU_HEADER_BYTES) {
+    const view = new DataView(raw, 0, SEMU_HEADER_BYTES);
+    if (view.getUint32(0, false) === SEMU_MAGIC && view.getUint8(4) === 1) {
+      const pts = view.getBigUint64(8, false);
+      return {
+        data: bytes.subarray(SEMU_HEADER_BYTES),
+        isKey: (view.getUint8(5) & SEMU_FLAG_KEY) !== 0,
+        timestamp: pts <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(pts) : null,
+      };
+    }
+  }
+  return { data: bytes, isKey: null, timestamp: null };
+}
+
+const isVideoSessionMessage = (text: string) => {
+  try {
+    const message = JSON.parse(text) as { type?: unknown };
+    return message.type === "video-session";
+  } catch {
+    return false;
+  }
+};
+
+export function scanAccessUnit(buf: Uint8Array): { isKey: boolean; sps: Uint8Array | null } {
+  let isKey = false;
+  let sps: Uint8Array | null = null;
+  const len = buf.length;
+  let i = 0;
+  while (i + 2 < len) {
+    if (buf[i] === 0 && buf[i + 1] === 0) {
+      let codeLen = 0;
+      if (buf[i + 2] === 1) codeLen = 3;
+      else if (i + 3 < len && buf[i + 2] === 0 && buf[i + 3] === 1) codeLen = 4;
+      if (codeLen) {
+        const nalType = buf[i + codeLen]! & 0x1f;
+        if (nalType === 7 && !sps) sps = buf.subarray(i + codeLen);
+        if (nalType === 5) isKey = true;
+        i += codeLen + 1;
+        continue;
+      }
+    }
+    i++;
+  }
+  return { isKey, sps };
+}
+
+export type AvccChunk = {
+  readonly type: "description" | "keyframe" | "delta" | "seed";
+  readonly payload: Uint8Array;
+};
+
+const AVCC_TAGS: Record<number, AvccChunk["type"] | undefined> = {
+  1: "description",
+  2: "keyframe",
+  3: "delta",
+  4: "seed",
+};
+
+export class AvccDemuxer {
+  private buffer = new Uint8Array(64 * 1024);
+  private length = 0;
+
+  push(bytes: Uint8Array): AvccChunk[] {
+    if (this.length + bytes.length > this.buffer.length) {
+      let capacity = this.buffer.length;
+      while (capacity < this.length + bytes.length) capacity *= 2;
+      const grown = new Uint8Array(capacity);
+      grown.set(this.buffer.subarray(0, this.length));
+      this.buffer = grown;
+    }
+    this.buffer.set(bytes, this.length);
+    this.length += bytes.length;
+
+    const chunks: AvccChunk[] = [];
+    let offset = 0;
+    while (this.length - offset >= 4) {
+      const view = new DataView(this.buffer.buffer, this.buffer.byteOffset + offset, 4);
+      const frameLength = view.getUint32(0, false);
+      if (this.length - offset - 4 < frameLength) break;
+      if (frameLength >= 1) {
+        const type = AVCC_TAGS[this.buffer[offset + 4]!];
+        if (type) {
+          chunks.push({ type, payload: this.buffer.slice(offset + 5, offset + 4 + frameLength) });
+        }
+      }
+      offset += 4 + frameLength;
+    }
+    if (offset > 0) {
+      this.buffer.copyWithin(0, offset, this.length);
+      this.length -= offset;
+    }
+    return chunks;
+  }
+
+  reset(): void {
+    this.length = 0;
+  }
+}
+
+export interface DeviceStreamClient {
+  readonly start: () => void;
+  readonly stop: () => void;
+  /**
+   * `stop()` detaches it; attach a fresh image for each restart.
+   */
+  readonly setMjpegImage: (image: HTMLImageElement | null) => void;
+  /** Normalized 0..1 coordinates in the displayed frame. */
+  readonly sendTouch: (phase: "begin" | "move" | "end" | "cancel", x: number, y: number) => void;
+  readonly sendKey: (event: KeyboardEvent, phase: "down" | "up") => void;
+  /** Sends committed/pasted text (UTF-8 chunks on Android; HID ASCII or clipboard Cmd+V on iOS). */
+  readonly sendText: (text: string) => void;
+  readonly pressButton: (button: DeviceHardwareButton) => void;
+  readonly rotate: () => void;
+  readonly setOrientation: (orientation: DeviceScreenSize["orientation"]) => void;
+  readonly controlDuo: (command: DuoCommand) => void;
+  readonly setDuoPanels: (panels: DuoPanelSinks | null) => void;
+  readonly sendRawTouch: (phase: "begin" | "move" | "end", x: number, y: number) => void;
+}
+
+const HID_USAGE_BY_CODE: Readonly<Record<string, number>> = {
+  Enter: 0x28,
+  Escape: 0x29,
+  Backspace: 0x2a,
+  Tab: 0x2b,
+  Space: 0x2c,
+  Minus: 0x2d,
+  Equal: 0x2e,
+  BracketLeft: 0x2f,
+  BracketRight: 0x30,
+  Backslash: 0x31,
+  Semicolon: 0x33,
+  Quote: 0x34,
+  Backquote: 0x35,
+  Comma: 0x36,
+  Period: 0x37,
+  Slash: 0x38,
+  Delete: 0x4c,
+  ArrowRight: 0x4f,
+  ArrowLeft: 0x50,
+  ArrowDown: 0x51,
+  ArrowUp: 0x52,
+  NumpadDivide: 0x54,
+  NumpadMultiply: 0x55,
+  NumpadSubtract: 0x56,
+  NumpadAdd: 0x57,
+  NumpadEnter: 0x58,
+  Numpad1: 0x59,
+  Numpad2: 0x5a,
+  Numpad3: 0x5b,
+  Numpad4: 0x5c,
+  Numpad5: 0x5d,
+  Numpad6: 0x5e,
+  Numpad7: 0x5f,
+  Numpad8: 0x60,
+  Numpad9: 0x61,
+  Numpad0: 0x62,
+  NumpadDecimal: 0x63,
+  NumpadEqual: 0x67,
+  ControlLeft: 0xe0,
+  ShiftLeft: 0xe1,
+  AltLeft: 0xe2,
+  MetaLeft: 0xe3,
+  ControlRight: 0xe4,
+  ShiftRight: 0xe5,
+  AltRight: 0xe6,
+  MetaRight: 0xe7,
+};
+
+function hidUsageForCode(code: string): number | null {
+  if (/^Key[A-Z]$/.test(code)) return 0x04 + (code.charCodeAt(3) - 65);
+  if (/^Digit[1-9]$/.test(code)) return 0x1e + (code.charCodeAt(5) - 49);
+  if (code === "Digit0") return 0x27;
+  return HID_USAGE_BY_CODE[code] ?? null;
+}
+
+const IOS_MAX_TEXT_CHARS = 512;
+const IOS_SHIFT_LEFT_USAGE = 0xe1;
+const IOS_META_LEFT_USAGE = 0xe3;
+const IOS_KEY_V_USAGE = 0x19;
+const IOS_ASCII_SHIFTED_DIGITS = ")!@#$%^&*(";
+const IOS_ASCII_SYMBOL_HID: Readonly<Record<string, { readonly usage: number; readonly shift?: boolean }>> = {
+  " ": { usage: 0x2c },
+  "\t": { usage: 0x2b },
+  "\n": { usage: 0x28 },
+  "\r": { usage: 0x28 },
+  "-": { usage: 0x2d },
+  "_": { usage: 0x2d, shift: true },
+  "=": { usage: 0x2e },
+  "+": { usage: 0x2e, shift: true },
+  "[": { usage: 0x2f },
+  "{": { usage: 0x2f, shift: true },
+  "]": { usage: 0x30 },
+  "}": { usage: 0x30, shift: true },
+  "\\": { usage: 0x31 },
+  "|": { usage: 0x31, shift: true },
+  ";": { usage: 0x33 },
+  ":": { usage: 0x33, shift: true },
+  "'": { usage: 0x34 },
+  '"': { usage: 0x34, shift: true },
+  "`": { usage: 0x35 },
+  "~": { usage: 0x35, shift: true },
+  ",": { usage: 0x36 },
+  "<": { usage: 0x36, shift: true },
+  ".": { usage: 0x37 },
+  ">": { usage: 0x37, shift: true },
+  "/": { usage: 0x38 },
+  "?": { usage: 0x38, shift: true },
+};
+
+function hidKeyForAsciiChar(char: string): { readonly usage: number; readonly shift?: boolean } | null {
+  const code = char.charCodeAt(0);
+  if (code >= 97 && code <= 122) return { usage: 0x04 + (code - 97) };
+  if (code >= 65 && code <= 90) return { usage: 0x04 + (code - 65), shift: true };
+  if (code >= 49 && code <= 57) return { usage: 0x1e + (code - 49) };
+  if (char === "0") return { usage: 0x27 };
+  const shiftedDigit = IOS_ASCII_SHIFTED_DIGITS.indexOf(char);
+  if (shiftedDigit === 0) return { usage: 0x27, shift: true };
+  if (shiftedDigit > 0) return { usage: 0x1e + (shiftedDigit - 1), shift: true };
+  return IOS_ASCII_SYMBOL_HID[char] ?? null;
+}
+
+const ANDROID_KEYCODE_BY_KEY: Readonly<Record<string, number>> = {
+  ArrowUp: 19,
+  ArrowDown: 20,
+  ArrowLeft: 21,
+  ArrowRight: 22,
+  Tab: 61,
+  Enter: 66,
+  Backspace: 67,
+  Delete: 112,
+  Home: 122,
+  End: 123,
+  PageUp: 92,
+  PageDown: 93,
+};
+
+const IOS_ORIENTATIONS: ReadonlyArray<DeviceScreenSize["orientation"]> = [
+  "portrait",
+  "landscape_left",
+  "portrait_upside_down",
+  "landscape_right",
+];
+
+export function createDeviceStreamClient(
+  target: DeviceStreamTarget,
+  output: HTMLCanvasElement | DeviceFrameSink,
+  events: DeviceStreamEvents,
+): DeviceStreamClient {
+  const { access, platform, deviceId } = target;
+  const sink = "present" in output ? output : createCanvasFrameSink(output);
+  const vendor = platform === "ios" ? "/vendor/serve-sim" : "/vendor/serve-emu";
+  const device = encodeURIComponent(deviceId);
+  const httpUrl = (path: string) =>
+    withDeviceHubQuery(`${access.httpBase}${vendor}${path}`, access);
+  const wsUrl = (path: string) => withDeviceHubQuery(`${access.wsBase}${vendor}${path}`, access);
+  const useWebCodecs = isWebCodecsSupported() && !(platform === "ios" && target.preferMjpeg);
+  const MAX_GOP_CHUNKS = 120;
+  const MAX_GOP_BYTES = 8 * 1024 * 1024;
+  type GopChunk = { readonly isKey: boolean; readonly timestamp: number; readonly data: Uint8Array };
+  let gopConfig: VideoDecoderConfig | null = null;
+  let lastAndroidCodecConfig: VideoDecoderConfig | null = null;
+  let gopChunks: GopChunk[] = [];
+  let gopBytes = 0;
+  let gopOverflowed = false;
+  let gopId = 0;
+  let gopReplayAttemptedId = -1;
+  let gopDecodedId = -1;
+  let replayingGop = false;
+  let gopReplayToken = 0;
+  let replayPendingChunks: GopChunk[] = [];
+  const isDocumentHidden = () => typeof document !== "undefined" && document.hidden === true;
+  const clearGopBuffer = () => {
+    gopReplayToken++;
+    gopConfig = null; gopChunks = []; gopBytes = 0; gopOverflowed = false;
+    gopReplayAttemptedId = -1; gopDecodedId = -1; replayingGop = false; replayPendingChunks = [];
+  };
+  const recordGopChunk = (isKey: boolean, data: Uint8Array, chunkTimestamp: number) => {
+    if (isKey) { gopId++; gopChunks = []; gopBytes = 0; gopOverflowed = false; gopReplayAttemptedId = -1; }
+    if (gopOverflowed || (!isKey && gopChunks.length === 0)) return;
+    const copy = new Uint8Array(data);
+    if (gopChunks.length + 1 > MAX_GOP_CHUNKS || gopBytes + copy.byteLength > MAX_GOP_BYTES) {
+      gopChunks = []; gopBytes = 0; gopOverflowed = true; return;
+    }
+    gopChunks.push({ isKey, timestamp: chunkTimestamp, data: copy });
+    gopBytes += copy.byteLength;
+  };
+
+  let stopped = true;
+  let socket: WebSocket | null = null;
+  let controller: AbortController | null = null;
+  const retryTimers = new Map<"video" | "input", ReturnType<typeof setTimeout>>();
+  let primeController: AbortController | null = null;
+  let primeTimer: ReturnType<typeof setTimeout> | null = null;
+  let probeController: AbortController | null = null;
+  let probeTimer: ReturnType<typeof setTimeout> | null = null;
+  let videoDecoder: VideoDecoder | null = null;
+  let decodedVideoGeneration: number | null = null;
+  let iosInputAdmitted = false;
+  let iosInputUnavailable = false;
+  let timestamp = 0;
+  let awaitingKeyframe = true;
+  let androidKeyframeRequested = false;
+  let androidKeyframeTimer: ReturnType<typeof setTimeout> | null = null;
+  let screen: DeviceScreenSize | null = null;
+  let lastFrameLandscape: boolean | null = null;
+  let firstFrame = false;
+  let hadFirstFrame = false;
+  let configuring = false;
+  let mjpeg = false;
+  // Without WebCodecs an iOS feed tries WebRTC before MJPEG and drops to MJPEG once if a
+  // first-frame window passes without video. Cleared then, so MJPEG errors cannot bounce it.
+  let mjpegIfWebRtcStalls = false;
+  let generation = 0;
+  let decoderEpoch = 0;
+  let frameTimer: ReturnType<typeof setTimeout> | null = null;
+  let videoReadTimer: ReturnType<typeof setTimeout> | null = null;
+  let rearmVideoReadTimer: (() => void) | null = null;
+  let keyframeWaitTimer: ReturnType<typeof setTimeout> | null = null;
+  let decoderStallTimer: ReturnType<typeof setTimeout> | null = null;
+  let awaitingKeyframeSince: number | null = null;
+  let mjpegImage: HTMLImageElement | null = null;
+  let releaseImage: (() => void) | null = null;
+  let videoGeneration = 0;
+  let panelClients: DeviceStreamClient[] = [];
+  let panelSinks: DuoPanelSinks | null = null;
+  let rotationCursor: DeviceScreenSize["orientation"] | null = null;
+  let pendingOrientation: { requestId: number } | null = null;
+  let iceGatheringDeadlineMs = ICE_GATHERING_TIMEOUT_MS;
+  let peer: {
+    connection: RTCPeerConnection;
+    sessionId: string;
+    video: HTMLVideoElement;
+    offerController: AbortController;
+    clearWatchdog: () => void;
+    clearIceGathering: () => void;
+    clearVideoFrameCallback: () => void;
+  } | null = null;
+  const duoControl = createDuoControl({
+    send(request) {
+      if (
+        !iosInputAdmitted ||
+        iosInputUnavailable ||
+        socket?.readyState !== WebSocket.OPEN ||
+        !screen?.supportsHingeAngle
+      )
+        return false;
+      if (request.command.control === "physical" && !screen.supportsPhysicalOrientation)
+        return false;
+      try {
+        pendingOrientation = null;
+        if (request.command.control === "orientation") {
+          const value = request.command.value;
+          pendingOrientation = { requestId: request.requestId };
+          rotationCursor = value;
+          // Upstream serializes orientation with hinge commands, then broadcasts config.
+          // An orientation-locked app can keep its framebuffer orientation after the sensor rotates.
+          socket.send(taggedJson(IOS_MSG_ORIENTATION, { orientation: value }));
+        } else socket.send(taggedJson(0x10, request));
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    onChange(state) {
+      if (!state.pending) pendingOrientation = null;
+      events.onDuoControl?.(state);
+    },
+  });
+  const videoPath = `/helper/${device}${target.panelId ? `/panel/${target.panelId}` : ""}/stream.avcc`;
+
+  const mjpegUrl = () => httpUrl(`/helper/${device}/stream.mjpeg`);
+
+  const setStatus = (status: DeviceStreamStatus, detail?: string) => {
+    if (!stopped) events.onStatus(status, detail);
+  };
+
+  const clearFrameTimer = () => {
+    if (frameTimer !== null) clearTimeout(frameTimer);
+    frameTimer = null;
+  };
+
+  const fail = (detail: string) => {
+    if (stopped) return;
+    stop();
+    events.onInputConnected(false, detail);
+    events.onStatus("error", detail);
+  };
+
+  const connecting = (detail?: string) => {
+    firstFrame = false;
+    if (frameTimer === null && !isDocumentHidden()) {
+      frameTimer = setTimeout(
+        () =>
+          mjpegIfWebRtcStalls
+            ? webRtcToMjpeg()
+            : fail("No video received from the device. Reconnect to try again."),
+        mjpegIfWebRtcStalls ? IOS_WEBRTC_TRIAL_TIMEOUT_MS : FIRST_FRAME_TIMEOUT_MS,
+      );
+    }
+    setStatus("connecting", detail);
+  };
+
+  const frameReceived = () => {
+    if (firstFrame) return;
+    firstFrame = true;
+    hadFirstFrame = true;
+    clearFrameTimer();
+    setStatus("streaming");
+  };
+
+  const observeMjpegImage = () => {
+    releaseImage?.();
+    releaseImage = null;
+    const image = mjpegImage;
+    if (!image || stopped || !mjpeg) return;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let released = false;
+    const check = () => {
+      if (released || stopped) return;
+      if (timer !== null) clearTimeout(timer);
+      timer = null;
+      if (image.naturalWidth > 0 && image.naturalHeight > 0) frameReceived();
+      else {
+        // Multipart images may not emit load until the response ends.
+        timer = setTimeout(check, MJPEG_FRAME_CHECK_MS);
+      }
+    };
+    const error = () => {
+      if (released) return;
+      const failure = "Could not receive the device stream. Reconnect to try again.";
+      // An <img> cannot read the 409 that a WebRTC-only serve-sim answers with.
+      if (typeof RTCPeerConnection === "undefined") fail(failure);
+      else void switchToWebRtc(failure, false);
+    };
+    image.addEventListener("load", check);
+    image.addEventListener("error", error);
+    releaseImage = () => {
+      released = true;
+      if (timer !== null) clearTimeout(timer);
+      image.removeEventListener("load", check);
+      image.removeEventListener("error", error);
+      image.removeAttribute("src");
+    };
+    image.src = mjpegUrl();
+    check();
+  };
+
+  const setMjpegImage = (image: HTMLImageElement | null) => {
+    if (mjpegImage === image) return;
+    releaseImage?.();
+    releaseImage = null;
+    mjpegImage = image;
+    observeMjpegImage();
+  };
+
+  const fallBackToMjpeg = () => {
+    if (stopped || mjpeg) return;
+    clearGopBuffer();
+    mjpeg = true;
+    controller?.abort();
+    controller = null;
+    closeDecoder();
+    connecting();
+    events.onMjpegFallback(mjpegUrl());
+    if (!releaseImage) observeMjpegImage();
+  };
+
+  const paint = (source: CanvasImageSource, width: number, height: number) => {
+    if (stopped) return;
+    if (platform === "android" && (screen?.width !== width || screen.height !== height)) {
+      screen = { width, height, orientation: width > height ? "landscape_left" : "portrait" };
+      events.onScreen(screen);
+    } else if (platform === "ios" && width > 0 && height > 0) {
+      const frameLandscape = width > height;
+      const frameFlipped = lastFrameLandscape !== null && lastFrameLandscape !== frameLandscape;
+      if (
+        !screen?.supportsHingeAngle &&
+        (screen === null || (frameFlipped && (screen.width > screen.height) !== frameLandscape))
+      ) {
+        screen = {
+          ...(screen ?? {}),
+          width,
+          height,
+          orientation: frameLandscape
+            ? screen?.orientation === "landscape_right"
+              ? "landscape_right"
+              : "landscape_left"
+            : screen?.orientation === "portrait_upside_down"
+              ? "portrait_upside_down"
+              : "portrait",
+        };
+        events.onScreen(screen);
+      }
+      lastFrameLandscape = frameLandscape;
+    }
+    if (!sink.present(source, width, height)) {
+      fail("Could not display the device stream. Reconnect to try again.");
+      return;
+    }
+    frameReceived();
+  };
+
+  let pendingFrame: VideoFrame | null = null;
+  let pendingFrameRaf: number | null = null;
+  const clearPendingFrame = () => {
+    if (pendingFrameRaf !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(pendingFrameRaf);
+    }
+    pendingFrameRaf = null;
+    pendingFrame?.close();
+    pendingFrame = null;
+  };
+
+  const clearDecodeWatchdogs = () => {
+    if (keyframeWaitTimer !== null) {
+      clearTimeout(keyframeWaitTimer);
+      keyframeWaitTimer = null;
+    }
+    if (decoderStallTimer !== null) {
+      clearTimeout(decoderStallTimer);
+      decoderStallTimer = null;
+    }
+    awaitingKeyframeSince = null;
+  };
+
+  const abortIosForFreshKeyframe = () => {
+    clearDecodeWatchdogs();
+    if (stopped || platform !== "ios" || mjpeg || isDocumentHidden()) return;
+    fastIosRetry = true;
+    controller?.abort();
+    closeDecoder();
+  };
+
+  const armKeyframeWaitWatchdog = () => {
+    if (stopped || platform !== "ios" || mjpeg || isDocumentHidden()) return;
+    if (awaitingKeyframeSince === null) awaitingKeyframeSince = Date.now();
+    if (keyframeWaitTimer !== null) return;
+    keyframeWaitTimer = setTimeout(() => {
+      keyframeWaitTimer = null;
+      if (stopped || !awaitingKeyframe || isDocumentHidden()) return;
+      abortIosForFreshKeyframe();
+    }, IOS_KEYFRAME_WAIT_TIMEOUT_MS);
+  };
+
+  const armDecoderStallWatchdog = () => {
+    if (stopped || platform !== "ios" || mjpeg || isDocumentHidden()) return;
+    if (decoderStallTimer !== null) return;
+    decoderStallTimer = setTimeout(() => {
+      decoderStallTimer = null;
+      if (stopped || isDocumentHidden()) return;
+      abortIosForFreshKeyframe();
+    }, IOS_DECODER_STALL_TIMEOUT_MS);
+  };
+
+  const closeDecoder = () => {
+    decoderEpoch++;
+    clearDecodeWatchdogs();
+    clearPendingFrame();
+    try {
+      videoDecoder?.close();
+    } catch {}
+    videoDecoder = null;
+    awaitingKeyframe = true;
+  };
+
+  let transientIosErrors = 0;
+  let fastIosRetry = false;
+  const clearAndroidKeyframeRetry = () => {
+    androidKeyframeRequested = false;
+    if (androidKeyframeTimer !== null) {
+      clearTimeout(androidKeyframeTimer);
+      androidKeyframeTimer = null;
+    }
+  };
+
+  const requestAndroidKeyframe = () => {
+    if (stopped || platform !== "android" || androidKeyframeRequested || isDocumentHidden()) return;
+    if (!requestKeyframe()) return;
+    androidKeyframeRequested = true;
+    if (androidKeyframeTimer !== null) clearTimeout(androidKeyframeTimer);
+    androidKeyframeTimer = setTimeout(() => {
+      androidKeyframeTimer = null;
+      if (stopped || !androidKeyframeRequested || isDocumentHidden()) return;
+      androidKeyframeRequested = false;
+      if (awaitingKeyframe || !videoDecoder || videoDecoder.state !== "configured") {
+        requestAndroidKeyframe();
+      }
+    }, ANDROID_KEYFRAME_RETRY_MS);
+  };
+
+  const recoverDecoder = () => {
+    if (platform === "ios") {
+      if (++transientIosErrors > 2) fallBackToMjpeg();
+      else {
+        fastIosRetry = true;
+        controller?.abort();
+        closeDecoder();
+      }
+    }
+    else {
+      clearGopBuffer();
+      closeDecoder();
+      connecting("Video decoder restarted.");
+      requestAndroidKeyframe();
+    }
+  };
+
+  const makeDecoder = () => {
+    const feedGeneration = videoGeneration;
+    const decoder = new VideoDecoder({
+      output: (frame) => {
+        if (
+          videoDecoder !== decoder ||
+          (platform === "ios" && feedGeneration !== videoGeneration)
+        ) {
+          frame.close();
+          return;
+        }
+        decodedVideoGeneration = feedGeneration;
+        gopDecodedId = gopId;
+        transientIosErrors = 0;
+        clearDecodeWatchdogs();
+        if (isDocumentHidden()) { frame.close(); return; }
+        if (typeof requestAnimationFrame !== "function") {
+          try {
+            paint(frame, frame.displayWidth, frame.displayHeight);
+          } finally {
+            frame.close();
+          }
+          return;
+        }
+        // 1-slot latest-frame mailbox: drop any older unpainted frame immediately.
+        pendingFrame?.close();
+        pendingFrame = frame;
+        if (pendingFrameRaf === null) {
+          pendingFrameRaf = requestAnimationFrame(() => {
+            pendingFrameRaf = null;
+            const latest = pendingFrame;
+            pendingFrame = null;
+            if (!latest) return;
+            try {
+              if (
+                !stopped &&
+                videoDecoder === decoder &&
+                (platform !== "ios" || feedGeneration === videoGeneration)
+              ) {
+                paint(latest, latest.displayWidth, latest.displayHeight);
+              }
+            } finally {
+              latest.close();
+            }
+          });
+        }
+      },
+      error: (err) => {
+        if (
+          stopped ||
+          videoDecoder !== decoder ||
+          (platform === "ios" && feedGeneration !== videoGeneration)
+        )
+          return;
+        if ((err?.name === "QuotaExceededError" || err?.name === "InvalidStateError" || err?.name === "AbortError" || gopDecodedId === gopId) && tryReplayGop()) return;
+        recoverDecoder();
+      },
+    });
+    return decoder;
+  };
+
+  const tryReplayGop = (): boolean => {
+    if (stopped || mjpeg || !gopConfig || gopOverflowed || !gopChunks.length || gopReplayAttemptedId === gopId || replayingGop) return false;
+    const replayToken = ++gopReplayToken;
+    replayingGop = true;
+    gopReplayAttemptedId = gopId;
+    replayPendingChunks = [];
+    closeDecoder();
+    const lifecycle = generation, feedGen = videoGeneration;
+    const snapshot = gopChunks.slice(), config = gopConfig;
+    const isCurrent = () =>
+      !stopped &&
+      generation === lifecycle &&
+      videoGeneration === feedGen &&
+      replayingGop &&
+      gopReplayToken === replayToken;
+    void configureDecoder(config, isCurrent, true).then((configured) => {
+      if (!isCurrent()) return;
+      if (!configured) { replayingGop = false; replayPendingChunks = []; recoverDecoder(); return; }
+      if (gopOverflowed) { replayingGop = false; replayPendingChunks = []; recoverDecoder(); return; }
+      const pending = replayPendingChunks;
+      replayPendingChunks = [];
+      replayingGop = false;
+      const replayBatch = pending[0]?.isKey ? pending : [...snapshot, ...pending];
+      if (replayBatch.length > SOFT_DECODE_QUEUE) {
+        gopChunks = [];
+        gopBytes = 0;
+        gopOverflowed = true;
+        awaitingKeyframe = true;
+        if (platform === "ios") armKeyframeWaitWatchdog();
+        else requestAndroidKeyframe();
+        return;
+      }
+      awaitingKeyframe = false;
+      try {
+        for (const chunk of replayBatch) {
+          if (!videoDecoder || videoDecoder.state !== "configured") throw new Error("Decoder closed during replay");
+          if (platform === "ios") armDecoderStallWatchdog();
+          videoDecoder.decode(new EncodedVideoChunk({ type: chunk.isKey ? "key" : "delta", timestamp: chunk.timestamp, data: chunk.data }));
+        }
+      } catch {
+        gopReplayAttemptedId = gopId;
+        recoverDecoder();
+      }
+    });
+    return true;
+  };
+
+  const configureDecoder = async (
+    config: VideoDecoderConfig,
+    isCurrent = () => !stopped,
+    replay = false,
+  ): Promise<boolean> => {
+    const epoch = decoderEpoch;
+    let full: VideoDecoderConfig = { ...config, optimizeForLatency: true, hardwareAcceleration: "prefer-hardware" };
+    let support = await VideoDecoder.isConfigSupported(full).catch(() => ({ supported: false }));
+    if (!support.supported) {
+      full = { ...config, optimizeForLatency: true };
+      support = await VideoDecoder.isConfigSupported(full).catch(() => ({ supported: false }));
+    }
+    if (!isCurrent() || epoch !== decoderEpoch) return false;
+    if (!support.supported) {
+      if (platform === "android" && !replay) fail(`This browser cannot decode ${config.codec}.`);
+      return false;
+    }
+    try {
+      if (!videoDecoder || videoDecoder.state === "closed") videoDecoder = makeDecoder();
+      videoDecoder.configure(full);
+      return true;
+    } catch (cause) {
+      if (platform === "android" && !replay) fail(`Video decoder: ${(cause as Error).message}`);
+      return false;
+    }
+  };
+
+  const decode = (isKey: boolean, data: Uint8Array, pts?: number | null) => {
+    const chunkTimestamp = pts ?? timestamp;
+    timestamp += FRAME_DURATION_US;
+    recordGopChunk(isKey, data, chunkTimestamp);
+    if (replayingGop) {
+      if (isKey) replayPendingChunks = [];
+      if (!gopOverflowed) replayPendingChunks.push({ isKey, timestamp: chunkTimestamp, data: new Uint8Array(data) });
+      else replayPendingChunks = [];
+      return;
+    }
+    if (!videoDecoder || videoDecoder.state === "closed") {
+      if (!gopConfig) {
+        if (platform === "ios") {
+          armKeyframeWaitWatchdog();
+          if (
+            !isDocumentHidden() &&
+            awaitingKeyframeSince !== null &&
+            Date.now() - awaitingKeyframeSince >= IOS_KEYFRAME_WAIT_TIMEOUT_MS
+          ) {
+            abortIosForFreshKeyframe();
+          }
+        }
+        return;
+      }
+      if (!tryReplayGop()) recoverDecoder();
+      return;
+    }
+    if (videoDecoder.state !== "configured") return;
+    if (awaitingKeyframe) {
+      if (!isKey) {
+        if (platform === "ios") {
+          armKeyframeWaitWatchdog();
+          if (
+            !isDocumentHidden() &&
+            awaitingKeyframeSince !== null &&
+            Date.now() - awaitingKeyframeSince >= IOS_KEYFRAME_WAIT_TIMEOUT_MS
+          ) {
+            abortIosForFreshKeyframe();
+          }
+        }
+        return;
+      }
+      awaitingKeyframe = false;
+      awaitingKeyframeSince = null;
+      if (keyframeWaitTimer !== null) {
+        clearTimeout(keyframeWaitTimer);
+        keyframeWaitTimer = null;
+      }
+      clearAndroidKeyframeRetry();
+    }
+    if (videoDecoder.decodeQueueSize > SOFT_DECODE_QUEUE) {
+      if (platform !== "ios") {
+        // Drop stale GOP on backpressure instead of replaying up to 120 old deltas.
+        clearGopBuffer();
+        closeDecoder();
+        connecting("Video decoder fell behind. Requesting keyframe…");
+        requestAndroidKeyframe();
+        return;
+      }
+      // Native IDRs are spaced by frame count, so an idle simulator may take
+      // minutes to produce one. A new AVCC subscription forces a fresh IDR.
+      fastIosRetry = true;
+      controller?.abort();
+      closeDecoder();
+      return;
+    }
+    try {
+      // Arm before decode() so a synchronous output() callback clears the watchdog immediately.
+      if (platform === "ios") armDecoderStallWatchdog();
+      videoDecoder.decode(
+        new EncodedVideoChunk({
+          type: isKey ? "key" : "delta",
+          timestamp: chunkTimestamp,
+          data,
+        }),
+      );
+    } catch {
+      if (!tryReplayGop()) recoverDecoder();
+    }
+  };
+
+  const requestKeyframe = (): boolean => {
+    if (platform === "android" && socket?.readyState === WebSocket.OPEN) {
+      try {
+        socket.send(JSON.stringify({ type: "reset-video", ack: false }));
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    return false;
+  };
+
+  const scheduleRetry = (channel: "video" | "input", run: () => void, delay = RETRY_DELAY_MS) => {
+    if (stopped || retryTimers.has(channel)) return;
+    retryTimers.set(
+      channel,
+      setTimeout(() => {
+        retryTimers.delete(channel);
+        run();
+      }, delay),
+    );
+  };
+
+  const handleUnauthorized = () => {
+    stop();
+    events.onInputConnected(false);
+    events.onUnauthorized();
+  };
+
+  const readIosVideo = async () => {
+    const lifecycle = generation;
+    clearGopBuffer();
+    const feedGeneration = ++videoGeneration;
+    const demuxer = new AvccDemuxer();
+    const videoController = new AbortController();
+    controller = videoController;
+    const isCurrent = () =>
+      !stopped &&
+      generation === lifecycle &&
+      videoGeneration === feedGeneration &&
+      controller === videoController;
+    let retryDetail: string | undefined;
+    fastIosRetry = false;
+    try {
+      const response = await fetch(httpUrl(videoPath), {
+        signal: videoController.signal,
+        credentials: access.credentials ? "include" : "same-origin",
+      });
+      if (!isCurrent()) {
+        await response.body?.cancel();
+        return;
+      }
+      if (response.status === 401 || response.status === 403) return handleUnauthorized();
+      if (response.status === 409 && !target.panelId) {
+        const locked = decodeTransportLocked(await response.json().catch(() => null));
+        if (Option.isSome(locked)) {
+          if (!isCurrent()) return;
+          controller = null;
+          void switchToWebRtc("This browser cannot play this device's WebRTC stream.", true);
+          return;
+        }
+      }
+      if (target.panelId && [400, 404, 405, 410].includes(response.status)) {
+        await response.body?.cancel();
+        fail("This Device Hub does not provide fixed Duo display feeds.");
+        return;
+      }
+      if (!response.ok || !response.body) throw new Error(`stream ${response.status}`);
+      const reader = response.body.getReader();
+      const cancelReaderOnAbort = () => {
+        void reader.cancel().catch(() => {});
+      };
+      videoController.signal.addEventListener("abort", cancelReaderOnAbort, { once: true });
+      try {
+        for (;;) {
+          if (videoController.signal.aborted) break;
+          // An AVCC body can stay open after its helper stops producing frames.
+          // Pause the watchdog while hidden, and rearm it immediately on visibility resume.
+          let ownReadTimer: ReturnType<typeof setTimeout> | null = null;
+          const armReadTimer = () => {
+            if (ownReadTimer !== null) {
+              clearTimeout(ownReadTimer);
+              if (videoReadTimer === ownReadTimer) videoReadTimer = null;
+              ownReadTimer = null;
+            }
+            if (!isCurrent() || isDocumentHidden()) return;
+            const timer = setTimeout(() => {
+              if (ownReadTimer === timer) ownReadTimer = null;
+              if (videoReadTimer === timer) videoReadTimer = null;
+              if (!isCurrent() || isDocumentHidden()) return;
+              retryDetail = "Device stream stopped receiving video. Reconnecting…";
+              videoController.abort();
+            }, FIRST_FRAME_TIMEOUT_MS);
+            ownReadTimer = timer;
+            videoReadTimer = timer;
+          };
+          rearmVideoReadTimer = armReadTimer;
+          armReadTimer();
+          let result: ReadableStreamReadResult<Uint8Array>;
+          try {
+            result = await reader.read();
+          } finally {
+            if (rearmVideoReadTimer === armReadTimer) rearmVideoReadTimer = null;
+            if (ownReadTimer !== null) {
+              clearTimeout(ownReadTimer);
+              if (videoReadTimer === ownReadTimer) videoReadTimer = null;
+              ownReadTimer = null;
+            }
+          }
+          const { done, value } = result;
+          if (!isCurrent()) return;
+          if (done || videoController.signal.aborted) break;
+          const chunks = demuxer.push(value);
+          let lastKeyframe = -1;
+          chunks.forEach((chunk, index) => {
+            if (chunk.type === "description") lastKeyframe = -1;
+            else if (chunk.type === "keyframe") lastKeyframe = index;
+          });
+          for (const [index, chunk] of chunks.entries()) {
+            if (videoController.signal.aborted) break;
+            if (index < lastKeyframe && (chunk.type === "keyframe" || chunk.type === "delta")) continue;
+            switch (chunk.type) {
+              case "seed":
+                void createImageBitmap(new Blob([chunk.payload as BlobPart], { type: "image/jpeg" }))
+                  .then((bitmap) => {
+                    try {
+                      if (isCurrent() && decodedVideoGeneration !== feedGeneration)
+                        paint(bitmap, bitmap.width, bitmap.height);
+                    } finally {
+                      bitmap.close();
+                    }
+                  })
+                  .catch(() => {});
+                break;
+              case "description": {
+                awaitingKeyframe = true;
+                clearGopBuffer();
+                gopConfig = { codec: avcCodecString(chunk.payload), description: new Uint8Array(chunk.payload) };
+                const configured = await configureDecoder(
+                  gopConfig,
+                  isCurrent,
+                );
+                if (!isCurrent()) return;
+                if (!configured) {
+                  await reader.cancel().catch(() => {});
+                  if (!isCurrent()) return;
+                  if (target.videoOnly)
+                    fail(
+                      `This browser cannot decode the Duo panel's ${avcCodecString(chunk.payload)} stream.`,
+                    );
+                  else fallBackToMjpeg();
+                  return;
+                }
+                break;
+              }
+              case "keyframe":
+              case "delta":
+                decode(chunk.type === "keyframe", chunk.payload);
+                break;
+            }
+          }
+          if (videoController.signal.aborted) break;
+        }
+      } finally {
+        videoController.signal.removeEventListener("abort", cancelReaderOnAbort);
+      }
+      if (videoController.signal.aborted) {
+        retryDetail ??= "Video decoder fell behind. Reconnecting…";
+      }
+    } catch (cause) {
+      if (!isCurrent()) return;
+      retryDetail ??= videoController.signal.aborted
+        ? "Video decoder fell behind. Reconnecting…"
+        : (cause as Error).message;
+    }
+    if (isCurrent()) {
+      controller = null;
+      videoController.abort();
+      closeDecoder();
+      if (fastIosRetry && hadFirstFrame) clearFrameTimer();
+      connecting(retryDetail);
+      scheduleRetry("video", () => void readIosVideo(), fastIosRetry ? FAST_RETRY_DELAY_MS : RETRY_DELAY_MS);
+    }
+  };
+
+  /**
+   * serve-sim's helper only accepts HID and pushes its screen config once
+   * screen capture is running, and the AVCC stream does not reliably start
+   * it. Touching the MJPEG endpoint does; one aborted request is enough.
+   */
+  const primeIosHelper = async (session: number) => {
+    const controller = new AbortController();
+    primeController = controller;
+    const timeout = setTimeout(() => controller.abort(), 2_000);
+    primeTimer = timeout;
+    let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+    try {
+      const response = await fetch(httpUrl(`/helper/${device}/stream.mjpeg`), {
+        signal: controller.signal,
+        credentials: access.credentials ? "include" : "same-origin",
+      });
+      if (stopped || generation !== session) return;
+      if (response.status === 401 || response.status === 403) return handleUnauthorized();
+      reader = response.body?.getReader() ?? null;
+      await reader?.read();
+    } catch {
+    } finally {
+      if (reader) void reader.cancel().catch(() => {});
+      clearTimeout(timeout);
+      if (primeTimer === timeout) primeTimer = null;
+      controller.abort();
+      if (primeController === controller) primeController = null;
+    }
+  };
+
+  const probeStreamSettings = async (): Promise<WebRtcSettings | null> => {
+    probeController?.abort();
+    if (probeTimer !== null) clearTimeout(probeTimer);
+    const probe = new AbortController();
+    const timeout = setTimeout(() => probe.abort(), TRANSPORT_PROBE_TIMEOUT_MS);
+    probeController = probe;
+    probeTimer = timeout;
+    try {
+      const response = await fetch(httpUrl(`/api?device=${device}`), {
+        signal: probe.signal,
+        credentials: access.credentials ? "include" : "same-origin",
+      });
+      if (!response.ok) return null;
+      const api = decodeServeSimApi(await response.json());
+      if (Option.isNone(api)) return null;
+      const settings = decodeWebRtcSettings(api.value.streamSettings ?? api.value.stream);
+      return Option.isSome(settings) ? settings.value : null;
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timeout);
+      if (probeController === probe) probeController = null;
+      if (probeTimer === timeout) probeTimer = null;
+    }
+  };
+
+  /**
+   * serve-sim can be locked to WebRTC (an Expo Simulator always is), and then
+   * refuses AVCC and MJPEG; serve-emu advertises WebRTC the same way. An
+   * unreadable answer keeps the default path.
+   */
+  const probeWebRtc = async () => {
+    const settings = await probeStreamSettings();
+    return settings?.transport === "webrtc" ? settings : null;
+  };
+
+  const webRtcUrl = (action: "offer" | "close") =>
+    httpUrl(
+      platform === "ios"
+        ? `/helper/${device}/webrtc/${action}`
+        : `/webrtc/${action}?device=${device}`,
+    );
+
+  const closePeer = () => {
+    const current = peer;
+    if (!current) return;
+    peer = null;
+    current.offerController.abort();
+    current.clearWatchdog();
+    current.clearIceGathering();
+    current.clearVideoFrameCallback();
+    current.connection.close();
+    current.video.srcObject = null;
+    current.video.remove();
+    // Releases the capture session; best effort because the page may be unloading.
+    void fetch(webRtcUrl("close"), {
+      method: "POST",
+      keepalive: true,
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ sessionId: current.sessionId }),
+      credentials: access.credentials ? "include" : "same-origin",
+    }).catch(() => {});
+  };
+
+  const readWebRtc = async (settings: WebRtcSettings) => {
+    const lifecycle = generation;
+    clearGopBuffer();
+    const feedGeneration = ++videoGeneration;
+    closePeer();
+    const connection = new RTCPeerConnection({
+      ...(settings.iceServers
+        ? {
+            iceServers: settings.iceServers.map((server) => ({
+              ...server,
+              urls: typeof server.urls === "string" ? server.urls : [...server.urls],
+            })),
+          }
+        : {}),
+      iceTransportPolicy: settings.iceTransportPolicy ?? "all",
+    });
+    // Frames only reach requestVideoFrameCallback from a video that is in the
+    // document; it stays invisible because the sink paints them.
+    const video = document.createElement("video");
+    video.muted = true;
+    video.playsInline = true;
+    video.setAttribute("aria-hidden", "true");
+    video.style.cssText =
+      "position:fixed;width:1px;height:1px;opacity:0;pointer-events:none;left:0;top:0";
+    document.body.append(video);
+    let checksWithoutFrame = 0;
+    let watchdog: ReturnType<typeof setInterval> | null = null;
+    const clearWatchdog = () => {
+      if (watchdog !== null) clearInterval(watchdog);
+      watchdog = null;
+    };
+    const offerController = new AbortController();
+    let clearIceGathering = () => {};
+    let videoFrameCallbackId: number | null = null;
+    const current = {
+      connection,
+      sessionId: webRtcSessionId(),
+      video,
+      offerController,
+      clearWatchdog,
+      clearIceGathering: () => clearIceGathering(),
+      clearVideoFrameCallback: () => {
+        if (videoFrameCallbackId !== null) video.cancelVideoFrameCallback?.(videoFrameCallbackId);
+        videoFrameCallbackId = null;
+      },
+    };
+    peer = current;
+    const isCurrent = () =>
+      !stopped &&
+      generation === lifecycle &&
+      videoGeneration === feedGeneration &&
+      peer === current;
+    // After the first frame nothing else bounds a feed that stops: the peer
+    // can sit `disconnected` with the last frame on the canvas. A long gap
+    // between frames reconnects through the same path as a failed connection.
+    const retry = (detail: string) => {
+      clearWatchdog();
+      if (!isCurrent()) return;
+      closePeer();
+      connecting(detail);
+      scheduleRetry("video", () => void readWebRtc(settings));
+    };
+    const presentFrame = () => {
+      videoFrameCallbackId = null;
+      if (!isCurrent()) {
+        clearWatchdog();
+        return;
+      }
+      if (video.videoWidth > 0 && video.videoHeight > 0) {
+        paint(video, video.videoWidth, video.videoHeight);
+        checksWithoutFrame = 0;
+        watchdog ??= setInterval(() => {
+          if (!isCurrent()) return clearWatchdog();
+          if (isDocumentHidden()) return;
+          checksWithoutFrame++;
+          if (checksWithoutFrame * WEBRTC_STALL_CHECK_MS >= WEBRTC_STALL_TIMEOUT_MS) {
+            retry("Device stream stalled. Reconnecting…");
+          }
+        }, WEBRTC_STALL_CHECK_MS);
+      }
+      videoFrameCallbackId = video.requestVideoFrameCallback(presentFrame);
+    };
+    const transceiver = connection.addTransceiver("video", { direction: "recvonly" });
+    const codecs = RTCRtpReceiver.getCapabilities("video")?.codecs ?? [];
+    if (codecs.length > 0) {
+      // serve-sim encodes H.264; other codecs stay as fallbacks it may refuse.
+      transceiver.setCodecPreferences([
+        ...codecs.filter((codec) => codec.mimeType.toLowerCase() === "video/h264"),
+        ...codecs.filter((codec) => codec.mimeType.toLowerCase() !== "video/h264"),
+      ]);
+    }
+    connection.ontrack = (event) => {
+      if (!isCurrent()) return;
+      iceGatheringDeadlineMs = ICE_GATHERING_TIMEOUT_MS;
+      video.srcObject = event.streams[0] ?? new MediaStream([event.track]);
+      void video.play().catch(() => {});
+      videoFrameCallbackId = video.requestVideoFrameCallback(presentFrame);
+    };
+    connection.onconnectionstatechange = () => {
+      if (connection.connectionState === "failed")
+        retry("Device stream connection failed. Reconnecting…");
+    };
+    try {
+      await connection.setLocalDescription(await connection.createOffer());
+      const gathered = await new Promise<boolean>((resolve) => {
+        if (connection.iceGatheringState === "complete") return resolve(true);
+        const timer = setTimeout(() => done(false), iceGatheringDeadlineMs);
+        function done(complete: boolean) {
+          clearTimeout(timer);
+          connection.removeEventListener("icegatheringstatechange", changed);
+          clearIceGathering = () => {};
+          resolve(complete);
+        }
+        function changed() {
+          if (connection.iceGatheringState === "complete") done(true);
+        }
+        connection.addEventListener("icegatheringstatechange", changed);
+        clearIceGathering = () => done(false);
+      });
+      if (!isCurrent()) return;
+      // serve-sim takes all candidates in the offer; later candidates never trickle.
+      // Cloud simulators need a reflexive or relay candidate, so retry incomplete offers with
+      // longer deadlines up to the bound, then send what was gathered.
+      const sdp = connection.localDescription?.sdp ?? "";
+      if (
+        !gathered &&
+        !/^a=candidate:.* typ (?:srflx|relay)\b/m.test(sdp) &&
+        iceGatheringDeadlineMs < ICE_GATHERING_MAX_TIMEOUT_MS
+      ) {
+        iceGatheringDeadlineMs = Math.min(iceGatheringDeadlineMs * 2, ICE_GATHERING_MAX_TIMEOUT_MS);
+        return retry("Device stream found no network candidates yet. Retrying…");
+      }
+      const response = await fetch(webRtcUrl("offer"), {
+        method: "POST",
+        signal: offerController.signal,
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          type: "offer",
+          sdp: raiseWebRtcH264OfferLevel(sdp),
+          sessionId: current.sessionId,
+          codec: "h264",
+        }),
+        credentials: access.credentials ? "include" : "same-origin",
+      });
+      if (!isCurrent()) {
+        await response.body?.cancel();
+        return;
+      }
+      if (response.status === 401 || response.status === 403) return handleUnauthorized();
+      // 409: another viewer is still negotiating with this simulator.
+      if (!response.ok) {
+        // Any other refusal means this serve-sim will not stream WebRTC.
+        if (mjpegIfWebRtcStalls && response.status !== 409) return webRtcToMjpeg();
+        return retry(`Device stream offer failed (${response.status}). Retrying…`);
+      }
+      const answer = decodeWebRtcAnswer(await response.json());
+      if (!isCurrent()) return;
+      if (Option.isNone(answer))
+        return retry("Device stream returned an invalid answer. Retrying…");
+      await connection.setRemoteDescription(answer.value);
+    } catch (cause) {
+      retry((cause as Error).message);
+    }
+  };
+
+  const webRtcToMjpeg = () => {
+    mjpegIfWebRtcStalls = false;
+    clearGopBuffer();
+    videoGeneration++;
+    closePeer();
+    clearTimeout(retryTimers.get("video"));
+    retryTimers.delete("video");
+    clearFrameTimer();
+    fallBackToMjpeg();
+  };
+
+  const startIosWithoutWebCodecs = async () => {
+    const session = generation;
+    const feedGeneration = videoGeneration;
+    if (typeof RTCPeerConnection === "undefined" || target.preferMjpeg || target.panelId)
+      return fallBackToMjpeg();
+    // serve-sim answers WebRTC offers whatever transport /api reports; a
+    // hub started without `--transport` reports "http" and may still carry
+    // ICE servers.
+    const settings = (await probeStreamSettings()) ?? {};
+    if (stopped || generation !== session || videoGeneration !== feedGeneration) return;
+    // A host that reports "webrtc" refuses MJPEG, so only the others get the fallback.
+    mjpegIfWebRtcStalls = settings.transport !== "webrtc";
+    // The probe used part of the first-frame window; the WebRTC attempt gets its own.
+    clearFrameTimer();
+    connecting();
+    // A restart can follow an MJPEG fallback that left the canvas hidden.
+    if (mjpeg) {
+      mjpeg = false;
+      releaseImage?.();
+      releaseImage = null;
+    }
+    events.onCanvasVideo?.();
+    void readWebRtc(settings);
+  };
+
+  /**
+   * Called once AVCC or MJPEG was refused. `locked` means serve-sim already
+   * said it streams WebRTC only, so a missing /api answer still switches.
+   */
+  const switchToWebRtc = async (failure: string, locked: boolean) => {
+    const session = generation;
+    if (typeof RTCPeerConnection === "undefined") return fail(failure);
+    const settings = (await probeWebRtc()) ?? (locked ? { transport: "webrtc" as const } : null);
+    if (stopped || generation !== session) return;
+    if (!settings) return fail(failure);
+    if (mjpeg) {
+      mjpeg = false;
+      releaseImage?.();
+      releaseImage = null;
+      events.onCanvasVideo?.();
+    }
+    // MJPEG may have shown frames already: say the stream is connecting again
+    // rather than leave a blank canvas until the first WebRTC frame.
+    connecting("Switching to WebRTC.");
+    void readWebRtc(settings);
+  };
+
+  const startDuoVideo = (panels: DuoPanelSinks) => {
+    for (const panel of panelClients) panel.stop();
+    // Physical handoff elects a native surface. Fixed-panel encoders can keep
+    // an inactive shutdown frame after election, so this build uses one active
+    // feed instead of decoding a third stream alongside the two fixed feeds.
+    const ids = screen?.supportsPhysicalOrientation ? ([null] as const) : ([1, 3] as const);
+    panelClients = ids.map((id) => {
+      const output = id === 1 ? panels.cover : panels.inner;
+      return createDeviceStreamClient(
+        { ...target, ...(id === null ? {} : { panelId: id }), videoOnly: true },
+        {
+          present(source, width, height) {
+            if (id === null) {
+              return sink.present(source, width, height);
+            }
+            // An inactive native LCD can emit its shutdown black frame. Retain its last useful image.
+            if (screen?.screenId !== id) return true;
+            const retained = output.present(source, width, height);
+            const primary = sink.present(source, width, height);
+            return retained && primary;
+          },
+        },
+        {
+          onStatus: (status, detail) => {
+            if (status === "error") events.onDuoUnavailable?.(detail);
+            else if (status === "streaming") frameReceived();
+          },
+          onScreen: () => {},
+          onInputConnected: () => {},
+          onMjpegFallback: () => {},
+          onUnauthorized: handleUnauthorized,
+        },
+      );
+    });
+    for (const panel of panelClients) panel.start();
+  };
+
+  const connectIosInput = async () => {
+    if (stopped) return;
+    const session = generation;
+    await primeIosHelper(session);
+    if (stopped || generation !== session) return;
+    const ws = new WebSocket(wsUrl(`/helper/ws?device=${device}`));
+    ws.binaryType = "arraybuffer";
+    socket = ws;
+    iosInputAdmitted = false;
+    iosInputUnavailable = false;
+    ws.onmessage = (event) => {
+      if (stopped || socket !== ws) return;
+      if (!(event.data instanceof ArrayBuffer)) return;
+      const bytes = new Uint8Array(event.data);
+      if (socket !== ws || stopped || bytes.length < 1) return;
+      if (bytes[0] === IOS_TAG_INPUT_ADMITTED) {
+        iosInputAdmitted = true;
+        events.onInputConnected(!iosInputUnavailable);
+        return;
+      }
+      try {
+        const payload: unknown = JSON.parse(decoder.decode(bytes.subarray(1)));
+        if (bytes[0] === 0x90) {
+          const reply = decodeControlReply(payload);
+          if (Option.isSome(reply)) duoControl.receive(reply.value);
+        } else if (bytes[0] === IOS_TAG_SCREEN_CONFIG) {
+          const config = decodeScreenConfig(payload);
+          if (Option.isSome(config)) {
+            iosInputUnavailable = config.value.inputUnavailable === true;
+            events.onInputConnected(
+              iosInputAdmitted && !iosInputUnavailable,
+              iosInputUnavailable ? "Simulator input is unavailable" : undefined,
+            );
+            const previous = screen;
+            screen = config.value;
+            if (screen.hingePose && screen.hingePose !== previous?.hingePose)
+              rotationCursor = screen.hingePose === "laptop" ? "landscape_left" : "portrait";
+            else if (screen.orientation !== previous?.orientation)
+              rotationCursor = screen.orientation;
+            panelSinks?.onScreen?.(screen);
+            events.onScreen(screen);
+            // A surface election can leave an existing decoder on the former
+            // encoder description. Reopen only video to acquire the elected
+            // surface's seed and codec configuration; HID and the viewer stay.
+            if (
+              panelSinks &&
+              screen.supportsPhysicalOrientation &&
+              previous &&
+              screen.screenId !== previous.screenId
+            )
+              startDuoVideo(panelSinks);
+            if (pendingOrientation) {
+              const receipt = pendingOrientation;
+              pendingOrientation = null;
+              duoControl.receive({
+                requestId: receipt.requestId,
+                ok: true,
+              });
+            }
+          }
+        }
+      } catch {}
+    };
+    ws.onclose = (event) => {
+      if (socket !== ws) return;
+      socket = null;
+      iosInputAdmitted = false;
+      duoControl.clear();
+      rotationCursor = null;
+      if (stopped) return;
+      events.onInputConnected(
+        false,
+        event.reason || (event.code === 1006 ? "input socket refused" : `closed ${event.code}`),
+      );
+      // A rejected HTTP upgrade surfaces as 1006, including an expired stream ticket.
+      if (
+        event.code === 1008 ||
+        event.code === 4401 ||
+        (event.code === 1006 && access.query.wsTicket)
+      )
+        return handleUnauthorized();
+      scheduleRetry("input", () => void connectIosInput());
+    };
+    ws.onerror = () => ws.close();
+  };
+
+  /** `inputOnly` keeps a socket for input beside a WebRTC feed, so its reconnects leave video alone. */
+  const connectAndroid = (inputOnly = false) => {
+    if (stopped) return;
+    const ws = new WebSocket(
+      wsUrl(`/ws?device=${device}&${inputOnly ? "video=0" : "frame-meta=1"}`),
+    );
+    ws.binaryType = "arraybuffer";
+    socket = ws;
+    ws.onopen = () => {
+      if (stopped || socket !== ws) return;
+      clearAndroidKeyframeRetry();
+      if (!inputOnly) connecting();
+      events.onInputConnected(true);
+    };
+    ws.onmessage = (event) => {
+      if (stopped || socket !== ws || inputOnly) return;
+      if (typeof event.data === "string") {
+        // The encoder restarts at a new size when the device rotates; the
+        // next keyframe carries a fresh SPS, so the decoder is rebuilt from it.
+        if (isVideoSessionMessage(event.data)) {
+          lastAndroidCodecConfig = null;
+          clearGopBuffer();
+          closeDecoder();
+          configuring = false;
+          clearAndroidKeyframeRetry();
+          connecting();
+          requestAndroidKeyframe();
+        }
+        return;
+      }
+      if (!(event.data instanceof ArrayBuffer)) return;
+      const packet = parseSemuPacket(event.data);
+      const needsScan =
+        packet.isKey === null ||
+        (packet.isKey && (!videoDecoder || videoDecoder.state !== "configured"));
+      const scanned = needsScan ? scanAccessUnit(packet.data) : null;
+      const isKey = packet.isKey ?? scanned?.isKey ?? false;
+      if (isKey) clearAndroidKeyframeRetry();
+      if (scanned?.sps) {
+        const nextCodec = avcCodecString(scanned.sps);
+        if (lastAndroidCodecConfig && lastAndroidCodecConfig.codec !== nextCodec) {
+          lastAndroidCodecConfig = null;
+          configuring = false;
+          clearGopBuffer();
+          closeDecoder();
+        }
+        lastAndroidCodecConfig = { codec: nextCodec };
+      }
+      if (replayingGop) { decode(isKey, packet.data, packet.timestamp); return; }
+      const resolvedAndroidConfig = scanned?.sps
+        ? { codec: avcCodecString(scanned.sps) }
+        : isKey
+          ? lastAndroidCodecConfig
+          : null;
+      if (resolvedAndroidConfig && (!videoDecoder || videoDecoder.state !== "configured")) {
+        if (configuring) { recordGopChunk(isKey, packet.data, packet.timestamp ?? timestamp); timestamp += FRAME_DURATION_US; return; }
+        configuring = true;
+        clearGopBuffer();
+        gopConfig = resolvedAndroidConfig;
+        recordGopChunk(isKey, packet.data, packet.timestamp ?? timestamp);
+        timestamp += FRAME_DURATION_US;
+        const epoch = decoderEpoch;
+        const isCurrent = () => !stopped && socket === ws;
+        void configureDecoder(gopConfig, isCurrent).then(
+          (configured) => {
+            if (!isCurrent() || epoch !== decoderEpoch) return;
+            configuring = false;
+            if (!configured) return;
+            if (
+              !gopOverflowed &&
+              gopChunks.length > 0 &&
+              gopChunks[0]?.isKey &&
+              gopChunks.length <= SOFT_DECODE_QUEUE
+            ) {
+              awaitingKeyframe = false;
+              const buffered = gopChunks.slice();
+              try {
+                for (const chunk of buffered) {
+                  if (!videoDecoder || videoDecoder.state !== "configured") break;
+                  videoDecoder.decode(
+                    new EncodedVideoChunk({
+                      type: chunk.isKey ? "key" : "delta",
+                      timestamp: chunk.timestamp,
+                      data: chunk.data,
+                    }),
+                  );
+                }
+                return;
+              } catch {
+                clearGopBuffer();
+              }
+            }
+            awaitingKeyframe = true;
+            requestAndroidKeyframe();
+          },
+        );
+        return;
+      }
+      if (!videoDecoder || videoDecoder.state !== "configured") {
+        if (configuring) {
+          recordGopChunk(isKey, packet.data, packet.timestamp ?? timestamp);
+          timestamp += FRAME_DURATION_US;
+          return;
+        }
+        if (gopConfig && gopChunks.length) { decode(isKey, packet.data, packet.timestamp); return; }
+        if (!isKey) requestAndroidKeyframe();
+        return;
+      }
+      decode(isKey, packet.data, packet.timestamp);
+    };
+    ws.onclose = (event) => {
+      if (socket !== ws) return;
+      socket = null;
+      clearAndroidKeyframeRetry();
+      if (!inputOnly) {
+        lastAndroidCodecConfig = null;
+        clearGopBuffer();
+      }
+      closeDecoder();
+      if (stopped) return;
+      events.onInputConnected(false, event.reason || `closed ${event.code}`);
+      if (
+        event.code === 1008 ||
+        event.code === 4401 ||
+        (event.code === 1006 && access.query.wsTicket)
+      )
+        return handleUnauthorized();
+      if (!inputOnly) {
+        configuring = false;
+        connecting(event.reason || undefined);
+      }
+      // A full socket re-probes, so one failed /api read does not pin SEMU on a WebRTC host.
+      scheduleRetry("input", () => (inputOnly ? connectAndroid(true) : void startAndroid()));
+    };
+    ws.onerror = () => ws.close();
+  };
+
+  const startAndroid = async () => {
+    const session = generation;
+    const settings = await probeWebRtc();
+    if (stopped || generation !== session) return;
+    if (settings) {
+      if (typeof RTCPeerConnection === "undefined")
+        return fail("This browser cannot receive the device's WebRTC stream.");
+      if (!target.videoOnly) connectAndroid(true);
+      void readWebRtc(settings);
+    } else if (useWebCodecs) connectAndroid();
+    else fail("This browser cannot decode the Android stream (WebCodecs unavailable).");
+  };
+
+  const start = () => {
+    if (!stopped) return;
+    stopped = false;
+    if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVisibilityChange);
+    generation++;
+    configuring = false;
+    lastAndroidCodecConfig = null;
+    hadFirstFrame = false;
+    clearAndroidKeyframeRetry();
+    transientIosErrors = 0;
+    fastIosRetry = false;
+    iosInputAdmitted = false;
+    iosInputUnavailable = false;
+    lastFrameLandscape = null;
+    connecting();
+    if (platform === "ios") {
+      if (!target.videoOnly) void connectIosInput();
+      if (useWebCodecs) {
+        events.onCanvasVideo?.();
+        void readIosVideo();
+      } else void startIosWithoutWebCodecs();
+    } else void startAndroid();
+  };
+
+  const stop = () => {
+    if (stopped) return;
+    stopped = true;
+    if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisibilityChange);
+    lastAndroidCodecConfig = null;
+    hadFirstFrame = false;
+    clearGopBuffer();
+    clearAndroidKeyframeRetry();
+    probeController?.abort(); probeController = null;
+    if (probeTimer !== null) clearTimeout(probeTimer);
+    probeTimer = null;
+    if (primeTimer !== null) clearTimeout(primeTimer);
+    primeTimer = null;
+    generation++;
+    videoGeneration++;
+    duoControl.clear();
+    rotationCursor = null;
+    lastFrameLandscape = null;
+    for (const panel of panelClients) panel.stop();
+    panelClients = [];
+    panelSinks = null;
+    mjpeg = false;
+    mjpegIfWebRtcStalls = false;
+    transientIosErrors = 0;
+    fastIosRetry = false;
+    clearFrameTimer();
+    clearDecodeWatchdogs();
+    rearmVideoReadTimer = null;
+    if (videoReadTimer !== null) clearTimeout(videoReadTimer);
+    videoReadTimer = null;
+    releaseImage?.();
+    releaseImage = null;
+    mjpegImage = null;
+    for (const timer of retryTimers.values()) clearTimeout(timer);
+    retryTimers.clear();
+    primeController?.abort();
+    primeController = null;
+    controller?.abort();
+    controller = null;
+    closePeer();
+    clearPendingTouchMove();
+    const discarded = socket;
+    socket = null;
+    discarded?.close();
+    closeDecoder();
+    if (!("present" in output)) sink.reclaim?.();
+  };
+
+  const onVisibilityChange = () => {
+    if (isDocumentHidden()) {
+      clearPendingFrame();
+      clearFrameTimer();
+      clearDecodeWatchdogs();
+      clearAndroidKeyframeRetry();
+      if (videoReadTimer !== null) {
+        clearTimeout(videoReadTimer);
+        videoReadTimer = null;
+      }
+      return;
+    }
+    if (stopped || mjpeg) return;
+    if (!firstFrame && frameTimer === null) connecting();
+    rearmVideoReadTimer?.();
+    if (platform === "ios" && awaitingKeyframe && controller !== null) {
+      armKeyframeWaitWatchdog();
+    }
+    if (platform === "android" && (awaitingKeyframe || !videoDecoder || videoDecoder.state !== "configured")) {
+      requestAndroidKeyframe();
+    }
+    if (useWebCodecs && (!videoDecoder || videoDecoder.state === "closed")) tryReplayGop();
+  };
+
+  const send = (payload: Uint8Array<ArrayBuffer> | string) => {
+    if (
+      !stopped &&
+      (platform !== "ios" || (iosInputAdmitted && !iosInputUnavailable)) &&
+      socket?.readyState === WebSocket.OPEN
+    )
+      socket.send(payload);
+  };
+
+  const rawPoint = (x: number, y: number) => {
+    // serve-sim streams the raw framebuffer; rotated devices need input
+    // remapped into that raw space.
+    if (platform !== "ios" || !screen || screen.width > screen.height) return { x, y };
+    switch (screen.orientation) {
+      case "landscape_left":
+        return { x: y, y: 1 - x };
+      case "landscape_right":
+        return { x: 1 - y, y: x };
+      case "portrait_upside_down":
+        return { x: 1 - x, y: 1 - y };
+      default:
+        return { x, y };
+    }
+  };
+
+  let pendingTouchMove: { x: number; y: number } | null = null;
+  let pendingTouchMoveRaf: number | null = null;
+  const clearPendingTouchMove = () => {
+    if (pendingTouchMoveRaf !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(pendingTouchMoveRaf);
+    }
+    pendingTouchMoveRaf = null;
+    pendingTouchMove = null;
+  };
+  const emitTouch = (phase: "begin" | "move" | "end", x: number, y: number) => {
+    if (platform === "ios") {
+      send(taggedJson(IOS_MSG_TOUCH, { type: phase, ...rawPoint(x, y) }));
+      return;
+    }
+    const action = phase === "begin" ? "down" : phase === "move" ? "move" : "up";
+    send(JSON.stringify({ type: "touch", action, x, y }));
+  };
+
+  return {
+    start,
+    stop,
+    setMjpegImage,
+    controlDuo: duoControl.enqueue,
+    sendRawTouch: (phase, x, y) => {
+      if (platform === "ios") send(taggedJson(IOS_MSG_TOUCH, { type: phase, x, y }));
+    },
+    setDuoPanels(panels) {
+      if (platform !== "ios" || target.videoOnly || stopped || panelSinks === panels) return;
+      if (panels && !screen?.supportsHingeAngle) return;
+      clearGopBuffer();
+      panelSinks = panels;
+      videoGeneration++;
+      controller?.abort();
+      controller = null;
+      closePeer();
+      // The main feed it replaces must not time out, or fall back, under the new owner.
+      mjpegIfWebRtcStalls = false;
+      clearFrameTimer();
+      closeDecoder();
+      const retry = retryTimers.get("video");
+      if (retry) clearTimeout(retry);
+      retryTimers.delete("video");
+      for (const panel of panelClients) panel.stop();
+      panelClients = [];
+      if (!panels) {
+        connecting();
+        if (useWebCodecs) void readIosVideo();
+        else void startIosWithoutWebCodecs();
+        return;
+      }
+      startDuoVideo(panels);
+    },
+    sendTouch: (phase, x, y) => {
+      if (phase === "move" && typeof requestAnimationFrame === "function") {
+        pendingTouchMove = { x, y };
+        if (pendingTouchMoveRaf === null) {
+          pendingTouchMoveRaf = requestAnimationFrame(() => {
+            pendingTouchMoveRaf = null;
+            const latest = pendingTouchMove;
+            pendingTouchMove = null;
+            if (latest) emitTouch("move", latest.x, latest.y);
+          });
+        }
+        return;
+      }
+      if (phase === "cancel") {
+        clearPendingTouchMove();
+        emitTouch("end", x, y);
+        return;
+      }
+      if (phase === "end" && pendingTouchMove) {
+        const latest = pendingTouchMove;
+        clearPendingTouchMove();
+        if (latest.x !== x || latest.y !== y) emitTouch("move", latest.x, latest.y);
+      } else {
+        clearPendingTouchMove();
+      }
+      emitTouch(phase, x, y);
+    },
+    sendKey: (event, phase) => {
+      if (platform === "ios") {
+        const usage = hidUsageForCode(event.code);
+        if (usage !== null) send(taggedJson(IOS_MSG_KEY, { type: phase, usage }));
+        return;
+      }
+      if (phase !== "down") return;
+      if (event.key === "Escape") return send(JSON.stringify({ type: "back" }));
+      const keycode = ANDROID_KEYCODE_BY_KEY[event.key];
+      if (keycode !== undefined) return send(JSON.stringify({ type: "key", keycode }));
+      if (event.key.length === 1 && !event.metaKey && !event.ctrlKey) {
+        send(JSON.stringify({ type: "text", text: event.key }));
+      }
+    },
+    sendText: (text) => {
+      if (!text) return;
+      if (platform === "ios") {
+        const sendIosKeyTap = (usage: number, modifier?: number) => {
+          if (modifier !== undefined) send(taggedJson(IOS_MSG_KEY, { type: "down", usage: modifier }));
+          send(taggedJson(IOS_MSG_KEY, { type: "down", usage }));
+          send(taggedJson(IOS_MSG_KEY, { type: "up", usage }));
+          if (modifier !== undefined) send(taggedJson(IOS_MSG_KEY, { type: "up", usage: modifier }));
+        };
+        const sendIosAscii = (value: string) => {
+          let sent = 0;
+          for (const character of value) {
+            if (sent >= IOS_MAX_TEXT_CHARS) return;
+            const mapped = hidKeyForAsciiChar(character);
+            if (!mapped) continue;
+            sendIosKeyTap(mapped.usage, mapped.shift ? IOS_SHIFT_LEFT_USAGE : undefined);
+            sent++;
+          }
+        };
+        const hasNonAscii = /[^\x00-\x7f]/u.test(text);
+        if (
+          hasNonAscii &&
+          typeof navigator !== "undefined" &&
+          typeof navigator.clipboard?.writeText === "function"
+        ) {
+          void navigator.clipboard
+            .writeText(text)
+            .then(() => {
+              if (!stopped) sendIosKeyTap(IOS_KEY_V_USAGE, IOS_META_LEFT_USAGE);
+            })
+            .catch(() => {
+              if (!stopped) sendIosAscii(text);
+            });
+          return;
+        }
+        sendIosAscii(text);
+        return;
+      }
+      let chunk = "";
+      let chunkBytes = 0;
+      let sentChunks = 0;
+      for (const character of text) {
+        const characterBytes = codePointUtf8ByteLength(character.codePointAt(0)!);
+        if (chunkBytes + characterBytes > ANDROID_MAX_TEXT_BYTES) {
+          send(JSON.stringify({ type: "text", text: chunk }));
+          if (++sentChunks >= ANDROID_MAX_TEXT_CHUNKS) return;
+          chunk = "";
+          chunkBytes = 0;
+        }
+        chunk += character;
+        chunkBytes += characterBytes;
+      }
+      if (chunk.length > 0) send(JSON.stringify({ type: "text", text: chunk }));
+    },
+    pressButton: doubleTapHome((button) => {
+      if (platform === "ios") {
+        const name =
+          button === "home"
+            ? "home"
+            : button === "appSwitcher"
+              ? "app_switcher"
+              : button === "power"
+                ? "lock"
+                : null;
+        if (name) send(taggedJson(IOS_MSG_BUTTON, { button: name }));
+        return;
+      }
+      const type = button === "appSwitcher" ? "recents" : button;
+      if (type === "home" || type === "back" || type === "recents" || type === "power") {
+        send(JSON.stringify({ type }));
+      }
+    }),
+    rotate: () => {
+      if (platform !== "ios") return;
+      const current = screen?.supportsHingeAngle
+        ? (rotationCursor ?? screen.orientation)
+        : (screen?.orientation ?? "portrait");
+      const next =
+        IOS_ORIENTATIONS[(IOS_ORIENTATIONS.indexOf(current) + 1) % IOS_ORIENTATIONS.length]!;
+      if (screen?.supportsHingeAngle) {
+        rotationCursor = next;
+        duoControl.enqueue({ control: "orientation", value: next });
+      } else send(taggedJson(IOS_MSG_ORIENTATION, { orientation: next }));
+    },
+    setOrientation: (orientation) => {
+      if (platform === "ios") send(taggedJson(IOS_MSG_ORIENTATION, { orientation }));
+    },
+  };
+}

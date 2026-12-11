@@ -10,7 +10,7 @@ import {
   LockIcon,
   RefreshCwIcon,
   ServerIcon,
-} from "@v1/solar";
+} from "../solarEntry.ts";
 import {
   buildNativeAppDeepLink,
   retryHostedConnection,

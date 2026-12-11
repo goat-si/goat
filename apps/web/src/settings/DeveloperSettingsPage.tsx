@@ -1,6 +1,6 @@
 // Settings › Developer (#6D): live client & host diagnostics inside the [data-v1] boundary,
 // fed exclusively from live GOAT 2 host selectors, host context, projects feed, and provider entries.
-import { DeveloperSettingsScreen, V1Boundary, type DeveloperDiagnosticsData } from "@v1/surfaces";
+import { DeveloperSettingsScreen, V1Boundary, type DeveloperDiagnosticsData } from "../surfaces.ts";
 import { useHostContext, useHostSelector } from "../host/HostProvider.tsx";
 import { useHostProjects } from "../host/useHostProjects.ts";
 import { useProviderEntries, useProvidersRefused } from "../providers/context.tsx";

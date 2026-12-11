@@ -2,7 +2,7 @@
 // Reuses v1's ThreadTitlebarControls so every screen gets identical icons, sizing, spacing, disabled-aware
 // History Back/Forward, and right-aligned GOAT logo SVG without hand-editing generated paper/parts.tsx.
 import type { ReactNode } from "react";
-import { ThreadTitlebarControls, V1Boundary } from "@v1/surfaces";
+import { ThreadTitlebarControls, V1Boundary } from "../surfaces.ts";
 
 export const TOPBAR_HEIGHT = 40;
 export const RAIL_WIDTH = 44;

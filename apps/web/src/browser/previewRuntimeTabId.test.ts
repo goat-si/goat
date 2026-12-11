@@ -1,0 +1,17 @@
+import { EnvironmentId, ThreadId } from "@goat2/contracts";
+import { describe, expect, it } from "vitest";
+
+import { isCurrentPreviewRuntimeTab, previewRuntimeTabId } from "./previewRuntimeTabId";
+
+describe("previewRuntimeTabId", () => {
+  it("rejects a pinned operation target after the server epoch changes", () => {
+    const ref = {
+      environmentId: EnvironmentId.make("environment-a"),
+      threadId: ThreadId.make("thread-a"),
+    };
+    const runtimeTabId = previewRuntimeTabId(ref, "epoch-a", "tab_1");
+
+    expect(isCurrentPreviewRuntimeTab(ref, "epoch-a", "tab_1", runtimeTabId)).toBe(true);
+    expect(isCurrentPreviewRuntimeTab(ref, "epoch-b", "tab_1", runtimeTabId)).toBe(false);
+  });
+});

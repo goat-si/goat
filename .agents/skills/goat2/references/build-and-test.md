@@ -16,7 +16,7 @@
 | Change | Run |
 |---|---|
 | docs or skills only | `pnpm check:ratchets` |
-| v1 graph | `node apps/web/scripts/check-v1-graph.mjs`, `node --test apps/web/scripts/check-v1-graph.test.mjs` |
+| web flat (lift stays in apps/web/src) | `node apps/web/scripts/check-web-flat.mjs`, `node --test apps/web/scripts/check-web-flat.test.mjs` |
 | TypeScript | `pnpm -r typecheck`, `pnpm check:ratchets`, the touched package's tests (`pnpm --filter <pkg> test`) |
 | UI | the TypeScript row, `pnpm check:i18n`, and a render checked against the [design system](design-system.md) |
 | one Rust crate | `cargo fmt --check`, `cargo clippy -p <crate> --all-targets -- -D warnings`, `cargo test -p <crate>` |

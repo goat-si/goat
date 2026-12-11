@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import { WelcomeShell } from "./WelcomeShell.tsx";
-vi.mock("@v1/surfaces", () => ({ V1BotFaceAt: ({ state }: { state: string }) => <span data-face-state={state} /> }));
+vi.mock("../surfaces.ts", () => ({ V1BotFaceAt: ({ state }: { state: string }) => <span data-face-state={state} /> }));
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 it("keeps keyboard focus inside the popup and restores it on close", () => {
   const opener = document.createElement("button"); document.body.appendChild(opener); opener.focus();

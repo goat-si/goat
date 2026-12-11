@@ -13,8 +13,8 @@ const mocks = vi.hoisted(() => ({
   projectSettingsToast: vi.fn(),
 }));
 
-vi.mock("@v1/surfaces", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@v1/surfaces")>()),
+vi.mock("../../surfaces.ts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../surfaces.ts")>()),
   projectSettingsToast: mocks.projectSettingsToast,
 }));
 

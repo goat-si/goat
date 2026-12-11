@@ -179,7 +179,8 @@ export function runParity(root: string, manifest: ParityManifest, diff: DiffInpu
 /** The paired-diff input between base and head (head omitted: the working tree), with waiver sources. */
 export function readDiff(root: string, base: string, head: string | undefined, prBody: string): DiffInput {
   const range = head === undefined ? [base] : [base, head];
-  const text = git(["diff", "-U0", "-w", "-M", "--no-ext-diff", "--no-color", ...range, "--"], root);
+  // -M follows moved files; git drops rename detection past diff.renameLimit, so lift the limit (Stage 3 PR-6 moved 2400 files).
+  const text = git(["-c", "diff.renameLimit=0", "diff", "-U0", "-w", "-M", "--no-ext-diff", "--no-color", ...range, "--"], root);
   const changed = parseUnifiedDiff(text);
   let messages = "";
   try {

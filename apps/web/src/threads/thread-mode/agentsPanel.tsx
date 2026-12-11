@@ -3,7 +3,7 @@ import { localizeHostError } from "../../i18n/hostErrors";
 import { effectiveThreadCwd } from "../../host/threadCwd.ts";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { isKnownTurnItem } from "@goat2/contracts-rs";
-import { V1Boundary } from "@v1/surfaces";
+import { V1Boundary } from "../../surfaces.ts";
 import { useProviderEntries } from "../../providers/context.tsx";
 import { FENCED_TEXT } from "../../host/store.ts";
 import { modelChangePending } from "../../providers/ModelChip.tsx";

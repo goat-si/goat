@@ -74,5 +74,5 @@ Part 3 closing gate (devlog `docs/design/devlog/2026-12-10-p3-close-3-web-mobile
   info string (wide, compact, quoted or bare title) for the web's ChatMarkdown and the phone's Markdown splitter.
 - Core parity scenarios (`@goat2/client/testing/coreParity`, `src/testing/coreParityScenario.ts`): send, stream and
   settle; needs-you open, answer and badge clear; reconnect replay without repeats; artifact capabilities and live
-  visual fences. `src/coreParity.test.ts`, `apps/web/src/v1/seam/goat2/coreParity.test.ts` and
+  visual fences. `src/coreParity.test.ts`, `apps/web/src/coreParity.test.ts` and
   `apps/mobile/src/lib/coreParity.test.ts` run them through each surface's own folds in the fast PR gate.

@@ -1,8 +1,8 @@
-// Thin GOAT 2 re-export over @v1/surfaces (obeys web-v1-inward-imports: 0).
+// Thin GOAT 2 re-export over the surfaces barrel (surfaces.ts).
 export {
   DesktopRestartCoordinator,
   RestartActiveWorkDialog,
   RestartProgressOverlay,
   UpdateRecoveryBanner,
   showUpdateAppliedToast,
-} from "@v1/surfaces";
+} from "../surfaces.ts";

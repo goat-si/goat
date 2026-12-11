@@ -1,7 +1,7 @@
 // Dedicated C4 step-by-step Account Deletion Confirmation Dialog (App Store 5.1.1(v) & Play Policy).
 // Zero useEffect hooks, zero raw hex literals (semantic tokens only), full keyboard & ARIA support.
 import { useId, useState, type CSSProperties, type KeyboardEvent } from "react";
-import { TriangleAlertIcon, XIcon } from "@v1/solar";
+import { TriangleAlertIcon, XIcon } from "../solarEntry.ts";
 
 function TrashSvg() {
   return (

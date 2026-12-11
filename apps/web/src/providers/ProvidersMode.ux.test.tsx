@@ -15,7 +15,7 @@ import { loadWebLocale, setWebLocaleForTest } from "../i18n/index.ts";
 
 const confirmDialogMock = vi.fn<(message: string, options?: unknown) => Promise<boolean>>();
 
-vi.mock("@v1/surfaces", () => ({
+vi.mock("../surfaces.ts", () => ({
   confirmDialog: (message: string, options?: unknown) => confirmDialogMock(message, options),
 }));
 

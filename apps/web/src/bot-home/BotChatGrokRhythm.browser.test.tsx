@@ -7,13 +7,13 @@ import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import "../app.css";
-import "../v1/index.css";
-import "../v1/seam/v1-entry.css";
+import "../index.css";
+import "../lift-entry.css";
 import { BotChat } from "../App.tsx";
 import { setWebLocaleForTest } from "../i18n/index.ts";
 import { item as makeItem, line as makeLine } from "../host/fakeHost.ts";
 import type { LogLine } from "../host/wire.ts";
-import { V1Boundary, V1ThreadTimeline } from "@v1/surfaces";
+import { V1Boundary, V1ThreadTimeline } from "../surfaces.ts";
 import { botRow, connectedClient, makeBotCard, mountWithHost, threadSubId } from "./botChatTestHarness.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;

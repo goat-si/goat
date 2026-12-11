@@ -7,8 +7,8 @@ import { createPortal, flushSync } from "react-dom";
 import { answerFor, botBubbleHasLiveVisual, isLongBotBubble, tableToTsv, type BotAnswer } from "./botChatText.ts";
 import { scrolledToBottom } from "./botChatUnread.ts";
 import { useCopyFeedback, writeClipboardText, type CopyState } from "./useCopyFeedback.ts";
-import { useThreadFindQueryForId } from "@v1/surfaces";
-import { HintTooltip } from "@v1/hint-tooltip";
+import { useThreadFindQueryForId } from "../surfaces.ts";
+import { HintTooltip } from "../HintTooltip.tsx";
 import {
   ArrowDownGlyph,
   BotActionChip,

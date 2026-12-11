@@ -1,6 +1,6 @@
 import { useWebT } from "../i18n/index.ts";
-import { workspaceAreaProps } from "@v1/surfaces";
-import { HintTooltip } from "@v1/hint-tooltip";
+import { workspaceAreaProps } from "../surfaces.ts";
+import { HintTooltip } from "../HintTooltip.tsx";
 // Thread-mode frame (lane F). Was the generated part ThreadFrame (board 1NEM-1 path 0); the thread boards are now drawn
 // from GOAT v1 code and are a visual check only (docs/DECISIONS.md 2026-11-29), so the frame is GOAT 2 code until v1's
 // AppSidebarLayout is lifted. Change from the generated copy: the fixed title bar control (left 91px, top 6px, after the

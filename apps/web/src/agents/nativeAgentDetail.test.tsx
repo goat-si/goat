@@ -24,7 +24,7 @@ vi.mock("./AgentTranscript", () => ({
 
 const timelineSpy = vi.hoisted(() => vi.fn());
 
-vi.mock("@v1/surfaces", async () => {
+vi.mock("../surfaces.ts", async () => {
   const React = await import("react");
   return {
     V1ThreadTimeline: (props: { threadId?: string; stopped?: boolean }) => {

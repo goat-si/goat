@@ -3,7 +3,7 @@ import { HostClient } from "./client.ts";
 import { memoryStorage } from "./outbox.ts";
 import type { ConnectionState, Transport } from "./transport.ts";
 import type { ClientFrame, HostFrame } from "./wire.ts";
-import { noteBrowserOwner, notePersonInput, reloadPersonHoldsForTests, usePersonHeldBrowserTabs } from "@v1/surfaces";
+import { noteBrowserOwner, notePersonInput, reloadPersonHoldsForTests, usePersonHeldBrowserTabs } from "../surfaces.ts";
 import {
   extractBrowserTabIdFromCursorTargetId,
   extractRuntimeTabId,

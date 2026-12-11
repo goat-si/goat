@@ -4,6 +4,7 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import type { RatchetFinding, RatchetId } from "./ratchets.ts";
 import { SPAWN_GUARD_ALLOWLIST } from "./spawn-guard-allowlist.ts";
+import { LIFTED_WEB_FILES } from "./web-lift-manifest.ts";
 
 export const MAX_FILE_LINES = 1000;
 /** Giant files: one more ratchet so splitting a 10k+ line file shows even when its parts stay over 1000. */
@@ -34,25 +35,25 @@ export function isWebCode(filePath: string): boolean {
 
 /**
  * Seam modules that hold an adapted GOAT 1 lift instead of GOAT 2 authored code: the adapted lifts moved out of the deleted
- * apps/web/src/v1/packages/client-runtime copy (devlog 2026-12-08-v1-packages-mirror-cleanup-phase3). They stay outside the
+ * web copy of packages/client-runtime (devlog 2026-12-08-v1-packages-mirror-cleanup-phase3). They stay outside the
  * code budget, as the rest of the lifted tree does; a seam leaves the budget only when it is listed here, where a reviewer
  * sees the exemption. (Until Stage 3 graduated the lift lock, a "bridge:" line in scripts/v1-lift.d also pinned each
  * file's bytes: docs/PROVENANCE.md "Lift lock graduated".)
  */
 export const MIGRATED_LIFT_SEAM_FILES: ReadonlySet<string> = new Set([
-  "apps/web/src/v1/seam/packages/client-runtime/src/device/frame.ts",
-  "apps/web/src/v1/seam/packages/client-runtime/src/device/phoneViewer.ts",
-  "apps/web/src/v1/seam/packages/client-runtime/src/device/stream.ts",
-  "apps/web/src/v1/seam/packages/client-runtime/src/providerSkills.ts",
-  "apps/web/src/v1/seam/packages/client-runtime/src/state/decisionInbox.ts",
+  "apps/web/src/runtime-overrides/client-runtime/device/frame.ts",
+  "apps/web/src/runtime-overrides/client-runtime/device/phoneViewer.ts",
+  "apps/web/src/runtime-overrides/client-runtime/device/stream.ts",
+  "apps/web/src/runtime-overrides/client-runtime/providerSkills.ts",
+  "apps/web/src/runtime-overrides/client-runtime/state/decisionInbox.ts",
   // Web-only GOAT 1 modules moved unchanged (relative imports aside) out of the lifted packages, which sit outside the
   // budget, when Stage 3 PR-5 retired the package bridges (devlog 2026-12-11-stage3-pr5-remove-package-bridges).
   ...[
     "androidFoldScene", "deviceFraming", "deviceMotion", "deviceViewSnap", "duoScene", "duoSnap", "duoViewer", "model",
     "modelScene", "phoneInteraction", "phoneScene", "renderScheduler", "screenshot", "shapeProfile",
-  ].map((name) => `apps/web/src/v1/seam/packages/client-runtime/src/device/${name}.ts`),
-  "apps/web/src/v1/seam/packages/shared/src/themeCssErrors.ts",
-  "apps/web/src/v1/seam/packages/shared/src/themeCssSanitizer.ts",
+  ].map((name) => `apps/web/src/runtime-overrides/client-runtime/device/${name}.ts`),
+  "apps/web/src/runtime-overrides/shared/themeCssErrors.ts",
+  "apps/web/src/runtime-overrides/shared/themeCssSanitizer.ts",
 ]);
 
 /**
@@ -62,7 +63,7 @@ export const MIGRATED_LIFT_SEAM_FILES: ReadonlySet<string> = new Set([
  */
 export const LIFT_SPLIT_SEAM_FOLDERS: ReadonlySet<string> = new Set([
   // MessagesTimeline.logic.ts row logic (devlog 2026-12-08-split-messages-timeline-logic).
-  "apps/web/src/v1/seam/goat2/timeline/messages-timeline/",
+  "apps/web/src/timeline/messages-timeline/",
 ]);
 
 /** The lifted GOAT 1 workspace packages (formerly packages/v1/<pkg>), outside the code budget like the rest of the lift. */
@@ -73,12 +74,10 @@ export function isBudgetedFile(filePath: string): boolean {
   if (!CODE_FILE_PATTERN.test(file) || DECLARATION_FILE_PATTERN.test(file)) return false;
   if (!AUTHORED_ROOT_PATTERN.test(file)) return false;
   if (IGNORED_DIRS_PATTERN.test(file) || GENERATED_PATTERN.test(file)) return false;
-  // The lifted GOAT 1 trees (docs/PROVENANCE.md "Lift lock graduated") stay outside the budget;
-  // apps/web/src/v1/seam/** is GOAT 2 authored and stays in scope.
+  // The lifted GOAT 1 trees (docs/PROVENANCE.md "Lift lock graduated") stay outside the budget: the packages, and the
+  // web files apps/web/v1-lift-manifest.json lists as lifted. The seam files it lists are GOAT 2 authored and stay in scope.
   if (LIFTED_V1_PACKAGE_PATTERN.test(file)) return false;
-  if (file.startsWith("apps/web/src/v1/") && !file.startsWith("apps/web/src/v1/seam/")) {
-    return false;
-  }
+  if (LIFTED_WEB_FILES.has(file)) return false;
   if (MIGRATED_LIFT_SEAM_FILES.has(file)) return false;
   for (const folder of LIFT_SPLIT_SEAM_FOLDERS) {
     if (file.startsWith(folder)) return false;

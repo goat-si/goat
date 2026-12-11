@@ -488,12 +488,14 @@ export interface ChangedFile {
   readonly positions?: readonly number[];
   /** For each changed line, whether it was removed (measured against the base version). */
   readonly removed?: readonly boolean[];
+  /** The base version's path when the file was renamed (its removed lines are measured there). */
+  readonly basePath?: string;
 }
 
 /** Files and their added or removed lines from git diff -U0 (a rename reads as its new path; headers never as content). */
 export function parseUnifiedDiff(diff: string): ChangedFile[] {
-  const files: Array<{ path: string; lines: string[]; positions: number[]; removed: boolean[] }> = [];
-  let current: { path: string; lines: string[]; positions: number[]; removed: boolean[] } | undefined;
+  const files: Array<{ path: string; lines: string[]; positions: number[]; removed: boolean[]; basePath?: string }> = [];
+  let current: { path: string; lines: string[]; positions: number[]; removed: boolean[]; basePath?: string } | undefined;
   let inHunk = false;
   let nextNew = 0;
   let nextOld = 0;
@@ -512,6 +514,7 @@ export function parseUnifiedDiff(diff: string): ChangedFile[] {
     } else if (!inHunk) {
       if (line.startsWith("+++ b/")) current.path = line.slice(6);
       else if (line.startsWith("rename to ")) current.path = line.slice(10);
+      else if (line.startsWith("rename from ")) current.basePath = line.slice(12);
     } else if (line.startsWith("+")) {
       current.lines.push(line.slice(1));
       current.positions.push(nextNew++);
@@ -601,7 +604,7 @@ function memberChanged(
   const scopes = member.scopes ?? [];
   const ranges = (text: string | undefined) => (text === undefined ? undefined : scopeRanges(file.path, text, scopes));
   const after = scopes.length > 0 ? ranges(read(file.path)) : [];
-  const before = scopes.length > 0 ? ranges(readBase(file.path)) : [];
+  const before = scopes.length > 0 ? ranges(readBase(file.basePath ?? file.path)) : [];
   return file.lines.some((raw, index) => {
     if (isCommentOrBlank(file.path, raw)) return false;
     if (!focusPattern && scopes.length === 0) return true;

@@ -52,13 +52,13 @@
 #  2. Smart gate on that candidate (owner 2026-12-01, Option A), in YOUR worktree, with no push lock held (only the
 #     checkout lock of step 0):
 #     - no Rust change (nothing under crates/, no Cargo.toml/Cargo.lock): no cargo at all; pnpm -r typecheck when
-#       TS changed, pnpm check:ratchets, the v1 graph check when its inputs change, conflict markers;
+#       TS changed, pnpm check:ratchets, the web flat check when apps/web changes, conflict markers;
 #     - Rust changed: cargo fmt --check, cargo check --workspace --all-targets --locked, then clippy + cargo test
 #       -p <crate> for the touched crates only (root manifests alone: the workspace check, no crate tests);
 #       plus the TS checks above when TS changed too.
 #     Order, cheapest first (owner 2026-12-05): compile (fmt + check; red = gates() exit 3), then the cheap combined
 #     checks (cargo test -p goat2-contracts when goat2-contracts or a crate using it changed, pnpm -r typecheck,
-#     pnpm check:ratchets, the v1 graph check, conflict markers; red = exit 4), then clippy and the long cargo test,
+#     pnpm check:ratchets, the web flat check, conflict markers; red = exit 4), then clippy and the long cargo test,
 #     then the Pen and mobile gates (red = exit 1). A red bisect gates prefixes only up to the stage that went red.
 #     Lanes on every machine gate in parallel.
 #  3. Takes the machine lock + the cross-machine ref lock only to push (seconds, not minutes).
@@ -338,14 +338,14 @@ mobile_gate() {
   # @goat2/client (packages/goat2-client) is shared by the phone and the web; its own suite takes about a second.
   pnpm --filter @goat2/client test && pnpm --filter @goat/mobile test --maxWorkers=6
 }
-# The v1 graph check (apps/web/scripts/check-v1-graph.mjs, CI Repo Hygiene and Fast TypeScript checks) when one of its
-# inputs changes: the v1 tree, its alias and paths config, the plugin whose rules it mirrors, the in-place packages, or
-# the manifests and lockfile it reads dependencies and the Base UI version from. Returns 2 only when node is missing.
-v1_graph_gate() {
-  [ -f apps/web/scripts/check-v1-graph.mjs ] || return 0
-  grep -Eq '^(apps/web/src/v1/|apps/web/tsconfig\.v1|apps/web/vite-plugin-v1\.ts|apps/web/scripts/check-v1-graph|apps/web/package\.json$|packages/(contracts|shared|client-runtime|pen-protocol)/|package\.json$|pnpm-lock\.yaml$)' <<<"$(git diff --name-only "${BASE:-HEAD~1}" HEAD)" || return 0
-  command -v node >/dev/null 2>&1 || { echo "v1 graph check: node is unavailable"; return 2; }
-  node apps/web/scripts/check-v1-graph.mjs || return 1
+# The web flat check (apps/web/scripts/check-web-flat.mjs, CI Repo Hygiene) when apps/web changes: no lift folder, v1
+# alias import or retired v1 config comes back, and apps/web/v1-lift-manifest.json names real files (Stage 3 PR-6).
+# Returns 2 only when node is missing.
+web_flat_gate() {
+  [ -f apps/web/scripts/check-web-flat.mjs ] || return 0
+  grep -Eq '^apps/web/' <<<"$(git diff --name-only "${BASE:-HEAD~1}" HEAD)" || return 0
+  command -v node >/dev/null 2>&1 || { echo "web flat check: node is unavailable"; return 2; }
+  node apps/web/scripts/check-web-flat.mjs || return 1
 }
 # goat2-contracts generates the wire fixtures and TS bindings; its tests (generated drift, roundtrip, fixture
 # inventory) fail when two squashes that are each fine meet (train 29: a fixture inventory missing identity_read).
@@ -394,9 +394,9 @@ cheap_stage() {
     node scripts/check-discipline.ts "${squash}^1" "$squash" || { echo "cheap check red: discipline on $squash"; return 1; }
   done
   pnpm check:ratchets || { echo "cheap check red: pnpm check:ratchets"; return 1; }
-  local v=0; v1_graph_gate || v=$?
-  [ "$v" = 2 ] && { echo "cheap check could not run on this machine: v1 graph check"; return 2; }
-  [ "$v" = 0 ] || { echo "cheap check red: v1 graph check"; return 1; }
+  local v=0; web_flat_gate || v=$?
+  [ "$v" = 2 ] && { echo "cheap check could not run on this machine: web flat check"; return 2; }
+  [ "$v" = 0 ] || { echo "cheap check red: web flat check"; return 1; }
   markers || { echo "cheap check red: conflict markers"; return 1; }
 }
 # Smart scope (owner 2026-12-01, Option A, docs/lanes/PART1.md): prints "<MODE> <crates...>".

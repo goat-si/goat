@@ -1,8 +1,8 @@
 // Zero-dependency, strongly-typed GOAT 2 Web i18n runtime for GOAT 1's 9 languages (v1 apps/web/gt.config.json:2-3
 // @916b5ccc, lifted to src/gt.config.json). English is bundled; every other catalog loads the first time its language
-// is chosen, as GOAT 1's runtime does (src/v1/i18n/initializeI18n.ts loadTranslations).
+// is chosen, as GOAT 1's runtime does (src/i18n/initializeI18n.ts loadTranslations).
 // Stays reactively synchronized with V1I18n (which updates document.documentElement.lang when
-// Settings > General > Language changes) without crossing the @v1/surfaces boundary.
+// Settings > General > Language changes) without going through the surfaces.ts barrel.
 import { useSyncExternalStore } from "react";
 import en from "./translations/en.ts";
 import { machineVars, namesMachine } from "./machine.ts";

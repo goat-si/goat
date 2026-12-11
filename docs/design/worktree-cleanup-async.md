@@ -8,7 +8,7 @@ Status: approved for implementation (lane WC). Commit this file as docs/design/w
 On juns-MacBook-Pro (load 60-75) the owner pressed Settings > Worktree cleanup preview > "Clean up now" and got three stacked toasts: "Could not start worktree cleanup - No answer from the host yet; it may still apply. Check before trying again."
 
 Cause, from source at the base SHA:
-1. The button (apps/web/src/v1/components/settings/WorktreeCleanupPreviewPanel.tsx:60) sends respond_worktree_cleanup_preview(confirm).
+1. The button (apps/web/src/components/settings/WorktreeCleanupPreviewPanel.tsx:60) sends respond_worktree_cleanup_preview(confirm).
 2. The host (crates/goat2-host-core/src/core/commands.rs:6427 -> worktree/cleanup_run.rs respond_and_publish, ~L699) runs the WHOLE cleanup (run(): plan + snapshot + move for every candidate) and only then answers.
 3. apps/web/src/host/client.ts:2205 retains only fork_thread/start_thread/git_run_action/remove_worktree/delete_thread; every other write times out after DEFAULT_COMMAND_TIMEOUT_MS = 15000 (client.ts:648) as unknown_outcome.
 4. The button stays enabled; a repeated confirm runs again by design, so each click queues another full run behind the run lock.
@@ -28,7 +28,7 @@ G5. No loss of safety: every existing keep/snapshot/live-thread rule stays exact
 - Browser-artifact and log cleanup unless they share the same code path.
 
 ## 4. Requirements
-R1 Immediate answer. respond_worktree_cleanup_preview(confirm) and run_storage_cleanup return as soon as the run is accepted, with the accepted run id (or the id of the run already in progress) and the latest finished report. "seen" keeps its current meaning. Keep the wire change additive (new optional fields / open enums) so older clients keep working; regenerate TS (crates/goat2-contracts/src/codegen.rs) and update the v1 seam (apps/web/src/v1/packages/contracts/src/storageCleanupRpcs.ts, rpc.ts) and fakeHost.ts.
+R1 Immediate answer. respond_worktree_cleanup_preview(confirm) and run_storage_cleanup return as soon as the run is accepted, with the accepted run id (or the id of the run already in progress) and the latest finished report. "seen" keeps its current meaning. Keep the wire change additive (new optional fields / open enums) so older clients keep working; regenerate TS (crates/goat2-contracts/src/codegen.rs) and update the v1 seam (apps/web/src/packages/contracts/src/storageCleanupRpcs.ts, rpc.ts) and fakeHost.ts.
 R2 Single flight. A run in progress is the only run. A confirm during a run returns that run's id; an automatic tick during a run is skipped. A confirm after a run ends starts a new one (never concurrently, never queued N times).
 R3 Progress. Publish run state through the existing storage_cleanup_report subscription (subscribe.rs closed_storage_cleanup_report): state running/finished, started_at, checked/total, removed/kept/failed so far. Throttle to at most ~2 updates/s. Finished report unchanged in meaning.
 R4 Batched repository facts. Per repository per run: one git worktree list --porcelain (or reuse inventory), one call that answers merged-into-default for all worktree branches (e.g. git for-each-ref --merged=<default> refs/heads), remotes/default branch resolved once. Cache within the run only.

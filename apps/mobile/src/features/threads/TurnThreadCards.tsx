@@ -27,7 +27,7 @@ import {
 import { decodeRemoteMachineThreadId } from "@goat2/client";
 
 // The threads a turn started (thread.launch, task.create, thread_created) or messaged, as live cards after its answer,
-// as on the web (apps/web/src/v1/components/chat/TurnThreadCards.tsx). A thread on another machine shows the card the
+// as on the web (apps/web/src/components/chat/TurnThreadCards.tsx). A thread on another machine shows the card the
 // environment relays for it and opens like any relayed thread.
 
 const VISIBLE_CARDS = 3;

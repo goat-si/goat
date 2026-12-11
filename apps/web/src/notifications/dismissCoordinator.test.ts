@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { ThreadCard } from "@goat2/contracts-rs";
 import { startThreadNotifications, type NotificationDismissal, type NotificationEnv } from "./coordinator.ts";
 import { blankCard } from "../host/fakeHost.ts";
-import { v1Notifications } from "@v1/surfaces";
+import { v1Notifications } from "../surfaces.ts";
 
 // N-2: notification_dismissed from the host closes stale banners here and in the desktop main process.
 const T0 = "2026-11-29T00:00:00.000Z";

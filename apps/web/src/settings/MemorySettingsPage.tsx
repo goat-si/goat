@@ -1,7 +1,7 @@
 import { useLatestRef } from "../lib/useLatest.ts";
 // Settings > Memory: calm achromatic 3-tab surface following $dev-design and frozen contracts.
 import { useEffect, useRef, useState } from "react";
-import { V1Boundary } from "@v1/surfaces";
+import { V1Boundary } from "../surfaces.ts";
 import { useHostContext, useHostSelector } from "../host/HostProvider.tsx";
 import { threadKey } from "../host/threadIdentity.ts";
 import {

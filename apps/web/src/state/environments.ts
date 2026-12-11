@@ -1,0 +1,200 @@
+// Seam for v1 apps/web/src/state/environments.ts (goat 916b5ccc1b2): the one GOAT 2 environment, the local host this
+// app's desktop shell started (v1's primary target), connected once the host has sent its provider list.
+import { useContext, useSyncExternalStore } from "react";
+import { useAtomValue } from "@effect/atom-react";
+import { EnvironmentId, type ServerProvider } from "@goat2/contracts";
+import type {
+  ConnectionCatalogEntry,
+  EnvironmentConnectionPresentation,
+} from "../runtime-overrides/client-runtime/connection/index.ts";
+import * as Option from "effect/Option";
+import type { ThreadCard } from "@goat2/contracts-rs";
+
+import { useOptionalHostClient } from "../host/HostProvider.tsx";
+import { GOAT2_ENVIRONMENT_ID, GOAT2_ENVIRONMENT_LABEL } from "../environment";
+import { serverEnvironment, type Goat2ServerConfig } from "./server";
+import { hostHttpBase } from "../timeline/assetUrl.ts";
+import { usePalettePort } from "../palette/palettePort";
+import { InCommandPalette } from "../palette/inCommandPalette.ts";
+import { InNewThreadHero } from "../inNewThreadHero";
+import { readNewThreadDraft, subscribeNewThreadDraft } from "../newThreadDraft";
+import { addProjectMachineFor, machineLabel } from "../palette/addProjectTarget";
+
+export interface EnvironmentPresentation {
+  readonly environmentId: EnvironmentId;
+  readonly label: string;
+  readonly displayUrl: string | null;
+  readonly relayManaged: boolean;
+  readonly entry: ConnectionCatalogEntry;
+  readonly connection: EnvironmentConnectionPresentation;
+  readonly serverConfig: Goat2ServerConfig | null;
+}
+
+const ENTRY: ConnectionCatalogEntry = {
+  target: { _tag: "PrimaryConnectionTarget", label: GOAT2_ENVIRONMENT_LABEL },
+  profile: Option.none(),
+  enabled: true,
+};
+
+function presentation(
+  serverConfig: Goat2ServerConfig | null,
+  connectedOverride: boolean | null,
+): EnvironmentPresentation {
+  const phase =
+    connectedOverride !== null
+      ? connectedOverride
+        ? "connected"
+        : "offline"
+      : serverConfig
+        ? "connected"
+        : "connecting";
+  return {
+    environmentId: GOAT2_ENVIRONMENT_ID,
+    label: GOAT2_ENVIRONMENT_LABEL,
+    displayUrl: null,
+    relayManaged: false,
+    entry: ENTRY,
+    connection: { phase, error: null, traceId: null },
+    serverConfig,
+  };
+}
+
+function useLocal(): EnvironmentPresentation {
+  const serverConfig = useAtomValue(serverEnvironment.configValueAtom(GOAT2_ENVIRONMENT_ID));
+  const palettePort = usePalettePort();
+  return presentation(serverConfig, palettePort === null ? null : palettePort.connected);
+}
+
+const NO_SUBSCRIBE = () => () => {};
+const EMPTY_CARDS: Readonly<Record<string, ThreadCard>> = {};
+const READ_EMPTY_CARDS = () => EMPTY_CARDS;
+
+function remotePresentation(nodeId: string, label: string, phase: "connected" | "offline" = "offline"): EnvironmentPresentation {
+  const environmentId = EnvironmentId.make(nodeId);
+  return {
+    environmentId,
+    label,
+    displayUrl: null,
+    relayManaged: true,
+    entry: {
+      target: { _tag: "RelayConnectionTarget", label },
+      profile: Option.none(),
+      enabled: true,
+    },
+    // Offline keeps CommandPalette's "Add project" picker local-only while exposing machine names
+    // in projectEnvironmentLocationById and enabling environmentLabelOf search for remote threads.
+    connection: { phase, error: null, traceId: null },
+    serverConfig: null,
+  };
+}
+
+export function useEnvironments() {
+  const local = useLocal();
+  const inNewThreadHero = useContext(InNewThreadHero);
+  const draftMachine = useSyncExternalStore(
+    inNewThreadHero ? subscribeNewThreadDraft : NO_SUBSCRIBE,
+    inNewThreadHero ? () => readNewThreadDraft().machine : () => null,
+    () => null,
+  );
+  const inPalette = useContext(InCommandPalette);
+  // Lane RP: inside the palette the New chat's other machine is an Add project target; follow the draft.
+  const paletteDraft = useSyncExternalStore(
+    inPalette ? subscribeNewThreadDraft : NO_SUBSCRIBE,
+    inPalette ? readNewThreadDraft : () => null,
+    () => null,
+  );
+  const client = useOptionalHostClient();
+  const palettePort = usePalettePort();
+  const hostCards = useSyncExternalStore(
+    inPalette && client ? client.subscribe : NO_SUBSCRIBE,
+    inPalette && client ? () => client.getSnapshot().state.cards : READ_EMPTY_CARDS,
+    READ_EMPTY_CARDS,
+  );
+  if (!inPalette) {
+    if (inNewThreadHero && draftMachine) {
+      const remote = remotePresentation(draftMachine.nodeId, draftMachine.name.trim() || draftMachine.nodeId, "connected");
+      return {
+        isReady: true,
+        networkStatus: "online" as const,
+        environments: [local, remote],
+        presentationById: new Map([[local.environmentId, local], [remote.environmentId, remote]]),
+      };
+    }
+    return {
+      isReady: true,
+      networkStatus: "online" as const,
+      environments: [local],
+      presentationById: new Map([[local.environmentId, local]]),
+    };
+  }
+  const remoteLabels = new Map<string, string>();
+  const cards = client ? hostCards : (palettePort?.cards() ?? EMPTY_CARDS);
+  for (const card of Object.values(cards)) {
+    const nodeId = card.machine?.nodeId.trim();
+    if (!nodeId || nodeId === GOAT2_ENVIRONMENT_ID) continue;
+    const name = card.machine?.name.trim();
+    if (name || !remoteLabels.has(nodeId)) {
+      remoteLabels.set(nodeId, name || nodeId);
+    }
+  }
+  const environments: EnvironmentPresentation[] = [local];
+  const presentationById = new Map<EnvironmentId, EnvironmentPresentation>([[local.environmentId, local]]);
+  // Lane RP: the machine New chat runs on is connected for Add project when it takes it from here; the others stay
+  // offline, so the palette never offers another machine's sources by itself.
+  const addProjectMachine = paletteDraft?.machine ? addProjectMachineFor(paletteDraft.machine.nodeId) : null;
+  if (addProjectMachine) remoteLabels.set(addProjectMachine.nodeId, machineLabel(addProjectMachine));
+  for (const [nodeId, label] of remoteLabels) {
+    const remote = remotePresentation(nodeId, label, nodeId === addProjectMachine?.nodeId ? "connected" : "offline");
+    environments.push(remote);
+    presentationById.set(remote.environmentId, remote);
+  }
+  return {
+    isReady: true,
+    networkStatus: "online" as const,
+    environments,
+    presentationById,
+  };
+}
+
+export function usePrimaryEnvironmentId(): EnvironmentId | null {
+  return GOAT2_ENVIRONMENT_ID;
+}
+
+/** v1 environments.ts:48-50 (providersByEnvironmentAtom): the one environment's provider list. */
+export function useEnvironmentProviders(): ReadonlyMap<EnvironmentId, ReadonlyArray<ServerProvider>> {
+  const providers = useAtomValue(serverEnvironment.providersValueAtom(GOAT2_ENVIRONMENT_ID));
+  return new Map(providers ? [[GOAT2_ENVIRONMENT_ID, providers]] : []);
+}
+
+export function readPrimaryEnvironmentId(): EnvironmentId | null {
+  return GOAT2_ENVIRONMENT_ID;
+}
+
+export function useEnvironment(environmentId: EnvironmentId | null): EnvironmentPresentation | null {
+  const local = useLocal();
+  return environmentId === GOAT2_ENVIRONMENT_ID ? local : null;
+}
+
+export function usePrimaryEnvironment(): EnvironmentPresentation | null {
+  return useLocal();
+}
+
+/** wp7: GOAT 2's one environment is connected while the host is. */
+export function useConnectedEnvironmentIds(): ReadonlyArray<EnvironmentId> {
+  const id = usePrimaryEnvironmentId();
+  return id === null ? [] : [id];
+}
+
+/** P3-F (lifted FilePreviewPanel "Open in browser"): the host's HTTP origin for GOAT 2's environment (v1
+ * useEnvironmentHttpBaseUrl, state/environments.ts:81-84). */
+export function useEnvironmentHttpBaseUrl(environmentId: EnvironmentId | null): string | null {
+  return environmentId === GOAT2_ENVIRONMENT_ID ? (hostHttpBase() ?? window.location.origin) : null;
+}
+
+/** v1 environments.ts: one identity for the local GOAT 2 host. */
+export function useEnvironmentIdentities() {
+  return [{ environmentId: GOAT2_ENVIRONMENT_ID, label: GOAT2_ENVIRONMENT_LABEL }];
+}
+
+// Lane RP: the machine Add project works on (the New chat's Run on machine), for the lifted CommandPalette.
+export { addProjectSourcesLabel, addProjectTargetMachine, remoteAddProjectTarget } from "../palette/addProjectTarget";

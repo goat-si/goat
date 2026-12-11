@@ -10,7 +10,7 @@ import { HostErrorText } from "../i18n/HostErrorText";
 import { useSyncExternalStore, type CSSProperties } from "react";
 import { webT, useWebT } from "../i18n/index.ts";
 import type { FleetAlert, FleetSnapshot } from "@goat2/contracts-rs";
-import { confirmDialog } from "@v1/surfaces";
+import { confirmDialog } from "../surfaces.ts";
 import { useClient } from "../host/HostProvider.tsx";
 import type { HostClient } from "../host/client.ts";
 import type { CommandResult } from "../host/wire.ts";

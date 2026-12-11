@@ -7,7 +7,7 @@ import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FleetSnapshot, MachineRef, Project } from "@goat2/contracts-rs";
-import { V1I18n } from "@v1/surfaces";
+import { V1I18n } from "../surfaces.ts";
 import type { HostClient } from "../host/client.ts";
 import { HostProvider } from "../host/HostProvider.tsx";
 import { setWebLocaleForTest } from "../i18n/index.ts";

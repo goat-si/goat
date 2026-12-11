@@ -6,7 +6,7 @@ import { ProviderGlyph } from "@goat2/provider-icons";
 import { resolveOfficialAcpRegistryIconUrl } from "../../../../packages/contracts/src/acpRegistry.ts";
 import { DOT_COLOR, type Dot } from "./view.ts";
 import "./focus.css";
-import { HintTooltip } from "@v1/hint-tooltip";
+import { HintTooltip } from "../HintTooltip.tsx";
 
 export const FONT = '"SF Pro", system-ui, sans-serif';
 export const INK = "var(--goat2-ink, #0D0D0D)", MUTED = "var(--goat2-muted, #5D5D5D)", FAINT = "var(--goat2-faint, #8F8F8F)", LINE = "var(--goat2-line, #F0F0F0)";

@@ -51,7 +51,7 @@ import {
   V1ThreadComposerBannerStack,
   V1ThreadTimeline,
   ThreadSidebarList,
-} from "@v1/surfaces";
+} from "../surfaces.ts";
 import { HostProvider } from "../host/HostProvider.tsx";
 import { HostClient } from "../host/client.ts";
 import { item as makeItem, line as makeLine } from "../host/fakeHost.ts";

@@ -18,7 +18,7 @@ test("bot home in Korean: decision placeholder, background Details and the bot l
   await chooseKorean(page);
   await page.goto("/?fake=2R-1");
   await expect(page.locator("html")).toHaveAttribute("lang", "ko");
-  // GOAT 1's own Korean for these words (apps/web/src/v1/i18n/translations/ko.json).
+  // GOAT 1's own Korean for these words (apps/web/src/i18n/lifted-translations/ko.json).
   await expect(page.getByText("위에서 선택지를 고르세요")).toBeVisible();
   await expect(page.getByText("Choose an option above")).toHaveCount(0);
   await expect(page.getByRole("button", { name: "세부 정보" })).toBeVisible();

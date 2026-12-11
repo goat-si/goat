@@ -7,7 +7,7 @@ import {
   setGoat2RailDestinationShown,
   type Goat2RailDestinationId,
   type Goat2RailPrefs,
-} from "@v1/rail-prefs";
+} from "../railPrefsEntry.ts";
 
 export interface UiState {
   mode: "bots" | "threads" | "settings" | "inbox" | "fleet" | "usage" | "routines" | "pulls" | "artifacts" | "media";

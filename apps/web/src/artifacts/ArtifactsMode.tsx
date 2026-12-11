@@ -11,7 +11,7 @@ import { useStableCallback } from "../lib/useLatest.ts";
 // as the bot sidebar's Connect Hub counts computers ("Machines 22/24").
 import { memo, useEffect, useRef, useState, type ReactNode } from "react";
 import type { ArtifactRecord, MachineRef } from "@goat2/contracts-rs";
-import { confirmDialog, openArtifactInThreadPanel, replaceArtifactInThreadPanel, SidebarResizeHandle, useThreadPanelArtifact, useThreadRightPanel, useThreadSidebarWidth, V1Boundary, V1ThreadRightPanel } from "@v1/surfaces";
+import { confirmDialog, openArtifactInThreadPanel, replaceArtifactInThreadPanel, SidebarResizeHandle, useThreadPanelArtifact, useThreadRightPanel, useThreadSidebarWidth, V1Boundary, V1ThreadRightPanel } from "../surfaces.ts";
 import * as P from "../paper/parts.tsx";
 import { RAIL_WIDTH, TITLEBAR_INSET_LEFT } from "../shell/TopBar.tsx";
 import { useClient } from "../host/HostProvider.tsx";
@@ -28,7 +28,7 @@ import { ARTIFACTS_PAGE_PANEL_ID, artifactPanelTab, type ArtifactDestination } f
 import { useArtifactScopes } from "./useArtifacts.ts";
 import { deleteArtifact, setArtifactStarred } from "./api.ts";
 import { ArtifactQuickActions } from "./ArtifactQuickActions.tsx";
-import { Popover, PopoverPopup, PopoverTrigger } from "@v1/surfaces";
+import { Popover, PopoverPopup, PopoverTrigger } from "../surfaces.ts";
 import type { HostClient } from "../host/client.ts";
 import "./artifacts.css";
 

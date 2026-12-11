@@ -30,7 +30,7 @@ import {
   SUCCESS_BOX,
 } from "./authGateStyles.ts";
 import { hasDesktopOpener, openInDesktopBrowser, startSignInFromTap } from "./signInTab.ts";
-import { CheckIcon, CopyIcon, ExternalLinkIcon, RefreshCwIcon } from "@v1/solar";
+import { CheckIcon, CopyIcon, ExternalLinkIcon, RefreshCwIcon } from "../solarEntry.ts";
 import {
   cancelCloudMeshJoin,
   cancelCloudSignIn,

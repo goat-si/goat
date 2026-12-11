@@ -2,7 +2,7 @@
 // (shared DeviceSettingsScreen) and Paired Mobile Devices (shared DevicesSection) without duplicating logic.
 import { Suspense, useEffect, useLayoutEffect, useState, type CSSProperties } from "react";
 import type { Project } from "@goat2/contracts-rs";
-import { DeviceSettingsScreen, setV1Location, V1Boundary } from "@v1/surfaces";
+import { DeviceSettingsScreen, setV1Location, V1Boundary } from "../surfaces.ts";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import { useWebT } from "../i18n/index.ts";
 import { DevicesSection } from "../settings/DevicesSection.tsx";

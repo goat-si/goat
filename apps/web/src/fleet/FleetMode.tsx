@@ -4,7 +4,7 @@ import { localizeHostError } from "../i18n/hostErrors";
 import type { ReactNode } from "react";
 import type { MachineRef } from "@goat2/contracts-rs";
 import * as P from "../paper/parts.tsx";
-import { V1Boundary, V1FleetScreen, targetNewThreadMachine } from "@v1/surfaces";
+import { V1Boundary, V1FleetScreen, targetNewThreadMachine } from "../surfaces.ts";
 import type { UiState, UiStore } from "../ui-state/uiState.ts";
 import { useFleetFeed } from "./useFleetFeed.ts";
 import { useFleetControlSync } from "./fleetControlClient.ts";

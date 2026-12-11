@@ -208,7 +208,7 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
 
     const revertedOk = await page.evaluate(async (id) => {
       const hostMod = await import("/src/host/HostProvider.tsx");
-      const rbMod = await import("/src/v1/seam/state/checkpointRollback.ts");
+      const rbMod = await import("/src/state/checkpointRollback.ts");
       const client = hostMod.getActiveHostClient()!;
       await rbMod.refreshThreadCheckpoints({ client, threadId: id, completedRunCount: 2 });
       const res = await rbMod.executeCheckpointRollback({

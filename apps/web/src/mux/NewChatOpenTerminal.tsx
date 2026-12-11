@@ -3,7 +3,7 @@
 // so (MUX-3 case 1) the click, like Cmd+J, starts the chat without a first message and opens a terminal beside it,
 // [New chat | Terminal]. Without the multiplexer's runner it says why it is unavailable.
 import { useEffect, useSyncExternalStore } from "react";
-import { useThreadTerminalDrawer } from "@v1/surfaces";
+import { useThreadTerminalDrawer } from "../surfaces.ts";
 import { useWebT } from "../i18n/index.ts";
 import { hasNewChatTerminalRunner, registerNewChatStarter, runNewChatTerminal, subscribeNewChatTerminalRunner, type NewChatStarter } from "./newChatTerminal.ts";
 import { OpenTerminalGhost } from "./QuickTerminal.tsx";

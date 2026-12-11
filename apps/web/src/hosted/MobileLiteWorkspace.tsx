@@ -1,7 +1,7 @@
 // M6 Mobile (<768px) Opt-In Lite Emergency Workspace — Recessed Precision / Layered Neutral (#364 §3, #443).
 import { useState, type CSSProperties, type FormEvent } from "react";
 import "../auth/recessedOnboarding.css";
-import { confirmDialog } from "@v1/surfaces";
+import { confirmDialog } from "../surfaces.ts";
 import { useWebT } from "../i18n/index.ts";
 import {
   CheckIcon,
@@ -10,7 +10,7 @@ import {
   SendIcon,
   ServerIcon,
   ShieldCheckIcon,
-} from "@v1/solar";
+} from "../solarEntry.ts";
 import { HostedConnectionPill, HostedHostSwitcher } from "./HostedConnectionPill.tsx";
 import {
   buildNativeAppDeepLink,

@@ -1,6 +1,6 @@
 // P0 "A turn waits forever when the model never answers": the thread's providerWait as one notice
 // above the composer (cause, attempt, next try; Retry and Change model once the host gave up).
-// Same words as desktop (apps/web/src/v1/seam/goat2/composer/providerWait.ts).
+// Same words as desktop (apps/web/src/composer/providerWait.ts).
 import type { Goat2ProviderWait } from "@goat2/contracts";
 
 export interface ProviderWaitPresentation {
@@ -35,7 +35,7 @@ export function formatWaitTime(iso: string): string {
  * What the phone sees of the thread, to check a silence notice against: the host ends silence
  * with any event, so a running item or a thread change after `since` means the notice it holds
  * is stale (owner report 2026-12-05: "No response from the model" while the agent was working).
- * Same rule as desktop (apps/web/src/v1/seam/goat2/composer/providerWait.ts).
+ * Same rule as desktop (apps/web/src/composer/providerWait.ts).
  */
 export interface ThreadActivity {
   /** A tool or other item of the run is running (provider retry rows do not count). */

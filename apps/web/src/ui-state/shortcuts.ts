@@ -4,7 +4,7 @@ import type { Project, ThreadCard } from "@goat2/contracts-rs";
 import { cardSnoozed } from "../host/cardSnooze.ts";
 import { threadKey } from "../host/threadIdentity.ts";
 import { isThreadUnread, type ReadMarks } from "../threads/readState.ts";
-import { dispatchPreviewAction } from "@v1/ui-helpers";
+import { dispatchPreviewAction } from "../uiHelpersEntry.ts";
 import { isImeComposingEvent } from "./ime.ts";
 import { ESCAPE_OWNER_SELECTOR, isNonBlockingOverlay } from "./escapeStack.ts";
 

@@ -8,7 +8,7 @@ import { threadKey, threadKeyParts } from '../host/threadIdentity.ts'
 import { useDesktopAgentCursor } from '../host/useDesktopAgentCursor.ts'
 import { useComposerDock } from '../requests/useDock.tsx'
 import { useWebLocale, useWebT, webT } from '../i18n/index.ts'
-import { useV1Navigate } from '@v1/surfaces'
+import { useV1Navigate } from '../surfaces.ts'
 import { ModelChip, useThreadModelChange, type Selection } from '../providers/ModelChip.tsx'
 import { useProviderEntries } from '../providers/context.tsx'
 import { useProviderLock } from '../providers/lock.ts'
@@ -25,7 +25,7 @@ import {
   V1ProviderSubagentRow,
   V1ThreadComposer,
   type V1ComposerEditorHandle,
-} from '@v1/surfaces'
+} from '../surfaces.ts'
 import type { MachineRef, RuntimeModeKnown, ServerProviderEntry, SubagentActivity } from '@goat2/contracts-rs'
 
 function ListRosterIcon() {

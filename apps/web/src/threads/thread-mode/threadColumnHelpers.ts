@@ -1,6 +1,6 @@
 // Types and pure helpers shared by ThreadColumn and its hooks (split from ThreadMode.tsx).
 import { threadKey } from "../../host/threadIdentity.ts";
-import { createV1ThreadChipInsertion, previewAnnotations, reviewComments as lineComments, type V1ComposerEditorHandle, type V1DroppedThreadContextRef } from "@v1/surfaces";
+import { createV1ThreadChipInsertion, previewAnnotations, reviewComments as lineComments, type V1ComposerEditorHandle, type V1DroppedThreadContextRef } from "../../surfaces.ts";
 import type { ComposerContextRecord } from "@goat2/contracts-rs";
 import type { CommandResult, ThreadCard } from "../../host/wire.ts";
 import type { MachineRef, ServerProviderEntry } from "@goat2/contracts-rs";

@@ -212,7 +212,7 @@ test("ts-orphan-exports-and-stubs reports exports only tests use and not-impleme
 
 test("placeholder ratchet counts contractions of 'not available yet' in TS and Rust", () => {
   const ts = analyzePlaceholderSource(
-    "apps/web/src/v1/seam/goat2/device/Tab.tsx",
+    "apps/web/src/device/Tab.tsx",
     "export const a = \"Device view for threads on other machines isn't available yet.\";\nexport const b = <p>Exports aren\u2019t available yet</p>;\nexport const c = \"Not available yet\";",
   );
   assert.deepEqual(ts.map((f) => [f.line, f.detail]), [[1, "isn't available yet"], [2, "aren\u2019t available yet"], [3, "Not available yet"]]);

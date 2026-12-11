@@ -14,7 +14,7 @@ import {
   useMuxTerminalRows,
   useTerminalRuntimeRevision,
   type MuxTerminalRow,
-} from "@v1/surfaces";
+} from "../../surfaces.ts";
 import { machineOnline } from "../../fleet/machineState.ts";
 import type { HostClient } from "../../host/client.ts";
 import { useClient, useHostSelector } from "../../host/HostProvider.tsx";

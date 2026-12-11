@@ -3,7 +3,7 @@
 // a bot with unsaved edits says so.
 import { useState } from "react";
 import type { BotProfile } from "@goat2/contracts-rs";
-import { V1BotFaceAt } from "@v1/surfaces";
+import { V1BotFaceAt } from "../../surfaces.ts";
 import { Chevron, FAINT, INK, MUTED, text } from "../../providers/ui.tsx";
 import type { OrderedBots } from "./botSettingsModel.ts";
 import { BORDER, SUBTLE, SURFACE } from "./ui.tsx";

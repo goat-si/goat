@@ -1,11 +1,11 @@
 // New bot (2PU-1, S2e one-step): live through create_bot (docs/structure/30_wire.md). Name and face come first; Purpose and
 // Model sit folded under More options, already filled with their defaults (empty purpose, the saved default model),
-// so a bot takes one step to make. The previews are GOAT 1's face engine (@v1/surfaces V1BotFaceAt, idle); a member bot
+// so a bot takes one step to make. The previews are GOAT 1's face engine (surfaces.ts V1BotFaceAt, idle); a member bot
 // never wears horns (owner FACE FINAL, PRD b794ff3).
 import { useId, useState, type ReactNode } from "react";
 import { COLORS, resolveFaceColorKey, SHAPES } from "@goat2/bot-face";
 import type { BotFace as Face } from "@goat2/contracts-rs";
-import { V1BotFaceAt } from "@v1/surfaces";
+import { V1BotFaceAt } from "../surfaces.ts";
 import * as P from "../paper/parts.tsx";
 import { hiddenProps } from "../ui-state/hiddenControl.ts";
 import { useClient } from "../host/HostProvider.tsx";

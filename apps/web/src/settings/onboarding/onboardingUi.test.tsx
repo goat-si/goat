@@ -12,7 +12,7 @@ import {
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-vi.mock("@v1/surfaces", () => ({
+vi.mock("../../surfaces.ts", () => ({
   V1SettingsSection: ({ id, title, children }: { id: string; title: string; children: React.ReactNode }) => (
     <section id={id} aria-label={title}>
       <h2>{title}</h2>

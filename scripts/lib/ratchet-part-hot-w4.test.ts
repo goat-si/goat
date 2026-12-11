@@ -7,9 +7,7 @@ import {
   isPubField,
   isV1SeamSource,
   rustProductionLineCount,
-  v1SeamImports,
   v1SeamPkgV1ImportFinding,
-  WEB_V1_INWARD_ALLOWED_TARGETS,
 } from './ratchet-part-hot-w4.ts';
 import { evaluateRatchets, RATCHET_IDS, type RatchetConfig, type RatchetFinding, type RatchetId } from './ratchets.ts';
 
@@ -92,49 +90,6 @@ test('host-core production lines drop each test item once, wherever it sits', ()
   assert.equal(rustProductionLineCount('fn only() {}\n'), 1);
 });
 
-test('v1 seam imports: inward by path from GOAT 2 code, outward from lifted non-seam files', () => {
-  const goat2 = [
-    "import './v1/index.css';",
-    "import { Icon } from '../v1/components/solar/index.tsx';",
-    "import type { Port } from '@v1/surfaces';",
-    "export { x } from '~/v1/lib/observeResize.ts';",
-    "const lazy = import('../v1/seam/goat2/hostLoad.ts');",
-    "import { client } from '../host/client.ts';",
-    'import {',
-    '  observeResize,',
-    "} from '../v1/lib/observeResize.ts';",
-  ].join('\n');
-  assert.deepEqual(
-    v1SeamImports('apps/web/src/settings/Page.tsx', goat2).map((item) => [item.line, item.direction]),
-    [[2, 'inward'], [4, 'inward'], [5, 'inward'], [7, 'inward']],
-  );
-  assert.deepEqual(v1SeamImports('apps/web/src/main.tsx', goat2).map((item) => item.specifier)[0], './v1/index.css');
-
-  // The v1 stylesheets are allowed by target, from main.tsx and from a browser test one folder down alike.
-  const styles = ["import '../v1/index.css';", "import '../v1/seam/v1-entry.css';", "import '../v1/components/chat.css';"].join('\n');
-  assert.deepEqual(
-    v1SeamImports('apps/web/src/bot-home/Bot.browser.test.tsx', styles).map((item) => [item.target, WEB_V1_INWARD_ALLOWED_TARGETS.has(item.target)]),
-    [
-      ['apps/web/src/v1/index.css', true],
-      ['apps/web/src/v1/seam/v1-entry.css', true],
-      ['apps/web/src/v1/components/chat.css', false],
-    ],
-  );
-  assert.ok(v1SeamImports('apps/web/src/main.tsx', goat2.split('\n')[0]!).every((item) => WEB_V1_INWARD_ALLOWED_TARGETS.has(item.target)));
-
-  const lifted = [
-    "import { useWebT } from '../../../i18n/index';",
-    "import { cn } from '~/lib/utils';",
-    "import { Sibling } from './Sibling.tsx';",
-    "import config from '../../../../gt.config.json';",
-  ].join('\n');
-  assert.deepEqual(
-    v1SeamImports('apps/web/src/v1/components/pullRequest/PullRequestCodeTab.tsx', lifted).map((item) => item.specifier),
-    ['../../../i18n/index'],
-  );
-  assert.deepEqual(v1SeamImports('apps/web/src/v1/seam/goat2/forge/webI18n.ts', lifted), []);
-});
-
 const PKG_V1_ID = 'v1-seam-pkg-v1-imports';
 
 test('v1-seam-pkg-v1-imports counts a non-test seam file importing @goat2/shared or @goat2/client-runtime, once per file', () => {
@@ -145,23 +100,23 @@ test('v1-seam-pkg-v1-imports counts a non-test seam file importing @goat2/shared
     'export { c } from "@goat2/shared";',
     'const lazy = await import("@goat2/client-runtime/state");',
   ].join('\n');
-  assert.deepEqual(v1SeamPkgV1ImportFinding('apps/web/src/v1/seam/thread/view.tsx', source), {
+  assert.deepEqual(v1SeamPkgV1ImportFinding('apps/web/src/HintTooltip.tsx', source), {
     ratchet: PKG_V1_ID,
-    file: 'apps/web/src/v1/seam/thread/view.tsx',
+    file: 'apps/web/src/HintTooltip.tsx',
     line: 2,
     detail: '@goat2/shared/thread, @goat2/client-runtime, @goat2/shared, @goat2/client-runtime/state',
   });
-  assert.equal(v1SeamPkgV1ImportFinding('apps/web/src/v1/seam/x.ts', 'import "@goat2/client-runtime";')?.line, 1);
+  assert.equal(v1SeamPkgV1ImportFinding('apps/web/src/surfaces.ts', 'import "@goat2/client-runtime";')?.line, 1);
 });
 
 test('v1-seam-pkg-v1-imports sees require, import-equals, import types, module mocks and multi-line imports', () => {
-  const hit = (source: string) => v1SeamPkgV1ImportFinding('apps/web/src/v1/seam/x.ts', source)?.detail ?? null;
+  const hit = (source: string) => v1SeamPkgV1ImportFinding('apps/web/src/surfaces.ts', source)?.detail ?? null;
   assert.equal(hit('const shared = require("@goat2/shared");'), '@goat2/shared');
   assert.equal(hit('import runtime = require("@goat2/client-runtime");'), '@goat2/client-runtime');
   assert.equal(hit('type T = typeof import("@goat2/shared/thread");'), '@goat2/shared/thread');
   assert.equal(hit('vi.mock("@goat2/client-runtime/state", () => ({}));'), '@goat2/client-runtime/state');
   assert.equal(hit(['import {', '  a, // "quoted; comment"', '  b,', '} from "@goat2/shared";'].join('\n')), '@goat2/shared');
-  assert.equal(v1SeamPkgV1ImportFinding('apps/web/src/v1/seam/x.tsx', 'const v = <div />;\nimport("@goat2/shared");')?.line, 2);
+  assert.equal(v1SeamPkgV1ImportFinding('apps/web/src/HintTooltip.tsx', 'const v = <div />;\nimport("@goat2/shared");')?.line, 2);
 });
 
 test('v1-seam-pkg-v1-imports ignores import-looking comments and string contents', () => {
@@ -172,23 +127,25 @@ test('v1-seam-pkg-v1-imports ignores import-looking comments and string contents
     'const tpl = `require("@goat2/client-runtime")`;',
     'const name = "@goat2/shared";',
   ].join('\n');
-  assert.equal(v1SeamPkgV1ImportFinding('apps/web/src/v1/seam/x.ts', source), null);
+  assert.equal(v1SeamPkgV1ImportFinding('apps/web/src/surfaces.ts', source), null);
 });
 
 test('v1-seam-pkg-v1-imports ignores test files, other folders and other packages', () => {
   const source = 'import { a } from "@goat2/shared";';
   for (const file of [
-    'apps/web/src/v1/seam/thread/view.test.tsx',
-    'apps/web/src/v1/seam/thread/view.test.ts',
-    'apps/web/src/v1/seam/__tests__/view.ts',
-    'apps/web/src/v1/other/view.ts',
-    'apps/web/src/seam/view.ts',
-    'apps/web/src/v1/seam/types.d.ts',
-    'apps/web/src/v1/seam/v1-entry.css',
+    'apps/web/src/thread/view.test.tsx',
+    'apps/web/src/thread/view.test.ts',
+    'apps/web/src/__tests__/view.ts',
+    'apps/web/src/other/view.ts',
+    'apps/web/src/app/Workspace.tsx',
+    'apps/web/src/components/ChatView.tsx',
+    'apps/web/src/types.d.ts',
+    'apps/web/src/lift-entry.css',
   ]) {
     assert.equal(v1SeamPkgV1ImportFinding(file, source), null, file);
   }
-  assert.equal(isV1SeamSource('apps/web/src/v1/seam/thread/view.tsx'), true);
+  assert.equal(isV1SeamSource('apps/web/src/surfaces.ts'), true);
+  assert.equal(isV1SeamSource('apps/web/src/narrowEntries.test.ts'), false);
   const unrelated = [
     'import { a } from "@goat2/sharedthing";',
     'import { b } from "@goat2/contracts";',
@@ -196,7 +153,7 @@ test('v1-seam-pkg-v1-imports ignores test files, other folders and other package
     'import { d } from "./shared";',
     'const text = "@goat2/shared";',
   ].join('\n');
-  assert.equal(v1SeamPkgV1ImportFinding('apps/web/src/v1/seam/x.ts', unrelated), null);
+  assert.equal(v1SeamPkgV1ImportFinding('apps/web/src/surfaces.ts', unrelated), null);
 });
 
 test('v1-seam-pkg-v1-imports fails the check once the count exceeds its ceiling', () => {
@@ -209,8 +166,8 @@ test('v1-seam-pkg-v1-imports fails the check once the count exceeds its ceiling'
     } as RatchetConfig;
     return evaluateRatchets(measured, config).find((item) => item.id === PKG_V1_ID)?.status;
   };
-  const findings = ['a', 'b']
-    .map((name) => v1SeamPkgV1ImportFinding(`apps/web/src/v1/seam/${name}.ts`, 'import { a } from "@goat2/shared";'))
+  const findings = ['surfaces', 'solarEntry']
+    .map((name) => v1SeamPkgV1ImportFinding(`apps/web/src/${name}.ts`, 'import { a } from "@goat2/shared";'))
     .filter((item): item is RatchetFinding => item !== null);
   assert.equal(findings.length, 2);
   assert.equal(status(findings, 1), 'fail');

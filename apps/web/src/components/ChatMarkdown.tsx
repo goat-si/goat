@@ -1,0 +1,1906 @@
+import { StreamingWordReveal } from "~/motion/index";
+import { selectInlineCode } from "./chat/selectInlineCode";
+import { isElectronRenderer } from "../electronEnv";
+import { resolveWorkspaceFilePath } from "@goat2/shared/path";
+import { GITHUB_ALERT_PRESENTATIONS } from "./chat/markdownAlertPresentations";
+import { orderedListGutterStyle } from "./chat/orderedListGutterStyle";
+import { buildFileLinkParentSuffixByPath, fileLinkLabel } from "@goat2/shared/fileLinks";
+import {
+  isWindowsDrivePathHref,
+  normalizeMarkdownLinkDestination,
+  extractInlineCodeSpans,
+  extractMarkdownLinkHrefs,
+  inlineCodeFilePathCandidate,
+} from "@goat2/shared/markdownLinks";
+import { taskListMarkerOffset } from "@goat2/shared/markdownTaskList";
+import { isHostPath, workspaceRelativeFilePath } from "@goat2/shared/path";
+import { usePullRequestLinking } from "~/hooks/usePullRequestLinking";
+import {
+  AuthFilesystemReadScope,
+  AuthOrchestrationOperateScope,
+  SOURCE_CONTROL_MEDIA_ASSET,
+} from "@goat2/contracts";
+import {
+  CHAT_MARKDOWN_REMARK_PLUGINS,
+  CHAT_MARKDOWN_REMARK_PLUGINS_WITH_BREAKS,
+  CHAT_MARKDOWN_REHYPE_PLUGINS,
+  decodeMarkdownLinkEscapes,
+  remarkAssistantInsights,
+} from "~/runtime-overrides/shared/markdownPipeline.ts";
+import { useAtomValue } from "@effect/atom-react";
+import {
+  COMPOSER_CONTEXT_CLIPBOARD_MIME,
+  encodeComposerContextClipboardHtml,
+} from "@goat2/shared/composerContextClipboard";
+import {
+  AssetWorkspaceAssetNotFoundError,
+  AuthPreviewOperateScope,
+  type EnvironmentId,
+  type ScopedThreadRef,
+  type ServerProviderSkill,
+  type ThreadPullRequestKey,
+} from "@goat2/contracts";
+import {
+  isAtomCommandInterrupted,
+  squashAtomCommandFailure,
+} from "~/runtime-overrides/client-runtime/state/runtime.ts";
+import type { CodexArtifactTemplate } from "@goat2/shared/codexArtifactTemplates";
+import { mediaKindFromPath, mediaMimeTypeFromExtension } from "@goat2/shared/mediaPreview";
+import { InlineAudioPreview } from "./files/InlineAudioPreview";
+import * as Cause from "effect/Cause";
+import * as Schema from "effect/Schema";
+import { AsyncResult } from "effect/reactivity";
+import React, {
+  Suspense,
+  type ComponentProps,
+  type ClipboardEvent as ReactClipboardEvent,
+  use,
+  memo,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import type {
+  Components,
+  ExtraProps as ReactMarkdownExtraProps,
+  Options as ReactMarkdownOptions,
+} from "react-markdown";
+import { createIncrementalMarkdownPlugin } from "../markdown-incremental";
+import type { Pluggable, PluggableList } from "unified";
+import { defaultUrlTransform } from "react-markdown";
+import { CodexArtifactTemplateCard } from "./chat/CodexArtifactTemplateCard";
+import { parseAssistantCitationHref } from "@goat2/shared/assistantCitations";
+import { parseComposerContextHref } from "@goat2/shared/composerContextReferences";
+import { parseThreadLinkHref } from "~/runtime-overrides/shared/threadLinks.ts";
+import { AssistantCitationEmbed } from "./chat/AssistantCitationChip";
+import { MarkdownThreadLink } from "./chat/MarkdownThreadLink";
+import { mathKind } from "@goat2/shared/markdownMath";
+import remarkMath from "remark-math";
+import {
+  artifactTemplateFromHastProperties,
+  renderCodexInlineDirectivesAsMarkdown,
+} from "@goat2/shared/codexMarkdownDirectives";
+import { renderSkillInlineMarkdownChildren } from "./chat/SkillInlineText";
+import { MarkdownMath } from "./chat/MarkdownMath";
+import {
+  resolveMarkdownMediaPreview,
+  type ExpandedImagePreview,
+} from "./chat/ExpandedImagePreview";
+import { ExpandedImageDialog } from "./chat/ExpandedImageDialog";
+import { markdownImageGallery } from "./chat/markdownImageGallery";
+import { resolveProtocolRelativeMediaUrl } from "./media/mediaContent";
+import {
+  resolveExternalWebLinkHost,
+  showExternalLinkContextMenu,
+} from "./chat/externalLinkContextMenu";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "./ui/tooltip";
+import { stackedThreadToast, toastManager } from "./ui/toast";
+import { recordVisitForThread } from "../browserHistoryStore";
+import {
+  isRemoteThreadKey,
+  PreferredEditorEnvironmentRequiredError,
+  useOpenInPreferredEditor,
+  usePreferredEditor,
+} from "../editorPreferences";
+import { openInEditorMenuLabel } from "../editorLabels";
+import { resolveDiffThemeName } from "../lib/diffRendering";
+import { RenderErrorBoundary } from "./RenderErrorBoundary";
+import { useRenderedAppearance } from "../hooks/useTheme";
+import { useClientSettings } from "../hooks/useSettings";
+import { chatMarkdownClipboardPayload } from "../markdown-clipboard";
+import {
+  resolveInlineCodeFileLinkMeta,
+  resolveMarkdownFileLinkMeta,
+  rewriteMarkdownFileUriHref,
+  type MarkdownFileLinkMeta,
+} from "../markdown-links";
+import { markdownFileEditorTarget, resolveMarkdownFileHostPath } from "../markdownFileHostPath";
+import { normalizeMarkdownLinkHrefKey } from "./chatMarkdownLinkHref";
+import { isMarkdownFileLinkLabel } from "@goat2/shared/markdownLinks";
+import { contextMenuForEvent, openContextMenuFromKeyboard } from "../contextMenuSource";
+import { cn } from "../lib/utils";
+import { resolveRemoteOpenState, useRemoteOpenResolution } from "../remoteOpen";
+import { useRightPanelStore } from "../rightPanelStore";
+import { readThreadShell, useProjects } from "../state/entities";
+import { markdownServerConfigFieldsAtom } from "./chatMarkdownServerConfig";
+import { shellEnvironment } from "../state/shell";
+import { assetEnvironment } from "../state/assets";
+import {
+  readEnvironmentScope,
+  readPreparedConnection,
+  useEnvironmentScope,
+} from "../state/session";
+import { previewEnvironment } from "../state/preview";
+import { useAtomCommand } from "../state/use-atom-command";
+import { useAtomQueryRunner } from "../state/use-atom-query-runner";
+import { projectEnvironment } from "../state/projects";
+import { filesystemEnvironment } from "../state/filesystem";
+import {
+  claimWorkspaceBasenameLookup,
+  workspaceLinkLookupQuery,
+} from "@goat2/client-runtime/workspace-basename-lookup";
+import { findChatFileLinkMatch, resolveCrossProjectLocalMediaCwd } from "./chatMarkdownFileLinks";
+import { resolvePullRequestPreviewTarget } from "@goat2/client-runtime/change-request-links";
+import { sourceControlClients } from "@goat2/client-runtime/source-control-clients";
+import { useOpenChangeRequestLink } from "~/lib/openPullRequestLink";
+import { useOpenLink } from "../browser/useOpenLink";
+import { writeTextToClipboard } from "../hooks/useCopyToClipboard";
+import { isPreviewAvailableFor } from "../browser/previewRuntime";
+import {
+  readEnvironmentMediaConnection,
+  readEnvironmentMediaRoute,
+} from "../browser/openEnvironmentUrl";
+import {
+  isBrowserPreviewFile,
+  openFileInPreview,
+  openUrlInPreview,
+  BrowserPreviewUnavailableError,
+  BrowserSettingsReadError,
+} from "../browser/openFileInPreview";
+import { resolveLinkTarget } from "../browser/browserLinkTarget";
+import { PullRequestLinkPreview } from "./pullRequest/PullRequestLinkPreview";
+import { IssueLinkPreview, resolveIssuePreviewTarget } from "./issue/IssueLinkPreview";
+import { MarkdownCodeBlock, SuspenseShikiCodeBlock } from "./chat/MarkdownCodeBlock";
+import { createMarkdownRenderer } from "./chat/markdownRenderer";
+import { splitMarkdownBlocks } from "./chat/markdownStreamBlocks";
+import {
+  sameMarkdownSource,
+  withExtraPlugins,
+  type MarkdownSourceProps,
+} from "./chat/markdownSourceProps";
+import { MarkdownMermaidCodeBlock } from "./chat/MarkdownMermaidCodeBlock";
+import {
+  LiveVisualFrame,
+  type LiveVisualFixRequest,
+  type LiveVisualFollowUpRequest,
+} from "./chat/LiveVisualFrame";
+import { ChartJsonCard } from "./chat/ChartJsonCard";
+import { parseLiveHtmlFenceMeta } from "./chat/liveVisualShell";
+import { ChatMarkdownVisualScopeContext } from "./chat/chatMarkdownVisualScope";
+import { MarkdownTable } from "./chat/MarkdownTable";
+import { MarkdownDetails } from "./chat/MarkdownDetails";
+import {
+  authoredImageSizeStyle,
+  ChatMarkdownAssetImage,
+  ChatMarkdownDirectMedia,
+  ChatMarkdownImageFallback,
+  classifyMarkdownImageSource,
+  MarkdownLinkContext,
+  MarkdownEnvironmentContext,
+  MarkdownTableCellContext,
+  markdownImageCopy,
+  markdownImageSourceFragment,
+  withLinkedImagePage,
+} from "./chat/ChatMarkdownMedia";
+import { MarkdownExternalLinkContent } from "./chat/MarkdownExternalLink";
+import { MarkdownFileLink } from "./chat/MarkdownFileLink";
+import { canUseMarkdownFileShellActions } from "./chat/MarkdownFileLink.logic";
+import { handleMarkdownFragmentClick, rehypeHeadingIds } from "./chat/markdownFragments";
+import { rehypeTextDirection } from "./chat/markdownTextDirection";
+import {
+  hastHasImage,
+  hastHasText,
+  hastPlainTextDeep,
+  plainHastText,
+} from "./chat/markdownHast.logic";
+import {
+  extractCodeBlock,
+  extractFenceLanguage,
+  extractFenceTitle,
+  extractPreCodeMeta,
+  isClosedCodeFence,
+  nodeToPlainText,
+} from "./chat/MarkdownCodeBlock.logic";
+import { reportMarkdownActionFailure } from "./chat/markdownActionFailure";
+import { useShouldFadeStreaming } from "./chat/useStreamingReveal";
+import {
+  handleMarkdownLinkAuxClick,
+  markdownLinkNeedsExternalBridge,
+  openMarkdownLinkExternally,
+  openMarkdownLinkInSystemBrowser,
+  reportMarkdownExternalOpenFailure,
+} from "./chat/markdownSystemBrowserLink";
+const isAssetNotFoundError = Schema.is(AssetWorkspaceAssetNotFoundError);
+interface ChatMarkdownProps {
+  renderInsights?: boolean;
+  /** Compact markdown transforms remove blocks before rendering inside a label. */
+  inline?: boolean;
+  text: string;
+  cwd: string | undefined;
+  threadRef?: ScopedThreadRef | undefined;
+  pullRequestPanelRef?: ScopedThreadRef | undefined;
+  environmentId?: EnvironmentId | undefined;
+  onTaskListChange?: ((input: { markerOffset: number; checked: boolean }) => void) | undefined;
+  isStreaming?: boolean;
+  revealStreamingTail?: boolean;
+  /** Identifies a streaming reply across remounts, so text already shown does not fade in again. */
+  streamingId?: string | undefined;
+  skills?: ReadonlyArray<ServerProviderSkill>;
+  className?: string;
+  lineBreaks?: boolean;
+  parseRawHtml?: boolean;
+  onUseArtifactTemplate?: ((template: CodexArtifactTemplate) => void) | undefined;
+  onRunShellCommand?: ((command: string) => void) | undefined;
+  onFixVisual?: ((request: LiveVisualFixRequest) => void) | undefined;
+  onVisualFollowUp?: ((request: LiveVisualFollowUpRequest) => void) | undefined;
+  imageBaseDir?: string | undefined;
+  workspaceMutationId?: string | null | undefined;
+  onImageExpand?: ((preview: ExpandedImagePreview) => void) | undefined;
+  /** Keep one list per configuration (a module constant): it keys the shared parse cache. */
+  extraRemarkPlugins?: NonNullable<ReactMarkdownOptions["remarkPlugins"]>;
+  renderContextReference?: ((reference: ChatMarkdownContextReference) => ReactNode) | undefined;
+  /** Loads media a source control host keeps behind a credential through the server, which holds
+      `cwd`'s; without it a private repository's uploads load unauthenticated and 404. */
+  sourceControlMedia?: boolean | undefined;
+  /** The change request's repository, when it can differ from the checkout at `cwd`. */
+  sourceControlMediaRepository?: string | undefined;
+  headingLevelOffset?: number | undefined;
+  /** Off for text with no workspace behind it, so file links never open or reveal a host path. */
+  fileActions?: boolean | undefined;
+  /** GOAT 2: names this document for its live-html visuals when it has no streamingId (chatMarkdownVisualScope.ts). */
+  visualScopeKey?: string | undefined;
+}
+export interface ChatMarkdownContextReference {
+  kind: string;
+  contextId: string;
+  label: string;
+  /** Whether it starts or ends its block, for a reference that renders as a block. */
+  leading?: boolean;
+  trailing?: boolean;
+}
+const EMPTY_MARKDOWN_SKILLS: ReadonlyArray<ServerProviderSkill> = [];
+const EMPTY_REMARK_PLUGINS: NonNullable<ReactMarkdownOptions["remarkPlugins"]> = [];
+// Heading ids are added after sanitizing, which would prefix them a second time.
+type LiveHtmlHastNode = {
+  type?: string;
+  tagName?: string;
+  properties?: Record<string, unknown>;
+  children?: LiveHtmlHastNode[];
+};
+
+function isLiveHtmlPreNode(node: LiveHtmlHastNode): boolean {
+  if (node.tagName !== "pre") return false;
+  const code = node.children?.find((child) => child.type === "element" && child.tagName === "code");
+  const className = code?.properties?.className;
+  const classes = Array.isArray(className) ? className : typeof className === "string" ? [className] : [];
+  return classes.some((cls) => typeof cls === "string" && extractFenceLanguage(cls).toLowerCase() === "live-html");
+}
+
+// GOAT 2: a live-html visual's id keys its height slot in the shared WidgetViewportLru. Timeline rows key it by their
+// message (streamingId). A document with a visual scope (ChatMarkdownVisualScopeContext: a file preview, a PR
+// description, a plan card) keys it by that scope and the parsed AST ordinal among actual live-html <pre><code>
+// blocks (single O(N) HAST pass, immune to fence-like prose or other code blocks), so edits keep the id and iframe.
+function rehypeLiveHtmlOrdinals() {
+  return (tree: LiveHtmlHastNode) => {
+    let ordinal = 0;
+    const visit = (node: LiveHtmlHastNode): void => {
+      if (isLiveHtmlPreNode(node)) {
+        node.properties = { ...node.properties, "data-live-html-ordinal": String(ordinal++) };
+        return;
+      }
+      node.children?.forEach(visit);
+    };
+    visit(tree);
+  };
+}
+
+const CHAT_MARKDOWN_RENDER_REHYPE_PLUGINS = [
+  ...CHAT_MARKDOWN_REHYPE_PLUGINS,
+  rehypeHeadingIds,
+  rehypeTextDirection,
+  rehypeLiveHtmlOrdinals,
+] satisfies NonNullable<ReactMarkdownOptions["rehypePlugins"]>;
+const CHAT_MARKDOWN_LITERAL_HTML_REHYPE_PLUGINS = [
+  rehypeHeadingIds,
+  rehypeTextDirection,
+  rehypeLiveHtmlOrdinals,
+] satisfies NonNullable<ReactMarkdownOptions["rehypePlugins"]>;
+
+function markdownUrlTransform(href: string) {
+  if (parseAssistantCitationHref(href)) return href;
+  if (parseComposerContextHref(href)) return href;
+  if (parseThreadLinkHref(href)) return href;
+  if (isWindowsDrivePathHref(href)) return href;
+  return rewriteMarkdownFileUriHref(href) ?? defaultUrlTransform(href);
+}
+function fileLinkSourcesKey(
+  text: string,
+  cwd: string | undefined,
+  imageBaseDir: string | undefined,
+): string {
+  const hrefs = extractMarkdownLinkHrefs(renderCodexInlineDirectivesAsMarkdown(text))
+    .filter((href) => !parseComposerContextHref(href))
+    .map(decodeMarkdownLinkEscapes)
+    .map(normalizeMarkdownLinkHrefKey)
+    .filter((href) => resolveMarkdownFileLinkMeta(href, cwd, imageBaseDir ?? cwd));
+  const spans = extractInlineCodeSpans(text).filter((span) =>
+    resolveInlineCodeFileLinkMeta(span, cwd, imageBaseDir ?? cwd),
+  );
+  return JSON.stringify([[...new Set(hrefs)], [...new Set(spans)]]);
+}
+function resolveFileLinkSources(
+  key: string,
+  cwd: string | undefined,
+  imageBaseDir: string | undefined,
+) {
+  const [hrefs, spans] = JSON.parse(key) as [string[], string[]];
+  const markdownFileLinkMetaByHref = new Map<string, MarkdownFileLinkMeta>();
+  for (const href of hrefs) {
+    const meta = resolveMarkdownFileLinkMeta(href, cwd, imageBaseDir ?? cwd);
+    if (meta) markdownFileLinkMetaByHref.set(href, meta);
+  }
+  const inlineCodeFileLinkMetaByText = new Map<string, MarkdownFileLinkMeta>();
+  for (const span of spans) {
+    const meta = resolveInlineCodeFileLinkMeta(span, cwd, imageBaseDir ?? cwd);
+    if (meta) inlineCodeFileLinkMetaByText.set(span, meta);
+  }
+  const fileLinkParentSuffixByPath = buildFileLinkParentSuffixByPath([
+    ...[...markdownFileLinkMetaByHref.values()].map((meta) => meta.filePath),
+    ...[...inlineCodeFileLinkMetaByText.values()].map((meta) => meta.filePath),
+  ]);
+  return { markdownFileLinkMetaByHref, inlineCodeFileLinkMetaByText, fileLinkParentSuffixByPath };
+}
+function useChatMarkdownState({
+  text,
+  inline = false,
+  cwd,
+  threadRef,
+  pullRequestPanelRef,
+  environmentId: explicitEnvironmentId,
+  onTaskListChange,
+  isStreaming = false,
+  skills = EMPTY_MARKDOWN_SKILLS,
+  onUseArtifactTemplate,
+  onRunShellCommand,
+  onFixVisual,
+  onVisualFollowUp,
+  streamingId,
+  imageBaseDir,
+  workspaceMutationId,
+  onImageExpand,
+  renderContextReference,
+  headingLevelOffset = 0,
+  sourceControlMedia = false,
+  fileActions = true,
+  sourceControlMediaRepository,
+}: ChatMarkdownProps) {
+  const resolvedTheme = useRenderedAppearance();
+  const markdownRef = useRef<HTMLElement>(null);
+  const mediaRequestId = useRef(0);
+  const mediaScopeKey = [
+    threadRef?.environmentId,
+    threadRef?.threadId,
+    explicitEnvironmentId,
+    cwd,
+    imageBaseDir,
+  ].join("\u0000");
+  // Hide requests from an old scope even if they resolve before effect cleanup.
+  const [localMedia, setLocalMedia] = useState<{
+    scope: string;
+    preview: ExpandedImagePreview;
+  } | null>(null);
+  const localMediaPreview = localMedia?.scope === mediaScopeKey ? localMedia.preview : null;
+  const closeLocalMediaPreview = () => setLocalMedia(null);
+  const expandMedia =
+    onImageExpand ??
+    ((preview: ExpandedImagePreview) => setLocalMedia({ scope: mediaScopeKey, preview }));
+  const [mediaScope, setMediaScope] = useState(mediaScopeKey);
+  if (mediaScope !== mediaScopeKey) {
+    setMediaScope(mediaScopeKey);
+    setLocalMedia(null);
+  }
+  // Layout cleanup blocks stale requests from reaching onImageExpand before paint.
+  useLayoutEffect(
+    () => () => {
+      mediaRequestId.current += 1;
+    },
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- Leaving the scope invalidates media requests still loading for it.
+    [mediaScopeKey],
+  );
+  const createAssetUrl = useAtomQueryRunner(assetEnvironment.createUrl, {
+    reportFailure: false,
+    refresh: true,
+  });
+  const searchProjectEntries = useAtomQueryRunner(projectEnvironment.searchEntries, {
+    reportFailure: false,
+  });
+  const getFilesystemMetadata = useAtomQueryRunner(filesystemEnvironment.getMetadata, {
+    reportFailure: false,
+    refresh: true,
+  });
+  const openPreview = useAtomCommand(previewEnvironment.open, {
+    reportFailure: false,
+  });
+  const pullRequestLinking = usePullRequestLinking(threadRef?.environmentId);
+  const environmentId = threadRef?.environmentId ?? explicitEnvironmentId ?? null;
+  const canOperateHost = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
+  const canOperatePreview = useEnvironmentScope(environmentId, AuthPreviewOperateScope);
+  const remoteOpen = useRemoteOpenResolution(environmentId);
+  const canUseShellActions =
+    fileActions &&
+    canOperateHost &&
+    !isRemoteThreadKey(threadRef?.threadId) &&
+    canUseMarkdownFileShellActions(environmentId, remoteOpen.state.mode, remoteOpen.isResolved);
+  const openMarkdownMedia = (
+    source: string,
+    resolvedFilePath?: string,
+    clickedImage?: HTMLImageElement | null,
+  ) => {
+    const requestId = ++mediaRequestId.current;
+    // BD-217: When clicking a local image/media link whose absolute path belongs to another registered
+    // local project on the same environment, validate containment safely (never raw startsWith).
+    const effectiveMediaCwd = resolveCrossProjectLocalMediaCwd({
+      resolvedFilePath,
+      cwd,
+      mode: remoteOpen.state.mode,
+      environmentId,
+      projects,
+    });
+    void resolveMarkdownMediaPreview({
+      source,
+      resolvedFilePath,
+      cwd: effectiveMediaCwd,
+      threadRef,
+      // Read the connection on click; reconnect replaces it, and subscriptions would refresh every markdown
+      // context.
+      httpBaseUrl:
+        environmentId === null ? undefined : readPreparedConnection(environmentId)?.httpBaseUrl,
+      environmentConnection:
+        environmentId === null ? undefined : readEnvironmentMediaConnection(environmentId),
+      createAssetUrl,
+      onOpenFile: threadRef
+        ? (path) => useRightPanelStore.getState().openFile(threadRef, path)
+        : undefined,
+    }).then(
+      (preview) => {
+        if (preview && mediaRequestId.current === requestId) {
+          const selected = preview.images[preview.index];
+          expandMedia(
+            selected && selected.type !== "video" && markdownRef.current
+              ? markdownImageGallery(clickedImage ?? markdownRef.current, selected, (url) =>
+                  readEnvironmentMediaRoute(environmentId, url),
+                )
+              : preview,
+          );
+        }
+      },
+      (error: unknown) => {
+        if (mediaRequestId.current !== requestId) return;
+        const isLocalExec = remoteOpen.state.mode === "local-exec";
+        const localFallbackPath =
+          resolvedFilePath ??
+          (isAssetNotFoundError(error) && error.resource._tag === "media-file"
+            ? (error.checkedPath ?? error.resource.path)
+            : undefined);
+        const outsideWorkspace =
+          localFallbackPath !== undefined &&
+          isHostPath(localFallbackPath) &&
+          (!effectiveMediaCwd || !workspaceRelativeFilePath(localFallbackPath, effectiveMediaCwd));
+        if (isLocalExec && outsideWorkspace && canUseShellActions && localFallbackPath) {
+          void revealFileInFileManager(localFallbackPath).then((result) => {
+            if (result._tag === "Success") {
+              toastManager.add(
+                stackedThreadToast({
+                  type: "info",
+                  title: "Opened outside workspace",
+                  description: `File is outside the current workspace. Revealed ${localFallbackPath} in ${revealInFileManagerLabel}.`,
+                }),
+              );
+            } else {
+              toastManager.add(
+                stackedThreadToast({
+                  type: "error",
+                  title: "Media unavailable",
+                  description: `File is outside the current workspace (${localFallbackPath}) and could not be opened in ${revealInFileManagerLabel}.`,
+                }),
+              );
+            }
+          });
+          return;
+        }
+        let description =
+          error instanceof Error
+            ? error.message
+            : "The file could not be loaded. It may have been moved or deleted.";
+        if (outsideWorkspace && localFallbackPath) {
+          description = `This file (${localFallbackPath}) is outside the current workspace${effectiveMediaCwd ? ` (${effectiveMediaCwd})` : ""} and cannot be previewed inline.`;
+        } else if (
+          isAssetNotFoundError(error) &&
+          error.resource._tag === "media-file" &&
+          environmentId !== null
+        ) {
+          // The connection may resolve while the media lookup is pending.
+          const target = readPreparedConnection(environmentId)?.target ?? null;
+          if (
+            target !== null &&
+            resolveRemoteOpenState({
+              target,
+              routes: [],
+              remoteOpenTargets: undefined,
+              isDesktopRenderer: isElectronRenderer(),
+            }).mode !== "local-exec"
+          ) {
+            description = `The file was not found on ${target.label} at ${error.checkedPath ?? error.resource.path}.`;
+          }
+        }
+        toastManager.add(
+          stackedThreadToast({
+            type: "error",
+            title: "Media unavailable",
+            description,
+          }),
+        );
+      },
+    );
+  };
+  const { pullRequestsEnabled, availableEditors, revealInFileManagerLabel, isMacOS } = useAtomValue(
+    markdownServerConfigFieldsAtom(environmentId),
+  );
+  const projects = useProjects();
+  const [preferredEditor] = usePreferredEditor(availableEditors);
+  const preferredEditorMenuLabel = openInEditorMenuLabel(preferredEditor);
+  const openInPreferredEditor = useOpenInPreferredEditor(
+    environmentId,
+    availableEditors,
+    cwd,
+    threadRef?.threadId,
+  );
+  const openInEditor = useAtomCommand(shellEnvironment.openInEditor, {
+    reportFailure: false,
+  });
+  const revealFileInFileManager = (filePath: string) => {
+    if (isRemoteThreadKey(threadRef?.threadId)) {
+      return Promise.resolve(
+        AsyncResult.failure<void, Error>(
+          Cause.fail(new Error("Cannot reveal files from a remote machine in the local file manager.")),
+        ),
+      );
+    }
+    if (environmentId === null) {
+      return Promise.resolve(
+        AsyncResult.failure<void, PreferredEditorEnvironmentRequiredError>(
+          Cause.fail(new PreferredEditorEnvironmentRequiredError({ targetPath: filePath })),
+        ),
+      );
+    }
+    if (!readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)) {
+      return Promise.resolve(
+        AsyncResult.failure<void, Error>(
+          Cause.fail(new Error("This connection cannot reveal files on this environment.")),
+        ),
+      );
+    }
+    return openInEditor({
+      environmentId,
+      input: { cwd: filePath, editor: "file-manager", reveal: true },
+    });
+  };
+  const diffThemeName = resolveDiffThemeName(resolvedTheme);
+  const handleCopy = (event: ReactClipboardEvent<HTMLElement>) => {
+    const selection = window.getSelection();
+    if (!selection || selection.isCollapsed || !event.clipboardData) return;
+    const payload = chatMarkdownClipboardPayload(selection);
+    if (!payload) return;
+    event.preventDefault();
+    event.clipboardData.setData("text/plain", payload.text);
+    const fragment = event.clipboardData.getData(COMPOSER_CONTEXT_CLIPBOARD_MIME);
+    event.clipboardData.setData(
+      "text/html",
+      fragment
+        ? encodeComposerContextClipboardHtml(payload.text, fragment, payload.html)
+        : payload.html,
+    );
+  };
+  const openChangeRequestLink = useOpenChangeRequestLink(threadRef, pullRequestPanelRef);
+  const openDeferredMarkdownLink = useOpenLink(threadRef);
+  // Subscribe so hydrated settings apply before the anchor synchronously decides whether to intercept _blank.
+  const linkTargetPreference = useClientSettings((settings) => settings.browserLinkTarget);
+  const mathEnabled = useClientSettings((settings) => settings.mathRenderingEnabled);
+  // Keyed by the file links found, not the text, so streamed text that adds none keeps the
+  // renderer context, and every block reading it, unchanged.
+  // A template literal marks the key as a string, so the compiler memoizes the maps on its value.
+  const fileLinksKey = `${fileLinkSourcesKey(text, cwd, imageBaseDir)}`;
+  const { markdownFileLinkMetaByHref, inlineCodeFileLinkMetaByText, fileLinkParentSuffixByPath } =
+    resolveFileLinkSources(fileLinksKey, cwd, imageBaseDir);
+  const resolveThreadPullRequest = (
+    href: string,
+  ): (ThreadPullRequestKey & { readonly url: string }) | null => {
+    if (
+      threadRef === undefined ||
+      readThreadShell(threadRef) === null ||
+      !pullRequestLinking.canLink(href)
+    )
+      return null;
+    const parsed = sourceControlClients.parseChangeRequestUrl(href)?.link;
+    return parsed === undefined ? null : { ...parsed, url: href };
+  };
+  const linkedThreadPullRequestFor = (href: string) => {
+    if (threadRef === undefined || !pullRequestLinking.isLinked(readThreadShell(threadRef), href))
+      return null;
+    const parsed = sourceControlClients.parseChangeRequestUrl(href)?.link;
+    return parsed === undefined ? null : { ...parsed, url: href };
+  };
+  const updateThreadPullRequestLink = async (href: string, linked: boolean) => {
+    if (threadRef === undefined || (!linked && linkedThreadPullRequestFor(href) === null)) return;
+    if (!readEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope)) return;
+    await pullRequestLinking.changeLink(threadRef, href, linked);
+  };
+  const openExternalLinkInPreview = (url: string) => {
+    if (!threadRef || !canOperatePreview) {
+      return Promise.resolve(
+        AsyncResult.failure<void, BrowserPreviewUnavailableError>(
+          Cause.fail(
+            new BrowserPreviewUnavailableError({
+              message: "Preview access is unavailable for this client.",
+            }),
+          ),
+        ),
+      );
+    }
+    return openUrlInPreview({ threadRef, url, openPreview }).then((result) => {
+      if (result._tag === "Success") recordVisitForThread(threadRef, url);
+      else if (!isAtomCommandInterrupted(result)) {
+        const error = squashAtomCommandFailure(result);
+        if (error instanceof BrowserSettingsReadError) {
+          toastManager.add(
+            stackedThreadToast({
+              type: "error",
+              title: "Unable to open link in browser",
+              description: error.message,
+            }),
+          );
+        }
+      }
+      return result;
+    });
+  };
+  const openMarkdownFileInPreview = (path: string) => {
+    const preparedConnection = threadRef ? readPreparedConnection(threadRef.environmentId) : null;
+    if (!threadRef || !canOperatePreview || preparedConnection === null) {
+      return Promise.resolve(
+        AsyncResult.failure<void, BrowserPreviewUnavailableError>(
+          Cause.fail(
+            new BrowserPreviewUnavailableError({
+              message: "Environment is not connected.",
+            }),
+          ),
+        ),
+      );
+    }
+    return openFileInPreview({
+      threadRef,
+      filePath: path,
+      workspaceRoot: cwd,
+      httpBaseUrl: preparedConnection.httpBaseUrl,
+      createAssetUrl,
+      openPreview,
+    });
+  };
+  const findWorkspaceFileMatch = async (fileLinkMeta: MarkdownFileLinkMeta) => {
+    const workspaceRelativePath = fileLinkMeta.workspaceLookupPath;
+    if (
+      !workspaceRelativePath ||
+      !cwd ||
+      environmentId === null ||
+      !readEnvironmentScope(environmentId, AuthFilesystemReadScope)
+    ) {
+      return null;
+    }
+    return findChatFileLinkMatch({
+      workspaceRelativePath,
+      cwd,
+      environmentId,
+      threadId: threadRef?.threadId,
+      threadProjectId: threadRef ? readThreadShell(threadRef)?.projectId : undefined,
+      projects,
+      searchProjectEntries,
+      getFilesystemMetadata,
+    });
+  };
+  const openFileInPanel = (fileLinkMeta: MarkdownFileLinkMeta, panelPath: string) => {
+    if (!threadRef) return;
+    // Every open supersedes pending lookups, including synchronous opens.
+    const isLatestLookup = claimWorkspaceBasenameLookup();
+    // The panel reads relative paths from the thread's folder. A pull request body's `cwd` is the
+    // checkout of its repository, which can be another folder.
+    const shell = readThreadShell(threadRef);
+    const panelRoot =
+      shell?.worktreePath ??
+      projects.find(
+        (project) => project.environmentId === environmentId && project.id === shell?.projectId,
+      )?.workspaceRoot;
+    const openAt = (path: string) =>
+      useRightPanelStore
+        .getState()
+        .openFile(
+          threadRef,
+          cwd && panelRoot !== undefined && cwd !== panelRoot
+            ? resolveWorkspaceFilePath(path, cwd)
+            : path,
+          fileLinkMeta.line,
+        );
+    if (
+      fileLinkMeta.workspaceLookupPath === null ||
+      !cwd ||
+      workspaceLinkLookupQuery(panelPath, cwd) === null
+    ) {
+      openAt(panelPath);
+      return;
+    }
+    void (async () => {
+      const match = await findWorkspaceFileMatch(fileLinkMeta);
+      if (!isLatestLookup()) return;
+      openAt(match ?? panelPath);
+    })();
+  };
+  const fileLinkChip = (
+    fileLinkMeta: MarkdownFileLinkMeta,
+    copyMarkdown: string,
+    mediaSource?: string,
+  ) => {
+    const resolveHostPath = () =>
+      resolveMarkdownFileHostPath({
+        meta: fileLinkMeta,
+        cwd,
+        findWorkspaceMatch: () => findWorkspaceFileMatch(fileLinkMeta),
+      });
+    const appBundle = isMacOS && fileLinkMeta.filePath.endsWith(".app");
+    const canOpenApp =
+      appBundle &&
+      canUseShellActions &&
+      environmentId !== null &&
+      remoteOpen.state.mode === "local-exec" &&
+      availableEditors.includes("file-manager");
+    const appPath =
+      appBundle && cwd
+        ? resolveWorkspaceFilePath(fileLinkMeta.filePath, cwd)
+        : fileLinkMeta.filePath;
+    const mediaPath = mediaSource ?? fileLinkMeta.filePath;
+    const canPreviewMedia =
+      mediaMimeTypeFromExtension(
+        fileLinkMeta.basename.slice(fileLinkMeta.basename.lastIndexOf(".")),
+      ) !== null;
+    const panelPath =
+      fileLinkMeta.workspaceRelativePath ??
+      (isHostPath(fileLinkMeta.filePath) ? fileLinkMeta.filePath : null);
+    return (
+      <MarkdownFileLink
+        environmentId={environmentId}
+        fileActions={fileActions}
+        href={fileLinkMeta.targetPath}
+        targetPath={fileLinkMeta.targetPath}
+        iconPath={fileLinkMeta.filePath}
+        appIconPath={appBundle ? appPath : undefined}
+        workspaceRelativePath={fileLinkMeta.workspaceRelativePath}
+        panelPath={appBundle ? null : panelPath}
+        line={fileLinkMeta.line}
+        label={fileLinkLabel(
+          { ...fileLinkMeta, path: fileLinkMeta.filePath },
+          fileLinkParentSuffixByPath,
+        )}
+        copyMarkdown={copyMarkdown}
+        theme={resolvedTheme}
+        threadRef={threadRef}
+        onOpen={
+          canOpenApp
+            ? () =>
+                openInEditor({
+                  environmentId,
+                  input: { cwd: appPath, editor: "file-manager" },
+                })
+            : canUseShellActions && !appBundle
+              ? async () =>
+                  openInPreferredEditor(
+                    markdownFileEditorTarget(fileLinkMeta, await resolveHostPath()),
+                  )
+              : undefined
+        }
+        resolveCopyPaths={async () => {
+          const hostPath = await resolveHostPath();
+          return {
+            fullPath: hostPath.absolutePath,
+            relativePath:
+              workspaceRelativeFilePath(hostPath.absolutePath, cwd) ?? fileLinkMeta.filePath,
+          };
+        }}
+        onOpenInPanel={(path) => openFileInPanel(fileLinkMeta, path)}
+        onOpenMedia={
+          threadRef && canPreviewMedia
+            ? () => openMarkdownMedia(mediaPath, fileLinkMeta.filePath)
+            : undefined
+        }
+        openInEditorMenuLabel={canOpenApp ? "Open app" : preferredEditorMenuLabel}
+        onReveal={
+          canUseShellActions && revealInFileManagerLabel !== undefined
+            ? async () => revealFileInFileManager((await resolveHostPath()).absolutePath)
+            : undefined
+        }
+        revealLabel={revealInFileManagerLabel}
+        onOpenInBrowser={
+          threadRef &&
+          canOperatePreview &&
+          isPreviewAvailableFor(threadRef.environmentId) &&
+          isBrowserPreviewFile(fileLinkMeta.filePath)
+            ? () => openMarkdownFileInPreview(fileLinkMeta.filePath)
+            : undefined
+        }
+      />
+    );
+  };
+  const componentState = {
+    canOperateHost,
+    canOperatePreview,
+    cwd,
+    diffThemeName,
+    environmentId,
+    expandMedia,
+    fileLinkChip,
+    sourceControlMedia,
+    sourceControlMediaRepository,
+    renderContextReference,
+    headingLevelOffset,
+    imageBaseDir,
+    workspaceMutationId,
+    inlineCodeFileLinkMetaByText,
+    inline,
+    mathEnabled,
+    isStreaming,
+    linkTargetPreference,
+    markdownFileLinkMetaByHref,
+    onTaskListChange,
+    onUseArtifactTemplate,
+    onRunShellCommand,
+    onFixVisual,
+    onVisualFollowUp,
+    streamingId,
+    openChangeRequestLink,
+    openDeferredMarkdownLink,
+    openExternalLinkInPreview,
+    openMarkdownMedia,
+    projects,
+    linkedThreadPullRequestFor,
+    resolveThreadPullRequest,
+    resolvedTheme,
+    pullRequestsEnabled,
+    skills,
+    threadRef,
+    updateThreadPullRequestLink,
+  };
+  return {
+    componentState,
+    handleCopy,
+    markdownRef,
+    localMediaPreview,
+    closeLocalMediaPreview,
+  };
+}
+const ChatMarkdownRendererContext = React.createContext<
+  ReturnType<typeof useChatMarkdownState>["componentState"]
+>(null!);
+// Isolate streamed source text from the renderer context; only offset-based renderers need it.
+const ChatMarkdownTextContext = React.createContext("");
+const StreamingTailContext = React.createContext(false);
+const ChatMarkdownBlockIndexContext = React.createContext(0);
+// A quote card is a block. These say nothing else shares its paragraph or list item on that side.
+const LIST_MARKER = String.raw`(?:[-*+]|\d+[.)])[ \t]+`;
+const CITATION_LEADS_BLOCK = new RegExp(
+  String.raw`(?:(?:^|\n[ \t]*\n)[ \t>]*(?:${LIST_MARKER})?|\n[ \t>]*${LIST_MARKER})$`,
+);
+const CITATION_ENDS_BLOCK = new RegExp(
+  String.raw`^[ \t]*(?:$|\n[ \t]*(?:\n|$)|\n[ \t>]*${LIST_MARKER})`,
+);
+function markdownHeadingRenderer(level: 1 | 2 | 3 | 4 | 5 | 6) {
+  const Tag = `h${level}` as const;
+  return function MarkdownHeading({
+    node: _node,
+    ...props
+  }: ComponentProps<typeof Tag> & ReactMarkdownExtraProps) {
+    const { headingLevelOffset } = use(ChatMarkdownRendererContext);
+    return (
+      <Tag
+        {...props}
+        aria-level={headingLevelOffset > 0 ? Math.min(level + headingLevelOffset, 6) : undefined}
+      />
+    );
+  };
+}
+const CHAT_MARKDOWN_COMPONENTS = {
+  h1: markdownHeadingRenderer(1),
+  h2: markdownHeadingRenderer(2),
+  h3: markdownHeadingRenderer(3),
+  h4: markdownHeadingRenderer(4),
+  h5: markdownHeadingRenderer(5),
+  h6: markdownHeadingRenderer(6),
+  div: function MarkdownDiv({ node, children, ...props }) {
+    const { onUseArtifactTemplate } = use(ChatMarkdownRendererContext);
+    const artifactTemplate = artifactTemplateFromHastProperties(node?.properties);
+    if (artifactTemplate) {
+      return (
+        <CodexArtifactTemplateCard template={artifactTemplate} onUse={onUseArtifactTemplate} />
+      );
+    }
+    return <div {...props}>{children}</div>;
+  },
+  p: function MarkdownParagraph({ node, children, ...props }) {
+    const { skills, threadRef } = use(ChatMarkdownRendererContext);
+    const source = use(ChatMarkdownTextContext);
+    const reveal = use(StreamingTailContext);
+    const [selectionHeld, setSelectionHeld] = React.useState(false);
+    const rendered = renderSkillInlineMarkdownChildren(children, skills, threadRef);
+    const plain = node?.children.length === 1 && node.children[0]?.type === "text" &&
+      typeof children === "string" && rendered === children && source.trim() === children;
+    return <p {...props}>{(reveal || selectionHeld) && plain ? <StreamingWordReveal text={children} active={reveal} onSelectionHoldChange={setSelectionHeld} /> : rendered}</p>;
+  },
+  blockquote: function MarkdownBlockquote({ node: _node, children, ...props }) {
+    const alertKind = String((props as Record<string, unknown>)["data-alert"] ?? "");
+    const alert = GITHUB_ALERT_PRESENTATIONS[alertKind];
+    if (!alert) {
+      return <blockquote {...props}>{children}</blockquote>;
+    }
+    return (
+      <div
+        role="note"
+        data-markdown-alert={alertKind}
+        dir={props.dir}
+        className={cn("my-1 border-s-2 ps-3", alert.borderClassName)}
+      >
+        <p
+          data-thread-find-ignore="true"
+          data-markdown-alert-label=""
+          className={cn("flex items-center gap-1.5 font-medium", alert.titleClassName)}
+        >
+          <alert.Icon aria-hidden className="size-3.5 shrink-0" />
+          {alert.label}
+        </p>
+        {children}
+      </div>
+    );
+  },
+  ol: function MarkdownOrderedList({ node, start, style, ...props }) {
+    const itemValues =
+      node?.children?.flatMap((child) =>
+        child.type === "element" && child.tagName === "li" ? [child.properties.value] : [],
+      ) ?? [];
+    const gutterStyle = orderedListGutterStyle(itemValues, start);
+    return (
+      <ol {...props} start={start} style={gutterStyle ? { ...style, ...gutterStyle } : style} />
+    );
+  },
+  li: function MarkdownListItem({ node, children, ...props }) {
+    const { skills, threadRef } = use(ChatMarkdownRendererContext);
+    // Resolve checkbox markers by offset to avoid rerendering list items on every streamed token.
+    const isTaskItem = String(props.className ?? "").includes("task-list-item");
+    return (
+      <li {...props} data-list-item-offset={isTaskItem ? node?.position?.start.offset : undefined}>
+        {renderSkillInlineMarkdownChildren(children, skills, threadRef)}
+      </li>
+    );
+  },
+  input: function MarkdownInput({ node: _node, type, checked, disabled: _disabled, ...props }) {
+    const { onTaskListChange } = use(ChatMarkdownRendererContext);
+    const text = use(ChatMarkdownTextContext);
+    const blockIndex = use(ChatMarkdownBlockIndexContext);
+    if (type !== "checkbox" || !onTaskListChange) {
+      return (
+        <input
+          {...props}
+          type={type}
+          checked={type === "checkbox" ? checked === true : checked}
+          disabled={_disabled}
+          readOnly={type === "checkbox"}
+        />
+      );
+    }
+    return (
+      <input
+        {...props}
+        type="checkbox"
+        name="markdown-task"
+        aria-label="Toggle task"
+        checked={checked === true}
+        onChange={(event) => {
+          const listItemStart = Number(event.currentTarget.closest("li")?.dataset.listItemOffset);
+          if (!Number.isSafeInteger(listItemStart)) return;
+          const markerOffset = taskListMarkerOffset(text, listItemStart);
+          if (markerOffset === null) return;
+          onTaskListChange({ markerOffset, checked: event.currentTarget.checked });
+        }}
+      />
+    );
+  },
+  a: function MarkdownAnchor({ node, href, children, title: _title, ...props }) {
+    const {
+      canOperateHost,
+      canOperatePreview,
+      cwd,
+      environmentId,
+      imageBaseDir,
+      markdownFileLinkMetaByHref,
+      threadRef,
+      openMarkdownMedia,
+      openChangeRequestLink,
+      openDeferredMarkdownLink,
+      linkTargetPreference,
+      openExternalLinkInPreview,
+      projects,
+      linkedThreadPullRequestFor,
+      resolveThreadPullRequest,
+      pullRequestsEnabled,
+      updateThreadPullRequestLink,
+      fileLinkChip,
+      renderContextReference,
+    } = use(ChatMarkdownRendererContext);
+    const text = use(ChatMarkdownTextContext);
+    const blockIndex = use(ChatMarkdownBlockIndexContext);
+    const citation = href ? parseAssistantCitationHref(href) : null;
+    const before = node?.position?.start.offset;
+    const after = node?.position?.end.offset;
+    const leading = before !== undefined && CITATION_LEADS_BLOCK.test(text.slice(0, before));
+    const trailing = after !== undefined && CITATION_ENDS_BLOCK.test(text.slice(after));
+    if (citation) {
+      return <AssistantCitationEmbed citation={citation} leading={leading} trailing={trailing} />;
+    }
+    const linkedThreadId = href ? parseThreadLinkHref(href) : null;
+    if (linkedThreadId) {
+      const label = hastPlainTextDeep(node) || linkedThreadId;
+      return environmentId ? (
+        <MarkdownThreadLink
+          environmentId={environmentId}
+          threadId={linkedThreadId}
+          label={label}
+          markdown={text}
+        />
+      ) : (
+        <span>{label}</span>
+      );
+    }
+    const contextReference = href ? parseComposerContextHref(href) : null;
+    if (contextReference) {
+      const label = hastPlainTextDeep(node) || contextReference.contextId;
+      return renderContextReference ? (
+        renderContextReference({ ...contextReference, label, leading, trailing })
+      ) : (
+        <span>{label}</span>
+      );
+    }
+    const normalizedHref = href ? normalizeMarkdownLinkHrefKey(href) : "";
+    const fileLinkMeta = normalizedHref
+      ? (markdownFileLinkMetaByHref.get(normalizedHref) ??
+        resolveMarkdownFileLinkMeta(normalizedHref, cwd, imageBaseDir ?? cwd))
+      : null;
+    if (!fileLinkMeta) {
+      const faviconHost = resolveExternalWebLinkHost(href);
+      const hasText = hastHasText(node);
+      const pullRequestAutolink = String(
+        (props as Record<string, unknown>)["data-pull-request-autolink"] ?? "",
+      );
+      const pullRequestCopy =
+        pullRequestAutolink === "commit"
+          ? /\/commit\/([0-9a-f]{7,40})$/iu.exec(href ?? "")?.[1]
+          : pullRequestAutolink === "reference" || pullRequestAutolink === "mention"
+            ? plainHastText(node)
+            : undefined;
+      const isPullRequestAutolink = pullRequestCopy !== undefined;
+      const confirmBeforeOpen = pullRequestAutolink === "reference";
+      const pullRequestCandidateUrl =
+        confirmBeforeOpen && href
+          ? sourceControlClients.changeRequestUrlFromReferenceAutolink(href)
+          : href;
+      const pullRequestPreviewTarget = pullRequestCandidateUrl
+        ? resolvePullRequestPreviewTarget({
+            environmentId,
+            projects,
+            pullRequestsEnabled,
+            url: pullRequestCandidateUrl,
+          })
+        : null;
+      const issuePreviewTarget = href && pullRequestsEnabled
+        ? resolveIssuePreviewTarget(href, projects, environmentId)
+        : null;
+      const isSameDocumentLink = href?.startsWith("#") ?? false;
+      const onClick = props.onClick;
+      const canOpenInPreview =
+        canOperatePreview && Boolean(threadRef && isPreviewAvailableFor(threadRef.environmentId));
+      const linkChildren = <MarkdownLinkContext value>{children}</MarkdownLinkContext>;
+      const link = (
+        <a
+          {...props}
+          className={cn(props.className, pullRequestAutolink === "commit" && "font-mono")}
+          data-markdown-copy={pullRequestCopy}
+          data-markdown-image-link={!hasText || undefined}
+          href={href}
+          target={isSameDocumentLink ? undefined : "_blank"}
+          rel={isSameDocumentLink ? undefined : "noopener noreferrer"}
+          onClick={(event) => {
+            onClick?.(event);
+            if (isSameDocumentLink && href) {
+              handleMarkdownFragmentClick(event, href);
+              return;
+            }
+            if (
+              href &&
+              faviconHost !== null &&
+              mediaKindFromPath(href) !== null &&
+              mediaKindFromPath(href) !== "audio" &&
+              !event.defaultPrevented &&
+              !event.metaKey &&
+              !event.ctrlKey &&
+              !event.shiftKey &&
+              !event.altKey
+            ) {
+              event.preventDefault();
+              event.stopPropagation();
+              openMarkdownMedia(
+                href,
+                undefined,
+                event.target instanceof HTMLImageElement
+                  ? event.target
+                  : event.currentTarget.querySelector("img"),
+              );
+              return;
+            }
+            if (
+              !href ||
+              openChangeRequestLink(event, href, undefined, environmentId ?? undefined)
+            ) {
+              return;
+            }
+            if (event.defaultPrevented) return;
+            if (
+              resolveLinkTarget({
+                url: href,
+                event,
+                preference: linkTargetPreference,
+                canOpenInApp: canOpenInPreview,
+              }) !== "app"
+            ) {
+              // Open desktop Alt-clicks, editor links, and remote loopback links over the bridge.
+              if (markdownLinkNeedsExternalBridge(environmentId, href, event.altKey)) {
+                event.preventDefault();
+                event.stopPropagation();
+                openMarkdownLinkInSystemBrowser(environmentId, href);
+              }
+              return;
+            }
+            event.preventDefault();
+            event.stopPropagation();
+            void openExternalLinkInPreview(href).then((result) => {
+              if (result._tag === "Success" || isAtomCommandInterrupted(result)) return;
+              reportMarkdownActionFailure(
+                { operation: "open-link-in-preview", target: href },
+                result.cause,
+              );
+              if (squashAtomCommandFailure(result) instanceof BrowserSettingsReadError) return;
+              openMarkdownLinkInSystemBrowser(environmentId, href);
+            });
+          }}
+          onAuxClick={(event) => {
+            props.onAuxClick?.(event);
+            handleMarkdownLinkAuxClick(event, environmentId, href);
+          }}
+          onKeyDown={(event) => {
+            if (href && faviconHost) openContextMenuFromKeyboard(event);
+          }}
+          onContextMenu={(event) => {
+            if (!href || !faviconHost) return;
+            event.preventDefault();
+            event.stopPropagation();
+            const showContextMenu = contextMenuForEvent(event);
+            if (!showContextMenu) return;
+            const threadLinkAction = !canOperateHost
+              ? undefined
+              : linkedThreadPullRequestFor(href) !== null
+                ? "unlink-from-thread"
+                : resolveThreadPullRequest(href) === null
+                  ? undefined
+                  : "link-to-thread";
+            void showExternalLinkContextMenu({
+              href,
+              canOpenInPreview,
+              threadLinkAction,
+              position: { x: event.clientX, y: event.clientY },
+              showContextMenu,
+              openInPreview: async (target) => {
+                const result = await openExternalLinkInPreview(target);
+                if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+                  reportMarkdownActionFailure(
+                    { operation: "open-link-in-preview", target },
+                    result.cause,
+                  );
+                }
+              },
+              openExternal: (target) => openMarkdownLinkExternally(environmentId, target),
+              copyLink: (target) => writeTextToClipboard(target, "link"),
+              updateThreadLink: updateThreadPullRequestLink,
+              reportFailure: (operation, cause) => {
+                if (operation === "open-link-external")
+                  reportMarkdownExternalOpenFailure(href, cause);
+                else reportMarkdownActionFailure({ operation, target: href }, cause);
+                if (
+                  operation === "link-pull-request-to-thread" ||
+                  operation === "unlink-pull-request-from-thread"
+                ) {
+                  toastManager.add(
+                    stackedThreadToast({
+                      type: "error",
+                      title:
+                        operation === "link-pull-request-to-thread"
+                          ? "Unable to link pull request"
+                          : "Unable to unlink pull request",
+                      description: cause instanceof Error ? cause.message : "The request failed.",
+                    }),
+                  );
+                }
+              },
+            });
+          }}
+        >
+          {faviconHost && hasText && !isPullRequestAutolink ? (
+            <MarkdownExternalLinkContent host={faviconHost} plainText={plainHastText(node)}>
+              {linkChildren}
+            </MarkdownExternalLinkContent>
+          ) : (
+            linkChildren
+          )}
+        </a>
+      );
+      const openInPreview = canOpenInPreview ? openExternalLinkInPreview : undefined;
+      const withPage = (element: ReactNode) =>
+        withLinkedImagePage(element, { node, environmentId, openInPreview });
+      if (!faviconHost || !href) {
+        return withPage(link);
+      }
+      if (issuePreviewTarget !== null) {
+        return withPage(<IssueLinkPreview link={link} originalUrl={href} target={issuePreviewTarget} cwd={cwd} threadId={threadRef?.threadId} />);
+      }
+      if (pullRequestPreviewTarget !== null) {
+        return withPage(
+          <PullRequestLinkPreview
+            link={link}
+            originalUrl={href}
+            target={pullRequestPreviewTarget}
+            confirmBeforeOpen={confirmBeforeOpen}
+            onOpenPullRequest={(targetUrl) =>
+              openChangeRequestLink(
+                {
+                  metaKey: false,
+                  ctrlKey: false,
+                  preventDefault: () => undefined,
+                  stopPropagation: () => undefined,
+                },
+                targetUrl,
+                undefined,
+                environmentId ?? undefined,
+              )
+            }
+            onOpenFallback={openDeferredMarkdownLink}
+          />,
+        );
+      }
+      return withPage(
+        <Tooltip>
+          <TooltipTrigger render={link} />
+          <TooltipPopup side="top">{href}</TooltipPopup>
+        </Tooltip>,
+      );
+    }
+    const label = nodeToPlainText(children);
+    const start = node?.position?.start.offset;
+    const end = node?.position?.end.offset;
+    const source = start !== undefined && end !== undefined ? text.slice(start, end) : "";
+    const copyMarkdown =
+      source.startsWith("[") && source.includes("](")
+        ? source
+        : `[${(label || fileLinkMeta.basename).replace(/[\\[\]]/g, "\\$&")}](${normalizedHref})`;
+    const chip = fileLinkChip(fileLinkMeta, copyMarkdown, normalizedHref);
+    const hasImage = hastHasImage(node);
+    return isMarkdownFileLinkLabel(label, normalizedHref) && !hasImage ? (
+      chip
+    ) : (
+      <span data-markdown-copy={copyMarkdown}>
+        {children} {chip}
+      </span>
+    );
+  },
+  code: function MarkdownCode({ node, children, className, ...props }) {
+    const { cwd, imageBaseDir, inlineCodeFileLinkMetaByText, fileLinkChip, mathEnabled, inline } =
+      use(ChatMarkdownRendererContext);
+    const math = mathEnabled ? mathKind(className) : null;
+    if (math) {
+      return (
+        <MarkdownMath
+          tex={nodeToPlainText(children)}
+          display={math === "display"}
+          focusable={!inline}
+        />
+      );
+    }
+    if (node?.properties?.dataInlineCode != null) {
+      const codeText = nodeToPlainText(children);
+      const fileLinkMeta =
+        inlineCodeFileLinkMetaByText.get(codeText.trim()) ??
+        resolveInlineCodeFileLinkMeta(codeText, cwd, imageBaseDir ?? cwd);
+      if (fileLinkMeta) {
+        return fileLinkChip(
+          fileLinkMeta,
+          `\`${codeText}\``,
+          inlineCodeFilePathCandidate(codeText) ?? codeText.trim(),
+        );
+      }
+      return (
+        <code {...props} className={className} onDoubleClick={selectInlineCode}>
+          {children}
+        </code>
+      );
+    }
+    return (
+      <code {...props} className={className}>
+        {children}
+      </code>
+    );
+  },
+  img: function MarkdownImage({ node, title, src, alt, ...props }) {
+    const {
+      expandMedia,
+      canOperatePreview,
+      cwd,
+      environmentId,
+      openExternalLinkInPreview,
+      sourceControlMedia,
+      sourceControlMediaRepository,
+      imageBaseDir,
+      threadRef,
+      workspaceMutationId,
+      renderContextReference,
+      fileLinkChip,
+      resolvedTheme,
+    } = use(ChatMarkdownRendererContext);
+    const imageExpand = use(MarkdownLinkContext) ? undefined : expandMedia;
+    const inTableCell = use(MarkdownTableCellContext);
+    const contextReference = typeof src === "string" ? parseComposerContextHref(src) : null;
+    if (contextReference) {
+      const label = alt || contextReference.contextId;
+      return renderContextReference ? (
+        renderContextReference({ ...contextReference, label })
+      ) : (
+        <span>{label}</span>
+      );
+    }
+    // A `<picture>`'s source for this theme, resolved like any other image.
+    const themeSrc = node?.properties?.[resolvedTheme === "dark" ? "dataDarkSrc" : "dataLightSrc"];
+    const localSrc = typeof themeSrc === "string" ? undefined : node?.properties?.dataLocalSrc;
+    const markdownTitle = node?.properties?.dataMarkdownTitle;
+    const standalone = node?.properties?.dataStandalone === true && !inTableCell;
+    const authoredSrc =
+      typeof themeSrc === "string" ? themeSrc : typeof localSrc === "string" ? localSrc : src;
+    const authoredTitle = typeof markdownTitle === "string" ? markdownTitle : title;
+    const srcString =
+      typeof authoredSrc === "string" ? normalizeMarkdownLinkDestination(authoredSrc) : "";
+    const classifiedSrc =
+      typeof localSrc === "string" ? srcString.replaceAll("\\", "/") : srcString;
+    const altText = alt ?? "";
+    const copyMarkdown = markdownImageCopy(altText, srcString, authoredTitle);
+    const { className, style: _style, width, height, ...imageProps } = props;
+    const authoredSizeStyle = authoredImageSizeStyle(width, height);
+    const imageSource = classifyMarkdownImageSource(classifiedSrc, imageBaseDir ?? cwd);
+    const mediaKind = mediaKindFromPath(classifiedSrc);
+    if (mediaKind === "audio") {
+      const filePath = imageSource._tag === "WorkspaceFile" ? imageSource.path : null;
+      const name =
+        (filePath ?? classifiedSrc.split(/[?#]/, 1)[0] ?? "").split(/[\\/]/).at(-1) ||
+        altText ||
+        "Audio";
+      if (imageSource._tag !== "Direct" && !(filePath && threadRef)) {
+        return <ChatMarkdownImageFallback alt={altText} copyMarkdown={copyMarkdown} kind="audio" />;
+      }
+      return (
+        <InlineAudioPreview
+          key={classifiedSrc}
+          name={name}
+          copyMarkdown={copyMarkdown}
+          {...(filePath && threadRef
+            ? {
+                environmentId: threadRef.environmentId,
+                resource: {
+                  _tag: "media-file" as const,
+                  threadId: threadRef.threadId,
+                  path: filePath,
+                  ...(imageSource._tag === "WorkspaceFile" &&
+                  imageSource.relative &&
+                  workspaceRelativeFilePath(filePath, cwd) !== null
+                    ? { hostOnly: true as const }
+                    : {}),
+                },
+                onOpen: () => useRightPanelStore.getState().openFile(threadRef, filePath),
+              }
+            : imageSource._tag === "Direct"
+              ? { src: resolveProtocolRelativeMediaUrl(imageSource.uri) }
+              : {})}
+        />
+      );
+    }
+    if (mediaKind === null && imageSource._tag === "WorkspaceFile") {
+      const fileLinkMeta = resolveMarkdownFileLinkMeta(srcString, cwd, imageBaseDir ?? cwd);
+      if (fileLinkMeta) return fileLinkChip(fileLinkMeta, copyMarkdown, srcString);
+    }
+    const kind = mediaKind ?? "image";
+    const directUri = imageSource._tag === "Direct" ? imageSource.uri : null;
+    const hostMediaUrl =
+      directUri === null
+        ? null
+        : (sourceControlClients.mediaUrl(resolveProtocolRelativeMediaUrl(directUri))?.fetchUrl ??
+          null);
+    if (
+      sourceControlMedia &&
+      cwd !== undefined &&
+      environmentId !== null &&
+      directUri !== null &&
+      hostMediaUrl !== null
+    ) {
+      return (
+        <ChatMarkdownAssetImage
+          environmentId={environmentId}
+          resource={{
+            _tag: SOURCE_CONTROL_MEDIA_ASSET,
+            cwd,
+            url: hostMediaUrl,
+            ...(sourceControlMediaRepository ? { repository: sourceControlMediaRepository } : {}),
+          }}
+          alt={altText}
+          kind={kind}
+          copyMarkdown={copyMarkdown}
+          standalone={standalone}
+          inTableCell={inTableCell}
+          className={className}
+          style={authoredSizeStyle}
+          imageProps={imageProps}
+          srcFragment={markdownImageSourceFragment(classifiedSrc)}
+          originalUrl={resolveProtocolRelativeMediaUrl(directUri)}
+          framed={false}
+          fallbackSrc={hostMediaUrl}
+          onImageExpand={imageExpand}
+        />
+      );
+    }
+    if (imageSource._tag === "Direct") {
+      const canPreview =
+        canOperatePreview && threadRef && isPreviewAvailableFor(threadRef.environmentId);
+      return (
+        <ChatMarkdownDirectMedia
+          environmentId={environmentId}
+          uri={imageSource.uri}
+          kind={kind}
+          alt={altText}
+          copyMarkdown={copyMarkdown}
+          standalone={standalone}
+          inTableCell={inTableCell}
+          className={className}
+          style={authoredSizeStyle}
+          imageProps={imageProps}
+          onImageExpand={imageExpand}
+          openInPreview={canPreview ? openExternalLinkInPreview : undefined}
+        />
+      );
+    }
+    if (imageSource._tag === "WorkspaceFile" && threadRef) {
+      return (
+        <ChatMarkdownAssetImage
+          environmentId={threadRef.environmentId}
+          resource={{
+            _tag: "media-file",
+            threadId: threadRef.threadId,
+            path: imageSource.path,
+            ...(imageSource.relative && workspaceRelativeFilePath(imageSource.path, cwd) !== null
+              ? { hostOnly: true as const }
+              : {}),
+          }}
+          alt={altText}
+          kind={kind}
+          copyMarkdown={copyMarkdown}
+          srcFragment={markdownImageSourceFragment(classifiedSrc)}
+          standalone={standalone}
+          inTableCell={inTableCell}
+          style={authoredSizeStyle}
+          workspaceRoot={cwd}
+          workspaceMutationId={workspaceMutationId}
+          onImageExpand={imageExpand}
+        />
+      );
+    }
+    return (
+      <ChatMarkdownImageFallback
+        alt={altText}
+        copyMarkdown={copyMarkdown}
+        kind={kind}
+        inTableCell={inTableCell}
+      />
+    );
+  },
+  table: function MarkdownTableRenderer({ node: _node, ...props }) {
+    return <MarkdownTable {...props} />;
+  },
+  td: function MarkdownTableCell({ node: _node, children, ...props }) {
+    return (
+      <td {...props}>
+        <MarkdownTableCellContext value={true}>{children}</MarkdownTableCellContext>
+      </td>
+    );
+  },
+  th: function MarkdownTableHeaderCell({ node: _node, children, ...props }) {
+    return (
+      <th {...props}>
+        <MarkdownTableCellContext value={true}>{children}</MarkdownTableCellContext>
+      </th>
+    );
+  },
+  details: function MarkdownDetailsRenderer({ node: _node, children, open: detailsOpen, dir }) {
+    return (
+      <MarkdownDetails open={detailsOpen} dir={dir}>
+        {children}
+      </MarkdownDetails>
+    );
+  },
+  pre: function MarkdownPre({ node, children, ...props }) {
+    const {
+      resolvedTheme,
+      diffThemeName,
+      expandMedia,
+      isStreaming,
+      onRunShellCommand,
+      onFixVisual,
+      onVisualFollowUp,
+      streamingId,
+      threadRef,
+      inline,
+      mathEnabled,
+    } = use(ChatMarkdownRendererContext);
+    const text = use(ChatMarkdownTextContext);
+    const blockIndex = use(ChatMarkdownBlockIndexContext);
+    const visualScopeFromContext = use(ChatMarkdownVisualScopeContext);
+    const codeBlock = extractCodeBlock(children);
+    if (!codeBlock) {
+      return <pre {...props}>{children}</pre>;
+    }
+    const language = extractFenceLanguage(codeBlock.className);
+    if (
+      mathEnabled &&
+      language === "math" &&
+      (!isStreaming ||
+        mathKind(codeBlock.className) === "display" ||
+        isClosedCodeFence(node, text, codeBlock.code))
+    ) {
+      return <MarkdownMath tex={codeBlock.code} display focusable={!inline} />;
+    }
+    const fenceMeta = extractPreCodeMeta(node);
+    const fenceTitle = extractFenceTitle(fenceMeta);
+    const highlightedCode = (
+      <RenderErrorBoundary
+        resetKeys={[codeBlock.code, language, diffThemeName, isStreaming]}
+        fallback={<pre {...props}>{children}</pre>}
+      >
+        <Suspense
+          fallback={
+            <pre {...props} className="invisible" aria-hidden>
+              {children}
+            </pre>
+          }
+        >
+          <SuspenseShikiCodeBlock
+            className={codeBlock.className}
+            code={codeBlock.code}
+            themeName={diffThemeName}
+            isStreaming={isStreaming}
+          />
+        </Suspense>
+      </RenderErrorBoundary>
+    );
+    const languageLower = language.toLowerCase();
+    if (languageLower === "chart-json" && !inline) {
+      const isFinal = !isStreaming || isClosedCodeFence(node, text, codeBlock.code);
+      return (
+        <RenderErrorBoundary resetKeys={[codeBlock.code, isFinal]} fallback={highlightedCode}>
+          <ChartJsonCard
+            code={codeBlock.code}
+            isFinal={isFinal}
+            title={fenceTitle ?? undefined}
+            fallback={highlightedCode}
+          />
+        </RenderErrorBoundary>
+      );
+    }
+    if (languageLower === "live-html" && !inline) {
+      const { mode, title, compact } = parseLiveHtmlFenceMeta(fenceMeta);
+      const isFinal = !isStreaming || isClosedCodeFence(node, text, codeBlock.code);
+      const offset = node?.position?.start.offset ?? 0;
+      const parsedOrdinal = node?.properties?.["data-live-html-ordinal"];
+      const visualOrdinal = typeof parsedOrdinal === "string" ? parsedOrdinal : String(offset);
+      const visualScope = streamingId === undefined ? visualScopeFromContext : undefined;
+      const visualId =
+        streamingId !== undefined
+          ? `live-html:${streamingId}:${blockIndex}:${offset}`
+          : visualScope !== undefined
+            ? `live-html:${visualScope}:${blockIndex}:f${visualOrdinal}`
+            : `live-html:${threadRef?.threadId ?? "inline"}:${blockIndex}:${offset}`;
+      return (
+        <RenderErrorBoundary
+          resetKeys={[visualId, isFinal]}
+          fallback={highlightedCode}
+        >
+          <LiveVisualFrame
+            id={visualId}
+            html={codeBlock.code}
+            isFinal={isFinal}
+            mode={mode}
+            compact={compact}
+            title={title ?? fenceTitle ?? undefined}
+            threadRef={threadRef}
+            onFixVisual={onFixVisual}
+            onFollowUp={onVisualFollowUp}
+          />
+        </RenderErrorBoundary>
+      );
+    }
+    if (language === "mermaid") {
+      return (
+        <MarkdownMermaidCodeBlock
+          code={codeBlock.code}
+          fenceTitle={fenceTitle}
+          theme={resolvedTheme}
+          isStreaming={isStreaming && !isClosedCodeFence(node, text, codeBlock.code)}
+          onExpand={(src) => expandMedia({ images: [{ src, name: "Mermaid diagram" }], index: 0 })}
+        >
+          {highlightedCode}
+        </MarkdownMermaidCodeBlock>
+      );
+    }
+    return (
+      <MarkdownCodeBlock
+        code={codeBlock.code}
+        language={language}
+        fenceTitle={fenceTitle}
+        theme={resolvedTheme}
+        onRunShellCommand={
+          onRunShellCommand && !isStreaming && isClosedCodeFence(node, text, codeBlock.code)
+            ? onRunShellCommand
+            : undefined
+        }
+        isStreaming={isStreaming}
+      >
+        {highlightedCode}
+      </MarkdownCodeBlock>
+    );
+  },
+} satisfies Components;
+const REMARK_MATH: Pluggable = [remarkMath, { singleDollarTextMath: true }];
+// Shared lists, so every message with the same options shares a processor and its cache.
+const CHAT_MARKDOWN_REMARK_PLUGIN_SETS = {
+  plain: CHAT_MARKDOWN_REMARK_PLUGINS,
+  breaks: CHAT_MARKDOWN_REMARK_PLUGINS_WITH_BREAKS,
+  math: [REMARK_MATH, ...CHAT_MARKDOWN_REMARK_PLUGINS],
+  mathBreaks: [REMARK_MATH, ...CHAT_MARKDOWN_REMARK_PLUGINS_WITH_BREAKS],
+} satisfies Record<string, PluggableList>;
+// One combined list per pair, so a stable extra list shares a renderer and its parse cache.
+const INSIGHT_REMARK_PLUGINS: PluggableList = [remarkAssistantInsights];
+const markdownRenderers = new WeakMap<
+  PluggableList,
+  WeakMap<PluggableList, ReturnType<typeof createMarkdownRenderer>>
+>();
+function markdownRenderer(remarkPlugins: PluggableList, rehypePlugins: PluggableList) {
+  let byRehype = markdownRenderers.get(remarkPlugins);
+  if (!byRehype) markdownRenderers.set(remarkPlugins, (byRehype = new WeakMap()));
+  let renderer = byRehype.get(rehypePlugins);
+  if (!renderer) {
+    renderer = createMarkdownRenderer({
+      remarkPlugins,
+      rehypePlugins,
+      components: CHAT_MARKDOWN_COMPONENTS,
+      urlTransform: markdownUrlTransform,
+    });
+    byRehype.set(rehypePlugins, renderer);
+  }
+  return renderer;
+}
+const MarkdownSource = memo(function MarkdownSource({
+  text,
+  remarkPlugins,
+  rehypePlugins,
+  shared,
+  cache,
+}: MarkdownSourceProps) {
+  // Per-instance plugins, such as the incremental parser, set up their state on every render.
+  const render = shared
+    ? markdownRenderer(remarkPlugins, rehypePlugins)
+    : createMarkdownRenderer({
+        remarkPlugins,
+        rehypePlugins,
+        components: CHAT_MARKDOWN_COMPONENTS,
+        urlTransform: markdownUrlTransform,
+      });
+  const element = render(text);
+  // oxlint-disable-next-line goat/react-effect-budget -- Cache only after React commits the render.
+  useEffect(() => {
+    if (shared && cache) render.remember(text, element);
+  }, [render, text, element, shared, cache]);
+  return <ChatMarkdownTextContext value={text}>{element}</ChatMarkdownTextContext>;
+}, sameMarkdownSource);
+function ChatMarkdown({
+  text,
+  className,
+  inline = false,
+  lineBreaks = false,
+  parseRawHtml = true,
+  extraRemarkPlugins = EMPTY_REMARK_PLUGINS,
+  renderInsights = false,
+  revealStreamingTail = false,
+  visualScopeKey,
+  ...props
+}: ChatMarkdownProps) {
+  const { componentState, handleCopy, markdownRef, localMediaPreview, closeLocalMediaPreview } =
+    useChatMarkdownState({ text, inline, ...props });
+  const hasInsights = renderInsights && text.includes("★ Insight");
+  const shouldFadeStreaming = useShouldFadeStreaming(text, props.isStreaming, props.streamingId);
+  // RENDER-STABILITY-01: keep split MarkdownSource blocks mounted with stable keys across
+  // stream completion (isStreaming true -> false) so completed messages never collapse N -> 1
+  // and flash/remount.
+  const [streamSession, setStreamSession] = useState<{
+    readonly streamingId: string | undefined;
+    readonly active: boolean;
+  }>(() => ({ streamingId: props.streamingId, active: props.isStreaming === true }));
+  const sameStreamSession = streamSession.streamingId === props.streamingId;
+  if (!sameStreamSession) {
+    setStreamSession({ streamingId: props.streamingId, active: props.isStreaming === true });
+  } else if (props.isStreaming === true && !streamSession.active) {
+    setStreamSession({ streamingId: props.streamingId, active: true });
+  }
+  const keepSplitBlocks = props.isStreaming === true || (sameStreamSession && streamSession.active);
+  // Streaming re-renders only the last block; offsets for task edits need the whole text.
+  const streamingBlocks =
+    keepSplitBlocks &&
+    !inline &&
+    extraRemarkPlugins.length === 0 &&
+    !props.onTaskListChange
+      ? splitMarkdownBlocks(text)
+      : null;
+  const incrementalParsing =
+    props.isStreaming === true &&
+    !hasInsights &&
+    streamingBlocks === null &&
+    extraRemarkPlugins.length === 0 &&
+    /(?:^|\n) {0,3}(?:`{3}|~{3})/.test(text);
+  const Root = inline ? "span" : "div";
+  const bindMarkdownRef = (node: HTMLElement | null) => {
+    markdownRef.current = node;
+  };
+  const sharedRemarkPlugins =
+    CHAT_MARKDOWN_REMARK_PLUGIN_SETS[
+      componentState.mathEnabled
+        ? lineBreaks
+          ? "mathBreaks"
+          : "math"
+        : lineBreaks
+          ? "breaks"
+          : "plain"
+    ];
+  // The incremental parser keeps per-instance state, so its output is not shared.
+  // Keep the plugin array reference stable across streaming ticks so MarkdownSource memoization
+  // and the incremental parser's prefix state are preserved.
+  const uncachedPlugins = incrementalParsing;
+  const [incrementalPluginState, setIncrementalPluginState] = useState<{
+    readonly shared: PluggableList;
+    readonly extra: PluggableList;
+    readonly streamingId: string | undefined;
+    readonly plugins: PluggableList;
+  } | null>(() =>
+    incrementalParsing
+      ? {
+          shared: sharedRemarkPlugins,
+          extra: extraRemarkPlugins,
+          streamingId: props.streamingId,
+          plugins: [...sharedRemarkPlugins, ...extraRemarkPlugins, createIncrementalMarkdownPlugin()],
+        }
+      : null,
+  );
+  let activeIncrementalPlugins: PluggableList | null = null;
+  if (incrementalParsing) {
+    if (
+      incrementalPluginState !== null &&
+      incrementalPluginState.shared === sharedRemarkPlugins &&
+      incrementalPluginState.extra === extraRemarkPlugins &&
+      incrementalPluginState.streamingId === props.streamingId
+    ) {
+      activeIncrementalPlugins = incrementalPluginState.plugins;
+    } else {
+      activeIncrementalPlugins = [
+        ...sharedRemarkPlugins,
+        ...extraRemarkPlugins,
+        createIncrementalMarkdownPlugin(),
+      ];
+      setIncrementalPluginState({
+        shared: sharedRemarkPlugins,
+        extra: extraRemarkPlugins,
+        streamingId: props.streamingId,
+        plugins: activeIncrementalPlugins,
+      });
+    }
+  } else if (incrementalPluginState !== null) {
+    setIncrementalPluginState(null);
+  }
+  const remarkPlugins = activeIncrementalPlugins
+    ?? withExtraPlugins(
+        hasInsights
+          ? withExtraPlugins(INSIGHT_REMARK_PLUGINS, sharedRemarkPlugins)
+          : sharedRemarkPlugins,
+        extraRemarkPlugins,
+      );
+  const blocks = streamingBlocks ?? [text];
+  const content = (
+    <ChatMarkdownRendererContext value={componentState}>
+      <MarkdownEnvironmentContext value={componentState.environmentId}>
+        {blocks.map((source, index) => (
+          // oxlint-disable-next-line react/no-array-index-key -- streamed blocks only change at the end
+          <ChatMarkdownBlockIndexContext key={index} value={index}>
+            <StreamingTailContext value={revealStreamingTail && props.isStreaming === true && streamingBlocks !== null && index === blocks.length - 1}>
+            <MarkdownSource
+              text={source}
+              remarkPlugins={remarkPlugins}
+              rehypePlugins={
+                parseRawHtml
+                  ? CHAT_MARKDOWN_RENDER_REHYPE_PLUGINS
+                  : CHAT_MARKDOWN_LITERAL_HTML_REHYPE_PLUGINS
+              }
+              shared={!uncachedPlugins}
+              // Every block before the last is finished, so its parse can be reused.
+              cache={!props.isStreaming || index < blocks.length - 1}
+            />
+            </StreamingTailContext>
+          </ChatMarkdownBlockIndexContext>
+        ))}
+      </MarkdownEnvironmentContext>
+    </ChatMarkdownRendererContext>
+  );
+  return (
+    <Root
+      ref={bindMarkdownRef}
+      className={cn(
+        "chat-markdown w-full min-w-0 [overflow-wrap:anywhere] [word-break:break-word]",
+        !inline &&
+          "text-sm leading-relaxed text-foreground/[calc(92%+var(--appearance-contrast-boost)/12.5)]",
+        className,
+      )}
+      data-streaming={componentState.isStreaming && shouldFadeStreaming ? "" : undefined}
+      onCopy={handleCopy}
+    >
+      {visualScopeKey === undefined ? (
+        content
+      ) : (
+        <ChatMarkdownVisualScopeContext value={visualScopeKey}>{content}</ChatMarkdownVisualScopeContext>
+      )}
+      {localMediaPreview ? (
+        <ExpandedImageDialog preview={localMediaPreview} onClose={closeLocalMediaPreview} />
+      ) : null}
+    </Root>
+  );
+}
+export default memo(ChatMarkdown);

@@ -12,7 +12,7 @@ vi.mock("expo", () => ({ requireOptionalNativeModule: () => null }));
 const { highlightCommand } = await import("./highlights");
 
 // The phone colors shell commands with the same @goat2/client merge the web timeline uses
-// (apps/web/src/v1/seam/goat2/timeline/embeddedScriptTokens.test.ts runs the same scenario).
+// (apps/web/src/timeline/embeddedScriptTokens.test.ts runs the same scenario).
 describe("phone embedded-script tokens", () => {
   it("uses the one @goat2/client merge", () => {
     expect(v1Merge).toBe(clientMerge);

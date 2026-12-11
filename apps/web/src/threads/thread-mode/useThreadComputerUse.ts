@@ -2,7 +2,7 @@
 import { useRef, useState } from "react";
 import { useThread } from "../../host/HostProvider.tsx";
 import { threadKey, threadKeyParts } from "../../host/threadIdentity.ts";
-import { hasActiveComputerUseStrip } from "@v1/surfaces";
+import { hasActiveComputerUseStrip } from "../../surfaces.ts";
 import type { CommandResult, ThreadCard } from "../../host/wire.ts";
 import { useComposerDock } from "../../requests/useDock.tsx";
 import { useWebLocale, webT } from "../../i18n/index.ts";

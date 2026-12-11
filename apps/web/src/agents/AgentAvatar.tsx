@@ -1,4 +1,4 @@
-import { V1BotFaceAt, V1AgentProviderIcon } from '@v1/surfaces'
+import { V1BotFaceAt, V1AgentProviderIcon } from '../surfaces.ts'
 import type { BotProfile, ServerProviderEntry } from '@goat2/contracts-rs'
 import type { AgentEntry } from './model'
 

@@ -525,21 +525,21 @@ expect "publish: a refused withdrawal is retried at exit" 0 "^note: could not wi
 expect "publish: the exit retry withdraws it" 0 "^candidate withdrawn: refs/goat2-candidates/deskA$"
 [ -z "$(git -C "$D/origin.git" for-each-ref refs/goat2-candidates)" ] && ok "publish: no candidate ref after the retry" || fail "publish: candidate ref left after a refused withdrawal"
 
-# ---- a failing v1 graph check blocks and identifies the offending squash ----------------------------------------
-D=$WORK/v1graph; mkdir -p "$D"; fixture "$D"
+# ---- a failing web flat check blocks and identifies the offending squash ----------------------------------------
+D=$WORK/webflat; mkdir -p "$D"; fixture "$D"
 (
   cd "$D/seed"
   git checkout -q goat2; mkdir -p apps/web/scripts
-  printf 'console.log("fixture graph check failed"); process.exit(1);\n' > apps/web/scripts/check-v1-graph.mjs
+  printf 'console.log("fixture graph check failed"); process.exit(1);\n' > apps/web/scripts/check-web-flat.mjs
   git add apps/web/scripts; git commit -q -m graph-check; git push -q origin goat2
-  git checkout -q -b goat2_v1 goat2; mkdir -p apps/web/src/v1; echo x > apps/web/src/v1/x.ts; git add apps; git commit -q -m v1; git push -q origin HEAD
+  git checkout -q -b goat2_v1 goat2; mkdir -p apps/web/src; echo x > apps/web/src/x.ts; git add apps; git commit -q -m v1; git push -q origin HEAD
 )
 git -C "$D/desk" fetch -q origin
 C=$(sha "$D" goat2_c); V1=$(sha "$D" goat2_v1); G0=$(sha "$D" goat2)
 PATH="$FAKE2:$PATH" GOAT2_MERGE_SKIP_GATES="" \
   run "$D" "$NEW_SCRIPT" "$D/desk" --batch "goat2_c@$C" "c" "goat2_v1@$V1" "v1"
 expect "graph: checker ran" 1 "^fixture graph check failed$"
-expect "graph: failure blocks the cheap gate" 1 "^cheap check red: v1 graph check$"
+expect "graph: failure blocks the cheap gate" 1 "^cheap check red: web flat check$"
 expect "graph: bisect identifies the changed graph" 1 "^BROKEN BY squash 2 of 2: goat2_v1@$V1 "
 [ "$(sha "$D" goat2)" = "$G0" ] && ok "graph: goat2 untouched" || fail "graph: goat2 moved"
 

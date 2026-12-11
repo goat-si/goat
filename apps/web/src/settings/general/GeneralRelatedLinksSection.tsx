@@ -4,7 +4,7 @@ import {
   V1SettingsButton,
   V1SettingsRow,
   V1SettingsSection,
-} from "@v1/surfaces";
+} from "../../surfaces.ts";
 import { useOptionalHostClient } from "../../host/HostProvider.tsx";
 import { openHelpDocs, openReportProblem } from "../../help/helpDialogsStore.ts";
 import type { SettingsPagePath } from "../settingsSearch.ts";

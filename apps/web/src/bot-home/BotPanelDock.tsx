@@ -7,7 +7,7 @@
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { useWebT } from "../i18n/index.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
-import { observeResize } from "@v1/ui-helpers";
+import { observeResize } from "../uiHelpersEntry.ts";
 import { BOT_CHAT_MIN_WIDTH, BOT_PANEL_WIDTH } from "./botPanelLayout.ts";
 
 export const BOT_PANEL_WIDTH_KEY = "goat2.botHome.panel.width";

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { V1BotFaceAt } from "@v1/surfaces";
+import { V1BotFaceAt } from "../surfaces.ts";
 import { useWebT } from "../i18n/index.ts";
 import "./onboarding.css";
 

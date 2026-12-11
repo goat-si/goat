@@ -10,7 +10,7 @@ import { useUi } from "../ui-state/uiState.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { cardNeedsYouCount } from "../requests/needsYouCount.ts";
 import { mergeProps } from "@base-ui/react/merge-props";
-import { useV1InboxSummary, type Goat2RailDestinationId } from "@v1/surfaces";
+import { useV1InboxSummary, type Goat2RailDestinationId } from "../surfaces.ts";
 import { t as webTForLocale, useWebLocale } from "../i18n/index.ts";
 import { modShortcutLabel } from "../ui-state/shortcuts.ts";
 import { SETTINGS_FLEET_PATH, SETTINGS_MEMORY_PATH, withPreservedScope } from "../settings/SettingsMode.tsx";

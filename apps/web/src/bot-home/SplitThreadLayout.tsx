@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useWebT } from "../i18n/index.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
-import { observeResize } from "@v1/ui-helpers";
+import { observeResize } from "../uiHelpersEntry.ts";
 
 const STORAGE_KEY = "goat2.botHome.splitThreadPane.width";
 const MIN = 400;

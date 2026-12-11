@@ -3,7 +3,7 @@
 // and any item opens full size in the lightbox. Generations run without a chat thread and land in the host's library.
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { MEDIA_LIBRARY_FILTERS, type MediaLibraryFilter, type MediaLibraryItem } from "@goat2/client";
-import { SidebarResizeHandle, useThreadSidebarWidth } from "@v1/surfaces";
+import { SidebarResizeHandle, useThreadSidebarWidth } from "../surfaces.ts";
 import * as P from "../paper/parts.tsx";
 import { RAIL_WIDTH, TITLEBAR_INSET_LEFT } from "../shell/TopBar.tsx";
 import { useWebT } from "../i18n/index.ts";

@@ -1,9 +1,9 @@
 // Inline browser / device-code sign-in handoff sheet used inside Settings › Account.
 import { useState, type CSSProperties } from "react";
-import { openExternalUrl } from "@v1/surfaces";
+import { openExternalUrl } from "../surfaces.ts";
 import { useWebLocale, useWebT, type WebLocale } from "../i18n/index.ts";
 import { FAINT, INK, MUTED, text } from "../providers/ui.tsx";
-import { CheckIcon, CopyIcon, ExternalLinkIcon } from "@v1/solar";
+import { CheckIcon, CopyIcon, ExternalLinkIcon } from "../solarEntry.ts";
 import {
   MONO_TEXT,
   PRIMARY_BUTTON,

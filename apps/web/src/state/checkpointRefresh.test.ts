@@ -1,0 +1,191 @@
+// @vitest-environment jsdom
+// backlog P1.md:318 (marker half): the thread's turn list (and so which turns the host marks reverted) is
+// read again when the window comes back and when the connection reopens, so a revert or Undo made on
+// another client shows without a reload; the list shown is not reset to loading for it.
+import { createElement, act } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { HostClient } from "../host/client.ts";
+import type { DiffList } from "../host/wire.ts";
+import { useCheckpointRollbackStore, useThreadCheckpoints } from "./checkpointRollback.ts";
+
+function diffList(reverted: boolean): DiffList {
+  return {
+    state: "ready",
+    scope: "turn",
+    turns: [
+      { turn: 1, runId: "run-1", status: "ready", capturedAt: "2026-12-05T00:00:00Z" },
+      { turn: 2, runId: "run-2", status: "ready", capturedAt: "2026-12-05T00:01:00Z", ...(reverted ? { reverted: true } : {}) },
+    ],
+    files: [],
+    totals: { count: 0, additions: 0, deletions: 0 },
+    hasUndo: false,
+    restoreSafety: { externalEditCount: 0, externalEditPaths: [] },
+  } as unknown as DiffList;
+}
+
+function fakeClient(lists: DiffList[]) {
+  let connection: "open" | "closed" = "open";
+  const listeners = new Set<() => void>();
+  const vcsDiff = vi.fn(async () => lists[Math.min(vcsDiff.mock.calls.length - 1, lists.length - 1)]!);
+  const client = {
+    subscribe: (cb: () => void) => { listeners.add(cb); return () => listeners.delete(cb); },
+    getSnapshot: () => ({ connection }),
+    vcsDiff,
+  } as unknown as HostClient;
+  const setConnection = (next: "open" | "closed") => { connection = next; for (const l of listeners) l(); };
+  return { client, vcsDiff, setConnection };
+}
+
+function Probe(props: { client: HostClient }) {
+  useThreadCheckpoints({ client: props.client, threadId: "thr-1", cwd: "/repo", enabled: true, completedRunCount: 2, rollbackEpoch: 0 });
+  return null;
+}
+
+const flush = () => act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+const reverted = () => useCheckpointRollbackStore.getState().checkpointsByThread["thr-1"]?.turns.find((t) => t.runId === "run-2")?.reverted === true;
+
+afterEach(() => { useCheckpointRollbackStore.getState().resetForTests(); });
+
+describe("useThreadCheckpoints refresh", () => {
+  it("reads the turn list again when the window comes back and when the connection reopens", async () => {
+    const { client, vcsDiff, setConnection } = fakeClient([diffList(false), diffList(true), diffList(false)]);
+    const root = createRoot(document.createElement("div"));
+    await act(async () => { root.render(createElement(Probe, { client })); });
+    await flush();
+    expect(vcsDiff).toHaveBeenCalledTimes(1);
+    expect(reverted()).toBe(false);
+
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    await flush();
+    expect(vcsDiff).toHaveBeenCalledTimes(2);
+    expect(reverted()).toBe(true);
+    expect(useCheckpointRollbackStore.getState().checkpointsByThread["thr-1"]?.loaded).toBe(true);
+
+    await act(async () => { setConnection("closed"); });
+    await act(async () => { setConnection("open"); });
+    await flush();
+    expect(vcsDiff).toHaveBeenCalledTimes(3);
+    expect(reverted()).toBe(false);
+    await act(async () => { root.unmount(); });
+  });
+});
+
+function answeredList(state: "unavailable" | "waiting_for_checkpoint" | "ready", extra: Partial<Record<string, unknown>> = {}): DiffList {
+  return { ...(diffList(false) as unknown as Record<string, unknown>), state, ...extra } as unknown as DiffList;
+}
+
+function Loader(props: { client: HostClient }) {
+  useThreadCheckpoints({ client: props.client, threadId: "thr-1", cwd: "/repo", enabled: true, completedRunCount: 3, rollbackEpoch: 0 });
+  return null;
+}
+
+const shown = () => useCheckpointRollbackStore.getState().checkpointsByThread["thr-1"];
+
+describe("useThreadCheckpoints answers", () => {
+  it("keeps earlier turns and shows no load error when the host answers the latest turn has no checkpoint", async () => {
+    const { client } = fakeClient([answeredList("unavailable", { runId: "run-3", message: "This turn has no checkpoint." })]);
+    const root = createRoot(document.createElement("div"));
+    await act(async () => { root.render(createElement(Loader, { client })); });
+    await flush();
+    expect(shown()?.error).toBeNull();
+    expect(shown()?.isGitRepo).toBe(true);
+    expect(shown()?.loaded).toBe(true);
+    expect(shown()?.turns.map((t) => t.runId)).toEqual(["run-1", "run-2"]);
+    await act(async () => { root.unmount(); });
+  });
+
+  it("still reports a load error when the host could not read the thread's checkpoints", async () => {
+    const { client } = fakeClient([answeredList("unavailable", { turns: [], hasUndo: undefined, restoreSafety: undefined, message: "worktree missing" })]);
+    const root = createRoot(document.createElement("div"));
+    await act(async () => { root.render(createElement(Loader, { client })); });
+    await flush();
+    expect(shown()?.error).toBe("worktree missing");
+    expect(shown()?.turns).toEqual([]);
+    await act(async () => { root.unmount(); });
+  });
+
+  it("reports a load error when the read itself fails", async () => {
+    const client = {
+      subscribe: () => () => {},
+      getSnapshot: () => ({ connection: "open" }),
+      vcsDiff: vi.fn(async () => { throw new Error("timed out"); }),
+    } as unknown as HostClient;
+    const root = createRoot(document.createElement("div"));
+    await act(async () => { root.render(createElement(Loader, { client })); });
+    await flush();
+    expect(shown()?.error).toBe("timed out");
+    await act(async () => { root.unmount(); });
+  });
+
+  it("reads again while the ended turn's checkpoint is still being sealed", async () => {
+    vi.useFakeTimers();
+    try {
+      const sealed = answeredList("ready", { turns: [...(diffList(false).turns ?? []), { turn: 3, runId: "run-3", status: "ready", capturedAt: "2026-12-05T00:02:00Z" }] });
+      const { client, vcsDiff } = fakeClient([answeredList("waiting_for_checkpoint", { runId: "run-3" }), sealed]);
+      const root = createRoot(document.createElement("div"));
+      await act(async () => { root.render(createElement(Loader, { client })); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(vcsDiff).toHaveBeenCalledTimes(1);
+      expect(shown()?.error).toBeNull();
+      await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+      expect(vcsDiff).toHaveBeenCalledTimes(2);
+      expect(shown()?.turns.map((t) => t.runId)).toEqual(["run-1", "run-2", "run-3"]);
+      await act(async () => { await vi.advanceTimersByTimeAsync(4000); });
+      expect(vcsDiff).toHaveBeenCalledTimes(2);
+      await act(async () => { root.unmount(); });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+function RunningLoader(props: { client: HostClient; running: boolean }) {
+  useThreadCheckpoints({ client: props.client, threadId: "thr-1", cwd: "/repo", enabled: true, completedRunCount: 3, rollbackEpoch: 0, running: props.running });
+  return null;
+}
+
+describe("useThreadCheckpoints seal polling", () => {
+  it("keeps polling after a failed read while the seal runs", async () => {
+    vi.useFakeTimers();
+    try {
+      const sealed = answeredList("ready", { turns: [...(diffList(false).turns ?? []), { turn: 3, runId: "run-3", status: "ready", capturedAt: "2026-12-05T00:02:00Z" }] });
+      const vcsDiff = vi.fn()
+        .mockResolvedValueOnce(answeredList("waiting_for_checkpoint", { runId: "run-3" }))
+        .mockRejectedValueOnce(new Error("timed out"))
+        .mockResolvedValue(sealed);
+      const client = { subscribe: () => () => {}, getSnapshot: () => ({ connection: "open" }), vcsDiff } as unknown as HostClient;
+      const root = createRoot(document.createElement("div"));
+      await act(async () => { root.render(createElement(RunningLoader, { client, running: false })); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+      expect(vcsDiff).toHaveBeenCalledTimes(2);
+      expect(shown()?.error).toBeNull();
+      await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+      expect(vcsDiff).toHaveBeenCalledTimes(3);
+      expect(shown()?.turns.map((t) => t.runId)).toEqual(["run-1", "run-2", "run-3"]);
+      await act(async () => { root.unmount(); });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not poll while a turn runs and reads again when it goes idle", async () => {
+    vi.useFakeTimers();
+    try {
+      const { client, vcsDiff } = fakeClient([answeredList("waiting_for_checkpoint", { runId: "run-3" }), diffList(false)]);
+      const root = createRoot(document.createElement("div"));
+      await act(async () => { root.render(createElement(RunningLoader, { client, running: true })); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(6000); });
+      expect(vcsDiff).toHaveBeenCalledTimes(1);
+      await act(async () => { root.render(createElement(RunningLoader, { client, running: false })); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(vcsDiff).toHaveBeenCalledTimes(2);
+      await act(async () => { root.render(createElement(RunningLoader, { client, running: true })); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(vcsDiff).toHaveBeenCalledTimes(2);
+      await act(async () => { root.unmount(); });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

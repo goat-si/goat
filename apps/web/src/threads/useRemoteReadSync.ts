@@ -1,7 +1,7 @@
 // Remote read marks (remoteReadSync.ts) are sent from the app shell, not the thread screen: reads queued by Mark all as
 // read keep going, and failed ones are retried, whichever mode the person switches to.
 import { useEffect, useRef } from "react";
-import { remoteReadToast } from "@v1/surfaces";
+import { remoteReadToast } from "../surfaces.ts";
 import { useClient } from "../host/HostProvider.tsx";
 import type { ThreadCard } from "../host/wire.ts";
 import type { ReadPosition } from "./readState.ts";

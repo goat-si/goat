@@ -38,7 +38,7 @@ describe("no planned shells", () => {
   });
 
   it("keeps SkillsMcpSettingsScreen free of stale Slice 2 roadmap wording", () => {
-    const screen = readFileSync(join(SRC_ROOT, "v1/seam/goat2/SkillsMcpSettingsScreen.tsx"), "utf8");
+    const screen = readFileSync(join(SRC_ROOT, "SkillsMcpSettingsScreen.tsx"), "utf8");
     expect(screen).not.toMatch(/Slice 2/i);
   });
 

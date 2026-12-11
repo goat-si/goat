@@ -1,5 +1,5 @@
 import { isKnownTurnItem } from '@goat2/contracts-rs'
-import { V1Boundary, V1ThreadTimeline } from '@v1/surfaces'
+import { V1Boundary, V1ThreadTimeline } from '../surfaces.ts'
 import { humanizeToolName, stripAgentOutputBoilerplate } from '../bot-home/workerStepPresentation.ts'
 import { webT } from '../i18n/index.ts'
 import type { LogLine, TurnItem } from '../host/wire'

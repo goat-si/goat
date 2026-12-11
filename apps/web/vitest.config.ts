@@ -1,8 +1,7 @@
 import { playwright } from "@vitest/browser-playwright";
 import react from "@vitejs/plugin-react";
-import { fileURLToPath } from "node:url";
 import { defineConfig } from "vitest/config";
-import { v1Aliases } from "./vite-plugin-v1.ts";
+import { LIFTED_OPTIMIZE_DEPS, webAlias } from "./vite-resolve.ts";
 
 // Vitest 5 applies process.env.VITEST_MAX_WORKERS after fileParallelism=false in resolveConfig(),
 // clobbering serial perf suites on CI runners that set VITEST_MAX_WORKERS=6 globally.
@@ -10,7 +9,6 @@ if (process.argv.includes("--no-file-parallelism")) {
   delete process.env.VITEST_MAX_WORKERS;
 }
 
-const ghostty = "src/v1/terminal/ghostty";
 const localChromium = process.env.GOAT2_PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH;
 const playwrightProvider = playwright(
   localChromium ? { launchOptions: { executablePath: localChromium } } : {},
@@ -30,61 +28,51 @@ const COMPILED_UNIT_TESTS = [
   "src/settings/pairPhoneOutcome.test.tsx",
   "src/threads/useSidebarCards.test.tsx",
   "src/ui-state/shellPolish.test.tsx",
-  "src/v1/components/chat/__tests__/visualizeSecurity.test.ts",
-  "src/v1/seam/assets/assetUrls.test.tsx",
-  "src/v1/seam/assets/assetUrls.remint.test.tsx",
-  "src/v1/seam/components/BranchToolbarBranchSelector.test.tsx",
-  "src/v1/seam/components/chat/ComposerVoiceModels.test.tsx",
-  "src/v1/seam/components/chat/ExpandedImageDialog.test.tsx",
-  "src/v1/seam/components/chat/SecretRequestCard.test.tsx",
-  "src/v1/seam/components/chat/detailsDocks.test.tsx",
-  "src/v1/seam/components/chat/mcpCards.test.tsx",
-  "src/v1/seam/components/sidebar/SidebarThreadUndoNotice.test.tsx",
-  "src/v1/seam/goat2/changes/DiffPanelFallback.test.tsx",
-  "src/v1/seam/goat2/changes/V1ChangesSurface.live.test.tsx",
-  "src/v1/seam/goat2/changes/liveMidTurnDiff.test.tsx",
-  "src/v1/seam/goat2/composer/V1ThreadComposer.test.tsx",
-  "src/v1/seam/goat2/composer/composerTriggers.test.ts",
-  "src/v1/seam/goat2/composer/threadContextDrag.test.tsx",
-  "src/v1/seam/goat2/details/ComputerUseAppsSection.replayRefresh.test.tsx",
-  "src/v1/seam/goat2/details/ComputerUseAppsSection.test.tsx",
-  "src/v1/seam/goat2/details/V1ThreadDetailsPopover.controls.test.tsx",
-  "src/v1/seam/goat2/device/DeviceSettingsScreen.test.tsx",
-  "src/v1/seam/goat2/forge/V1ThreadPrChip.test.tsx",
-  "src/v1/seam/goat2/forge/forgeUi.test.tsx",
-  "src/v1/seam/goat2/generalSettings.test.tsx",
-  "src/v1/seam/goat2/inbox/InboxScreen.test.tsx",
-  "src/v1/seam/goat2/navigationBridge.test.tsx",
-  "src/v1/seam/goat2/palette/branchDelete.test.tsx",
-  "src/v1/seam/goat2/preview-sessions/livePictureSource.test.tsx",
-  "src/v1/seam/goat2/rightPanel/V1ThreadRightPanelPolish.test.tsx",
-  "src/v1/seam/goat2/skillsMcpRemote.test.tsx",
-  "src/v1/seam/goat2/skillsMcpSettings.test.tsx",
-  "src/v1/seam/goat2/storageSettings.test.tsx",
-  "src/v1/seam/goat2/timeline/timelineEmbeds.test.tsx",
-  "src/v1/seam/goat2/timeline/turnDiffSummaries.test.tsx",
-  "src/v1/seam/goat2/timeline/uxClosures.test.tsx",
-  "src/v1/seam/goat2/updates/ProviderUpdatesAction.desktop.test.tsx",
-  "src/v1/seam/goat2/usage/usage.test.tsx",
-  "src/v1/seam/goat2/useComposerAttachmentUploads.transport.test.tsx",
-  "src/v1/seam/goat2/worktree/SetupRefusalCard.test.tsx",
-  "src/v1/seam/state/queries.test.tsx",
+  "src/components/chat/__tests__/visualizeSecurity.test.ts",
+  "src/assets/assetUrls.test.tsx",
+  "src/assets/assetUrls.remint.test.tsx",
+  "src/components/BranchToolbarBranchSelector.test.tsx",
+  "src/components/chat/ComposerVoiceModels.test.tsx",
+  "src/components/chat/ExpandedImageDialog.test.tsx",
+  "src/components/chat/SecretRequestCard.test.tsx",
+  "src/components/chat/detailsDocks.test.tsx",
+  "src/components/chat/mcpCards.test.tsx",
+  "src/components/sidebar/SidebarThreadUndoNotice.test.tsx",
+  "src/changes/DiffPanelFallback.test.tsx",
+  "src/changes/V1ChangesSurface.live.test.tsx",
+  "src/changes/liveMidTurnDiff.test.tsx",
+  "src/composer/V1ThreadComposer.test.tsx",
+  "src/composer/composerTriggers.test.ts",
+  "src/composer/threadContextDrag.test.tsx",
+  "src/details/ComputerUseAppsSection.replayRefresh.test.tsx",
+  "src/details/ComputerUseAppsSection.test.tsx",
+  "src/details/V1ThreadDetailsPopover.controls.test.tsx",
+  "src/device/DeviceSettingsScreen.test.tsx",
+  "src/forge/V1ThreadPrChip.test.tsx",
+  "src/forge/forgeUi.test.tsx",
+  "src/generalSettings.test.tsx",
+  "src/inbox/InboxScreen.test.tsx",
+  "src/navigationBridge.test.tsx",
+  "src/palette/branchDelete.test.tsx",
+  "src/preview-sessions/livePictureSource.test.tsx",
+  "src/rightPanel/V1ThreadRightPanelPolish.test.tsx",
+  "src/skillsMcpRemote.test.tsx",
+  "src/skillsMcpSettings.test.tsx",
+  "src/storageSettings.test.tsx",
+  "src/timeline/timelineEmbeds.test.tsx",
+  "src/timeline/turnDiffSummaries.test.tsx",
+  "src/timeline/uxClosures.test.tsx",
+  "src/updates/ProviderUpdatesAction.desktop.test.tsx",
+  "src/usage/usage.test.tsx",
+  "src/useComposerAttachmentUploads.transport.test.tsx",
+  "src/worktree/SetupRefusalCard.test.tsx",
+  "src/state/queries.test.tsx",
 ];
 
 export default defineConfig({
-  plugins: [v1Aliases(fileURLToPath(new URL(".", import.meta.url)))],
   assetsInclude: ["**/*.wasm"],
-  optimizeDeps: { include: ["@noble/hashes/legacy.js", "@noble/hashes/sha2.js", "@noble/hashes/utils.js"] },
-  resolve: {
-    alias: [
-      { find: "vite-plus/test", replacement: "vitest" },
-      // The v1 key and ABI tests reach these fixtures from the original repo root.
-      {
-        find: /^\.\.\/\.\.\/\.\.\/\.\.\/\.\.\/native\/libghostty-vt\//,
-        replacement: fileURLToPath(new URL("./src/v1/native/libghostty-vt/", import.meta.url)),
-      },
-    ],
-  },
+  optimizeDeps: { include: [...LIFTED_OPTIMIZE_DEPS, "@noble/hashes/legacy.js", "@noble/hashes/sha2.js", "@noble/hashes/utils.js"] },
+  resolve: { alias: webAlias },
   test: {
     projects: [
       {
@@ -92,7 +80,7 @@ export default defineConfig({
         test: {
           name: "unit",
           include: ["src/**/*.test.{ts,tsx}"],
-          exclude: ["src/**/*.browser.test.{ts,tsx}", "src/**/*.perf.test.ts", "src/v1/{apps,hooks}/**"],
+          exclude: ["src/**/*.browser.test.{ts,tsx}", "src/**/*.perf.test.ts"],
           environment: "node",
           // Lets TipTap's deferred editor destroy finish before a jsdom file's environment is torn down.
           setupFiles: ["./src/test/drainDeferredEditorDestroy.ts", "./src/test/preloadWebLocale.ts"],
@@ -130,7 +118,7 @@ export default defineConfig({
         plugins: [react({ compiler: true })], // as the app ships (vite.config.ts)
         test: {
           name: "browser",
-          include: [`${ghostty}/*.browser.test.ts`, "src/v1/browser/*.browser.test.ts", "src/v1/seam/**/*.browser.test.tsx", "src/shell/*.browser.test.ts", "src/bot-home/*.browser.test.tsx", "src/providers/*.browser.test.tsx", "src/artifacts/*.browser.test.ts", "src/motion/*.browser.test.tsx"],
+          include: ["src/**/*.browser.test.{ts,tsx}"],
           exclude: ["src/**/*.performance.browser.test.tsx"],
           // One localStorage per test file: parallel files otherwise share the origin's and rehydrate each other's state.
           setupFiles: ["./src/test/isolateBrowserStorage.ts"],
@@ -144,7 +132,7 @@ export default defineConfig({
         plugins: [react({ compiler: true })],
         test: {
           name: "browser-perf",
-          include: ["src/v1/seam/**/*.performance.browser.test.tsx"],
+          include: ["src/**/*.performance.browser.test.tsx"],
           fileParallelism: false,
           setupFiles: ["./src/test/isolateBrowserStorage.ts"],
           browser: { enabled: true, headless: true, provider: playwrightProvider, instances: [{ browser: "chromium" }] },
