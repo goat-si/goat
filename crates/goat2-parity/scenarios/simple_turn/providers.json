@@ -1,0 +1,26 @@
+{
+  "antigravity": {
+    "engine": {
+      "acp": {
+        "flavor": "antigravity"
+      }
+    },
+    "transcript": "transcripts/antigravity.ndjson",
+    "provenance": {
+      "source": "crates/goat2-parity/scenarios/simple_turn/transcripts/antigravity.ndjson",
+      "commit": "none",
+      "sourceSha256": "0039d0750d92945e916d2b6aae503bbb4d8245e3cf12405aaa51bd2aa922f7d9",
+      "sha256": "0039d0750d92945e916d2b6aae503bbb4d8245e3cf12405aaa51bd2aa922f7d9",
+      "authored": {
+        "date": "2026-12-12",
+        "follows": [
+          "crates/goat2-engine-acp/src/agents/antigravity.rs:416",
+          "crates/goat2-engine-acp/src/agents/antigravity_auth.rs:987",
+          "crates/goat2-engine-acp/src/agents/antigravity.rs:886",
+          "crates/goat2-engine-acp/src/engine/factory_handshake.rs:1"
+        ],
+        "reason": "No recorded antigravity session of this scenario exists (recording needs a person with the signed-in CLI). The frames follow what GOAT 2's antigravity driver sends and what the provider answers; a recorded session replaces this file."
+      }
+    }
+  }
+}

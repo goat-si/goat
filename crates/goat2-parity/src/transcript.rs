@@ -41,6 +41,12 @@ pub enum Record {
     /// thread/start), as an agent's tool call would. Demo fixtures only.
     #[serde(rename = "goat_mcp_call")]
     GoatMcpCall { name: String, arguments: Value },
+    /// ACP recordings (crate::fake_acp): GOAT may stop the agent process from here on, before
+    /// the rest of this session is replayed, and that is no mismatch. For a driver that restarts
+    /// the agent right after `session/cancel` (Antigravity and Grok `restart_after_interrupt`),
+    /// whether the agent reads the cancel before it is stopped is timing.
+    #[serde(rename = "process_may_stop")]
+    ProcessMayStop { reason: String },
     #[serde(rename = "runtime_exit")]
     RuntimeExit {
         status: ExitStatus,
@@ -159,4 +165,19 @@ pub fn outbound_count(records: &[Record]) -> usize {
         .iter()
         .filter(|r| matches!(r, Record::ExpectOutbound { .. }))
         .count()
+}
+/// The expected frames of a recording that come after a `process_may_stop` point in their
+/// session: GOAT may stop the agent before sending them.
+pub fn outbound_after_stop_points(records: &[Record]) -> usize {
+    let mut past_stop = false;
+    let mut count = 0;
+    for record in records {
+        match record {
+            Record::ProcessMayStop { .. } => past_stop = true,
+            Record::RuntimeExit { .. } => past_stop = false,
+            Record::ExpectOutbound { .. } if past_stop => count += 1,
+            _ => {}
+        }
+    }
+    count
 }

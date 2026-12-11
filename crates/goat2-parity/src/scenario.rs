@@ -731,6 +731,9 @@ pub struct LoadedScenario {
     pub dir: std::path::PathBuf,
     pub scenario: Scenario,
     pub outbound_counts: BTreeMap<String, usize>,
+    /// Per stream, how many of its expected frames come after a `process_may_stop` point: GOAT
+    /// may stop the agent before sending them (none for most streams).
+    pub outbound_may_skip: BTreeMap<String, usize>,
 }
 impl LoadedScenario {
     pub fn load(dir: &std::path::Path) -> Result<Self, String> {
@@ -786,6 +789,7 @@ impl LoadedScenario {
         }
         let root = dir.canonicalize().map_err(|e| e.to_string())?;
         let mut outbound_counts = BTreeMap::new();
+        let mut outbound_may_skip = BTreeMap::new();
         for (name, stream) in &scenario.streams {
             let path = root
                 .join(&stream.transcript)
@@ -869,6 +873,10 @@ impl LoadedScenario {
                 crate::fake_acp::sessions(&bytes).map_err(|e| format!("{name}: {e}"))?;
             }
             outbound_counts.insert(name.clone(), transcript::outbound_count(&records));
+            outbound_may_skip.insert(
+                name.clone(),
+                transcript::outbound_after_stop_points(&records),
+            );
         }
         for (name, thread) in &scenario.threads {
             if thread
@@ -1164,6 +1172,7 @@ impl LoadedScenario {
             dir: root,
             scenario,
             outbound_counts,
+            outbound_may_skip,
         })
     }
 }

@@ -54,11 +54,12 @@ pub fn compare(loaded: &LoadedScenario, observed: &ObservedTrace) -> Report {
         return report;
     }
     for (name, count) in &loaded.outbound_counts {
+        let may_skip = loaded.outbound_may_skip.get(name).copied().unwrap_or(0);
         match observed.streams.get(name) {
             Some(s)
                 if s.consumed_all
                     && s.outbound_mismatches.is_empty()
-                    && s.outbound_checked as usize == *count => {}
+                    && (*count - may_skip..=*count).contains(&(s.outbound_checked as usize)) => {}
             _ => report.mismatches.push(format!(
                 "stream {name}: missing, incomplete, or outbound mismatch"
             )),

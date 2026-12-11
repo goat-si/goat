@@ -41,6 +41,8 @@ pub enum Entry {
     Emit {
         frame: Value,
     },
+    /// GOAT may stop the agent process from here on (transcript `process_may_stop`).
+    MayStop,
 }
 
 /// The sessions of an ACP recording (runtime_exit-separated, empty ones dropped).
@@ -95,6 +97,12 @@ pub fn sessions(bytes: &[u8]) -> Result<Vec<Vec<Entry>>, String> {
                 return Err(format!(
                     "line {line}: goat_mcp_call is not replayed by the ACP agent"
                 ));
+            }
+            Record::ProcessMayStop { reason } => {
+                if reason.trim().is_empty() {
+                    return Err(format!("line {line}: process_may_stop names its reason"));
+                }
+                segments.last_mut().expect("one").push(Entry::MayStop);
             }
         }
     }
@@ -176,7 +184,7 @@ pub fn text_problem(actual: &Value, contains: &[String], excludes: &[String]) ->
         .map(|found| format!("the frame's text carries {found:?}"))
 }
 
-#[derive(Debug, Default, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Report {
     /// Entries of the session replayed so far: expected frames GOAT sent as recorded, and
@@ -201,6 +209,8 @@ pub struct Replay {
     /// GOAT sent `session/cancel` and the turn it stops has not ended yet.
     cancelled: bool,
     next_agent_id: u64,
+    /// The replay passed a `process_may_stop` point: a close after it is no mismatch.
+    may_stop: bool,
     /// GOAT's open requests by method, in arrival order.
     client_requests: BTreeMap<String, VecDeque<Value>>,
     /// The agent's open requests: id -> method.
@@ -242,6 +252,7 @@ impl Replay {
             dir: dir.to_path_buf(),
             stopped: false,
             cancelled: false,
+            may_stop: false,
             next_agent_id: 1,
             client_requests: BTreeMap::new(),
             agent_requests: BTreeMap::new(),
@@ -249,7 +260,10 @@ impl Replay {
         };
         match sessions.into_iter().nth(claim) {
             Some(entries) => {
-                replay.report.significant_total = entries.len();
+                replay.report.significant_total = entries
+                    .iter()
+                    .filter(|e| !matches!(e, Entry::MayStop))
+                    .count();
                 replay.entries = entries;
             }
             None => {
@@ -291,12 +305,21 @@ impl Replay {
     }
 
     pub fn write_report(&self) -> Result<(), String> {
+        // Past a stop point the process may be killed at any moment (no `closed` then), so every
+        // report written from there on already leaves the rest of the session out.
+        let mut report = self.report.clone();
+        if self.may_stop && !self.stopped {
+            report.significant_total -= self.entries[self.cursor..]
+                .iter()
+                .filter(|e| !matches!(e, Entry::MayStop))
+                .count();
+        }
         let tmp = self
             .dir
             .join(format!(".report-{}-{}.tmp", self.claim, std::process::id()));
         fs::write(
             &tmp,
-            serde_json::to_vec(&self.report).map_err(|e| e.to_string())?,
+            serde_json::to_vec(&report).map_err(|e| e.to_string())?,
         )
         .map_err(|e| e.to_string())?;
         fs::rename(tmp, self.dir.join(format!("report-{}.json", self.claim)))
@@ -317,6 +340,7 @@ impl Replay {
     pub fn flush(&mut self) -> Vec<Out> {
         let mut out = Vec::new();
         while !self.stopped {
+            self.pass_stop_points();
             let Some(Entry::Emit { frame }) = self.entries.get(self.cursor).cloned() else {
                 break;
             };
@@ -377,6 +401,7 @@ impl Replay {
             return Vec::new();
         };
         self.report.outbound_checked += 1;
+        self.pass_stop_points();
         let problem = match self.entries.get(self.cursor) {
             Some(Entry::Expect {
                 frame,
@@ -391,6 +416,7 @@ impl Replay {
                 }
             }
             Some(Entry::Emit { .. }) => Some(format!("GOAT sent {actual} before the agent's turn")),
+            Some(Entry::MayStop) => Some(format!("GOAT sent {actual} at a stop point")),
             None => Some(format!("GOAT sent {actual} after the recording ended")),
         };
         if let Some(problem) = problem {
@@ -440,8 +466,27 @@ impl Replay {
         Some(frame)
     }
 
-    /// GOAT closed the agent's input: a session cut short is a mismatch.
+    /// Moves the cursor past `process_may_stop` points, remembering one was passed.
+    fn pass_stop_points(&mut self) {
+        while matches!(self.entries.get(self.cursor), Some(Entry::MayStop)) {
+            self.may_stop = true;
+            self.cursor += 1;
+        }
+    }
+
+    /// GOAT closed the agent's input: a session cut short is a mismatch, unless the replay
+    /// passed a `process_may_stop` point (the rest of the session then never happened).
     pub fn closed(&mut self) {
+        self.pass_stop_points();
+        if !self.stopped && self.may_stop && self.cursor < self.entries.len() {
+            let left = self.entries[self.cursor..]
+                .iter()
+                .filter(|e| !matches!(e, Entry::MayStop))
+                .count();
+            self.report.significant_total -= left;
+            self.cursor = self.entries.len();
+            return;
+        }
         if !self.stopped && self.cursor < self.entries.len() {
             self.fail("GOAT closed the agent before the recording ended".into());
         }

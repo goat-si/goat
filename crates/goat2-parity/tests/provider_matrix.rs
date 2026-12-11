@@ -10,13 +10,15 @@ use goat2_parity::{
 };
 use std::path::PathBuf;
 
-/// Completion, ordered queued input, stop, a steer that misses its turn, and a queued input
-/// cancelled or edited while a turn runs: the lifecycle every provider driver supports.
+/// Completion, ordered queued input, stop, a host that stops under a running turn, and a queued
+/// input cancelled or edited while a turn runs: the lifecycle every provider driver supports
+/// (the steer scenarios are left out: a provider that cannot steer takes a steer as a queued
+/// input, so the host-level trace differs by provider capability).
 const SCENARIOS: &[&str] = &[
     "simple_turn",
     "followup_queued_in_order",
     "interrupt_ack_then_terminal",
-    "steer_missed_becomes_followup",
+    "restart_active_run_settles",
     "queue_cancel_while_active",
     "queue_edit_then_start",
 ];
