@@ -43,6 +43,28 @@ pub(super) fn blocked() -> Value {
     }})
 }
 
+/// clearStorage on a page whose origin is an identity-provider sign-in or payment host (or a parent
+/// domain of one), or None. The desktop and the headless browser check the live origin again.
+pub(super) fn protected_storage_refusal(
+    request: &ScreenTabRequest,
+    tab_url: Option<&str>,
+) -> Option<Value> {
+    if !matches!(request, ScreenTabRequest::ClearStorage { .. }) {
+        return None;
+    }
+    tab_url
+        .is_some_and(crate::direct_cdp::ops_extra::protected_storage_origin)
+        .then(|| {
+            json!({"error":{
+                "code":"blocked_host",
+                "message":"clearStorage never clears identity-provider sign-in or payment origins: their cookies keep the person signed in; nothing was sent.",
+                "nextStep":"Clear storage only on the app's own origin. To test a signed-out state, open the app in a fresh profile with screen.openTab({ url, incognito: true }).",
+                "effectStarted":false,
+                "nothingSent":true
+            }})
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

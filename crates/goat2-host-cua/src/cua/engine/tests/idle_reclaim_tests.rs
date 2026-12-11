@@ -155,6 +155,82 @@ async fn idle_reclaim_keeps_driver_while_viewer_is_subscribed() {
     );
 }
 
+
+/// A run that ends with an app approval prompt still open never retries it, and nothing tells the
+/// engine the run ended: the idle loop itself drops prompts whose thread has no active run, so
+/// the driver is still reclaimed.
+#[cfg(unix)]
+#[tokio::test]
+async fn idle_reclaim_drops_approval_prompts_left_by_ended_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("calls.jsonl");
+    let script = fake_mcp_driver_script(super::super::pin::DRIVER_VERSION, None, &log, "");
+    let executable = write_fake_mcp_executable(dir.path(), "idle-approval-driver", &script);
+    let launch = DriverLaunch {
+        executable,
+        state_dir: dir.path().join("cua"),
+        helper: None,
+    };
+    let desk = Arc::new(Desk::default());
+    let engine = CuaAppEngine::new(Some(launch), None, desk.clone());
+    engine
+        .call(startup_ctx(), AppMethod::ListApps, json!({}))
+        .await
+        .unwrap();
+    let ended = startup_ctx().thread;
+    let running = ThreadId::new("thread-still-running");
+    {
+        let mut inner = engine.inner.lock().await;
+        inner
+            .pending_approvals
+            .insert((ended.clone(), "com.example.editor".into()));
+        inner
+            .pending_approvals
+            .insert((running.clone(), "com.example.other".into()));
+        engine
+            .pending_approval_count
+            .store(2, std::sync::atomic::Ordering::Release);
+    }
+    engine.live_frames_signal.bump();
+    tokio::time::pause();
+    tokio::task::yield_now().await;
+    tokio::time::advance(Duration::from_secs(200)).await;
+    tokio::task::yield_now().await;
+    assert!(
+        engine.inner.lock().await.driver.is_some(),
+        "an open approval prompt of a running thread keeps the driver"
+    );
+    desk.stopped.lock().unwrap().insert(ended.as_str().to_owned());
+    tokio::time::advance(Duration::from_secs(31)).await;
+    tokio::task::yield_now().await;
+    {
+        let inner = engine.inner.lock().await;
+        assert!(
+            !inner.pending_approvals.iter().any(|(t, _)| t == &ended),
+            "the ended run's prompt is dropped"
+        );
+        assert_eq!(inner.pending_approvals.len(), 1, "a running thread keeps its prompt");
+        assert!(inner.driver.is_some(), "the running thread's prompt still holds the driver");
+    }
+    assert_eq!(
+        engine
+            .pending_approval_count
+            .load(std::sync::atomic::Ordering::Acquire),
+        1
+    );
+    desk.stopped.lock().unwrap().insert(running.as_str().to_owned());
+    tokio::time::advance(Duration::from_secs(31)).await;
+    tokio::task::yield_now().await;
+    tokio::time::advance(Duration::from_secs(91)).await;
+    tokio::time::resume();
+    engine.idle_reclaim.wait_stop_completed().await;
+    assert!(
+        engine.inner.lock().await.driver.is_none(),
+        "reclaim resumes once no live approval prompt is open"
+    );
+    assert!(engine.inner.lock().await.pending_approvals.is_empty());
+}
+
 #[cfg(unix)]
 struct IdleHungCapture {
     stops: std::sync::atomic::AtomicUsize,

@@ -619,13 +619,15 @@ describe("Checkpoint Rollback guards (ordinal, tail window, non-git, unresolved,
   });
 
   it("delays pending controls and never guesses a turn after a slow failure", async () => {
+    const world = demoWorld();
+    const card = makeCard("t-slow-checkpoint");
+    const lines = threeTurnLines(card.id);
+    world.threads[card.id] = { card, lines };
+    const client = new HostClient(new FakeHost(world, { connect: "open" }), { outbox: memoryStorage(), cache: null, demo: null });
+    // Checkpoints load only for a thread whose card this client has: the delay below counts from its arrival.
+    await vi.waitFor(() => expect(client.getSnapshot().state.cards[card.id]).toBeDefined());
     vi.useFakeTimers();
     try {
-      const world = demoWorld();
-      const card = makeCard("t-slow-checkpoint");
-      const lines = threeTurnLines(card.id);
-      world.threads[card.id] = { card, lines };
-      const client = new HostClient(new FakeHost(world, { connect: "open" }), { outbox: memoryStorage(), cache: null, demo: null });
       const real = client.vcsDiff.bind(client);
       let rejectRead!: (error: Error) => void;
       vi.spyOn(client, "vcsDiff").mockImplementation((input) => input.runId === undefined

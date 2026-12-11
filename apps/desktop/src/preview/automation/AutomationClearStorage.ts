@@ -1,6 +1,7 @@
 import type { AgentTabRef, AutomationReceipt } from "./AutomationPort.ts";
 import { refusal } from "./AutomationPort.ts";
 import type { InspectContext } from "./AutomationInspectActions.ts";
+import { isUntouchableHost } from "./AutomationRoutes.ts";
 
 export const STORAGE_KINDS = ["cookies", "local_storage", "session_storage", "indexed_db", "cache_storage", "service_workers"] as const;
 export type StorageKind = typeof STORAGE_KINDS[number];
@@ -24,6 +25,9 @@ export function createClearStorageAction(ctx: InspectContext) {
       if (url.protocol !== "http:" && url.protocol !== "https:") throw new Error("scheme");
       origin = url.origin;
     } catch { return { receipt: refusal("params_not_allowed", "Storage can only be cleared on an HTTP or HTTPS page.") }; }
+    // Storage.clearDataForOrigin on an identity-provider or payment origin (or a parent domain of one) would sign the
+    // person out there; routes leave the same hosts alone. The blocklist fails closed when it cannot load.
+    if (await isUntouchableHost(origin)) return { receipt: refusal("blocked_host", "Storage is never cleared on identity-provider sign-in or payment origins.") };
     const session = await ctx.tabs.cdp(ref.tabId);
     if (session === "devtools_open") return { receipt: refusal("devtools_open", "DevTools holds this tab's debugger.") };
     if (session === null || session === "unavailable") return { receipt: refusal("unavailable", "The tab's debugger is unavailable.") };

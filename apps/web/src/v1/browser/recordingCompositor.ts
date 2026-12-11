@@ -152,6 +152,7 @@ const HUMAN_ARROW: readonly (readonly [number, number])[] = [
 
 class RecordingDecorations {
   /** Where the person's pointer is: video pixels (pointer-move) or guest CSS pixels (v1 presses). */
+  private readonly options: RecordingDecorationOptions;
   private human: {
     space: "video" | "css";
     x: number;
@@ -163,7 +164,9 @@ class RecordingDecorations {
   private agent: { cursor: RecordingAgentCursor; actingAt: number | null } | null = null;
   isPrivate = false;
 
-  constructor(private readonly options: RecordingDecorationOptions) {}
+  constructor(options: RecordingDecorationOptions) {
+    this.options = options;
+  }
 
   apply(input: RecordingCompositorInput, now: number) {
     if (input.type === "private") {

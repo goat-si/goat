@@ -290,12 +290,9 @@ impl Actor {
         batch: &[QueuedInput],
     ) -> crate::screen::ScreenBindingHints {
         let mut binding_hints = crate::screen::ScreenBindingHints::default();
+        let context_gate = super::ContextRecordGate::of(&self.host, &self.id);
         for q in batch {
-            if crate::bot::capabilities::effective_thread_capabilities(&self.host, &self.id)
-                .context_awareness
-                && is_trusted_context_input(q)
-                && !q.context_records.is_empty()
-            {
+            if context_gate.delivers(q) && !q.context_records.is_empty() {
                 binding_hints.merge(crate::screen::ScreenBindingHints::from_context_records(
                     &q.context_records,
                 ));

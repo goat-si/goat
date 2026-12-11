@@ -30,11 +30,14 @@ if (typeof window !== "undefined" && typeof window.matchMedia !== "function") {
 }
 
 class ScriptedTransport implements Transport {
+  private readonly handler: (frame: ClientFrame, emit: (frame: HostFrame) => void) => void;
   state: ConnectionState = "closed";
   sent: ClientFrame[] = [];
   private frameCbs = new Set<(frame: HostFrame) => void>();
   private stateCbs = new Set<(state: ConnectionState) => void>();
-  constructor(private readonly handler: (frame: ClientFrame, emit: (frame: HostFrame) => void) => void) {}
+  constructor(handler: (frame: ClientFrame, emit: (frame: HostFrame) => void) => void) {
+    this.handler = handler;
+  }
   send(frame: ClientFrame) { this.sent.push(frame); this.handler(frame, (reply) => this.emit(reply)); }
   onFrame(cb: (frame: HostFrame) => void) { this.frameCbs.add(cb); return () => { this.frameCbs.delete(cb); }; }
   onState(cb: (state: ConnectionState) => void) { this.stateCbs.add(cb); return () => { this.stateCbs.delete(cb); }; }

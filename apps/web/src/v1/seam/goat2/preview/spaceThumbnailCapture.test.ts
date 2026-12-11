@@ -15,7 +15,7 @@ it("blurs native pixels and encodes the JPEG once without a base64 round trip", 
   const context = { putImageData, drawImage, filter: "" };
   const canvases: { width: number; height: number }[] = [];
   vi.stubGlobal("document", { querySelector: () => webview, createElement: () => { const canvas = { width: 0, height: 0, getContext: () => context, toDataURL }; canvases.push(canvas); return canvas; } });
-  vi.stubGlobal("ImageData", class { constructor(public data: Uint8ClampedArray, public width: number, public height: number) {} });
+  vi.stubGlobal("ImageData", class { public data: Uint8ClampedArray; public width: number; public height: number; constructor(data: Uint8ClampedArray, width: number, height: number) { this.data = data; this.width = width; this.height = height; } });
   const btoa = vi.fn(() => "encoded");
   const atob = vi.fn(() => "decoded");
   vi.stubGlobal("btoa", btoa);

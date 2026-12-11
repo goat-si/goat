@@ -22,6 +22,8 @@ function withoutAdaptation(source: string): string {
     return s.replace(from, to);
   };
   let s = cut(source, "  useLayoutEffect,\n  useMemo,\n", "  useLayoutEffect,\n");
+  // Stage 3 PR-3 (2026-12-11): verbatimModuleSyntax, so the type-only import says so.
+  s = cut(s, 'import type { ExpandedImagePreview } from "./ExpandedImagePreview";\n', 'import { ExpandedImagePreview } from "./ExpandedImagePreview";\n');
   // Part 5 (2026-12-10): the changed-files card of a run that ended before any assistant text, under its end row.
   s = cut(s, 'import { RunEndChangedFilesRow } from "../../seam/components/chat/RunEndChangedFilesRow";\n', "");
   s = cut(s, '      {row.kind === "event" || row.kind === "work" ? <RunEndChangedFilesRow row={row} /> : null}\n', "");

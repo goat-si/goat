@@ -174,6 +174,8 @@ pub struct PeerRpcClient {
     pub supports_session_caps: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_REMOTE_DISPATCH_BOT_WORK_KIND].
     pub supports_bot_work_kind: bool,
+    /// Peer advertises [goat2_host_peer::peer::MESH_CAP_REMOTE_DISPATCH_PERSONAL_ORIGIN].
+    pub supports_personal_origin: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_REMOTE_DISPATCH_BRAIN_FENCE].
     pub supports_brain_fence: bool,
     /// What an agent-origin write on this stream carries of the Pool's brain ([BrainStamp]).

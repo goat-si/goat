@@ -3,10 +3,6 @@
   "private": true,
   "type": "module",
   "exports": {
-    "./composer-model-mentions": {
-      "types": "./src/composerModelMentions.ts",
-      "default": "./src/composerModelMentions.ts"
-    },
     "./locales": {
       "types": "./src/locales.ts",
       "default": "./src/locales.ts"
@@ -178,10 +174,6 @@
     "./scheduledTasks": {
       "types": "./src/scheduledTasks/index.ts",
       "default": "./src/scheduledTasks/index.ts"
-    },
-    "./scheduled-task-worktree": {
-      "types": "./src/scheduledTaskWorktree.ts",
-      "default": "./src/scheduledTaskWorktree.ts"
     },
     "./connection": {
       "types": "./src/connection/index.ts",
@@ -659,10 +651,6 @@
       "types": "./src/threadReference.ts",
       "default": "./src/threadReference.ts"
     },
-    "./remote-reports": {
-      "types": "./src/remoteReports.ts",
-      "default": "./src/remoteReports.ts"
-    },
     "./thread-link-paste": {
       "types": "./src/threadLinkPaste.ts",
       "default": "./src/threadLinkPaste.ts"
@@ -682,10 +670,6 @@
     "./device/frame": {
       "types": "./src/device/frame.ts",
       "default": "./src/device/frame.ts"
-    },
-    "./device/phone-viewer": {
-      "types": "./src/device/phoneViewer.ts",
-      "default": "./src/device/phoneViewer.ts"
     },
     "./device/phone-interaction": {
       "types": "./src/device/phoneInteraction.ts",
@@ -727,10 +711,6 @@
       "types": "./src/sourceControlClients.ts",
       "default": "./src/sourceControlClients.ts"
     },
-    "./review-guide-tour": {
-      "types": "./src/reviewGuideTour.ts",
-      "default": "./src/reviewGuideTour.ts"
-    },
     "./state/query-persistence": {
       "types": "./src/state/queryPersistence.ts",
       "default": "./src/state/queryPersistence.ts"
@@ -742,14 +722,6 @@
     "./memory-device-flow": {
       "types": "./src/memoryDeviceFlow.ts",
       "default": "./src/memoryDeviceFlow.ts"
-    },
-    "./pull-request-checks": {
-      "types": "./src/pullRequestChecks.ts",
-      "default": "./src/pullRequestChecks.ts"
-    },
-    "./pull-request-editing": {
-      "types": "./src/pullRequestEditing.ts",
-      "default": "./src/pullRequestEditing.ts"
     },
     "./pull-request-reactions": {
       "types": "./src/pullRequestReactions.ts",

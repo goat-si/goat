@@ -13,6 +13,9 @@ const { Children } = vi.hoisted(() => ({
   Children: ({ children }: { children?: ReactNode }) => <>{children}</>,
 }));
 const accessibility = vi.hoisted(() => ({ listener: null as ((enabled: boolean) => void) | null }));
+// The bot memory reset (#5215) calls the host through the live transport session, whose module graph loads Expo's
+// native runtime; this screen test stubs that boundary.
+vi.mock("../../lib/goat2SessionActions", () => ({ confirmResetMobileBotMemory: vi.fn() }));
 
 vi.mock("../../persistence/namespaced-secure-store", () => ({ secureStore: { getItem: async () => null, setItem: async () => {}, removeItem: async () => {} } }));
 vi.mock("react-native-safe-area-context", () => ({

@@ -12,6 +12,10 @@ import { startI18n } from "../../i18n/runtime";
 
 export { DEFAULT_LOCALE };
 
+// The browser bundle has no Node `process`; under Node (Vitest) it is the real one. Typed here so this file does not
+// need Node's global types (tsconfig types: vite/client only).
+declare const process: { readonly versions?: { readonly node?: string } } | undefined;
+
 let started = false;
 function ensureStarted() {
   if (started) return;

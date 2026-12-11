@@ -133,6 +133,7 @@ import IconPlus from "@tabler/icons-react-native/IconPlus";
 import IconPower from "@tabler/icons-react-native/IconPower";
 import IconQrcode from "@tabler/icons-react-native/IconQrcode";
 import IconRefresh from "@tabler/icons-react-native/IconRefresh";
+import IconRotate from "@tabler/icons-react-native/IconRotate";
 import IconRepeat from "@tabler/icons-react-native/IconRepeat";
 import IconSearch from "@tabler/icons-react-native/IconSearch";
 import IconShare from "@tabler/icons-react-native/IconShare";
@@ -187,6 +188,7 @@ const ANDROID_ICON_BY_SF_SYMBOL = {
   "arrow.up.arrow.down": IconArrowsSort,
   "arrow.clockwise": IconRefresh,
   "arrow.clockwise.circle": IconRefresh,
+  "arrow.counterclockwise": IconRotate,
   "arrow.down": IconArrowDown,
   "arrow.down.circle": IconArrowDownCircle,
   "arrow.right.circle": IconArrowRightCircle,

@@ -2,7 +2,6 @@
   "//": "Hand-maintained: modules of the in-place workspace packages (packages/v1/<pkg>) that the web answers from the seam, for every import of them, relative ones from inside the package included (apps/web/vite-plugin-v1.ts, apps/web/scripts/tsc-v1.mjs). node apps/web/scripts/check-v1-graph.mjs checks both sides exist.",
   "packages/v1/client-runtime/src/connection/presentation.ts": "apps/web/src/v1/seam/packages/client-runtime/src/connection/presentation.ts",
   "packages/v1/client-runtime/src/device/frame.ts": "apps/web/src/v1/seam/packages/client-runtime/src/device/frame.ts",
-  "packages/v1/client-runtime/src/device/phoneViewer.ts": "apps/web/src/v1/seam/packages/client-runtime/src/device/phoneViewer.ts",
   "packages/v1/client-runtime/src/device/stream.ts": "apps/web/src/v1/seam/packages/client-runtime/src/device/stream.ts",
   "packages/v1/client-runtime/src/environment/index.ts": "apps/web/src/v1/seam/packages/client-runtime/src/environment/index.ts",
   "packages/v1/client-runtime/src/goatBot/index.ts": "apps/web/src/v1/seam/packages/client-runtime/src/goatBot/index.ts",

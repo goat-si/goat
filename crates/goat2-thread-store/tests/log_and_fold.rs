@@ -150,6 +150,20 @@ fn every_event_type_is_written_and_reencodes_byte_for_byte() {
         "strategy": "full_thread_summary"}))
     .unwrap();
     store.append(&p, vec![switched]).unwrap();
+    // /clear (and a bot session reset) drops the native session, goal and handoff but keeps
+    // the transcript: written at its own line version so older readers fence on it.
+    let cleared = store
+        .append(
+            &p,
+            vec![LogEvent::SessionCleared(SessionCleared {
+                reason: SessionClearReason::UserClear,
+                cleared_by: Some(Actor::User),
+            })],
+        )
+        .unwrap();
+    assert_eq!(cleared.card.goal, None);
+    assert_eq!(cleared.card.engine_ref, None);
+    assert_eq!(cleared.card.has_delivered_conversation, Some(false));
     let text = log_text(dir.path(), "p");
     let mut tags = std::collections::BTreeSet::new();
     for raw in text.lines().skip(1) {

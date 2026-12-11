@@ -141,6 +141,57 @@ pub fn effective_thread_capabilities(host: &Host, thread_id: &ThreadId) -> BotSe
     thread_capabilities(host, thread_id).0
 }
 
+/// Whether a person's own composer context records (`@mention` pills) may reach `thread_id`
+/// although its context awareness is off, because the ONLY reason it is off is that another of
+/// the owner's linked machines launched this very thread from one of the person's own
+/// unrestricted threads.
+///
+/// Invariant: a remote launch always records a `NO_PERSONAL_CAPABILITIES` creation ceiling
+/// ([spawn_ceiling] overwrites any request, and a remote launch names no parent, side chat or
+/// bot), so that ceiling and the launch edge say nothing about the launcher. What the launcher
+/// was comes from the launch's origin binding: the launching peer must have vouched
+/// `personalOrigin` (a top-level person's thread with every personal capability and no requested
+/// restriction: `requires_remote_session_capabilities` false on the sender). A launch by a bot,
+/// worker, launched thread or outside MCP client, a request below personal capabilities, an
+/// older peer, or a binding written before the flag existed never qualifies. The live walk then
+/// skips exactly that launch edge and its ceiling on the thread itself and keeps every other
+/// check: Slack prefixes and unlinked Slack senders, the bot's trust origin and capabilities,
+/// missing cards, every other ancestor and every other ceiling (a worker or side chat under a
+/// remote-launched thread keeps its inherited ceiling and still refuses). The agent-facing
+/// capabilities ([effective_thread_capabilities]: memory, history, skills, vaults, context
+/// awareness) are unchanged; callers pair this with a person-composed input check.
+pub(crate) fn remote_launch_is_the_only_context_boundary(
+    host: &Host,
+    thread_id: &ThreadId,
+) -> bool {
+    let Some(card) = host.inner.store.card(thread_id) else {
+        return false;
+    };
+    if card
+        .launched_by
+        .as_ref()
+        .is_none_or(|launch| launch.environment_id.is_none())
+    {
+        return false;
+    }
+    let personal_origin = host
+        .inner
+        .mesh
+        .remote_dispatch()
+        .state
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .persisted
+        .origin_bindings
+        .get(thread_id.as_str())
+        .is_some_and(|binding| binding.personal_origin);
+    if !personal_origin {
+        return false;
+    }
+    let (caps, external_boundary) = walk_capabilities(host, thread_id, true);
+    caps.context_awareness && !external_boundary
+}
+
 /// Returns true ONLY when `thread_id` is a local non-Slack worker whose direct parent exists
 /// locally (also non-Slack) and whose live capability walk proves `history && !external_boundary`.
 pub fn local_owner_worker_history_allowed(host: &Host, thread_id: &ThreadId) -> bool {
@@ -304,6 +355,17 @@ pub(crate) fn spawn_ceiling(
 
 /// Return effective capabilities and whether the lineage crosses an external trust boundary.
 fn thread_capabilities(host: &Host, thread_id: &ThreadId) -> (BotSessionCapabilities, bool) {
+    walk_capabilities(host, thread_id, false)
+}
+
+/// [thread_capabilities]; with `through_own_remote_launch`, the remote launch of `thread_id`
+/// itself (its launch edge and the creation ceiling that launch forced) is not a boundary
+/// ([remote_launch_is_the_only_context_boundary]).
+fn walk_capabilities(
+    host: &Host,
+    thread_id: &ThreadId,
+    through_own_remote_launch: bool,
+) -> (BotSessionCapabilities, bool) {
     let mut caps = BotSessionCapabilities::PERSONAL_CAPABILITIES;
     let mut pending = vec![thread_id.clone()];
     let mut visited = std::collections::HashSet::new();
@@ -325,7 +387,15 @@ fn thread_capabilities(host: &Host, thread_id: &ThreadId) -> (BotSessionCapabili
         else {
             return (BotSessionCapabilities::NO_PERSONAL_CAPABILITIES, true);
         };
-        if let Some(ceiling) = created.capability_ceiling {
+        let own_remote_launch = through_own_remote_launch
+            && &id == thread_id
+            && card
+                .launched_by
+                .as_ref()
+                .is_some_and(|launch| launch.environment_id.is_some());
+        if let Some(ceiling) = created.capability_ceiling
+            && !own_remote_launch
+        {
             caps = caps.intersect(ceiling);
         }
         if id.as_str().starts_with("thr_slack_unlinked_") {
@@ -372,9 +442,12 @@ fn thread_capabilities(host: &Host, thread_id: &ThreadId) -> (BotSessionCapabili
         }
         if let Some(launched) = card.launched_by {
             if launched.environment_id.is_some() {
-                return (BotSessionCapabilities::NO_PERSONAL_CAPABILITIES, true);
+                if !own_remote_launch {
+                    return (BotSessionCapabilities::NO_PERSONAL_CAPABILITIES, true);
+                }
+            } else {
+                pending.push(ThreadId::new(launched.thread_id.as_str()));
             }
-            pending.push(ThreadId::new(launched.thread_id.as_str()));
         }
         if let Some(side) = card.side_chat_of {
             pending.push(side);

@@ -269,9 +269,13 @@ struct HelperSafetyTests {
       "com.apple.wallet",
       "com.bitwarden.desktop",
       "com.dashlane.dashlanephonefinal",
+      "com.keepersecurity.passwordmanager",
       "com.lastpass.lastpass",
       "com.nordsec.nordpass",
       "com.trycua.driver",
+      "com.yubico.authenticator",
+      "com.yubico.yubioath",
+      "in.sinew.enpass-desktop",
       "me.proton.pass.catalyst",
       "me.proton.pass.electron",
       "microsoft.sechealthui",
@@ -290,8 +294,20 @@ struct HelperSafetyTests {
       "si.goat.goat2.nightly.computer-use",
     ]
     check(
-      "defaultExcludedBundleIds matches 3-way manifest/private_mode/helper SSOT (45 entries)",
+      "defaultExcludedBundleIds matches 3-way manifest/private_mode/helper SSOT (49 entries)",
       DisplayMaskPolicy.defaultExcludedBundleIds == expectedSyncedExcluded)
+    for vault in [
+      "com.keepersecurity.passwordmanager",
+      "in.sinew.Enpass-Desktop",
+      "com.yubico.authenticator",
+      "com.yubico.yubioath",
+      "com.1password.1password8",
+      "com.bitwarden.desktop.helper",
+      "org.keepassxc.keepassxc.proxy",
+    ] {
+      check("vault app \(vault) is blocked by id or vendor prefix", HelperSafety.isBlockedApp(bundleId: vault))
+    }
+    check("prefix block leaves ordinary apps alone", !HelperSafety.isBlockedApp(bundleId: "com.apple.Notes"))
     let privateSignal = HelperSafety.safetySignal(type: "privateMode", active: true, redactRects: [clipped])
     check("redact rectangles included only when present", (privateSignal["redactRects"] as? [[String: Int]]) == [clipped.toDictionary()] && signal["redactRects"] == nil)
 

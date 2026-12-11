@@ -526,6 +526,9 @@ async fn call_impl(
     {
         return (refusal, false);
     }
+    if let Some(refusal) = blocked_host::protected_storage_refusal(&request, tab_url.as_deref()) {
+        return (refusal, false);
+    }
 
     let minted_id = target
         .as_ref()

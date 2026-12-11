@@ -16,6 +16,21 @@ const STORAGE_KINDS: [&str; 6] = [
 ];
 const CLEAR_SESSION: &str = include_str!("js/clear_session_storage.js");
 
+/// Whether storage on this page's origin stays untouched: an identity-provider sign-in or payment
+/// host, or a parent domain of one (the rule set routes use). Clearing it would sign the person out.
+pub(crate) fn protected_storage_origin(url: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(url) else {
+        return false;
+    };
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return false;
+    }
+    parsed.host_str().is_some_and(|host| {
+        goat2_host_secrets::blocked_hosts::evaluate_passkey_rp_id(host.trim_end_matches('.'))
+            .is_blocked()
+    })
+}
+
 fn parse_storage_kinds(raw: Option<&Value>) -> Option<Vec<&str>> {
     let Some(raw) = raw else {
         return Some(STORAGE_KINDS.to_vec());
@@ -53,6 +68,9 @@ async fn clear_storage(handle: &TabHandle, request: &Map<String, Value>) -> Valu
     };
     if !matches!(parsed.scheme(), "http" | "https") || parsed.host().is_none() {
         return refused("params_not_allowed");
+    }
+    if protected_storage_origin(&url) {
+        return refused("blocked_host");
     }
     let origin = parsed.origin().ascii_serialization();
     if Instant::now() >= handle.deadline {

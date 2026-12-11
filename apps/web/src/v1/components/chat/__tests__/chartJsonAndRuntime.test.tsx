@@ -6,7 +6,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { EnvironmentId } from "@goat/contracts";
 import { GOAT_VIZ_BOOTSTRAP_HTML, GOAT_VIZ_CSP } from "@goat/shared/htmlRender";
-import { GOAT_VIZ_CHART_RUNTIME_JS } from "@goat/shared/vizChartRuntime";
+import { GOAT_VIZ_CHART_RUNTIME_JS } from "@goat2/client/viz-chart-runtime";
 import ChatMarkdown from "../../ChatMarkdown.tsx";
 import { ChartJsonCard } from "../ChartJsonCard.tsx";
 import { LiveVisualFrame } from "../LiveVisualFrame.tsx";

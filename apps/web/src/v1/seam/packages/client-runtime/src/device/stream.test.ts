@@ -32,7 +32,11 @@ describe("iOS WebCodecs latency, transient recovery, and backpressure", () => {
     vi.useFakeTimers();
     const decoders: FakeDecoder[] = [];
     class FakeChunk {
-      constructor(public init: { type: string; timestamp: number; data: Uint8Array }) {}
+      public init: { type: string; timestamp: number; data: Uint8Array };
+
+      constructor(init: { type: string; timestamp: number; data: Uint8Array }) {
+        this.init = init;
+      }
     }
     class FakeDecoder {
       static isConfigSupported = vi.fn(async () => ({ supported: true }));
@@ -77,7 +81,7 @@ describe("iOS WebCodecs latency, transient recovery, and backpressure", () => {
   it.each([121, 0])("does not replay an overflowed GOP (chunk count %s)", async (count) => {
     vi.useFakeTimers();
     const decoders: FakeDecoder[] = [];
-    class FakeChunk { constructor(public init: unknown) {} }
+    class FakeChunk { public init: unknown; constructor(init: unknown) { this.init = init; } }
     class FakeDecoder {
       static isConfigSupported = vi.fn(async () => ({ supported: true }));
       state = "unconfigured";
@@ -125,7 +129,7 @@ describe("iOS WebCodecs latency, transient recovery, and backpressure", () => {
     vi.stubGlobal("cancelAnimationFrame", cancel);
     const decoders: FakeDecoder[] = [];
     const closed = vi.fn();
-    class FakeChunk { constructor(public init: unknown) {} }
+    class FakeChunk { public init: unknown; constructor(init: unknown) { this.init = init; } }
     class FakeDecoder {
       static isConfigSupported = vi.fn(async () => ({ supported: true }));
       state = "unconfigured"; decodeQueueSize = 0;
@@ -166,7 +170,7 @@ describe("iOS WebCodecs latency, transient recovery, and backpressure", () => {
   it("falls back to normal reconnect if replay decoding throws", async () => {
     vi.useFakeTimers();
     const decoders: FakeDecoder[] = [];
-    class FakeChunk { constructor(public init: unknown) {} }
+    class FakeChunk { public init: unknown; constructor(init: unknown) { this.init = init; } }
     class FakeDecoder {
       static isConfigSupported = vi.fn(async () => ({ supported: true }));
       state = "unconfigured"; decodeQueueSize = 0;
@@ -204,7 +208,11 @@ describe("iOS WebCodecs latency, transient recovery, and backpressure", () => {
     let probeCalls = 0;
 
     class FakeChunk {
-      constructor(public readonly init: { type: string; timestamp: number; data: Uint8Array }) {}
+      public readonly init: { type: string; timestamp: number; data: Uint8Array };
+
+      constructor(init: { type: string; timestamp: number; data: Uint8Array }) {
+        this.init = init;
+      }
     }
     class FakeDecoder {
       static isConfigSupported = vi.fn(async () => {
@@ -280,7 +288,11 @@ describe("iOS WebCodecs latency, transient recovery, and backpressure", () => {
     let probeCall = 0;
 
     class FakeChunk {
-      constructor(public readonly init: { type: string; timestamp: number; data: Uint8Array }) {}
+      public readonly init: { type: string; timestamp: number; data: Uint8Array };
+
+      constructor(init: { type: string; timestamp: number; data: Uint8Array }) {
+        this.init = init;
+      }
     }
     class FakeDecoder {
       static isConfigSupported = vi.fn(async () => {
@@ -368,7 +380,7 @@ describe("iOS WebCodecs latency, transient recovery, and backpressure", () => {
       addEventListener: (_n: string, cb: () => void) => listeners.add(cb),
       removeEventListener: (_n: string, cb: () => void) => listeners.delete(cb),
     });
-    class FakeChunk { constructor(public init: unknown) {} }
+    class FakeChunk { public init: unknown; constructor(init: unknown) { this.init = init; } }
     class FakeDecoder {
       static isConfigSupported = vi.fn(async () => ({ supported: true }));
       state = "unconfigured"; decodeQueueSize = 0;
@@ -418,7 +430,7 @@ describe("iOS WebCodecs latency, transient recovery, and backpressure", () => {
 
   it("does not let a delayed old AVCC reader finally clear a replacement feed read watchdog", async () => {
     vi.useFakeTimers();
-    class FakeChunk { constructor(public init: unknown) {} }
+    class FakeChunk { public init: unknown; constructor(init: unknown) { this.init = init; } }
     class FakeDecoder {
       static isConfigSupported = vi.fn(async () => ({ supported: true }));
       state = "unconfigured"; decodeQueueSize = 0;
@@ -501,7 +513,11 @@ describe("iOS WebCodecs latency, transient recovery, and backpressure", () => {
     const sockets: FakeWs[] = [];
 
     class FakeChunk {
-      constructor(public readonly init: { type: string; timestamp: number; data: Uint8Array }) {}
+      public readonly init: { type: string; timestamp: number; data: Uint8Array };
+
+      constructor(init: { type: string; timestamp: number; data: Uint8Array }) {
+        this.init = init;
+      }
     }
     class FakeDecoder {
       static isConfigSupported = vi.fn(async () => ({ supported: true }));

@@ -4,11 +4,6 @@
   "type": "module",
   "exports": {
     "./wire": "./src/wire.ts",
-    "./identity": "./src/identity.ts",
-    "./login": "./src/login.ts",
-    "./service": "./src/service.ts",
-    "./ready": "./src/ready.ts",
-    "./snapshot": "./src/snapshot.ts",
     "./client/errors": "./src/client/errors.ts",
     "./client/runtime": "./src/client/runtime.ts",
     "./client/bytes": "./src/client/bytes.ts",
@@ -29,10 +24,7 @@
   },
   "scripts": {
     "test": "vp test run --config ../vite.config.ts --dir .",
-    "typecheck": "tsc --noEmit",
-    "vectors": "node scripts/vectors.ts",
-    "bench:noise": "node scripts/bench-noise.ts",
-    "hermes-check": "node scripts/hermes-check.ts"
+    "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "@noble/ciphers": "catalog:",

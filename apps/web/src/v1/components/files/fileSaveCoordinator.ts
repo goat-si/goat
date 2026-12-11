@@ -12,6 +12,7 @@ export interface FileSaveCoordinatorOptions<A, E> {
 }
 
 export class FileSaveCoordinator<A = unknown, E = unknown> {
+  private readonly options: FileSaveCoordinatorOptions<A, E>;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private latestContents = "";
   private latestRevision = 0;
@@ -21,7 +22,9 @@ export class FileSaveCoordinator<A = unknown, E = unknown> {
   private disposed = false;
   private flushing = false;
 
-  constructor(private readonly options: FileSaveCoordinatorOptions<A, E>) {}
+  constructor(options: FileSaveCoordinatorOptions<A, E>) {
+    this.options = options;
+  }
 
   change(contents: string): void {
     if (this.disposed) return;

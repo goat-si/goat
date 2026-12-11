@@ -1,4 +1,11 @@
 //! System shortcuts require explicit authorization even with strict input guards disabled.
+//!
+//! The chords are matched per host OS on the key and modifiers [super::resolve_key_press] gives
+//! (hidden characters removed, numeric keysyms and every driver modifier spelling resolved), so
+//! `lcmd`, `keysym:0x71` or a zero-width mark cannot dress cmd+q up as something else. The
+//! driver runs on the host's own machine, so the host's OS is the one whose shortcuts matter: the
+//! Super/Windows key reads as `cmd`, and super+L locks Windows and Linux while cmd+L is the
+//! address bar on macOS.
 use serde_json::{Map, Value};
 
 use crate::cua::screen_error::{ScreenRunError, fail};
@@ -27,24 +34,67 @@ pub(super) fn refusal(
     );
     error.detail = Some("destructive_shortcut_requires_flag".to_owned());
     error.public_message = Some(
-        "This shortcut can quit an app, log out, lock, restart or shut down the machine, or open system controls; nothing was sent.",
+        "This shortcut can quit or switch apps, log out, lock, restart or shut down the machine, or open system controls; nothing was sent.",
     );
     Some(error)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HostOs {
+    MacOs,
+    Windows,
+    Linux,
+}
+
+impl HostOs {
+    pub(crate) fn current() -> Self {
+        if cfg!(target_os = "macos") {
+            Self::MacOs
+        } else if cfg!(windows) {
+            Self::Windows
+        } else {
+            Self::Linux
+        }
+    }
+}
+
 pub(super) fn destructive_action(args: &Map<String, Value>) -> Option<&'static str> {
+    destructive_action_on(HostOs::current(), args)
+}
+
+pub(super) fn destructive_action_on(os: HostOs, args: &Map<String, Value>) -> Option<&'static str> {
     let (key, modifiers) = super::resolve_key_press(args);
     let has = |m: &str| modifiers.contains(m);
+    let any_modifier = ["cmd", "ctrl", "option", "shift"].iter().any(|m| has(m));
+    let pc = matches!(os, HostOs::Windows | HostOs::Linux);
+    let linux = os == HostOs::Linux;
     // Any extra modifier is conservatively retained: adding fn or another modifier cannot
     // turn an authorized system shortcut into an unguarded one.
     match key.as_str() {
         "q" if has("ctrl") && has("cmd") => Some("lock the screen"),
         "q" if has("cmd") && has("shift") => Some("log out"),
         "q" if has("cmd") => Some("quit the app"),
+        "l" if pc && has("cmd") => Some("lock the screen"),
         "escape" if has("cmd") && has("option") => Some("force quit an app"),
         "escape" if has("ctrl") && has("shift") => Some("open task manager"),
         "power" | "eject" if has("ctrl") && has("cmd") => Some("restart or shut down the machine"),
+        "power" | "sleep" => Some("sleep or shut down the machine"),
+        "eject" if any_modifier => Some("sleep, lock or shut down the machine"),
+        "logoff" => Some("log out"),
+        "screensaver" => Some("lock the screen"),
+        "sysrq" => Some("send a kernel system request"),
+        "print" if linux && has("option") => Some("send a kernel system request"),
+        "terminateserver" => Some("end the graphical session"),
+        "backspace" if linux && has("ctrl") && has("option") => Some("end the graphical session"),
+        k if k.starts_with("xf86switchvt") => Some("switch to a text console"),
+        "f1" | "f2" | "f3" | "f4" | "f5" | "f6" | "f7" | "f8" | "f9" | "f10" | "f11" | "f12"
+            if linux && has("ctrl") && has("option") =>
+        {
+            Some("switch to a text console")
+        }
         "f4" if has("option") => Some("close the app"),
+        "tab" if has("cmd") || (pc && has("option")) => Some("switch to another app"),
+        "space" if has("cmd") => Some("open system search or switch the input source"),
         // Every spelling of Delete the drivers accept: `del` and the keypad's `KP_Delete` stay
         // as written after canonicalization.
         "delete" | "forward_delete" | "del" | "kpdelete" if has("ctrl") && has("option") => {

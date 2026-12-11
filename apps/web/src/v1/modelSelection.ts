@@ -17,7 +17,7 @@ import {
   resolveSelectableModel,
 } from "@goat/shared/model";
 import { getComposerProviderState } from "./components/chat/composerProviderState";
-import { type ClientSettings, UnifiedSettings } from "@goat/contracts/settings";
+import type { ClientSettings, UnifiedSettings } from "@goat/contracts/settings";
 import { resolveModelPreferences, resolveTextGenerationRoute } from "@goat/shared/serverSettings";
 import * as Arr from "effect/Array";
 import * as Equal from "effect/Equal";
@@ -29,7 +29,7 @@ import {
   isRuntimeModelDefaultAlias,
   resolveSelectableProvider,
 } from "./providerModels";
-import { ModelEsque } from "./components/chat/providerIconUtils";
+import type { ModelEsque } from "./components/chat/providerIconUtils";
 import {
   type ProviderInstanceEntry,
   deriveProviderInstanceEntries,

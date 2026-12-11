@@ -111,7 +111,7 @@ pub(super) fn refusal_step(reason: &str) -> &'static str {
         }
         "tab_closed" => "The tab is closed; open a new one with screen.openTab({url}).",
         "blocked_host" => {
-            "A person blocked this browser host for agents; do not try another address for it. Ask the person, who can remove it from Blocked browser hosts in Settings."
+            "This browser host is closed to this call: a person blocked it for agents, or it is an identity-provider sign-in or payment host. Do not try another address for it; ask the person, who can remove a blocked host in Settings."
         }
         "blocked_hosts_unsupported" => {
             "This computer's browser cannot enforce the blocked hosts a person set; nothing was sent. Ask the person to update the GOAT app, or to clear Blocked browser hosts in Settings."
