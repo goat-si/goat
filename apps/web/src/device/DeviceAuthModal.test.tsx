@@ -608,6 +608,38 @@ describe("DeviceAuthModal management", () => {
       delete (document as { visibilityState?: DocumentVisibilityState }).visibilityState;
     }
   });
+
+  it("scans again after a scan still running when the window shows again (PR-059 review)", async () => {
+    let calls = 0;
+    const pending: Array<() => void> = [];
+    let visibility: DocumentVisibilityState = "visible";
+    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => visibility });
+    const setVisibility = (next: DocumentVisibilityState) => { visibility = next; document.dispatchEvent(new Event("visibilitychange")); };
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).endsWith("/api/device/physical-ios/devices")) {
+        calls++;
+        await new Promise<void>((resolve) => pending.push(resolve));
+        return Response.json({ devices: [] });
+      }
+      return Response.json(sampleState());
+    }) as typeof fetch;
+    const container = document.createElement("div"); document.body.append(container); const root = createRoot(container);
+    try {
+      await act(async () => {
+        root.render(<V1Boundary><AppAtomRegistryProvider><DeviceAuthModal open onOpenChange={() => {}} environmentId={ENV_ID} state={sampleState()} canConfigure /></AppAtomRegistryProvider></V1Boundary>);
+      });
+      await vi.waitFor(() => expect(calls).toBe(1));
+      // The first scan is still running when the window hides and shows again.
+      await act(async () => { setVisibility("hidden"); setVisibility("visible"); });
+      expect(calls).toBe(1);
+      await act(async () => { pending.shift()?.(); });
+      await vi.waitFor(() => expect(calls).toBe(2));
+      await act(async () => { pending.shift()?.(); });
+    } finally {
+      act(() => root.unmount()); container.remove();
+      delete (document as { visibilityState?: DocumentVisibilityState }).visibilityState;
+    }
+  });
 });
 
 describe("DeviceRuntimeAuthCard", () => {

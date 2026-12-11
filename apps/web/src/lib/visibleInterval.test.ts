@@ -54,3 +54,16 @@ it("starts paused on a hidden page and arms on first show", () => {
   stop();
   expect(vi.getTimerCount()).toBe(0);
 });
+
+it("runs onShow instead of the tick when the page shows again", () => {
+  const tick = vi.fn();
+  const onShow = vi.fn();
+  const stop = visibleInterval(tick, 1_000, { onShow });
+  setVisibility("hidden");
+  setVisibility("visible");
+  expect(onShow).toHaveBeenCalledTimes(1);
+  expect(tick).not.toHaveBeenCalled();
+  vi.advanceTimersByTime(1_000);
+  expect(tick).toHaveBeenCalledTimes(1);
+  stop();
+});
