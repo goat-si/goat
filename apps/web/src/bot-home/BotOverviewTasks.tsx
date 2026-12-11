@@ -17,7 +17,7 @@ import type { TaskListState } from "./taskListState.ts";
 import { VisibleSpin } from "./VisibleSpin.tsx";
 import "./botHome.css";
 
-const FONT = '"SF Pro", system-ui, sans-serif';
+const FONT = 'var(--font-sans)';
 /** The run ended because the bot's tools were narrowed (run.finished stoppedBy tools_changed, goat2_p7_host_events S1). */
 const toolsChanged = (card: ThreadCard) => !card.activeRunId && card.latestRunOutcome === "tools_changed";
 /** Ledger states that are not moving: the row shows them with a still glyph, never the spinner. */
