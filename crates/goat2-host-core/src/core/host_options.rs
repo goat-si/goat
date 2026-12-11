@@ -48,6 +48,9 @@ pub struct HostOptions {
     /// Bot proposal review (`GOAT2_BOT_PROPOSALS`, read once by [HostOptions::new]): on unless the
     /// variable is 0, false, off or no ([crate::bot::proposals::switch_on]).
     pub bot_proposals_enabled: bool,
+    /// The Pool join and brain (`GOAT2_POOL`, read once by [HostOptions::new]): on unless the variable is 0,
+    /// false or off (`goat2_control::node::pool_switch_from_value`). Tests of the switch-off paths turn it off.
+    pub pool_enabled: bool,
     /// Clock used for proposal expiry, injectable by tests.
     pub proposal_clock: Arc<dyn Fn() -> chrono::DateTime<chrono::Utc> + Send + Sync>,
     /// The one host switch for Plan interaction mode. Off by default (owner 2026-12-05: Plan mode is disabled and
@@ -371,6 +374,7 @@ impl HostOptions {
         Self {
             peer_tools: None,
             bot_proposals_enabled: crate::bot::proposals::enabled(),
+            pool_enabled: goat2_control::node::pool_switch_from_env(),
             data_dir,
             clone_allowed_roots: None,
             clone_git_bin: None,

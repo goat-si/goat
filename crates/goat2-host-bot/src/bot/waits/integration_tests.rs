@@ -92,6 +92,11 @@ async fn fixture_with_fake(dir: &Path) -> (Host, Caller, Arc<crate::engine::fake
         process_generation: 0,
         kind: ThreadKind::Bot,
     };
+    // The MCP pipeline runs the Pool brain check before every write tool (the Pool is on by
+    // default); outside a Pool it lets the main bot's writes through.
+    crate::bot::pool_brain::output_allowed(&host, &caller.thread_id)
+        .await
+        .expect("outside a Pool the brain check passes");
     (host, caller, fake)
 }
 fn args(path: &Path, key: Option<&str>) -> BotWaitUntilArgs {

@@ -1,7 +1,7 @@
 //! `host_status.poolMain` (W2-Pool, multi-desktop Bot home): where the Pool's main bot lives when
 //! this machine lost the main claim and so has none of its own ([`super::pool::suppresses_local_main`]).
 //! The join run refreshes it from its journal after every run, finished or cut off, and host start
-//! once; a change wakes `subscribe_host_status`. Off (`GOAT2_POOL` unset) it stays empty.
+//! once; a change wakes `subscribe_host_status`. Off (`GOAT2_POOL=0`) it stays empty.
 //!
 //! `host_status.poolBrain` (Step 3): the brain as this machine's replica shows it ([`brain_status`]),
 //! refreshed by the brain keeper on every tick and right after `pool_primary_set` ([`set_primary`]).

@@ -54,7 +54,7 @@
 //!   login or browser is not run elsewhere silently; the notice names the machine that sleeps and
 //!   the one answering meanwhile.
 //!
-//! Off unless `GOAT2_POOL=1` (as the join): off, no keeper runs and the gate lets every write
+//! On unless `GOAT2_POOL=0` (as the join): off, no keeper runs and the gate lets every write
 //! through, so a machine on its own is unchanged. On, a machine is in a Pool once its join
 //! journal says it enrolled (written before its first claim) or named a main, or once its running
 //! control record holds Pool state (a lost journal); otherwise it is not gated.

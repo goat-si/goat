@@ -25,8 +25,8 @@
 //!   again (its runs stop, its queue is held), so this machine's Bot home shows the main bot's
 //!   machine again.
 //!
-//! Off unless `GOAT2_POOL=1`: nothing here runs, a push is refused (`pool_off`) and no file is
-//! written.
+//! On unless `GOAT2_POOL=0`; off, nothing here runs, a push is refused (`pool_off`) and no file
+//! is written.
 
 use std::collections::{HashMap, HashSet};
 use std::future::Future;

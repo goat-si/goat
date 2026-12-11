@@ -439,6 +439,8 @@ async fn open_host_with(dir: &std::path::Path, script: crate::engine::fake::Fake
         {
             let mut opts = HostOptions::new(dir.to_path_buf(), 1, "t".into(), "/tmp".into());
             opts.bot_runtime = Some(goat2_host_bot::BotService::FACTORY);
+            // These tests turn the Pool on themselves (GOAT2_POOL=0 at host start).
+            opts.pool_enabled = false;
             opts
         },
         Arc::new(store),

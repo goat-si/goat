@@ -36,14 +36,23 @@ pub use status::MetricsView;
 /// Milliseconds since the Unix epoch, stamped on proposals as the record's clock.
 pub type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
 
-/// Env that turns the Pool on (`1` / `true` / `on`). Off by default: a machine with it off
-/// writes nothing of the Pool into its record (no founder, no Pool entry).
+/// Env that turns the Pool off (`0` / `false` / `off`, the escape hatch). On by default; a
+/// machine with it off writes nothing of the Pool into its record (no founder, no Pool entry).
 pub const POOL_SWITCH_ENV: &str = "GOAT2_POOL";
 
 /// Whether [`POOL_SWITCH_ENV`] turns the Pool on in this process.
 pub fn pool_switch_from_env() -> bool {
-    std::env::var(POOL_SWITCH_ENV)
-        .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "on"))
+    pool_switch_from_value(std::env::var(POOL_SWITCH_ENV).ok().as_deref())
+}
+
+/// The Pool switch for a value of [`POOL_SWITCH_ENV`]: on unless it says `0`, `false` or `off`.
+pub fn pool_switch_from_value(value: Option<&str>) -> bool {
+    !value.is_some_and(|v| {
+        matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "0" | "false" | "off"
+        )
+    })
 }
 
 pub fn system_clock() -> Clock {
@@ -481,3 +490,19 @@ impl Drop for ControlNode {
 #[cfg(test)]
 #[path = "node_pool_tests.rs"]
 mod pool_gate_tests;
+
+#[cfg(test)]
+mod pool_switch_tests {
+    use super::pool_switch_from_value;
+
+    #[test]
+    fn the_pool_is_on_unless_goat2_pool_turns_it_off() {
+        assert!(pool_switch_from_value(None), "unset: on");
+        for on in ["1", "true", "on", "", "yes", " ON "] {
+            assert!(pool_switch_from_value(Some(on)), "{on:?}: on");
+        }
+        for off in ["0", "false", "off", " OFF ", "False"] {
+            assert!(!pool_switch_from_value(Some(off)), "{off:?}: off");
+        }
+    }
+}
