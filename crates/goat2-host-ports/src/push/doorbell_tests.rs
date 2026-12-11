@@ -87,6 +87,7 @@ fn setup(url: String, gate: Arc<dyn OutputGate>, idle: Option<Duration>) -> Door
             backoff_base: Duration::from_millis(1),
         },
     )
+    .expect("push HTTP client")
 }
 async fn relay(
     responses: Vec<String>,
@@ -606,6 +607,29 @@ async fn dismiss_without_a_whole_relay_result_stays_pending() {
     task.abort();
 }
 
+/// A panic while the doorbell state is locked must not turn every later ring, run timer and stats
+/// read into a second panic: the doorbell keeps delivering with the state as it stands.
+#[tokio::test]
+async fn a_poisoned_state_lock_keeps_the_doorbell_ringing() {
+    let (url, mut rx, task) = relay(vec![accepted(ALL_ACCEPTED)]).await;
+    let d = setup(url, Arc::new(Gate::with_badge(0)), None);
+    let shared = d.shared.clone().expect("spawned doorbell has shared state");
+    let poisoned = std::thread::spawn(move || {
+        let _guard = shared.state.lock();
+        panic!("poison the doorbell state");
+    })
+    .join();
+    assert!(poisoned.is_err());
+    assert!(d.shared.as_ref().is_some_and(|s| s.state.is_poisoned()));
+
+    d.note_run_started(&tid());
+    assert!(d.take_run_duration_ms(&tid()).is_some());
+    d.ring(event(PushKind::BotReply));
+    assert_eq!(receive(&mut rx).await.1["kind"], "bot_reply");
+    wait_for(&d, |s| s.sent == 1).await;
+    task.abort();
+}
+
 // Phone alerts on the live socket (capability phone_alerts/1): the doorbell's own decision, with or without a relay.
 fn phone_only(gate: Arc<dyn OutputGate>, idle: Option<Duration>, hub: &PhoneAlertHub) -> Doorbell {
     Doorbell::spawn_routes(
@@ -615,6 +639,7 @@ fn phone_only(gate: Arc<dyn OutputGate>, idle: Option<Duration>, hub: &PhoneAler
         Timeouts::default(),
         Some(hub.clone()),
     )
+    .expect("doorbell HTTP client")
 }
 async fn next_alert(rx: &mut tokio::sync::broadcast::Receiver<PhoneAlert>) -> PhoneAlert {
     tokio::time::timeout(Duration::from_secs(5), rx.recv())
@@ -751,7 +776,8 @@ async fn with_a_relay_the_phone_feed_gets_the_alert_when_the_host_admits_it_not_
             backoff_base: Duration::from_millis(1),
         },
         Some(hub.clone()),
-    );
+    )
+    .expect("doorbell HTTP client");
     let mut ask = event(PushKind::NeedsYou);
     ask.request_id = Some("req_1".into());
     d.ring(ask);
@@ -793,6 +819,7 @@ fn with_relay(url: String, creds: Arc<dyn CredentialSource>, hub: &PhoneAlertHub
         },
         Some(hub.clone()),
     )
+    .expect("doorbell HTTP client")
 }
 const NONE_REACHED: &str =
     r#"{"accepted":0,"coalesced":0,"duplicate":0,"rateLimited":0,"unavailable":0}"#;

@@ -608,3 +608,48 @@ fn mcp_keys_migrates_legacy_auto_vacuum_none_to_incremental_and_preserves_record
         _ => panic!("expected legacy completed MCP key to replay after migration"),
     }
 }
+
+/// A panic while the keys connection is locked must not turn every later keyed call into a panic:
+/// the panicking holder's open transaction rolls back when its guard drops, and later calls work.
+#[test]
+fn a_poisoned_connection_lock_keeps_keyed_calls_working() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = std::sync::Arc::new(KeyStore::open(dir.path(), 0).unwrap());
+    let holder = store.clone();
+    let poisoned = std::thread::spawn(move || {
+        let _ = holder.with_db(|db| -> rusqlite::Result<()> {
+            let tx = db.transaction()?;
+            tx.execute(
+                "INSERT INTO meta (name, value) VALUES ('poison-probe', x'01')",
+                [],
+            )?;
+            panic!("poison the keys connection mid-transaction");
+        });
+    })
+    .join();
+    assert!(poisoned.is_err());
+    assert!(store.db.is_poisoned());
+
+    // The write the panicking holder never committed is gone, and no transaction is left open.
+    let (probe_rows, autocommit) = store
+        .with_db(|db| {
+            let rows: i64 = db.query_row(
+                "SELECT COUNT(*) FROM meta WHERE name = 'poison-probe'",
+                [],
+                |row| row.get(0),
+            )?;
+            Ok((rows, db.is_autocommit()))
+        })
+        .unwrap();
+    assert_eq!(probe_rows, 0);
+    assert!(autocommit);
+
+    let args = json!({"title": "after a poisoned lock"});
+    assert!(matches!(
+        store.reserve(&key("poisoned-k"), &args, 1).unwrap(),
+        Found::Reserved
+    ));
+    store.release(&key("poisoned-k")).unwrap();
+    store.prune(2).unwrap();
+    store.maintain(false);
+}
