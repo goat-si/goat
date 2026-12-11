@@ -26,6 +26,29 @@ pub const STAGING_STALE: std::time::Duration = std::time::Duration::from_secs(6 
 /// Published versions kept besides every protected one ([collect_garbage]).
 pub const KEEP_NEWEST: usize = 3;
 
+/// Holds exclusive update access until the returned file is dropped.
+pub fn lock_update(prefix: &Path) -> Result<fs::File, String> {
+    fs::create_dir_all(prefix)
+        .map_err(|e| format!("cannot create update prefix {}: {e}", prefix.display()))?;
+    let path = prefix.join("update.lock");
+    if fs::symlink_metadata(&path).is_ok_and(|m| !m.is_file() || m.file_type().is_symlink()) {
+        return Err("the update lock is not a regular file".into());
+    }
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .map_err(|e| format!("cannot open update lock: {e}"))?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(fs::TryLockError::WouldBlock) => {
+            Err("another update is running; try again when it ends".into())
+        }
+        Err(fs::TryLockError::Error(e)) => Err(format!("cannot lock update: {e}")),
+    }
+}
+
 /// One launcher file before a switch.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -190,6 +213,15 @@ pub struct Activation {
 }
 
 impl Activation {
+    fn owns_journal(&self) -> bool {
+        fs::read(journal_path(&self.prefix))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Journal>(&bytes).ok())
+            .is_some_and(|journal| {
+                journal.pid == self.journal.pid && journal.started_ms == self.journal.started_ms
+            })
+    }
+
     /// Records the launchers, writes the journal, then runs `switch`. A switch that fails part way
     /// restores every launcher it already changed.
     pub fn switch(
@@ -224,6 +256,9 @@ impl Activation {
     /// From now on a crash leaves the launchers on the new version ([OnCrash::Complete]): called right
     /// before the old server is stopped, since a server may then already run the new version.
     pub fn now_complete_on_crash(&mut self) -> Result<(), String> {
+        if !self.owns_journal() {
+            return Err("activation journal belongs to another update".into());
+        }
         self.journal.on_crash = OnCrash::Complete;
         let bytes = serde_json::to_vec_pretty(&self.journal).map_err(|e| e.to_string())?;
         write_atomic(&journal_path(&self.prefix), &bytes)
@@ -237,12 +272,17 @@ impl Activation {
 
     /// The activation is final: the journal goes.
     pub fn commit(self) {
-        let _ = fs::remove_file(journal_path(&self.prefix));
+        if self.owns_journal() {
+            let _ = fs::remove_file(journal_path(&self.prefix));
+        }
     }
 
     /// Restores the previous launchers, then the journal goes (it stays when they cannot be restored,
     /// so the next update tries again).
     pub fn roll_back(self) -> Result<(), String> {
+        if !self.owns_journal() {
+            return Err("activation journal belongs to another update".into());
+        }
         restore_launchers(&self.journal.previous)?;
         let _ = fs::remove_file(journal_path(&self.prefix));
         Ok(())
