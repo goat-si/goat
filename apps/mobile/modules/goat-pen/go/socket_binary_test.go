@@ -160,6 +160,49 @@ func TestSchemaBinaryRefusesOversizeCompressedAndOutOfOrderFrames(t *testing.T) 
 
 const sbStreamBulkForTest = 1
 
+// The grant is applied inside RecvText, before it returns: an S2 frame right behind the grant is
+// accepted, never refused with 1003.
+func TestOfferAppliesTheGrantBeforeTheNextFrame(t *testing.T) {
+	s, p, _ := pair(t)
+	offered := make(chan error, 1)
+	go func() { offered <- s.OfferSchemaBinary("n1") }()
+	_, b, err := p.Read(context.Background())
+	if err != nil || !strings.Contains(string(b), `"offer":["codec/schema-binary-v1","flow/credit-window-v1"]`) || !strings.Contains(string(b), `"reqId":"n1"`) {
+		t.Fatalf("offer %s %v", b, err)
+	}
+	if err := <-offered; err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		_ = p.Write(context.Background(), websocket.MessageText, []byte(`{"type":"transport_negotiated","reqId":"n1","granted":["codec/schema-binary-v1","flow/credit-window-v1"]}`))
+		_ = p.Write(context.Background(), websocket.MessageBinary, encodeSchemaBinary(sbStreamVT, 0, 0, []byte(`{"type":"terminal_output"}`)))
+	}()
+	if text, err := s.RecvText(); err != nil || !strings.Contains(text, "transport_negotiated") {
+		t.Fatalf("grant %q %v", text, err)
+	}
+	if text, err := s.RecvText(); err != nil || text != `{"type":"terminal_output"}` {
+		t.Fatalf("S2 right after the grant: %q %v", text, err)
+	}
+	if err := s.OfferSchemaBinary("n2"); err == nil {
+		t.Fatal("offered twice")
+	}
+}
+
+func TestARefusedGrantKeepsText(t *testing.T) {
+	s, p, _ := pair(t)
+	go func() { _ = s.OfferSchemaBinary("n1") }()
+	_, _, _ = p.Read(context.Background())
+	go func() {
+		_ = p.Write(context.Background(), websocket.MessageText, []byte(`{"type":"transport_negotiated","reqId":"n1","granted":["codec/schema-binary-v1"]}`))
+	}()
+	if _, err := s.RecvText(); err != nil {
+		t.Fatal(err)
+	}
+	if s.schemaBinaryEnabled() {
+		t.Fatal("a half grant enabled binary")
+	}
+}
+
 func TestSchemaBinaryErrorsCarryTheirCloseCode(t *testing.T) {
 	_, err := decodeSchemaBinary([]byte("short"))
 	var sbErr *schemaBinaryError

@@ -2,7 +2,8 @@
 resolver = "3"
 # Flat folders, folder name = crate name (docs/structure/41_host_crates.md). Each crate declares its layer in
 # [package.metadata.goat2]; scripts/check-layers.py (run by pnpm check:ratchets) enforces the order.
-members = ["crates/*"]
+# The mobile Rust bridge (Part 9 P9-1) lives beside its Expo module folder.
+members = ["crates/*", "apps/mobile/modules/goat-pen-rs"]
 # Vendored upstream source, built as a path dependency but not linted or formatted as GOAT code.
 exclude = ["vendor/cua-driver-contract"]
 

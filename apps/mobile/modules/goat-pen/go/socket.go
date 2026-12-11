@@ -4,6 +4,7 @@ package penbridge
 import (
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -166,6 +167,7 @@ type Socket struct {
 	// SchemaBinary state (Part 9 P9-1): off until EnableSchemaBinary accepts the host's grant.
 	binaryMu        sync.Mutex
 	binaryEnabled   bool
+	offeredReqID    string
 	s2Expected      uint32
 	s2UnackedFrames uint32
 	s2UnackedBytes  int
@@ -412,6 +414,7 @@ func (s *Socket) RecvText() (string, error) {
 		return "", fmt.Errorf("broken: %w", err)
 	}
 	if typ == websocket.MessageText {
+		s.observeGrant(b)
 		return string(b), nil
 	}
 	if !s.schemaBinaryEnabled() {
@@ -533,6 +536,57 @@ func encodeSchemaBinary(stream, flags byte, seq uint32, payload []byte) []byte {
 // SchemaBinaryOffer is the comma-separated offer this bridge can honour: the codec and the credit
 // window, no zstd (no decoder) and no QUIC (no listener yet).
 func SchemaBinaryOffer() string { return capSchemaBinary + "," + capCreditWindow }
+
+// OfferSchemaBinary sends the transport_negotiate offer. The host's transport_negotiated answer is
+// applied by RecvText before it returns that answer, so binary is on before the next frame is read
+// (the host may send S2 frames right after its grant).
+func (s *Socket) OfferSchemaBinary(reqID string) error {
+	if reqID == "" || len(reqID) > 128 {
+		return errors.New("penbridge: offer needs a request id of at most 128 bytes")
+	}
+	frame, err := json.Marshal(map[string]any{
+		"type":  "transport_negotiate",
+		"reqId": reqID,
+		"offer": strings.Split(SchemaBinaryOffer(), ","),
+	})
+	if err != nil {
+		return err
+	}
+	s.binaryMu.Lock()
+	if s.binaryEnabled || s.offeredReqID != "" {
+		s.binaryMu.Unlock()
+		return errors.New("penbridge: schema-binary already offered")
+	}
+	s.offeredReqID = reqID
+	s.binaryMu.Unlock()
+	return s.SendText(string(frame))
+}
+
+// observeGrant applies the answer to this socket's offer. A refused or malformed grant keeps the
+// socket on text.
+func (s *Socket) observeGrant(b []byte) {
+	s.binaryMu.Lock()
+	reqID := s.offeredReqID
+	s.binaryMu.Unlock()
+	if reqID == "" || !strings.Contains(string(b), "transport_negotiated") {
+		return
+	}
+	var reply struct {
+		Type    string   `json:"type"`
+		ReqID   string   `json:"reqId"`
+		Granted []string `json:"granted"`
+		Error   *string  `json:"error"`
+	}
+	if json.Unmarshal(b, &reply) != nil || reply.Type != "transport_negotiated" || reply.ReqID != reqID {
+		return
+	}
+	s.binaryMu.Lock()
+	s.offeredReqID = ""
+	s.binaryMu.Unlock()
+	if reply.Error == nil {
+		_ = s.EnableSchemaBinary(strings.Join(reply.Granted, ","))
+	}
+}
 
 // EnableSchemaBinary takes the host's comma-separated grant. A grant beyond the offer or with only
 // one of codec and credit window is refused; an empty grant keeps the socket text-only.

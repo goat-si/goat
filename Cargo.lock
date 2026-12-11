@@ -2570,6 +2570,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "goat2-pen-rs"
+version = "0.0.0"
+dependencies = [
+ "goat2-mobile-transport",
+ "thiserror",
+]
+
+[[package]]
 name = "goat2-phone"
 version = "0.0.0"
 dependencies = [
