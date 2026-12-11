@@ -21,13 +21,42 @@ interface BabelNode {
   readonly specifiers?: ReadonlyArray<BabelNode>;
   readonly declaration?: BabelNode | null;
   readonly declarations?: ReadonlyArray<BabelNode>;
-  readonly id?: {
-    readonly name?: string;
-    readonly properties?: ReadonlyArray<{ readonly value?: { readonly name?: string } }>;
-  } | null;
+  readonly id?: BabelNode | null;
+  readonly name?: string;
+  readonly properties?: ReadonlyArray<BabelNode>;
+  readonly elements?: ReadonlyArray<BabelNode | null>;
+  readonly argument?: BabelNode | null;
+  readonly left?: BabelNode | null;
+  readonly value?: BabelNode | string | null;
   readonly imported?: { readonly name?: string; readonly value?: string };
   readonly exported?: { readonly name?: string; readonly value?: string };
   readonly local?: { readonly name?: string };
+}
+
+function collectPatternNames(pattern: BabelNode | null | undefined, out: Set<string>): void {
+  if (!pattern) return;
+  if (pattern.type === "Identifier" && pattern.name) {
+    out.add(pattern.name);
+    return;
+  }
+  if (pattern.type === "AssignmentPattern") {
+    collectPatternNames(pattern.left, out);
+    return;
+  }
+  if (pattern.type === "RestElement") {
+    collectPatternNames(pattern.argument, out);
+    return;
+  }
+  if (pattern.type === "ObjectPattern" && pattern.properties) {
+    for (const prop of pattern.properties) {
+      if (prop.type === "RestElement") collectPatternNames(prop.argument, out);
+      else if (prop.value && typeof prop.value === "object") collectPatternNames(prop.value, out);
+    }
+    return;
+  }
+  if (pattern.type === "ArrayPattern" && pattern.elements) {
+    for (const elem of pattern.elements) collectPatternNames(elem, out);
+  }
 }
 
 const sourceFiles = NodeFS.readdirSync(srcRoot, { recursive: true })
@@ -58,21 +87,22 @@ function resolveMetroTarget(fromRel: string, specifier: string, platform: Platfo
   const fromDir = NodePath.dirname(NodePath.join(mobileRoot, fromRel));
   const resolvedBase = NodePath.resolve(fromDir, specifier);
   const relBase = NodePath.relative(mobileRoot, resolvedBase).split(NodePath.sep).join("/");
-  // Strip explicit .ts/.tsx if present so Metro extension precedence still applies consistently.
+  if (sourceFileSet.has(relBase)) return relBase;
   const stem = relBase.replace(/\.(tsx?)$/, "");
+  // Match Metro's default sourceExts precedence (.ts before .tsx, platform before .native before base).
   const candidates = [
-    `${stem}.${platform}.tsx`,
     `${stem}.${platform}.ts`,
-    `${stem}.native.tsx`,
+    `${stem}.${platform}.tsx`,
     `${stem}.native.ts`,
-    `${stem}.tsx`,
+    `${stem}.native.tsx`,
     `${stem}.ts`,
-    `${stem}/index.${platform}.tsx`,
+    `${stem}.tsx`,
     `${stem}/index.${platform}.ts`,
-    `${stem}/index.native.tsx`,
+    `${stem}/index.${platform}.tsx`,
     `${stem}/index.native.ts`,
-    `${stem}/index.tsx`,
+    `${stem}/index.native.tsx`,
     `${stem}/index.ts`,
+    `${stem}/index.tsx`,
   ];
   return candidates.find((candidate) => sourceFileSet.has(candidate)) ?? null;
 }
@@ -98,12 +128,7 @@ function collectRuntimeExports(
         if (node.declaration.id?.name) exports.add(node.declaration.id.name);
         if (node.declaration.declarations) {
           for (const decl of node.declaration.declarations) {
-            if (decl.id?.name) exports.add(decl.id.name);
-            else if (decl.id?.properties) {
-              for (const prop of decl.id.properties) {
-                if (prop.value?.name) exports.add(prop.value.name);
-              }
-            }
+            collectPatternNames(decl.id, exports);
           }
         }
       }
@@ -122,7 +147,7 @@ function collectRuntimeExports(
         const resolved = resolveMetroTarget(relPath, target, platform);
         if (resolved) {
           for (const name of collectRuntimeExports(resolved, platform, seen)) {
-            exports.add(name);
+            if (name !== "default") exports.add(name);
           }
         } else {
           exports.add("*");
@@ -136,7 +161,7 @@ function collectRuntimeExports(
 }
 
 describe("Metro platform-resolved runtime exports", () => {
-  it("resolves every relative runtime import on both Android and iOS without missing exports", () => {
+  it("resolves every static relative runtime import on both Android and iOS without missing exports", () => {
     const missing: string[] = [];
 
     for (const relPath of sourceFiles) {
