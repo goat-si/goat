@@ -53,6 +53,23 @@ async fn an_antigravity_sign_out_holds_admission_until_the_agent_answers() {
     hold.release();
     let _ = signing_out.await.unwrap();
     assert!(!host.providers().is_auth_transition_active("antigravity"));
+
+    // A caller that goes away while the agent signs out never leaves the barrier held.
+    let hold = agy.hold_logout();
+    let caller = {
+        let host = host.clone();
+        tokio::spawn(async move {
+            let _ = host.providers().auth_logout(&host, "antigravity").await;
+        })
+    };
+    eventually("the second sign-out reached the agent", || agy.logouts() == 2).await;
+    caller.abort();
+    let _ = caller.await;
+    hold.release();
+    eventually("the barrier is released after the caller went away", || {
+        !host.providers().is_auth_transition_active("antigravity")
+    })
+    .await;
 }
 
 #[tokio::test]
