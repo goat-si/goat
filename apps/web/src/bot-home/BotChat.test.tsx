@@ -590,4 +590,3 @@ describe("Bot-Perf-UX-2: an unrelated card never re-renders the bot chat or its 
     }
   });
 });
-
