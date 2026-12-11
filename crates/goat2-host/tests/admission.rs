@@ -277,6 +277,7 @@ async fn overflow_requeues_run(warm: bool, hard: bool) {
         }
     });
     let t = setup_with_policy(Some(reader), Some(1), Duration::from_secs(30), Some(true)).await;
+    let passes = disk_monitor_idle(&t).await;
     let id = start_thread(&t, "overflow-pending").await;
     if warm {
         eventually("first run", || running(&t, &id)).await;
@@ -323,12 +324,18 @@ async fn overflow_requeues_run(warm: bool, hard: bool) {
         vec![id.clone()],
         "the held run is named even when disk overflow holds admission"
     );
+    hold_onset_disk_pass(&t, passes).await;
     let held_reads = gate.0.lock().unwrap().0;
     tokio::time::sleep(Duration::from_millis(150)).await;
     assert_eq!(
         gate.0.lock().unwrap().0,
         held_reads,
         "reads must not spin while held"
+    );
+    assert_eq!(
+        t.host.disk_monitor_passes_for_test(),
+        passes + 1,
+        "one disk pass per hold onset"
     );
     assert!(!running(&t, &id));
     assert_eq!(
@@ -382,6 +389,26 @@ async fn overflow_requeues_a_cold_start_after_waiting_for_a_start_slot() {
     pressure_requeues_after_start_slot(false).await;
 }
 
+/// The disk monitor's first pass, which reads only the data dir, is done: until the hold starts
+/// nothing else wakes it inside these tests (its timed pass is a minute or more away).
+async fn disk_monitor_idle(t: &T) -> u64 {
+    eventually("disk monitor's first pass", || {
+        t.host.disk_monitor_passes_for_test() >= 1
+    })
+    .await;
+    t.host.disk_monitor_passes_for_test()
+}
+
+/// A hold onset wakes the disk monitor for one pass over every tracked volume, the run's cwd
+/// included. That pass may join the held cwd read or, on a loaded machine, read the cwd again
+/// after the release; either way it finishes before the held run's reads are counted.
+async fn hold_onset_disk_pass(t: &T, before: u64) {
+    eventually("the hold onset's disk pass", || {
+        t.host.disk_monitor_passes_for_test() > before
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn hard_pressure_requeues_a_cold_start_after_waiting_for_a_start_slot() {
     pressure_requeues_after_start_slot(true).await;
@@ -421,6 +448,7 @@ async fn pressure_requeues_after_start_slot(hard: bool) {
         }
     });
     let t = setup_with_policy(Some(reader), Some(2), Duration::from_secs(30), Some(true)).await;
+    let passes = disk_monitor_idle(&t).await;
     t.fake.hold_starts(true);
     let first = start_thread(&t, "overflow-slot-first").await;
     eventually("first engine holds slot", || t.fake.starts_in_flight() == 1).await;
@@ -458,12 +486,18 @@ async fn pressure_requeues_after_start_slot(hard: bool) {
         gate.1.notify_all();
     }
     eventually("slot waiter requeues", || t.host.admission().waiting == 1).await;
+    hold_onset_disk_pass(&t, passes).await;
     let held_reads = gate.0.lock().unwrap().0;
     tokio::time::sleep(Duration::from_millis(150)).await;
     assert_eq!(
         gate.0.lock().unwrap().0,
         held_reads,
         "reads must not spin while held"
+    );
+    assert_eq!(
+        t.host.disk_monitor_passes_for_test(),
+        passes + 1,
+        "one disk pass per hold onset"
     );
     assert!(
         !t.host

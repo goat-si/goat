@@ -2903,6 +2903,62 @@ async fn windows_job_liveness_counts_descendants_that_outlive_the_driver() {
     );
 }
 
+/// The Windows stdio start: a driver started suspended runs only once it is resumed inside its
+/// job, so a process it starts at once (its UI Automation helper) is in the job too and dies with
+/// it. A resume names this driver's own process only.
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_suspended_driver_runs_only_after_its_resume_with_its_descendants_in_the_job() {
+    let mut child = tokio::process::Command::new("cmd.exe");
+    goat2_engine_api::spawn_guard::NoConsoleWindow::no_console_window_with(
+        &mut child,
+        goat2_engine_api::spawn_guard::CREATE_SUSPENDED,
+    );
+    child
+        .raw_arg("/C start /B ping -n 60 127.0.0.1 >NUL & exit 7")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    let mut child = child.spawn().expect("spawn suspended Windows child");
+    let pid = child.id().expect("child pid");
+    let lifecycle = win_process::WinChildLifecycle::attach_pid(
+        pid,
+        std::sync::Arc::new(std::sync::Mutex::new(None)),
+        None,
+    )
+    .expect("attach to Job Object");
+    // Bounded negative check: a suspended driver does not run, so it does not exit.
+    assert!(
+        tokio::time::timeout(Duration::from_millis(500), child.wait())
+            .await
+            .is_err(),
+        "the driver ran before its resume"
+    );
+    assert!(
+        lifecycle.resume_suspended(pid.wrapping_add(4)).is_err(),
+        "a resume of another process id is refused"
+    );
+    lifecycle
+        .resume_suspended(pid)
+        .expect("resume the driver inside its job");
+    let status = tokio::time::timeout(Duration::from_secs(10), child.wait())
+        .await
+        .expect("the resumed driver exits after starting its descendant")
+        .expect("wait status");
+    assert_eq!(status.code(), Some(7));
+    assert!(
+        lifecycle.is_alive(),
+        "the descendant the driver started at once runs inside the job"
+    );
+    lifecycle.terminate_job();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while lifecycle.is_alive() && std::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(!lifecycle.is_alive(), "the job took the descendant along");
+}
+
 /// Exit code 259 is also STILL_ACTIVE: a driver that exits with it must still read as exited.
 #[cfg(windows)]
 #[tokio::test]

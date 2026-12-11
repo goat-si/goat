@@ -315,10 +315,9 @@ impl Goat2PhoneAdapter {
             };
 
             if use_sidecar && sidecar_caps.atomic_swipe_motion_edge {
-                if let Some(refusal) = self.check_cached_swipe_security(&target.device_id, &request)
-                {
-                    return refusal;
-                }
+                // act_with_locked screens the trajectory after its foreground probe refreshed the
+                // secure boxes; screening the cache here first would refuse on boxes the probe has
+                // not had a chance to clear.
                 return self
                     .act_with_locked(
                         target,
@@ -636,7 +635,12 @@ impl Goat2PhoneAdapter {
             };
         }
 
-        if let Some(refusal) = self.check_cached_swipe_security(&target.device_id, &request) {
+        // Sidecar swipes are screened inside act_with_locked after the foreground probe refreshed
+        // the secure boxes (or against the caller's observation on the fast path); screening the
+        // cache here first would refuse on boxes that probe is about to clear.
+        if !use_sidecar
+            && let Some(refusal) = self.check_cached_swipe_security(&target.device_id, &request)
+        {
             return refusal;
         }
 

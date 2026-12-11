@@ -49,6 +49,7 @@ export function captureRedactionPage(
 
   const roots = new Set<Document | ShadowRoot>();
   const shownElements = new WeakSet<Element>();
+  const hiddenEmptyShown = new WeakSet<Element>();
   /** The value each shown field had when it was shown: a different value masks it again. */
   const shownValues = new Map<Element, string>();
   const shownOwners = new WeakSet<Element>();
@@ -59,9 +60,11 @@ export function captureRedactionPage(
   let maskAllTextFlag = false;
   let fields: Element[] = [];
   let fieldValues: string[] = [];
+  let fieldHiddenEmpty: boolean[] = [];
   let texts: Text[] = [];
   let liveFields: Element[] = [];
   let liveFieldSnapshots: string[] = [];
+  let liveFieldHiddenEmpty: boolean[] = [];
   let liveTexts: Element[] = [];
   let liveTextSnapshots: string[] = [];
   /** Candidates main kept masked, by their snapshot then: offered again only once they change. */
@@ -230,9 +233,7 @@ export function captureRedactionPage(
     return "";
   };
   const unshow = (element: Element) => {
-    shownElements.delete(element);
-    shownValues.delete(element);
-    changedFields.add(element);
+    shownElements.delete(element); shownValues.delete(element); hiddenEmptyShown.delete(element); changedFields.add(element);
   };
   const SKIPPED_PARENTS = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE", "TEXTAREA", "OPTION", "TITLE", "DESC", "METADATA"]);
   const isSkippedElement = (element: Element): boolean => {
@@ -379,97 +380,51 @@ export function captureRedactionPage(
   const allFields = (): Element[] => all(FIELDS).filter((el) => isField(el) || isContentEditableRoot(el));
 
   const viewportSize = (): { readonly width: number; readonly height: number } => {
-    const winW = typeof window !== "undefined" && typeof window.innerWidth === "number" && window.innerWidth > 0
-      ? window.innerWidth
-      : 0;
-    const winH = typeof window !== "undefined" && typeof window.innerHeight === "number" && window.innerHeight > 0
-      ? window.innerHeight
-      : 0;
+    const winW = typeof window !== "undefined" && typeof window.innerWidth === "number" && window.innerWidth > 0 ? window.innerWidth : 0;
+    const winH = typeof window !== "undefined" && typeof window.innerHeight === "number" && window.innerHeight > 0 ? window.innerHeight : 0;
     const docW = document.documentElement?.clientWidth ?? 0;
     const docH = document.documentElement?.clientHeight ?? 0;
-    return {
-      width: winW > 0 ? winW : docW > 0 ? docW : 1280,
-      height: winH > 0 ? winH : docH > 0 ? docH : 720,
-    };
+    return { width: winW > 0 ? winW : docW > 0 ? docW : 1280, height: winH > 0 ? winH : docH > 0 ? docH : 720 };
   };
-
   const isClipOverflow = (val: string | undefined): boolean =>
     val === "hidden" || val === "scroll" || val === "auto" || val === "clip";
-
   const clipRectToAncestors = (
     raw: { readonly left: number; readonly top: number; readonly right: number; readonly bottom: number },
-    startElement: Element | null,
-    vw: number,
-    vh: number,
+    startElement: Element | null, vw: number, vh: number,
   ): RedactionRect | null => {
-    let left = raw.left;
-    let top = raw.top;
-    let right = raw.right;
-    let bottom = raw.bottom;
-    if (!Number.isFinite(left) || !Number.isFinite(top) || !Number.isFinite(right) || !Number.isFinite(bottom)) {
-      return null;
-    }
-    left = Math.max(0, left);
-    top = Math.max(0, top);
-    right = Math.min(vw, right);
-    bottom = Math.min(vh, bottom);
+    let { left, top, right, bottom } = raw;
+    if (!Number.isFinite(left) || !Number.isFinite(top) || !Number.isFinite(right) || !Number.isFinite(bottom)) return null;
+    left = Math.max(0, left); top = Math.max(0, top); right = Math.min(vw, right); bottom = Math.min(vh, bottom);
     if (right <= left || bottom <= top) return null;
-
-    let cur: Element | null = startElement;
-    let hops = 0;
-    while (cur && hops < 64) {
-      hops += 1;
-      const parent: Element | null =
-        cur.parentElement ??
-        (cur.parentNode instanceof ShadowRoot ? cur.parentNode.host : null);
-      cur = parent;
+    for (let cur: Element | null = startElement, hops = 0; cur && hops < 64; hops += 1) {
+      cur = cur.parentElement ?? (cur.parentNode instanceof ShadowRoot ? cur.parentNode.host : null);
       if (!cur || cur === document.documentElement) break;
       try {
         const cs = getComputedStyle(cur);
-        if (
-          isClipOverflow(cs.overflowX) ||
-          isClipOverflow(cs.overflowY) ||
-          isClipOverflow(cs.overflow)
-        ) {
-          if (typeof cur.getBoundingClientRect === "function") {
-            const cr = cur.getBoundingClientRect();
-            if (Number.isFinite(cr.left) && Number.isFinite(cr.top) && Number.isFinite(cr.right) && Number.isFinite(cr.bottom)) {
-              left = Math.max(left, cr.left);
-              top = Math.max(top, cr.top);
-              right = Math.min(right, cr.right);
-              bottom = Math.min(bottom, cr.bottom);
-              if (right <= left || bottom <= top) return null;
-            }
+        if ((isClipOverflow(cs.overflowX) || isClipOverflow(cs.overflowY) || isClipOverflow(cs.overflow)) && typeof cur.getBoundingClientRect === "function") {
+          const cr = cur.getBoundingClientRect();
+          if (Number.isFinite(cr.left) && Number.isFinite(cr.top) && Number.isFinite(cr.right) && Number.isFinite(cr.bottom)) {
+            left = Math.max(left, cr.left); top = Math.max(top, cr.top); right = Math.min(right, cr.right); bottom = Math.min(bottom, cr.bottom);
+            if (right <= left || bottom <= top) return null;
           }
         }
-      } catch {
-        // Ignore non-stylable ancestors.
-      }
+      } catch { /* Ignore non-stylable ancestors. */ }
     }
-    return right > left && bottom > top
-      ? { x: left, y: top, width: right - left, height: bottom - top }
-      : null;
+    return right > left && bottom > top ? { x: left, y: top, width: right - left, height: bottom - top } : null;
   };
-
   const elementRect = (el: Element, vw: number, vh: number): { readonly rect: RedactionRect | null; readonly failed: boolean } => {
     try {
       if (typeof el.getBoundingClientRect === "function") {
         const r = el.getBoundingClientRect();
-        if (!Number.isFinite(r.left) || !Number.isFinite(r.top) || !Number.isFinite(r.right) || !Number.isFinite(r.bottom)) {
-          return { rect: null, failed: true };
-        }
+        if (!Number.isFinite(r.left) || !Number.isFinite(r.top) || !Number.isFinite(r.right) || !Number.isFinite(r.bottom)) return { rect: null, failed: true };
         return { rect: clipRectToAncestors(r, el, vw, vh), failed: false };
       }
       if (typeof el.getClientRects === "function") {
-        const list = el.getClientRects();
-        const r = list ? list[0] : undefined;
-        if (!r) return { rect: null, failed: false };
-        return { rect: clipRectToAncestors(r, el, vw, vh), failed: false };
+        const r = el.getClientRects()?.[0];
+        return { rect: r ? clipRectToAncestors(r, el, vw, vh) : null, failed: false };
       }
       return { rect: null, failed: false };
-    } catch {
-      return { rect: null, failed: true };
-    }
+    } catch { return { rect: null, failed: true }; }
   };
 
   const textNodeRects = (
@@ -593,8 +548,36 @@ export function captureRedactionPage(
     return { rects, childFrameRects, failures, viewportWidth: vp.width, viewportHeight: vp.height, dpr };
   };
 
+  const isHiddenEmptyField = (el: Element, val: string): boolean => {
+    if (val !== "" || !(el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) || typeof getComputedStyle !== "function") return false;
+    try {
+      const selfVis = String(getComputedStyle(el)?.visibility ?? "").trim().toLowerCase();
+      if (selfVis === "hidden" || selfVis === "collapse") return true;
+      for (let cur: Element | null = el, hops = 0; cur && hops < 64; hops += 1) {
+        const cs = getComputedStyle(cur);
+        if (String(cs?.display ?? "").trim().toLowerCase() === "none") return true;
+        const op = String(cs?.opacity ?? "").trim();
+        if (op !== "" && parseFloat(op) === 0) return true;
+        cur = cur.parentElement ?? (cur.parentNode instanceof ShadowRoot ? cur.parentNode.host : null);
+      }
+      const vp = viewportSize();
+      const box = elementRect(el, vp.width, vp.height);
+      return !box.failed && box.rect === null;
+    } catch { return false; }
+  };
+  const revalidateShownFields = () => {
+    for (const [element, value] of [...shownValues]) {
+      if (!shownElements.has(element)) continue;
+      const cur = valueOf(element);
+      if (cur !== value || (hiddenEmptyShown.has(element) && !isHiddenEmptyField(element, cur))) {
+        unshow(element);
+        if (!isLive && captureFrozen !== null) domMutatedSinceFreeze = true;
+      }
+    }
+  };
   const syncOverlay = (): boolean => {
     if (!isLive) return true;
+    revalidateShownFields();
     if (!ensureOverlay() || !overlayLayer) return false;
     const { rects, failures } = collectMaskGeometry();
     if (failures > 0) return false;
@@ -648,6 +631,7 @@ export function captureRedactionPage(
       element.getAttribute("title") ?? "",
       labelTextOf(element) ?? "",
       hasTextSecurityMask(element) ? "1" : "0",
+      isHiddenEmptyField(element, valueOf(element)) ? "1" : "0",
       valueOf(element),
     ].join("\u0000");
   const textsUnder = (element: Element): string[] => {
@@ -689,9 +673,7 @@ export function captureRedactionPage(
     if (!isLive || holdFrame !== 0) return;
     const tick = () => {
       holdFrame = requestAnimationFrame(tick);
-      for (const [element, value] of [...shownValues]) {
-        if (shownElements.has(element) && valueOf(element) !== value) unshow(element);
-      }
+      revalidateShownFields();
       syncOverlay();
     };
     holdFrame = requestAnimationFrame(tick);
@@ -721,6 +703,7 @@ export function captureRedactionPage(
     liveCandidates: (budget: number): LiveCandidates => {
       liveFields = [];
       liveFieldSnapshots = [];
+      liveFieldHiddenEmpty = [];
       liveTexts = [];
       liveTextSnapshots = [];
       const encoder = new TextEncoder();
@@ -734,6 +717,7 @@ export function captureRedactionPage(
         used += encoder.encode(value).length;
         if (used > budget) break;
         const maskedByCss = hasTextSecurityMask(element);
+        const hiddenEmpty = isHiddenEmptyField(element, value);
         fieldCandidates.push({
           index: liveFields.length,
           type: fieldTypeOf(element),
@@ -746,9 +730,11 @@ export function captureRedactionPage(
           label: labelTextOf(element),
           value,
           ...(maskedByCss ? { maskedByCss: true } : {}),
+          ...(hiddenEmpty ? { hiddenEmpty: true } : {}),
         });
         liveFields.push(element);
         liveFieldSnapshots.push(snapshot);
+        liveFieldHiddenEmpty.push(hiddenEmpty);
       }
       const textCandidates: LiveTextCandidate[] = [];
       for (const element of maskedElements) {
@@ -778,6 +764,10 @@ export function captureRedactionPage(
         if (snapshot !== liveFieldSnapshots[index] || shownElements.has(element)) return;
         if (!show.has(index)) { declined.set(element, snapshot); return; }
         declined.delete(element);
+        if (liveFieldHiddenEmpty[index] === true) {
+          if (!isHiddenEmptyField(element, valueOf(element))) return;
+          hiddenEmptyShown.add(element);
+        } else { hiddenEmptyShown.delete(element); }
         shownElements.add(element);
         shownValues.set(element, valueOf(element));
       });
@@ -797,6 +787,7 @@ export function captureRedactionPage(
     collect: (budget: number): CollectedFrame => {
       fields = allFields();
       fieldValues = fields.map(valueOf);
+      fieldHiddenEmpty = fields.map((el, i) => isHiddenEmptyField(el, fieldValues[i] ?? ""));
       texts = [];
       const collected: CollectedText[] = [];
       const encoder = new TextEncoder();
@@ -833,6 +824,7 @@ export function captureRedactionPage(
             ariaLabel: element.getAttribute("aria-label"), placeholder: element.getAttribute("placeholder"),
             title: element.getAttribute("title"), label: labelTextOf(element),
             value: fieldValues[index] ?? "", ...(maskedByCss ? { maskedByCss: true } : {}),
+            ...(fieldHiddenEmpty[index] ? { hiddenEmpty: true } : {}),
           };
         }),
         texts: collected, used, overflow,
@@ -843,13 +835,17 @@ export function captureRedactionPage(
       if (remask) {
         const showSet = new Set(decision.show);
         fields.forEach((element, index) => {
-          if (!showSet.has(index)) { shownElements.delete(element); shownValues.delete(element); }
+          if (!showSet.has(index)) { shownElements.delete(element); shownValues.delete(element); hiddenEmptyShown.delete(element); }
         });
         declined = new WeakMap();
       }
       for (const index of decision.show) {
         const element = fields[index];
         if (!element || changedFields.has(element) || valueOf(element) !== fieldValues[index]) continue;
+        if (fieldHiddenEmpty[index] === true) {
+          if (!isHiddenEmptyField(element, valueOf(element))) continue;
+          hiddenEmptyShown.add(element);
+        } else { hiddenEmptyShown.delete(element); }
         shownElements.add(element);
         shownValues.set(element, fieldValues[index] ?? "");
       }
@@ -891,9 +887,7 @@ export function captureRedactionPage(
         }
       }
       pruneDisconnectedRoots();
-      for (const [element, value] of [...shownValues]) {
-        if (shownElements.has(element) && valueOf(element) !== value) unshow(element);
-      }
+      revalidateShownFields();
       const rectEq = (a: RedactionRect, b: RedactionRect): boolean =>
         Math.abs(a.x - b.x) <= 0.5 && Math.abs(a.y - b.y) <= 0.5 &&
         Math.abs(a.width - b.width) <= 0.5 && Math.abs(a.height - b.height) <= 0.5;

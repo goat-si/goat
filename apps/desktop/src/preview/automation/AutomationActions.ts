@@ -4,7 +4,7 @@
 import { constants as fsConstants } from "node:fs";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { checkBlockedEvaluateExpression } from "@goat2/secret-redaction";
+import { checkBlockedEvaluateExpression, REDACTION_REPLACEMENT } from "@goat2/secret-redaction";
 import type { DesktopPreviewTabState } from "../previewContracts.ts";
 import {
   deadlineClock,
@@ -99,8 +99,19 @@ export interface ActionContext {
 }
 
 export function rawNavUrlAndTitle(state: DesktopPreviewTabState, fallbackUrl: string | null): { readonly url: string; readonly title: string } {
-  if (state.navStatus.kind === "Idle") return { url: fallbackUrl ?? "", title: "" };
-  return { url: state.navStatus.url, title: state.navStatus.title };
+  return state.navStatus.kind === "Idle" ? { url: fallbackUrl ?? "", title: "" } : { url: state.navStatus.url, title: state.navStatus.title };
+}
+
+export function maskHousekeepingPairs(
+  sessions: ReturnType<typeof createDeliverySessions>,
+  threadKey: string,
+  values: ReadonlyArray<string>,
+  maxPerSlot: number,
+  totalBudget: number,
+): ReadonlyArray<string> | AutomationRefusal {
+  if (sessions.isLost(threadKey)) return values.map((_, i) => (i % 2 === 0 ? REDACTION_REPLACEMENT : ""));
+  const res = maskAndAdmitStrings(sessions, threadKey, values, maxPerSlot, totalBudget);
+  return "kind" in res && res.reason === "redaction_history_lost" ? values.map((_, i) => (i % 2 === 0 ? REDACTION_REPLACEMENT : "")) : res;
 }
 
 export function maskAndAdmitStrings(
@@ -440,7 +451,7 @@ export function createAutomationActions(ctx: ActionContext): Pick<AutomationPort
       }
       const masked =
         rawStrings.length > 0
-          ? maskAndAdmitStrings(ctx.sessions, ctx.threadKey, rawStrings, DEFAULT_OBSERVATION_LIMITS.maxUrlChars, DEFAULT_OBSERVATION_LIMITS.maxTextChars)
+          ? maskHousekeepingPairs(ctx.sessions, ctx.threadKey, rawStrings, DEFAULT_OBSERVATION_LIMITS.maxUrlChars, DEFAULT_OBSERVATION_LIMITS.maxTextChars)
           : [];
       if ("kind" in masked) return masked;
       const tabs: AgentTabSummary[] = entries.map((entry, index) => {
@@ -496,7 +507,7 @@ export function createAutomationActions(ctx: ActionContext): Pick<AutomationPort
         if (hasDirectKey && !matchesDirect(runtimeTabId, tab)) continue;
         if (hasDirectKey && wantUrl === undefined) {
           const raw = rawNavUrlAndTitle(state, tab.url);
-          const masked = maskAndAdmitStrings(
+          const masked = maskHousekeepingPairs(
             ctx.sessions,
             ctx.threadKey,
             [raw.url, raw.title],
@@ -597,7 +608,7 @@ export function createAutomationActions(ctx: ActionContext): Pick<AutomationPort
       const checked = ctx.live(ref);
       if ("kind" in checked) return checked;
       const raw = rawNavUrlAndTitle(checked.state, checked.tab.url);
-      const masked = maskAndAdmitStrings(
+      const masked = maskHousekeepingPairs(
         ctx.sessions,
         ctx.threadKey,
         [raw.url, raw.title],

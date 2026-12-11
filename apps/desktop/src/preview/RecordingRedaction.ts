@@ -74,19 +74,20 @@ export const decideLive = (
   show: candidates.fields
     .filter(
       (field) =>
-        field.maskedByCss !== true &&
-        !isSensitiveField({
-          type: field.type,
-          autocomplete: field.autocomplete,
-          name: field.name,
-          id: field.id,
-          ariaLabel: field.ariaLabel ?? null,
-          placeholder: field.placeholder ?? null,
-          title: field.title ?? null,
-          label: field.label ?? null,
-        }) &&
-        redactText(field.value) === field.value &&
-        !matchesFilledSecret(field.value, options?.filledSecrets),
+        (field.hiddenEmpty === true && field.value === "") ||
+        (field.maskedByCss !== true &&
+          !isSensitiveField({
+            type: field.type,
+            autocomplete: field.autocomplete,
+            name: field.name,
+            id: field.id,
+            ariaLabel: field.ariaLabel ?? null,
+            placeholder: field.placeholder ?? null,
+            title: field.title ?? null,
+            label: field.label ?? null,
+          }) &&
+          redactText(field.value) === field.value &&
+          !matchesFilledSecret(field.value, options?.filledSecrets)),
     )
     .map((field) => field.index),
   unmask: candidates.texts

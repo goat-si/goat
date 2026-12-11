@@ -562,6 +562,8 @@ const __tabExtras = (tab, call, aim, act, seen, preflight) => ({
 });
 
 // Read-only DOM chain evaluator for semantic locators (CSS filter/nth/count/text and cap-truncated getByRole fallback).
+// The chain starts from [document], and the evaluate guard treats a list holding document as document
+// itself (so a[0].cookie stays refused). Never index into nodes: use slice and destructuring.
 const __buildLocatorEvalExpr = (steps, mode) => {
   const payload = __safeStringify({ steps, mode });
   return `(() => {
@@ -728,15 +730,16 @@ const __buildLocatorEvalExpr = (steps, mode) => {
         }
       } else if (step.kind === 'nth') {
         const idx = step.index < 0 ? nodes.length + step.index : step.index;
-        nodes = idx >= 0 && idx < nodes.length ? [nodes[idx]] : [];
+        nodes = idx >= 0 && idx < nodes.length ? nodes.slice(idx, idx + 1) : [];
       }
     }
     nodes = nodes.filter((el) => el && el.nodeType === 1);
     if (spec.mode === 'count') return { status: 'ok', count: nodes.length };
     if (nodes.length === 0) return { status: 'missing' };
     if (nodes.length > 1) return { status: 'ambiguous', count: nodes.length };
-    if (spec.mode === 'text') return { status: 'ok', text: textOf(nodes[0]) };
-    const sel = uniqueSelector(nodes[0]);
+    const [only] = nodes;
+    if (spec.mode === 'text') return { status: 'ok', text: textOf(only) };
+    const sel = uniqueSelector(only);
     return sel ? { status: 'ok', selector: sel } : { status: 'missing' };
   })()`;
 };

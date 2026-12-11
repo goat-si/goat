@@ -94,7 +94,12 @@ impl CuaDriver {
         #[cfg(all(not(target_os = "macos"), windows))]
         let (pid, overlay_tx, overlay_tasks, client, transport_eof, win_lifecycle) = {
             let mut command = tokio::process::Command::new(&launch.executable);
-            goat2_engine_api::spawn_guard::NoConsoleWindow::no_console_window(&mut command);
+            // Start suspended so the driver joins its kill-on-close job before it runs and nothing
+            // it starts early (cua-driver-uia.exe) escapes the job, as the embedded daemon start.
+            goat2_engine_api::spawn_guard::NoConsoleWindow::no_console_window_with(
+                &mut command,
+                goat2_engine_api::spawn_guard::CREATE_SUSPENDED,
+            );
             if launch.helper.is_some() {
                 command
                     .arg("--mcp")
@@ -118,21 +123,30 @@ impl CuaDriver {
             let pid = transport.id();
             // WL-107: Attach the Windows Job Object immediately after spawn (BEFORE MCP
             // initialize) so a handshake timeout or failure never leaks an orphaned process tree.
-            let win_lifecycle = match pid {
-                Some(child_pid) => match win_process::WinChildLifecycle::attach_pid(
-                    child_pid,
-                    std::sync::Arc::new(std::sync::Mutex::new(None)),
-                    None,
-                ) {
-                    Ok(lc) => Some(lc),
-                    Err(e) => {
-                        drop(transport);
-                        return Err(CuaError::Start(format!(
-                            "assigning Windows driver to Job Object: {e}"
-                        )));
+            // A suspended driver with no id could never be resumed: it fails the start.
+            let joined = pid
+                .ok_or_else(|| std::io::Error::other("the spawned driver has no process id"))
+                .and_then(|child_pid| {
+                    let lifecycle = win_process::WinChildLifecycle::attach_pid(
+                        child_pid,
+                        std::sync::Arc::new(std::sync::Mutex::new(None)),
+                        None,
+                    )?;
+                    // The driver joined its own job while suspended: only now may it run.
+                    if let Err(e) = lifecycle.resume_suspended(child_pid) {
+                        lifecycle.terminate_job();
+                        return Err(e);
                     }
-                },
-                None => None,
+                    Ok(lifecycle)
+                });
+            let win_lifecycle = match joined {
+                Ok(lc) => Some(lc),
+                Err(e) => {
+                    drop(transport);
+                    return Err(CuaError::Start(format!(
+                        "assigning Windows driver to Job Object: {e}"
+                    )));
+                }
             };
             let _ = callbacks;
             let (overlay_tx, overlay_tasks) = (None, OverlayTaskGuard(Vec::new()));

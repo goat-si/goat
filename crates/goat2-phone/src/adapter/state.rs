@@ -705,8 +705,20 @@ impl Goat2PhoneAdapter {
                 existing.locked = probe.locked;
             }
             existing.secure_screen_detected = probe.secure_screen_detected;
-            if probe.secure_screen_detected || !probe.secure_boxes.is_empty() {
+            if probe.secure_boxes_complete {
+                // The probe read the whole tree: its secure boxes are the screen's, including none
+                // at all once a password screen is gone, whatever the caller observed before.
                 existing.secure_boxes = probe.secure_boxes;
+                existing.secure_boxes_complete = true;
+            } else {
+                // A probe without a readable tree cannot prove a box is gone: keep every box
+                // already screened and add the ones it did see.
+                for b in probe.secure_boxes {
+                    if !existing.secure_boxes.contains(&b) {
+                        existing.secure_boxes.push(b);
+                    }
+                }
+                existing.secure_boxes_complete = false;
             }
             if probe.platform.is_some() {
                 existing.platform = probe.platform;
@@ -887,6 +899,7 @@ impl Goat2PhoneAdapter {
         let fresh_fg = fresh_guard.foreground_bundle.clone();
         let fresh_locked = fresh_guard.locked;
         let fresh_secure = fresh_guard.secure_screen_detected;
+        let fresh_boxes_complete = fresh_guard.secure_boxes_complete;
         let fg_changed = matches!(
             (prev_fg.as_deref(), fresh_fg.as_deref()),
             (Some(prev), Some(curr)) if !prev.eq_ignore_ascii_case(curr)
@@ -937,6 +950,14 @@ impl Goat2PhoneAdapter {
             return Err(refused(
                 "foreground_changed",
                 "foreground app changed since last observation; re-observe before acting",
+            ));
+        }
+        if require_fresh_secure_boxes && !fresh_boxes_complete {
+            // The probe did not account for every element, so a secure field that just appeared
+            // could be on the trajectory: screening needs the whole tree.
+            return Err(refused(
+                "policy_denied",
+                "live screen could not be fully read to screen the swipe for secure elements; observe and retry",
             ));
         }
         Ok(VerifiedSidecarForeground {

@@ -88,6 +88,13 @@ pub struct LateCarry {
 /// the run their click starts, so that answer carries as Allow once of that app for `run` only,
 /// through [carry_app_always_allows]. A late Allow once of an app does not carry (#5064): a revoke
 /// of an app with no Always allow leaves no durable record a later check could see.
+///
+/// The answers wait for their run in the thread actor's memory only, so a host restart before that
+/// run starts drops them and the agent asks again (#5240 review P2). That is deliberate: the
+/// person's Stop drops a waiting late approval from memory and writes nothing to the log (its
+/// `answer:` input stays queued), so a carry rebuilt from the log after a restart could not tell an
+/// approval the person stopped from one still waiting and would bring the stopped one back.
+/// Carrying across a restart needs a durable record of that drop first.
 pub fn carry_late_answers(
     thread: &ThreadId,
     run: &RunId,
