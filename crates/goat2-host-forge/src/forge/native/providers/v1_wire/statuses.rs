@@ -268,9 +268,16 @@ pub(in crate::forge::native::providers) async fn list_with(
     Ok(Value::Array(entries))
 }
 
+/// A recorded helper entry as native forge answers it: the GitLab entry without the helper's
+/// redirect-safety detail (see the module comment). Recorded fixtures stay byte-identical.
 #[cfg(test)]
-#[path = "statuses_tests.rs"]
-mod tests;
+pub(super) fn native_view(recorded: &Value) -> Value {
+    let mut entry = recorded.clone();
+    if entry["kind"] == "gitlab" {
+        entry["detail"] = Value::Null;
+    }
+    entry
+}
 
 #[cfg(test)]
 pub(in crate::forge::native::providers) mod test_support {
@@ -325,13 +332,6 @@ pub(in crate::forge::native::providers) mod test_support {
     }
 }
 
-/// A recorded helper entry as native forge answers it: the GitLab entry without the helper's
-/// redirect-safety detail (see the module comment). Recorded fixtures stay byte-identical.
 #[cfg(test)]
-pub(super) fn native_view(recorded: &Value) -> Value {
-    let mut entry = recorded.clone();
-    if entry["kind"] == "gitlab" {
-        entry["detail"] = Value::Null;
-    }
-    entry
-}
+#[path = "statuses_tests.rs"]
+mod tests;
