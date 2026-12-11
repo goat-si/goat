@@ -16,12 +16,13 @@
 // - Names (review FAIL on 1058fc1): an AX name computed from contents can carry typed text or closed-shadow text. An
 //   element whose subtree holds a field or closed-shadow content (and a field whose role takes its name from its
 //   contents) is named only from aria-label / title / alt; and any name containing a value typed in this snapshot is
-//   dropped.
+//   dropped. A run of password mask glyphs in a name becomes a fixed eight bullets (maskPasswordGlyphRuns).
 // - Hidden: elements without layout or with visibility hidden are not emitted (their children are still walked, so
 //   display: contents works); input type=hidden is skipped.
 // - Budget: at most maxDraftElements elements are emitted; the rest is counted as cap.
 import type { FieldAttributes } from "@goat2/secret-redaction";
 import { isSensitiveOopifOrigin, type FieldState, type ObservationDraft, type ObservedElement, type ObservedFrame, type Rect } from "./Observation.ts";
+import { MASKED_VALUE } from "./pageSecrets.ts";
 
 /** The parts of DOMSnapshot.captureSnapshot this step reads (Chromium protocol shapes). */
 export interface DomSnapshot {
@@ -99,6 +100,13 @@ const MAX_TYPED_VALUES = 512;
 const MAX_TYPED_CHARS = 65_536;
 const collapse = (text: string) => text.replace(/\s+/g, " ").trim();
 const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+/**
+ * Chromium puts one mask glyph per character of a hidden password value into accessible names (a field labelled by
+ * itself, a group or button labelled or described by the field): U+2022 on macOS and Linux, U+25CF on Windows, and
+ * the -webkit-text-security shapes. Every run of two or more becomes MASKED_VALUE, so a name never tells the length.
+ */
+const MASK_GLYPH_RUN = /[\u2022\u2219\u25A0\u25CF\u25E6]{2,}/g;
+export const maskPasswordGlyphRuns = (name: string): string => name.replace(MASK_GLYPH_RUN, MASKED_VALUE);
 
 const originOf = (url: string): string | null => {
   try {
@@ -464,7 +472,7 @@ export function buildObservationDraft(input: {
       const fromAttrs = a["aria-label"] ?? a["title"] ?? a["alt"] ?? "";
       const useAx = !typedTooMany && !(unsafe[node] && !(isField[node] && LABEL_NAMED_ROLES.has(role)));
       const name = useAx ? axName : fromAttrs;
-      return typedMatcher && typedMatcher.test(collapse(name)) ? "" : name;
+      return typedMatcher && typedMatcher.test(collapse(name)) ? "" : maskPasswordGlyphRuns(name);
     };
 
     // Pass 3 (document order): emit.

@@ -6550,3 +6550,58 @@ async fn tab_set_viewport_and_clear_storage_send_checked_requests() {
     assert!(clears[0].get("storages").is_none());
     assert_eq!(clears[1]["storages"], json!(["cookies", "session_storage"]));
 }
+
+/// clearStorage never reaches an identity-provider sign-in or payment origin (or a parent domain of one): wiping its
+/// cookies would sign the person out. The host refuses with an educational reason before the desktop sees it.
+#[tokio::test]
+async fn clear_storage_on_identity_provider_or_payment_page_is_refused_before_the_desktop() {
+    let relay = relay();
+    // The open reply names the page, as the desktop's does, so the host knows where the tab is.
+    let desktop = FakeDesktop::attach(&relay, |request| match request {
+        ScreenTabRequest::Open { url } => Some(ScreenTabOutcome::Ok {
+            tab_ref: Some(tab("env:t", "tab-1", 1)),
+            value: ScreenRelayValue::new(json!({"url": url.as_str()})),
+            truncated: false,
+            receipt: None,
+        }),
+        other => desktop(other),
+    });
+    let s = supervisor(&relay, None);
+    for (n, url) in [
+        "https://accounts.google.com/signin",
+        "https://google.com/",
+        "https://checkout.stripe.com/pay",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let res = cell(
+            &s,
+            "turn-protected-clear",
+            &format!("c-protected-clear-{n}"),
+            &format!(
+                "const t = await screen.openTab({{url: '{url}'}}); \
+                 try {{ await t.clearStorage({{ storages: ['cookies'] }}); return 'sent'; }} \
+                 catch (e) {{ return [e.code, e.nothingSent, e.effectStarted, typeof e.nextStep === 'string' && e.nextStep.length > 0]; }}"
+            ),
+        )
+        .await;
+        assert_eq!(
+            res.frame["value"],
+            json!(["blocked_host", true, false, true]),
+            "{url}: {}",
+            res.frame
+        );
+    }
+    assert!(sent_ops(&desktop, "clear_storage").is_empty());
+    // The app's own origin still clears.
+    let res = cell(
+        &s,
+        "turn-protected-clear",
+        "c-protected-clear-app",
+        "const t = await screen.openTab({url: 'https://app.example/home'}); await t.clearStorage(); return 'sent';",
+    )
+    .await;
+    assert_eq!(res.frame["value"], json!("sent"), "{}", res.frame);
+    assert_eq!(sent_ops(&desktop, "clear_storage").len(), 1);
+}
