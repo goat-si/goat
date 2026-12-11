@@ -122,6 +122,7 @@ export class DesktopUpdates {
       state = { ...state, ...buildUnlinkedBundlePatch(this.options.updateLogPath) };
     }
     if (this.retainedDiagnostic && state.message !== this.retainedDiagnostic.value) this.retainedDiagnostic = null;
+    if (state.installationNotice === undefined && this.state.installationNotice !== undefined) state = { ...state, installationNotice: this.state.installationNotice };
     this.seq += 1;
     const stamped: DesktopUpdateState = { ...state, epoch: this.epoch, seq: this.seq };
     this.state = stamped;
@@ -946,9 +947,7 @@ export class DesktopUpdates {
       try {
         await this.options.storage.removeInstallRecord();
       } catch (cleanupError) {
-        const msg = this.failureMessage(cleanupError, () => describeUpdateErrorCause(cleanupError));
-        this.set({ ...this.state, status: this.readyStatusName(), restart: null, message: msg, errorContext: "install", canRetry: true });
-        return this.result(true);
+        this.options.log?.(`updates: removing install record failed: ${describeUpdateErrorCause(cleanupError)}`);
       }
       const msg = this.failureMessage(error, () => installFailureMessage(error, describeUpdateErrorCause(error)));
       const typed = classifyTypedUpdateError(error, "restart", msg, {
