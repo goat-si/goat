@@ -89,11 +89,17 @@ function isBareHostnameOrOrigin(trimmed: string): boolean {
   return tld.length === 2 && (labels[0] === "www" || labels.length >= 3);
 }
 
-function isPublicPreferenceSegment(trimmed: string): boolean {
-  if (trimmed.length < COVERAGE_MIN_COOKIE_VALUE) return true;
-  if (LOW_ENTROPY_COVERAGE_TOKENS.has(trimmed.toLowerCase())) return true;
+const UI_SEGMENT_VALUE_KEYWORDS: ReadonlySet<string> = new Set([
+  "light", "dark", "system", "auto", "default", "none", "compact", "grid", "list", "noskin", "direct",
+]);
+
+function isPublicPreferenceSegment(key: string, trimmed: string): boolean {
+  if (SECRET_COOKIE_NAME.test(key)) return false;
+  if (trimmed === "" || /^\d{1,3}$/.test(trimmed)) return true;
+  const lower = trimmed.toLowerCase();
+  if (LOW_ENTROPY_COVERAGE_TOKENS.has(lower) || UI_SEGMENT_VALUE_KEYWORDS.has(lower)) return true;
   if (ISO_CURRENCY_CODES.has(trimmed)) return true;
-  if (LOCALE_LIST_PATTERN.test(trimmed)) return true;
+  if (STRICT_SINGLE_LOCALE_PATTERN.test(trimmed)) return true;
   if (KNOWN_IANA_TIMEZONES.has(trimmed)) return true;
   if (isBareHostnameOrOrigin(trimmed)) return true;
   if (ANALYTICS_CLIENT_ID_PATTERN.test(trimmed)) return true;
@@ -124,7 +130,7 @@ function isLowEntropyPreferenceValue(value: string, entropy: number, uniqueChars
       parts.length >= 2 &&
       parts.every((part) => {
         const eq = part.indexOf("=");
-        return eq > 0 && isPublicPreferenceSegment(part.slice(eq + 1).trim());
+        return eq > 0 && isPublicPreferenceSegment(part.slice(0, eq).trim(), part.slice(eq + 1).trim());
       })
     ) {
       return true;
@@ -168,12 +174,14 @@ export function shouldRedactCookie(
   }
   if (cookie.httpOnly === true) {
     if (trimmed.length < COVERAGE_MIN_VALUE) return false;
-    if (LOW_ENTROPY_COVERAGE_TOKENS.has(trimmed.toLowerCase())) return false;
-    if (ISO_CURRENCY_CODES.has(trimmed)) return false;
-    if (STRICT_SINGLE_LOCALE_PATTERN.test(trimmed)) return false;
     if (
       UI_PREFERENCE_COOKIE_NAME.test(cookie.name) &&
-      (KNOWN_IANA_TIMEZONES.has(trimmed) || /^\d{1,4}$/.test(trimmed) || isBareHostnameOrOrigin(trimmed))
+      (LOW_ENTROPY_COVERAGE_TOKENS.has(trimmed.toLowerCase()) ||
+        ISO_CURRENCY_CODES.has(trimmed) ||
+        STRICT_SINGLE_LOCALE_PATTERN.test(trimmed) ||
+        KNOWN_IANA_TIMEZONES.has(trimmed) ||
+        /^\d{1,4}$/.test(trimmed) ||
+        isBareHostnameOrOrigin(trimmed))
     ) {
       return false;
     }

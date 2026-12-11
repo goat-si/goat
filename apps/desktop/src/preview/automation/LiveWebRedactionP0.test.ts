@@ -317,7 +317,7 @@ test("Item 2: common commercial cookie values (locale/currency/boolean/city/doma
       { name: "site_domain", value: "www.travel-portal.example", httpOnly: false },
       { name: "store_id", value: "544", httpOnly: false },
       { name: "item_count", value: "544", httpOnly: true },
-      { name: "http_only_locale", value: "en-US", httpOnly: true },
+      { name: "preferred_locale", value: "en-US", httpOnly: true },
       { name: "timezone", value: "America/Los_Angeles", httpOnly: true },
       { name: "id_token", value: jwt, httpOnly: false },
       { name: "session_id", value: httpOnlySession, httpOnly: true },
@@ -378,6 +378,8 @@ test("Item 2 + C-Gate R1/R2/R3/R4 P1: short/low-entropy/slash/dot/lowercase/hyph
       { name: "x_key", value: "qxzmwplkjhvfrtdycbng", httpOnly: false },
       { name: "x_hyp", value: "qxzm-wplk-jhvf-rtdy", httpOnly: false },
       { name: "ui_prefs", value: "theme=dark&tok=Zp8Qr4Wx2Mn7Yv9k", httpOnly: false },
+      { name: "ui_prefs", value: "theme=dark&k=b7Q!m4p", httpOnly: false },
+      { name: "opaque_h", value: "en-US", httpOnly: true },
       { name: "auth", value: "false", httpOnly: false },
       { name: "otp", value: "4815", httpOnly: false },
       { name: "cvc", value: "544", httpOnly: false },
@@ -388,7 +390,7 @@ test("Item 2 + C-Gate R1/R2/R3/R4 P1: short/low-entropy/slash/dot/lowercase/hyph
   const out = observeWith(
     all,
     draftPage("r1-p1-3", "tab1", "https://app.example/", [
-      "Echo 12345678 aaaaaaaaaaaa Xk9pQ2mN7vR4wZ8t Mn8pQ4rS2tV7wX9z a9X!k2m AbCdEfGh/IjKlMnOp QrStUvWx/YzAbCdEf abc123def.xyzabcdef qxzmwplkjhvfrtdycbng qxzm-wplk-jhvf-rtdy theme=dark&tok=Zp8Qr4Wx2Mn7Yv9k false 4815 544 abcde",
+      "Echo 12345678 aaaaaaaaaaaa Xk9pQ2mN7vR4wZ8t Mn8pQ4rS2tV7wX9z a9X!k2m AbCdEfGh/IjKlMnOp QrStUvWx/YzAbCdEf abc123def.xyzabcdef qxzmwplkjhvfrtdycbng qxzm-wplk-jhvf-rtdy theme=dark&tok=Zp8Qr4Wx2Mn7Yv9k theme=dark&k=b7Q!m4p en-US false 4815 544 abcde",
     ]),
   );
   assert.ok("delivery" in out, JSON.stringify(out));
@@ -405,6 +407,8 @@ test("Item 2 + C-Gate R1/R2/R3/R4 P1: short/low-entropy/slash/dot/lowercase/hyph
     "qxzmwplkjhvfrtdycbng",
     "qxzm-wplk-jhvf-rtdy",
     "Zp8Qr4Wx2Mn7Yv9k",
+    "b7Q!m4p",
+    "en-US",
     "false",
     "4815",
     "544",
@@ -472,6 +476,8 @@ test("Item 2: waitInPage does not false-refuse public text matching ambient loca
         { name: "x_hyp", value: "qxzm-wplk-jhvf-rtdy", httpOnly: false },
         { name: "k", value: "a9X!k2m", httpOnly: true },
         { name: "locale", value: "Mn8pQ4rS2tV7wX9z", httpOnly: false },
+        { name: "ui_prefs", value: "theme=dark&k=b7Q!m4p", httpOnly: false },
+        { name: "opaque_h", value: "en-US", httpOnly: true },
         { name: "auth", value: "false", httpOnly: false },
         { name: "otp", value: "4815", httpOnly: false },
       ],
@@ -499,6 +505,8 @@ test("Item 2: waitInPage does not false-refuse public text matching ambient loca
     "qxzm-wplk-jhvf-rtdy",
     "a9X!k2m",
     "Mn8pQ4rS2tV7",
+    "theme=dark&k=b7Q!m4p",
+    "en-US",
     "false",
     "4815",
   ]) {
