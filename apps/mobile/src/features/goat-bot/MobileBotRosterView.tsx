@@ -1,4 +1,5 @@
 import { Fragment, useRef, useState, type ReactNode } from "react";
+import { SHAPES } from "@goat2/bot-face/shapes";
 import type { BotRosterEntry } from "@goat2/client-runtime/goatBot";
 import {
   FACE_MOTION_RANK,
@@ -26,6 +27,7 @@ import { Button } from "../../components/ui/Button";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { MOBILE_CHROME_MAX_FONT_SCALE } from "../../lib/typography";
 import { GoatBotFaceAvatar } from "./GoatBotFace";
+import { useMobileBotAvatarUri } from "./useMobileBotAvatarUri";
 import { useMobileGoatBotFace, useMobileGoatBotFaceMotion } from "./useMobileGoatBotFace";
 import { useMobileMemberStatus } from "./useMobileMemberStatus";
 import { MobileBotRowSignalMarks } from "./MobileBotRowSignalMarks";
@@ -145,17 +147,20 @@ export function MobileBotRosterView(props: {
     botId: BotId.make("main"),
   });
   const mainFaceLabel = goatBotFaceLabel(mainFace.state);
-  const mainEmoji = goatBotPicture(
-    props.bots.find((bot) => bot.kind === "main")?.profile?.avatar,
-  );
+  const mainEntry = props.bots.find((bot) => bot.kind === "main");
+  const mainEmoji = goatBotPicture(mainEntry?.profile?.avatar);
   const { scrollRef, rowRef, onScreen, measure, hold, settle, measureUnlessCoasting } =
     useRowOnScreen();
   // An emoji has no eyes, so the main row then never takes the one moving face.
+  const mainAvatarUri = useMobileBotAvatarUri(
+    props.mainEnvironmentId ?? null,
+    mainEntry?.profile?.avatarImageUrl,
+  );
   const mainMotion = useMobileGoatBotFaceMotion(
     mainFace.state,
     FACE_MOTION_RANK.list,
     mainFace.since,
-    onScreen && mainEmoji === null,
+    onScreen && mainAvatarUri === null && (mainEmoji === null || Object.hasOwn(SHAPES, mainEmoji)),
   );
   // A row with its long press, through the panel's menu when it draws one.
   const withMenu = (
@@ -223,6 +228,9 @@ export function MobileBotRosterView(props: {
                     size={88}
                     motion={mainMotion}
                     emoji={mainEmoji}
+                    imageUri={mainAvatarUri}
+                    imageCrop={bot.profile?.avatarCrop}
+                    accent={bot.profile?.color ? goatBotAccent({ role: "member", color: bot.profile.color }) : undefined}
                     surface={selected ? "selected" : "screen"}
                   />
                   <View className="max-w-full flex-row items-center gap-2">
@@ -452,6 +460,7 @@ function MemberRow(props: {
   ]
     .filter((part) => part !== null)
     .join(", ");
+  const memberAvatarUri = useMobileBotAvatarUri(bot.environmentId, bot.avatarImageUrl);
   return (
     <Pressable
       accessibilityRole="button"
@@ -470,6 +479,8 @@ function MemberRow(props: {
         size={40}
         motion={null}
         emoji={bot.avatar ?? mobileGoatBotMemberPicture(bot)}
+        imageUri={memberAvatarUri}
+        imageCrop={bot.avatarCrop}
         accent={goatBotAccent(bot)}
         surface={props.selected === true ? "selected" : "screen"}
       />

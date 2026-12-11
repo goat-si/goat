@@ -1,0 +1,51 @@
+(function(args) {
+
+  var REG_KEY = "__goat2_isolated_reg__";
+  var reg = globalThis[REG_KEY];
+  if (!reg || !(reg.elToId instanceof WeakMap) || !(reg.idToEl instanceof Map)) {
+    reg = { elToId: new WeakMap(), idToEl: new Map(), nextId: 1 };
+    globalThis[REG_KEY] = reg;
+  }
+  function getOrAssignId(el) {
+    var existing = reg.elToId.get(el);
+    if (existing !== undefined) {
+      if (!reg.idToEl.has(existing)) {
+        reg.idToEl.set(existing, typeof WeakRef === "function" ? new WeakRef(el) : el);
+      }
+      return existing;
+    }
+    var id = reg.nextId;
+    reg.nextId += 1;
+    reg.elToId.set(el, id);
+    reg.idToEl.set(id, typeof WeakRef === "function" ? new WeakRef(el) : el);
+    return id;
+  }
+  function lookupId(id) {
+    var ref = reg.idToEl.get(id);
+    if (!ref) return null;
+    var el = typeof WeakRef === "function" && ref instanceof WeakRef ? ref.deref() : ref;
+    if (!el || !el.isConnected) {
+      reg.idToEl.delete(id);
+      if (el) reg.elToId.delete(el);
+      return null;
+    }
+    return el;
+  }
+
+  var el = lookupId(args.backendNodeId);
+  if (!el) return "not_found";
+  var tag = (el.tagName || "").toUpperCase();
+  if (el.disabled || el.readOnly || !(tag === "INPUT" || tag === "TEXTAREA" || el.isContentEditable)) return "not_editable";
+  var text = typeof args.text === "string" && typeof args.text.normalize === "function" ? args.text.normalize("NFC") : args.text;
+  if (el.isContentEditable) {
+    return "rich_editor";
+  }
+  var win = el.ownerDocument && el.ownerDocument.defaultView;
+  var ctor = tag === "INPUT" ? ((win && win.HTMLInputElement) || HTMLInputElement) : ((win && win.HTMLTextAreaElement) || HTMLTextAreaElement);
+  var prev = el.value;
+  Object.getOwnPropertyDescriptor(ctor.prototype, "value").set.call(el, text);
+  if (el._valueTracker && typeof el._valueTracker.setValue === "function") el._valueTracker.setValue(prev);
+  el.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+  el.dispatchEvent(new Event("change", { bubbles: true, composed: true }));
+  return "ok";
+})

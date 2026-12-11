@@ -159,6 +159,7 @@ pub(crate) struct BotChange {
     /// `update_bot.runtimeMode`: the bot thread's runtime mode, applied to its own thread and
     /// saved as `BotProfile.runtime_mode`; None = unchanged.
     pub runtime_mode: Option<goat2_contracts::RuntimeMode>,
+    pub final_confirm: Option<bool>,
 }
 
 fn apply_memory_capabilities(
@@ -330,6 +331,7 @@ pub async fn set_bot_exclude_shared_memory(
             tools: None,
             approved_fallbacks: None,
             runtime_mode: None,
+            final_confirm: None,
         },
         Some(exclude_shared_memory),
     )
@@ -348,17 +350,6 @@ pub(crate) async fn update_bot_with_memory_isolation(
         return Err(command_error(
             Reason::InvalidRequest,
             "bot instructions must fit in 16384 UTF-8 bytes",
-        ));
-    }
-    // The main bot's face comes from its role and is not editable (owner, PRD Part 6); the same
-    // face sent back unchanged is fine.
-    if let (Some(face), Some(bot)) = (&change.face, host.bot(bot_id))
-        && bot.role == goat2_contracts::BotRole::Main
-        && registry::face_for(&bot.role, face.clone()) != bot.face
-    {
-        return Err(command_error(
-            Reason::NotAllowed,
-            "the main bot's face is GOAT's own and cannot be changed",
         ));
     }
     if change.name.as_deref().is_some_and(|n| n.trim().is_empty()) {
@@ -486,6 +477,9 @@ pub(crate) async fn update_bot_with_memory_isolation(
         }
         if let Some(list) = change.approved_fallbacks {
             b.approved_fallbacks = list;
+        }
+        if let Some(on) = change.final_confirm {
+            b.final_confirm = on;
         }
     })
     .map_err(|e| command_error(Reason::Internal, e.to_string()))?
@@ -1114,6 +1108,7 @@ mod tests {
             host,
             goat2_contracts::ClientFrame::CreateBot {
                 runtime_mode: None,
+                final_confirm: None,
                 machine: None,
                 req_id: format!("req-{key}"),
                 client_request_id: format!("cid-{key}"),
@@ -1123,6 +1118,8 @@ mod tests {
                     shape: "circle".into(),
                     color: "#225588".into(),
                     goat: false,
+                    image_url: None,
+                    image_crop: None,
                 },
                 model_selection: goat2_contracts::ModelSelection {
                     instance_id: goat2_contracts::ProviderInstanceId::new("codex"),
@@ -1325,6 +1322,7 @@ mod tests {
                 "update_bot",
                 goat2_contracts::ClientFrame::UpdateBot {
                     runtime_mode: None,
+                    final_confirm: None,
                     machine: None,
                     tools: None,
                     req_id: "r-upd-arch".into(),
@@ -1585,6 +1583,7 @@ mod tests {
                 "update_bot",
                 goat2_contracts::ClientFrame::UpdateBot {
                     runtime_mode: None,
+                    final_confirm: None,
                     machine: None,
                     tools: None,
                     req_id: "r-upd-restored".into(),
@@ -1992,6 +1991,7 @@ mod tests {
         let reply = host
             .command(goat2_contracts::ClientFrame::UpdateBot {
                 runtime_mode: None,
+                final_confirm: None,
                 machine: None,
                 tools: None,
                 req_id: "ub-iso".into(),
@@ -2025,6 +2025,7 @@ mod tests {
         let updated = host
             .command(goat2_contracts::ClientFrame::UpdateBot {
                 runtime_mode: None,
+                final_confirm: None,
                 machine: None,
                 tools: None,
                 req_id: "ub-caps".into(),

@@ -2713,6 +2713,46 @@ async fn df411_update_settings_persists_and_broadcasts_cua_strict_input_guards()
     assert!(watch_rx.borrow().cua_strict_input_guards);
 }
 
+#[tokio::test]
+async fn update_settings_persists_and_broadcasts_final_confirm_default_false() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = crate::store::LaneAStore::open_unsynced(dir.path()).unwrap();
+    let host = Host::open(
+        crate::core::HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
+        Arc::new(store),
+        Arc::new(crate::engine::fake::FakeEngine::new(
+            crate::engine::fake::FakeScript::default(),
+        )),
+        crate::stall::StallRecorder::open(dir.path()).unwrap(),
+    )
+    .unwrap();
+    let watch_rx = host.watch_settings().expect("settings watch");
+    assert!(!host.inner.settings.get().final_confirm);
+    assert!(!watch_rx.borrow().final_confirm);
+
+    let enable: Command = serde_json::from_value(serde_json::json!({
+        "type": "update_settings",
+        "reqId": "r-fc-on",
+        "clientRequestId": "cid-fc-on",
+        "finalConfirm": true
+    }))
+    .expect("deserialize UpdateSettings with finalConfirm: true");
+    host.command(enable).await.expect("enable final confirm");
+    assert!(host.inner.settings.get().final_confirm);
+    assert!(watch_rx.borrow().final_confirm);
+
+    let disable: Command = serde_json::from_value(serde_json::json!({
+        "type": "update_settings",
+        "reqId": "r-fc-off",
+        "clientRequestId": "cid-fc-off",
+        "finalConfirm": false
+    }))
+    .expect("deserialize UpdateSettings with finalConfirm: false");
+    host.command(disable).await.expect("disable final confirm");
+    assert!(!host.inner.settings.get().final_confirm);
+    assert!(!watch_rx.borrow().final_confirm);
+}
+
 /// Part 6A-4: the person's agent browser access switch persists, broadcasts, and reaches the
 /// screen supervisor's live browser policy without a restart.
 #[tokio::test]

@@ -767,6 +767,7 @@ function rescanGoat2GlobalSkills(
 interface Goat2ServerSettingsInput {
   readonly enableCua: boolean;
   readonly cuaStrictInputGuards: boolean;
+  readonly finalConfirm: boolean;
   readonly enableAgentBrowserAccess: boolean;
   readonly blockedBrowserHosts: ReadonlyArray<string>;
   readonly disabledBuiltInSkills: ReadonlyArray<string>;
@@ -780,6 +781,7 @@ function toV1ServerSettingsInput(hostSettings: HostSettings): Goat2ServerSetting
   return {
     enableCua: hostSettings.computerUseEnabled ?? true,
     cuaStrictInputGuards: hostSettings.cuaStrictInputGuards ?? true,
+    finalConfirm: hostSettings.finalConfirm ?? false,
     enableAgentBrowserAccess: hostSettings.enableAgentBrowserAccess ?? true,
     blockedBrowserHosts: [...(hostSettings.blockedBrowserHosts ?? [])],
     disabledBuiltInSkills: [...hostSettings.disabledBuiltInSkills],
@@ -1082,6 +1084,7 @@ export const makeGoat2RpcSession = (
       settingsInput: {
         enableCua: true,
         cuaStrictInputGuards: true,
+        finalConfirm: false,
         enableAgentBrowserAccess: true,
         blockedBrowserHosts: [],
         disabledBuiltInSkills: [],

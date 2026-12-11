@@ -134,7 +134,7 @@ fn session_and_worker_rules_distinguish_tasks_from_thread_launch_and_keep_mcp_to
     assert!(standing.contains("thread.launch (goat_thread_launch)"));
     assert!(standing.contains("separate top-level sidebar thread"));
     assert!(standing.contains("never for routine background work"));
-    // Preserves existing direct tool names + canonical paths + PERSONAL_DATA_RULE.
+    // Preserves existing direct tool names + canonical paths + OWNER_PERSONAL_DATA_RULE + FOLLOW_THROUGH_RULE.
     assert!(standing.contains("goat_send_to_user"));
     assert!(standing.contains("user.send"));
     assert!(standing.contains("goat_ask"));
@@ -143,11 +143,14 @@ fn session_and_worker_rules_distinguish_tasks_from_thread_launch_and_keep_mcp_to
     assert!(standing.contains("bot.notes_change"));
     assert!(standing.contains("goat_bot_notes_read"));
     assert!(standing.contains("bot.notes_read"));
-    assert!(standing.contains(PERSONAL_DATA_RULE));
+    assert!(standing.contains(OWNER_PERSONAL_DATA_RULE));
+    assert!(standing.contains(FOLLOW_THROUGH_RULE));
+    assert!(!standing.contains(FINAL_CONFIRM_RULE));
+    assert!(!standing.contains(EXTERNAL_PERSONAL_DATA_RULE));
 
     // Worker brief constants keep direct tool names and goat_call canonical paths.
-    assert!(ASK_FIRST.contains("goat_ask"));
-    assert!(ASK_FIRST.contains("request.ask"));
+    assert!(FINAL_CONFIRM_RULE.contains("goat_ask"));
+    assert!(FINAL_CONFIRM_RULE.contains("request.ask"));
     assert!(REPORT_RESULT.contains("goat_thread_report_result"));
     assert!(REPORT_RESULT.contains("thread.report_result"));
 }
@@ -238,7 +241,8 @@ fn the_first_tool_call_decides_between_a_quick_read_and_a_worker() {
         "a quick read you finish within about 10 seconds stays in this turn",
         "goes right after your ack to a bounded worker task with task.create or thread.start (goat_thread_start, mode async), and then your turn ends",
         "the next message is not stuck behind it",
-        "in plain words (no commands, paths, tool names or secrets)",
+        "no commands, paths, tool names, secrets or internal delegation jargon",
+        "Never mention internal plumbing in chat",
     ] {
         assert!(standing.contains(wanted), "{wanted:?} missing: {standing}");
     }

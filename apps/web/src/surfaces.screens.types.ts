@@ -79,7 +79,12 @@ export declare function installGoat2InboxPort(port: {
  * (main) draws v1's GOAT head, a member its bot-face shape with the same eyes. place ranks the page's one moving face.
  */
 export declare const V1BotFace: ComponentType<{
-  readonly face: { readonly shape: string; readonly color: string };
+  readonly face: {
+    readonly shape: string;
+    readonly color: string;
+    readonly imageUrl?: string | null | undefined;
+    readonly imageCrop?: string | null | undefined;
+  };
   readonly main: boolean;
   readonly size: number;
   readonly place: "rail" | "list" | "header";
@@ -88,16 +93,23 @@ export declare const V1BotFace: ComponentType<{
   readonly waitingCount: number;
   readonly reading?: boolean;
   readonly title?: string;
+  readonly seed?: string | null | undefined;
+  readonly machineId?: string | null | undefined;
 }>;
 /** A face in a given state with v1's drawing and motion (face gallery, new-bot preview). */
 export declare const V1BotFaceAt: ComponentType<{
   readonly shape: string;
   readonly color: string;
+  readonly imageUrl?: string | null | undefined;
+  readonly imageCrop?: string | null | undefined;
   readonly main: boolean;
   readonly size: number;
   readonly place: "rail" | "list" | "header";
   readonly state: "idle" | "reading" | "working" | "waiting" | "failed" | "finished" | "sleeping";
   readonly title?: string | undefined;
+  readonly seed?: string | null | undefined;
+  readonly alwaysAnimate?: boolean | undefined;
+  readonly machineId?: string | null | undefined;
 }>;
 
 /** v1's thread notification mode (packages/contracts/src/settings.ts NotificationMode; default "off"). */

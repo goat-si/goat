@@ -17,6 +17,7 @@ pub(super) async fn execute_6(
             model_selection,
             approved_fallbacks,
             runtime_mode,
+            final_confirm,
             ..
         } => {
             if name.trim().is_empty() {
@@ -78,11 +79,16 @@ pub(super) async fn execute_6(
             .map_err(store_error)?;
             // Saved after the bot exists: a crash between leaves it without backups (it never
             // switches model by itself), never with an unchecked list.
-            let profile = if approved_fallbacks.is_empty() {
+            let profile = if approved_fallbacks.is_empty() && final_confirm.is_none() {
                 profile
             } else {
                 crate::bot::registry::update_bot(host, &profile.bot_id, |b| {
-                    b.approved_fallbacks = approved_fallbacks
+                    if !approved_fallbacks.is_empty() {
+                        b.approved_fallbacks = approved_fallbacks;
+                    }
+                    if let Some(on) = final_confirm {
+                        b.final_confirm = on;
+                    }
                 })
                 .map_err(store_error)?
                 .unwrap_or(profile)
@@ -198,6 +204,7 @@ pub(super) async fn execute_6(
             tools,
             approved_fallbacks,
             runtime_mode,
+            final_confirm,
             ..
         } => crate::bot::commands::update_bot_with_memory_isolation(
             host,
@@ -212,6 +219,7 @@ pub(super) async fn execute_6(
                 tools,
                 approved_fallbacks,
                 runtime_mode,
+                final_confirm,
             },
             exclude_shared_memory,
         )

@@ -5,6 +5,7 @@ import { environmentPresentations } from "../../state/presentation";
 
 import { MobileBotProfileSheet } from "./MobileBotProfileSheet";
 import { MobileNewBotModel } from "./MobileNewBotModel";
+import { useMobileBotAvatarActions } from "./useMobileBotAvatarActions";
 import type { useMobileBotManage } from "./useMobileBotManage";
 import {
   useMobileGoatBotColorEditable,
@@ -27,10 +28,10 @@ export function MobileBotEditSheet(props: {
   const presentationById = useAtomValue(environmentPresentations.presentationsAtom);
   const initialModel = bot.defaultModelSelection ?? null;
   const [model, setModel] = useState<BotProfile["defaultModelSelection"]>(initialModel);
-  // Both main and member bots can edit their model via updateBot when the host advertises it.
+  // Both main and member bots can edit their model and color via updateBot when the host advertises it.
   const modelEditable = useMobileGoatBotMemberModelEditable(props.environmentId).editable;
-  // Only a member has a colour; the main bot keeps the theme's neutral.
-  const colorEditable = useMobileGoatBotColorEditable(props.environmentId) && bot.role === "member";
+  const colorEditable = useMobileGoatBotColorEditable(props.environmentId);
+  const avatarActions = useMobileBotAvatarActions(props.environmentId);
   const modelChanged = modelEditable && !sameModel(model, initialModel);
   return (
     <MobileBotProfileSheet
@@ -42,6 +43,7 @@ export function MobileBotEditSheet(props: {
       unavailableReason={manage.connected ? undefined : manage.offlineReason}
       extraChanged={modelChanged}
       colorEditable={colorEditable}
+      avatarActions={avatarActions}
       tools={
         presentationById.get(props.environmentId)?.serverConfig?.environment.capabilities
           .goatBotTools === true

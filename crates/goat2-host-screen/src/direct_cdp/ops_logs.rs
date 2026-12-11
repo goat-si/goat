@@ -224,11 +224,11 @@ pub(crate) fn sweep_after_log(browser: &std::sync::Arc<super::browser::Browser>,
                 None
             } else {
                 t.sweep = (true, false);
-                Some(t.session_id.clone())
+                Some((t.session_id.clone(), t.external_tab_id))
             }
         })
         .flatten();
-    let Some(session_id) = start else {
+    let Some((session_id, external_tab_id)) = start else {
         return;
     };
     let browser = browser.clone();
@@ -239,6 +239,7 @@ pub(crate) fn sweep_after_log(browser: &std::sync::Arc<super::browser::Browser>,
                 browser: browser.clone(),
                 tab_id: tab_id.clone(),
                 session_id: session_id.clone(),
+                external_tab_id,
                 request_id: String::new(),
                 deadline: tokio::time::Instant::now() + SWEEP_BUDGET,
             };

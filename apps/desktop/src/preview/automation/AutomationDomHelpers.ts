@@ -6,6 +6,12 @@ import { probeDraggableInIsolatedWorld } from "./DragProbe.ts";
 import { probeClickTargetInIsolatedWorld, type ClickTargetState } from "./ClickTargetProbe.ts";
 import { evaluateProvenReadOnly } from "./ReadOnlyEvaluate.ts";
 import { querySelectorWithRetry, settleAfterScrollFrame } from "./AutomationTabReadiness.ts";
+import {
+  classifyEditableInputViaCdp,
+  setSpecializedInputViaCdp,
+  uploadViaFileChooserIntercept,
+  type EditableInputKind,
+} from "./FileChooserAndInputs.ts";
 
 export type DebuggerSend = (method: string, params?: Record<string, unknown>) => Promise<unknown>;
 
@@ -13,6 +19,10 @@ export interface LiveSession {
   readonly isDestroyed: () => boolean;
   readonly isDevToolsOpened: () => boolean;
   readonly send: DebuggerSend;
+  readonly sendMain?: DebuggerSend;
+  readonly onMessage?: (listener: (event: unknown, method: string, params: unknown, sessionId?: string) => void) => void;
+  readonly offMessage?: (listener: (event: unknown, method: string, params: unknown, sessionId?: string) => void) => void;
+  readonly runAsAgentInput?: <T>(opts: { readonly kind: "pointer" | "key" }, fn: () => Promise<T>) => Promise<T>;
 }
 
 export type SessionLookup = (tabId: string, frameId?: string) => Promise<LiveSession | "devtools_open" | "unavailable" | null>;
@@ -169,27 +179,39 @@ export function createAutomationDomHelpers(sessionFor: SessionLookup) {
     querySelector: (tabId: string, selector: string) => querySelectorWithRetry(sessionFor, tabId, selector),
     settleAfterScroll: (tabId: string, frameId?: string) => settleAfterScrollFrame(sessionFor, tabId, frameId),
 
-    async uploadFiles(
-      tabId: string,
-      backendNodeId: number,
-      files: ReadonlyArray<string>,
-      frameId?: string,
-    ): Promise<"ok" | "field_mismatch" | "params_not_allowed" | "devtools_open" | "unavailable" | null> {
+    async uploadFiles(tabId: string, backendNodeId: number, files: ReadonlyArray<string>, frameId?: string, deadlineAt?: number): Promise<"ok" | "field_mismatch" | "params_not_allowed" | "unknown_after_effect" | "devtools_open" | "unavailable" | null> {
       const found = await sessionFor(tabId, frameId);
       if (found === null || typeof found === "string") return found;
       try {
         const described = (await found.send("DOM.describeNode", { backendNodeId })) as { node?: DescribedNode };
         const node = described.node;
-        const isFileInput =
-          node?.nodeName?.toUpperCase() === "INPUT" && getAttr(node.attributes, "type")?.toLowerCase() === "file";
-        if (!isFileInput) return "field_mismatch";
-        if (getAttr(node.attributes, "disabled") !== null) return "field_mismatch";
+        if (!node || getAttr(node.attributes, "disabled") !== null || getAttr(node.attributes, "aria-disabled")?.toLowerCase() === "true") return "field_mismatch";
+        const tag = (node.nodeName ?? "").toUpperCase();
+        const inputType = tag === "INPUT" ? (getAttr(node.attributes, "type") ?? "text").toLowerCase() : "";
+        if (tag === "TEXTAREA" || tag === "SELECT") return "field_mismatch";
+        if (tag === "INPUT" && inputType !== "file" && inputType !== "button" && inputType !== "image") return "field_mismatch";
+        const isFileInput = tag === "INPUT" && inputType === "file";
+        if (!isFileInput) {
+          return await uploadViaFileChooserIntercept(found, backendNodeId, files, { tabId, ...(frameId !== undefined ? { triggerFrameId: frameId } : {}), ...(deadlineAt !== undefined ? { deadlineAt } : {}) });
+        }
         if (files.length > 1 && getAttr(node.attributes, "multiple") === null) return "params_not_allowed";
         await found.send("DOM.setFileInputFiles", { backendNodeId, files: [...files] });
         return "ok";
       } catch {
         return mapSessionError(found);
       }
+    },
+
+    async classifyEditableInput(tabId: string, backendNodeId?: number, frameId?: string): Promise<EditableInputKind | "field_mismatch" | "devtools_open" | "unavailable" | null> {
+      const found = await sessionFor(tabId, frameId);
+      if (found === null || typeof found === "string") return found;
+      try { return await classifyEditableInputViaCdp(found, backendNodeId); } catch { return mapSessionError(found); }
+    },
+
+    async setSpecializedInputValue(tabId: string, backendNodeId: number, value: string, frameId?: string): Promise<"ok" | "not_specialized" | "field_mismatch" | "unknown_after_effect" | "devtools_open" | "unavailable" | null> {
+      const found = await sessionFor(tabId, frameId);
+      if (found === null || typeof found === "string") return found;
+      try { return await setSpecializedInputViaCdp(found, backendNodeId, value); } catch { return mapSessionError(found); }
     },
 
     async selectOption(
@@ -208,6 +230,8 @@ export function createAutomationDomHelpers(sessionFor: SessionLookup) {
         if (!objectId) return "unavailable";
         const fn = `function(targetValue, targetLabel, targetValues) {
           if (!this || this.tagName !== "SELECT") return "mismatch";
+          if (this.disabled) return "mismatch";
+          const isOptDisabled = (opt) => Boolean(opt.disabled || (typeof opt.closest === "function" && opt.closest("optgroup")?.disabled));
           const options = Array.from(this.options || []);
           const matchesWanted = (opt, wanted) => {
             if (opt.value === wanted) return true;
@@ -221,6 +245,7 @@ export function createAutomationDomHelpers(sessionFor: SessionLookup) {
             for (const wanted of targetValues) {
               const foundOpt = options.find((opt) => matchesWanted(opt, wanted));
               if (!foundOpt) return "not_found";
+              if (isOptDisabled(foundOpt)) return "mismatch";
               matched.push(foundOpt);
             }
             if (this.multiple) {
@@ -243,6 +268,7 @@ export function createAutomationDomHelpers(sessionFor: SessionLookup) {
             return false;
           });
           if (!match) return "not_found";
+          if (isOptDisabled(match)) return "mismatch";
           match.selected = true;
           this.value = match.value;
           this.dispatchEvent(new Event("input", { bubbles: true }));

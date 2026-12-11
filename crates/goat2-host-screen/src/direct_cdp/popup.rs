@@ -131,8 +131,7 @@ impl Browser {
     pub(crate) async fn discard_popup(&self, session: &str, target_id: &str) {
         let deadline = Instant::now() + ADOPT_BUDGET;
         let intercepted = self
-            .conn
-            .call(
+            .call_session(
                 Some(session),
                 "Fetch.enable",
                 json!({"patterns": [{"urlPattern": "*", "requestStage": "Request"}]}),
@@ -142,8 +141,7 @@ impl Browser {
             .is_ok();
         if intercepted {
             let _ = self
-                .conn
-                .call(
+                .call_session(
                     Some(session),
                     "Runtime.runIfWaitingForDebugger",
                     json!({}),
@@ -152,8 +150,7 @@ impl Browser {
                 .await;
         }
         let _ = self
-            .conn
-            .call(
+            .call_session(
                 None,
                 "Target.closeTarget",
                 json!({"targetId": target_id}),

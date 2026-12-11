@@ -33,7 +33,7 @@ pub async fn run_image(
 
     let resp = if req.is_edit || !references.is_empty() || mask.is_some() {
         let mut form = Form::new()
-            .text("model", req.profile.model_id.to_owned())
+            .text("model", req.model_id.clone())
             .text("prompt", req.prompt.clone())
             .text("n", "1")
             .text("output_format", req.output_format.clone());
@@ -70,7 +70,7 @@ pub async fn run_image(
             })?
     } else {
         let mut body = json!({
-            "model": req.profile.model_id,
+            "model": req.model_id,
             "prompt": req.prompt,
             "n": 1,
             "output_format": req.output_format,
@@ -144,7 +144,7 @@ pub async fn run_image(
     };
 
     // Deterministic outside-mask pixel lock for OpenAI soft-mask edits.
-    if req.profile.needs_local_mask_composite
+    if req.needs_local_mask_composite
         && let (Some(source), Some(mask_img)) = (references.first(), mask)
     {
         bytes = imaging::preserve_outside_mask(source.bytes.clone(), bytes, mask_img.bytes.clone())

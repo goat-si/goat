@@ -1998,6 +1998,8 @@ async fn bot_thread_caller(
                 shape: "circle".into(),
                 color: "#225588".into(),
                 goat: false,
+                image_url: None,
+                image_crop: None,
             },
             model_selection: ModelSelection {
                 instance_id: "codex".into(),
@@ -2005,6 +2007,7 @@ async fn bot_thread_caller(
                 options: None,
             },
             approved_fallbacks: None,
+            final_confirm: None,
         })
         .await
         .expect("create bot");

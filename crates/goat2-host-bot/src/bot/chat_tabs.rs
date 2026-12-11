@@ -286,10 +286,13 @@ mod tests {
                     shape: "circle".into(),
                     color: "#225588".into(),
                     goat: false,
+                    image_url: None,
+                    image_crop: None,
                 },
                 model_selection: selection("gpt-5"),
                 approved_fallbacks: None,
                 runtime_mode: None,
+                final_confirm: None,
             },
         )
         .await
@@ -617,6 +620,7 @@ mod tests {
             rules: None,
             standing_notes: String::new(),
             exclude_shared_memory: false,
+            final_confirm: false,
             capabilities: None,
             capabilities_explicit: None,
             tools: None,

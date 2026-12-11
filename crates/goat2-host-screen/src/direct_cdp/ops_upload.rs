@@ -7,13 +7,18 @@
 //! a regular file opened without following links) and copied into private staging that lives as
 //! long as the tab, so the browser never opens a path the page or a workspace process could swap.
 
+use super::browser::Browser;
 use super::outcome::{dispatched_ok, lost_channel, refused};
 use super::tab::TabHandle;
+use super::transport::{CdpError, CdpTarget};
 use crate::screen::upload_guard::{StagedUpload, StagedUploadDir, stage_upload_file_path};
 use serde_json::{Map, Value, json};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 const MAX_UPLOAD_FILES: usize = 16;
+/// How long we wait for `Page.fileChooserOpened` after clicking a non-input upload trigger.
+const FILE_CHOOSER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
 /// Upload calls whose staging is kept per tab; the oldest call's files go past this
 /// (uploadSecurity.ts MAX_STAGED_DIRS_PER_TAB counts calls).
 pub(crate) const MAX_STAGED_DIRS_PER_TAB: usize = 64;
@@ -22,6 +27,73 @@ const FILE_INPUT_BY_ID_FN: &str = include_str!("js/file_input_by_id.js");
 
 /// The staging folders of a tab's upload calls, removed when the tab closes.
 pub(crate) type TabUploads = std::collections::VecDeque<Vec<StagedUploadDir>>;
+
+/// Ensures `Page.setInterceptFileChooserDialog({ enabled: false })` runs even if the async op is
+/// cancelled/dropped mid-flight.
+struct FileChooserDisarmGuard {
+    browser: Arc<Browser>,
+    target: CdpTarget,
+    tab_id: String,
+    armed: bool,
+}
+
+impl FileChooserDisarmGuard {
+    fn new(handle: &TabHandle) -> Self {
+        Self {
+            browser: handle.browser.clone(),
+            target: handle.target(),
+            tab_id: handle.tab_id.clone(),
+            armed: true,
+        }
+    }
+
+    async fn disarm(&mut self) {
+        if !self.armed {
+            return;
+        }
+        self.armed = false;
+        let disarm_until = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+        let _ = self
+            .browser
+            .transport
+            .call(
+                &self.target,
+                "Page.setInterceptFileChooserDialog",
+                json!({"enabled": false}),
+                disarm_until,
+            )
+            .await;
+        self.browser
+            .with_tab(&self.tab_id, |t| t.pending_file_chooser = None);
+    }
+}
+
+impl Drop for FileChooserDisarmGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        self.armed = false;
+        let browser = self.browser.clone();
+        let target = self.target.clone();
+        let tab_id = self.tab_id.clone();
+        browser.with_tab(&tab_id, |t| t.pending_file_chooser = None);
+        if let Ok(rt) = tokio::runtime::Handle::try_current() {
+            rt.spawn(async move {
+                let until = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+                let _ = browser
+                    .transport
+                    .call(
+                        &target,
+                        "Page.setInterceptFileChooserDialog",
+                        json!({"enabled": false}),
+                        until,
+                    )
+                    .await;
+            });
+        }
+    }
+}
 
 async fn stage(files: Vec<String>, roots: Vec<PathBuf>) -> Option<Vec<StagedUpload>> {
     tokio::task::spawn_blocking(move || {
@@ -35,6 +107,106 @@ async fn stage(files: Vec<String>, roots: Vec<PathBuf>) -> Option<Vec<StagedUplo
     .flatten()
 }
 
+fn keep_staged(handle: &TabHandle, staged: Vec<StagedUpload>) {
+    handle.with_tab(|t| {
+        t.uploads
+            .push_back(staged.into_iter().map(|upload| upload.dir).collect());
+        while t.uploads.len() > MAX_STAGED_DIRS_PER_TAB {
+            t.uploads.pop_front();
+        }
+    });
+}
+
+/// Deterministically intercepts `Page.fileChooserOpened` for non-`<input type="file">` triggers
+/// (buttons, labels, dropzones, or closed-shadow triggers). Enforces main-frame + non-sensitive
+/// origin confinement, always disarms interception (including on future cancellation), and returns
+/// `unknown/lost_channel` for any failure once the trigger click has started.
+async fn upload_via_file_chooser(
+    handle: &TabHandle,
+    target: &super::ops_input::Target,
+    staged: Vec<StagedUpload>,
+    file_count: usize,
+) -> Value {
+    let paths: Vec<String> = staged
+        .iter()
+        .map(|s| s.path.to_string_lossy().into_owned())
+        .collect();
+    let Some((changed, main_frame_id, tab_url)) = handle.with_tab(|t| {
+        t.pending_file_chooser = None;
+        (t.changed.clone(), t.main_frame_id.clone(), t.url.clone())
+    }) else {
+        return refused("tab_closed");
+    };
+    let blocked_hosts = (handle.browser.policy)().blocked_hosts;
+    if super::pierce::is_sensitive_origin(&tab_url, &blocked_hosts) {
+        return refused("redaction_refused");
+    }
+    if handle
+        .cdp(
+            "Page.setInterceptFileChooserDialog",
+            json!({"enabled": true}),
+        )
+        .await
+        .is_err()
+    {
+        return refused("unavailable");
+    }
+    let mut guard = FileChooserDisarmGuard::new(handle);
+
+    let outcome = async {
+        super::ops_input::click_target_for_chooser(handle, target).await?;
+        // Once the click has been dispatched to the page, any subsequent failure is post-effect
+        // and must settle as unknown/lost_channel rather than claiming nothingSent: true.
+        let wait_until = (tokio::time::Instant::now() + FILE_CHOOSER_TIMEOUT).min(handle.deadline);
+        let ev = loop {
+            let notified = changed.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            let snapshot = handle.with_tab(|t| (t.pending_file_chooser.take(), t.dialog.is_some()));
+            match snapshot {
+                Some((Some(ev), _)) => {
+                    // Reject chooser events originating from any child/OOPIF session or non-main frame.
+                    let same_session = ev.session_id.as_deref() == Some(handle.session_id.as_str());
+                    let same_frame = !ev.frame_id.is_empty() && ev.frame_id == main_frame_id;
+                    if same_session && same_frame {
+                        break ev;
+                    }
+                    return Err(lost_channel());
+                }
+                Some((None, true)) => return Err(lost_channel()),
+                None => return Err(lost_channel()),
+                Some((None, false)) => {}
+            }
+            if tokio::time::timeout_at(wait_until, notified).await.is_err() {
+                return Err(lost_channel());
+            }
+        };
+        if ev.backend_node_id == 0 {
+            return Err(lost_channel());
+        }
+        if file_count > 1 && ev.mode != "selectMultiple" {
+            return Err(lost_channel());
+        }
+        let delivered = handle
+            .cdp(
+                "DOM.setFileInputFiles",
+                json!({"backendNodeId": ev.backend_node_id, "files": paths}),
+            )
+            .await;
+        if delivered.is_err() {
+            return Err(lost_channel());
+        }
+        keep_staged(handle, staged);
+        Ok(dispatched_ok(&handle.request_id, None))
+    }
+    .await;
+
+    guard.disarm().await;
+    match outcome {
+        Ok(v) | Err(v) => v,
+    }
+}
+
 /// Serves upload.
 pub(crate) async fn run(
     handle: &TabHandle,
@@ -44,6 +216,21 @@ pub(crate) async fn run(
     let Some(target) = super::ops_input::parse_target(request.get("target")) else {
         return refused("params_not_allowed");
     };
+    // Fail closed BEFORE staging if the target points at an OOPIF child frame session
+    // (`ScreenTabTarget::Ref` carries `target.elementRef.frameId`).
+    if let Some(frame_id) = request
+        .get("target")
+        .and_then(|t| {
+            t.pointer("/elementRef/frameId")
+                .or_else(|| t.get("frameId"))
+        })
+        .and_then(Value::as_str)
+        && handle
+            .with_tab(|t| t.frame_sessions.contains_key(frame_id))
+            .unwrap_or(false)
+    {
+        return refused("unsupported_oopif_upload");
+    }
     let files: Option<Vec<String>> = request
         .get("files")
         .and_then(Value::as_array)
@@ -69,6 +256,48 @@ pub(crate) async fn run(
     if tokio::time::Instant::now() >= handle.deadline {
         return refused("expired");
     }
+    if let Some(raw_bid) = node.checked_sub(super::pierce::CLOSED_SHADOW_ID_OFFSET) {
+        let admitted = raw_bid > 0
+            && handle.with_tab(|t| t.pierced_closed_nodes.contains(&raw_bid)) == Some(true);
+        if !admitted {
+            return refused("field_mismatch");
+        }
+        let Ok(meta) = super::pierce::describe_closed_shadow_node(handle, raw_bid).await else {
+            return refused("field_mismatch");
+        };
+        if meta.disabled || meta.tag_name == "TEXTAREA" || meta.tag_name == "SELECT" {
+            return refused("field_mismatch");
+        }
+        if meta.tag_name == "INPUT"
+            && meta.input_type != "file"
+            && meta.input_type != "button"
+            && meta.input_type != "image"
+        {
+            return refused("field_mismatch");
+        }
+        if meta.tag_name == "INPUT" && meta.input_type == "file" {
+            if file_count > 1 && !meta.multiple {
+                return refused("params_not_allowed");
+            }
+            let paths: Vec<String> = staged
+                .iter()
+                .map(|s| s.path.to_string_lossy().into_owned())
+                .collect();
+            if handle
+                .cdp(
+                    "DOM.setFileInputFiles",
+                    json!({"backendNodeId": raw_bid, "files": paths}),
+                )
+                .await
+                .is_err()
+            {
+                return lost_channel();
+            }
+            keep_staged(handle, staged);
+            return dispatched_ok(&handle.request_id, None);
+        }
+        return upload_via_file_chooser(handle, &target, staged, file_count).await;
+    }
     let Ok(context) = handle.world().await else {
         return refused("field_mismatch");
     };
@@ -92,36 +321,47 @@ pub(crate) async fn run(
     }
     let object_id = match (result["subtype"].as_str(), result["objectId"].as_str()) {
         (Some("node"), Some(object_id)) => object_id.to_owned(),
-        _ => {
-            return refused(match result["value"].as_str() {
-                Some("params_not_allowed") => "params_not_allowed",
-                _ => "field_mismatch",
-            });
-        }
+        _ => match result["value"].as_str() {
+            Some("not_file_input") => {
+                return upload_via_file_chooser(handle, &target, staged, file_count).await;
+            }
+            Some("params_not_allowed") => return refused("params_not_allowed"),
+            _ => return refused("field_mismatch"),
+        },
     };
     let paths: Vec<String> = staged
         .iter()
         .map(|s| s.path.to_string_lossy().into_owned())
         .collect();
     let set = handle
-        .cdp(
+        .cdp_raw(
             "DOM.setFileInputFiles",
             json!({"files": paths, "objectId": object_id}),
+            handle.deadline,
         )
         .await;
     let _ = handle
         .cdp("Runtime.releaseObject", json!({"objectId": object_id}))
         .await;
-    if set.is_err() {
+    if let Err(err) = set {
+        if is_file_access_not_enabled(&err) {
+            return refused("file_access_not_enabled");
+        }
         return lost_channel();
     }
     // The browser reads the copies when the page asks for the files: keep them while the tab lives.
-    handle.with_tab(|t| {
-        t.uploads
-            .push_back(staged.into_iter().map(|upload| upload.dir).collect());
-        while t.uploads.len() > MAX_STAGED_DIRS_PER_TAB {
-            t.uploads.pop_front();
-        }
-    });
+    keep_staged(handle, staged);
     dispatched_ok(&handle.request_id, None)
+}
+
+/// Returns true when Chrome CDP refused `DOM.setFileInputFiles` because "Allow access to file URLs"
+/// is disabled for the extension (`-32000 "Not allowed"`).
+pub(crate) fn is_file_access_not_enabled(err: &CdpError) -> bool {
+    match err {
+        CdpError::Protocol { code, message } => {
+            (*code == -32000 && message.to_ascii_lowercase().contains("not allowed"))
+                || message.contains("file_access_not_enabled")
+        }
+        _ => false,
+    }
 }

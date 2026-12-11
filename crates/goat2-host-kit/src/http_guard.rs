@@ -454,6 +454,9 @@ pub fn log_route_label(path: &str) -> &'static str {
         _ if path == "/api/media-gen/file" || path.starts_with("/api/media-gen/file/") => {
             "/api/media-gen/file/<redacted>"
         }
+        _ if path == "/api/bots/avatars" || path.starts_with("/api/bots/avatars/") => {
+            "/api/bots/avatars/<redacted>"
+        }
         _ if path == "/api/attachments/upload" || path.starts_with("/api/attachments/upload/") => {
             "/api/attachments/upload/<redacted>"
         }
@@ -768,7 +771,10 @@ fn is_asset_read_request(method: &Method, path: &str) -> bool {
                     .bytes()
                     .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
         });
-    if !(media_file || path.starts_with("/api/assets/")
+    let bot_avatar = path
+        .strip_prefix("/api/bots/avatars/")
+        .is_some_and(goat2_contracts::bot::is_valid_bot_avatar_filename);
+    if !(media_file || bot_avatar || path.starts_with("/api/assets/")
         // GOAT Artifacts P1-C: an artifact frame is an iframe navigation with no Origin; its
         // render token is the capability, as an asset URL's.
         || path.starts_with("/api/artifacts/render/")

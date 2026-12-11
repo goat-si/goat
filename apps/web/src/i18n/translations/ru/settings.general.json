@@ -83,6 +83,8 @@
   "settings.general.diff.whitespaceDescription": "По умолчанию скрывать изменения строк, затрагивающие только пробелы, в панелях диффа и встроенных диффах файлов.",
   "settings.general.diff.whitespaceResetLabel": "игнорирование пробелов в диффах",
   "settings.general.diff.whitespaceTitle": "Игнорировать пробелы в диффах",
+  "settings.general.finalConfirm.description": "По умолчанию выкл.: выполняет задачи от начала до конца. Вкл.: делает одну паузу для подтверждения перед отправкой, публикацией, покупкой, удалением или финальной подачей.",
+  "settings.general.finalConfirm.title": "Финальное подтверждение перед внешними действиями",
   "settings.general.hostLoading": "Загрузка настроек хоста…",
   "settings.general.hostUnavailable": "Настройки хоста недоступны при этом подключении.",
   "settings.general.jump.composer": "Поле ввода",

@@ -8,7 +8,7 @@ worktreeNotReadyReason,
 import type { CommandError } from "@goat2/contracts-rs";
 import { REPLAY_MAX_BYTES } from "@goat2/contracts-rs";
 import type { AppearanceThemeAction, AppearanceThemeSnapshot, ClientAppearanceSettings, EnvironmentThemeRecord, MachineRef } from "@goat2/contracts-rs";
-import { demoFolderExists, demoProjectListing, demoProjectLogoUrl } from "../fakeWorkspace.ts";
+import { demoFolderExists, demoHostEntry, demoHostListing, demoProjectListing, demoProjectLogoUrl } from "../fakeWorkspace.ts";
 import type { ServerProviderEntry } from "../../providers/wire.ts";
 import type { ClientFrame,CommandResult,CommandValue,HostFrame,LogLine } from "../wire.ts";
 import { isArtifactFrame,isClientSettingsFrame,TUI_HOLDS,type FakeCommandFrame,type RunFrame } from "./types.ts";
@@ -330,6 +330,37 @@ export abstract class FakeHostDispatch extends FakeHostForgeCommands {
     if (frame.type === "terminal_list" || frame.type === "terminal_close" || frame.type === "terminal_clear"
       || frame.type === "list_refs") {
       this.emit({ ...this.run(frame), reqId: frame.reqId });
+      return;
+    }
+    // Host files outside every workspace (scene "bot-file-links"): absolute paths read, list and download as the real
+    // host serves a thread-referenced folder.
+    const hostFiles = this.world.hostFiles;
+    const hostRoot = hostFiles && frame.type === "workspace_list_entries" && demoHostEntry(hostFiles, frame.cwd)?.kind === "directory";
+    if (hostFiles && frame.type === "workspace_list_entries" && (frame.directoryPath.startsWith("/") || hostRoot)) {
+      const listing = frame.directoryPath.startsWith("/")
+        ? demoHostListing(hostFiles, frame.directoryPath)
+        : demoHostListing(hostFiles, frame.cwd.replace(/\/+$/u, "") + (frame.directoryPath ? "/" + frame.directoryPath : ""), frame.cwd);
+      this.emit({
+        ...(listing ? this.ok({ workspaceListing: listing }) : this.unavailable("directory_list_failed", "not_found", "No such folder.")),
+        reqId: frame.reqId,
+      } as CommandResult);
+      return;
+    }
+    if (hostFiles && (frame.type === "workspace_read_file" || frame.type === "workspace_asset_url") && frame.relativePath.startsWith("/")) {
+      const entry = demoHostEntry(hostFiles, frame.relativePath);
+      const refuse = (reason: string, message: string) =>
+        this.emit({ type: "command_result", reqId: frame.reqId, ok: false, error: { code: "failed_precondition", reason, message, retryable: false } } as CommandResult);
+      if (entry === undefined) refuse("deleted_on_disk", "The file is not on disk.");
+      else if (frame.type === "workspace_asset_url") {
+        if (entry.kind === "binary") {
+          this.emit({ ...this.ok({ assetUrl: { relativeUrl: "/api/assets/demo-host-file/" + encodeURIComponent(frame.relativePath.split("/").at(-1) ?? "file"), expiresAt: Date.now() + 3_600_000 } }), reqId: frame.reqId } as CommandResult);
+        } else refuse("workspace_path_outside_root", "Not a download.");
+      } else if (entry.kind === "directory") refuse("path_not_file", "The path is a folder.");
+      else if (!("contents" in entry)) refuse("binary_file", "The file is not text.");
+      else {
+        const bytes = new TextEncoder().encode(entry.contents).length;
+        this.emit({ ...this.ok({ workspaceFile: { relativePath: frame.relativePath, contents: entry.contents, byteLength: bytes, truncated: false, version: "v1" } }), reqId: frame.reqId } as CommandResult);
+      }
       return;
     }
     if (frame.type === "workspace_list_entries") {

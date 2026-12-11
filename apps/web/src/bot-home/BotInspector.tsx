@@ -33,6 +33,10 @@ import { suggestions, type SuggestionId } from "./botSuggestions.ts";
 import { useSlackHubState } from "./connectStatus.ts";
 import { fillCopy } from "./copy.ts";
 import { Face } from "./Face.tsx";
+import { BotFacePicker } from "./BotFacePicker.tsx";
+import { openMediaStudio } from "../media-gen/studio.ts";
+import { faceFromId } from "@goat2/bot-face";
+import type { BotFace } from "@goat2/contracts-rs";
 import { ResetBotMemoryDialog } from "../settings/bot/ResetBotMemoryDialog.tsx";
 import { useBotSidebarCopy, type BotSidebarCopy } from "./sidebarCopy.ts";
 import { taskListState } from "./taskListState.ts";
@@ -55,6 +59,9 @@ export interface BotInspectorProps {
   readonly onOpenMachines: () => void;
   readonly onOpenRoutines: () => void;
   readonly onOpenChannels: () => void;
+  readonly onOpenMediaStudio?: (() => void) | undefined;
+  readonly activeTab?: InspectorTab | undefined;
+  readonly onTabChange?: ((tab: InspectorTab) => void) | undefined;
   readonly focusWorkNonce?: number | undefined;
   /** "Open Work" for this bot, still waiting for its Tasks section to scroll into view (null when none is pending). The
    * panel can mount frames after the click (Workspace renders it in a deferred render), so the request waits here. */
@@ -131,6 +138,9 @@ export function BotInspector({
   onOpenMachines,
   onOpenRoutines,
   onOpenChannels,
+  onOpenMediaStudio,
+  activeTab,
+  onTabChange,
   focusWorkNonce = 0,
   focusWorkRequest = null,
   onFocusWorkHandled,
@@ -139,8 +149,23 @@ export function BotInspector({
   const webT = useWebT();
   const client = useClient();
   const ids = useId();
-  const [tab, setTab] = useState<InspectorTab>("activity");
+  const [uncontrolledTab, setUncontrolledTab] = useState<InspectorTab>("activity");
+  const tab = activeTab ?? uncontrolledTab;
+  const setTab = (next: InspectorTab) => {
+    setUncontrolledTab(next);
+    onTabChange?.(next);
+  };
   const [suggestedOpen, setSuggestedOpen] = useState(false);
+  const [faceEditorOpen, setFaceEditorOpen] = useState(false);
+  const [faceSaving, setFaceSaving] = useState(false);
+  const [faceSaveError, setFaceSaveError] = useState<string | null>(null);
+  const [faceBotId, setFaceBotId] = useState(bot.botId);
+  if (faceBotId !== bot.botId) {
+    setFaceBotId(bot.botId);
+    setFaceEditorOpen(false);
+    setFaceSaveError(null);
+  }
+  const heroBtnRef = useRef<HTMLButtonElement | null>(null);
   const [resetSessionBusy, setResetSessionBusy] = useState(false);
   const [confirmResetMemory, setConfirmResetMemory] = useState(false);
   const [resetFeedback, setResetFeedback] = useState<{ readonly kind: "ok" | "error"; readonly text: string } | null>(null);
@@ -202,6 +227,9 @@ export function BotInspector({
   };
   const role = bot.purpose.trim() || (bot.role === "main" ? copy.roleMain : copy.roleMember);
 
+  const selectTab = (next: InspectorTab) => {
+    setTab(next);
+  };
   const onTabKey = (e: KeyboardEvent<HTMLButtonElement>) => {
     if (e.key !== "ArrowLeft" && e.key !== "ArrowRight" && e.key !== "Home" && e.key !== "End") return;
     e.preventDefault();
@@ -214,18 +242,93 @@ export function BotInspector({
           : e.key === "ArrowRight"
             ? (TAB_ORDER[(index + 1) % TAB_ORDER.length] ?? "activity")
             : (TAB_ORDER[(index - 1 + TAB_ORDER.length) % TAB_ORDER.length] ?? "activity");
-    setTab(next);
+    selectTab(next);
     tabRefs.current[next]?.focus();
+  };
+
+  const activeWorkBadgeCount = counts.needsYou + counts.running;
+  const currentFace: BotFace = bot.face ?? faceFromId(bot.botId);
+  const saveQuickFace = (nextFace: BotFace) => {
+    if (faceSaving) return;
+    setFaceSaving(true);
+    setFaceSaveError(null);
+    void client
+      .command({
+        type: "update_bot",
+        botId: bot.botId,
+        face: { ...nextFace, goat: false },
+        ...(remoteMachine ? { machine: remoteMachine } : {}),
+      })
+      .then(
+        (res) => {
+          if (!res.ok) setFaceSaveError(res.error?.message ?? webT("botFace.saveFailed"));
+          setFaceSaving(false);
+        },
+        () => {
+          setFaceSaveError(webT("botFace.saveFailed"));
+          setFaceSaving(false);
+        },
+      );
   };
 
   return (
     <P.Panel>
       <div data-bot-inspector={bot.botId} className="bh-font" style={{ display: "contents" }}>
         <header className="bh-inspector-hero" data-inspector-hero="">
-          <span className="bh-inspector-hero-face">
-            <Face bot={bot} size={54} live />
-          </span>
+          <button
+            ref={heroBtnRef}
+            type="button"
+            className="bh-inspector-hero-btn"
+            data-inspector-face-btn=""
+            aria-expanded={faceEditorOpen}
+            aria-label={webT("botFace.changeFaceAria", { name: bot.name })}
+            onClick={() => {
+              setFaceSaveError(null);
+              setFaceEditorOpen((open) => !open);
+            }}
+          >
+            <span className="bh-inspector-hero-face">
+              <Face bot={bot} size={54} live />
+            </span>
+            <span className="bh-inspector-hero-edit-pill" aria-hidden="true">
+              {webT("botFace.changeFace")}
+            </span>
+          </button>
           <h2 className="bh-inspector-hero-name">{bot.name}</h2>
+          {faceEditorOpen ? (
+            <div
+              role="dialog"
+              aria-label={webT("botFace.changeFaceAria", { name: bot.name })}
+              data-inspector-face-editor=""
+              className="bh-inspector-face-popover"
+              onKeyDown={(e) => {
+                if (e.key !== "Escape") return;
+                e.preventDefault();
+                e.stopPropagation();
+                setFaceEditorOpen(false);
+                heroBtnRef.current?.focus();
+              }}
+            >
+              <BotFacePicker
+                face={currentFace}
+                isMain={bot.role === "main"}
+                botName={bot.name}
+                disabled={faceSaving}
+                compact
+                machineId={remoteMachine?.nodeId}
+                onChange={saveQuickFace}
+                onOpenMediaSettings={() => {
+                  setFaceEditorOpen(false);
+                  (onOpenMediaStudio ?? openMediaStudio)();
+                }}
+              />
+              {faceSaveError ? (
+                <div role="alert" className="bh-face-picker-error">
+                  {faceSaveError}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
         </header>
         <div className="bh-tabs-wrap">
           <div role="tablist" aria-label={fillCopy(copy.tabsLabel, { name: bot.name })} className="bh-tabs">
@@ -239,10 +342,19 @@ export function BotInspector({
               aria-controls={ids + "panel-activity"}
               tabIndex={tab === "activity" ? 0 : -1}
               data-inspector-tab="activity"
-              onClick={() => setTab("activity")}
+              onClick={() => selectTab("activity")}
               onKeyDown={onTabKey}
             >
-              {copy.tabActivity}
+              <span>{copy.tabActivity}</span>
+              {activeWorkBadgeCount > 0 ? (
+                <span
+                  className="bh-tab-badge bh-tabular"
+                  data-inspector-activity-badge=""
+                  data-attention={counts.needsYou > 0 ? "true" : undefined}
+                >
+                  {activeWorkBadgeCount}
+                </span>
+              ) : null}
             </button>
             <button
               ref={(el) => { tabRefs.current.library = el; }}
@@ -254,7 +366,7 @@ export function BotInspector({
               aria-controls={ids + "panel-library"}
               tabIndex={tab === "library" ? 0 : -1}
               data-inspector-tab="library"
-              onClick={() => setTab("library")}
+              onClick={() => selectTab("library")}
               onKeyDown={onTabKey}
             >
               {copy.tabLibrary}
@@ -272,7 +384,7 @@ export function BotInspector({
                 aria-controls={ids + "panel-settings"}
                 tabIndex={tab === "settings" ? 0 : -1}
                 data-inspector-tab="settings"
-                onClick={() => setTab("settings")}
+                onClick={() => selectTab("settings")}
                 onKeyDown={onTabKey}
               >
                 <SettingsGearIcon size={14} />

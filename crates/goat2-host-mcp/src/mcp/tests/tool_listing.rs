@@ -87,6 +87,7 @@ async fn full_listing_lists_every_available_tool_and_keeps_core_resident() {
         .filter(|e| e.get("listing").is_none())
         .filter(|e| !matches!(e["path"].as_str(), Some("bot.propose" | "bot.proposals")))
         .filter(|e| !super::artifacts::handles(e["path"].as_str().unwrap()))
+        .filter(|e| !super::media_gen::handles(e["path"].as_str().unwrap()))
         .filter(|e| goat2_contracts::SlackToolTier::of_path(e["path"].as_str().unwrap()).is_none())
         .count();
     assert_eq!(listed.len(), 2 + expected + 1, "{listed:?}");
@@ -134,29 +135,39 @@ fn full_listing_leaves_out_what_the_caller_cannot_use() {
     };
     let off = super::describe::Switches {
         slack: Default::default(),
+        media: Default::default(),
         proposals: false,
         artifacts: false,
     };
+    let all = super::describe::Switches::all_for_tests();
     let user = caller(ThreadKind::User);
     let worker = caller(ThreadKind::Worker);
-    assert!(!super::describe::listed_in_full(report, Some(&user), off));
-    assert!(super::describe::listed_in_full(report, Some(&worker), off));
+    assert!(!super::describe::listed_in_full(report, Some(&user), &off));
+    assert!(super::describe::listed_in_full(report, Some(&worker), &off));
     assert!(!super::describe::listed_in_full(
         propose,
         Some(&worker),
-        off
+        &off
     ));
     assert!(super::describe::listed_in_full(
         propose,
         Some(&worker),
-        super::describe::Switches::ALL
+        &all
     ));
     // No resolved caller: switches still apply and the worker-only path stays unlisted.
-    assert!(super::describe::listed_in_full(read, None, off));
+    assert!(super::describe::listed_in_full(read, None, &off));
+    assert!(!super::describe::listed_in_full(report, None, &all));
+    assert!(!super::describe::listed_in_full(propose, None, &off));
+    // Unconfigured media tools stay hidden from full listing; configured ones appear.
+    let gen_img = entry("media.generate_image").unwrap();
     assert!(!super::describe::listed_in_full(
-        report,
-        None,
-        super::describe::Switches::ALL
+        gen_img,
+        Some(&worker),
+        &off
     ));
-    assert!(!super::describe::listed_in_full(propose, None, off));
+    assert!(super::describe::listed_in_full(
+        gen_img,
+        Some(&worker),
+        &all
+    ));
 }

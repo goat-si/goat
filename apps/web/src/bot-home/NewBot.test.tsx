@@ -149,7 +149,7 @@ afterEach(() => {
 });
 
 describe("NewBotDialog multi-provider model picker", () => {
-  it("hides the unavailable photo upload from assistive technology and keyboard focus", () => {
+  it("exposes the animated face presets, AI avatar generation, and image upload tabs", () => {
     const { port } = makePort(multiProviderEntries());
     const { client } = makeClient();
     const host = render(
@@ -160,12 +160,11 @@ describe("NewBotDialog multi-provider model picker", () => {
       </HostProvider>,
     );
 
-    const upload = host.querySelector('[data-goat2-hidden-control="bot-photo"]');
-    expect(upload).not.toBeNull();
-    expect(upload?.getAttribute("aria-hidden")).toBe("true");
-    expect(upload?.getAttribute("tabindex")).toBe("-1");
-    expect(upload?.hasAttribute("data-planned")).toBe(false);
-    expect(upload?.hasAttribute("aria-disabled")).toBe(false);
+    expect(host.querySelector('[data-goat2-hidden-control="bot-photo"]')).toBeNull();
+    expect(host.querySelector('button[data-face-tab="face"]')).not.toBeNull();
+    expect(host.querySelector('button[data-face-tab="generate"]')).not.toBeNull();
+    expect(host.querySelector('button[data-face-tab="upload"]')).not.toBeNull();
+    expect(host.querySelector('button[data-shape="cat"]')).not.toBeNull();
   });
 
   it("leaves the model empty when providerEntries arrives after mount", () => {

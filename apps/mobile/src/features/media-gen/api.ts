@@ -23,7 +23,7 @@ function mediaEndpointUrl(path: string): string {
 async function requestMediaJson<T>(
   target: Goat2PenConnectionTarget,
   path: string,
-  method: "GET" | "POST" | "PATCH",
+  method: "GET" | "POST" | "PUT" | "PATCH",
   body: unknown | undefined,
   fetchFn: MobileMediaPenFetchFn = penAwareFetch,
   signal?: AbortSignal,
@@ -143,6 +143,56 @@ export function fetchMobileMediaCapabilities(
   );
 }
 
+export function setMobileMediaProviderEnabled(
+  target: Goat2PenConnectionTarget,
+  provider: string,
+  enabled: boolean,
+  fetchFn: MobileMediaPenFetchFn = penAwareFetch,
+  signal?: AbortSignal,
+): Promise<MediaCapabilitiesResponse> {
+  return requestMediaJson<MediaCapabilitiesResponse>(
+    target,
+    `/api/media-gen/providers/${encodeURIComponent(provider)}`,
+    "PATCH",
+    { enabled },
+    fetchFn,
+    signal,
+  );
+}
+
+export function saveMobileMediaProviderKey(
+  target: Goat2PenConnectionTarget,
+  provider: string,
+  apiKey: string,
+  fetchFn: MobileMediaPenFetchFn = penAwareFetch,
+  signal?: AbortSignal,
+): Promise<MediaCapabilitiesResponse> {
+  return requestMediaJson<MediaCapabilitiesResponse>(
+    target,
+    `/api/media-gen/providers/${encodeURIComponent(provider)}/key`,
+    "PUT",
+    { apiKey },
+    fetchFn,
+    signal,
+  );
+}
+
+export function deleteMobileMediaProviderKey(
+  target: Goat2PenConnectionTarget,
+  provider: string,
+  fetchFn: MobileMediaPenFetchFn = penAwareFetch,
+  signal?: AbortSignal,
+): Promise<MediaCapabilitiesResponse> {
+  return requestMediaJson<MediaCapabilitiesResponse>(
+    target,
+    `/api/media-gen/providers/${encodeURIComponent(provider)}/key/delete`,
+    "POST",
+    undefined,
+    fetchFn,
+    signal,
+  );
+}
+
 export function generateMobileImage(
   target: Goat2PenConnectionTarget,
   threadId: string | undefined,
@@ -189,6 +239,49 @@ export function generateMobileVideo(
     "/api/media-gen/generate-video",
     "POST",
     { threadId, ...args },
+    fetchFn,
+    signal,
+  );
+}
+
+export interface MobileBotAvatarUploadResult {
+  readonly avatarPath: string;
+  readonly mimeType: string;
+  readonly sizeBytes: number;
+}
+
+export async function uploadMobileBotAvatar(
+  target: Goat2PenConnectionTarget,
+  bytes: Uint8Array,
+  mimeType: "image/png" | "image/jpeg" | "image/webp" | "image/gif",
+  fetchFn: MobileMediaPenFetchFn = penAwareFetch,
+  signal?: AbortSignal,
+): Promise<MobileBotAvatarUploadResult> {
+  const res = await fetchFn(
+    mediaEndpointUrl("/api/bots/avatars"),
+    {
+      method: "POST",
+      headers: { Accept: "application/json", "Content-Type": mimeType },
+      body: bytes as unknown as BodyInit,
+      ...(signal ? { signal } : {}),
+    },
+    globalThis.fetch,
+    { target },
+  );
+  return readMediaResponse<MobileBotAvatarUploadResult>(res);
+}
+
+export function adoptMobileMediaAsBotAvatar(
+  target: Goat2PenConnectionTarget,
+  libraryItemId: string,
+  fetchFn: MobileMediaPenFetchFn = penAwareFetch,
+  signal?: AbortSignal,
+): Promise<MobileBotAvatarUploadResult> {
+  return requestMediaJson<MobileBotAvatarUploadResult>(
+    target,
+    "/api/bots/avatars/from-media",
+    "POST",
+    { libraryItemId },
     fetchFn,
     signal,
   );

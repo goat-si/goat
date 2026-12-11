@@ -371,16 +371,22 @@ impl RemoteMcpDispatcher {
                 ACTIVE_OUTSIDE_CLIENT.scope(Some(client_grant), async {
                     match path {
                         Some("surface.describe") => match self.service.host.caller(&grant).await {
-                            Ok(caller) => Ok((
-                                describe_with_proposals(
-                                    &args,
-                                    &caller,
+                            Ok(caller) => {
+                                let switches = crate::mcp::describe::Switches::resolve(
+                                    self.service.host.as_ref(),
+                                )
+                                .await;
+                                Ok((
+                                    describe_with_proposals(
+                                        &args,
+                                        &caller,
+                                        false,
+                                        false,
+                                        &switches,
+                                    ),
                                     false,
-                                    false,
-                                    crate::mcp::describe::Switches::of(self.service.host.as_ref()),
-                                ),
-                                false,
-                            )),
+                                ))
+                            }
                             Err(err) => Ok((err.into(), false)),
                         },
                         Some("surface.call") => match resolve_call_args(&args) {

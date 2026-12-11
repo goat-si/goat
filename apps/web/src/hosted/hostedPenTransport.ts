@@ -25,7 +25,7 @@ import {
   type HostedAuthHost,
   type HostedAuthSession,
 } from "./hostedAuth.ts";
-import { clearHostedAssetBlobs, HOSTED_ASSET_MAX_BYTES } from "./hostedHttp.ts";
+import { clearHostedAssetBlobs, HOSTED_ASSET_MAX_BYTES, notifyHostedHttpReady } from "./hostedHttp.ts";
 import {
   markHostedHostStatus,
   registerHostedLiveHandlers,
@@ -403,6 +403,7 @@ export class HostedPenTransport implements Transport {
         markHostedHostStatus(host.nodeId, true, "Now");
         syncHostedLiveWorkspace({ gate: "ready", path: "relay_e2ee", activeNodeId: host.nodeId });
         this.setState("open");
+        notifyHostedHttpReady();
       });
 
       penWs.addEventListener("message", (event) => {

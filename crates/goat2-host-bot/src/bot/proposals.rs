@@ -278,6 +278,8 @@ pub(crate) async fn propose(host: &Host, caller: &Caller, args: BotProposeArgs) 
         shape: "squircle".into(),
         color: "zinc".into(),
         goat: false,
+        image_url: None,
+        image_crop: None,
     });
     if let Err(error) = goat2_host_ports::mcp::control_extended::validate_bot_face(&face, None) {
         return error;
