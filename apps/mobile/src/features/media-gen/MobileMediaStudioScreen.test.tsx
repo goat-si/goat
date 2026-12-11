@@ -17,7 +17,7 @@ vi.mock("react-native", () => ({
   FlatList: ({ renderItem }: { renderItem: () => ReactNode }) => createElement("div", null, renderItem()),
 }));
 vi.mock("@react-navigation/native", () => ({ useNavigation: () => ({ goBack: vi.fn() }), useFocusEffect: () => {} }));
-vi.mock("react-native-keyboard-controller", () => ({ KeyboardAvoidingView: ({ children }: { children?: ReactNode }) => createElement("div", null, children) }));
+vi.mock("react-native-keyboard-controller", () => ({ KeyboardAvoidingView: ({ children }: { children?: ReactNode }) => createElement("div", null, children), useKeyboardState: (select: (state: { isVisible: boolean }) => unknown) => select({ isVisible: false }) }));
 vi.mock("react-native-safe-area-context", () => ({ SafeAreaView: ({ children }: { children?: ReactNode }) => createElement("div", null, children), useSafeAreaInsets: () => ({ bottom: 0 }) }));
 vi.mock("../../components/ui/AppText", () => ({ AppText: ({ children }: { children?: ReactNode }) => createElement("span", null, children) }));
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
