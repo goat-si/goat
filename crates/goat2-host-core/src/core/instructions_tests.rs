@@ -348,7 +348,7 @@ fn a_rule_appears_only_when_the_surface_lists_its_paths() {
     assert!(all.contains("`decision.request`"));
     assert!(all.contains("`docs.search`"));
     assert!(all.contains("`environment.settings_read`"));
-    assert!(all.contains("`html.preview`"));
+    assert!(!all.contains("`html.preview`"));
 
     let none = orchestration(|_| false);
     assert!(none.contains("Discover via `goat_describe`"));
@@ -394,7 +394,6 @@ fn a_rule_appears_only_when_the_surface_lists_its_paths() {
         "request.ask",
         "environment.settings_read",
         "environment.settings_update",
-        "html.preview",
         "html.render",
         "decision.request",
         "docs.search",
@@ -409,6 +408,10 @@ fn a_rule_appears_only_when_the_surface_lists_its_paths() {
     assert!(
         !real.contains("memory.recall"),
         "real surface must not include unlisted `memory.recall`: {real}"
+    );
+    assert!(
+        !real.contains("html.preview"),
+        "html.preview is documented by the html.render guide, not the resident prompt: {real}"
     );
 }
 
@@ -576,7 +579,7 @@ fn optional_v1_rule_gating_toggles_cleanly() {
     });
     assert!(about_docs.contains("`docs.search`->`docs.read`"));
 
-    // Visuals: single-pass zero-preview default; `html.preview` only mentioned as explicitly opt-in when listed.
+    // Visuals: single-pass zero-preview default; the resident rule never names `html.preview`.
     let visuals_render = orchestration(|p| p == "html.render");
     assert!(visuals_render.contains("- Visuals:"));
     assert!(visuals_render.contains("fenced `live-html`"));
@@ -741,7 +744,8 @@ fn compose_session_instructions_gates_capabilities_accurately() {
     assert!(minimal.contains("pull_request.activity"));
     // Never claims unlisted tools, session-disabled cell tools or unimplemented worktree isolation options.
     assert!(!minimal.contains("memory.recall"));
-    assert!(minimal.contains("html.preview"));
+    // html.preview is opt-in and documented by the html.render guide, never in the resident prompt.
+    assert!(!minimal.contains("html.preview"));
     assert!(!minimal.contains("`screen.run`"));
     assert!(!minimal.contains("`code.run`"));
     // MCP-3b serves decision.request, so its lane rule is listed.
@@ -1281,9 +1285,9 @@ fn tier1_prompt_budget_ratchets_and_bot_fingerprint_stability() {
             text.len()
         );
         assert!(
-            text.len() - (RULE_VISUALS.len() + RULE_VISUALS_PREVIEW.len()) <= 2_000,
+            text.len() - RULE_VISUALS.len() <= 2_000,
             "orchestration_with_options({label}) without its Visuals rule exceeded 2,000 B: {} bytes",
-            text.len() - (RULE_VISUALS.len() + RULE_VISUALS_PREVIEW.len())
+            text.len() - RULE_VISUALS.len()
         );
     }
     // Pin Bot SESSION_RULES SHA-256 fingerprint: a change rotates every live bot session once
