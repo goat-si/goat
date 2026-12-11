@@ -519,6 +519,28 @@ mod tests {
     use sha2::{Digest, Sha256};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+    #[test]
+    fn update_rejects_remote_http_base() {
+        assert!(validate_base_url("http://example.invalid/releases").is_err());
+        assert!(validate_base_url("http://127.0.0.1:8080/releases").is_ok());
+        assert!(validate_base_url("https://example.invalid/releases").is_ok());
+    }
+
+    #[tokio::test]
+    async fn update_check_does_not_offer_older_or_same_release() {
+        for (latest, available) in [
+            ("goat2-v1.1.0", false),
+            ("goat2-v1.2.0", false),
+            ("goat2-v1.3.0", true),
+        ] {
+            let (addr, server) = spawn_http_stub(vec![("/latest", "200 OK", latest)]).await;
+            let result =
+                check_remote_release(&format!("http://{addr}/"), "goat2-v1.2.0", None).await;
+            server.await.unwrap();
+            assert_eq!(result["updateAvailable"], available, "{latest}");
+        }
+    }
+
     fn make_test_archive(dir: &Path, version: &str) -> (PathBuf, String) {
         let source = dir.join("archive-src");
         fs::create_dir_all(&source).unwrap();

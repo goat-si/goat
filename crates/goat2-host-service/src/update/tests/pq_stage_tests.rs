@@ -5,6 +5,38 @@ use super::*;
 use crate::update::pq::tests::TestSigner;
 use release_source::Channel;
 
+#[test]
+fn update_mldsa_key_path_environment_is_used_and_release_builds_refuse_it() {
+    const CHILD: &str = "GOAT2_TEST_MLDSA_KEY_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        let release = release();
+        let mut opts = release.options();
+        opts.mldsa65_policy = Some(pq::Policy::Require);
+        let result = stage_and_publish_trusting(&opts, None, None);
+        if let Err(error) = result {
+            panic!("environment key should enable required verification: {error}");
+        }
+        let error = match stage_and_publish_trusting(&opts, Some(Channel::Nightly), None) {
+            Err(error) => error,
+            Ok(_) => panic!("release build accepted override"),
+        };
+        assert!(error.contains("built-in ML-DSA-65"), "{error}");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let key = dir.path().join("key.pem");
+    fs::write(&key, TestSigner::new(42).public_key_pem()).unwrap();
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+    goat2_engine_api::process::scrub_host_runtime_env(&mut child);
+    let status = child
+        .arg("update_mldsa_key_path_environment_is_used_and_release_builds_refuse_it")
+        .env(CHILD, "1")
+        .env(pq::PUBLIC_KEY_PATH_ENV, key)
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
+
 struct Release {
     dir: tempfile::TempDir,
     archive: PathBuf,
