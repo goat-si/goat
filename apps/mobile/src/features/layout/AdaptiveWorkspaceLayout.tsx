@@ -111,6 +111,18 @@ export function useAdaptiveWorkspacePaneRole(role: WorkspaceAuxiliaryPaneRole) {
 
 export { useRegisterWorkspaceInspector } from "./useRegisterWorkspaceInspector";
 
+function AndroidSplitKeyboardObserver(props: {
+  readonly onChange: (visible: boolean) => void;
+}) {
+  const visible = useKeyboardState((state) => state.isVisible && state.height > 0);
+  // oxlint-disable-next-line goat/react-effect-budget -- Syncs external keyboard visibility into split-view sidebar collapse only while an Android split composer is editing.
+  useEffect(() => {
+    props.onChange(visible);
+    return () => props.onChange(false);
+  }, [props.onChange, visible]);
+  return null;
+}
+
 export function AdaptiveWorkspaceLayout(props: {
   readonly children: ReactNode;
   readonly pathname: string;
@@ -226,12 +238,17 @@ function AdaptiveWorkspaceLayoutContent(
     usesSplitView: baseLayout.usesSplitView,
   });
   const [composerEditing, setComposerEditing] = useState(false);
-  const softKeyboardVisible = useKeyboardState((state) => state.isVisible);
+  const shouldObserveSplitKeyboard =
+    Platform.OS === "android" && baseLayout.usesSplitView && composerEditing;
+  const [softKeyboardVisible, setSoftKeyboardVisible] = useState(false);
+  if (!shouldObserveSplitKeyboard && softKeyboardVisible) {
+    setSoftKeyboardVisible(false);
+  }
   // Keyed on the soft keyboard, not focus: a hardware keyboard leaves room for the sidebar, and
   // Back closes the keyboard while the editor keeps focus. Deferred so the composer commits its
   // keyboard render first; relaying out in the same commit held it behind the keyboard.
   const composerKeyboardActive = useDeferredValue(
-    Platform.OS === "android" && baseLayout.usesSplitView && composerEditing && softKeyboardVisible,
+    shouldObserveSplitKeyboard && softKeyboardVisible,
   );
   const showPrimarySidebar =
     !workspacePage &&
@@ -987,6 +1004,9 @@ function AdaptiveWorkspaceLayoutContent(
         setAuxiliaryPaneWidth={setAuxiliaryPaneWidth}
         onClosed={handleWorkspaceInspectorClosed}
       />
+      {shouldObserveSplitKeyboard ? (
+        <AndroidSplitKeyboardObserver onChange={setSoftKeyboardVisible} />
+      ) : null}
       {shouldRenderNavigationRail && navigationRailWidth > 0 ? (
         // Its trailing inset clips the old rail as soon as Android fits the workspace to a cover display.
         <View
