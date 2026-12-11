@@ -167,7 +167,10 @@ func TestAllowedEntitlementRefreshRenewsUplinksOneRelayAtATimeWithoutGoingOfflin
 			t.Fatalf("uplink did not come up: %v", err)
 		}
 	}
-	waitCondition(t, 5*time.Second, func() bool { return n.d.status().Uplink == "up" })
+	// Every slot must be up on the node's side too, not only on the relays': a relay counts the node online once it
+	// checked the challenge answer, a moment before the node marks that slot up, and the renewal redials at once a
+	// slot it does not see up (it has no socket to keep). status().Uplink is "up" as soon as any one slot is.
+	waitCondition(t, 5*time.Second, func() bool { return n.d.uplinksRenewedTo(tokA) })
 	rs1.DrainUplinks(n.d.NodeID())
 	rs2.DrainUplinks(n.d.NodeID())
 

@@ -78,7 +78,9 @@ impl Goat2PhoneAdapter {
         )
     }
 
-    #[cfg(test)]
+    // Only `adapter_input_tests` reads it, and lib.rs compiles that module under
+    // `all(test, unix)`; a plain `test` gate leaves it dead on Windows test builds.
+    #[cfg(all(test, unix))]
     pub(crate) fn has_cached_sidecar_caps(&self) -> bool {
         self.sidecar_caps
             .lock()
