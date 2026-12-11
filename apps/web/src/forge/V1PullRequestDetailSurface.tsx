@@ -3,7 +3,7 @@ import { localizeHostError } from "../i18n/hostErrors";
 // GOAT 2 seam: Right panel `Pull Request` detail tab (`surface.kind === "pull-request"`).
 // Bound 1:1 to `@goat2/contracts-rs` `pull_request_get` and live `subscribe_pull_request` /
 // `pull_request_changed`. Renders Summary, Timeline, and Code tabs.
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
 import { parsePullRequestAnchor } from "./pullRequestAnchor.ts";
 import type {
   PullRequestDetail,
@@ -100,6 +100,13 @@ export interface V1PullRequestDetailSurfaceProps {
   readonly onOpenThread?: ((threadId: string) => void) | undefined;
   readonly onDetailLoaded?: ((detail: PullRequestDetail) => void) | undefined;
   readonly fallbackLabels?: ReadonlyArray<PullRequestLabel> | undefined;
+  /** Controls of the pane that hosts the surface (maximize, close), placed at the end of the header row. */
+  readonly paneControls?: ReactNode;
+  /**
+   * `page` drops the header row to the page top inset (WorkspacePageContainer `pt-5`, a 28px row) so it shares a
+   * horizon with the Pulls list toolbar beside it; `panel` (default) keeps the compact right panel header.
+   */
+  readonly headerInset?: "panel" | "page" | undefined;
 }
 
 const DETAIL_TABS: ReadonlyArray<{ readonly id: PullRequestDetailTab; readonly labelKey: WebTranslationKey }> = [
@@ -153,6 +160,8 @@ export function V1PullRequestDetailSurface({
   onOpenThread,
   onDetailLoaded,
   fallbackLabels,
+  paneControls,
+  headerInset = "panel",
 }: V1PullRequestDetailSurfaceProps) {
   const webT = useWebT();
   const client = useOptionalHostClient();
@@ -350,8 +359,8 @@ export function V1PullRequestDetailSurface({
       className="relative flex min-h-0 min-w-0 flex-1 flex-col bg-background text-foreground"
     >
       {/* Header */}
-      <div className="space-y-2 border-b border-border/60 px-3 py-2.5">
-        <div className="flex items-center justify-between gap-2">
+      <div className={cn("space-y-2 border-b border-border/60 px-3 pb-2.5", headerInset === "page" ? "pt-5" : "pt-2.5")}>
+        <div data-pr-detail-header-row="" className={cn("flex items-center justify-between gap-2", headerInset === "page" && "min-h-7")}>
           <div className="flex min-w-0 items-center gap-1.5">
             <Tooltip>
               <TooltipTrigger
@@ -404,6 +413,10 @@ export function V1PullRequestDetailSurface({
               </TooltipTrigger>
               <TooltipPopup side="bottom">{webT("pullRequest.refresh")}</TooltipPopup>
             </Tooltip>
+            {paneControls ? <>
+              <span aria-hidden className="mx-0.5 h-4 w-px bg-border/70" />
+              {paneControls}
+            </> : null}
           </div>
         </div>
 

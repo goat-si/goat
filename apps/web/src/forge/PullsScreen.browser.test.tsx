@@ -103,6 +103,53 @@ afterEach(() => {
 });
 
 describe("PullsScreen (Chromium browser)", () => {
+  it("keeps the view switch, New issue and the detail pane controls on one aligned top row", async () => {
+    await page.viewport(1440, 900);
+    installForgePort({ ...makeBrowserForgePort(), supportsIssueWrite: () => true, issueWrite: async () => ({ kind: "capabilities" as const, accountId: "viewer", create: true, comment: true, update: true, close: true, reopen: true, metadata: true }) });
+    const world = demoWorld(); world.projects = [PROJECT_GOAT];
+    const fakeHost = new FakeHost(world);
+    const client = new HostClient(fakeHost, { outbox: memoryStorage(), cache: null, demo: null });
+    const store = new UiStore({ mode: "bots", botId: "main", threadId: null, sidebarOpen: true }, null);
+    const mount = document.createElement("div"); mount.style.cssText = "width:1440px;height:900px;"; document.body.append(mount);
+    const root = createRoot(mount);
+    const rect = (selector: string) => mount.querySelector(selector)!.getBoundingClientRect();
+    try {
+      flushSync(() => root.render(<HostProvider value={{ client, desktop: false, build: null, now: () => new Date("2026-12-03T12:05:00Z") }}><App ui={store} scene={null} /></HostProvider>));
+      await expect.poll(() => mount.querySelector('[data-rail-dest="pullRequests"] [role="button"]')).not.toBeNull();
+      mount.querySelector<HTMLElement>('[data-rail-dest="pullRequests"] [role="button"]')!.click();
+      const rowSelect = '[data-pulls-row="github.com/goat-si/goat#901"] button[data-pulls-row-select]';
+      await expect.poll(() => mount.querySelector(rowSelect)).not.toBeNull();
+      if (!mount.querySelector("[data-pulls-detail-pane]")) mount.querySelector<HTMLButtonElement>(rowSelect)!.click();
+      await expect.poll(() => mount.querySelector('[data-pulls-detail-pane] [aria-label="Close pull request detail"]')).not.toBeNull();
+
+      const top = mount.querySelector<HTMLElement>("[data-pulls-toolbar-top]")!;
+      const topButtons = [...top.querySelectorAll<HTMLElement>("button")];
+      const names = topButtons.map((button) => button.textContent?.trim() || button.getAttribute("aria-label"));
+      expect(names).toEqual(expect.arrayContaining(["Pull requests", "Issues", "New issue", "Refresh pull requests"]));
+      // Beside the open detail pane every top-row control still shares one line.
+      const centers = topButtons.map((button) => { const box = button.getBoundingClientRect(); return box.top + box.height / 2; });
+      expect(Math.max(...centers) - Math.min(...centers)).toBeLessThanOrEqual(1);
+      // Maximize and close live in the detail header row, centred on the list toolbar's top row.
+      const headerRow = mount.querySelector<HTMLElement>("[data-pulls-detail-pane] [data-pr-detail-header-row]")!;
+      expect(headerRow.querySelector('[aria-label="Close pull request detail"]')).not.toBeNull();
+      expect(headerRow.querySelector('[aria-label="Maximize pull request detail"], [aria-label="Restore split view"]')).not.toBeNull();
+      const headerBox = headerRow.getBoundingClientRect(), topBox = top.getBoundingClientRect();
+      expect(Math.abs(headerBox.top + headerBox.height / 2 - (topBox.top + topBox.height / 2))).toBeLessThanOrEqual(1);
+
+      // Switching to Issues keeps the switch where it was.
+      const switchBefore = rect('[data-forge-list-view="pulls"]');
+      await page.getByRole("button", { name: "Issues", exact: true }).click();
+      await expect.poll(() => mount.querySelector('[data-forge-list-view="issues"]')).not.toBeNull();
+      const switchAfter = rect('[data-forge-list-view="issues"]');
+      expect(Math.abs(switchAfter.top - switchBefore.top)).toBeLessThanOrEqual(1);
+      expect(Math.abs(switchAfter.left - switchBefore.left)).toBeLessThanOrEqual(1);
+      mount.querySelector<HTMLButtonElement>('[data-forge-list-view-option="pulls"]')!.click();
+      await expect.poll(() => mount.querySelector('[data-forge-list-view="pulls"]')).not.toBeNull();
+    } finally {
+      root.unmount(); client.close(); fakeHost.close(); mount.remove();
+    }
+  });
+
   it.each([
     { involvement: "assigned", initialSupport: undefined },
     { involvement: "mentions", initialSupport: false },

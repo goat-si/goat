@@ -98,5 +98,6 @@
   "pulls.sortAria": "Сортировка пул-реквестов",
   "pulls.stateFilterAria": "Фильтр по состоянию",
   "pulls.unavailableDescription": "Интеграция с форджем не включена на этом хосте.",
-  "pulls.unavailableTitle": "Пул-реквесты недоступны"
+  "pulls.unavailableTitle": "Пул-реквесты недоступны",
+  "pulls.viewAria": "Пул-реквесты или задачи"
 }

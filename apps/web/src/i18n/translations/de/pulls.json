@@ -98,5 +98,6 @@
   "pulls.sortAria": "Pull Requests sortieren",
   "pulls.stateFilterAria": "Nach Status filtern",
   "pulls.unavailableDescription": "Die Forge-Integration ist auf diesem Host nicht aktiviert.",
-  "pulls.unavailableTitle": "Pull Requests nicht verfügbar"
+  "pulls.unavailableTitle": "Pull Requests nicht verfügbar",
+  "pulls.viewAria": "Pull Requests oder Issues"
 }

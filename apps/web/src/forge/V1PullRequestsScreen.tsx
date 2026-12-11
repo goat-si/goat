@@ -29,7 +29,8 @@ import { usePullRequestPushRows } from "./pullRequestPushRows.ts";
 import { V1PullRequestDetailSurface } from "./V1PullRequestDetailSurface.tsx";
 import { V1IssuesScreen } from "./V1IssuesScreen.tsx";
 import { PullRequestListSkeleton, V1PullRequestsRow } from "./V1PullRequestsRow.tsx";
-import { V1PullRequestsToolbar } from "./V1PullRequestsToolbar.tsx";
+import { COMPACT_LABEL_CLASS, V1PullRequestsToolbar } from "./V1PullRequestsToolbar.tsx";
+import { ForgeListViewSwitch } from "./ForgeListViewSwitch.tsx";
 import { NewIssueButton } from "./IssueWriteControls.tsx";
 import { issueExecutor, issueRepositoriesForPages } from "./issueWritePort.ts";
 import { useGitHubPullRequestSearch } from "./useGitHubPullRequestSearch.ts";
@@ -715,7 +716,6 @@ export function V1PullRequestsScreen({
       >
         <ScrollArea className="min-h-0 flex-1">
           <WorkspacePageContainer width="expanded" className="min-h-full gap-4 pt-5 pb-10">
-            <div><Button size="xs" variant="outline" onClick={() => setShowIssues(true)}>{webT("pullRequestPanel.issues")}</Button></div>
             <V1PullRequestsToolbar
               filters={scopedFilters} supportsListInvolvement={supportsListInvolvement}
               workspaceProjects={workspaceProjects}
@@ -730,8 +730,9 @@ export function V1PullRequestsScreen({
               onRefresh={() => setRefreshTick((tick) => tick + 1)}
               scope={search.scope}
               onScopeChange={(scope) => { if (scope === "github" && (filters.involvement === "assigned" || filters.involvement === "mentions")) updateFilters({ involvement: "all" }); search.setScope(scope); }}
+              leading={<ForgeListViewSwitch view="pulls" onChange={() => setShowIssues(true)} />}
+              trailing={enabled && supportsIssueWrite && port.issueWrite ? <NewIssueButton repositories={issueRepositoriesForPages(pages, projects, workspaceProjects)} execute={issueExecutor(port)} labelClassName={COMPACT_LABEL_CLASS} /> : null}
             />
-            {enabled && supportsIssueWrite && port.issueWrite ? <NewIssueButton repositories={issueRepositoriesForPages(pages, projects, workspaceProjects)} execute={issueExecutor(port)} /> : null}
             {labelsUnavailable ? <p data-pulls-label-unavailable="" role="status" className="text-sm text-muted-foreground">{webT("pulls.filter.labelUnavailable")}</p> : null}
             {search.unresolved.length > 0 ? (
               <p data-pulls-search-unresolved="" className="text-xs text-muted-foreground">
@@ -938,46 +939,6 @@ export function V1PullRequestsScreen({
             detailMaximized ? "flex-1" : "w-1/2 min-w-[360px] max-w-[720px] shrink-0",
           )}
         >
-          <div className="flex items-center justify-end gap-1 border-b border-border/60 px-2.5 py-1.5">
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <Button
-                    size="icon-xs"
-                    variant="ghost"
-                    aria-label={
-                      detailMaximized ? webT("pulls.restoreDetail") : webT("pulls.maximizeDetail")
-                    }
-                    onClick={() => setDetailMaximized((value) => !value)}
-                  />
-                }
-              >
-                {detailMaximized ? (
-                  <MinimizeIcon aria-hidden className="size-3.5" />
-                ) : (
-                  <MaximizeIcon aria-hidden className="size-3.5" />
-                )}
-              </TooltipTrigger>
-              <TooltipPopup side="bottom">
-                {detailMaximized ? webT("pulls.restoreDetail") : webT("pulls.maximizeDetail")}
-              </TooltipPopup>
-            </Tooltip>
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <Button
-                    size="icon-xs"
-                    variant="ghost"
-                    aria-label={webT("pulls.closeDetail")}
-                    onClick={handleCloseDetail}
-                  />
-                }
-              >
-                <XIcon aria-hidden className="size-3.5" />
-              </TooltipTrigger>
-              <TooltipPopup side="bottom">{webT("pulls.closeDetail")}</TooltipPopup>
-            </Tooltip>
-          </div>
           <V1PullRequestDetailSurface
             key={selectedEntry.key}
             threadId={null}
@@ -989,6 +950,47 @@ export function V1PullRequestsScreen({
             onBackToList={handleCloseDetail}
             onDetailLoaded={(detail) => hydrateFromDetail(selectedEntry.key, detail)}
             fallbackLabels={enrichmentByKey[selectedEntry.key]?.labels ?? selectedEntry.labels}
+            headerInset="page"
+            paneControls={<>
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <Button
+                      size="icon-xs"
+                      variant="ghost"
+                      aria-label={
+                        detailMaximized ? webT("pulls.restoreDetail") : webT("pulls.maximizeDetail")
+                      }
+                      onClick={() => setDetailMaximized((value) => !value)}
+                    />
+                  }
+                >
+                  {detailMaximized ? (
+                    <MinimizeIcon aria-hidden className="size-3.5" />
+                  ) : (
+                    <MaximizeIcon aria-hidden className="size-3.5" />
+                  )}
+                </TooltipTrigger>
+                <TooltipPopup side="bottom">
+                  {detailMaximized ? webT("pulls.restoreDetail") : webT("pulls.maximizeDetail")}
+                </TooltipPopup>
+              </Tooltip>
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <Button
+                      size="icon-xs"
+                      variant="ghost"
+                      aria-label={webT("pulls.closeDetail")}
+                      onClick={handleCloseDetail}
+                    />
+                  }
+                >
+                  <XIcon aria-hidden className="size-3.5" />
+                </TooltipTrigger>
+                <TooltipPopup side="bottom">{webT("pulls.closeDetail")}</TooltipPopup>
+              </Tooltip>
+            </>}
           />
         </aside>
       ) : null}
