@@ -77,6 +77,10 @@ pub struct Recipe {
     /// A folder (under the home folder) the vendor installer puts the binary in, linked into
     /// `~/.local/bin` when it is not already there, so the host finds it without a restart.
     pub vendor_bin_dir: Option<&'static str>,
+    /// The CLI updates itself and its installer does nothing once it is installed (it exits 0
+    /// without a change): a reinstall or update of an installed copy is refused, never reported as
+    /// done ([reinstall_refusal]).
+    pub self_updating: bool,
 }
 
 const RECIPES: &[Recipe] = &[
@@ -90,6 +94,7 @@ const RECIPES: &[Recipe] = &[
             extra_args: &[],
         },
         vendor_bin_dir: None,
+        self_updating: false,
     },
     Recipe {
         driver: "claudeAgent",
@@ -100,6 +105,7 @@ const RECIPES: &[Recipe] = &[
             url: "https://claude.ai/install.sh",
         },
         vendor_bin_dir: None,
+        self_updating: false,
     },
     Recipe {
         driver: "cursor",
@@ -111,6 +117,7 @@ const RECIPES: &[Recipe] = &[
             url: "https://cursor.com/install",
         },
         vendor_bin_dir: None,
+        self_updating: false,
     },
     Recipe {
         driver: "opencode",
@@ -121,6 +128,7 @@ const RECIPES: &[Recipe] = &[
             url: "https://opencode.ai/install",
         },
         vendor_bin_dir: Some(".opencode/bin"),
+        self_updating: false,
     },
     Recipe {
         driver: "antigravity",
@@ -131,6 +139,7 @@ const RECIPES: &[Recipe] = &[
             url: "https://antigravity.google/cli/install.sh",
         },
         vendor_bin_dir: None,
+        self_updating: true,
     },
     Recipe {
         driver: "grok",
@@ -142,6 +151,7 @@ const RECIPES: &[Recipe] = &[
             extra_args: &[],
         },
         vendor_bin_dir: None,
+        self_updating: false,
     },
     Recipe {
         driver: "pi",
@@ -156,6 +166,7 @@ const RECIPES: &[Recipe] = &[
             extra_args: &[],
         },
         vendor_bin_dir: None,
+        self_updating: false,
     },
     Recipe {
         driver: "omo",
@@ -167,6 +178,7 @@ const RECIPES: &[Recipe] = &[
             extra_args: &[],
         },
         vendor_bin_dir: None,
+        self_updating: false,
     },
     Recipe {
         driver: "muse",
@@ -177,6 +189,7 @@ const RECIPES: &[Recipe] = &[
             url: "https://dev.meta.ai/install.sh",
         },
         vendor_bin_dir: None,
+        self_updating: false,
     },
     Recipe {
         driver: "fx",
@@ -187,6 +200,7 @@ const RECIPES: &[Recipe] = &[
             url: "https://fx.sh/setup.sh",
         },
         vendor_bin_dir: None,
+        self_updating: false,
     },
 ];
 
@@ -198,6 +212,18 @@ pub fn recipe_for(driver: &str) -> Option<&'static Recipe> {
         return None;
     }
     RECIPES.iter().find(|r| r.driver == driver)
+}
+
+/// Why `recipe` is not run again over the CLI it installs, when it is `installed` here: a
+/// [Recipe::self_updating] installer would end at once and change nothing.
+pub fn reinstall_refusal(recipe: &Recipe, installed: bool) -> Option<String> {
+    (recipe.self_updating && installed).then(|| {
+        format!(
+            "{name} updates itself when it runs, and its installer does not reinstall over an existing copy. To install it again, delete {binary} first, then Install.",
+            name = recipe.display_name,
+            binary = recipe.binary,
+        )
+    })
 }
 
 /// Single-quote `value` for POSIX sh.

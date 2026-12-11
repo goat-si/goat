@@ -46,5 +46,20 @@ Red before the change (same tests, base code):
 
 Green after: see the PR for the exact head and gate output.
 
+## Review (codex gpt-6.1-terra, high, on a2b31b90cc4): approve, 0 P0 / 0 P1, two P2 fixed here
+
+1. Google's installer exits 0 without a change when `~/.local/bin/agy` exists (the CLI updates itself), so Update or
+   reinstall of an installed Antigravity would report success for nothing. `Recipe::self_updating` (Antigravity only;
+   Muse Code's installer refreshes its launcher and fx's replaces fx) and `install_recipes::reinstall_refusal`, checked
+   in `Providers::install_start` (Update goes through it): refused with why. Red:
+   `a_self_updating_cli_is_never_reinstalled_over_itself` failed ("refused while installed") against a stub.
+2. The catalog's check state, single flight and gap were global, so one machine's check held back or showed on
+   another's. Now per provider port (`catalogRecheck.ts` `Rechecks`). Red: `keeps each machine's checks apart` failed
+   (machine B never checked while A's check ran).
+
+Noted, not changed: the identity check accepts any executable named `agy`, `muse` or `fx` (as for every driver but
+Cursor and Grok); GOAT 1 also refused withdrawn managed Antigravity versions, a gap already recorded in
+`probe_antigravity.rs`.
+
 NOT RUN: a real vendor install of agy, muse or fx through the app (network installers; the scripts were read, not run);
 Windows; iOS simulator (device access off on this machine).

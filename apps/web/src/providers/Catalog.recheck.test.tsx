@@ -129,6 +129,40 @@ describe("Add provider: install and find built-in CLIs", () => {
     await act(async () => { finish(); await Promise.resolve(); });
   });
 
+
+  it("keeps each machine's checks apart: one machine's running or recent check never holds back or shows on another's", async () => {
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    let finishA: () => void = () => {};
+    const callA = vi.fn(async (method: string) => {
+      if (method === "server.refreshProviders") await new Promise<void>((resolve) => { finishA = resolve; });
+      return {};
+    });
+    const callB = vi.fn(async () => ({}));
+    const portOf = (call: (method: string, payload: unknown) => Promise<unknown>) =>
+      ({ subscribe: () => () => {}, onRefused: () => () => {}, watchState: () => () => {}, call }) as unknown as HostProviderPort;
+    const portA = portOf(callA), portB = portOf(callB);
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+    const catalogFor = (port: HostProviderPort, id: string, shown: boolean) => shown
+      ? <div data-machine={id}><ProvidersProvider port={port}><Catalog entries={missingEntries()} keptOff={[]} hidden={[]} onAdded={() => {}} /></ProvidersProvider></div>
+      : null;
+    // Machine A's catalog opens and starts a check that keeps running.
+    act(() => { root!.render(<>{catalogFor(portA, "a", true)}{catalogFor(portB, "b", false)}</>); });
+    await flush();
+    expect(refreshes(callA)).toHaveLength(1);
+    // Machine B's catalog opens meanwhile (another window, same moment): B is checked too.
+    act(() => { root!.render(<>{catalogFor(portA, "a", true)}{catalogFor(portB, "b", true)}</>); });
+    await flush();
+    expect(refreshes(callB)).toHaveLength(1);
+    const checkOf = (id: string) => Array.from(host!.querySelectorAll(`[data-machine="${id}"] [data-catalog-item="fx"] button`)).find((x) => x.textContent === "Check" || x.textContent === "Checking…")!;
+    expect(checkOf("b").textContent).toBe("Check");
+    expect(checkOf("a").textContent).toBe("Checking…");
+    await act(async () => { finishA(); await Promise.resolve(); });
+    await flush();
+    expect(checkOf("a").textContent).toBe("Check");
+  });
+
   it("never checks on its own when every built-in provider is installed or added", async () => {
     vi.spyOn(Date, "now").mockImplementation(() => now);
     const call = vi.fn(async () => ({}));
@@ -139,3 +173,4 @@ describe("Add provider: install and find built-in CLIs", () => {
     expect(buttons(row(container, "fx"))).not.toContain("Check");
   });
 });
+

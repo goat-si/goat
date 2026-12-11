@@ -534,10 +534,16 @@ impl Providers {
         let state = match self.install_recipe(&instance, factory.as_ref()) {
             Some(recipe) => {
                 // A repair goes into the npm install the check found, when it is provably one.
-                let found = (self.state.lock().expect("providers").probes)
+                let known = (self.state.lock().expect("providers").probes)
                     .get(instance_id)
                     .filter(|p| install_known(p) == Some(true))
-                    .and_then(|p| p.binary_path.clone());
+                    .cloned();
+                let found = known.as_ref().and_then(|p| p.binary_path.clone());
+                // A self-updating CLI's installer would end at once over an installed copy and
+                // change nothing: say so instead of reporting a reinstall that never happened.
+                if let Some(why) = install_recipes::reinstall_refusal(recipe, known.is_some()) {
+                    return Err(ProviderRefusal::Invalid(why));
+                }
                 self.recipe_installs
                     .start(
                         recipe,

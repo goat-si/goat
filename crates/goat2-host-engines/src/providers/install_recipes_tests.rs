@@ -79,6 +79,23 @@ fn antigravity_muse_and_fx_use_their_vendors_installers() {
     }
 }
 
+/// Google's installer stops at once (exit 0) when `~/.local/bin/agy` exists, and the CLI updates
+/// itself: a reinstall or update of an installed Antigravity is refused with why, never reported as
+/// done. Every other recipe reinstalls (Muse Code's refreshes its launcher, fx's replaces fx).
+#[test]
+fn a_self_updating_cli_is_never_reinstalled_over_itself() {
+    let agy = recipe_for("antigravity");
+    if cfg!(unix) {
+        let agy = agy.expect("antigravity recipe");
+        let why = reinstall_refusal(agy, true).expect("refused while installed");
+        assert!(why.contains("updates itself"), "{why}");
+        assert_eq!(reinstall_refusal(agy, false), None);
+    }
+    for recipe in RECIPES.iter().filter(|r| r.driver != "antigravity") {
+        assert_eq!(reinstall_refusal(recipe, true), None, "{}", recipe.driver);
+    }
+}
+
 /// A CLI installed with npm, Volta, pnpm or Bun outside the PATH an app started outside a terminal
 /// gets is still found once the install ends.
 #[cfg(unix)]
@@ -172,6 +189,7 @@ static SH_RECIPE: Recipe = Recipe {
         url: "https://example.invalid/install",
     },
     vendor_bin_dir: None,
+    self_updating: false,
 };
 
 #[cfg(unix)]
@@ -375,6 +393,7 @@ static NPM_RECIPE: Recipe = Recipe {
         extra_args: &[],
     },
     vendor_bin_dir: None,
+    self_updating: false,
 };
 
 #[cfg(unix)]
