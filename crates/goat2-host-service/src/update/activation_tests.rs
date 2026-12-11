@@ -506,5 +506,8 @@ fn gc_definitions_read_every_folder_the_running_manager_lists() {
         return;
     }
     let found = format!("{:?}", service_definition_texts());
-    assert!(found.contains("versions/v1/goat2-host"), "a unit folder the manager lists was not read: {found}");
+    assert!(
+        found.contains("versions/v1/goat2-host"),
+        "a unit folder the manager lists was not read: {found}"
+    );
 }

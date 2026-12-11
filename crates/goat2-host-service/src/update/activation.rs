@@ -325,17 +325,17 @@ fn versions_named_in(text: &str, versions: &Path) -> Vec<String> {
 }
 
 /// The texts of this user's GOAT service definitions that may name a version folder: systemd user
-/// units (in the folder the running user manager reads, and the configured ones) with their
+/// units (in every folder the running user manager reads, and the configured ones) with their
 /// `*.d` drop-ins, and launchd agents, whose name holds `goat2`. `None` when they cannot all be
 /// read, or the manager answers but cannot say where its units are: garbage collection then
 /// removes nothing, since a version a service still names must never go.
 #[must_use]
 pub fn service_definition_texts() -> Option<Vec<String>> {
     let mut dirs = Vec::new();
+    if let Some(found) = crate::service::systemd::manager_unit_dirs().ok()? {
+        dirs.extend(found);
+    }
     if let Some(home) = crate::config::home_dir() {
-        if let Some(dir) = crate::service::systemd::manager_unit_dir(&home).ok()? {
-            dirs.push(dir);
-        }
         dirs.push(home.join(".config/systemd/user"));
         dirs.push(crate::service::launchd::agents_dir(&home));
     }
