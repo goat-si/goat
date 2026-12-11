@@ -366,7 +366,6 @@ export interface AsarIntegrityEntry {
  * removed from the app drops out of the bundle and so out of the check.
  */
 export const BUNDLED_NODE_HELPERS: readonly { readonly dir: string; readonly onShippedNode: boolean }[] = [
-  { dir: "engine-helper", onShippedNode: true },
   { dir: "forge-helper", onShippedNode: true },
 ];
 

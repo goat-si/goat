@@ -1,9 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { applyEngineHelperEnv } from "./engineHelperEnv.ts";
 import { applyForgeHelperEnv } from "./forgeHelperEnv.ts";
 
-for (const [name, apply] of [["engine", applyEngineHelperEnv], ["forge", applyForgeHelperEnv]] as const) {
+for (const [name, apply] of [["forge", applyForgeHelperEnv]] as const) {
   test(`packaged ${name} helper uses only the bundled standalone Node`, () => {
     const env: NodeJS.ProcessEnv = { [`GOAT2_${name.toUpperCase()}_HELPER_RUN_AS_NODE`]: "1" };
     const resourcesPath = "/app/Contents/Resources";

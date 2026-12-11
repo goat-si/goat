@@ -178,7 +178,6 @@ class CiSelectRustCratesTests(unittest.TestCase):
         cases = [
             ("packages/contracts-rs/src/generated/ThreadCard.ts", "goat2-contracts"),
             ("packages/secret-redaction/rules.json", "goat2-secret-redaction"),
-            ("apps/engine-helper/src/main.ts", "goat2-engine-sdk"),
             ("apps/server/src/device/deviceToolVersions.json", "goat2-host-device"),
             ("pen/protocol/vectors/service.json", "goat2-mesh"),
             ("scripts/fetch-cua-driver.sh", "goat2-host-cua"),

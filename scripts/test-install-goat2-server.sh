@@ -47,7 +47,7 @@ add_server_pieces() {
  printf '#!/bin/sh\necho v26.12.1\n' > "$1/node/bin/node"; chmod +x "$1/node/bin/node"; printf 'node\n' > "$1/node/LICENSE"
  mkdir -p "$1/speech-engine"; printf '{}\n' > "$1/speech-engine/contract.json"
  printf 'lib\n' > "$1/speech-engine/libtranscribe.so"; printf 'lib\n' > "$1/speech-engine/libtranscribe.dylib"
- for helper in engine-helper forge-helper; do
+ for helper in forge-helper; do
   mkdir -p "$1/$helper/dist" "$1/$helper/node_modules/dep"
   printf '{}\n' > "$1/$helper/package.json"; printf '// %s\n' "$helper" > "$1/$helper/dist/main.js"
   printf '{}\n' > "$1/$helper/node_modules/dep/package.json"
@@ -542,7 +542,7 @@ done
 FAKE_OS=Linux; FAKE_ARCH=x86_64; export FAKE_OS FAKE_ARCH
 rm -f "$HOME/.local/bin/goat2-host" "$HOME/.local/bin/goat2"
 install --archive "$scratch/host.tar.gz" --sha256 "$(sum_of "$scratch/host.tar.gz")" --version linux-full --no-service
-for piece in engine-helper/dist/main.js forge-helper/dist/main.js speech-engine/contract.json speech-engine/libtranscribe.so engine-helper/node_modules/dep/package.json node/bin/node hc herdr-core/LICENSE goat2-screen-cell goat2-pen; do
+for piece in forge-helper/dist/main.js speech-engine/contract.json speech-engine/libtranscribe.so forge-helper/node_modules/dep/package.json node/bin/node hc herdr-core/LICENSE goat2-screen-cell goat2-pen; do
  [ -f "$HOME/.local/share/goat2-host/versions/linux-full/$piece" ] || { echo "linux install lacks $piece" >&2; exit 1; }
 done
 [ -x "$HOME/.local/share/goat2-host/versions/linux-full/hc" ] && [ -x "$HOME/.local/share/goat2-host/versions/linux-full/node/bin/node" ] && [ -x "$HOME/.local/share/goat2-host/versions/linux-full/goat2-pen" ]
@@ -554,12 +554,12 @@ fi
 grep -q 'already exists with different contents' "$scratch/out"
 # A changed dependency file inside a helper is not the same install either (terra P2).
 install --archive "$scratch/host.tar.gz" --sha256 "$(sum_of "$scratch/host.tar.gz")" --version linux-dep --no-service
-printf '{"changed":true}\n' > "$HOME/.local/share/goat2-host/versions/linux-dep/engine-helper/node_modules/dep/package.json"
+printf '{"changed":true}\n' > "$HOME/.local/share/goat2-host/versions/linux-dep/forge-helper/node_modules/dep/package.json"
 if install --archive "$scratch/host.tar.gz" --sha256 "$(sum_of "$scratch/host.tar.gz")" --version linux-dep --no-service; then
  echo 'same version with a changed helper dependency accepted' >&2; exit 1
 fi
 grep -q 'already exists with different contents' "$scratch/out"
-for missing in forge-helper/dist/main.js speech-engine/contract.json speech-engine/libtranscribe.so node/bin/node hc libonnxruntime.so goat2-screen-cell goat2-pen engine-helper/node_modules release-public-key.pem; do
+for missing in forge-helper/dist/main.js speech-engine/contract.json speech-engine/libtranscribe.so node/bin/node hc libonnxruntime.so goat2-screen-cell goat2-pen forge-helper/node_modules release-public-key.pem; do
  rm -rf "$scratch/partial"; cp -R "$scratch/fixture" "$scratch/partial"; rm -rf "${scratch:?}/partial/$missing"
  tar -czf "$scratch/partial.tar.gz" -C "$scratch/partial" .
  if install --archive "$scratch/partial.tar.gz" --sha256 "$(sum_of "$scratch/partial.tar.gz")" --version partial --no-service; then

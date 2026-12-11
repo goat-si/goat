@@ -891,13 +891,6 @@ pnpm --filter @goat2/desktop build
 # Lane P3-B slice 2a: dist carries @goat2/secret-redaction compiled from packages/secret-redaction; the shipped
 # rules.json must equal the package's and dist code must resolve that copy.
 (cd apps/desktop && node --test src/preview/secretRedactionDist.test.ts)
-# Lane P2-S: the SDK engine helper (Cursor, OpenCode, Muse) ships as package.json + dist/ +
-# production node_modules with the SDKs unbundled (the Cursor SDK loads Webpack chunks and native
-# modules from disk). scripts/stage-engine-helper.sh makes that tree slim: one effect, no pnpm hash
-# layout, no .map/.d.ts/src/docs, and a size budget (PRD part2/engine-helper-size.md).
-echo "==> apps/engine-helper (tsc, pnpm deploy --prod, prune)"
-HELPER_DEPLOY="$REPO/build/engine-helper-deploy"
-"$REPO/scripts/stage-engine-helper.sh" "$HELPER_DEPLOY"
 # Wave A-3: the forge helper (apps/forge-helper) ships as package.json + dist/ + production
 # node_modules, slimmed and checked by scripts/stage-forge-helper.sh (zero *.map, size budget).
 echo "==> apps/forge-helper (vite build, pnpm deploy --prod, prune)"
@@ -1127,10 +1120,6 @@ mkdir -p "$RES/herdr-core"
 cp "$HC_STAGE/LICENSE" "$HC_STAGE/THIRD-PARTY-NOTICES" "$RES/herdr-core/"
 mkdir -p "$APP/Contents/Helpers"
 ditto "$CU_HELPER" "$APP/Contents/Helpers/$CU_HELPER_NAME"
-mkdir -p "$RES/engine-helper"
-cp "$HELPER_DEPLOY/package.json" "$RES/engine-helper/package.json"
-ditto "$HELPER_DEPLOY/dist" "$RES/engine-helper/dist"
-ditto "$HELPER_DEPLOY/node_modules" "$RES/engine-helper/node_modules"
 mkdir -p "$RES/forge-helper"
 cp "$FORGE_HELPER_DEPLOY/package.json" "$RES/forge-helper/package.json"
 ditto "$FORGE_HELPER_DEPLOY/dist" "$RES/forge-helper/dist"
@@ -1219,21 +1208,6 @@ VERIFY_FUSES_ARGS=(--app "$APP")
 [[ "$GOAT2_DEV_INSPECT" == "1" ]] && VERIFY_FUSES_ARGS+=(--allow-dev-inspect)
 node scripts/verify-electron-fuses.ts "${VERIFY_FUSES_ARGS[@]}"
 
-# The runtime the host starts the engine helper on must load every engine and its SDK from the bundle with
-# the security fuses and minimal entitlements active using the Node shipped at Resources/node/bin/node.
-echo "==> checks: engine helper loads its engines in the signed app"
-ENGINE_LOAD_CHECK='
-    const { engineLoaders } = await import("./dist/engines.js");
-    for (const name of ["cursor", "opencode", "muse"]) {
-      const engine = await engineLoaders[name]();
-      if (typeof engine !== "object" || engine === null) throw new Error(name + " did not load");
-    }
-    for (const sdk of ["@cursor/sdk", "@opencode-ai/sdk/v2", "@opencode/client", "@muse-code/sdk"]) await import(sdk);
-    console.log("engine helper: cursor, opencode, muse and their SDKs load");
-  '
-(cd "$RES/engine-helper" && env -i PATH=/usr/bin:/bin HOME="$HOME" \
-  "$RES/node/bin/node" --input-type=module -e "$ENGINE_LOAD_CHECK") \
-  || { echo "the bundled engine helper does not load on the shipped Node: not installing $APP_NAME" >&2; exit 1; }
 echo "==> checks: forge helper initializes and shuts down in the signed app"
 FORGE_CHECK="$(printf '%s\n%s\n' \
   '{"id":1,"method":"initialize","params":{"protocol":1,"driver":"v1","settings":{}}}' \

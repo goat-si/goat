@@ -11,7 +11,6 @@ const EXCEPTIONS: Readonly<Record<string, string>> = {
   "crates/goat2-engine-acp/src/bin/acp_mock_agent.rs": "Fake ACP agent used in tests",
   "apps/desktop/scripts/sign-macos-ad-hoc.ts": "macOS-only signing script",
   "apps/desktop/src/passkeys/MacPasskeyExecutor.ts": "macOS passkey helper",
-  "apps/engine-helper/src/engines/cursor/keychain.ts": "macOS security Keychain integration",
 };
 // Narrow function exceptions: these constructors return a command for an interactive
 // pseudo-console or sandbox, whose caller controls Windows creation attributes.

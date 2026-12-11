@@ -22,7 +22,7 @@ pub const CLI_BINARIES: [&str; 4] = [
     "goat2-screen-cell",
 ];
 /// `GOAT2_SERVER_HELPERS` (release-types.ts): Node helpers the host runs beside itself.
-const SERVER_HELPERS: [&str; 2] = ["engine-helper", "forge-helper"];
+const SERVER_HELPERS: [&str; 1] = ["forge-helper"];
 /// `GOAT2_PEN_BINARY` (release-types.ts): the release-channel Pen 2 node every server archive
 /// ships beside goat2-host (`.exe` on Windows).
 pub const PEN_BINARY: &str = "goat2-pen";
@@ -366,9 +366,6 @@ mod tests {
             "release-public-key.pem",
             "node/bin/node",
             "node/LICENSE",
-            "engine-helper/package.json",
-            "engine-helper/dist/main.js",
-            "engine-helper/node_modules/",
             "forge-helper/package.json",
             "forge-helper/dist/main.js",
             "forge-helper/node_modules/",
@@ -398,9 +395,6 @@ mod tests {
             "release-public-key.pem",
             "node/node.exe",
             "node/LICENSE",
-            "engine-helper/package.json",
-            "engine-helper/dist/main.js",
-            "engine-helper/node_modules/",
             "forge-helper/package.json",
             "forge-helper/dist/main.js",
             "forge-helper/node_modules/",
@@ -436,9 +430,6 @@ mod tests {
             "release-public-key.pem",
             "node/bin/node",
             "node/LICENSE",
-            "engine-helper/package.json",
-            "engine-helper/dist/main.js",
-            "engine-helper/node_modules/",
             "forge-helper/package.json",
             "forge-helper/dist/main.js",
             "forge-helper/node_modules/",

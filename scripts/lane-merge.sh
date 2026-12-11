@@ -432,7 +432,6 @@ for c in changed:
     owned = False
     for n, d in pk.items():
         if c == d or c.startswith(d + "/"): hit.add(n); owned = True
-    if c.startswith("apps/engine-helper/") and "goat2-engine-sdk" in pk: hit.add("goat2-engine-sdk")
     if c.startswith("packages/contracts-rs/") and "goat2-contracts" in pk: hit.add("goat2-contracts")
     if c.startswith("crates/") and not owned: unowned = True
 # PART_HOT split (2026-12-03): the goat2-host-* crates hold code moved out of goat2-host and goat2-host re-exports

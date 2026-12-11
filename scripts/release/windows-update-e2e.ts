@@ -331,7 +331,7 @@ async function main(): Promise<void> {
     //    folder beside the install, and the next update runs.
     const oldDir = installDir + ".update-old";
     const newDir = installDir + ".update-new";
-    const stale = ["resources\\engine-helper\\node_modules\\old-dep\\index.js", "resources\\forge-helper\\stale.js"];
+    const stale = ["resources\\forge-helper\\node_modules\\old-dep\\index.js", "resources\\forge-helper\\stale.js"];
     for (const rel of stale) {
       await mkdir(join(installDir, rel, ".."), { recursive: true });
       await writeFile(join(installDir, rel), "stale");
@@ -346,11 +346,11 @@ async function main(): Promise<void> {
     const photos = join(scratch, "photos (keep)");
     await mkdir(photos, { recursive: true });
     await writeFile(join(photos, "holiday.jpg"), "keep me");
-    await mkdir(join(oldDir, "resources", "engine-helper"), { recursive: true });
+    await mkdir(join(oldDir, "resources", "forge-helper"), { recursive: true });
     await writeFile(join(oldDir, WINDOWS_UPDATE_FOLDER_MARKER), WINDOWS_UPDATE_FOLDER_MARKER_TEXT);
-    await writeFile(join(oldDir, "resources", "engine-helper", "left.js"), "stale");
-    await symlink(photos, join(oldDir, "resources", "engine-helper", "cache"), "junction");
-    assert.ok((await lstat(join(oldDir, "resources", "engine-helper", "cache"))).isSymbolicLink(), "a junction was made");
+    await writeFile(join(oldDir, "resources", "forge-helper", "left.js"), "stale");
+    await symlink(photos, join(oldDir, "resources", "forge-helper", "cache"), "junction");
+    assert.ok((await lstat(join(oldDir, "resources", "forge-helper", "cache"))).isSymbolicLink(), "a junction was made");
     await mkdir(join(newDir, "resources"), { recursive: true });
     await writeFile(join(newDir, WINDOWS_UPDATE_FOLDER_MARKER), "");
     await writeFile(join(newDir, "resources", "half-unpacked.asar"), "x");

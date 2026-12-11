@@ -571,7 +571,6 @@ jobs:
           pnpm --filter @goat2/desktop build
           # Hoisted (link-free) on every platform: the server core archive ships these trees and
           # install-goat2-server.sh refuses links.
-          GOAT2_HELPER_NODE_LINKER=hoisted bash scripts/stage-engine-helper.sh build/engine-helper-deploy
           GOAT2_HELPER_NODE_LINKER=hoisted bash scripts/stage-forge-helper.sh build/forge-helper-deploy
           if [[ "$PLATFORM" != windows || "$ARCH" != arm64 ]]; then
             # The native speech engine beside goat2-host (goat2-host --speech-worker); probed once the host binaries are
@@ -964,20 +963,6 @@ jobs:
               stable) win_app_exe="GOAT 2.exe" ;;
               *) echo "::error::Unsupported channel '$CHANNEL'"; exit 1 ;;
             esac
-            (
-              cd "$install_dir/resources/engine-helper"
-              ELECTRON_RUN_AS_NODE=1 "$install_dir/$win_app_exe" --input-type=module -e '
-                const { engineLoaders } = await import("./dist/engines.js");
-                for (const name of ["cursor", "opencode", "muse"]) {
-                  const engine = await engineLoaders[name]();
-                  if (typeof engine !== "object" || engine === null) throw new Error(name + " did not load");
-                }
-                for (const sdk of ["@cursor/sdk", "@opencode-ai/sdk/v2", "@opencode/client", "@muse-code/sdk"]) {
-                  await import(sdk);
-                }
-                console.log("windows engine-helper: cursor, opencode, muse and all SDKs loaded");
-              '
-            )
             forge_out="$(
               printf '%s\n%s\n' \
                 '{"id":1,"method":"initialize","params":{"protocol":1,"driver":"v1","settings":{}}}' \
@@ -1012,7 +997,7 @@ jobs:
                 $p = Start-Process -FilePath $env:GOAT2_UNINST -ArgumentList "/S _?=$($env:GOAT2_INSTALL_DIR)" -Wait -PassThru
                 if ($p.ExitCode -ne 0) { throw "NSIS silent uninstall failed with exit code $($p.ExitCode)" }
               '
-            if [ -e "$install_dir/resources/bin/goat2-host.exe" ] || [ -e "$install_dir/resources/engine-helper/package.json" ]; then
+            if [ -e "$install_dir/resources/bin/goat2-host.exe" ]; then
               echo "::error::NSIS silent uninstall left installed files behind in $install_dir"
               exit 1
             fi

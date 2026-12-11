@@ -96,8 +96,8 @@ fixture() {
     lane goat2_wpkg sh -c 'mkdir -p apps/web && echo "{}" > apps/web/package.json && git add apps/web/package.json && git commit -q -m wpkg'
     lane goat2_rtool sh -c 'printf "[toolchain]\n" > rust-toolchain.toml && git add rust-toolchain.toml && git commit -q -m rtool'
     git checkout -q -b goat2_rlock goat2; echo '# lock' > Cargo.lock; git add Cargo.lock; git commit -q -m rlock
-    git checkout -q -b goat2_hpkg goat2; mkdir -p apps/engine-helper; echo '{}' > apps/engine-helper/package.json
-    git add apps/engine-helper/package.json; git commit -q -m hpkg
+    git checkout -q -b goat2_hpkg goat2; mkdir -p apps/forge-helper; echo '{}' > apps/forge-helper/package.json
+    git add apps/forge-helper/package.json; git commit -q -m hpkg
     # A data-only scripts/ path (the v1 lift lists) next to a TS edit: no Rust input changes.
     git checkout -q -b goat2_v1d goat2; sed -i.bak 's/^5$/five/' apps/web/more.ts; rm apps/web/more.ts.bak
     mkdir -p scripts/v1-lift.d; echo lifted > scripts/v1-lift.d/lift.txt; git add -A; git commit -q -m v1d
@@ -271,7 +271,7 @@ expect "manifests: package.json train vs Cargo.lock move takes the fast path" 0 
 # A Rust-manifest train while goat2 moved a helper's package.json (Rust tests install from it): re-gate.
 RTOOL=$(sha "$D" goat2_rtool); G11=$(sha "$D" goat2); land_on_goat2 goat2_hpkg
 GOAT2_MERGE_TEST_BASE=$G11 run "$D" "$NEW_SCRIPT" "$D/desk" --batch "goat2_rtool@$RTOOL" "rtool"
-expect "manifests: rust-toolchain.toml train vs engine-helper package.json move re-gates" 0 "both touch a Rust manifest or a Node manifest Rust tests read.*: re-gating on the new goat2"
+expect "manifests: rust-toolchain.toml train vs forge-helper package.json move re-gates" 0 "both touch a Rust manifest or a Node manifest Rust tests read.*: re-gating on the new goat2"
 # goat2 moved in a TS file the train also edits plus scripts/v1-lift.d/: the re-gate skips cargo.
 TSM2=$(sha "$D" goat2_tsm2); G9=$(sha "$D" goat2); land_on_goat2 goat2_v1d
 GOAT2_MERGE_TEST_BASE=$G9 run "$D" "$NEW_SCRIPT" "$D/desk" --batch "goat2_tsm2@$TSM2" "tsm2"

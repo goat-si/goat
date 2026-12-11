@@ -119,9 +119,16 @@ export const LEGACY_SPEECH_HELPER_ENTRIES = ["speech-helper/package.json", "spee
  */
 export const LEGACY_BROWSER_HELPER_ENTRIES = ["browser-helper/package.json", "browser-helper/dist/main.js", "browser-helper/node_modules/"] as const;
 
+/**
+ * Stand-ins required by updaters and installers from before EH-2 on every server target.
+ * New hosts and installers do not require them; release verification does.
+ * Remove once no supported host predates EH-2.
+ */
+export const LEGACY_ENGINE_HELPER_ENTRIES = ["engine-helper/package.json", "engine-helper/dist/main.js", "engine-helper/node_modules/"] as const;
+
 /** The legacy stand-ins a target's server archive carries (the same targets that once required the helper). */
 export function legacyUpdateCompatEntries(platform: ReleasePlatform, arch: CrossArch): readonly string[] {
   return speechEngineForTarget(platform, arch)
-    ? [...LEGACY_BROWSER_HELPER_ENTRIES, ...LEGACY_SPEECH_HELPER_ENTRIES]
-    : LEGACY_BROWSER_HELPER_ENTRIES;
+    ? [...LEGACY_BROWSER_HELPER_ENTRIES, ...LEGACY_ENGINE_HELPER_ENTRIES, ...LEGACY_SPEECH_HELPER_ENTRIES]
+    : [...LEGACY_BROWSER_HELPER_ENTRIES, ...LEGACY_ENGINE_HELPER_ENTRIES];
 }
