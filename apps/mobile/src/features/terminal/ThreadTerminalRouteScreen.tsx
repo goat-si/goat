@@ -434,7 +434,6 @@ function ThreadTerminal(props: {
       { kind: "send", key: "down", label: "↓", data: "\u001b[B" },
       { kind: "send", key: "left", label: "←", data: "\u001b[D" },
       { kind: "send", key: "right", label: "→", data: "\u001b[C" },
-      ...TERMINAL_NAVIGATION_KEYS.map((key) => ({ kind: "send" as const, ...key })),
       { kind: "send", key: "esc", label: "esc", data: "\u001b" },
       ...modifierActions,
       { kind: "send", key: "tab", label: "tab", data: "\t" },
@@ -444,6 +443,8 @@ function ThreadTerminal(props: {
       { kind: "send", key: "pipe", label: "|", data: "|" },
       { kind: "send", key: "slash", label: "/", data: "/" },
       { kind: "send", key: "dash", label: "-", data: "-" },
+      // Appended so the keys people already reach for keep their places in the bar.
+      ...TERMINAL_NAVIGATION_KEYS.map((key) => ({ kind: "send" as const, ...key })),
     ];
   }, [gt, hostPlatform]);
   const keyboardState = useKeyboardState((state) => ({
