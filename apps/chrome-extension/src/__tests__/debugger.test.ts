@@ -270,6 +270,24 @@ describe("debugger: onDetach 3-branch FSM & BFCache", () => {
 });
 
 describe("debugger: error mapping & orphan reconciliation", () => {
+  it("forgets a lost attachment after a command fails so the next command reattaches", async () => {
+    let loseAttachment = false;
+    const h = createHarness({
+      sendCommandHandler: async (_target, method) => {
+        if (loseAttachment && method === "Page.getNavigationHistory") {
+          loseAttachment = false;
+          throw new Error("Debugger is not attached to the tab");
+        }
+        return {};
+      },
+    });
+    await h.dbg.attachTab(10);
+    loseAttachment = true;
+    await expect(h.dbg.sendCommand(10, "Page.getNavigationHistory")).rejects.toThrow();
+    expect(h.dbg.isAttached(10)).toBe(false);
+    await h.dbg.sendCommand(10, "Page.getNavigationHistory");
+    expect(h.attachSpy).toHaveBeenCalledTimes(2);
+  });
   it("maps -32000 file upload error, OOPIF upload refusal, foreign extension conflict, minimized/timeout screenshot, and discarded tab", async () => {
     // 1. -32000 "Not allowed" -> file_access_not_enabled
     const h1 = createHarness({
