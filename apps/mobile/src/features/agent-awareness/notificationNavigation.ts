@@ -51,7 +51,9 @@ export function useAgentNotificationNavigation(
   const routeKindRef = useRef<"decisions" | "home" | "other">("other");
   const locale = useFormattingLocale();
   const localeRef = useRef(locale);
-  localeRef.current = locale;
+  useLayoutEffect(() => {
+    localeRef.current = locale;
+  }, [locale]);
   useLayoutEffect(() => {
     activeTask.current = screenTask(navigationState);
     const thread = threadDeepLinkOnScreen(pathname);
