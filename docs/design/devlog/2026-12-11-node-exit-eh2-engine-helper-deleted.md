@@ -61,10 +61,10 @@ checklist closed by [2026-12-11-cursor-native-parity.md](./2026-12-11-cursor-nat
   one without it. Remove the stand-ins (and the env scrub names above) once no supported host predates EH-2.
 - **Packaging and CI.** `scripts/stage-engine-helper.sh` is deleted; `build-dev-app.sh`, `build-goat2-server-archive.sh`,
   the release workflows (staging, the Windows "cursor, opencode, muse" load check, the uninstall assertion) and the desktop
-  shell (`engineHelperEnv.ts`, its startup log line) no longer stage, ship or point at it. The bundled Node runtime stays for
-  the forge helper. `pnpm-lock.yaml` lost the helper importer and the two `@opencode/*>effect` overrides only it needed.
-- **Not edited.** `apps/forge-helper/**`, `packages/v1/source-control-*` and `scripts/stage-forge-helper.sh` (forge Step
-  6B is another lane; the last one's header comment still names `stage-engine-helper.sh` as its model).
+  shell (`engineHelperEnv.ts`, its startup log line) no longer stage, ship or point at it. The bundled Node runtime still
+  ships (see the 6B merge below). `pnpm-lock.yaml` lost the helper importer and the two `@opencode/*>effect` overrides only it needed.
+- **Not edited.** `apps/forge-helper/**`, `packages/v1/source-control-*` and `scripts/stage-forge-helper.sh` on the EH-2 base (forge Step
+  6B, another lane, then deleted them in #5188; the merge took its side).
   `crates/goat2-engine-acp/**` is byte-identical to `origin/goat2` (owner: the Grok Build / Cursor unified probe, slot
   and sign-in files stay untouched; `git diff origin/goat2 HEAD -- crates/goat2-engine-acp` is empty). `docs/structure/` is owner-only (`docs/lanes/PART1.md`); the rows are listed under Open.
   `apps/mobile` keeps a library fixture string naming `engine-helper`. `docs/PROVENANCE.md` keeps its engine-helper lift
@@ -128,57 +128,64 @@ Stored GOAT browser sign-ins keep working without a new login (#5185 `stored_sig
 
 ## Verification
 
-Observed on Linux (lidge) on the working tree of the final head (the branch after merging `origin/goat2` `9613e0d610`):
+Observed on Linux (lidge) on `080d67eb66`, the merge of `origin/goat2` `3a26fb4495` (#5188) into the branch; the commit after
+it changes only `RetiredSwitch` (sign-in and text generation answer the refusal, review round 2 P2) and this devlog, and was
+checked with `cargo clippy -p goat2-host-engines --all-targets -- -D warnings` (clean) and `cargo test -p goat2-host-engines`
+(168 passed, 0 failed).
 
 - `cargo fmt --all --check`: exit 0.
 - `cargo clippy -p goat2-engine-api -p goat2-engine-sdk -p goat2-engine-cursor -p goat2-engine-opencode -p goat2-host-engines
-  -p goat2-host-channels -p goat2-host-core -p goat2-host -p goat2-host-service --all-targets -- -D warnings`: exit 0; again for
-  `goat2-engine-cursor` and `goat2-host-mcp-dispatch` (where #5179 moved the screen registry tests) after the P1 fix: exit 0.
+  -p goat2-host-channels -p goat2-host-core -p goat2-host -p goat2-host-service -p goat2-host-mcp-dispatch --all-targets --
+  -D warnings`: exit 0 (`goat2-host-mcp-dispatch` holds the screen registry tests #5179 moved out of host-core).
 - `cargo check --workspace --locked`: exit 0.
 - `cargo test --no-fail-fast -p goat2-engine-api -p goat2-engine-sdk -p goat2-engine-cursor -p goat2-engine-opencode
-  -p goat2-host-engines -p goat2-host-channels -p goat2-host-service`: 46 test binaries, 1837 passed, 0 failed, 3 ignored
-  (two live OpenCode tests and one pre-existing host-service ignore). After the P1 fix `cargo test -p goat2-engine-cursor`: 0 failed.
+  -p goat2-host-engines -p goat2-host-channels -p goat2-host-service`: 47 test binaries, 1848 passed, 0 failed, 3 ignored (two
+  live OpenCode tests, one live fleet test).
 - `cargo test -p goat2-host-core --lib`: 934 passed, 0 failed, 2 ignored. `cargo test -p goat2-host --lib`: 108 passed, 0 failed.
-- `goat2-host-mcp-dispatch`: `cargo test --no-fail-fast -p goat2-host-mcp-dispatch`: 517 passed, 2 failed, 1 ignored; the 2 are
+- `cargo test --no-fail-fast -p goat2-host-mcp-dispatch`: 517 passed, 2 failed, 1 ignored; the 2 are the
   `screen::headless_browser_host_tests` below (same on the base). The registry pins W1 changed pass:
-  `context_screen_tests::screen_capable_multi_engine_parity` here and `screen_driver_tests::only_engines_with_trustworthy_approval_identity_get_screen`
-  and `production_engines_declare_their_send_gate_support` in `goat2-host-core`.
-- `pnpm install --frozen-lockfile`, `pnpm -r typecheck`: exit 0. `pnpm check:ratchets`: exit 0 (five ratchets are lowerable from
-  other lanes' merged work; none is an engine-helper ratchet, so `scripts/ratchets.json` is unchanged). `pnpm check:parity`:
-  0 findings. `pnpm check:i18n`: 0 new. `python3 scripts/v1-lift.py --check`: 0 problems.
+  `context_screen_tests::screen_capable_multi_engine_parity` there, `screen_driver_tests::only_engines_with_trustworthy_approval_identity_get_screen`
+  and `production_engines_declare_their_send_gate_support` in host-core.
+- `pnpm install --frozen-lockfile`, `pnpm -r typecheck`: exit 0. `pnpm check:ratchets`: exit 0 (`ts-orphan-exports-and-stubs`
+  improved to 260 of 264; the lowerable line ratchets come from other lanes' merged work, so `scripts/ratchets.json` is
+  unchanged). `pnpm check:parity`: 0 findings. `pnpm check:i18n`: 0 new. `python3 scripts/v1-lift.py --check`: 0 problems.
 - `python3 scripts/check-layers.py --manifests` (the brief's `scripts/check-layers.mjs` does not exist; this is the repo's layer
   gate): 53 crates, 0 violations. `node --experimental-strip-types scripts/check-discipline.ts origin/goat2 HEAD`: 0 findings.
-- `node --test scripts/verify-electron-fuses.test.ts scripts/release/*.test.ts`: 218 tests, 210 passed, 0 failed, 8 skipped.
+- `node --test scripts/verify-electron-fuses.test.ts scripts/release/*.test.ts`: 220 tests, 212 passed, 0 failed, 8 skipped.
   `bash scripts/test-install-goat2-server.sh`: passed. `python3 scripts/ci-select-rust-crates.test.py`: 14 passed.
   `bash scripts/test-self-hosting-guards.sh`: passed.
+- `apps/desktop` `node --test 'src/**/*.test.ts'`: 1517 tests, 1507 passed, 5 failed, 5 skipped; all 5 failures are in
+  `src/updates/applyVerifiedUpdate.test.ts` (below).
 
 Failures that are the same on the base `1df34f41d4` (checked there, not caused by this branch):
 
 - `apps/desktop` `node --test src/updates/applyVerifiedUpdate.test.ts`: 37 passed, 5 failed on both (`:813`, atomic exchange on Linux).
 - `bash scripts/test-lane-merge.sh`: 48 failures on both.
-- `goat2-host-core` `screen::headless_browser_host_tests` (base; moved to `goat2-host-mcp-dispatch` by #5179): 2 of 10 fail at
+- `screen::headless_browser_host_tests` (in `goat2-host-core` on the base, `goat2-host-mcp-dispatch` after #5179): 2 of 10 fail at
   `:137` and `:508` with this machine's browser.
 
 Flake seen once: `goat2-host-service` `ssh::host_prepare::upgrade_tests::pen_route_closing_during_activation_waits_for_the_new_version`
-failed its 5 s health deadline while pnpm typecheck ran beside it, then passed 5 of 5 alone; this branch does not touch `ssh/`.
+failed its 5 s health deadline while pnpm typecheck ran beside it, then passed 5 of 5 alone and in both later full runs; this branch
+does not touch `ssh/`.
 
-Review: one independent gpt-6.1-terra (high) read-only round on `ca5d93c8f3`. P1 (Cursor users without `cursor-agent`) is fixed
-above. P2 (the new updater test runs the new updater only) is covered from the other side: `package-mac-release.test.ts`
-`PRE_SPEECH_WORKER_UPDATER_{LINUX,DARWIN}` hold an old updater's required list, engine-helper entries included, and the new
-archives must satisfy it; no old host binary was run. A trailing blank line in this devlog was fixed.
+Review: two independent gpt-6.1-terra (high) read-only rounds. Round 1 (`ca5d93c8f3`): one P1 (Cursor users without
+`cursor-agent`), fixed above; its P2 (the new updater test runs the new updater only) is covered from the other side by
+`package-mac-release.test.ts` `PRE_SPEECH_WORKER_UPDATER_{LINUX,DARWIN}`, an old updater's required list with the engine-helper
+entries that the new archives must satisfy; no old host binary was run. Round 2 (`080d67eb66`, after the 6B merge and the
+refusal rule): 0 P0/P1; its P2 (a refused engine advertised sign-in) is fixed in the next commit.
 
 NOT RUN: macOS and Windows builds and tests (CI); a packaged Dev app or a server archive built and installed from this branch;
-an update from a real pre-EH-2 host binary; live Slack, Muse, OpenCode 1.x/2.x or Cursor sessions; the in-app Cursor install
-against Cursor's live installer; Windows PowerShell installer runtime; red-first run of the updater retirement test and the
-retired-switch warning's call site (its unit tests ran).
+an update from a real pre-EH-2 or pre-6B host binary; live Slack, Muse, OpenCode 1.x/2.x or Cursor sessions; the in-app Cursor
+install against Cursor's live installer; Windows PowerShell installer runtime; red-first runs of the updater retirement test and of
+the host-start refusal log line (`retired_switch`, `RetiredSwitch` and `slack_factory_checked` have unit and integration tests).
 
 ## Open
 
 - Owner (`docs/structure/`, owner-only): `00_map.md` rows for `crates/goat2-engine-sdk` (line 32: "over `apps/engine-helper`"),
-  `apps/engine-helper` (line 36: delete) and `apps/forge-helper` (line 55: compares itself with "the per-thread
-  `apps/engine-helper`"); `10_processes.md` line 75 (Cursor, OpenCode, Muse threads run one engine-helper Node process per
+  `apps/engine-helper` (line 36: delete); `10_processes.md` line 75 (Cursor, OpenCode, Muse threads run one engine-helper Node process per
   thread): now one native driver process per thread (`cursor-agent acp`, `opencode serve`, `muse serve`).
-- Remove `LEGACY_ENGINE_HELPER_ENTRIES` stand-ins and the `GOAT2_ENGINE_HELPER_*` / `GOAT2_HELPER_CHILD_NODE_OPTIONS` scrub names
-  once no supported host predates EH-2; remove `retired_switch` with them.
+- Remove `LEGACY_ENGINE_HELPER_ENTRIES` (and, with 6B, `LEGACY_FORGE_HELPER_ENTRIES`) stand-ins and the `GOAT2_ENGINE_HELPER_*` / `GOAT2_HELPER_CHILD_NODE_OPTIONS` scrub names
+  once no supported host predates EH-2; remove `retired_switch` and `RetiredSwitch` with them.
+- `goat2_engine_api::process::bundled_helper_entry` has no caller left after 6B and EH-2 (the bundled Node runtime still
+  ships); retire it with the runtime's last user.
 - Windows Cursor: list Cursor's PowerShell install folder in `windows_installs` once its layout is read from the installer.
-- `scripts/stage-forge-helper.sh` header still names the deleted `stage-engine-helper.sh` (forge Step 6B's file).

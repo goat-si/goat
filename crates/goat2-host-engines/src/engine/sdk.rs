@@ -7,12 +7,13 @@
 use crate::engine::EngineFactory;
 use async_trait::async_trait;
 use goat2_contracts::{
-    ChatAttachment, EngineDriver, ProviderCapabilities, ProviderProbeResult, ProviderSetup,
-    ThreadId,
+    ChatAttachment, EngineDriver, ProviderAuthMethod, ProviderAuthState, ProviderCapabilities,
+    ProviderProbeResult, ProviderSetup, ThreadId,
 };
 use goat2_engine_api::retired_switch;
 use goat2_engine_api::{
     EngineError, EngineHandle, ProbeOptions, ProbeOutcome, ProviderTarget, SendGate, SessionSpec,
+    TextGenerationRequest,
 };
 use goat2_engine_sdk::attachments::AttachmentResolver;
 use goat2_engine_sdk::{MuseFactory, PiFactory};
@@ -89,9 +90,9 @@ pub fn sdk_factories_checked(
 }
 
 /// An engine whose retired switch asks for the removed engine helper: it keeps its identity
-/// (capabilities, setup, screen identity) so the provider list still shows it, and refuses every
-/// probe and session with the migration message. Everything else answers the trait's
-/// `Unsupported` defaults.
+/// (capabilities, screen identity, install setup) so the provider list still shows it, offers no
+/// sign-in, and answers every probe, session, sign-in and text generation with the migration
+/// message. Everything else answers the trait's `Unsupported` defaults.
 pub struct RetiredSwitch {
     inner: Arc<dyn EngineFactory>,
     message: String,
@@ -125,7 +126,31 @@ impl EngineFactory for RetiredSwitch {
         self.inner.screen_approval_identity()
     }
     fn setup(&self) -> ProviderSetup {
-        self.inner.setup()
+        ProviderSetup {
+            can_authenticate: false,
+            ..self.inner.setup()
+        }
+    }
+    async fn auth_methods(
+        &self,
+        _target: &ProviderTarget,
+    ) -> Result<Vec<ProviderAuthMethod>, EngineError> {
+        Err(self.refused())
+    }
+    async fn auth_start(
+        &self,
+        _target: &ProviderTarget,
+        _method_id: Option<String>,
+        _updates: tokio::sync::mpsc::UnboundedSender<ProviderAuthState>,
+    ) -> Result<ProviderAuthState, EngineError> {
+        Err(self.refused())
+    }
+    async fn generate_text(
+        &self,
+        _target: &ProviderTarget,
+        _request: TextGenerationRequest,
+    ) -> Result<serde_json::Value, EngineError> {
+        Err(self.refused())
     }
     async fn probe(&self) -> Result<ProviderProbeResult, EngineError> {
         Err(self.refused())
@@ -193,12 +218,13 @@ mod tests {
             factories.keys().collect::<Vec<_>>(),
             native.keys().collect::<Vec<_>>()
         );
-        // Still listed with its own identity, but every probe answers the migration message.
+        // Still listed with its own identity, offers no sign-in, and every probe and sign-in answers
+        // the migration message.
         assert_eq!(
             factories["muse"].capabilities(),
             native["muse"].capabilities()
         );
-        assert_eq!(factories["muse"].setup(), native["muse"].setup());
+        assert!(!factories["muse"].setup().can_authenticate);
         let err = factories["muse"].probe().await.unwrap_err().to_string();
         assert!(
             err.contains(
@@ -206,6 +232,16 @@ mod tests {
             ),
             "{err}"
         );
+        let target = ProviderTarget {
+            instance_id: "muse".into(),
+            launch: None,
+            home: None,
+            shared_home: None,
+            server_url: None,
+            server_password: None,
+        };
+        let err = factories["muse"].auth_methods(&target).await.unwrap_err();
+        assert!(err.to_string().contains("GOAT2_MUSE_NATIVE"), "{err}");
         // The other engines are untouched.
         for kind in ["cursor", "opencode"] {
             assert!(
