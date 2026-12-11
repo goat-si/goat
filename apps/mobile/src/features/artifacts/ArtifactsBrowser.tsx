@@ -7,7 +7,8 @@ import { Pressable, View } from "react-native";
 
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { SymbolView } from "../../components/ui/AppSymbol";
-import { AppText as Text } from "../../components/ui/AppText";
+import { AppText as Text, AppTextInput as TextInput } from "../../components/ui/AppText";
+import { Sheet } from "../../components/ui/Sheet";
 import { useSafeGT, type SafeGTFn } from "../../i18n/safeGT";
 import { defaultHotShellKvStore } from "../../persistence/hot-shell-store";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -16,9 +17,13 @@ import { createArtifactCache } from "./artifactsCache";
 import {
   artifactsErrorMessage,
   getArtifactCommand,
+  deleteArtifactCommand,
   isPinLimitError,
   listArtifactsCommand,
   readArtifactTextCommand,
+  renameArtifactCommand,
+  restoreArtifactCommand,
+  setArtifactStarredCommand,
   setArtifactPinnedCommand,
   type ArtifactDetail,
   type ArtifactRecord,
@@ -140,9 +145,13 @@ export function ArtifactsBrowser(props: ArtifactsBrowserProps) {
   const getArtifact = useAtomCommand(getArtifactCommand, { reportFailure: false });
   const readText = useAtomCommand(readArtifactTextCommand, { reportFailure: false });
   const setPinned = useAtomCommand(setArtifactPinnedCommand, { reportFailure: false });
-  const commandsRef = useRef({ listArtifacts, getArtifact, readText, setPinned });
+  const rename = useAtomCommand(renameArtifactCommand, { reportFailure: false });
+  const setStarred = useAtomCommand(setArtifactStarredCommand, { reportFailure: false });
+  const remove = useAtomCommand(deleteArtifactCommand, { reportFailure: false });
+  const restore = useAtomCommand(restoreArtifactCommand, { reportFailure: false });
+  const commandsRef = useRef({ listArtifacts, getArtifact, readText, setPinned, rename, setStarred, remove, restore });
   useLayoutEffect(() => {
-    commandsRef.current = { listArtifacts, getArtifact, readText, setPinned };
+    commandsRef.current = { listArtifacts, getArtifact, readText, setPinned, rename, setStarred, remove, restore };
   });
 
   const cache = useMemo(
@@ -152,6 +161,13 @@ export function ArtifactsBrowser(props: ArtifactsBrowserProps) {
   const [list, setList] = useState<ListState>({ phase: "loading" });
   const [viewer, setViewer] = useState<ViewerState | null>(null);
   const [kind, setKind] = useState("all");
+  const [sheet, setSheet] = useState<"more" | "versions" | null>(null);
+  const [renameOpen, setRenameOpen] = useState(false);
+  const [renameValue, setRenameValue] = useState("");
+  const [renameError, setRenameError] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [actionBusy, setActionBusy] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
   // Artifacts known to have a pinned version: from the cache when the list loads, then from every
   // version list read or pin change, so the Pinned group follows a pin made here.
   const [pinnedIds, setPinnedIds] = useState<ReadonlySet<string>>(() => new Set());
@@ -264,7 +280,7 @@ export function ArtifactsBrowser(props: ArtifactsBrowserProps) {
           detail = result.value;
           cache.writeDetail(result.value, Date.now());
           notePinned(result.value);
-          setViewer((prev) => (prev === null ? prev : { ...prev, detail: result.value, detailSource: { kind: "live" } }));
+          setViewer((prev) => (prev === null ? prev : { ...prev, artifact: result.value.artifact, detail: result.value, detailSource: { kind: "live" } }));
         }
       }
       await showVersion(artifact, detail, null);
@@ -316,6 +332,62 @@ export function ArtifactsBrowser(props: ArtifactsBrowserProps) {
   useEffect(() => {
     if (props.initialArtifact !== undefined) void openArtifact(props.initialArtifact);
   }, [openArtifact, props.initialArtifact]);
+
+  const updateRecord = useCallback((record: ArtifactRecord) => {
+    const cached = cache.readList();
+    if (cached !== null) cache.writeList(cached.value.map((item) => item.artifactId === record.artifactId ? record : item), Date.now());
+    setList((previous) => previous.phase === "ready" ? { ...previous, records: previous.records.map((item) => item.artifactId === record.artifactId ? record : item) } : previous);
+    setViewer((previous) => previous?.artifact.artifactId === record.artifactId ? { ...previous, artifact: record } : previous);
+  }, [cache]);
+
+  const performRename = async (state: ViewerState) => {
+    const title = renameValue.trim();
+    if (title.length === 0 || [...title].length > 200 || /[\x00-\x1f\x7f-\x9f]/u.test(title)) { setRenameError(true); return; }
+    setActionBusy(true); setActionError(null);
+    const result = await commandsRef.current.rename({ environmentId: props.environmentId, input: { artifactId: state.artifact.artifactId, title } });
+    setActionBusy(false);
+    if (AsyncResult.isSuccess(result)) {
+      cache.writeDetail(result.value, Date.now()); updateRecord(result.value.artifact);
+      setViewer((prev) => prev?.artifact.artifactId === state.artifact.artifactId ? { ...prev, detail: result.value } : prev);
+      setRenameOpen(false);
+    } else if (AsyncResult.isFailure(result)) setActionError(failureMessage(result.cause) ?? gt("Could not rename artifact."));
+  };
+
+  const performStar = async (state: ViewerState) => {
+    setActionBusy(true); setActionError(null);
+    const result = await commandsRef.current.setStarred({ environmentId: props.environmentId, input: { artifactId: state.artifact.artifactId, starred: !state.artifact.starred } });
+    setActionBusy(false);
+    if (AsyncResult.isSuccess(result)) { cache.writeDetail(result.value, Date.now()); updateRecord(result.value.artifact); }
+    else if (AsyncResult.isFailure(result)) setActionError(failureMessage(result.cause) ?? gt("Could not change the star."));
+  };
+
+  const performDelete = async (state: ViewerState) => {
+    setActionBusy(true); setActionError(null);
+    const result = await commandsRef.current.remove({ environmentId: props.environmentId, input: { artifactId: state.artifact.artifactId, expectedVersion: state.artifact.latestVersion } });
+    setActionBusy(false);
+    if (AsyncResult.isSuccess(result)) {
+      const cached = cache.readList();
+      if (cached !== null) cache.writeList(cached.value.filter((item) => item.artifactId !== state.artifact.artifactId), Date.now(), { complete: true });
+      setList((prev) => prev.phase === "ready" ? { ...prev, records: prev.records.filter((item) => item.artifactId !== state.artifact.artifactId) } : prev);
+      setSheet(null); setConfirmDelete(false); setViewer(null); props.onBack?.();
+    } else if (AsyncResult.isFailure(result)) setActionError(failureMessage(result.cause) ?? gt("Could not delete artifact."));
+  };
+
+  const performRestore = async (state: ViewerState, version: number) => {
+    setActionBusy(true); setActionError(null);
+    const result = await commandsRef.current.restore({ environmentId: props.environmentId, input: { artifactId: state.artifact.artifactId, version, expectedVersion: state.artifact.latestVersion } });
+    setActionBusy(false);
+    if (AsyncResult.isSuccess(result)) {
+      updateRecord(result.value.artifact);
+      const detail = await commandsRef.current.getArtifact({ environmentId: props.environmentId, input: { artifactId: state.artifact.artifactId } });
+      if (AsyncResult.isSuccess(detail)) { cache.writeDetail(detail.value, Date.now()); await showVersion(result.value.artifact, detail.value, result.value.version.version); }
+      else if (AsyncResult.isFailure(detail)) setActionError(failureMessage(detail.cause) ?? gt("Could not load versions."));
+    } else if (AsyncResult.isFailure(result)) {
+      const error = Cause.squash(result.cause);
+      const conflict = typeof error === "object" && error !== null && ["code", "reason", "message"].some((key) => String((error as Record<string, unknown>)[key] ?? "").includes("version_conflict"));
+      setActionError(conflict ? gt("This artifact changed. Refresh and try again.") : (artifactsErrorMessage(error) ?? gt("Could not restore this version.")));
+    }
+  };
 
   const groups = useMemo(
     () => (list.phase === "ready" ? groupArtifacts(list.records, pinnedIds, props.searchQuery, kind) : null),
@@ -461,6 +533,56 @@ export function ArtifactsBrowser(props: ArtifactsBrowserProps) {
             {viewer.text.text}
           </Text>
         )}
+        <View className="flex-row flex-wrap gap-2 border-t border-border pt-3">
+          <Pressable testID="artifact-versions-button" accessibilityRole="button" onPress={() => { setActionError(null); setSheet("versions"); }} className="rounded-full border border-border px-4 py-2">
+            <Text className="text-sm text-foreground">{gt("Versions")}</Text>
+          </Pressable>
+          <Pressable testID="artifact-more" accessibilityRole="button" onPress={() => { setActionError(null); setSheet("more"); }} className="rounded-full border border-border px-4 py-2">
+            <Text className="text-sm text-foreground">{gt("More")}</Text>
+          </Pressable>
+        </View>
+        {sheet === "more" ? (
+          <Sheet title={gt("More")} onClose={() => { setSheet(null); setRenameOpen(false); setConfirmDelete(false); }}>
+            <View className="gap-3 p-4">
+              {renameOpen ? (
+                <View className="gap-2">
+                  <TextInput testID="artifact-rename-input" value={renameValue} onChangeText={(value) => { setRenameValue(value); setRenameError(false); }} className="rounded-xl border border-border bg-card p-3 text-foreground" />
+                  {renameError ? <Text testID="artifact-rename-error" className="text-sm text-foreground">{gt("Enter a title of 1 to 200 characters without control characters.")}</Text> : null}
+                  <Pressable testID="artifact-rename-save" disabled={actionBusy} onPress={() => void performRename(viewer)}><Text className="text-foreground">{gt("Save")}</Text></Pressable>
+                  <Pressable testID="artifact-rename-cancel" onPress={() => setRenameOpen(false)}><Text className="text-foreground">{gt("Cancel")}</Text></Pressable>
+                </View>
+              ) : confirmDelete ? (
+                <View testID="artifact-delete-confirm" className="gap-3">
+                  <Text className="text-foreground">{gt("Delete {title} and its {count} versions?", { title: viewer.artifact.title, count: viewer.artifact.versionCount ?? versions.length })}</Text>
+                  <Pressable testID="artifact-delete-confirm-button" disabled={actionBusy} onPress={() => void performDelete(viewer)}><Text className="text-destructive">{gt("Delete")}</Text></Pressable>
+                  <Pressable onPress={() => setConfirmDelete(false)}><Text className="text-foreground">{gt("Cancel")}</Text></Pressable>
+                </View>
+              ) : (
+                <>
+                  <Pressable testID="artifact-rename" disabled={!props.connected || actionBusy} onPress={() => { setRenameValue(viewer.artifact.title); setRenameError(false); setRenameOpen(true); }}><Text className="text-foreground">{gt("Rename")}</Text></Pressable>
+                  <Pressable testID="artifact-star" disabled={!props.connected || actionBusy} onPress={() => void performStar(viewer)}><Text className="text-foreground">{viewer.artifact.starred ? gt("Unstar") : gt("Star")}</Text></Pressable>
+                  <Pressable testID="artifact-delete" disabled={!props.connected || actionBusy} onPress={() => setConfirmDelete(true)}><Text className="text-foreground">{gt("Delete")}</Text></Pressable>
+                </>
+              )}
+              {actionError ? <Text className="text-foreground">{actionError}</Text> : null}
+            </View>
+          </Sheet>
+        ) : null}
+        {sheet === "versions" ? (
+          <Sheet title={gt("Versions")} onClose={() => setSheet(null)}>
+            <View className="gap-3 p-4">
+              {versions.map((version) => (
+                <View key={version.versionId} className="flex-row flex-wrap items-center gap-3">
+                  <Pressable onPress={() => void showVersion(viewer.artifact, viewer.detail, version.version)}><Text className="text-foreground">{"v" + version.version}</Text></Pressable>
+                  <Pressable disabled={!props.connected || actionBusy || viewer.pinBusy} onPress={() => void togglePin(viewer, version.version, !version.pinned)}><Text className="text-foreground">{version.pinned ? gt("Unpin") : gt("Pin")}</Text></Pressable>
+                  <Pressable testID={"artifact-restore-" + version.version} disabled={!props.connected || actionBusy} onPress={() => void performRestore(viewer, version.version)}><Text className="text-foreground">{gt("Restore")}</Text></Pressable>
+                </View>
+              ))}
+              {actionError ? <Text testID="artifact-restore-error" className="text-foreground">{actionError}</Text> : null}
+              {actionError && props.connected ? <Pressable onPress={() => { setActionError(null); void openArtifact(viewer.artifact); }}><Text className="text-foreground">{gt("Refresh")}</Text></Pressable> : null}
+            </View>
+          </Sheet>
+        ) : null}
       </View>
     );
   }

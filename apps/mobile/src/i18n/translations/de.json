@@ -3225,5 +3225,16 @@
   "122398bf85e299f5": "Markdown",
   "020b89ddd68e2b83": "SVG",
   "8aa92bd08b757f56": "Mermaid",
-  "2f5774fb9b8d2708": "Diagramm"
+  "2f5774fb9b8d2708": "Diagramm",
+  "05d88b843530ea3b": "Artefakt konnte nicht umbenannt werden.",
+  "2795185bc3e5ea03": "Markierung konnte nicht geändert werden.",
+  "faf7125faaf18f27": "Artefakt konnte nicht gelöscht werden.",
+  "6c726cffd28c555e": "Versionen konnten nicht geladen werden.",
+  "6800803bb0021e8d": "Dieses Artefakt wurde geändert. Aktualisiere es und versuche es erneut.",
+  "cbc4749e9e342000": "Diese Version konnte nicht wiederhergestellt werden.",
+  "dd543f8308228919": "Versionen",
+  "96f69e6559b831e3": "Gib einen Titel mit 1 bis 200 Zeichen ohne Steuerzeichen ein.",
+  "63824e3e2fd3c214": "{title} und seine {count} Versionen löschen?",
+  "eeb04c08211db952": "Markierung entfernen",
+  "cc2a5055e1c12ddf": "Markieren"
 }

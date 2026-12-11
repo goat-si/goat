@@ -11,7 +11,8 @@ const mocks = vi.hoisted(() => ({
   get: vi.fn(),
   read: vi.fn(),
   pin: vi.fn(),
-  cmds: { list: Symbol("list"), get: Symbol("get"), read: Symbol("read"), pin: Symbol("pin") },
+  rename: vi.fn(), star: vi.fn(), delete: vi.fn(), restore: vi.fn(),
+  cmds: { list: Symbol("list"), get: Symbol("get"), read: Symbol("read"), pin: Symbol("pin"), rename: Symbol("rename"), star: Symbol("star"), delete: Symbol("delete"), restore: Symbol("restore") },
   kv: new Map<string, string>(),
 }));
 
@@ -45,7 +46,9 @@ vi.mock("../../components/ui/AppSymbol", () => ({
 }));
 vi.mock("../../components/ui/AppText", () => ({
   AppText: (props: { children?: ReactNode; testID?: string }) => <span data-testid={props.testID}>{props.children}</span>,
+  AppTextInput: (props: { testID?: string; value?: string; onChangeText?: (value: string) => void }) => <input data-testid={props.testID} value={props.value} onChange={(e) => props.onChangeText?.(e.target.value)} />,
 }));
+vi.mock("../../components/ui/Sheet", () => ({ Sheet: (props: { children?: ReactNode }) => <div>{props.children}</div> }));
 vi.mock("../../i18n/safeGT", () => ({
   useSafeGT: () => (source: string, vars?: Record<string, unknown>) =>
     vars ? source.replace(/\{([a-zA-Z0-9_]+)\}/g, (m, k: string) => (vars[k] === undefined ? m : String(vars[k]))) : source,
@@ -70,11 +73,15 @@ vi.mock("./artifactsClient", async (importOriginal) => {
     getArtifactCommand: mocks.cmds.get,
     readArtifactTextCommand: mocks.cmds.read,
     setArtifactPinnedCommand: mocks.cmds.pin,
+    renameArtifactCommand: mocks.cmds.rename,
+    setArtifactStarredCommand: mocks.cmds.star,
+    deleteArtifactCommand: mocks.cmds.delete,
+    restoreArtifactCommand: mocks.cmds.restore,
   };
 });
 vi.mock("../../state/use-atom-command", () => ({
   useAtomCommand: (cmd: symbol) =>
-    cmd === mocks.cmds.list ? mocks.list : cmd === mocks.cmds.get ? mocks.get : cmd === mocks.cmds.read ? mocks.read : mocks.pin,
+    cmd === mocks.cmds.list ? mocks.list : cmd === mocks.cmds.get ? mocks.get : cmd === mocks.cmds.read ? mocks.read : cmd === mocks.cmds.pin ? mocks.pin : cmd === mocks.cmds.rename ? mocks.rename : cmd === mocks.cmds.star ? mocks.star : cmd === mocks.cmds.delete ? mocks.delete : mocks.restore,
 }));
 vi.mock("../goat-bot/GoatBotMarkdown", () => ({
   GoatBotMarkdown: (props: { text: string }) => <p data-testid="artifact-markdown">{props.text}</p>,
@@ -133,7 +140,50 @@ async function click(el: Element | null) {
 describe("ArtifactsBrowser", () => {
   beforeEach(() => {
     mocks.kv.clear();
-    for (const fn of [mocks.list, mocks.get, mocks.read, mocks.pin]) fn.mockReset();
+    for (const fn of [mocks.list, mocks.get, mocks.read, mocks.pin, mocks.rename, mocks.star, mocks.delete, mocks.restore]) fn.mockReset();
+  });
+
+  it("validates a rename, toggles the star and confirms deletion", async () => {
+    mocks.list.mockResolvedValue(AsyncResult.success({ records: [A], complete: true }));
+    mocks.get.mockResolvedValue(AsyncResult.success({ artifact: A, versions: [v(2), v(1)] }));
+    mocks.read.mockResolvedValue(AsyncResult.success({ artifact: A, version: v(2), text: "t" }));
+    mocks.star.mockResolvedValue(AsyncResult.success({ artifact: { ...A, starred: true }, versions: [v(2), v(1)] }));
+    mocks.delete.mockResolvedValue(AsyncResult.success({ artifact: A, replayed: false }));
+    const { host, unmount } = await render(true);
+    await click(q(host, "artifact-row-art_a"));
+    await click(q(host, "artifact-more"));
+    await click(q(host, "artifact-rename"));
+    const input = q(host, "artifact-rename-input") as HTMLInputElement;
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    await act(async () => { setter.call(input, " "); input.dispatchEvent(new Event("input", { bubbles: true })); });
+    await click(q(host, "artifact-rename-save"));
+    expect(mocks.rename).not.toHaveBeenCalled();
+    expect(q(host, "artifact-rename-error")).not.toBeNull();
+    await click(q(host, "artifact-rename-cancel"));
+    await click(q(host, "artifact-star"));
+    expect(mocks.star).toHaveBeenCalledWith({ environmentId: ENV, input: { artifactId: "art_a", starred: true } });
+    await click(q(host, "artifact-delete"));
+    expect(q(host, "artifact-delete-confirm")?.textContent).toContain("Launch plan");
+    expect(q(host, "artifact-delete-confirm")?.textContent).toContain("2");
+    expect(mocks.delete).not.toHaveBeenCalled();
+    await click(q(host, "artifact-delete-confirm-button"));
+    expect(mocks.delete).toHaveBeenCalledWith({ environmentId: ENV, input: { artifactId: "art_a", expectedVersion: 2 } });
+    expect(q(host, "artifact-row-art_a")).toBeNull();
+    unmount();
+  });
+
+  it("offers a calm retry when restore conflicts", async () => {
+    mocks.list.mockResolvedValue(AsyncResult.success({ records: [A], complete: true }));
+    mocks.get.mockResolvedValue(AsyncResult.success({ artifact: A, versions: [v(2), v(1)] }));
+    mocks.read.mockResolvedValue(AsyncResult.success({ artifact: A, version: v(2), text: "t" }));
+    mocks.restore.mockResolvedValue(AsyncResult.failure(Cause.fail({ reason: "version_conflict" })));
+    const { host, unmount } = await render(true);
+    await click(q(host, "artifact-row-art_a"));
+    await click(q(host, "artifact-versions-button"));
+    await click(q(host, "artifact-restore-1"));
+    expect(mocks.restore).toHaveBeenCalledWith({ environmentId: ENV, input: { artifactId: "art_a", version: 1, expectedVersion: 2 } });
+    expect(q(host, "artifact-restore-error")?.textContent).toContain("changed");
+    unmount();
   });
 
   it("combines kind selection with the library search", async () => {

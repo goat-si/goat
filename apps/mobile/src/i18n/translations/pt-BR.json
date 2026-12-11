@@ -3225,5 +3225,16 @@
   "122398bf85e299f5": "Markdown",
   "020b89ddd68e2b83": "SVG",
   "8aa92bd08b757f56": "Mermaid",
-  "2f5774fb9b8d2708": "Gráfico"
+  "2f5774fb9b8d2708": "Gráfico",
+  "05d88b843530ea3b": "Não foi possível renomear o artefato.",
+  "2795185bc3e5ea03": "Não foi possível alterar a estrela.",
+  "faf7125faaf18f27": "Não foi possível excluir o artefato.",
+  "6c726cffd28c555e": "Não foi possível carregar as versões.",
+  "6800803bb0021e8d": "Este artefato foi alterado. Atualize e tente novamente.",
+  "cbc4749e9e342000": "Não foi possível restaurar esta versão.",
+  "dd543f8308228919": "Versões",
+  "96f69e6559b831e3": "Digite um título de 1 a 200 caracteres sem caracteres de controle.",
+  "63824e3e2fd3c214": "Excluir {title} e suas {count} versões?",
+  "eeb04c08211db952": "Remover estrela",
+  "cc2a5055e1c12ddf": "Adicionar estrela"
 }

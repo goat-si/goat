@@ -3225,5 +3225,16 @@
   "122398bf85e299f5": "Markdown",
   "020b89ddd68e2b83": "SVG",
   "8aa92bd08b757f56": "Mermaid",
-  "2f5774fb9b8d2708": "Graphique"
+  "2f5774fb9b8d2708": "Graphique",
+  "05d88b843530ea3b": "Impossible de renommer l’artefact.",
+  "2795185bc3e5ea03": "Impossible de modifier le favori.",
+  "faf7125faaf18f27": "Impossible de supprimer l’artefact.",
+  "6c726cffd28c555e": "Impossible de charger les versions.",
+  "6800803bb0021e8d": "Cet artefact a changé. Actualisez et réessayez.",
+  "cbc4749e9e342000": "Impossible de restaurer cette version.",
+  "dd543f8308228919": "Versions",
+  "96f69e6559b831e3": "Saisissez un titre de 1 à 200 caractères sans caractères de contrôle.",
+  "63824e3e2fd3c214": "Supprimer {title} et ses {count} versions ?",
+  "eeb04c08211db952": "Retirer des favoris",
+  "cc2a5055e1c12ddf": "Ajouter aux favoris"
 }
