@@ -15,6 +15,9 @@ use crate::account_http::{
 };
 use crate::http_guard::HttpGuard;
 
+#[path = "account_oauth_fence_tests.rs"]
+mod fence;
+
 /// Answers /v1/device/complete-handoff with 503 for the first `failures` calls, then 200.
 async fn spawn_flaky_auth_server(
     failures: usize,

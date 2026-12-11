@@ -379,8 +379,11 @@ async fn redeem_handoff_at_auth(
     }
 }
 
-fn spawn_pen_login_completion(state: AccountHttpState, pending: PendingHandoff) {
+fn spawn_pen_login_completion(state: AccountHttpState, generation: u64, pending: PendingHandoff) {
     tokio::spawn(async move {
+        if state.pending_handoffs.generation() != generation {
+            return;
+        }
         let pen_req = json!({
             "op": "account.login.complete",
             "provider": pending.provider,
@@ -554,6 +557,19 @@ pub(super) async fn get_oauth_callback(
         );
     };
 
+    // Like every other sign-in route: nothing is redeemed while the account is being deleted.
+    if super::manage::reject_if_deleting(&state).await.is_some() {
+        tracing::warn!("oauth callback: refused while the account is being deleted");
+        return html_callback_response(
+            StatusCode::CONFLICT,
+            "계정 삭제가 진행 중입니다",
+            "Account deletion in progress · Return to GOAT 2",
+            "계정 삭제가 끝난 뒤 GOAT 2 앱에서 다시 로그인하세요.",
+            "This account is being deleted. Sign in again from GOAT 2 once the deletion has finished.",
+            false,
+        );
+    }
+
     let generation = state.pending_handoffs.generation();
     let Some(pending) = state
         .pending_handoffs
@@ -578,8 +594,21 @@ pub(super) async fn get_oauth_callback(
     )
     .await
     {
+        // A sign-out while the handoff was being redeemed ended this sign-in: Pen is not asked to
+        // finish it, or the machine would be signed back in.
+        Ok(()) if state.pending_handoffs.generation() != generation => {
+            tracing::warn!("oauth callback: signed out while the handoff was redeemed");
+            html_callback_response(
+                StatusCode::CONFLICT,
+                "로그인이 취소되었습니다",
+                "Sign-in canceled · Return to GOAT 2",
+                "이 로그인 도중 로그아웃되었습니다. GOAT 2 앱에서 새 로그인을 시작하세요.",
+                "You signed out while this sign-in was finishing. Start a fresh sign-in in GOAT 2.",
+                false,
+            )
+        }
         Ok(()) => {
-            spawn_pen_login_completion(state, pending);
+            spawn_pen_login_completion(state, generation, pending);
             html_callback_response(
                 StatusCode::OK,
                 "로그인 완료 · GOAT 2 앱으로 돌아가세요",
