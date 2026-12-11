@@ -20,7 +20,9 @@ it("bounds the rendered command tail while copying the full output", async () =>
   const output = container.querySelector(".scroll-edge-fade")!;
   expect(output.textContent).toContain("THE END");
   expect(output.textContent!.length).toBeLessThan(66_000);
-  expect(output.textContent).toContain("2097159 bytes total");
+  // The panel follows the newest output, so the notice stays outside the scroller where it is always visible.
+  expect(output.textContent).not.toContain("bytes in total");
+  expect(container.textContent).toContain("Showing the end of the output (2097159 bytes in total). The beginning is hidden");
   await act(async () => (container.querySelector('[aria-label="Copy output"]') as HTMLElement).click());
   expect(state.copy).toHaveBeenCalledWith(state.text, undefined);
   await act(async () => root.unmount());

@@ -21,4 +21,20 @@ describe("capToolOutput", () => {
       expect(result.truncated).toBe(true);
     }
   });
+  it("drops an escape sequence cut by the boundary from the start of the tail", () => {
+    for (const sequence of ["\u001b[0;31m", "\u001b]8;;x\u0007", "\u001b]8;;x\u001b\\"]) {
+      for (let kept = 1; kept < sequence.length; kept++) {
+        const tail = "a".repeat(limit - kept - 1) + "Z";
+        const result = capToolOutput("z".repeat(16) + sequence + tail);
+        expect(result.truncated).toBe(true);
+        expect(result.text === tail, JSON.stringify([sequence, kept, result.text.slice(0, 12)])).toBe(true);
+      }
+    }
+  });
+  it("keeps a tail that starts at a whole escape sequence or after a finished one", () => {
+    const start = "\u001b[0;31m" + "a".repeat(limit - 7);
+    expect(capToolOutput("zz" + start).text).toBe(start);
+    const after = "b".repeat(limit);
+    expect(capToolOutput("\u001b[0m" + after).text).toBe(after);
+  });
 });
