@@ -15,9 +15,11 @@ import { __resetAppearancePrefsForTests, connectAppearanceHost, initializeAppear
 import { __resetThemeStoreForTests } from "../hooks/useTheme.ts";
 import { getAppearancePaletteState } from "../appearanceHostSync.ts";
 import { __resetThemePaletteForTests } from "../appearanceThemeImport.ts";
-import { APPEARANCE_GUARD_TAG, __appearanceGuardShadowForTests, mountAppearanceGuard } from "./AppearanceGuard.tsx";
+import { APPEARANCE_GUARD_TAG, mountAppearanceGuard } from "./AppearanceGuard.tsx";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+let guardShadow: ShadowRoot | null = null;
 
 const LOUD: EnvironmentThemeRecord = {
   id: "loud",
@@ -60,7 +62,7 @@ it("keeps its colors, size and clickability under hostile page-wide CSS", async 
     client.close();
   });
   await vi.waitFor(() => expect(getAppearancePaletteState().reviewSupported).toBe(true));
-  cleanup.push(mountAppearanceGuard());
+  cleanup.push(mountAppearanceGuard({ onMount: (shadow) => { guardShadow = shadow; } }));
   const style = document.createElement("style");
   style.textContent = HOSTILE.replace("${tag}", APPEARANCE_GUARD_TAG);
   document.head.append(style);
@@ -69,7 +71,7 @@ it("keeps its colors, size and clickability under hostile page-wide CSS", async 
   act(() => {
     fake.agentAppearanceWrite({ theme: LOUD });
   });
-  const shadow = () => __appearanceGuardShadowForTests()!;
+  const shadow = () => guardShadow!;
   await vi.waitFor(() => expect(shadow().querySelector('[data-guard="review"]')).not.toBeNull());
 
   const bar = shadow().querySelector<HTMLElement>(".bar")!;

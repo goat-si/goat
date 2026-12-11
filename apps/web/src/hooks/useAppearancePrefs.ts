@@ -4,7 +4,7 @@
 // cache fallback), plus device-local reduced-motion and advanced-typography preferences, delegating font CSS variable
 // application to verbatim-lifted apps/web/src/appearanceFonts.ts (@916b5ccc1b2; see docs/PROVENANCE.md).
 import { DEFAULT_LAYOUT, applyLayoutToDom, resolveChatWidthAttribute, resolveLayout } from "../appearanceLayout.ts";
-import { isSafeAppearance, scheduleAppearanceBootHealthy } from "../appearanceSafeMode.ts";
+import { __resetSafeAppearanceForTests, isSafeAppearance, scheduleAppearanceBootHealthy } from "../appearanceSafeMode.ts";
 import { useSyncExternalStore } from "react";
 import {
   DEFAULT_APPEARANCE_CONTRAST,
@@ -256,6 +256,7 @@ export function __resetAppearancePrefsForTests(): void {
   }
   cachedReducedMotion = null;
   __resetAppearanceHostSyncForTests();
+  __resetSafeAppearanceForTests();
   __resetThemePaletteForTests();
   if (typeof document !== "undefined" && document.documentElement) {
     const root = document.documentElement;

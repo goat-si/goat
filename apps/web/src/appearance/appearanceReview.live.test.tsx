@@ -14,7 +14,7 @@ import { __resetAppearancePrefsForTests, connectAppearanceHost, initializeAppear
 import { __resetThemeStoreForTests } from "../hooks/useTheme.ts";
 import { getAppearancePaletteState, sendAppearanceThemeAction } from "../appearanceHostSync.ts";
 import { __resetThemePaletteForTests } from "../appearanceThemeImport.ts";
-import { __appearanceGuardShadowForTests, mountAppearanceGuard, presetId } from "./AppearanceGuard.tsx";
+import { mountAppearanceGuard, presetId } from "./AppearanceGuard.tsx";
 import { resetAppearanceToDefault } from "./appearanceRecovery.ts";
 import { buildAppearancePrompt, STARTER_MOODS } from "./appearancePrompt.ts";
 import { startAppearanceCustomization } from "./AppearanceCustomizeRows.tsx";
@@ -23,6 +23,8 @@ import { composerDraftKeyForThread, getComposerDraft } from "../composer/compose
 import { resolveChatWidthAttribute, resolveLayout } from "../appearanceLayout.ts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+let guardShadow: ShadowRoot | null = null;
 
 const WARM: EnvironmentThemeRecord = {
   id: "warm-paper",
@@ -57,7 +59,7 @@ async function connected(initial: ClientAppearanceSettings = BASE) {
 }
 
 function guard(): ShadowRoot {
-  const shadow = __appearanceGuardShadowForTests();
+  const shadow = guardShadow;
   if (!shadow) throw new Error("guard not mounted");
   return shadow;
 }
@@ -109,7 +111,7 @@ describe("agent theme with layout slots", () => {
 describe("protected review bar", () => {
   it("counts down the host deadline and keeps the theme with the review generation", async () => {
     const { fake } = await connected();
-    const unmount = mountAppearanceGuard();
+    const unmount = mountAppearanceGuard({ onMount: (shadow) => { guardShadow = shadow; } });
     open.push(unmount);
     vi.useFakeTimers({ toFake: ["setInterval", "Date"], now: clock });
     try {
@@ -140,7 +142,7 @@ describe("protected review bar", () => {
 
   it("Undo restores the person's look, and Save preset keeps a copy in the same write", async () => {
     const { fake } = await connected();
-    open.push(mountAppearanceGuard());
+    open.push(mountAppearanceGuard({ onMount: (shadow) => { guardShadow = shadow; } }));
     act(() => {
       fake.agentAppearanceWrite({ theme: WARM, layout: { composerStyle: "minimal" } });
     });
@@ -229,7 +231,7 @@ describe("safe mode", () => {
   it("paints the default look and offers reset and exit in the protected bar", async () => {
     root().setAttribute("data-safe-appearance", "crash-loop");
     const { fake } = await connected();
-    open.push(mountAppearanceGuard());
+    open.push(mountAppearanceGuard({ onMount: (shadow) => { guardShadow = shadow; } }));
     act(() => {
       fake.agentAppearanceWrite({ theme: WARM, layout: { composerStyle: "docked" } });
     });

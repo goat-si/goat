@@ -126,8 +126,11 @@ export function presetId(themeId: string): string {
 
 let mounted: { readonly element: HTMLElement; readonly root: Root; readonly shadow: ShadowRoot } | null = null;
 
-/** Mounts the guard once per document; the returned function removes it. */
-export function mountAppearanceGuard(): () => void {
+/**
+ * Mounts the guard once per document; the returned function removes it. `onMount` receives the closed shadow root
+ * (nothing else can reach it; tests read the bar through it).
+ */
+export function mountAppearanceGuard(options: { readonly onMount?: (shadow: ShadowRoot) => void } = {}): () => void {
   if (typeof document === "undefined" || !document.documentElement) return () => {};
   if (mounted) return () => {};
   const element = document.createElement(APPEARANCE_GUARD_TAG);
@@ -140,6 +143,7 @@ export function mountAppearanceGuard(): () => void {
   const root = createRoot(container);
   root.render(<GuardBar />);
   mounted = { element, root, shadow };
+  options.onMount?.(shadow);
   return () => {
     if (!mounted || mounted.element !== element) return;
     mounted.root.unmount();
@@ -148,7 +152,3 @@ export function mountAppearanceGuard(): () => void {
   };
 }
 
-/** The closed shadow root, for tests only (nothing else can reach it). */
-export function __appearanceGuardShadowForTests(): ShadowRoot | null {
-  return mounted?.shadow ?? null;
-}
