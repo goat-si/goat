@@ -155,23 +155,21 @@ async fn collect_until_turn_finished(
     events: &mut tokio::sync::mpsc::UnboundedReceiver<EngineEvent>,
 ) -> Vec<EngineEvent> {
     let mut out = Vec::new();
-    let deadline = tokio::time::sleep(Duration::from_secs(5));
-    tokio::pin!(deadline);
-    loop {
-        tokio::select! {
-            _ = &mut deadline => panic!("timed out waiting for TurnFinished; got: {out:#?}"),
-            ev = events.recv() => {
-                let Some(ev) = ev else {
-                    panic!("event stream closed before TurnFinished; got: {out:#?}");
-                };
-                let done = matches!(ev, EngineEvent::TurnFinished { .. });
-                out.push(ev);
-                if done {
-                    return out;
-                }
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let Some(ev) = events.recv().await else {
+                panic!("event stream closed before TurnFinished; got: {out:#?}");
+            };
+            let done = matches!(ev, EngineEvent::TurnFinished { .. });
+            out.push(ev);
+            if done {
+                return;
             }
         }
-    }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("timed out waiting for TurnFinished; got: {out:#?}"));
+    out
 }
 
 #[tokio::test]
@@ -313,19 +311,20 @@ async fn session_allowance_never_auto_accepts_network_or_human_or_restricted_com
     async fn next_request(
         events: &mut tokio::sync::mpsc::UnboundedReceiver<EngineEvent>,
     ) -> (String, Option<Box<goat2_contracts::TurnItem>>) {
-        let deadline = tokio::time::sleep(Duration::from_secs(5));
-        tokio::pin!(deadline);
-        loop {
-            tokio::select! {
-                _ = &mut deadline => panic!("timed out waiting for RequestOpened"),
-                ev = events.recv() => match ev {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                match events.recv().await {
                     Some(EngineEvent::RequestOpened { key, item, .. }) => return (key, item),
-                    Some(EngineEvent::TurnFinished { .. }) => panic!("turn finished without opening expected approval request"),
+                    Some(EngineEvent::TurnFinished { .. }) => {
+                        panic!("turn finished without opening expected approval request")
+                    }
                     None => panic!("stream closed"),
                     _ => {}
                 }
             }
-        }
+        })
+        .await
+        .expect("timed out waiting for RequestOpened")
     }
 
     // 1) Normal command: accept for session.
