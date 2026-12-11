@@ -127,8 +127,14 @@ goat_mac_release_requirement() {
   printf 'identifier "%s" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = "%s"\n' "$1" "$2"
 }
 
-# goat_mac_requirement_text <requirement>: comparable form of a requirement.
-goat_mac_requirement_text() { tr -d '" \t\n' <<<"$1"; }
+# goat_mac_requirement_text <requirement>: comparable form of a requirement. codesign -d -r- prints back what it
+# stored in its own text: its own spacing, quotes only where a value needs them (a plain team ID has none), and the
+# "exists" match written as the comment "/* exists */". Quotes and whitespace go, and that one comment becomes exists.
+goat_mac_requirement_text() {
+  local text
+  text="$(tr -d '" \t\n' <<<"$1")"
+  printf '%s\n' "${text//\/\*exists\*\//exists}"
+}
 
 # goat_mac_requirement_same <embedded> <wanted>: true when codesign -d -r- printed back the requirement we asked for.
 goat_mac_requirement_same() {

@@ -388,36 +388,52 @@ strip_toolchain_rpaths() {
   fi
 }
 
-# verify <app>: bundle id, arch slices, clean rpaths, a strict deep seal, the expected driver, and the
-# signature this run asked for: ad-hoc, or a team whose designated requirement (embedded and checked with -R=)
-# is the one macOS privacy settings and goat2-host key on.
-verify() {
-  local app="$1" team embedded want
-  [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist" 2>/dev/null)" == "$BUNDLE_ID" ]] \
-    && verify_arch_slices "$app/Contents/MacOS/$NAME" 2>/dev/null \
-    && verify_arch_slices "$app/Contents/Resources/cua-driver/cua-driver" 2>/dev/null \
-    && [[ -z "$(list_toolchain_rpaths "$app/Contents/Resources/cua-driver/cua-driver")" ]] \
-    && [[ -z "$(list_toolchain_rpaths "$app/Contents/Resources/cua-driver/cua-cursor-theme")" ]] \
-    && [[ -z "$(list_non_system_dylibs "$app/Contents/Resources/cua-driver/cua-driver")" ]] \
-    && [[ -z "$(list_non_system_dylibs "$app/Contents/Resources/cua-driver/cua-cursor-theme")" ]] \
-    && codesign --verify --strict --deep "$app" 2>/dev/null \
-    && [[ "$(env -i "$app/Contents/Resources/cua-driver/cua-driver" --version 2>/dev/null)" == "cua-driver $VERSION" ]] \
-    || return 1
-  team="$(codesign -dvvv "$app" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
-  if [[ -z "$SIGN_SHA1" ]]; then
-    [[ "$team" == "not set" ]]
-    return
-  fi
-  [[ "$team" =~ ^[A-Z0-9]{10}$ ]] || return 1
-  [[ -z "$RELEASE_TEAM" || "$team" == "$RELEASE_TEAM" ]] || return 1
-  [[ -z "$SIGN_TEAM_HINT" || "$team" == "$SIGN_TEAM_HINT" ]] || return 1
-  want="$(requirement_for "$team")"
-  embedded="$(codesign -d -r- "$app" 2>&1 | sed -n 's/^designated => //p')"
-  goat_mac_requirement_same "$embedded" "$want" || return 1
-  codesign --verify --strict --deep "-R=$want" "$app" 2>/dev/null
+# verify_failed <label> <reason>: names the verify check that failed, on stderr (stdout carries only the helper's
+# path). Returns 1.
+verify_failed() {
+  echo "build-computer-use-helper: $1 does not verify: $2" >&2
+  return 1
 }
 
-if [[ -d "$FINAL" ]] && verify "$FINAL"; then
+# verify <app> <label>: bundle id, arch slices, clean rpaths, a strict deep seal, the expected driver, and the
+# signature this run asked for: ad-hoc, or a team whose designated requirement (embedded and checked with -R=)
+# is the one macOS privacy settings and goat2-host key on. A failed check is named on stderr.
+verify() {
+  local app="$1" label="$2" drv="$1/Contents/Resources/cua-driver" bin team embedded want found
+  found="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist" 2>/dev/null || true)"
+  [[ "$found" == "$BUNDLE_ID" ]] || { verify_failed "$label" "CFBundleIdentifier is '$found', want $BUNDLE_ID"; return; }
+  for bin in "$app/Contents/MacOS/$NAME" "$drv/cua-driver"; do
+    verify_arch_slices "$bin" 2>/dev/null || { verify_failed "$label" "${bin#"$app/"} lacks the $ARCH slice(s)"; return; }
+  done
+  for bin in cua-driver cua-cursor-theme; do
+    [[ -z "$(list_toolchain_rpaths "$drv/$bin")" ]] || { verify_failed "$label" "$bin keeps a toolchain LC_RPATH"; return; }
+    [[ -z "$(list_non_system_dylibs "$drv/$bin")" ]] \
+      || { verify_failed "$label" "$bin links a non-system absolute dylib"; return; }
+  done
+  codesign --verify --strict --deep "$app" 2>/dev/null \
+    || { verify_failed "$label" "codesign --verify --strict --deep fails"; return; }
+  found="$(env -i "$drv/cua-driver" --version 2>/dev/null || true)"
+  [[ "$found" == "cua-driver $VERSION" ]] \
+    || { verify_failed "$label" "cua-driver --version prints '${found:0:80}', want 'cua-driver $VERSION'"; return; }
+  team="$(codesign -dvvv "$app" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
+  if [[ -z "$SIGN_SHA1" ]]; then
+    [[ "$team" == "not set" ]] || { verify_failed "$label" "ad-hoc build carries TeamIdentifier '$team'"; return; }
+    return 0
+  fi
+  [[ "$team" =~ ^[A-Z0-9]{10}$ ]] || { verify_failed "$label" "TeamIdentifier '$team' is not a Team ID"; return; }
+  [[ -z "$RELEASE_TEAM" || "$team" == "$RELEASE_TEAM" ]] \
+    || { verify_failed "$label" "signed by team $team, channel $CHANNEL needs $RELEASE_TEAM"; return; }
+  [[ -z "$SIGN_TEAM_HINT" || "$team" == "$SIGN_TEAM_HINT" ]] \
+    || { verify_failed "$label" "signed by team $team, the identity '$SIGN_NAME' names $SIGN_TEAM_HINT"; return; }
+  want="$(requirement_for "$team")"
+  embedded="$(codesign -d -r- "$app" 2>&1 | sed -n 's/^designated => //p')"
+  goat_mac_requirement_same "$embedded" "$want" \
+    || { verify_failed "$label" "embedded designated requirement '$embedded' is not '$want'"; return; }
+  codesign --verify --strict --deep "-R=$want" "$app" 2>/dev/null \
+    || { verify_failed "$label" "codesign --verify -R= rejects '$want'"; return; }
+}
+
+if [[ -d "$FINAL" ]] && verify "$FINAL" "the cached helper $FINAL"; then
   echo "$FINAL"
   exit 0
 fi
@@ -429,7 +445,7 @@ if [[ -n "$SIGN_SHA1" ]]; then
     goat_mac_adhoc_note "$NAME"
     HASH="$(compute_hash adhoc)"
     FINAL="$CACHE/$HASH/$NAME.app"
-    if [[ -d "$FINAL" ]] && verify "$FINAL"; then
+    if [[ -d "$FINAL" ]] && verify "$FINAL" "the cached helper $FINAL"; then
       echo "$FINAL"
       exit 0
     fi
@@ -540,7 +556,7 @@ else
   sign_adhoc
 fi
 
-verify "$APP" || { echo "build-computer-use-helper: the built helper does not verify" >&2; rm -rf "$STAGE"; exit 1; }
+verify "$APP" "the built helper" || { rm -rf "$STAGE"; exit 1; }
 if [[ -n "$SIGNED_TEAM" && -n "$SIGN_SHA1" ]]; then
   echo "==> signed $NAME with '$SIGN_NAME' (team $SIGNED_TEAM); designated requirement: $(requirement_for "$SIGNED_TEAM")" >&2
 fi
