@@ -147,6 +147,12 @@ impl AcpFlavor for Cursor {
     fn ext_notification(&self, method: &str, params: &Value) -> Vec<FlavorEvent> {
         crate::ext::notification(method, params, &self.todos)
     }
+    /// Remember each tool call's session, so a todo request (which names its tool call but no
+    /// session) updates the list of the session, root or subagent, that made it.
+    fn normalize_update(&self, params: Value) -> Value {
+        self.todos.observe(&params);
+        params
+    }
     /// A fresh flavor for every session the factory starts, so per-session state (the todo list)
     /// never crosses sessions.
     fn with_target(

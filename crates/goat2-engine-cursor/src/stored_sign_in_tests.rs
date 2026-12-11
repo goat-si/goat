@@ -140,6 +140,15 @@ fn the_scope_follows_the_helpers_order_and_backend_rules() {
         (scope.api_key.as_deref(), scope.child_env()),
         (Some("own"), None)
     );
+    let host_token = |name: &str| (name == AUTH_TOKEN_ENV).then(|| "secret-token".to_owned());
+    let shown = format!(
+        "{:?} {:?}",
+        scope,
+        Scope::of(&target(&[], None), Some(data), host_token)
+    );
+    for secret in ["own", "key-1", "secret-token"] {
+        assert!(!shown.contains(secret), "{shown}");
+    }
     let host_key = |name: &str| (name == API_KEY_ENV).then(|| "host".to_owned());
     let scope = Scope::of(&target(&[], None), Some(data), host_key);
     assert_eq!(

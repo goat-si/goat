@@ -74,9 +74,22 @@ read-only final review.
 
 ## Verification
 
+- `cargo fmt --check`: exit 0.
+- `cargo clippy -p goat2-engine-cursor -p goat2-engine-acp -p goat2-host-engines --all-targets -- -D warnings`: no
+  warnings.
+- `cargo test -p goat2-engine-cursor -p goat2-engine-acp`: 0 failed (goat2-engine-acp lib 635, all integration
+  suites; goat2-engine-cursor lib, `acp`, `screen_identity`, `stored_sign_in`, `subagents`).
+- `cargo test -p goat2-host-core --lib screen_`: 23 passed (both screen pins include native Cursor).
+- `cargo check -p goat2-host --all-targets`: exit 0.
+- `pnpm check:ratchets`, `pnpm check:parity` (0 findings), `check-discipline.ts origin/goat2 HEAD` (0 findings).
+
 RED first: each new behaviour test was run against the change disabled (normalization a no-op,
 `update_todos` through the old path, `reports_subagent_sessions` off, subagent extraction off, stored key
 not handed to children) and failed; with the change it passes.
+
+Review: one independent gpt-6.1-terra (high) read-only round, 0 P0/P1. Its two P2s were fixed forward: `Scope`'s
+Debug no longer prints the key or token, and a todo request (which names only its `updateTodos` tool call) updates
+the list of the session that reported that call, so a subagent's todos stay on its session.
 
 NOT RUN: a live authenticated `cursor-agent acp` turn (expired cursor-agent login on macmini).
 NOT RUN: Windows and Linux builds (CI).

@@ -179,11 +179,53 @@ pub(crate) fn request(method: &str, params: &Value) -> ExtRequest {
 
 /// Most todo entries one session keeps.
 const MAX_TODOS: usize = 200;
+/// Most sessions (the root and its subagents) with a todo list.
+const MAX_TODO_SESSIONS: usize = 64;
+/// Most tool calls whose session is remembered.
+const MAX_TOOL_SESSIONS: usize = 1024;
 
-/// The todo list of one session, so a `merge: true` update (only the changed todos, by id) is laid
-/// over the last list instead of replacing it.
+type TodoList = Vec<(Option<String>, Value)>;
+
 #[derive(Debug, Default)]
-pub struct Todos(std::sync::Mutex<Vec<(Option<String>, Value)>>);
+struct TodoState {
+    /// Each session's list, so a `merge: true` update (only the changed todos, by id) is laid
+    /// over that session's last list instead of replacing it.
+    lists: Vec<(Option<String>, TodoList)>,
+    /// The session each tool call was reported on: cursor-agent's todo request names its
+    /// `updateTodos` tool call but no session, and a subagent's todos belong to the subagent.
+    tool_sessions: std::collections::VecDeque<(String, String)>,
+}
+
+/// The todo lists of one agent process (its root session and subagents).
+#[derive(Debug, Default)]
+pub struct Todos(std::sync::Mutex<TodoState>);
+
+impl Todos {
+    /// Remember which session reported a tool call (`params` of a `session/update`).
+    pub fn observe(&self, params: &Value) {
+        let update = params.get("update");
+        let kind = update.and_then(|u| text(u, &["sessionUpdate"]));
+        if !matches!(kind, Some("tool_call" | "tool_call_update")) {
+            return;
+        }
+        let (Some(session), Some(call)) = (
+            text(params, &["sessionId"]),
+            update.and_then(|u| text(u, &["toolCallId"])),
+        ) else {
+            return;
+        };
+        let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if state.tool_sessions.iter().any(|(id, _)| id == call) {
+            return;
+        }
+        if state.tool_sessions.len() >= MAX_TOOL_SESSIONS {
+            state.tool_sessions.pop_front();
+        }
+        state
+            .tool_sessions
+            .push_back((call.to_owned(), session.to_owned()));
+    }
+}
 
 /// One todo as an ACP plan entry, or None for a cancelled todo (the helper drops those too,
 /// apps/engine-helper/src/engines/cursor/projection.ts `updateTodos`).
@@ -218,7 +260,26 @@ fn todo_update(params: &Value, todos: &Todos) -> Vec<FlavorEvent> {
     else {
         return Vec::new();
     };
-    let mut state = todos.0.lock().unwrap_or_else(|e| e.into_inner());
+    let mut guard = todos.0.lock().unwrap_or_else(|e| e.into_inner());
+    let session = text(params, &["sessionId"]).map(str::to_owned).or_else(|| {
+        let call = text(params, &["toolCallId"])?;
+        guard
+            .tool_sessions
+            .iter()
+            .find(|(id, _)| id == call)
+            .map(|(_, session)| session.clone())
+    });
+    let index = match guard.lists.iter().position(|(s, _)| *s == session) {
+        Some(index) => index,
+        None => {
+            if guard.lists.len() >= MAX_TODO_SESSIONS {
+                guard.lists.remove(0);
+            }
+            guard.lists.push((session.clone(), Vec::new()));
+            guard.lists.len() - 1
+        }
+    };
+    let state = &mut guard.lists[index].1;
     if params.get("merge") != Some(&Value::Bool(true)) {
         state.clear();
     }
@@ -244,8 +305,8 @@ fn todo_update(params: &Value, todos: &Todos) -> Vec<FlavorEvent> {
     }
     let entries: Vec<Value> = state.iter().map(|(_, entry)| entry.clone()).collect();
     let mut update = json!({"update":{"sessionUpdate":"plan","entries":entries}});
-    if let Some(session) = params.get("sessionId") {
-        update["sessionId"] = session.clone();
+    if let Some(session) = session {
+        update["sessionId"] = Value::String(session);
     }
     vec![FlavorEvent::SessionUpdate(update)]
 }

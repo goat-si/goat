@@ -179,3 +179,40 @@ fn todo_requests_show_the_list_and_merge_by_id() {
         json!([{"content":"Only","status":"pending","priority":"medium"}])
     );
 }
+
+/// A subagent's todo request names only its tool call: it updates that subagent's list, on the
+/// subagent's session, and leaves the root's list alone.
+#[test]
+fn a_subagents_todos_stay_on_its_session() {
+    let todos = Todos::default();
+    todos.observe(&json!({"sessionId":"root", "update":{"sessionUpdate":"tool_call", "toolCallId":"root-todo"}}));
+    todos.observe(&json!({"sessionId":"agent-1", "update":{"sessionUpdate":"tool_call", "toolCallId":"child-todo"}}));
+    let session_of = |request: ExtRequest| {
+        let ExtRequest::RespondWithEvents { events, .. } = request else {
+            panic!("not answered with events")
+        };
+        match events.as_slice() {
+            [FlavorEvent::SessionUpdate(update)] => (
+                update["sessionId"].clone(),
+                update["update"]["entries"].as_array().map_or(0, Vec::len),
+            ),
+            other => panic!("{other:?}"),
+        }
+    };
+    let root = json!({"toolCallId":"root-todo", "merge":false, "todos":[
+        {"id":"1", "content":"Root one", "status":"pending"}, {"id":"2", "content":"Root two", "status":"pending"}]});
+    assert_eq!(
+        session_of(update_todos_request(&root, &todos)),
+        (json!("root"), 2)
+    );
+    let child = json!({"toolCallId":"child-todo", "merge":false, "todos":[{"id":"1", "content":"Child", "status":"pending"}]});
+    assert_eq!(
+        session_of(update_todos_request(&child, &todos)),
+        (json!("agent-1"), 1)
+    );
+    let merge = json!({"toolCallId":"root-todo", "merge":true, "todos":[{"id":"2", "content":"Root two", "status":"completed"}]});
+    assert_eq!(
+        session_of(update_todos_request(&merge, &todos)),
+        (json!("root"), 2)
+    );
+}

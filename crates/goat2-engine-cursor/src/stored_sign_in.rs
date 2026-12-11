@@ -158,8 +158,8 @@ fn set(value: Option<&str>) -> Option<&str> {
     value.map(str::trim).filter(|v| !v.is_empty())
 }
 
-/// The credentials one instance's `cursor-agent` runs with.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// The credentials one instance's `cursor-agent` runs with. Debug leaves the key and token out.
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct Scope {
     /// The instance runs with `CURSOR_API_KEY` (its own, or the host's it may inherit).
     pub api_key: Option<String>,
@@ -173,6 +173,19 @@ pub struct Scope {
     pub server_logins: bool,
     /// Inherited variables the child must not see (the host's key or token for another backend).
     pub remove: Vec<&'static str>,
+}
+
+impl std::fmt::Debug for Scope {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Scope")
+            .field("api_key", &self.api_key.is_some())
+            .field("auth_token", &self.auth_token.is_some())
+            .field("stored", &self.stored)
+            .field("backend", &self.backend)
+            .field("server_logins", &self.server_logins)
+            .field("remove", &self.remove)
+            .finish()
+    }
 }
 
 impl Scope {
