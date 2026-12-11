@@ -79,6 +79,7 @@
   "chat.openChat": "チャットを開く",
   "chat.openCreatedThread": "作成したスレッドを開く",
   "chat.openFile": "ファイルを開く",
+  "chat.openInSidebar": "サイドバーで開く",
   "chat.openNamed": "{name} を開く",
   "chat.openSourceConversation": "元の会話を開く",
   "chat.openSubagent": "サブエージェントを開く: {title}",

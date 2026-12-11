@@ -5,13 +5,24 @@
 // appearance reads as a link inside the sentence (the info color, the text's own font and baseline, a dashed underline
 // on hover), with v1's .chat-markdown-file-link layout (index.css): an inline-block whose baseline is its label's and
 // whose icon sits inline on that line. A flex or padded pill rode above the sentence and made its line taller.
+// v1's file actions come back on the chip (MarkdownFileLink.tsx @ GOAT 1 HEAD): Cmd/Ctrl+click reveals the file in the
+// file manager, and a right click offers Open in sidebar, Reveal, Open in the editor or default app, and Copy path. The
+// caller passes only the actions this machine can run (no reveal or open for a thread on another machine).
 // Listed in docs/PROVENANCE.md (v1 bridge table).
-import { memo, type ReactNode } from "react";
+import { memo, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { ContextChip, ContextChipLabel } from "../ContextChip";
+import { ContextMenu, ContextMenuTrigger, MenuItem, MenuPopup } from "../ui/menu";
 import { PierreEntryIcon } from "./PierreEntryIcon";
 import { buildNativeAppIconRef, NativeAppLogo } from "../../assets/NativeAppLogo.tsx";
+import { copyFilePath } from "../../filePathCopy";
+import { webT } from "../../i18n/index.ts";
 
 const MARKDOWN_FILE_LINK_CLASS_NAME = "chat-markdown-file-link";
+
+export interface MarkdownFileLinkCopyPaths {
+  readonly fullPath: string;
+  readonly relativePath: string;
+}
 
 export const MarkdownFileLink = memo(function MarkdownFileLink(props: {
   readonly label: ReactNode;
@@ -27,9 +38,15 @@ export const MarkdownFileLink = memo(function MarkdownFileLink(props: {
   readonly onOpenMedia?: (() => void) | undefined;
   readonly onOpenInBrowser?: (() => void) | undefined;
   readonly onOpen?: (() => unknown) | undefined;
+  /** Reveal in Finder / Explorer / Files; absent where this machine cannot reveal the file. */
+  readonly onReveal?: (() => unknown) | undefined;
+  readonly revealLabel?: string | undefined;
+  readonly openInEditorMenuLabel?: string | undefined;
+  readonly resolveCopyPaths?: (() => Promise<MarkdownFileLinkCopyPaths>) | undefined;
 } & Record<string, unknown>) {
   const canOpenPanel = Boolean(props.panelPath && props.onOpenInPanel);
   const canActivate = Boolean(props.onOpenMedia || canOpenPanel || props.onOpenInBrowser || props.onOpen);
+  const canReveal = props.onReveal !== undefined && props.revealLabel !== undefined;
   const title = props.targetPath ?? props.href ?? (typeof props.label === "string" ? props.label : undefined);
   const iconPath =
     props.iconPath ?? props.appIconPath ?? props.targetPath ?? (typeof props.label === "string" ? props.label : "");
@@ -66,7 +83,12 @@ export const MarkdownFileLink = memo(function MarkdownFileLink(props: {
     );
   }
 
-  const handleClick = () => {
+  const handleClick = (event: ReactMouseEvent) => {
+    if ((event.metaKey || event.ctrlKey) && canReveal) {
+      event.preventDefault();
+      void props.onReveal?.();
+      return;
+    }
     if (props.onOpenMedia) {
       props.onOpenMedia();
       return;
@@ -84,7 +106,7 @@ export const MarkdownFileLink = memo(function MarkdownFileLink(props: {
     }
   };
 
-  return (
+  const chip = (
     <ContextChip
       kind="mention"
       dir="ltr"
@@ -97,5 +119,40 @@ export const MarkdownFileLink = memo(function MarkdownFileLink(props: {
     >
       {content}
     </ContextChip>
+  );
+  const menuItems = [
+    canOpenPanel && props.panelPath
+      ? { id: "open-in-sidebar", label: webT("chat.openInSidebar"), run: () => props.onOpenInPanel?.(props.panelPath!) }
+      : null,
+    canReveal ? { id: "reveal", label: props.revealLabel!, run: () => props.onReveal?.() } : null,
+    props.onOpen
+      ? { id: "open", label: props.openInEditorMenuLabel ?? webT("chat.openFile"), run: () => props.onOpen?.() }
+      : null,
+    props.resolveCopyPaths
+      ? {
+          id: "copy-full",
+          label: webT("chat.copyFullPath"),
+          run: async () => {
+            const paths = await props.resolveCopyPaths!();
+            await copyFilePath(paths.fullPath, "Full path");
+          },
+        }
+      : null,
+  ].filter((item) => item !== null);
+  if (menuItems.length === 0) return chip;
+  // display: contents keeps the chip itself on the sentence's line; the trigger only listens for the right click.
+  return (
+    <ContextMenu>
+      <ContextMenuTrigger render={<span style={{ display: "contents" }} />} data-markdown-file-menu="">
+        {chip}
+      </ContextMenuTrigger>
+      <MenuPopup width="content" data-markdown-file-menu-popup="">
+        {menuItems.map((item) => (
+          <MenuItem key={item.id} data-markdown-file-action={item.id} onClick={() => void item.run()}>
+            {item.label}
+          </MenuItem>
+        ))}
+      </MenuPopup>
+    </ContextMenu>
   );
 });

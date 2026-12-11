@@ -71,6 +71,34 @@ export function demoFolderExists(directoryPath: string): boolean {
   return directoryPath === "" || demoListing(directoryPath) !== undefined;
 }
 
+/** A host folder outside every workspace (scene "bot-file-links"), listed as the host lists one: entry paths relative to
+ * `root` when the folder is listed as its own root, else absolute. */
+export function demoHostListing(files: Readonly<Record<string, string | null>>, directoryPath: string, root?: string): NonNullable<CommandValue["workspaceListing"]> | undefined {
+  const dir = directoryPath.replace(/\/+$/u, "");
+  const base = root === undefined ? "" : root.replace(/\/+$/u, "") + "/";
+  const entries = new Map<string, WorkspaceEntry>();
+  for (const file of Object.keys(files)) {
+    if (!file.startsWith(dir + "/")) continue;
+    const rest = file.slice(dir.length + 1);
+    const slash = rest.indexOf("/");
+    const absolute = dir + "/" + (slash === -1 ? rest : rest.slice(0, slash));
+    const path = base !== "" && absolute.startsWith(base) ? absolute.slice(base.length) : absolute;
+    if (!entries.has(path)) entries.set(path, { path, kind: slash === -1 ? "file" : "directory" });
+  }
+  if (entries.size === 0) return undefined;
+  return { entries: [...entries.values()].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0)), truncated: false };
+}
+
+/** What a host path names in that demo table: a text file, a binary file, a folder, or nothing. */
+export function demoHostEntry(files: Readonly<Record<string, string | null>>, path: string): { readonly kind: "text"; readonly contents: string } | { readonly kind: "binary" | "directory" } | undefined {
+  const clean = path.replace(/\/+$/u, "");
+  if (clean in files) {
+    const contents = files[clean];
+    return contents === null || contents === undefined ? { kind: "binary" } : { kind: "text", contents };
+  }
+  return Object.keys(files).some((file) => file.startsWith(clean + "/")) ? { kind: "directory" } : undefined;
+}
+
 /** Names in the demo tree matching a query (the fake host's \`workspace_search_entries\`): every query word
  * in the path, git-ignored entries left out like the real host, shortest path first. */
 export function demoSearchEntries(
