@@ -10,11 +10,11 @@ the same time).
 
 ## Baseline & Audit Evidence
 
-- Branch `goat2_waveb-s3-host-bot` from `origin/goat2` `ace78a28f2`, last merged with `origin/goat2` `3b22177d7b`
+- Branch `goat2_waveb-s3-host-bot` from `origin/goat2` `ace78a28f2`, last merged with `origin/goat2` `b2d6a662b9`
   (S2 #5179 already landed). The only upstream edit to a moved bot file was #5215's `SessionCleared` stop in
   `bot::brief::tail`, ported to `crates/goat2-host-bot/src/bot/brief.rs`.
-- Observed (`measurePartHotW4`, `scripts/lib/ratchet-part-hot-w4.ts`): host-core production lines 129,229 at
-  `3b22177d7b`, 119,457 on this branch (-9,772). Ceiling lowered 152,090 -> 119,457 in `scripts/ratchets.json`.
+- Observed (`measurePartHotW4`, `scripts/lib/ratchet-part-hot-w4.ts`): host-core production lines 129,401 at
+  `b2d6a662b9`, 119,629 on this branch (-9,772). Ceiling lowered 152,090 -> 119,629 in `scripts/ratchets.json`.
 - The ADR's audit tables (`docs/design/adr-host-core-upward-mcp-bot-split-audit.md` A4, A6) gave the edges; the
   compiler gave the rest.
 
@@ -70,7 +70,8 @@ the same time).
 
 ## Verification
 
-Exact head `4b794688b8` (code; this devlog commit follows it), merged with `origin/goat2` `3b22177d7b`:
+Test runs at `4b794688b8` (merged with `origin/goat2` `3b22177d7b`); the PR head adds only a clean merge of
+`origin/goat2` `b2d6a662b9` (no call into bot code), the ratchet value and this devlog:
 
 - `cargo fmt --all --check`: pass.
 - `cargo check --workspace --all-targets`: pass.
@@ -90,11 +91,11 @@ Exact head `4b794688b8` (code; this devlog commit follows it), merged with `orig
 - Test inventory: 3,220 `#[test]`/`#[tokio::test]` functions across host-core, mcp-dispatch, host-bot and the facade on
   both `origin/goat2` and this branch, none missing by name; `#[ignore]` 12 = 12.
 - `python3 scripts/check-layers.py --manifests` and the `cargo metadata` form: ok, 54 crates, 0 violations.
-- `pnpm check:ratchets`: pass (`host-core-src-lines` 119,457 / 119,457). `pnpm check:parity`: 0 findings.
+- `pnpm check:ratchets`: pass (`host-core-src-lines` 119,629 / 119,629). `pnpm check:parity`: 0 findings.
 - `node --experimental-strip-types scripts/check-discipline.ts <merge-base> HEAD`: 0 findings.
 - Largest file in `crates/goat2-host-bot`: 981 lines.
 - Review: Codex `gpt-6.1-terra` high, full review APPROVE (0 P0/P1) at `a3b708411e`; delta review of
-  `a3b708411e..d901f42e29` APPROVE (no findings). After it only a clean merge of `origin/goat2` and the ratchet value.
+  `a3b708411e..d901f42e29` APPROVE (no findings). After it only clean merges of `origin/goat2` (last `b2d6a662b9`, which adds no call into bot code; re-checked there: workspace check, clippy, layers, ratchets, parity, discipline, test inventory) and the ratchet value.
 - NOT RUN: `cargo test --workspace`; other OS (Linux/Windows); a live packaged-app run.
 
 ## Open
