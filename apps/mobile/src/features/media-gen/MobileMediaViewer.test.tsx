@@ -193,11 +193,28 @@ describe("media viewer", () => {
     const pinch = viewerHarness.gestures.findLast((gesture) => gesture.kind === "pinch")!;
     act(() => {
       pinch.handlers.onUpdate?.({ scale: 2 });
-      pinch.handlers.onEnd?.();
+      pinch.handlers.onFinalize?.();
     });
     expect(viewerHarness.scrollProps.at(-1)?.scrollEnabled).toBe(false);
     const tap = viewerHarness.gestures.findLast((gesture) => gesture.kind === "tap")!;
     act(() => tap.handlers.onEnd?.());
+    expect(viewerHarness.scrollProps.at(-1)?.scrollEnabled).toBe(true);
+    close();
+  });
+  it("frees paging when Before/After replaces a zoomed image", () => {
+    viewerHarness.gestures.length = 0;
+    viewerHarness.scrollProps.length = 0;
+    const { host, close } = render({ ...base, sourceItemId: "source" }, { ...base, id: "source" });
+    const pinch = viewerHarness.gestures.findLast((gesture) => gesture.kind === "pinch")!;
+    act(() => {
+      pinch.handlers.onUpdate?.({ scale: 2 });
+      pinch.handlers.onFinalize?.();
+    });
+    expect(viewerHarness.scrollProps.at(-1)?.scrollEnabled).toBe(false);
+    const toggle = (label: string) =>
+      [...host.querySelectorAll("button")].find((button) => button.textContent === label)!;
+    act(() => toggle("Before").click());
+    act(() => toggle("After").click());
     expect(viewerHarness.scrollProps.at(-1)?.scrollEnabled).toBe(true);
     close();
   });

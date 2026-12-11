@@ -78,7 +78,8 @@ function ViewerMedia(props: {
       offsetX.value = clampZoomOffset(offsetX.value, scale.value, width);
       offsetY.value = clampZoomOffset(offsetY.value, scale.value, frameHeight.value);
     })
-    .onEnd(() => {
+    // Finalize also runs when the system cancels the pinch, so scale and zoom state never drift apart.
+    .onFinalize(() => {
       baseScale.value = scale.value;
       runOnJS(reportZoom)(scale.value > 1);
     });
@@ -244,7 +245,10 @@ export function MobileMediaViewer(props: {
             <Pressable
               accessibilityRole="button"
               accessibilityState={{ selected: before }}
-              onPress={() => setBefore(true)}
+              onPress={() => {
+                setBefore(true);
+                setZoomedKey(null);
+              }}
               className={before ? "rounded-lg bg-white/20 px-4 py-2" : "rounded-lg px-4 py-2"}
             >
               <AppText className="text-sm text-white">{gt("Before")}</AppText>
@@ -252,7 +256,10 @@ export function MobileMediaViewer(props: {
             <Pressable
               accessibilityRole="button"
               accessibilityState={{ selected: !before }}
-              onPress={() => setBefore(false)}
+              onPress={() => {
+                setBefore(false);
+                setZoomedKey(null);
+              }}
               className={!before ? "rounded-lg bg-white/20 px-4 py-2" : "rounded-lg px-4 py-2"}
             >
               <AppText className="text-sm text-white">{gt("After")}</AppText>
