@@ -44,9 +44,13 @@ fn pending_reset_rel_path(bot_id: &str) -> String {
 /// Whether a durable reset journal for `bot_id` exists under `memory_root`: a reset got past its
 /// preflight and may have changed memory, so it must be completed, never abandoned. `false` after a
 /// failed [MemoryStore::reset_bot_memory] means it refused before changing anything. Anything at
-/// the journal path (even an unreadable entry) counts as pending.
+/// the journal path, and any lookup error other than "not found" (permission, I/O), counts as
+/// pending, so an uncertain answer keeps the reset fenced.
 pub fn bot_reset_journal_pending(memory_root: &Path, bot_id: &str) -> bool {
-    fs::symlink_metadata(memory_root.join(pending_reset_rel_path(bot_id))).is_ok()
+    match fs::symlink_metadata(memory_root.join(pending_reset_rel_path(bot_id))) {
+        Ok(_) => true,
+        Err(err) => err.kind() != std::io::ErrorKind::NotFound,
+    }
 }
 
 fn collect_bot_files_recursive(
@@ -718,5 +722,45 @@ mod tests {
                 "expected InvalidPath for {bad:?}"
             );
         }
+    }
+
+    #[test]
+    fn journal_pending_is_false_only_when_the_journal_is_absent() {
+        let dir = tempdir().expect("tempdir");
+        let mut store = open_store(dir.path());
+        write_doc(&mut store, "bots/alpha/MEMORY.md", "# Alpha\n- AlphaNote\n");
+        assert!(!bot_reset_journal_pending(dir.path(), "alpha"));
+
+        // A reset refused by its preflight writes no journal and changes nothing.
+        let conflict = dir.path().join("conflicts/bots__alpha__routines__daily.md");
+        fs::create_dir_all(&conflict).expect("conflict dir");
+        fs::write(conflict.join("1000-0-peer.md"), "conflict").expect("conflict file");
+        assert!(store.reset_bot_memory("alpha").is_err());
+        assert!(!bot_reset_journal_pending(dir.path(), "alpha"));
+        assert!(dir.path().join("bots/alpha/MEMORY.md").exists());
+
+        let journal = dir.path().join(pending_reset_rel_path("alpha"));
+        fs::create_dir_all(journal.parent().expect("journal dir")).expect("journal dir");
+        fs::write(&journal, "alpha").expect("journal");
+        assert!(bot_reset_journal_pending(dir.path(), "alpha"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn journal_pending_fails_closed_when_the_lookup_errors() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempdir().expect("tempdir");
+        let journal_dir = dir.path().join(PENDING_BOT_RESET_DIR);
+        fs::create_dir_all(&journal_dir).expect("journal dir");
+        fs::set_permissions(&journal_dir, fs::Permissions::from_mode(0o000)).expect("chmod");
+        let denied = fs::symlink_metadata(journal_dir.join("probe"))
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied);
+        if denied {
+            assert!(
+                bot_reset_journal_pending(dir.path(), "alpha"),
+                "a lookup that cannot tell must count as pending"
+            );
+        }
+        fs::set_permissions(&journal_dir, fs::Permissions::from_mode(0o700)).expect("chmod back");
     }
 }

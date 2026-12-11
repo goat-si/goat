@@ -883,3 +883,40 @@ async fn bot_turn_waits_without_starting_engines_while_reset_in_progress() {
     );
     host.shutdown().await;
 }
+
+#[tokio::test]
+async fn startup_recovery_keeps_the_fence_when_the_interrupted_wipe_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let bot_thread = {
+        let (host, _fake) = open_host(dir.path()).await;
+        let bot_thread = host
+            .bot(&BotId::new("goat"))
+            .expect("main bot")
+            .session_thread_id;
+        host.shutdown().await;
+        drop(host);
+        bot_thread
+    };
+    // A crash right after `begin_reset`, with a conflict the wipe's preflight refuses.
+    seed_ambiguous_goat_conflict(dir.path());
+    goat2_host_ports::core::bot_reset_fence::begin_reset(dir.path(), "goat", Vec::new())
+        .expect("write in-progress fence");
+
+    // Recovery cannot prove memory is untouched (the store may have replayed a partial wipe at
+    // open), so the fence stays up and the bot waits without starting engines.
+    let (host, fake) = open_host(dir.path()).await;
+    assert!(
+        goat2_host_ports::core::bot_reset_fence::is_in_progress(dir.path(), "goat"),
+        "startup recovery must keep the fence when it cannot finish the wipe"
+    );
+    let starts_before = fake.start_instructions().len();
+    send_message(&host, &bot_thread, "after-crash", "Hello after crash").await;
+    assert!(
+        !wait_for(Duration::from_millis(1500), || {
+            fake.start_instructions().len() > starts_before
+        })
+        .await,
+        "a fenced bot must not start provider sessions after startup recovery"
+    );
+    host.shutdown().await;
+}

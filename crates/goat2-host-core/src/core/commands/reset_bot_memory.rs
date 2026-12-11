@@ -55,11 +55,17 @@ pub(super) async fn clear_session(
 /// Execute the durable wipe phases (memory store wipe, legacy notes cleanup, cached brief cleanup,
 /// and clearing the durable `in_progress` fence bound to `expected_epoch`) for `bot_id`. Shared by
 /// live `reset_bot_memory` and host startup crash recovery (`recover_in_progress_bot_resets`).
+///
+/// `lift_on_refusal` (the live command only): a memory store that refused with no pending reset
+/// journal changed nothing, so this reset's fence is lifted. Startup recovery never lifts it:
+/// `MemoryStore::open` may already have replayed a partial wipe and removed its journal, so a
+/// missing journal there does not prove memory is unchanged.
 async fn complete_bot_memory_wipe(
     host: &Host,
     bot_id: &BotId,
     bot: Option<&goat2_contracts::BotProfile>,
     expected_epoch: u64,
+    lift_on_refusal: bool,
 ) -> Result<goat2_contracts::BotMemoryResetResult, String> {
     // Crash-atomic durable memory wipe (protected by `.goat/pending-bot-resets/` journal).
     let memory = host.inner.secrets.memory();
@@ -71,10 +77,12 @@ async fn complete_bot_memory_wipe(
             // bot stays fenced for good: every start is refused and startup recovery repeats the
             // same refused wipe. With a journal the wipe may be half done: the fence stays up and
             // recovery completes it.
-            if goat2_memory::bot_reset::bot_reset_journal_pending(
-                memory.memory_root(),
-                bot_id.as_str(),
-            ) {
+            if !lift_on_refusal
+                || goat2_memory::bot_reset::bot_reset_journal_pending(
+                    memory.memory_root(),
+                    bot_id.as_str(),
+                )
+            {
                 return Err(err.to_string());
             }
             goat2_host_ports::core::bot_reset_fence::abort_reset(
@@ -132,7 +140,7 @@ pub(crate) async fn recover_in_progress_bot_resets(host: &Host) {
         let lock = bot_reset_lock(host, &bot_id);
         let _guard = lock.lock().await;
         let bot = host.bot(&bot_id);
-        match complete_bot_memory_wipe(host, &bot_id, bot.as_ref(), epoch).await {
+        match complete_bot_memory_wipe(host, &bot_id, bot.as_ref(), epoch, false).await {
             Ok(_) => {
                 tracing::info!(bot_id = %bot_id, epoch, "recovered interrupted bot memory reset on startup");
             }
@@ -172,7 +180,7 @@ pub(super) async fn reset_bot_memory(host: &Host, bot_id: &BotId) -> CommandRepl
 
     // Steps 2 & 3: Complete wipe + cleanup + epoch-bound clear of `in_progress` (also replayed on
     // host startup if the process crashes anywhere between Step 1 and Step 3).
-    let mut result = complete_bot_memory_wipe(host, bot_id, Some(&bot), reset_epoch)
+    let mut result = complete_bot_memory_wipe(host, bot_id, Some(&bot), reset_epoch, true)
         .await
         .map_err(|err| command_error(Reason::Internal, err))?;
     result.sessions_invalidated = sessions_invalidated;
