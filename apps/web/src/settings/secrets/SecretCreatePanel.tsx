@@ -1,8 +1,11 @@
 import { HostErrorText } from "../../i18n/HostErrorText";
 import { useWebT } from "../../i18n/index.ts";
 import { useProtectedSecret } from "../../lib/useProtectedSecret.ts";
+import { useLatestRef } from "../../lib/useLatest.ts";
 import { useContext, useEffect, useId, useRef, useState, type CSSProperties, type FormEvent } from "react";
 import { FAINT, INK, MUTED, text } from "../../providers/ui.tsx";
+import { consumeEscape, ESCAPE_OWNER_SELECTOR, isNonBlockingOverlay, MODAL_SELECTOR } from "../../ui-state/escapeStack.ts";
+import { isImeComposingEvent } from "../../ui-state/ime.ts";
 import {
   CARD_STYLE,
   CardHeader,
@@ -63,8 +66,10 @@ export function SecretCreatePanel({ copy, onSubmit, onCancel }: SecretCreatePane
   const [domain, setDomain] = useState("");
   const [description, setDescription] = useState("");
   const valueInputRef = useRef<HTMLInputElement | null>(null);
+  const panelRef = useRef<HTMLElement | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const submittingRef = useRef(false);
+  const onCancelRef = useLatestRef(onCancel);
 
   const [nameError, setNameError] = useState<string | null>(null);
   const [domainError, setDomainError] = useState<string | null>(null);
@@ -78,8 +83,36 @@ export function SecretCreatePanel({ copy, onSubmit, onCancel }: SecretCreatePane
     }
   };
 
-  // oxlint-disable-next-line goat/react-effect-budget -- scrub uncontrolled password DOM value when the secret creation form unmounts
-  useEffect(() => clearSecretInput, []);
+  // oxlint-disable-next-line goat/react-effect-budget -- scrub uncontrolled password DOM value on unmount and close on IME-safe Escape
+  useEffect(() => {
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented || isImeComposingEvent(event)) return;
+      const root = panelRef.current;
+      if (root) {
+        const target = event.target instanceof Node ? event.target : null;
+        if (target && !root.contains(target)) {
+          for (const el of document.querySelectorAll(ESCAPE_OWNER_SELECTOR)) {
+            if (!isNonBlockingOverlay(el) && el !== root && !root.contains(el) && el.contains(target)) return;
+          }
+          for (const el of document.querySelectorAll(MODAL_SELECTOR)) {
+            if (!isNonBlockingOverlay(el) && el !== root && !root.contains(el) && el.getAttribute("aria-modal") === "true") return;
+          }
+        }
+        for (const el of root.querySelectorAll(ESCAPE_OWNER_SELECTOR)) {
+          if (!isNonBlockingOverlay(el)) return;
+        }
+      }
+      consumeEscape(event);
+      if (submittingRef.current) return;
+      clearSecretInput();
+      onCancelRef.current();
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown);
+      clearSecretInput();
+    };
+  }, []);
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -136,7 +169,7 @@ export function SecretCreatePanel({ copy, onSubmit, onCancel }: SecretCreatePane
   };
 
   return (
-    <section aria-label={copy.createTitle} style={CARD_STYLE}>
+    <section ref={panelRef} role="dialog" aria-label={copy.createTitle} style={CARD_STYLE}>
       <CardHeader title={copy.createTitle} description={copy.createSubtitle} />
       <form onSubmit={(event) => void handleSubmit(event)} noValidate style={{ display: "flex", flexDirection: "column", gap: 14 }}>
         <div style={FORM_GRID}>

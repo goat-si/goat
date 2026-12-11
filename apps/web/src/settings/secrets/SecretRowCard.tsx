@@ -2,6 +2,8 @@ import { useContext, useEffect, useId, useRef, useState, type CSSProperties, typ
 import { useWebT, type WebLocale } from "../../i18n/index.ts";
 import { useProtectedSecret } from "../../lib/useProtectedSecret.ts";
 import { FAINT, INK, LINE, MUTED, text } from "../../providers/ui.tsx";
+import { consumeEscape, ESCAPE_OWNER_SELECTOR, isNonBlockingOverlay, MODAL_SELECTOR } from "../../ui-state/escapeStack.ts";
+import { isImeComposingEvent } from "../../ui-state/ime.ts";
 import {
   CARD_STYLE,
   disabledStyle,
@@ -63,6 +65,10 @@ export function SecretRowCard({ entry, locale, copy, onRotate, onRevoke }: Secre
   const [rotatingOpen, setRotatingOpen] = useState(false);
   const protectedRotate = useProtectedSecret({ active: rotatingOpen });
   const rotateInputRef = useRef<HTMLInputElement | null>(null);
+  const rotatePanelRef = useRef<HTMLFormElement | null>(null);
+  const revokePanelRef = useRef<HTMLDivElement | null>(null);
+  const rotateTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const revokeTriggerRef = useRef<HTMLButtonElement | null>(null);
   const [rotatePending, setRotatePending] = useState(false);
   const [rotateError, setRotateError] = useState<string | null>(null);
 
@@ -80,6 +86,43 @@ export function SecretRowCard({ entry, locale, copy, onRotate, onRevoke }: Secre
 
   // oxlint-disable-next-line goat/react-effect-budget -- scrub uncontrolled rotation password DOM value on unmount
   useEffect(() => clearRotateInput, []);
+
+  // oxlint-disable-next-line goat/react-effect-budget -- dismiss inline rotate/revoke confirmation on IME-safe Escape with buffer scrub and trigger focus restore
+  useEffect(() => {
+    if (!rotatingOpen && !confirmingRevoke) return;
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented || isImeComposingEvent(event)) return;
+      const root = rotatingOpen ? rotatePanelRef.current : revokePanelRef.current;
+      if (root) {
+        const target = event.target instanceof Node ? event.target : null;
+        if (target && !root.contains(target)) {
+          for (const el of document.querySelectorAll(ESCAPE_OWNER_SELECTOR)) {
+            if (!isNonBlockingOverlay(el) && el !== root && !root.contains(el) && el.contains(target)) return;
+          }
+          for (const el of document.querySelectorAll(MODAL_SELECTOR)) {
+            if (!isNonBlockingOverlay(el) && el !== root && !root.contains(el) && el.getAttribute("aria-modal") === "true") return;
+          }
+        }
+        for (const el of root.querySelectorAll(ESCAPE_OWNER_SELECTOR)) {
+          if (!isNonBlockingOverlay(el)) return;
+        }
+      }
+      consumeEscape(event);
+      if (inFlightRef.current) return;
+      if (rotatingOpen) {
+        clearRotateInput();
+        setRotateError(null);
+        setRotatingOpen(false);
+        rotateTriggerRef.current?.focus();
+      } else if (confirmingRevoke) {
+        setConfirmingRevoke(false);
+        setRevokeError(null);
+        revokeTriggerRef.current?.focus();
+      }
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [rotatingOpen, confirmingRevoke]);
 
   const handleOpenRotate = () => {
     setConfirmingRevoke(false);
@@ -193,6 +236,7 @@ export function SecretRowCard({ entry, locale, copy, onRotate, onRevoke }: Secre
             {MASKED_SECRET_DISPLAY}
           </span>
           <button
+            ref={rotateTriggerRef}
             type="button"
             data-secret-btn="secondary"
             disabled={rotatePending || revokePending}
@@ -202,6 +246,7 @@ export function SecretRowCard({ entry, locale, copy, onRotate, onRevoke }: Secre
             {copy.rotateButton}
           </button>
           <button
+            ref={revokeTriggerRef}
             type="button"
             data-secret-btn="danger"
             disabled={rotatePending || revokePending}
@@ -250,6 +295,9 @@ export function SecretRowCard({ entry, locale, copy, onRotate, onRevoke }: Secre
 
       {rotatingOpen ? (
         <form
+          ref={rotatePanelRef}
+          role="dialog"
+          aria-label={copy.rotateInputLabel}
           onSubmit={(event) => void handleSubmitRotate(event)}
           onBlur={(event) => {
             if (
@@ -324,7 +372,8 @@ export function SecretRowCard({ entry, locale, copy, onRotate, onRevoke }: Secre
 
       {confirmingRevoke ? (
         <div
-          role="region"
+          ref={revokePanelRef}
+          role="alertdialog"
           aria-label={copy.confirmRevokeButton}
           style={{
             ...SUBTLE_BOX_STYLE,
