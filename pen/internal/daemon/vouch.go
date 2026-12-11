@@ -170,6 +170,12 @@ func (d *Daemon) meshVouchLoop(ctx context.Context) {
 
 func (d *Daemon) vouchMembers(ctx context.Context, changed bool, ineligible string) (time.Duration, bool, string) {
 	const interval = 15 * time.Minute
+	// One pass at a time, whoever calls. A concurrent pass would see this pass's in-flight member as removed,
+	// queue its forget and drop its "sending" entry; that forget can reach the registry before the in-flight
+	// request commits, and with the entry gone (a sign-out then also clears the journal's account) nothing
+	// forgets the committed registration.
+	d.vouchRun.Lock()
+	defer d.vouchRun.Unlock()
 	if d.isAccountDeleting() || d.deletionHolds() || d.isSignedOutMarker() {
 		return interval, false, ""
 	}

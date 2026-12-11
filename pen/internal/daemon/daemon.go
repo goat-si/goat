@@ -328,11 +328,14 @@ type Daemon struct {
 	countAccountID            string
 	activeHosts, activePhones *int
 	countsTried               string
-	vouchMu                   sync.Mutex
-	vouchState                meshVouchFile
-	vouchLoaded               bool
-	vouchPoke                 chan struct{}
-	vouchViewChanged          atomic.Bool
+	// vouchRun is held for a whole vouchMembers pass (outermost, before acctSave): a pass reconciles away journal
+	// entries for members no longer in the view, so a second pass must not run while another's request is in flight.
+	vouchRun         sync.Mutex
+	vouchMu          sync.Mutex
+	vouchState       meshVouchFile
+	vouchLoaded      bool
+	vouchPoke        chan struct{}
+	vouchViewChanged atomic.Bool
 	// inviteWait holds the callers waiting on an invite's join.
 	inviteWait map[string]chan joinOutcome
 	// boundCreated, when set, runs after a bound invite is made and before its waiter is registered (tests).
