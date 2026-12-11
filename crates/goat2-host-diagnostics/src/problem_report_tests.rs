@@ -144,3 +144,118 @@ fn transcript_respects_24kib_utf8_cap_and_double_scrub() {
     assert!(tr.omitted_older_turns > 0);
     assert_eq!(tr.turns.last().unwrap().seq, 30);
 }
+
+fn zip_entries(bytes: &[u8]) -> Vec<(String, String)> {
+    use std::io::Read as _;
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    (0..archive.len())
+        .map(|i| {
+            let mut file = archive.by_index(i).unwrap();
+            let mut text = String::new();
+            file.read_to_string(&mut text).unwrap();
+            (file.name().unwrap().into_owned(), text)
+        })
+        .collect()
+}
+
+#[test]
+fn diagnostic_zip_holds_only_the_redacted_bundle() {
+    let bundle = build_problem_report(ProblemReportInput {
+        request: ProblemReportRequest {
+            category: ProblemReportCategory::Other,
+            summary: "Exported from Settings at /Users/dave by dave@example.com".into(),
+            thread_id: None,
+            include_diagnostics: true,
+            include_thread_outline: true,
+            include_redacted_transcript: true,
+        },
+        diagnostics: Some(json!({
+            "serverVersion": "0.1.0-nightly",
+            "api_token": "super-secret-value-999",
+            "recentLogs": [{ "level": "error", "message": "failed reading /Users/dave/.goat2 on daves-macbook.local with sk-proj-1234567890abcdefghijklmnop" }]
+        })),
+        thread_outline: Some(ThreadOutline {
+            thread_kind: "user".into(),
+            turn_count: 1,
+            user_message_count: 1,
+            assistant_message_count: 0,
+            tool_outcomes: Vec::new(),
+            recent_stop_reasons: Vec::new(),
+        }),
+        transcript_turns: vec![RawTranscriptTurn {
+            role: "user".into(),
+            seq: 1,
+            text: "see https://alice:hunter2@internal.example/path?token=xyz".into(),
+        }],
+        private_literals: PrivateLiterals {
+            paths: vec!["/Users/dave".into()],
+            identifiers: vec!["daves-macbook.local".into()],
+        },
+    });
+    let bytes = crate::problem_report_zip::build_problem_report_zip(&bundle).unwrap();
+    assert_eq!(
+        bytes,
+        crate::problem_report_zip::build_problem_report_zip(&bundle).unwrap(),
+        "the same bundle always gives the same archive (no local times inside)"
+    );
+    let entries = zip_entries(&bytes);
+    let names: Vec<&str> = entries.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "README.md",
+            "report.json",
+            "diagnostics.json",
+            "thread-outline.json",
+            "transcript.json"
+        ]
+    );
+    assert_eq!(entries[0].1, bundle.markdown_summary);
+    let report: serde_json::Value = serde_json::from_str(&entries[1].1).unwrap();
+    assert_eq!(report, serde_json::to_value(&bundle).unwrap());
+    for (name, text) in &entries {
+        for forbidden in [
+            "/Users/dave",
+            "dave@example.com",
+            "daves-macbook.local",
+            "super-secret-value-999",
+            "sk-proj-1234567890",
+            "alice:hunter2",
+            "token=xyz",
+        ] {
+            assert!(!text.contains(forbidden), "{name} leaked {forbidden}");
+        }
+    }
+}
+
+#[test]
+fn diagnostic_zip_leaves_out_parts_the_bundle_does_not_have_and_names_the_file_safely() {
+    let mut bundle = build_problem_report(ProblemReportInput {
+        request: ProblemReportRequest {
+            category: ProblemReportCategory::Other,
+            summary: "plain".into(),
+            thread_id: None,
+            include_diagnostics: false,
+            include_thread_outline: false,
+            include_redacted_transcript: false,
+        },
+        diagnostics: None,
+        thread_outline: None,
+        transcript_turns: Vec::new(),
+        private_literals: PrivateLiterals::default(),
+    });
+    let bytes = crate::problem_report_zip::build_problem_report_zip(&bundle).unwrap();
+    let names: Vec<String> = zip_entries(&bytes).into_iter().map(|(n, _)| n).collect();
+    assert_eq!(names, ["README.md", "report.json"]);
+
+    bundle.report_id = "GOAT-AB12/../../etc passwd".into();
+    assert_eq!(
+        crate::problem_report_zip::problem_report_zip_file_name(&bundle),
+        "goat-diagnostics-GOAT-AB12-------etc-passwd.zip"
+    );
+    bundle.report_id = String::new();
+    assert_eq!(
+        crate::problem_report_zip::problem_report_zip_file_name(&bundle),
+        "goat-diagnostics-report.zip"
+    );
+}
