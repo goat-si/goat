@@ -367,7 +367,9 @@ export const makeWithOptions = (options: RpcSession.RpcSessionOptions = {}) => E
                     const session = makeGoat2RpcSession(connection, socket, { recordIdentity }).pipe(
                       Effect.tap((opened) =>
                         Effect.sync(() => {
-                          if (socket.penPath !== undefined) penSessionPaths.set(opened, socket.penPath);
+                          // Called on the socket: a platform's penPath may be a class method that reads the socket's
+                          // own state (apps/mobile PenSocket), and a bare call would throw and read as an unknown path.
+                          if (socket.penPath !== undefined) penSessionPaths.set(opened, () => socket.penPath!());
                         }),
                       ),
                     );
