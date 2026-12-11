@@ -91,6 +91,7 @@ under the expanded parent with Enter/Esc, an IME composition guard, a refresh of
   (`command_receipts::is_reserved_write`), whose key holds an unknown outcome before the create runs and the answer
   after it; their refusals are never passing, so no reservation is left behind. (P2) receipts and the dedupe cache keep
   no folder path; a replay rebuilds it from the retry's own arguments (`without_folder_path` / `with_folder_path`).
+  Round 2 (same reviewer): APPROVE, no new P0/P1.
 
 - Two frames, not one: the Files panel is confined to a thread's workspace (write rules), the Add project browser is
   any folder the person can already browse (browse rules). Folding them into one frame would either weaken the
@@ -105,12 +106,12 @@ under the expanded parent with Enter/Esc, an IME composition guard, a refresh of
 
 | Branch | Owner | Scope | Tip |
 |---|---|---|---|
-| `goat2_feat-in-app-create-folder-everywhere` | this lane | everything above | (pending) |
+| `goat2_feat-in-app-create-folder-everywhere` | this lane | everything above | rebased on `ed7ad3b5ac6`, tip in the PR (2026-12-12) |
 
 ## Verification Proofs
 
 RED first (observed): 11 of 12 new host-assets tests failed against stubbed entry points; the 5 new web tests failed
-with the web implementation files stashed. Green on this branch (observed; final head and gate list in the PR):
+with the web implementation files stashed. Green on the rebased branch (observed):
 
 - `cargo test -p goat2-host-assets --lib` 258 passed; `-p goat2-host-ports` 208+, `-p goat2-host-peer` 60,
   `-p goat2-host-ws` 329 (phone policy test included), `-p goat2-contracts` (new `new_folder_frames`, fixtures).
@@ -120,15 +121,27 @@ with the web implementation files stashed. Green on this branch (observed; final
   `a_peer_makes_a_new_folder_here_with_its_key_bound_to_that_peer`.
 - Web: AddProjectCard (13), v1CommandPalette (16), V1FilesSurface browser (23, focus on the made folder), Playwright
   `e2e/new-folder.spec.ts` light and dark (4).
+- `cargo fmt --all --check`, `cargo clippy` (contracts, host-assets, host-peer, host-ports, host-ws, host-core, host;
+  `--all-targets -D warnings`) clean; `pnpm -r typecheck` clean; React Compiler bailouts 0.
 - `pnpm check:i18n` 0 missing; `pnpm check:ratchets` pass (host-core below its ceiling); `node scripts/check-discipline.ts
   origin/goat2 HEAD` 0 findings; `python3 scripts/check-layers.py --manifests` ok.
 
-NOT RUN: the Windows handle pin on a Windows host (CI's Windows lane covers compile and tests); full `ci.yml lane=full`.
+Not caused by this branch (observed): `unapproved_setup_script_is_rejected_fail_closed...` in goat2-host-core fails only
+when the shell inherits `GOAT2_ENFORCE_SETUP_SCRIPT_DIGEST=0` from the GOAT host it runs inside (passes with it unset);
+`e2e/add-project.spec.ts` "a folder that already is a project opens its latest open thread" fails the same way on the
+base `ed7ad3b5ac6`.
+
+NOT RUN: the Windows handle pin on a Windows host (CI's Windows lane covers compile and tests); full `ci.yml lane=full`;
+the whole goat2-host integration suite (the touched test files ran: workspace_files, remote_panels,
+remote_ui_thread_start, inbox_frames, phone_ws).
 
 ## Open Gaps
 
 - P3: the Files tree header is 216px wide; the search field's placeholder, already cut at the baseline ("Search file"),
   is 24px shorter with the New folder button.
+- P2 (review round 2): a local New folder cancelled while in flight answers its concurrent waiters `internal`
+  instead of `unknown_outcome`; a retry still gets the reserved unknown outcome. Fix forward: add both frames to
+  `unknown_on_drop`.
 - P3: an older remote machine answers New folder with its generic refusal; a capability bit could hide the action there.
 - Undo, rename and delete of folders stay out of scope.
 
