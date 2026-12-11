@@ -25,7 +25,7 @@ export function ArtifactQuickActions({ client, artifact, machine, confirmDelete 
       if (!answer.ok) { setError(answer.message); return; }
       count = answer.value.versions.length;
     }
-    const message = t("artifacts.actions.deleteConfirm", { title: artifact.title, count }) + "\n\n" + t("artifacts.actions.savedFilesRemain");
+    const message = t("artifacts.actions.deleteConfirm", { title: artifact.title, count });
     if (await confirmDelete(message, { variant: "destructive", initialFocus: "cancel" })) await run("delete");
   };
   const run = async (action: "rename" | "star" | "copy" | "download" | "delete") => {

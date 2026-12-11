@@ -3,6 +3,30 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { readFile } from "node:fs/promises";
 
+test("filter popover is anchored, compact and restores focus on Escape", async ({ page }) => {
+  await page.goto("/?fake=artifacts");
+  await page.locator('[data-rail-dest="artifacts"] .artifact-rail-item').click();
+  const trigger = page.getByRole("button", { name: "Filters", exact: true });
+  await trigger.click();
+  const popup = page.locator('[data-slot="popover-popup"].artifact-filter-popover');
+  await expect(popup).toBeVisible();
+  expect((await popup.boundingBox())!.width).toBeLessThanOrEqual(260);
+  await page.keyboard.press("Tab");
+  await expect(popup.locator(":focus")).toHaveCount(1);
+  await page.keyboard.press("Escape");
+  await expect(popup).toBeHidden();
+  await expect(trigger).toBeFocused();
+});
+
+test("viewer close is a named ghost icon matching the other actions", async ({ page }) => {
+  await page.goto("/?fake=artifacts");
+  await page.locator('[data-rail-dest="artifacts"] .artifact-rail-item').click();
+  const close = page.getByRole("button", { name: "Close artifact" });
+  await expect(close).toHaveClass(/artifact-icon-action/);
+  await expect(close.locator('svg[width="16"][height="16"]')).toBeVisible();
+  await expect(close).toHaveAttribute("data-tooltip", "Close artifact");
+});
+
 test("compact kind chips use short labels", async ({ page }) => {
   await page.goto("/?fake=artifacts");
   await page.locator('[data-rail-dest="artifacts"] .artifact-rail-item').click();
@@ -10,7 +34,7 @@ test("compact kind chips use short labels", async ({ page }) => {
   const chips = page.locator("[data-artifact-kind-filter]");
   await expect(chips).toHaveText(["All", "HTML", "Markdown", "SVG", "Mermaid", "Chart", "Code"]);
   const tops = await chips.evaluateAll((items) => [...new Set(items.map((item) => item.getBoundingClientRect().top))]);
-  expect(tops.length).toBeLessThanOrEqual(2);
+  expect(tops.length).toBeLessThanOrEqual(4);
 });
 
 test("row overflow icon stays within the selected row", async ({ page }) => {
@@ -49,7 +73,7 @@ test("starred rows show an indicator and unstarred rows do not", async ({ page }
 });
 
 for (const theme of ["light", "dark"] as const) test(`artifact filters and viewer actions in ${theme}`, async ({ page }) => {
-  const destination = join(homedir(), ".cache/goat2/scratch/artifacts-ux2");
+  const destination = join(homedir(), ".cache/goat2/scratch/artifacts-ux3");
   await page.emulateMedia({ colorScheme: theme });
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/?fake=artifacts");
@@ -82,11 +106,11 @@ for (const locale of ["ko", "ja"] as const) test(`Studio fits ${locale} text`, a
   const chips = page.locator("[data-artifact-kind-filter]");
   await expect(chips.first()).toHaveText(locale === "ko" ? "전체" : "すべて");
   const tops = await chips.evaluateAll((items) => [...new Set(items.map((item) => item.getBoundingClientRect().top))]);
-  expect(tops.length).toBeLessThanOrEqual(2);
+  expect(tops.length).toBeLessThanOrEqual(4);
   const overflow = await page.locator("[data-artifacts-sidebar]").evaluate((sidebar) => [...sidebar.querySelectorAll("[data-artifact-kind-filter], [data-artifact-row]")].some((item) => item.getBoundingClientRect().right > sidebar.getBoundingClientRect().right || item.scrollWidth > item.clientWidth));
   expect(overflow).toBe(false);
   await page.mouse.move(1000, 800);
-  await page.screenshot({ path: join(homedir(), `.cache/goat2/scratch/artifacts-ux2/fit-${locale}-light.png`), animations: "disabled" });
+  await page.screenshot({ path: join(homedir(), `.cache/goat2/scratch/artifacts-ux3/fit-${locale}-light.png`), animations: "disabled" });
 });
 
 test("bulk selection confirms one delete for selected artifacts", async ({ page }) => {

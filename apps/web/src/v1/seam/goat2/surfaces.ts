@@ -204,6 +204,7 @@ export const isGoat2RailCustomized: typeof Api.isGoat2RailCustomized = isRailCus
 export const ThreadSidebarList: typeof Api.ThreadSidebarList = SidebarList;
 export const ThreadSidebarHeader: typeof Api.ThreadSidebarHeader = SidebarHeader;
 export { SidebarOrganizeProvider } from "./sidebar/SidebarOrganizePopover.tsx";
+export { Popover, PopoverPopup, PopoverTrigger } from "../../components/ui/popover.tsx";
 export const NewThreadHero: typeof Api.NewThreadHero = Hero;
 export { NewThreadToolbar } from "./NewThreadToolbar.tsx";
 export { launchMuxTerminal, MUX_THREAD_DROP_EVENT, muxThreadDropTargetProps, MuxTerminalPane, openTerminalInDrawer, useActiveTerminalThreadIds, useDrawerTerminalThreadIds, useMuxTerminalFolder, useMuxTerminalRows, useThreadDragPoint } from "./mux/muxSeam.tsx";

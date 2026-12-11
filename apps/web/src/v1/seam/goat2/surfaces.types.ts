@@ -11,6 +11,9 @@ export * from "./surfaces.composer.types.ts";
 export * from "./surfaces.screens.types.ts";
 export * from "./surfaces.mux.types.ts";
 export declare const V1Alert: import("react").ComponentType<import("react").PropsWithChildren>;
+export declare const Popover: ComponentType<{ children?: ReactNode; open?: boolean; onOpenChange?: (open: boolean) => void }>;
+export declare const PopoverTrigger: ComponentType<import("react").ButtonHTMLAttributes<HTMLButtonElement>>;
+export declare const PopoverPopup: ComponentType<HTMLAttributes<HTMLDivElement> & { padding?: "none" | "compact" | "default"; align?: "start" | "center" | "end" }>;
 export declare const V1AlertDescription: import("react").ComponentType<import("react").PropsWithChildren>;
 
 export declare function projectTitleNeedsUpdate(title: string, custom: boolean, next: string, edited: boolean): boolean;

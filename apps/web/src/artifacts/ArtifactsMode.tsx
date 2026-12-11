@@ -28,6 +28,7 @@ import { ARTIFACTS_PAGE_PANEL_ID, artifactPanelTab, type ArtifactDestination } f
 import { useArtifactScopes } from "./useArtifacts.ts";
 import { deleteArtifact, setArtifactStarred } from "./api.ts";
 import { ArtifactQuickActions } from "./ArtifactQuickActions.tsx";
+import { Popover, PopoverPopup, PopoverTrigger } from "@v1/surfaces";
 import type { HostClient } from "../host/client.ts";
 import "./artifacts.css";
 
@@ -245,7 +246,7 @@ export function ArtifactsMode(props: ArtifactsModeProps) {
   const sidebarContent = (
     <P.Sidebar>
       <nav data-artifacts-sidebar="" aria-label={webT("artifacts.list.aria")} className="artifact-list">
-        <div className="artifact-list-search" onKeyDown={(event) => { if (event.key === "Escape" && filterOpen) { event.preventDefault(); event.stopPropagation(); setFilterOpen(false); } }} onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) setFilterOpen(false); }}>
+        <div className="artifact-list-search">
           <svg className="artifact-search-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="m16 16 4 4" /></svg>
           <input
             type="search"
@@ -257,29 +258,29 @@ export function ArtifactsMode(props: ArtifactsModeProps) {
             onKeyDown={(e) => { if (e.key === "Escape" && query) { e.preventDefault(); e.stopPropagation(); setQuery(""); } }}
           />
           <button type="button" className="artifact-filter-star" aria-label={webT("artifacts.filters.starred")} aria-pressed={starred} onClick={() => setStarred(!starred)}><ArtifactStarIcon filled={starred} /></button>
-          <button type="button" className="artifact-filter-trigger" aria-label={webT("artifacts.filters.label")} aria-expanded={filterOpen} onClick={() => setFilterOpen(!filterOpen)}><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M4 5h16l-6.5 7v6l-3 1v-7z" /></svg>{kind || project || machineKey || starred || sort !== "updated" ? <span data-artifact-filter-badge="" /> : null}</button>
-          {filterOpen ? <div className="artifact-list-filters artifact-filter-popover">
+          <Popover open={filterOpen} onOpenChange={setFilterOpen}>
+          <PopoverTrigger className="artifact-filter-trigger" aria-label={webT("artifacts.filters.label")}><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M4 5h16l-6.5 7v6l-3 1v-7z" /></svg>{kind || project || machineKey || starred || sort !== "updated" ? <span data-artifact-filter-badge="" /> : null}</PopoverTrigger>
+          <PopoverPopup className="artifact-filter-popover" padding="none" align="end" aria-label={webT("artifacts.filters.label")}>
+          <div className="artifact-list-filters">
+          <div className="artifact-filter-label">{webT("artifacts.filters.kind")}</div>
           <div className="artifact-kind-filters" role="group" aria-label={webT("artifacts.filters.kind")}>
-            <button type="button" data-artifact-kind-filter="" aria-pressed={!kind} onClick={() => setKind("")}>{webT("artifacts.filterKind.all")}</button>
-            {(["html", "markdown", "svg", "mermaid", "chart_json", "code"] as const).map((value) => <button type="button" key={value} data-artifact-kind-filter={value} aria-pressed={kind === value} onClick={() => setKind(value)}>{webT(`artifacts.filterKind.${value}`)}</button>)}
+            {(["", "html", "markdown", "svg", "mermaid", "chart_json", "code"] as const).map((value) => <button type="button" key={value} data-artifact-kind-filter={value} aria-pressed={kind === value} onClick={() => setKind(value)}><span>{webT(value ? `artifacts.filterKind.${value}` : "artifacts.filterKind.all")}</span>{kind === value ? <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" aria-hidden="true"><path d="m5 12 4 4L19 6" /></svg> : null}</button>)}
           </div>
-          <div className="artifact-filter-row">
+          <label className="artifact-filter-row"><span>{webT("artifacts.filters.project")}</span>
           <select aria-label={webT("artifacts.filters.project")} value={project} onChange={(e) => setProject(e.target.value)}>
-            <option value="">{webT("artifacts.filters.project")}</option>
+            <option value="">{webT("artifacts.filterKind.all")}</option>
             {projects.map((value) => <option key={value} value={value}>{value}</option>)}
-          </select>
-          {allMachines.length > 1 ? <select aria-label={webT("artifacts.filters.machine")} value={machineKey} onChange={(e) => setMachineKey(e.target.value)}>
-            <option value="">{webT("artifacts.filters.machine")}</option>
+          </select></label>
+          {allMachines.length > 1 ? <label className="artifact-filter-row"><span>{webT("artifacts.filters.machine")}</span><select aria-label={webT("artifacts.filters.machine")} value={machineKey} onChange={(e) => setMachineKey(e.target.value)}>
+            <option value="">{webT("artifacts.filterKind.all")}</option>
             {allMachines.map((machine) => <option key={machine?.nodeId ?? "local"} value={machine?.nodeId ?? "local"}>{machine?.name || machine?.nodeId || webT("artifacts.list.thisMachine")}</option>)}
-          </select> : null}
-          </div>
-          <div className="artifact-filter-row">
+          </select></label> : null}
+          <label className="artifact-filter-row"><span>{webT("artifacts.filters.sort")}</span>
           <select aria-label={webT("artifacts.filters.sort")} value={sort} onChange={(e) => setSort(e.target.value as ArtifactFilters["sort"])}>
             {(["updated", "created", "title", "kind"] as const).map((value) => <option key={value} value={value}>{webT(`artifacts.filters.${value}`)}</option>)}
-          </select>
-          </div>
-          <button type="button" onClick={() => { setQuery(""); setKind(""); setProject(""); setMachineKey(""); setStarred(false); setSort("updated"); }}>{webT("artifacts.filters.reset")}</button>
-          </div> : null}
+          </select></label>
+          {query || kind || project || machineKey || starred || sort !== "updated" ? <button className="artifact-filter-reset" type="button" onClick={() => { setQuery(""); setKind(""); setProject(""); setMachineKey(""); setStarred(false); setSort("updated"); }}>{webT("artifacts.filters.reset")}</button> : null}
+          </div></PopoverPopup></Popover>
         </div>
         <div className="artifact-list-heading">
           <span>{webT("artifacts.list.heading")}</span>
@@ -312,7 +313,7 @@ export function ArtifactsMode(props: ArtifactsModeProps) {
           {recent.map(({ machine, artifact }) => <button type="button" key={selectionKey(machine, artifact.artifactId)} onClick={() => onOpen({ artifactId: artifact.artifactId, machine, title: artifact.title })}><ArtifactKindIcon kind={artifact.kind} />{artifact.title}</button>)}
         </div> : <div className="artifact-well-empty" data-artifacts-well-empty="">
           <span className="artifact-well-empty-icon"><ArtifactsIcon size={22} /></span>
-          <p className="artifact-well-empty-title">{webT("artifacts.well.title")}</p>
+          <p className="artifact-well-empty-title">{webT("artifacts.list.empty")}</p>
           <p className="artifact-well-empty-body">{webT("artifacts.well.body")}</p>
         </div>
       )}

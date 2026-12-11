@@ -5,6 +5,7 @@
 import type { MachineRef } from "@goat2/contracts-rs";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { ArtifactViewer } from "../../../../artifacts/ArtifactViewer.tsx";
+import { ArtifactCloseIcon } from "../../../../artifacts/ArtifactIcons.tsx";
 import { findArtifact } from "../../../../artifacts/artifactGroups.ts";
 import { useArtifactMachineOffline } from "../../../../artifacts/artifactMachines.ts";
 import { useArtifactScopes } from "../../../../artifacts/useArtifacts.ts";
@@ -37,7 +38,7 @@ export function ArtifactPanelSurface(props: {
         machineLabel={props.machine ? props.machine.name || props.machine.nodeId : null}
         placement={props.onClose ? "well" : "panel"}
         confirmDelete={confirmWithDialogFallback}
-        actions={props.onClose ? <button type="button" className="artifact-action artifact-icon-action" aria-label={t("artifacts.viewer.close")} onClick={props.onClose}>×</button> : null}
+        actions={props.onClose ? <button type="button" className="artifact-action artifact-icon-action" aria-label={t("artifacts.viewer.close")} data-tooltip={t("artifacts.viewer.close")} onClick={props.onClose}><ArtifactCloseIcon /></button> : null}
         initialVersion={props.version ?? null}
         machineOffline={offline}
         renderMarkdown={(text) => <V1BotMarkdown text={text} />}

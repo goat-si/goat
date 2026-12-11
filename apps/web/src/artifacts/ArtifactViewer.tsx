@@ -261,7 +261,7 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
   };
   const confirmRemove = async () => {
     if (busy) return;
-    const message = webT("artifacts.actions.deleteConfirm", { title: current.title, count: current.versionCount ?? versions.length }) + "\n\n" + webT("artifacts.actions.savedFilesRemain");
+    const message = webT("artifacts.actions.deleteConfirm", { title: current.title, count: current.versionCount ?? versions.length });
     if (await props.confirmDelete(message, { variant: "destructive", initialFocus: "cancel" })) await remove();
   };
   const toggleStar = async () => {
