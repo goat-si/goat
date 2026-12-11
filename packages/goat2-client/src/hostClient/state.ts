@@ -12,6 +12,7 @@ import type { CommandBody, CommandResult, FrameOf } from "../wire.ts";
 import type { ClientFrame, HostFrame, HostSettings, ServerProviderEntry, StorageCleanupRun, ThreadCard, ThreadId, UsageLedgerSnapshot } from "@goat2/contracts-rs";
 import type { AgentCursorSnapshot, ClientAppearanceSettings, KeybindingEntry, SignInChangeKind, GitActionProgressEvent, MachineInterest, MachineRef } from "@goat2/contracts-rs";
 import { MachineInterestCoordinator } from "../machineInterest.ts";
+import { RemoteThreadRecovery } from "../remoteThreadRecovery.ts";
 /** A `notification_dismissed` host frame (N-2). */
 export type NotificationDismissedFrame = FrameOf<HostFrame, "notification_dismissed">;
 import { UNKNOWN_HOST_STATUS_FLAGS, type HostStatusFlags } from "../hostStatusFlags.ts";
@@ -95,6 +96,8 @@ export abstract class HostClientState {
   protected usageSubId: string | null = null;
   protected usagePending = new Map<string, { resolve: (snapshot: UsageLedgerSnapshot | null) => void; timer: HostTimer }>();
   protected readonly hostStatusFeed = new HostStatusFeed((frame) => this.send(frame), () => "host-status-" + (++this.subCounter));
+  /** Remote thread views whose machine could not be reached: each subscribes again from its cursor after a backoff. */
+  protected readonly remoteThreadRecovery = new RemoteThreadRecovery<HostTimer>(this.timers, (threadId) => this.resumeRemoteThreadView(threadId));
   /** The latest host_status flags (@goat2/client readHostStatusFlags), published in stages by the status watcher. */
   protected hostFlags: HostStatusFlags = UNKNOWN_HOST_STATUS_FLAGS;
   protected readonly hostCapability = new HostCapabilityFeed(this.hostStatusFeed);
@@ -245,6 +248,7 @@ export abstract class HostClientState {
 
   // Implemented by the layers above; the field initializers above call them lazily.
   protected abstract send(frame: ClientFrame): void;
+  protected abstract resumeRemoteThreadView(threadId: string): void;
   abstract command<T extends CommandBody>(body: T, clientRequestId?: string, options?: CommandOptions): Promise<CommandResult>;
   abstract openMachine(machine: MachineRef, clientRequestId?: string): Promise<CommandResult>;
   abstract setMachineInterest(machine: MachineRef, level: MachineInterest, clientRequestId?: string): Promise<CommandResult>;

@@ -633,13 +633,21 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
       {!card && !openingThread && startPending && <div role="status" style={{ padding: "8px 16px" }}>{webT("thread.starting", undefined, locale)}</div>}
       {/* v1 ChatView's conversation area (ChatView.tsx:3458-3461) holds v1's MessagesTimeline, which scrolls, pins
           to the end and pages older history itself. */}
+      {/* A failed subscription sits in the composer's chat lane (beside the floating details card, never under it) above
+          the lines the view kept; an unreachable machine's view resumes on its own (@goat2/client remoteThreadRecovery). */}
       {card && view?.subscriptionError ? (
-        <div role="alert" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, margin: 16, padding: "10px 14px", borderRadius: 10, border: "1px solid var(--goat2-danger-border)", backgroundColor: "var(--goat2-surface-subtle)", color: "var(--goat2-ink)", fontSize: 13, lineHeight: "18px" }}>
-          <span style={{ minWidth: 0, overflowWrap: "anywhere" }}>{view.subscriptionError}</span>
-          <button type="button" className="goat2-btn goat2-btn--sm" onClick={() => { if (viewId !== null) client.retryThreadView(viewId); }}>
-            {webT("status.action.retry", undefined, locale)}
-          </button>
+        <div data-thread-subscription-error="" style={{ boxSizing: "border-box", flexShrink: 0, width: "100%", paddingTop: 16, paddingInlineStart: "calc(var(--chat-lane-inset-start, 0px) + clamp(16px, 4.5cqi, 48px))", paddingInlineEnd: "calc(var(--chat-lane-inset-end, 0px) + clamp(16px, 4.5cqi, 48px))" }}>
+          <div role="alert" style={{ boxSizing: "border-box", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, maxWidth: 672, margin: "0 auto", padding: "10px 14px", borderRadius: 10, border: "1px solid var(--goat2-danger-border)", backgroundColor: "var(--goat2-surface-subtle)", color: "var(--goat2-ink)", fontSize: 13, lineHeight: "18px" }}>
+            <span style={{ minWidth: 0, overflowWrap: "anywhere" }}>{view.subscriptionError}</span>
+            <button type="button" className="goat2-btn goat2-btn--sm" style={{ flexShrink: 0 }} onClick={() => { if (viewId !== null) client.retryThreadView(viewId); }}>
+              {webT("status.action.retry", undefined, locale)}
+            </button>
+          </div>
         </div>
+      ) : null}
+      {card && view?.subscriptionError && settled.lines.length === 0 ? (
+        // Nothing kept to show: the composer stays at the bottom of the pane.
+        <div style={{ flex: 1, minHeight: 0 }} />
       ) : card && view && empty !== undefined && agents.counts.total === 0 && agents.nativeAgentsDropped === 0 && outbox.length === 0 && !view.lines.some((line) => line.type === "input.accepted")
         && (view.caughtUp || card.latestAnswerExcerpt === "") ? empty
         : card && view && settled.replaying && settled.lines.length === 0 && outbox.length === 0 && thread.starting.length === 0 ? <TimelineReplaySkeleton />

@@ -87,6 +87,7 @@ export abstract class HostClientConnection extends HostClientForge {
   }
 
   private resetAfterClose() {
+    this.remoteThreadRecovery.clear();
     this.cleanupSubId = null;
     this.resetCleanupRuns();
     this.setCleanupFeed(NO_STORAGE_CLEANUP);

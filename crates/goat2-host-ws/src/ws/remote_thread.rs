@@ -5,7 +5,7 @@ use crate::ws::peer::{
     MESH_CAP_UI_THREAD_CHILD_MACHINES, MESH_CAP_UI_THREAD_VIEW, PEER_THREAD_PATH,
 };
 use futures_util::{SinkExt, StreamExt};
-use goat2_contracts::{ClientFrame, ItemId, MachineRef};
+use goat2_contracts::{ClientFrame, ItemId, MachineRef, ThreadCursor};
 use std::{sync::Arc, time::Duration};
 use tokio::sync::mpsc;
 use tokio_tungstenite::{WebSocketStream, tungstenite::Message};
@@ -77,7 +77,7 @@ pub(super) async fn forward(
         fail("remote_unreachable", offline());
         return;
     };
-    let Ok(encoded) = serde_json::to_string(&frame) else {
+    let Ok(mut encoded) = serde_json::to_string(&frame) else {
         fail("remote_unreachable", offline());
         return;
     };
@@ -86,11 +86,16 @@ pub(super) async fn forward(
         req: req.as_deref(),
         thread: &thread,
     };
+    // Where a dropped subscription picks up again: the cursor it subscribed with, moved on by what the owner relayed.
+    let mut resume = Resume::new(&frame);
+    // Re-dials of a subscription since its stream last caught up (REDIAL_BACKOFF).
+    let mut redials = 0usize;
     // A warm stream first (one round trip to the owner, warm_thread.rs). One that turns out dead before the owner
     // answered is replaced by a fresh stream.
     let mut spare = warm_thread::take(&dialer, &machine).await;
     loop {
         let from_spare = spare.is_some();
+        let redialing = redials > 0;
         let opened = match spare.take() {
             Some(opened) => opened,
             // One dial: the thread stream's own hello says whether the owner serves thread views.
@@ -116,6 +121,11 @@ pub(super) async fn forward(
                     );
                     return;
                 }
+                _ if redialing && redials < REDIAL_BACKOFF.len() => {
+                    tokio::time::sleep(REDIAL_BACKOFF[redials]).await;
+                    redials += 1;
+                    continue;
+                }
                 _ => {
                     fail("remote_unreachable", offline());
                     return;
@@ -131,16 +141,120 @@ pub(super) async fn forward(
             from_spare,
             view.as_deref(),
             &devices,
+            &mut resume,
         )
         .await
         {
             Relayed::Ended => return,
-            Relayed::Lost { answered: false } if from_spare => continue,
+            Relayed::Lost {
+                answered: false, ..
+            } if from_spare => continue,
+            // A subscription the owner was serving lost its stream (a Pen path change, a relay or sleep drop, an
+            // idle close): the machine is usually still there, so dial it again and resubscribe after the last line
+            // relayed (the owner's own Again::Resume does the same on one stream). Only when every re-dial fails
+            // does the viewer hear that the machine is offline.
+            Relayed::Lost {
+                answered,
+                caught_up,
+            } if sub.is_some() && (answered || redialing) => {
+                if caught_up {
+                    redials = 0;
+                }
+                if redials >= REDIAL_BACKOFF.len() {
+                    fail("remote_unreachable", offline());
+                    return;
+                }
+                let Ok(again) = serde_json::to_string(&resume.frame(&frame)) else {
+                    fail("remote_unreachable", offline());
+                    return;
+                };
+                encoded = again;
+                tokio::time::sleep(REDIAL_BACKOFF[redials]).await;
+                redials += 1;
+            }
             Relayed::Lost { .. } => {
                 fail("remote_unreachable", offline());
                 return;
             }
         }
+    }
+}
+
+/// The waits before each re-dial of a subscription whose stream was lost after the owner answered: a
+/// transient drop heals in the first ones; a machine that stays away is reported offline after the last.
+pub(super) const REDIAL_BACKOFF: [Duration; 3] = [
+    Duration::from_millis(250),
+    Duration::from_secs(1),
+    Duration::from_secs(3),
+];
+
+/// The position a relayed subscription resumes from on a fresh stream.
+struct Resume {
+    /// The last line the viewer was sent, in the epoch the owner last caught up in; None: subscribe without a
+    /// cursor (a fresh view, or one the owner reset).
+    cursor: Option<ThreadCursor>,
+}
+
+impl Resume {
+    fn new(frame: &ClientFrame) -> Self {
+        let cursor = match frame {
+            ClientFrame::SubscribeThread { after, .. } => after.clone(),
+            _ => None,
+        };
+        Self { cursor }
+    }
+
+    /// Moves the resume point past one relayed owner frame.
+    fn note(&mut self, kind: &str, frame: &serde_json::Value) {
+        match kind {
+            "thread_reset" => self.cursor = None,
+            "thread_caught_up" => {
+                if let Some(cursor) = frame
+                    .get("cursor")
+                    .and_then(|c| serde_json::from_value::<ThreadCursor>(c.clone()).ok())
+                {
+                    self.advance(Some(cursor.epoch.clone()), cursor.seq);
+                }
+            }
+            "thread_event" => {
+                if let Some(seq) = frame.pointer("/line/seq").and_then(|v| v.as_u64()) {
+                    self.advance(None, seq);
+                }
+            }
+            "thread_event_batch" => {
+                let seqs = frame.get("lines").and_then(|v| v.as_array());
+                for seq in seqs
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|l| l.get("seq")?.as_u64())
+                {
+                    self.advance(None, seq);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// A line or a caught-up cursor: lines move only a cursor whose epoch is known (they belong to it until the
+    /// owner resets); a caught-up cursor names its epoch.
+    fn advance(&mut self, epoch: Option<goat2_contracts::Epoch>, seq: u64) {
+        match (&mut self.cursor, epoch) {
+            (Some(cursor), Some(epoch)) if cursor.epoch != epoch => {
+                *cursor = ThreadCursor { epoch, seq };
+            }
+            (Some(cursor), _) => cursor.seq = cursor.seq.max(seq),
+            (None, Some(epoch)) => self.cursor = Some(ThreadCursor { epoch, seq }),
+            (None, None) => {}
+        }
+    }
+
+    /// The subscription again, after the resume point.
+    fn frame(&self, original: &ClientFrame) -> ClientFrame {
+        let mut frame = original.clone();
+        if let ClientFrame::SubscribeThread { after, .. } = &mut frame {
+            after.clone_from(&self.cursor);
+        }
+        frame
     }
 }
 
@@ -154,8 +268,9 @@ struct Want<'a> {
 enum Relayed {
     /// The page arrived, or the owner ended the subscription.
     Ended,
-    /// The stream failed; answered: after the owner had sent a frame for this request.
-    Lost { answered: bool },
+    /// The stream failed; answered: after the owner had sent a frame for this request; caught_up: after the
+    /// owner's thread_caught_up on this stream.
+    Lost { answered: bool, caught_up: bool },
 }
 
 /// A spare whose owner does not answer within this is replaced by a fresh stream (a healthy owner answers in about
@@ -226,13 +341,17 @@ async fn relay(
     from_spare: bool,
     view: Option<&dyn crate::api::RemoteThreadView>,
     devices: &[String],
+    resume: &mut Resume,
 ) -> Relayed {
     let CapableStream {
         mut socket, hello, ..
     } = opened;
-    let lost = |answered| Relayed::Lost { answered };
+    let lost = |answered, caught_up| Relayed::Lost {
+        answered,
+        caught_up,
+    };
     if !write(&mut socket, encoded.to_owned()).await {
-        return lost(false);
+        return lost(false, false);
     }
     // The owner's whole launch list for a viewed thread, asked once per stream after its replay (the
     // replay holds only the last turns, and a resumed subscription replays none of them).
@@ -256,7 +375,7 @@ async fn relay(
     let mut got_first = false;
     loop {
         tokio::select! {
-            _ = &mut deadline => return lost(answered),
+            _ = &mut deadline => return lost(answered, got_first),
             // Resync requests wait in their channel until the owner answered: a spare that fails first leaves
             // them for the fresh stream.
             requested = async { match resync { Some(rx) => rx.recv().await, None => std::future::pending().await } }, if answered && resync.is_some() => {
@@ -265,21 +384,21 @@ async fn relay(
                 let Some(sub_id) = want.sub else { continue };
                 let message = ClientFrame::ResyncItem { sub_id: sub_id.to_owned(), item_id };
                 let Ok(text) = serde_json::to_string(&message) else { continue };
-                if !write(&mut socket, text).await { return lost(answered); }
+                if !write(&mut socket, text).await { return lost(answered, got_first); }
             }
             incoming = socket.next() => {
-                let Some(Ok(Message::Text(text))) = incoming else { return lost(answered) };
-                let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&text) else { return lost(answered) };
+                let Some(Ok(Message::Text(text))) = incoming else { return lost(answered, got_first) };
+                let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&text) else { return lost(answered, got_first) };
                 let kind = value.get("type").and_then(|v| v.as_str()).unwrap_or("").to_owned();
                 if kind == "ping" {
                     let at = value.get("at").and_then(|v| v.as_str()).unwrap_or("");
-                    if !write(&mut socket, serde_json::json!({"type":"pong", "at":at}).to_string()).await { return lost(answered); }
+                    if !write(&mut socket, serde_json::json!({"type":"pong", "at":at}).to_string()).await { return lost(answered, got_first); }
                     if got_first { deadline.as_mut().reset(tokio::time::Instant::now() + Duration::from_secs(75)); }
                     continue;
                 }
                 if kind == "thread_child_machines" {
                     // Peer-only answer to our child_machines ask: never forwarded to the UI.
-                    if !asked_children || value.get("subId").and_then(|v| v.as_str()) != want.sub || value.get("threadId").and_then(|v| v.as_str()) != Some(want.thread) { return lost(answered); }
+                    if !asked_children || value.get("subId").and_then(|v| v.as_str()) != want.sub || value.get("threadId").and_then(|v| v.as_str()) != Some(want.thread) { return lost(answered, got_first); }
                     if let Some(view) = view {
                         for (machine, at) in child_machines_answer(&value) {
                             view.launched_on(&machine, &at);
@@ -295,7 +414,7 @@ async fn relay(
                     matches!(kind.as_str(), "thread_reset" | "thread_event" | "thread_event_batch" | "thread_caught_up" | "thread_usage" | "text_append" | "item_started" | "agent_cursor")
                         && value.get("subId").and_then(|v| v.as_str()) == want.sub && value.get("threadId").and_then(|v| v.as_str()) == Some(want.thread)
                 };
-                if !valid { return lost(answered); }
+                if !valid { return lost(answered, got_first); }
                 answered = true;
                 // C5-28: payload_too_large leaves the subscription open (the one line is skipped), so it never ends the view.
                 let terminal_error = kind == "error" && value.get("code").and_then(|v| v.as_str()) != Some("payload_too_large");
@@ -306,6 +425,7 @@ async fn relay(
                         view.launched_on(&machine, &at);
                     }
                 }
+                resume.note(&kind, &value);
                 got_first |= kind == "thread_caught_up";
                 deadline.as_mut().reset(tokio::time::Instant::now() + Duration::from_secs(if got_first { 75 } else { 10 }));
                 // Backpressure the peer rather than dropping a replay or live frame silently.
@@ -316,7 +436,7 @@ async fn relay(
                 if kind == "thread_caught_up" && ask_children && !asked_children {
                     asked_children = true;
                     let ask = serde_json::json!({"type": "child_machines", "subId": want.sub, "threadId": want.thread, "devices": devices});
-                    if !write(&mut socket, ask.to_string()).await { return lost(answered); }
+                    if !write(&mut socket, ask.to_string()).await { return lost(answered, got_first); }
                 }
             }
         }
@@ -325,8 +445,56 @@ async fn relay(
 
 #[cfg(test)]
 mod tests {
-    use super::launched_machines;
+    use super::{Resume, launched_machines};
+    use goat2_contracts::ClientFrame;
     use serde_json::json;
+
+    fn subscribe(after: serde_json::Value) -> ClientFrame {
+        serde_json::from_value(
+            json!({"type": "subscribe_thread", "subId": "s", "threadId": "t", "after": after}),
+        )
+        .unwrap()
+    }
+
+    fn after(resume: &Resume, original: &ClientFrame) -> serde_json::Value {
+        serde_json::to_value(resume.frame(original)).unwrap()["after"].clone()
+    }
+
+    #[test]
+    fn a_lost_subscription_resumes_after_the_last_line_relayed_in_the_owner_s_epoch() {
+        // A fresh view: no cursor until the owner caught up; replay lines before that name no epoch.
+        let fresh = subscribe(json!(null));
+        let mut resume = Resume::new(&fresh);
+        resume.note("thread_event", &json!({"line": {"seq": 4}}));
+        assert_eq!(after(&resume, &fresh), json!(null));
+        resume.note(
+            "thread_caught_up",
+            &json!({"cursor": {"epoch": "e1", "seq": 4}}),
+        );
+        resume.note("thread_event", &json!({"line": {"seq": 5}}));
+        resume.note(
+            "thread_event_batch",
+            &json!({"lines": [{"seq": 7}, {"seq": 6}]}),
+        );
+        // Frames that carry no line leave it where it is.
+        resume.note("text_append", &json!({"offset": 0, "text": "x"}));
+        assert_eq!(after(&resume, &fresh), json!({"epoch": "e1", "seq": 7}));
+        // A reset starts over without a cursor; the next catch-up names the new epoch.
+        resume.note("thread_reset", &json!({}));
+        assert_eq!(after(&resume, &fresh), json!(null));
+        resume.note(
+            "thread_caught_up",
+            &json!({"cursor": {"epoch": "e2", "seq": 2}}),
+        );
+        assert_eq!(after(&resume, &fresh), json!({"epoch": "e2", "seq": 2}));
+
+        // A view that subscribed with a cursor keeps it and moves on from it.
+        let kept = subscribe(json!({"epoch": "e1", "seq": 10}));
+        let mut resume = Resume::new(&kept);
+        assert_eq!(after(&resume, &kept), json!({"epoch": "e1", "seq": 10}));
+        resume.note("thread_event", &json!({"line": {"seq": 11}}));
+        assert_eq!(after(&resume, &kept), json!({"epoch": "e1", "seq": 11}));
+    }
 
     fn created(machine: serde_json::Value) -> serde_json::Value {
         json!({"type": "item.completed", "at": "2026-12-05T01:00:00Z", "item": {"type": "thread_created", "targetThreadId": "t", "targetMachine": machine}})

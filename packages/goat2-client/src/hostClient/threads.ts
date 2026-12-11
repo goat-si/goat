@@ -5,6 +5,7 @@ import { dropToolOutput, emptyThread } from "../hostStore.ts";
 import type { CommandBody } from "../wire.ts";
 import type { AgentCursorSnapshot, AttachmentUploadRequest, DiffFileContents, DiffList, DiffPatch, MachineRef, ThreadId } from "@goat2/contracts-rs";
 import { selectPrimaryDesktopAgentCursor } from "../agentCursor.ts";
+import { isRecoverableThreadViewError } from "../remoteThreadRecovery.ts";
 import { type AttachmentUploadUrlAnswer, type BrowserOwnerEvent } from "../threadCommands.ts";
 import { type AgentCursorFrameEvent, newId, CLOSED_THREADS_KEPT } from "../clientSharedTypes.ts";
 import { HostClientCommands } from "./commands.ts";
@@ -31,9 +32,11 @@ export abstract class HostClientThreads extends HostClientCommands {
     }
     return () => {
       if (!releaseThreadWatch(this.watched, threadId)) return;
+      this.remoteThreadRecovery.forget(threadId);
       this.clearBrowserOwners(threadId);
       this.clearThreadAgentCursorsInternal(threadId);
       const t = this.snapshot.state.threads[threadId];
+      if (t?.subId) this.resumedSubs.delete(t.subId);
       if (t?.subId && this.snapshot.connection === "open") this.send({ type: "unsubscribe", subId: t.subId });
       if (!t) return;
       // Closed threads keep their lines (reopening is instant) for the CLOSED_THREADS_KEPT most recently closed only.
@@ -50,10 +53,31 @@ export abstract class HostClientThreads extends HostClientCommands {
   retryThreadView(threadId: string): void {
     const view = this.snapshot.state.threads[threadId];
     if (!view?.subId || this.snapshot.connection !== "open") return;
+    // An unreachable machine's view resumes from its cursor with its lines kept, and its backoff starts over.
+    if (isRecoverableThreadViewError(view.subscriptionErrorCode)) {
+      this.remoteThreadRecovery.forget(threadId);
+      this.resumeRemoteThreadView(threadId);
+      return;
+    }
     this.clearBrowserOwners(threadId);
     this.send({ type: "unsubscribe", subId: view.subId });
     const fresh = { ...emptyThread(threadId, `thread-${++this.subCounter}`), resetCount: view.resetCount + 1 };
     const next = this.subscribeThreadView(fresh);
+    this.setState({ ...this.snapshot.state, threads: { ...this.snapshot.state.threads, [threadId]: next } });
+  }
+
+  /** A watched view whose machine could not be reached subscribes again from its cursor: its lines stay on screen and
+   * the error stays until the host catches it up (remoteThreadRecovery.ts). */
+  protected resumeRemoteThreadView(threadId: string): void {
+    const view = this.snapshot.state.threads[threadId];
+    if (!view?.subId || !this.watched.has(threadId) || this.snapshot.connection !== "open" || !isRecoverableThreadViewError(view.subscriptionErrorCode)) {
+      this.remoteThreadRecovery.forget(threadId);
+      return;
+    }
+    this.clearBrowserOwners(threadId);
+    this.resumedSubs.delete(view.subId);
+    this.send({ type: "unsubscribe", subId: view.subId });
+    const next = this.subscribeThreadView({ ...view, subId: `thread-${++this.subCounter}`, caughtUp: false, pageReqId: null }, { keep: true });
     this.setState({ ...this.snapshot.state, threads: { ...this.snapshot.state.threads, [threadId]: next } });
   }
 

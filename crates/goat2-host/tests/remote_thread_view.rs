@@ -188,6 +188,18 @@ struct LoopbackDialer {
     decoy_next: std::sync::atomic::AtomicBool,
     decoy_got_frame: Arc<std::sync::atomic::AtomicBool>,
     decoy_done: Arc<tokio::sync::Notify>,
+    /// The streams dialed so far, each through a link that cut() breaks (a Pen path drop: both ends see the
+    /// stream end while the machine itself stays up).
+    links: Mutex<Vec<tokio::task::AbortHandle>>,
+}
+
+impl LoopbackDialer {
+    /// Drops every stream dialed so far, as a Pen relay or network path change does.
+    fn cut(&self) {
+        for link in self.links.lock().unwrap().drain(..) {
+            link.abort();
+        }
+    }
 }
 
 fn decoy_owner(
@@ -252,7 +264,13 @@ impl PeerDialer for LoopbackDialer {
                 expect_device: self.expected_device.lock().unwrap().clone(),
             });
         }
-        let (client, server) = tokio::io::duplex(1 << 16);
+        let (client, near) = tokio::io::duplex(1 << 16);
+        let (mut far, server) = tokio::io::duplex(1 << 16);
+        let mut near = near;
+        let link = tokio::spawn(async move {
+            let _ = tokio::io::copy_bidirectional(&mut near, &mut far).await;
+        });
+        self.links.lock().unwrap().push(link.abort_handle());
         self.streams
             .send((
                 peer_io(Vec::new(), server),
@@ -395,6 +413,7 @@ impl Mesh {
             decoy_next: std::sync::atomic::AtomicBool::new(false),
             decoy_got_frame: Arc::default(),
             decoy_done: Arc::default(),
+            links: Mutex::default(),
         });
         a.host.set_peer_dialer(dialer.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -869,6 +888,112 @@ async fn a_warm_stream_that_died_falls_back_to_a_fresh_one() {
     mesh.close().await;
 }
 
+/// The line seqs a relayed thread frame carries.
+fn line_seqs(frame: &Value) -> Vec<u64> {
+    match frame["type"].as_str() {
+        Some("thread_event") => frame["line"]["seq"].as_u64().into_iter().collect(),
+        Some("thread_event_batch") => frame["lines"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|line| line["seq"].as_u64())
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Owner bug 2026-12-11: a remote thread left open for a long time went blank with "<machine> is offline or
+/// unreachable" while that machine was online, because one dropped Pen stream ended the view for good. The
+/// person's host now dials the machine again and resumes after the last line it relayed: no error, no line twice.
+#[tokio::test]
+async fn a_dropped_stream_of_an_open_remote_thread_resumes_on_a_fresh_one() {
+    use std::sync::atomic::Ordering;
+    let mesh = Mesh::new().await;
+    let id = start_thread(&mesh.b.host).await;
+    let mut ws = mesh.connect().await;
+    send(&mut ws, json!({"type":"subscribe_thread","subId":"s","threadId":id,"machine":remote(),"after":null})).await;
+    let mut seen = BTreeSet::new();
+    loop {
+        let frame = receive(&mut ws).await;
+        if frame["subId"] != "s" {
+            continue;
+        }
+        assert_ne!(frame["type"], "error", "{frame}");
+        seen.extend(line_seqs(&frame));
+        if frame["type"] == "thread_caught_up" {
+            break;
+        }
+    }
+    rename(&mesh.b.host, &id, "Before the drop", "rename-1").await;
+    loop {
+        let frame = receive(&mut ws).await;
+        if frame["subId"] == "s" && frame["type"] == "thread_event" {
+            seen.extend(line_seqs(&frame));
+            break;
+        }
+    }
+    let newest = *seen.last().expect("lines before the drop");
+    let dials = mesh.dialer.dials.load(Ordering::SeqCst);
+
+    mesh.dialer.cut();
+    rename(&mesh.b.host, &id, "After the drop", "rename-2").await;
+    loop {
+        let frame = receive(&mut ws).await;
+        if frame["subId"] != "s" {
+            continue;
+        }
+        assert_ne!(
+            frame["type"], "error",
+            "a dropped stream of a reachable machine ended the view: {frame}"
+        );
+        for seq in line_seqs(&frame) {
+            assert!(seen.insert(seq), "line {seq} relayed twice: {frame}");
+        }
+        if seen.last().is_some_and(|last| *last > newest) {
+            break;
+        }
+    }
+    assert!(
+        mesh.dialer.dials.load(Ordering::SeqCst) > dials,
+        "the view resumed on a fresh stream"
+    );
+    drop(ws);
+    mesh.close().await;
+}
+
+/// The other side of the redial: a machine that stays away after its stream dropped is still reported offline
+/// (after the bounded redials), and the view opens again once it is back.
+#[tokio::test]
+async fn a_dropped_stream_of_a_machine_that_stays_away_reports_it_offline() {
+    use std::sync::atomic::Ordering;
+    let mesh = Mesh::new().await;
+    let id = start_thread(&mesh.b.host).await;
+    let mut ws = mesh.connect().await;
+    send(&mut ws, json!({"type":"subscribe_thread","subId":"s","threadId":id,"machine":remote(),"after":null})).await;
+    caught_up(&mut ws, "s").await;
+
+    mesh.dialer.online.store(false, Ordering::SeqCst);
+    mesh.dialer.cut();
+    let failed = loop {
+        let frame = receive(&mut ws).await;
+        if frame["subId"] == "s" {
+            break frame;
+        }
+    };
+    assert_eq!(failed["type"], "error", "{failed}");
+    assert_eq!(failed["code"], "remote_unreachable", "{failed}");
+    assert_eq!(
+        failed["message"], "stale display name is offline or unreachable",
+        "{failed}"
+    );
+
+    mesh.dialer.online.store(true, Ordering::SeqCst);
+    send(&mut ws, json!({"type":"subscribe_thread","subId":"s2","threadId":id,"machine":remote(),"after":null})).await;
+    caught_up(&mut ws, "s2").await;
+    drop(ws);
+    mesh.close().await;
+}
+
 /// A warm stream is handed out only while the device is still bound to the Pen node it was dialed on.
 #[tokio::test]
 async fn a_warm_stream_is_not_used_after_the_device_binding_changed() {
@@ -1017,6 +1142,7 @@ async fn remote_requires_binding_membership_and_matching_identity_and_reports_of
         decoy_next: std::sync::atomic::AtomicBool::new(false),
         decoy_got_frame: Arc::default(),
         decoy_done: Arc::default(),
+        links: Mutex::default(),
     }));
     send(
         &mut ws,
@@ -2893,6 +3019,7 @@ async fn remote_browser_live_view_takeover_and_input_releases_on_unsubscribe() {
         decoy_next: std::sync::atomic::AtomicBool::new(false),
         decoy_got_frame: Arc::default(),
         decoy_done: Arc::default(),
+        links: Mutex::default(),
     }));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("ws://{}/ws", listener.local_addr().unwrap());

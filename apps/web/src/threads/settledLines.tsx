@@ -19,11 +19,13 @@ export interface SettledLines {
  * appear, re-measure and jump while the list kept re-pinning to its end (owner P0, 2026-12-04). Until thread_caught_up
  * the timeline keeps the lines it had when the subscription began (lines kept from an earlier view, or none), then
  * shows the caught-up lines in one paint, so the list opens once at its end and later lines append there.
+ * A view whose subscription failed is not replaying: it shows every line it holds (an unreachable machine's error
+ * turns caughtUp off on the same subscription, and holding its opening lines blanked the thread, owner bug 2026-12-11).
  */
 export function useSettledLines(view: ThreadView | undefined): SettledLines {
   const [held, setHeld] = useState<{ threadId: string; subId: string | null; lines: readonly LogLine[] } | null>(null);
   if (!view) return { lines: NO_LINES, replaying: false };
-  if (view.caughtUp) return { lines: view.lines, replaying: false };
+  if (view.caughtUp || view.subscriptionError) return { lines: view.lines, replaying: false };
   if (held?.threadId === view.threadId && held.subId === view.subId) return { lines: held.lines, replaying: true };
   setHeld({ threadId: view.threadId, subId: view.subId, lines: view.lines });
   return { lines: view.lines, replaying: true };

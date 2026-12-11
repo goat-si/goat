@@ -13,6 +13,7 @@ import { unsupportedCommandResult } from "../unsupportedCommand.ts";
 import { NO_STORAGE_CLEANUP, THREAD_STREAM_FRAMES } from "../clientSharedTypes.ts";
 import { INITIAL_COMPUTER_USE_STATE } from "../computerUseState.ts";
 import { HostClientConnection } from "./connection.ts";
+import { threadKeyParts } from "../threadIdentity.ts";
 
 export abstract class HostClientFrames extends HostClientConnection {
   protected onFrame(frame: HostFrame) {
@@ -124,6 +125,29 @@ export abstract class HostClientFrames extends HostClientConnection {
         }
         return true;
       }
+    }
+  }
+
+  /** After a frame is applied: a remote view that failed for an unreachable machine arms its next attempt; one that caught
+   * up ends its schedule; a machine whose cards start over (linked again) retries its waiting views now. */
+  private followRemoteThreadRecovery(frame: HostFrame) {
+    if (frame.type === "error" && frame.subId !== undefined) {
+      for (const [threadId, view] of Object.entries(this.snapshot.state.threads)) {
+        if (view.subId !== frame.subId) continue;
+        // A refused subscription never catches up: its replay-rule check (resumedSubs) ends with it.
+        if (frame.code !== "payload_too_large") this.resumedSubs.delete(frame.subId);
+        const nodeId = this.snapshot.state.cards[threadId]?.machine?.nodeId ?? threadKeyParts(threadId)?.nodeId;
+        if (nodeId !== undefined && this.watched.has(threadId)) this.remoteThreadRecovery.failed(threadId, nodeId, frame.code);
+        return;
+      }
+      return;
+    }
+    if (frame.type === "thread_caught_up" && this.snapshot.state.threads[frame.threadId]?.subId === frame.subId) {
+      this.remoteThreadRecovery.forget(frame.threadId);
+      return;
+    }
+    if (frame.type === "cards_reset" && frame.machine && frame.subId === this.snapshot.state.cardsSubId) {
+      this.remoteThreadRecovery.machineBack(frame.machine.nodeId);
     }
   }
 
@@ -453,6 +477,7 @@ export abstract class HostClientFrames extends HostClientConnection {
       else this.setState(state);
     }
     for (const f of outgoing) this.send(f);
+    this.followRemoteThreadRecovery(frame);
     if (frame.type === "thread_event" && frame.line.type === "input.accepted") {
       this.outbox.onAccepted(new Set([(frame.line as Extract<LogLine, { type: "input.accepted" }>).clientRequestId]));
     }
