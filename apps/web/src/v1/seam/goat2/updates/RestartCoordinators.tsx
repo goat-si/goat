@@ -395,7 +395,10 @@ function UpdateRecoveryBannerContent({
           >
             {t("desktop.updates.quitAndReopen")}
           </Button>
-        ) : !isReadOnlyError && (desktop.summary.actionKind === "install" || desktop.summary.actionKind === "check") ? (
+        ) : !isReadOnlyError &&
+          (desktop.summary.actionKind === "install" ||
+            desktop.summary.actionKind === "download" ||
+            desktop.summary.actionKind === "check") ? (
           <Button
             type="button"
             size="xs"
@@ -404,6 +407,7 @@ function UpdateRecoveryBannerContent({
             onClick={() =>
               guardedClick(() => {
                 if (desktop.summary.actionKind === "install") void desktop.installUpdate();
+                else if (desktop.summary.actionKind === "download") void desktop.downloadUpdate();
                 else void desktop.checkForUpdate();
               })
             }

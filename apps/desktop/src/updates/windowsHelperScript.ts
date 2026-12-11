@@ -423,6 +423,14 @@ try {
           Write-Log ('could not restore backup after installer timeout: ' + $_.Exception.Message)
         }
       }
+    } elseif ((Test-Path -LiteralPath $mainExePath -PathType Leaf) -and -not (Test-Path -LiteralPath $oldDir)) {
+      # NSIS stalled before moving $installDir aside (e.g. during unpack into .update-new); existing install is intact.
+      $staleMarker = [IO.Path]::Combine($installDir, '.goat2-update-folder')
+      if (Test-Path -LiteralPath $staleMarker -PathType Leaf) {
+        Remove-Item -LiteralPath $staleMarker -Force -ErrorAction SilentlyContinue
+      }
+      $restored = $true
+      Write-Log "verified existing install at $installDir stayed intact after installer timeout"
     }
     if ($restored) {
       Write-Result -HelperExitCode 4 -Reason 'installer-timeout'

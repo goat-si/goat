@@ -274,8 +274,9 @@ export async function sweepStaleStaging(updatesDir: string, deps: LeftoverDeps, 
     const full = join(updatesDir, name);
     try {
       if (await stagingClaimed(full)) continue;
-      // A helper still waiting for its app to quit owns this folder, however old it is.
+      // A helper still waiting for its app to quit, or a live background-prepared handle, owns this folder.
       if (await helperStillWaiting(full)) continue;
+      if (await hasLivePreparedClaim(full)) continue;
       const info = await lstat(full);
       if (!info.isDirectory() || info.isSymbolicLink()) continue;
       // mtimeMs has sub-millisecond precision and can lie just past Date.now(): no age test when none is asked for.

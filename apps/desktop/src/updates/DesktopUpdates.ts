@@ -10,19 +10,10 @@ import { checkFailureMessage, classifyTypedUpdateError, describeUpdateErrorCause
 import { normalizeDesktopUpdateReleaseNotes, releaseNotesOfOfferedVersion } from "./releaseNotes.ts";
 import { isNightlyDesktopVersion, resolveDefaultDesktopUpdateChannel, type DesktopUpdateChannel } from "./updateChannels.ts";
 import {
-  buildBlockedInstallationDownloadPatch,
-  buildBundleSwapResetPatch,
-  buildDownloadReadyPatch,
-  buildDownloadStartPatch,
-  buildRestartSnapshot,
-  buildUnlinkedBundlePatch,
-  isDownloadBlockedNoticeId,
-  parseDownloadProgress,
-  parseUpdateInfo,
-  relocalizeUpdateMessage,
-  renderInstallationNotice,
-  resolveInstallationNoticeId,
-  type InstallationNoticeId,
+  buildBlockedInstallationDownloadPatch, buildBundleSwapResetPatch, buildDownloadReadyPatch,
+  buildDownloadStartPatch, buildRestartSnapshot, buildUnlinkedBundlePatch,
+  isDownloadBlockedNoticeId, isRetryableUpdateErrorStatus, parseDownloadProgress, parseUpdateInfo,
+  relocalizeUpdateMessage, renderInstallationNotice, resolveInstallationNoticeId, type InstallationNoticeId,
 } from "./desktopUpdatesHelpers.ts";
 import {
   available,
@@ -527,7 +518,8 @@ export class DesktopUpdates {
 
   async download(retryOf?: DesktopUpdateState): Promise<UpdateActionResult> {
     try { await this.ready; } catch { return this.result(false); }
-    if (!this.configured || this.disposed || this.action || this.state.status !== "available" || !this.state.availableVersion || (retryOf && this.state !== retryOf)) {
+    const retryableError = isRetryableUpdateErrorStatus(this.state.status) && this.state.canRetry;
+    if (!this.configured || this.disposed || this.action || (this.state.status !== "available" && !retryableError) || !this.state.availableVersion || (retryOf && this.state !== retryOf)) {
       return this.result(false);
     }
     const version = this.state.availableVersion;
@@ -537,8 +529,51 @@ export class DesktopUpdates {
       this.set({ ...this.state, ...buildBlockedInstallationDownloadPatch(this.installationNoticeId, msg, version) });
       return this.result(true, false);
     }
+    // Retry pre-staging directly when the verified artifact is already on disk instead of re-downloading.
+    if (retryableError && this.downloadedFile && typeof this.options.updater.prepareUpdate === "function" && (await this.options.storage.downloadedFileExists(this.downloadedFile))) {
+      this.action = "stage";
+      const pending = this.state.pendingUpdate ?? { version, channel: this.state.channel, downloadedAt: this.timestamp() };
+      const pendingRestartReason = this.deferredVersion ? "running-work" : this.state.installPolicy === "paused" ? "paused" : this.state.pendingRestartReason;
+      try { return await this.stageDownloaded(version, this.downloadedFile, pending, pendingRestartReason); }
+      finally {
+        this.action = null;
+        if (this.deferredVersion) { if (this.options.runningWork.count() === 0) void this.installWhenIdle(); }
+        else if (isReadyUpdateStatus(this.state.status) && this.state.installPolicy === "restart-when-idle") this.scheduleRestartWhenIdle();
+      }
+    }
     this.action = "download";
     return this.downloadReserved(version);
+  }
+
+  private async stageDownloaded(
+    version: string,
+    file: string,
+    pending: NonNullable<DesktopUpdateState["pendingUpdate"]>,
+    pendingRestartReason: DesktopUpdateState["pendingRestartReason"],
+  ): Promise<UpdateActionResult> {
+    const prepareUpdate = this.options.updater.prepareUpdate;
+    if (!prepareUpdate) return this.result(true, false);
+    this.action = "stage";
+    this.set({ ...this.state, ...buildDownloadReadyPatch({ status: "staging", version, preStaged: false, pending, pendingRestartReason }) });
+    try {
+      const prepared = await prepareUpdate(file, version, (phase: StagingSubPhase) => {
+        if (!this.disposed && this.state.status === "staging") this.set({ ...this.state, stagingPhase: phase });
+      });
+      if (this.disposed) return this.result(true, false);
+      this.set({ ...this.state, ...buildDownloadReadyPatch({ status: "ready", version, preStaged: prepared.preStaged, pending, pendingRestartReason }) });
+      return this.result(true, true);
+    } catch (stageError) {
+      const msg = this.failureMessage(stageError, () => installFailureMessage(stageError, describeUpdateErrorCause(stageError)));
+      const typed = classifyTypedUpdateError(stageError, "stage", msg, {
+        ...(this.options.updateLogPath ? { logPath: this.options.updateLogPath } : {}),
+        manualDownloadVersion: version,
+      });
+      this.set({
+        ...this.state, status: typed.status, stagingPhase: null, stagedVersion: null, preStaged: false,
+        message: msg, errorContext: "install", errorDetail: typed.detail, canRetry: typed.status !== "error_translocated_or_readonly",
+      });
+      return this.result(true, false);
+    }
   }
 
   private async downloadReserved(version: string, releaseAction = true): Promise<UpdateActionResult> {
@@ -552,48 +587,10 @@ export class DesktopUpdates {
       const pending = { version, channel: this.state.channel, downloadedAt: this.timestamp() };
       await this.options.storage.writePendingUpdate(pending);
       this.downloadedFile = attempt.file;
-
-      const pendingRestartReason = this.deferredVersion
-        ? "running-work"
-        : this.state.installPolicy === "paused"
-          ? "paused"
-          : this.state.pendingRestartReason;
-
-      // Phase 1: Automatic background pre-staging immediately after download verification.
+      const pendingRestartReason = this.deferredVersion ? "running-work" : this.state.installPolicy === "paused" ? "paused" : this.state.pendingRestartReason;
       if (typeof this.options.updater.prepareUpdate === "function") {
-        this.action = "stage";
-        this.set({ ...this.state, ...buildDownloadReadyPatch({ status: "staging", version, preStaged: false, pending, pendingRestartReason }) });
-        try {
-          const prepared = await this.options.updater.prepareUpdate(attempt.file, version, (phase: StagingSubPhase) => {
-            if (!this.disposed && this.state.status === "staging") {
-              this.set({ ...this.state, stagingPhase: phase });
-            }
-          });
-          if (this.disposed) return this.result(true, false);
-          this.set({ ...this.state, ...buildDownloadReadyPatch({ status: "ready", version, preStaged: prepared.preStaged, pending, pendingRestartReason }) });
-          return this.result(true, true);
-        } catch (stageError) {
-          const msg = this.failureMessage(stageError, () => installFailureMessage(stageError, describeUpdateErrorCause(stageError)));
-          const typed = classifyTypedUpdateError(stageError, "stage", msg, {
-            ...(this.options.updateLogPath ? { logPath: this.options.updateLogPath } : {}),
-            manualDownloadVersion: version,
-          });
-          this.set({
-            ...this.state,
-            status: typed.status,
-            stagingPhase: null,
-            stagedVersion: null,
-            preStaged: false,
-            message: msg,
-            errorContext: "install",
-            errorDetail: typed.detail,
-            canRetry: typed.status !== "error_translocated_or_readonly",
-          });
-          return this.result(true, false);
-        }
+        return await this.stageDownloaded(version, attempt.file, pending, pendingRestartReason);
       }
-
-      // Legacy updater port without prepareUpdate hook: remain compatible with "downloaded".
       this.set({ ...this.state, ...buildDownloadReadyPatch({ status: "downloaded", version, preStaged: false, pending, pendingRestartReason }) });
       return this.result(true, true);
     } catch (error) {
@@ -686,14 +683,9 @@ export class DesktopUpdates {
   }): Promise<UpdateActionResult> {
     try { await this.ready; } catch { return this.result(false); }
     const fromConfirm = force && this.state.status === "restarting_confirm_active";
-    const version = this.readyVersion();
-    if (
-      !this.configured ||
-      this.disposed ||
-      this.action ||
-      (!isReadyUpdateStatus(this.state.status) && !fromConfirm) ||
-      !version
-    ) {
+    const fromRetryableError = interactive && isRetryableUpdateErrorStatus(this.state.status) && this.state.canRetry;
+    const version = this.readyVersion() ?? (fromRetryableError ? this.state.availableVersion : null);
+    if (!this.configured || this.disposed || this.action || (!isReadyUpdateStatus(this.state.status) && !fromConfirm && !fromRetryableError) || !version) {
       return this.result(false);
     }
     if (!interactive && deferOrigin === "policy" && this.state.installPolicy !== "restart-when-idle") return this.result(false);
@@ -870,17 +862,18 @@ export class DesktopUpdates {
 
       // Terra P1 #3: Always refresh final running work & automatic presence right before committing swap.
       const finalWorkRaw = await this.refreshRunningWorkCount();
+      if (this.restartCancelled) return this.result(true, false);
       const finalWork = finalWorkRaw ?? Math.max(1, this.options.runningWork.count());
       if (!force && finalWork > approvedWorkCount) {
         const decision = await handleWorkIncrease(finalWorkRaw);
-        if (decision !== "proceed") return this.result(true, false);
+        if (decision !== "proceed" || this.restartCancelled) return this.result(true, false);
         approvedWorkCount = finalWork;
       }
 
-      if (this.disposed || (!interactive && deferOrigin === "policy" && this.state.installPolicy !== "restart-when-idle")) {
+      if (this.disposed || this.restartCancelled || (!interactive && deferOrigin === "policy" && this.state.installPolicy !== "restart-when-idle")) {
         this.clearRestartStallTimer();
-        this.set({ ...this.state, status: this.readyStatusName(), restart: null });
-        return this.result(true);
+        if (!this.restartCancelled) this.set({ ...this.state, status: this.readyStatusName(), restart: null });
+        return this.result(true, false);
       }
 
       if (await this.hasBundleSwap(this.downloadedFile)) {
@@ -890,21 +883,30 @@ export class DesktopUpdates {
         this.set({ ...this.state, ...buildBundleSwapResetPatch() });
         return this.result(true);
       }
+      if (this.restartCancelled) return this.result(true, false);
 
       if (this.state.restart) {
         this.set({ ...this.state, restart: { ...this.state.restart, stoppingStep: "closing_helpers" } });
       }
       await this.options.storage.writeInstallRecord(target, this.state.releaseNotes);
+      if (this.restartCancelled) {
+        await this.options.storage.removeInstallRecord().catch(() => undefined);
+        return this.result(true, false);
+      }
       this.clearLastInstallFailure();
 
       // Re-verify running work right after persisting the install record (before quitting)
       // so work starting during disk I/O cleanly removes the record and re-defers/confirms.
       const preQuitWorkRaw = await this.refreshRunningWorkCount();
+      if (this.restartCancelled) {
+        await this.options.storage.removeInstallRecord().catch(() => undefined);
+        return this.result(true, false);
+      }
       const preQuitWork = preQuitWorkRaw ?? Math.max(1, this.options.runningWork.count());
       if (!force && preQuitWork > approvedWorkCount) {
         await this.options.storage.removeInstallRecord();
         const decision = await handleWorkIncrease(preQuitWorkRaw);
-        if (decision !== "proceed") return this.result(true, false);
+        if (decision !== "proceed" || this.restartCancelled) return this.result(true, false);
         await this.options.storage.writeInstallRecord(target, this.state.releaseNotes);
       }
 
@@ -942,13 +944,8 @@ export class DesktopUpdates {
         manualDownloadVersion: version,
       });
       this.set({
-        ...this.state,
-        status: this.readyStatusName(),
-        restart: null,
-        message: msg,
-        errorContext: "install",
-        errorDetail: typed.detail,
-        canRetry: true,
+        ...this.state, status: "downloaded", stagedVersion: null, preStaged: false, restart: null,
+        message: msg, errorContext: "install", errorDetail: typed.detail, canRetry: true,
       });
       return this.result(true);
     } finally {

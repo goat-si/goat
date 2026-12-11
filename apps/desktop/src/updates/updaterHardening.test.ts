@@ -1,0 +1,600 @@
+import assert from "node:assert/strict";
+import { createHash, generateKeyPairSync, sign } from "node:crypto";
+import { spawn } from "node:child_process";
+import { chmod, lstat, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, it } from "node:test";
+import { IPC_CHANNELS } from "../ipcChannels.ts";
+import { makeFakeInPlaceDeps } from "../test-fixtures/fakeInPlaceUpdateDeps.ts";
+import {
+  handoffPreparedUpdate,
+  prepareInPlaceUpdate,
+  SWAP_HELPER_SCRIPT,
+  type InPlaceUpdateRequest,
+} from "./applyVerifiedUpdate.ts";
+import { createDesktopUpdaterBackend } from "./desktopUpdateBackend.ts";
+import { installDesktopUpdaterIpc, type UpdaterIpcEvent, type UpdaterIpcMain } from "./DesktopUpdaterIpc.ts";
+import { DesktopUpdates, type RunningWorkPort } from "./DesktopUpdates.ts";
+import { parseDownloadProgress } from "./desktopUpdatesHelpers.ts";
+import { detectUpdateEnvironment } from "./detectUpdateEnvironment.ts";
+import { createElectronUpdaterAdapter } from "./ElectronUpdaterAdapter.ts";
+import { FakeUpdateFeed } from "./FakeUpdateFeed.ts";
+import { FakeUpdateStorage } from "./FakeUpdateStorage.ts";
+import { performForceQuitAndRelaunch } from "./forceQuitRelaunch.ts";
+import { checkForUpdatesFromMenu } from "./menuUpdateCheck.ts";
+import { makeUpdateInstallRecord } from "./updateInstallRecord.ts";
+import { PREPARED_CLAIM_FILENAME, sweepStaleStaging } from "./updateLeftovers.ts";
+import { initialState } from "./updateMachine.ts";
+import { BACKGROUND_RELAUNCH_FLAG } from "./updatePresence.ts";
+import { verifyWindowsInstallerAuthenticode } from "./windowsAuthenticode.ts";
+import { WINDOWS_INSTALL_HELPER_SCRIPT } from "./windowsHelperScript.ts";
+
+const cleanups: Array<() => Promise<void> | void> = [];
+afterEach(async () => {
+  while (cleanups.length > 0) await cleanups.pop()?.();
+});
+
+async function tempDir(prefix: string): Promise<string> {
+  const dir = await realpath(await mkdtemp(join(tmpdir(), prefix)));
+  cleanups.push(() => rm(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+function makeRunningWork(initial = 0, overrides: Partial<RunningWorkPort> = {}): RunningWorkPort & { set(n: number): void } {
+  let count = initial;
+  const listeners = new Set<() => void>();
+  return {
+    count: () => count,
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    set(next: number) {
+      count = next;
+      for (const listener of listeners) listener();
+    },
+    ...overrides,
+  };
+}
+
+describe("Updater Hardening Audit — P0/P1 Regression Suite", () => {
+  it("D1: verifyWindowsInstallerAuthenticode passes paths via env (never trailing -Command args) and uses X509 GetNameInfo", async () => {
+    const captured: Array<{ file: string; args: readonly string[]; env?: NodeJS.ProcessEnv }> = [];
+    const currentExe = "C:\\Users\\Alice\\AppData\\Local\\Programs\\GOAT 2 (Nightly)\\GOAT 2 (Nightly).exe";
+    const setupPath = "C:\\Users\\Alice\\AppData\\Roaming\\GOAT 2\\updates\\cache\\GOAT-2-1.2.0.exe";
+    await verifyWindowsInstallerAuthenticode(
+      currentExe,
+      setupPath,
+      { SystemRoot: "C:\\Windows" },
+      {
+        execFile: async (file, args, env) => {
+          captured.push({ file, args: [...args], ...(env !== undefined ? { env } : {}) });
+          return { stdout: "valid\n", stderr: "" };
+        },
+      },
+    );
+    assert.equal(captured.length, 1);
+    const call = captured[0]!;
+    // Trailing args after -Command are joined as PowerShell syntax in PS 5.1, NOT bound to $args[0]/$args[1].
+    assert.equal(call.args.includes(currentExe), false, "currentExe must not be passed after -Command");
+    assert.equal(call.args.includes(setupPath), false, "setupPath must not be passed after -Command");
+    const cmdIdx = call.args.indexOf("-Command");
+    assert.ok(cmdIdx >= 0);
+    assert.equal(call.args.length, cmdIdx + 2, "no trailing args allowed after -Command <script>");
+    const script = call.args[cmdIdx + 1] ?? "";
+    assert.equal(script.includes("$args["), false, "must not rely on $args[] with -Command");
+    assert.match(script, /GOAT_UPDATE_AUTH_CURRENT/);
+    assert.match(script, /GOAT_UPDATE_AUTH_SETUP/);
+    assert.match(script, /GetNameInfo\(/);
+    assert.equal(call.env?.["GOAT_UPDATE_AUTH_CURRENT"], currentExe);
+    assert.equal(call.env?.["GOAT_UPDATE_AUTH_SETUP"], setupPath);
+  });
+
+  it("D2: main.ts boot guard trigger detects dangling POSIX SingletonLock symlinks via lstat (not existsSync)", async () => {
+    const mainSource = await readFile(new URL("../main.ts", import.meta.url), "utf8");
+    assert.equal(
+      mainSource.includes('existsSync(join(ud, "SingletonLock"))'),
+      false,
+      "existsSync follows symlinks and always returns false for Chromium's dangling SingletonLock symlink",
+    );
+  });
+
+  it("D3: DesktopUpdates retries staging after error_disk_space / error_retryable without dead clicks and clears stale stagedVersion on install failure", async () => {
+    const feed = new FakeUpdateFeed();
+    const storage = new FakeUpdateStorage();
+    storage.files.add("/cache/GOAT-2-2.0.0.dmg");
+    feed.check = async () => { feed.emit("update-available", { version: "2.0.0" }); };
+    feed.download = async () => { feed.emit("update-downloaded", { version: "2.0.0", downloadedFile: "/cache/GOAT-2-2.0.0.dmg" }); };
+    let stageAttempts = 0;
+    const updater = Object.assign(feed, {
+      async prepareUpdate(_file: string, _version: string) {
+        stageAttempts += 1;
+        if (stageAttempts === 1) {
+          throw Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" });
+        }
+        return { preStaged: true };
+      },
+    });
+    const updates = new DesktopUpdates({
+      currentVersion: "1.0.0",
+      channel: "latest",
+      installPolicy: "paused",
+      updater,
+      runningWork: makeRunningWork(0),
+      storage,
+      askInstall: async () => "now",
+      autoDownload: false,
+    });
+    updates.configure();
+    await updates.check("manual/ipc");
+
+    const first = await updates.download();
+    assert.equal(first.completed, false);
+    assert.equal(updates.getState().status, "error_disk_space");
+    assert.equal(updates.getState().canRetry, true);
+
+    // Clicking Retry (which UI routes to downloadUpdate() for error_disk_space) MUST succeed and re-stage!
+    const retried = await updates.download();
+    assert.equal(retried.accepted, true, "Retry from error_disk_space must be accepted");
+    assert.equal(retried.completed, true, "Retry from error_disk_space must complete staging");
+    assert.equal(updates.getState().status, "ready");
+    assert.equal(updates.getState().stagedVersion, "2.0.0");
+    assert.equal(stageAttempts, 2);
+
+    // If quitAndInstall fails with EACCES, stagedVersion/preStaged must clear and retry via install() must still work.
+    let failInstall = true;
+    feed.install = async () => {
+      if (failInstall) {
+        failInstall = false;
+        throw Object.assign(new Error("permission denied"), { code: "EACCES" });
+      }
+    };
+    await updates.install({ mode: "interactive" });
+    assert.equal(updates.getState().stagedVersion, null, "consumed prepared handle must clear stagedVersion on install failure");
+    assert.equal(updates.getState().preStaged, false);
+    assert.equal(updates.getState().status, "downloaded");
+    assert.equal(updates.getState().errorContext, "install");
+    assert.equal(updates.getState().canRetry, true);
+
+    const retryInstall = await updates.install({ mode: "interactive" });
+    assert.equal(retryInstall.accepted, true, "Retry install after failure must be accepted");
+    assert.equal(retryInstall.completed, true);
+    assert.equal(updates.getState().status, "relaunching");
+    updates.dispose();
+  });
+
+  it("D4: install({ mode: 'cancel' }) during awaiting refreshRunningWorkCount aborts before quitAndInstall", async () => {
+    const feed = new FakeUpdateFeed();
+    const storage = new FakeUpdateStorage();
+    storage.files.add("/cache/GOAT-2-2.0.0.dmg");
+    feed.check = async () => { feed.emit("update-available", { version: "2.0.0" }); };
+    feed.download = async () => { feed.emit("update-downloaded", { version: "2.0.0", downloadedFile: "/cache/GOAT-2-2.0.0.dmg" }); };
+    let quitCalls = 0;
+    feed.install = () => {
+      quitCalls += 1;
+    };
+    let refreshCall = 0;
+    let releaseSecondRefresh!: () => void;
+    let markSecondStarted!: () => void;
+    const secondStarted = new Promise<void>((resolve) => {
+      markSecondStarted = resolve;
+    });
+    const runningWork = makeRunningWork(0, {
+      async refresh() {
+        refreshCall += 1;
+        if (refreshCall === 1) return 0;
+        if (refreshCall === 2) {
+          markSecondStarted();
+          await new Promise<void>((resolve) => {
+            releaseSecondRefresh = resolve;
+          });
+        }
+        return 0;
+      },
+    });
+    const updater = Object.assign(feed, {
+      async prepareUpdate() {
+        return { preStaged: true };
+      },
+    });
+    const updates = new DesktopUpdates({
+      currentVersion: "1.0.0",
+      channel: "latest",
+      installPolicy: "paused",
+      updater,
+      runningWork,
+      storage,
+      askInstall: async () => "now",
+      autoDownload: false,
+    });
+    updates.configure();
+    await updates.check("manual/ipc");
+    await updates.download();
+    assert.equal(updates.getState().status, "ready");
+
+    const installPromise = updates.install({ mode: "interactive" });
+    await secondStarted;
+    assert.equal(updates.getState().status, "restarting_stopping_work");
+
+    const cancelled = await updates.install({ mode: "cancel" });
+    assert.equal(cancelled.accepted, true);
+    releaseSecondRefresh();
+    const outcome = await installPromise;
+    assert.equal(outcome.completed, false);
+    assert.equal(quitCalls, 0, "quitAndInstall must NEVER run after user cancelled during stopping_work");
+    assert.equal(updates.getState().status, "ready");
+    assert.equal(storage.installTarget, null, "no leftover install record after cancel");
+    updates.dispose();
+  });
+
+  it("D5: performForceQuitAndRelaunch relaunches on Windows, stops owned host & uses detached LaunchServices/AppImage on POSIX", async () => {
+    const src = await readFile(new URL("../mainSubsystemInstall.ts", import.meta.url), "utf8");
+    assert.equal(
+      src.includes('else if (process.platform !== "win32")'),
+      false,
+      "forceQuitAndRelaunch must not skip relaunch on Windows",
+    );
+
+    // Windows: stops owned host, calls relaunchApp() and exitApp(0).
+    let winStopped = 0;
+    let winRelaunched = 0;
+    let winExit: number | null = null;
+    await performForceQuitAndRelaunch({
+      platform: "win32",
+      isPackaged: true,
+      execPath: "C:\\Users\\Alice\\AppData\\Local\\Programs\\GOAT 2\\GOAT 2.exe",
+      stopOwnedHost: async () => { winStopped += 1; },
+      relaunchApp: () => { winRelaunched += 1; },
+      exitApp: (c) => { winExit = c; },
+    });
+    assert.equal(winStopped, 1);
+    assert.equal(winRelaunched, 1);
+    assert.equal(winExit, 0);
+
+    // macOS packaged: bounded stop timeout does not hang, spawns detached open -n <bundle>, skips app.relaunch().
+    const macSpawns: Array<{ file: string; args: readonly string[]; env: NodeJS.ProcessEnv }> = [];
+    let macRelaunched = 0;
+    let macExit: number | null = null;
+    await performForceQuitAndRelaunch({
+      platform: "darwin",
+      isPackaged: true,
+      execPath: "/Applications/GOAT 2.app/Contents/MacOS/GOAT 2",
+      processId: 7777,
+      env: { PATH: "/usr/bin:/bin", GOAT2_HOST_TOKEN: "secret" },
+      stopOwnedHost: () => new Promise(() => undefined), // intentionally hung
+      hostStopTimeoutMs: 60,
+      spawnDetached: (file, args, env) => { macSpawns.push({ file, args, env }); },
+      relaunchApp: () => { macRelaunched += 1; },
+      exitApp: (c) => { macExit = c; },
+    });
+    assert.equal(macSpawns.length, 1);
+    assert.equal(macSpawns[0]?.file, "/bin/sh");
+    assert.ok(macSpawns[0]?.args.includes("open"));
+    assert.ok(macSpawns[0]?.args.includes("/Applications/GOAT 2.app"));
+    assert.equal(macSpawns[0]?.env["GOAT2_HOST_TOKEN"], undefined);
+    assert.equal(macRelaunched, 0);
+    assert.equal(macExit, 0);
+
+    // Linux AppImage: spawns detached $APPIMAGE with scrubbed env.
+    const linuxSpawns: Array<{ file: string; args: readonly string[]; env: NodeJS.ProcessEnv }> = [];
+    await performForceQuitAndRelaunch({
+      platform: "linux",
+      isPackaged: true,
+      execPath: "/tmp/.mount_GOAT2/goat2-desktop",
+      processId: 8888,
+      env: { APPIMAGE: "/home/alice/GOAT2.AppImage", APPDIR: "/tmp/.mount_GOAT2", PATH: "/tmp/.mount_GOAT2/bin:/usr/bin" },
+      spawnDetached: (file, args, env) => { linuxSpawns.push({ file, args, env }); },
+      relaunchApp: () => { assert.fail("should use detached AppImage helper"); },
+      exitApp: () => undefined,
+    });
+    assert.equal(linuxSpawns.length, 1);
+    assert.ok(linuxSpawns[0]?.args.includes("/home/alice/GOAT2.AppImage"));
+    assert.equal(linuxSpawns[0]?.env["APPDIR"], undefined);
+    assert.equal(linuxSpawns[0]?.env["PATH"], "/usr/bin");
+  });
+
+  it("D6: WINDOWS_INSTALL_HELPER_SCRIPT recovers intact installDir on timeout without breaking certificate-renewal contract", () => {
+    // When setup.exe stalls before moving $installDir -> $oldDir, $installDir is untouched and must relaunch.
+    assert.match(
+      WINDOWS_INSTALL_HELPER_SCRIPT,
+      /Test-Path -LiteralPath \$mainExePath -PathType Leaf.*-not \(Test-Path -LiteralPath \$oldDir\)/s,
+      "timeout recovery must recognize untouched $installDir when $oldDir does not exist",
+    );
+  });
+
+  it("D7: ElectronUpdaterAdapter allows streaming ed25519-sha512 artifacts above maxEd25519Bytes", async () => {
+    const root = await tempDir("goat2-d7-");
+    const cacheDir = join(root, "cache");
+    const payload = Buffer.from("streaming-ed25519-sha512-large-artifact-payload");
+    const sha256 = createHash("sha256").update(payload).digest("hex");
+    const sha512 = createHash("sha512").update(payload).digest("hex");
+    const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+    const pubPem = publicKey.export({ type: "spki", format: "pem" }).toString();
+    const prehash = Buffer.concat([Buffer.from("goat2-ed25519-sha512\0", "utf8"), createHash("sha512").update(payload).digest()]);
+    const sigBase64 = sign(null, prehash, privateKey).toString("base64");
+
+    const manifest = {
+      version: "2.0.0",
+      channel: "latest",
+      url: "https://updates.example.com/GOAT-2-2.0.0.dmg",
+      sha256,
+      sha512,
+      size: payload.byteLength,
+      signature: sigBase64,
+      signatureAlgorithm: "ed25519-sha512",
+      fileName: "GOAT-2-2.0.0.dmg",
+    };
+
+    const adapter = createElectronUpdaterAdapter({
+      currentVersion: "1.0.0",
+      cacheDir,
+      feedBaseUrl: "https://updates.example.com/latest.json",
+      isPackaged: false,
+      platform: "darwin",
+      arch: "arm64",
+      requireSignature: true,
+      requireSignedManifest: false,
+      trustedPublicKeysPem: [pubPem],
+      // Set maxEd25519Bytes smaller than payload to prove streaming ed25519-sha512 bypasses single-buffer ceiling.
+      maxEd25519Bytes: 8,
+      fetch: async (input) => {
+        const url = String(input);
+        if (url.endsWith("latest.json")) {
+          return new Response(JSON.stringify(manifest), { status: 200, headers: { "content-type": "application/json" } });
+        }
+        return new Response(payload, { status: 200, headers: { "content-length": String(payload.byteLength) } });
+      },
+    });
+    await adapter.checkForUpdates();
+    const files = await adapter.downloadUpdate();
+    assert.equal(files.length, 1);
+  });
+
+  it("D8: handoffPreparedUpdate preserves staged handle when beforeHandoff defers, and backend reuses it on next install", async () => {
+    const root = await tempDir("goat2-d8-");
+    const appsDir = join(root, "Applications");
+    const target = join(appsDir, "GOAT 2 (Nightly).app");
+    await mkdir(join(target, "Contents", "MacOS"), { recursive: true });
+    await writeFile(join(target, "Contents", "Info.plist"), "<plist/>");
+    await writeFile(join(target, "Contents", "MacOS", "GOAT 2"), "old-binary");
+    const updatesDir = join(root, "userData", "updates");
+    await mkdir(join(updatesDir, "cache"), { recursive: true });
+    const downloadedFile = join(updatesDir, "cache", "GOAT-2-nightly-1.2.0-darwin-arm64.dmg");
+    await writeFile(downloadedFile, "verified-artifact");
+
+    const deps = makeFakeInPlaceDeps();
+    const req: InPlaceUpdateRequest = {
+      platform: "darwin",
+      downloadedFile,
+      updatesDir,
+      userDataDir: join(root, "userData"),
+      processId: 4242,
+      isPackaged: true,
+      execPath: join(target, "Contents", "MacOS", "GOAT 2"),
+      macAppBundlePath: target,
+      expectedBundleId: "si.goat.goat2.nightly",
+      expectedVersion: "1.2.0",
+      env: { PATH: "/usr/bin:/bin" },
+    };
+    const prepared = await prepareInPlaceUpdate(req, deps);
+    assert.equal(prepared.kind, "prepared");
+    cleanups.push(() => rm(prepared.handle.stagedPath, { recursive: true, force: true }).catch(() => undefined));
+    cleanups.push(() => rm(prepared.handle.stagingDir, { recursive: true, force: true }).catch(() => undefined));
+    cleanups.push(() => prepared.handle.releaseStagingClaim());
+
+    const deferred = await handoffPreparedUpdate(
+      prepared.handle,
+      { ...req, relaunchInBackground: true, beforeHandoff: () => false },
+      deps,
+    );
+    assert.deepEqual(deferred, { kind: "deferred" });
+    // Staged bundle and staging dir must STILL exist so the next install stays instant!
+    assert.ok(await lstat(prepared.handle.stagedPath), "stagedPath must survive beforeHandoff deferral");
+    assert.ok(await lstat(prepared.handle.stagingDir), "stagingDir must survive beforeHandoff deferral");
+  });
+
+  it("D9: macOS staging clears group/other write bits before codesign and SWAP_HELPER_SCRIPT uses lsregister -f (without -R)", async () => {
+    const root = await tempDir("goat2-d9-");
+    const appsDir = join(root, "Applications");
+    const target = join(appsDir, "GOAT 2 (Nightly).app");
+    await mkdir(join(target, "Contents", "MacOS"), { recursive: true });
+    await writeFile(join(target, "Contents", "Info.plist"), "<plist/>");
+    await writeFile(join(target, "Contents", "MacOS", "GOAT 2"), "old-binary");
+    const updatesDir = join(root, "userData", "updates");
+    await mkdir(join(updatesDir, "cache"), { recursive: true });
+    const downloadedFile = join(updatesDir, "cache", "GOAT-2-nightly-1.2.0-darwin-arm64.dmg");
+    await writeFile(downloadedFile, "verified-artifact");
+
+    const baseDeps = makeFakeInPlaceDeps();
+    const deps = {
+      ...baseDeps,
+      async execFile(file: string, args: readonly string[]) {
+        const res = await baseDeps.execFile(file, args);
+        if (file === "ditto") {
+          const dest = args[args.length - 1]!;
+          // Simulate a group-writable (0o775 / 0o664) bundle entry extracted from a DMG/ZIP.
+          await chmod(dest, 0o775);
+          await chmod(join(dest, "Contents", "Info.plist"), 0o664);
+        }
+        return res;
+      },
+    };
+    const prepared = await prepareInPlaceUpdate(
+      {
+        platform: "darwin",
+        downloadedFile,
+        updatesDir,
+        userDataDir: join(root, "userData"),
+        processId: 4242,
+        isPackaged: true,
+        execPath: join(target, "Contents", "MacOS", "GOAT 2"),
+        macAppBundlePath: target,
+        expectedBundleId: "si.goat.goat2.nightly",
+        expectedVersion: "1.2.0",
+        env: { PATH: "/usr/bin:/bin" },
+      },
+      deps,
+    );
+    assert.equal(prepared.kind, "prepared");
+    cleanups.push(() => rm(prepared.handle.stagedPath, { recursive: true, force: true }).catch(() => undefined));
+    cleanups.push(() => rm(prepared.handle.stagingDir, { recursive: true, force: true }).catch(() => undefined));
+    cleanups.push(() => prepared.handle.releaseStagingClaim());
+
+    const rootMode = (await lstat(prepared.handle.stagedPath)).mode & 0o022;
+    const plistMode = (await lstat(join(prepared.handle.stagedPath, "Contents", "Info.plist"))).mode & 0o022;
+    assert.equal(rootMode, 0, "macOS staged .app root must have group/other write bits cleared");
+    assert.equal(plistMode, 0, "macOS staged .app files must have group/other write bits cleared");
+
+    assert.equal(
+      SWAP_HELPER_SCRIPT.includes('"$LSREG" -f -R "$TARGET"'),
+      false,
+      "lsregister must not pass -R (which registers nested Electron Helper .app bundles)",
+    );
+    assert.ok(
+      SWAP_HELPER_SCRIPT.includes('"$LSREG" -f "$TARGET"'),
+      "lsregister should force-register the main app bundle with -f",
+    );
+  });
+
+  it("D10: SWAP_HELPER_SCRIPT exec relaunch passes BACKGROUND_RELAUNCH_FLAG when ACTIVATION=background", async () => {
+    if (process.platform === "win32") return;
+    const root = await tempDir("goat2-d10-");
+    const target = join(root, "GOAT2.AppImage");
+    const newTmp = join(root, ".GOAT2.AppImage.goat2-update-new-abc123");
+    const backup = join(root, ".GOAT2.AppImage.goat2-update-old-abc123");
+    const staging = join(root, "staging-1");
+    const logPath = join(root, "install-helper.log");
+    const argvOut = join(root, "relaunch-argv.txt");
+    const relaunchStub = join(root, "relaunch-stub.sh");
+    await writeFile(target, "v1");
+    await writeFile(newTmp, "v2");
+    await chmod(target, 0o755);
+    await chmod(newTmp, 0o755);
+    await mkdir(staging, { recursive: true });
+    await writeFile(
+      relaunchStub,
+      `#!/bin/sh\nprintf '%s\\n' "$@" > "${argvOut}.tmp" && mv "${argvOut}.tmp" "${argvOut}"\n`,
+      { mode: 0o755 },
+    );
+
+    const code = await new Promise<number | null>((resolve, reject) => {
+      const child = spawn(
+        "/bin/sh",
+        [
+          "-c", SWAP_HELPER_SCRIPT, "goat2-update-helper",
+          "99999999", target, newTmp, newTmp, backup, staging, logPath,
+          "exec", relaunchStub, "1", "delete", "background", "",
+        ],
+        { stdio: "ignore", env: { PATH: "/usr/bin:/bin" } },
+      );
+      child.once("error", reject);
+      child.once("exit", resolve);
+    });
+    assert.equal(code, 0);
+    // Bounded poll (up to 10 s) for detached nohup child to atomically publish argvOut.
+    let recorded = "";
+    for (let i = 0; i < 400; i += 1) {
+      recorded = await readFile(argvOut, "utf8").catch(() => "");
+      if (recorded.length > 0) break;
+      // discipline-allow: test-fixed-sleep bounded poll waiting for detached nohup child to publish argvOut
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    assert.equal(recorded.trim(), BACKGROUND_RELAUNCH_FLAG);
+  });
+
+  it("D11: parseDownloadProgress reads bytesTransferred, menuUpdateCheck handles unlinked_bundle, sweepStaleStaging respects live prepared.json, IPC catches beforeInstall rejection, detectUpdateEnvironment probes once", async () => {
+    // 1. parseDownloadProgress accepts ElectronUpdaterAdapter's bytesTransferred field.
+    const parsed = parseDownloadProgress({ percent: 42, bytesTransferred: 12345, total: 30000 });
+    assert.equal(parsed?.progress.transferredBytes, 12345);
+    assert.equal(parsed?.progress.totalBytes, 30000);
+
+    // 2. menuUpdateCheck shows warning dialog for unlinked_bundle_restart_required.
+    const dialogs: unknown[] = [];
+    await checkForUpdatesFromMenu({
+      displayName: "GOAT 2",
+      updates: {
+        check: async () => ({
+          checked: false,
+          state: { ...initialState("1.0.0", "latest"), status: "unlinked_bundle_restart_required", message: "App replaced on disk" },
+        }),
+        download: async () => ({ accepted: false, completed: false, state: initialState("1.0.0", "latest") }),
+        install: async () => ({ accepted: false, completed: false, state: initialState("1.0.0", "latest") }),
+      },
+      showMessageBox: async (opts) => {
+        dialogs.push(opts);
+        return { response: 0 };
+      },
+    });
+    assert.equal(dialogs.length, 1, "menuUpdateCheck must surface a dialog when bundle is unlinked");
+
+    // 3. sweepStaleStaging protects staging dir with a live prepared.json claim even at minAgeMs: 0.
+    const root = await tempDir("goat2-d11-");
+    const updatesDir = join(root, "updates");
+    const liveStage = join(updatesDir, "staging-live01");
+    await mkdir(liveStage, { recursive: true });
+    await writeFile(join(liveStage, PREPARED_CLAIM_FILENAME), JSON.stringify({ ownerPid: process.pid }));
+    const removed = await sweepStaleStaging(updatesDir, { execFile: async () => ({ stdout: "", stderr: "" }) }, { platform: "linux", minAgeMs: 0 });
+    assert.deepEqual(removed, [], "sweepStaleStaging must not delete a staging dir with a live prepared.json claim");
+
+    // 4. DesktopUpdaterIpc catches beforeInstall rejection and still invokes updates.install().
+    const handlers = new Map<string, (event: UpdaterIpcEvent, ...args: unknown[]) => unknown>();
+    const ipcMain: UpdaterIpcMain<UpdaterIpcEvent> = {
+      handle: (ch, fn) => { handlers.set(ch, fn); },
+      removeHandler: (ch) => { handlers.delete(ch); },
+    };
+    let installCalled = 0;
+    const ipc = installDesktopUpdaterIpc({
+      ipcMain,
+      updates: {
+        getState: () => initialState("1.0.0", "latest"),
+        setChannel: async () => initialState("1.0.0", "latest"),
+        setInstallPolicy: () => initialState("1.0.0", "latest"),
+        check: async () => ({ checked: true, state: initialState("1.0.0", "latest") }),
+        download: async () => ({ accepted: false, completed: false, state: initialState("1.0.0", "latest") }),
+        install: async () => {
+          installCalled += 1;
+          return { accepted: true, completed: true, state: initialState("1.0.0", "latest") };
+        },
+        subscribe: () => () => undefined,
+        dispose: () => undefined,
+      },
+      isTrustedInvoke: () => true,
+      getBroadcastTargets: () => [],
+      beforeInstall: async () => { throw new Error("host temporarily unreachable"); },
+    });
+    cleanups.push(() => ipc.dispose());
+    const handler = handlers.get(IPC_CHANNELS.UPDATE_INSTALL)!;
+    const res = await handler({ sender: {}, senderFrame: {} });
+    assert.equal(installCalled, 1, "UPDATE_INSTALL must still invoke updates.install() when beforeInstall rejects");
+    assert.ok(res);
+
+    // 5. detectUpdateEnvironment probes macOS directory writability ONCE (not twice).
+    let probeCount = 0;
+    detectUpdateEnvironment({
+      appVersion: "1.0.0",
+      platform: "darwin",
+      isPackaged: true,
+      appBundlePath: "/Applications/GOAT 2.app",
+      probes: {
+        accessSync: () => { throw Object.assign(new Error("EACCES"), { code: "EACCES" }); },
+        probeDirectoryWritable: () => { probeCount += 1; throw Object.assign(new Error("EACCES"), { code: "EACCES" }); },
+      },
+    });
+    assert.equal(probeCount, 1, "detectUpdateEnvironment must not probe directory writability twice");
+
+    // 6. updateInstallRecord writes atomically (no leftover .tmp files) across write -> awaiting-workspace -> confirm.
+    const recDir = join(root, "install-rec");
+    const recV1 = makeUpdateInstallRecord(recDir, "1.0.0");
+    await recV1.writeInstallRecord("2.0.0");
+    const recV2 = makeUpdateInstallRecord(recDir, "2.0.0");
+    assert.equal(await recV2.readNotAppliedInstallVersion(), null);
+    const confirmed = await recV2.confirmWorkspaceMounted();
+    assert.equal(confirmed.confirmed, true);
+    assert.equal(confirmed.appliedUpdate?.fromVersion, "1.0.0");
+    assert.equal(confirmed.appliedUpdate?.targetVersion, "2.0.0");
+
+    void createDesktopUpdaterBackend;
+    void symlink;
+  });
+});

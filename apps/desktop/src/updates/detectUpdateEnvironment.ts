@@ -144,17 +144,20 @@ export function detectDesktopUpdateInstallationReason(input: {
   });
 }
 
-export function detectDesktopUpdateInstallationNotice(input: {
-  readonly platform?: NodeJS.Platform;
-  readonly isPackaged?: boolean;
-  readonly execPath?: string;
-  readonly appBundlePath?: string | null;
-  readonly probes?: UpdateInstallationFsProbes;
-  readonly bundleId?: string;
-  readonly env?: Readonly<Record<string, string | undefined>>;
-  readonly windowsPaths?: WindowsInstallPathProbes;
-}): string | undefined {
-  const reason = detectDesktopUpdateInstallationReason(input);
+export function detectDesktopUpdateInstallationNotice(
+  input: {
+    readonly platform?: NodeJS.Platform;
+    readonly isPackaged?: boolean;
+    readonly execPath?: string;
+    readonly appBundlePath?: string | null;
+    readonly probes?: UpdateInstallationFsProbes;
+    readonly bundleId?: string;
+    readonly env?: Readonly<Record<string, string | undefined>>;
+    readonly windowsPaths?: WindowsInstallPathProbes;
+  },
+  resolvedReason?: import("./updateInstallation.ts").DesktopUpdateInstallationReason | null,
+): string | undefined {
+  const reason = resolvedReason !== undefined ? resolvedReason : detectDesktopUpdateInstallationReason(input);
   return reason === null ? undefined : getDesktopUpdateInstallationMessage(reason);
 }
 
@@ -307,8 +310,7 @@ export function detectUpdateEnvironment(
     ...(input.windowsPaths !== undefined ? { windowsPaths: input.windowsPaths } : {}),
   };
   const installationReason = detectDesktopUpdateInstallationReason(installationInput);
-  const installationNotice =
-    installationReason === null ? undefined : detectDesktopUpdateInstallationNotice(installationInput);
+  const installationNotice = detectDesktopUpdateInstallationNotice(installationInput, installationReason);
   const autoDownloadBlocked =
     installationReason === "translocated" ||
     installationReason === "read-only-volume" ||

@@ -11,7 +11,7 @@ import { openExternalUrlSafe } from "./shell/openExternal.ts";
 //
 // Window, menu, protocol, single-instance and recovery behaviour are lifted from GOAT v1
 // apps/desktop (docs/PROVENANCE.md, "apps/desktop" rows); host supervision is new (hostSupervisor.ts).
-import { accessSync, constants as fsConstants, existsSync, mkdirSync } from "node:fs";
+import { accessSync, constants as fsConstants, existsSync, lstatSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -914,12 +914,13 @@ const boot = () => {
   });
 };
 const ud = app.getPath("userData"), sl = join(ud, "updates/swap.lock"), go = (x: boolean) => (x ? app.exit(0) : boot());
+const hasEntry = (p: string): boolean => { try { lstatSync(p); return true; } catch { return false; } };
 // GOAT2_WARM_COMPILE_CACHE=1 (packaging hooks): fill the compile cache and exit; no window, tray or host.
 if (compileCache.warmRequested) void compileCache.warm(HERE, log).then((code) => app.exit(code));
-else if (existsSync(sl) || existsSync(join(ud, "SingletonLock"))) {
+else if (hasEntry(sl) || hasEntry(join(ud, "SingletonLock"))) {
   void import("./updates/swapBootGuardBoot.ts")
     .then((m) => go(m.guardBootDuringActiveSwapSync(ud, process.execPath, app.getVersion(), { log }).action === "exit"))
-    .catch(() => go(existsSync(sl)));
+    .catch(() => go(hasEntry(sl)));
 } else boot();
 
 app.on("window-all-closed", () => {
