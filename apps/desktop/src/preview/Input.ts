@@ -85,7 +85,7 @@ export const agentInputOptionsForCdp = (
     }
     return { kind: "key" };
   }
-  if (method === "Input.insertText") return { kind: "key" };
+  if (method === "Input.insertText" || method === "Input.imeSetComposition") return { kind: "key" };
   if (method === "Input.dispatchTouchEvent" || method === "Input.dispatchDragEvent") return { kind: "pointer" };
   return null;
 };

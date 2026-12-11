@@ -338,8 +338,10 @@ const B6_PAGE: &str = r#"<html><body style="margin:0">
 <p id="canvas-out" style="position:absolute;left:320px;top:120px">canvas:none</p>
 
 <div id="lit-host" style="position:absolute;left:320px;top:160px;width:260px;height:80px">
+  Bare Slotted Text
   <span>Slotted Light Text</span>
 </div>
+<div id="closed-btn-host" style="position:absolute;left:320px;top:250px;width:120px;height:36px"></div>
 
 <script>
 const rich = document.getElementById('rich');
@@ -376,9 +378,14 @@ board.addEventListener('click', (e) => {
 // Nested open shadow DOM with <slot> + fallback slot (Lit pattern)
 const host = document.getElementById('lit-host');
 const outer = host.attachShadow({ mode: 'open' });
-outer.innerHTML = '<div id="inner-host"><slot></slot></div><slot name="empty">Fallback Slot Text</slot>';
+outer.innerHTML = '<div id="inner-host"><slot></slot></div><slot name="empty">Fallback Slot Text</slot><slot hidden>Hidden Slot Text</slot>';
 const inner = outer.getElementById('inner-host').attachShadow({ mode: 'open' });
 inner.innerHTML = '<h3>Nested Shadow Heading</h3><slot></slot>';
+
+// Closed shadow non-editable button (verifies set_value refuses without clicking)
+const cHost = document.getElementById('closed-btn-host');
+const cRoot = cHost.attachShadow({ mode: 'closed' });
+cRoot.innerHTML = '<button id="cbtn" aria-label="Closed Only Btn" style="width:100px;height:32px">Closed Only Btn</button>';
 </script></body></html>"#;
 
 #[tokio::test]
@@ -401,9 +408,42 @@ async fn b6_rich_editor_file_chooser_canvas_dpr_and_lit_shadow_dom() {
     let read = page_text(&port, &tab).await;
     assert!(read.contains("Nested Shadow Heading"), "{read}");
     assert!(read.contains("Slotted Light Text"), "{read}");
+    assert!(read.contains("Bare Slotted Text"), "{read}");
     assert!(read.contains("Fallback Slot Text"), "{read}");
+    assert!(!read.contains("Hidden Slot Text"), "{read}");
 
-    // 2. ContentEditable rich editor: set_value replaces old text via real Enter/Tab + NFC Korean.
+    // Bare slotted text node has bounds and clicking it does not crash center_by_id.js or latch unknown_effect.
+    let slotted_text_el = els
+        .iter()
+        .find(|e| e["text"].as_str() == Some("Bare Slotted Text"))
+        .expect("bare slotted text element");
+    assert!(slotted_text_el.get("bounds").is_some(), "{slotted_text_el}");
+    let slotted_click = send(
+        &port,
+        json!({"op": "click", "tabRef": tab, "target": {"kind": "ref", "elementRef": {"backendNodeId": slotted_text_el["backendNodeId"]}}}),
+    )
+    .await;
+    assert!(
+        matches!(slotted_click, ScreenTabOutcome::Ok { .. }),
+        "{slotted_click:?}"
+    );
+
+    // Closed-shadow non-editable button refuses set_value with field_mismatch without mutating.
+    let closed_btn = els
+        .iter()
+        .find(|e| {
+            e["name"].as_str() == Some("Closed Only Btn")
+                || e["text"].as_str() == Some("Closed Only Btn")
+        })
+        .expect("closed shadow button");
+    let bad_closed_set = send(
+        &port,
+        json!({"op": "set_value", "tabRef": tab, "target": {"kind": "ref", "elementRef": {"backendNodeId": closed_btn["backendNodeId"]}}, "text": "nope"}),
+    )
+    .await;
+    assert_eq!(refusal(bad_closed_set), "field_mismatch");
+
+    // 2. ContentEditable rich editor: set_value clears "old" and replaces via real Enter/Tab + NFC Korean.
     let nfd_korean: String = "한글".nfd().collect();
     let rich_text = format!("alpha\n\t{nfd_korean}");
     let set_res = send(
@@ -418,8 +458,12 @@ async fn b6_rich_editor_file_chooser_canvas_dpr_and_lit_shadow_dom() {
     let after_rich = page_text(&port, &tab).await;
     assert!(after_rich.contains("keys:Enter,Tab"), "{after_rich}");
     assert!(after_rich.contains("한글"), "{after_rich}");
+    assert!(
+        !after_rich.contains("old"),
+        "expected old text cleared: {after_rich}"
+    );
 
-    // 3. Page.fileChooserOpened deterministic button upload + single-file multi refusal.
+    // 3. Page.fileChooserOpened deterministic button upload + post-click single-file mismatch settles as unknown/lost_channel.
     let tmp = tempfile::tempdir().unwrap();
     let f1 = tmp.path().join("report.txt");
     let f2 = tmp.path().join("extra.txt");
@@ -427,7 +471,7 @@ async fn b6_rich_editor_file_chooser_canvas_dpr_and_lit_shadow_dom() {
     std::fs::write(&f2, b"world").unwrap();
     let roots = vec![tmp.path().to_path_buf()];
 
-    let multi_refused = match port
+    let multi_after_click = match port
         .send(
             &thread(),
             request(json!({
@@ -444,7 +488,11 @@ async fn b6_rich_editor_file_chooser_canvas_dpr_and_lit_shadow_dom() {
         crate::screen::relay::TabSend::Answered(o) => o,
         other => panic!("not answered: {other:?}"),
     };
-    assert_eq!(refusal(multi_refused), "params_not_allowed");
+    assert!(
+        matches!(multi_after_click, ScreenTabOutcome::Unknown { .. }),
+        "post-click multi-file mismatch must settle unknown, got {multi_after_click:?}"
+    );
+    let _ = ok_parts(send(&port, json!({"op": "observe", "tabRef": tab})).await);
 
     let single_ok = match port
         .send(
@@ -511,18 +559,23 @@ async fn b6_rich_editor_file_chooser_canvas_dpr_and_lit_shadow_dom() {
     );
     assert!(page_text(&port, &tab).await.contains("multi:x,z"));
 
-    // 5. Screenshot returns DPR/scale metadata and screenshot-space click maps onto canvas.
+    // 5. Screenshot returns DPR/scale metadata (scale = pixelWidth / cssWidth) and screenshot-space click maps onto canvas.
     let (_, shot_val) = ok_parts(send(&port, json!({"op": "screenshot", "tabRef": tab})).await);
     let shot = shot_val.unwrap();
-    assert!(shot["pixelWidth"].as_u64().unwrap_or(0) > 0, "{shot}");
-    assert!(shot["cssWidth"].as_f64().unwrap_or(0.0) > 0.0, "{shot}");
+    let pw = shot["pixelWidth"].as_u64().unwrap_or(0);
+    let cw = shot["cssWidth"].as_f64().unwrap_or(0.0);
+    assert!(pw > 0 && cw > 0.0, "{shot}");
     assert!(shot["dpr"].as_f64().unwrap_or(0.0) > 0.0, "{shot}");
     assert!(
         shot["pageScaleFactor"].as_f64().unwrap_or(0.0) > 0.0,
         "{shot}"
     );
     let scale = shot["scale"].as_f64().unwrap_or(1.0);
-    // Canvas sits at CSS (320..520, 10..110); click CSS (420, 60) via screenshot coordinates.
+    assert!(
+        (scale - (pw as f64 / cw)).abs() < 0.01,
+        "scale={scale}, pw={pw}, cw={cw}"
+    );
+    // Canvas sits at CSS (320..520, 10..110); click CSS (420, 60) via screenshot pixels (420 * scale, 60 * scale).
     let click_canvas = send(
         &port,
         json!({
@@ -531,8 +584,8 @@ async fn b6_rich_editor_file_chooser_canvas_dpr_and_lit_shadow_dom() {
             "target": {
                 "kind": "point",
                 "point": {
-                    "x": (420.0 / scale).round() as i32,
-                    "y": (60.0 / scale).round() as i32,
+                    "x": (420.0 * scale).round() as i32,
+                    "y": (60.0 * scale).round() as i32,
                     "coordinateSpace": "screenshot"
                 }
             }

@@ -987,6 +987,69 @@ pub(crate) fn parse_closed_shadow_snapshot(
     })
 }
 
+/// Metadata inspected via Raw CDP `DOM.describeNode` before mutating a closed-shadow node.
+#[derive(Debug, Clone)]
+pub(crate) struct ClosedNodeMeta {
+    pub(crate) tag_name: String,
+    pub(crate) input_type: String,
+    pub(crate) disabled: bool,
+    pub(crate) readonly: bool,
+    pub(crate) multiple: bool,
+    pub(crate) contenteditable: bool,
+}
+
+/// Inspects a closed-shadow node via `DOM.describeNode` without running page scripts.
+pub(crate) async fn describe_closed_shadow_node(
+    handle: &TabHandle,
+    raw_backend_node_id: u64,
+) -> Result<ClosedNodeMeta, OpError> {
+    let described = handle
+        .cdp(
+            "DOM.describeNode",
+            json!({"backendNodeId": raw_backend_node_id}),
+        )
+        .await?;
+    let node = described.get("node").ok_or(OpError::Failed)?;
+    let tag_name = node["nodeName"].as_str().unwrap_or("").to_ascii_uppercase();
+    let mut input_type = String::from("text");
+    let mut disabled = false;
+    let mut readonly = false;
+    let mut multiple = false;
+    let mut contenteditable = false;
+    if let Some(attrs) = node["attributes"].as_array() {
+        for pair in attrs.chunks_exact(2) {
+            let Some(k) = pair[0].as_str() else {
+                continue;
+            };
+            let v = pair[1].as_str().unwrap_or("");
+            if k.eq_ignore_ascii_case("type") {
+                input_type = v.to_ascii_lowercase();
+            } else if k.eq_ignore_ascii_case("disabled")
+                || (k.eq_ignore_ascii_case("aria-disabled") && v.eq_ignore_ascii_case("true"))
+            {
+                disabled = true;
+            } else if k.eq_ignore_ascii_case("readonly")
+                || (k.eq_ignore_ascii_case("aria-readonly") && v.eq_ignore_ascii_case("true"))
+            {
+                readonly = true;
+            } else if k.eq_ignore_ascii_case("multiple") {
+                multiple = true;
+            } else if k.eq_ignore_ascii_case("contenteditable") && !v.eq_ignore_ascii_case("false")
+            {
+                contenteditable = true;
+            }
+        }
+    }
+    Ok(ClosedNodeMeta {
+        tag_name,
+        input_type,
+        disabled,
+        readonly,
+        multiple,
+        contenteditable,
+    })
+}
+
 /// Resolves the CSS viewport center of a pierced closed-shadow node via Raw CDP.
 pub(crate) async fn closed_shadow_node_center(
     handle: &TabHandle,

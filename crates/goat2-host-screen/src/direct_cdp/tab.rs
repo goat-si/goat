@@ -52,6 +52,7 @@ pub(crate) struct PendingDialog {
 #[derive(Clone, Debug)]
 pub(crate) struct FileChooserEvent {
     pub(crate) session_id: Option<String>,
+    pub(crate) frame_id: String,
     pub(crate) backend_node_id: u64,
     pub(crate) mode: String,
 }

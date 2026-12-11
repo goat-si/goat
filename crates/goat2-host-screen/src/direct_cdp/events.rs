@@ -174,9 +174,11 @@ fn handle(browser: &Arc<Browser>, event: CdpEvent) {
                     .get("backendNodeId")
                     .and_then(Value::as_u64)
                     .unwrap_or(0);
+                let frame_id = str_at(params, "/frameId").unwrap_or("").to_owned();
                 let mode = str_at(params, "/mode").unwrap_or("selectSingle").to_owned();
                 let ev = FileChooserEvent {
                     session_id: session.map(str::to_owned),
+                    frame_id,
                     backend_node_id,
                     mode,
                 };

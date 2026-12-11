@@ -1,54 +1,64 @@
-// B6: Rich editor (ProseMirror / Monaco / CodeMirror / ContentEditable) text & IME/NFC dispatch.
-// Normalizes text to Unicode NFC and translates \n / \t into real CDP keyDown/keyUp events while
-// delivering ordinary and CJK/IME text runs via Input.insertText so editor transactions stay intact.
-import type { AutomationReceipt, CdpLease } from "../preview/automation/AutomationPort.ts";
+// B6: Rich editor (ProseMirror / Monaco / CodeMirror / ContentEditable) & IME / NFC input helpers.
+// Normalizes text to Unicode NFC and partitions control characters into real CDP key events only
+// when targeting rich editors (or Enter on textareas), avoiding Tab focus jumps or form submission
+// on standard <input>/<textarea> controls.
+import type { AutomationReceipt } from "../preview/automation/AutomationPort.ts";
 
-type RichTextRun =
+export type RichTextStep =
   | { readonly kind: "text"; readonly text: string }
   | { readonly kind: "key"; readonly key: "Enter" | "Tab" };
 
-/** Normalizes input text to Unicode NFC (preventing NFD Korean/accented jamo splits). */
+export interface RichTextSplitOptions {
+  readonly translateEnter?: boolean;
+  readonly translateTab?: boolean;
+}
+
+/** Normalizes input text to Unicode NFC so decomposed CJK/Hangul (NFD) never splits across input events. */
 export function normalizeInputText(raw: string): string {
   return raw.normalize("NFC");
 }
 
 /**
- * Splits normalized input text into alternating `Input.insertText` runs and real `Enter`/`Tab`
- * key runs so rich editors (ProseMirror, Monaco, CodeMirror, ContentEditable) handle newlines,
- * indentation, and CJK/NFC text without losing characters or breaking cursor state.
+ * Splits NFC-normalized text into contiguous text runs plus optional real `Enter`/`Tab` key steps.
+ * Converts `\r\n` and `\r` to `\n` before splitting.
  */
-export function splitRichTextRuns(raw: string): ReadonlyArray<RichTextRun> {
-  const normalized = normalizeInputText(raw).replace(/\r\n?/g, "\n");
-  if (normalized.length === 0) return [];
-  const runs: RichTextRun[] = [];
+export function splitRichTextRuns(raw: string, opts?: RichTextSplitOptions): ReadonlyArray<RichTextStep> {
+  const translateEnter = opts?.translateEnter === true;
+  const translateTab = opts?.translateTab === true;
+  const normalized = normalizeInputText(raw).replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+  if (!translateEnter && !translateTab) {
+    return normalized.length > 0 ? [{ kind: "text", text: normalized }] : [];
+  }
+  const steps: RichTextStep[] = [];
   let buf = "";
-  const flush = () => {
+  const flush = (): void => {
     if (buf.length > 0) {
-      runs.push({ kind: "text", text: buf });
+      steps.push({ kind: "text", text: buf });
       buf = "";
     }
   };
   for (let i = 0; i < normalized.length; i += 1) {
-    const ch = normalized[i];
-    if (ch === "\n") {
+    const ch = normalized.charAt(i);
+    if (ch === "\n" && translateEnter) {
       flush();
-      runs.push({ kind: "key", key: "Enter" });
-    } else if (ch === "\t") {
+      steps.push({ kind: "key", key: "Enter" });
+    } else if (ch === "\t" && translateTab) {
       flush();
-      runs.push({ kind: "key", key: "Tab" });
-    } else if (ch !== undefined) {
+      steps.push({ kind: "key", key: "Tab" });
+    } else {
       buf += ch;
     }
   }
   flush();
-  return runs;
+  return steps;
 }
 
 export async function dispatchRichTextSteps<TOutcome extends { readonly kind: string }>(input: {
-  readonly lease: CdpLease;
   readonly text: string;
   readonly primaryId: string;
   readonly stepId: (suffix: string) => string;
+  readonly translateEnter?: boolean;
+  readonly translateTab?: boolean;
   readonly sendStep: (
     method: string,
     params: Record<string, unknown>,
@@ -56,7 +66,10 @@ export async function dispatchRichTextSteps<TOutcome extends { readonly kind: st
   ) => Promise<{ readonly receipt: AutomationReceipt } | TOutcome>;
   readonly receiptToOutcome: (receipt: AutomationReceipt) => TOutcome;
 }): Promise<TOutcome> {
-  const runs = splitRichTextRuns(input.text);
+  const runs = splitRichTextRuns(input.text, {
+    ...(input.translateEnter !== undefined ? { translateEnter: input.translateEnter } : {}),
+    ...(input.translateTab !== undefined ? { translateTab: input.translateTab } : {}),
+  });
   if (runs.length === 0) {
     const empty = await input.sendStep("Input.insertText", { text: "" }, input.primaryId);
     return "kind" in empty ? empty : input.receiptToOutcome(empty.receipt);
@@ -102,7 +115,7 @@ export async function dispatchRichTextSteps<TOutcome extends { readonly kind: st
       const down = await input.sendStep(
         "Input.dispatchKeyEvent",
         {
-          type: "keyDown",
+          type: "rawKeyDown",
           key: "Tab",
           code: "Tab",
           windowsVirtualKeyCode: 9,
@@ -126,9 +139,7 @@ export async function dispatchRichTextSteps<TOutcome extends { readonly kind: st
       if ("kind" in up) return up;
     }
   }
-  if (!primaryReceipt) {
-    const fallback = await input.sendStep("Input.insertText", { text: "" }, input.primaryId);
-    return "kind" in fallback ? fallback : input.receiptToOutcome(fallback.receipt);
-  }
-  return input.receiptToOutcome(primaryReceipt);
+  if (primaryReceipt) return input.receiptToOutcome(primaryReceipt);
+  const fallback = await input.sendStep("Input.insertText", { text: "" }, input.primaryId);
+  return "kind" in fallback ? fallback : input.receiptToOutcome(fallback.receipt);
 }

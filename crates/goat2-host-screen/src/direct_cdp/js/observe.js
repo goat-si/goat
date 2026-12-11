@@ -349,6 +349,21 @@
         if (!fromSlot || inField) return;
         var slottedText = (node.nodeValue || "").replace(/\s+/g, " ").trim();
         if (!slottedText) return;
+        var textBounds = null;
+        if (typeof document.createRange === "function") {
+          try {
+            var tr = document.createRange();
+            tr.selectNodeContents(node);
+            var trect = tr.getBoundingClientRect();
+            if (trect.width < 1 && trect.height < 1) return;
+            textBounds = {
+              x: Math.round(trect.left + offsetX),
+              y: Math.round(trect.top + offsetY),
+              width: Math.round(trect.width),
+              height: Math.round(trect.height)
+            };
+          } catch (e) {}
+        }
         var textEntry = {
           frameId: currentFrameId,
           backendNodeId: getOrAssignId(node),
@@ -356,6 +371,7 @@
           role: "text",
           text: slottedText
         };
+        if (textBounds) textEntry.bounds = textBounds;
         if (!matchesQuery(textEntry)) return;
         if (elements.length >= maxElements) {
           omittedCap += 1;
@@ -380,6 +396,11 @@
         return;
       }
 
+      var style = window.getComputedStyle(current);
+      if (!isVisible(current, style)) {
+        return;
+      }
+
       if (tag === "SLOT" && typeof current.assignedNodes === "function") {
         var assigned = current.assignedNodes({ flatten: true });
         if (assigned && assigned.length > 0) {
@@ -392,11 +413,6 @@
         for (var si = 0; si < fallbackKids.length; si += 1) {
           walkComposed(fallbackKids[si], parentId, inField, depth + 1, true);
         }
-        return;
-      }
-
-      var style = window.getComputedStyle(current);
-      if (!isVisible(current, style)) {
         return;
       }
       if (tag === "IFRAME" && !skipInlineIframes) {
@@ -476,8 +492,9 @@
           } else {
             var name = (current.getAttribute("aria-label") || "").trim();
             if (!name && tag === "IMG") name = (current.getAttribute("alt") || "").trim();
-            if (!name && !hasShadow && (role === "button" || role === "link" || role === "heading")) {
-              name = (current.textContent || "").replace(/\s+/g, " ").trim();
+            if (!name && (role === "button" || role === "link" || role === "heading")) {
+              var shadowText = hasShadow && current.shadowRoot ? (current.shadowRoot.textContent || "") : "";
+              name = ((current.textContent || "") || shadowText).replace(/\s+/g, " ").trim();
             }
             if (name) entry.name = name;
             if (ownText && ownText !== name) entry.text = ownText;

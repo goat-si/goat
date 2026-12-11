@@ -304,7 +304,14 @@ export async function serveScreenshotOp(input: ExtraOpInput): Promise<ScreenTabO
   const pixelHeight = captured.height;
   const cssWidth = captured.cssWidth ?? pixelWidth;
   const cssHeight = captured.cssHeight ?? pixelHeight;
-  const scale = cssWidth > 0 ? Math.round((pixelWidth / cssWidth) * 1000) / 1000 : 1;
+  const effectiveCssWidth =
+    captured.visualViewport &&
+    captured.visualViewport.scale > 0 &&
+    captured.visualViewport.scale !== 1 &&
+    captured.visualViewport.width > 0
+      ? captured.visualViewport.width
+      : cssWidth;
+  const scale = effectiveCssWidth > 0 ? Math.round((pixelWidth / effectiveCssWidth) * 1000) / 1000 : 1;
   const dpr = captured.dpr ?? scale;
   const pageScaleFactor = captured.pageScaleFactor ?? 1;
   const value = {

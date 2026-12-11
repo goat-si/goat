@@ -513,6 +513,9 @@ export async function serveExtendedTabOp(input: {
       const hadDialogBefore = await hasPendingDialogBefore(port, tabRef);
       const before = hadDialogBefore ? null : await captureActionSnapshot(port, tabRef, verifyTargetOpts(verifyTarget, deadline, now));
       const steps = newSteps();
+      const inputKind = typeof port.classifyEditableInput === "function"
+        ? await port.classifyEditableInput(tabRef, verifyTarget?.backendNodeId, verifyTarget?.frameId !== undefined ? { frameId: verifyTarget.frameId } : undefined).then((r) => (isRefusal(r) ? "native_input" : r.kind)).catch(() => "native_input")
+        : "native_input";
       const outcome = await withLease(port, tabRef, async (lease) => {
         if (target) {
           const pt = await resolveTargetPoint(port, lease, tabRef, target, stepRequestId(id, "c0"), steps);
@@ -521,7 +524,9 @@ export async function serveExtendedTabOp(input: {
           if (clicked.kind !== "ok") return clicked;
         }
         return dispatchRichTextSteps({
-          lease, text, primaryId: id, stepId: (s) => stepRequestId(id, s),
+          text, primaryId: id, stepId: (s) => stepRequestId(id, s),
+          translateEnter: inputKind === "rich_editor" || inputKind === "native_textarea",
+          translateTab: inputKind === "rich_editor",
           sendStep: (m, p, reqId) => sendEffectStep(lease, m, p, reqId, steps), receiptToOutcome,
         });
       });
@@ -693,15 +698,14 @@ export async function serveExtendedTabOp(input: {
       const verifyTarget = editTarget ?? (await resolveVerifyNode(port, tabRef, target));
       const hadDialogBefore = await hasPendingDialogBefore(port, tabRef);
       const before = hadDialogBefore ? null : await captureActionSnapshot(port, tabRef, verifyTargetOpts(verifyTarget, deadline, now));
-      // B6: specialized HTML inputs (date/time/datetime-local/month/week/color/range) use owner-realm value setter.
+      let inputKind: "rich_editor" | "native_textarea" | "native_input" = "native_input";
       if (verifyTarget && typeof port.setSpecializedInputValue === "function") {
-        const spec = await port.setSpecializedInputValue(id, tabRef, verifyTarget.backendNodeId, text, {
-          ...(verifyTarget.frameId !== undefined ? { frameId: verifyTarget.frameId } : {}), deadlineAt: deadline,
-        });
-        if (isRefusal(spec)) return refused(spec.reason);
+        const spec = await port.setSpecializedInputValue(id, tabRef, verifyTarget.backendNodeId, text, { ...(verifyTarget.frameId !== undefined ? { frameId: verifyTarget.frameId } : {}), deadlineAt: deadline });
+        if ("kind" in spec) return receiptToOutcome(spec);
         if (spec.status === "ok" && spec.receipt) {
           return noteFieldWrite(port, tabRef, verifyTarget, text, await finalizeDialogGuardedInputOutcome({ port, tabRef, op: "set_value", outcome: receiptToOutcome(spec.receipt), hadDialogBefore, before, verifyOpts: verifyTargetOpts(verifyTarget, deadline, now) }));
         }
+        if (spec.inputKind) inputKind = spec.inputKind;
       }
       const steps = newSteps();
       const outcome = await withLease(port, tabRef, async (lease) => {
@@ -715,7 +719,9 @@ export async function serveExtendedTabOp(input: {
         if ("kind" in cleared) return cleared;
         if (text.length === 0) return receiptToOutcome(cleared.receipt);
         return dispatchRichTextSteps({
-          lease, text, primaryId: id, stepId: (s) => stepRequestId(id, s),
+          text, primaryId: id, stepId: (s) => stepRequestId(id, s),
+          translateEnter: inputKind === "rich_editor" || inputKind === "native_textarea",
+          translateTab: inputKind === "rich_editor",
           sendStep: (m, p, reqId) => sendEffectStep(lease, m, p, reqId, steps), receiptToOutcome,
         });
       });

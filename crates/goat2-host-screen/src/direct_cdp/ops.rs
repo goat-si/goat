@@ -495,6 +495,12 @@ async fn screenshot(handle: &TabHandle, request: &Map<String, Value>) -> Value {
     } else {
         1.0
     };
+    // Wire `scale` matches Desktop & host images.rs: pixelWidth / effectiveCssWidth (e.g. 2.0 on 2x Retina).
+    let wire_scale = if css_w > 0.0 && pixel_w > 0 {
+        f64::from(pixel_w) / css_w
+    } else {
+        1.0
+    };
     let offset_x = if zoomed { visual_ox } else { 0.0 };
     let offset_y = if zoomed { visual_oy } else { 0.0 };
     handle.with_tab(|t| {
@@ -513,7 +519,7 @@ async fn screenshot(handle: &TabHandle, request: &Map<String, Value>) -> Value {
     obj.insert("pixelHeight".into(), json!(pixel_h));
     obj.insert("cssWidth".into(), json!(round_metric(css_w)));
     obj.insert("cssHeight".into(), json!(round_metric(css_h)));
-    obj.insert("scale".into(), json!(round_metric(scale_x)));
+    obj.insert("scale".into(), json!(round_metric(wire_scale)));
     obj.insert("dpr".into(), json!(dpr));
     obj.insert("pageScaleFactor".into(), json!(round_metric(page_scale)));
     if let (Some(vw), Some(vh)) = (visual_w.filter(|&v| v > 0.0), visual_h.filter(|&v| v > 0.0)) {

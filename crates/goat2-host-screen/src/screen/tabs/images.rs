@@ -134,5 +134,17 @@ pub(super) fn store_screenshot_image(
     if let Some(ph) = pixel_height {
         meta["pixelHeight"] = json!(ph);
     }
+    for key in ["cssWidth", "cssHeight", "dpr", "pageScaleFactor"] {
+        if let Some(v) = value
+            .get(key)
+            .and_then(Value::as_f64)
+            .filter(|v| v.is_finite() && *v > 0.0)
+        {
+            meta[key] = json!(v);
+        }
+    }
+    if let Some(vp) = value.get("visualViewport").and_then(Value::as_object) {
+        meta["visualViewport"] = Value::Object(vp.clone());
+    }
     Ok(meta)
 }

@@ -148,7 +148,7 @@ function mapDomStatus(
   return refusal("unavailable", "The page action could not be completed; try again.");
 }
 
-export function createAutomationActions(ctx: ActionContext): Pick<AutomationPort, "capture" | "capturePng" | "captureLiveFrame" | "listTabs" | "selectTab" | "claimTab" | "keepTab" | "tabStatus" | "querySelector" | "selectOption" | "selectText" | "uploadFiles" | "setSpecializedInputValue" | "evaluate" | "fetchInTab" | "matchElementValue" | "actionProbe" | "waitInPage" | "primeWitness" | "probeDraggable" | "probeClickTarget" | "fillSecret" | "fillLogin" | "fillCard" | "reload"> & {
+export function createAutomationActions(ctx: ActionContext): Pick<AutomationPort, "capture" | "capturePng" | "captureLiveFrame" | "listTabs" | "selectTab" | "claimTab" | "keepTab" | "tabStatus" | "querySelector" | "selectOption" | "selectText" | "uploadFiles" | "classifyEditableInput" | "setSpecializedInputValue" | "evaluate" | "fetchInTab" | "matchElementValue" | "actionProbe" | "waitInPage" | "primeWitness" | "probeDraggable" | "probeClickTarget" | "fillSecret" | "fillLogin" | "fillCard" | "reload"> & {
   scrollAtPoint(ref: AgentTabRef, input: { readonly x: number; readonly y: number; readonly deltaX: number; readonly deltaY: number; readonly frameId?: string }): Promise<{ readonly scrolled: boolean } | AutomationRefusal>;
   scrollOffsetsAtPoint(ref: AgentTabRef, point: { readonly x: number; readonly y: number; readonly frameId?: string }): Promise<{ readonly left: number; readonly top: number } | AutomationRefusal>;
   settleFrame?(ref: AgentTabRef, frameId?: string): Promise<void>;
@@ -639,6 +639,10 @@ export function createAutomationActions(ctx: ActionContext): Pick<AutomationPort
       if (blocked) return ctx.ledger().settle(requestId, blocked);
       try {
         const status = await ctx.tabs.uploadFiles(ref.tabId, backendNodeId, files, options?.frameId, options?.deadlineAt);
+        if (status === "unknown_after_effect") {
+          ctx.collabGuards?.latchUnknownEffect(ref.tabId, requestId, "uploadFiles", ctx.now());
+          return ctx.ledger().settle(requestId, { kind: "unknown", requestId, ref, at: ctx.now(), reason: "lost_channel" });
+        }
         const mapped = mapDomStatus(status, ref.tabId);
         if (mapped) return ctx.ledger().settle(requestId, mapped);
         return ctx.ledger().settle(requestId, { kind: "dispatched", requestId, ref, at: ctx.now() });
@@ -648,29 +652,66 @@ export function createAutomationActions(ctx: ActionContext): Pick<AutomationPort
       }
     },
 
+    async classifyEditableInput(ref, backendNodeId, options) {
+      const checked = ctx.live(ref);
+      if ("kind" in checked) return checked;
+      if (!ctx.tabs.classifyEditableInput) return { kind: "native_input" as const };
+      try {
+        const res = await ctx.tabs.classifyEditableInput(ref.tabId, backendNodeId, options?.frameId);
+        if (res === "specialized" || res === "rich_editor" || res === "native_textarea" || res === "native_input") {
+          return { kind: res };
+        }
+        return mapDomStatus(res, ref.tabId) ?? { kind: "native_input" as const };
+      } catch {
+        return { kind: "native_input" as const };
+      }
+    },
+
     async setSpecializedInputValue(requestId, ref, backendNodeId, value, options) {
       const checked = ctx.live(ref);
       if ("kind" in checked) return checked;
       if (!Number.isSafeInteger(backendNodeId) || backendNodeId <= 0 || typeof value !== "string" || value.length > 65_536) {
         return refusal("params_not_allowed", "setSpecializedInputValue requires a valid backendNodeId and bounded text.");
       }
-      if (!ctx.tabs.setSpecializedInputValue) return { status: "not_specialized" as const };
+      if (!ctx.tabs.setSpecializedInputValue) return { status: "not_specialized" as const, inputKind: "native_input" as const };
       if (options?.deadlineAt !== undefined && deadlineClock() >= options.deadlineAt) {
         return refusal("expired", "The deadline passed before the browser acted.");
       }
+      // Read-only classification before reserving requestId so non-specialized controls leave requestId free for keyboard fallback.
+      if (ctx.tabs.classifyEditableInput) {
+        const probe = await ctx.tabs.classifyEditableInput(ref.tabId, backendNodeId, options?.frameId).catch(() => "unavailable" as const);
+        if (probe === "rich_editor" || probe === "native_textarea" || probe === "native_input") {
+          return { status: "not_specialized" as const, inputKind: probe };
+        }
+        if (probe !== "specialized") {
+          return mapDomStatus(probe, ref.tabId) ?? refusal("unavailable", "Unable to inspect target input.");
+        }
+      }
+      const reservation = ctx.ledger().reserve(requestId, `set_specialized|${ref.tabId}|${options?.frameId ?? ""}|${backendNodeId}`);
+      if (reservation.kind !== "new") return reservation.receipt;
+      if (relayDeadlinePassed(requestId, options?.deadlineAt)) {
+        return ctx.ledger().settle(requestId, refusal("expired", "The deadline passed before the browser acted."));
+      }
+      const rechecked = ctx.live(ref);
+      if ("kind" in rechecked) return ctx.ledger().settle(requestId, rechecked);
       const blocked = ctx.collabGuards?.checkMutationAllowed(ref.tabId);
-      if (blocked) return blocked;
+      if (blocked) return ctx.ledger().settle(requestId, blocked);
       try {
         const status = await ctx.tabs.setSpecializedInputValue(ref.tabId, backendNodeId, value, options?.frameId);
-        if (status === "not_specialized") return { status: "not_specialized" as const };
+        if (status === "unknown_after_effect") {
+          ctx.collabGuards?.latchUnknownEffect(ref.tabId, requestId, "setSpecializedInputValue", ctx.now());
+          return ctx.ledger().settle(requestId, { kind: "unknown", requestId, ref, at: ctx.now(), reason: "lost_channel" });
+        }
+        if (status === "not_specialized") {
+          return ctx.ledger().settle(requestId, refusal("field_mismatch", "Target changed before specialized value write."));
+        }
         const mapped = mapDomStatus(status, ref.tabId);
-        if (mapped) return mapped;
-        return {
-          status: "ok" as const,
-          receipt: { kind: "dispatched", requestId, ref, at: ctx.now() },
-        };
+        if (mapped) return ctx.ledger().settle(requestId, mapped);
+        const receipt = ctx.ledger().settle(requestId, { kind: "dispatched", requestId, ref, at: ctx.now() });
+        return { status: "ok" as const, receipt };
       } catch {
-        return refusal("unavailable", "Specialized input value update failed.");
+        ctx.collabGuards?.latchUnknownEffect(ref.tabId, requestId, "setSpecializedInputValue", ctx.now());
+        return ctx.ledger().settle(requestId, { kind: "unknown", requestId, ref, at: ctx.now(), reason: "lost_channel" });
       }
     },
 

@@ -403,8 +403,10 @@ export interface AutomationPort extends AutomationInspectPort, AutomationWitness
   fillLogin?(requestId: string, ref: AgentTabRef, target: { readonly origin: string; readonly backendNodeId?: number; readonly deadlineAt?: number }, credentials: { readonly username?: string; readonly password?: string }): Promise<FillDeliveryResult>;
   /** Host-only payment card form fill; returns only value-free delivery metadata. */
   fillCard?(requestId: string, ref: AgentTabRef, target: { readonly origin: string; readonly backendNodeId?: number; readonly deadlineAt?: number }, card: { readonly number?: string; readonly expMonth?: string; readonly expYear?: string; readonly cvc?: string; readonly name?: string }): Promise<FillDeliveryResult>;
-  /** Sets specialized non-text <input> values (date/time/color/range); returns not_specialized for text/rich editors. */
-  setSpecializedInputValue?(requestId: string, ref: AgentTabRef, backendNodeId: number, value: string, options?: { readonly frameId?: string; readonly deadlineAt?: number }): Promise<{ readonly status: "ok" | "not_specialized"; readonly receipt?: AutomationReceipt } | AutomationRefusal>;
+  /** Read-only editable target classification (specialized vs rich_editor vs native_textarea vs native_input). */
+  classifyEditableInput?(ref: AgentTabRef, backendNodeId?: number, options?: { readonly frameId?: string }): Promise<{ readonly kind: "specialized" | "rich_editor" | "native_textarea" | "native_input" } | AutomationRefusal>;
+  /** Sets specialized non-text <input> values (date/time/color/range); returns not_specialized + inputKind for text/rich editors. */
+  setSpecializedInputValue?(requestId: string, ref: AgentTabRef, backendNodeId: number, value: string, options?: { readonly frameId?: string; readonly deadlineAt?: number }): Promise<{ readonly status: "ok" | "not_specialized"; readonly inputKind?: "rich_editor" | "native_textarea" | "native_input"; readonly receipt?: AutomationReceipt } | AutomationReceipt>;
   /** Asks the person to take the tab (sign-in, a decision): a needs-you dock ask; the result arrives as state events. */
   requestHandoff(requestId: string, ref: AgentTabRef, ask: { readonly reason: string }): Promise<AutomationReceipt>;
   /** The receipt the ledger holds, else { kind: "unknown", reason: "not_in_ledger" } (never proof of nothing sent). */

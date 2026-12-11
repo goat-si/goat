@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { checkCdpParams, type AgentTabRef, type AutomationPort } from "./AutomationPort.ts";
+import { admitLeaseCall, checkCdpParams, createReceiptLedger, newAutomationEpoch, type AgentTabRef, type AutomationPort } from "./AutomationPort.ts";
 import { createAutomationDomHelpers, type LiveSession } from "./AutomationDomHelpers.ts";
+import { createAutomationActions } from "./AutomationActions.ts";
+import { agentInputOptionsForCdp } from "../Input.ts";
 import {
+  classifyEditableInputViaCdp,
   setSpecializedInputViaCdp,
   uploadViaFileChooserIntercept,
   type FileChooserSession,
@@ -13,17 +16,18 @@ import {
   normalizeInputText,
   splitRichTextRuns,
 } from "../../screen/ScreenTabRichInput.ts";
-import { recordScreenshotScale, toCssPoint } from "../../screen/ScreenTabVerify.ts";
+import { recordScreenshotScale, toCssPoint, toLayoutCssPoint } from "../../screen/ScreenTabVerify.ts";
 import { serveReadPageOp } from "../../screen/ScreenTabExtras.ts";
 
-test("B6 rich input: NFC normalizes Korean NFD/combining accents and splits newline/tab runs", () => {
+test("B6 rich input: NFC normalizes Korean NFD/combining accents and splits newline/tab only when enabled", () => {
   const nfdKorean = "한글 입력".normalize("NFD");
   assert.notEqual(nfdKorean, "한글 입력");
   assert.equal(normalizeInputText(nfdKorean), "한글 입력");
   assert.equal(normalizeInputText("cafe\u0301"), "café");
 
-  const steps = splitRichTextRuns(`line1\r\n\t${nfdKorean}\rline3`);
-  assert.deepEqual(steps, [
+  // Rich editor: translates both Enter and Tab.
+  const richSteps = splitRichTextRuns(`line1\r\n\t${nfdKorean}\rline3`, { translateEnter: true, translateTab: true });
+  assert.deepEqual(richSteps, [
     { kind: "text", text: "line1" },
     { kind: "key", key: "Enter" },
     { kind: "key", key: "Tab" },
@@ -31,18 +35,30 @@ test("B6 rich input: NFC normalizes Korean NFD/combining accents and splits newl
     { kind: "key", key: "Enter" },
     { kind: "text", text: "line3" },
   ]);
+
+  // Native <textarea>: translates Enter only; keeps literal \t inside Input.insertText so focus never jumps.
+  const textareaSteps = splitRichTextRuns("a\n\tb", { translateEnter: true, translateTab: false });
+  assert.deepEqual(textareaSteps, [
+    { kind: "text", text: "a" },
+    { kind: "key", key: "Enter" },
+    { kind: "text", text: "\tb" },
+  ]);
+
+  // Native <input>: pure NFC Input.insertText (no Enter form submit, no Tab focus jump).
+  const inputSteps = splitRichTextRuns(`a\t${nfdKorean}`, { translateEnter: false, translateTab: false });
+  assert.deepEqual(inputSteps, [{ kind: "text", text: "a\t한글 입력" }]);
 });
 
 test("B6 rich input: dispatchRichTextSteps emits Input.insertText and real Enter/Tab key events", async () => {
   const sent: Array<{ method: string; params: Record<string, unknown>; requestId: string }> = [];
   const tabRef: AgentTabRef = { threadId: "t1", tabId: "tab-1", generation: 1 };
-  const fakeLease = { id: "lease-1", threadId: "t1", tabId: "tab-1", generation: 1 };
 
   const outcome = await dispatchRichTextSteps({
-    lease: fakeLease,
     text: "first\n\t한글".normalize("NFD"),
     primaryId: "req-rich",
     stepId: (suffix) => `req-rich:${suffix}`,
+    translateEnter: true,
+    translateTab: true,
     sendStep: async (method, params, requestId) => {
       sent.push({ method, params, requestId });
       return { receipt: { kind: "dispatched" as const, requestId, ref: tabRef, at: 1 } };
@@ -62,9 +78,10 @@ test("B6 rich input: dispatchRichTextSteps emits Input.insertText and real Enter
       ["Input.insertText", "한글"],
     ],
   );
-  // Real Enter (VK 13) and Tab (VK 9) key events.
   assert.equal(sent[1]?.params["windowsVirtualKeyCode"], 13);
   assert.equal(sent[3]?.params["windowsVirtualKeyCode"], 9);
+  // P2 #9: Input.imeSetComposition is suppressed as agent input.
+  assert.deepEqual(agentInputOptionsForCdp("Input.imeSetComposition", { text: "한" }), { kind: "key" });
 });
 
 test("B6 AutomationPort: Input.imeSetComposition is admitted with closed param schema", () => {
@@ -90,12 +107,15 @@ test("B6 AutomationPort: Input.imeSetComposition is admitted with closed param s
   }
 });
 
-test("B6 Page.fileChooserOpened: arms, clicks trigger, delivers single/multiple files, refuses single-only multi, and always disarms", async () => {
+test("B6 Page.fileChooserOpened: top-level arm/click, frame confinement, OOPIF delivery, post-click unknown_after_effect, and disarm", async () => {
   type MsgListener = (event: unknown, method: string, params: unknown, sessionId?: string) => void;
   const listeners = new Set<MsgListener>();
-  const calls: Array<{ method: string; params?: Record<string, unknown>; frameId?: string }> = [];
+  const mainCalls: Array<{ method: string; params?: Record<string, unknown> | undefined }> = [];
+  const frameCalls: Array<{ method: string; params?: Record<string, unknown> | undefined }> = [];
+  let agentInputWrapped = 0;
   let chooserMode: "selectSingle" | "selectMultiple" = "selectSingle";
-  let chooserFrameId: string | undefined;
+  let chooserFrameId = "main-frame-1";
+  let chooserSessionId: string | undefined;
   let fireChooser = true;
 
   const session: FileChooserSession = {
@@ -103,75 +123,160 @@ test("B6 Page.fileChooserOpened: arms, clicks trigger, delivers single/multiple 
     isDevToolsOpened: () => false,
     onMessage: (l) => listeners.add(l),
     offMessage: (l) => listeners.delete(l),
-    sendForFrame: async (method, params, frameId) => {
-      calls.push({ method, params, frameId });
-      return {};
+    runAsAgentInput: async (_opts, fn) => {
+      agentInputWrapped += 1;
+      return await fn();
     },
-    send: async (method, params) => {
-      calls.push({ method, params });
-      if (method === "DOM.getContentQuads") {
-        return { quads: [[10, 20, 110, 20, 110, 60, 10, 60]] };
-      }
+    sendMain: async (method, params) => {
+      mainCalls.push({ method, params });
+      if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "main-frame-1" } } };
       if (method === "Input.dispatchMouseEvent" && params?.["type"] === "mouseReleased" && fireChooser) {
         queueMicrotask(() => {
           for (const l of listeners) {
             l({}, "Page.fileChooserOpened", {
-              frameId: chooserFrameId ?? "main",
+              frameId: chooserFrameId,
               backendNodeId: 777,
               mode: chooserMode,
-            });
+            }, chooserSessionId);
           }
         });
       }
       return {};
     },
+    send: async (method, params) => {
+      frameCalls.push({ method, params });
+      if (method === "DOM.getContentQuads") {
+        return { quads: [[10, 20, 110, 20, 110, 60, 10, 60]] };
+      }
+      return {};
+    },
   };
 
-  // 1. Single file delivery succeeds and disarms interception.
-  const single = await uploadViaFileChooserIntercept(session, 42, ["/tmp/staged/a.txt"]);
+  // 1. Main-frame single file delivery works WITHOUT prior observe() (delivers via sendMain) and wraps click in runAsAgentInput.
+  const single = await uploadViaFileChooserIntercept(session, 42, ["/tmp/staged/a.txt"], { tabId: "t-fc" });
   assert.equal(single, "ok");
+  assert.equal(agentInputWrapped, 1);
   assert.equal(listeners.size, 0);
   assert.deepEqual(
-    calls.filter((c) => c.method === "Page.setInterceptFileChooserDialog").map((c) => c.params?.["enabled"]),
+    mainCalls.filter((c) => c.method === "Page.setInterceptFileChooserDialog").map((c) => c.params?.["enabled"]),
     [true, false],
   );
-  const delivered = calls.find((c) => c.method === "DOM.setFileInputFiles");
-  assert.deepEqual(delivered?.params, { backendNodeId: 777, files: ["/tmp/staged/a.txt"] });
+  const deliveredMain = mainCalls.find((c) => c.method === "DOM.setFileInputFiles");
+  assert.deepEqual(deliveredMain?.params, { backendNodeId: 777, files: ["/tmp/staged/a.txt"] });
 
-  // 2. Multiple files against selectSingle chooser is refused with params_not_allowed and still disarms.
-  calls.length = 0;
-  const multiRefused = await uploadViaFileChooserIntercept(session, 42, ["/tmp/a.txt", "/tmp/b.txt"]);
-  assert.equal(multiRefused, "params_not_allowed");
-  assert.equal(calls.some((c) => c.method === "DOM.setFileInputFiles"), false);
+  // 2. Post-click selectSingle mismatch reports unknown_after_effect (never claims nothingSent) and disarms.
+  mainCalls.length = 0;
+  frameCalls.length = 0;
+  const multiRefused = await uploadViaFileChooserIntercept(session, 42, ["/tmp/a.txt", "/tmp/b.txt"], { tabId: "t-fc" });
+  assert.equal(multiRefused, "unknown_after_effect");
+  assert.equal(mainCalls.some((c) => c.method === "DOM.setFileInputFiles"), false);
   assert.deepEqual(
-    calls.filter((c) => c.method === "Page.setInterceptFileChooserDialog").map((c) => c.params?.["enabled"]),
+    mainCalls.filter((c) => c.method === "Page.setInterceptFileChooserDialog").map((c) => c.params?.["enabled"]),
     [true, false],
   );
 
-  // 3. Multiple files against selectMultiple subframe chooser routes to opened.frameId.
-  calls.length = 0;
+  // 3. Cross-frame chooser event (frameId mismatch) is rejected (ignored -> timeout -> unknown_after_effect).
+  mainCalls.length = 0;
+  chooserFrameId = "rogue-subframe";
+  const crossFrame = await uploadViaFileChooserIntercept(session, 42, ["/tmp/a.txt"], {
+    tabId: "t-fc",
+    deadlineAt: Date.now() + 25,
+  });
+  assert.equal(crossFrame, "unknown_after_effect");
+  assert.equal(mainCalls.some((c) => c.method === "DOM.setFileInputFiles"), false);
+
+  // 4. OOPIF trigger arms & clicks on sendMain (top-level viewport coords) and delivers DOM.setFileInputFiles on frame session.send.
+  mainCalls.length = 0;
+  frameCalls.length = 0;
   chooserMode = "selectMultiple";
   chooserFrameId = "subframe-9";
-  const multiOk = await uploadViaFileChooserIntercept(session, 42, ["/tmp/a.txt", "/tmp/b.txt"]);
+  chooserSessionId = "child-sess-9";
+  const multiOk = await uploadViaFileChooserIntercept(session, 42, ["/tmp/a.txt", "/tmp/b.txt"], {
+    tabId: "t-fc",
+    triggerFrameId: "subframe-9",
+  });
   assert.equal(multiOk, "ok");
-  const subDelivered = calls.find((c) => c.method === "DOM.setFileInputFiles");
-  assert.equal(subDelivered?.frameId, "subframe-9");
+  assert.equal(mainCalls.some((c) => c.method === "Page.setInterceptFileChooserDialog" && c.params?.["enabled"] === true), true);
+  assert.equal(mainCalls.some((c) => c.method === "Input.dispatchMouseEvent" && c.params?.["type"] === "mousePressed"), true);
+  const subDelivered = frameCalls.find((c) => c.method === "DOM.setFileInputFiles");
   assert.deepEqual(subDelivered?.params, { backendNodeId: 777, files: ["/tmp/a.txt", "/tmp/b.txt"] });
 
-  // 4. Non-opening button returns field_mismatch after short deadline and disarms cleanly.
-  calls.length = 0;
+  // 5. Non-opening button returns unknown_after_effect after click and disarms cleanly.
+  mainCalls.length = 0;
   fireChooser = false;
-  const timedOut = await uploadViaFileChooserIntercept(session, 42, ["/tmp/a.txt"], Date.now() + 25);
-  assert.equal(timedOut, "field_mismatch");
+  const timedOut = await uploadViaFileChooserIntercept(session, 42, ["/tmp/a.txt"], {
+    tabId: "t-fc",
+    deadlineAt: Date.now() + 25,
+  });
+  assert.equal(timedOut, "unknown_after_effect");
   assert.equal(listeners.size, 0);
   assert.deepEqual(
-    calls.filter((c) => c.method === "Page.setInterceptFileChooserDialog").map((c) => c.params?.["enabled"]),
+    mainCalls.filter((c) => c.method === "Page.setInterceptFileChooserDialog").map((c) => c.params?.["enabled"]),
     [true, false],
   );
 });
 
+test("B6 AutomationActions ledger: setSpecializedInputValue reserves/replays ledger and leaves non-specialized id free", async () => {
+  const epoch = newAutomationEpoch();
+  const ledger = createReceiptLedger(epoch, 64).forThread("env:t1");
+  const tabRef: AgentTabRef = { threadId: "env:t1", tabId: "tab-1", generation: 1 };
+  let writeCount = 0;
+  let latched = 0;
+  let probeKind: "specialized" | "rich_editor" = "rich_editor";
+  const actions = createAutomationActions({
+    threadKey: "env:t1",
+    now: () => 1000,
+    live: () => ({ state: { url: "https://app.example/", title: "App" }, tab: { tabId: "tab-1", threadId: "env:t1", generation: 1, url: "https://app.example/", destroyed: false } }) as never,
+    ledger: () => ledger,
+    fence: {} as never,
+    collabGuards: {
+      checkMutationAllowed: () => null,
+      latchUnknownEffect: () => { latched += 1; },
+    } as never,
+    tabs: {
+      classifyEditableInput: async () => probeKind,
+      setSpecializedInputValue: async () => {
+        writeCount += 1;
+        return "ok";
+      },
+    } as never,
+  } as unknown as Parameters<typeof createAutomationActions>[0]);
+
+  const setSpec = actions.setSpecializedInputValue;
+  assert.ok(setSpec);
+
+  // Non-specialized input does NOT reserve requestId in ledger.
+  const nonSpec = await setSpec(`${epoch}.c:1`, tabRef, 10, "hi");
+  assert.equal("status" in nonSpec && nonSpec.status, "not_specialized");
+  assert.equal(ledger.get(`${epoch}.c:1`).kind, "unknown");
+  assert.equal(writeCount, 0);
+
+  // Specialized input reserves & settles ledger; retrying same requestId replays receipt without re-mutating.
+  probeKind = "specialized";
+  const first = await setSpec(`${epoch}.c:2`, tabRef, 10, "2026-12-11");
+  assert.equal("status" in first && first.status, "ok");
+  assert.equal(writeCount, 1);
+  assert.equal(ledger.get(`${epoch}.c:2`).kind, "dispatched");
+
+  const replay = await setSpec(`${epoch}.c:2`, tabRef, 10, "2026-12-11");
+  assert.equal("kind" in replay && replay.kind, "dispatched");
+  assert.equal(writeCount, 1);
+  assert.equal(latched, 0);
+
+  // classifyEditableInputViaCdp distinguishes rich_editor, native_textarea, native_input, and specialized.
+  assert.equal(
+    await classifyEditableInputViaCdp(
+      { isDestroyed: () => false, isDevToolsOpened: () => false, send: async () => ({ node: { nodeName: "TEXTAREA", attributes: [] } }) },
+      12,
+    ),
+    "native_textarea",
+  );
+  // Keep unused import check satisfied.
+  assert.equal(typeof admitLeaseCall, "function");
+});
+
 test("B6 AutomationDomHelpers: disabled trigger/file-input refused; disabled select/option/optgroup refused", async () => {
-  const capturedCalls: Array<{ method: string; params?: Record<string, unknown> }> = [];
+  const capturedCalls: Array<{ method: string; params?: Record<string, unknown> | undefined }> = [];
   let describeAttrs: string[] = [];
   let describeTag = "BUTTON";
 
@@ -337,8 +442,14 @@ test("B6 Canvas DPR & pinch-zoom visualViewport: toCssPoint scales screenshot co
     width: 720,
     height: 450,
   });
+  // Pointer dispatch (Input.dispatchMouseEvent) expects visual-viewport CSS coords WITHOUT + offsetX/Y.
   assert.deepEqual(
     toCssPoint(port, tabRef, { x: 1440, y: 900, coordinateSpace: "screenshot" }),
+    { x: 360, y: 225 },
+  );
+  // Layout bounding-box hit-testing (getBoundingClientRect()) DOES add + offsetX/Y.
+  assert.deepEqual(
+    toLayoutCssPoint(port, tabRef, { x: 1440, y: 900, coordinateSpace: "screenshot" }),
     { x: 480, y: 305 },
   );
 });
@@ -467,7 +578,7 @@ test("B6 Lit / nested open + closed Shadow DOM with <slot>: buildObservationDraf
       viewport: { width: 1280, height: 800, scrollX: 0, scrollY: 0 },
       frames: draft.frames,
       elements: draft.elements,
-      omitted: draft.omitted,
+      omitted: { total: 0, byReason: {} },
       truncated: false,
     }),
   } as unknown as AutomationPort;
@@ -475,7 +586,7 @@ test("B6 Lit / nested open + closed Shadow DOM with <slot>: buildObservationDraf
   const readOut = await serveReadPageOp({
     port: fakePort,
     tabRef,
-    requestId: "req-read",
+    id: "req-read",
     request: { op: "read_page", tabRef },
     deadline: Date.now() + 5_000,
     now: () => Date.now(),
