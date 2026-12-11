@@ -443,27 +443,26 @@ export function createMobileGoat2CursorPersistence(kv: HotShellKvStore = default
       const cards = Array.isArray(baseline.cards)
         ? baseline.cards
         : [...(baseline.cards as ReadonlyMap<string, unknown>).values()];
-      // Up to the legacy cap the baseline stays one JSON string (one native parse at launch, as before); past it,
-      // where it used to be dropped, it goes to the compact index, whose reader verifies every chunk's hash.
-      const encoded = JSON.stringify({
-        cursor: baseline.cursor,
-        cards,
-        ...(baseline.inbox !== undefined ? { inbox: [...baseline.inbox] } : {}),
-      });
-      const fitsLegacy =
-        encoded.length * 3 <= LEGACY_MAX_SHELL_BASELINE_BYTES ||
-        (encoded.length <= LEGACY_MAX_SHELL_BASELINE_BYTES &&
-          utf8ByteLength(encoded) <= LEGACY_MAX_SHELL_BASELINE_BYTES);
-      if (fitsLegacy) {
-        kv.setStringSync(legacyKey, encoded);
-        legacyCleared.delete(environmentId);
-        if (
-          coldIndexMemo.entries.has(environmentId) ||
-          kv.getStringSync(shellColdIndexHeaderKey(environmentId)) !== null
-        ) {
-          deleteShellColdIndex(kv, environmentId, coldIndexMemo);
+      // Once compact, keep using the index even if the fleet shrinks; loadBaseline reads it at any size.
+      // Large fleets go straight to the index without serializing a disposable full baseline.
+      if (!coldIndexMemo.entries.has(environmentId) && cards.length <= 256) {
+        const encoded = JSON.stringify({
+          cursor: baseline.cursor,
+          cards,
+          ...(baseline.inbox !== undefined ? { inbox: [...baseline.inbox] } : {}),
+        });
+        const fitsLegacy =
+          encoded.length * 3 <= LEGACY_MAX_SHELL_BASELINE_BYTES ||
+          (encoded.length <= LEGACY_MAX_SHELL_BASELINE_BYTES &&
+            utf8ByteLength(encoded) <= LEGACY_MAX_SHELL_BASELINE_BYTES);
+        if (fitsLegacy) {
+          kv.setStringSync(legacyKey, encoded);
+          legacyCleared.delete(environmentId);
+          if (kv.getStringSync(shellColdIndexHeaderKey(environmentId)) !== null) {
+            deleteShellColdIndex(kv, environmentId, coldIndexMemo);
+          }
+          return;
         }
-        return;
       }
       const written = writeShellColdIndex(
         kv,

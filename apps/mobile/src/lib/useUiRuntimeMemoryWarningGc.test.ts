@@ -62,3 +62,29 @@ describe("memory warning eviction (PERF-P1-06)", () => {
   });
 });
 
+
+describe("background history eviction", () => {
+  it("trims closed histories after 30 seconds in background", () => {
+    vi.useFakeTimers();
+    mocks.trim.mockClear();
+    useUiRuntimeMemoryWarningGc();
+    mocks.appStateListeners.get("change")!("background");
+    vi.advanceTimersByTime(29_999);
+    expect(mocks.trim).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(mocks.trim).toHaveBeenCalledTimes(1);
+    vi.useRealTimers();
+  });
+
+  it("cancels the trim when the app returns active", () => {
+    vi.useFakeTimers();
+    mocks.trim.mockClear();
+    useUiRuntimeMemoryWarningGc();
+    mocks.appStateListeners.get("change")!("background");
+    vi.advanceTimersByTime(10_000);
+    mocks.appStateListeners.get("change")!("active");
+    vi.advanceTimersByTime(30_000);
+    expect(mocks.trim).not.toHaveBeenCalled();
+    vi.useRealTimers();
+  });
+});
