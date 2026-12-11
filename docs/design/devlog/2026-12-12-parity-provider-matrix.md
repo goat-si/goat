@@ -26,11 +26,17 @@ cannot steer takes a steer as a queued input, so the host-level trace differs by
 - Pi: the same replay in its Pi dialect (`pi.rpc`: command types, `agent_settled` ends a turn, `abort` stops one);
   `goat2-parity-fake-pi` answers `--version` and the discovery process; the runner writes the `pi` provider
   instance with the replay CLI as its `binaryPath`.
-- `process_may_stop` recording record: the drivers that stop the agent right after a cancel or interrupt
-  (Antigravity and Grok `restart_after_interrupt`; Claude closes the CLI after the interrupt answer,
-  `engine/session.rs:426`) make it timing whether the agent reads the frames after that point. Before this record
-  the Antigravity interrupt cell failed 3 to 4 runs in 10 with the cancel never read; after it, 10 of 10 pass.
-  `compare` accepts the expected frames after the point as optional (`LoadedScenario::outbound_may_skip`).
+- `process_may_stop` recording record: the Claude driver closes the CLI once it has the interrupt answer
+  (`engine/session.rs:426`), so whether the turn's `result` is written is timing. The interrupt request comes before
+  the point and stays required. `compare` accepts the expected frames after the point as optional
+  (`LoadedScenario::outbound_may_skip`).
+- Two cells are left to the driver tests (`DRIVER_TESTED`, no recording listed): the interrupt on Antigravity and
+  Grok. Both restart the agent right after an interrupt, and whether `session/cancel` goes out first depends on
+  whether the prompt already settled (a settled prompt gets none, `crates/goat2-engine-acp/tests/grok.rs:566`). The
+  runner saw the cancel missing in 3 to 4 runs of 10 with the host trace still right, so a recording that requires the
+  cancel flakes and one that makes it optional would pass a driver that never sends it. Covered by
+  `crates/goat2-engine-acp/tests/antigravity.rs:2422` and `crates/goat2-engine-acp/tests/grok.rs:776`. Open question for
+  the ACP lane: why the Antigravity prompt counts as settled in those runs although the replay holds its answer.
 - Recordings are written by `scripts/provider_transcripts.py` from each driver's observed frames (the fake's
   `frames-<claim>.jsonl`) and the driver code cited in each transcript's `authored.follows`;
   `scripts/providers_json.py` rewrites `providers.json` with their hashes.
@@ -40,8 +46,15 @@ cannot steer takes a steer as a queued input, so the host-level trace differs by
 - RED (`f4930c072b2`, matrix test with the runner and loader support, no recordings): `cargo test -p goat2-parity
   --test provider_matrix`: 0 passed, 2 failed; `36 of 36 cells failed` (the matrix then had OpenCode and the steer
   scenario), every `providers.json` missing.
-- GREEN: `cargo test -p goat2-parity --test provider_matrix`: both tests pass, 30 of 30 cells. Every provider subset
-  was run again and stays green.
+- GREEN: `cargo test -p goat2-parity --test provider_matrix`: both tests pass, 28 cells run and 2 driver-tested.
+  Every provider subset was run again and stays green.
+- Review round 1 (Codex gpt-6.1-terra, high) found 2 P1s, both fixed. (1) The Antigravity/Grok interrupt recordings
+  made `session/cancel` optional, so a driver that never sent it would pass; those cells are now driver-tested
+  instead (above). (2) The Claude recordings matched any `control_request`; initialize, mcp_set_servers and
+  interrupt now match their own subtype and shape. P2 left for later: the ACP `initialize` and `session/new`
+  params are still wildcarded. GOAT 1 has recorded interrupt transcripts for several providers
+  (`apps/server/src/orchestration-v2/testkit/fixtures/index.ts`); lifting them where the protocol versions match is
+  a follow-up.
 - Pre-existing failure fixed on the way: `tests/goat2_runner.rs` `fx_prompt_error_fails_run_passes_on_goat2` failed on
   `origin/goat2` (checked with this crate's `origin/goat2` sources): #5199 made `format_prompt_rpc_error`
   (`crates/goat2-engine-acp/src/engine/shared_prompt.rs`) record the agent's error as `Internal error: fx parity: model

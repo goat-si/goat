@@ -5,8 +5,8 @@
     "provenance": {
       "source": "crates/goat2-parity/scenarios/followup_queued_in_order/transcripts/claude.ndjson",
       "commit": "none",
-      "sourceSha256": "c5266b10d5b6a6ec9af4e32b165333c7ede6e4ae7a029059375a6eff03ae4fe7",
-      "sha256": "c5266b10d5b6a6ec9af4e32b165333c7ede6e4ae7a029059375a6eff03ae4fe7",
+      "sourceSha256": "695b0fdd9eb856050c0cc467a6d1b85ace49d82930538151fad050f218d033f9",
+      "sha256": "695b0fdd9eb856050c0cc467a6d1b85ace49d82930538151fad050f218d033f9",
       "authored": {
         "date": "2026-12-12",
         "follows": [

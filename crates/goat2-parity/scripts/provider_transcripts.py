@@ -71,7 +71,6 @@ ACP = {
     "antigravity": {
         "version": "agy (written for GOAT 2)",
         "session": "agy-parity-1",
-        "restarts_after_interrupt": True,
         "follows": [
             "crates/goat2-engine-acp/src/agents/antigravity.rs:416",
             "crates/goat2-engine-acp/src/agents/antigravity_auth.rs:987",
@@ -96,7 +95,6 @@ ACP = {
     "grok": {
         "version": "grok (written for GOAT 2)",
         "session": "grok-parity-1",
-        "restarts_after_interrupt": True,
         "follows": [
             "crates/goat2-engine-acp/src/agents/grok.rs:88",
             "crates/goat2-engine-acp/src/agents/grok.rs:471",
@@ -117,7 +115,6 @@ ACP = {
     "cursor": {
         "version": "cursor-agent (written for GOAT 2)",
         "session": "cursor-parity-1",
-        "restarts_after_interrupt": False,
         "follows": [
             "crates/goat2-engine-cursor/src/flavor.rs:53",
             "crates/goat2-engine-cursor/src/probe.rs:256",
@@ -136,7 +133,7 @@ ACP = {
 }
 
 
-def acp_turns(script, s, restarts_after_interrupt):
+def acp_turns(script, s):
     out = []
     for step in script:
         if step[0] == "turn":
@@ -152,7 +149,6 @@ def acp_turns(script, s, restarts_after_interrupt):
             _, text = step
             out += [
                 expect("session/prompt", req("session/prompt"), textContains=[text]),
-                *([{"type": "process_may_stop", "reason": "the driver restarts the agent right after session/cancel (restart_after_interrupt), so the cancel may not be read before the process stops"}] if restarts_after_interrupt else []),
                 expect("session/cancel", {"kind": "notification", "method": "session/cancel", "params": {"sessionId": s}}),
                 emit("session/prompt", resp("session/prompt", {"stopReason": "cancelled"})),
             ]
@@ -181,13 +177,21 @@ def write(scenario, provider, protocol, version, engine, follows, description, r
     path.write_text("".join(json.dumps(r, separators=(",", ":")) + "\n" for r in [start, *records]))
 
 
+# Cells the matrix leaves to the driver tests (tests/provider_matrix.rs DRIVER_TESTED).
+DRIVER_TESTED = {("interrupt_ack_then_terminal", "antigravity"), ("interrupt_ack_then_terminal", "grok")}
+
 for scenario, script in SCRIPTS.items():
     for provider, spec in ACP.items():
+        if (scenario, provider) in DRIVER_TESTED:
+            path = ROOT / scenario / "transcripts" / f"{provider}.ndjson"
+            if path.exists():
+                path.unlink()
+            continue
         s = spec["session"]
         write(
             scenario, provider, "acp", spec["version"], {"acp": {"flavor": provider}}, spec["follows"],
             f"{scenario} over the {provider} ACP driver: the provider's session setup, then the scenario's turns.",
-            spec["setup"](s) + acp_turns(script, s, spec["restarts_after_interrupt"]),
+            spec["setup"](s) + acp_turns(script, s),
         )
 
 
@@ -203,8 +207,18 @@ CLAUDE_FOLLOWS = [
 ]
 
 
-def claude_request(label):
-    return expect(label, {"type": "control_request", "request_id": "<any>", "request": "<any>"})
+# GOAT's control requests, each with its own subtype and shape: initialize carries GOAT's
+# instructions, mcp_set_servers GOAT's MCP server over HTTP with its bearer, interrupt nothing else.
+CLAUDE_REQUESTS = {
+    "initialize": {"subtype": "initialize", "appendSystemPrompt": "<any>"},
+    "mcp_set_servers": {"subtype": "mcp_set_servers", "servers": {"goat": {
+        "type": "http", "url": "http://127.0.0.1:<any>/mcp", "headers": {"Authorization": "Bearer <any>"}, "timeout": "<any>"}}},
+    "interrupt": {"subtype": "interrupt"},
+}
+
+
+def claude_request(subtype):
+    return expect(subtype, {"type": "control_request", "request_id": "<any>", "request": CLAUDE_REQUESTS[subtype]})
 
 
 def claude_answer(subtype):

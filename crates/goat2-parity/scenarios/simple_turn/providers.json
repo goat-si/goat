@@ -5,8 +5,8 @@
     "provenance": {
       "source": "crates/goat2-parity/scenarios/simple_turn/transcripts/claude.ndjson",
       "commit": "none",
-      "sourceSha256": "cf1637c4bb5c2b2bd5d3140d35c07481b7db8052afda960cd9c2a937e341d23b",
-      "sha256": "cf1637c4bb5c2b2bd5d3140d35c07481b7db8052afda960cd9c2a937e341d23b",
+      "sourceSha256": "f97f19fcf0bb5be86fce05ab9297cc9deb2582b0d548eaabb3de8f3d0d62fbba",
+      "sha256": "f97f19fcf0bb5be86fce05ab9297cc9deb2582b0d548eaabb3de8f3d0d62fbba",
       "authored": {
         "date": "2026-12-12",
         "follows": [

@@ -268,6 +268,7 @@ turn and waits for the runner's release unless GOAT stopped the turn (`interrupt
 
 `{"type": "process_may_stop", "reason": ...}` (ACP, Claude and Pi recordings): from here on GOAT may
 stop the agent process before the rest of the session is replayed, and that is no mismatch; the
-comparison accepts the expected frames after it as optional. Antigravity and Grok restart the agent
-right after `session/cancel`, and the Claude driver closes the CLI once it answers an interrupt, so
-whether those frames are read is timing.
+comparison accepts the expected frames after it as optional. The Claude driver closes the CLI once it
+has the answer to its interrupt, so whether the turn's `result` is written is timing; the interrupt request
+itself comes before the point and stays required. A cell the replay cannot judge is listed in
+`tests/provider_matrix.rs` `DRIVER_TESTED` with the driver test that covers it, and has no recording.
