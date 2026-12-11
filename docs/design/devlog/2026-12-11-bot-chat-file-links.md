@@ -46,6 +46,12 @@ Inferred from code at the baseline:
   on its line holds a separator or an inner dot; delimited references (links, `<...>`, code, quotes) are unchanged.
   Both multiword cases are in `a_longer_path_with_a_space_never_names_a_shorter_folder`. The review limit is two rounds, so
   this fix landed without a third.
+- Review round 3 (asked for by the coordinator) on 9890d022e4: BLOCK on two P1. A bare path with any word after it
+  (`saved /a/Reports 2026`) still named `/a/Reports`, and trimming a `:digits` line suffix turned
+  `(/a/Reports:2026)` into `/a/Reports`. Fixed with one strict rule in place of heuristics: a reference is compared
+  exactly with only a trailing `/` removed (no line suffix, no punctuation), and a bare path counts only when it is
+  the last thing on its line. Delimited links, `<...>`, code and quotes still carry paths with spaces. Cost: a
+  bare path mid-sentence or followed by a dot or `:12` no longer authorizes a download (fail closed).
 - Web: `bot-home/botPanelFileOpens.ts` subscribes to the bot thread's panel and swaps the thread's panel in for a file or
   Files open; the existing Back bar returns to the overview. Markdown outside the workspace opens in the rendered
   Preview mode: host files are read-only, so the editable WYSIWYG mode is not offered there.

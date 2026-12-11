@@ -115,39 +115,18 @@ fn starts_path(rest: &str) -> bool {
             && matches!(b[2], b'/' | b'\\'))
 }
 
-/// A reference without its line suffix (`:12`, `:12:3`), a bare path's sentence punctuation, and a
-/// trailing separator (`folder/`).
-fn trim_reference(span: &str, bare: bool) -> &str {
-    const PUNCT: [char; 6] = ['.', ',', ';', '!', '?', ':'];
-    let mut s = if bare {
-        span.trim_end_matches(PUNCT)
-    } else {
-        span
-    };
-    for _ in 0..2 {
-        if let Some(i) = s.rfind(':')
-            && i + 1 < s.len()
-            && s[i + 1..].bytes().all(|b| b.is_ascii_digit())
-        {
-            s = &s[..i];
-        }
-    }
-    if bare {
-        s = s.trim_end_matches(PUNCT);
-    }
-    s.trim_end_matches(['/', '\\'])
+/// A reference without a trailing separator (`folder/`, never part of a name). Nothing else is
+/// trimmed: a name may hold spaces, dots, colons and digits (`Reports 2026`, `Reports:2026`, `notes.md.`),
+/// so a line suffix or sentence punctuation can never be told apart from the name and is kept.
+fn trim_reference(span: &str) -> &str {
+    span.trim_end_matches('/')
 }
 
-/// Whether a bare path that stopped at whitespace may go on past it: any later word on its line
-/// holds a separator or a dot inside it (`/a/Reports 2026 course/notes.pdf`, `/a/My Report.md`). Such a
-/// reference is dropped rather than read as the shorter path (fail closed: a bare path is only
-/// trusted when nothing after it on the line could be more of it).
-fn bare_may_continue(after: &str) -> bool {
-    let line = after.split('\n').next().unwrap_or("");
-    line.split_whitespace().any(|word| {
-        let core = word.trim_end_matches(['.', ',', ';', '!', '?', ':', ')', ']', '*']);
-        core.contains(['/', '\\']) || core.contains('.')
-    })
+/// Whether a bare path that stopped at whitespace is the last thing on its line. Any word after
+/// it could be more of its name (`/a/Reports 2026`), so only a line-final bare path is a reference
+/// (fail closed; a link, `<...>`, code or quotes delimit a path with spaces).
+fn ends_its_line(after: &str) -> bool {
+    after.split('\n').next().unwrap_or("").trim().is_empty()
 }
 
 /// Every complete path reference in `text` (absolute, `~/`, `file://`), as written and
@@ -172,15 +151,15 @@ pub fn path_references(text: &str) -> Vec<String> {
             None => rest.find(char::is_whitespace),
         }
         .unwrap_or(rest.len());
-        if closer.is_none() && end < rest.len() && bare_may_continue(&rest[end..]) {
+        if closer.is_none() && !ends_its_line(&rest[end..]) {
             continue;
         }
-        let span = trim_reference(&rest[..end], closer.is_none());
+        let span = trim_reference(&rest[..end]);
         if span.is_empty() {
             continue;
         }
         if let Some(decoded) = percent_decoded(span) {
-            out.push(decoded.trim_end_matches(['/', '\\']).to_owned());
+            out.push(trim_reference(&decoded).to_owned());
         }
         out.push(span.to_owned());
     }
@@ -307,9 +286,10 @@ mod tests {
         for text in [
             "[M↓ My Report](/Users/me/Docs/My%20Report.md)",
             "[x](<~/Docs/My Report.md>)",
-            "wrote `/Users/me/Docs/My Report.md:12`",
+            "wrote `/Users/me/Docs/My Report.md` for you",
             "file:///Users/me/Docs/My%20Report.md",
-            "folder ~/Docs/ has it",
+            "it is in the folder ~/Docs/",
+            "saved to\n/Users/me/Docs/My%20Report.md\nok",
         ] {
             assert!(referenced_root(text, &file, home).is_some(), "{text}");
         }
@@ -317,6 +297,9 @@ mod tests {
             "/Users/me/Docs/My Report.md.bak",
             "/Users/me/Docs/My Report.mdx",
             "prefix/Users/me/Docs/My Report.md",
+            // A line suffix or a sentence's dot cannot be told from the name, so neither counts.
+            "wrote `/Users/me/Docs/My Report.md:12`",
+            "folder ~/Docs/ has it",
             "nothing here",
         ] {
             assert_eq!(referenced_root(text, &file, home), None, "{text}");
@@ -336,6 +319,13 @@ mod tests {
             "saved /home/me/Documents/Reports 2026 course final.pdf for you",
             "saved /home/me/Documents/Reports%202026/notes.pdf",
             "wrote /home/me/Documents/Reports draft.md",
+            // Round 3: a bare path with any word after it on its line, and a colon suffix inside a link.
+            "saved /home/me/Documents/Reports 2026",
+            "saved /home/me/Documents/Reports 2026\nnext line",
+            "[r](/home/me/Documents/Reports:2026)",
+            "see `/home/me/Documents/Reports:12`",
+            "saved /home/me/Documents/Reports.",
+            "look in /home/me/Documents/Reports for it",
         ] {
             assert_eq!(referenced_root(text, &file, home), None, "{text}");
         }
@@ -349,7 +339,7 @@ mod tests {
             .is_some()
         );
         assert!(
-            referenced_root("look in /home/me/Documents/Reports for it", &file, home).is_some()
+            referenced_root("look in `/home/me/Documents/Reports` for it", &file, home).is_some()
         );
     }
 
