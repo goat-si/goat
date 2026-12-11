@@ -113,6 +113,7 @@ describe("watchApprovalHook (idempotent transferUserInfo approval replies)", () 
     // Two concurrent deliveries of the same actionToken race while in-flight.
     const first = hook.handleReply(makeReply());
     const second = hook.handleReply(makeReply());
+    await Promise.resolve();
     expect(handler).toHaveBeenCalledTimes(1);
 
     resolveHandler!();
@@ -149,6 +150,7 @@ describe("watchApprovalHook (idempotent transferUserInfo approval replies)", () 
     const concurrent = hook.handleReply(
       makeReply({ actionToken: "tok-inflight-fail", nonce: "nonce-2" }),
     );
+    await Promise.resolve();
     expect(handler).toHaveBeenCalledTimes(1);
 
     rejectHandler!(new Error("host disconnected"));
@@ -156,6 +158,31 @@ describe("watchApprovalHook (idempotent transferUserInfo approval replies)", () 
     expect(r1.status).toBe("failed");
     expect(r2.status).toBe("failed");
     expect(hook.hasApplied("tok-inflight-fail")).toBe(false);
+  });
+
+  it("allows retry to succeed after a synchronous throw in onApprovalDecision", async () => {
+    const nowMs = 1_700_000_005_000;
+    let attempts = 0;
+    const handler = vi.fn(() => {
+      attempts += 1;
+      if (attempts === 1) {
+        throw new Error("synchronous transport error");
+      }
+      return Promise.resolve();
+    });
+    const hook = createWatchApprovalReplyHook({
+      now: () => nowMs,
+      onApprovalDecision: handler,
+    });
+
+    const first = await hook.handleReply(makeReply({ actionToken: "tok-sync-throw" }));
+    expect(first.status).toBe("failed");
+    expect(hook.hasApplied("tok-sync-throw")).toBe(false);
+
+    const retried = await hook.handleReply(makeReply({ actionToken: "tok-sync-throw" }));
+    expect(retried.status).toBe("applied");
+    expect(hook.hasApplied("tok-sync-throw")).toBe(true);
+    expect(handler).toHaveBeenCalledTimes(2);
   });
 
   it("rejects expired or malformed replies and allows retry after transient handler failure", async () => {
@@ -302,9 +329,9 @@ describe("watchCompanionBridge", () => {
     listenerHolder.replyListener?.({ ...makeReply(), replyId: "r-1" });
     listenerHolder.replyListener?.({ ...makeReply({ nonce: "nonce-2" }), replyId: "r-2" });
     listenerHolder.replyListener?.({ ...makeReply({ actionToken: "tok-fail" }), replyId: "r-3" });
-    await Promise.resolve();
-    await Promise.resolve();
-    await Promise.resolve();
+    for (let tick = 0; tick < 6; tick++) {
+      await Promise.resolve();
+    }
     expect(decisions).toHaveLength(1);
     expect(acks).toHaveLength(3);
     expect(acks).toEqual(

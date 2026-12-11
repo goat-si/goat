@@ -128,8 +128,12 @@ export function createWatchApprovalReplyHook(
         : outcome;
     }
 
+    let settled = false;
     const execution = (async (): Promise<WatchApprovalReplyOutcome> => {
       try {
+        // Yield once so `inFlightTokens.set(key, execution)` always runs before `onApprovalDecision`
+        // (guards against both synchronous throws and synchronous re-entrancy).
+        await Promise.resolve();
         await deps.onApprovalDecision(reply);
         appliedTokens.set(key, now());
         pruneApplied();
@@ -137,11 +141,14 @@ export function createWatchApprovalReplyHook(
       } catch (error: unknown) {
         return { status: "failed", approvalId: reply.approvalId, error };
       } finally {
+        settled = true;
         inFlightTokens.delete(key);
       }
     })();
 
-    inFlightTokens.set(key, execution);
+    if (!settled) {
+      inFlightTokens.set(key, execution);
+    }
     return execution;
   };
 
