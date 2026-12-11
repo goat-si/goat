@@ -9,6 +9,7 @@ import { memoryStorage } from "../host/outbox.ts";
 import type { ConnectionState, Transport } from "../host/transport.ts";
 import type { ClientFrame, HostFrame } from "../host/wire.ts";
 import { ArtifactViewer } from "./ArtifactViewer.tsx";
+import { onOpenArtifactSourceThread, onRequestArtifactRevision } from "./navigation.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -87,6 +88,27 @@ describe("ArtifactViewer retention pins", () => {
     const save = container.querySelector<HTMLButtonElement>("[data-artifact-save-workspace]");
     expect(save?.disabled).toBe(true);
     expect(save?.title).toBeTruthy();
+  });
+  it("offers to open a source thread when one exists", async () => {
+    const container = await render(new ArtifactHost(), false, { ...record, threadId: "t" });
+    const opened: string[] = [];
+    const stop = onOpenArtifactSourceThread((id) => { if (id) opened.push(id); });
+    const button = container.querySelector<HTMLButtonElement>("[data-artifact-source-thread]");
+    expect(button).not.toBeNull();
+    act(() => { button?.click(); });
+    expect(opened).toEqual(["t"]);
+    stop();
+  });
+  it("opens a source thread when asking for a revision", async () => {
+    const container = await render(new ArtifactHost(), false, { ...record, threadId: "t" });
+    const opened: string[] = [];
+    const stop = onRequestArtifactRevision((id, _machine, prompt) => { if (id) opened.push(id + ":" + prompt); });
+    const button = container.querySelector<HTMLButtonElement>("[data-artifact-revise]");
+    expect(button).not.toBeNull();
+    act(() => { button?.click(); });
+    expect(opened[0]).toContain('t:');
+    expect(opened[0]).toContain('"artifactId":"art_1"');
+    stop();
   });
   it("steps between retained versions with brackets outside text fields", async () => {
     const container = await render(new ArtifactHost());

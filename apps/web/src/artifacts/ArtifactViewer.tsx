@@ -14,7 +14,9 @@ import { ArtifactDiffView } from "./ArtifactDiffView.tsx";
 import { ArtifactKindIcon, ArtifactPinIcon } from "./ArtifactIcons.tsx";
 import { ArtifactMachineOffline, isMachineOfflineReason } from "./ArtifactMachineOffline.tsx";
 import { artifactFilename } from "./artifactDownload.ts";
-import { downloadArtifactPng } from "./artifactPng.ts";
+import { downloadArtifactPng, serializeRenderedSvg } from "./artifactPng.ts";
+import { openArtifactSourceThread, openInArtifacts, requestArtifactRevision } from "./navigation.ts";
+import { clearArtifactPaletteTarget, setArtifactPaletteTarget, type ArtifactPaletteAction } from "./artifactPalette.ts";
 import "./artifacts.css";
 
 export type ArtifactViewerTab = "preview" | "code" | "diff";
@@ -78,6 +80,16 @@ export interface ArtifactViewerProps {
 }
 
 type TextState = { readonly version: number; readonly text: string } | { readonly version: number; readonly error: string; readonly reason: string | null };
+
+function ArtifactPaletteBridge({ perform }: { readonly perform: (action: ArtifactPaletteAction) => void }) {
+  const current = useLatestRef(perform);
+  useEffect(() => {
+    const target = { perform: (action: ArtifactPaletteAction) => current.current(action) };
+    setArtifactPaletteTarget(target);
+    return () => clearArtifactPaletteTarget(target);
+  }, [current]);
+  return null;
+}
 
 function useVersionText(client: HostClient, artifact: ArtifactRef, version: number | null, wanted: boolean, attempt: number): TextState | null {
   const [state, setState] = useState<TextState | null>(null);
@@ -228,7 +240,7 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
 
   const rename = async () => {
     const title = renameDraft?.trim() ?? "";
-    if (!title || [...title].length > 200 || /[\u0000-\u001f\u007f]/.test(title)) { setRenameError(webT("artifacts.actions.invalidTitle")); return; }
+    if (!title || [...title].length > 200 || /\p{Cc}/u.test(title)) { setRenameError(webT("artifacts.actions.invalidTitle")); return; }
     setBusy(true);
     const answer = await renameArtifact(client, artifact, title);
     setBusy(false);
@@ -307,12 +319,18 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
         if (!answer.ok) { setNotice(answer.message); return; }
         svg = answer.value.text;
       } else {
-        const rendered = viewerRoot.current?.querySelector("[data-artifact-body] svg");
+        const rendered = viewerRoot.current?.querySelector<SVGElement>(kind === "chart_json" ? "[data-artifact-body] [data-chart-json] svg[role='img']" : "[data-artifact-body] svg[aria-roledescription], [data-artifact-body] svg[id^='mermaid']");
         if (!rendered) { setNotice(webT("artifacts.actions.exportFailed")); return; }
-        svg = new XMLSerializer().serializeToString(rendered);
+        svg = serializeRenderedSvg(rendered);
       }
       await downloadArtifactPng(svg, current.title);
     } catch { setNotice(webT("artifacts.actions.exportFailed")); }
+  };
+  const revise = () => {
+    const threadId = current.threadId ?? null;
+    const reference = JSON.stringify({ title: current.title, artifactId: current.artifactId, version: shown });
+    const prompt = webT("artifacts.actions.revisionPrompt", { reference });
+    requestArtifactRevision(threadId, artifact.machine, prompt);
   };
 
   // Retention pin of the shown version (artifact_set_pinned); the same rule as the phone's Artifacts.
@@ -365,6 +383,12 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
   const tabs: readonly ArtifactViewerTab[] = ["preview", "code", "diff"];
   return (
     <div ref={viewerRoot} className="artifact-viewer" data-artifact-viewer="" data-placement={props.placement} data-artifact-id={current.artifactId}>
+      <ArtifactPaletteBridge perform={(action) => {
+        if (action === "rename") { setRenameDraft(current.title); setRenameError(null); }
+        else if (action === "star") void toggleStar();
+        else if (action === "copy" || action === "download") void sourceAction(action);
+        else setConfirmDelete(true);
+      }} />
       <div className="artifact-viewer-header">
         <div className="artifact-viewer-title-row">
           <span className="artifact-viewer-kind"><ArtifactKindIcon kind={kind} /></span>
@@ -383,6 +407,9 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
           <button className="artifact-action" type="button" data-artifact-download="" onClick={() => void sourceAction("download")}>{webT("artifacts.actions.download")}</button>
           {["svg", "mermaid", "chart_json"].includes(kind) ? <button className="artifact-action" type="button" data-artifact-export-png="" disabled={kind !== "svg" && tab !== "preview"} title={kind !== "svg" && tab !== "preview" ? webT("artifacts.actions.previewForExport") : undefined} onClick={() => void exportPng()}>{webT("artifacts.actions.exportPng")}</button> : null}
           <button className="artifact-action" type="button" data-artifact-save-workspace="" disabled={!current.threadId} title={!current.threadId ? webT("artifacts.actions.noThread") : undefined} onClick={() => { setWorkspacePath(artifactFilename(kind, current.title).toLocaleLowerCase().replace(/\s+/g, "-")); setOverwrite(false); }}>{webT("artifacts.actions.saveWorkspace")}</button>
+          {current.threadId ? <button className="artifact-action" type="button" data-artifact-source-thread="" onClick={() => openArtifactSourceThread(current.threadId!, artifact.machine)}>{webT("artifacts.actions.openSourceThread")}</button> : null}
+          <button className="artifact-action" type="button" data-artifact-revise="" onClick={revise}>{webT("artifacts.actions.revise")}</button>
+          {props.placement === "panel" ? <button className="artifact-action" type="button" onClick={() => openInArtifacts({ artifactId: current.artifactId, machine: artifact.machine, title: current.title, version: shown })}>{webT("artifacts.actions.openStudio")}</button> : null}
           <button className="artifact-action" type="button" data-artifact-delete="" onClick={() => setConfirmDelete(true)}>{webT("artifacts.actions.delete")}</button>
           </div></details>
           {props.actions}

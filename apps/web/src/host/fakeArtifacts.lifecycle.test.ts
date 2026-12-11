@@ -2,6 +2,11 @@ import { describe, expect, it } from "vitest";
 import { FakeArtifacts } from "./fakeArtifacts.ts";
 
 describe("fake artifact lifecycle", () => {
+  it("rejects control characters in renamed titles", async () => {
+    const store = new FakeArtifacts(() => {}, () => 10);
+    store.seed({ machine: null, artifactId: "a", title: "A", kind: "markdown", texts: ["one"], createdAtMs: 1 });
+    expect(await store.command({ type: "artifact_rename", artifactId: "a", title: "A\u0085B" }, "")).toMatchObject({ ok: false, reason: "invalid_title" });
+  });
   it("updates metadata and text, rejects stale writes, and broadcasts deletion", async () => {
     const events: unknown[] = [];
     const store = new FakeArtifacts((frame) => events.push(frame), () => 10);

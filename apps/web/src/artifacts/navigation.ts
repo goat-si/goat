@@ -23,6 +23,26 @@ export function artifactPanelTab(target: ArtifactDestination) {
 
 const listeners = new Set<(target: ArtifactDestination) => void>();
 const studioListeners = new Set<() => void>();
+const threadListeners = new Set<(threadId: string | null, machine: MachineRef | null) => void>();
+const revisionListeners = new Set<(threadId: string | null, machine: MachineRef | null, prompt: string) => void>();
+
+export function requestArtifactRevision(threadId: string | null, machine: MachineRef | null, prompt: string): void {
+  for (const listener of revisionListeners) listener(threadId, machine, prompt);
+}
+
+export function onRequestArtifactRevision(listener: (threadId: string | null, machine: MachineRef | null, prompt: string) => void): () => void {
+  revisionListeners.add(listener);
+  return () => { revisionListeners.delete(listener); };
+}
+
+export function openArtifactSourceThread(threadId: string | null, machine: MachineRef | null): void {
+  for (const listener of threadListeners) listener(threadId, machine);
+}
+
+export function onOpenArtifactSourceThread(listener: (threadId: string | null, machine: MachineRef | null) => void): () => void {
+  threadListeners.add(listener);
+  return () => { threadListeners.delete(listener); };
+}
 
 export function openArtifactsStudio(): void {
   for (const listener of studioListeners) listener();

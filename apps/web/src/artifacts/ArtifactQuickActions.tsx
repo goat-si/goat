@@ -2,7 +2,7 @@ import { useState } from "react";
 import type { ArtifactRecord, MachineRef } from "@goat2/contracts-rs";
 import type { HostClient } from "../host/client.ts";
 import { useWebT } from "../i18n/index.ts";
-import { deleteArtifact, readArtifactText, renameArtifact, setArtifactStarred } from "./api.ts";
+import { deleteArtifact, getArtifact, readArtifactText, renameArtifact, setArtifactStarred } from "./api.ts";
 import { artifactFilename } from "./artifactDownload.ts";
 import { openInArtifacts } from "./navigation.ts";
 import "./artifacts.css";
@@ -11,14 +11,25 @@ export function ArtifactQuickActions({ client, artifact, machine }: { readonly c
   const t = useWebT();
   const [draft, setDraft] = useState<string | null>(null);
   const [confirm, setConfirm] = useState(false);
+  const [versionCount, setVersionCount] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
   const ref = { artifactId: artifact.artifactId, machine };
+  const prepareDelete = async () => {
+    setError(null);
+    if (artifact.versionCount !== undefined) { setVersionCount(artifact.versionCount); setConfirm(true); return; }
+    setBusy(true);
+    const answer = await getArtifact(client, ref);
+    setBusy(false);
+    if (!answer.ok) { setError(answer.message); return; }
+    setVersionCount(answer.value.versions.length);
+    setConfirm(true);
+  };
   const run = async (action: "rename" | "star" | "copy" | "download" | "delete") => {
     if (busy) return;
     const title = draft?.trim() ?? "";
-    if (action === "rename" && (!title || [...title].length > 200 || /[\u0000-\u001f\u007f]/.test(title))) { setError(t("artifacts.actions.invalidTitle")); return; }
+    if (action === "rename" && (!title || [...title].length > 200 || /\p{Cc}/u.test(title))) { setError(t("artifacts.actions.invalidTitle")); return; }
     setBusy(true); setError(null);
     try {
       if (action === "copy" || action === "download") {
@@ -45,14 +56,14 @@ export function ArtifactQuickActions({ client, artifact, machine }: { readonly c
         <button className="artifact-action" type="button" disabled={busy} onClick={() => void run("copy")}>{t(copied ? "artifacts.actions.copied" : "artifacts.actions.copy")}</button>
         <button className="artifact-action" type="button" disabled={busy} onClick={() => void run("download")}>{t("artifacts.actions.download")}</button>
         <button className="artifact-action" type="button" onClick={() => openInArtifacts({ artifactId: artifact.artifactId, title: artifact.title, machine })}>{t("artifacts.actions.openStudio")}</button>
-        <button className="artifact-action" type="button" onClick={() => setConfirm(true)}>{t("artifacts.actions.delete")}</button>
+        <button className="artifact-action" type="button" disabled={busy} onClick={() => void prepareDelete()}>{t("artifacts.actions.delete")}</button>
         {draft !== null ? <form onSubmit={(event) => { event.preventDefault(); void run("rename"); }}>
           <input autoFocus aria-label={t("artifacts.actions.rename")} value={draft} onChange={(event) => setDraft(event.target.value)} onKeyDown={(event) => { if (event.key === "Escape") setDraft(null); }} />
           <button type="submit" disabled={busy}>{t("artifacts.actions.save")}</button>
           <button type="button" onClick={() => setDraft(null)}>{t("artifacts.actions.cancel")}</button>
         </form> : null}
         {confirm ? <div role="dialog" aria-label={t("artifacts.actions.delete")}>
-          <p>{t("artifacts.actions.deleteConfirm", { title: artifact.title, count: artifact.versionCount ?? artifact.latestVersion })}</p>
+          <p>{t("artifacts.actions.deleteConfirm", { title: artifact.title, count: versionCount ?? 0 })}</p>
           <p>{t("artifacts.actions.savedFilesRemain")}</p>
           <button type="button" onClick={() => setConfirm(false)}>{t("artifacts.actions.cancel")}</button>
           <button type="button" disabled={busy} onClick={() => void run("delete")}>{t("artifacts.actions.delete")}</button>

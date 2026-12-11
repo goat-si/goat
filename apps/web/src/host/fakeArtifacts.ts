@@ -181,7 +181,7 @@ export class FakeArtifacts {
         if (!a) return missing;
         if (frame.type === "artifact_rename") {
           const title = typeof frame.title === "string" ? frame.title.trim() : "";
-          if (!title || [...title].length > 200 || /[\u0000-\u001f\u007f]/.test(title)) return { ok: false, code: "invalid_request", reason: "invalid_title", message: "Invalid title." };
+          if (!title || [...title].length > 200 || /\p{Cc}/u.test(title)) return { ok: false, code: "invalid_request", reason: "invalid_title", message: "Invalid title." };
           a.record = { ...a.record, title, updatedAtMs: this.now() };
         } else a.record = { ...a.record, starred: frame.starred === true };
         this.publish(scope, a.record);

@@ -215,6 +215,7 @@ export declare const V1CommandPalette: ComponentType<{
   /** New chat is the screen behind the palette: Add project works on its Run on machine (lane RP). */
   readonly isNewChatOpen?: () => boolean;
 }>;
+export declare function appendArtifactRevisionDraft(threadId: string | null, text: string): void;
 export declare const V1ProjectCloneToastCoordinator: ComponentType;
 export declare function setHostProjectClones(clones: ReadonlyArray<import("@goat2/contracts-rs").ProjectCloneSnapshot>): void;
 export declare function projectCloneProgressSummary(clone: Pick<import("@goat2/contracts-rs").ProjectCloneSnapshot, "stage" | "percent" | "detail" | "stalled">): string;

@@ -76,6 +76,11 @@ interface MachineSectionProps {
 
 function selectionKey(machine: MachineRef | null, id: string): string { return (machine?.nodeId ?? "local") + "\u0000" + id; }
 
+function LoadingArtifacts() {
+  const t = useWebT();
+  return <div className="artifact-list-state" role="status"><span>{t("artifacts.list.loading")}</span><div className="artifact-list-skeleton" aria-hidden="true"><span /><span /><span /></div></div>;
+}
+
 /** One machine's artifacts. Another machine with nothing to show renders nothing (the footer counts it). */
 const MachineSection = memo(function MachineSection(props: MachineSectionProps) {
   const webT = useWebT();
@@ -93,9 +98,10 @@ const MachineSection = memo(function MachineSection(props: MachineSectionProps) 
   return (
     <section className="artifact-list-machine" data-artifact-machine-group={machine?.nodeId ?? "local"} data-artifact-machine-status={status}>
       {props.showLabel ? <div className="artifact-list-machine-label">{label}</div> : null}
+      {status === "unavailable" ? <div className="artifact-list-state" role="alert">{scope?.message ?? webT("artifacts.list.unavailable")} <button className="artifact-action" type="button" onClick={() => props.client.retryArtifacts(machine)}>{webT("artifacts.offline.retry")}</button></div> : null}
       {count === 0 ? (
-        status === "loading" ? <div className="artifact-list-state" role="status">{webT("artifacts.list.loading")}</div>
-          : status === "unavailable" ? <div className="artifact-list-state" role="status">{scope?.message ?? webT("artifacts.list.unavailable")}</div>
+        status === "loading" ? <LoadingArtifacts />
+          : status === "unavailable" ? null
           : <div className="artifact-list-state">{props.filters.query || props.filters.kind || props.filters.project || props.filters.starred ? webT("artifacts.list.noMatch") : webT("artifacts.list.empty")}</div>
       ) : projects.map((project) => (
         <div key={project.projectId ?? ""} className="artifact-list-project" data-artifact-project={project.projectId ?? ""}>
@@ -174,7 +180,7 @@ export function ArtifactsMode(props: ArtifactsModeProps) {
   const [activeNode, activeId] = active === null ? [null, null] : (active.split("\u0000") as [string, string]);
 
   let list: ReactNode;
-  if (!feed.known) list = <div className="artifact-list-state" role="status">{webT("artifacts.list.loading")}</div>;
+  if (!feed.known) list = <LoadingArtifacts />;
   else if (!feed.available) list = <div className="artifact-list-state" role="status" data-artifacts-off="">{webT("artifacts.list.off")}</div>;
   else {
     const showLabel = feed.remote && machines.length > 1;
@@ -227,10 +233,10 @@ export function ArtifactsMode(props: ArtifactsModeProps) {
           />
         </div>
         <div className="artifact-list-filters">
-          <select aria-label={webT("artifacts.filters.kind")} value={kind} onChange={(e) => setKind(e.target.value)}>
-            <option value="">{webT("artifacts.filters.allKinds")}</option>
-            {(["html", "markdown", "svg", "mermaid", "chart_json", "code"] as const).map((value) => <option key={value} value={value}>{webT(`artifacts.kind.${value}`)}</option>)}
-          </select>
+          <div className="artifact-kind-filters" role="group" aria-label={webT("artifacts.filters.kind")}>
+            <button type="button" data-artifact-kind-filter="" aria-pressed={!kind} onClick={() => setKind("")}>{webT("artifacts.filters.allKinds")}</button>
+            {(["html", "markdown", "svg", "mermaid", "chart_json", "code"] as const).map((value) => <button type="button" key={value} data-artifact-kind-filter={value} aria-pressed={kind === value} onClick={() => setKind(value)}>{webT(`artifacts.kind.${value}`)}</button>)}
+          </div>
           <select aria-label={webT("artifacts.filters.project")} value={project} onChange={(e) => setProject(e.target.value)}>
             <option value="">{webT("artifacts.filters.allProjects")}</option>
             {projects.map((value) => <option key={value} value={value}>{value}</option>)}

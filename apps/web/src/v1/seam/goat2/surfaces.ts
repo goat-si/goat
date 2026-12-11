@@ -7,6 +7,10 @@ import { DEFAULT_CLIENT_SETTINGS } from "@goat/contracts/settings";
 // @v1/surfaces: every lifted v1 surface GOAT 2 mounts, typed against surfaces.types.ts (see there). Also the typecheck
 // entry of tsconfig.v1.json, so the v1 provider screens are checked even before a GOAT 2 frame mounts them.
 import type * as Api from "./surfaces.types.ts";
+import { composerDraftKeyForThread, setComposerDraftText } from "./composer/composerDraftStore.ts";
+export const appendArtifactRevisionDraft: typeof Api.appendArtifactRevisionDraft = (threadId, text) => {
+  setComposerDraftText(composerDraftKeyForThread(threadId), (existing) => existing.trim() ? existing + "\n\n" + text : text);
+};
 export { addComposerFolders, notifyFileAttachmentsUnavailable } from "./composer/folderDrop.ts";
 import { ProviderInstanceId } from "@goat/contracts";
 import { resolveProviderSkillsForCwd, resolveProviderSlashCommandsForCwd } from "../packages/client-runtime/src/providerSkills.ts";

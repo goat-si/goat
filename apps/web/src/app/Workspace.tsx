@@ -8,7 +8,7 @@ import { openPaletteProject } from "@v1/surfaces";
 import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
 import * as P from "../paper/parts.tsx";
 import { useArtifactsFeed } from "../artifacts/api.ts";
-import { ARTIFACTS_PAGE_PANEL_ID, artifactPanelTab, onOpenArtifactsStudio, onOpenInArtifacts } from "../artifacts/navigation.ts";
+import { ARTIFACTS_PAGE_PANEL_ID, artifactPanelTab, onOpenArtifactSourceThread, onOpenArtifactsStudio, onOpenInArtifacts, onRequestArtifactRevision } from "../artifacts/navigation.ts";
 import { useClient, useHostContext, useHostSelector } from "../host/HostProvider.tsx";
 import { useHostProjects } from "../host/useHostProjects.ts";
 import { botRows, type BotRowData } from "../host/store.ts";
@@ -41,7 +41,7 @@ import { SplitThreadPane } from "../bot-home/SplitThreadPane.tsx";
 import { SplitThreadLayout } from "../bot-home/SplitThreadLayout.tsx";
 import { BotPanelDock } from "../bot-home/BotPanelDock.tsx";
 import { restoreSplitFocus } from "../bot-home/splitFocus.ts";
-import { closeShortcutsHelp, isGoat2RailCustomized, KeyboardShortcutsDialog, openCommandPalette, ProviderUpdatesAction, RailAccountMenu, RailHostPressureWarning, RailMorePopover, resolveGoat2RailDestinations, resolveHostThreadSearcher, setV1Location, setV1Navigator, SidebarResizeHandle, toggleShortcutsHelp, toggleThreadRightPanel, useForgeCapability, usePublishHostProjects, useShortcutsHelpOpen, useSidebarActivityShortcutLabel, useSidebarActivityToggle, useThreadSidebarWidth, useV1InboxSummary, V1Boundary, V1CommandPalette, type RailMoreDestinationEntry } from "@v1/surfaces";
+import { appendArtifactRevisionDraft, closeShortcutsHelp, isGoat2RailCustomized, KeyboardShortcutsDialog, openCommandPalette, ProviderUpdatesAction, RailAccountMenu, RailHostPressureWarning, RailMorePopover, resolveGoat2RailDestinations, resolveHostThreadSearcher, setV1Location, setV1Navigator, SidebarResizeHandle, toggleShortcutsHelp, toggleThreadRightPanel, useForgeCapability, usePublishHostProjects, useShortcutsHelpOpen, useSidebarActivityShortcutLabel, useSidebarActivityToggle, useThreadSidebarWidth, useV1InboxSummary, V1Boundary, V1CommandPalette, type RailMoreDestinationEntry } from "@v1/surfaces";
 import { setProvidersOpener } from "../providers/navigation.ts";
 import { ConfirmUpdateWorkspace } from "../desktop/ConfirmUpdateWorkspace.tsx";
 import { UpdateRecoveryBanner } from "../desktop/RestartCoordinators.tsx";
@@ -91,6 +91,8 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
   // oxlint-disable-next-line goat/react-effect-budget -- Subscribes to the module-level open-in-Artifacts requests for the app's lifetime.
   useEffect(() => onOpenInArtifacts((artifact) => { openArtifactInThreadPanel(ARTIFACTS_PAGE_PANEL_ID, artifactPanelTab(artifact)); setUi({ mode: "artifacts" }); }), [setUi]);
   useEffect(() => onOpenArtifactsStudio(() => setUi({ mode: "artifacts" })), [setUi]);
+  useEffect(() => onOpenArtifactSourceThread((id, machine) => setUi({ mode: "threads", threadId: id && machine ? threadKey(id, machine) : id })), [setUi]);
+  useEffect(() => onRequestArtifactRevision((id, machine, prompt) => { appendArtifactRevisionDraft(id, prompt); setUi({ mode: "threads", threadId: id && machine ? threadKey(id, machine) : id }); }), [setUi]);
   // Back / forward (v1 HistoryNavigationButtons) walk the places the person went (ui-state/history.ts).
   useEffect(() => bindUiHistory(store), [store]);
   // v1 decision inbox summary (gap G6): the rail's Inbox count is the requests waiting on the person.
@@ -239,6 +241,16 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
       closeShortcutsHelp,
     });
     const onKey = (e: KeyboardEvent) => {
+      const target = e.target instanceof Element ? e.target : null;
+      const mac = /mac|iphone|ipad|ipod/i.test(navigator.platform);
+      const mod = mac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+      if (!e.defaultPrevented && !e.repeat && mod && e.shiftKey && !e.altKey && e.code === "KeyA"
+        && !target?.closest('[data-slot="composer-shell"], input, textarea, select, iframe, [contenteditable="true"], [role="textbox"], [data-terminal], [data-keybinding-capture]')
+        && !document.querySelector('[role="dialog"][data-state="open"]')) {
+        e.preventDefault();
+        setUi({ mode: "artifacts" });
+        return;
+      }
       dispatchDailyShortcut(e, deps());
     };
     window.addEventListener("keydown", onKey);
