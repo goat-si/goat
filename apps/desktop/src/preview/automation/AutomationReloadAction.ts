@@ -29,14 +29,19 @@ export function createReloadActions(ctx: ActionContext): {
           await learnDoc(ref.tabId);
           // A cancel or the deadline can land while the document is read: check again before the tab reloads.
           if (relayDeadlinePassed(requestId, deadlineAt)) throw new DispatchExpiredError();
+          let notSent = false;
           try {
             await reloadTab(ref.tabId, ignoreCache, deadlineAt);
+          } catch (error) {
+            // The deadline passed before the guest reloaded: the document is the same one.
+            notSent = error instanceof DispatchExpiredError;
+            throw error;
           } finally {
             // A reload commits a new document at the same URL (the state listener only counts URL changes), possibly
             // after the bounded wait gave up: earlier element references and observation diffs belong to the old one.
             const tab = ctx.agentTabs.get(ref.tabId);
             const state = ctx.tabs.state(ref.tabId);
-            if (tab !== undefined && !tab.closed && tab.generation === ref.generation && state !== null) {
+            if (!notSent && tab !== undefined && !tab.closed && tab.generation === ref.generation && state !== null) {
               tab.surfaceGeneration += 1;
               ctx.emitState(ref.tabId, tab, state);
             }

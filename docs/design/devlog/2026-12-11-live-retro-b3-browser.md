@@ -93,6 +93,11 @@ need a readback, and window closes go in their own cell. Loopback origin pinning
   and direct-CDP copies; also checked in Chromium). P2: a checked click read back opposite but not retried stays
   unverified with that state (B097 navigation case), and a reload whose commit wait gives up still moves the surface
   generation on (`ScreenTabReload.test.ts`).
+- Round 2 (same reviewer, on `56a8d98427`): 0 P0, 0 P1; the round-1 P1s are fixed. P2s, fixed forward: a reload
+  refused before the guest reloaded (deadline passed) no longer moves the surface generation
+  (`ScreenTabReload.test.ts`). Open follow-up (P2, not fixed here): when a checked-click retry is cancelled while its
+  `port.cdp()` acquisition is still pending, the late acquisition can still supersede a newer lease of the next action.
+  Its steps refuse to send, but closing that gap needs a cancellable lease acquisition in `AutomationPorts.cdp`.
 - GOAT 1 (`916b5ccc1b2` `apps/desktop/src/preview/DesktopBrowserHost.ts:544-549`, `GuestInput.ts:408-413`) intercepted
   root CDP `Page.reload` and reloaded the guest's webContents; this branch restores that behavior by removing
   `Page.reload` from the lease.

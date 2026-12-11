@@ -1,6 +1,7 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import type { DesktopPreviewTabState } from "../preview/previewContracts.ts";
+import { DispatchExpiredError } from "../preview/automation/AutomationPort.ts";
 import { createAutomationPorts, runtimeTabIdFor } from "../preview/automation/AutomationPorts.ts";
 import { serveRequest } from "./ScreenRelay.ts";
 
@@ -29,7 +30,7 @@ const SOURCES = {
 // The guest of a <webview> as Electron 45 runs it: a CDP Page.reload on the guest's debugger reloads the embedding
 // window and destroys the guest (TabLife then clears its webContentsId and keeps the last nav status), while the
 // guest's own webContents.reload() keeps it and commits the same URL again.
-function fakeDesktop(withReload: boolean, reloadTimesOut = false) {
+function fakeDesktop(withReload: boolean, reloadTimesOut = false, reloadExpires = false) {
   const states = new Map<string, DesktopPreviewTabState>();
   const listeners = new Set<(id: string, state: DesktopPreviewTabState) => void>();
   const cdpMethods: string[] = [];
@@ -72,6 +73,7 @@ function fakeDesktop(withReload: boolean, reloadTimesOut = false) {
       ...(withReload
         ? {
             reload: async (id: string, ignoreCache: boolean) => {
+              if (reloadExpires) throw new DispatchExpiredError();
               reloads.push({ tabId: id, ignoreCache });
               if (reloadTimesOut) throw new Error("reload did not commit within 5000ms");
               const current = states.get(id) as DesktopPreviewTabState;
@@ -185,5 +187,19 @@ test("reload: a reload the page or the person starts moves the surface generatio
   desktop.emit(id, { ...settled, navStatus: { kind: "Loading", url, title: "Reload page" } });
   desktop.emit(id, { ...settled, navStatus: { kind: "Success", url, title: "Reload page" } });
   assert.equal(await surface(), before + 1);
+  desktop.ports.destroy();
+});
+
+test("reload: a reload refused before the guest reloaded keeps the current surface", async () => {
+  const desktop = fakeDesktop(true, false, true);
+  const port = desktop.ports.portFor(THREAD);
+  const opened = await serveRequest(port, reqId(51), { op: "open", url: "https://app.example/form" }, 60_000, () => 0);
+  assert.equal(opened.kind, "ok");
+  const ref = opened.tabRef as NonNullable<typeof opened.tabRef>;
+  const surface = async () => ((await port.tabStatus(ref)) as { surfaceGeneration: number }).surfaceGeneration;
+  const before = await surface();
+  assert.deepEqual(await serveRequest(port, reqId(52), { op: "reload", tabRef: ref }, 60_000, () => 0), { kind: "refused", reason: "expired" });
+  assert.deepEqual(desktop.reloads, []);
+  assert.equal(await surface(), before);
   desktop.ports.destroy();
 });
