@@ -152,6 +152,13 @@ impl ManagerRunner for ProcessRunner {
     }
 }
 
+/// The folder the running systemd user manager reads unit files from, for callers outside service
+/// commands (version garbage collection): `None` when no manager answers, an error when one answers
+/// but cannot say ([resolve_unit_dir]).
+pub fn manager_unit_dir(home: &Path) -> Result<Option<PathBuf>, String> {
+    resolve_unit_dir(&ProcessRunner, std::env::var_os("XDG_CONFIG_HOME"), home)
+}
+
 pub fn dispatch(command: ServiceCommand, dir: &Path, os: &str) -> Result<Value, (i32, String)> {
     if os != "linux" {
         return Err((2, "not supported on this OS yet".into()));

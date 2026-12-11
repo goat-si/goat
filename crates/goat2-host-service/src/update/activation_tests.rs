@@ -63,7 +63,7 @@ fn gc_keeps_a_version_named_by_a_custom_config_unit() {
         ),
     )
     .unwrap();
-    let definitions = service_definition_texts();
+    let definitions = service_definition_texts().expect("every definition is readable");
     let protected = Protected::gather(&versions, &p.bin, None, &[], &definitions);
     collect_garbage(&versions, &protected, 0, SystemTime::now());
     assert!(
@@ -406,7 +406,10 @@ fn gc_definitions_include_unit_drop_ins() {
         return;
     }
     let found = format!("{:?}", service_definition_texts());
-    assert!(found.contains("versions/v1/goat2-host"), "drop-in not read: {found}");
+    assert!(
+        found.contains("versions/v1/goat2-host"),
+        "drop-in not read: {found}"
+    );
 }
 
 #[cfg(unix)]
@@ -420,7 +423,11 @@ fn gc_definitions_are_unknown_when_a_unit_cannot_be_read() {
         let units = home.path().join(".config/systemd/user");
         fs::create_dir_all(&units).unwrap();
         let unit = units.join("goat2.service");
-        fs::write(&unit, "[Service]\nExecStart=/opt/goat/versions/v1/goat2-host serve\n").unwrap();
+        fs::write(
+            &unit,
+            "[Service]\nExecStart=/opt/goat/versions/v1/goat2-host serve\n",
+        )
+        .unwrap();
         fs::set_permissions(&unit, fs::Permissions::from_mode(0o000)).unwrap();
         run_isolated(
             "update::activation::tests::gc_definitions_are_unknown_when_a_unit_cannot_be_read",
@@ -463,5 +470,8 @@ fn gc_definitions_read_the_folder_the_running_manager_uses() {
         return;
     }
     let found = format!("{:?}", service_definition_texts());
-    assert!(found.contains("versions/v1/goat2-host"), "manager's unit folder not read: {found}");
+    assert!(
+        found.contains("versions/v1/goat2-host"),
+        "manager's unit folder not read: {found}"
+    );
 }

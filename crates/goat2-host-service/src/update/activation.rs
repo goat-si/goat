@@ -325,11 +325,17 @@ fn versions_named_in(text: &str, versions: &Path) -> Vec<String> {
 }
 
 /// The texts of this user's GOAT service definitions that may name a version folder: systemd user
-/// units and launchd agents whose file name holds `goat2`.
+/// units (in the folder the running user manager reads, and the configured ones) with their
+/// `*.d` drop-ins, and launchd agents, whose name holds `goat2`. `None` when they cannot all be
+/// read, or the manager answers but cannot say where its units are: garbage collection then
+/// removes nothing, since a version a service still names must never go.
 #[must_use]
-pub fn service_definition_texts() -> Vec<String> {
+pub fn service_definition_texts() -> Option<Vec<String>> {
     let mut dirs = Vec::new();
     if let Some(home) = crate::config::home_dir() {
+        if let Some(dir) = crate::service::systemd::manager_unit_dir(&home).ok()? {
+            dirs.push(dir);
+        }
         dirs.push(home.join(".config/systemd/user"));
         dirs.push(crate::service::launchd::agents_dir(&home));
     }
@@ -338,13 +344,35 @@ pub fn service_definition_texts() -> Vec<String> {
     {
         dirs.push(config.join("systemd/user"));
     }
-    dirs.iter()
-        .filter_map(|dir| fs::read_dir(dir).ok())
-        .flatten()
-        .filter_map(Result::ok)
-        .filter(|e| e.file_name().to_string_lossy().contains("goat2"))
-        .filter_map(|e| fs::read_to_string(e.path()).ok())
-        .collect()
+    definition_texts_in(&dirs)
+}
+
+/// Every `goat2` definition in `dirs` (a missing folder holds none), drop-in folders included;
+/// `None` as soon as one cannot be read.
+fn definition_texts_in(dirs: &[PathBuf]) -> Option<Vec<String>> {
+    let mut texts = Vec::new();
+    for dir in dirs {
+        let entries = match fs::read_dir(dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return None,
+        };
+        for entry in entries {
+            let entry = entry.ok()?;
+            if !entry.file_name().to_string_lossy().contains("goat2") {
+                continue;
+            }
+            let path = entry.path();
+            if path.is_dir() {
+                for drop_in in fs::read_dir(&path).ok()? {
+                    texts.push(fs::read_to_string(drop_in.ok()?.path()).ok()?);
+                }
+            } else {
+                texts.push(fs::read_to_string(&path).ok()?);
+            }
+        }
+    }
+    Some(texts)
 }
 
 /// What [collect_garbage] must never remove.
