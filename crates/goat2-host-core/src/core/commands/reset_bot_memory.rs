@@ -62,13 +62,30 @@ async fn complete_bot_memory_wipe(
     expected_epoch: u64,
 ) -> Result<goat2_contracts::BotMemoryResetResult, String> {
     // Crash-atomic durable memory wipe (protected by `.goat/pending-bot-resets/` journal).
-    let result = host
-        .inner
-        .secrets
-        .memory()
-        .reset_bot_memory(bot_id.as_str().to_owned())
-        .await
-        .map_err(|err| err.to_string())?;
+    let memory = host.inner.secrets.memory();
+    let result = match memory.reset_bot_memory(bot_id.as_str().to_owned()).await {
+        Ok(result) => result,
+        Err(err) => {
+            // No journal: the memory store refused before changing anything (an ambiguous
+            // conflict, a symlink, an I/O error in its preflight). Lift this reset's fence, or the
+            // bot stays fenced for good: every start is refused and startup recovery repeats the
+            // same refused wipe. With a journal the wipe may be half done: the fence stays up and
+            // recovery completes it.
+            if goat2_memory::bot_reset::bot_reset_journal_pending(
+                memory.memory_root(),
+                bot_id.as_str(),
+            ) {
+                return Err(err.to_string());
+            }
+            goat2_host_ports::core::bot_reset_fence::abort_reset(
+                &host.options().data_dir,
+                bot_id.as_str(),
+                expected_epoch,
+            )
+            .map_err(|abort_err| format!("{err}; lifting the reset fence failed: {abort_err}"))?;
+            return Err(format!("{err} (bot memory was not changed)"));
+        }
+    };
 
     // Clean any legacy pre-v2 bot notes file `<dataDir>/bots/<botId>/MEMORY.md` if present.
     let legacy_notes = host

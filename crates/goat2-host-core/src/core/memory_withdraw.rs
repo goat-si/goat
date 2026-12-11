@@ -179,6 +179,20 @@ impl Host {
             bot_id.as_str(),
             refs_to_fence,
         )?;
+        // A withdrawal failure below happens before any memory changes: lift this reset's fence
+        // with the error, so the refused reset does not leave the bot fenced.
+        let abort = |err: std::io::Error| -> std::io::Error {
+            match goat2_host_ports::core::bot_reset_fence::abort_reset(
+                &self.options().data_dir,
+                bot_id.as_str(),
+                reset_epoch,
+            ) {
+                Ok(()) => err,
+                Err(abort_err) => std::io::Error::other(format!(
+                    "{err}; lifting the reset fence failed: {abort_err}"
+                )),
+            }
+        };
         let active_actors: Vec<(ThreadId, tokio::sync::mpsc::UnboundedSender<Msg>)> = {
             let actors = self.inner.actors.lock().expect("actors");
             target_threads
@@ -204,12 +218,21 @@ impl Host {
                 }
                 Ok(Ok(false)) => {}
                 Ok(Err(reason)) => {
-                    return Err(std::io::Error::other(reason));
+                    return Err(abort(std::io::Error::other(reason)));
                 }
                 Err(_) => {
-                    return Err(std::io::Error::other(format!(
-                        "bot thread {tid} actor terminated before confirming memory reset withdrawal"
-                    )));
+                    // The actor ended before it answered. Without a registered session there is
+                    // nothing left to withdraw; a session still registered fails the reset.
+                    let session_gone = self
+                        .inner
+                        .sessions
+                        .lock()
+                        .is_ok_and(|sessions| !sessions.contains_key(&tid));
+                    if !session_gone {
+                        return Err(abort(std::io::Error::other(format!(
+                            "bot thread {tid} actor terminated before confirming memory reset withdrawal"
+                        ))));
+                    }
                 }
             }
         }

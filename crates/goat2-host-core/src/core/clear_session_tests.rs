@@ -730,3 +730,156 @@ async fn reset_bot_memory_recovers_in_progress_fence_on_host_startup() {
     );
     host2.shutdown().await;
 }
+
+/// Seeds a legacy conflict directory whose slug (`bots__goat__routines__daily.md`) cannot be
+/// attributed to a single bot, so the memory store's reset preflight refuses before any mutation.
+fn seed_ambiguous_goat_conflict(data_dir: &Path) {
+    let conflict_dir = data_dir
+        .join("memory")
+        .join("conflicts")
+        .join("bots__goat__routines__daily.md");
+    std::fs::create_dir_all(&conflict_dir).unwrap();
+    std::fs::write(
+        conflict_dir.join("1000-0-peer.md"),
+        "# Conflict\n- AmbiguousConflictKeep777\n",
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+async fn reset_bot_memory_refused_before_wipe_lifts_fence_and_bot_keeps_working() {
+    let dir = tempfile::tempdir().unwrap();
+    let bot_thread = {
+        let (host, fake) = open_host(dir.path()).await;
+        let bot_thread = host
+            .bot(&BotId::new("goat"))
+            .expect("main bot")
+            .session_thread_id;
+        seed_ambiguous_goat_conflict(dir.path());
+
+        let refused = host
+            .command(ClientFrame::ResetBotMemory {
+                req_id: "r-mem-reset-refused".into(),
+                client_request_id: "c-mem-reset-refused".into(),
+                bot_id: BotId::new("goat"),
+                machine: None,
+            })
+            .await;
+        assert!(
+            refused.is_err(),
+            "an ambiguous conflict must refuse the reset"
+        );
+        assert!(
+            !goat2_host_ports::core::bot_reset_fence::is_in_progress(dir.path(), "goat"),
+            "a reset refused before any memory change must lift its in_progress fence"
+        );
+        assert!(
+            dir.path().join("memory/bots/goat/MEMORY.md").exists(),
+            "a refused reset must not delete bot memory"
+        );
+
+        let calls_before = fake.calls().len();
+        send_message(
+            &host,
+            &bot_thread,
+            "after-refused",
+            "Hello after refused reset",
+        )
+        .await;
+        assert!(
+            wait_for(Duration::from_secs(5), || {
+                fake.calls().len() > calls_before
+                    && host
+                        .store()
+                        .card(&bot_thread)
+                        .is_some_and(|c| c.status == ThreadStatus::Idle && c.engine_ref.is_some())
+            })
+            .await,
+            "the bot must keep answering after a refused memory reset"
+        );
+        host.shutdown().await;
+        drop(host);
+        bot_thread
+    };
+
+    // A restart must neither find a stuck fence nor finish the refused wipe on its own.
+    let (host2, fake2) = open_host(dir.path()).await;
+    assert!(!goat2_host_ports::core::bot_reset_fence::is_in_progress(
+        dir.path(),
+        "goat"
+    ));
+    assert!(
+        dir.path()
+            .join("memory/conflicts/bots__goat__routines__daily.md/1000-0-peer.md")
+            .exists(),
+        "startup must not touch the conflict the refused reset left alone"
+    );
+    let calls_before = fake2.calls().len();
+    send_message(&host2, &bot_thread, "after-restart", "Hello after restart").await;
+    assert!(
+        wait_for(Duration::from_secs(5), || {
+            fake2.calls().len() > calls_before
+                && host2
+                    .store()
+                    .card(&bot_thread)
+                    .is_some_and(|c| c.status == ThreadStatus::Idle && c.engine_ref.is_some())
+        })
+        .await,
+        "the bot must answer after a restart that follows a refused reset"
+    );
+    host2.shutdown().await;
+}
+
+#[tokio::test]
+async fn bot_turn_waits_without_starting_engines_while_reset_in_progress() {
+    let dir = tempfile::tempdir().unwrap();
+    let (host, fake) = open_host(dir.path()).await;
+    let bot_thread = host
+        .bot(&BotId::new("goat"))
+        .expect("main bot")
+        .session_thread_id;
+
+    // A reset is in progress (its fence is up, the wipe has not finished yet).
+    let epoch =
+        goat2_host_ports::core::bot_reset_fence::begin_reset(dir.path(), "goat", Vec::new())
+            .expect("write in-progress fence");
+    let starts_before = fake.start_instructions().len();
+    send_message(&host, &bot_thread, "during-reset", "Hello during reset").await;
+
+    // Negative check over a bounded window: no provider session may start for the bot while the
+    // fence is up (before the fix every start was shut down and retried at once).
+    assert!(
+        !wait_for(Duration::from_millis(1500), || {
+            fake.start_instructions().len() > starts_before
+        })
+        .await,
+        "a bot turn must not start provider sessions while its memory reset is in progress \
+         (started {} times)",
+        fake.start_instructions().len() - starts_before
+    );
+    assert!(
+        host.store()
+            .card(&bot_thread)
+            .is_some_and(|c| c.engine_ref.is_none()),
+        "the queued turn must not have run yet"
+    );
+
+    // The reset finishes: the queued turn runs on its own.
+    goat2_host_ports::core::bot_reset_fence::finish_reset(dir.path(), "goat", epoch)
+        .expect("finish fence");
+    assert!(
+        wait_for(Duration::from_secs(5), || {
+            host.store()
+                .card(&bot_thread)
+                .is_some_and(|c| c.status == ThreadStatus::Idle && c.engine_ref.is_some())
+        })
+        .await,
+        "the queued bot turn must run once the reset finishes"
+    );
+    assert_eq!(
+        fake.start_instructions().len() - starts_before,
+        1,
+        "the queued turn must start exactly one provider session"
+    );
+    host.shutdown().await;
+}

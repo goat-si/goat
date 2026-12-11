@@ -41,6 +41,14 @@ fn pending_reset_rel_path(bot_id: &str) -> String {
     format!("{PENDING_BOT_RESET_DIR}/{}.pending", path_to_slug(bot_id))
 }
 
+/// Whether a durable reset journal for `bot_id` exists under `memory_root`: a reset got past its
+/// preflight and may have changed memory, so it must be completed, never abandoned. `false` after a
+/// failed [MemoryStore::reset_bot_memory] means it refused before changing anything. Anything at
+/// the journal path (even an unreadable entry) counts as pending.
+pub fn bot_reset_journal_pending(memory_root: &Path, bot_id: &str) -> bool {
+    fs::symlink_metadata(memory_root.join(pending_reset_rel_path(bot_id))).is_ok()
+}
+
 fn collect_bot_files_recursive(
     root: &Path,
     rel_dir: &str,
