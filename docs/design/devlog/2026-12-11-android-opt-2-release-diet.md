@@ -18,14 +18,16 @@ Baseline: origin/goat2 96178d5f2f (includes #5213 Android-Opt-1). Read at that c
   `Typeface.createFromAsset` on the UI thread during construction.
 
 ## Decisions
-- ABI splits turn on only for an `assemble*Release`/`install*Release` task, outside EAS (`EAS_BUILD`),
-  without `-PuniversalBundle`. `bundleRelease` stays universal (Play splits the AAB), and so do debug and
-  dev-client builds; EAS uploads a single artifact, so EAS APKs stay universal too. `expo run:android` already picks
-  the APK for the device ABI (`resolveInstallApkNameAsync`). The ABI list follows `reactNativeArchitectures`.
+- ABI splits turn on only when every requested build task (assemble/install/bundle) is an `assemble*Release` or
+  `install*Release` task, outside EAS (`EAS_BUILD`), without `-PuniversalBundle`. `bundleRelease` stays
+  universal (Play splits the AAB), and so do debug and dev-client builds and a mixed release+debug call; EAS uploads a
+  single artifact, so EAS APKs stay universal too. `expo run:android` already picks the APK for the device ABI
+  (`resolveInstallApkNameAsync`). The ABI list follows `reactNativeArchitectures`.
 - `android-profiles/baseline-prof.txt` and `startup-prof.txt` are copied to
   `app/src/main/baseline-prof.txt` and `app/src/main/baselineProfiles/startup-prof.txt` when present. The
   repository ships no app profile yet: a real one must be recorded on a device (Open Gap 2). Without one,
-  profileinstaller still installs the AndroidX libraries' profiles that AGP merges into the APK.
+  profileinstaller still installs the AndroidX libraries' profiles that AGP merges into the APK. A copy whose source is
+  gone is removed on the next prebuild (android/ is generated and gitignored).
 - R8 keeps: the Pen AAR is a raw file dependency, so `go.**`, `mobile.**` and `penbridge.**` are kept
   explicitly; `GhosttyBridge`'s native methods are kept (their JNI symbols name the class). Resource shrinking keeps
   the JS image drawables because Expo's embed step writes `raw/keep.xml` for them (`persistMetroAssets`).
@@ -55,7 +57,12 @@ Observed on the branch, 2026-12-11:
   TerminalOutputBufferTest, TerminalRenderSchedulerTest -> 15 tests pass against the Android 14 framework jar
   (Robolectric android-all 14). Type check of every goat-terminal Android file except GoatTerminalModule (compile-only
   stand-ins for AppContext, ExpoView, EventDispatcher) -> ok.
-- Gate results are in the lane report (typecheck, ratchets, parity, i18n, discipline, apps/mobile suite).
+- `pnpm -r typecheck` (NODE_OPTIONS=--max-old-space-size=8192) -> exit 0; `pnpm check:ratchets` -> pass;
+  `pnpm check:parity` -> 0 findings; `pnpm check:i18n` -> 0 problems;
+  `node scripts/check-discipline.ts origin/goat2 HEAD` -> 0 findings.
+- `apps/mobile` full suite (`vp test run --project unit --project react`) -> 954 files, 8808 passed, 1 skipped.
+- Independent review (gpt-6.1-terra, high): no P0/P1; two P2 (mixed release+debug task sets enabled splits, removed
+  profiles stayed in a non-clean prebuild) fixed in the follow-up commit with tests.
 
 NOT RUN: Gradle release build (no Android SDK or gomobile on the host), so R8/resource shrinking, the ABI split output
 and the gomobile AAR keep rules are not proven in a real APK; the goat-terminal Robolectric tests; Android device or

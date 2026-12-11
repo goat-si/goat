@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it } from "vite-plus/test";
 const require = NodeModule.createRequire(import.meta.url);
 const { compileModsAsync } = require("expo/config-plugins");
 const { getConfig } = require("expo/config");
-const { applyReleasePerfToAppBuildGradle } = require("./withAndroidReleasePerf.cjs");
+const { applyReleasePerfToAppBuildGradle, copyArtProfiles } = require("./withAndroidReleasePerf.cjs");
 
 const MOBILE_ROOT = NodePath.resolve(import.meta.dirname, "..");
 
@@ -126,22 +126,42 @@ describe("Android release performance plugin", () => {
 
     expect(abi).toContain('!project.hasProperty("universalBundle")');
     expect(abi).toContain('System.getenv("EAS_BUILD") != "true"');
-    expect(abi).toContain("gradle.startParameter.taskNames");
     expect(abi).toMatch(/enable goatReleaseApkAbiSplits\b/);
     expect(abi).toContain("reset()");
     expect(abi).toContain("universalApk false");
     expect(abi).toContain('"armeabi-v7a,arm64-v8a,x86,x86_64"');
     expect(abi).toContain('findProperty("reactNativeArchitectures")');
 
-    // Only an assemble or install task of a release variant turns the split on; bundleRelease never matches.
-    const taskPattern = /goatReleaseApkTaskPattern = ~\/(.+)\/$/m.exec(abi)?.[1];
-    expect(taskPattern, "release APK task pattern").toBeDefined();
-    const matches = (task) => new RegExp("^(?:" + taskPattern.replace("(?i)", "") + ")$", "i").test(task);
-    for (const task of ["assembleRelease", ":app:assembleRelease", "app:assembleRelease", "installRelease"]) {
-      expect(matches(task), task).toBe(true);
+    // The guard as Gradle evaluates it: every requested build task must be a release APK task.
+    expect(abi).toContain("gradle.startParameter.taskNames.findAll { it ==~ goatOutputTaskPattern }");
+    expect(abi).toContain("!goatOutputTasks.isEmpty() &&");
+    expect(abi).toContain("goatOutputTasks.every { it ==~ goatReleaseApkTaskPattern }");
+    const pattern = (name) => {
+      const source = new RegExp(name + " = ~\\/(.+)\\/$", "m").exec(abi)?.[1];
+      expect(source, name).toBeDefined();
+      return new RegExp("^(?:" + source.replace("(?i)", "") + ")$", "i");
+    };
+    const outputTask = pattern("goatOutputTaskPattern");
+    const releaseApkTask = pattern("goatReleaseApkTaskPattern");
+    const splits = (tasks) => {
+      const outputs = tasks.filter((task) => outputTask.test(task));
+      return outputs.length > 0 && outputs.every((task) => releaseApkTask.test(task));
+    };
+    for (const tasks of [["assembleRelease"], [":app:assembleRelease"], ["clean", "app:assembleRelease"], ["installRelease"]]) {
+      expect(splits(tasks), tasks.join(" ")).toBe(true);
     }
-    for (const task of ["bundleRelease", ":app:bundleRelease", "assembleDebug", "installDebug", "app:assembleDebug"]) {
-      expect(matches(task), task).toBe(false);
+    for (const tasks of [
+      ["bundleRelease"],
+      [":app:bundleRelease"],
+      ["assembleDebug"],
+      ["installDebug"],
+      ["assembleRelease", "assembleDebug"],
+      ["assembleRelease", "bundleRelease"],
+      ["assemble"],
+      ["clean"],
+      [],
+    ]) {
+      expect(splits(tasks), tasks.join(" ") || "(no tasks)").toBe(false);
     }
 
     expect(applyReleasePerfToAppBuildGradle(out)).toBe(out);
@@ -189,5 +209,24 @@ describe("Android release performance plugin", () => {
     });
     expect(out.baselineProfile).toBe(baseline);
     expect(out.startupProfile).toBe(startup);
+  });
+
+  it("removes a copied profile again once its source is gone", () => {
+    const projectRoot = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "android-release-perf-profiles-"));
+    projectRoots.push(projectRoot);
+    const platformRoot = NodePath.join(projectRoot, "android");
+    NodeFS.mkdirSync(NodePath.join(projectRoot, "android-profiles"));
+    NodeFS.writeFileSync(NodePath.join(projectRoot, "android-profiles/baseline-prof.txt"), "HSPLa/B;->c()V\n");
+    NodeFS.writeFileSync(NodePath.join(projectRoot, "android-profiles/startup-prof.txt"), "HSPLd/E;->f()V\n");
+    copyArtProfiles(projectRoot, platformRoot);
+    const baseline = NodePath.join(platformRoot, "app/src/main/baseline-prof.txt");
+    const startup = NodePath.join(platformRoot, "app/src/main/baselineProfiles/startup-prof.txt");
+    expect(NodeFS.existsSync(baseline)).toBe(true);
+    expect(NodeFS.existsSync(startup)).toBe(true);
+
+    NodeFS.rmSync(NodePath.join(projectRoot, "android-profiles/startup-prof.txt"));
+    copyArtProfiles(projectRoot, platformRoot);
+    expect(NodeFS.readFileSync(baseline, "utf8")).toBe("HSPLa/B;->c()V\n");
+    expect(NodeFS.existsSync(startup)).toBe(false);
   });
 });

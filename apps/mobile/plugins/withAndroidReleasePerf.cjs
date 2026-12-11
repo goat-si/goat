@@ -10,15 +10,19 @@ const PROFILE_INSTALLER_BLOCK = [
   '    implementation("androidx.profileinstaller:profileinstaller:1.4.1")',
 ].join("\n");
 
-// One APK per ABI only for a direct release APK (assemble/install of a release variant). Debug and dev-client builds,
-// bundleRelease (Play splits the AAB itself), EAS builds (EAS uploads one artifact) and -PuniversalBundle stay universal.
+// One APK per ABI only when every build task asked for is a release APK (assemble/install of a release variant).
+// Debug and dev-client builds, bundleRelease (Play splits the AAB itself), a mixed release+debug call, EAS builds (EAS
+// uploads one artifact) and -PuniversalBundle stay universal.
 const ABI_SPLITS_BLOCK = [
   "    splits {",
   "        abi {",
+  "            def goatOutputTaskPattern = ~/(?i)(.*:)?(assemble|install|bundle)\\w*/",
   "            def goatReleaseApkTaskPattern = ~/(?i)(.*:)?(assemble|install)\\w*Release/",
+  "            def goatOutputTasks = gradle.startParameter.taskNames.findAll { it ==~ goatOutputTaskPattern }",
   "            def goatReleaseApkAbiSplits = !project.hasProperty(\"universalBundle\") &&",
   "                System.getenv(\"EAS_BUILD\") != \"true\" &&",
-  "                gradle.startParameter.taskNames.any { it ==~ goatReleaseApkTaskPattern }",
+  "                !goatOutputTasks.isEmpty() &&",
+  "                goatOutputTasks.every { it ==~ goatReleaseApkTaskPattern }",
   "            enable goatReleaseApkAbiSplits",
   "            reset()",
   "            include(*((findProperty(\"reactNativeArchitectures\") ?: \"armeabi-v7a,arm64-v8a,x86,x86_64\")",
@@ -58,11 +62,15 @@ function applyReleasePerfToAppBuildGradle(contents) {
   return upsertIntoTopLevelBlock(withSplits, "dependencies", "profileinstaller", PROFILE_INSTALLER_BLOCK);
 }
 
+// android/ is generated (CNG, gitignored), so a copy whose source is gone is removed again.
 function copyArtProfiles(projectRoot, platformProjectRoot) {
   for (const profile of ART_PROFILES) {
     const source = path.join(projectRoot, "android-profiles", profile.source);
-    if (!fs.existsSync(source)) continue;
     const target = path.join(platformProjectRoot, ...profile.target);
+    if (!fs.existsSync(source)) {
+      fs.rmSync(target, { force: true });
+      continue;
+    }
     fs.mkdirSync(path.dirname(target), { recursive: true });
     fs.copyFileSync(source, target);
   }
@@ -87,3 +95,4 @@ function withAndroidReleasePerf(config) {
 
 module.exports = withAndroidReleasePerf;
 module.exports.applyReleasePerfToAppBuildGradle = applyReleasePerfToAppBuildGradle;
+module.exports.copyArtProfiles = copyArtProfiles;
