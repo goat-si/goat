@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>GOAT Browser Bridge — Options</title>
+    <link rel="stylesheet" href="./options.css" />
+  </head>
+  <body>
+    <main class="page">
+      <header class="header">
+        <div class="header-title-row">
+          <svg
+            width="18"
+            height="18"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.75"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M5 5l4 5h6l4-5" />
+            <path d="M6.5 12.5L12 19l5.5-6.5" />
+            <path d="M9.5 13h5" />
+          </svg>
+          <h1>GOAT Browser Bridge Options</h1>
+        </div>
+        <p class="lead">
+          Manage optional browser permissions and inspect local Native Messaging bridge diagnostics.
+        </p>
+      </header>
+
+      <section class="card" aria-labelledby="permissions-heading">
+        <div class="card-header">
+          <h2 id="permissions-heading">Optional permissions</h2>
+        </div>
+
+        <div class="setting-row">
+          <div class="setting-copy">
+            <div class="setting-name">Downloads guard</div>
+            <div class="setting-desc">
+              Isolates agent-triggered downloads into <code>goat-downloads/&lt;session&gt;/</code> during a 30 s window and blocks executable files.
+            </div>
+          </div>
+          <label class="toggle">
+            <input id="toggle-downloads" type="checkbox" />
+            <span class="toggle-track" aria-hidden="true"></span>
+          </label>
+        </div>
+
+        <div class="divider"></div>
+
+        <div class="setting-row">
+          <div class="setting-copy">
+            <div class="setting-name">Notifications</div>
+            <div class="setting-desc">
+              Shows local browser alerts when an executable download is blocked or human attention is needed.
+            </div>
+          </div>
+          <label class="toggle">
+            <input id="toggle-notifications" type="checkbox" />
+            <span class="toggle-track" aria-hidden="true"></span>
+          </label>
+        </div>
+      </section>
+
+      <section class="card" aria-labelledby="diagnostics-heading">
+        <div class="card-header">
+          <h2 id="diagnostics-heading">Diagnostics</h2>
+          <button id="diag-reconnect-btn" class="btn" type="button">Reconnect</button>
+        </div>
+        <dl id="diagnostics-list" class="diag-grid"></dl>
+      </section>
+
+      <p id="status-feedback" class="feedback" role="status" aria-live="polite"></p>
+    </main>
+    <script type="module" src="./options.js"></script>
+  </body>
+</html>
