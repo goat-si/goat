@@ -1,0 +1,73 @@
+# Part 9 P9-2: offline E2EE store-and-forward, revocation and key loss
+
+## Goal
+
+A paired phone and its machine can exchange end-to-end encrypted messages and approvals while either
+side is offline. Queues are bounded (256 entries, 64 KiB per payload, explicit expiry) and deliver by
+`lease -> apply -> ack`. A duplicated or replayed approval never runs twice (first reply wins). A
+revoked phone, or a lost data key on either side, fails closed: queues and keys are wiped and a
+durable tombstone refuses anything sealed before it.
+
+## Baseline & Audit Evidence
+
+- Baseline: `origin/goat2` at `4e12fc3dc15` (2026-12-11).
+- Observed: the inbound sleep-ingress v2 envelope (`pen/mobile/sleep_ingress.go`) uses ephemeral
+  P-256 ECDH, HKDF-SHA256, AES-256-GCM and an Ed25519 signature, binding sender, recipient and
+  ephemeral keys into the AAD. Nothing existed for host-bound approvals, for binding device, host,
+  request and sequence, or for key loss (`SealedKeyLost` appeared nowhere).
+- Observed: `ring` 0.17 is the only curve crate in `Cargo.lock`; its ECDH accepts only
+  ephemeral private keys, so the host cannot hold a static ECDH key without a new dependency.
+- Observed: phone removal (`Phones::remove` in `crates/goat2-host-mesh/src/phones.rs`) journals the
+  removal to `mesh/phones.room-revocations.json` before the list changes; mobile environment removal
+  runs `layerEnvironmentOwnedDataCleanup`.
+
+## Decisions
+
+- Envelope version 3 (`crates/goat2-host-mesh/src/offline_trust/envelope.rs`, mirrored by
+  `pen/mobile/offline_outbox.go`). Downlink: ephemeral P-256 ECDH to the phone's static P-256 key
+  plus a host Ed25519 signature. Uplink: AES-256-GCM under an HKDF-SHA256 key derived from a 32-byte
+  uplink key, plus a phone Ed25519 signature. The host issues the uplink key inside a downlink
+  envelope (kind 2) and keeps it sealed under a data key (DEK). Reason: no static-key ECDH without a
+  new crate. Both directions bind version, kind, sequence, issue and expiry times, key epoch, device
+  id, host node id and request id into the AAD and the signature.
+- The Rust engine lives inside `goat2-host-mesh` (`src/offline_trust/`). The root `Cargo.toml` is
+  unchanged; the crate gains `ring`, `rusqlite` and `zeroize`, which the workspace already pins.
+- Host store: one SQLite database in WAL mode, `<data dir>/mesh/offline-trust.sqlite`, owner-only.
+  Uplink payloads are re-sealed under the DEK at rest; downlink rows hold the E2EE envelope.
+- First reply wins: an `approvals` ledger row is written before the caller acts, so a crash loses at
+  most one action and never runs one twice.
+- Revocation needs no DEK (`revoke_devices`), so it works while the key is unavailable. Key loss
+  tombstones are inactive (the phone can be re-keyed) but keep an epoch floor.
+- Phone side: the outbox exports its state sealed under a Keychain DEK; the mobile store keeps the
+  sealed blob in a document-directory file and writes the tombstone before deleting anything.
+
+## Active Branches/SHAs
+
+| Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
+|---|---|---|---|
+| `goat2_feat-part9-p2-offline-e2ee-trust` | P9-2 lane | this slice | see the PR (2026-12-11) |
+
+## Verification Proofs
+
+- Red-first, observed: `cargo test -p goat2-host-mesh --lib offline_trust` before the
+  `Phones::remove` hook -> `removing_a_phone_tombstones_it_in_the_offline_store` FAILED
+  ("removal writes a tombstone"); after the hook -> 13 passed.
+- Red-first, observed: `vp test run --project unit src/connection/environment-owned-data-cleanup.test.ts`
+  before the cleanup hook -> 1 failed (offline wipe called 0 times); after -> passed.
+- Interop, observed: the Go tests open a downlink message and a key grant sealed by the Rust crate;
+  the Rust tests open an approval sealed by the Go outbox (fixtures in
+  `offline_trust/interop_tests.rs` and `pen/mobile/offline_outbox_test.go`).
+- The PR description records the full gate list and results for its head.
+
+NOT RUN: live iOS simulator (Agent device access is off on the lane machine); Windows and Linux
+host runs.
+
+## Open Gaps
+
+1. The host engine is not yet called from the phone WebSocket routes or the approval executor:
+   those live in crates this slice does not own. Next step: a follow-up that opens
+   `OfflineTrustStore` with a DEK from the host secret store, leases uplink approvals and applies
+   them through `decide_approval`.
+2. The goat-pen Swift and Kotlin modules and `index.ts` do not expose the `OfflineOutbox` bridge
+   yet, and `penSocket` does not yet call `wipeOnRevocationClose` on close 4401 (files outside this
+   slice). Environment removal already wipes through `layerEnvironmentOwnedDataCleanup`.
