@@ -38,34 +38,6 @@ vi.mock("react-native", () => ({
   Switch: () => null,
   View: (props: Props) => <div {...forward(props)}>{props.children}</div>,
   ScrollView: (props: Props) => <div {...forward(props)}>{props.children}</div>,
-  FlatList: function FlatList(
-    props: {
-      data: ReadonlyArray<{ key: string }>;
-      renderItem: (info: { item: { key: string }; index: number }) => ReactNode;
-      ref?: Ref<{ scrollToIndex: (value: { index: number }) => void }>;
-      onScrollToIndexFailed?: (info: { index: number; averageItemLength: number }) => void;
-      onContentSizeChange?: () => void;
-    } & Record<string, unknown>,
-  ) {
-    useImperativeHandle(props.ref, () => ({
-      scrollToIndex: ({ index }) => {
-        state.scrolled.push(props.data[index]?.key ?? "missing");
-        if (state.failScroll) props.onScrollToIndexFailed?.({ index, averageItemLength: 40 });
-      },
-      scrollToOffset: () => {},
-    }));
-    state.contentChanged = props.onContentSizeChange ?? (() => {});
-    return (
-      <div {...forward(props as Props)}>
-        {/* Entries listed in state.hidden are off screen: a virtualized list unmounts them. */}
-        {props.data.map((item, index) =>
-          state.hidden.includes(item.key) ? null : (
-            <div key={item.key}>{props.renderItem({ item, index })}</div>
-          ),
-        )}
-      </div>
-    );
-  },
   // Android's system back and an iOS swipe-down both reach the sheet as onRequestClose.
   Modal: (props: Props & { visible: boolean; onRequestClose?: () => void }) =>
     props.visible ? (
@@ -95,6 +67,13 @@ vi.mock("react-native", () => ({
     </button>
   ),
 }));
+vi.mock("@legendapp/list/react-native", async () =>
+  (await import("./mobileBotHomeListTestHarness")).mockMobileBotHomeList({
+    hidden: () => state.hidden,
+    onScrollToIndex: (key) => state.scrolled.push(key),
+    attributes: (props) => forward(props as Props),
+  }),
+);
 // The row menu is native; this stands in for it and hands its choices to the Alert mock.
 vi.mock("./MobileBotRowMenu", () => ({
   MobileBotRowMenu: (props: {
@@ -134,8 +113,6 @@ const state = vi.hoisted(() => ({
   childPending: false,
   childRefresh: vi.fn(),
   scrolled: [] as string[],
-  failScroll: false,
-  contentChanged: () => {},
   remoteOpenable: true,
   connected: true,
   retrySupported: false,
@@ -387,7 +364,6 @@ afterEach(async () => {
     childError: null,
     childPending: false,
     scrolled: [],
-    failScroll: false,
     remoteOpenable: true,
     connected: true,
     taskSupported: true,
@@ -627,7 +603,10 @@ it("does not scroll when returning from a visible row, including Android back", 
   }
 });
 
-it("drops a retry when the returned task leaves the list", async () => {
+// Longer than the home list's wait before it aims a scroll again at an entry that has measured.
+const afterReaim = () => act(() => new Promise<void>((resolve) => setTimeout(resolve, 150)));
+
+it("drops a re-aim when the returned task leaves the list", async () => {
   state.rows = Array.from({ length: 6 }, (_, i) =>
     decode({
       kind: "task",
@@ -644,12 +623,14 @@ it("drops a retry when the returned task leaves the list", async () => {
     await press("Show more");
     await press("Task 5");
     await press("Show less");
-    state.failScroll = true;
+    // The task's entry is off screen and not measured yet, so the scroll will be aimed again.
+    state.hidden = [JSON.stringify(["task", "t5"])];
     await press("System back");
     expect(state.scrolled).toEqual([JSON.stringify(["task", "t5"])]);
     state.rows = state.rows.slice(0, 5);
+    state.hidden = [];
     await open();
-    await act(async () => state.contentChanged());
+    await afterReaim();
     expect(state.scrolled).toHaveLength(1);
   } finally {
     nativePlatform.OS = "ios";
@@ -671,9 +652,10 @@ it("a routine landing replaces a pending peek return", async () => {
   await press("Show more");
   await press("Task 5");
   await press("Show less");
-  state.failScroll = true;
+  state.hidden = [JSON.stringify(["task", "t5"])];
   await press("Back to home. Task 5");
-  state.failScroll = false;
+  // Once measured, a scroll still pending for the task would be aimed at it again.
+  state.hidden = [];
   await act(async () =>
     root?.render(
       <WorkWithChip
@@ -687,7 +669,7 @@ it("a routine landing replaces a pending peek return", async () => {
     ),
   );
   state.scrolled = [];
-  await act(async () => state.contentChanged());
+  await afterReaim();
   expect(state.scrolled).not.toContain(JSON.stringify(["task", "t5"]));
 });
 

@@ -43,9 +43,6 @@ const session = vi.hoisted(() => ({
   homeKeys: [] as string[],
   // Home's entries the virtualized list has mounted; null mounts them all.
   window: null as null | string[],
-  // The last entry the list has measured; scrolling to one past it fails, as the real list does.
-  measured: null as null | number,
-  failedScrolls: 0,
   // The bot's computer: the selected environment and the session follow it together.
   connected: true,
 }));
@@ -80,60 +77,6 @@ vi.mock("react-native", () => ({
     return <div>{children}</div>;
   },
   ScrollView: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
-  FlatList: function FlatList(props: {
-    data: ReadonlyArray<{ key: string }>;
-    renderItem: (info: { item: { key: string }; index: number }) => ReactNode;
-    onScrollToIndexFailed?: (info: {
-      index: number;
-      highestMeasuredFrameIndex: number;
-      averageItemLength: number;
-    }) => void;
-    onContentSizeChange?: (width: number, height: number) => void;
-    ref?: Ref<{
-      scrollToIndex: (params: { index: number; viewPosition: number; viewOffset: number }) => void;
-      scrollToOffset: (params: { offset: number }) => void;
-    }>;
-  }) {
-    const [layouts, setLayouts] = useState(0);
-    const onContentSizeChange = props.onContentSizeChange;
-    // More entries laid out change the content size once they render.
-    useEffect(() => {
-      if (layouts > 0) onContentSizeChange?.(393, layouts);
-    }, [layouts, onContentSizeChange]);
-    // Scrolling to an entry mounts it, as the real list does.
-    useImperativeHandle(props.ref, () => ({
-      scrollToIndex: (params) => {
-        if (session.measured !== null && params.index > session.measured) {
-          session.failedScrolls += 1;
-          props.onScrollToIndexFailed?.({
-            index: params.index,
-            highestMeasuredFrameIndex: session.measured,
-            averageItemLength: 40,
-          });
-          return;
-        }
-        session.scrollToIndex(params);
-        const key = props.data[params.index]?.key;
-        if (session.window !== null && key !== undefined) session.window = [...session.window, key];
-        setLayouts((count) => count + 1);
-      },
-      // A scroll near an unmeasured entry lays out a few more, short of where it estimated.
-      scrollToOffset: () => {
-        if (session.measured !== null) session.measured += 3;
-        setLayouts((count) => count + 1);
-      },
-    }));
-    session.homeKeys = props.data.map((item) => item.key);
-    return (
-      <div>
-        {props.data.map((item, index) =>
-          session.window === null || session.window.includes(item.key) ? (
-            <div key={item.key}>{props.renderItem({ item, index })}</div>
-          ) : null,
-        )}
-      </div>
-    );
-  },
   Modal: ({ children, visible }: { children?: ReactNode; visible: boolean }) =>
     visible ? <section aria-label="Work sheet">{children}</section> : null,
   Alert: { alert: vi.fn() },
@@ -229,18 +172,61 @@ vi.mock("./GoatBotComposerAttachments", () => ({
   GoatBotAttachmentStrip: () => null,
   releaseGoatBotAttachments: () => {},
 }));
-vi.mock("@legendapp/list/react-native", () => ({
-  LegendList: (props: {
-    data?: ReadonlyArray<{ id: string }>;
-    renderItem?: (info: { item: { id: string } }) => ReactNode;
-  }) => (
-    <div>
-      {props.data?.map((item) => (
-        <div key={item.id}>{props.renderItem?.({ item })}</div>
-      ))}
-    </div>
-  ),
-}));
+type HomeListProps = {
+  data: ReadonlyArray<{ key: string }>;
+  renderItem: (info: { item: { key: string }; index: number }) => ReactNode;
+  ref?: Ref<unknown>;
+};
+vi.mock("@legendapp/list/react-native", () => {
+  // Home's list mounts the entries in session.window (all of them when null) and reports those
+  // measured; scrolling to an entry mounts it, as the real list does.
+  function HomeList(props: HomeListProps) {
+    const [, setLayouts] = useState(0);
+    const mounted = (key: string | undefined) =>
+      key !== undefined && (session.window === null || session.window.includes(key));
+    useImperativeHandle(props.ref, () => ({
+      getState: () => ({
+        data: props.data,
+        sizeAtIndex: (index: number) => (mounted(props.data[index]?.key) ? 40 : undefined),
+        positionAtIndex: (index: number) => index * 40,
+      }),
+      scrollToIndex: async (params: { index: number; viewPosition: number; viewOffset: number }) => {
+        session.scrollToIndex(params);
+        const key = props.data[params.index]?.key;
+        if (session.window !== null && key !== undefined && !mounted(key))
+          session.window = [...session.window, key];
+        setLayouts((count) => count + 1);
+      },
+      scrollToOffset: async () => {},
+    }));
+    session.homeKeys = props.data.map((item) => item.key);
+    return (
+      <div>
+        {props.data.map((item, index) =>
+          mounted(item.key) ? <div key={item.key}>{props.renderItem({ item, index })}</div> : null,
+        )}
+      </div>
+    );
+  }
+  return {
+    LegendList: (
+      props: {
+        testID?: string;
+        data?: ReadonlyArray<{ id: string }>;
+        renderItem?: (info: { item: { id: string } }) => ReactNode;
+      } & Record<string, unknown>,
+    ) =>
+      props.testID === "goat-bot-home-scroll" ? (
+        <HomeList {...(props as unknown as HomeListProps)} />
+      ) : (
+        <div>
+          {props.data?.map((item) => (
+            <div key={item.id}>{props.renderItem?.({ item })}</div>
+          ))}
+        </div>
+      ),
+  };
+});
 vi.mock("@react-navigation/elements", async () => ({
   HeaderHeightContext: (await import("react")).createContext<number | undefined>(undefined),
 }));
@@ -432,8 +418,6 @@ async function render(rows: GoatBotRow[]) {
   session.dispatch.mockClear();
   session.scrollToIndex.mockClear();
   session.window = null;
-  session.measured = null;
-  session.failedScrolls = 0;
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
@@ -524,22 +508,6 @@ it("a routine named Routine chips its name, and a shortened name still opens its
   expect(view.sheet()?.textContent).toContain(long);
   const [scroll] = session.scrollToIndex.mock.calls[0] ?? [];
   expect(session.homeKeys[scroll?.index ?? -1]).toBe("routines");
-  await view.unmount();
-});
-
-it("a routine past what the list has measured is tried again as the list lays out more", async () => {
-  session.routines = [routine("r-1", "Daily check")];
-  session.tasks = [];
-  const view = await render([event({ kind: "routine", id: "r-1", name: "Daily check" })]);
-  session.window = [];
-  session.measured = 1;
-  await press(view.button("Routine Daily check ran. Open routine Daily check"));
-  const routinesIndex = session.homeKeys.indexOf("routines");
-  expect(session.failedScrolls).toBeGreaterThan(0);
-  expect(session.scrollToIndex.mock.calls.map(([params]) => params)).toEqual([
-    { index: routinesIndex, viewPosition: 0, viewOffset: 56 },
-    { index: routinesIndex, viewPosition: 0, viewOffset: 56 - 240 },
-  ]);
   await view.unmount();
 });
 

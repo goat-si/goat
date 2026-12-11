@@ -1,3 +1,4 @@
+vi.mock("@legendapp/list/react-native", () => ({ LegendList: () => null }));
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
@@ -19,9 +20,8 @@ vi.mock("react-native", () => ({
   Platform: { OS: "ios" },
   View: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
   ScrollView: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
-  FlatList: () => null,
   Pressable: ({ children }: { children?: ReactNode }) => <button>{children}</button>,
-  useWindowDimensions: () => ({ width: 400 }),
+  useWindowDimensions: () => ({ width: 400, fontScale: 1 }),
 }));
 vi.mock("react-native-keyboard-controller", () => ({
   KeyboardAvoidingView: ({ children }: { children?: ReactNode }) => <div>{children}</div>,

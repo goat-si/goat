@@ -134,7 +134,9 @@ function GoatBotTaskSummary(props: {
 }) {
   const bodyText = useScaledTextRole("body");
   const metaText = useScaledTextRole("label");
-  const [expanded, setExpanded] = useState(false);
+  // Home's list reuses a row for another task as it scrolls, so the open state names its summary.
+  const [expandedSummary, setExpandedSummary] = useState<string | null>(null);
+  const expanded = expandedSummary === props.summary;
   // Counted from the text: line metrics under numberOfLines differ between iOS and Android.
   const long =
     props.summary.length > SUMMARY_CHARS || props.summary.split("\n").length > SUMMARY_LINES;
@@ -160,7 +162,7 @@ function GoatBotTaskSummary(props: {
         <Pressable
           accessibilityRole="button"
           accessibilityState={{ expanded }}
-          onPress={() => setExpanded((open) => !open)}
+          onPress={() => setExpandedSummary(expanded ? null : props.summary)}
           hitSlop={8}
         >
           <Text className="font-medium text-foreground-muted" style={metaText}>

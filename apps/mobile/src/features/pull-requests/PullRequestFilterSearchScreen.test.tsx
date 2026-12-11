@@ -15,7 +15,10 @@ const harness = vi.hoisted(() => ({
 
 vi.mock("react-native", () => ({
   Platform: { OS: "ios" },
-  FlatList: (props: {
+}));
+vi.mock("../../native/NativeScrollViewMarker", () => ({ NativeScrollView: () => null }));
+vi.mock("@legendapp/list/react-native", () => ({
+  LegendList: (props: {
     data: readonly string[];
     renderItem: (info: { item: string; index: number }) => ReactNode;
   }) => props.data.map((item, index) => <div key={item}>{props.renderItem({ item, index })}</div>),
