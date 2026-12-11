@@ -272,12 +272,14 @@ pub async fn read_waiting(
     }
 }
 
+/// The check slots by driver launch (executable, state dir).
+type LaunchSlots = HashMap<(PathBuf, PathBuf), ProbeSlot<Probe>>;
+
 /// The one check slot per driver launch (its executable and state dir): checks on the same
 /// launch share one driver, and a check never starts a driver on a state dir another check's
 /// driver still uses.
 fn launch_slot(launch: &DriverLaunch) -> ProbeSlot<Probe> {
-    static SLOTS: LazyLock<Mutex<HashMap<(PathBuf, PathBuf), ProbeSlot<Probe>>>> =
-        LazyLock::new(Default::default);
+    static SLOTS: LazyLock<Mutex<LaunchSlots>> = LazyLock::new(Default::default);
     SLOTS
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
