@@ -377,24 +377,60 @@ impl Goat2PhoneAdapter {
             .and_then(|o| o.foreground_bundle.clone())
     }
 
-    pub(super) async fn sidecar_supports_foreground_binding(&self) -> bool {
-        if let Some(cached) = *self
-            .sidecar_fg_binding_cap
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-        {
+    pub(super) async fn sidecar_capabilities(&self) -> SidecarCapabilities {
+        if let Some(cached) = *self.sidecar_caps.lock().unwrap_or_else(|e| e.into_inner()) {
             return cached;
         }
-        let supported = self
-            .sidecar
-            .supports_foreground_binding()
-            .await
-            .unwrap_or(false);
-        *self
-            .sidecar_fg_binding_cap
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = Some(supported);
-        supported
+        match self.sidecar.probe_capabilities().await {
+            Ok(caps) => {
+                *self.sidecar_caps.lock().unwrap_or_else(|e| e.into_inner()) = Some(caps);
+                caps
+            }
+            Err(PhoneError::Unimplemented(_)) => {
+                let caps = SidecarCapabilities::default();
+                *self.sidecar_caps.lock().unwrap_or_else(|e| e.into_inner()) = Some(caps);
+                caps
+            }
+            Err(_) => SidecarCapabilities::default(),
+        }
+    }
+
+    pub(super) async fn sidecar_supports_foreground_binding(&self) -> bool {
+        self.sidecar_capabilities().await.foreground_binding
+    }
+
+    /// Merges live security fields from an internal `background: true` foreground probe into
+    /// `last_observed` without overwriting the caller's active `snapshot_id` or `cover_elements`
+    /// (and without fabricating a snapshot when no prior caller observation exists).
+    fn merge_background_probe_into_cache(
+        &self,
+        device_id: &str,
+        mut probe: CachedObservationGuard,
+        allow_fg_update: bool,
+    ) {
+        let mut cache = self.last_observed.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(existing) = cache.get_mut(device_id) {
+            if allow_fg_update {
+                existing.foreground_bundle = probe.foreground_bundle;
+            }
+            if probe.locked.is_some() {
+                existing.locked = probe.locked;
+            }
+            existing.secure_screen_detected = probe.secure_screen_detected;
+            if probe.secure_screen_detected || !probe.secure_boxes.is_empty() {
+                existing.secure_boxes = probe.secure_boxes;
+            }
+            if probe.orientation.is_some() {
+                existing.orientation = probe.orientation;
+            }
+            if probe.os_version.is_some() {
+                existing.os_version = probe.os_version;
+            }
+        } else {
+            probe.snapshot_id = None;
+            probe.cover_elements = None;
+            cache.insert(device_id.to_owned(), probe);
+        }
     }
 
     /// Refreshes live foreground bundle state from the sidecar and evaluates Tier-A `policy_guard`
@@ -414,15 +450,6 @@ impl Goat2PhoneAdapter {
             nothing_sent: true,
             detail: json!({ "method": method, "reason": reason }),
         };
-        if self.require_device_foreground_binding
-            && open_app_bundle.is_none()
-            && !self.sidecar_supports_foreground_binding().await
-        {
-            return Err(refused(
-                "foreground_binding_unsupported",
-                "sidecar does not advertise atomic on-device foregroundBinding capability",
-            ));
-        }
         if let Some(bundle) = open_app_bundle {
             if let PolicyDecision::Deny { code, reason } =
                 self.policy_guard.evaluate(&PolicyContext {
@@ -440,8 +467,63 @@ impl Goat2PhoneAdapter {
             return Ok(Some(bundle.to_owned()));
         }
 
+        let caps = self.sidecar_capabilities().await;
+        if self.require_device_foreground_binding && !caps.foreground_binding {
+            return Err(refused(
+                "foreground_binding_unsupported",
+                "sidecar does not advertise atomic on-device foregroundBinding capability",
+            ));
+        }
+
+        // Fast path when the sidecar enforces `expectedForegroundBundle` atomically on-device:
+        // reuse the caller's last observed foreground/lock/secure state without paying an extra
+        // pre-mutation `observe` roundtrip or mutating the sidecar's snapshot ring.
+        if caps.foreground_binding {
+            let cached = self
+                .last_observed
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(device_id)
+                .cloned();
+            if let Some(obs) = cached {
+                if obs.locked == Some(true) {
+                    return Err(refused(
+                        "device_locked",
+                        "device locked before mutating action",
+                    ));
+                }
+                if obs.secure_screen_detected {
+                    return Err(refused(
+                        "secure_screen_detected",
+                        "secure screen detected before mutating action",
+                    ));
+                }
+                if obs.locked == Some(false)
+                    && let Some(fg) = obs.foreground_bundle
+                {
+                    if let PolicyDecision::Deny { code, reason } =
+                        self.policy_guard.evaluate(&PolicyContext {
+                            device_id: device_id.clone(),
+                            platform: Platform::PhysicalIos,
+                            foreground_bundle: Some(fg.clone()),
+                            allow_control: true,
+                            method: method.to_owned(),
+                            is_mutating: true,
+                            secret_handle: None,
+                        })
+                    {
+                        return Err(refused(&code, &reason));
+                    }
+                    return Ok(Some(fg));
+                }
+            }
+        }
+
+        // Fallback (legacy sidecar without `capabilities.foregroundBinding`, or first mutation
+        // before any caller `observe()`): issue a background probe (`background: true`) so
+        // internal checks never mint interactive snapshots or evict the caller's `snapshotId`.
         let prev_fg = self.last_foreground_bundle(device_id);
-        let fresh_obs = match self.sidecar.observe(target).await {
+        let fresh_obs = match self.sidecar.observe_background(target).await {
             Ok(r) if r.verdict == CommandVerdict::Confirmed => r,
             Ok(r) => {
                 let code = r.error_code.as_deref().unwrap_or("foreground_app_unknown");
@@ -461,10 +543,11 @@ impl Goat2PhoneAdapter {
         let fresh_fg = fresh_guard.foreground_bundle.clone();
         let fresh_locked = fresh_guard.locked;
         let fresh_secure = fresh_guard.secure_screen_detected;
-        self.last_observed
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(device_id.clone(), fresh_guard);
+        let fg_changed = matches!(
+            (prev_fg.as_deref(), fresh_fg.as_deref()),
+            (Some(prev), Some(curr)) if !prev.eq_ignore_ascii_case(curr)
+        );
+        self.merge_background_probe_into_cache(device_id, fresh_guard, !fg_changed);
 
         if fresh_locked == Some(true) {
             return Err(refused(
@@ -489,9 +572,7 @@ impl Goat2PhoneAdapter {
         }) {
             return Err(refused(&code, &reason));
         }
-        if let (Some(prev), Some(curr)) = (prev_fg.as_deref(), fresh_fg.as_deref())
-            && !prev.eq_ignore_ascii_case(curr)
-        {
+        if fg_changed {
             return Err(refused(
                 "foreground_changed",
                 "foreground app changed since last observation; re-observe before acting",

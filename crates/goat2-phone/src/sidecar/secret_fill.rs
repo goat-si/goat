@@ -16,6 +16,15 @@ use crate::protocol::{
     PhoneCommand, PhoneError,
 };
 
+/// Capability flags advertised by the attached `agent-iphone` sidecar's `status` endpoint.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SidecarCapabilities {
+    /// Sidecar enforces `expectedForegroundBundle` atomically on-device before HID dispatch.
+    pub foreground_binding: bool,
+    /// Sidecar accepts `motion` and `edge` directly on atomic `PhoneCommand::Swipe` RPCs.
+    pub atomic_swipe_motion_edge: bool,
+}
+
 /// Result of `prepare_fill_secret` confirming the device is ready to accept a host-resolved secret.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -192,18 +201,31 @@ impl SidecarTransport {
         }
     }
 
+    /// Probes the sidecar's `status` endpoint for advertised capability flags
+    /// (`capabilities.foregroundBinding`, `capabilities.atomicSwipeMotionEdge`).
+    pub async fn probe_capabilities(&self) -> Result<SidecarCapabilities, PhoneError> {
+        let val = self.status().await?;
+        let caps = val.get("capabilities");
+        let fg_cap = caps
+            .and_then(|c| c.get("foregroundBinding"))
+            .and_then(Value::as_bool);
+        let fg_top = val
+            .get("foregroundBindingSupported")
+            .and_then(Value::as_bool);
+        let atomic_swipe = caps
+            .and_then(|c| c.get("atomicSwipeMotionEdge"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        Ok(SidecarCapabilities {
+            foreground_binding: fg_cap.or(fg_top).unwrap_or(false),
+            atomic_swipe_motion_edge: atomic_swipe,
+        })
+    }
+
     /// Probes the sidecar's `status` endpoint for explicit `capabilities.foregroundBinding: true`
     /// support so the host knows whether on-device `expectedForegroundBundle` enforcement is active.
     pub async fn supports_foreground_binding(&self) -> Result<bool, PhoneError> {
-        let val = self.status().await?;
-        let cap_flag = val
-            .get("capabilities")
-            .and_then(|c| c.get("foregroundBinding"))
-            .and_then(Value::as_bool);
-        let top_flag = val
-            .get("foregroundBindingSupported")
-            .and_then(Value::as_bool);
-        Ok(cap_flag.or(top_flag).unwrap_or(false))
+        Ok(self.probe_capabilities().await?.foreground_binding)
     }
 }
 

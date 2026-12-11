@@ -431,6 +431,8 @@ impl CommandEngine {
                 end_x,
                 end_y,
                 duration_ms,
+                motion: _,
+                edge: _,
             } => {
                 if let Some(obs) = last_obs.as_ref() {
                     if obs.secure_screen_detected {

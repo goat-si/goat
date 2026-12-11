@@ -33,8 +33,8 @@ use crate::provision::{
 
 mod secret_fill;
 mod uds;
-pub use secret_fill::PrepareFillSecretResult;
 pub(crate) use secret_fill::scrub_receipt_secret;
+pub use secret_fill::{PrepareFillSecretResult, SidecarCapabilities};
 
 #[cfg(all(test, unix))]
 pub(crate) use uds::make_uid_scoped_socket_dir_in;
@@ -486,6 +486,21 @@ impl SidecarTransport {
 
     pub async fn observe(&self, target: &CommandTarget) -> Result<CommandReceipt, PhoneError> {
         self.observe_with_image(target, false).await
+    }
+
+    /// Captures a background observation probe (`background: true`) for internal foreground
+    /// verification without minting an interactive snapshot or evicting the caller's `snapshotId`.
+    pub async fn observe_background(
+        &self,
+        target: &CommandTarget,
+    ) -> Result<CommandReceipt, PhoneError> {
+        let mut params = target_params(target);
+        if let Some(map) = params.as_object_mut() {
+            map.insert("background".to_owned(), Value::Bool(true));
+        }
+        let val = self.call_result("observe", params).await?;
+        serde_json::from_value(val)
+            .map_err(|e| PhoneError::Transport(format!("invalid observe receipt: {e}")))
     }
 
     pub async fn observe_with_image(

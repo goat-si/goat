@@ -22,7 +22,8 @@ use crate::protocol::{
     SecretAccessScope, SecretProvider, SnapshotId, SwipeMotion,
 };
 use crate::sidecar::{
-    PhysicalIosSidecarHandle, SidecarConfig, SidecarDaemonProvider, SidecarTransport,
+    PhysicalIosSidecarHandle, SidecarCapabilities, SidecarConfig, SidecarDaemonProvider,
+    SidecarTransport,
 };
 use crate::swipe::{
     CachedObservationGuard, apply_cached_observation_to_describe, build_paced_swipe_events,
@@ -68,7 +69,7 @@ pub struct Goat2PhoneAdapter {
     sidecar: Arc<SidecarTransport>,
     ios_handle: PhysicalIosSidecarHandle,
     /// Fail-closed taint shadow for multi-step paced swipes interrupted after `TouchBegin`.
-    adapter_tainted: StdMutex<BTreeMap<String, Option<SnapshotId>>>,
+    adapter_tainted: Arc<StdMutex<BTreeMap<String, Option<SnapshotId>>>>,
     /// Latest observation summary cached on `observe()` for pre-TouchBegin secure-screen
     /// and endpoint AX hit-test screening.
     last_observed: StdMutex<BTreeMap<String, CachedObservationGuard>>,
@@ -79,8 +80,8 @@ pub struct Goat2PhoneAdapter {
     sidecar_stopped_devices: StdMutex<BTreeSet<String>>,
     /// Open `wait_auth` handoffs for sidecar devices (in-process devices keep theirs in the engine).
     sidecar_wait_auth: StdMutex<BTreeMap<String, crate::guards::WaitAuthController>>,
-    /// Cached probe of whether the attached sidecar advertises `capabilities.foregroundBinding`.
-    sidecar_fg_binding_cap: StdMutex<Option<bool>>,
+    /// Cached probe of capabilities advertised by the attached sidecar.
+    sidecar_caps: StdMutex<Option<SidecarCapabilities>>,
     /// When true, mutating sidecar calls fail closed unless the sidecar explicitly advertises
     /// `capabilities.foregroundBinding: true` (Wave 3 `AI-4` strict enforcement mode).
     require_device_foreground_binding: bool,
@@ -127,12 +128,12 @@ impl Goat2PhoneAdapter {
             policy_guard,
             sidecar,
             ios_handle,
-            adapter_tainted: StdMutex::new(BTreeMap::new()),
+            adapter_tainted: Arc::new(StdMutex::new(BTreeMap::new())),
             last_observed: StdMutex::new(BTreeMap::new()),
             known_sidecar_devices: StdMutex::new(BTreeSet::new()),
             sidecar_stopped_devices: StdMutex::new(BTreeSet::new()),
             sidecar_wait_auth: StdMutex::new(BTreeMap::new()),
-            sidecar_fg_binding_cap: StdMutex::new(None),
+            sidecar_caps: StdMutex::new(None),
             require_device_foreground_binding: false,
         }
     }
@@ -186,12 +187,12 @@ impl Goat2PhoneAdapter {
             policy_guard,
             sidecar,
             ios_handle,
-            adapter_tainted: StdMutex::new(BTreeMap::new()),
+            adapter_tainted: Arc::new(StdMutex::new(BTreeMap::new())),
             last_observed: StdMutex::new(BTreeMap::new()),
             known_sidecar_devices: StdMutex::new(BTreeSet::new()),
             sidecar_stopped_devices: StdMutex::new(BTreeSet::new()),
             sidecar_wait_auth: StdMutex::new(BTreeMap::new()),
-            sidecar_fg_binding_cap: StdMutex::new(None),
+            sidecar_caps: StdMutex::new(None),
             require_device_foreground_binding: false,
         }
     }
