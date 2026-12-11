@@ -1,6 +1,7 @@
-// Real-Chromium browser regression test for the 4-group · 13-page Settings IA:
-// Fleet, Machines, and Devices live as three separate first-class pages inside Settings with zero redirect bounce,
-// zero horizontal overflow across Light Carbon & OLED Dark at 1280×800, and live cross-navigation.
+// Real-Chromium browser regression test for the 5-group · 15-page Settings IA (App, Agents, Controls, Workspace,
+// System; Browser and Vault & Secrets became first-class pages in #5275): Fleet, Machines, and Phone & Devices live as
+// three separate first-class pages inside Settings with zero redirect bounce, zero horizontal overflow across Light
+// Carbon & Dark at 1280×800, and live cross-navigation.
 import { useState } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it } from "vitest";
@@ -77,8 +78,9 @@ describe("Settings IA browser integration (Fleet, Machines, Devices inside Setti
       host.remove();
     });
 
-    // 1. SettingsNav has 13 first-class sections and zero external jump arrows.
-    await expect.poll(() => document.querySelectorAll("[data-settings-section]").length).toBe(13);
+    // 1. SettingsNav has 15 first-class sections in 5 groups and zero external jump arrows.
+    await expect.poll(() => document.querySelectorAll("[data-settings-section]").length).toBe(15);
+    expect(document.querySelectorAll('[data-settings-nav] [role="group"]').length).toBe(5);
     expect(document.querySelector("[data-settings-jump]")).toBeNull();
 
     // 2. /settings/fleet renders real V1FleetScreen inside Settings with Table | Routing | Analysis tabs (no duplicate Devices tab).

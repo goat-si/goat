@@ -147,6 +147,9 @@ pub trait TabPort: Send + Sync {
     ) -> Option<String> {
         None
     }
+    /// Notifies connected external browser engines (such as Chrome MV3) that an agent turn ended
+    /// so idle debugger attachments can release cleanly.
+    async fn notify_turn_ended(&self, _thread: &ThreadId) {}
 }
 
 /// A structured reason for [TabSend::Unavailable], surfaced to agents as the error code.
@@ -535,7 +538,10 @@ fn request_tab(request: &ScreenTabRequest) -> Option<&ScreenTabRef> {
         | ScreenTabRequest::FillCard { tab_ref, .. } => Some(tab_ref),
         ScreenTabRequest::Open { .. }
         | ScreenTabRequest::OpenWithProfile { .. }
+        | ScreenTabRequest::OpenInEngine { .. }
         | ScreenTabRequest::ListTabs {}
+        | ScreenTabRequest::ListEngineTabs { .. }
+        | ScreenTabRequest::ClaimExternalTab { .. }
         | ScreenTabRequest::SelectTab { .. }
         | ScreenTabRequest::Receipt { .. }
         | ScreenTabRequest::Unknown(_) => None,

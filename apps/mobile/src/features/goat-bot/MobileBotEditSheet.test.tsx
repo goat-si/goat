@@ -143,7 +143,7 @@ it("unlocks model editing for the main bot and submits the chosen model via mana
     await act(async () => pickBtn!.click());
 
     expect(container.querySelector('[data-extra-changed="true"]')).not.toBeNull();
-    expect(container.querySelector('[data-color-editable="false"]')).not.toBeNull();
+    expect(container.querySelector('[data-color-editable="true"]')).not.toBeNull();
     expect(container.querySelector('[data-main-bot="true"]')).not.toBeNull();
 
     const saveBtn = container.querySelector<HTMLButtonElement>('[data-testid="save-bot"]');

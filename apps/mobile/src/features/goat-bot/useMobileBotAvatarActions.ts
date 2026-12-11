@@ -1,9 +1,10 @@
+import { useAtomValue } from "@effect/atom-react";
 import { useCallback, useMemo } from "react";
 import type { EnvironmentId } from "@goat2/contracts";
 import type { MediaGenerateImageArgs } from "@goat2/client";
 import type { Goat2PenConnectionTarget } from "@goat2/client-runtime/connection";
 import { sanitizeBotAvatarPath } from "@goat2/bot-face/shapes";
-import { useEnvironments } from "../../state/environments";
+import { environmentPresentations } from "../../state/presentation";
 import { isGoat2PenTarget } from "../settings/SettingsRouteScreen.logic";
 import { fetchPenAssetToCache, PEN_HTTP_HOST } from "../../connection/penHttpTunnel";
 import {
@@ -78,16 +79,130 @@ function decodeBase64Bytes(base64: string): Uint8Array {
   return bytes;
 }
 
+/** Loads `expo-image-picker` outside the hook body so React Compiler compiles `useMobileBotAvatarActions` cleanly. */
+async function loadImagePicker() {
+  return await import("expo-image-picker");
+}
+
+async function pickAndUploadAvatarPhoto(
+  target: Goat2PenConnectionTarget | null,
+): Promise<{ readonly url: string; readonly previewUri: string } | { readonly error: string } | null> {
+  if (!target) return { error: "Host is not connected." };
+  try {
+    const picker = await loadImagePicker();
+    const perm = await picker.requestMediaLibraryPermissionsAsync();
+    if (!perm.granted) {
+      return { error: "Allow photo library access in Settings to choose an image." };
+    }
+    const picked = await picker.launchImageLibraryAsync({
+      mediaTypes: ["images"],
+      allowsEditing: true,
+      aspect: [1, 1],
+      quality: 0.85,
+      base64: true,
+    });
+    if (picked.canceled || !picked.assets[0]) return null;
+    const asset = picked.assets[0];
+    if (!asset.base64) {
+      return { error: "Could not read the selected photo." };
+    }
+    const bytes = decodeBase64Bytes(asset.base64);
+    if (bytes.byteLength === 0) {
+      return { error: "Selected photo was empty." };
+    }
+    const mimeType = normalizeUploadMime(asset.mimeType);
+    const uploaded = await uploadMobileBotAvatar(target, bytes, mimeType);
+    return { url: uploaded.avatarPath, previewUri: asset.uri };
+  } catch (error) {
+    return {
+      error: error instanceof Error ? error.message : "Could not upload image.",
+    };
+  }
+}
+
+async function generateAvatarAiPreview(
+  target: Goat2PenConnectionTarget | null,
+  prompt: string,
+  model: string | null,
+): Promise<{ readonly mediaItemId: string; readonly previewUri: string } | { readonly error: string }> {
+  if (!target) return { error: "Host is not connected." };
+  try {
+    const [providerRaw, modelId] = (model ?? "").split("::");
+    const provider: MediaGenerateImageArgs["provider"] =
+      providerRaw === "openai" ||
+      providerRaw === "google" ||
+      providerRaw === "xai" ||
+      providerRaw === "codex_cli" ||
+      providerRaw === "antigravity_cli" ||
+      providerRaw === "grok_cli" ||
+      providerRaw === "local_cli" ||
+      providerRaw === "auto"
+        ? providerRaw
+        : undefined;
+    const res = await generateMobileImage(target, undefined, {
+      prompt,
+      aspectRatio: "1:1",
+      ...(provider ? { provider } : {}),
+      ...(modelId ? { model: modelId } : {}),
+    });
+    if (!res.libraryItemId) return { error: "Image generator returned no image." };
+    const page = await fetchMobileMediaLibrary(target, { kind: "image", limit: 10 });
+    const item = page.items.find((entry) => entry.id === res.libraryItemId);
+    const relativePath = item?.thumbUrl ?? item?.url;
+    if (!relativePath) return { error: "Generated image preview is unavailable." };
+    const localUri = await fetchPenAssetToCache({
+      target,
+      relativeUrl: relativePath.startsWith("http")
+        ? relativePath.replace(`http://${PEN_HTTP_HOST}`, "")
+        : relativePath,
+    });
+    return { mediaItemId: res.libraryItemId, previewUri: localUri };
+  } catch (error) {
+    return {
+      error: error instanceof Error ? error.message : "Could not generate image.",
+    };
+  }
+}
+
+async function adoptAvatarAiPreview(
+  target: Goat2PenConnectionTarget | null,
+  mediaItemId: string,
+): Promise<{ readonly url: string } | { readonly error: string }> {
+  if (!target) return { error: "Host is not connected." };
+  try {
+    const adopted = await adoptMobileMediaAsBotAvatar(target, mediaItemId);
+    return { url: adopted.avatarPath };
+  } catch (error) {
+    return {
+      error: error instanceof Error ? error.message : "Could not apply generated image.",
+    };
+  }
+}
+
+async function resolveAvatarPreviewUri(
+  target: Goat2PenConnectionTarget | null,
+  avatarUrl: string,
+): Promise<string | null> {
+  if (!target) return null;
+  const safe = sanitizeBotAvatarPath(avatarUrl);
+  if (!safe) return null;
+  try {
+    return await fetchPenAssetToCache({ target, relativeUrl: safe });
+  } catch {
+    return null;
+  }
+}
+
 export function useMobileBotAvatarActions(
   environmentId: EnvironmentId | null | undefined,
 ): MobileBotAvatarActions | undefined {
-  const { environments } = useEnvironments();
+  const presentationById = useAtomValue(environmentPresentations.presentationsAtom);
   const target: Goat2PenConnectionTarget | null = useMemo(() => {
     if (!environmentId) return null;
-    const env = environments.find((item) => item.environmentId === environmentId);
-    if (!env || !isGoat2PenTarget(env)) return null;
-    return env.entry.target as Goat2PenConnectionTarget;
-  }, [environmentId, environments]);
+    const presentation = presentationById.get(environmentId);
+    if (!presentation?.entry?.target || !isGoat2PenTarget(presentation)) return null;
+    return presentation.entry.target as Goat2PenConnectionTarget;
+  }, [environmentId, presentationById]);
 
   const capabilities = useMobileMediaCapabilities(target ? (environmentId ?? null) : null, target);
 
@@ -112,109 +227,23 @@ export function useMobileBotAvatarActions(
 
   const defaultAiModel = aiModels[0]?.id ?? null;
 
-  const pickAndUploadPhoto = useCallback(async () => {
-    if (!target) return { error: "Host is not connected." };
-    try {
-      const picker = await import("expo-image-picker");
-      const perm = await picker.requestMediaLibraryPermissionsAsync();
-      if (!perm.granted) {
-        return { error: "Allow photo library access in Settings to choose an image." };
-      }
-      const picked = await picker.launchImageLibraryAsync({
-        mediaTypes: ["images"],
-        allowsEditing: true,
-        aspect: [1, 1],
-        quality: 0.85,
-        base64: true,
-      });
-      if (picked.canceled || !picked.assets[0]) return null;
-      const asset = picked.assets[0];
-      if (!asset.base64) {
-        return { error: "Could not read the selected photo." };
-      }
-      const bytes = decodeBase64Bytes(asset.base64);
-      if (bytes.byteLength === 0) {
-        return { error: "Selected photo was empty." };
-      }
-      const mimeType = normalizeUploadMime(asset.mimeType);
-      const uploaded = await uploadMobileBotAvatar(target, bytes, mimeType);
-      return { url: uploaded.avatarPath, previewUri: asset.uri };
-    } catch (error) {
-      return {
-        error: error instanceof Error ? error.message : "Could not upload image.",
-      };
-    }
-  }, [target]);
+  const pickAndUploadPhoto = useCallback(
+    () => pickAndUploadAvatarPhoto(target),
+    [target],
+  );
 
   const generateAiPreview = useCallback(
-    async (prompt: string, model: string | null) => {
-      if (!target) return { error: "Host is not connected." };
-      try {
-        const [providerRaw, modelId] = (model ?? "").split("::");
-        const provider: MediaGenerateImageArgs["provider"] =
-          providerRaw === "openai" ||
-          providerRaw === "google" ||
-          providerRaw === "xai" ||
-          providerRaw === "codex_cli" ||
-          providerRaw === "antigravity_cli" ||
-          providerRaw === "grok_cli" ||
-          providerRaw === "local_cli" ||
-          providerRaw === "auto"
-            ? providerRaw
-            : undefined;
-        const res = await generateMobileImage(target, undefined, {
-          prompt,
-          aspectRatio: "1:1",
-          ...(provider ? { provider } : {}),
-          ...(modelId ? { model: modelId } : {}),
-        });
-        if (!res.libraryItemId) return { error: "Image generator returned no image." };
-        const page = await fetchMobileMediaLibrary(target, { kind: "image", limit: 10 });
-        const item = page.items.find((entry) => entry.id === res.libraryItemId);
-        const relativePath = item?.thumbUrl ?? item?.url;
-        if (!relativePath) return { error: "Generated image preview is unavailable." };
-        const localUri = await fetchPenAssetToCache({
-          target,
-          relativeUrl: relativePath.startsWith("http")
-            ? relativePath.replace(`http://${PEN_HTTP_HOST}`, "")
-            : relativePath,
-        });
-        return { mediaItemId: res.libraryItemId, previewUri: localUri };
-      } catch (error) {
-        return {
-          error: error instanceof Error ? error.message : "Could not generate image.",
-        };
-      }
-    },
+    (prompt: string, model: string | null) => generateAvatarAiPreview(target, prompt, model),
     [target],
   );
 
   const adoptAiPreview = useCallback(
-    async (mediaItemId: string) => {
-      if (!target) return { error: "Host is not connected." };
-      try {
-        const adopted = await adoptMobileMediaAsBotAvatar(target, mediaItemId);
-        return { url: adopted.avatarPath };
-      } catch (error) {
-        return {
-          error: error instanceof Error ? error.message : "Could not apply generated image.",
-        };
-      }
-    },
+    (mediaItemId: string) => adoptAvatarAiPreview(target, mediaItemId),
     [target],
   );
 
   const resolveAvatarUrlToPreview = useCallback(
-    async (avatarUrl: string): Promise<string | null> => {
-      if (!target) return null;
-      const safe = sanitizeBotAvatarPath(avatarUrl);
-      if (!safe) return null;
-      try {
-        return await fetchPenAssetToCache({ target, relativeUrl: safe });
-      } catch {
-        return null;
-      }
-    },
+    (avatarUrl: string) => resolveAvatarPreviewUri(target, avatarUrl),
     [target],
   );
 

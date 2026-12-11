@@ -44,7 +44,9 @@ async function flushFramesAndTransitions(root: ParentNode): Promise<void> {
   await new Promise<void>((resolve) => {
     requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
   });
-  const animations = [...root.querySelectorAll("*")].flatMap((el) => el.getAnimations());
+  const animations = [...root.querySelectorAll("*")]
+    .flatMap((el) => el.getAnimations())
+    .filter((anim) => Number.isFinite(anim.effect?.getComputedTiming().iterations ?? 1));
   if (animations.length > 0) {
     await Promise.all(animations.map((anim) => anim.finished.catch(() => {})));
     await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));

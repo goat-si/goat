@@ -43,7 +43,7 @@ export const AGENT_INPUT_RELEASE_GRACE_MS = 150;
 export const AGENT_INPUT_ECHO_TTL_MS = 1_000;
 
 /** Broad input kind carried by an agent input injection window. */
-export type AgentInputKind = "pointer" | "key" | "any";
+export type AgentInputKind = "pointer" | "key" | "wheel" | "any";
 
 export interface AgentInputInjectionOptions {
   readonly wc?: Electron.WebContents;
@@ -73,6 +73,12 @@ export const agentInputOptionsForCdp = (
         kind: "pointer",
         echo: { kind: "pointer", x, y, button: mouseButtonToDomButton(params["button"]) },
       };
+    }
+    if (type === "mouseWheel") {
+      if (typeof x === "number" && typeof y === "number") {
+        return { kind: "wheel", echo: { kind: "wheel", x, y } };
+      }
+      return { kind: "wheel" };
     }
     return { kind: "pointer" };
   }
@@ -163,7 +169,8 @@ const decodePageShortcut = (input: unknown): PageShortcut | undefined => {
 /** A paired-person remote live-view input dispatched via CDP that will echo back on HUMAN_INPUT_CHANNEL. */
 export type RemoteInputEcho =
   | { readonly kind: "pointer"; readonly x: number; readonly y: number; readonly button: number }
-  | { readonly kind: "key"; readonly key: string; readonly code: string };
+  | { readonly kind: "key"; readonly key: string; readonly code: string }
+  | { readonly kind: "wheel"; readonly x: number; readonly y: number };
 
 const REMOTE_ECHO_TTL_MS = 250;
 const REMOTE_ECHO_INFLIGHT_MAX_MS = 5_000;
@@ -212,6 +219,20 @@ const matchesInputEcho = (wc: Electron.WebContents | undefined, echo: RemoteInpu
       (echo.key !== "" && echo.key.toLowerCase() === gkey)
     );
   }
+  if (
+    echo.kind === "wheel" &&
+    value["kind"] === "wheel" &&
+    typeof value["x"] === "number" &&
+    typeof value["y"] === "number"
+  ) {
+    const zoom = wc && !wc.isDestroyed() ? wc.getZoomFactor() || 1 : 1;
+    const gx = value["x"];
+    const gy = value["y"];
+    return (
+      (Math.abs(echo.x - gx) <= 4 && Math.abs(echo.y - gy) <= 4) ||
+      (zoom !== 1 && Math.abs(echo.x / zoom - gx) <= 4 && Math.abs(echo.y / zoom - gy) <= 4)
+    );
+  }
   return false;
 };
 
@@ -245,6 +266,17 @@ export const createGuestInput = (deps: {
   const incidentalHumanTabs = new Set<string>();
   const typingEpisodeTabs = new Set<string>();
   const explicitHumanTakeoverTabs = new Set<string>();
+  const popupHumanTabs = new Set<string>();
+  const popupControllerListeners = new Set<(tabId: string, controller: "human" | "none") => void>();
+  const emitPopupController = (tabId: string, controller: "human" | "none"): void => {
+    for (const fn of [...popupControllerListeners]) {
+      try {
+        fn(tabId, controller);
+      } catch {
+        // Ignore subscriber errors on popup controller transitions.
+      }
+    }
+  };
   const tabControlHooks = new Map<
     string,
     {
@@ -329,6 +361,7 @@ export const createGuestInput = (deps: {
     if (typeof raw === "object" && raw !== null) {
       const payloadKind = (raw as Record<string, unknown>)["kind"];
       if (grace.kind === "pointer" && payloadKind === "pointer") return true;
+      if (grace.kind === "wheel" && payloadKind === "wheel") return true;
       if (grace.kind === "key" && (payloadKind === "key" || payloadKind === "composition")) return true;
     }
     return false;
@@ -357,7 +390,7 @@ export const createGuestInput = (deps: {
     if (depth === 0 && wc && !wc.isDestroyed()) {
       applyIgnoreMenuShortcuts(wc, true);
     }
-    let echoEntry: { readonly echo: RemoteInputEcho; expiresAt: number; readonly createdAt: number } | undefined;
+    let echoEntry: { readonly echo: RemoteInputEcho; expiresAt: number; readonly createdAt?: number } | undefined;
     if (options?.echo) {
       const now = port.now();
       let entries = agentEchoesByTab.get(tabId);
@@ -366,9 +399,24 @@ export const createGuestInput = (deps: {
         agentEchoesByTab.set(tabId, entries);
       }
       while (entries.length > 0 && (entries[0]?.expiresAt ?? 0) <= now - REMOTE_ECHO_INFLIGHT_MAX_MS) entries.shift();
-      echoEntry = { echo: options.echo, expiresAt: now + REMOTE_ECHO_INFLIGHT_MAX_MS, createdAt: now };
-      entries.push(echoEntry);
-      if (entries.length > MAX_AGENT_ECHO_ENTRIES) entries.shift();
+      // Coalesce repeated agent wheel dispatches near the same point so throttled guestPreload wheel reports do not leave stale echoes.
+      const wheelEcho = options.echo.kind === "wheel" ? options.echo : undefined;
+      const existingWheel = wheelEcho
+        ? entries.find(
+            (item) =>
+              item.echo.kind === "wheel" &&
+              Math.abs(item.echo.x - wheelEcho.x) <= 4 &&
+              Math.abs(item.echo.y - wheelEcho.y) <= 4,
+          )
+        : undefined;
+      if (existingWheel) {
+        existingWheel.expiresAt = now + REMOTE_ECHO_INFLIGHT_MAX_MS;
+        echoEntry = existingWheel;
+      } else {
+        echoEntry = { echo: options.echo, expiresAt: now + REMOTE_ECHO_INFLIGHT_MAX_MS, createdAt: now };
+        entries.push(echoEntry);
+        if (entries.length > MAX_AGENT_ECHO_ENTRIES) entries.shift();
+      }
     }
     let succeeded = false;
     try {
@@ -435,8 +483,22 @@ export const createGuestInput = (deps: {
     const publishHumanController = (controller: "human" | "none", force = false): void => {
       const now = port.now();
       const current = store.get().get(tabId);
+      if (!current) {
+        // Managed popups live outside TabStore; track their human controller state and notify subscribers.
+        if (controller === "human") {
+          if (!listening || (port.fromId(wc.id) !== wc && deps.resolvePopup?.(tabId)?.webContents !== wc)) return;
+          if (popupHumanTabs.has(tabId)) return;
+          popupHumanTabs.add(tabId);
+          emitPopupController(tabId, "human");
+        } else {
+          if (!popupHumanTabs.has(tabId)) return;
+          if (!force && (humanInputDeadline > now || explicitHumanTakeoverTabs.has(tabId))) return;
+          popupHumanTabs.delete(tabId);
+          emitPopupController(tabId, "none");
+        }
+        return;
+      }
       if (
-        !current ||
         current.webContentsId !== wc.id ||
         (controller === "human"
           ? !listening || port.fromId(wc.id) !== wc
@@ -511,6 +573,18 @@ export const createGuestInput = (deps: {
     // Chromium navigates the outermost WebContents (the host app) on thumb buttons, even from guest iframes.
     const beforeMouse = (event: Electron.Event, mouse: Electron.MouseInputEvent): void => {
       if (isAgentInjectingInput(tabId)) return;
+      // Managed popups intentionally load without guestPreload; capture human pointer/wheel events in main.
+      if (!store.get().get(tabId)) {
+        const rawMouse =
+          mouse.type === "mouseDown"
+            ? { kind: "pointer", x: mouse.x, y: mouse.y, button: mouse.button === "right" ? 2 : mouse.button === "middle" ? 1 : 0, sentAt: wallNow() }
+            : mouse.type === "mouseWheel"
+              ? { kind: "wheel", x: mouse.x, y: mouse.y, sentAt: wallNow() }
+              : null;
+        if (rawMouse && !isSuppressedByAgentInput(tabId, wc, rawMouse) && !consumeRemoteEcho(tabId, wc, rawMouse)) {
+          handleHumanInput(rawMouse);
+        }
+      }
       // Electron reports thumb buttons as "back" and "forward", which its typings omit.
       const button: string | undefined = mouse.button;
       if (button !== "back" && button !== "forward") return;
@@ -535,6 +609,15 @@ export const createGuestInput = (deps: {
     };
     const beforeInput = (event: Electron.Event, input: Electron.Input): void => {
       if (isAgentInjectingInput(tabId)) return;
+      // Managed popups intentionally load without guestPreload; capture human keydowns in main.
+      if (!store.get().get(tabId) && input.type === "keyDown") {
+        const rawKey = isImeComposingInput(input)
+          ? { kind: "composition", sentAt: wallNow() }
+          : { kind: "key", key: input.key, code: input.code, sentAt: wallNow() };
+        if (!isSuppressedByAgentInput(tabId, wc, rawKey) && !consumeRemoteEcho(tabId, wc, rawKey)) {
+          handleHumanInput(rawKey);
+        }
+      }
       const imeComposing = isImeComposingInput(input);
       // Plain/unmodified keys during IME composition stay untouched; Cmd/Ctrl chords still forward app shortcuts.
       if (!input.meta && !input.control && imeComposing) return;
@@ -625,7 +708,8 @@ export const createGuestInput = (deps: {
       }
       listening = false;
       humanInputDeadline = 0;
-      publishHumanController("none");
+      publishHumanController("none", true);
+      popupHumanTabs.delete(tabId);
     };
   };
 
@@ -637,6 +721,14 @@ export const createGuestInput = (deps: {
     isIncidentalHumanInput: (tabId: string): boolean =>
       incidentalHumanTabs.has(tabId) && !explicitHumanTakeoverTabs.has(tabId),
     isExplicitHumanTakeover: (tabId: string): boolean => explicitHumanTakeoverTabs.has(tabId),
+    isHumanControlling: (tabId: string): boolean =>
+      explicitHumanTakeoverTabs.has(tabId) || incidentalHumanTabs.has(tabId) || popupHumanTabs.has(tabId),
+    subscribePopupController: (listener: (tabId: string, controller: "human" | "none") => void): (() => void) => {
+      popupControllerListeners.add(listener);
+      return () => {
+        popupControllerListeners.delete(listener);
+      };
+    },
     setExplicitHumanTakeover: (tabId: string, active: boolean): void => {
       const hook = tabControlHooks.get(tabId);
       if (active) {

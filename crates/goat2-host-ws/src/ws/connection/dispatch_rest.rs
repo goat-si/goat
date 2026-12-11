@@ -153,11 +153,11 @@ pub(super) async fn dispatch_rest(frame: ClientFrame, cx: FrameCx<'_>) {
             };
             send(&tx, reply);
         }
-        ClientFrame::UpdateAppearance { req_id, theme_mode, theme_id, custom_themes, .. } => {
+        ClientFrame::UpdateAppearance { req_id, theme_mode, theme_id, custom_themes, theme_action, .. } => {
             // One whole-file write, answered inline and in arrival order like
             // keybindings_save; appearance_updated reaches every local window
             // through the appearance watch above.
-            let patch = goat2_contracts::ClientAppearancePatch { theme_mode, theme_id, custom_themes };
+            let patch = goat2_contracts::ClientAppearancePatch { theme_mode, theme_id, custom_themes, theme_action };
             let reply = match app.host.update_appearance(patch) {
                 Ok(saved) => HostFrame::command_ok(
                     req_id,

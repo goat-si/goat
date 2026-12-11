@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#232329"/>
+      <stop offset="100%" stop-color="#141417"/>
+    </linearGradient>
+    <filter id="shadow" x="-12%" y="-10%" width="124%" height="126%">
+      <feDropShadow dx="0" dy="16" stdDeviation="20" flood-color="#000000" flood-opacity="0.28"/>
+    </filter>
+  </defs>
+  <!-- 768x768 artwork centered in 1024x1024 = exact 96x96 inside 128x128 CWS guideline -->
+  <rect x="128" y="136" width="768" height="768" rx="184" fill="#000000" fill-opacity="0.16"/>
+  <rect x="128" y="128" width="768" height="768" rx="184" fill="#18181b" stroke="#3f3f46" stroke-width="10"/>
+  <!-- Subtle browser top-chrome bar hint inside squircle -->
+  <line x1="178" y1="256" x2="846" y2="256" stroke="#ffffff" stroke-opacity="0.08" stroke-width="8" stroke-linecap="round"/>
+  <circle cx="232" cy="212" r="14" fill="#ffffff" fill-opacity="0.22"/>
+  <circle cx="278" cy="212" r="14" fill="#ffffff" fill-opacity="0.16"/>
+  <circle cx="324" cy="212" r="14" fill="#ffffff" fill-opacity="0.12"/>
+  <!-- Canonical GOAT mark -->
+  <g transform="translate(476 520) scale(22.5) translate(-12 -12.8)">
+    <path d="M2.809 13.261 A4.65 4.65 0 0 1 11.1 9.054 L9.397 11.233 A3.45 3.45 0 0 0 2.809 13.261 Z M 21.191 13.261 A 4.65 4.65 0 0 0 12.9 9.054 L 14.603 11.233 A 3.45 3.45 0 0 1 21.191 13.261 Z" fill="#ffffff" stroke="#ffffff" stroke-width="0.6" stroke-linejoin="round"/>
+    <path d="M7.814 16.508 L12 11.15 L16.186 16.508" fill="none" stroke="#ffffff" stroke-width="2.35" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+  <!-- Crisp Blue Automation Pointer Accent (harmonizes with computer-use-helper) -->
+  <g transform="translate(626 592) scale(13.2)">
+    <path d="M0 0 L0 17 L4.3 13.2 L7.4 20.4 L10.4 19.1 L7.3 12 L13 11.9 Z" fill="#3b82f6" stroke="#141417" stroke-width="3.6" stroke-linejoin="round" paint-order="stroke"/>
+    <path d="M0 0 L0 17 L4.3 13.2 L7.4 20.4 L10.4 19.1 L7.3 12 L13 11.9 Z" fill="#3b82f6" stroke="#ffffff" stroke-width="1.35" stroke-linejoin="round"/>
+  </g>
+</svg>

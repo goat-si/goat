@@ -100,7 +100,12 @@ impl Bridge {
         }
         if matches!(
             pending.method.as_str(),
-            "select_tab" | "open_tab" | "bind_app" | "launch_app" | "phone_bind"
+            "select_tab"
+                | "open_tab"
+                | "claim_external_tab"
+                | "bind_app"
+                | "launch_app"
+                | "phone_bind"
         ) {
             // Keys are passed as JS numbers and must remain exactly representable.
             if self.bindings.len() >= MAX_BINDINGS || self.next_binding >= (1u64 << 53) - 1 {

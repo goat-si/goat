@@ -5,9 +5,11 @@
   "type": "module",
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "build": "node scripts/generate-icons.mjs && vite build",
+    "build": "vite build",
     "test": "vitest run",
-    "lint:bundle": "node scripts/lint-bundle.mjs"
+    "lint:bundle": "node scripts/lint-bundle.mjs",
+    "package:cws": "node scripts/package-cws.mjs",
+    "test:e2e": "node e2e/run-e2e.ts"
   },
   "devDependencies": {
     "@types/node": "catalog:",

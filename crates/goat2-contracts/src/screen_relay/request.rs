@@ -741,6 +741,62 @@ pub enum ScreenTabRequest {
         #[schemars(with = "ScreenTabStorageKinds")]
         storages: Option<ScreenTabStorageKinds>,
     },
+    /// Open an agent tab explicitly pinned to a named browser engine (e.g. `chrome` or `builtin`)
+    /// and optional Chrome profile label.
+    OpenInEngine {
+        url: ScreenRelayUrl,
+        engine: crate::BrowserEngine,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ScreenRelayShortText")]
+        profile: Option<ScreenRelayShortText>,
+    },
+    /// List open tabs in an explicitly named browser engine (e.g. `chrome` non-incognito user tabs).
+    ListEngineTabs {
+        engine: crate::BrowserEngine,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ScreenRelayShortText")]
+        profile: Option<ScreenRelayShortText>,
+    },
+    /// Claim an existing user tab in-place in an external browser engine (e.g. `chrome`) with
+    /// optional origin/URL staleness guards (`stale_tab_mention`).
+    ClaimExternalTab {
+        engine: crate::BrowserEngine,
+        tab_id: ScreenRelayTabId,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ScreenRelayShortText")]
+        profile: Option<ScreenRelayShortText>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ScreenRelayUrl")]
+        expected_origin: Option<ScreenRelayUrl>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ScreenRelayUrl")]
+        expected_url: Option<ScreenRelayUrl>,
+    },
     /// An op from a newer host, preserved unchanged. The desktop answers refused
     /// unsupported_op without doing anything.
     #[serde(untagged)]

@@ -332,7 +332,7 @@ export function createAutomationPorts(deps: {
       if (tab.closed || (state === null && !tab.asleep)) return refusal("tab_closed", `Tab ${ref.tabId} is closed.`);
       if (tab.generation !== ref.generation) return refusal("stale_generation", `Tab ${ref.tabId} is at generation ${tab.generation}, not ${ref.generation}.`);
       if (tab.asleep && !allowAsleep) return refusal("unavailable", `Tab ${ref.tabId} was asleep and its page is not back yet; try again.`);
-      if (tab.controller === "human") {
+      if (tab.controller === "human" || state?.controller === "human") {
         if (!allowHumanOwner || tab.remoteHumanTakeover !== true) return refusal("user_in_control", "The person has control of this tab.");
       } else if (tab.controller !== "agent") return refusal("not_in_control", `Tab ${ref.tabId} is not under agent control.`);
       tab.lastTouchAt = now();
@@ -683,7 +683,7 @@ export function createAutomationPorts(deps: {
             const admitted = admitLeaseCall({
               boundThreadId: threadKey,
               ref,
-              current: tab && !tab.closed && state ? { threadId: tab.threadKey, generation: tab.generation, controller: tab.controller, devtoolsOpen: session.devtoolsOpen() } : null,
+              current: tab && !tab.closed && state ? { threadId: tab.threadKey, generation: tab.generation, controller: state.controller === "human" ? "human" : tab.controller, devtoolsOpen: session.devtoolsOpen() } : null,
               leaseLive: leaseLive && !disposed && !destroyed,
               method,
               ...(params ? { params } : {}),
@@ -778,14 +778,13 @@ export function createAutomationPorts(deps: {
         if ("kind" in checked) return checked;
         if (deps.tabs.hasOpenDialog?.(ref.tabId) === true) {
           const readCookies = deps.tabs.readCookies;
-          const fast = await observeOpenDialogFastPath({ ref, threadKey, surfaceGeneration: checked.tab.surfaceGeneration, isPopup: checked.tab.isPopup === true, fallbackUrl: checked.tab.url, state: checked.state, dialog: deps.tabs.observedDialog?.(ref.tabId) ?? null, ...(readCookies ? { readCookies: () => readCookies(ref.tabId) } : {}), ...(options?.limits ? { requestedLimits: options.limits } : {}), sessions });
+          const alerts = deps.tabs.recentAlerts?.(ref.tabId);
+          const fast = await observeOpenDialogFastPath({ ref, threadKey, surfaceGeneration: checked.tab.surfaceGeneration, isPopup: checked.tab.isPopup === true, fallbackUrl: checked.tab.url, state: checked.state, dialog: deps.tabs.observedDialog?.(ref.tabId) ?? null, ...(alerts && alerts.length > 0 ? { recentAlerts: alerts } : {}), ...(readCookies ? { readCookies: () => readCookies(ref.tabId) } : {}), ...(options?.limits ? { requestedLimits: options.limits } : {}), sessions });
           if (!("kind" in fast)) collabGuards.markObserved(ref.tabId); return fast;
         }
         let scopeNodeId: number | null | undefined;
         if (options?.scope !== undefined) {
-          if (!deps.tabs.querySelector) {
-            return refusal("unavailable", "Selector lookup is not wired on this desktop build.");
-          }
+          if (!deps.tabs.querySelector) return refusal("unavailable", "Selector lookup is not wired on this desktop build.");
           const queried = await deps.tabs.querySelector(ref.tabId, options.scope);
           if (queried === "devtools_open") return refusal("devtools_open", "DevTools holds this tab's debugger.");
           if (queried === "unavailable") return refusal("unavailable", "Scope lookup failed; try again.");
@@ -819,9 +818,9 @@ export function createAutomationPorts(deps: {
           draft = scrubPopupObservationDraft(draft);
           if (draft.url) recheck.tab.url = draft.url;
         }
-        // Only a dialog that is still open is reported: an alert the tab already accepted cannot be answered.
         const dialog = deps.tabs.hasOpenDialog?.(ref.tabId) === true ? (deps.tabs.observedDialog?.(ref.tabId) ?? null) : null;
-        const baseDraft = dialog !== null ? { ...draft, dialog } : draft;
+        const recentAlerts = deps.tabs.recentAlerts?.(ref.tabId);
+        const baseDraft = { ...draft, ...(dialog !== null ? { dialog } : {}), ...(recentAlerts && recentAlerts.length > 0 ? { recentAlerts } : {}) };
         const filteredDraft =
           scopeNodeId !== undefined || options?.interactiveOnly === true || options?.fullPage === false
             ? { ...baseDraft, elements: filterDraftElements(baseDraft.elements, { ...(scopeNodeId !== undefined ? { scopeNodeId } : {}), ...(options?.interactiveOnly !== undefined ? { interactiveOnly: options.interactiveOnly } : {}), ...(options?.fullPage !== undefined ? { fullPage: options.fullPage } : {}) }) }
@@ -859,16 +858,7 @@ export function createAutomationPorts(deps: {
             sinceTimestampMs = since.sinceTimestampMs;
           }
         }
-        const logs = finalizeLogs(
-          {
-            ref,
-            entries: collector.entries,
-            dropped: collector.dropped,
-            since: sinceSeq,
-            ...(sinceTimestampMs !== undefined ? { sinceTimestampMs } : {}),
-          },
-          masking,
-        );
+        const logs = finalizeLogs({ ref, entries: collector.entries, dropped: collector.dropped, since: sinceSeq, ...(sinceTimestampMs !== undefined ? { sinceTimestampMs } : {}) }, masking);
         const delivery = sessions.admit(threadKey, logsSlots(logs));
         if ("kind" in delivery) return delivery;
         return { ...logs, delivery };

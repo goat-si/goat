@@ -21,7 +21,18 @@ const homeOverride = vi.hoisted(() => ({ value: null as null | Record<string, un
 
 // S5c-C2: Backup models reads the session's goat2 methods; MobileBackupModelsSection.test covers it.
 vi.mock("./MobileBackupModelsSection", () => ({ MobileBackupModelsSection: () => null }));
-vi.mock("../goat-bot/GoatBotFace", () => ({ GoatBotFaceAvatar: () => null }));
+vi.mock("../goat-bot/GoatBotFace", () => ({ GoatBotFace: () => null, GoatBotFaceAvatar: () => null }));
+vi.mock("../goat-bot/MobileBotFacePreset", async () => {
+  const { SHAPES } = await import("@goat2/bot-face/shapes");
+  return {
+    MobileBotFacePreset: () => null,
+    mobileBotShape: (value: string) => (Object.hasOwn(SHAPES, value) ? value : null),
+  };
+});
+// The avatar picker's upload and AI actions reach the Pen tunnel and Expo's runtime; this screen test covers the
+// profile rows, so the sheet gets no avatar actions (its picker hides the Upload and AI tabs without them).
+vi.mock("../goat-bot/useMobileBotAvatarActions", () => ({ useMobileBotAvatarActions: () => undefined }));
+vi.mock("../goat-bot/useMobileGoatBotMemberModel", () => ({ useMobileGoatBotColorEditable: () => false }));
 // The bot sheet's face presets draw with react-native-svg, which needs the real react-native.
 vi.mock("react-native-svg", () => ({ default: () => null, Path: () => null }));
 vi.mock("uniwind", () => ({ withUniwind: <T,>(component: T) => component }));
@@ -33,6 +44,26 @@ vi.mock("react-native", () => ({
   Modal: ({ children }: { children?: ReactNode }) => <div role="dialog">{children}</div>,
   View: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
   ScrollView: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+  Switch: ({
+    accessibilityLabel,
+    value,
+    disabled,
+    onValueChange,
+  }: {
+    accessibilityLabel?: string;
+    value?: boolean;
+    disabled?: boolean;
+    onValueChange?: (next: boolean) => void;
+  }) => (
+    <input
+      type="checkbox"
+      role="switch"
+      aria-label={accessibilityLabel}
+      checked={Boolean(value)}
+      disabled={disabled}
+      onChange={(event) => onValueChange?.(event.target.checked)}
+    />
+  ),
   Text: (props: { children?: ReactNode; accessibilityElementsHidden?: boolean }) => (
     <span aria-hidden={props.accessibilityElementsHidden}>{props.children}</span>
   ),

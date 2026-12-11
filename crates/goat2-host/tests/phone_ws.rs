@@ -648,10 +648,11 @@ async fn phone_storage_capability_is_hidden_and_command_denied() {
     h.host.shutdown().await;
 }
 
-/// Settings > Appearance belongs to the desktop windows of this machine: a phone neither sees
-/// appearanceSync nor reads or changes the appearance settings.
+/// A phone follows this machine's look (devlog 2026-12-11 prompt themes, D8): with the scope it
+/// reads threads with it reads the appearance, but Settings > Appearance (palette, theme list,
+/// mode) stays with the desktop windows: it never sees appearanceSync and cannot change them.
 #[tokio::test]
-async fn phone_appearance_frames_are_local_ui_only() {
+async fn phone_reads_the_appearance_but_cannot_change_desktop_settings() {
     let h = setup_harness().await;
     let mut ws = dial_phone_ws(h.port, &h.key, PHONE_ID, PHONE_KEY)
         .await
@@ -663,14 +664,22 @@ async fn phone_appearance_frames_are_local_ui_only() {
     .unwrap();
     let (status, _) = until(&mut ws, |f| f["type"] == "host_status").await;
     assert_ne!(status["appearanceSync"], true, "{status}");
+    ws.send(Message::text(
+        json!({"type":"read_appearance","reqId":"read","clientRequestId":"read"}).to_string(),
+    ))
+    .await
+    .unwrap();
+    let (read, _) = until(&mut ws, |f| f["reqId"] == "read").await;
+    assert_eq!(read["type"], "command_result", "{read}");
+    assert_eq!(read["ok"], true, "{read}");
     for (req, frame) in [
         (
-            "read",
-            json!({"type":"read_appearance","reqId":"read","clientRequestId":"read"}),
+            "mode",
+            json!({"type":"update_appearance","reqId":"mode","clientRequestId":"mode","themeMode":"dark"}),
         ),
         (
-            "update",
-            json!({"type":"update_appearance","reqId":"update","clientRequestId":"update","themeMode":"dark"}),
+            "palette",
+            json!({"type":"update_appearance","reqId":"palette","clientRequestId":"palette","themeId":"grove"}),
         ),
     ] {
         ws.send(Message::text(frame.to_string())).await.unwrap();

@@ -71,8 +71,14 @@ it('keeps the closed header quiet and opens in the current activity order', asyn
   await until(() => !!container.querySelector('button[aria-label="Filter threads by project: A, B"]'), 3000)
   publish('b', '2026-12-06T00:00:00Z')
   await until(() => !!container.querySelector('button[aria-label="Filter threads by project: B, A"]'), 3000)
-  const icons = [...container.querySelectorAll('button[aria-label="Filter threads by project: B, A"] svg text')].map((node) => node.textContent)
-  expect(icons).toEqual(['BB', 'AA'])
+  // Projects with no chosen icon or repo logo draw a neutral folder (#5277), so the stacked badges carry no text: the
+  // closed trigger shows one badge per scoped project, and the order lives in its label (B before A, above) and the list.
+  const scopedTrigger = container.querySelector<HTMLButtonElement>('button[aria-label="Filter threads by project: B, A"]')
+  expect(scopedTrigger?.querySelectorAll('[data-project-icon]').length).toBe(2)
+  scopedTrigger?.click()
+  await until(() => optionLabels().join(',') === 'B,A', 3000)
+  document.querySelector<HTMLInputElement>('input[aria-label="Search projects"]')?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+  await until(() => !document.querySelector('input[aria-label="Search projects"]'), 3000)
   renderHeader(projects.map((project) => project.id === 'b' ? { ...project, title: 'Beta' } : project))
   await until(() => !!container.querySelector('button[aria-label="Filter threads by project: Beta, A"]'), 3000)
   container.querySelector<HTMLButtonElement>('button[aria-label="Filter threads by project: Beta, A"]')?.click()

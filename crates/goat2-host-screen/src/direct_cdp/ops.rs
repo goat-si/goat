@@ -75,26 +75,85 @@ pub(crate) async fn observe_value(
     limits: &redact::ObserveLimits,
     query: Option<&Value>,
 ) -> Result<(Value, bool), OpError> {
-    let (tab_ref, surface, dialog) = handle
+    observe_value_filtered(handle, limits, query, &ObserveFilters::default()).await
+}
+
+fn dialog_only_raw(dialog: &super::tab::PendingDialog) -> Value {
+    // A pending dialog blocks the page's scripts: report the dialog only (observation.ts). The
+    // field values the URL might carry cannot be read while it is open, so the URL is withheld.
+    let url = crate::secrets::redact::replacement();
+    json!({
+        "url": url,
+        "title": "",
+        "frames": [{"frameId": "main", "parentFrameId": null, "url": url}],
+        "elements": [],
+        "dialog": {"seq": dialog.seq, "type": dialog.kind, "message": dialog.message},
+    })
+}
+
+/// Runs `fut` while returning `Ok(None)` immediately if a JavaScript dialog opens on the tab
+/// (a modal JS dialog pauses the renderer thread so in-flight `Runtime.callFunctionOn` /
+/// `DOMSnapshot` calls would otherwise stall until `handle.deadline`).
+async fn race_with_dialog<T>(
+    handle: &TabHandle,
+    fut: impl std::future::Future<Output = Result<T, OpError>>,
+) -> Result<Option<T>, OpError> {
+    let Some((open, changed)) = handle.with_tab(|t| (t.dialog.is_some(), t.changed.clone())) else {
+        return Err(OpError::Closed);
+    };
+    if open {
+        return Ok(None);
+    }
+    tokio::pin!(fut);
+    loop {
+        let notified = changed.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        if handle.with_tab(|t| t.dialog.is_some()) == Some(true) {
+            return Ok(None);
+        }
+        tokio::select! {
+            res = &mut fut => return res.map(Some),
+            () = &mut notified => {}
+        }
+    }
+}
+
+async fn observe_value_filtered(
+    handle: &TabHandle,
+    limits: &redact::ObserveLimits,
+    query: Option<&Value>,
+    filters: &ObserveFilters<'_>,
+) -> Result<(Value, bool), OpError> {
+    let (tab_ref, surface, initial_dialog) = handle
         .with_tab(|t| (t.tab_ref(), t.surface_generation, t.dialog.clone()))
         .ok_or(OpError::Closed)?;
-    let mut raw = if let Some(dialog) = &dialog {
-        // A pending dialog blocks the page's scripts: report the dialog only (observation.ts). The
-        // field values the URL might carry cannot be read while it is open, so the URL is withheld.
-        let url = crate::secrets::redact::replacement();
-        json!({
-            "url": url,
-            "title": "",
-            "frames": [{"frameId": "main", "parentFrameId": null, "url": url}],
-            "elements": [],
-            "dialog": {"type": dialog.kind, "message": dialog.message},
-        })
+    let has_filters = filters.interactive_only || filters.viewport_only || filters.scope.is_some();
+    let mut dialog = initial_dialog;
+    let mut raw = if let Some(d) = &dialog {
+        dialog_only_raw(d)
     } else {
-        let mut opts = json!({"maxElements": limits.max_elements});
+        // When post-walk filters are active, collect up to the default cap first so caller-lowered
+        // maxElements applies AFTER scope/interactiveOnly/fullPage filtering (parity with Desktop).
+        let walk_cap = if has_filters {
+            redact::lower_limits(None).max_elements
+        } else {
+            limits.max_elements
+        };
+        let mut opts = json!({"maxElements": walk_cap});
         if let Some(query) = query {
             opts["query"] = query.clone();
         }
-        handle.call_world(scripts::OBSERVE_FN, &[opts]).await?
+        match race_with_dialog(handle, handle.call_world(scripts::OBSERVE_FN, &[opts])).await? {
+            Some(v) => v,
+            None => {
+                dialog = handle.with_tab(|t| t.dialog.clone()).flatten();
+                let Some(d) = &dialog else {
+                    return Err(OpError::Failed);
+                };
+                dialog_only_raw(d)
+            }
+        }
     };
     // Cookie values and sensitive field values are redacted out of everything observed (the
     // helper's dynamic redactor). A page could echo any of them in ordinary text, so an unreadable
@@ -103,25 +162,58 @@ pub(crate) async fn observe_value(
     let mut secrets = cookie_values(handle).await.ok_or(OpError::Failed)?;
     handle.with_tab(|t| t.pierced_closed_nodes.clear());
     if dialog.is_none() {
-        match field_secrets(handle).await {
-            Some((values, true)) => secrets.extend(values),
+        let mut interrupted_by_dialog = false;
+        match race_with_dialog(handle, async { Ok(field_secrets(handle).await) }).await? {
+            Some(Some((values, true))) => secrets.extend(values),
+            None => interrupted_by_dialog = true,
+            Some(None) if handle.with_tab(|t| t.dialog.is_some()) == Some(true) => {
+                interrupted_by_dialog = true;
+            }
             _ => return Err(OpError::Failed),
         }
-        let raw_url = raw["url"].as_str().unwrap_or("").to_owned();
-        let closed = super::pierce::closed_shadow_observe_elements(handle, &raw_url, query).await?;
-        if !closed.secrets.is_empty() {
-            handle.with_tab(|t| remember_secrets(t, &closed.secrets));
-            secrets.extend(closed.secrets);
+        if !interrupted_by_dialog {
+            let raw_url = raw["url"].as_str().unwrap_or("").to_owned();
+            match race_with_dialog(
+                handle,
+                super::pierce::closed_shadow_observe_elements(handle, &raw_url, query),
+            )
+            .await?
+            {
+                Some(closed) => {
+                    if !closed.secrets.is_empty() {
+                        handle.with_tab(|t| remember_secrets(t, &closed.secrets));
+                        secrets.extend(closed.secrets);
+                    }
+                    if filters.scope.is_none() {
+                        if !closed.admitted_backend_ids.is_empty() {
+                            handle.with_tab(|t| {
+                                t.pierced_closed_nodes =
+                                    closed.admitted_backend_ids.into_iter().collect();
+                            });
+                        }
+                        if !closed.elements.is_empty()
+                            && let Some(arr) = raw["elements"].as_array_mut()
+                        {
+                            arr.extend(closed.elements);
+                        }
+                    }
+                }
+                None => interrupted_by_dialog = true,
+            }
         }
-        if !closed.admitted_backend_ids.is_empty() {
-            handle.with_tab(|t| {
-                t.pierced_closed_nodes = closed.admitted_backend_ids.into_iter().collect();
-            });
-        }
-        if !closed.elements.is_empty()
-            && let Some(arr) = raw["elements"].as_array_mut()
+        if !interrupted_by_dialog
+            && has_filters
+            && race_with_dialog(handle, apply_observe_filters(handle, &mut raw, filters))
+                .await?
+                .is_none()
         {
-            arr.extend(closed.elements);
+            interrupted_by_dialog = true;
+        }
+        if interrupted_by_dialog {
+            let Some(d) = handle.with_tab(|t| t.dialog.clone()).flatten() else {
+                return Err(OpError::Failed);
+            };
+            raw = dialog_only_raw(&d);
         }
     }
     let (mut observation, truncated) = redact::finalize_observation(&raw, limits, &secrets);
@@ -143,6 +235,143 @@ fn parse_limits(request: &Map<String, Value>) -> Result<redact::ObserveLimits, (
     }
 }
 
+#[derive(Default)]
+struct ObserveFilters<'a> {
+    interactive_only: bool,
+    viewport_only: bool,
+    scope: Option<&'a str>,
+}
+
+/// Checks real DOM + open Shadow DOM composed containment against `document.querySelector(selector)`.
+/// Returns `null` when the selector is invalid or matches no connected element, or the subset of
+/// isolated-world `backendNodeId`s contained inside the matched scope root.
+const FILTER_IDS_IN_SCOPE_FN: &str = "(function(selector, ids) { var scopeEl = null; try { scopeEl = document.querySelector(selector); } catch (e) { return null; } if (!scopeEl || !scopeEl.isConnected) return null; var reg = globalThis.__goat2_isolated_reg__; if (!reg || !(reg.idToEl instanceof Map)) return []; var kept = []; for (var i = 0; i < ids.length; i += 1) { var id = ids[i]; var ref = reg.idToEl.get(id); var cur = ref && typeof WeakRef === 'function' && ref instanceof WeakRef ? ref.deref() : ref; for (var d = 0; cur && d < 128; d += 1) { if (cur === scopeEl) { kept.push(id); break; } cur = cur.parentNode || cur.host || null; } } return kept; })";
+
+fn is_interactive_element(el: &Value) -> bool {
+    if el.get("field").is_some_and(|f| !f.is_null())
+        || el.get("sensitive").and_then(Value::as_bool) == Some(true)
+        || el.get("omitted").and_then(Value::as_str) == Some("sensitive")
+    {
+        return true;
+    }
+    if el["states"].as_array().is_some_and(|s| {
+        s.iter()
+            .any(|v| matches!(v.as_str(), Some("pointer" | "focused")))
+    }) {
+        return true;
+    }
+    matches!(
+        el["role"].as_str(),
+        Some(
+            "button"
+                | "link"
+                | "checkbox"
+                | "radio"
+                | "combobox"
+                | "textbox"
+                | "searchbox"
+                | "spinbutton"
+                | "slider"
+                | "switch"
+                | "tab"
+                | "menuitem"
+                | "menuitemcheckbox"
+                | "menuitemradio"
+                | "option"
+                | "treeitem"
+                | "gridcell"
+                | "dialog"
+                | "canvas"
+        )
+    )
+}
+
+async fn apply_observe_filters(
+    handle: &TabHandle,
+    raw: &mut Value,
+    filters: &ObserveFilters<'_>,
+) -> Result<(), OpError> {
+    let Some(arr) = raw.get_mut("elements").and_then(Value::as_array_mut) else {
+        return Ok(());
+    };
+    let in_scope: Option<std::collections::HashSet<u64>> = if let Some(selector) = filters.scope {
+        let candidate_ids: Vec<u64> = arr
+            .iter()
+            .filter_map(|el| el["backendNodeId"].as_u64())
+            .collect();
+        match handle
+            .call_world(
+                FILTER_IDS_IN_SCOPE_FN,
+                &[json!(selector), json!(candidate_ids)],
+            )
+            .await?
+        {
+            Value::Array(kept) => Some(kept.into_iter().filter_map(|v| v.as_u64()).collect()),
+            _ => return Err(OpError::Failed),
+        }
+    } else {
+        None
+    };
+    arr.retain(|el| {
+        if let Some(ref allowed) = in_scope
+            && !el["backendNodeId"]
+                .as_u64()
+                .is_some_and(|id| allowed.contains(&id))
+        {
+            return false;
+        }
+        if filters.interactive_only && !is_interactive_element(el) {
+            return false;
+        }
+        if filters.viewport_only
+            && el["states"]
+                .as_array()
+                .is_some_and(|s| s.iter().any(|v| v.as_str() == Some("offscreen")))
+        {
+            return false;
+        }
+        true
+    });
+    // Pre-filter omittedCap reflects elements dropped outside the requested filter; finalize_observation
+    // will still count any post-filter elements exceeding limits.max_elements.
+    if filters.scope.is_some() || filters.interactive_only || filters.viewport_only {
+        raw["omittedCap"] = json!(0);
+    }
+    Ok(())
+}
+
+fn parse_scope_selector(raw_scope: Option<&Value>) -> Result<Option<&str>, Value> {
+    let Some(scope_val) = raw_scope.filter(|v| !v.is_null()) else {
+        return Ok(None);
+    };
+    scope_val
+        .as_str()
+        .filter(|s| !s.is_empty() && s.len() <= 2048)
+        .map(Some)
+        .ok_or_else(|| refused("params_not_allowed"))
+}
+
+async fn verify_scope_exists(handle: &TabHandle, scope: Option<&str>) -> Result<(), Value> {
+    let Some(selector) = scope else {
+        return Ok(());
+    };
+    if handle.with_tab(|t| t.dialog.is_some()) == Some(true) {
+        return Ok(());
+    }
+    match race_with_dialog(
+        handle,
+        handle.call_world(scripts::QUERY_SELECTOR_FN, &[json!(selector)]),
+    )
+    .await
+    {
+        Ok(None) => Ok(()),
+        Ok(Some(Value::Number(n))) if n.as_u64().is_some_and(|id| id > 0) => Ok(()),
+        Ok(Some(_)) | Err(OpError::Failed) => Err(refused("field_mismatch")),
+        Err(OpError::Expired) => Err(refused("expired")),
+        Err(OpError::Closed) => Err(refused("tab_closed")),
+    }
+}
+
 async fn observe(handle: &TabHandle, request: &Map<String, Value>) -> Value {
     let Ok(limits) = parse_limits(request) else {
         return refused("params_not_allowed");
@@ -151,7 +380,29 @@ async fn observe(handle: &TabHandle, request: &Map<String, Value>) -> Value {
     if query.is_some_and(|q| !q.is_object()) {
         return refused("params_not_allowed");
     }
-    match observe_value(handle, &limits, query).await {
+    let interactive_only = match request.get("interactiveOnly") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return refused("params_not_allowed"),
+    };
+    let viewport_only = match request.get("fullPage") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => !*b,
+        Some(_) => return refused("params_not_allowed"),
+    };
+    let scope = match parse_scope_selector(request.get("scope")) {
+        Ok(s) => s,
+        Err(refusal) => return refusal,
+    };
+    if let Err(refusal) = verify_scope_exists(handle, scope).await {
+        return refusal;
+    }
+    let filters = ObserveFilters {
+        interactive_only,
+        viewport_only,
+        scope,
+    };
+    match observe_value_filtered(handle, &limits, query, &filters).await {
         Ok((observation, truncated)) => {
             handle.with_tab(|t| {
                 t.needs_fresh_observe = false;
@@ -168,24 +419,52 @@ async fn observe(handle: &TabHandle, request: &Map<String, Value>) -> Value {
 }
 
 async fn read_page(handle: &TabHandle, request: &Map<String, Value>) -> Value {
+    let format = match request.get("format") {
+        None | Some(Value::Null) => "markdown",
+        Some(Value::String(s)) if s == "markdown" || s == "text" => s.as_str(),
+        Some(_) => return refused("params_not_allowed"),
+    };
+    let offset = match request.get("offset") {
+        None | Some(Value::Null) => 0usize,
+        Some(v) => match v.as_u64().and_then(|n| usize::try_from(n).ok()) {
+            Some(n) => n,
+            None => return refused("params_not_allowed"),
+        },
+    };
     let max_chars = match request.get("maxChars") {
-        None => None,
+        None | Some(Value::Null) => None,
         Some(v) => match v.as_u64().and_then(|n| u32::try_from(n).ok()) {
             Some(n) if n >= 1 => Some(n),
             _ => return refused("params_not_allowed"),
         },
     };
+    let scope = match parse_scope_selector(request.get("scope")) {
+        Ok(s) => s,
+        Err(refusal) => return refusal,
+    };
+    if let Err(refusal) = verify_scope_exists(handle, scope).await {
+        return refusal;
+    }
     let mut limits = redact::lower_limits(None);
-    if let Some(n) = max_chars {
+    if offset == 0
+        && let Some(n) = max_chars
+    {
         limits.max_text_chars = limits.max_text_chars.min(n as usize + 16_384);
     }
-    match observe_value(handle, &limits, None).await {
+    let filters = ObserveFilters {
+        interactive_only: false,
+        viewport_only: false,
+        scope,
+    };
+    match observe_value_filtered(handle, &limits, None, &filters).await {
         Ok((observation, _)) => {
             handle.with_tab(|t| t.needs_fresh_observe = false);
-            let mut page = redact::build_read_page(&observation, max_chars);
+            let mut page =
+                redact::build_read_page_with_options(&observation, format, offset, max_chars);
             // A PDF tab reads the document's text, not the viewer's chrome.
             if let Some(refusal) =
-                super::ops_fetch::read_pdf_into(handle, &observation, &mut page, max_chars).await
+                super::ops_fetch::read_pdf_into(handle, &observation, &mut page, offset, max_chars)
+                    .await
             {
                 return refusal;
             }

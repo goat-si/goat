@@ -8,19 +8,21 @@
 //! thread used before.
 
 use super::routing::{self, EngineSelection};
-use crate::screen::headless_browser::request_tab;
+use crate::screen::browser_policy::BrowserPolicySource;
+use crate::screen::headless_browser::{FallbackTabPort, request_tab};
 use crate::screen::relay::{TabPort, TabSend, TabUnavailableReason};
 use async_trait::async_trait;
 use goat2_contracts::screen_relay::{
-    ScreenRelayThreadKey, ScreenTabOutcome, ScreenTabReceiptKind, ScreenTabRefusalReason,
-    ScreenTabRequest,
+    ScreenBrowserPolicy, ScreenRelayThreadKey, ScreenTabOutcome, ScreenTabReceiptKind,
+    ScreenTabRefusalReason, ScreenTabRequest,
 };
 use goat2_contracts::{
-    BrowserEngine, EngineAttempt, EngineChoice, EngineDiagnosis, EngineDiagnosisState, ThreadId,
+    BrowserEngine, EngineAttempt, EngineChoice, EngineDiagnosis, EngineDiagnosisState,
+    HostSettings, ThreadId,
 };
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use tokio::time::Instant;
 
 /// Most tabs and threads remembered; the least recently used are forgotten first.
@@ -33,6 +35,10 @@ pub trait ExternalTabEngine: Send + Sync {
     /// This engine's readiness on this machine. Asked only when a tab needs the engine, never at
     /// host start; an implementation may answer from a recent check.
     async fn diagnose(&self) -> EngineDiagnosis;
+    /// Readiness narrowed to a specific profile label/key (default: delegates to [Self::diagnose]).
+    async fn diagnose_profile(&self, _profile: Option<&str>) -> EngineDiagnosis {
+        self.diagnose().await
+    }
     /// Serves an `open` or a call on a tab this engine opened. Tab ids it mints never collide
     /// with GOAT browser's.
     async fn send(
@@ -41,6 +47,21 @@ pub trait ExternalTabEngine: Send + Sync {
         request: ScreenTabRequest,
         deadline: Instant,
     ) -> TabSend;
+    /// Like [Self::send], forwarding authorized local upload roots for file upload containment.
+    async fn send_with_upload_roots(
+        &self,
+        thread_key: &ScreenRelayThreadKey,
+        request: ScreenTabRequest,
+        deadline: Instant,
+        _upload_roots: &[PathBuf],
+    ) -> TabSend {
+        self.send(thread_key, request, deadline).await
+    }
+    /// Applies updated live browser policy (`agent_access` and `blocked_browser_hosts`) to this
+    /// external engine (syncing rules and detaching/closing disallowed tabs).
+    async fn apply_browser_policy(&self, _policy: ScreenBrowserPolicy) {}
+    /// Notifies the external engine that an agent turn ended (e.g. Chrome MV3 idle detach).
+    async fn notify_turn_ended(&self, _thread_key: &ScreenRelayThreadKey) {}
 }
 
 #[derive(Clone)]
@@ -111,13 +132,15 @@ impl RouteState {
     }
 }
 
-/// Routes agent tabs across Aside, Ego and GOAT browser (PRD part3/engines.md section 2).
+/// Routes agent tabs across Aside, Chrome, Ego and GOAT browser (PRD part3/engines.md & part6).
 pub struct RoutingTabPort {
     builtin: Arc<dyn TabPort>,
     externals: Vec<Arc<dyn ExternalTabEngine>>,
     selection: EngineSelection,
     device: String,
     state: Mutex<RouteState>,
+    policy_source: OnceLock<Arc<dyn BrowserPolicySource>>,
+    sent_policy: tokio::sync::Mutex<Option<ScreenBrowserPolicy>>,
 }
 
 impl std::fmt::Debug for RoutingTabPort {
@@ -144,11 +167,78 @@ impl RoutingTabPort {
             selection,
             device: device.into(),
             state: Mutex::new(RouteState::default()),
+            policy_source: OnceLock::new(),
+            sent_policy: tokio::sync::Mutex::new(None),
+        }
+    }
+
+    /// Installs the live host browser policy (`agent_access` & `blocked_browser_hosts`) on both
+    /// the built-in [FallbackTabPort] and every registered external engine (such as Chrome MV3),
+    /// pushing live Settings updates in the background and before every external dispatch.
+    pub fn install_browser_policy(
+        self: &Arc<Self>,
+        fallback: Arc<FallbackTabPort>,
+        mut settings: tokio::sync::watch::Receiver<HostSettings>,
+    ) -> Arc<dyn BrowserPolicySource> {
+        let policy = fallback.install_browser_policy(settings.clone());
+        let _ = self.policy_source.set(policy.clone());
+        if let Ok(rt) = tokio::runtime::Handle::try_current() {
+            let weak = Arc::downgrade(self);
+            rt.spawn(async move {
+                if let Some(router) = weak.upgrade() {
+                    router.apply_external_browser_policy().await;
+                }
+                while settings.changed().await.is_ok() {
+                    let Some(router) = weak.upgrade() else {
+                        break;
+                    };
+                    router.apply_external_browser_policy().await;
+                }
+            });
+        }
+        policy
+    }
+
+    /// Reads the live browser policy and, when it changed, pushes it to all external engines.
+    pub async fn apply_external_browser_policy(&self) {
+        let Some(source) = self.policy_source.get() else {
+            return;
+        };
+        let live = source.browser_policy();
+        let mut sent = self.sent_policy.lock().await;
+        let (agent_access, hosts) = (live.allows_agents(), live.blocked_hosts);
+        if sent
+            .as_ref()
+            .is_some_and(|p| p.agent_access == agent_access && p.blocked_browser_hosts == hosts)
+        {
+            return;
+        }
+        let policy = ScreenBrowserPolicy {
+            generation: sent.as_ref().map_or(1, |p| p.generation + 1),
+            agent_access,
+            blocked_browser_hosts: hosts,
+        };
+        *sent = Some(policy.clone());
+        drop(sent);
+        for external in &self.externals {
+            external.apply_browser_policy(policy.clone()).await;
         }
     }
 
     pub fn selection(&self) -> &EngineSelection {
         &self.selection
+    }
+
+    /// Spawns a non-blocking turn-end notification to connected external engines (e.g. Chrome MV3
+    /// idle debugger detach). No-op when no Tokio runtime is active.
+    pub fn notify_turn_ended_bg(self: &Arc<Self>, thread: &ThreadId) {
+        if let Ok(rt) = tokio::runtime::Handle::try_current() {
+            let router = self.clone();
+            let tid = thread.clone();
+            rt.spawn(async move {
+                router.notify_turn_ended(&tid).await;
+            });
+        }
     }
 
     /// A mark to pass to [Self::choice_since] after a cell ran.
@@ -240,6 +330,124 @@ impl RoutingTabPort {
         TabSend::Unavailable
     }
 
+    async fn open_in_engine(
+        &self,
+        thread: &ThreadId,
+        thread_key: &ScreenRelayThreadKey,
+        request: ScreenTabRequest,
+        deadline: Instant,
+        upload_roots: &[PathBuf],
+    ) -> TabSend {
+        let ScreenTabRequest::OpenInEngine {
+            url,
+            engine,
+            profile,
+        } = request
+        else {
+            return TabSend::Unavailable;
+        };
+        let previous = self
+            .lock()
+            .threads
+            .get(thread_key.as_str())
+            .map(|(_, choice)| choice.engine.clone());
+        let plan = routing::EnginePlan {
+            order: vec![engine.clone()],
+            why: routing::PlanWhy::Requested {
+                local_dev_page: routing::is_local_dev_url(url.as_str()),
+            },
+        };
+        if engine == BrowserEngine::Builtin {
+            let sent = self
+                .builtin
+                .send_with_upload_roots(
+                    thread,
+                    ScreenTabRequest::Open { url },
+                    deadline,
+                    upload_roots,
+                )
+                .await;
+            let attempts = vec![attempt(&BrowserEngine::Builtin, &sent)];
+            return self.settle(
+                thread_key,
+                &plan,
+                &BrowserEngine::Builtin,
+                previous,
+                attempts,
+                sent,
+            );
+        }
+        // Strict per-call engine pinning (PRD Part 6 §7.4): an explicit `engine: "chrome"` call
+        // NEVER silently falls back to `builtin`.
+        let Some(external) = self.external(&engine) else {
+            return refused(ScreenTabRefusalReason::ExtensionNotConnected);
+        };
+        let diagnosis = external
+            .diagnose_profile(profile.as_ref().map(|p| p.as_str()))
+            .await;
+        if diagnosis.state != EngineDiagnosisState::Ready {
+            let attempts = vec![EngineAttempt {
+                engine: engine.clone(),
+                ok: false,
+                reason: Some(routing::diagnosis_reason(&diagnosis)),
+            }];
+            let sent = refused(diagnosis_to_refusal(&diagnosis.state));
+            return self.settle(thread_key, &plan, &engine, previous, attempts, sent);
+        }
+        let sent = external
+            .send(
+                thread_key,
+                ScreenTabRequest::OpenInEngine {
+                    url,
+                    engine: engine.clone(),
+                    profile,
+                },
+                deadline,
+            )
+            .await;
+        let attempts = vec![attempt(&engine, &sent)];
+        self.settle(thread_key, &plan, &engine, previous, attempts, sent)
+    }
+
+    async fn claim_external_tab(
+        &self,
+        thread_key: &ScreenRelayThreadKey,
+        request: ScreenTabRequest,
+        deadline: Instant,
+    ) -> TabSend {
+        let ScreenTabRequest::ClaimExternalTab {
+            ref engine,
+            ref profile,
+            ..
+        } = request
+        else {
+            return TabSend::Unavailable;
+        };
+        let engine = engine.clone();
+        let profile_str = profile.as_ref().map(|p| p.as_str().to_owned());
+        let Some(external) = self.external(&engine) else {
+            return refused(ScreenTabRefusalReason::ExtensionNotConnected);
+        };
+        let diagnosis = external.diagnose_profile(profile_str.as_deref()).await;
+        if diagnosis.state != EngineDiagnosisState::Ready {
+            return refused(diagnosis_to_refusal(&diagnosis.state));
+        }
+        let previous = self
+            .lock()
+            .threads
+            .get(thread_key.as_str())
+            .map(|(_, choice)| choice.engine.clone());
+        let plan = routing::EnginePlan {
+            order: vec![engine.clone()],
+            why: routing::PlanWhy::Requested {
+                local_dev_page: false,
+            },
+        };
+        let sent = external.send(thread_key, request, deadline).await;
+        let attempts = vec![attempt(&engine, &sent)];
+        self.settle(thread_key, &plan, &engine, previous, attempts, sent)
+    }
+
     fn settle(
         &self,
         thread_key: &ScreenRelayThreadKey,
@@ -323,6 +531,26 @@ fn refused(reason: ScreenTabRefusalReason) -> TabSend {
     })
 }
 
+fn diagnosis_to_refusal(state: &EngineDiagnosisState) -> ScreenTabRefusalReason {
+    match state {
+        EngineDiagnosisState::ExtensionNotConnected => {
+            ScreenTabRefusalReason::ExtensionNotConnected
+        }
+        EngineDiagnosisState::ProfileSelectionRequired => {
+            ScreenTabRefusalReason::ProfileSelectionRequired
+        }
+        EngineDiagnosisState::VersionMismatch => ScreenTabRefusalReason::VersionMismatch,
+        EngineDiagnosisState::NotRunning | EngineDiagnosisState::NotInstalled => {
+            ScreenTabRefusalReason::Unavailable
+        }
+        EngineDiagnosisState::NotSignedIn => ScreenTabRefusalReason::NotAuthorized,
+        EngineDiagnosisState::Busy => ScreenTabRefusalReason::Unavailable,
+        EngineDiagnosisState::Ready | EngineDiagnosisState::Unknown(_) => {
+            ScreenTabRefusalReason::Unavailable
+        }
+    }
+}
+
 fn is_ok(sent: &TabSend) -> bool {
     matches!(sent, TabSend::Answered(ScreenTabOutcome::Ok { .. }))
 }
@@ -366,10 +594,38 @@ impl TabPort for RoutingTabPort {
         let Some(thread_key) = self.builtin.thread_key(thread) else {
             return TabSend::Unavailable;
         };
+        self.apply_external_browser_policy().await;
         if matches!(request, ScreenTabRequest::Open { .. }) {
             return self
                 .open(thread, &thread_key, request, deadline, upload_roots)
                 .await;
+        }
+        if matches!(request, ScreenTabRequest::OpenInEngine { .. }) {
+            return self
+                .open_in_engine(thread, &thread_key, request, deadline, upload_roots)
+                .await;
+        }
+        if matches!(request, ScreenTabRequest::ClaimExternalTab { .. }) {
+            return self
+                .claim_external_tab(&thread_key, request, deadline)
+                .await;
+        }
+        if let ScreenTabRequest::ListEngineTabs { ref engine, .. } = request {
+            if *engine == BrowserEngine::Builtin {
+                return self
+                    .builtin
+                    .send_with_upload_roots(
+                        thread,
+                        ScreenTabRequest::ListTabs {},
+                        deadline,
+                        upload_roots,
+                    )
+                    .await;
+            }
+            let Some(external) = self.external(engine) else {
+                return refused(ScreenTabRefusalReason::ExtensionNotConnected);
+            };
+            return external.send(&thread_key, request, deadline).await;
         }
         // GOAT browser's list would leave out this thread's tabs in another engine.
         if matches!(request, ScreenTabRequest::ListTabs {})
@@ -407,7 +663,9 @@ impl TabPort for RoutingTabPort {
                 self.lock()
                     .record_thread(thread_key.as_str(), route.choice.clone());
             }
-            let sent = external.send(&thread_key, request, deadline).await;
+            let sent = external
+                .send_with_upload_roots(&thread_key, request, deadline, upload_roots)
+                .await;
             let gone = is_close && is_ok(&sent)
                 || matches!(
                     sent,
@@ -436,6 +694,15 @@ impl TabPort for RoutingTabPort {
             self.lock().tabs.remove(key);
         }
         sent
+    }
+
+    async fn notify_turn_ended(&self, thread: &ThreadId) {
+        let Some(thread_key) = self.builtin.thread_key(thread) else {
+            return;
+        };
+        for external in &self.externals {
+            external.notify_turn_ended(&thread_key).await;
+        }
     }
 }
 

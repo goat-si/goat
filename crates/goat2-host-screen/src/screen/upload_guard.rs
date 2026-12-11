@@ -313,21 +313,21 @@ fn is_too_broad_root(canonical: &Path, home: Option<&Path>, check_personal: bool
     if !check_personal {
         return false;
     }
+    // The folder names are matched case-insensitively on every OS: Linux is case-sensitive, so the lowercase lists
+    // would miss the real `~/Downloads` there; blocking a `~/downloads` look-alike too fails closed.
+    let Some(rest) = strip_prefix_fs(canonical, &home_real) else {
+        return false;
+    };
+    let Some(first) = rest.first() else {
+        return false;
+    };
+    let first = first.to_string_lossy().to_lowercase();
     // Private OS/app subtrees under home (`~/Library/**`, `~/AppData/**`).
-    for subtree in PRIVATE_HOME_SUBTREES {
-        let dir = home_real.join(subtree);
-        if path_inside_fs(canonical, &dir) {
-            return true;
-        }
+    if PRIVATE_HOME_SUBTREES.contains(&first.as_str()) {
+        return true;
     }
     // Top-level personal user folders (`~/Downloads`, `~/Desktop`, `~/Documents`, etc.).
-    for personal in PERSONAL_TOP_LEVEL_DIRS {
-        let dir = home_real.join(personal);
-        if path_eq_fs(canonical, &dir) {
-            return true;
-        }
-    }
-    false
+    rest.len() == 1 && PERSONAL_TOP_LEVEL_DIRS.contains(&first.as_str())
 }
 
 fn is_os_sensitive_path(path: &Path) -> bool {

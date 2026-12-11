@@ -156,6 +156,7 @@
   "desktop.rectObject": "rect должен быть объектом с x, y, width и height",
   "desktop.rectUnknown": "Неожиданное поле rect: {key}",
   "desktop.reload": "Перезагрузить",
+  "desktop.resetAppearance": "Сбросить вид по умолчанию",
   "desktop.residencyKeep": "Оставить работать в фоне",
   "desktop.residencyNotice": "GOAT продолжает работать в строке меню · Изменить в настройках",
   "desktop.residencyQuit": "Выйти",
