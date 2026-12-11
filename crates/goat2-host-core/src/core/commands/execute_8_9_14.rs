@@ -381,25 +381,14 @@ pub(super) async fn execute_9(
                             }
                         };
                     }
-                    // C5-32: snooze presets and usage-limit snooze settings (v1 SnoozeSettingsPatchFields).
+                    // C5-32 / C5-35 / S2-S3 / DF-411 / Track 6A-2: direct optional settings fields.
+                    macro_rules! assign_opt {
+                        ($($field:ident),+ $(,)?) => {
+                            $(if let Some(v) = $field { s.$field = v; })+
+                        };
+                    }
                     if let Some(presets) = snooze_presets {
                         s.snooze_presets = presets.into_iter().map(Into::into).collect();
-                    }
-                    if let Some(on) = snooze_limited_threads {
-                        s.snooze_limited_threads = on;
-                    }
-                    if let Some(on) = auto_resume_limited_threads {
-                        s.auto_resume_limited_threads = on;
-                    }
-                    if let Some(on) = sidebar_auto_settle_on_merge {
-                        s.sidebar_auto_settle_on_merge = on;
-                    }
-                    if let Some(on) = sidebar_auto_settle_keep_pull_requests {
-                        s.sidebar_auto_settle_keep_pull_requests = on;
-                    }
-                    // C5-35: a person's setting; this UI-socket frame is the only way to change it.
-                    if let Some(on) = keep_awake_while_agents_work {
-                        s.keep_awake_while_agents_work = on;
                     }
                     // docs/design/pen-lan-off.md: a person's setting; the Pen service applies it with direct.set. The
                     // v1.12 switch from an older UI clears the mode, so the two never disagree; a mode in the same
@@ -411,66 +400,35 @@ pub(super) async fn execute_9(
                     if let Some(mode) = direct_mode {
                         s.set_direct_mode(mode);
                     }
-                    // S2/S3: person's settings; this UI-socket frame (and `goat2 settings`) set them.
-                    if let Some(on) = automatic_runtime_updates {
-                        s.automatic_runtime_updates = on;
-                    }
-                    if let Some(on) = automatic_server_updates {
-                        s.automatic_server_updates = on;
-                    }
-                    // Computer Use master toggle (default true; persisted in settings.json).
-                    if let Some(on) = computer_use_enabled {
-                        s.computer_use_enabled = on;
-                    }
                     // Remote live access (person-only, opt-out): the settings store moves the live
                     // access fence before it publishes, so a lowering revokes remote live work at once.
                     if let Some(patch) = remote_live_access {
                         s.remote_live_access = s.remote_live_access.apply(&patch);
                     }
-                    // Strict computer-use input guards toggle (`DF-411`, default true).
-                    if let Some(on) = cua_strict_input_guards {
-                        s.cua_strict_input_guards = on;
-                    }
-                    if let Some(on) = final_confirm {
-                        s.final_confirm = on;
-                    }
-                    // Person-only; enforced live by the tab gate and both browsers' egress guards (Track 6A-2).
-                    if let Some(on) = enable_agent_browser_access {
-                        s.enable_agent_browser_access = on;
-                    }
-                    if let Some(hosts) = blocked_browser_hosts {
-                        s.blocked_browser_hosts = hosts;
-                    }
-                    if let Some(on) = show_agent_cursor {
-                        s.show_agent_cursor = on;
-                    }
-                    if let Some(label) = cursor_name_label {
-                        s.cursor_name_label = label;
-                    }
-                    if let Some(on) = cursor_window_border {
-                        s.cursor_window_border = on;
-                    }
-                    if let Some(on) = memory_enabled {
-                        s.memory_enabled = on;
-                    }
-                    if let Some(on) = memory_sync_enabled {
-                        s.memory_sync_enabled = on;
-                    }
-                    if let Some(retention) = memory_episodic_retention {
-                        s.memory_episodic_retention = retention;
-                    }
-                    if let Some(on) = memory_dream_enabled {
-                        s.memory_dream_enabled = on;
-                    }
-                    if let Some(on) = memory_dream_require_l1_approval {
-                        s.memory_dream_require_l1_approval = on;
-                    }
-                    if let Some(on) = memory_semantic_enabled {
-                        s.memory_semantic_enabled = on;
-                    }
-                    if let Some(ms) = automatic_git_fetch_interval {
-                        s.automatic_git_fetch_interval = ms;
-                    }
+                    assign_opt!(
+                        snooze_limited_threads,
+                        auto_resume_limited_threads,
+                        sidebar_auto_settle_on_merge,
+                        sidebar_auto_settle_keep_pull_requests,
+                        keep_awake_while_agents_work,
+                        automatic_runtime_updates,
+                        automatic_server_updates,
+                        computer_use_enabled,
+                        cua_strict_input_guards,
+                        final_confirm,
+                        enable_agent_browser_access,
+                        blocked_browser_hosts,
+                        show_agent_cursor,
+                        cursor_name_label,
+                        cursor_window_border,
+                        memory_enabled,
+                        memory_sync_enabled,
+                        memory_episodic_retention,
+                        memory_dream_enabled,
+                        memory_dream_require_l1_approval,
+                        memory_semantic_enabled,
+                        automatic_git_fetch_interval,
+                    );
                     if let Some(next_notifications) = notifications {
                         s.notifications = next_notifications.normalized();
                     }
