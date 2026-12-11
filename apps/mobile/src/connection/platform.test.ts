@@ -687,8 +687,15 @@ describe("subscribePenBackgroundQuiesce", () => {
   });
 
   it("never subscribes when removed before the native module loads", async () => {
-    subscribePenBackgroundQuiesce(() => undefined)();
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(native.backgroundQuiesceListeners.size).toBe(0);
+    const removed = vi.fn();
+    subscribePenBackgroundQuiesce(removed)();
+    // A second, kept subscription proves the module load (and the first one's callback) has run.
+    const kept = vi.fn();
+    const remove = subscribePenBackgroundQuiesce(kept);
+    await vi.waitFor(() => expect(native.backgroundQuiesceListeners.size).toBe(1));
+    for (const listener of native.backgroundQuiesceListeners) listener();
+    expect(kept).toHaveBeenCalledTimes(1);
+    expect(removed).not.toHaveBeenCalled();
+    remove();
   });
 });
