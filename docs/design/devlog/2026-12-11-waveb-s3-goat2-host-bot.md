@@ -10,11 +10,11 @@ the same time).
 
 ## Baseline & Audit Evidence
 
-- Branch `goat2_waveb-s3-host-bot` from `origin/goat2` `ace78a28f2`, last merged with `origin/goat2` `3393ca9e2b`
+- Branch `goat2_waveb-s3-host-bot` from `origin/goat2` `ace78a28f2`, last merged with `origin/goat2` `3b22177d7b`
   (S2 #5179 already landed). The only upstream edit to a moved bot file was #5215's `SessionCleared` stop in
   `bot::brief::tail`, ported to `crates/goat2-host-bot/src/bot/brief.rs`.
-- Observed (`measurePartHotW4`, `scripts/lib/ratchet-part-hot-w4.ts`): host-core production lines 129,042 at
-  `3393ca9e2b`, 119,270 on this branch (-9,772). Ceiling lowered 152,090 -> 119,270 in `scripts/ratchets.json`.
+- Observed (`measurePartHotW4`, `scripts/lib/ratchet-part-hot-w4.ts`): host-core production lines 129,229 at
+  `3b22177d7b`, 119,457 on this branch (-9,772). Ceiling lowered 152,090 -> 119,457 in `scripts/ratchets.json`.
 - The ADR's audit tables (`docs/design/adr-host-core-upward-mcp-bot-split-audit.md` A4, A6) gave the edges; the
   compiler gave the rest.
 
