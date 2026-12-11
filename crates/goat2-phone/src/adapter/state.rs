@@ -75,6 +75,14 @@ impl Goat2PhoneAdapter {
         )
     }
 
+    #[cfg(test)]
+    pub(crate) fn has_cached_sidecar_caps(&self) -> bool {
+        self.sidecar_caps
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some()
+    }
+
     pub(super) fn mark_adapter_tainted(&self, device_id: &str) {
         let _ = self.mark_adapter_tainted_with_release(device_id, None);
     }

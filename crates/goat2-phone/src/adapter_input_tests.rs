@@ -529,28 +529,66 @@ fn spawn_fake_sidecar_at(
                     }
                     "batch" => {
                         st.batch_calls.lock().unwrap().push(params.clone());
-                        let steps = params["steps"].as_array().cloned().unwrap_or_default();
-                        let receipts: Vec<Value> = steps
-                            .iter()
-                            .map(|_| {
-                                json!({
-                                    "verdict": "confirmed",
-                                    "effect": "done",
+                        let c = *st.caps.lock().unwrap();
+                        let steps = params["batch"]["steps"]
+                            .as_array()
+                            .cloned()
+                            .unwrap_or_default();
+                        let mut receipts = Vec::new();
+                        let mut halted = false;
+                        let mut final_verdict = "confirmed";
+                        let mut completed = 0usize;
+                        for step in &steps {
+                            let step_type = step["type"].as_str().unwrap_or("");
+                            if c.atomic_swipe_secure_screening
+                                && step_type == "swipe"
+                                && st.include_secure_box.load(Ordering::SeqCst)
+                                && crate::swipe::segment_intersects_box(
+                                    step["startX"].as_f64().unwrap_or(0.0),
+                                    step["startY"].as_f64().unwrap_or(0.0),
+                                    step["endX"].as_f64().unwrap_or(0.0),
+                                    step["endY"].as_f64().unwrap_or(0.0),
+                                    &crate::BoundingBox {
+                                        x: 50.0,
+                                        y: 50.0,
+                                        width: 120.0,
+                                        height: 40.0,
+                                    },
+                                )
+                            {
+                                receipts.push(json!({
+                                    "verdict": "refused",
+                                    "effect": "not_sent",
                                     "snapshotId": null,
-                                    "errorCode": null,
-                                    "nothingSent": false,
-                                    "detail": {}
-                                })
-                            })
-                            .collect();
+                                    "errorCode": "policy_denied",
+                                    "nothingSent": true,
+                                    "detail": {
+                                        "method": "phone.swipe",
+                                        "reason": "swipe crosses secure box at batch dispatch"
+                                    }
+                                }));
+                                halted = true;
+                                final_verdict = "refused";
+                                break;
+                            }
+                            completed += 1;
+                            receipts.push(json!({
+                                "verdict": "confirmed",
+                                "effect": "done",
+                                "snapshotId": null,
+                                "errorCode": null,
+                                "nothingSent": false,
+                                "detail": {}
+                            }));
+                        }
                         json!({
                             "id": id,
                             "ok": true,
                             "result": {
-                                "completedSteps": receipts.len(),
-                                "totalSteps": receipts.len(),
-                                "halted": false,
-                                "finalVerdict": "confirmed",
+                                "completedSteps": completed,
+                                "totalSteps": steps.len(),
+                                "halted": halted,
+                                "finalVerdict": final_verdict,
                                 "receipts": receipts,
                             }
                         })
@@ -2525,15 +2563,19 @@ async fn r5_mid_gesture_peer_pinning_batch_swap_fallback_and_live_segment_screen
                 .await
         });
 
-        // Wait deterministically until act_batch's initial capability probe hits srv1.
+        // Wait deterministically until act_batch's initial capability probe finishes on srv1
+        // and populates `sidecar_caps` before parking on `device_recovery_lock`.
         tokio::time::timeout(Duration::from_secs(2), srv1.status_rx.recv())
             .await
             .expect("timed out waiting for act_batch capability probe on srv1")
             .unwrap();
-        // Yield so act_batch finishes caching srv1's peer and parks on device_recovery_lock.
-        for _ in 0..4 {
-            tokio::task::yield_now().await;
-        }
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !adapter.has_cached_sidecar_caps() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("timed out waiting for srv1 capabilities to be cached by act_batch");
 
         // Replace srv1 with srv2 (no atomicSwipeSecureScreening, active secure box at 50..170,50..90).
         drop(srv1);
@@ -2559,7 +2601,9 @@ async fn r5_mid_gesture_peer_pinning_batch_swap_fallback_and_live_segment_screen
             .expect("act_batch task timed out")
             .unwrap();
         assert_eq!(batch_res.final_verdict, CommandVerdict::Refused);
+        assert_eq!(batch_res.total_steps, 2);
         assert_eq!(batch_res.completed_steps, 1);
+        assert_eq!(batch_res.receipts.len(), 2);
         assert_eq!(
             batch_res.receipts[1].error_code.as_deref(),
             Some("policy_denied")
@@ -2580,8 +2624,9 @@ async fn r5_mid_gesture_peer_pinning_batch_swap_fallback_and_live_segment_screen
         );
     }
 
-    // 4) Fake sidecar live_input segment screening: endpoints (20,70) and (220,70) are BOTH outside
-    //    secure box (50..170, 50..90), yet the single move segment crosses it and MUST be denied.
+    // 4) Fake sidecar live_input segment screening: send a direct TouchBegin at (20,70) and a
+    //    single TouchMove to (220,70). BOTH wire endpoints lie strictly outside secure box
+    //    (50..170, 50..90), yet the segment crosses it and MUST be denied at dispatch.
     {
         let srv_live = spawn_fake_sidecar(
             FakeCaps {
@@ -2602,31 +2647,45 @@ async fn r5_mid_gesture_peer_pinning_batch_swap_fallback_and_live_segment_screen
             .state
             .include_secure_box
             .store(true, Ordering::SeqCst);
-        let crossing = live_adapter
-            .swipe_with_options(
-                target,
-                SwipeRequest {
-                    start_x: 20.0,
-                    start_y: 70.0,
-                    end_x: 220.0,
-                    end_y: 70.0,
-                    duration_ms: 20, // single move step: (20,70) -> (220,70), both endpoints outside box
-                    motion: SwipeMotion::Place,
+        let begin_effect = live_adapter
+            .send_live_input(
+                DEVICE,
+                7,
+                crate::LiveInputEvent::TouchBegin {
+                    contact_id: 1,
+                    x: 20.0,
+                    y: 70.0,
                     edge: DigitizerEdge::None,
                 },
             )
-            .await;
-        assert_eq!(crossing.verdict, CommandVerdict::Unverifiable);
+            .await
+            .expect("TouchBegin outside secure box should succeed");
+        assert_eq!(begin_effect, ActionEffect::Done);
+
+        let move_err = live_adapter
+            .send_live_input(
+                DEVICE,
+                7,
+                crate::LiveInputEvent::TouchMove {
+                    contact_id: 1,
+                    x: 220.0,
+                    y: 70.0,
+                },
+            )
+            .await
+            .expect_err("single TouchMove crossing secure box with outside endpoints must fail");
         assert!(
-            crossing
-                .detail
-                .get("reason")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .contains("secure box"),
-            "expected segment secure-box denial in live_input, got {:?}",
-            crossing.detail
+            move_err.to_string().contains("secure box"),
+            "expected segment secure-box denial in live_input, got {move_err:?}"
         );
-        assert!(live_adapter.is_tainted(DEVICE).await.unwrap());
+
+        let calls = srv_live.state.live_input_calls.lock().unwrap();
+        assert_eq!(calls.len(), 2, "expected exact begin + single move on wire");
+        assert_eq!(calls[0]["event"]["type"], "touchBegin");
+        assert_eq!(calls[0]["event"]["x"], 20.0);
+        assert_eq!(calls[0]["event"]["y"], 70.0);
+        assert_eq!(calls[1]["event"]["type"], "touchMove");
+        assert_eq!(calls[1]["event"]["x"], 220.0);
+        assert_eq!(calls[1]["event"]["y"], 70.0);
     }
 }
